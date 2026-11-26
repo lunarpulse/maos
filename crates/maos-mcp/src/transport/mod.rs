@@ -61,6 +61,12 @@ pub enum McpTransportError {
     /// validation error would echo it. Never carries the value.
     #[error("MCP bearer refused: a byte outside visible ASCII (value withheld)")]
     InvalidBearer,
+
+    /// Story 23-1 — OAuth did not produce an authorized call. `Display` is the
+    /// stable `oauth_*` code and nothing else (no URL, header, body, token or secret).
+    #[cfg(feature = "oauth")]
+    #[error("{0}")]
+    OAuth(crate::oauth::OAuthError),
 }
 
 pub fn extract_jsonrpc_error(value: &serde_json::Value) -> Option<McpTransportError> {

@@ -17,6 +17,9 @@ pub mod client;
 pub mod drivers;
 #[cfg(any(test, feature = "fixture_replay"))]
 pub mod fixture_replay;
+/// Story 23-1 — MCP authorization 2026-07-28, client-credentials extension.
+#[cfg(feature = "oauth")]
+pub mod oauth;
 pub mod transport;
 
 // Re-export the trait (primary port abstraction) and the concrete impl.

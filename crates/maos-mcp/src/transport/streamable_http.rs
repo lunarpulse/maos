@@ -40,11 +40,14 @@ struct LegacySession {
 }
 
 /// Streamable HTTP transport — DEFAULT at v0.5-α. Deliberately not `Debug`:
-/// it holds the bearer.
+/// it holds the bearer (or the OAuth client, which holds the client secret and the token).
 pub struct StreamableHttpTransport {
     transport_inner: Arc<dyn IoSubsystemPort>,
     endpoint_url: String,
     bearer: Option<String>,
+    /// Story 23-1 — this server's OAuth client; mutually exclusive with `bearer`.
+    #[cfg(feature = "oauth")]
+    oauth: Option<crate::oauth::OAuthClient>,
     /// CR-1 era cache for this transport's one origin: `None` = modern.
     legacy: Mutex<Option<LegacySession>>,
 }
@@ -62,12 +65,69 @@ impl StreamableHttpTransport {
             transport_inner,
             endpoint_url,
             bearer: bearer.map(|bearer| bearer.trim_ascii().to_owned()),
+            #[cfg(feature = "oauth")]
+            oauth: None,
             legacy: Mutex::new(None),
+        }
+    }
+
+    /// Story 23-1 — a server whose token comes from its authorization server
+    /// (client-credentials). No static bearer is ever sent; the first request goes
+    /// out without a token and a 401 starts discovery (D-23-1-09 A).
+    #[cfg(feature = "oauth")]
+    pub fn with_oauth(
+        transport_inner: Arc<dyn IoSubsystemPort>,
+        endpoint_url: String,
+        oauth: crate::oauth::OAuthClient,
+    ) -> Self {
+        Self {
+            oauth: Some(oauth),
+            ..Self::new(transport_inner, endpoint_url, None)
         }
     }
 
     fn cache(&self) -> MutexGuard<'_, Option<LegacySession>> {
         self.legacy.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The response header a call or notification asks for: `Mcp-Session-Id` (its
+    /// only reader is `initialize`) except on an OAuth server, where it is the
+    /// challenge of a 401 or 403 (D-23-1-06 A).
+    fn answer_header(&self) -> &'static str {
+        #[cfg(feature = "oauth")]
+        if self.oauth.is_some() {
+            return crate::oauth::CHALLENGE_HEADER;
+        }
+        SESSION_HEADER
+    }
+
+    /// Whether modern requests declare the client-credentials extension (D-23-1-20 A).
+    fn declares_oauth(&self) -> bool {
+        #[cfg(feature = "oauth")]
+        return self.oauth.is_some();
+        #[cfg(not(feature = "oauth"))]
+        false
+    }
+
+    /// One POST, unclassified: the status is data. `authorization` is the whole header value.
+    fn send(
+        &self,
+        authorization: Option<&str>,
+        body: &Value,
+        extra: &[(&str, &str)],
+        response_header: &str,
+    ) -> Result<HttpExchange, McpTransportError> {
+        let mut headers = vec![
+            ("Content-Type", "application/json"),
+            ("Accept", "application/json, text/event-stream"),
+        ];
+        headers.extend(authorization.map(|value| ("Authorization", value)));
+        headers.extend_from_slice(extra);
+        let bytes = serde_json::to_vec(body)
+            .map_err(|e| McpTransportError::Transport(format!("encode: {e}")))?;
+        self.transport_inner
+            .http_post_exchange(&self.endpoint_url, &bytes, &headers, response_header)
+            .map_err(|e| McpTransportError::Transport(format!("http_post: {e}")))
     }
 
     /// POST one JSON-RPC message; a 2xx is the exchange, 401 `Unauthorized`,
@@ -77,7 +137,12 @@ impl StreamableHttpTransport {
         &self,
         body: &Value,
         extra: &[(&str, &str)],
+        response_header: &str,
     ) -> Result<HttpExchange, McpTransportError> {
+        #[cfg(feature = "oauth")]
+        if let Some(oauth) = &self.oauth {
+            return self.post_oauth(oauth, body, extra, response_header);
+        }
         // Review BH-1/EC-1: a byte outside visible ASCII would fail ureq's
         // header validation with an error that echoes the header line.
         let authorization = match self.bearer.as_deref() {
@@ -86,35 +151,61 @@ impl StreamableHttpTransport {
             }
             bearer => bearer.map(|bearer| format!("Bearer {bearer}")),
         };
-        let mut headers = vec![
-            ("Content-Type", "application/json"),
-            ("Accept", "application/json, text/event-stream"),
-        ];
-        headers.extend(
-            authorization
-                .as_deref()
-                .map(|value| ("Authorization", value)),
-        );
-        headers.extend_from_slice(extra);
-        let bytes = serde_json::to_vec(body)
-            .map_err(|e| McpTransportError::Transport(format!("encode: {e}")))?;
-        let exchange = self
-            .transport_inner
-            .http_post_exchange(&self.endpoint_url, &bytes, &headers, SESSION_HEADER)
-            .map_err(|e| McpTransportError::Transport(format!("http_post: {e}")))?;
-        if (200..=299).contains(&exchange.status) {
-            return Ok(exchange);
+        let exchange = self.send(authorization.as_deref(), body, extra, response_header)?;
+        classify(exchange)
+    }
+
+    /// Story 23-1: the same POST with this server's token. No token yet means the server
+    /// is asked without one. A 401 drops the token that was rejected, obtains one (after
+    /// discovery when nothing is cached) and retries the POST ONCE; a second 401 is
+    /// `oauth_token_rejected` (D-23-1-12 A). A 403 `insufficient_scope` aborts (D-23-1-13 A).
+    #[cfg(feature = "oauth")]
+    fn post_oauth(
+        &self,
+        oauth: &crate::oauth::OAuthClient,
+        body: &Value,
+        extra: &[(&str, &str)],
+        response_header: &str,
+    ) -> Result<HttpExchange, McpTransportError> {
+        use crate::oauth::{bearer_challenge, OAuthError, CHALLENGE_HEADER};
+        let mut lease = oauth.current().map_err(McpTransportError::OAuth)?;
+        let mut retried = false;
+        loop {
+            let authorization = lease.as_ref().map(crate::oauth::Lease::authorization);
+            let exchange = self.send(
+                authorization.as_deref().map(String::as_str),
+                body,
+                extra,
+                response_header,
+            )?;
+            // The header holds the challenge only when this POST asked for it.
+            let challenge = (response_header == CHALLENGE_HEADER)
+                .then(|| exchange.header.as_deref().and_then(bearer_challenge))
+                .flatten();
+            match exchange.status {
+                401 if retried => {
+                    oauth.reject(lease.as_ref().map(crate::oauth::Lease::id));
+                    return Err(McpTransportError::OAuth(OAuthError::TokenRejected));
+                }
+                401 => {
+                    let used = lease.as_ref().map(crate::oauth::Lease::id);
+                    lease = Some(
+                        oauth
+                            .after_unauthorized(used, challenge.as_ref())
+                            .map_err(McpTransportError::OAuth)?,
+                    );
+                    retried = true;
+                }
+                403 if challenge
+                    .as_ref()
+                    .and_then(|challenge| challenge.error.as_deref())
+                    == Some("insufficient_scope") =>
+                {
+                    return Err(McpTransportError::OAuth(OAuthError::InsufficientScope));
+                }
+                _ => return classify(exchange),
+            }
         }
-        let body = &exchange.body[..exchange.body.len().min(MAX_ERROR_BODY)];
-        let body = String::from_utf8_lossy(body).into_owned();
-        Err(match (exchange.status, modern_code(&exchange.body)) {
-            (401, _) => McpTransportError::Unauthorized,
-            (400, Some(code)) => McpTransportError::ModernRejection { code, body },
-            (status, _) => McpTransportError::HttpStatus {
-                status,
-                body: Some(body),
-            },
-        })
     }
 
     fn modern_call(&self, request: &McpRequest) -> Result<McpResponse, McpTransportError> {
@@ -123,7 +214,8 @@ impl StreamableHttpTransport {
             ("Mcp-Method", "tools/call"),
             ("Mcp-Name", request.tool.as_str()),
         ];
-        let exchange = self.post(&build_streamable_http_request_body(request, true), &headers)?;
+        let body = build_body(request, true, self.declares_oauth());
+        let exchange = self.post(&body, &headers, self.answer_header())?;
         parse_exchange(exchange, CALL_ID, &request.server)
     }
 
@@ -134,7 +226,7 @@ impl StreamableHttpTransport {
     ) -> Result<HttpExchange, McpTransportError> {
         let mut headers = vec![("MCP-Protocol-Version", session.version.as_str())];
         headers.extend(session.session_id.as_deref().map(|id| (SESSION_HEADER, id)));
-        self.post(body, &headers)
+        self.post(body, &headers, self.answer_header())
     }
 
     /// CR-2: `initialize`, keep the issued session id, `notifications/initialized`.
@@ -149,7 +241,7 @@ impl StreamableHttpTransport {
                 "clientInfo": client_info(),
             }
         });
-        let exchange = self.post(&initialize, &[])?;
+        let exchange = self.post(&initialize, &[], SESSION_HEADER)?;
         let session_id = exchange.header.clone();
         let result = parse_exchange(exchange, INITIALIZE_ID, server)?.content;
         let session = LegacySession {
@@ -212,6 +304,24 @@ impl McpTransport for StreamableHttpTransport {
     }
 }
 
+/// A 2xx is the exchange; a 401 is `Unauthorized`, a modern `400` `ModernRejection`,
+/// anything else `HttpStatus`. The body is judged whole, the stored copy is truncated.
+fn classify(exchange: HttpExchange) -> Result<HttpExchange, McpTransportError> {
+    if (200..=299).contains(&exchange.status) {
+        return Ok(exchange);
+    }
+    let body = &exchange.body[..exchange.body.len().min(MAX_ERROR_BODY)];
+    let body = String::from_utf8_lossy(body).into_owned();
+    Err(match (exchange.status, modern_code(&exchange.body)) {
+        (401, _) => McpTransportError::Unauthorized,
+        (400, Some(code)) => McpTransportError::ModernRejection { code, body },
+        (status, _) => McpTransportError::HttpStatus {
+            status,
+            body: Some(body),
+        },
+    })
+}
+
 /// The MCP-reserved code of a modern server's `400`, judged on the full body;
 /// `None` is the legacy trigger. Review ruling D-18-8-R2: an
 /// `UnsupportedProtocolVersion` whose `data.supported` lists the legacy
@@ -264,11 +374,24 @@ fn parse_exchange(
 /// Build the JSON-RPC 2.0 `tools/call` body; `modern` adds the 2026-07-28
 /// per-request `params._meta` (version, capabilities, client info).
 pub fn build_streamable_http_request_body(request: &McpRequest, modern: bool) -> Value {
+    build_body(request, modern, false)
+}
+
+/// As [`build_streamable_http_request_body`]; `oauth` (modern only) declares the
+/// client-credentials extension in `clientCapabilities.extensions` (Story 23-1, D-23-1-20 A).
+fn build_body(request: &McpRequest, modern: bool, oauth: bool) -> Value {
     let mut params = json!({"name": request.tool, "arguments": request.args});
     if modern {
+        let mut capabilities = json!({});
+        #[cfg(feature = "oauth")]
+        if oauth {
+            capabilities["extensions"] = json!({ crate::oauth::EXTENSION_ID: {} });
+        }
+        #[cfg(not(feature = "oauth"))]
+        let _ = oauth;
         params["_meta"] = json!({
             "io.modelcontextprotocol/protocolVersion": MODERN_PROTOCOL_VERSION,
-            "io.modelcontextprotocol/clientCapabilities": {},
+            "io.modelcontextprotocol/clientCapabilities": capabilities,
             "io.modelcontextprotocol/clientInfo": client_info(),
         });
     }

@@ -83,6 +83,10 @@ pub mod invocation;
 /// `[[topology.a2a_peers]]`, Mira's advisory route and Nash's intake consumer.
 #[cfg(feature = "network")]
 pub mod loopback_cast;
+/// Story 23-1 — the composition-root wiring of MCP OAuth (client-credentials) for one server,
+/// and the blocking-pool helper of Butler's MCP call (D-23-1-08 A).
+#[cfg(feature = "network")]
+pub mod mcp_oauth;
 /// Story 22-8 — the native directed leg: Mira's door-task runner, her pid-bound diagnosis
 /// memory and the minted Inference Port of a native Spirit.
 pub mod native_task;

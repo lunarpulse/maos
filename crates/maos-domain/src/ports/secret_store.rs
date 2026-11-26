@@ -17,6 +17,9 @@ pub enum SecretKey {
     /// Story 23-8 — the bearer MAOS sends to the operator's external KMS
     /// endpoint (`MAOS_KMS_ENDPOINT`).
     KmsBearer,
+    /// Story 23-1 — the OAuth client secret MAOS presents at the authorization
+    /// server that protects one MCP server (client-credentials grant).
+    McpClientSecret(McpServer),
 }
 
 /// The eight MCP servers with a `MAOS_MCP_<SERVER>_URI` row (closed, like
@@ -50,10 +53,62 @@ impl McpServer {
             ),
         }
     }
+
+    /// (`as_str`, `environment_variable`) of this server's OAuth client secret.
+    const fn client_secret_names(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Calendar => (
+                "mcp-calendar-oauth-client-secret",
+                "MAOS_MCP_CALENDAR_OAUTH_CLIENT_SECRET",
+            ),
+            Self::Slack => (
+                "mcp-slack-oauth-client-secret",
+                "MAOS_MCP_SLACK_OAUTH_CLIENT_SECRET",
+            ),
+            Self::Linear => (
+                "mcp-linear-oauth-client-secret",
+                "MAOS_MCP_LINEAR_OAUTH_CLIENT_SECRET",
+            ),
+            Self::Figma => (
+                "mcp-figma-oauth-client-secret",
+                "MAOS_MCP_FIGMA_OAUTH_CLIENT_SECRET",
+            ),
+            Self::Web => (
+                "mcp-web-oauth-client-secret",
+                "MAOS_MCP_WEB_OAUTH_CLIENT_SECRET",
+            ),
+            Self::Arxiv => (
+                "mcp-arxiv-oauth-client-secret",
+                "MAOS_MCP_ARXIV_OAUTH_CLIENT_SECRET",
+            ),
+            Self::Github => (
+                "mcp-github-oauth-client-secret",
+                "MAOS_MCP_GITHUB_OAUTH_CLIENT_SECRET",
+            ),
+            Self::CitationGraph => (
+                "mcp-citation-graph-oauth-client-secret",
+                "MAOS_MCP_CITATION_GRAPH_OAUTH_CLIENT_SECRET",
+            ),
+        }
+    }
+
+    /// The server's upper-case name inside its `MAOS_MCP_<SERVER>_…` variables.
+    pub const fn env_stem(self) -> &'static str {
+        match self {
+            Self::Calendar => "CALENDAR",
+            Self::Slack => "SLACK",
+            Self::Linear => "LINEAR",
+            Self::Figma => "FIGMA",
+            Self::Web => "WEB",
+            Self::Arxiv => "ARXIV",
+            Self::Github => "GITHUB",
+            Self::CitationGraph => "CITATION_GRAPH",
+        }
+    }
 }
 
 impl SecretKey {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 21] = [
         Self::AnthropicApiKey,
         Self::OpenAiApiKey,
         Self::GeminiApiKey,
@@ -66,6 +121,14 @@ impl SecretKey {
         Self::McpBearer(McpServer::Arxiv),
         Self::McpBearer(McpServer::Github),
         Self::McpBearer(McpServer::CitationGraph),
+        Self::McpClientSecret(McpServer::Calendar),
+        Self::McpClientSecret(McpServer::Slack),
+        Self::McpClientSecret(McpServer::Linear),
+        Self::McpClientSecret(McpServer::Figma),
+        Self::McpClientSecret(McpServer::Web),
+        Self::McpClientSecret(McpServer::Arxiv),
+        Self::McpClientSecret(McpServer::Github),
+        Self::McpClientSecret(McpServer::CitationGraph),
         Self::KmsBearer,
     ];
 
@@ -76,6 +139,7 @@ impl SecretKey {
             Self::GeminiApiKey => "gemini-api-key",
             Self::KimiApiKey => "kimi-api-key",
             Self::McpBearer(server) => server.bearer_names().0,
+            Self::McpClientSecret(server) => server.client_secret_names().0,
             Self::KmsBearer => "kms-bearer",
         }
     }
@@ -87,6 +151,7 @@ impl SecretKey {
             Self::GeminiApiKey => "MAOS_GEMINI_API_KEY",
             Self::KimiApiKey => "MAOS_KIMI_API_KEY",
             Self::McpBearer(server) => server.bearer_names().1,
+            Self::McpClientSecret(server) => server.client_secret_names().1,
             Self::KmsBearer => "MAOS_KMS_BEARER",
         }
     }

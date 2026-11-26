@@ -264,7 +264,7 @@ fn environment_store_round_trips_an_mcp_bearer() {
     let key = SecretKey::McpBearer(McpServer::Calendar);
     assert_eq!(key.as_str(), "mcp-calendar-bearer");
     assert_eq!(key.environment_variable(), "MAOS_MCP_CALENDAR_BEARER");
-    assert_eq!(SecretKey::ALL.len(), 13);
+    assert_eq!(SecretKey::ALL.len(), 21);
     let store = maos_secrets::EnvSecretStore::new([(key, "mcp-bearer-canary".to_string())]);
     assert_eq!(
         store.get(key).unwrap().as_deref(),
@@ -279,6 +279,48 @@ fn environment_store_round_trips_an_mcp_bearer() {
     );
     assert_eq!(store.delete(key).unwrap(), SecretDeleteStatus::Removed);
     assert_eq!(store.get(key).unwrap(), None);
+}
+
+/// Story 23-1 AC3 — an MCP OAuth client secret is one more closed key per server, under its own
+/// names, and never answers for the same server's bearer or another server's secret.
+#[test]
+fn environment_store_round_trips_an_mcp_client_secret_under_its_own_names() {
+    use maos_domain::ports::{McpServer, SecretDeleteStatus, SecretKey, SecretStore};
+
+    let key = SecretKey::McpClientSecret(McpServer::CitationGraph);
+    assert_eq!(key.as_str(), "mcp-citation-graph-oauth-client-secret");
+    assert_eq!(
+        key.environment_variable(),
+        "MAOS_MCP_CITATION_GRAPH_OAUTH_CLIENT_SECRET"
+    );
+    assert_eq!(McpServer::CitationGraph.env_stem(), "CITATION_GRAPH");
+    let secrets = SecretKey::ALL
+        .iter()
+        .filter(|key| matches!(key, SecretKey::McpClientSecret(_)))
+        .count();
+    assert_eq!(secrets, 8, "one client secret per closed server");
+    let mut names: Vec<&str> = SecretKey::ALL.iter().map(|key| key.as_str()).collect();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(
+        names.len(),
+        SecretKey::ALL.len(),
+        "every key name is unique"
+    );
+    let store = maos_secrets::EnvSecretStore::new([(key, "client-secret-canary".to_string())]);
+    assert_eq!(
+        store
+            .get(SecretKey::McpBearer(McpServer::CitationGraph))
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        store
+            .get(SecretKey::McpClientSecret(McpServer::Web))
+            .unwrap(),
+        None
+    );
+    assert_eq!(store.delete(key).unwrap(), SecretDeleteStatus::Removed);
 }
 
 /// Story 18-8 AC2 — the encrypted-file backend seals an MCP bearer under

@@ -218,6 +218,36 @@ speaks MCP 2026-07-28 first and falls back to the `initialize` handshake and
 `Mcp-Session-Id` of a 2025-11-25 server. `maos purge` removes the bearer entries
 with the provider keys.
 
+### MCP server OAuth (client-credentials)
+
+A live MCP server behind an enterprise authorization server takes short-lived tokens
+instead of a pasted bearer (MCP authorization 2026-07-28, extension
+`io.modelcontextprotocol/oauth-client-credentials`; no browser, no person). Register MAOS once
+as a client at the authorization server, then set four names per server (`<S>` is `CALENDAR`,
+`SLACK`, `LINEAR`, `FIGMA`, `WEB`, `ARXIV`, `GITHUB` or `CITATION_GRAPH`):
+
+| Variable | Meaning |
+|---|---|
+| `MAOS_MCP_<S>_OAUTH_ISSUER` | the pinned issuer; its presence switches OAuth on for that server |
+| `MAOS_MCP_<S>_OAUTH_CLIENT_ID` | the registered client id |
+| `MAOS_MCP_<S>_OAUTH_CLIENT_SECRET` | the client secret, read through the secret store (keyring entry `mcp-<server>-oauth-client-secret`) |
+| `MAOS_MCP_<S>_OAUTH_ALLOW_PRIVATE` | `true` or `1` lets this server's OAuth endpoints resolve to private or loopback addresses (default: refused) |
+
+On a 401 the client reads the server's protected-resource metadata, checks that it names the
+pinned issuer, reads the issuer's metadata, requests a token for exactly that server (RFC 8707
+`resource`, `client_secret_basic`) and retries the call once; the token lives in memory only and
+is renewed shortly before it expires. A server with both `MAOS_MCP_<S>_BEARER` and
+`MAOS_MCP_<S>_OAUTH_ISSUER`, or with an incomplete or invalid OAuth setting, is left
+unconfigured for the run with a typed warning (`oauth_bearer_conflict`,
+`oauth_config_incomplete`, `oauth_config_invalid`, `oauth_secret_unavailable`; never a value),
+and a build without `online-adapters` refuses it as `oauth_unsupported_build`. A failed call
+carries a code only (`oauth_token_unavailable`, `oauth_token_rejected`,
+`oauth_insufficient_scope`, `oauth_issuer_mismatch`, and the others of `maos_mcp::oauth`); no
+URL, token, secret or response body is in it. Every OAuth request is policed: https only
+(plain http only when the MCP URI and the issuer are both literal loopback addresses), no
+redirect is followed, and the connection goes only to the addresses the policy vetted.
+`https` trusts the bundled root set only, so an authorization server behind a private CA fails.
+
 ### Enterprise identity (SSO) key sources
 
 The SSO key source and its tuning are set with these variables

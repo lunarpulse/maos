@@ -446,6 +446,10 @@ struct ConformantState {
     issued: usize,
     sessions_expire: bool,
     requests: Vec<McpRequestCapture>,
+    /// Story 23-1 — OAuth protected-resource mode (replaces the static bearer).
+    oauth: Option<OAuthRule>,
+    /// Story 23-1 — answers to `GET <path>` (protected-resource metadata).
+    documents: Vec<(String, Answer)>,
 }
 
 /// One answer: status line, extra headers, body.
@@ -453,6 +457,16 @@ type Answer = (&'static str, Vec<(&'static str, String)>, String);
 
 impl ConformantState {
     fn answer(&mut self, request: &McpRequestCapture) -> Answer {
+        if request.method == "GET" {
+            return match self
+                .documents
+                .iter()
+                .find(|(path, _)| *path == request.path)
+            {
+                Some((_, answer)) => answer.clone(),
+                None => ("404 Not Found", Vec::new(), String::new()),
+            };
+        }
         let body = request.json();
         let id = body.get("id").cloned().unwrap_or(serde_json::Value::Null);
         let padding = "x".repeat(self.error_padding);
@@ -464,6 +478,38 @@ impl ConformantState {
             (status, Vec::new(), rpc.to_string())
         };
         let none = serde_json::Value::Null;
+        // A legacy server may answer an unauthenticated modern-shaped probe with its era
+        // error before it asks for a token (`leave_the_era_probe_open`).
+        let open_probe = self.era == McpEra::Legacy
+            && body["method"] == "tools/call"
+            && request.header("mcp-session-id").is_none()
+            && self.oauth.as_ref().is_some_and(|rule| rule.open_probe);
+        if let Some(rule) = self.oauth.as_ref().filter(|_| !open_probe) {
+            let authorized = request
+                .header("authorization")
+                .and_then(|value| value.strip_prefix("Bearer "))
+                .is_some_and(|token| rule.accepts(token));
+            if !authorized {
+                let (status, _, body) = error(
+                    "401 Unauthorized",
+                    -32001,
+                    "missing or invalid token",
+                    none.clone(),
+                );
+                let headers = rule
+                    .challenge
+                    .header()
+                    .map(|value| vec![("WWW-Authenticate", value)])
+                    .unwrap_or_default();
+                return (status, headers, body);
+            }
+            if rule.insufficient_scope {
+                let (status, _, body) =
+                    error("403 Forbidden", -32001, "insufficient scope", none.clone());
+                let challenge = r#"Bearer error="insufficient_scope", scope="files:write""#;
+                return (status, vec![("WWW-Authenticate", challenge.into())], body);
+            }
+        }
         if let Some(bearer) = &self.bearer {
             if request.header("authorization") != Some(format!("Bearer {bearer}").as_str()) {
                 let (status, _, body) = error(
@@ -629,6 +675,8 @@ impl ConformantMcp {
             issued: 0,
             sessions_expire: false,
             requests: Vec::new(),
+            oauth: None,
+            documents: Vec::new(),
         }));
         let shutdown = Arc::new(AtomicBool::new(false));
         let (server_state, server_shutdown) = (Arc::clone(&state), Arc::clone(&shutdown));
@@ -737,6 +785,69 @@ impl ConformantMcp {
     pub fn set_sessions_expire(&self, expire: bool) {
         self.state.lock().unwrap().sessions_expire = expire;
     }
+
+    /// Story 23-1 — protect the endpoint as an OAuth resource: a request is authorized
+    /// when it carries `Authorization: Bearer <t>` with `t` starting with `token_prefix`
+    /// (and not revoked); otherwise it is answered 401 with `challenge`.
+    pub fn require_oauth(&self, token_prefix: &str, challenge: ChallengeStyle) {
+        self.state.lock().unwrap().oauth = Some(OAuthRule {
+            prefix: token_prefix.to_owned(),
+            revoked: Vec::new(),
+            reject_all: false,
+            insufficient_scope: false,
+            open_probe: false,
+            challenge,
+        });
+    }
+
+    /// The authorization server revoked `token`: it is answered 401 from now on.
+    pub fn revoke_token(&self, token: &str) {
+        if let Some(rule) = self.state.lock().unwrap().oauth.as_mut() {
+            rule.revoked.push(token.to_owned());
+        }
+    }
+
+    /// Answer 401 to every token (an MCP server that rejects whatever it is given).
+    pub fn reject_every_token(&self, reject: bool) {
+        if let Some(rule) = self.state.lock().unwrap().oauth.as_mut() {
+            rule.reject_all = reject;
+        }
+    }
+
+    /// Answer 403 `insufficient_scope` to every authorized request.
+    pub fn require_scope_step_up(&self, on: bool) {
+        if let Some(rule) = self.state.lock().unwrap().oauth.as_mut() {
+            rule.insufficient_scope = on;
+        }
+    }
+
+    /// A legacy server answers the client's modern-shaped first request with its era error
+    /// BEFORE it asks for a token, so the client's first 401 is the one on `initialize`.
+    pub fn leave_the_era_probe_open(&self, open: bool) {
+        if let Some(rule) = self.state.lock().unwrap().oauth.as_mut() {
+            rule.open_probe = open;
+        }
+    }
+
+    /// Serve `body` with `status` for `GET path` (`404` for every other GET).
+    pub fn set_document(&self, path: &str, status: &'static str, body: &str) {
+        let answer = (status, Vec::new(), body.to_owned());
+        let mut state = self.state.lock().unwrap();
+        state.documents.retain(|(known, _)| known != path);
+        state.documents.push((path.to_owned(), answer));
+    }
+
+    /// Answer `GET path` with a 302 to `location`.
+    pub fn set_redirect(&self, path: &str, location: &str) {
+        let answer = (
+            "302 Found",
+            vec![("Location", location.to_owned())],
+            String::new(),
+        );
+        let mut state = self.state.lock().unwrap();
+        state.documents.retain(|(known, _)| known != path);
+        state.documents.push((path.to_owned(), answer));
+    }
 }
 
 impl Drop for ConformantMcp {
@@ -744,6 +855,368 @@ impl Drop for ConformantMcp {
         self.shutdown.store(true, Ordering::Relaxed);
         if let Some(handle) = self.server_handle.take() {
             let _ = handle.join();
+        }
+    }
+}
+
+/// How a protected [`ConformantMcp`] words its 401 (Story 23-1).
+#[derive(Debug, Clone)]
+pub enum ChallengeStyle {
+    /// `Bearer resource_metadata="<url>"` and, when given, `scope="<scope>"`.
+    Metadata { url: String, scope: Option<String> },
+    /// `Bearer` and nothing else: discovery falls back to the well-known URIs.
+    Bare,
+    /// No `WWW-Authenticate` header at all.
+    Absent,
+}
+
+impl ChallengeStyle {
+    fn header(&self) -> Option<String> {
+        match self {
+            Self::Metadata { url, scope } => Some(match scope {
+                Some(scope) => format!(r#"Bearer resource_metadata="{url}", scope="{scope}""#),
+                None => format!(r#"Bearer resource_metadata="{url}""#),
+            }),
+            Self::Bare => Some("Bearer".to_owned()),
+            Self::Absent => None,
+        }
+    }
+}
+
+struct OAuthRule {
+    prefix: String,
+    revoked: Vec<String>,
+    reject_all: bool,
+    insufficient_scope: bool,
+    open_probe: bool,
+    challenge: ChallengeStyle,
+}
+
+impl OAuthRule {
+    fn accepts(&self, token: &str) -> bool {
+        !self.reject_all
+            && token.starts_with(&self.prefix)
+            && !self.revoked.iter().any(|t| t == token)
+    }
+}
+
+/// The longest a held gate or an arrival wait lasts. Past it the fixture FAILS CLOSED: a gate
+/// drops the connection (the held request is never answered) and a wait panics, so a test can
+/// never turn green because a gate was released for it.
+const FIXTURE_DEADLINE: Duration = Duration::from_secs(30);
+
+/// A canned HTTP answer of [`OAuthFixture`].
+#[derive(Debug, Clone)]
+pub struct HttpAnswer {
+    status: &'static str,
+    headers: Vec<(String, String)>,
+    body: String,
+}
+
+impl HttpAnswer {
+    pub fn new(status: &'static str, body: &str) -> Self {
+        Self {
+            status,
+            headers: Vec::new(),
+            body: body.to_owned(),
+        }
+    }
+
+    /// A 302 to `location`.
+    pub fn redirect(location: &str) -> Self {
+        Self::new("302 Found", "").with_header("Location", location)
+    }
+
+    pub fn with_header(mut self, name: &str, value: &str) -> Self {
+        self.headers.push((name.to_owned(), value.to_owned()));
+        self
+    }
+}
+
+fn write_answer(stream: &mut std::net::TcpStream, answer: &HttpAnswer) {
+    let extra: String = answer
+        .headers
+        .iter()
+        .map(|(name, value)| format!("{name}: {value}\r\n"))
+        .collect();
+    let response = format!(
+        "HTTP/1.1 {}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n{extra}\r\n{}",
+        answer.status,
+        answer.body.len(),
+        answer.body
+    );
+    let _ = std::io::Write::write_all(stream, response.as_bytes());
+}
+
+/// A gate a request waits at until the test opens it; closing the fixture releases nobody
+/// into an answer (they are dropped).
+struct Gate {
+    held: Mutex<bool>,
+    closed: AtomicBool,
+    opened: std::sync::Condvar,
+}
+
+impl Gate {
+    /// True when the request may be answered: the gate is open and the fixture is alive.
+    fn pass(&self) -> bool {
+        let deadline = std::time::Instant::now() + FIXTURE_DEADLINE;
+        let mut held = self.held.lock().unwrap();
+        while *held && !self.closed.load(Ordering::SeqCst) {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            held = self.opened.wait_timeout(held, left).unwrap().0;
+        }
+        !self.closed.load(Ordering::SeqCst)
+    }
+}
+
+/// What the token endpoint of an [`OAuthFixture`] answers.
+#[derive(Debug, Clone)]
+pub enum TokenMode {
+    /// 200 with a fresh token `<prefix><n>`, `token_type` `Bearer` and `expires_in`.
+    Issue { expires_in: Option<u64> },
+    /// Anything else, verbatim.
+    Answer(HttpAnswer),
+}
+
+struct AuthState {
+    token_path: String,
+    documents: Vec<(String, HttpAnswer)>,
+    mode: TokenMode,
+    issued: usize,
+    prefix: String,
+    requests: Vec<McpRequestCapture>,
+    token_arrivals: usize,
+}
+
+/// Story 23-1 — a fixture authorization server: RFC 8414 metadata, a token endpoint with a
+/// gate and failure switches, and the capture of every request in arrival order. Plain
+/// `http://127.0.0.1:P` (no test root store, D-23-0b-05 a). One thread per connection, so
+/// a held token request blocks nothing else.
+pub struct OAuthFixture {
+    base: String,
+    issuer: String,
+    state: Arc<Mutex<AuthState>>,
+    arrivals: Arc<std::sync::Condvar>,
+    gate: Arc<Gate>,
+    shutdown: Arc<AtomicBool>,
+    accept: Option<std::thread::JoinHandle<()>>,
+    workers: Arc<Mutex<Vec<std::thread::JoinHandle<()>>>>,
+}
+
+impl OAuthFixture {
+    /// Issuer `http://127.0.0.1:P`; tokens are `<token_prefix>1`, `<token_prefix>2`, …
+    pub fn start(token_prefix: &str) -> Self {
+        Self::start_at(token_prefix, "")
+    }
+
+    /// Issuer `http://127.0.0.1:P<issuer_path>` (metadata at the path-inserted RFC 8414 URI).
+    pub fn start_at(token_prefix: &str, issuer_path: &str) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("OAuthFixture: bind");
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        listener
+            .set_nonblocking(true)
+            .expect("OAuthFixture: set_nonblocking");
+        let issuer = format!("{base}{issuer_path}");
+        let state = Arc::new(Mutex::new(AuthState {
+            token_path: "/token".to_owned(),
+            documents: Vec::new(),
+            mode: TokenMode::Issue { expires_in: None },
+            issued: 0,
+            prefix: token_prefix.to_owned(),
+            requests: Vec::new(),
+            token_arrivals: 0,
+        }));
+        let fixture_documents = [(
+            format!("/.well-known/oauth-authorization-server{issuer_path}"),
+            HttpAnswer::new(
+                "200 OK",
+                &serde_json::json!({
+                    "issuer": issuer,
+                    "token_endpoint": format!("{base}/token"),
+                    "token_endpoint_auth_methods_supported": ["client_secret_basic"],
+                })
+                .to_string(),
+            ),
+        )];
+        state.lock().unwrap().documents.extend(fixture_documents);
+        let arrivals = Arc::new(std::sync::Condvar::new());
+        let gate = Arc::new(Gate {
+            held: Mutex::new(false),
+            closed: AtomicBool::new(false),
+            opened: std::sync::Condvar::new(),
+        });
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let workers = Arc::new(Mutex::new(Vec::new()));
+        let accept = {
+            let (state, arrivals, gate) =
+                (Arc::clone(&state), Arc::clone(&arrivals), Arc::clone(&gate));
+            let (shutdown, workers) = (Arc::clone(&shutdown), Arc::clone(&workers));
+            std::thread::spawn(move || {
+                while let Some(mut stream) = accept_until(&listener, &shutdown) {
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+                    let (state, arrivals, gate) =
+                        (Arc::clone(&state), Arc::clone(&arrivals), Arc::clone(&gate));
+                    let worker = std::thread::spawn(move || {
+                        let Some(request) = read_http_request(&mut stream) else {
+                            return;
+                        };
+                        if let Some(answer) = auth_answer(&state, &arrivals, &gate, request) {
+                            write_answer(&mut stream, &answer);
+                        }
+                    });
+                    workers.lock().unwrap().push(worker);
+                }
+            })
+        };
+        Self {
+            base,
+            issuer,
+            state,
+            arrivals,
+            gate,
+            shutdown,
+            accept: Some(accept),
+            workers,
+        }
+    }
+
+    /// The pinned issuer: `http://127.0.0.1:P[<path>]`.
+    pub fn issuer(&self) -> &str {
+        &self.issuer
+    }
+
+    /// `http://127.0.0.1:P` (no path).
+    pub fn base(&self) -> &str {
+        &self.base
+    }
+
+    /// The token endpoint the default metadata names.
+    pub fn token_endpoint(&self) -> String {
+        format!("{}/token", self.base)
+    }
+
+    /// Serve `answer` for `GET path`, replacing what is there.
+    pub fn set_document(&self, path: &str, answer: HttpAnswer) {
+        let mut state = self.state.lock().unwrap();
+        state.documents.retain(|(known, _)| known != path);
+        state.documents.push((path.to_owned(), answer));
+    }
+
+    /// Stop serving `GET path` (it answers 404).
+    pub fn remove_document(&self, path: &str) {
+        self.state
+            .lock()
+            .unwrap()
+            .documents
+            .retain(|(known, _)| known != path);
+    }
+
+    pub fn set_token_mode(&self, mode: TokenMode) {
+        self.state.lock().unwrap().mode = mode;
+    }
+
+    /// Hold every token request at the gate (counted on arrival) until [`Self::release_token_endpoint`].
+    pub fn hold_token_endpoint(&self) {
+        *self.gate.held.lock().unwrap() = true;
+    }
+
+    pub fn release_token_endpoint(&self) {
+        *self.gate.held.lock().unwrap() = false;
+        self.gate.opened.notify_all();
+    }
+
+    /// Block until `count` token requests have ARRIVED (answered or held). Panics past the
+    /// fixture deadline: a missing arrival is a failed test, never a skipped assertion.
+    pub fn wait_token_requests(&self, count: usize) {
+        let deadline = std::time::Instant::now() + FIXTURE_DEADLINE;
+        let mut state = self.state.lock().unwrap();
+        while state.token_arrivals < count {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            assert!(
+                !left.is_zero(),
+                "OAuthFixture: {count} token requests never arrived (saw {})",
+                state.token_arrivals
+            );
+            state = self.arrivals.wait_timeout(state, left).unwrap().0;
+        }
+    }
+
+    /// Every request served so far, in arrival order (a held one counts from its arrival).
+    pub fn requests(&self) -> Vec<McpRequestCapture> {
+        self.state.lock().unwrap().requests.clone()
+    }
+
+    /// The token-endpoint requests (`POST /token`) in arrival order.
+    pub fn token_requests(&self) -> Vec<McpRequestCapture> {
+        self.requests()
+            .into_iter()
+            .filter(|request| request.method == "POST" && request.path == "/token")
+            .collect()
+    }
+}
+
+/// One request of the fixture authorization server. `None` = fail closed: no answer.
+fn auth_answer(
+    state: &Mutex<AuthState>,
+    arrivals: &std::sync::Condvar,
+    gate: &Gate,
+    request: McpRequestCapture,
+) -> Option<HttpAnswer> {
+    let is_token = {
+        let mut state = state.lock().unwrap();
+        let is_token = request.method == "POST" && request.path == state.token_path;
+        state.requests.push(request.clone());
+        if is_token {
+            state.token_arrivals += 1;
+            arrivals.notify_all();
+        }
+        is_token
+    };
+    if !is_token {
+        let state = state.lock().unwrap();
+        return Some(
+            state
+                .documents
+                .iter()
+                .find(|(path, _)| *path == request.path && request.method == "GET")
+                .map(|(_, answer)| answer.clone())
+                .unwrap_or_else(|| HttpAnswer::new("404 Not Found", "")),
+        );
+    }
+    if !gate.pass() {
+        return None;
+    }
+    let mut state = state.lock().unwrap();
+    Some(match state.mode.clone() {
+        TokenMode::Answer(answer) => answer,
+        TokenMode::Issue { expires_in } => {
+            state.issued += 1;
+            let mut body = serde_json::json!({
+                "access_token": format!("{}{}", state.prefix, state.issued),
+                "token_type": "Bearer",
+            });
+            if let Some(seconds) = expires_in {
+                body["expires_in"] = seconds.into();
+            }
+            HttpAnswer::new("200 OK", &body.to_string())
+        }
+    })
+}
+
+impl Drop for OAuthFixture {
+    fn drop(&mut self) {
+        self.shutdown.store(true, Ordering::SeqCst);
+        self.gate.closed.store(true, Ordering::SeqCst);
+        self.gate.opened.notify_all();
+        if let Some(accept) = self.accept.take() {
+            let _ = accept.join();
+        }
+        let workers = std::mem::take(&mut *self.workers.lock().unwrap());
+        for worker in workers {
+            let _ = worker.join();
         }
     }
 }

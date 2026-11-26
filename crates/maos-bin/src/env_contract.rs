@@ -193,6 +193,169 @@ pub const MAOS_ENV_REGISTRY: &[EnvVar] = &[
         purpose: "Researcher MCP citation-graph server URI",
         stability: EnvStability::UserFacing,
     },
+    // Story 23-1 (D-23-1-10 B) — MCP OAuth client-credentials, four names per server. The
+    // issuer's presence switches OAuth on; the secret is read only through the `SecretStore`
+    // (`SecretKey::McpClientSecret`); the scope comes from the challenge or the PRM.
+    EnvVar {
+        name: "MAOS_MCP_CALENDAR_OAUTH_ISSUER",
+        purpose: "OAuth issuer pinned for the MCP calendar server; its presence switches OAuth (client-credentials) on for that server",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_MCP_CALENDAR_OAUTH_CLIENT_ID",
+        purpose: "OAuth client id registered for the MCP calendar server (with its _OAUTH_ISSUER)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_MCP_CALENDAR_OAUTH_CLIENT_SECRET",
+        purpose: "OAuth client secret for the MCP calendar server (secret store; env backend/fallback)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_MCP_CALENDAR_OAUTH_ALLOW_PRIVATE",
+        purpose: "true/1 lets the MCP calendar server OAuth endpoints resolve to private or loopback addresses (default: refused)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_MCP_SLACK_OAUTH_ISSUER",
+        purpose: "OAuth issuer pinned for the MCP Slack server; its presence switches OAuth (client-credentials) on for that server",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_MCP_SLACK_OAUTH_CLIENT_ID",
+        purpose: "OAuth client id registered for the MCP Slack server (with its _OAUTH_ISSUER)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_MCP_SLACK_OAUTH_CLIENT_SECRET",
+        purpose: "OAuth client secret for the MCP Slack server (secret store; env backend/fallback)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_MCP_SLACK_OAUTH_ALLOW_PRIVATE",
+        purpose: "true/1 lets the MCP Slack server OAuth endpoints resolve to private or loopback addresses (default: refused)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_MCP_LINEAR_OAUTH_ISSUER",
+        purpose: "OAuth issuer pinned for the MCP Linear server; its presence switches OAuth (client-credentials) on for that server",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_MCP_LINEAR_OAUTH_CLIENT_ID",
+        purpose: "OAuth client id registered for the MCP Linear server (with its _OAUTH_ISSUER)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_MCP_LINEAR_OAUTH_CLIENT_SECRET",
+        purpose: "OAuth client secret for the MCP Linear server (secret store; env backend/fallback)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_MCP_LINEAR_OAUTH_ALLOW_PRIVATE",
+        purpose: "true/1 lets the MCP Linear server OAuth endpoints resolve to private or loopback addresses (default: refused)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_MCP_FIGMA_OAUTH_ISSUER",
+        purpose: "OAuth issuer pinned for the MCP Figma server; its presence switches OAuth (client-credentials) on for that server",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_MCP_FIGMA_OAUTH_CLIENT_ID",
+        purpose: "OAuth client id registered for the MCP Figma server (with its _OAUTH_ISSUER)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_MCP_FIGMA_OAUTH_CLIENT_SECRET",
+        purpose: "OAuth client secret for the MCP Figma server (secret store; env backend/fallback)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_MCP_FIGMA_OAUTH_ALLOW_PRIVATE",
+        purpose: "true/1 lets the MCP Figma server OAuth endpoints resolve to private or loopback addresses (default: refused)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_MCP_WEB_OAUTH_ISSUER",
+        purpose: "OAuth issuer pinned for the MCP web-search server; its presence switches OAuth (client-credentials) on for that server",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_MCP_WEB_OAUTH_CLIENT_ID",
+        purpose: "OAuth client id registered for the MCP web-search server (with its _OAUTH_ISSUER)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_MCP_WEB_OAUTH_CLIENT_SECRET",
+        purpose: "OAuth client secret for the MCP web-search server (secret store; env backend/fallback)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_MCP_WEB_OAUTH_ALLOW_PRIVATE",
+        purpose: "true/1 lets the MCP web-search server OAuth endpoints resolve to private or loopback addresses (default: refused)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_MCP_ARXIV_OAUTH_ISSUER",
+        purpose: "OAuth issuer pinned for the MCP arXiv server; its presence switches OAuth (client-credentials) on for that server",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_MCP_ARXIV_OAUTH_CLIENT_ID",
+        purpose: "OAuth client id registered for the MCP arXiv server (with its _OAUTH_ISSUER)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_MCP_ARXIV_OAUTH_CLIENT_SECRET",
+        purpose: "OAuth client secret for the MCP arXiv server (secret store; env backend/fallback)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_MCP_ARXIV_OAUTH_ALLOW_PRIVATE",
+        purpose: "true/1 lets the MCP arXiv server OAuth endpoints resolve to private or loopback addresses (default: refused)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_MCP_GITHUB_OAUTH_ISSUER",
+        purpose: "OAuth issuer pinned for the MCP GitHub server; its presence switches OAuth (client-credentials) on for that server",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_MCP_GITHUB_OAUTH_CLIENT_ID",
+        purpose: "OAuth client id registered for the MCP GitHub server (with its _OAUTH_ISSUER)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_MCP_GITHUB_OAUTH_CLIENT_SECRET",
+        purpose: "OAuth client secret for the MCP GitHub server (secret store; env backend/fallback)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_MCP_GITHUB_OAUTH_ALLOW_PRIVATE",
+        purpose: "true/1 lets the MCP GitHub server OAuth endpoints resolve to private or loopback addresses (default: refused)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_MCP_CITATION_GRAPH_OAUTH_ISSUER",
+        purpose: "OAuth issuer pinned for the MCP citation-graph server; its presence switches OAuth (client-credentials) on for that server",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_MCP_CITATION_GRAPH_OAUTH_CLIENT_ID",
+        purpose: "OAuth client id registered for the MCP citation-graph server (with its _OAUTH_ISSUER)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_MCP_CITATION_GRAPH_OAUTH_CLIENT_SECRET",
+        purpose: "OAuth client secret for the MCP citation-graph server (secret store; env backend/fallback)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_MCP_CITATION_GRAPH_OAUTH_ALLOW_PRIVATE",
+        purpose: "true/1 lets the MCP citation-graph server OAuth endpoints resolve to private or loopback addresses (default: refused)",
+        stability: EnvStability::UserFacing,
+    },
     EnvVar {
         name: "MAOS_TEST_ONLY_STRIP_SCALAR_PORT",
         purpose: "Test-only: strip EpistemicScalarPort to prove boot-loud (never in production)",

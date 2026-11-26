@@ -933,7 +933,7 @@ fn composition_root_does_not_seed_manifest_scopes() {
     // Story 20-9 — 39 → 40: `spawned_lifecycle.rs` joins it.
     // Story 20-9 (round 4) — 40 → 41: `invocation.rs` joins it.
     // Ring the doorbell, do not widen the wall.
-    const SCANNED_SOURCE_FILES: [(&str, &str); 52] = [
+    const SCANNED_SOURCE_FILES: [(&str, &str); 53] = [
         ("main.rs", include_str!("../src/main.rs")),
         ("workflow.rs", include_str!("../src/workflow.rs")),
         ("invocation.rs", include_str!("../src/invocation.rs")),
@@ -1133,6 +1133,8 @@ fn composition_root_does_not_seed_manifest_scopes() {
             "bounded_resolver.rs",
             include_str!("../src/bounded_resolver.rs"),
         ),
+        // Story 23-1 — the MCP OAuth wiring; it never seeds the manifest-derived policy table.
+        ("mcp_oauth.rs", include_str!("../src/mcp_oauth.rs")),
         // Story 23-2 — the governed digest-read decorator. It runs the governance chain around
         // the cohort state; it never seeds the manifest-derived policy table.
         (

@@ -27,7 +27,10 @@ tokio = { version = "1", features = ["macros", "rt", "time", "test-util"] }
 maos-audit = { path = "../maos-audit" }
 maos-domain = { path = "../maos-domain" }
 maos-kernel-core = { path = "../maos-kernel-core" }
-maos-mcp = { path = "../maos-mcp" }
+# Story 23-1 — the OAuth tests drive the real `oauth` client (feature) over `TimedHttp` (`http-kms`).
+maos-mcp = { path = "../maos-mcp", features = ["oauth"] }
 # Story 18-8 AC2.4 — the conformance tests take the bearer from an `EnvSecretStore`.
-maos-secrets = { path = "../maos-secrets", default-features = false }
+maos-secrets = { path = "../maos-secrets", default-features = false, features = ["http-kms"] }
 rusqlite = "0.31"
+# Story 23-1 — the tests decode the `Authorization: Basic` the client sent.
+base64 = "0.22"

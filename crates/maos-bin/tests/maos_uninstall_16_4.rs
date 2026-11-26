@@ -266,9 +266,12 @@ fn purge_dry_run_is_inert_then_removes_only_maos_owned_state() {
     let dry_stdout = String::from_utf8_lossy(&dry_run.stdout);
     assert!(dry_stdout.contains("would remove credential: Anthropic API credential"));
     assert!(dry_stdout.contains("would remove credential: OpenAI API credential"));
-    // Story 18-8 AC2 — the eight MCP bearers are MAOS-owned entries too.
+    // Story 18-8 AC2 / 23-1 AC3 — the eight MCP bearers and the eight MCP OAuth
+    // client secrets are MAOS-owned entries too.
     for key in maos_domain::ports::SecretKey::ALL {
-        if let maos_domain::ports::SecretKey::McpBearer(_) = key {
+        if let maos_domain::ports::SecretKey::McpBearer(_)
+        | maos_domain::ports::SecretKey::McpClientSecret(_) = key
+        {
             assert!(
                 dry_stdout.contains(&format!("would remove credential: {}", key.as_str())),
                 "dry run must name the {} bearer",

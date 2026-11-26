@@ -12,6 +12,12 @@ maos-domain = { path = "../maos-domain" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0"
+# Story 23-1 (D-23-1-15 A) — the OAuth client-credentials client. All three are already in the
+# release graph (url via maos-domain, base64 via maos-secrets/maos-sso, zeroize via ring's
+# neighbours): zero new crates. Enabled only by maos-bin's `online-adapters`.
+url = { version = "2.5", optional = true }
+base64 = { version = "0.22", optional = true }
+zeroize = { version = "1.8", optional = true }
 
 [dev-dependencies]
 serde_json = "1.0"
@@ -19,6 +25,8 @@ serde_json = "1.0"
 [features]
 default = []
 fixture_replay = []
+# Story 23-1 — MCP authorization 2026-07-28, client-credentials extension (see `oauth`).
+oauth = ["dep:url", "dep:base64", "dep:zeroize"]
 
 # The integration test consumes `maos_mcp::fixture_replay`, which is gated
 # behind `#[cfg(any(test, feature = "fixture_replay"))]`. `cfg(test)` does NOT

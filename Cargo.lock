@@ -3002,6 +3002,7 @@ dependencies = [
 name = "maos-journey-test"
 version = "1.0.0"
 dependencies = [
+ "base64",
  "butler",
  "maos-audit",
  "maos-bin",
@@ -3107,10 +3108,13 @@ dependencies = [
 name = "maos-mcp"
 version = "1.0.0"
 dependencies = [
+ "base64",
  "maos-domain",
  "serde",
  "serde_json",
  "thiserror 2.0.18",
+ "url",
+ "zeroize",
 ]
 
 [[package]]

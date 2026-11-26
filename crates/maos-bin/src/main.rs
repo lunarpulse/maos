@@ -1265,6 +1265,8 @@ impl LiveButlerMcpPort {
             }
             _ => butler::ButlerMcpError::TokenIssuanceFailed,
         })?;
+        // Story 23-1 (D-23-1-08): Butler's `on_idle` already runs on the blocking pool and polls
+        // this future once (`block_on_sync`), so the synchronous call stays inline here.
         let response = self
             .mcp_client
             .call(&token, server, tool, args)
@@ -1337,11 +1339,26 @@ fn live_mcp_client(
             return Ok(None);
         }
     };
-    let transport = maos_mcp::transport::streamable_http::StreamableHttpTransport::new(
-        Arc::clone(io),
-        uri,
-        bearer,
-    );
+    // Story 23-1 — a server with `MAOS_MCP_<S>_OAUTH_*` set takes its token from its
+    // authorization server (D-23-1-09 A: a static bearer beside it refuses the server).
+    let transport =
+        match maos_bin::mcp_oauth::wire(io, secrets, server, &uri, bearer.is_some(), &|name| {
+            std::env::var(name).ok()
+        }) {
+            Ok(Some(transport)) => transport,
+            Ok(None) => maos_mcp::transport::streamable_http::StreamableHttpTransport::new(
+                Arc::clone(io),
+                uri,
+                bearer,
+            ),
+            Err(code) => {
+                eprintln!(
+                    "maos run: warning — the {name} MCP server is unconfigured for this run \
+                 ({code})"
+                );
+                return Ok(None);
+            }
+        };
     let entry = maos_mcp::McpServerEntry {
         name: name.into(),
         transport: McpTransportId::StreamableHttp,

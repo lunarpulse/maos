@@ -113,23 +113,33 @@ impl Default for Timeouts {
 /// is returned as a status and never followed; a bad header value is withheld
 /// from the error. Errors never carry the URL, a header or a body. `https`
 /// trusts the webpki root set only: there is no CA-bundle setting.
+///
+/// Story 23-1 (D-23-1-07 B): it declares [`IoSubsystemPort::never_follows_redirects`]
+/// and implements [`IoSubsystemPort::bind`], so `PolicedIo` can wrap it.
 #[derive(Debug, Clone)]
 pub struct TimedHttp {
     agent: ureq::Agent,
+    timeouts: Timeouts,
     probe_overall: Duration,
+}
+
+/// The one agent builder: `new` and `bind` share it, so the timeouts and
+/// `redirects(0)` cannot diverge between the unbound and the bound agent.
+fn agent_builder(timeouts: Timeouts) -> ureq::AgentBuilder {
+    ureq::AgentBuilder::new()
+        .redirects(0)
+        .timeout_connect(timeouts.connect)
+        .timeout_read(timeouts.io)
+        .timeout_write(timeouts.io)
+        .timeout(timeouts.overall)
 }
 
 impl TimedHttp {
     #[must_use]
     pub fn new(timeouts: Timeouts) -> Self {
         Self {
-            agent: ureq::AgentBuilder::new()
-                .redirects(0)
-                .timeout_connect(timeouts.connect)
-                .timeout_read(timeouts.io)
-                .timeout_write(timeouts.io)
-                .timeout(timeouts.overall)
-                .build(),
+            agent: agent_builder(timeouts).build(),
+            timeouts,
             probe_overall: timeouts.probe,
         }
     }
@@ -169,6 +179,34 @@ fn transport_error(error: &ureq::Transport) -> IoError {
 }
 
 impl IoSubsystemPort for TimedHttp {
+    fn never_follows_redirects(&self) -> bool {
+        true
+    }
+
+    /// Story 23-1: a fresh agent (no idle pool) whose resolver answers only the
+    /// vetted `host:port` with the vetted addresses (mirrors the kernel
+    /// adapter's `bind`); TLS keeps the URL host. ureq never resolves here, so
+    /// the DNS lookup cannot outlast the timeouts.
+    fn bind(
+        &self,
+        vetted: &maos_domain::outbound::VettedUrl,
+    ) -> Result<Box<dyn IoSubsystemPort>, IoError> {
+        let netloc = format!("{}:{}", vetted.host_str(), vetted.port());
+        let addresses = vetted.socket_addrs();
+        let agent = agent_builder(self.timeouts)
+            .max_idle_connections(0)
+            .resolver(move |asked: &str| match asked == netloc {
+                true => Ok(addresses.clone()),
+                false => Err(std::io::Error::other("outbound_unbound_refused")),
+            })
+            .build();
+        Ok(Box::new(Self {
+            agent,
+            timeouts: self.timeouts,
+            probe_overall: self.probe_overall,
+        }))
+    }
+
     fn http_get(&self, url: &str) -> Result<Vec<u8>, IoError> {
         let response = match self.agent.get(url).timeout(self.probe_overall).call() {
             Ok(response) => response,

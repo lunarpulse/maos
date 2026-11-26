@@ -383,8 +383,9 @@ fn sibling_team_logs(keep_log: bool, audit_path: &Path) -> Vec<PathBuf> {
 }
 
 /// Every MAOS-owned credential, from the closed `SecretKey::ALL` (Story 18-8
-/// AC2: the eight MCP bearers ride the same list; Story 23-8: the KMS bearer).
-fn known_secret_keys() -> [(maos_domain::ports::SecretKey, &'static str); 13] {
+/// AC2: the eight MCP bearers ride the same list; Story 23-8: the KMS bearer;
+/// Story 23-1: the eight MCP OAuth client secrets).
+fn known_secret_keys() -> [(maos_domain::ports::SecretKey, &'static str); 21] {
     maos_domain::ports::SecretKey::ALL.map(|key| {
         let label = match key {
             maos_domain::ports::SecretKey::AnthropicApiKey => "Anthropic API credential",
@@ -392,7 +393,8 @@ fn known_secret_keys() -> [(maos_domain::ports::SecretKey, &'static str); 13] {
             maos_domain::ports::SecretKey::GeminiApiKey => "Gemini API credential",
             maos_domain::ports::SecretKey::KimiApiKey => "Kimi API credential",
             maos_domain::ports::SecretKey::KmsBearer => "KMS bearer credential",
-            maos_domain::ports::SecretKey::McpBearer(_) => key.as_str(),
+            maos_domain::ports::SecretKey::McpBearer(_)
+            | maos_domain::ports::SecretKey::McpClientSecret(_) => key.as_str(),
         };
         (key, label)
     })
