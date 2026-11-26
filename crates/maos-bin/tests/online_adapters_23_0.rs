@@ -57,8 +57,8 @@ fn the_umbrella_is_in_default_and_enables_network() {
     // sink of maos-siem, and no other feature of this crate.
     assert_eq!(
         features[UMBRELLA],
-        ["network", "maos-secrets/http-kms", "maos-siem/tls-sink"],
-        "{UMBRELLA} enables network, the KMS adapter (23-8), the TLS SIEM sink (23-4) and nothing else"
+        ["network", "maos-secrets/http-kms", "maos-sso/discovery", "maos-siem/tls-sink"],
+        "{UMBRELLA} enables network, the KMS adapter (23-8), OIDC discovery (23-2), the TLS SIEM sink (23-4) and nothing else"
     );
     for kept in ["network", "wasm-host"] {
         assert!(

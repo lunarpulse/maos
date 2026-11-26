@@ -11,12 +11,13 @@
 //! [`project`] is crate-private, so external callers cannot bypass redaction —
 //! they go through [`export_from_tl`] or the [`SiemProjectionPort`] impl.
 //!
-//! The shipped sinks are a LOCALHOST-ONLY file appender ([`forward_to_file`], and the file
-//! [`export::BatchSink`] the daemon drives) and, behind the `tls-sink` feature, a TLS-only
-//! RFC 5425 syslog client (`tls_sink`, Story 23-4; ADR-051 amendment). Both are driven by
-//! [`export::run_tick`] over the durable [`cursor::CursorStore`]: rows are read in
-//! insertion-id order, a batch is acknowledged by its sink, and only then does the cursor
-//! move (at-least-once; `externalId` is the receiver's dedupe key).
+//! The shipped sinks are the LOCALHOST-ONLY file appender ([`forward_to_file`] and
+//! [`forward_to_file_with_port`], the pre-23-4 simple append the daemon still uses for
+//! `MAOS_SIEM_FILE`) and, behind the `tls-sink` feature, a TLS-only RFC 5425 syslog client
+//! (`tls_sink`, Story 23-4; ADR-051 amendment) driven by [`export::run_tick_live`] over the
+//! durable [`cursor::CursorStore`]: rows are read in insertion-id order, a batch is
+//! acknowledged by its sink, and only then does the cursor move (at-least-once;
+//! `externalId`, present on TLS frames only, is the receiver's dedupe key).
 
 pub mod cursor;
 pub mod export;
@@ -175,9 +176,17 @@ fn to_cef(entry: &AuditEntry) -> String {
     let payload = cef_escape(&entry.payload);
     let severity = derive_cef_severity(&entry.kind);
     format!(
-        "CEF:0|MAOS|maos-siem|0.1|{signature}|{name}|{severity}|rt={} sproc={} cs1Label=kind cs1={} msg={payload} externalId={}",
-        entry.timestamp_ns, entry.spirit_pid, signature, entry.frame_id_hex,
+        "CEF:0|MAOS|maos-siem|0.1|{signature}|{name}|{severity}|rt={} sproc={} cs1Label=kind cs1={} msg={payload}",
+        entry.timestamp_ns, entry.spirit_pid, signature,
     )
+}
+
+/// The syslog message of one TLS frame (Story 23-4): the file line of the same row, plus
+/// `externalId` (the row's `frame_id`) as the LAST CEF key: the receiver's dedupe key. The
+/// file sink never carries it.
+pub(crate) fn project_network_syslog(entry: &AuditEntry) -> String {
+    let cef = format!("{} externalId={}", to_cef(entry), entry.frame_id_hex);
+    to_rfc5424(entry, &cef)
 }
 
 fn to_rfc5424(entry: &AuditEntry, message: &str) -> String {
@@ -308,8 +317,9 @@ fn cef_escape(input: &str) -> String {
 /// Returns the number of records appended.
 ///
 /// On I/O error this returns [`SiemError::Io`] — it does NOT silently drop
-/// records. The daemon does not use this one-shot tail: it drives
-/// [`export::run_tick`] with the durable [`cursor::CursorStore`].
+/// records; buffering / backpressure is the caller's responsibility (wired in
+/// `maos-bin`). The network export of Story 23-4 is the TLS sink driven by
+/// [`export::run_tick_live`]; this file path is the pre-23-4 simple append.
 pub fn forward_to_file(
     db_path: &Path,
     filter: AuditFilter,
@@ -317,6 +327,34 @@ pub fn forward_to_file(
 ) -> Result<usize, SiemError> {
     let records = export_from_tl(db_path, filter)?;
     append_records_to_file(&records, sink_path)?;
+    Ok(records.len())
+}
+
+/// Forward a redacted Transparency Log tail through the injected projection
+/// port before appending it to the localhost sink.
+///
+/// This is the composition-root injection seam: tests and alternate
+/// enterprise adapters observe the actual projection call rather than a
+/// health probe while the default [`forward_to_file`] path remains unchanged.
+pub fn forward_to_file_with_port(
+    db_path: &Path,
+    filter: AuditFilter,
+    sink_path: &Path,
+    port: &dyn SiemProjectionPort,
+) -> Result<usize, SiemError> {
+    use std::io::Write;
+
+    let records = export_from_tl(db_path, filter)?;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(sink_path)?;
+    for record in &records {
+        let projected = port.project_redacted_entry(&record.ndjson)?;
+        file.write_all(projected.as_bytes())?;
+        file.write_all(b"\n")?;
+    }
+    file.flush()?;
     Ok(records.len())
 }
 
@@ -417,6 +455,30 @@ mod tests {
         );
     }
 
+    /// Story 23-4 scope cut: the FILE line is byte-for-byte the pre-23-4 format (no
+    /// `externalId`), and the TLS syslog message is that same line plus ` externalId=<frame
+    /// id>` as the last key.
+    #[test]
+    fn file_line_is_the_pre_story_format_and_only_the_tls_frame_adds_external_id() {
+        let entry = sample_entry("task.assign", 42, 1_000_000_000, r#"{"v":1}"#);
+        let record = project_one(&entry).expect("projection succeeds");
+        let hostname = siem_hostname();
+        // The literal pre-23-4 line, spelled out independently of `to_cef`/`to_rfc5424`.
+        let pre_story = format!(
+            "<134>1 1970-01-01T00:00:01.000000000Z {hostname} maos-siem 42 ID1000000000 - \
+             CEF:0|MAOS|maos-siem|0.1|task.assign|intent-42|1|rt=1000000000 sproc=42 \
+             cs1Label=kind cs1=task.assign msg={}",
+            cef_escape(r#"{"v":1}"#)
+        );
+        assert_eq!(record.rfc5424, pre_story, "the file line changed");
+        assert!(!record.rfc5424.contains("externalId"));
+        assert_eq!(
+            project_network_syslog(&entry),
+            format!("{pre_story} externalId={}", entry.frame_id_hex),
+            "the TLS frame is the file line plus the additive externalId"
+        );
+    }
+
     #[test]
     fn rfc5424_framing_wraps_each_record_for_syslog_transport() {
         let entries = sample_entries();
@@ -485,10 +547,6 @@ mod tests {
             .split("msg=")
             .nth(1)
             .expect("CEF must carry a msg= extension");
-        let msg = msg
-            .rsplit_once(" externalId=")
-            .expect("externalId is the LAST key of the line")
-            .0;
         assert!(
             !msg.contains(' '),
             "CEF msg= must not contain a raw unescaped space (space → \\s): {msg:?}"

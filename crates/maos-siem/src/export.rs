@@ -11,13 +11,11 @@
 //! cursor transition, however many ticks fail on the cursor file in between or crash between
 //! the journal write and the cursor write.
 
-use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use maos_audit::insertion::LogView;
-use maos_domain::ports::SiemProjectionPort;
 
 use crate::cursor::{Cursor, CursorStore, Loaded, ResetReason};
 
@@ -27,14 +25,13 @@ pub const MAX_BATCH_FRAMES: usize = 512;
 /// (RFC 5425 frames are whole log lines), so it goes alone: the one exception to the bound.
 pub const MAX_BATCH_BYTES: usize = 1 << 20;
 
-/// One row ready to leave the host: the same redacted projection the file sink writes.
+/// One row ready to leave the host over the network sink: the redacted projection as an
+/// RFC 5424 syslog message that additionally carries the receiver's dedupe key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Frame {
     pub insertion_id: i64,
     /// Hex `frame_id`: the receiver's dedupe key (CEF `externalId`).
     pub frame_id_hex: String,
-    /// The redacted audit entry as JSON (what [`SiemProjectionPort`] projects).
-    pub ndjson: String,
     /// The RFC 5424 syslog message.
     pub syslog: String,
 }
@@ -60,7 +57,7 @@ impl std::fmt::Display for SinkFailure {
 
 /// Somewhere a batch of frames goes.
 pub trait BatchSink {
-    /// What identifies the sink in the cursor (`tls://host:port`, `file:<path>`).
+    /// What identifies the sink in the cursor (`tls://host:port`).
     fn identity(&self) -> String;
     /// Deliver `frames` and return only once the sink acknowledged all of them.
     ///
@@ -69,352 +66,6 @@ pub trait BatchSink {
     fn deliver(&mut self, frames: &[Frame]) -> Result<(), SinkFailure>;
     /// Hand the sink the shutdown flag, so a wait inside `deliver` can end promptly.
     fn set_cancel(&mut self, _cancel: Arc<AtomicBool>) {}
-}
-
-/// The localhost file sink. It only ever APPENDS (`O_APPEND`, no truncate, no read, never a
-/// byte it did not write), so a service with write permission alone can use it, and a batch
-/// is acknowledged only when the whole batch was written and fsynced.
-///
-/// To keep records line-aligned, the FIRST append after process start and the FIRST append
-/// after ANY failed append, and the first append to a file that replaced the one written
-/// before, begin with a single `\n`: that terminates whatever fragment a crash or a short
-/// write left, so a retried record is never glued to it. A blank line may therefore appear
-/// in the file: downstream shippers MUST ignore blank lines (RELEASE-HOLDS 23-4.j).
-///
-/// Creation is decided atomically at open (`O_EXCL` first, then plain append): a file this
-/// sink created owes a parent-directory sync, retried until it succeeds, before the batch is
-/// acknowledged. The sink keeps the identity (device, inode) of the file it wrote last, so a
-/// path that now names another file (logrotate, a replacement) is treated as a new
-/// creation or replacement. A pre-existing file owes no directory sync, and a replacement
-/// is synced with `EACCES` on opening the directory tolerated (documented limit).
-///
-/// The sink is long-lived (the runtime keeps one) so what it learned survives the tick.
-pub struct FileSink {
-    path: PathBuf,
-    port: Arc<dyn SiemProjectionPort>,
-    /// The next append begins with `\n`.
-    lead_newline: bool,
-    /// The file the previous append went to.
-    last_file: Option<FileId>,
-    /// A directory entry whose parent sync is owed: (file, created by this sink, the entry's
-    /// own path: its parent is the directory to sync).
-    owed_dir_sync: Option<(FileId, bool, PathBuf)>,
-    /// The parent directory was synced since this process started.
-    session_synced: bool,
-    dir_sync: DirSync,
-    writer: Writer,
-}
-
-/// Syncs the directory holding a path (injectable so a failure can be simulated).
-pub type DirSync = Arc<dyn Fn(&Path) -> std::io::Result<()> + Send + Sync>;
-
-/// Writes the bytes to the open append handle and syncs its data (injectable: a short write).
-pub type Writer = Arc<dyn Fn(&mut std::fs::File, &[u8]) -> std::io::Result<()> + Send + Sync>;
-
-impl FileSink {
-    #[must_use]
-    pub fn new(path: PathBuf, port: Arc<dyn SiemProjectionPort>) -> Self {
-        Self {
-            path,
-            port,
-            lead_newline: true,
-            last_file: None,
-            owed_dir_sync: None,
-            session_synced: false,
-            dir_sync: Arc::new(sync_parent),
-            writer: Arc::new(write_and_sync),
-        }
-    }
-
-    /// Replace the directory sync (tests inject a failing one).
-    #[must_use]
-    pub fn with_dir_sync(mut self, dir_sync: DirSync) -> Self {
-        self.dir_sync = dir_sync;
-        self
-    }
-
-    /// Replace the write (tests inject a short write).
-    #[must_use]
-    pub fn with_writer(mut self, writer: Writer) -> Self {
-        self.writer = writer;
-        self
-    }
-}
-
-fn write_and_sync(file: &mut std::fs::File, bytes: &[u8]) -> std::io::Result<()> {
-    file.write_all(bytes)?;
-    file.sync_data()
-}
-
-/// The most symlink levels followed between the configured path and the file.
-pub const MAX_LINK_DEPTH: usize = 16;
-
-/// Why a sink path could not be opened.
-#[derive(Debug)]
-pub enum OpenError {
-    /// More than [`MAX_LINK_DEPTH`] levels of symlinks (a loop).
-    Loop,
-    Io(std::io::Error),
-}
-
-/// Follow EVERY symlink level of `path` to the entry that would actually be opened (which may
-/// not exist yet: a dangling chain resolves to its last, missing, target). The directory that
-/// CONTAINS that entry is the one whose durability matters.
-///
-/// # Errors
-/// [`OpenError::Loop`] past [`MAX_LINK_DEPTH`] levels; [`OpenError::Io`] for anything else.
-pub fn resolve_entry(path: &Path) -> Result<PathBuf, OpenError> {
-    let mut current = path.to_path_buf();
-    for _ in 0..=MAX_LINK_DEPTH {
-        match std::fs::symlink_metadata(&current) {
-            Ok(meta) if meta.file_type().is_symlink() => {
-                let link = std::fs::read_link(&current).map_err(OpenError::Io)?;
-                current = current
-                    .parent()
-                    .unwrap_or_else(|| Path::new("."))
-                    .join(link);
-            }
-            Ok(_) => return Ok(current),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(current),
-            Err(error) => return Err(OpenError::Io(error)),
-        }
-    }
-    Err(OpenError::Loop)
-}
-
-/// Open for append, creating atomically: `(file, created by this call, the RESOLVED entry
-/// whose directory must be synced)`. Every symlink level is followed on every call (so a rotator
-/// that repointed a link is noticed); the final target is created with `O_EXCL` when missing.
-fn open_append(path: &Path) -> Result<(std::fs::File, bool, PathBuf), OpenError> {
-    for _ in 0..3 {
-        let entry = resolve_entry(path)?;
-        match std::fs::OpenOptions::new()
-            .append(true)
-            .create_new(true)
-            .open(&entry)
-        {
-            Ok(file) => return Ok((file, true, entry)),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                match std::fs::OpenOptions::new().append(true).open(&entry) {
-                    Ok(file) => return Ok((file, false, entry)),
-                    // Moved away between the two opens: resolve and create on the next pass.
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(OpenError::Io(error)),
-                }
-            }
-            Err(error) => return Err(OpenError::Io(error)),
-        }
-    }
-    Err(OpenError::Io(std::io::Error::other(
-        "the sink file kept vanishing",
-    )))
-}
-
-/// `true` while `file` is still linked and `entry` still names it (device and inode).
-fn still_the_entry(file: &std::fs::File, entry: &Path, id: FileId) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let linked = file.metadata().is_ok_and(|meta| meta.nlink() > 0);
-        linked && std::fs::metadata(entry).is_ok_and(|meta| file_id(&meta) == id)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (file, entry, id);
-        true
-    }
-}
-
-/// `canonicalize`, tolerating a path whose tail does not exist yet (the deepest existing
-/// ancestor is canonicalised and the missing tail appended).
-fn canonical_lenient(path: &Path) -> Option<PathBuf> {
-    let mut tail = Vec::new();
-    let mut head = path.to_path_buf();
-    loop {
-        match std::fs::canonicalize(&head) {
-            Ok(mut resolved) => {
-                resolved.extend(tail.iter().rev());
-                return Some(resolved);
-            }
-            Err(_) => {
-                tail.push(head.file_name()?.to_owned());
-                head = head.parent()?.to_path_buf();
-                if head.as_os_str().is_empty() {
-                    head = PathBuf::from(".");
-                }
-            }
-        }
-    }
-}
-
-/// `true` when the file sink at `sink` ALIASES state it must never write: the cursor file, its
-/// `.tmp`, its `.corrupt-*` names, the audit database and its `-wal`/`-shm`, or anything under
-/// the segment directory. Links are resolved at every level, and a hard link to any of those
-/// files is caught by device and inode. (A path that cannot be resolved here is reported by the
-/// sink itself when it opens.)
-#[must_use]
-pub fn aliases_audit_state(sink: &Path, audit_db: &Path) -> bool {
-    let Ok(entry) = resolve_entry(sink) else {
-        return false;
-    };
-    let parent = |path: &Path| {
-        path.parent()
-            .filter(|dir| !dir.as_os_str().is_empty())
-            .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
-    };
-    let Ok(dir) = std::fs::canonicalize(parent(audit_db)) else {
-        return false;
-    };
-    let Some(entry_dir) = canonical_lenient(&parent(&entry)) else {
-        return false;
-    };
-    let Some(entry_name) = entry.file_name() else {
-        return false;
-    };
-    let entry_name_text = entry_name.to_string_lossy().into_owned();
-    let db_name = audit_db
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let protected = [
-        crate::cursor::CURSOR_FILE.to_owned(),
-        format!("{}.tmp", crate::cursor::CURSOR_FILE),
-        db_name.clone(),
-        format!("{db_name}-wal"),
-        format!("{db_name}-shm"),
-    ];
-    if entry_dir == dir
-        && (entry_name_text.starts_with(crate::cursor::CURSOR_FILE)
-            || protected.contains(&entry_name_text))
-    {
-        return true;
-    }
-    if entry_dir.starts_with(dir.join("segments")) {
-        return true;
-    }
-    #[cfg(unix)]
-    if let Ok(meta) = std::fs::metadata(entry_dir.join(entry_name)) {
-        let id = file_id(&meta);
-        return protected.iter().any(|name| {
-            std::fs::metadata(dir.join(name)).is_ok_and(|other| file_id(&other) == id)
-        });
-    }
-    false
-}
-
-fn sync_parent(path: &Path) -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        let dir = path.parent().filter(|dir| !dir.as_os_str().is_empty());
-        std::fs::File::open(dir.unwrap_or_else(|| Path::new(".")))?.sync_all()
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = path;
-        Ok(())
-    }
-}
-
-impl BatchSink for FileSink {
-    fn identity(&self) -> String {
-        format!("file:{}", self.path.display())
-    }
-
-    fn deliver(&mut self, frames: &[Frame]) -> Result<(), SinkFailure> {
-        let io = |_: std::io::Error| SinkFailure::new("siem_sink_file_io");
-        let mut out = Vec::new();
-        for frame in frames {
-            let line = self
-                .port
-                .project_redacted_entry(&frame.ndjson)
-                .map_err(|_| SinkFailure::new("siem_projection_failed"))?;
-            out.extend_from_slice(line.as_bytes());
-            out.push(b'\n');
-        }
-
-        let (mut file, created, entry) = match open_append(&self.path) {
-            Ok(opened) => opened,
-            Err(OpenError::Loop) => return Err(SinkFailure::new("siem_file_symlink_loop")),
-            Err(OpenError::Io(error)) => return Err(io(error)),
-        };
-        let meta = file.metadata().map_err(io)?;
-        let id = file_id(&meta);
-        let replaced = self.last_file.is_some_and(|last| last != id);
-        if created || replaced {
-            self.owed_dir_sync = Some((id, created, entry.clone()));
-        } else if self.owed_dir_sync.is_none() && !self.session_synced {
-            // ONE parent-directory sync per process start before the first cursor advance, for
-            // a file found existing too: a previous process may have died between creating
-            // the entry and syncing its directory.
-            self.owed_dir_sync = Some((id, false, entry.clone()));
-        }
-        if replaced {
-            self.lead_newline = true;
-        }
-        self.last_file = Some(id);
-
-        // A leading newline only where there is something to terminate.
-        let mut payload = Vec::with_capacity(out.len() + 1);
-        if self.lead_newline && meta.len() > 0 {
-            payload.push(b'\n');
-        }
-        payload.extend_from_slice(&out);
-        if let Err(error) = (self.writer)(&mut file, &payload) {
-            self.lead_newline = true; // a fragment may now end the file
-            return Err(io(error));
-        }
-        // A rotator that TRUNCATED the file under us (copytruncate, unsupported) leaves it
-        // shorter than what we knew plus what we wrote: the batch is in neither file, so it is
-        // not acknowledged. Only this detectable case is caught (fstat on the same fd).
-        let end = meta.len().saturating_add(payload.len() as u64);
-        if file.metadata().map_err(io)?.len() < end {
-            self.lead_newline = true;
-            return Err(SinkFailure::new("siem_file_truncated_during_append"));
-        }
-        // The file we appended to must still BE the file at the path, with at least one link:
-        // a rotator that renamed it away and a shipper that consumed and unlinked it while we
-        // were paused would otherwise take our bytes (the open handle keeps them readable by
-        // nobody). The batch is then not acknowledged; the next tick reopens the path and
-        // re-sends (at-least-once). The old file must stay until the sink has reopened.
-        if !still_the_entry(&file, &entry, id) {
-            self.lead_newline = true;
-            return Err(SinkFailure::new("siem_file_replaced_during_append"));
-        }
-        self.lead_newline = false;
-
-        // The cursor syncs the audit directory, not this one: a directory entry this sink
-        // created, a replacement, and the first use after a process start are durable only
-        // once the directory that CONTAINS the entry was synced.
-        if let Some((owed, ours, entry)) = self.owed_dir_sync.clone() {
-            if owed == id {
-                match (self.dir_sync)(&entry) {
-                    Ok(()) => {}
-                    Err(error) if !ours && error.kind() == std::io::ErrorKind::PermissionDenied => {
-                    }
-                    Err(error) => return Err(io(error)),
-                }
-            }
-            self.owed_dir_sync = None;
-            self.session_synced = true;
-        }
-        Ok(())
-    }
-}
-
-/// What names one file regardless of its path (device and inode where the platform has them).
-type FileId = (u64, u64);
-
-fn file_id(meta: &std::fs::Metadata) -> FileId {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        (meta.dev(), meta.ino())
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = meta;
-        (0, 0)
-    }
 }
 
 /// The operator wording of a backlog count: exact, a lower bound, or unknown (never 0).
@@ -450,8 +101,6 @@ pub enum ExportError {
     /// The cursor file could not be read (not a content problem: nothing is reset).
     #[error("siem_cursor_io: cursor file unreadable ({0:?})")]
     CursorRead(std::io::ErrorKind),
-    #[error("siem_projection_failed: {0}")]
-    Projection(String),
     /// The shutdown flag was raised.
     #[error("siem_export_cancelled")]
     Cancelled,
@@ -466,7 +115,6 @@ impl ExportError {
             Self::Sink { failure, .. } => failure.code,
             Self::Journal(_) => "siem_journal_failed",
             Self::Cursor(_) | Self::CursorRead(_) => "siem_cursor_io",
-            Self::Projection(_) => "siem_projection_failed",
             Self::Cancelled => "siem_export_cancelled",
         }
     }
@@ -756,17 +404,15 @@ fn drive(
         let mut frames = Vec::with_capacity(rows.len());
         let mut bytes = 0_usize;
         for row in rows {
-            let record = crate::project_one(&row.entry)
-                .map_err(|error| ExportError::Projection(error.to_string()))?;
-            if !frames.is_empty() && bytes + record.rfc5424.len() > MAX_BATCH_BYTES {
+            let syslog = crate::project_network_syslog(&row.entry);
+            if !frames.is_empty() && bytes + syslog.len() > MAX_BATCH_BYTES {
                 break;
             }
-            bytes += record.rfc5424.len();
+            bytes += syslog.len();
             frames.push(Frame {
                 insertion_id: row.insertion_id,
                 frame_id_hex: row.entry.frame_id_hex,
-                ndjson: record.ndjson,
-                syslog: record.rfc5424,
+                syslog,
             });
         }
         let Some(last) = frames.last() else {
