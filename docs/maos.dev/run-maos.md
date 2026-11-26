@@ -436,7 +436,9 @@ with the log and discloses the segment count and bytes).
 
 ### Send the audit log to a SIEM
 
-`MAOS_SIEM_FILE=<path>` appends the redacted log to a local file; `MAOS_SIEM_ENDPOINT=host:port` (default port
+`MAOS_SIEM_FILE=<path>` appends the redacted log to a local file (the plain append of earlier releases: a
+process-local watermark, so a restart appends the retained tail again, and no rotation or durability contract; a
+durable file sink is a later story); `MAOS_SIEM_ENDPOINT=host:port` (default port
 6514, IPv6 in brackets) streams it to a syslog-over-TLS collector (RFC 5425) in an `online-adapters` build. One
 sink per Host: both variables together refuse the boot (`siem_config_conflict`, exit 78). The collector is
 verified against `MAOS_SIEM_CA_FILE` only (required; no system roots). `MAOS_SIEM_CLIENT_CERT_FILE` plus
@@ -444,12 +446,17 @@ verified against `MAOS_SIEM_CA_FILE` only (required; no system roots). `MAOS_SIE
 removed by `maos purge`) add mutual TLS. A collector on a private or loopback address needs
 `MAOS_SIEM_ALLOW_PRIVATE=1`.
 
-Rows leave in insertion order, redacted, each with its frame id as the CEF `externalId`. MAOS keeps
+On the network sink rows leave in insertion order, redacted, each with its frame id as the CEF `externalId`
+(file lines do not carry it). MAOS keeps
 `siem-cursor.json` beside the audit database and moves it only after the collector answered the batch's TLS
 `close_notify`, so a restart or a collector outage of hours loses no row and re-sends at most the batch in
-flight: deduplicate on `externalId`. The audit write path never waits on the collector. If segment expiry
+flight: deduplicate on `externalId`. A TLS `close_notify` is not an application acknowledgement: a collector
+must read and process a batch before it closes, and one that closes without reading it, or whose close crosses
+ours, can lose the last batch. A single row whose frame exceeds 1 MiB is sent alone, whole. Every connect,
+handshake, write and close wait is bounded, and a collector, a stalled read or a rotation never makes an audit
+write wait. If segment expiry
 removes rows the SIEM had not received, MAOS journals one `siem.gap` row naming the ids. See runbook ENT-1 and
-`RELEASE-HOLDS.md` rows 23-4.a to 23-4.h for what the release does not claim.
+`RELEASE-HOLDS.md` rows 23-4.a to 23-4.l for what the release does not claim.
 
 ### Where data lives
 

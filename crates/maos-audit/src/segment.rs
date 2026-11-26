@@ -679,7 +679,7 @@ fn open_sources(db_path: &Path, strict: bool) -> Result<Vec<Connection>, crate::
 /// caller ends (`COMMIT`) as soon as its bounded read is done, plus the quiesced sealed
 /// segments (immutable). The last connection is the live file.
 pub fn open_log_sources_live(db_path: &Path) -> Result<Vec<Connection>, crate::AuditError> {
-    open_log_sources_live_with(db_path, &|| {})
+    open_log_sources_live_with(db_path, &|| {}, &|| {})
 }
 
 /// A normal (never `immutable=1`) read-only connection to a live file.
@@ -708,28 +708,10 @@ fn open_ro(path: &Path, immutable: bool) -> rusqlite::Result<Connection> {
 }
 
 fn registered_seqs(live: &Connection) -> Result<Vec<i64>, crate::AuditError> {
-    let registered: bool = live
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' \
-             AND name='transparency_log_segments')",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(crate::AuditError::Read)?;
-    if !registered {
-        return Ok(Vec::new());
-    }
-    let mut statement = live
-        .prepare(
-            "SELECT seq FROM transparency_log_segments WHERE expired_at_ns IS NULL ORDER BY seq",
-        )
-        .map_err(crate::AuditError::Read)?;
-    let seqs = statement
-        .query_map([], |row| row.get::<_, i64>(0))
-        .map_err(crate::AuditError::Read)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(crate::AuditError::Read)?;
-    Ok(seqs)
+    Ok(registered_segments(live)?
+        .into_iter()
+        .map(|(seq, _)| seq)
+        .collect())
 }
 
 fn open_segments(
@@ -772,41 +754,152 @@ fn open_sources_with(
 }
 
 /// How many times [`open_log_sources_live_with`] re-reads a registry that rotation changed
-/// under it before it gives up (the tick then fails and is retried later).
-const LIVE_OPEN_ATTEMPTS: usize = 5;
+/// under it before it gives up (the tick then fails with a typed error naming this bound and
+/// is retried by the next tick, which starts the count again: nothing blocks the writer).
+pub const LIVE_OPEN_ATTEMPTS: usize = 5;
 
-/// As [`open_log_sources_live`], with a `paused` callback that runs at the one point where the
-/// sealed segments are open and the live read transaction is NOT yet begun (a test seam: a
-/// deterministic place to prove that no WAL read mark is held while source I/O happens).
+/// What the registry says about one live (unexpired) segment: its sequence AND the digest of
+/// the manifest that seals the file's current content. A re-seal (a forget scrub) replaces the
+/// file and moves the digest while the sequence stays the same, so the sequence set alone
+/// cannot tell a pre-scrub view from a current one.
+type Registered = Vec<(i64, String)>;
+
+fn registered_segments(live: &Connection) -> Result<Registered, crate::AuditError> {
+    let registered: bool = live
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' \
+             AND name='transparency_log_segments')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(crate::AuditError::Read)?;
+    if !registered {
+        return Ok(Vec::new());
+    }
+    let mut statement = live
+        .prepare(
+            "SELECT seq, manifest_sha256 FROM transparency_log_segments \
+             WHERE expired_at_ns IS NULL ORDER BY seq",
+        )
+        .map_err(crate::AuditError::Read)?;
+    let segments = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(crate::AuditError::Read)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(crate::AuditError::Read)?;
+    Ok(segments)
+}
+
+/// Which file a segment path names right now. A re-seal swaps the file by rename, so the
+/// replacement is a different file (inode on Unix; length and modification time elsewhere).
+type FileIdentity = (u64, u64);
+
+fn file_identity(path: &Path) -> std::io::Result<FileIdentity> {
+    let metadata = std::fs::metadata(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Ok((metadata.dev(), metadata.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let modified = metadata
+            .modified()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| {
+                u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX)
+            });
+        Ok((metadata.len(), modified))
+    }
+}
+
+fn segment_identities(
+    db_path: &Path,
+    seqs: &[i64],
+) -> Result<Vec<FileIdentity>, crate::AuditError> {
+    let dir = db_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("segments");
+    seqs.iter()
+        .map(|seq| {
+            let path = dir.join(format!("{seq:010}.sqlite"));
+            file_identity(&path).map_err(|error| {
+                crate::AuditError::Row(format!(
+                    "sealed segment {seq} is unavailable at {}: {error}",
+                    path.display()
+                ))
+            })
+        })
+        .collect()
+}
+
+/// As [`open_log_sources_live`], with two callbacks that are test seams. `after_list` runs
+/// after the segment list is read and before any segment is touched; `after_open` runs where
+/// the sealed segments are open and the live read transaction is NOT yet begun.
+///
+/// The view is consistent only if, once the live read transaction has begun and the registry
+/// has been re-read as its first statement, (a) the registry (sequence AND manifest digest of
+/// every live segment) is exactly what it was when the segments were chosen and (b) every
+/// opened segment path still names the file that was opened. A completed re-seal changes the
+/// digest and replaces the file; a re-seal that has replaced the file but not yet moved the
+/// digest changes the file; either is refused here and the whole open is retried, so a view
+/// that predates a completed scrub is never read. (A scrub that completes AFTER the live
+/// transaction began is a later state of a consistent snapshot, like any later write.)
+///
+/// A segment that expired (its file unlinked) between the list read and the open is not a
+/// failure if the registry no longer lists it: the open is retried against the new registry.
+///
+/// # Errors
+/// An unreadable source, or a registry that kept changing for [`LIVE_OPEN_ATTEMPTS`] attempts.
 pub fn open_log_sources_live_with(
     db_path: &Path,
-    paused: &dyn Fn(),
+    after_list: &dyn Fn(),
+    after_open: &dyn Fn(),
 ) -> Result<Vec<Connection>, crate::AuditError> {
     for _ in 0..LIVE_OPEN_ATTEMPTS {
         // 1. The segment list from a short autocommit read (no transaction outlives it), and
         //    the segments opened: all the slow source I/O happens with NO read mark held, so a
         //    rotation checkpoint under the audit writer mutex never waits for it.
-        let seqs = {
+        let listed = {
             let probe = open_ro(db_path, false).map_err(crate::AuditError::Open)?;
-            registered_seqs(&probe)?
+            registered_segments(&probe)?
         };
-        let mut sources = open_segments(db_path, &seqs, true, true)?;
-        paused();
-        // 2. The read transaction, short: begun, the registry re-read as its first statement;
-        //    unchanged means the opened segments and the live rows are one consistent view.
+        after_list();
+        let seqs: Vec<i64> = listed.iter().map(|(seq, _)| *seq).collect();
+        let opened = segment_identities(db_path, &seqs)
+            .and_then(|identities| Ok((identities, open_segments(db_path, &seqs, true, true)?)));
+        let (identities, mut sources) = match opened {
+            Ok(opened) => opened,
+            Err(error) => {
+                // A segment may have expired (unlinked) since the list was read: only a
+                // registry that STILL lists the missing file is a refusal.
+                let probe = open_ro(db_path, false).map_err(crate::AuditError::Open)?;
+                if registered_segments(&probe)? == listed {
+                    return Err(error);
+                }
+                continue;
+            }
+        };
+        after_open();
+        // 2. The read transaction, short: begun, the registry re-read as its first statement.
         let live = open_ro(db_path, false).map_err(crate::AuditError::Open)?;
         live.execute_batch("BEGIN")
             .map_err(crate::AuditError::Read)?;
-        if registered_seqs(&live)? == seqs {
+        if registered_segments(&live)? == listed
+            && segment_identities(db_path, &seqs).is_ok_and(|now| now == identities)
+        {
             sources.push(live);
             return Ok(sources);
         }
-        // A rotation sealed more rows in between: drop everything (ending the transaction)
-        // and start over.
+        // A rotation, an expiry or a re-seal landed in between: drop everything (ending the
+        // transaction) and start over.
     }
-    Err(crate::AuditError::Row(
-        "the segment registry kept changing under the export read (retry later)".to_owned(),
-    ))
+    Err(crate::AuditError::Row(format!(
+        "the segment registry kept changing under the export read ({LIVE_OPEN_ATTEMPTS} attempts; retry later)"
+    )))
 }
 
 /// Count and bytes of the sealed segments a log directory holds (`maos purge --keep-log`).

@@ -484,15 +484,27 @@ fn reset(
         }),
     )
     .map_err(ExportError::Journal)?;
+    let code = reason.code();
     tick.notes.push(format!(
-        "{}: the SIEM cursor was moved aside; every retained row is re-sent",
-        reason.code()
+        "{code}: SIEM cursor reset journaled; moving the cursor aside"
     ));
     let now_ns = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_nanos());
-    store
-        .move_aside(u64::try_from(now_ns).unwrap_or(u64::MAX))
-        .map_err(ExportError::Cursor)?;
+    match store.move_aside(u64::try_from(now_ns).unwrap_or(u64::MAX)) {
+        Ok(()) => tick.notes.push(format!(
+            "{code}: the SIEM cursor was moved aside; every retained row is re-sent"
+        )),
+        Err(error) => {
+            tick.notes.push(if store.barrier_owed() {
+                format!(
+                    "{code}: the SIEM cursor was moved aside; its directory sync is still owed (retried before the next tick trusts anything)"
+                )
+            } else {
+                format!("{code}: moving the cursor aside FAILED (rename)")
+            });
+            return Err(ExportError::Cursor(error));
+        }
+    }
     Ok(())
 }

@@ -466,7 +466,7 @@ mod tests {
         // The literal pre-23-4 line, spelled out independently of `to_cef`/`to_rfc5424`.
         let pre_story = format!(
             "<134>1 1970-01-01T00:00:01.000000000Z {hostname} maos-siem 42 ID1000000000 - \
-             CEF:0|MAOS|maos-siem|0.1|task.assign|intent-42|1|rt=1000000000 sproc=42 \
+             CEF:0|MAOS|maos-siem|0.1|task.assign|intent-42|3|rt=1000000000 sproc=42 \
              cs1Label=kind cs1=task.assign msg={}",
             cef_escape(r#"{"v":1}"#)
         );

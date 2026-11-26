@@ -214,10 +214,12 @@ fn enforce_vetted_upgrade_precondition(
 /// Every `siem_configured()` posture runs exactly one of these: `default-server` spawns it
 /// from the serve path and the `cohort-a2a-daemon` — which returns from the dispatch long
 /// before that spawn is reached — spawns it from its own root, so neither runs SIEM-blind
-/// (the 13.5a dead-wire). It drives `EnterpriseRuntime::forward_audit_to_siem`: a snapshot of
-/// the live Transparency Log, read after the DURABLE cursor (a restart re-sends nothing and
-/// loses nothing) and handed to the one configured sink (`MAOS_SIEM_ENDPOINT` or
-/// `MAOS_SIEM_FILE`), the cursor moving only after the sink acknowledged a batch.
+/// (the 13.5a dead-wire). It drives `EnterpriseRuntime::forward_audit_to_siem`. With
+/// `MAOS_SIEM_ENDPOINT` the live Transparency Log is read after the DURABLE cursor (a
+/// restart re-sends nothing and loses nothing) and handed to the syslog-over-TLS sink, the
+/// cursor moving only after the sink acknowledged a batch. With `MAOS_SIEM_FILE` the
+/// pre-23-4 simple append runs with its process-local watermark (a restart re-sends the
+/// retained tail; durable file delivery is the later story `later-siem-file-sink-durability`).
 ///
 /// It wakes on its 60 s interval (the first tick is immediate: a backlog left by a restart
 /// or an outage goes out at boot) or when `wake` is notified (D-23-4-09 A: the daemon's
@@ -2340,13 +2342,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             std::process::exit(78);
         }
     };
-    if let Some(siem) = &configured_siem {
-        // R6-2: before the first append, a file sink may not alias the cursor or the audit state.
-        if let Err(refusal) = siem.refuse_file_aliases(&audit_db_path) {
-            eprintln!("maos: {refusal}");
-            std::process::exit(78);
-        }
-    }
     if let Some(siem) = &configured_siem {
         eprintln!("maos: SIEM sink selected: {}", siem.kind_name());
     }
@@ -17863,6 +17858,12 @@ mod story_13_5a_enterprise_daemon_seam {
                     Ok(Event::Unacked { .. }) => {
                         return Err("a delivery went unacknowledged after the release".to_string());
                     }
+                    Ok(Event::Aborted) => {
+                        return Err("the collector was torn down with a gate held".to_string());
+                    }
+                    Ok(Event::AckWriteFailed { .. }) => {
+                        return Err("the collector could not write its acknowledgement".to_string());
+                    }
                     Ok(Event::Refused(reason)) => {
                         return Err(format!("collector refused: {reason}"))
                     }
@@ -18106,7 +18107,7 @@ mod story_13_5a_enterprise_daemon_seam {
         if matches!(wiring, TestWiring::FullHeldSiem) {
             // A row for the immediate first export tick to send, so the exporter dials at boot.
             transparency_log.insert_frame_event(
-                maos_kernel_core::iac::transparency_log::FrameKind::CapabilityInvocation,
+                maos_kernel_core::iac::transparency_log::FrameKind::TaskAssign,
                 1,
                 None,
                 "test.seed.before-the-request",
@@ -18243,8 +18244,8 @@ mod story_13_5a_enterprise_daemon_seam {
             // Story 23-4 (D-23-4-09 A): the request path only nudges the export consumer.
             // The witness is the GOVERNED row itself: wait (on the consumer's delivery
             // counter, no sleep; 30 s is a deadline, not an expectation) until the sink holds
-            // a line whose CEF `externalId` is that row's frame id. An earlier batch that
-            // carried only `identity.asserted` rows does not satisfy it.
+            // a line of the governed row (the file sink's legacy line, no `externalId`). An
+            // earlier batch that carried only `identity.asserted` rows does not satisfy it.
             let governed = maos_audit::query(
                 &fixture.audit_db,
                 maos_audit::AuditFilter {
@@ -18253,12 +18254,16 @@ mod story_13_5a_enterprise_daemon_seam {
                 },
             )
             .map_err(|error| format!("query governed row: {error}"))?;
+            // The file sink is the pre-23-4 simple append: its lines carry no `externalId`;
+            // the governed row is recognised by its intent and its own timestamp (the RFC 5424
+            // MSGID `ID<timestamp_ns>`).
+            const GOVERNED_INTENT: &str = "cohort:digest-read-governed";
             let needle = format!(
-                " externalId={}\n",
+                " ID{} - ",
                 governed
                     .first()
                     .ok_or("the governed collective read journaled no row")?
-                    .frame_id_hex
+                    .timestamp_ns
             );
             let mut delivered = runtime
                 .as_ref()
@@ -18268,7 +18273,10 @@ mod story_13_5a_enterprise_daemon_seam {
             tokio::time::timeout(std::time::Duration::from_secs(30), async {
                 loop {
                     let sink = std::fs::read_to_string(&sink_path).unwrap_or_default();
-                    if sink.contains(&needle) {
+                    if sink
+                        .lines()
+                        .any(|line| line.contains(&needle) && line.contains(GOVERNED_INTENT))
+                    {
                         break;
                     }
                     if delivered.changed().await.is_err() {
@@ -18277,7 +18285,12 @@ mod story_13_5a_enterprise_daemon_seam {
                 }
             })
             .await
-            .map_err(|_| "the governed row never reached the SIEM sink".to_string())?;
+            .map_err(|_| {
+                format!(
+                    "the governed row never reached the SIEM sink (needle {needle:?}; sink holds {:?})",
+                    std::fs::read_to_string(&fixture.siem_sink).unwrap_or_default()
+                )
+            })?;
             let sink = std::fs::read_to_string(&fixture.siem_sink).unwrap_or_default();
             if !sink.contains(&needle) {
                 return Err(

@@ -501,27 +501,65 @@ fn octet_counted(frames: &[Frame]) -> Vec<u8> {
     out
 }
 
-fn flush(
+/// Write what `tls` owes to `tcp`, bounded by `deadline`. `on_blocked` runs ONLY when the
+/// TRANSPORT reported backpressure: a socket write that waited out its bound, or (when the
+/// deadline ran out between two writes) a non-blocking write that the socket answered with
+/// `WouldBlock`. An expired deadline alone says nothing about the collector: nothing was
+/// attempted, so it is never reported as a blocked write.
+#[doc(hidden)]
+pub fn flush(
     tls: &mut ClientConnection,
     tcp: &mut TcpStream,
     deadline: Instant,
     on_blocked: &dyn Fn(&TcpStream),
 ) -> Result<(), SinkFailure> {
     while tls.wants_write() {
-        // Bytes are still owed to the socket: running out of time here (or a write that waited
-        // out its bound) means the collector is not draining them.
         if let Err(failure) = arm(tcp, deadline) {
-            on_blocked(tcp);
-            return Err(failure);
-        }
-        if let Err(error) = tls.write_tls(tcp) {
-            if is_timeout(&error) {
+            if socket_is_backpressured(tls, tcp) {
                 on_blocked(tcp);
             }
-            return Err(classify(&error, "siem_sink_io"));
+            return Err(failure);
+        }
+        match tls.write_tls(tcp) {
+            Ok(_) => {
+                // A blocking write that returned PART of its record and found the bound over
+                // waited that bound out on a full socket: transport backpressure.
+                if tls.wants_write() && remaining(deadline).is_none() {
+                    on_blocked(tcp);
+                    return Err(SinkFailure::new("siem_sink_timeout"));
+                }
+            }
+            Err(error) => {
+                if is_timeout(&error) {
+                    on_blocked(tcp);
+                }
+                return Err(classify(&error, "siem_sink_io"));
+            }
         }
     }
     Ok(())
+}
+
+/// After the write bound ran out: one more non-blocking attempt per owed record. `true` only
+/// when the socket itself answers `WouldBlock` (its send buffer is full: the collector is not
+/// reading); bytes that go out, or any other outcome, are not backpressure.
+fn socket_is_backpressured(tls: &mut ClientConnection, tcp: &mut TcpStream) -> bool {
+    if tcp.set_nonblocking(true).is_err() {
+        return false;
+    }
+    let mut blocked = false;
+    while tls.wants_write() {
+        match tls.write_tls(tcp) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(error) => {
+                blocked = error.kind() == std::io::ErrorKind::WouldBlock;
+                break;
+            }
+        }
+    }
+    let _ = tcp.set_nonblocking(false);
+    blocked
 }
 
 fn remaining(deadline: Instant) -> Option<Duration> {

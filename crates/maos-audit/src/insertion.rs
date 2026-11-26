@@ -133,15 +133,20 @@ impl LogView {
         })
     }
 
-    /// As [`LogView::open_live`], with a `paused` callback at the point where the sealed
-    /// segments are open and NO read transaction is held yet (a test seam).
+    /// As [`LogView::open_live`], with test seams: `after_list` runs after the segment list is
+    /// read and before any segment is touched, `after_open` where the sealed segments are open
+    /// and NO read transaction is held yet.
     ///
     /// # Errors
     /// An unreadable source, or a registry that kept changing under the read.
     #[doc(hidden)]
-    pub fn open_live_paused(db_path: &Path, paused: &dyn Fn()) -> Result<Self, AuditError> {
+    pub fn open_live_paused(
+        db_path: &Path,
+        after_list: &dyn Fn(),
+        after_open: &dyn Fn(),
+    ) -> Result<Self, AuditError> {
         Ok(Self {
-            sources: segment::open_log_sources_live_with(db_path, paused)?,
+            sources: segment::open_log_sources_live_with(db_path, after_list, after_open)?,
             peak_lookahead: AtomicUsize::new(0),
             read_tx: true,
         })

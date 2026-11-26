@@ -920,8 +920,20 @@ impl TransparencyLogAdapter {
         let _ = conn.execute_batch("DETACH DATABASE rot_seg");
         let sealed = outcome?;
         if sealed {
-            // Best effort: a busy checkpoint only delays the file-size bound.
+            // Best effort and NEVER waiting: this runs under the audit writer mutex, and a
+            // TRUNCATE checkpoint waits (busy handler) for every WAL reader to finish while
+            // it holds the WAL write lock, so one exporter read snapshot would queue every
+            // audit insert behind it for the whole busy timeout. With the handler cleared a
+            // reader makes the checkpoint report busy at once; the WAL is then truncated by
+            // a later rotation (or the automatic passive checkpoint), which only delays the
+            // file-size bound.
+            let wait_ms: u64 = conn
+                .query_row("PRAGMA busy_timeout", [], |row| row.get::<_, i64>(0))
+                .map(|ms| u64::try_from(ms).unwrap_or(0))
+                .unwrap_or(0);
+            let _ = conn.busy_timeout(std::time::Duration::ZERO);
             let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)");
+            let _ = conn.busy_timeout(std::time::Duration::from_millis(wait_ms));
         }
         Ok(sealed)
     }

@@ -49,8 +49,8 @@ use maos_domain::ports::{
 use maos_loom_lite::seal::AtRestSeal;
 use maos_secrets::{seal_at_rest_opt, LocalMasterKeyKms};
 use maos_siem::cursor::CursorStore;
-use maos_siem::export::{run_tick_live, BatchSink, FileSink, IdleGuard, Tick};
-use maos_siem::SiemExporter;
+use maos_siem::export::{run_tick_live, BatchSink, IdleGuard, Tick};
+use maos_siem::{export_report_from_tl, forward_to_file_with_port, SiemExporter};
 use maos_sso::{OidcAlgorithm, OidcVerifier};
 use rusqlite::OpenFlags;
 use tokio_util::sync::CancellationToken;
@@ -164,9 +164,10 @@ pub struct EnterpriseRuntime {
     /// key may still be pending).
     #[cfg(feature = "online-adapters")]
     siem_network: Option<Arc<NetworkSiem>>,
-    /// One export tick at a time: the consumer is the only production caller, but a
-    /// second concurrent tick would race the cursor.
-    siem_tick: std::sync::Mutex<Option<FileSink>>,
+    /// One export tick at a time (the consumer is the only production caller, but a second
+    /// concurrent tick would race the cursor), and the process-local watermark of the
+    /// pre-23-4 file branch (`MAOS_SIEM_FILE`).
+    siem_watermark: std::sync::Mutex<Option<u64>>,
     /// Idle ticks since the last full check (the cheap probe is bounded).
     siem_idle: IdleGuard,
     /// Raised at shutdown: the running export stops at its next step.
@@ -199,7 +200,7 @@ impl EnterpriseRuntime {
             siem_sink_path: None,
             #[cfg(feature = "online-adapters")]
             siem_network: None,
-            siem_tick: std::sync::Mutex::new(None),
+            siem_watermark: std::sync::Mutex::new(None),
             siem_idle: IdleGuard::default(),
             siem_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             siem_delivery: tokio::sync::watch::channel(0).0,
@@ -234,6 +235,7 @@ impl EnterpriseRuntime {
             audit_db_path,
             boot_nonce,
             kms,
+            siem,
         )
     }
 
@@ -248,6 +250,7 @@ impl EnterpriseRuntime {
         audit_db_path: PathBuf,
         boot_nonce: u64,
         kms: Option<&ConfiguredKms>,
+        siem: Option<&ConfiguredSiem>,
     ) -> Result<Self, EnterpriseFailure> {
         let mut config = EnterpriseConfig::from_env();
         if sso_env.any() {
@@ -323,9 +326,6 @@ impl EnterpriseRuntime {
         {
             self.siem_network = siem.network();
         }
-        if let Some(db) = &self.audit_db_path {
-            remove_stale_snapshots(db);
-        }
         self
     }
 
@@ -362,7 +362,7 @@ impl EnterpriseRuntime {
             siem_sink_path,
             #[cfg(feature = "online-adapters")]
             siem_network: None,
-            siem_tick: std::sync::Mutex::new(None),
+            siem_watermark: std::sync::Mutex::new(None),
             siem_idle: IdleGuard::default(),
             siem_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             siem_delivery: tokio::sync::watch::channel(0).0,
@@ -624,13 +624,16 @@ impl EnterpriseRuntime {
         Ok(())
     }
 
-    /// One cursor-driven export tick to the configured SIEM sink (Story 23-4).
+    /// One export tick to the configured SIEM sink.
     ///
-    /// `Disabled` → nothing. `Available` → `maos_siem::export::run_tick`: the redacted log
-    /// is read after the durable cursor (insertion-id order, the sanctioned reader) and
-    /// sent in bounded batches; the cursor moves only after the sink acknowledged a batch.
-    /// Any other outcome, and `ConfiguredDown`, is `SiemSinkDown` with the reason code and
-    /// the rows left after the cursor: the log itself is the spool, so nothing is dropped.
+    /// `Disabled` → nothing. `Available` with the syslog-over-TLS sink (Story 23-4) →
+    /// `maos_siem::export::run_tick_live`: the redacted log is read after the durable cursor
+    /// (insertion-id order, the sanctioned reader) and sent in bounded batches; the cursor
+    /// moves only after the sink acknowledged a batch. `Available` with the local file sink
+    /// (`MAOS_SIEM_FILE`) → the pre-23-4 simple append with its process-local watermark (a
+    /// restart re-sends the retained tail; the durable file sink is the later story
+    /// `later-siem-file-sink-durability`). Any other outcome, and `ConfiguredDown`, is
+    /// `SiemSinkDown` with the reason code and the rows left.
     /// Blocking: callers run it on a blocking thread, never on an async worker.
     pub fn forward_audit_to_siem(&self) -> Result<Tick, EnterpriseFailure> {
         let down = |reason: &'static str| EnterpriseFailure::SiemSinkDown {
@@ -642,8 +645,9 @@ impl EnterpriseRuntime {
         match self.config.siem {
             SubsystemState::Disabled => Ok(Tick::default()),
             SubsystemState::Available => {
-                let mut file_slot = self
-                    .siem_tick
+                // One export tick at a time (also the home of the file branch's watermark).
+                let mut watermark = self
+                    .siem_watermark
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 let port = self
@@ -655,74 +659,81 @@ impl EnterpriseRuntime {
                     .audit_db_path
                     .as_ref()
                     .ok_or(down("siem_sink_unconfigured"))?;
-                let mut network_sink = self.network_sink().map_err(down)?;
-                let sink: &mut dyn BatchSink = match network_sink.as_deref_mut() {
-                    Some(network) => network,
+                let tick = match self.network_sink().map_err(down)? {
+                    Some(mut network) => self.export_network(db, &mut *network)?,
                     None => {
-                        let path = self
+                        let sink = self
                             .siem_sink_path
                             .as_ref()
                             .ok_or(down("siem_sink_unconfigured"))?;
-                        file_slot
-                            .get_or_insert_with(|| FileSink::new(path.clone(), Arc::clone(port)))
+                        forward_file_legacy(db, sink, port.as_ref(), &mut watermark)?
                     }
                 };
-
-                // Story 23-4 review round 3: NO snapshot copy. The exporter reads the live log
-                // (a normal read-only connection) one bounded batch at a time, each inside a
-                // read transaction that ends before the sink is touched, so a stalled
-                // collector never pins a WAL read mark (which would stall a rotation
-                // checkpoint and the audit writer behind it), and a copy never eats the
-                // audit filesystem's free space. Insertion ids are the SQLite rowids of the
-                // live file and the sealed segments (ADR-072 keeps them through rotation).
-                let store = CursorStore::beside(db, &sink.identity());
-                let boot_nonce = self.boot_nonce;
-                sink.set_cancel(Arc::clone(&self.siem_cancel));
-                let outcome = run_tick_live(
-                    db,
-                    &store,
-                    &mut *sink,
-                    &|intent, payload| {
-                        append_siem_event(db, boot_nonce, intent, &payload)
-                            .map_err(|error| error.to_string())
-                    },
-                    &self.siem_cancel,
-                    &self.siem_idle,
-                );
-                match outcome {
-                    Ok(tick) => {
-                        if tick.batches > 0 {
-                            self.siem_delivery
-                                .send_modify(|batches| *batches += tick.batches as u64);
-                        }
-                        Ok(tick)
-                    }
-                    // The tick's completed work (a gap or reset it journaled before the sink
-                    // failed) travels with the error, so its typed line always prints.
-                    Err(failure) => Err(EnterpriseFailure::SiemSinkDown {
-                        buffered: failure
-                            .buffered()
-                            .map(|count| usize::try_from(count).unwrap_or(usize::MAX)),
-                        at_least: failure.buffered_is_lower_bound(),
-                        reason: failure.code(),
-                        notes: failure.tick.notes,
-                    }),
+                if tick.batches > 0 || tick.delivered > 0 {
+                    self.siem_delivery
+                        .send_modify(|events| *events += tick.batches.max(1) as u64);
                 }
+                Ok(tick)
             }
             SubsystemState::ConfiguredDown => Err(down("siem_sink_unconfigured")),
         }
     }
 
+    /// The network branch: a cursor-driven tick over the LIVE log.
+    ///
+    /// Story 23-4 review round 3: NO snapshot copy. The exporter reads the live log (a normal
+    /// read-only connection) one bounded batch at a time, each inside a read transaction that
+    /// ends before the sink is touched, so a stalled collector never pins a WAL read mark
+    /// (which would stall a rotation checkpoint and the audit writer behind it), and a copy
+    /// never eats the audit filesystem's free space. Insertion ids are the SQLite rowids of
+    /// the live file and the sealed segments (ADR-072 keeps them through rotation).
+    fn export_network(
+        &self,
+        db: &Path,
+        sink: &mut dyn BatchSink,
+    ) -> Result<Tick, EnterpriseFailure> {
+        let store = CursorStore::beside(db, &sink.identity());
+        let boot_nonce = self.boot_nonce;
+        sink.set_cancel(Arc::clone(&self.siem_cancel));
+        run_tick_live(
+            db,
+            &store,
+            sink,
+            &|intent, payload| {
+                append_siem_event(db, boot_nonce, intent, &payload)
+                    .map_err(|error| error.to_string())
+            },
+            &self.siem_cancel,
+            &self.siem_idle,
+        )
+        // The tick's completed work (a gap or reset it journaled before the sink failed)
+        // travels with the error, so its typed line always prints.
+        .map_err(|failure| {
+            // Batches acknowledged before the failure are delivered rows too: wake the waiters.
+            if failure.tick.batches > 0 {
+                self.siem_delivery
+                    .send_modify(|events| *events += failure.tick.batches as u64);
+            }
+            EnterpriseFailure::SiemSinkDown {
+                buffered: failure
+                    .buffered()
+                    .map(|count| usize::try_from(count).unwrap_or(usize::MAX)),
+                at_least: failure.buffered_is_lower_bound(),
+                reason: failure.code(),
+                notes: failure.tick.notes,
+            }
+        })
+    }
+
     /// Acknowledged batches so far (Story 23-4, D-23-4-09 A): the event the lifecycle proof
-    /// waits on instead of sleeping.
+    /// waits on instead of sleeping. The file branch counts one event per tick that forwarded.
     #[must_use]
     pub fn siem_delivery_events(&self) -> tokio::sync::watch::Receiver<u64> {
         self.siem_delivery.subscribe()
     }
 
     /// The network sink when `MAOS_SIEM_ENDPOINT` selected one (refused until its client key
-    /// is settled); `None` when the sink is the file sink (which lives across ticks in the
-    /// tick slot, so what it learned from a failed append survives).
+    /// is settled); `None` when the sink is the file sink.
     fn network_sink(&self) -> Result<Option<Box<dyn BatchSink>>, &'static str> {
         #[cfg(feature = "online-adapters")]
         if let Some(network) = &self.siem_network {
@@ -857,7 +868,13 @@ impl SiemReport {
                     lines.push("maos: SIEM export is acknowledged again".to_owned());
                 }
                 lines.extend(tick.notes.iter().map(|note| format!("maos: {note}")));
-                if tick.delivered > 0 {
+                if tick.delivered > 0 && tick.batches == 0 {
+                    // The pre-23-4 file append: one forward per tick, no acknowledgement.
+                    lines.push(format!(
+                        "maos: SIEM export forwarded {} record(s) to the localhost sink (Story 11.4c)",
+                        tick.delivered
+                    ));
+                } else if tick.delivered > 0 {
                     lines.push(format!(
                         "maos: SIEM export delivered {} record(s) in {} acknowledged batch(es) (Story 23-4)",
                         tick.delivered, tick.batches
@@ -889,22 +906,86 @@ impl SiemReport {
     }
 }
 
-/// Remove `siem-snapshot-*` files (and their `-wal`/`-shm`) a crashed export left beside the
-/// audit database. They hold a copy of the redacted log; the daemon removes them at boot, and
-/// `maos purge` names any that remain. Called once while the single exporter is being built.
-fn remove_stale_snapshots(db: &Path) {
-    let (Some(dir), Some(stem)) = (db.parent(), db.file_stem()) else {
-        return;
+/// The pre-23-4 `MAOS_SIEM_FILE` forward, unchanged in behaviour: a transactionally
+/// consistent snapshot of the live log (`VACUUM INTO`) is exported through
+/// `maos_siem::forward_to_file_with_port` with a process-local watermark (`since_ns`), the
+/// file only ever appended to. The watermark is process-local and resets on restart, so
+/// the guarantee is once-per-record within ONE daemon lifetime, never exactly-once across
+/// restarts (H5); the durable file sink is the later story `later-siem-file-sink-durability`.
+fn forward_file_legacy(
+    db: &Path,
+    sink: &Path,
+    port: &dyn SiemProjectionPort,
+    watermark: &mut Option<u64>,
+) -> Result<Tick, EnterpriseFailure> {
+    let down = |buffered: Option<usize>| EnterpriseFailure::SiemSinkDown {
+        buffered,
+        at_least: false,
+        reason: "siem_sink_file_io",
+        notes: Vec::new(),
     };
-    let prefix = format!("{}.siem-snapshot-", stem.to_string_lossy());
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        if entry.file_name().to_string_lossy().starts_with(&prefix) {
-            let _ = std::fs::remove_file(entry.path());
-        }
+    // The watermark is in the clock the audit rows are stamped with (wall-clock epoch
+    // nanoseconds). Pre-23-4 read `monotonic_now_ns()`, which equals it in a daemon that
+    // initialised its base once, but runs ahead of it after a second `init_monotonic_base`
+    // (a process that hosts several runtimes) and then skipped rows; same bytes, same
+    // process-local semantics.
+    let now_ns = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX)
+        });
+    let mut filter = AuditFilter::default();
+    if let Some(since) = *watermark {
+        filter.since_ns = Some(since.saturating_add(1));
     }
+
+    // `maos-audit` deliberately accepts only a quiesced database for deterministic
+    // redaction/export. A running daemon necessarily owns a live WAL, so take a
+    // transactionally consistent SQLite snapshot and export that snapshot within this same
+    // daemon lifecycle instead of silently buffering every live record.
+    static SNAPSHOT_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let wal_path = db.with_extension("sqlite-wal");
+    let mut snapshot = None;
+    let source_db = if wal_path.exists() {
+        let sequence = SNAPSHOT_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = db.with_extension(format!(
+            "siem-snapshot-{}-{sequence}.sqlite",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let connection = rusqlite::Connection::open(db).map_err(|_| down(None))?;
+        let path_text = path.to_string_lossy().into_owned();
+        if connection.execute("VACUUM INTO ?1", [&path_text]).is_err() {
+            let _ = std::fs::remove_file(&path);
+            return Err(down(None));
+        }
+        snapshot = Some(path.clone());
+        path
+    } else {
+        db.to_path_buf()
+    };
+
+    let outcome = match forward_to_file_with_port(&source_db, filter.clone(), sink, port) {
+        Ok(delivered) => {
+            *watermark = Some(now_ns);
+            Ok(Tick {
+                delivered,
+                batches: 0,
+                notes: Vec::new(),
+            })
+        }
+        Err(_) => {
+            // On sink-down, surface how many records the consistent source snapshot holds.
+            let buffered = export_report_from_tl(&source_db, filter)
+                .ok()
+                .and_then(|report| report.forwarded_count);
+            Err(down(buffered))
+        }
+    };
+    if let Some(path) = snapshot {
+        let _ = std::fs::remove_file(path);
+    }
+    outcome
 }
 
 fn any_env_with_prefix(prefix: &str) -> bool {
@@ -933,8 +1014,6 @@ pub enum SiemBootRefusal {
     ClientCertInvalid,
     /// `MAOS_SIEM_CLIENT_CERT_FILE` is set and the key is missing, unparsable, or not its key.
     ClientKeyInvalid,
-    /// `MAOS_SIEM_FILE` aliases the cursor files, the audit database or its segments.
-    FileAliasesCursor,
 }
 
 impl SiemBootRefusal {
@@ -949,7 +1028,6 @@ impl SiemBootRefusal {
             Self::ClientIncomplete => "siem_client_incomplete",
             Self::ClientCertInvalid => "siem_client_cert_invalid",
             Self::ClientKeyInvalid => "siem_client_key_invalid",
-            Self::FileAliasesCursor => "siem_file_aliases_cursor",
         }
     }
 }
@@ -989,11 +1067,6 @@ impl std::fmt::Display for SiemBootRefusal {
                 f,
                 "{code}: MAOS_SIEM_CLIENT_CERT_FILE is set but MAOS_SIEM_CLIENT_KEY is missing, \
                  not a PEM private key, or not the key of that certificate"
-            ),
-            Self::FileAliasesCursor => write!(
-                f,
-                "{code}: MAOS_SIEM_FILE names (or links to) the SIEM cursor, its temporary or \
-                 moved-aside files, the audit database or its segments"
             ),
         }
     }
@@ -1053,21 +1126,6 @@ impl ConfiguredSiem {
             SiemKind::File(path) => Some(path.clone()),
             #[cfg(feature = "online-adapters")]
             SiemKind::Network(_) => None,
-        }
-    }
-
-    /// Refuse a file sink that aliases the cursor's files, the audit database or the segment
-    /// directory (R6-2): the cursor rename would overwrite acknowledged records, and the cursor
-    /// temp file's `create` would truncate the sink. Direct names, symlinks and hard links.
-    ///
-    /// # Errors
-    /// [`SiemBootRefusal::FileAliasesCursor`].
-    pub fn refuse_file_aliases(&self, audit_db: &std::path::Path) -> Result<(), SiemBootRefusal> {
-        match self.file_path() {
-            Some(sink) if maos_siem::export::aliases_audit_state(&sink, audit_db) => {
-                Err(SiemBootRefusal::FileAliasesCursor)
-            }
-            _ => Ok(()),
         }
     }
 
@@ -1154,7 +1212,7 @@ pub fn configure_siem_from_env() -> Result<Option<ConfiguredSiem>, SiemBootRefus
                 .is_some_and(|value| !value.trim().is_empty()),
             allow_private,
         },
-        Arc::new(SystemResolver),
+        Arc::new(crate::bounded_resolver::system()),
     )
 }
 
@@ -2276,7 +2334,7 @@ mod available_arm_tests {
             siem_sink_path,
             #[cfg(feature = "online-adapters")]
             siem_network: None,
-            siem_tick: std::sync::Mutex::new(None),
+            siem_watermark: std::sync::Mutex::new(None),
             siem_idle: IdleGuard::default(),
             siem_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             siem_delivery: tokio::sync::watch::channel(0).0,
@@ -2511,6 +2569,7 @@ mod discovery_denial_tests {
             crypto,
             std::env::temp_dir().join("maos-23-2-denial-never-written.sqlite"),
             1,
+            None,
             None,
         )
         .expect("a runtime builds");

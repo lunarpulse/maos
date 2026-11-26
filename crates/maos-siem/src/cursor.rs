@@ -8,6 +8,8 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
 
@@ -76,11 +78,27 @@ pub enum Loaded {
     Io(std::io::ErrorKind),
 }
 
+/// Makes the directory entry of the given file durable (`fsync` of its directory).
+#[doc(hidden)]
+pub type DirSync = Arc<dyn Fn(&Path) -> std::io::Result<()> + Send + Sync>;
+
 /// The cursor file of one sink.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct CursorStore {
     path: PathBuf,
     sink_hash: String,
+    /// A directory sync is owed (shared by clones: one file, one barrier).
+    owed: Arc<AtomicBool>,
+    dir_sync: DirSync,
+}
+
+impl std::fmt::Debug for CursorStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CursorStore")
+            .field("path", &self.path)
+            .field("owed", &self.owed.load(Ordering::SeqCst))
+            .finish_non_exhaustive()
+    }
 }
 
 impl CursorStore {
@@ -99,7 +117,18 @@ impl CursorStore {
         Self {
             path,
             sink_hash: hex::encode(hash.finalize()),
+            // A new process has not made the directory entry durable yet.
+            owed: Arc::new(AtomicBool::new(true)),
+            dir_sync: Arc::new(sync_directory),
         }
+    }
+
+    /// Replace the directory sync (a test seam for injected sync failures).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_dir_sync(mut self, dir_sync: DirSync) -> Self {
+        self.dir_sync = dir_sync;
+        self
     }
 
     #[must_use]
@@ -123,9 +152,16 @@ impl CursorStore {
         }
     }
 
-    /// Read the file. A stray `.tmp` is never read.
+    /// Read the file. A stray `.tmp` is never read. A directory-entry sync still owed (a
+    /// previous rename whose sync failed, or this process's first look) is retried FIRST and,
+    /// while it fails, the cursor is not trusted: the result is [`Loaded::Io`], so no batch is
+    /// sent on a cursor a power loss could still roll back, and an idle tick cannot report
+    /// recovery.
     #[must_use]
     pub fn load(&self) -> Loaded {
+        if let Err(error) = self.settle() {
+            return Loaded::Io(error.kind());
+        }
         let bytes = match std::fs::read(&self.path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Loaded::Absent,
@@ -153,9 +189,16 @@ impl CursorStore {
 
     /// Persist `cursor` durably: tmp, `fsync`, `rename`, directory `fsync`.
     ///
+    /// A rename that succeeded leaves the new cursor VISIBLE whether or not the directory sync
+    /// then did: the store remembers that the barrier is owed, and neither [`CursorStore::load`]
+    /// nor the next `save` trusts the visible cursor until the sync has succeeded.
+    ///
     /// # Errors
-    /// Any I/O failure; the previous cursor file is then still the one on disk.
+    /// Any I/O failure. A failure before the rename leaves the previous cursor file in place; a
+    /// failure of the directory sync leaves the new one visible with the barrier owed
+    /// ([`CursorStore::barrier_owed`]).
     pub fn save(&self, cursor: &Cursor) -> std::io::Result<()> {
+        self.settle()?;
         let body = serde_json::to_vec(&CursorFile {
             version: CURSOR_VERSION.to_owned(),
             sink: self.sink_hash.clone(),
@@ -169,21 +212,50 @@ impl CursorStore {
         file.sync_all()?;
         drop(file);
         std::fs::rename(&tmp, &self.path)?;
-        sync_directory(&self.path)
+        // The new entry is visible from here on; durable only after the sync.
+        self.owed.store(true, Ordering::SeqCst);
+        self.settle()
     }
 
     /// Move the file aside as `<name>.corrupt-<now_ns>` (kept as evidence; purge removes it).
     ///
     /// # Errors
-    /// Any I/O failure other than the file being absent.
+    /// Any I/O failure other than the file being absent. A failed directory sync after a
+    /// successful rename leaves the barrier owed ([`CursorStore::barrier_owed`]).
     pub fn move_aside(&self, now_ns: u64) -> std::io::Result<()> {
+        self.settle()?;
         let mut aside = self.path.clone().into_os_string();
         aside.push(format!(".corrupt-{now_ns}"));
         match std::fs::rename(&self.path, PathBuf::from(aside)) {
-            Ok(()) => sync_directory(&self.path),
+            Ok(()) => {
+                self.owed.store(true, Ordering::SeqCst);
+                self.settle()
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(error),
         }
+    }
+
+    /// `true` while a directory sync is owed: after a rename whose sync failed, and in a new
+    /// process until the first sync has succeeded.
+    #[must_use]
+    pub fn barrier_owed(&self) -> bool {
+        self.owed.load(Ordering::SeqCst)
+    }
+
+    /// Retry the owed directory sync. Nothing is trusted (read or written) until it succeeded.
+    /// A directory that does not exist holds no cursor and owes nothing.
+    fn settle(&self) -> std::io::Result<()> {
+        if !self.owed.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        match (self.dir_sync)(&self.path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        self.owed.store(false, Ordering::SeqCst);
+        Ok(())
     }
 
     fn tmp_path(&self) -> PathBuf {
@@ -193,6 +265,7 @@ impl CursorStore {
     }
 }
 
+/// Makes the directory entry of `file` durable (the injectable default of [`DirSync`]).
 fn sync_directory(file: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {

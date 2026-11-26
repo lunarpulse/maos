@@ -18,7 +18,7 @@ CREATE TABLE approval_decision_log (
     decision INTEGER NOT NULL, reasoning TEXT);
 ";
 const SEGMENT_REGISTRY: &str =
-    "CREATE TABLE transparency_log_segments (seq INTEGER PRIMARY KEY, expired_at_ns INTEGER);";
+    "CREATE TABLE transparency_log_segments (seq INTEGER PRIMARY KEY, manifest_sha256 TEXT NOT NULL DEFAULT '', expired_at_ns INTEGER);";
 
 const KIND_HALT: i64 = 3;
 const KIND_ADMISSION: i64 = 19;

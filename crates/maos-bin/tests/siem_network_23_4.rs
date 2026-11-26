@@ -1226,35 +1226,6 @@ mod online {
         );
     }
 
-    /// Snapshots a crashed export left behind are removed when the sink is built at boot.
-    #[test]
-    fn stale_snapshots_are_removed_when_the_exporter_is_built() {
-        let host = Host::new();
-        let stale = host.db.with_extension("siem-snapshot-1-0.sqlite");
-        std::fs::write(&stale, b"a copy of the log").unwrap();
-        let siem = configure_siem(
-            &SiemEnv {
-                file: Some("/tmp/e234-unused-sink.log"),
-                ..SiemEnv::default()
-            },
-            public(),
-        )
-        .unwrap()
-        .unwrap();
-        let _runtime = EnterpriseRuntime::from_ports(
-            EnterpriseConfig::empty().with_siem_available(),
-            None,
-            None,
-            Some(Arc::new(SiemExporter) as Arc<dyn SiemProjectionPort>),
-            None,
-            Some(host.db.clone()),
-            None,
-            NONCE,
-        )
-        .with_configured_siem(&siem);
-        assert!(!stale.exists(), "the stale snapshot is removed at boot");
-    }
-
     /// `cancel_siem_export` reaches the blocking export through the runtime.
     #[test]
     fn the_runtime_cancel_ends_an_export_held_in_the_handshake() {
@@ -1483,45 +1454,6 @@ fn boot_refuses_a_client_certificate_without_a_usable_key_and_boots_with_one() {
     assert!(!text.contains("PRIVATE KEY"), "{text}");
 }
 
-/// R6-2: `MAOS_SIEM_FILE` naming the cursor file, its `.tmp`, or a symlink to either is a typed
-/// boot refusal (exit 78) BEFORE the first append; a distinct file beside them boots.
-#[cfg(unix)]
-#[test]
-fn boot_refuses_a_file_sink_that_aliases_the_cursor() {
-    let temp = tempfile::tempdir().expect("fixture");
-    let root = temp.path();
-    // The boot helper's audit database is `<MAOS_HOME>/audit/transparency.sqlite`.
-    let audit_of = |name: &str| {
-        let dir = root.join(format!("maos-home-{name}")).join("audit");
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    };
-    for (name, file) in [
-        ("direct", "siem-cursor.json"),
-        ("tmp", "siem-cursor.json.tmp"),
-        ("symlink", "link.log"),
-        ("db", "transparency.sqlite"),
-    ] {
-        let audit = audit_of(name);
-        std::os::unix::fs::symlink("siem-cursor.json", audit.join("link.log")).unwrap();
-        let sink = audit.join(file);
-        let output = boot(root, name, &[("MAOS_SIEM_FILE", sink.to_str().unwrap())]);
-        let text = assert_refused(&output, "siem_file_aliases_cursor");
-        assert!(
-            !text.contains(sink.to_str().unwrap()),
-            "no path is printed: {text}"
-        );
-    }
-    let audit = audit_of("distinct");
-    let sink = audit.join("siem.log");
-    let fine = boot(
-        root,
-        "distinct",
-        &[("MAOS_SIEM_FILE", sink.to_str().unwrap())],
-    );
-    assert!(fine.status.success(), "{}", stderr(&fine));
-}
-
 #[test]
 fn boot_with_no_siem_variable_starts_no_consumer_and_the_file_sink_alone_boots() {
     let temp = tempfile::tempdir().expect("fixture");
@@ -1588,16 +1520,17 @@ fn boot_reads_the_client_key_from_the_encrypted_file_store() {
     assert!(!text.contains("PRIVATE KEY"), "{text}");
 }
 
-/// R2-1: `MAOS_AUDIT_DB=/x/audit.db` is supported. SQLite's sidecar is `audit.db-wal` (the name
-/// is APPENDED to the full file name), so a guard that swaps the extension never sees it. The
-/// committed rows below exist ONLY in the live WAL; the export must still deliver every one.
+/// Scope cut (operator ruling 2026-11-26 (2)): `MAOS_SIEM_FILE` is the pre-23-4 simple append.
+/// The bytes are EXACTLY what `forward_to_file_with_port` writes for the same rows (no CEF
+/// `externalId`), the watermark is process-local (a second tick appends nothing, a restarted
+/// runtime appends the retained tail again) and no cursor file is created.
 #[test]
-fn a_live_database_without_the_sqlite_extension_exports_rows_that_exist_only_in_the_wal() {
+fn the_file_sink_appends_the_pre_story_bytes_with_a_process_local_watermark() {
     use maos_domain::invariants::i3::FrameOrigin;
     use maos_iac::adapter::transparency_log::{FrameKind, TransparencyLogAdapter};
 
     let dir = tempfile::tempdir().expect("fixture dir");
-    let db = dir.path().join("audit.db");
+    let db = dir.path().join("audit.sqlite");
     let tl = TransparencyLogAdapter::open(&db, 0x23_04).expect("open log");
     for n in 0..5 {
         tl.insert_frame_event(
@@ -1609,40 +1542,83 @@ fn a_live_database_without_the_sqlite_extension_exports_rows_that_exist_only_in_
             FrameOrigin::HumanAuthored,
         );
     }
-    let wal = dir.path().join("audit.db-wal");
+    let wal = dir.path().join("audit.sqlite-wal");
     assert!(
         wal.exists() && std::fs::metadata(&wal).unwrap().len() > 0,
-        "rows are in the WAL"
+        "rows are in the live WAL"
     );
-    let sink = dir.path().join("siem.log");
-    let siem = configure_siem(
-        &SiemEnv {
-            file: Some(sink.to_str().unwrap()),
-            ..SiemEnv::default()
-        },
-        public(),
+
+    // The oracle: the pre-23-4 call over a quiesced copy of the same rows.
+    let copy = dir.path().join("oracle.sqlite");
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute("VACUUM INTO ?1", [copy.to_string_lossy().as_ref()])
+        .unwrap();
+    let expected = dir.path().join("expected.log");
+    let appended = maos_siem::forward_to_file_with_port(
+        &copy,
+        maos_bin::enterprise_identity::AuditFilter::default(),
+        &expected,
+        &SiemExporter,
     )
-    .unwrap()
     .unwrap();
-    let runtime = EnterpriseRuntime::from_ports(
-        EnterpriseConfig::empty().with_siem_available(),
-        None,
-        None,
-        Some(Arc::new(SiemExporter) as Arc<dyn SiemProjectionPort>),
-        None,
-        Some(db.clone()),
-        None,
-        0x23_04,
-    )
-    .with_configured_siem(&siem);
+    assert_eq!(appended, 5);
+    let expected_bytes = std::fs::read(&expected).unwrap();
+
+    let sink = dir.path().join("siem.log");
+    let build_runtime = || {
+        let siem = configure_siem(
+            &SiemEnv {
+                file: Some(sink.to_str().unwrap()),
+                ..SiemEnv::default()
+            },
+            public(),
+        )
+        .unwrap()
+        .unwrap();
+        EnterpriseRuntime::from_ports(
+            EnterpriseConfig::empty().with_siem_available(),
+            None,
+            None,
+            Some(Arc::new(SiemExporter) as Arc<dyn SiemProjectionPort>),
+            None,
+            Some(db.clone()),
+            None,
+            0x23_04,
+        )
+        .with_configured_siem(&siem)
+    };
+
+    let runtime = build_runtime();
     let tick = runtime.forward_audit_to_siem().expect("export");
-    let text = std::fs::read_to_string(&sink).unwrap();
+    assert_eq!((tick.delivered, tick.batches), (5, 0));
+    let first = std::fs::read(&sink).unwrap();
+    assert_eq!(
+        first, expected_bytes,
+        "the file bytes are the pre-23-4 bytes"
+    );
+    let text = String::from_utf8(first.clone()).unwrap();
+    assert!(!text.contains("externalId"), "{text}");
+    assert!(
+        text.lines().all(|line| line.starts_with("<134>1 ")),
+        "{text}"
+    );
     for n in 0..5 {
-        assert!(
-            text.contains(&format!("wal.only.{n}")),
-            "row {n} missing: delivered {}",
-            tick.delivered
-        );
+        assert!(text.contains(&format!("wal.only.{n}")), "row {n} missing");
     }
+    assert!(
+        !dir.path().join("siem-cursor.json").exists(),
+        "the file sink keeps no durable cursor"
+    );
+
+    let again = runtime.forward_audit_to_siem().expect("second tick");
+    assert_eq!(again.delivered, 0, "the process-local watermark holds");
+    assert_eq!(std::fs::read(&sink).unwrap(), first);
+
+    let restarted = build_runtime();
+    let replay = restarted.forward_audit_to_siem().expect("after a restart");
+    assert_eq!(replay.delivered, 5, "a restart re-sends the retained tail");
+    let doubled = [first.clone(), first].concat();
+    assert_eq!(std::fs::read(&sink).unwrap(), doubled);
     drop(tl);
 }

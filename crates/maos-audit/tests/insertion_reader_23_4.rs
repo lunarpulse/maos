@@ -436,7 +436,7 @@ fn no_read_mark_is_held_while_the_live_sources_are_opened() {
         .execute_batch("INSERT INTO transparency_log_segments VALUES (1, 0, 100, 100, 1, 1, 2, 'a', NULL, 3, NULL);")
         .unwrap();
     let observed = std::cell::Cell::new(None);
-    let view = LogView::open_live_paused(&db, &|| {
+    let view = LogView::open_live_paused(&db, &|| {}, &|| {
         let busy: i64 = raw(&db)
             .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))
             .unwrap();
@@ -451,5 +451,298 @@ fn no_read_mark_is_held_while_the_live_sources_are_opened() {
     let rows = view.read_after(0, 100, usize::MAX).unwrap();
     assert_eq!(rows.len(), 4, "the live rows and the sealed one");
     drop(view);
+    drop(tl);
+}
+
+// ── review round 8 (Y1, Y2, Y5) ──────────────────────────────────────────────
+
+use maos_kernel_core::iac::transparency_log::{
+    RotationOutcome, SealedSegment, SegmentSealRequest, SegmentSealer,
+};
+use std::cell::Cell;
+use std::time::Duration;
+
+/// Bound on every wait of the tests below. It decides nothing about speed: a fixture that does
+/// not finish within it FAILS the test.
+const OUTER: Duration = Duration::from_secs(30);
+
+#[derive(Debug)]
+struct FixedSealer;
+
+impl SegmentSealer for FixedSealer {
+    fn seal(&self, request: &SegmentSealRequest) -> Result<SealedSegment, String> {
+        Ok(SealedSegment {
+            manifest: b"{}".to_vec(),
+            manifest_sha256: format!("{:064x}", request.seq),
+        })
+    }
+}
+
+/// Y1: the exporter's live read transaction (begun, registry read: a WAL snapshot is pinned) is
+/// still open while a rotation seals and checkpoints. The checkpoint runs under the audit writer
+/// mutex; a WAITING checkpoint would queue every audit insert behind the exporter for the whole
+/// busy timeout (120 s here), so rotation could not finish and the insert could not start.
+/// Both are awaited through channels bounded by [`OUTER`]; the view is released only afterwards.
+#[test]
+fn a_pinned_export_snapshot_never_stalls_the_rotation_checkpoint_or_audit_inserts() {
+    let dir = TempDir::new().unwrap();
+    let db = dir.path().join("transparency.sqlite");
+    let tl = Arc::new(TransparencyLogAdapter::open_with_busy_timeout(&db, 1, 120_000).unwrap());
+    tl.install_segment_sealer(Arc::new(FixedSealer))
+        .expect("one sealer");
+    let put = |tl: &TransparencyLogAdapter, n: usize| {
+        tl.insert_frame_event(
+            FrameKind::CapabilityInvocation,
+            1,
+            None,
+            "test.capability.invoke",
+            format!("row {n}").as_bytes(),
+            FrameOrigin::Kernel,
+        );
+    };
+    for n in 0..6 {
+        put(&tl, n);
+    }
+    // The exporter's read: the live read transaction is open and the registry has been read.
+    let view = LogView::open_live(&db).unwrap();
+
+    let (rotated_tx, rotated_rx) = std::sync::mpsc::channel();
+    let rotation = {
+        let tl = Arc::clone(&tl);
+        std::thread::spawn(move || {
+            let outcome = tl.rotate_through(i64::MAX, i64::MAX);
+            let _ = rotated_tx.send(matches!(outcome, Ok(RotationOutcome::Sealed(_))));
+        })
+    };
+    let sealed = rotated_rx.recv_timeout(OUTER);
+    let (inserted_tx, inserted_rx) = std::sync::mpsc::channel();
+    let insert = {
+        let tl = Arc::clone(&tl);
+        std::thread::spawn(move || {
+            tl.insert_frame_event(
+                FrameKind::CapabilityInvocation,
+                1,
+                None,
+                "test.capability.invoke",
+                b"after rotation",
+                FrameOrigin::Kernel,
+            );
+            let _ = inserted_tx.send(());
+        })
+    };
+    let inserted = inserted_rx.recv_timeout(OUTER);
+    // Release the reader before any assertion so a failure never leaves a thread waiting.
+    drop(view);
+    rotation.join().unwrap();
+    insert.join().unwrap();
+    assert_eq!(
+        sealed,
+        Ok(true),
+        "rotation sealed while the export snapshot was pinned (its checkpoint must not wait)"
+    );
+    assert_eq!(
+        inserted,
+        Ok(()),
+        "an audit insert completed while the export snapshot was pinned"
+    );
+}
+
+const SEGMENT_SCHEMA: &str = "CREATE TABLE transparency_log (frame_id BLOB NOT NULL PRIMARY KEY, \
+     timestamp_ns INTEGER NOT NULL, spirit_pid INTEGER NOT NULL, boot_nonce INTEGER NOT NULL, \
+     capability_token BLOB, kind INTEGER NOT NULL, intent TEXT NOT NULL, \
+     payload_redacted BLOB NOT NULL, origin INTEGER NOT NULL);";
+
+fn write_segment(path: &Path, rowid: i64, payload: &[u8]) {
+    let seg = rusqlite::Connection::open(path).unwrap();
+    seg.execute_batch(SEGMENT_SCHEMA).unwrap();
+    seg.execute(
+        "INSERT INTO transparency_log (rowid, frame_id, timestamp_ns, spirit_pid, boot_nonce, \
+         kind, intent, payload_redacted, origin) VALUES (?1, X'0102030405060708090A0B0C0D0E0F10', \
+         1, 1, 1, 4, 'x', ?2, 0)",
+        rusqlite::params![rowid, payload],
+    )
+    .unwrap();
+}
+
+/// A log with live rows and ONE registered sealed segment (seq 1, rowid 100, digest `a`) whose
+/// body is `PRESCRUB`. Returns the segment file's path too.
+fn log_with_one_segment() -> (TempDir, PathBuf, Arc<TransparencyLogAdapter>, PathBuf) {
+    let (dir, db, tl) = seeded(3);
+    let segments = dir.path().join("segments");
+    std::fs::create_dir_all(&segments).unwrap();
+    let segment = segments.join("0000000001.sqlite");
+    write_segment(&segment, 100, b"PRESCRUB");
+    raw(&db)
+        .execute_batch("INSERT INTO transparency_log_segments VALUES (1, 0, 100, 100, 1, 1, 2, 'a', NULL, 3, NULL);")
+        .unwrap();
+    (dir, db, tl, segment)
+}
+
+/// What a forget re-seal does to the file: stage a scrubbed copy, swap it in by rename.
+fn replace_segment_file(segment: &Path) {
+    let staged = segment.with_extension("sqlite.resealing");
+    write_segment(&staged, 100, b"SCRUBBED");
+    std::fs::rename(&staged, segment).unwrap();
+}
+
+fn move_digest(db: &Path, to: &str) {
+    raw(db)
+        .execute(
+            "UPDATE transparency_log_segments SET manifest_sha256 = ?1 WHERE seq = 1",
+            [to],
+        )
+        .unwrap();
+}
+
+fn sealed_payloads(view: &LogView) -> Vec<String> {
+    view.read_after(0, 100, usize::MAX)
+        .unwrap()
+        .into_iter()
+        .filter(|row| row.insertion_id == 100)
+        .map(|row| row.entry.payload)
+        .collect()
+}
+
+/// Y2: the exporter opened the sealed segment, then a forget re-seal COMPLETED (file replaced,
+/// registry digest moved) before the exporter's live snapshot began. The sequence set is
+/// unchanged, so only the digest/identity check can refuse the old handle: the pre-scrub body
+/// must never be returned, and the open is retried against the new file.
+#[test]
+fn a_sealed_view_that_predates_a_completed_reseal_is_refused_and_retried() {
+    let (_dir, db, tl, segment) = log_with_one_segment();
+    let opens = Cell::new(0_usize);
+    let view = LogView::open_live_paused(&db, &|| {}, &|| {
+        opens.set(opens.get() + 1);
+        if opens.get() == 1 {
+            replace_segment_file(&segment);
+            move_digest(&db, "b");
+        }
+    })
+    .unwrap();
+    assert_eq!(
+        opens.get(),
+        2,
+        "the stale first open was refused and redone"
+    );
+    assert_eq!(sealed_payloads(&view), vec!["SCRUBBED".to_owned()]);
+    drop(view);
+    drop(tl);
+}
+
+/// Y2, registry half: only the registry digest moved (the file untouched).
+#[test]
+fn a_moved_manifest_digest_alone_refuses_the_opened_view() {
+    let (_dir, db, tl, _segment) = log_with_one_segment();
+    let opens = Cell::new(0_usize);
+    let view = LogView::open_live_paused(&db, &|| {}, &|| {
+        opens.set(opens.get() + 1);
+        if opens.get() == 1 {
+            move_digest(&db, "b");
+        }
+    })
+    .unwrap();
+    assert_eq!(opens.get(), 2, "one digest change, one retry, then success");
+    drop(view);
+    drop(tl);
+}
+
+/// Y2, file half: a re-seal that has swapped the file but not yet moved the registry digest
+/// (the re-seal writes the file first): the opened handle is the old file.
+#[test]
+fn a_replaced_segment_file_alone_refuses_the_opened_view() {
+    let (_dir, db, tl, segment) = log_with_one_segment();
+    let opens = Cell::new(0_usize);
+    let view = LogView::open_live_paused(&db, &|| {}, &|| {
+        opens.set(opens.get() + 1);
+        if opens.get() == 1 {
+            replace_segment_file(&segment);
+        }
+    })
+    .unwrap();
+    assert_eq!(opens.get(), 2, "one file swap, one retry, then success");
+    assert_eq!(sealed_payloads(&view), vec!["SCRUBBED".to_owned()]);
+    drop(view);
+    drop(tl);
+}
+
+/// Y5: a registry that changes under EVERY attempt is bounded and named; the next open (the
+/// next tick) starts a fresh count and succeeds once the registry settles.
+#[test]
+fn a_registry_that_never_settles_fails_after_the_bound_and_the_next_open_recovers() {
+    let (_dir, db, tl, _segment) = log_with_one_segment();
+    let opens = Cell::new(0_usize);
+    let failure = LogView::open_live_paused(&db, &|| {}, &|| {
+        opens.set(opens.get() + 1);
+        move_digest(&db, &format!("churn-{}", opens.get()));
+    })
+    .err()
+    .expect("a registry that changes on every attempt");
+    assert_eq!(opens.get(), maos_audit::segment::LIVE_OPEN_ATTEMPTS);
+    let text = failure.to_string();
+    assert!(
+        text.contains(&format!(
+            "{} attempts",
+            maos_audit::segment::LIVE_OPEN_ATTEMPTS
+        )) && text.contains("retry later"),
+        "the failure names the bound: {text}"
+    );
+
+    let settled = Cell::new(0_usize);
+    let view = LogView::open_live_paused(&db, &|| {}, &|| settled.set(settled.get() + 1))
+        .expect("the registry settled: the next tick's open succeeds");
+    assert_eq!(settled.get(), 1, "a fresh attempt count: one open sufficed");
+    drop(view);
+    drop(tl);
+}
+
+/// Y5: a segment that expired (file unlinked, registry row marked expired) between the list
+/// read and the open is not a failure: the open is retried against the new registry.
+#[test]
+fn a_segment_that_expires_between_the_list_and_the_open_is_retried() {
+    let (_dir, db, tl, segment) = log_with_one_segment();
+    let listed = Cell::new(0_usize);
+    let view = LogView::open_live_paused(
+        &db,
+        &|| {
+            listed.set(listed.get() + 1);
+            if listed.get() == 1 {
+                std::fs::remove_file(&segment).unwrap();
+                raw(&db)
+                    .execute(
+                        "UPDATE transparency_log_segments SET expired_at_ns = 9 WHERE seq = 1",
+                        [],
+                    )
+                    .unwrap();
+            }
+        },
+        &|| {},
+    )
+    .expect("the expiry is a registry change, not a missing source");
+    assert_eq!(listed.get(), 2);
+    assert!(
+        sealed_payloads(&view).is_empty(),
+        "the expired segment is not read"
+    );
+    drop(view);
+    drop(tl);
+}
+
+/// Y5, control: a file missing while the registry STILL lists it stays the typed refusal (AC4).
+#[test]
+fn a_missing_file_that_the_registry_still_lists_is_refused_not_retried() {
+    let (_dir, db, tl, segment) = log_with_one_segment();
+    let listed = Cell::new(0_usize);
+    let failure = LogView::open_live_paused(
+        &db,
+        &|| {
+            listed.set(listed.get() + 1);
+            std::fs::remove_file(&segment).ok();
+        },
+        &|| {},
+    )
+    .err()
+    .expect("a listed segment without its file");
+    assert_eq!(listed.get(), 1, "refused at once, not retried");
+    assert!(failure.to_string().contains("unavailable"), "{failure}");
     drop(tl);
 }

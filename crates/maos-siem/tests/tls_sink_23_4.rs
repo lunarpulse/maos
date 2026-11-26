@@ -89,7 +89,6 @@ fn dummy_frame() -> Frame {
     Frame {
         insertion_id: 1,
         frame_id_hex: "00".repeat(16),
-        ndjson: "{}".to_owned(),
         syslog: "<134>1 - - - - - - x".to_owned(),
     }
 }
@@ -186,7 +185,7 @@ impl Rig {
 // ── AC1 ──────────────────────────────────────────────────────────────────────
 
 #[test]
-fn every_row_arrives_octet_counted_and_equals_the_file_sink_line() {
+fn every_row_arrives_octet_counted_and_is_the_legacy_file_line_plus_external_id() {
     let rig = Rig::new();
     seed(&rig.db, 3, "ac1a");
     let (mut sink, store) = (rig.sink(), rig.store());
@@ -194,17 +193,36 @@ fn every_row_arrives_octet_counted_and_equals_the_file_sink_line() {
     assert_eq!(tick.delivered, 3);
 
     let frames = rig.acked_frames();
-    let mut wire = frames.clone();
-    wire.sort();
-    let mut file_lines: Vec<String> = maos_siem::export_from_tl(&rig.db, AuditFilter::default())
-        .expect("export_from_tl")
-        .into_iter()
-        .map(|record| record.rfc5424)
+    // The bytes the REAL legacy file branch writes for the same rows.
+    let sink_path = rig._dir.path().join("legacy-sink.log");
+    let appended = maos_siem::forward_to_file(&rig.db, AuditFilter::default(), &sink_path)
+        .expect("forward_to_file");
+    assert_eq!(appended, 3);
+    let mut file_lines: Vec<String> = std::fs::read_to_string(&sink_path)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
         .collect();
     file_lines.sort();
+    // The TLS frame is the file line plus the additive ` externalId=<frame id>` (TLS only).
+    let mut wire: Vec<String> = frames
+        .iter()
+        .map(|frame| {
+            frame
+                .rsplit_once(" externalId=")
+                .expect("every TLS frame carries externalId")
+                .0
+                .to_owned()
+        })
+        .collect();
+    wire.sort();
     assert_eq!(
         wire, file_lines,
-        "each SYSLOG-MSG must equal the file sink's line for the same row"
+        "each SYSLOG-MSG must equal the legacy file branch's line for the same row"
+    );
+    assert!(
+        file_lines.iter().all(|line| !line.contains("externalId")),
+        "the file bytes carry no externalId"
     );
     assert_eq!(
         id_set(&external_ids(&frames)),
@@ -222,9 +240,29 @@ fn a_plaintext_listener_sees_a_client_hello_and_no_frame() {
         use std::io::Read;
         let (mut stream, _) = listener.accept().expect("accept");
         stream.set_read_timeout(Some(fake_siem::OUTER)).unwrap();
+        let mut captured = Vec::new();
         let mut buffer = [0_u8; 4096];
-        let n = stream.read(&mut buffer).unwrap_or(0);
-        let _ = sender.send(buffer[..n].to_vec());
+        // Read the first flight, then end OUR side (the client's handshake fails at once) and
+        // keep reading until the client closes: whatever else it writes after the ClientHello,
+        // in a separate write or not, is captured. The capture is bounded; a timeout or a read
+        // error is reported to the test, which fails on it.
+        let mut ended = false;
+        let outcome = loop {
+            match stream.read(&mut buffer) {
+                Ok(0) => break Ok(()),
+                Ok(n) => {
+                    if captured.len() < (1 << 20) {
+                        captured.extend_from_slice(&buffer[..n]);
+                    }
+                    if !ended {
+                        ended = true;
+                        let _ = stream.shutdown(std::net::Shutdown::Write);
+                    }
+                }
+                Err(error) => break Err(error.to_string()),
+            }
+        };
+        let _ = sender.send((captured, outcome));
     });
     let rig = Rig::new();
     let mut sink = TlsSink::new(
@@ -237,7 +275,12 @@ fn a_plaintext_listener_sees_a_client_hello_and_no_frame() {
     );
     let failure = sink.deliver(&[dummy_frame()]).expect_err("plaintext peer");
     assert_eq!(failure.code, "siem_sink_io");
-    let bytes = received.recv_timeout(fake_siem::OUTER).expect("captured");
+    let (bytes, outcome) = received.recv_timeout(fake_siem::OUTER).expect("captured");
+    assert_eq!(
+        outcome,
+        Ok(()),
+        "the connection ended in a clean EOF, not a timeout"
+    );
     thread.join().unwrap();
     assert_eq!(
         bytes.first(),
@@ -498,6 +541,77 @@ fn a_failure_between_the_ack_and_the_cursor_write_resends_exactly_that_batch() {
         id_set(&first),
         id_set(&second),
         "the duplicates carry the same externalId"
+    );
+}
+
+/// Y3 (round 7): the cursor file's rename succeeded but the directory sync failed, so the new
+/// cursor is VISIBLE yet not durable. No later tick may trust it, send another batch (a power
+/// loss could then roll the cursor back more than one batch), or report recovery (an idle tick
+/// included) until the sync has succeeded; after it did, delivery resumes from the visible
+/// cursor and sends exactly the rows after it.
+#[test]
+fn a_cursor_whose_directory_sync_failed_is_not_trusted_until_the_barrier_is_durable() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let rig = Rig::new();
+    seed(&rig.db, 3, "barrier");
+    let failing = Arc::new(AtomicBool::new(false));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let store = {
+        let (failing, calls) = (Arc::clone(&failing), Arc::clone(&calls));
+        rig.store().with_dir_sync(Arc::new(move |_| {
+            // Call 0 is the start-of-process barrier (it succeeds); then the directory refuses
+            // until the test lets it through.
+            if calls.fetch_add(1, Ordering::SeqCst) > 0 && failing.load(Ordering::SeqCst) {
+                Err(std::io::Error::other("injected directory sync failure"))
+            } else {
+                Ok(())
+            }
+        }))
+    };
+    let mut sink = rig.sink();
+    failing.store(true, Ordering::SeqCst);
+
+    // Tick 1: the batch is acknowledged, the rename happens, the sync fails.
+    let failure = rig
+        .tick(&mut sink, &store)
+        .expect_err("sync fails after rename");
+    assert_eq!(failure.code(), "siem_cursor_io");
+    let first = external_ids(&rig.acked_frames());
+    assert_eq!(first.len(), 3);
+    assert!(rig.cursor_path().exists(), "the renamed cursor is visible");
+    assert!(store.barrier_owed(), "the barrier is owed");
+
+    // An IDLE tick (nothing after the cursor) must not announce recovery while it is owed.
+    let syncs_before = calls.load(Ordering::SeqCst);
+    let failure = rig
+        .tick(&mut sink, &store)
+        .expect_err("idle tick, barrier owed");
+    assert_eq!(failure.code(), "siem_cursor_io");
+    assert!(
+        calls.load(Ordering::SeqCst) > syncs_before,
+        "the idle tick retried the sync"
+    );
+
+    // New rows, barrier still owed: NOTHING is sent.
+    raw_insert(&rig.db, 10, "later.one", b"one");
+    raw_insert(&rig.db, 11, "later.two", b"two");
+    let failure = rig.tick(&mut sink, &store).expect_err("still owed");
+    assert_eq!(failure.code(), "siem_cursor_io");
+    assert!(
+        rig.fake.drain().is_empty(),
+        "no batch went out on a cursor that is not durable"
+    );
+
+    // The directory recovers: the barrier settles, then ONLY the two new rows go out.
+    failing.store(false, Ordering::SeqCst);
+    let tick = rig.tick(&mut sink, &store).expect("barrier durable");
+    assert_eq!(tick.delivered, 2);
+    assert!(!store.barrier_owed());
+    let second = external_ids(&rig.acked_frames());
+    assert_eq!(second.len(), 2);
+    assert!(
+        second.iter().all(|id| !id_set(&first).contains(id)),
+        "rows already acknowledged were not re-sent"
     );
 }
 
@@ -1483,42 +1597,49 @@ fn a_collector_that_stops_reading_turns_the_write_phase_into_a_timeout() {
 
 /// AC5, the PRODUCTION connect deadline (no injected connector): against a listener whose
 /// accept queue is full, the kernel drops our SYN and a plain `connect` hangs for minutes. The
-/// sink's own `connect_timeout` ends it with `siem_sink_timeout` well inside that. Linux only
-/// (the saturation behaviour is the kernel's); elsewhere the test says why it skips.
+/// sink's own `connect_timeout` ends it with `siem_sink_timeout`. Linux only (the saturation
+/// behaviour is the kernel's): the test does not exist elsewhere, and on Linux a host that
+/// cannot saturate the queue FAILS the test (missing evidence is a failure, never a green
+/// skip). The delivery runs on its own thread under an outer deadline: a connect that is not
+/// bounded by the sink FAILS the test at that deadline instead of hanging for the SYN retries.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_production_connect_deadline_ends_a_connect_that_never_completes() {
-    if !cfg!(target_os = "linux") {
-        eprintln!("skipped: a saturated accept queue is a Linux kernel behaviour");
-        return;
-    }
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
+    let addr = listener.local_addr().unwrap();
     // Fill the accept queue: connect until one attempt cannot complete (the SYN was dropped).
     let mut held = Vec::new();
     let mut saturated = false;
-    let addr = listener.local_addr().unwrap();
     let probe = || std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(500));
+    let timed_out = |error: &std::io::Error| {
+        matches!(
+            error.kind(),
+            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+        )
+    };
     for _ in 0..20_000 {
         match probe() {
             Ok(stream) => held.push(stream),
+            // A refusal or any other error is not saturation: it is a fixture problem.
+            Err(error) if !timed_out(&error) => panic!("the saturation probe failed: {error}"),
             // One slow probe under CPU load proves nothing: saturated only when three in a row
-            // cannot complete.
+            // time out.
             Err(_) => {
-                if (0..3).all(|_| probe().is_err()) {
+                if (0..3).all(|_| probe().is_err_and(|error| timed_out(&error))) {
                     saturated = true;
                     break;
                 }
             }
         }
     }
-    if !saturated {
-        eprintln!("skipped: the accept queue could not be saturated on this host");
-        return;
-    }
+    assert!(
+        saturated,
+        "the accept queue could not be saturated: the production connect deadline is UNPROVEN on this host"
+    );
     let rig = Rig::new();
     let mut sink = TlsSink::new(
         HOST,
-        port,
+        addr.port(),
         client_config(rig.ca.pem.as_bytes(), None).unwrap(),
         OutboundPolicy::strict().allow_private(),
         rig.resolver.clone(),
@@ -1527,18 +1648,18 @@ fn the_production_connect_deadline_ends_a_connect_that_never_completes() {
             ..Timeouts::default()
         },
     );
-    let started = std::time::Instant::now();
-    let failure = sink
-        .deliver(&[dummy_frame()])
-        .expect_err("the connect never completes");
-    assert_eq!(failure.code, "siem_sink_timeout");
-    // An unbounded connect holds for the kernel's SYN retries (about two minutes).
-    assert!(
-        started.elapsed() < Duration::from_secs(30),
-        "the connect was bounded by the connect budget: {:?}",
-        started.elapsed()
-    );
+    let (done, finished) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let _ = done.send(sink.deliver(&[dummy_frame()]));
+    });
+    // The outer deadline is far below the kernel's SYN retries (about two minutes).
+    let outcome = finished.recv_timeout(Duration::from_secs(45));
     drop(held);
+    let failure = outcome
+        .expect("the production connect was NOT bounded by the connect budget")
+        .expect_err("the connect never completes");
+    worker.join().unwrap();
+    assert_eq!(failure.code, "siem_sink_timeout");
 }
 
 /// AC1c (offline witness): the sink's root store holds EXACTLY the anchors of the configured
@@ -1559,5 +1680,101 @@ fn the_root_store_holds_exactly_the_anchors_of_the_configured_bundle() {
         roots.roots.len(),
         2,
         "exactly the two anchors, nothing added"
+    );
+}
+
+// ── review round 8 (Y4) ──────────────────────────────────────────────────────
+
+/// A connected loopback pair whose server side never reads (held until dropped).
+fn silent_peer() -> (std::net::TcpStream, std::net::TcpStream) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (server, _) = listener.accept().unwrap();
+    (client, server)
+}
+
+fn fresh_client_connection() -> (Rig, ClientConnection) {
+    let rig = Rig::new();
+    let config = client_config(rig.ca.pem.as_bytes(), None).unwrap();
+    let tls = ClientConnection::new(config, ServerName::try_from(HOST).unwrap()).unwrap();
+    assert!(tls.wants_write(), "the ClientHello is owed to the socket");
+    (rig, tls)
+}
+
+/// Y4: a write deadline that is already over BEFORE any socket write was attempted, against a
+/// socket that accepts bytes, is a timeout and NOT a blocked write: the collector is not
+/// shown to be backpressuring anything.
+#[test]
+fn an_expired_write_deadline_alone_is_not_reported_as_a_blocked_write() {
+    let (mut tcp, _server) = silent_peer();
+    let (_rig, mut tls) = fresh_client_connection();
+    let blocked = std::sync::atomic::AtomicBool::new(false);
+    let failure = maos_siem::tls_sink::flush(&mut tls, &mut tcp, Instant::now(), &|_| {
+        blocked.store(true, Ordering::SeqCst);
+    })
+    .expect_err("the deadline is over");
+    assert_eq!(failure.code, "siem_sink_timeout");
+    assert!(
+        !blocked.load(Ordering::SeqCst),
+        "no socket write blocked: nothing may be reported as backpressure"
+    );
+}
+
+/// Y4, positive control: the same expired deadline against a socket whose send buffer is
+/// really full IS reported, because the transport itself answered `WouldBlock`.
+#[test]
+fn an_expired_write_deadline_over_a_full_socket_is_reported_as_a_blocked_write() {
+    let (mut tcp, _server) = silent_peer();
+    tcp.set_nonblocking(true).unwrap();
+    let chunk = [0_u8; 65_536];
+    loop {
+        match Write::write(&mut tcp, &chunk) {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+            Err(error) => panic!("filling the send buffer: {error}"),
+        }
+    }
+    tcp.set_nonblocking(false).unwrap();
+    let (_rig, mut tls) = fresh_client_connection();
+    let blocked = std::sync::atomic::AtomicBool::new(false);
+    let failure = maos_siem::tls_sink::flush(&mut tls, &mut tcp, Instant::now(), &|_| {
+        blocked.store(true, Ordering::SeqCst);
+    })
+    .expect_err("the deadline is over");
+    assert_eq!(failure.code, "siem_sink_timeout");
+    assert!(
+        blocked.load(Ordering::SeqCst),
+        "the socket answered WouldBlock: that is backpressure"
+    );
+}
+
+/// Y7: the fixture's teardown ABORTS a held acknowledgement; it never releases it as one. (A
+/// gate that times out or aborts yields `GateTimedOut` / `Aborted`, never `Acked` or
+/// `Unacked`, so no test can accept a released ack by accident.)
+#[test]
+fn tearing_the_fixture_down_never_releases_a_held_acknowledgement() {
+    let rig = Rig::with(Options {
+        hold_ack: true,
+        ..Options::default()
+    });
+    seed(&rig.db, 1, "abort");
+    let mut sink = TlsSink::new(
+        HOST,
+        rig.fake.addr.port(),
+        client_config(rig.ca.pem.as_bytes(), None).unwrap(),
+        OutboundPolicy::strict().allow_private(),
+        rig.resolver.clone(),
+        Timeouts {
+            close: Duration::from_millis(300),
+            ..Timeouts::default()
+        },
+    );
+    let store = rig.store();
+    let failure = rig.tick(&mut sink, &store).expect_err("the ack is held");
+    assert_eq!(failure.code(), "siem_sink_no_close_notify");
+    rig.fake.ack_gate.abort();
+    assert!(
+        matches!(rig.fake.next_event(), Event::Aborted),
+        "an aborted gate must not release the held acknowledgement"
     );
 }

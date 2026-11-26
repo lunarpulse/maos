@@ -136,3 +136,42 @@ Plant P6 (an extra anchor pushed into the store) FAILED it. This models "additiv
 plant "webpki-roots added" still cannot be built offline (the crate is not a dependency). If the reviewer wants the literal
 wording kept, the evidence needs an acceptance change from the operator ("AC1c is witnessed by the exact-anchor-set
 assertion"); I did not reword the AC.
+
+## Round 8 — FILE-sink scope cut (Lane234X, operator ruling 2026-11-26 (2))
+
+The file sink leaves 23-4: `MAOS_SIEM_FILE` keeps the pre-story simple append and process-local watermark; the durable
+file sink is the later story `later-siem-file-sink-durability`. `externalId` is on TLS frames only.
+
+- Step 1 (done): `maos-siem` — `FileSink`, writer/dir-sync seams, file identity, link resolution, alias checks and
+  `Frame.ndjson` removed from `export.rs` (kept: `BatchSink`, the export loop, idle/cancel, cursor transitions;
+  `ExportError::Projection` removed with the fallible per-frame serialization). `lib.rs`: `forward_to_file_with_port`
+  restored verbatim from base `ceb3cc88`; `to_cef` restored to the pre-23-4 bytes (no `externalId`); the TLS message comes
+  from the new crate-private `project_network_syslog` (file line + ` externalId=<frame_id>` last). New unit test
+  `file_line_is_the_pre_story_format_and_only_the_tls_frame_adds_external_id` pins the file line to a literal.
+  `tests/cursor_file_sink_23_4.rs` deleted; the shared assertions (gaps, missing source, gap ordering, evidence-lost reset,
+  unreadable cursor, blocked cursor write, unknown backlog, no WAL reader across journal callbacks) migrated to
+  `tests/export_core_23_4.rs` over a recording `BatchSink` and `run_tick_live` (10 tests pass); xtask entry replaced.
+- Step 2 (done): `maos-bin` — `forward_audit_to_siem` is split: the network branch (`export_network`: `CursorStore::beside`
+  + `run_tick_live`) and the file branch (`forward_file_legacy`: the pre-23-4 `VACUUM INTO` snapshot, `AuditFilter` with
+  the process-local `since_ns` watermark, `forward_to_file_with_port`, base `ceb3cc88` logic). `Mutex<Option<FileSink>>` is
+  now `siem_watermark: Mutex<Option<u64>>` (also the one-tick-at-a-time lock). `FileAliasesCursor` + `refuse_file_aliases`
+  + the boot call in main.rs + `remove_stale_snapshots` removed. `from_env_with` takes `siem` (merge fix: the 23-4
+  parameter was out of scope after 23-2's restructure). `configure_siem_from_env` uses `bounded_resolver::system()` (the
+  detached-thread `SystemResolver` is gone on main; the TLS sink already resolves per batch through the injected
+  `Arc<dyn ResolveHost>`, so every batch resolve is the shared bounded worker: 17+ distinct answers refused, 2 s
+  deadline incl. queue wait). Delivery events are published from both the Ok and Err outcomes (Lane234Y request).
+  `reset()` reports journaled / moved-aside / failed stages separately (Lane234Y request, uses `barrier_owed`).
+  Removed the alias-boot and stale-snapshot tests from siem_network_23_4.rs. Docs: env contract, ADR-051, RELEASE-HOLDS
+  (23-4.j narrowed, new 23-4.k), runbook ENT-1, run-maos updated; later story `later-siem-file-sink-durability`.
+- Step 3 (done): proofs. Plants X1 (externalId on the file line), X2 (watermark ignored), X3 (gap cut removed) each FAILED the
+  new tests and were removed (`proven-red/round8/file-sink-cut-plants.txt`). New bin test
+  `the_file_sink_appends_the_pre_story_bytes_with_a_process_local_watermark` compares the file branch byte-for-byte with
+  `forward_to_file_with_port` over a quiesced copy, asserts no `externalId`, no cursor file, a held watermark on the second
+  tick and a re-send after a restart. The 13.5a file-backed witness (main.rs) now recognises the governed row by intent +
+  `ID<timestamp_ns>` (file lines carry no `externalId`).
+  Deviation: the legacy watermark clock is wall-clock epoch ns (was `monotonic_now_ns`, which runs ahead of the audit
+  timestamps after a second `init_monotonic_base()` and then skipped rows in a multi-runtime process: found by the parallel
+  13.5a tests). Bytes and process-local semantics unchanged.
+- Step 4 (broad checks, Lane234X): fr4 doorbell fixed (the test-only seed row in `boot_and_drive_with_shared` now uses
+  `FrameKind::TaskAssign`, not a tokenless `CapabilityInvocation`); fmt clean; stripped release binary 39,306,328 B
+  (main 39,035,352 B, +270,976 B; limit file untouched); check-kernel-baseline 28,394; kloc-check maos-kernel-core 22,180 <= 24,000.

@@ -1,0 +1,17 @@
+Round 8 (Lane234X) plants. Each applied alone, run, removed.
+
+E234X-PLANT-X1 (crates/maos-siem/src/lib.rs to_cef): `externalId={frame_id}` added to the common CEF line (the file line gains it).
+  FAILED: maos-siem lib `file_line_is_the_pre_story_format_and_only_the_tls_frame_adds_external_id` (lib.rs:473, "the file line changed"),
+          `cef_escape_neutralises_nul_control_bytes_and_spaces_in_payload` (lib.rs:550);
+          maos-bin siem_network_23_4 `the_file_sink_appends_the_pre_story_bytes_with_a_process_local_watermark` (siem_network_23_4.rs:1598, "the file bytes are the pre-23-4 bytes").
+
+E234X-PLANT-X2 (crates/maos-bin/src/enterprise_identity.rs forward_file_legacy): the process-local watermark ignored (`since_ns = None`).
+  FAILED: `the_file_sink_appends_the_pre_story_bytes_with_a_process_local_watermark` at siem_network_23_4.rs:1609
+          "the process-local watermark holds" (left: 5, right: 0).
+
+E234X-PLANT-X3 (crates/maos-siem/src/export.rs drive): `rows.retain(|_| true)` (retained rows below a gap are not cut at the gap).
+  FAILED (export_core_23_4.rs): `an_expired_segment_that_held_unsent_rows_journals_exactly_one_gap` (:180, "exactly one siem.gap row" left 0 right 1),
+          `retained_rows_below_an_expired_range_are_delivered_before_its_gap_is_journaled`,
+          `a_blocked_cursor_write_journals_the_same_gap_payload_every_attempt` (:329),
+          `gap_and_reset_transitions_hold_no_wal_reader_while_they_journal` (:424).
+All three plants removed afterwards.

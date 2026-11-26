@@ -550,7 +550,7 @@ pub const MAOS_ENV_REGISTRY: &[EnvVar] = &[
     },
     EnvVar {
         name: "MAOS_SIEM_FILE",
-        purpose: "Path to the local SIEM file sink; when set and non-empty, enables enterprise SIEM export; the export resumes from a durable cursor (siem-cursor.json beside the audit database) and never re-sends an acknowledged row; setting it together with MAOS_SIEM_ENDPOINT refuses the boot (Stories 11.4c, 23-4)",
+        purpose: "Path to the local SIEM file sink; when set and non-empty, enables enterprise SIEM export: the redacted log is appended to it (the pre-23-4 simple append with a process-local watermark: a restart re-sends the retained tail; durable file delivery is a later story); setting it together with MAOS_SIEM_ENDPOINT refuses the boot (Stories 11.4c, 23-4)",
         stability: EnvStability::UserFacing,
     },
     EnvVar {

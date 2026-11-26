@@ -112,9 +112,13 @@ materialization and bounded in-memory lifetime remain open.
 To send the redacted audit log to a SIEM, set `MAOS_SIEM_FILE=<path>` (local file) or
 `MAOS_SIEM_ENDPOINT=host:port` with `MAOS_SIEM_CA_FILE` (syslog over TLS, RFC 5425; Story 23-4), one sink per
 Host. The optional mutual-TLS client key is `MAOS_SIEM_CLIENT_KEY`, read through the same credential store and
-removed by `maos purge`. A durable cursor (`siem-cursor.json` beside the audit database) moves only after the
-collector acknowledges a batch, so a restart re-sends at most the batch in flight; deduplicate on the CEF
-`externalId`.
+removed by `maos purge`. On the network sink a durable cursor (`siem-cursor.json` beside the audit database)
+moves only after the collector answers the batch's TLS `close_notify`, so a restart re-sends at most the batch
+in flight; deduplicate on the CEF `externalId`. A TLS `close_notify` is not an application acknowledgement: a
+collector must read and process a batch before it closes, and one that closes without reading it, or whose
+close crosses ours, can lose the last batch. A single row whose frame exceeds 1 MiB is sent alone, whole. Every
+connect, handshake, write and close wait is bounded, and a collector or a rotation never makes an audit write
+wait. The file sink has no durable cursor (a restart appends the retained tail again).
 
 When the keyring is healthy and the named entry is absent, MAOS promotes the
 captured environment credential into the keyring at boot, and later boots

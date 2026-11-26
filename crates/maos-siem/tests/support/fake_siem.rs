@@ -96,42 +96,76 @@ impl Ca {
 
 // ── gates ────────────────────────────────────────────────────────────────────
 
+/// What a wait on a [`Gate`] ended in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Waited {
+    Open,
+    /// [`OUTER`] passed with the gate closed.
+    TimedOut,
+    /// The fixture was torn down ([`Gate::abort`]).
+    Aborted,
+}
+
 /// A latch the test opens; waiters block on it (bounded by [`OUTER`]).
 #[derive(Clone)]
-pub struct Gate(Arc<(Mutex<bool>, Condvar)>);
+pub struct Gate(Arc<(Mutex<GateState>, Condvar)>);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GateState {
+    Closed,
+    Open,
+    Aborted,
+}
 
 impl Gate {
     pub fn new(open: bool) -> Self {
-        Self(Arc::new((Mutex::new(open), Condvar::new())))
+        let state = if open {
+            GateState::Open
+        } else {
+            GateState::Closed
+        };
+        Self(Arc::new((Mutex::new(state), Condvar::new())))
     }
 
     pub fn open(&self) {
-        *self.0 .0.lock().unwrap() = true;
+        let mut state = self.0 .0.lock().unwrap();
+        if *state == GateState::Closed {
+            *state = GateState::Open;
+        }
         self.0 .1.notify_all();
     }
 
     pub fn close(&self) {
-        *self.0 .0.lock().unwrap() = false;
+        let mut state = self.0 .0.lock().unwrap();
+        if *state == GateState::Open {
+            *state = GateState::Closed;
+        }
     }
 
-    /// Wait until opened; `false` when [`OUTER`] passed first (a gate that cannot time out open).
-    pub fn wait_open(&self) -> bool {
+    /// Wake every waiter WITHOUT releasing it (teardown).
+    pub fn abort(&self) {
+        *self.0 .0.lock().unwrap() = GateState::Aborted;
+        self.0 .1.notify_all();
+    }
+
+    /// Wait until opened, timed out or aborted.
+    pub fn wait(&self) -> Waited {
         let guard = self.0 .0.lock().unwrap();
         let (guard, _) = self
             .0
              .1
-            .wait_timeout_while(guard, OUTER, |open| !*open)
+            .wait_timeout_while(guard, OUTER, |state| *state == GateState::Closed)
             .unwrap();
-        *guard
+        match *guard {
+            GateState::Open => Waited::Open,
+            GateState::Closed => Waited::TimedOut,
+            GateState::Aborted => Waited::Aborted,
+        }
     }
 
-    fn wait(&self) {
-        let guard = self.0 .0.lock().unwrap();
-        let _ = self
-            .0
-             .1
-            .wait_timeout_while(guard, OUTER, |open| !*open)
-            .unwrap();
+    /// `true` only when the gate was opened (a timeout or an abort is `false`).
+    pub fn wait_open(&self) -> bool {
+        self.wait() == Waited::Open
     }
 }
 
@@ -174,6 +208,10 @@ pub enum Event {
     /// sending the alert or the acknowledgement (so the test fails instead of passing on a
     /// timeout-open).
     GateTimedOut,
+    /// The fixture was torn down while a gate was held: nothing was released.
+    Aborted,
+    /// The acknowledgement (our `close_notify`) could not be written: NOT an acknowledgement.
+    AckWriteFailed { bytes: Vec<u8> },
 }
 
 #[derive(Default)]
@@ -326,8 +364,10 @@ impl FakeSiem {
 
     fn shutdown(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        self.ack_gate.open();
-        self.handshake_gate.open();
+        // Teardown ABORTS every gate (a waiter ends without releasing anything).
+        self.ack_gate.abort();
+        self.handshake_gate.abort();
+        self.alert_hold.abort();
         let _ = TcpStream::connect(self.addr);
         if let Some(handle) = self.handle.take() {
             handle.join().expect("fake SIEM thread");
@@ -377,9 +417,16 @@ fn serve(
             }
         }
         let _ = events.send(Event::Held);
-        if !hold.wait_open() {
-            let _ = events.send(Event::Unacked { bytes: Vec::new() });
-            return;
+        match hold.wait() {
+            Waited::Open => {}
+            Waited::TimedOut => {
+                let _ = events.send(Event::GateTimedOut);
+                return;
+            }
+            Waited::Aborted => {
+                let _ = events.send(Event::Aborted);
+                return;
+            }
         }
         while conn.wants_write() {
             if conn.write_tls(&mut tcp).is_err() {
@@ -420,7 +467,17 @@ fn serve(
             }
             // The handshake is complete and reads have stopped: the test may now rely on both.
             let _ = events.send(Event::Held);
-            let _ = gates.alert_hold.wait_open();
+            match gates.alert_hold.wait() {
+                Waited::Open => {}
+                Waited::TimedOut => {
+                    let _ = events.send(Event::GateTimedOut);
+                    return;
+                }
+                Waited::Aborted => {
+                    let _ = events.send(Event::Aborted);
+                    return;
+                }
+            }
             let _ = events.send(Event::Unacked { bytes });
             return;
         }
@@ -462,10 +519,18 @@ fn serve(
         // this is indistinguishable from an acknowledgement (RFC 5425 has no application ack).
         bytes.clear();
     }
-    if !ack.wait_open() {
+    match ack.wait() {
+        Waited::Open => {}
         // The test never opened the ack gate: close WITHOUT an acknowledgement and say so.
-        let _ = events.send(Event::GateTimedOut);
-        return;
+        Waited::TimedOut => {
+            let _ = events.send(Event::GateTimedOut);
+            return;
+        }
+        // The fixture is being torn down: a held acknowledgement is never released as one.
+        Waited::Aborted => {
+            let _ = events.send(Event::Aborted);
+            return;
+        }
     }
     let version = conn
         .protocol_version()
@@ -476,9 +541,12 @@ fn serve(
     conn.send_close_notify();
     while conn.wants_write() {
         if conn.write_tls(&mut tcp).is_err() {
-            break;
+            // The alert did not leave: the collector did NOT acknowledge.
+            let _ = events.send(Event::AckWriteFailed { bytes });
+            return;
         }
     }
+    // `Acked` only once the whole alert is written.
     let _ = events.send(Event::Acked {
         bytes,
         version,
@@ -622,9 +690,16 @@ fn serve_close_without_reading(
         )));
         return;
     }
-    if !gates.alert_hold.wait_open() {
-        let _ = events.send(Event::GateTimedOut);
-        return;
+    match gates.alert_hold.wait() {
+        Waited::Open => {}
+        Waited::TimedOut => {
+            let _ = events.send(Event::GateTimedOut);
+            return;
+        }
+        Waited::Aborted => {
+            let _ = events.send(Event::Aborted);
+            return;
+        }
     }
     conn.send_close_notify();
     while conn.wants_write() {

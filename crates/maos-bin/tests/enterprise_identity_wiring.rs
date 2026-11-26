@@ -216,6 +216,7 @@ fn sso_runtime(
         std::env::temp_dir().join("maos-23-2-wiring-never-written.sqlite"),
         1,
         None,
+        None,
     )
     .expect("a runtime always builds; a refused SSO configuration is ConfiguredDown")
 }
