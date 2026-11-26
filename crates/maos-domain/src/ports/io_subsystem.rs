@@ -88,11 +88,21 @@ pub trait IoSubsystemPort: Send + Sync {
 }
 
 /// One HTTP exchange: status, body, and the requested response header.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct HttpExchange {
     pub status: u16,
     pub body: Vec<u8>,
     pub header: Option<String>,
+}
+
+impl std::fmt::Debug for HttpExchange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HttpExchange")
+            .field("status", &self.status)
+            .field("body_len", &self.body.len())
+            .field("has_header", &self.header.is_some())
+            .finish()
+    }
 }
 
 /// I/O error type for the I/O Subsystem port.
@@ -104,6 +114,9 @@ pub enum IoError {
     /// The request failed at the transport layer.
     #[error("transport error: {0}")]
     Transport(String),
+    /// Network I/O exceeded its deadline.
+    #[error("request timed out")]
+    Timeout,
     /// The response body could not be decoded.
     #[error("decode error: {0}")]
     Decode(String),

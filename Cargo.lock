@@ -3224,11 +3224,15 @@ dependencies = [
  "keyring",
  "maos-domain",
  "maos-kernel-core",
+ "rcgen",
  "ring",
+ "rustls",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
  "ureq",
+ "webpki-roots 0.26.11",
+ "zeroize",
 ]
 
 [[package]]

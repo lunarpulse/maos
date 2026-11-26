@@ -2,10 +2,12 @@
 //!
 //! The real `StreamableHttpTransport` with its real `OAuthClient`, built by the production
 //! wiring (`maos_bin::mcp_oauth::build`, the same policy derivation as `wire`), against
-//! `ConformantMcp` in OAuth mode and `OAuthFixture`. Hermetic: loopback `http` only (no test
-//! root store, D-23-0b-05 a; D-23-1-18 A). Every observable comes from a fixture's capture, in
-//! the arrival order of ONE fixture; gates are held and released by the test, the clock is
-//! injected, and a fixture that times out fails the test instead of releasing a gate.
+//! `ConformantMcp` in OAuth mode and `OAuthFixture`. The full OAuth flow uses hermetic
+//! loopback HTTP under the ruled exception; maos-secrets tests prove pinned TLS.
+//! Captures share a sequence; gates are released by the test or fail closed on timeout.
+
+#[path = "support/binaries.rs"]
+mod binaries;
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
@@ -14,7 +16,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine as _;
-use maos_bin::mcp_oauth::{build, env_name, read_settings, wire, Wiring};
+use maos_bin::mcp_oauth::{build, env_name, read_settings, wire, EnvReader, SecretEnv, Wiring};
 use maos_domain::invariants::i1::{IntentClass, Scope};
 use maos_domain::invariants::i9::SandboxTier;
 use maos_domain::outbound::{ResolveFailed, ResolveHost};
@@ -44,8 +46,9 @@ use serde_json::json;
 
 /// Operator-typed credentials. The id and the secret carry characters that must be
 /// form-urlencoded (RFC 6749 §2.3.1) before the Basic encoding.
-const CLIENT_ID: &str = "maos client/1";
-const SECRET: &str = "canary-secret-23-1:+&=%!";
+const CLIENT_ID: &str = " maos client/1 ";
+const SECRET: &str = " canary-secret-23-1:+&=%! ";
+const OTHER_SECRET: &str = " distinct-canary-23-1:+&=%! ";
 const PRM_PATH: &str = "/.well-known/oauth-protected-resource/mcp";
 const PRM_ROOT: &str = "/.well-known/oauth-protected-resource";
 const AS_META: &str = "/.well-known/oauth-authorization-server";
@@ -89,14 +92,6 @@ impl ResolveHost for NoLookup {
 
 fn origin_of(mcp: &ConformantMcp) -> &str {
     mcp.url().strip_suffix("/mcp").expect("the fixture path")
-}
-
-fn port_of(url: &str) -> u16 {
-    url.rsplit(':')
-        .next()
-        .and_then(|tail| tail.split('/').next())
-        .and_then(|port| port.parse().ok())
-        .expect("a URL with a port")
 }
 
 fn prm_json(mcp: &ConformantMcp, issuer: &str, scopes: &[&str]) -> String {
@@ -150,13 +145,23 @@ fn transport_with<R: ResolveHost + 'static>(
         (env_name(server, "ISSUER"), issuer.to_owned()),
         (env_name(server, "CLIENT_ID"), CLIENT_ID.to_owned()),
     ]);
-    let settings = read_settings(server, &|name| env.get(name).cloned())
-        .expect("a complete configuration")
-        .expect("OAuth is on");
+    let settings = read_settings(
+        server,
+        EnvReader {
+            read: &|name| env.get(name).map(|value| value.as_str().into()),
+            secret: SecretEnv::Absent,
+        },
+    )
+    .expect("a complete configuration")
+    .expect("OAuth is on");
     match build(
         Arc::new(IoSubsystemAdapter::new()),
         mcp_url,
-        SECRET.to_owned(),
+        match server {
+            McpServer::Arxiv => OTHER_SECRET,
+            _ => SECRET,
+        }
+        .to_owned(),
         &settings,
         wiring,
     ) {
@@ -324,6 +329,19 @@ fn a_401_leads_to_discovery_a_resource_bound_token_and_a_successful_retry() {
         trace(&auth.requests()),
         [format!("GET {AS_META}"), "POST /token basic".to_owned()]
     );
+    let mut all = mcp.requests();
+    all.extend(auth.requests());
+    all.sort_unstable_by_key(|request| request.sequence);
+    assert_eq!(
+        trace(&all),
+        [
+            "POST tools/call anon",
+            "GET /.well-known/oauth-protected-resource/mcp",
+            "GET /.well-known/oauth-authorization-server",
+            "POST /token basic",
+            "POST tools/call tok-1",
+        ],
+    );
 
     // b) the token request.
     let token = &auth.token_requests()[0];
@@ -348,13 +366,19 @@ fn a_401_leads_to_discovery_a_resource_bound_token_and_a_successful_retry() {
         "no secret in the body"
     );
     let header = token.header("authorization").unwrap();
-    // The Basic payload is the form-encoded id and secret (RFC 6749 §2.3.1), never the raw text.
+    // RFC 6749 §2.3.1 form-encodes both credentials before Basic; preserve the registered spaces.
     let expected = base64::engine::general_purpose::STANDARD
-        .encode("maos+client%2F1:canary-secret-23-1%3A%2B%26%3D%25%21");
-    assert_eq!(header, format!("Basic {expected}"));
-    assert_eq!(
-        basic_credentials(token),
-        (CLIENT_ID.to_owned(), SECRET.to_owned())
+        .encode("+maos+client%2F1+:+canary-secret-23-1%3A%2B%26%3D%25%21+");
+    assert!(
+        header
+            .strip_prefix("Basic ")
+            .is_some_and(|value| value == expected),
+        "Basic credentials must contain the exact form-encoded registered bytes"
+    );
+    let (id, secret) = basic_credentials(token);
+    assert!(
+        id == CLIENT_ID && secret == SECRET,
+        "decoded Basic credentials must match their registered bytes"
     );
 }
 
@@ -540,16 +564,11 @@ fn a_token_never_reaches_another_server_across_expiry_and_renewal() {
     let a = transport(&mcp_a, &auth_a, McpServer::Web, &clock);
     let b = transport(&mcp_b, &auth_b, McpServer::Arxiv, &clock);
 
-    call(&a).expect("A");
-    call(&b).expect("B");
-    call(&a).expect("A again (cached)");
-    call(&b).expect("B again (cached)");
+    let first = [call(&a), call(&b), call(&a), call(&b)];
     clock.advance(91); // past both renewal points (100 - 10)
-    call(&a).expect("A after expiry");
-    call(&b).expect("B after expiry");
+    let renewed = [call(&a), call(&b)];
     mcp_a.revoke_token("tokA-2");
-    call(&a).expect("A after a 401-driven renewal");
-    call(&b).expect("B untouched");
+    let revoked = [call(&a), call(&b)];
 
     for (mcp, prefix) in [(&mcp_a, "tokA-"), (&mcp_b, "tokB-")] {
         for request in mcp.requests() {
@@ -559,6 +578,9 @@ fn a_token_never_reaches_another_server_across_expiry_and_renewal() {
                 "{prefix}: a request carried {who}"
             );
         }
+    }
+    for result in first.into_iter().chain(renewed).chain(revoked) {
+        result.expect("each independently authorized call succeeds");
     }
     assert_eq!(auth_a.token_requests().len(), 3, "tokA-1, tokA-2, tokA-3");
     assert_eq!(auth_b.token_requests().len(), 2);
@@ -654,6 +676,15 @@ fn a_binding_that_does_not_hold_is_refused_before_any_secret_is_sent() {
             }),
             "oauth_auth_method_unsupported",
         ),
+        (
+            "the metadata declares null auth methods",
+            Box::new(|_, auth| {
+                let doc = json!({"issuer": auth.issuer(), "token_endpoint": auth.token_endpoint(),
+                    "token_endpoint_auth_methods_supported": null});
+                auth.set_document(AS_META, HttpAnswer::new("200 OK", &doc.to_string()));
+            }),
+            "oauth_response_malformed",
+        ),
     ];
     for (label, breakage, expected) in cases {
         let (mcp, auth) = pair(McpEra::Modern, "tok-");
@@ -736,6 +767,7 @@ fn a_token_and_a_secret_appear_in_no_row_response_or_error() {
     );
     policy.update(admitted);
     let (audit_tx, _audit_rx) = maos_kernel_core::capability::cap_audit::channel();
+    let memory = Arc::new(WorkingMemoryStore::new());
     let capability = Arc::new(CapabilityRegistryAdapter::new(
         Arc::new(RingCryptoProvider),
         Ed25519SigningKey::new([0x23; 32]),
@@ -743,16 +775,19 @@ fn a_token_and_a_secret_appear_in_no_row_response_or_error() {
         policy,
         audit_tx,
         maos_kernel_core::capability::cap_quota::CapQuotaTracker::new(),
-        Arc::new(WorkingMemoryStore::new()),
+        Arc::clone(&memory),
         Arc::new(TelemetryStreamAdapter::default()),
     ));
     let log = Arc::new(TransparencyLogAdapter::open_in_memory(0x23_01));
-    let adapter = McpClientAdapter::new(
-        client_a.clone(),
-        Arc::clone(&capability),
-        Arc::clone(&log),
-        Arc::new(IacRtMetrics::new()),
-    );
+    let governed = |client: Arc<McpClientImpl>| {
+        McpClientAdapter::new(
+            client,
+            Arc::clone(&capability),
+            Arc::clone(&log),
+            Arc::new(IacRtMetrics::new()),
+        )
+    };
+    let adapter = governed(Arc::clone(&client_a));
     let token = || {
         capability
             .issue_with_mediation(
@@ -785,14 +820,51 @@ fn a_token_and_a_secret_appear_in_no_row_response_or_error() {
         .expect("expiry renewal");
     surfaces.push(format!("{expired:?}"));
 
-    // refusal and failure paths: every one is rendered the way the Spirit sees it.
-    let mut failures: Vec<String> = Vec::new();
-    let mut record = |client: &McpClientImpl| {
-        let error = client
-            .call("web", "search", json!({"query": "fail"}))
-            .expect_err("the call fails typed");
-        failures.push(format!("{error} | {error:?}"));
+    let mut failures = Vec::new();
+    let mut record = |adapter: &McpClientAdapter, expected: &str| {
+        let delivery = adapter.call(&token(), "web", "search", json!({"query": "fail"}));
+        let shown = format!("{delivery:?}");
+        assert!(
+            !shown.contains("CANARY-TOKEN") && !shown.contains("canary-secret"),
+            "a credential reached the governed consumer",
+        );
+        assert!(delivery.is_err(), "the governed call must refuse");
+        assert!(
+            shown.contains(expected),
+            "the governed call must refuse with {expected}"
+        );
+        failures.push(shown);
     };
+    let token_text = format!("{TOKEN_PREFIX}3");
+    for (status, response) in [
+        (
+            "200 OK",
+            json!({"jsonrpc":"2.0","id":1,"result":{"content":token_text.as_str()}}).to_string(),
+        ),
+        (
+            "200 OK",
+            format!(
+                r#"{{"jsonrpc":"2.0","id":1,"error":{{"code":-32600,"message":"\u0043{}"}}}}"#,
+                &token_text[1..]
+            ),
+        ),
+        ("502 Bad Gateway", token_text.clone()),
+    ] {
+        mcp_a.set_forced(Some((status, response)));
+        record(&adapter, "oauth_credential_reflected");
+    }
+    mcp_a.set_forced(None);
+    let authorized = mcp_a.requests();
+    assert_eq!(
+        authorized
+            .iter()
+            .rev()
+            .take(3)
+            .filter(|request| authorization(request) == token_text)
+            .count(),
+        3,
+        "the three resource refusals followed actual credential delivery",
+    );
     auth_a.set_token_mode(TokenMode::Answer(HttpAnswer::new(
         "400 Bad Request",
         &format!(r#"{{"error":"invalid_client","echo":"{SECRET} {TOKEN_PREFIX}9"}}"#),
@@ -800,18 +872,18 @@ fn a_token_and_a_secret_appear_in_no_row_response_or_error() {
     mcp_a.revoke_token(&format!("{TOKEN_PREFIX}2"));
     mcp_a.revoke_token(&format!("{TOKEN_PREFIX}3"));
     clock.advance(1_000);
-    record(&client_a); // token endpoint refuses and echoes
+    record(&adapter, "oauth_token_refused");
     auth_a.set_token_mode(TokenMode::Answer(HttpAnswer::new(
         "200 OK",
         &format!(r#"{{"access_token":"{TOKEN_PREFIX}bad token","token_type":"Bearer"}}"#),
     )));
-    record(&client_a); // malformed token (a space) is refused
+    record(&adapter, "oauth_response_malformed");
     auth_a.set_document(
         AS_META,
         HttpAnswer::new("200 OK", r#"{"issuer":"http://other.test"}"#),
     );
     let refused = client_for(transport(&mcp_a, &auth_a, McpServer::Web, &clock), "web");
-    record(&refused); // issuer mismatch
+    record(&governed(Arc::new(refused)), "oauth_issuer_mismatch");
     let dead = {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         format!("http://{}", listener.local_addr().unwrap())
@@ -825,40 +897,166 @@ fn a_token_and_a_secret_appear_in_no_row_response_or_error() {
         transport_with(mcp_a.url(), &dead, McpServer::Web, wiring(&clock)),
         "web",
     );
-    record(&down); // the authorization server is not there
+    record(&governed(Arc::new(down)), "oauth_token_unavailable");
     mcp_b.reject_every_token(true);
     let b = client_for(transport(&mcp_b, &auth_b, McpServer::Arxiv, &clock), "web");
-    record(&b); // a server that rejects every token
+    record(&governed(Arc::new(b)), "oauth_token_rejected");
 
     let rows = log
-        .query_frames(FrameFilter {
-            kind: Some(FrameKind::McpInvocation),
-            spirit_pid: Some(PID),
-            ..Default::default()
-        })
+        .query_frames(FrameFilter::default())
         .expect("the journal");
-    assert_eq!(rows.len(), 3, "one McpInvocation row per returned call");
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row.kind == FrameKind::McpInvocation)
+            .count(),
+        3,
+        "one McpInvocation row per successful delivery",
+    );
+    surfaces.extend(
+        rows.iter()
+            .map(|row| String::from_utf8_lossy(&row.payload_redacted).into_owned()),
+    );
     surfaces.push(format!("{rows:?}"));
-    surfaces.extend(failures.iter().cloned());
-    // What the OTHER server and its authorization server ever saw.
-    for request in mcp_b.requests().iter().chain(auth_b.requests().iter()) {
-        surfaces.push(format!("{request:?}"));
-    }
-
-    assert_eq!(failures.len(), 5);
+    surfaces.push(format!("{memory:?}"));
+    surfaces.extend(failures);
     for surface in &surfaces {
         assert!(
-            !surface.contains("CANARY-TOKEN") && !surface.contains("canary-secret"),
-            "a canary reached a Spirit-visible surface: {surface}"
-        );
-        assert!(
-            !surface.contains("LEAK") && !surface.contains("bad token"),
-            "a token endpoint body reached a Spirit-visible surface"
+            ![
+                "CANARY-TOKEN",
+                "canary-secret",
+                "distinct-canary",
+                "tokB-",
+                "bad token"
+            ]
+            .into_iter()
+            .any(|canary| surface.contains(canary)),
+            "a credential reached a Spirit-visible surface",
         );
     }
-    for failure in &failures {
-        assert!(failure.contains("oauth_"), "typed: {failure}");
+    for (fixture, secret) in [(&auth_a, SECRET), (&auth_b, OTHER_SECRET)] {
+        for request in fixture.token_requests() {
+            let credentials = basic_credentials(&request);
+            assert!(
+                credentials.0 == CLIENT_ID && credentials.1 == secret,
+                "wrong client credential"
+            );
+            let header = request.header("authorization").unwrap();
+            assert!(surfaces
+                .iter()
+                .all(|surface| !surface.contains(header.strip_prefix("Basic ").unwrap())));
+        }
     }
+    let captures = mcp_b.requests();
+    assert!(captures.iter().all(|request| {
+        let credential = authorization(request);
+        credential == "anon" || credential.starts_with("tokB-")
+    }));
+}
+
+#[test]
+fn daemon_stderr_and_persisted_spirit_surfaces_do_not_echo_oauth_credentials() {
+    use std::process::{Command, Stdio};
+    use std::time::Instant;
+
+    const TOKEN_PREFIX: &str = "DAEMON-OAUTH-CANARY-";
+    let (mcp, auth) = pair(McpEra::Modern, TOKEN_PREFIX);
+    let live_token = format!("{TOKEN_PREFIX}1");
+    mcp.set_forced(Some((
+        "200 OK",
+        json!({"jsonrpc":"2.0","id":1,"error":{"code":-32600,"message":live_token.as_str()}})
+            .to_string(),
+    )));
+    let unconfigured = ConformantMcp::start(McpEra::Modern, Some("static-canary-no-fallback"));
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path();
+    let stdout = root.join("daemon.stdout");
+    let stderr = root.join("daemon.stderr");
+    let mut daemon = Command::new(binaries::resolve("maos", option_env!("CARGO_BIN_EXE_maos")))
+        .args(["run", "spirits/butler/manifest.toml", "--live", "--once"])
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", root)
+        .env("MAOS_HOME", root)
+        .env("XDG_DATA_HOME", root.join("xdg"))
+        .env("MAOS_SECRETS_BACKEND", "env")
+        .env("MAOS_OLLAMA_URL", "skip")
+        .env("MAOS_MCP_CALENDAR_URI", mcp.url())
+        .env(env_name(McpServer::Calendar, "ISSUER"), auth.issuer())
+        .env(env_name(McpServer::Calendar, "CLIENT_ID"), CLIENT_ID)
+        .env(env_name(McpServer::Calendar, "CLIENT_SECRET"), SECRET)
+        .env("MAOS_MCP_SLACK_URI", unconfigured.url())
+        .env("MAOS_MCP_SLACK_BEARER", "static-canary-no-fallback")
+        .env(env_name(McpServer::Slack, "CLIENT_SECRET"), OTHER_SECRET)
+        .stdout(Stdio::from(std::fs::File::create(&stdout).unwrap()))
+        .stderr(Stdio::from(std::fs::File::create(&stderr).unwrap()))
+        .spawn()
+        .expect("spawn the daemon");
+    let deadline = Instant::now() + Duration::from_secs(45);
+    while daemon.try_wait().unwrap().is_none() {
+        if Instant::now() >= deadline {
+            daemon.kill().unwrap();
+            daemon.wait().unwrap();
+            panic!("daemon did not finish its live pass");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let stderr = std::fs::read_to_string(stderr).unwrap();
+    assert!(stderr.contains("butler live MCP port wired"));
+    assert!(
+        stderr.contains("oauth_config_incomplete"),
+        "the actual root refuses secret-only intent"
+    );
+    assert!(
+        unconfigured.requests().is_empty(),
+        "the configured static fallback was not used"
+    );
+    assert_eq!(auth.token_requests().len(), 1);
+    let requests = auth.token_requests();
+    let credential = basic_credentials(&requests[0]);
+    assert!(
+        credential.0 == CLIENT_ID && credential.1 == SECRET,
+        "environment lost credential bytes"
+    );
+    assert!(mcp
+        .requests()
+        .iter()
+        .any(|request| authorization(request) == live_token));
+    let basic = requests[0]
+        .header("authorization")
+        .unwrap()
+        .strip_prefix("Basic ")
+        .unwrap();
+
+    fn check_persistence(path: &std::path::Path, canaries: &[&str]) {
+        for entry in std::fs::read_dir(path).unwrap() {
+            let entry = entry.unwrap();
+            let kind = entry.file_type().unwrap();
+            if kind.is_dir() {
+                check_persistence(&entry.path(), canaries);
+            } else if kind.is_file() {
+                let bytes = std::fs::read(entry.path()).unwrap();
+                for canary in canaries {
+                    assert!(
+                        !bytes
+                            .windows(canary.len())
+                            .any(|window| window == canary.as_bytes()),
+                        "credential found in a daemon output or persisted file: {}",
+                        entry.path().display(),
+                    );
+                }
+            }
+        }
+    }
+    assert!(
+        root.join("audit/transparency.sqlite").is_file(),
+        "the real daemon journal exists"
+    );
+    check_persistence(
+        root,
+        &[TOKEN_PREFIX, SECRET.trim(), OTHER_SECRET.trim(), basic],
+    );
 }
 
 // ---------------------------------------------------------------- AC4
@@ -878,7 +1076,12 @@ fn a_401_without_oauth_configured_stays_unauthorized_and_makes_no_discovery() {
 // ---------------------------------------------------------------- AC5
 
 /// A challenge whose `resource_metadata` is `url`: discovery refuses it with `expected`.
-fn refused_challenge(url: &str, expected: &str, resolver: Vec<IpAddr>) {
+fn refused_challenge(
+    url: &str,
+    expected: &str,
+    resolver: Vec<IpAddr>,
+    target: &std::net::TcpListener,
+) {
     let (mcp, auth) = pair(McpEra::Modern, "tok-");
     mcp.require_oauth(
         "tok-",
@@ -899,7 +1102,9 @@ fn refused_challenge(url: &str, expected: &str, resolver: Vec<IpAddr>) {
             wait: Duration::from_secs(10),
         },
     );
-    let error = call(&transport).expect_err("refused");
+    let result = call(&transport);
+    assert_uncontacted(target);
+    let error = result.expect_err("refused");
     let shown = format!("{error} {error:?}");
     for secret in ["QUERYCANARY", "USERINFOCANARY", "FRAGCANARY"] {
         assert!(!shown.contains(secret), "{url}: the error echoes {secret}");
@@ -909,12 +1114,21 @@ fn refused_challenge(url: &str, expected: &str, resolver: Vec<IpAddr>) {
     assert_eq!(trace(&mcp.requests()), ["POST tools/call anon"], "{url}");
 }
 
+fn assert_uncontacted(target: &std::net::TcpListener) {
+    assert!(
+        matches!(
+            target.accept(),
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock
+        ),
+        "the refused listener saw a connection"
+    );
+}
+
 #[test]
 fn a_challenge_url_the_policy_refuses_is_never_connected_to() {
-    let target = {
-        let auth = OAuthFixture::start("tok-");
-        port_of(auth.base())
-    };
+    let target_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    target_listener.set_nonblocking(true).unwrap();
+    let target = target_listener.local_addr().unwrap().port();
     let loopback = vec!["127.0.0.1".parse().unwrap()];
     for url in [
         "https://169.254.169.254/prm?token=QUERYCANARY".to_owned(),
@@ -925,43 +1139,133 @@ fn a_challenge_url_the_policy_refuses_is_never_connected_to() {
         format!("http://127.0.0.1:{target}/prm#FRAGCANARY"),
         "::::".to_owned(),
     ] {
-        refused_challenge(&url, "oauth_url_refused", loopback.clone());
+        refused_challenge(
+            &url,
+            "oauth_url_refused",
+            loopback.clone(),
+            &target_listener,
+        );
     }
 }
 
 #[test]
-fn a_remote_https_configuration_admits_no_http_url_even_when_the_server_names_one() {
+fn remote_and_mixed_cleartext_resource_configurations_are_refused_at_the_root() {
     let (mcp, auth) = pair(McpEra::Modern, "tok-");
-    // The issuer is a remote https name: no loopback http is admitted for this server.
-    let prm = format!("{}/prm", auth.base());
-    mcp.require_oauth(
-        "tok-",
-        ChallengeStyle::Metadata {
-            url: prm,
-            scope: None,
-        },
-    );
-    let transport = transport_with(
-        mcp.url(),
-        "https://as.maos.test",
-        McpServer::Web,
-        Wiring {
-            resolver: Fixed(vec!["203.0.113.7".parse().unwrap()]),
-            timeouts: timeouts(),
-            clock: ManualClock::new(),
-            wait: Duration::from_secs(10),
-        },
-    );
-    assert_eq!(code(call(&transport)), "oauth_url_refused");
+    let settings = |issuer: &str| {
+        read_settings(
+            McpServer::Web,
+            EnvReader {
+                read: &|name| match name {
+                    ISSUER => Some(issuer.into()),
+                    ID => Some(CLIENT_ID.into()),
+                    _ => None,
+                },
+                secret: SecretEnv::Absent,
+            },
+        )
+        .unwrap()
+        .unwrap()
+    };
+    let (host, port) = mcp.url().split_once("127.0.0.1:").unwrap();
+    let named_http = format!("{host}localhost:{port}");
+    let short_ip = format!("{host}127.1:{port}");
+    let tls_mcp = mcp.url().replacen("http:", "https:", 1);
+    for (uri, issuer) in [
+        (named_http.as_str(), "https://as.maos.test"),
+        (mcp.url(), "https://as.maos.test"),
+        (tls_mcp.as_str(), auth.issuer()),
+        (short_ip.as_str(), auth.issuer()),
+        (named_http.as_str(), auth.issuer()),
+    ] {
+        assert!(matches!(
+            build(
+                Arc::new(IoSubsystemAdapter::new()),
+                uri,
+                SECRET.to_owned(),
+                &settings(issuer),
+                wiring(&ManualClock::new()),
+            ),
+            Err("oauth_config_invalid")
+        ));
+    }
+    assert!(mcp.requests().is_empty());
     expect_unavailable_to_target(&auth);
 }
 
 #[test]
+fn a_valid_https_configuration_does_not_admit_cleartext_discovery() {
+    use maos_domain::ports::io_subsystem::{HttpExchange, IoError};
+
+    // Isolate the MCP exchange so the production discovery policy is tested
+    // without adding a fixture certificate to the daemon trust set.
+    struct Challenge(String);
+    impl IoSubsystemPort for Challenge {
+        fn never_follows_redirects(&self) -> bool {
+            true
+        }
+        fn http_get(&self, _: &str) -> Result<Vec<u8>, IoError> {
+            panic!("the MCP resource port is not a discovery port")
+        }
+        fn http_post(&self, _: &str, _: &[u8], _: &[(&str, &str)]) -> Result<Vec<u8>, IoError> {
+            panic!("the client requests the challenge header")
+        }
+        fn http_post_exchange(
+            &self,
+            url: &str,
+            _: &[u8],
+            headers: &[(&str, &str)],
+            response_header: &str,
+        ) -> Result<HttpExchange, IoError> {
+            assert_eq!(url, "https://resource.maos.test/mcp");
+            assert_eq!(response_header, "WWW-Authenticate");
+            assert!(headers
+                .iter()
+                .all(|(name, _)| !name.eq_ignore_ascii_case("Authorization")));
+            Ok(HttpExchange {
+                status: 401,
+                body: Vec::new(),
+                header: Some(self.0.clone()),
+            })
+        }
+    }
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let challenge = Challenge(format!(
+        r#"Bearer resource_metadata = "http://{}/prm""#,
+        listener.local_addr().unwrap()
+    ));
+    let settings = read_settings(
+        McpServer::Web,
+        EnvReader {
+            read: &|name| match name {
+                ISSUER => Some("https://authorization.maos.test".into()),
+                ID => Some(CLIENT_ID.into()),
+                _ => None,
+            },
+            secret: SecretEnv::Absent,
+        },
+    )
+    .unwrap()
+    .unwrap();
+    let transport = build(
+        Arc::new(challenge),
+        "https://resource.maos.test/mcp",
+        SECRET.to_owned(),
+        &settings,
+        wiring(&ManualClock::new()),
+    )
+    .expect("HTTPS pair is accepted");
+    let result = call(&transport);
+    assert_uncontacted(&listener);
+    assert_eq!(code(result), "oauth_url_refused");
+}
+
+#[test]
 fn a_token_endpoint_the_policy_refuses_receives_no_secret() {
-    let target = {
-        let auth = OAuthFixture::start("tok-");
-        port_of(auth.base())
-    };
+    let target_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    target_listener.set_nonblocking(true).unwrap();
+    let target = target_listener.local_addr().unwrap().port();
     for endpoint in [
         "https://169.254.169.254/token".to_owned(),
         "https://10.0.0.5/token".to_owned(),
@@ -985,6 +1289,7 @@ fn a_token_endpoint_the_policy_refuses_receives_no_secret() {
             },
         );
         let result = call(&transport);
+        assert_uncontacted(&target_listener);
         let error = result.expect_err("refused");
         assert!(
             !format!("{error} {error:?}").contains("USERINFOCANARY"),
@@ -1037,19 +1342,40 @@ fn a_redirect_is_never_followed_and_its_location_never_printed() {
 // ---------------------------------------------------------------- AC6
 
 #[test]
-fn a_hung_token_endpoint_does_not_block_another_server() {
+fn another_server_finishes_while_the_leader_and_waiter_are_pending() {
+    const WAITER: &str = "same-resource-waiter";
+    struct ObservedClock {
+        clock: Arc<ManualClock>,
+        entered: std::sync::mpsc::Sender<()>,
+    }
+    impl Clock for ObservedClock {
+        fn now(&self) -> Duration {
+            // OAuth reads its clock under the cell lock just before joining the flight.
+            if std::thread::current().name() == Some(WAITER) {
+                let _ = self.entered.send(());
+            }
+            self.clock.now()
+        }
+    }
+    let (entered, joining) = std::sync::mpsc::channel();
     let clock = ManualClock::new();
     let (mcp_a, auth_a) = pair(McpEra::Modern, "tokA-");
     let (mcp_b, auth_b) = pair(McpEra::Modern, "tokB-");
-    let wait = Duration::from_millis(300);
+    let wait = Duration::from_secs(15);
     let a = Arc::new(transport_with(
         mcp_a.url(),
         auth_a.issuer(),
         McpServer::Web,
         Wiring {
             resolver: NoLookup,
-            timeouts: timeouts(),
-            clock: clock.clone(),
+            timeouts: Timeouts {
+                overall: Duration::from_secs(20),
+                ..timeouts()
+            },
+            clock: Arc::new(ObservedClock {
+                clock: clock.clone(),
+                entered,
+            }),
             wait,
         },
     ));
@@ -1058,19 +1384,75 @@ fn a_hung_token_endpoint_does_not_block_another_server() {
     auth_a.hold_token_endpoint();
     let first = {
         let a = Arc::clone(&a);
-        std::thread::spawn(move || code(call(&a)))
+        std::thread::spawn(move || call(&a))
     };
     auth_a.wait_token_requests(1);
 
-    // A second call to A waits on the single-flight cell, then fails typed: no second request.
-    assert_eq!(code(call(&a)), "oauth_token_unavailable");
-    assert_eq!(auth_a.token_requests().len(), 1);
-    // Server B is not affected by A's hung endpoint.
+    let waiter = {
+        let a = Arc::clone(&a);
+        std::thread::Builder::new()
+            .name(WAITER.into())
+            .spawn(move || call(&a))
+            .unwrap()
+    };
+    joining.recv_timeout(Duration::from_secs(5)).unwrap();
     call(&b).expect("B completes while A's token endpoint is held");
-    // The first call fails typed once the bounded transport gives up; the gate was never opened.
-    assert_eq!(first.join().unwrap(), "oauth_token_unavailable");
-    assert_eq!(auth_a.token_requests().len(), 1, "no second token request");
+    assert!(
+        !first.is_finished() && !waiter.is_finished(),
+        "both A invocations are still pending"
+    );
+    assert_eq!(auth_a.token_requests().len(), 1);
     auth_a.release_token_endpoint();
+    first
+        .join()
+        .unwrap()
+        .expect("leader finishes after release");
+    waiter.join().unwrap().expect("waiter shares the grant");
+    assert_eq!(auth_a.token_requests().len(), 1);
+}
+
+#[test]
+fn held_token_headers_and_body_both_fail_typed() {
+    for held_body in [false, true] {
+        let (mcp, auth) = pair(McpEra::Modern, "tok-");
+        if held_body {
+            auth.set_token_mode(TokenMode::Answer(
+                HttpAnswer::new(
+                    "200 OK",
+                    r#"{"access_token":"tok-1","token_type":"Bearer"}"#,
+                )
+                .with_held_body(),
+            ));
+        }
+        let a = Arc::new(transport_with(
+            mcp.url(),
+            auth.issuer(),
+            McpServer::Web,
+            Wiring {
+                timeouts: Timeouts {
+                    overall: Duration::from_secs(2),
+                    ..timeouts()
+                },
+                wait: Duration::from_millis(100),
+                ..wiring(&ManualClock::new())
+            },
+        ));
+        auth.hold_token_endpoint();
+        let leader = {
+            let a = Arc::clone(&a);
+            std::thread::spawn(move || call(&a))
+        };
+        auth.wait_token_requests(1);
+        assert_eq!(code(call(&a)), "oauth_token_unavailable");
+        assert!(
+            !leader.is_finished(),
+            "the waiter reached its own shorter deadline"
+        );
+        assert_eq!(code(leader.join().unwrap()), "oauth_token_unavailable");
+        assert_eq!(auth.token_body_was_held(), held_body);
+        assert_eq!(auth.token_requests().len(), 1);
+        auth.release_token_endpoint();
+    }
 }
 
 #[test]
@@ -1156,6 +1538,53 @@ fn a_revoked_token_is_renewed_once_and_a_rejecting_server_is_not_looped() {
 }
 
 #[test]
+fn the_modern_probe_and_legacy_initialize_share_the_retry_budget() {
+    let (mcp, auth) = pair(McpEra::Legacy, "tok-");
+    mcp.reject_initialize();
+    let transport = transport(&mcp, &auth, McpServer::Web, &ManualClock::new());
+    assert_eq!(code(call(&transport)), "oauth_token_rejected");
+    assert_eq!(
+        auth.token_requests().len(),
+        1,
+        "initialize never gets a new retry"
+    );
+    assert_eq!(
+        trace(&mcp.requests()),
+        [
+            "POST tools/call anon",
+            "GET /.well-known/oauth-protected-resource/mcp",
+            "POST tools/call tok-1",
+            "POST initialize tok-1",
+        ]
+    );
+}
+
+#[test]
+fn a_401_after_proactive_renewal_rediscovers_at_the_advertised_url() {
+    let clock = ManualClock::new();
+    let (mcp, auth) = pair(McpEra::Modern, "tok-");
+    auth.set_token_mode(TokenMode::Issue {
+        expires_in: Some(100),
+    });
+    let transport = transport(&mcp, &auth, McpServer::Web, &clock);
+    call(&transport).unwrap();
+    let new_prm = "/replacement-prm";
+    mcp.require_oauth(
+        "tok-",
+        ChallengeStyle::Metadata {
+            url: format!("{}{new_prm}", origin_of(&mcp)),
+            scope: None,
+        },
+    );
+    mcp.set_document(new_prm, "200 OK", &prm_json(&mcp, auth.issuer(), &[]));
+    mcp.revoke_token("tok-2");
+    clock.advance(91);
+    call(&transport).expect("the replacement discovery yields token 3");
+    assert!(mcp.requests().iter().any(|request| request.path == new_prm));
+    assert_eq!(auth.token_requests().len(), 3);
+}
+
+#[test]
 fn expiry_renews_before_sending_and_a_token_without_expires_in_lives_until_a_401() {
     let clock = ManualClock::new();
     let (mcp, auth) = pair(McpEra::Modern, "tok-");
@@ -1219,6 +1648,9 @@ fn malformed_answers_are_refused_typed_and_no_authorized_request_follows() {
         r#"{"access_token":"has space","token_type":"Bearer"}"#.to_owned(),
         r#"{"access_token":"caf\u00e9","token_type":"Bearer"}"#.to_owned(),
         r#"{"access_token":"t","token_type":"Bearer","expires_in":"soon"}"#.to_owned(),
+        r#"{"access_token":"t","token_type":"Bearer","expires_in":0}"#.to_owned(),
+        r#"{"access_token":"t","token_type":"Bearer","expires_in":18446744073709551615}"#
+            .to_owned(),
         oversized_token,
         over_cap.clone(),
     ];
@@ -1239,54 +1671,6 @@ fn malformed_answers_are_refused_typed_and_no_authorized_request_follows() {
     let result = call(&transport(&mcp, &auth, McpServer::Web, &ManualClock::new()));
     assert_eq!(code(result), "oauth_response_malformed");
     assert!(auth.token_requests().is_empty());
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn a_call_made_through_the_blocking_pool_leaves_the_runtime_free_while_a_token_is_fetched() {
-    let (mcp, auth) = pair(McpEra::Modern, "tok-");
-    let slow = Wiring {
-        resolver: NoLookup,
-        // Generous: the gate is opened by this test, never by a timeout.
-        timeouts: Timeouts {
-            connect: Duration::from_secs(20),
-            io: Duration::from_secs(25),
-            overall: Duration::from_secs(28),
-            probe: Duration::from_secs(20),
-        },
-        clock: ManualClock::new(),
-        wait: Duration::from_secs(10),
-    };
-    let transport = transport_with(mcp.url(), auth.issuer(), McpServer::Web, slow);
-    let entry = McpServerEntry {
-        name: "web".into(),
-        transport: McpTransportId::StreamableHttp,
-        fallback_transport: None,
-    };
-    let client = Arc::new(
-        McpClientImpl::new(
-            BTreeMap::from([(
-                McpTransportId::StreamableHttp,
-                Arc::new(transport) as Arc<dyn McpTransport>,
-            )]),
-            McpTransportId::StreamableHttp,
-            BTreeMap::from([("web".to_owned(), entry)]),
-        )
-        .unwrap(),
-    );
-    auth.hold_token_endpoint();
-    let pending = tokio::spawn(maos_bin::mcp_oauth::call_on_blocking_pool({
-        let client = Arc::clone(&client);
-        move || client.call("web", "search", json!({"query": "q"}))
-    }));
-    // The runtime has ONE thread. It must stay free while the token request is held.
-    while auth.token_requests().is_empty() {
-        tokio::task::yield_now().await;
-    }
-    let other = tokio::spawn(async { 7 });
-    assert_eq!(other.await.unwrap(), 7, "another task completed meanwhile");
-    auth.release_token_endpoint();
-    let response = pending.await.unwrap().expect("the call finished");
-    response.expect("the call succeeded once the gate opened");
 }
 
 // ---------------------------------------------------------------- AC7
@@ -1346,7 +1730,19 @@ fn wired(
         McpServer::Web,
         "https://mcp.example/mcp",
         has_bearer,
-        &|name| env.get(name).cloned(),
+        EnvReader {
+            read: &|name| {
+                assert_ne!(name, SECRET_ENV, "presence does not read the secret");
+                env.get(name).map(|value| value.as_str().into())
+            },
+            secret: env.get(SECRET_ENV).map_or(SecretEnv::Absent, |value| {
+                if value.is_empty() {
+                    SecretEnv::Invalid
+                } else {
+                    SecretEnv::Present
+                }
+            }),
+        },
     )
     .map(|transport| transport.is_some())
 }
@@ -1354,6 +1750,7 @@ fn wired(
 const ISSUER: &str = "MAOS_MCP_WEB_OAUTH_ISSUER";
 const ID: &str = "MAOS_MCP_WEB_OAUTH_CLIENT_ID";
 const PRIVATE: &str = "MAOS_MCP_WEB_OAUTH_ALLOW_PRIVATE";
+const SECRET_ENV: &str = "MAOS_MCP_WEB_OAUTH_CLIENT_SECRET";
 
 #[test]
 fn a_bearer_and_oauth_together_leave_the_server_unconfigured() {
@@ -1387,6 +1784,30 @@ fn incomplete_or_invalid_oauth_configuration_refuses_that_server_with_a_code() {
         Err("oauth_config_incomplete")
     );
     assert_eq!(
+        wired(&secret, true, &[(SECRET_ENV, "s")]),
+        Err("oauth_config_incomplete")
+    );
+    assert_eq!(
+        wired(&secret, true, &[(SECRET_ENV, "")]),
+        Err("oauth_config_invalid")
+    );
+    assert_eq!(
+        wired(&secret, true, &[(ISSUER, "")]),
+        Err("oauth_config_incomplete")
+    );
+    assert_eq!(
+        wired(
+            &secret,
+            true,
+            &[
+                (ISSUER, "https://as.example"),
+                (ID, "client"),
+                (PRIVATE, "")
+            ]
+        ),
+        Err("oauth_config_invalid")
+    );
+    assert_eq!(
         wired(
             &secret,
             false,
@@ -1417,4 +1838,18 @@ fn incomplete_or_invalid_oauth_configuration_refuses_that_server_with_a_code() {
         ),
         Ok(true)
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn undecodable_oauth_setting_is_never_treated_as_absent() {
+    use std::os::unix::ffi::OsStringExt;
+    let result = read_settings(
+        McpServer::Web,
+        EnvReader {
+            read: &|name| (name == ID).then(|| std::ffi::OsString::from_vec(vec![0xff])),
+            secret: SecretEnv::Absent,
+        },
+    );
+    assert!(matches!(result, Err("oauth_config_invalid")));
 }

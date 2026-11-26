@@ -159,7 +159,9 @@ impl<P: IoSubsystemPort> Fetcher for IoFetcher<P> {
             IoError::InvalidUrl(code) => {
                 refusal_for(&code).map_or(FetchError::Unavailable, FetchError::Refused)
             }
-            IoError::Transport(_) | IoError::Decode(_) => FetchError::Unavailable,
+            IoError::Transport(_) | IoError::Timeout | IoError::Decode(_) => {
+                FetchError::Unavailable
+            }
         })
     }
 }

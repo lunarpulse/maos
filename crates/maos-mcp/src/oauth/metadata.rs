@@ -42,15 +42,26 @@ pub fn checked_url(raw: &str) -> Result<Url, OAuthError> {
 /// (D-23-1-18 A). A name, even `localhost`, is not one.
 #[must_use]
 pub fn is_loopback_http_literal(raw: &str) -> bool {
-    let Ok(url) = Url::parse(raw) else {
+    let Ok(url) = checked_url(raw) else {
         return false;
     };
-    url.scheme() == "http"
-        && match url.host() {
-            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-            _ => false,
-        }
+    if url.scheme() != "http" {
+        return false;
+    }
+    // The URL parser also canonicalizes integer, hexadecimal and shortened
+    // IPv4 host spellings. The loopback exception is for literal IP syntax only.
+    let Some((_, rest)) = raw.split_once("://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let address = if let Some(ipv6) = authority.strip_prefix('[') {
+        ipv6.split_once(']').map_or("", |(ip, _)| ip)
+    } else {
+        authority.split(':').next().unwrap_or_default()
+    };
+    address
+        .parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback())
 }
 
 /// `scheme://host[:port]` of `url`, without a trailing slash.
@@ -168,7 +179,16 @@ impl ProtectedResourceMetadata {
 pub struct AuthorizationServerMetadata {
     issuer: Option<String>,
     token_endpoint: Option<String>,
+    #[serde(default, deserialize_with = "present")]
     token_endpoint_auth_methods_supported: Option<Vec<String>>,
+}
+
+fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
 }
 
 impl AuthorizationServerMetadata {
@@ -213,9 +233,18 @@ pub struct TokenGrant {
 
 #[derive(Deserialize)]
 struct RawTokenResponse {
-    access_token: Option<String>,
+    #[serde(default, deserialize_with = "access_token")]
+    access_token: Option<zeroize::Zeroizing<String>>,
     token_type: Option<String>,
+    #[serde(default, deserialize_with = "present")]
     expires_in: Option<serde_json::Number>,
+}
+
+fn access_token<'de, D>(deserializer: D) -> Result<Option<zeroize::Zeroizing<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer).map(|value| value.map(zeroize::Zeroizing::new))
 }
 
 impl TokenGrant {
@@ -227,8 +256,7 @@ impl TokenGrant {
     pub fn parse(body: &[u8]) -> Result<Self, OAuthError> {
         let raw: RawTokenResponse =
             serde_json::from_slice(body).map_err(|_| OAuthError::ResponseMalformed)?;
-        let mut token = raw.access_token.ok_or(OAuthError::ResponseMalformed)?;
-        let access_token = zeroize::Zeroizing::new(std::mem::take(&mut token));
+        let access_token = raw.access_token.ok_or(OAuthError::ResponseMalformed)?;
         let bearer = raw
             .token_type
             .as_deref()
@@ -248,13 +276,14 @@ impl TokenGrant {
     }
 }
 
-/// A non-negative finite `expires_in`, rounded down to whole seconds.
+/// A positive `expires_in` that rounds down to a representable nonzero number of seconds.
 fn seconds(number: &serde_json::Number) -> Option<u64> {
     if let Some(whole) = number.as_u64() {
-        return Some(whole);
+        return (whole > 0).then_some(whole);
     }
     let fractional = number.as_f64()?;
-    (fractional.is_finite() && fractional >= 0.0).then(|| fractional.floor() as u64)
+    // `(u64::MAX as f64)` is 2^64. An unchecked cast here would saturate.
+    (fractional >= 1.0 && fractional < u64::MAX as f64).then(|| fractional.floor() as u64)
 }
 
 /// A scope string safe to send: visible ASCII and spaces, no quote or backslash (RFC 6749 §3.3).
@@ -405,9 +434,7 @@ mod tests {
             let body = format!(
                 r#"{{"issuer":"i","token_endpoint":"https://as/t","token_endpoint_auth_methods_supported":{methods}}}"#
             );
-            AuthorizationServerMetadata::parse(body.as_bytes())
-                .unwrap()
-                .validate("i")
+            AuthorizationServerMetadata::parse(body.as_bytes())?.validate("i")
         };
         assert!(with(r#"["client_secret_post","client_secret_basic"]"#).is_ok());
         assert_eq!(
@@ -415,6 +442,7 @@ mod tests {
             Err(OAuthError::AuthMethodUnsupported)
         );
         assert_eq!(with("[]"), Err(OAuthError::AuthMethodUnsupported));
+        assert_eq!(with("null"), Err(OAuthError::ResponseMalformed));
     }
 
     #[test]
@@ -462,6 +490,10 @@ mod tests {
             r#"{"access_token":"a b","token_type":"bearer"}"#,
             r#"{"access_token":"a\u00e9","token_type":"bearer"}"#,
             r#"{"access_token":"t","token_type":"bearer","expires_in":-1}"#,
+            r#"{"access_token":"t","token_type":"bearer","expires_in":0}"#,
+            r#"{"access_token":"t","token_type":"bearer","expires_in":0.9}"#,
+            r#"{"access_token":"t","token_type":"bearer","expires_in":1e100}"#,
+            r#"{"access_token":"t","token_type":"bearer","expires_in":null}"#,
             r#"{"access_token":"t","token_type":"bearer","expires_in":"60"}"#,
             "not json",
             long.as_str(),

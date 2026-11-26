@@ -200,6 +200,8 @@ impl TestClock {
 /// Header names are lowercased (Story 18-8 CR-4).
 #[derive(Debug, Clone)]
 pub struct McpRequestCapture {
+    /// A shared sequence across all HTTP fixture captures in this process.
+    pub sequence: u64,
     pub method: String,
     pub path: String,
     pub headers: Vec<(String, String)>,
@@ -228,6 +230,7 @@ impl McpRequestCapture {
 
 /// Read one HTTP/1.1 request: request line, headers, `Content-Length` body.
 fn read_http_request(stream: &mut std::net::TcpStream) -> Option<McpRequestCapture> {
+    static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let mut bytes = Vec::new();
     let mut buf = [0u8; 4096];
     let header_end = loop {
@@ -257,6 +260,7 @@ fn read_http_request(stream: &mut std::net::TcpStream) -> Option<McpRequestCaptu
     }
     let body = bytes[header_end..header_end + length].to_vec();
     Some(McpRequestCapture {
+        sequence: SEQUENCE.fetch_add(1, Ordering::Relaxed),
         method,
         path,
         headers,
@@ -489,7 +493,7 @@ impl ConformantState {
                 .header("authorization")
                 .and_then(|value| value.strip_prefix("Bearer "))
                 .is_some_and(|token| rule.accepts(token));
-            if !authorized {
+            if !authorized || (rule.reject_initialize && body["method"] == "initialize") {
                 let (status, _, body) = error(
                     "401 Unauthorized",
                     -32001,
@@ -506,7 +510,7 @@ impl ConformantState {
             if rule.insufficient_scope {
                 let (status, _, body) =
                     error("403 Forbidden", -32001, "insufficient scope", none.clone());
-                let challenge = r#"Bearer error="insufficient_scope", scope="files:write""#;
+                let challenge = r#"Bearer error= insufficient_scope, scope = "files:write""#;
                 return (status, vec![("WWW-Authenticate", challenge.into())], body);
             }
         }
@@ -796,6 +800,7 @@ impl ConformantMcp {
             reject_all: false,
             insufficient_scope: false,
             open_probe: false,
+            reject_initialize: false,
             challenge,
         });
     }
@@ -812,6 +817,17 @@ impl ConformantMcp {
         if let Some(rule) = self.state.lock().unwrap().oauth.as_mut() {
             rule.reject_all = reject;
         }
+    }
+
+    /// A 401 during the handshake even if the preceding era probe accepted the token.
+    pub fn reject_initialize(&self) {
+        self.state
+            .lock()
+            .unwrap()
+            .oauth
+            .as_mut()
+            .unwrap()
+            .reject_initialize = true;
     }
 
     /// Answer 403 `insufficient_scope` to every authorized request.
@@ -889,6 +905,7 @@ struct OAuthRule {
     reject_all: bool,
     insufficient_scope: bool,
     open_probe: bool,
+    reject_initialize: bool,
     challenge: ChallengeStyle,
 }
 
@@ -911,6 +928,7 @@ pub struct HttpAnswer {
     status: &'static str,
     headers: Vec<(String, String)>,
     body: String,
+    hold_body: bool,
 }
 
 impl HttpAnswer {
@@ -919,6 +937,7 @@ impl HttpAnswer {
             status,
             headers: Vec::new(),
             body: body.to_owned(),
+            hold_body: false,
         }
     }
 
@@ -931,21 +950,39 @@ impl HttpAnswer {
         self.headers.push((name.to_owned(), value.to_owned()));
         self
     }
+
+    /// For a held token endpoint, send headers then hold its nonempty body.
+    pub fn with_held_body(mut self) -> Self {
+        assert!(!self.body.is_empty());
+        self.hold_body = true;
+        self
+    }
 }
 
-fn write_answer(stream: &mut std::net::TcpStream, answer: &HttpAnswer) {
+fn write_answer(stream: &mut std::net::TcpStream, answer: &HttpAnswer, gate: Option<&Gate>) {
+    use std::io::Write as _;
+    if !answer.hold_body && gate.is_some_and(|gate| !gate.pass()) {
+        return;
+    }
     let extra: String = answer
         .headers
         .iter()
         .map(|(name, value)| format!("{name}: {value}\r\n"))
         .collect();
-    let response = format!(
-        "HTTP/1.1 {}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n{extra}\r\n{}",
-        answer.status,
-        answer.body.len(),
-        answer.body
+    let head = format!(
+        "HTTP/1.1 {}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n{extra}\r\n",
+        answer.status, answer.body.len(),
     );
-    let _ = std::io::Write::write_all(stream, response.as_bytes());
+    if stream.write_all(head.as_bytes()).is_err() {
+        return;
+    }
+    if let Some(gate) = gate.filter(|_| answer.hold_body) {
+        gate.body_started.store(true, Ordering::SeqCst);
+        if !gate.pass() {
+            return;
+        }
+    }
+    let _ = stream.write_all(answer.body.as_bytes());
 }
 
 /// A gate a request waits at until the test opens it; closing the fixture releases nobody
@@ -953,10 +990,20 @@ fn write_answer(stream: &mut std::net::TcpStream, answer: &HttpAnswer) {
 struct Gate {
     held: Mutex<bool>,
     closed: AtomicBool,
+    body_started: AtomicBool,
     opened: std::sync::Condvar,
 }
 
 impl Gate {
+    fn open() -> Self {
+        Self {
+            held: Mutex::new(false),
+            closed: AtomicBool::new(false),
+            body_started: AtomicBool::new(false),
+            opened: std::sync::Condvar::new(),
+        }
+    }
+
     /// True when the request may be answered: the gate is open and the fixture is alive.
     fn pass(&self) -> bool {
         let deadline = std::time::Instant::now() + FIXTURE_DEADLINE;
@@ -1043,11 +1090,7 @@ impl OAuthFixture {
         )];
         state.lock().unwrap().documents.extend(fixture_documents);
         let arrivals = Arc::new(std::sync::Condvar::new());
-        let gate = Arc::new(Gate {
-            held: Mutex::new(false),
-            closed: AtomicBool::new(false),
-            opened: std::sync::Condvar::new(),
-        });
+        let gate = Arc::new(Gate::open());
         let shutdown = Arc::new(AtomicBool::new(false));
         let workers = Arc::new(Mutex::new(Vec::new()));
         let accept = {
@@ -1063,9 +1106,8 @@ impl OAuthFixture {
                         let Some(request) = read_http_request(&mut stream) else {
                             return;
                         };
-                        if let Some(answer) = auth_answer(&state, &arrivals, &gate, request) {
-                            write_answer(&mut stream, &answer);
-                        }
+                        let (answer, is_token) = auth_answer(&state, &arrivals, request);
+                        write_answer(&mut stream, &answer, is_token.then_some(&*gate));
                     });
                     workers.lock().unwrap().push(worker);
                 }
@@ -1128,6 +1170,10 @@ impl OAuthFixture {
         self.gate.opened.notify_all();
     }
 
+    pub fn token_body_was_held(&self) -> bool {
+        self.gate.body_started.load(Ordering::SeqCst)
+    }
+
     /// Block until `count` token requests have ARRIVED (answered or held). Panics past the
     /// fixture deadline: a missing arrival is a failed test, never a skipped assertion.
     pub fn wait_token_requests(&self, count: usize) {
@@ -1158,52 +1204,42 @@ impl OAuthFixture {
     }
 }
 
-/// One request of the fixture authorization server. `None` = fail closed: no answer.
+/// One request of the fixture authorization server.
 fn auth_answer(
     state: &Mutex<AuthState>,
     arrivals: &std::sync::Condvar,
-    gate: &Gate,
     request: McpRequestCapture,
-) -> Option<HttpAnswer> {
-    let is_token = {
-        let mut state = state.lock().unwrap();
-        let is_token = request.method == "POST" && request.path == state.token_path;
-        state.requests.push(request.clone());
-        if is_token {
-            state.token_arrivals += 1;
-            arrivals.notify_all();
-        }
-        is_token
-    };
-    if !is_token {
-        let state = state.lock().unwrap();
-        return Some(
-            state
-                .documents
-                .iter()
-                .find(|(path, _)| *path == request.path && request.method == "GET")
-                .map(|(_, answer)| answer.clone())
-                .unwrap_or_else(|| HttpAnswer::new("404 Not Found", "")),
-        );
-    }
-    if !gate.pass() {
-        return None;
-    }
+) -> (HttpAnswer, bool) {
     let mut state = state.lock().unwrap();
-    Some(match state.mode.clone() {
-        TokenMode::Answer(answer) => answer,
-        TokenMode::Issue { expires_in } => {
-            state.issued += 1;
-            let mut body = serde_json::json!({
-                "access_token": format!("{}{}", state.prefix, state.issued),
-                "token_type": "Bearer",
-            });
-            if let Some(seconds) = expires_in {
-                body["expires_in"] = seconds.into();
+    let is_token = request.method == "POST" && request.path == state.token_path;
+    let answer = if is_token {
+        state.token_arrivals += 1;
+        arrivals.notify_all();
+        match &state.mode {
+            TokenMode::Answer(answer) => answer.clone(),
+            TokenMode::Issue { expires_in } => {
+                let expires_in = *expires_in;
+                state.issued += 1;
+                let mut body = serde_json::json!({
+                    "access_token": format!("{}{}", state.prefix, state.issued),
+                    "token_type": "Bearer",
+                });
+                if let Some(seconds) = expires_in {
+                    body["expires_in"] = seconds.into();
+                }
+                HttpAnswer::new("200 OK", &body.to_string())
             }
-            HttpAnswer::new("200 OK", &body.to_string())
         }
-    })
+    } else {
+        state
+            .documents
+            .iter()
+            .find(|(path, _)| *path == request.path && request.method == "GET")
+            .map(|(_, answer)| answer.clone())
+            .unwrap_or_else(|| HttpAnswer::new("404 Not Found", ""))
+    };
+    state.requests.push(request);
+    (answer, is_token)
 }
 
 impl Drop for OAuthFixture {

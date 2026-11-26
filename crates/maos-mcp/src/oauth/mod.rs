@@ -19,12 +19,13 @@
 //!   No lock is held across I/O.
 //! - **Typed, non-echoing errors.** [`OAuthError`]'s `Display` is a code and nothing else: no
 //!   URL, query, userinfo, header, body, token or secret reaches an error (D-23-1-21 A).
-//! - **Tokens are opaque** and live only in zeroizing memory; no type holding one is `Debug`.
+//! - **Tokens are opaque.** App-owned credential buffers are zeroizing; generic HTTP,
+//!   JSON reader and TLS internals are outside that memory guarantee.
 //!
 //! Limits: per-request timeouts and the 64 KiB response cap belong to the injected port;
 //! at most 2 PRM + 3 metadata + 1 token request per acquisition; challenge header ≤ 4 KiB;
 //! token ≤ 16 KiB, visible ASCII; PRM `authorization_servers` ≤ 16, `scopes_supported` ≤ 64;
-//! one 401 retry per POST; renewal margin `min(60 s, expires_in / 10)`.
+//! one 401 retry per invocation; renewal margin `min(60 s, expires_in / 10)`.
 
 mod challenge;
 mod metadata;
@@ -87,6 +88,8 @@ pub enum OAuthError {
     InsufficientScope,
     /// The configuration cannot be used (a URL or credential that is not valid).
     ConfigInvalid,
+    /// A resource response reflected an access token and cannot be delivered.
+    CredentialReflected,
 }
 
 impl OAuthError {
@@ -107,6 +110,7 @@ impl OAuthError {
             Self::TokenRejected => "oauth_token_rejected",
             Self::InsufficientScope => "oauth_insufficient_scope",
             Self::ConfigInvalid => "oauth_config_invalid",
+            Self::CredentialReflected => "oauth_credential_reflected",
         }
     }
 }
@@ -152,29 +156,39 @@ impl Clock for MonotonicClock {
     }
 }
 
-/// An access token on loan to one request. Not `Debug`; zeroized on drop.
+/// An access token on loan to one request. Not `Debug`; zeroized after its last owner drops.
 pub struct Lease {
     id: u64,
-    value: Zeroizing<String>,
+    value: Arc<Zeroizing<String>>,
+    fresh: bool,
 }
 
 impl Lease {
-    /// Identifies the cached token this came from, so a 401 drops that token and no newer one.
-    #[must_use]
-    pub fn id(&self) -> u64 {
-        self.id
-    }
-
     /// The `Authorization` header value.
     #[must_use]
     pub fn authorization(&self) -> Zeroizing<String> {
-        Zeroizing::new(format!("Bearer {}", self.value.as_str()))
+        let mut header = Zeroizing::new(String::with_capacity("Bearer ".len() + self.value.len()));
+        header.push_str("Bearer ");
+        header.push_str(&self.value);
+        header
+    }
+
+    pub(crate) fn reflected_in(&self, text: &str) -> bool {
+        text.contains(self.value.as_str())
+    }
+
+    pub(crate) fn track_freshness(&mut self, invocation_generation: &mut Option<u64>) {
+        if self.fresh {
+            *invocation_generation = Some(self.id);
+        } else {
+            self.fresh = *invocation_generation == Some(self.id);
+        }
     }
 }
 
 struct Token {
     id: u64,
-    value: Zeroizing<String>,
+    value: Arc<Zeroizing<String>>,
     /// Renewal instant on the injected clock; `None` = used until the server says 401.
     renew_at: Option<Duration>,
 }
@@ -184,15 +198,15 @@ impl Token {
         self.renew_at.is_none_or(|renew_at| now < renew_at)
     }
 
-    fn lease(&self) -> Lease {
+    fn lease(&self, fresh: bool) -> Lease {
         Lease {
             id: self.id,
-            value: self.value.clone(),
+            value: Arc::clone(&self.value),
+            fresh,
         }
     }
 }
 
-#[derive(Clone)]
 struct Discovery {
     token_endpoint: String,
     scope: Option<String>,
@@ -202,12 +216,39 @@ struct Discovery {
 struct Cell {
     token: Option<Token>,
     discovery: Option<Discovery>,
-    fetching: bool,
-    /// Number of the flight in progress or last finished.
-    flight: u64,
-    /// The error of the most recent failed flight.
-    failure: Option<(u64, OAuthError)>,
+    flight: Option<Arc<Flight>>,
     next_token_id: u64,
+}
+
+#[derive(Default)]
+struct Flight {
+    outcome: Mutex<Option<Result<u64, OAuthError>>>,
+    ready: Condvar,
+}
+
+impl Flight {
+    fn finish(&self, outcome: Result<u64, OAuthError>) {
+        *self.outcome.lock().unwrap_or_else(PoisonError::into_inner) = Some(outcome);
+        self.ready.notify_all();
+    }
+
+    fn wait(&self, deadline: Instant) -> Result<u64, OAuthError> {
+        let mut outcome = self.outcome.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(OAuthError::TokenUnavailable);
+            }
+            if let Some(result) = *outcome {
+                return result;
+            }
+            outcome = self
+                .ready
+                .wait_timeout(outcome, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
 }
 
 /// The configured side of one server's OAuth: what the operator typed.
@@ -246,7 +287,6 @@ pub struct OAuthClient {
     client_secret: Zeroizing<String>,
     wait: Duration,
     cell: Mutex<Cell>,
-    ready: Condvar,
 }
 
 /// What a metadata GET came to.
@@ -260,9 +300,8 @@ impl OAuthClient {
     /// `wait` bounds how long a caller waits for another caller's fetch.
     ///
     /// # Errors
-    /// [`OAuthError::ConfigInvalid`] for a server URI or issuer that is not a usable URL
-    /// (https, or http for a literal loopback address is decided by the port's policy), with
-    /// userinfo, a query or a fragment, or an empty client id or secret.
+    /// [`OAuthError::ConfigInvalid`] for malformed URLs, an insecure resource/issuer pair
+    /// outside the literal-loopback exception, or invalid client credentials.
     pub fn new(
         config: OAuthConfig,
         io: Arc<dyn IoSubsystemPort>,
@@ -271,9 +310,13 @@ impl OAuthClient {
     ) -> Result<Self, OAuthError> {
         let resource = canonical_resource(&config.server_uri)?;
         let issuer_url = checked_url(&config.issuer).map_err(|_| OAuthError::ConfigInvalid)?;
-        if issuer_url.query().is_some()
-            || config.client_id.is_empty()
-            || config.client_secret.is_empty()
+        let secure_pair = (resource.starts_with("https://") && issuer_url.scheme() == "https")
+            || (is_loopback_http_literal(&config.server_uri)
+                && is_loopback_http_literal(&config.issuer));
+        if !secure_pair
+            || issuer_url.query().is_some()
+            || !valid_client_credential(&config.client_id)
+            || !valid_client_credential(&config.client_secret)
         {
             return Err(OAuthError::ConfigInvalid);
         }
@@ -286,7 +329,6 @@ impl OAuthClient {
             client_secret: config.client_secret,
             wait,
             cell: Mutex::new(Cell::default()),
-            ready: Condvar::new(),
         })
     }
 
@@ -307,126 +349,107 @@ impl OAuthClient {
     /// # Errors
     /// The [`OAuthError`] of a failed fetch.
     pub fn current(&self) -> Result<Option<Lease>, OAuthError> {
-        {
-            let cell = self.cell();
-            let now = self.clock.now();
-            if let Some(token) = cell.token.as_ref().filter(|token| token.usable(now)) {
-                return Ok(Some(token.lease()));
-            }
-            if cell.token.is_none() && cell.discovery.is_none() {
-                return Ok(None);
-            }
-        }
-        self.acquire(None).map(Some)
+        self.acquire(None, None, false)
     }
 
-    /// A 401: drop the token that was rejected (`used`; nothing newer), then return a token
-    /// to retry with, discovering first when nothing is cached.
+    /// A 401: invalidate only the rejected generation and fetch a token to retry with.
+    /// If this invocation had just obtained the rejected token, rediscover as well.
     ///
     /// # Errors
     /// The [`OAuthError`] of a failed fetch.
     pub fn after_unauthorized(
         &self,
-        used: Option<u64>,
+        used: Option<&Lease>,
         challenge: Option<&BearerChallenge>,
     ) -> Result<Lease, OAuthError> {
-        {
-            let mut cell = self.cell();
-            if cell
-                .token
-                .as_ref()
-                .is_some_and(|token| Some(token.id) == used)
-            {
-                cell.token = None;
-            }
-        }
-        self.acquire(challenge)
+        self.acquire(challenge, used, true)?
+            .ok_or(OAuthError::TokenUnavailable)
     }
 
-    /// The retried request was rejected too: the token and the discovery cache are dropped,
-    /// so the next call starts from the 401.
-    pub fn reject(&self, used: Option<u64>) {
-        let mut cell = self.cell();
-        if cell
-            .token
-            .as_ref()
-            .is_some_and(|token| Some(token.id) == used)
-        {
-            cell.token = None;
-        }
-        cell.discovery = None;
+    /// The invocation's retry budget is exhausted. Invalidate this generation only.
+    pub fn reject(&self, used: Option<&Lease>) {
+        self.cell().invalidate(used, true);
     }
 
-    /// A usable cached token, or the result of one single-flight fetch.
-    fn acquire(&self, challenge: Option<&BearerChallenge>) -> Result<Lease, OAuthError> {
-        let deadline = Instant::now() + self.wait;
+    /// A usable cached token, the outcome of the joined flight, or a new acquisition.
+    fn acquire(
+        &self,
+        challenge: Option<&BearerChallenge>,
+        used: Option<&Lease>,
+        unauthorized: bool,
+    ) -> Result<Option<Lease>, OAuthError> {
+        let start = Instant::now();
         let mut cell = self.cell();
-        let mut seen: Option<u64> = None;
-        loop {
-            let now = self.clock.now();
-            if let Some(token) = cell.token.as_ref().filter(|token| token.usable(now)) {
-                return Ok(token.lease());
-            }
-            // A caller that waited through a flight shares that flight's failure: a dead
-            // authorization server costs each waiter no further request.
-            if let (Some(flight), Some((failed, error))) = (seen, cell.failure) {
-                if failed == flight {
-                    return Err(error);
-                }
-            }
-            if !cell.fetching {
-                break;
-            }
-            // Another caller is fetching: wait for it, at most until the deadline.
-            seen.get_or_insert(cell.flight);
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
+        cell.invalidate(used, used.is_some_and(|lease| lease.fresh));
+        let now = self.clock.now();
+        if let Some(token) = cell.token.as_ref().filter(|token| token.usable(now)) {
+            return Ok(Some(token.lease(false)));
+        }
+        if let Some(flight) = cell.flight.clone() {
+            drop(cell);
+            let deadline = start
+                .checked_add(self.wait)
+                .ok_or(OAuthError::TokenUnavailable)?;
+            let id = flight.wait(deadline)?;
+            let cell = self.cell();
+            if Instant::now() >= deadline {
                 return Err(OAuthError::TokenUnavailable);
             }
-            cell = self
-                .ready
-                .wait_timeout(cell, left)
-                .unwrap_or_else(PoisonError::into_inner)
-                .0;
+            return cell
+                .token
+                .as_ref()
+                .filter(|token| token.id == id && token.usable(self.clock.now()))
+                .map(|token| Some(token.lease(true)))
+                .ok_or(OAuthError::TokenUnavailable);
         }
-        // This caller is the leader. The cell is unlocked while it works, and a guard
-        // releases the flight even if the fetch panics.
-        cell.fetching = true;
-        cell.flight += 1;
-        let flight = cell.flight;
-        let cached = cell.discovery.clone();
+        if !unauthorized && cell.discovery.is_none() {
+            return Ok(None);
+        }
+        let flight = Arc::new(Flight::default());
+        cell.flight = Some(Arc::clone(&flight));
+        // This flight owns the discovery generation being renewed. A delayed 401
+        // for the previous token can no longer evict state owned by this flight.
+        cell.token = None;
+        let cached = cell.discovery.take();
         drop(cell);
-        let guard = FlightGuard { client: self };
+        let mut guard = FlightGuard {
+            client: self,
+            flight: &flight,
+            armed: true,
+        };
         let outcome = self.fetch(cached, challenge);
-        drop(guard);
         let mut cell = self.cell();
-        cell.fetching = false;
         let result = match outcome {
-            Ok((discovery, grant)) => {
+            Ok((discovery, grant, renew_at)) => {
                 cell.discovery = Some(discovery);
-                cell.next_token_id += 1;
-                let token = Token {
-                    id: cell.next_token_id,
-                    value: grant.access_token,
-                    renew_at: grant
-                        .expires_in
-                        .map(|seconds| self.clock.now() + renewal_after(seconds)),
-                };
-                let lease = token.lease();
-                cell.token = Some(token);
-                cell.failure = None;
-                Ok(lease)
+                if renew_at.is_some_and(|deadline| deadline <= self.clock.now()) {
+                    Err(OAuthError::ResponseMalformed)
+                } else {
+                    cell.next_token_id += 1;
+                    let token = Token {
+                        id: cell.next_token_id,
+                        value: Arc::new(grant.access_token),
+                        renew_at,
+                    };
+                    let lease = token.lease(true);
+                    cell.token = Some(token);
+                    Ok(lease)
+                }
             }
             Err((discovery, error)) => {
-                if let Some(discovery) = discovery {
-                    cell.discovery = Some(discovery);
-                }
-                cell.failure = Some((flight, error));
+                cell.discovery = discovery;
                 Err(error)
             }
         };
-        self.ready.notify_all();
-        result
+        flight.finish(
+            result
+                .as_ref()
+                .map(|lease| lease.id)
+                .map_err(|error| *error),
+        );
+        cell.flight = None;
+        guard.armed = false;
+        result.map(Some)
     }
 
     /// Discovery (when nothing is cached), then the token request. Runs without any lock.
@@ -435,13 +458,13 @@ impl OAuthClient {
         &self,
         cached: Option<Discovery>,
         challenge: Option<&BearerChallenge>,
-    ) -> Result<(Discovery, TokenGrant), (Option<Discovery>, OAuthError)> {
+    ) -> Result<(Discovery, TokenGrant, Option<Duration>), (Option<Discovery>, OAuthError)> {
         let discovery = match cached {
             Some(discovery) => discovery,
             None => self.discover(challenge).map_err(|error| (None, error))?,
         };
         match self.request_token(&discovery) {
-            Ok(grant) => Ok((discovery, grant)),
+            Ok((grant, renew_at)) => Ok((discovery, grant, renew_at)),
             Err(error) => Err((Some(discovery), error)),
         }
     }
@@ -501,7 +524,10 @@ impl OAuthClient {
     }
 
     /// The client-credentials request (`client_secret_basic`, RFC 6749 §2.3.1, §4.4).
-    fn request_token(&self, discovery: &Discovery) -> Result<TokenGrant, OAuthError> {
+    fn request_token(
+        &self,
+        discovery: &Discovery,
+    ) -> Result<(TokenGrant, Option<Duration>), OAuthError> {
         let mut form = url::form_urlencoded::Serializer::new(String::new());
         form.append_pair("grant_type", "client_credentials")
             .append_pair("resource", &self.resource);
@@ -509,18 +535,23 @@ impl OAuthClient {
             form.append_pair("scope", scope);
         }
         let body = form.finish();
-        let encode = |value: &str| -> Zeroizing<String> {
-            Zeroizing::new(url::form_urlencoded::byte_serialize(value.as_bytes()).collect())
+        let form_encoded_credentials = || {
+            url::form_urlencoded::byte_serialize(self.client_id.as_bytes())
+                .chain(std::iter::once(":"))
+                .chain(url::form_urlencoded::byte_serialize(
+                    self.client_secret.as_bytes(),
+                ))
         };
-        let credentials = Zeroizing::new(format!(
-            "{}:{}",
-            encode(&self.client_id).as_str(),
-            encode(&self.client_secret).as_str()
+        let mut credentials = Zeroizing::new(String::with_capacity(
+            form_encoded_credentials().map(str::len).sum(),
         ));
-        let authorization = Zeroizing::new(format!(
-            "Basic {}",
-            base64::engine::general_purpose::STANDARD.encode(credentials.as_bytes())
+        credentials.extend(form_encoded_credentials());
+        let mut authorization = Zeroizing::new(String::with_capacity(
+            6 + base64::encoded_len(credentials.len(), true).expect("allocated credential length"),
         ));
+        authorization.push_str("Basic ");
+        base64::engine::general_purpose::STANDARD
+            .encode_string(credentials.as_bytes(), &mut authorization);
         let exchange = self
             .io
             .http_post_exchange(
@@ -534,9 +565,14 @@ impl OAuthClient {
                 "",
             )
             .map_err(|error| coarse(&error))?;
+        let received = self.clock.now();
         let body = Zeroizing::new(exchange.body);
         match exchange.status {
-            200..=299 => TokenGrant::parse(&body),
+            200..=299 => {
+                let grant = TokenGrant::parse(&body)?;
+                let renew_at = renewal_deadline(received, grant.expires_in)?;
+                Ok((grant, renew_at))
+            }
             300..=399 => Err(OAuthError::RedirectRefused),
             500..=599 => Err(OAuthError::TokenUnavailable),
             _ => Err(OAuthError::TokenRefused),
@@ -544,18 +580,58 @@ impl OAuthClient {
     }
 }
 
-/// Releases `fetching` if the leader's fetch unwinds; a normal exit does it under the lock.
+impl Cell {
+    fn invalidate(&mut self, used: Option<&Lease>, discovery: bool) {
+        if self
+            .token
+            .as_ref()
+            .zip(used)
+            .is_some_and(|(token, used)| token.id == used.id)
+        {
+            self.token = None;
+            if discovery {
+                self.discovery = None;
+            }
+        }
+    }
+}
+
+/// Releases the flight and wakes its own waiters if the leader unwinds.
 struct FlightGuard<'a> {
     client: &'a OAuthClient,
+    flight: &'a Flight,
+    armed: bool,
 }
 
 impl Drop for FlightGuard<'_> {
     fn drop(&mut self) {
-        if std::thread::panicking() {
-            self.client.cell().fetching = false;
-            self.client.ready.notify_all();
+        if self.armed {
+            let mut cell = self.client.cell();
+            self.flight.finish(Err(OAuthError::TokenUnavailable));
+            cell.flight = None;
         }
     }
+}
+
+fn valid_client_credential(value: &str) -> bool {
+    !value.is_empty() && value.bytes().all(|byte| (b' '..=b'~').contains(&byte))
+}
+
+fn renewal_deadline(
+    received: Duration,
+    lifetime: Option<u64>,
+) -> Result<Option<Duration>, OAuthError> {
+    lifetime
+        .map(|seconds| {
+            let renewal = renewal_after(seconds);
+            if renewal.is_zero() || received.checked_add(Duration::from_secs(seconds)).is_none() {
+                return Err(OAuthError::ResponseMalformed);
+            }
+            received
+                .checked_add(renewal)
+                .ok_or(OAuthError::ResponseMalformed)
+        })
+        .transpose()
 }
 
 /// `expires_in − min(60 s, expires_in / 10)`.
@@ -580,6 +656,7 @@ fn coarse(error: &IoError) -> OAuthError {
         }
         IoError::InvalidUrl(_) => OAuthError::UrlRefused,
         IoError::Decode(_) => OAuthError::ResponseMalformed,
+        IoError::Timeout => OAuthError::TokenUnavailable,
         IoError::Transport(text) if text == OutboundRefusal::Redirect.code() => {
             OAuthError::RedirectRefused
         }
@@ -613,6 +690,73 @@ mod tests {
         assert_eq!(renewal_after(300), Duration::from_secs(270));
         assert_eq!(renewal_after(20), Duration::from_secs(18));
         assert_eq!(renewal_after(0), Duration::ZERO);
+    }
+
+    #[test]
+    fn lifetime_arithmetic_rejects_unusable_grants() {
+        let received = Duration::from_secs(120);
+        assert_eq!(
+            renewal_deadline(received, Some(0)),
+            Err(OAuthError::ResponseMalformed)
+        );
+        assert_eq!(
+            renewal_deadline(received, Some(u64::MAX)),
+            Err(OAuthError::ResponseMalformed)
+        );
+        assert_eq!(
+            renewal_deadline(received, Some(20)),
+            Ok(Some(Duration::from_secs(138)))
+        );
+    }
+
+    #[test]
+    fn a_waiter_observes_its_joined_flight_and_honors_its_deadline() {
+        let first = Arc::new(Flight::default());
+        let mut cell = Cell {
+            flight: Some(Arc::clone(&first)),
+            ..Cell::default()
+        };
+        let joined = cell.flight.clone().unwrap();
+        first.finish(Err(OAuthError::TokenRefused));
+        let second = Arc::new(Flight::default());
+        cell.flight = Some(Arc::clone(&second));
+        second.finish(Ok(2));
+        let deadline = Instant::now() + Duration::from_secs(30);
+        assert_eq!(joined.wait(deadline), Err(OAuthError::TokenRefused));
+        assert_eq!(cell.flight.unwrap().wait(deadline), Ok(2));
+        assert_eq!(
+            second.wait(Instant::now()),
+            Err(OAuthError::TokenUnavailable)
+        );
+    }
+
+    #[test]
+    fn a_stale_rejection_cannot_evict_new_discovery() {
+        let stale = Lease {
+            id: 1,
+            value: Arc::new(Zeroizing::new("old".into())),
+            fresh: true,
+        };
+        let current = Token {
+            id: 2,
+            value: Arc::new(Zeroizing::new("new".into())),
+            renew_at: None,
+        };
+        let mut cell = Cell {
+            token: Some(current),
+            discovery: Some(Discovery {
+                token_endpoint: "https://as.test/token".into(),
+                scope: None,
+            }),
+            ..Cell::default()
+        };
+        cell.invalidate(Some(&stale), true);
+        assert_eq!(cell.token.as_ref().map(|token| token.id), Some(2));
+        assert!(cell.discovery.is_some());
+        let current = cell.token.as_ref().unwrap().lease(true);
+        cell.invalidate(Some(&current), true);
+        assert!(cell.token.is_none());
+        assert!(cell.discovery.is_none());
     }
 
     #[test]

@@ -66,9 +66,8 @@ fn is_token68(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || b"-._~+/".contains(&byte)
 }
 
-/// An unquoted parameter value: RFC 9110 allows a token, and servers send unquoted URLs
-/// in `resource_metadata`, so anything up to a separator is read (still bounded by the
-/// header cap).
+/// In practice some servers omit the quotes from a `resource_metadata` URL.
+/// Preserve that legacy spelling without relaxing other auth-param tokens.
 fn is_bare_value(byte: u8) -> bool {
     byte.is_ascii_graphic() && byte != b',' && byte != b'"'
 }
@@ -116,10 +115,14 @@ impl Cursor<'_> {
                 }
                 b'\\' => {
                     self.at += 1;
-                    out.push(self.peek().ok_or(ChallengeRefused)?);
+                    let byte = self
+                        .peek()
+                        .filter(|byte| quoted_byte(*byte))
+                        .ok_or(ChallengeRefused)?;
+                    out.push(byte);
                     self.at += 1;
                 }
-                byte if byte < 0x20 || byte == 0x7f => return Err(ChallengeRefused),
+                byte if !quoted_byte(byte) => return Err(ChallengeRefused),
                 byte => {
                     out.push(byte);
                     self.at += 1;
@@ -129,13 +132,17 @@ impl Cursor<'_> {
     }
 }
 
+fn quoted_byte(byte: u8) -> bool {
+    byte == b'\t' || (byte >= b' ' && byte != 0x7f)
+}
+
 /// Every challenge of `header`, within the bounds of this module.
 ///
 /// # Errors
 /// [`ChallengeRefused`] for input over [`MAX_CHALLENGE_BYTES`], an unterminated quote, a
 /// control byte, or more than the allowed number of challenges or parameters.
 pub fn parse_challenges(header: &str) -> Result<Vec<Challenge>, ChallengeRefused> {
-    if header.len() > MAX_CHALLENGE_BYTES || !header.is_ascii() {
+    if header.len() > MAX_CHALLENGE_BYTES {
         return Err(ChallengeRefused);
     }
     let mut cursor = Cursor {
@@ -154,20 +161,34 @@ pub fn parse_challenges(header: &str) -> Result<Vec<Challenge>, ChallengeRefused
             return Err(ChallengeRefused);
         }
         cursor.skip_blanks();
-        if cursor.peek() == Some(b'=') && !is_token68_tail(&cursor) {
-            // `name=value`: a parameter of the challenge being read.
+        if cursor.peek() == Some(b'=') {
             cursor.at += 1;
             cursor.skip_blanks();
             let value = match cursor.peek() {
                 Some(b'"') => cursor.quoted()?,
-                _ => cursor.take_while(is_bare_value).to_owned(),
+                _ => {
+                    let valid: fn(u8) -> bool = if name.eq_ignore_ascii_case("resource_metadata") {
+                        is_bare_value
+                    } else {
+                        is_tchar
+                    };
+                    let value = cursor.take_while(valid);
+                    if value.is_empty() {
+                        return Err(ChallengeRefused);
+                    }
+                    value.to_owned()
+                }
             };
             let current = challenges.last_mut().ok_or(ChallengeRefused)?;
             params += 1;
-            if params > MAX_PARAMS {
+            if params > MAX_PARAMS || current.param(&name).is_some() {
                 return Err(ChallengeRefused);
             }
             current.params.push((name.to_ascii_lowercase(), value));
+            cursor.skip_blanks();
+            if !matches!(cursor.peek(), None | Some(b',')) {
+                return Err(ChallengeRefused);
+            }
         } else {
             // A scheme, optionally followed by a token68 that this reader ignores.
             if challenges.len() == MAX_CHALLENGES {
@@ -182,27 +203,18 @@ pub fn parse_challenges(header: &str) -> Result<Vec<Challenge>, ChallengeRefused
     }
 }
 
-/// The cursor is on `=` after a token: `abc==` / `abc=` at the end is a token68's padding,
-/// not a parameter.
-fn is_token68_tail(cursor: &Cursor<'_>) -> bool {
-    let mut at = cursor.at;
-    while cursor.bytes.get(at) == Some(&b'=') {
-        at += 1;
-    }
-    at - cursor.at > 1 || matches!(cursor.bytes.get(at), None | Some(b',' | b' ' | b'\t'))
-}
-
 fn skip_token68(cursor: &mut Cursor<'_>) {
     let start = cursor.at;
-    let _ = cursor.take_while(is_token68);
+    if cursor.take_while(is_token68).is_empty() {
+        return;
+    }
     while cursor.peek() == Some(b'=') {
         cursor.at += 1;
     }
-    // Only a token68 that is followed by a separator is consumed; otherwise it was the
-    // first parameter name, which the main loop reads next.
-    if matches!(cursor.peek(), None | Some(b',' | b' ' | b'\t'))
-        && cursor.bytes[start..cursor.at].contains(&b'=')
-    {
+    cursor.skip_blanks();
+    // A token68 ends at the next challenge separator, not merely at whitespace:
+    // `name= value` and `name = value` are auth-params.
+    if matches!(cursor.peek(), None | Some(b',')) {
         return;
     }
     cursor.at = start;
@@ -244,6 +256,20 @@ mod tests {
     }
 
     #[test]
+    fn parameter_whitespace_is_not_token68_padding() {
+        let challenge = bearer_challenge(
+            "Bearer resource_metadata \t= \"https://h/p\", error= \tinsufficient_scope",
+        )
+        .unwrap();
+        assert_eq!(challenge.resource_metadata.as_deref(), Some("https://h/p"));
+        assert_eq!(challenge.error.as_deref(), Some("insufficient_scope"));
+        assert_eq!(
+            bearer_challenge("Bearer abc+/==, Basic realm=x"),
+            Some(BearerChallenge::default())
+        );
+    }
+
+    #[test]
     fn several_schemes_keep_their_own_parameters() {
         let challenges =
             parse_challenges(r#"Bearer scope="x", Basic realm="r", Negotiate abc=="#).unwrap();
@@ -278,7 +304,10 @@ mod tests {
         assert_eq!(bearer_challenge("Bearer scope=\"a\u{1}\""), None);
         assert_eq!(bearer_challenge("resource_metadata=x"), None);
         assert_eq!(bearer_challenge("Bearer sc\u{e9}pe=1"), None);
-        let many = format!("Bearer {}", "a=b, ".repeat(MAX_PARAMS + 1));
+        assert_eq!(bearer_challenge("Bearer error=first, ERROR=again"), None);
+        assert_eq!(bearer_challenge("Bearer scope=\"a\\\u{1}\""), None);
+        let params: Vec<_> = (0..=MAX_PARAMS).map(|i| format!("a{i}=b")).collect();
+        let many = format!("Bearer {}", params.join(", "));
         assert_eq!(parse_challenges(&many), Err(ChallengeRefused));
         let schemes = "S, ".repeat(MAX_CHALLENGES + 1);
         assert_eq!(parse_challenges(&schemes), Err(ChallengeRefused));

@@ -1314,6 +1314,7 @@ fn live_mcp_client(
     secrets: &dyn maos_domain::ports::SecretStore,
     server: maos_domain::ports::McpServer,
     uri: String,
+    oauth_secret: maos_bin::mcp_oauth::SecretEnv,
 ) -> Result<Option<maos_mcp::McpClientImpl>, maos_domain::ports::mcp::McpError> {
     use maos_domain::ports::{mcp::McpTransportId, SecretKey, SecretStoreError};
     let key = SecretKey::McpBearer(server);
@@ -1341,10 +1342,12 @@ fn live_mcp_client(
     };
     // Story 23-1 — a server with `MAOS_MCP_<S>_OAUTH_*` set takes its token from its
     // authorization server (D-23-1-09 A: a static bearer beside it refuses the server).
+    let oauth_env = maos_bin::mcp_oauth::EnvReader {
+        read: &|name| std::env::var_os(name),
+        secret: oauth_secret,
+    };
     let transport =
-        match maos_bin::mcp_oauth::wire(io, secrets, server, &uri, bearer.is_some(), &|name| {
-            std::env::var(name).ok()
-        }) {
+        match maos_bin::mcp_oauth::wire(io, secrets, server, &uri, bearer.is_some(), oauth_env) {
             Ok(Some(transport)) => transport,
             Ok(None) => maos_mcp::transport::streamable_http::StreamableHttpTransport::new(
                 Arc::clone(io),
@@ -1385,6 +1388,7 @@ fn live_mcp_client(
 fn researcher_mcp_builder(
     io: &Arc<dyn maos_domain::ports::IoSubsystemPort>,
     secrets: &dyn maos_domain::ports::SecretStore,
+    oauth_secrets: &[maos_bin::mcp_oauth::SecretEnv; 8],
     capability: &Arc<CapabilityRegistryAdapter>,
     tl: &Arc<maos_kernel_core::iac::TransparencyLogAdapter>,
     telemetry: &Arc<IacRtMetrics>,
@@ -1427,8 +1431,14 @@ fn researcher_mcp_builder(
 
     // Story 18-8 CR-5 — each server's client and bearer.
     let client = |server, var: &str| {
-        live_mcp_client(io, secrets, server, std::env::var(var).unwrap_or_default())
-            .map_err(|e| format!("researcher --live MCP client ({var}) failed to build: {e}"))
+        live_mcp_client(
+            io,
+            secrets,
+            server,
+            std::env::var(var).unwrap_or_default(),
+            oauth_secrets[server as usize],
+        )
+        .map_err(|e| format!("researcher --live MCP client ({var}) failed to build: {e}"))
     };
     let client = ResearcherLiveMcpClient {
         web: client(McpServer::Web, "MAOS_MCP_WEB_URI")?,
@@ -3845,12 +3855,41 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Story 1b.4 — Inference Port + provider adapters + IAC telemetry.
     // Story 16-4 — credentials resolve through one injected SecretStore. The
     // environment is captured once here; providers never read it directly.
+    #[cfg(feature = "network")]
+    use maos_bin::mcp_oauth::SecretEnv;
+    #[cfg(feature = "network")]
+    let mut oauth_secrets = [SecretEnv::Absent; 8];
     let env_secrets: Arc<dyn maos_domain::ports::SecretStore> =
         Arc::new(maos_secrets::EnvSecretStore::new(
             maos_domain::ports::SecretKey::ALL
                 .into_iter()
                 .filter_map(|key| {
-                    std::env::var(key.environment_variable())
+                    let value = std::env::var(key.environment_variable());
+                    if let maos_domain::ports::SecretKey::McpClientSecret(_server) = key {
+                        #[cfg(feature = "network")]
+                        let presence = &mut oauth_secrets[_server as usize];
+                        return match value {
+                            Ok(value)
+                                if !value.is_empty()
+                                    && value.bytes().all(|b| (b' '..=b'~').contains(&b)) =>
+                            {
+                                #[cfg(feature = "network")]
+                                {
+                                    *presence = SecretEnv::Present;
+                                }
+                                Some((key, value))
+                            }
+                            Err(std::env::VarError::NotPresent) => None,
+                            _ => {
+                                #[cfg(feature = "network")]
+                                {
+                                    *presence = SecretEnv::Invalid;
+                                }
+                                None
+                            }
+                        };
+                    }
+                    value
                         .ok()
                         .filter(|value| !value.trim().is_empty())
                         // Story 18-8 review BH-1: a pasted `\r\n` never rides a header.
@@ -4570,6 +4609,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 true => researcher_mcp_builder(
                     &io_arc,
                     secret_store.as_ref(),
+                    &oauth_secrets,
                     &capability,
                     &transparency_log,
                     &telemetry,
@@ -7026,7 +7066,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             // Story 18-8 CR-5 — each server's client and bearer.
                             use maos_domain::ports::McpServer;
                             let make_client = |server: McpServer, uri: String| {
-                                live_mcp_client(&mcp_io, secret_store.as_ref(), server, uri)
+                                live_mcp_client(
+                                    &mcp_io,
+                                    secret_store.as_ref(),
+                                    server,
+                                    uri,
+                                    oauth_secrets[server as usize],
+                                )
                             };
 
                             let calendar_uri =

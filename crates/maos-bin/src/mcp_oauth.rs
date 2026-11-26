@@ -1,7 +1,7 @@
 //! Story 23-1 — the composition-root wiring of MCP OAuth (client-credentials) for ONE server.
 //!
 //! Configuration is operator-typed env (D-23-1-05 A, D-23-1-10 B), four names per server:
-//! `MAOS_MCP_<S>_OAUTH_ISSUER` (its presence switches OAuth on for that server),
+//! `MAOS_MCP_<S>_OAUTH_ISSUER` (any OAuth variable expresses OAuth intent),
 //! `_OAUTH_CLIENT_ID`, `_OAUTH_ALLOW_PRIVATE`, and the client secret
 //! `MAOS_MCP_<S>_OAUTH_CLIENT_SECRET`, which is read through the `SecretStore`
 //! (`SecretKey::McpClientSecret`). Any refusal leaves only THAT server unconfigured for the
@@ -26,8 +26,21 @@ use maos_domain::ports::{IoSubsystemPort, SecretStore};
 #[cfg(not(feature = "online-adapters"))]
 use maos_mcp::transport::streamable_http::StreamableHttpTransport;
 
-/// Reads one environment variable (injected so tests need no process environment).
-pub type EnvReader<'a> = &'a dyn Fn(&str) -> Option<String>;
+/// The presence recorded while the composition root captured the secret store.
+/// OAuth wiring never reads the secret from the environment a second time.
+#[derive(Clone, Copy, Default)]
+pub enum SecretEnv {
+    #[default]
+    Absent,
+    Present,
+    Invalid,
+}
+
+/// Non-secret environment reads are injected so tests need no process environment.
+pub struct EnvReader<'a> {
+    pub read: &'a dyn Fn(&str) -> Option<std::ffi::OsString>,
+    pub secret: SecretEnv,
+}
 
 /// The stable codes of a refusal (typed warnings, never a value).
 pub const BEARER_CONFLICT: &str = "oauth_bearer_conflict";
@@ -42,10 +55,16 @@ pub fn env_name(server: McpServer, field: &str) -> String {
     format!("MAOS_MCP_{}_OAUTH_{field}", server.env_stem())
 }
 
-fn read(env: EnvReader<'_>, server: McpServer, field: &str) -> Option<String> {
-    env(&env_name(server, field))
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty())
+impl EnvReader<'_> {
+    fn get(&self, server: McpServer, field: &str) -> Option<std::ffi::OsString> {
+        (self.read)(&env_name(server, field))
+    }
+
+    fn read(&self, server: McpServer, field: &str) -> Result<Option<String>, &'static str> {
+        self.get(server, field)
+            .map(|value| value.into_string().map_err(|_| CONFIG_INVALID))
+            .transpose()
+    }
 }
 
 /// What the three non-secret variables say.
@@ -67,24 +86,35 @@ pub fn read_settings(
     server: McpServer,
     env: EnvReader<'_>,
 ) -> Result<Option<Settings>, &'static str> {
-    let issuer = read(env, server, "ISSUER");
-    let client_id = read(env, server, "CLIENT_ID");
-    let allow_private = read(env, server, "ALLOW_PRIVATE");
-    let Some(issuer) = issuer else {
-        return match client_id.is_some() || allow_private.is_some() {
-            true => Err(CONFIG_INCOMPLETE),
-            false => Ok(None),
-        };
-    };
-    let client_id = client_id.ok_or(CONFIG_INCOMPLETE)?;
-    let allow_private = match allow_private.as_deref() {
+    let issuer = env.read(server, "ISSUER")?;
+    let client_id = env.read(server, "CLIENT_ID")?;
+    let allow_private = env.read(server, "ALLOW_PRIVATE")?;
+    if matches!(env.secret, SecretEnv::Invalid) {
+        return Err(CONFIG_INVALID);
+    }
+    if issuer.is_none()
+        && client_id.is_none()
+        && allow_private.is_none()
+        && matches!(env.secret, SecretEnv::Absent)
+    {
+        return Ok(None);
+    }
+    let issuer = issuer
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or(CONFIG_INCOMPLETE)?;
+    let client_id = client_id
+        .filter(|value| !value.is_empty())
+        .ok_or(CONFIG_INCOMPLETE)?;
+    let allow_private = match allow_private.as_deref().map(str::trim) {
         None => false,
         Some(value) if value.eq_ignore_ascii_case("true") || value == "1" => true,
         Some(value) if value.eq_ignore_ascii_case("false") || value == "0" => false,
         Some(_) => return Err(CONFIG_INVALID),
     };
     Ok(Some(Settings {
-        issuer,
+        issuer: issuer.to_owned(),
         client_id,
         allow_private,
     }))
@@ -103,9 +133,10 @@ pub fn wire(
     _has_bearer: bool,
     env: EnvReader<'_>,
 ) -> Result<Option<StreamableHttpTransport>, &'static str> {
-    let set = ["ISSUER", "CLIENT_ID", "ALLOW_PRIVATE"]
-        .iter()
-        .any(|field| read(env, server, field).is_some());
+    let set = !matches!(env.secret, SecretEnv::Absent)
+        || ["ISSUER", "CLIENT_ID", "ALLOW_PRIVATE"]
+            .iter()
+            .any(|field| env.get(server, field).is_some());
     match set {
         true => Err(UNSUPPORTED_BUILD),
         false => Ok(None),
@@ -181,29 +212,21 @@ mod online {
         settings: &Settings,
         wiring: Wiring<R>,
     ) -> Result<StreamableHttpTransport, &'static str> {
+        let config = OAuthConfig::new(
+            uri.to_owned(),
+            settings.issuer.clone(),
+            settings.client_id.clone(),
+            client_secret,
+        );
         let policed = PolicedIo::new(
-            TimedHttp::new(wiring.timeouts),
+            TimedHttp::for_oauth(wiring.timeouts),
             wiring.resolver,
             policy(settings, uri),
         )
         .map_err(|_| CONFIG_INVALID)?;
-        let client = OAuthClient::new(
-            OAuthConfig::new(
-                uri.to_owned(),
-                settings.issuer.clone(),
-                settings.client_id.clone(),
-                client_secret,
-            ),
-            Arc::new(policed),
-            wiring.clock,
-            wiring.wait,
-        )
-        .map_err(|_| CONFIG_INVALID)?;
-        Ok(StreamableHttpTransport::with_oauth(
-            mcp_io,
-            uri.to_owned(),
-            client,
-        ))
+        let client = OAuthClient::new(config, Arc::new(policed), wiring.clock, wiring.wait)
+            .map_err(|_| CONFIG_INVALID)?;
+        StreamableHttpTransport::with_oauth(mcp_io, client).map_err(|_| CONFIG_INVALID)
     }
 
     /// `Ok(None)`: this server does not use OAuth. `Ok(Some)`: its OAuth transport.
@@ -227,7 +250,6 @@ mod online {
         let secret = secrets
             .get(SecretKey::McpClientSecret(server))
             .map_err(|_| SECRET_UNAVAILABLE)?
-            .map(|secret| secret.trim().to_owned())
             .filter(|secret| !secret.is_empty())
             .ok_or(CONFIG_INCOMPLETE)?;
         build(
@@ -239,15 +261,4 @@ mod online {
         )
         .map(Some)
     }
-}
-
-/// Story 23-1 (D-23-1-08 A): run a synchronous MCP call on the blocking pool, so a token
-/// fetch inside it never holds a runtime worker.
-///
-/// # Errors
-/// The join error when the blocking task panicked or was cancelled.
-pub async fn call_on_blocking_pool<T: Send + 'static>(
-    call: impl FnOnce() -> T + Send + 'static,
-) -> Result<T, tokio::task::JoinError> {
-    tokio::task::spawn_blocking(call).await
 }
