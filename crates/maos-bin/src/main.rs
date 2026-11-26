@@ -215,15 +215,13 @@ fn enforce_vetted_upgrade_precondition(
 /// from the serve path and the `cohort-a2a-daemon` — which returns from the dispatch long
 /// before that spawn is reached — spawns it from its own root, so neither runs SIEM-blind
 /// (the 13.5a dead-wire). It drives `EnterpriseRuntime::forward_audit_to_siem`. With
-/// `MAOS_SIEM_ENDPOINT` the live Transparency Log is read after the DURABLE cursor (a
-/// restart re-sends nothing and loses nothing) and handed to the syslog-over-TLS sink, the
-/// cursor moving only after the sink acknowledged a batch. With `MAOS_SIEM_FILE` the
-/// pre-23-4 simple append runs with its process-local watermark (a restart re-sends the
-/// retained tail; durable file delivery is the later story `later-siem-file-sink-durability`).
+/// `MAOS_SIEM_ENDPOINT` the live log is read after the durable cursor, which is persisted
+/// after each acknowledged batch. With `MAOS_SIEM_FILE` a restart re-sends the retained tail
+/// because the legacy file append has only a process-local timestamp watermark.
 ///
-/// It wakes on its 60 s interval (the first tick is immediate: a backlog left by a restart
-/// or an outage goes out at boot) or when `wake` is notified (D-23-4-09 A: the daemon's
-/// request path only nudges, it does no SIEM I/O). Each export runs on a blocking thread,
+/// It wakes on its 60 s interval or a cohort nudge. The first network tick runs at boot;
+/// file delivery keeps its legacy interval. The request path only nudges (D-23-4-09 A);
+/// it does no SIEM I/O. Each export runs on a blocking thread,
 /// never on an async worker. One typed line per distinct failure reason (and one when the
 /// sink recovers), so a collector that stays down prints once, not once a minute.
 #[cfg(feature = "network")]
@@ -235,6 +233,9 @@ fn spawn_siem_export_consumer(
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        if runtime.uses_legacy_siem_file() {
+            interval.tick().await;
+        }
         let mut report = maos_bin::enterprise_identity::SiemReport::default();
         loop {
             tokio::select! {

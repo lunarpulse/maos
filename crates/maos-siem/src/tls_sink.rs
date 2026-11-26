@@ -153,11 +153,13 @@ pub fn client_config_pinned(
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloseStage {
+    /// The TCP connection succeeded; the TLS handshake is about to start.
+    BeforeHandshake,
     /// The batch is written and flushed; the pre-close look has not started.
     BeforeEarlyCheck,
     /// The pre-close look found nothing; our `close_notify` has not been sent.
     AfterEarlyCheck,
-    /// A socket write BLOCKED until its bound (the collector stopped reading).
+    /// A socket write reported `TimedOut` or `WouldBlock`.
     WriteBlocked,
 }
 
@@ -220,7 +222,7 @@ impl TlsSink {
             connector: None,
         }
     }
-    /// Install a test hook that runs on each side of the pre-close look (ordering fixtures).
+    /// Replace the TCP connector for a test; production uses `TcpStream::connect_timeout`.
     #[doc(hidden)]
     #[must_use]
     pub fn with_connector(mut self, connector: Connector) -> Self {
@@ -228,7 +230,7 @@ impl TlsSink {
         self
     }
 
-    /// Install a test hook that runs on each side of the pre-close look (ordering fixtures).
+    /// Observe the handshake entry, pre-close ordering and write backpressure in tests.
     #[doc(hidden)]
     #[must_use]
     pub fn with_close_hook(mut self, hook: CloseHook) -> Self {
@@ -293,6 +295,9 @@ impl BatchSink for TlsSink {
             .map_err(|_| SinkFailure::new("siem_sink_tls_refused"))?;
 
         // The handshake is driven one record at a time (see `drive_handshake`).
+        if let Some(hook) = &self.hook {
+            hook(&tcp, CloseStage::BeforeHandshake);
+        }
         drive_handshake(
             &mut tls,
             &mut tcp,
@@ -513,25 +518,42 @@ pub fn flush(
     deadline: Instant,
     on_blocked: &dyn Fn(&TcpStream),
 ) -> Result<(), SinkFailure> {
+    flush_with(
+        tls,
+        tcp,
+        deadline,
+        &Instant::now,
+        socket_is_backpressured,
+        on_blocked,
+    )
+}
+
+fn flush_with<S: StepIo>(
+    tls: &mut ClientConnection,
+    transport: &mut S,
+    deadline: Instant,
+    now: &dyn Fn() -> Instant,
+    probe: impl Fn(&mut ClientConnection, &mut S) -> bool,
+    on_blocked: &dyn Fn(&S),
+) -> Result<(), SinkFailure> {
     while tls.wants_write() {
-        if let Err(failure) = arm(tcp, deadline) {
-            if socket_is_backpressured(tls, tcp) {
-                on_blocked(tcp);
+        let Some(left) = deadline
+            .checked_duration_since(now())
+            .filter(|left| !left.is_zero())
+        else {
+            if probe(tls, transport) {
+                on_blocked(transport);
             }
-            return Err(failure);
-        }
-        match tls.write_tls(tcp) {
-            Ok(_) => {
-                // A blocking write that returned PART of its record and found the bound over
-                // waited that bound out on a full socket: transport backpressure.
-                if tls.wants_write() && remaining(deadline).is_none() {
-                    on_blocked(tcp);
-                    return Err(SinkFailure::new("siem_sink_timeout"));
-                }
-            }
+            return Err(SinkFailure::new("siem_sink_timeout"));
+        };
+        transport
+            .bound(left)
+            .map_err(|_| SinkFailure::new("siem_sink_io"))?;
+        match tls.write_tls(transport) {
+            Ok(_) => {}
             Err(error) => {
                 if is_timeout(&error) {
-                    on_blocked(tcp);
+                    on_blocked(transport);
                 }
                 return Err(classify(&error, "siem_sink_io"));
             }
@@ -597,4 +619,82 @@ fn classify(error: &std::io::Error, fallback: &'static str) -> SinkFailure {
     } else {
         fallback
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn a_successful_write_followed_by_deadline_expiry_does_not_imply_backpressure() {
+        struct Accepts<'a> {
+            now: &'a Cell<Instant>,
+            deadline: Instant,
+            accepted: usize,
+            limit: usize,
+        }
+
+        impl std::io::Read for Accepts<'_> {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                unreachable!("the write phase never reads")
+            }
+        }
+
+        impl Write for Accepts<'_> {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                let count = bytes.len().min(self.limit);
+                self.accepted += count;
+                self.now.set(self.deadline);
+                Ok(count)
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        impl StepIo for Accepts<'_> {
+            fn bound(&mut self, _: Duration) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let config =
+            ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_root_certificates(RootCertStore::empty())
+                .with_no_client_auth();
+        let mut tls =
+            ClientConnection::new(Arc::new(config), ServerName::try_from("siem.test").unwrap())
+                .unwrap();
+        let now = Cell::new(Instant::now());
+        let deadline = now.get() + Duration::from_secs(1);
+        let mut writable = Accepts {
+            now: &now,
+            deadline,
+            accepted: 0,
+            limit: 1,
+        };
+        let failure = flush_with(
+            &mut tls,
+            &mut writable,
+            deadline,
+            &|| now.get(),
+            |tls, io| {
+                assert_eq!(io.accepted, 1, "the preceding write succeeded");
+                assert!(tls.wants_write(), "ciphertext remains after that write");
+                io.limit = usize::MAX;
+                while tls.wants_write() {
+                    assert!(tls.write_tls(io).unwrap() > 0);
+                }
+                false
+            },
+            &|_| panic!("no transport write blocked"),
+        )
+        .expect_err("the deadline expired between two writes");
+        assert_eq!(failure.code, "siem_sink_timeout");
+        assert!(writable.accepted > 1, "the probe also succeeded");
+    }
 }

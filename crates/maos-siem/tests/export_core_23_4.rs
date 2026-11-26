@@ -191,8 +191,8 @@ fn an_expired_segment_that_held_unsent_rows_journals_exactly_one_gap() {
     );
     assert_eq!(
         payload["sink"].as_str().map(str::len),
-        Some(16),
-        "sink tag, no row payload"
+        Some(64),
+        "full sink hash, no row payload"
     );
     assert!(tick.notes.iter().any(|note| note.starts_with("siem_gap")));
 
@@ -381,6 +381,25 @@ fn an_unreadable_log_after_a_sink_failure_reports_an_unknown_backlog_not_zero() 
     .expect_err("the sink refuses");
     assert_eq!(failure.code(), "siem_sink_timeout");
     assert_eq!(failure.buffered(), None, "unknown, not zero");
+}
+
+#[test]
+fn a_refused_sink_reports_the_exact_backlog_even_above_five_thousand() {
+    let rig = Rig::new();
+    seed(&rig.db, 0);
+    raw(&rig.db)
+        .execute_batch(
+            "WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM ids WHERE n < 5201) \
+             INSERT INTO transparency_log (frame_id,timestamp_ns,spirit_pid,boot_nonce, \
+             kind,intent,payload_redacted,origin) \
+             SELECT randomblob(16),n,1,1,4,'backlog.row',X'',0 FROM ids; \
+             DELETE FROM transparency_log WHERE rowid = 5;",
+        )
+        .unwrap();
+    *rig.refuse.lock().unwrap() = Some("siem_sink_timeout");
+    let failure = rig.tick().expect_err("collector down");
+    assert_eq!(failure.buffered(), Some(5_200));
+    assert!(!rig.store().path().exists());
 }
 
 /// The gap and reset transitions are DECIDED under the read transaction but EXECUTED after it

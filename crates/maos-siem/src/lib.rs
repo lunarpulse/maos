@@ -15,9 +15,9 @@
 //! [`forward_to_file_with_port`], the pre-23-4 simple append the daemon still uses for
 //! `MAOS_SIEM_FILE`) and, behind the `tls-sink` feature, a TLS-only RFC 5425 syslog client
 //! (`tls_sink`, Story 23-4; ADR-051 amendment) driven by [`export::run_tick_live`] over the
-//! durable [`cursor::CursorStore`]: rows are read in insertion-id order, a batch is
-//! acknowledged by its sink, and only then does the cursor move (at-least-once;
-//! `externalId`, present on TLS frames only, is the receiver's dedupe key).
+//! durable [`cursor::CursorStore`]. Retained, sendable rows are at-least-once for collectors
+//! that process a batch before replying to the TLS close. A crossed close can be accepted
+//! without application receipt. TLS-only `externalId` is the receiver's dedupe key.
 
 pub mod cursor;
 pub mod export;
@@ -27,6 +27,7 @@ pub mod tls_sink;
 #[cfg(all(feature = "siem-fault-inject", not(debug_assertions)))]
 compile_error!("siem-fault-inject is dev/CI-only and MUST NOT ship in release builds");
 
+use std::fmt::{self, Write as _};
 use std::path::Path;
 
 #[cfg(not(feature = "siem-fault-inject"))]
@@ -61,12 +62,10 @@ pub enum SiemError {
     Io(#[from] std::io::Error),
 }
 
-/// Localhost-only SIEM exporter. Implements [`SiemProjectionPort`] by driving
+/// Legacy file-sink projection adapter. Implements [`SiemProjectionPort`] by driving
 /// the (redaction-applying) projection over already-redacted audit entries.
 ///
-/// The shipped sink is a local-file appender — see [`forward_to_file`].
-/// Network / HTTPS collectors are additive-deferred and MUST be TLS-only when
-/// introduced.
+/// The network sink uses the same redacted CEF projection with TLS-only `externalId`.
 #[derive(Debug, Clone, Default)]
 pub struct SiemExporter;
 
@@ -171,34 +170,78 @@ fn project_one(entry: &AuditEntry) -> Result<ProjectedRecord, SiemError> {
 }
 
 fn to_cef(entry: &AuditEntry) -> String {
-    let signature = cef_escape(&entry.kind);
-    let name = cef_escape(&entry.intent);
-    let payload = cef_escape(&entry.payload);
-    let severity = derive_cef_severity(&entry.kind);
-    format!(
-        "CEF:0|MAOS|maos-siem|0.1|{signature}|{name}|{severity}|rt={} sproc={} cs1Label=kind cs1={} msg={payload}",
-        entry.timestamp_ns, entry.spirit_pid, signature,
-    )
+    Cef(entry).to_string()
+}
+
+struct Cef<'a>(&'a AuditEntry);
+
+impl fmt::Display for Cef<'_> {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let entry = self.0;
+        let signature = CefEscaped(&entry.kind);
+        let name = CefEscaped(&entry.intent);
+        let payload = CefEscaped(&entry.payload);
+        let severity = derive_cef_severity(&entry.kind);
+        write!(
+            out,
+            "CEF:0|MAOS|maos-siem|0.1|{signature}|{name}|{severity}|rt={} sproc={} cs1Label=kind cs1={signature} msg={payload}",
+            entry.timestamp_ns, entry.spirit_pid,
+        )
+    }
 }
 
 /// The syslog message of one TLS frame (Story 23-4): the file line of the same row, plus
 /// `externalId` (the row's `frame_id`) as the LAST CEF key: the receiver's dedupe key. The
 /// file sink never carries it.
-pub(crate) fn project_network_syslog(entry: &AuditEntry) -> String {
-    let cef = format!("{} externalId={}", to_cef(entry), entry.frame_id_hex);
-    to_rfc5424(entry, &cef)
+pub(crate) fn project_network_syslog(entry: &AuditEntry, limit: usize) -> Option<String> {
+    struct Bounded {
+        text: String,
+        limit: usize,
+    }
+
+    impl fmt::Write for Bounded {
+        fn write_str(&mut self, value: &str) -> fmt::Result {
+            if value.len() > self.limit - self.text.len() {
+                return Err(fmt::Error);
+            }
+            self.text.push_str(value);
+            Ok(())
+        }
+    }
+
+    let mut out = Bounded {
+        text: String::new(),
+        limit,
+    };
+    write!(
+        out,
+        "{}{} externalId={}",
+        SyslogHeader(entry),
+        Cef(entry),
+        entry.frame_id_hex
+    )
+    .ok()?;
+    Some(out.text)
 }
 
 fn to_rfc5424(entry: &AuditEntry, message: &str) -> String {
-    // PRI 134 = facility local0 (16) * 8 + severity info (6).
-    // TIMESTAMP: ISO-8601 UTC derived from the entry's epoch-nanosecond clock.
-    // HOSTNAME: from MAOS_SIEM_HOSTNAME or a constant default (never nil `-`).
-    let timestamp = rfc3339_from_nanos(entry.timestamp_ns);
-    let hostname = siem_hostname();
-    format!(
-        "<134>1 {timestamp} {hostname} maos-siem {} ID{} - {}",
-        entry.spirit_pid, entry.timestamp_ns, message,
-    )
+    format!("{}{message}", SyslogHeader(entry))
+}
+
+struct SyslogHeader<'a>(&'a AuditEntry);
+
+impl fmt::Display for SyslogHeader<'_> {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let entry = self.0;
+        // PRI 134 = facility local0 (16) * 8 + severity info (6).
+        let timestamp = rfc3339_from_nanos(entry.timestamp_ns);
+        let hostname = siem_hostname();
+        write!(
+            out,
+            "<134>1 {timestamp} {hostname} maos-siem {} ID{} - ",
+            entry.spirit_pid, entry.timestamp_ns,
+        )
+    }
 }
 
 /// Hostname for the RFC5424 frame. Precedence: `MAOS_SIEM_HOSTNAME` env, then a
@@ -290,23 +333,33 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 ///
 /// `AuditEntry.payload` originates from `String::from_utf8_lossy`, so NUL and
 /// other control bytes can be present and MUST be neutralised here.
-fn cef_escape(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for c in input.chars() {
-        match c {
-            '\\' => out.push_str(r"\\"),
-            '|' => out.push_str(r"\|"),
-            '=' => out.push_str(r"\="),
-            ' ' => out.push_str(r"\s"),
-            '\n' => out.push_str(r"\n"),
-            '\r' => out.push_str(r"\r"),
-            c if (c as u32) <= 0x1F || (c as u32) == 0x7F => {
-                out.push_str(&format!("\\x{:02x}", c as u32));
+struct CefEscaped<'a>(&'a str);
+
+impl fmt::Display for CefEscaped<'_> {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let input = self.0;
+        let mut start = 0;
+        for (offset, byte) in input.bytes().enumerate() {
+            let escape = match byte {
+                b'\\' => r"\\",
+                b'|' => r"\|",
+                b'=' => r"\=",
+                b' ' => r"\s",
+                b'\n' => r"\n",
+                b'\r' => r"\r",
+                0x00..=0x1f | 0x7f => "",
+                _ => continue,
+            };
+            out.write_str(&input[start..offset])?;
+            if escape.is_empty() {
+                write!(out, "\\x{byte:02x}")?;
+            } else {
+                out.write_str(escape)?;
             }
-            c => out.push(c),
+            start = offset + 1;
         }
+        out.write_str(&input[start..])
     }
-    out
 }
 
 /// LOCALHOST-ONLY file sink.
@@ -467,13 +520,12 @@ mod tests {
         let pre_story = format!(
             "<134>1 1970-01-01T00:00:01.000000000Z {hostname} maos-siem 42 ID1000000000 - \
              CEF:0|MAOS|maos-siem|0.1|task.assign|intent-42|3|rt=1000000000 sproc=42 \
-             cs1Label=kind cs1=task.assign msg={}",
-            cef_escape(r#"{"v":1}"#)
+             cs1Label=kind cs1=task.assign msg={{\"v\":1}}"
         );
         assert_eq!(record.rfc5424, pre_story, "the file line changed");
         assert!(!record.rfc5424.contains("externalId"));
         assert_eq!(
-            project_network_syslog(&entry),
+            project_network_syslog(&entry, usize::MAX).unwrap(),
             format!("{pre_story} externalId={}", entry.frame_id_hex),
             "the TLS frame is the file line plus the additive externalId"
         );

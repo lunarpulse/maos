@@ -446,17 +446,16 @@ verified against `MAOS_SIEM_CA_FILE` only (required; no system roots). `MAOS_SIE
 removed by `maos purge`) add mutual TLS. A collector on a private or loopback address needs
 `MAOS_SIEM_ALLOW_PRIVATE=1`.
 
-On the network sink rows leave in insertion order, redacted, each with its frame id as the CEF `externalId`
-(file lines do not carry it). MAOS keeps
-`siem-cursor.json` beside the audit database and moves it only after the collector answered the batch's TLS
-`close_notify`, so a restart or a collector outage of hours loses no row and re-sends at most the batch in
-flight: deduplicate on `externalId`. A TLS `close_notify` is not an application acknowledgement: a collector
-must read and process a batch before it closes, and one that closes without reading it, or whose close crosses
-ours, can lose the last batch. A single row whose frame exceeds 1 MiB is sent alone, whole. Every connect,
-handshake, write and close wait is bounded, and a collector, a stalled read or a rotation never makes an audit
-write wait. If segment expiry
-removes rows the SIEM had not received, MAOS journals one `siem.gap` row naming the ids. See runbook ENT-1 and
-`RELEASE-HOLDS.md` rows 23-4.a to 23-4.l for what the release does not claim.
+The network sink sends redacted rows in insertion order with CEF `externalId`. It resumes after its valid,
+durable `siem-cursor.json`; a crash before cursor persistence can replay the in-flight batch, and a cursor
+reset can replay retained rows. Deduplicate on `externalId`. At-least-once applies to retained, sendable rows
+and collectors that process the batch before replying to the TLS close. A crossed `close_notify` can be
+accepted without application receipt. If segment expiry removes unsent rows, MAOS journals a `siem.gap`.
+
+Each batch holds at most 512 messages and 1 MiB of projected syslog bytes. A row above 1 MiB stops export
+with `siem_frame_too_large`; the cursor does not skip it. Collector I/O does not hold the audit writer or
+pin a WAL snapshot. The legacy file append has no durable cursor: it can miss older-stamped late rows and
+replay lines after a failed partial append or restart. See runbook ENT-1 and `RELEASE-HOLDS.md` 23-4.a–l.
 
 ### Where data lives
 

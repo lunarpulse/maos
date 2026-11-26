@@ -117,10 +117,14 @@ impl Rig {
     }
 
     fn with(options: Options) -> Self {
+        Self::with_collector(|leaf| FakeSiem::start(leaf, options))
+    }
+
+    fn with_collector(start: impl FnOnce(&fake_siem::Leaf) -> FakeSiem) -> Self {
         let dir = TempDir::new().expect("tempdir");
         let db = dir.path().join("audit.sqlite");
         let ca = Ca::new("siem-test-ca");
-        let fake = FakeSiem::start(&ca.server(HOST), options);
+        let fake = start(&ca.server(HOST));
         Self {
             _dir: dir,
             db,
@@ -251,9 +255,10 @@ fn a_plaintext_listener_sees_a_client_hello_and_no_frame() {
             match stream.read(&mut buffer) {
                 Ok(0) => break Ok(()),
                 Ok(n) => {
-                    if captured.len() < (1 << 20) {
-                        captured.extend_from_slice(&buffer[..n]);
+                    if n > (1 << 20) - captured.len() {
+                        break Err("plaintext capture exceeded 1 MiB before EOF".to_owned());
                     }
+                    captured.extend_from_slice(&buffer[..n]);
                     if !ended {
                         ended = true;
                         let _ = stream.shutdown(std::net::Shutdown::Write);
@@ -596,6 +601,22 @@ fn a_cursor_whose_directory_sync_failed_is_not_trusted_until_the_barrier_is_dura
     raw_insert(&rig.db, 10, "later.one", b"one");
     raw_insert(&rig.db, 11, "later.two", b"two");
     let failure = rig.tick(&mut sink, &store).expect_err("still owed");
+    assert_eq!(failure.code(), "siem_cursor_io");
+    let reopened = rig.store().with_dir_sync(Arc::new(|_| {
+        Err(std::io::Error::other(
+            "injected fresh-store directory sync failure",
+        ))
+    }));
+    let mut fresh_sink = rig.sink().with_close_hook(Arc::new(|_, stage| {
+        assert_ne!(
+            stage,
+            CloseStage::BeforeHandshake,
+            "a fresh store dispatched before its barrier"
+        );
+    }));
+    let failure = rig
+        .tick(&mut fresh_sink, &reopened)
+        .expect_err("a new store must sync before trusting a visible cursor");
     assert_eq!(failure.code(), "siem_cursor_io");
     assert!(
         rig.fake.drain().is_empty(),
@@ -1461,30 +1482,60 @@ fn a_collector_that_closes_after_ours_without_keeping_the_batch_is_acknowledged(
 
 // ── review round 4 (AC5) ─────────────────────────────────────────────────────
 
-/// AC5: a REAL frame over 1 MiB on the wire (not the 10-byte artificial limit of a reader
-/// test) is sent alone in its own TLS connection, and the row after it follows in the next.
+/// AC5 / D-23-4-17 A: an exactly 1 MiB syslog message is delivered alone. A following
+/// message that exceeds the cap after CEF escaping is not sent, and the cursor stays.
 #[test]
-fn a_real_frame_over_one_mebibyte_is_sent_alone_and_the_next_row_follows() {
+fn the_singleton_ceiling_is_inclusive_and_an_oversize_frame_stops_the_cursor() {
     let rig = Rig::new();
     seed(&rig.db, 1, "schema");
     raw_insert(&rig.db, 1, "small.before", b"a");
-    raw_insert(&rig.db, 2, "huge.row", &vec![b'b'; MAX_BATCH_BYTES + 4096]);
+    raw_insert(&rig.db, 2, "huge.row", b"");
+    raw_insert(&rig.db, 2, "huge.row", b"");
     raw_insert(&rig.db, 3, "small.after", b"c");
+    let base = maos_siem::export_from_tl(
+        &rig.db,
+        AuditFilter {
+            tag: Some("huge.row".to_owned()),
+            ..AuditFilter::default()
+        },
+    )
+    .unwrap();
+    let overhead = base[0].rfc5424.len() + " externalId=".len() + 32;
+    let exact = MAX_BATCH_BYTES - overhead;
+    let conn = raw(&rig.db);
+    let set_body = |rowid: i64, body: &[u8]| {
+        conn.execute(
+            "UPDATE transparency_log SET payload_redacted = ?1 WHERE rowid = ?2",
+            rusqlite::params![body, rowid],
+        )
+        .unwrap();
+    };
+    set_body(3, &vec![b'b'; exact]);
+    // One raw space escapes to two bytes: this message is exactly one byte over.
+    let mut too_large = vec![b'b'; exact];
+    too_large[0] = b' ';
+    set_body(4, &too_large);
+    drop(conn);
+
     let (mut sink, store) = (rig.sink(), rig.store());
-    let tick = rig.tick(&mut sink, &store).expect("tick");
-    assert_eq!((tick.delivered, tick.batches), (4, 3));
-    let first = rig.acked_frames();
-    assert_eq!(first.len(), 2, "the rows that fit together go first");
-    let second = rig.acked_frames();
-    assert_eq!(second.len(), 1, "the huge frame is alone");
+    let failure = rig.tick(&mut sink, &store).expect_err("oversize frame");
+    assert_eq!(failure.code(), "siem_frame_too_large");
+    assert_eq!((failure.tick.delivered, failure.tick.batches), (3, 2));
+    assert_eq!(rig.acked_frames().len(), 2, "the two small rows go first");
+    let singleton = rig.acked_frames();
+    assert_eq!(singleton.len(), 1, "only the exact-ceiling frame goes next");
+    assert_eq!(singleton[0].len(), MAX_BATCH_BYTES);
+    let cursor = std::fs::read(store.path()).unwrap();
+    let failure = rig
+        .tick(&mut sink, &store)
+        .expect_err("frame still blocked");
+    assert_eq!(failure.code(), "siem_frame_too_large");
+    assert_eq!((failure.tick.delivered, failure.tick.batches), (0, 0));
+    assert_eq!(std::fs::read(store.path()).unwrap(), cursor);
     assert!(
-        second[0].len() > MAX_BATCH_BYTES,
-        "a single frame over 1 MiB on the wire: {} bytes",
-        second[0].len()
+        rig.fake.drain().is_empty(),
+        "nothing was sent past the ceiling"
     );
-    let third = rig.acked_frames();
-    assert_eq!(third.len(), 1, "the next row follows");
-    assert!(third[0].len() < MAX_BATCH_BYTES);
 }
 
 /// AC5: the CONNECT phase is bounded by its own budget: an exhausted budget is a typed timeout
@@ -1546,13 +1597,16 @@ fn the_connect_phase_has_its_own_bound() {
 /// reading (a full window) turns a large batch into `siem_sink_timeout`; the cursor stays.
 #[test]
 fn a_collector_that_stops_reading_turns_the_write_phase_into_a_timeout() {
-    let rig = Rig::new();
+    let rig = Rig::with_collector(|leaf| {
+        let listener = loopback_listener(8, Some(16 * 1024));
+        FakeSiem::start_on(listener, leaf, Options::default())
+    });
     seed(&rig.db, 1, "schema");
-    // One real row whose projected frame is far larger than any loopback socket buffering.
+    // A legal-sized row deliberately exceeds the tuned socket windows.
     raw(&rig.db)
         .execute("DELETE FROM transparency_log", [])
         .unwrap();
-    raw_insert(&rig.db, 1, "huge.row", &vec![b'x'; 48 << 20]);
+    raw_insert(&rig.db, 1, "large.row", &vec![b'x'; 900 * 1024]);
     rig.fake.set_mode(Mode::StopReading);
     rig.fake.alert_hold.close();
     let sink = TlsSink::new(
@@ -1566,7 +1620,12 @@ fn a_collector_that_stops_reading_turns_the_write_phase_into_a_timeout() {
             write: Duration::from_secs(2),
             ..Timeouts::default()
         },
-    );
+    )
+    .with_connector(Arc::new(|addr, budget| {
+        let tcp = std::net::TcpStream::connect_timeout(addr, budget)?;
+        socket2::SockRef::from(&tcp).set_send_buffer_size(16 * 1024)?;
+        Ok(tcp)
+    }));
     let blocked = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let seen = Arc::clone(&blocked);
     let mut sink = sink.with_close_hook(Arc::new(move |_, stage| {
@@ -1595,6 +1654,17 @@ fn a_collector_that_stops_reading_turns_the_write_phase_into_a_timeout() {
     assert!(matches!(rig.fake.next_event(), Event::Unacked { .. }));
 }
 
+fn loopback_listener(backlog: i32, recv_buffer: Option<usize>) -> std::net::TcpListener {
+    let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+    if let Some(bytes) = recv_buffer {
+        socket.set_recv_buffer_size(bytes).unwrap();
+    }
+    let addr = "127.0.0.1:0".parse::<std::net::SocketAddr>().unwrap();
+    socket.bind(&addr.into()).unwrap();
+    socket.listen(backlog).unwrap();
+    socket.into()
+}
+
 /// AC5, the PRODUCTION connect deadline (no injected connector): against a listener whose
 /// accept queue is full, the kernel drops our SYN and a plain `connect` hangs for minutes. The
 /// sink's own `connect_timeout` ends it with `siem_sink_timeout`. Linux only (the saturation
@@ -1605,59 +1675,78 @@ fn a_collector_that_stops_reading_turns_the_write_phase_into_a_timeout() {
 #[cfg(target_os = "linux")]
 #[test]
 fn the_production_connect_deadline_ends_a_connect_that_never_completes() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = loopback_listener(1, None);
     let addr = listener.local_addr().unwrap();
-    // Fill the accept queue: connect until one attempt cannot complete (the SYN was dropped).
     let mut held = Vec::new();
-    let mut saturated = false;
-    let probe = || std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(500));
-    let timed_out = |error: &std::io::Error| {
-        matches!(
-            error.kind(),
-            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
-        )
-    };
-    for _ in 0..20_000 {
-        match probe() {
-            Ok(stream) => held.push(stream),
-            // A refusal or any other error is not saturation: it is a fixture problem.
-            Err(error) if !timed_out(&error) => panic!("the saturation probe failed: {error}"),
-            // One slow probe under CPU load proves nothing: saturated only when three in a row
-            // time out.
-            Err(_) => {
-                if (0..3).all(|_| probe().is_err_and(|error| timed_out(&error))) {
-                    saturated = true;
+    let setup_deadline = Instant::now() + Duration::from_secs(5);
+    let mut consecutive = 0;
+    while let Some(left) = setup_deadline.checked_duration_since(Instant::now()) {
+        if left.is_zero() {
+            break;
+        }
+        match std::net::TcpStream::connect_timeout(&addr, left.min(Duration::from_millis(250))) {
+            Ok(stream) => {
+                consecutive = 0;
+                held.push(stream);
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                ) =>
+            {
+                consecutive += 1;
+                if consecutive == 3 {
                     break;
                 }
             }
+            Err(error) => panic!("the saturation probe failed: {error}"),
         }
     }
     assert!(
-        saturated,
-        "the accept queue could not be saturated: the production connect deadline is UNPROVEN on this host"
+        !held.is_empty() && consecutive == 3,
+        "accept queue not saturated"
     );
     let rig = Rig::new();
+    let timeouts = Timeouts::default();
+    assert_eq!(timeouts.connect, Duration::from_secs(5));
+    let handshake = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let entered = Arc::clone(&handshake);
     let mut sink = TlsSink::new(
         HOST,
         addr.port(),
         client_config(rig.ca.pem.as_bytes(), None).unwrap(),
         OutboundPolicy::strict().allow_private(),
         rig.resolver.clone(),
-        Timeouts {
-            connect: Duration::from_millis(500),
-            ..Timeouts::default()
-        },
-    );
+        timeouts,
+    )
+    .with_close_hook(Arc::new(move |_, stage| {
+        if stage == CloseStage::BeforeHandshake {
+            entered.store(true, Ordering::SeqCst);
+        }
+    }));
     let (done, finished) = std::sync::mpsc::channel();
     let worker = std::thread::spawn(move || {
-        let _ = done.send(sink.deliver(&[dummy_frame()]));
+        let began = Instant::now();
+        let outcome = sink.deliver(&[dummy_frame()]);
+        let _ = done.send((began.elapsed(), outcome));
     });
-    // The outer deadline is far below the kernel's SYN retries (about two minutes).
-    let outcome = finished.recv_timeout(Duration::from_secs(45));
+    // Allow scheduling slack, not an entire handshake or an oversized connect budget.
+    let outer = Duration::from_secs(7);
+    let outcome = finished.recv_timeout(outer);
+    drop(listener);
     drop(held);
-    let failure = outcome
-        .expect("the production connect was NOT bounded by the connect budget")
-        .expect_err("the connect never completes");
+    assert!(
+        !handshake.load(Ordering::SeqCst),
+        "the production TCP attempt connected and reached the TLS handshake"
+    );
+    let (elapsed, result) =
+        outcome.expect("the production connect was NOT bounded by the connect budget");
+    assert!(
+        elapsed <= outer,
+        "connect took {elapsed:?}, budget {outer:?}"
+    );
+    let failure = result.expect_err("the connect never completes");
     worker.join().unwrap();
     assert_eq!(failure.code, "siem_sink_timeout");
 }

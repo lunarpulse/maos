@@ -1,15 +1,11 @@
 //! Story 23-4 — one cursor-driven export tick (D-23-4-03, -04, -06, -07, -08).
 //!
-//! A tick reads the quiesced log after the durable cursor, hands one bounded batch at a time
-//! to a [`BatchSink`] and moves the cursor only after the sink acknowledged that batch. The
-//! log itself is the spool: nothing is buffered beyond one batch, and a sink that stays down
-//! leaves the cursor where it was.
+//! A tick reads after the durable cursor from a live or quiesced audit log, hands one bounded
+//! batch at a time to a [`BatchSink`] and persists the cursor after acknowledgement. The log
+//! itself is the spool; a sink failure leaves the cursor at the last persisted batch.
 //!
-//! Journaled events (`siem.gap`, `siem.cursor.reset`) carry a deterministic payload (the sink
-//! hash, the range or the bad cursor's fingerprint); the journal writer skips an insert whose
-//! identical payload is already in the log. The guarantee is therefore: at most one row per
-//! cursor transition, however many ticks fail on the cursor file in between or crash between
-//! the journal write and the cursor write.
+//! Journaled events carry deterministic payloads. In production the gap journal retains the
+//! transition key in the live database, atomically with the audit row, even after it is sealed.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,8 +17,8 @@ use crate::cursor::{Cursor, CursorStore, Loaded, ResetReason};
 
 /// At most this many frames per batch (and so per TLS connection).
 pub const MAX_BATCH_FRAMES: usize = 512;
-/// At most this many bytes of frames per batch. A single row larger than this cannot be split
-/// (RFC 5425 frames are whole log lines), so it goes alone: the one exception to the bound.
+/// At most this many bytes of projected syslog messages per batch. The RFC 5425 length
+/// prefixes are transport framing. A message above this ceiling cannot be sent or split.
 pub const MAX_BATCH_BYTES: usize = 1 << 20;
 
 /// One row ready to leave the host over the network sink: the redacted projection as an
@@ -68,13 +64,12 @@ pub trait BatchSink {
     fn set_cancel(&mut self, _cancel: Arc<AtomicBool>) {}
 }
 
-/// The operator wording of a backlog count: exact, a lower bound, or unknown (never 0).
+/// The operator wording of an exact backlog count, or of an unreadable backlog (never 0).
 #[must_use]
-pub fn describe_backlog(buffered: Option<u64>, at_least: bool) -> String {
-    match (buffered, at_least) {
-        (Some(count), true) => format!("at least {count}"),
-        (Some(count), false) => count.to_string(),
-        (None, _) => "an unknown number of".to_owned(),
+pub fn describe_backlog(buffered: Option<u64>) -> String {
+    match buffered {
+        Some(count) => count.to_string(),
+        None => "an unknown number of".to_owned(),
     }
 }
 
@@ -84,14 +79,16 @@ pub enum ExportError {
     /// The log could not be read (never a gap: a registered segment that is missing is this).
     #[error("siem_source_unavailable: {0}")]
     Source(#[from] maos_audit::AuditError),
-    /// The sink did not acknowledge a batch; `buffered` rows lie after the cursor (at least
-    /// that many when `at_least`; unknown when `None`).
-    #[error("{failure}; {} record(s) remain after the cursor", describe_backlog(*buffered, *at_least))]
+    /// The sink did not acknowledge a batch; `buffered` is the exact count of retained
+    /// rows after the cursor, or `None` if the source could not be counted.
+    #[error("{failure}; {} record(s) remain after the cursor", describe_backlog(*buffered))]
     Sink {
         failure: SinkFailure,
         buffered: Option<u64>,
-        at_least: bool,
     },
+    /// The next projected syslog frame exceeds the singleton ceiling; the cursor stays.
+    #[error("siem_frame_too_large: next syslog message exceeds 1 MiB")]
+    FrameTooLarge,
     /// A `siem.gap` or `siem.cursor.reset` row could not be journaled.
     #[error("siem_journal_failed: {0}")]
     Journal(String),
@@ -113,6 +110,7 @@ impl ExportError {
         match self {
             Self::Source(_) => "siem_source_unavailable",
             Self::Sink { failure, .. } => failure.code,
+            Self::FrameTooLarge => "siem_frame_too_large",
             Self::Journal(_) => "siem_journal_failed",
             Self::Cursor(_) | Self::CursorRead(_) => "siem_cursor_io",
             Self::Cancelled => "siem_export_cancelled",
@@ -127,12 +125,6 @@ impl ExportError {
             Self::Sink { buffered, .. } => *buffered,
             _ => None,
         }
-    }
-
-    /// `true` when [`ExportError::buffered`] is only a lower bound (the count was capped).
-    #[must_use]
-    pub fn buffered_is_lower_bound(&self) -> bool {
-        matches!(self, Self::Sink { at_least: true, .. })
     }
 }
 
@@ -163,12 +155,6 @@ impl TickFailure {
     #[must_use]
     pub fn buffered(&self) -> Option<u64> {
         self.error.buffered()
-    }
-
-    /// `true` when [`TickFailure::buffered`] is a lower bound only.
-    #[must_use]
-    pub fn buffered_is_lower_bound(&self) -> bool {
-        self.error.buffered_is_lower_bound()
     }
 }
 
@@ -215,9 +201,8 @@ pub fn run_tick_cancellable(
 }
 
 /// Run one tick against the LIVE log a daemon is writing (Story 23-4 review round 3): no
-/// snapshot copy. Each batch is read through a fresh bounded read transaction that is
-/// released BEFORE the sink is touched, so a stalled collector never pins a WAL read mark;
-/// a tick with nothing after the cursor opens nothing but one `max(rowid)` probe.
+/// snapshot copy. Each batch's live read transaction ends and the sealed generation is
+/// rechecked before sink I/O. A cheap idle tick probes just the newest live row.
 ///
 /// # Errors
 /// [`TickFailure`]; the cursor stays at the last acknowledged batch.
@@ -235,9 +220,6 @@ pub fn run_tick_live(
 /// Every this-many-th consecutive idle tick runs the FULL path (all sources opened, anchor
 /// and registry checked) instead of the one-row probe.
 pub const FULL_CHECK_EVERY_IDLE_TICKS: u32 = 60;
-
-/// At most this many rows are counted for the "records remain" figure of a sink failure.
-pub const BACKLOG_COUNT_CAP: u64 = 5_000;
 
 /// Counts idle ticks so the cheap probe cannot hide a diagnostic forever, and latches a
 /// failing full path: while the last FULL check failed, every tick takes the full path (the
@@ -269,7 +251,17 @@ fn run_with(
     cancel: &AtomicBool,
 ) -> Result<Tick, TickFailure> {
     let mut tick = Tick::default();
-    let outcome = drive(source, live, idle, store, sink, journal, cancel, &mut tick);
+    let outcome = drive(
+        source,
+        live,
+        idle,
+        store,
+        sink,
+        journal,
+        cancel,
+        &mut tick,
+        || {},
+    );
     if let (true, Some(idle)) = (live, idle) {
         // A cheap idle tick verified nothing: it neither clears nor sets the latch. Only a
         // FULL path success clears a failure only the full path could have found.
@@ -304,6 +296,7 @@ fn drive(
     journal: Journal<'_>,
     cancel: &AtomicBool,
     tick: &mut Tick,
+    before_dispatch: impl Fn(),
 ) -> Result<(), ExportError> {
     let loaded = store.load();
     // The idle probe: the newest live row IS the row the cursor names (same insertion id AND
@@ -326,7 +319,7 @@ fn drive(
     }
     let mut pending = Some(loaded);
     let mut after = 0_i64;
-    let sink_tag = &store.sink_hash()[..16];
+    let sink_tag = store.sink_hash();
     loop {
         if cancel.load(Ordering::SeqCst) {
             return Err(ExportError::Cancelled);
@@ -363,11 +356,12 @@ fn drive(
         // the range; each range is journaled only when the next row to send lies beyond it.
         let ranges = view.expired_ranges_after(after)?;
         let gap = ranges.iter().find(|range| range.last_rowid > after);
-        let mut rows = view.read_after(after, MAX_BATCH_FRAMES, MAX_BATCH_BYTES)?;
+        let through = gap.map_or(i64::MAX, |range| range.first_rowid.saturating_sub(1));
+        let (rows, mut oversize) =
+            view.read_export_batch(after, through, MAX_BATCH_FRAMES, MAX_BATCH_BYTES)?;
         if let Some(range) = gap {
-            let from = range.first_rowid.max(after.saturating_add(1));
-            rows.retain(|row| row.insertion_id < from);
-            if rows.is_empty() {
+            if rows.is_empty() && !oversize {
+                let from = range.first_rowid.max(after.saturating_add(1));
                 // The transition is DECIDED: end the read transaction BEFORE executing it
                 // (the journal write, the cursor file and its directory sync), so no WAL
                 // reader is held while a writer or a rotation checkpoint is waited for.
@@ -388,7 +382,7 @@ fn drive(
                 // succeeds and a directory sync that then fails must not swallow it (the next
                 // tick loads the moved cursor and would never emit it).
                 tick.notes.push(format!(
-                    "siem_gap: ids {from}..={to} of expired segment {seq} were never delivered"
+                    "siem_gap: ids {from}..={to} of expired segment {seq} were not covered by the durable cursor"
                 ));
                 store
                     .save(&Cursor {
@@ -399,15 +393,15 @@ fn drive(
                 continue;
             }
         }
-        // The read transaction ends here: rows are plain values from now on.
-        drop(view);
+        // Project within the actual syslog byte budget, including any escaping expansion.
         let mut frames = Vec::with_capacity(rows.len());
         let mut bytes = 0_usize;
         for row in rows {
-            let syslog = crate::project_network_syslog(&row.entry);
-            if !frames.is_empty() && bytes + syslog.len() > MAX_BATCH_BYTES {
+            let Some(syslog) = crate::project_network_syslog(&row.entry, MAX_BATCH_BYTES - bytes)
+            else {
+                oversize = frames.is_empty();
                 break;
-            }
+            };
             bytes += syslog.len();
             frames.push(Frame {
                 insertion_id: row.insertion_id,
@@ -415,25 +409,24 @@ fn drive(
                 syslog,
             });
         }
+        // The immutable sealed handles can outlive a forget/expiry rename. Check after
+        // materialization and immediately before handoff. No writer lock or WAL reader
+        // crosses dispatch; a replacement after this check can still race TLS delivery.
+        before_dispatch();
+        view.validate_for_dispatch(source)?;
+        if oversize {
+            return Err(ExportError::FrameTooLarge);
+        }
         let Some(last) = frames.last() else {
             return Ok(());
         };
         if let Err(failure) = sink.deliver(&frames) {
-            // The backlog is counted through a fresh short view, bounded (a scan of a huge
-            // backlog must not hold a read transaction); when the log cannot be read the
-            // count is UNKNOWN, never zero.
-            let counted = open_view(source, live)
-                .and_then(|view| view.count_after_capped(after, BACKLOG_COUNT_CAP))
+            // Count from a fresh view after the failed delivery, never while TLS is in flight.
+            // The count may scan a large backlog; a missing source is unknown, not zero.
+            let buffered = open_view(source, live)
+                .and_then(|view| view.count_after(after))
                 .ok();
-            let (buffered, at_least) = match counted {
-                Some((count, capped)) => (Some(count), capped),
-                None => (None, false),
-            };
-            return Err(ExportError::Sink {
-                failure,
-                buffered,
-                at_least,
-            });
+            return Err(ExportError::Sink { failure, buffered });
         }
         after = last.insertion_id;
         store
@@ -507,4 +500,103 @@ fn reset(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::Connection;
+
+    #[test]
+    fn a_completed_reseal_after_materialization_cannot_disclose_the_old_frame() {
+        const SCHEMA: &str = "CREATE TABLE transparency_log (\
+            frame_id BLOB NOT NULL PRIMARY KEY, timestamp_ns INTEGER NOT NULL, \
+            spirit_pid INTEGER NOT NULL, boot_nonce INTEGER NOT NULL, capability_token BLOB, \
+            kind INTEGER NOT NULL, intent TEXT NOT NULL, payload_redacted BLOB NOT NULL, \
+            origin INTEGER NOT NULL);";
+
+        fn write_segment(path: &Path, body: &[u8]) {
+            let db = Connection::open(path).unwrap();
+            db.execute_batch(SCHEMA).unwrap();
+            db.execute(
+                "INSERT INTO transparency_log VALUES (zeroblob(16), 1, 1, 1, NULL, 4, 'test', ?1, 0)",
+                [body],
+            )
+            .unwrap();
+        }
+
+        #[derive(Default)]
+        struct Recording(Vec<String>);
+        impl BatchSink for Recording {
+            fn identity(&self) -> String {
+                "test:reseal".to_owned()
+            }
+
+            fn deliver(&mut self, frames: &[Frame]) -> Result<(), SinkFailure> {
+                self.0
+                    .extend(frames.iter().map(|frame| frame.syslog.clone()));
+                Ok(())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audit.sqlite");
+        let segments = dir.path().join("segments");
+        std::fs::create_dir(&segments).unwrap();
+        let segment = segments.join("0000000001.sqlite");
+        write_segment(&segment, b"PRESCRUB");
+        let staged = segments.join("resealed");
+        write_segment(&staged, b"SCRUBBED");
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch("PRAGMA journal_mode=WAL;").unwrap();
+        db.execute_batch(SCHEMA).unwrap();
+        db.execute_batch(
+            "CREATE TABLE transparency_log_segments (seq INTEGER, manifest_sha256 TEXT, \
+             first_rowid INTEGER, last_rowid INTEGER, expired_at_ns INTEGER); \
+             INSERT INTO transparency_log_segments VALUES (1, 'before', 1, 1, NULL);",
+        )
+        .unwrap();
+        let mut sink = Recording::default();
+        let store = CursorStore::beside(&path, &sink.identity());
+        let journal = |_: &str, _: serde_json::Value| -> Result<(), String> {
+            panic!("no transition should be journaled")
+        };
+        let cancel = AtomicBool::new(false);
+        let error = drive(
+            &path,
+            true,
+            None,
+            &store,
+            &mut sink,
+            &journal,
+            &cancel,
+            &mut Tick::default(),
+            || {
+                std::fs::rename(&staged, &segment).unwrap();
+                db.execute(
+                    "UPDATE transparency_log_segments SET manifest_sha256 = 'after'",
+                    [],
+                )
+                .unwrap();
+            },
+        )
+        .expect_err("materialized pre-scrub bytes must be refused before dispatch");
+        assert_eq!(error.code(), "siem_source_unavailable");
+        assert!(sink.0.is_empty(), "no stale bytes reached the sink");
+        assert!(!store.path().exists(), "the cursor did not move");
+
+        let tick = run_tick_live(
+            &path,
+            &store,
+            &mut sink,
+            &journal,
+            &cancel,
+            &IdleGuard::default(),
+        )
+        .unwrap();
+        assert_eq!(tick.delivered, 1);
+        assert_eq!(sink.0.len(), 1);
+        assert!(sink.0[0].contains("SCRUBBED"));
+        assert!(!sink.0[0].contains("PRESCRUB"));
+    }
 }

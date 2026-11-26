@@ -52,7 +52,7 @@ const ROW_OVERHEAD_BYTES: usize = 600;
 pub struct LogView {
     sources: Vec<Connection>,
     peak_lookahead: AtomicUsize,
-    read_tx: bool,
+    generation: Option<segment::SealedGeneration>,
 }
 
 struct Meta {
@@ -64,7 +64,7 @@ struct Meta {
 
 impl Drop for LogView {
     fn drop(&mut self) {
-        if self.read_tx {
+        if self.generation.is_some() {
             if let Some(live) = self.sources.last() {
                 let _ = live.execute_batch("COMMIT");
             }
@@ -73,16 +73,21 @@ impl Drop for LogView {
 }
 
 impl LogView {
-    /// The next entry of `source` after `after`: one indexed lookup, no window.
-    fn next_meta(&self, source: usize, after: i64) -> Result<Option<Meta>, AuditError> {
+    /// The next entry of `source` in `(after, through]`: one indexed lookup, no window.
+    fn next_meta(
+        &self,
+        source: usize,
+        after: i64,
+        through: i64,
+    ) -> Result<Option<Meta>, AuditError> {
         let mut statement = self.sources[source]
             .prepare_cached(
-                "SELECT rowid, frame_id, length(payload_redacted) + length(intent) \
-                 FROM transparency_log WHERE rowid > ?1 ORDER BY rowid LIMIT 1",
+                "SELECT rowid, frame_id, length(payload_redacted) + length(CAST(intent AS BLOB)) \
+                 FROM transparency_log WHERE rowid > ?1 AND rowid <= ?2 ORDER BY rowid LIMIT 1",
             )
             .map_err(AuditError::Read)?;
         statement
-            .query_row([after], |row| {
+            .query_row([after, through], |row| {
                 Ok(Meta {
                     id: row.get(0)?,
                     frame: row.get(1)?,
@@ -112,25 +117,19 @@ impl LogView {
         Ok(Self {
             sources: segment::open_log_sources_immutable(db_path)?,
             peak_lookahead: AtomicUsize::new(0),
-            read_tx: false,
+            generation: None,
         })
     }
 
     /// Open the view of a log a daemon is WRITING (Story 23-4 review round 3): the live file
-    /// through a normal read-only connection, inside one read transaction that this view holds
-    /// until it is dropped, and the quiesced sealed segments. The caller reads ONE bounded
-    /// batch and drops the view BEFORE any sink I/O, so no WAL read mark is pinned across a
-    /// slow collector (a pinned mark would stall a rotation checkpoint, and with it the audit
-    /// writer). No snapshot copy of the log is made.
+    /// through a normal read-only connection and one read transaction, plus immutable sealed
+    /// sources. The caller reads one bounded batch and consumes the view with
+    /// [`Self::validate_for_dispatch`] before sink I/O, with no WAL read mark held over TLS.
     ///
     /// # Errors
     /// An unreadable source (a registered segment that is missing is an error).
     pub fn open_live(db_path: &Path) -> Result<Self, AuditError> {
-        Ok(Self {
-            sources: segment::open_log_sources_live(db_path)?,
-            peak_lookahead: AtomicUsize::new(0),
-            read_tx: true,
-        })
+        Self::open_live_paused(db_path, &|| {}, &|| {})
     }
 
     /// As [`LogView::open_live`], with test seams: `after_list` runs after the segment list is
@@ -145,11 +144,34 @@ impl LogView {
         after_list: &dyn Fn(),
         after_open: &dyn Fn(),
     ) -> Result<Self, AuditError> {
+        let live = segment::open_log_sources_live_with(db_path, after_list, after_open)?;
         Ok(Self {
-            sources: segment::open_log_sources_live_with(db_path, after_list, after_open)?,
+            sources: live.connections,
             peak_lookahead: AtomicUsize::new(0),
-            read_tx: true,
+            generation: Some(live.generation),
         })
+    }
+
+    /// End the WAL read transaction and check the dimensions of sealed-source identity
+    /// again, after the batch was materialized. Consumes the view so no SQLite read mark
+    /// or handle stays open across dispatch. A later replacement can still race dispatch.
+    ///
+    /// # Errors
+    /// A read error, or a generation that changed since the snapshot opened.
+    pub fn validate_for_dispatch(mut self, db_path: &Path) -> Result<(), AuditError> {
+        if let Some(generation) = self.generation.take() {
+            let live = self
+                .sources
+                .last()
+                .expect("a live view holds its connection");
+            live.execute_batch("COMMIT").map_err(AuditError::Read)?;
+            if !generation.matches(db_path, live)? {
+                return Err(AuditError::Row(
+                    "sealed segment generation changed before SIEM dispatch; retry later".into(),
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// The highest insertion id in the LIVE file (`None` when it holds no row): one indexed
@@ -201,15 +223,43 @@ impl LogView {
         max_rows: usize,
         max_bytes: usize,
     ) -> Result<Vec<InsertionRow>, AuditError> {
+        self.read_window(after, i64::MAX, max_rows, max_bytes, false)
+            .map(|(rows, _)| rows)
+    }
+
+    /// Plan an export batch up to `through`. If the first candidate's stored fields
+    /// already exceed the frame limit, return an empty batch and `true` without
+    /// allocating its body. CEF escaping and the syslog envelope only add bytes.
+    ///
+    /// # Errors
+    /// As [`Self::read_after`].
+    pub fn read_export_batch(
+        &self,
+        after: i64,
+        through: i64,
+        max_rows: usize,
+        max_bytes: usize,
+    ) -> Result<(Vec<InsertionRow>, bool), AuditError> {
+        self.read_window(after, through, max_rows, max_bytes, true)
+    }
+
+    fn read_window(
+        &self,
+        after: i64,
+        through: i64,
+        max_rows: usize,
+        max_bytes: usize,
+        hard_limit: bool,
+    ) -> Result<(Vec<InsertionRow>, bool), AuditError> {
         if max_rows == 0 {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), false));
         }
         // Pass 1: a bounded ordered k-way merge over the sources. Each source holds ONE
         // lookahead entry (ids, frame id and size only), so the planner's memory is the number
         // of sources plus the chosen rows, never the backlog or a per-source row window.
         let mut heads: Vec<Option<Meta>> = Vec::with_capacity(self.sources.len());
         for source in 0..self.sources.len() {
-            heads.push(self.next_meta(source, after)?);
+            heads.push(self.next_meta(source, after, through)?);
         }
         let mut chosen: Vec<Meta> = Vec::new();
         let mut planned = 0_usize;
@@ -224,7 +274,7 @@ impl LogView {
             for (source, head) in heads.iter_mut().enumerate() {
                 if head.as_ref().is_some_and(|meta| meta.id == id) {
                     let meta = head.take().expect("checked");
-                    *head = self.next_meta(source, id)?;
+                    *head = self.next_meta(source, id, through)?;
                     match &taken {
                         Some(first) if first.frame != meta.frame => {
                             return Err(AuditError::Row(format!(
@@ -237,6 +287,12 @@ impl LogView {
                 }
             }
             let meta = taken.expect("a head held the minimum id");
+            if hard_limit && meta.bytes > max_bytes {
+                if chosen.is_empty() {
+                    return Ok((Vec::new(), true));
+                }
+                break;
+            }
             let cost = meta.bytes.saturating_add(ROW_OVERHEAD_BYTES);
             if !chosen.is_empty() && planned.saturating_add(cost) > max_bytes {
                 break;
@@ -266,7 +322,7 @@ impl LogView {
                 .map_err(AuditError::Read)?;
             rows.push(row);
         }
-        Ok(rows)
+        Ok((rows, false))
     }
 
     /// How many rows lie after `after` (what a down sink leaves buffered in the log itself).
@@ -286,31 +342,6 @@ impl LogView {
             total = total.saturating_add(count.max(0) as u64);
         }
         Ok(total)
-    }
-
-    /// As [`LogView::count_after`], but never scans more than `cap` rows per source: the
-    /// count and `true` when it reached the cap (a lower bound). A huge backlog must not
-    /// turn a failure report into a long read transaction.
-    ///
-    /// # Errors
-    /// A read failure of any source.
-    pub fn count_after_capped(&self, after: i64, cap: u64) -> Result<(u64, bool), AuditError> {
-        let limit = i64::try_from(cap).unwrap_or(i64::MAX);
-        let mut total: u64 = 0;
-        for conn in &self.sources {
-            let count: i64 = conn
-                .query_row(
-                    "SELECT count(*) FROM (SELECT 1 FROM transparency_log WHERE rowid > ?1 LIMIT ?2)",
-                    [after, limit],
-                    |row| row.get(0),
-                )
-                .map_err(AuditError::Read)?;
-            total = total.saturating_add(count.max(0) as u64);
-            if total >= cap {
-                return Ok((cap, true));
-            }
-        }
-        Ok((total, false))
     }
 
     /// The row at `insertion_id`, if any readable source holds it, and the view's high water.

@@ -764,6 +764,7 @@ impl rusqlite::types::FromSql for HoldIdentity {
 
 struct TransparencyLogInner {
     conn: Connection,
+    wal_truncate_owed: bool,
     next_frame_id_counter: u64,
     boot_nonce: u64,
     last_frame_id: [u8; 16],
@@ -854,6 +855,7 @@ impl TransparencyLogAdapter {
             erasure_holds: Mutex::new(()),
             inner: parking_lot::FairMutex::new(TransparencyLogInner {
                 conn,
+                wal_truncate_owed: false,
                 next_frame_id_counter: 0,
                 boot_nonce: 0,
                 last_frame_id: [0; 16],
@@ -988,6 +990,7 @@ impl TransparencyLogAdapter {
             erasure_holds: Mutex::new(()),
             inner: parking_lot::FairMutex::new(TransparencyLogInner {
                 conn,
+                wal_truncate_owed: false,
                 next_frame_id_counter: 0,
                 boot_nonce,
                 last_frame_id: [0u8; 16],
@@ -1044,6 +1047,7 @@ impl TransparencyLogAdapter {
             erasure_holds: Mutex::new(()),
             inner: parking_lot::FairMutex::new(TransparencyLogInner {
                 conn,
+                wal_truncate_owed: false,
                 next_frame_id_counter: 0,
                 boot_nonce,
                 last_frame_id: [0u8; 16],

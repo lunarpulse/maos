@@ -674,14 +674,6 @@ fn open_sources(db_path: &Path, strict: bool) -> Result<Vec<Connection>, crate::
     open_sources_with(db_path, strict, false)
 }
 
-/// Every source of a log whose live file a daemon may be writing: the live file through a
-/// NORMAL read-only connection (never `immutable=1`) inside ONE read transaction that the
-/// caller ends (`COMMIT`) as soon as its bounded read is done, plus the quiesced sealed
-/// segments (immutable). The last connection is the live file.
-pub fn open_log_sources_live(db_path: &Path) -> Result<Vec<Connection>, crate::AuditError> {
-    open_log_sources_live_with(db_path, &|| {}, &|| {})
-}
-
 /// A normal (never `immutable=1`) read-only connection to a live file.
 pub fn open_ro_live(path: &Path) -> rusqlite::Result<Connection> {
     open_ro(path, false)
@@ -695,7 +687,10 @@ fn open_ro(path: &Path, immutable: bool) -> rusqlite::Result<Connection> {
         return Connection::open_with_flags(path, flags);
     }
     let mut uri = String::from("file:");
-    for byte in path.to_string_lossy().bytes() {
+    let path_text = path
+        .to_str()
+        .ok_or_else(|| rusqlite::Error::InvalidPath(path.to_path_buf()))?;
+    for byte in path_text.bytes() {
         match byte {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' => {
                 uri.push(byte as char)
@@ -836,29 +831,58 @@ fn segment_identities(
         .collect()
 }
 
-/// As [`open_log_sources_live`], with two callbacks that are test seams. `after_list` runs
-/// after the segment list is read and before any segment is touched; `after_open` runs where
-/// the sealed segments are open and the live read transaction is NOT yet begun.
+pub(crate) struct LiveSources {
+    pub(crate) connections: Vec<Connection>,
+    pub(crate) generation: SealedGeneration,
+}
+
+/// The registered manifest digests and the path identities of the opened files.
+pub(crate) struct SealedGeneration {
+    registered: Registered,
+    identities: Vec<FileIdentity>,
+}
+
+impl SealedGeneration {
+    pub(crate) fn matches(
+        &self,
+        db_path: &Path,
+        live: &Connection,
+    ) -> Result<bool, crate::AuditError> {
+        if registered_segments(live)? != self.registered {
+            return Ok(false);
+        }
+        let dir = db_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join("segments");
+        Ok(self
+            .registered
+            .iter()
+            .zip(&self.identities)
+            .all(|((seq, _), id)| {
+                file_identity(&dir.join(format!("{seq:010}.sqlite"))).is_ok_and(|now| now == *id)
+            }))
+    }
+}
+
+/// A pinned live snapshot and its immutable sealed handles. The callbacks are test seams:
+/// `after_list` runs after listing, `after_open` before the live transaction starts.
 ///
-/// The view is consistent only if, once the live read transaction has begun and the registry
-/// has been re-read as its first statement, (a) the registry (sequence AND manifest digest of
-/// every live segment) is exactly what it was when the segments were chosen and (b) every
-/// opened segment path still names the file that was opened. A completed re-seal changes the
-/// digest and replaces the file; a re-seal that has replaced the file but not yet moved the
-/// digest changes the file; either is refused here and the whole open is retried, so a view
-/// that predates a completed scrub is never read. (A scrub that completes AFTER the live
-/// transaction began is a later state of a consistent snapshot, like any later write.)
+/// The first statement in the live snapshot checks the registry and every opened file's
+/// identity. This prevents mixing a pre-scrub handle with a post-scrub registry. Before
+/// dispatch, the exporter must check again OUTSIDE that snapshot: the sealed file can be
+/// replaced after this first check, without changing what its old handle reads.
 ///
 /// A segment that expired (its file unlinked) between the list read and the open is not a
 /// failure if the registry no longer lists it: the open is retried against the new registry.
 ///
 /// # Errors
 /// An unreadable source, or a registry that kept changing for [`LIVE_OPEN_ATTEMPTS`] attempts.
-pub fn open_log_sources_live_with(
+pub(crate) fn open_log_sources_live_with(
     db_path: &Path,
     after_list: &dyn Fn(),
     after_open: &dyn Fn(),
-) -> Result<Vec<Connection>, crate::AuditError> {
+) -> Result<LiveSources, crate::AuditError> {
     for _ in 0..LIVE_OPEN_ATTEMPTS {
         // 1. The segment list from a short autocommit read (no transaction outlives it), and
         //    the segments opened: all the slow source I/O happens with NO read mark held, so a
@@ -888,11 +912,16 @@ pub fn open_log_sources_live_with(
         let live = open_ro(db_path, false).map_err(crate::AuditError::Open)?;
         live.execute_batch("BEGIN")
             .map_err(crate::AuditError::Read)?;
-        if registered_segments(&live)? == listed
-            && segment_identities(db_path, &seqs).is_ok_and(|now| now == identities)
-        {
+        let generation = SealedGeneration {
+            registered: listed,
+            identities,
+        };
+        if generation.matches(db_path, &live)? {
             sources.push(live);
-            return Ok(sources);
+            return Ok(LiveSources {
+                connections: sources,
+                generation,
+            });
         }
         // A rotation, an expiry or a re-seal landed in between: drop everything (ending the
         // transaction) and start over.

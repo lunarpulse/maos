@@ -603,7 +603,7 @@ mod online {
             ),
             (Some(1), Some(2), Some(1))
         );
-        assert_eq!(payload["sink"].as_str().map(str::len), Some(16));
+        assert_eq!(payload["sink"].as_str().map(str::len), Some(64));
 
         // The journal row was written mid-tick and the next batch's FRESH read carried it: ITS
         // frame id (persisted in the log) is among the `externalId`s of the FIRST tick.
@@ -621,6 +621,67 @@ mod online {
         );
         assert!(host.export().expect("second tick").is_empty());
         assert_eq!(host.rows_with_intent("siem.gap").len(), 1);
+    }
+
+    #[test]
+    fn a_pre_rename_cursor_failure_is_deduped_after_the_gap_row_is_sealed() {
+        let host = Host::new();
+        let old = now_ns() - 200 * 86_400 * 1_000_000_000;
+        for n in 1..=3 {
+            host.put(n);
+        }
+        let raw = rusqlite::Connection::open(&host.db).unwrap();
+        raw.execute(
+            "UPDATE transparency_log SET timestamp_ns = ?1 WHERE rowid <= 2",
+            [old],
+        )
+        .unwrap();
+        host.rotate();
+        assert_eq!(
+            host.tl.expire_segments(90, now_ns() as u64).unwrap(),
+            vec![1]
+        );
+
+        let blocked = host.cursor().with_file_name("siem-cursor.json.tmp");
+        std::fs::create_dir(&blocked).unwrap();
+        let failure = host.export().expect_err("the cursor temp file is blocked");
+        assert!(matches!(
+            failure,
+            EnterpriseFailure::SiemSinkDown {
+                reason: "siem_cursor_io",
+                ..
+            }
+        ));
+        assert!(!host.cursor().exists(), "the cursor was not renamed");
+        assert_eq!(host.rows_with_intent("siem.gap").len(), 1);
+        assert!(host.fake.drain().is_empty(), "nothing sent past the gap");
+
+        host.put(4); // leave a newer row live so rotation can seal the gap journal row
+        host.rotate();
+        assert!(host.rows_with_intent("siem.gap").is_empty());
+        let sealed = rusqlite::Connection::open(host.segments().join("0000000002.sqlite")).unwrap();
+        let gap_id: String = sealed
+            .query_row(
+                "SELECT lower(hex(frame_id)) FROM transparency_log WHERE intent = 'siem.gap'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        drop(sealed);
+        std::fs::remove_dir(blocked).unwrap();
+
+        let ids = host.export().expect("retry with the same pre-gap cursor");
+        assert_eq!(
+            ids.iter()
+                .filter(|id| id.as_str() == gap_id.as_str())
+                .count(),
+            1
+        );
+        assert!(
+            host.rows_with_intent("siem.gap").is_empty(),
+            "no duplicate live gap"
+        );
+        assert!(host.cursor().is_file());
     }
 
     /// AC4: a registered segment file missing at read time is a tick error, never a gap.
@@ -1528,6 +1589,8 @@ fn boot_reads_the_client_key_from_the_encrypted_file_store() {
 fn the_file_sink_appends_the_pre_story_bytes_with_a_process_local_watermark() {
     use maos_domain::invariants::i3::FrameOrigin;
     use maos_iac::adapter::transparency_log::{FrameKind, TransparencyLogAdapter};
+
+    maos_kernel_core::capability::cap_tokens::init_monotonic_base();
 
     let dir = tempfile::tempdir().expect("fixture dir");
     let db = dir.path().join("audit.sqlite");

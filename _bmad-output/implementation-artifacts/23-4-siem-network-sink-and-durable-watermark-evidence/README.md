@@ -1,10 +1,29 @@
 # Story 23-4 — evidence (implementer: anthropic/claude-sonnet-5-5; reviewer must be another family)
 
+## Post–round-8 corrections (source and oracle inventory, not execution evidence)
+
+The confirmed English story allows a singleton up to **1 MiB**, not above it; AC5 still asks for the exact
+retained backlog. The file scope cut retains the epoch-anchored `Instant` watermark and original append bytes;
+non-UTF-8 paths do not select the file sink and are refused for TLS credentials. This section supersedes the
+earlier behavior claims below; those reports are historical, not current test or hosted results.
+
+| AC | Correction and targeted oracle (not run for this change) |
+|---|---|
+| AC1 | The plaintext capture must reach clean EOF under its size cap; overflow fails rather than hiding a suffix. The byte-parity assertion still compares actual file and TLS lines. The prior extra-anchor mutation remains a substitute, not the literal additive `webpki-roots` plant. Negotiation evidence is ECDHE-ECDSA TLS 1.2 and TLS 1.3, not RSA-authenticated TLS 1.2 or a real collector. |
+| AC2–3 | Existing cursor/insertion suites are unchanged in scope. The directory-barrier fixture now includes a fresh `CursorStore` while sync remains unavailable. |
+| AC4 | `a_completed_reseal_after_materialization_cannot_disclose_the_old_frame` replaces the file and updates the registry after frame projection: no disclosure/cursor movement before retry; only the scrubbed frame on retry. A change after the final check can still race dispatch. `a_pre_rename_cursor_failure_is_deduped_after_the_gap_row_is_sealed` faults cursor persistence before rename, seals the journal row, then retries with the same transition; no second gap. |
+| AC5 | `the_singleton_ceiling_is_inclusive_and_an_oversize_frame_stops_the_cursor` delivers exactly 1 MiB, refuses one byte more after escaping, and leaves subsequent rows blocked. `a_refused_sink_reports_the_exact_backlog_even_above_five_thousand` distinguishes the exact row count from a cap or high-water id. The pinned-export test now requires truncate retry on a policy check that cannot seal. The production Linux connect fixture bounds setup, uses the default 5 s connect budget with a 7 s outer deadline, and fails if the actual attempt entered TLS. The write suite uses tuned real socket windows and a legal-sized row; a separate injected-clock oracle expires after a successful partial write and verifies no invented `WriteBlocked` event. No new mutation outcome is claimed. |
+| AC6–8 | Secret provisioning, purge and the wire/fault canaries are unchanged in scope. Path selection tests distinguish refused non-UTF-8 credentials and configured-down non-UTF-8 legacy file posture. The historical file cursor claim is withdrawn. |
+| AC9 | ADR-051 places the 23-4 amendment after 23-2. The runbook, both guides and RELEASE-HOLDS distinguish conditional network delivery, the check-to-dispatch race, nonwaiting truncate debt and the file watermark limits. |
+
+No builds, tests, mutations or hosted checks were run for these corrections. Prior binary sizes and gate
+results do not apply to this change. D-23-4-16 A (crossed close) and the scoped file-durability deferral remain.
+
 Branch `e23-4-siem-sink-2026-11-25`, base `ceb3cc88`. All runs: `CARGO_TARGET_DIR=/mnt/build/cargo-maos-e234`,
 `MAOS_FIXTURE_DIR=$CARGO_TARGET_DIR/maos-fixtures`, `CARGO_INCREMENTAL=0`. Touched maos-bin suites were run with
 a random 0600 hex `MAOS_AUDIT_KEY` file (deleted after).
 
-## STATUS: one blocker — release binary over the limit
+## Historical initial status (not the current merge verdict)
 
 Stripped release `maos` (same method as `xtask prepush`: `strip -o`) = **39,082,192 B**; limit 39,069,022 B;
 over by **13,170 B**. Main is 38,911,056 B, so 23-4 adds **171,136 B**. Nothing was raised. What the TLS code
@@ -14,7 +33,7 @@ reader), `rustls-pemfile` (new edge), the `maos-audit::insertion` reader and the
 (serde derive + sha2), and the enterprise-runtime selection code. No per-symbol attribution was made
 (no `cargo bloat`). Decision needed from Main/operator.
 
-## AC map (all observed unless noted)
+## Historical AC map (initial implementation; superseded where noted above)
 
 | AC | Evidence |
 |---|---|
@@ -24,7 +43,7 @@ reader), `rustls-pemfile` (new edge), the `maos-audit::insertion` reader and the
 | AC4 | `maos-bin/tests/siem_network_23_4.rs`: real adapter, real `DaemonSealer`, two sealed segments + live rows delivered exactly once, in order, through the daemon's `VACUUM INTO` snapshot; expiry produces exactly one `siem.gap` `{from,to,segment_seq}` row and the cursor moves past it; a missing segment file is `siem_source_unavailable`, no gap. Passes with and without `MAOS_AUDIT_KEY` |
 | AC5 | batch bounds (3 batches of 512/512/76 for 1,100 rows; 10×150 kB rows split by the 1 MiB bound); bounded waits (handshake held → `siem_sink_timeout`, ack held → `siem_sink_no_close_notify`); runtime-level held-handshake test: a 50-row burst of TL inserts completes while the gate is held (asserted before opening, `Held` event, no timing assert); sink down → cursor kept, `buffered`, one typed line per distinct reason (`SiemReport`), recovery in one tick. Daemon-level governed read inside a held gate: NOT written (deviation 12) |
 | AC6 | `SecretKey::SiemClientKey` in `ALL` (14) and named by `maos purge` (`maos_uninstall_16_4`); canary key / foreign key / missing key refuse with `siem_client_key_invalid`, no canary in Display/Debug/stderr/stdout (in-process and through the `maos` binary) |
-| AC7 | 5 env rows (`check-env-contract`: PASS, **167**); refusals through the binary exit 78 with code and no value; no `MAOS_SIEM_*` → no consumer line; file alone boots with the cursor |
+| AC7 | Historical run: 5 env rows (`check-env-contract`: PASS, **167**), typed boot refusals, no SIEM variables → no consumer line. The early durable file cursor was subsequently removed; the retained file sink has only the legacy process-local watermark. |
 | AC8 | wire canary `AKIAIOSFODNN7EXAMPLE` absent, `REDACTED` present; `fault_inject` twin run `--ignored --features siem-fault-inject`: 2 passed; `check_enterprise_identity.rs` siem leg now also runs `cursor_file_sink_23_4` and `tls_sink_23_4` (`Some("tls-sink")`); `check-enterprise-identity`: PASSED (10 legs) incl. release-graph-absence |
 | AC9 | ADR-051 amendment, RELEASE-HOLDS 23-4.a–h, runbook ENT-1, both `run-maos.md`, maos-siem crate doc |
 
@@ -112,7 +131,10 @@ and the ADR-051 amendment.
 | B | Application-level acknowledgement (for example RELP). | New wire format, new story; no residual. |
 | C | The collector answers on a separate acknowledgement channel. | Not standard; collector-side work. |
 
-## OPERATOR DECISION D-23-4-17 — a frame over 1 MiB, and the backlog count (review round 5, R5-9; NOT decided by the implementer)
+## Historical D-23-4-17 proposal (not the confirmed ruling)
+
+The proposal below records early implementation behavior, not operator approval. The confirmed A ruling in
+the English story permits a singleton **up to 1 MiB** and does not waive the exact backlog count in AC5.
 
 AC5 as written bounds a batch at 1 MiB. A single log row whose projected frame is larger than that cannot be split (an
 RFC 5425 frame is one whole line), so the exporter sends it ALONE in its own batch: a single frame over the literal ceiling
@@ -175,3 +197,10 @@ file sink is the later story `later-siem-file-sink-durability`. `externalId` is 
 - Step 4 (broad checks, Lane234X): fr4 doorbell fixed (the test-only seed row in `boot_and_drive_with_shared` now uses
   `FrameKind::TaskAssign`, not a tokenless `CapabilityInvocation`); fmt clean; stripped release binary 39,306,328 B
   (main 39,035,352 B, +270,976 B; limit file untouched); check-kernel-baseline 28,394; kloc-check maos-kernel-core 22,180 <= 24,000.
+
+## Round 9 — independent round-8 findings and local verification
+
+- The file branch uses the original epoch-anchored monotonic clock and first periodic tick again; non-UTF-8 file paths are refused as on the baseline. TLS credential paths are checked rather than lossily rewritten. The bytes and process-local watermark contract are unchanged; baseline late-stamp and repeated-initialization limitations are not fixed by this story.
+- A sealed generation is checked again after materialization, then the read view is dropped before dispatch. The gap key and journal entry commit together and the key survives sealing; a blocked pre-rename cursor cannot re-journal the gap. Over-ceiling singleton rows refuse without advancing; the exact retained backlog is sampled on sink error. WAL truncate debt is retried independently of sealing; `WriteBlocked` needs transport evidence, and the connect oracle excludes a handshake timeout.
+- Local verification (locked/offline): `maos-audit --test insertion_reader_23_4` 21 passed; `maos-siem --features tls-sink --lib --test export_core_23_4 --test tls_sink_23_4` 58 passed; `maos-bin --test siem_network_23_4` 26 passed with audit key unset and 26 with a fresh 0600 key. `enterprise_identity::available_arm_tests` 7 passed; `maos --bin` 13.5a seam 4 passed (including the held-handshake governed-read witness).
+- Not merge-ready: the post-validation-to-dispatch window can still disclose a materialized pre-forget row for the first time. Collector close does not establish application receipt. Independent review and disposition of the residual, real collector interoperability, additive-root plant, macOS, hosted and final size evidence remain open. Prior round size and plants do not apply to this patch.

@@ -287,9 +287,13 @@ impl FakeSiem {
     }
 
     pub fn start(leaf: &Leaf, options: Options) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake siem");
+        Self::start_on(listener, leaf, options)
+    }
+
+    pub fn start_on(listener: TcpListener, leaf: &Leaf, options: Options) -> Self {
         let config = Self::server_config(leaf, &options);
 
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake siem");
         let addr = listener.local_addr().expect("fake siem addr");
         let (sender, events) = channel();
         let ack_gate = Gate::new(!options.hold_ack);

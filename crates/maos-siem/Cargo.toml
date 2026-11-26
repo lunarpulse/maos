@@ -26,6 +26,7 @@ tempfile = "3"
 rusqlite = { version = "0.31", features = ["bundled"] }
 # Story 23-4 — the in-process fake SIEM (a rustls server with a generated CA).
 rcgen = "0.13"
+socket2 = "0.6"
 # Story 11.4c Task 4 (AC4) — redaction-before-forward integration tests seed a
 # real Transparency Log via the kernel adapter (mirrors maos-audit's dev-deps).
 # dev-only: does NOT enter the library dependency graph / closure checks.

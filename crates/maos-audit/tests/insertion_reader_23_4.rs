@@ -374,15 +374,18 @@ fn the_live_view_reads_an_active_wal_and_releases_its_read_mark_when_dropped() {
 
 // ── review round 4 ───────────────────────────────────────────────────────────
 
-/// R4-1: the failure-report backlog count is bounded: it never scans past the cap and says so.
+/// The exact count includes every retained row after the cursor, not its high-water id.
 #[test]
-fn the_backlog_count_is_capped_and_reports_a_lower_bound() {
+fn the_backlog_count_is_exact_and_excludes_deleted_rows() {
     let (_dir, db, tl) = seeded(10);
     drop(tl);
+    raw(&db)
+        .execute("DELETE FROM transparency_log WHERE rowid = 5", [])
+        .unwrap();
     let view = LogView::open(&db).unwrap();
-    assert_eq!(view.count_after_capped(0, 100).unwrap(), (10, false));
-    assert_eq!(view.count_after_capped(0, 4).unwrap(), (4, true));
-    assert_eq!(view.count_after_capped(8, 100).unwrap(), (2, false));
+    assert_eq!(view.count_after(0).unwrap(), 9);
+    assert_eq!(view.count_after(4).unwrap(), 5);
+    assert_eq!(view.count_after(8).unwrap(), 2);
 }
 
 /// R4-2: the idle probe reads the newest live row WITH its frame id.
@@ -544,6 +547,17 @@ fn a_pinned_export_snapshot_never_stalls_the_rotation_checkpoint_or_audit_insert
         inserted,
         Ok(()),
         "an audit insert completed while the export snapshot was pinned"
+    );
+    let wal = maos_audit::wal_sidecar(&db);
+    assert!(
+        std::fs::metadata(&wal).unwrap().len() > 0,
+        "the pinned checkpoint left WAL truncation outstanding"
+    );
+    assert_eq!(tl.rotation_due(None, None, 0).unwrap(), None);
+    assert_eq!(
+        std::fs::metadata(&wal).unwrap().len(),
+        0,
+        "a policy check with nothing to seal must still retry the truncate"
     );
 }
 

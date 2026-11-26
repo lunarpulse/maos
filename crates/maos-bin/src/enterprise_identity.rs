@@ -11,8 +11,8 @@
 //!   are real ciphertext (not passthrough plaintext). The `identity.asserted`
 //!   row above is plain JSON and is NOT sealed by Story 23-8:
 //!   `EnterpriseRuntime::seal_row_at_rest` has no production caller.
-//! - **SIEM** — `maos_siem::SiemExporter` + localhost file sink; redaction is
-//!   applied before projection; sink-down fails closed.
+//! - **SIEM** — the legacy local-file append or syslog over TLS; both project
+//!   redacted audit rows. The network sink advances a durable cursor.
 //!
 //! Zero config preserves the v1.5 byte-identical posture (no SSO gate, Option-A
 //! plaintext rows, no SIEM forwarding). A configured-but-unavailable subsystem
@@ -423,6 +423,11 @@ impl EnterpriseRuntime {
         self.config.siem_configured()
     }
 
+    /// The legacy file forward waits for the first interval or a cohort nudge.
+    pub fn uses_legacy_siem_file(&self) -> bool {
+        self.siem_sink_path.is_some()
+    }
+
     /// Seal a store row at rest. `Disabled` (no KMS) → byte-identical Option-A
     /// plaintext. `Available` + healthy KMS → real AEAD ciphertext.
     /// `ConfiguredDown` or unhealthy → sealed write REFUSED (never silent
@@ -638,7 +643,6 @@ impl EnterpriseRuntime {
     pub fn forward_audit_to_siem(&self) -> Result<Tick, EnterpriseFailure> {
         let down = |reason: &'static str| EnterpriseFailure::SiemSinkDown {
             buffered: None,
-            at_least: false,
             reason,
             notes: Vec::new(),
         };
@@ -681,12 +685,9 @@ impl EnterpriseRuntime {
 
     /// The network branch: a cursor-driven tick over the LIVE log.
     ///
-    /// Story 23-4 review round 3: NO snapshot copy. The exporter reads the live log (a normal
-    /// read-only connection) one bounded batch at a time, each inside a read transaction that
-    /// ends before the sink is touched, so a stalled collector never pins a WAL read mark
-    /// (which would stall a rotation checkpoint and the audit writer behind it), and a copy
-    /// never eats the audit filesystem's free space. Insertion ids are the SQLite rowids of
-    /// the live file and the sealed segments (ADR-072 keeps them through rotation).
+    /// The exporter reads each bounded batch from a live snapshot, releases the WAL
+    /// read mark and rechecks the sealed generation before handing the batch to TLS.
+    /// No copy is made; SQLite rowids keep insertion order through rotation (ADR-072).
     fn export_network(
         &self,
         db: &Path,
@@ -715,10 +716,7 @@ impl EnterpriseRuntime {
                     .send_modify(|events| *events += failure.tick.batches as u64);
             }
             EnterpriseFailure::SiemSinkDown {
-                buffered: failure
-                    .buffered()
-                    .map(|count| usize::try_from(count).unwrap_or(usize::MAX)),
-                at_least: failure.buffered_is_lower_bound(),
+                buffered: failure.buffered(),
                 reason: failure.code(),
                 notes: failure.tick.notes,
             }
@@ -837,12 +835,10 @@ pub enum EnterpriseFailure {
     SsoIssuanceDenied { spirit_pid: u32, reason: String },
     #[error("KMS sealed write refused: {reason}")]
     KmsSealedWriteRefused { reason: String },
-    #[error("SIEM sink down ({reason}); {} record(s) buffered", maos_siem::export::describe_backlog(buffered.map(|count| count as u64), *at_least))]
+    #[error("SIEM sink down ({reason}); {} record(s) buffered", maos_siem::export::describe_backlog(*buffered))]
     SiemSinkDown {
         /// Rows after the cursor; `None` when the log could not be counted (unknown, not 0).
-        buffered: Option<usize>,
-        /// `buffered` is a lower bound (the count was capped).
-        at_least: bool,
+        buffered: Option<u64>,
         reason: &'static str,
         /// Typed lines (gap, reset) the failed tick completed before it stopped.
         notes: Vec<String>,
@@ -883,7 +879,6 @@ impl SiemReport {
             }
             Err(EnterpriseFailure::SiemSinkDown {
                 buffered,
-                at_least,
                 reason,
                 notes,
             }) => {
@@ -892,11 +887,8 @@ impl SiemReport {
                     self.last_failure = Some(reason);
                     lines.push(format!(
                         "maos: SIEM export not acknowledged ({reason}) — {} record(s) \
-                         remain in the Transparency Log and are re-sent; operator action may be required",
-                        maos_siem::export::describe_backlog(
-                            (*buffered).map(|count| count as u64),
-                            *at_least
-                        )
+                         remain in the Transparency Log; operator action may be required",
+                        maos_siem::export::describe_backlog(*buffered)
                     ));
                 }
             }
@@ -906,34 +898,24 @@ impl SiemReport {
     }
 }
 
-/// The pre-23-4 `MAOS_SIEM_FILE` forward, unchanged in behaviour: a transactionally
-/// consistent snapshot of the live log (`VACUUM INTO`) is exported through
-/// `maos_siem::forward_to_file_with_port` with a process-local watermark (`since_ns`), the
-/// file only ever appended to. The watermark is process-local and resets on restart, so
-/// the guarantee is once-per-record within ONE daemon lifetime, never exactly-once across
-/// restarts (H5); the durable file sink is the later story `later-siem-file-sink-durability`.
+/// The pre-23-4 `MAOS_SIEM_FILE` forward: append a live-log snapshot through
+/// `forward_to_file_with_port`, filtering by a process-local timestamp watermark.
+/// A restart replays the retained tail. Rows stamped at or below the last successful
+/// cutoff can be missed if inserted late; a failed partial append can be replayed.
 fn forward_file_legacy(
     db: &Path,
     sink: &Path,
     port: &dyn SiemProjectionPort,
     watermark: &mut Option<u64>,
 ) -> Result<Tick, EnterpriseFailure> {
-    let down = |buffered: Option<usize>| EnterpriseFailure::SiemSinkDown {
+    let down = |buffered: Option<u64>| EnterpriseFailure::SiemSinkDown {
         buffered,
-        at_least: false,
         reason: "siem_sink_file_io",
         notes: Vec::new(),
     };
-    // The watermark is in the clock the audit rows are stamped with (wall-clock epoch
-    // nanoseconds). Pre-23-4 read `monotonic_now_ns()`, which equals it in a daemon that
-    // initialised its base once, but runs ahead of it after a second `init_monotonic_base`
-    // (a process that hosts several runtimes) and then skipped rows; same bytes, same
-    // process-local semantics.
-    let now_ns = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| {
-            u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX)
-        });
+    // Sample the legacy epoch-anchored Instant before taking the snapshot. Sampling
+    // wall time each tick can skip rows or replay them across a wall-clock step.
+    let now_ns = maos_kernel_core::capability::cap_tokens::monotonic_now_ns();
     let mut filter = AuditFilter::default();
     if let Some(since) = *watermark {
         filter.since_ns = Some(since.saturating_add(1));
@@ -952,10 +934,10 @@ fn forward_file_legacy(
             "siem-snapshot-{}-{sequence}.sqlite",
             std::process::id()
         ));
+        let path_text = path.to_str().ok_or_else(|| down(None))?;
         let _ = std::fs::remove_file(&path);
         let connection = rusqlite::Connection::open(db).map_err(|_| down(None))?;
-        let path_text = path.to_string_lossy().into_owned();
-        if connection.execute("VACUUM INTO ?1", [&path_text]).is_err() {
+        if connection.execute("VACUUM INTO ?1", [path_text]).is_err() {
             let _ = std::fs::remove_file(&path);
             return Err(down(None));
         }
@@ -978,7 +960,8 @@ fn forward_file_legacy(
             // On sink-down, surface how many records the consistent source snapshot holds.
             let buffered = export_report_from_tl(&source_db, filter)
                 .ok()
-                .and_then(|report| report.forwarded_count);
+                .and_then(|report| report.forwarded_count)
+                .map(|count| count as u64);
             Err(down(buffered))
         }
     };
@@ -1053,7 +1036,7 @@ impl std::fmt::Display for SiemBootRefusal {
             ),
             Self::CaInvalid => write!(
                 f,
-                "{code}: MAOS_SIEM_CA_FILE is unreadable or holds no PEM certificate"
+                "{code}: MAOS_SIEM_CA_FILE is not a UTF-8 path, is unreadable, or holds no PEM certificate"
             ),
             Self::ClientIncomplete => write!(
                 f,
@@ -1061,7 +1044,7 @@ impl std::fmt::Display for SiemBootRefusal {
             ),
             Self::ClientCertInvalid => write!(
                 f,
-                "{code}: MAOS_SIEM_CLIENT_CERT_FILE is unreadable or holds no PEM certificate"
+                "{code}: MAOS_SIEM_CLIENT_CERT_FILE is not a UTF-8 path, is unreadable, or holds no PEM certificate"
             ),
             Self::ClientKeyInvalid => write!(
                 f,
@@ -1197,23 +1180,70 @@ pub fn configure_siem(
 /// # Errors
 /// As [`configure_siem`].
 pub fn configure_siem_from_env() -> Result<Option<ConfiguredSiem>, SiemBootRefusal> {
-    let var = |name: &str| std::env::var_os(name).map(|value| value.to_string_lossy().into_owned());
-    let (endpoint, file) = (var("MAOS_SIEM_ENDPOINT"), var("MAOS_SIEM_FILE"));
-    let (ca_file, client_cert_file) = (var("MAOS_SIEM_CA_FILE"), var("MAOS_SIEM_CLIENT_CERT_FILE"));
-    let allow_private = var("MAOS_SIEM_ALLOW_PRIVATE")
-        .is_some_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true"));
-    configure_siem(
-        &SiemEnv {
-            endpoint: endpoint.as_deref(),
-            file: file.as_deref(),
-            ca_file: ca_file.as_deref(),
-            client_cert_file: client_cert_file.as_deref(),
-            client_key_in_env: var("MAOS_SIEM_CLIENT_KEY")
-                .is_some_and(|value| !value.trim().is_empty()),
-            allow_private,
-        },
+    configure_siem_from_lookup(
+        |name| std::env::var_os(name),
         Arc::new(crate::bounded_resolver::system()),
     )
+}
+
+fn configure_siem_from_lookup(
+    get: impl Fn(&str) -> Option<std::ffi::OsString>,
+    resolver: Arc<dyn ResolveHost>,
+) -> Result<Option<ConfiguredSiem>, SiemBootRefusal> {
+    let endpoint = get("MAOS_SIEM_ENDPOINT")
+        .map(std::ffi::OsString::into_string)
+        .transpose()
+        .map_err(|_| SiemBootRefusal::EndpointRefused("siem_env_not_unicode"))?;
+    let file = get("MAOS_SIEM_FILE");
+    // Legacy file selection never opens or rewrites a non-Unicode path. Its variable is
+    // still present, so EnterpriseRuntime keeps the configured-down posture.
+    let Some(endpoint) = endpoint.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+        return configure_siem(
+            &SiemEnv {
+                file: file.as_deref().and_then(std::ffi::OsStr::to_str),
+                ..SiemEnv::default()
+            },
+            resolver,
+        );
+    };
+    if file.as_ref().is_some_and(|path| !path.is_empty()) {
+        return Err(SiemBootRefusal::Conflict);
+    }
+    if !cfg!(feature = "online-adapters") {
+        return Err(SiemBootRefusal::UnsupportedBuild);
+    }
+    let text = |name, refusal| {
+        get(name)
+            .map(std::ffi::OsString::into_string)
+            .transpose()
+            .map_err(|_| refusal)
+    };
+    let ca_file = text("MAOS_SIEM_CA_FILE", SiemBootRefusal::CaInvalid)?;
+    let client_cert_file = text(
+        "MAOS_SIEM_CLIENT_CERT_FILE",
+        SiemBootRefusal::ClientCertInvalid,
+    )?;
+    let allow_private = get("MAOS_SIEM_ALLOW_PRIVATE").is_some_and(|value| {
+        value.to_str().is_some_and(|value| {
+            let value = value.trim();
+            value == "1" || value.eq_ignore_ascii_case("true")
+        })
+    });
+    let client_key_in_env = get("MAOS_SIEM_CLIENT_KEY")
+        .is_some_and(|value| value.to_str().is_none_or(|value| !value.trim().is_empty()));
+    network_siem(
+        &SiemEnv {
+            endpoint: Some(endpoint),
+            file: None,
+            ca_file: ca_file.as_deref(),
+            client_cert_file: client_cert_file.as_deref(),
+            client_key_in_env,
+            allow_private,
+        },
+        endpoint,
+        resolver,
+    )
+    .map(Some)
 }
 
 #[cfg(not(feature = "online-adapters"))]
@@ -2187,11 +2217,38 @@ fn append_raw_row(
     // Plain INSERT (NOT `INSERT OR IGNORE`): a frame_id PK collision surfaces as
     // SQLITE_CONSTRAINT_PRIMARYKEY → AuditError::Query rather than being silently
     // swallowed (Story 11.4c "fail closed" requirement).
-    // The SIEM journal (`busy_wait` set) is idempotent: its payload is deterministic (sink
-    // hash, range or bad-cursor fingerprint), so a row with the same intent and payload is
-    // already the record of this transition and a retry after a cursor I/O failure, or a
-    // crash between this write and the cursor write, adds nothing.
-    if busy_wait.is_some() {
+    // A gap's idempotency key lives in the same database and commits atomically with
+    // the journal row, but is not a row that rotation or expiry can remove. Neither a
+    // failed cursor rename nor a crash between the SQLite commit and cursor persistence
+    // can cause a second row for the same transition.
+    let gap = if busy_wait.is_some() && intent == "siem.gap" {
+        let tx =
+            rusqlite::Transaction::new_unchecked(&conn, rusqlite::TransactionBehavior::Immediate)
+                .map_err(AuditError::Query)?;
+        tx.execute(
+            "CREATE TABLE IF NOT EXISTS siem_journaled_gaps (\
+                 transition BLOB NOT NULL PRIMARY KEY\
+             ) WITHOUT ROWID",
+            [],
+        )
+        .map_err(AuditError::Query)?;
+        if tx
+            .execute(
+                "INSERT INTO siem_journaled_gaps(transition) VALUES (?1) \
+                 ON CONFLICT(transition) DO NOTHING",
+                [payload],
+            )
+            .map_err(AuditError::Query)?
+            == 0
+        {
+            return Ok(());
+        }
+        Some(tx)
+    } else {
+        None
+    };
+    // Preserve the live-row idempotency check for cursor resets.
+    if busy_wait.is_some() && gap.is_none() {
         let present: bool = conn
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM transparency_log WHERE intent = ?1 \
@@ -2222,6 +2279,9 @@ fn append_raw_row(
         ],
     )
     .map_err(AuditError::Query)?;
+    if let Some(tx) = gap {
+        tx.commit().map_err(AuditError::Query)?;
+    }
 
     Ok(())
 }
@@ -2456,6 +2516,7 @@ mod available_arm_tests {
 
     #[test]
     fn siem_available_forwards_redacted_records_to_file() {
+        maos_kernel_core::capability::cap_tokens::init_monotonic_base();
         let (_dir, tl) = temp_tl();
         append_identity_asserted(&tl, 7, 0, "subj", "iss", "cap", 1)
             .expect("seed identity.asserted row");
@@ -2479,10 +2540,18 @@ mod available_arm_tests {
             tick.delivered >= 1,
             "forwarded count MUST reflect the seeded record"
         );
-        // The cursor is durable: a second tick re-sends nothing.
+        // The process-local watermark holds: a second tick re-sends nothing.
         assert_eq!(
             rt.forward_audit_to_siem().expect("second tick").delivered,
             0
+        );
+        let cutoff = rt.siem_watermark.lock().unwrap().unwrap();
+        append_identity_asserted(&tl, 7, 0, "late", "iss", "cap", cutoff).unwrap();
+        append_identity_asserted(&tl, 7, 0, "new", "iss", "cap", cutoff + 1).unwrap();
+        assert_eq!(
+            rt.forward_audit_to_siem().expect("third tick").delivered,
+            1,
+            "the cutoff is exclusive, even for a newly inserted row at that timestamp"
         );
         let contents = std::fs::read_to_string(&sink).expect("sink readable");
         assert!(
@@ -2493,6 +2562,7 @@ mod available_arm_tests {
 
     #[test]
     fn siem_sink_down_buffers_and_reports_a_real_count() {
+        maos_kernel_core::capability::cap_tokens::init_monotonic_base();
         let dir = TempDir::new().expect("dir");
         let tl = dir.path().join("tl.sqlite");
         let conn = Connection::open(&tl).expect("open");
@@ -2528,6 +2598,49 @@ mod available_arm_tests {
                 "sink-down MUST surface SiemSinkDown with the real buffered count; got {other:?}"
             ),
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_unicode_siem_paths_never_select_a_lossy_replacement() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+
+        let select = |key: &str, endpoint: bool| {
+            configure_siem_from_lookup(
+                |name| {
+                    if name == key {
+                        Some(OsString::from_vec(b"invalid-\xff".to_vec()))
+                    } else if endpoint && name == "MAOS_SIEM_ENDPOINT" {
+                        Some(OsString::from("192.0.2.1:6514"))
+                    } else {
+                        None
+                    }
+                },
+                Arc::new(crate::bounded_resolver::system()),
+            )
+        };
+        assert!(select("MAOS_SIEM_FILE", false).unwrap().is_none());
+        assert_eq!(
+            select("MAOS_SIEM_FILE", true).unwrap_err(),
+            SiemBootRefusal::Conflict
+        );
+        #[cfg(feature = "online-adapters")]
+        {
+            assert_eq!(
+                select("MAOS_SIEM_CA_FILE", true).unwrap_err(),
+                SiemBootRefusal::CaInvalid
+            );
+            assert_eq!(
+                select("MAOS_SIEM_CLIENT_CERT_FILE", true).unwrap_err(),
+                SiemBootRefusal::ClientCertInvalid
+            );
+        }
+        #[cfg(not(feature = "online-adapters"))]
+        assert_eq!(
+            select("MAOS_SIEM_CA_FILE", true).unwrap_err(),
+            SiemBootRefusal::UnsupportedBuild
+        );
     }
 }
 
