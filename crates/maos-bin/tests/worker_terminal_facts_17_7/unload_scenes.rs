@@ -2,7 +2,7 @@
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use maos_bin::supervision::{OnUnloadFault, SupervisorSeams, WorkerSupervisor, WorkerTask};
@@ -183,6 +183,114 @@ fn trace(dir: &Path, record: std::fmt::Arguments<'_>) {
         .expect("write S5 phase trace");
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ProcIdentity {
+    parent: u32,
+    start_tick: u64,
+}
+
+fn proc_sample(pid: u32) -> Option<(ProcIdentity, char)> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let mut fields = stat.rsplit_once(") ")?.1.split_ascii_whitespace();
+    let state = fields.next()?.chars().next()?;
+    let parent = fields.next()?.parse().ok()?;
+    let start_tick = fields.nth(17)?.parse().ok()?;
+    Some((ProcIdentity { parent, start_tick }, state))
+}
+
+fn pipe_inode(path: &Path) -> Option<u64> {
+    let target = std::fs::read_link(path).ok()?;
+    target
+        .to_str()?
+        .strip_prefix("pipe:[")?
+        .strip_suffix(']')?
+        .parse()
+        .ok()
+}
+
+#[derive(Debug)]
+struct AttachObservation {
+    pid: u32,
+    identity: Option<ProcIdentity>,
+    pipes: [Option<u64>; 2],
+}
+
+impl AttachObservation {
+    fn capture(pid: u32) -> Self {
+        let current = || proc_sample(pid).map(|(identity, _)| identity);
+        let identity = current().filter(|identity| identity.parent == std::process::id());
+        let mut pipes = [None; 2];
+        if identity.is_some() {
+            pipes = [1, 2].map(|fd| pipe_inode(Path::new(&format!("/proc/{pid}/fd/{fd}"))));
+            if current() != identity {
+                pipes = [None; 2];
+            }
+        }
+        Self {
+            pid,
+            identity,
+            pipes,
+        }
+    }
+}
+
+fn pipe_writer_sample(pipes: [Option<u64>; 2]) -> String {
+    if pipes == [None; 2] {
+        return "pipe-writers=not-sampled".into();
+    }
+    let deadline = Instant::now() + Duration::from_millis(200);
+    let Ok(processes) = std::fs::read_dir("/proc") else {
+        return "pipe-writers=unavailable".into();
+    };
+    let mut writers = Vec::new();
+    let mut unavailable = 0;
+    let mut truncated = false;
+    'scan: for process in processes.flatten() {
+        if Instant::now() >= deadline {
+            truncated = true;
+            break;
+        }
+        let Some(pid) = process
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let Ok(fds) = std::fs::read_dir(process.path().join("fd")) else {
+            unavailable += 1;
+            continue;
+        };
+        for fd in fds.flatten() {
+            if Instant::now() >= deadline || writers.len() == 8 {
+                truncated = true;
+                break 'scan;
+            }
+            let Some(pipe) = pipe_inode(&fd.path()).filter(|pipe| pipes.contains(&Some(*pipe)))
+            else {
+                continue;
+            };
+            let identity = proc_sample(pid).map(|(identity, _)| identity);
+            let access =
+                std::fs::read_to_string(process.path().join("fdinfo").join(fd.file_name()))
+                    .ok()
+                    .and_then(|info| {
+                        info.lines().find_map(|line| {
+                            u32::from_str_radix(line.strip_prefix("flags:")?.trim(), 8).ok()
+                        })
+                    });
+            let same_fd = pipe_inode(&fd.path()) == Some(pipe);
+            let same_process = identity.is_some() && proc_sample(pid).map(|(id, _)| id) == identity;
+            if access.is_some_and(|flags| matches!(flags & 3, 1 | 2)) && same_fd && same_process {
+                writers.push((pipe, pid, identity));
+            } else if access.is_none() || !same_fd || !same_process {
+                unavailable += 1;
+            }
+        }
+    }
+    format!("pipe-writers={writers:?} unavailable={unavailable} truncated={truncated}")
+}
+
 fn t3_manifest(dir: &Path) -> toml::Value {
     let manifest = dir.join("worker.toml");
     std::fs::write(&manifest,
@@ -226,6 +334,8 @@ async fn exercise_unload(
     let world = World::new(dir);
     let mint_dir = dir.to_owned();
     let watch_dir = dir.to_owned();
+    let attach = Arc::new(OnceLock::new());
+    let watch_attach = Arc::clone(&attach);
     let supervisor = world.supervisor(SupervisorSeams {
         on_unload_fault: Some(fault),
         hook_cap_override: cap,
@@ -233,10 +343,8 @@ async fn exercise_unload(
             trace(&mint_dir, format_args!("phase=after-mint"))
         })),
         after_watch: Some(Arc::new(move |pid| {
-            trace(
-                &watch_dir,
-                format_args!("phase=runtime-client-observed pid={pid}"),
-            );
+            let _ = watch_attach.set(AttachObservation::capture(pid));
+            trace(&watch_dir, format_args!("phase=watch-return pid={pid}"));
         })),
         ..Default::default()
     });
@@ -254,8 +362,15 @@ async fn exercise_unload(
     let run_supervisor = Arc::clone(&supervisor);
     let launched = Instant::now();
     let trace_dir = dir.to_owned();
+    let worker_tid = Arc::new(OnceLock::new());
+    let run_tid = Arc::clone(&worker_tid);
     trace(dir, format_args!("phase=launch"));
     let run_task = tokio::task::spawn_blocking(move || {
+        let _ = run_tid.set(
+            std::fs::read_link("/proc/thread-self")
+                .ok()
+                .and_then(|target| target.file_name()?.to_str()?.parse::<u32>().ok()),
+        );
         let result = maos_bin::worker_spawn::run_cli_wrapper_manifest(
             &manifest,
             &run,
@@ -271,8 +386,9 @@ async fn exercise_unload(
             WorkerTask::Standalone,
             &maos_kernel_core::security::crypto::RingCryptoProvider,
             None,
-        )
-        .map_err(|error| diagnostic_tags(&error.to_string()));
+        );
+        trace(&trace_dir, format_args!("phase=worker-call-returned"));
+        let result = result.map_err(|error| diagnostic_tags(&error.to_string()));
         let elapsed = launched.elapsed();
         let receipt = cid_from_lifecycle(&trace_dir.join("lifecycle.ndjson")).is_some();
         match &result {
@@ -406,7 +522,7 @@ async fn exercise_unload(
     .await
     .expect("CID existence query bounded")
     .expect("exists task");
-    match exists.code() {
+    let cid_state = match exists.code() {
         Some(0) => {
             let running_cid = cid.clone();
             let running_runtime = runtime.clone();
@@ -442,27 +558,39 @@ async fn exercise_unload(
                 "false",
                 "CID must stop within five seconds of unload returning"
             );
+            "stopped"
         }
-        Some(1) => {}
+        Some(1) => "absent",
         code => {
             panic!("container exists query failed instead of proving presence/absence: {code:?}")
         }
-    }
+    };
     let post_return_elapsed = unload_returned.elapsed();
     assert!(
         post_return_elapsed <= Duration::from_secs(5),
         "owned CID must be stopped or removed within five seconds of unload returning"
+    );
+    trace(
+        dir,
+        format_args!("phase=cid-stopped state={cid_state} elapsed={post_return_elapsed:?}"),
     );
 
     // wait_and_finalize persists the real T3 terminal row after the planned stop.
     let run_result = match tokio::time::timeout(Duration::from_secs(30), run_task).await {
         Ok(joined) => joined.expect("worker blocking task joined"),
         Err(_) => {
-            let client_state = binding.child_pid.and_then(super::proc_state);
+            let attach = attach.get();
+            let client_state = attach.and_then(|client| {
+                let (identity, state) = proc_sample(client.pid)?;
+                (Some(identity) == client.identity).then_some(state)
+            });
+            let worker_tid = worker_tid.get().copied().flatten();
+            let worker_wait = worker_tid.and_then(super::proc_wait_channel);
+            let writers = attach.map(|client| pipe_writer_sample(client.pipes));
             trace(
                 dir,
                 format_args!(
-                    "phase=await-run-return timeout cid-receipt=true client-state={client_state:?}"
+                    "phase=await-run-return timeout attach={attach:?} verified-client-state={client_state:?} worker-tid={worker_tid:?} worker-wait={worker_wait:?} {writers:?}"
                 ),
             );
             panic!("run_cli_wrapper_manifest did not return within 30s of planned unload");
