@@ -58,8 +58,8 @@ use maos_bin::enterprise_pdp_runtime;
 use maos_bin::inference_mode::{InferenceModeError, ResolvedInferenceMode};
 #[cfg(feature = "network")]
 use maos_bin::worker_spawn::{
-    issue_enterprise_governed_capability, issue_governed_mcp_capability, parse_run_args,
-    resolve_cli_binary, run_cli_wrapper_manifest,
+    issue_enterprise_governed_capability, issue_enterprise_governed_capability_no_wait,
+    issue_governed_mcp_capability, parse_run_args, resolve_cli_binary, run_cli_wrapper_manifest,
 };
 
 use std::sync::Arc;
@@ -830,35 +830,27 @@ fn eval_failed(error: String) -> i32 {
 /// Story 18-1 / 18-3 — the door-staged TARGET manifest, gated (its declared
 /// providers name a successor's token).
 #[cfg(feature = "network")]
-fn gate_staged(staged: &std::path::Path) -> Result<maos_bin::admission::GatedManifest, String> {
+fn gate_staged(text: &str) -> Result<maos_bin::admission::GatedManifest, String> {
     // Provider declarations only: constructor callers never use this value's
     // storage_identity; ownership is bound by the load/admit/start boundary.
-    maos_bin::admission::read_manifest(staged)
-        .and_then(|text| {
-            maos_bin::admission::gate_manifest(&text, &|name| classify_spirit(name).is_some())
-        })
-        .map_err(|refusal| format!("staged manifest {}: {refusal}", staged.display()))
+    maos_bin::admission::gate_manifest(text, &|name| classify_spirit(name).is_some())
+        .map_err(|refusal| format!("target manifest: {refusal}"))
 }
 
 /// Story 16-1 (D-16-1-W) — re-parse `[epistemic_policy]` from the TARGET
-/// manifest for the successor factory's butler arm.
+/// manifest text for the successor factory's butler arm.
 /// `SpiritManifestBundle` carries no such section (widening it is a kernel
-/// byte), so the factory needs the file the door staged.
+/// byte), so the factory needs the text the caller gated.
 #[cfg(feature = "network")]
 fn read_butler_epistemic_policy(
-    path: &std::path::Path,
+    text: &str,
 ) -> Result<
     maos_kernel_core::security::manifest::EpistemicPolicySection,
     maos_kernel_core::lifecycle::UpgradeError,
 > {
-    let text = std::fs::read_to_string(path).map_err(|error| {
+    let root: toml::Value = toml::from_str(text).map_err(|error| {
         maos_kernel_core::lifecycle::UpgradeError::SuccessorFactory {
-            reason: format!("read {}: {error}", path.display()),
-        }
-    })?;
-    let root: toml::Value = toml::from_str(&text).map_err(|error| {
-        maos_kernel_core::lifecycle::UpgradeError::SuccessorFactory {
-            reason: format!("parse {}: {error}", path.display()),
+            reason: format!("parse target manifest: {error}"),
         }
     })?;
     let section = root.get("epistemic_policy").ok_or_else(|| {
@@ -933,15 +925,17 @@ type ResearcherSlot = Arc<std::sync::Mutex<Option<maos_bin::researcher_root::Res
 /// inference bindings, mira's boot-loud scalar transport) that only exist in
 /// that composition root.
 ///
-/// `target_manifest` is the target manifest path: a faithful butler re-parses
-/// `[epistemic_policy]` from the file, because `SpiritManifestBundle` carries
-/// no such section and widening it is a kernel byte. A bare `Butler::new()`
-/// silently loses the halt.
+/// `target_manifest` is the TEXT of the target manifest, the very bytes the
+/// caller gated and admitted (never a pathname reread: a file that changes
+/// between the two reads must not change the bound model). A faithful butler
+/// re-parses `[epistemic_policy]` from it, because `SpiritManifestBundle`
+/// carries no such section and widening it is a kernel byte. A bare
+/// `Butler::new()` silently loses the halt.
 #[cfg(feature = "network")]
 fn build_spirit_obj(
     deps: &SpiritBuildDeps,
     class_name: &str,
-    target_manifest: Option<&std::path::Path>,
+    target_manifest: Option<&str>,
 ) -> Result<Arc<dyn maos_kernel_core::scheduler::control_block::AnySpiritObj>, String> {
     use maos_kernel_core::scheduler::make_spirit_obj;
 
@@ -1103,6 +1097,59 @@ fn build_spirit_obj(
             make_spirit_obj(butler)
         }
     })
+}
+
+/// The door's gate-then-build step over ONE manifest text: the text that is gated,
+/// pin-checked and admitted is the same text the class constructor binds from. The
+/// pathname only locates a registry package; it is never reread for a binding, so a file
+/// that changes between the door's read and the build cannot change the bound model.
+#[cfg(feature = "network")]
+fn prepare_spirit_from(
+    catalog: Option<&maos_bin::admission::ProviderCatalog>,
+    build: &SpiritBuildDeps,
+    manifest: &std::path::Path,
+    manifest_toml: &str,
+) -> Result<
+    (
+        maos_bin::admission::GatedManifest,
+        Arc<dyn maos_kernel_core::scheduler::control_block::AnySpiritObj>,
+    ),
+    maos_bin::admission::AdmissionRefusal,
+> {
+    let mut gated =
+        maos_bin::admission::gate_manifest(manifest_toml, &|name| classify_spirit(name).is_some())?;
+    gated.bind_registry_package_at(manifest)?;
+    maos_bin::admission::check_gated_pins(&gated, catalog)?;
+    gated.require_in_process("operator door")?;
+    if requires_epistemic_halt_port(gated.epistemic_policy.as_ref())
+        && classify_spirit(&gated.class_section.name) == Some(LoadedSpiritKind::Mira)
+    {
+        return Err(
+            maos_bin::admission::AdmissionRefusal::EpistemicPortRequired {
+                detail: format!(
+                    "{} requires a synchronous epistemic halt port",
+                    gated.class_section.name
+                ),
+            },
+        );
+    }
+    let spirit_obj = build_spirit_obj(build, &gated.class_section.name, Some(manifest_toml))
+        .map_err(|detail| maos_bin::admission::AdmissionRefusal::ClassBuild { detail })?;
+    Ok((gated, spirit_obj))
+}
+
+/// The text a door `load` gates, pin-checks and builds from: the bytes the door already read
+/// when it keyed the Spirit lock, and only when it read none, the pathname. The pathname is
+/// never reread over a pre-read text.
+#[cfg(feature = "network")]
+fn door_manifest_text(
+    manifest: &std::path::Path,
+    pread: Option<Arc<String>>,
+) -> Result<Arc<String>, maos_bin::admission::AdmissionRefusal> {
+    match pread {
+        Some(text) => Ok(text),
+        None => Ok(Arc::new(maos_bin::admission::read_manifest(manifest)?)),
+    }
 }
 #[cfg(feature = "network")]
 /// Story 8.14b — Live MCP port for Butler. Wraps the kernel's
@@ -2300,11 +2347,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // in an `Arc` so the at-rest seal hook (loom-lite) and the SIEM forwarder
     // (spawned consumer) share one runtime. Stays OUT of `api.rs` — a
     // composition-root concern, not a kernel-core adapter (L1 / F8).
+    // Story 23-8 — the KMS is selected once, before the secret store and the
+    // enterprise runtime, and both receive the same adapter (D-23-8-08 A). An
+    // invalid KMS configuration is a boot refusal; it used to latch
+    // `ConfiguredDown` and let the Collective store write plaintext
+    // (D-23-8-07 A).
+    let configured_kms = match maos_bin::enterprise_identity::configure_kms_from_env() {
+        Ok(kms) => kms,
+        Err(refusal) => {
+            eprintln!("maos: {refusal}");
+            std::process::exit(78);
+        }
+    };
     let enterprise_runtime: Option<Arc<maos_bin::enterprise_identity::EnterpriseRuntime>> =
         match maos_bin::enterprise_identity::EnterpriseRuntime::from_env(
             Arc::clone(&crypto),
             audit_db_path.clone(),
             boot_nonce,
+            configured_kms.as_ref(),
         ) {
             Ok(rt) if !rt.is_noop() => {
                 eprintln!(
@@ -2326,6 +2386,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return Err(format!("maos: enterprise runtime construction failed: {e}").into());
             }
         };
+
+    // Story 23-8 — one probe at boot so the posture line is honest. An
+    // unreachable endpoint is not a boot refusal: health recovers by probe and
+    // sealed writes are refused until then.
+    if let Some(probe) = enterprise_runtime.as_ref().and_then(|rt| rt.kms_probe()) {
+        let outcome = tokio::task::spawn_blocking(move || probe())
+            .await
+            .unwrap_or(maos_bin::enterprise_identity::KmsProbeOutcome::Unreachable);
+        eprintln!("{}", outcome.line(true));
+    }
+
+    // The shutdown token of the serve loop, created here so the KMS probe task
+    // runs from the moment the endpoint is known (a result older than three
+    // intervals is stale, and a slow boot must not outlive it). The cohort
+    // one-shot paths run inside this `main` and share the same probe task.
+    let cancel = CancellationToken::new();
+    let _kms_probe_handle = enterprise_runtime
+        .as_ref()
+        .and_then(|rt| rt.spawn_kms_probe_task(cancel.clone()));
 
     // Story 4.2 — HaltRegistry + WorkingMemoryOrchestrator for scalar-write pipeline.
     let halt_registry = Arc::new(maos_kernel_core::halt::HaltRegistry::new());
@@ -3306,10 +3385,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // factory creates a new concrete Spirit for every successor manifest;
     // upgrade code is never given the predecessor object.
     // Story 16-1 (D-16-1-W) — where the door's upgrade handler stages the
-    // TARGET manifest path for the factory's butler arm: the kernel factory
-    // signature passes only the parsed bundle, which carries no source path,
-    // but a FAITHFUL butler successor must re-parse `[epistemic_policy]` from
-    // the target file. The door stages before the upgrade and clears after.
+    // TARGET manifest path for the factory: the kernel factory signature
+    // passes only the parsed bundle, which carries no source path, but a
+    // FAITHFUL butler successor must re-parse `[epistemic_policy]` from the
+    // target manifest. The in-process factory reads the staged file once and
+    // builds from that text; the door stages before the upgrade and clears after.
     let successor_manifest_slot = maos_bin::operator_door::SuccessorManifestSlot::default();
     // Moved clones for the factory closure (`SuccessorSpiritFactory` is
     // 'static; it cannot borrow the composition root).
@@ -3356,20 +3436,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             // S1 (Q6) — the successor's model pins are validated before anything is built, so a
             // refused pin leaves the predecessor serving. Every swap policy, hop and form
             // (in-process or spawned) is created here; the staged text is what the door vetted.
-            if let Some(staged) = factory_successor_slot.peek() {
-                maos_bin::admission::read_manifest(&staged)
-                    .and_then(|text| {
-                        maos_bin::admission::check_staged_pins(
-                            &text,
-                            factory_provider_catalog.get(),
-                        )
-                    })
-                    .map_err(|refusal| {
-                        maos_kernel_core::lifecycle::UpgradeError::SuccessorFactory {
-                            reason: refusal.to_string(),
-                        }
-                    })?;
-            }
+            // The one read of the staged text: it is checked here and the same bytes build the
+            // successor below, so a file that changes in between cannot change the bound model.
+            let staged_text = match factory_successor_slot.peek() {
+                Some(staged) => Some(
+                    maos_bin::admission::read_manifest(&staged)
+                        .and_then(|text| {
+                            maos_bin::admission::check_staged_pins(
+                                &text,
+                                factory_provider_catalog.get(),
+                            )
+                            .map(|()| text)
+                        })
+                        .map_err(|refusal| {
+                            maos_kernel_core::lifecycle::UpgradeError::SuccessorFactory {
+                                reason: refusal.to_string(),
+                            }
+                        })?,
+                ),
+                None => None,
+            };
             // Story 20-9 — a swap replaces a spawned Spirit with a spawned successor, and an
             // in-process one with an in-process successor; the form never changes at a pid.
             let successor_spawned = !class.forms.iter().any(|form| form == "rust-inproc");
@@ -3451,7 +3537,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     redistill_sink: Arc::clone(&factory_redistill_sink),
                 },
                 &class.name,
-                factory_successor_slot.peek().as_deref(),
+                staged_text.as_deref(),
             )
             .map_err(|reason| {
                 maos_kernel_core::lifecycle::UpgradeError::SuccessorFactory { reason }
@@ -3816,16 +3902,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 eprintln!("maos: MAOS_SECRETS_BACKEND=encrypted-file requires MAOS_HOME or HOME");
                 std::process::exit(78);
             });
-            let kms = maos_bin::enterprise_identity::build_local_kms().unwrap_or_else(|error| {
-                eprintln!(
-                    "maos: MAOS_SECRETS_BACKEND=encrypted-file requires a healthy \
-                     MAOS_KMS_MASTER_KEY: {error}"
-                );
-                std::process::exit(78);
-            });
+            let kms = configured_kms
+                .as_ref()
+                .map(maos_bin::enterprise_identity::ConfiguredKms::port)
+                .unwrap_or_else(|| {
+                    eprintln!(
+                        "maos: MAOS_SECRETS_BACKEND=encrypted-file requires a healthy configured KMS \
+                         (MAOS_KMS_MASTER_KEY or MAOS_KMS_ENDPOINT)"
+                    );
+                    std::process::exit(78);
+                });
             Arc::new(maos_secrets::EncryptedFileSecretStore::new(
                 home.join("secrets"),
-                Arc::new(kms),
+                kms,
                 Arc::clone(&crypto_provider),
             ))
         }
@@ -3902,6 +3991,43 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             std::process::exit(78);
         }
     };
+
+    // Story 23-8 (D-23-8-08 A) — settle the external KMS bearer now that a
+    // secret store exists. It is read through the configured store, except
+    // under `encrypted-file`, whose store cannot unlock itself without the
+    // KMS: there it is read through the env store. Until this runs the adapter
+    // refuses every call, so nothing is sent without the operator's decision.
+    if let Some(kms) = configured_kms.as_ref().filter(|kms| kms.probe().is_some()) {
+        let bearer_source: &dyn maos_domain::ports::SecretStore =
+            if matches!(secret_backend, maos_secrets::Backend::EncryptedFile) {
+                env_secrets.as_ref()
+            } else {
+                secret_store.as_ref()
+            };
+        match bearer_source.get(maos_domain::ports::SecretKey::KmsBearer) {
+            Ok(bearer) => {
+                let bearer = bearer
+                    .map(|value| value.trim().to_owned())
+                    .filter(|value| !value.is_empty());
+                eprintln!(
+                    "maos: external KMS bearer {}; wrap and unwrap calls are now sent",
+                    if bearer.is_some() {
+                        "read"
+                    } else {
+                        "not configured (none is sent)"
+                    }
+                );
+                kms.provision_bearer(bearer);
+            }
+            Err(error) => {
+                kms.bearer_unreadable();
+                eprintln!(
+                    "maos: the external KMS bearer could not be read ({error}); every wrap and \
+                     unwrap is refused until restart and sealed writes are refused"
+                );
+            }
+        }
+    }
 
     let mut providers_map: std::collections::BTreeMap<String, Arc<dyn maos_providers::Provider>> =
         std::collections::BTreeMap::new();
@@ -4625,6 +4751,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             ),
             maos_bin::directed_task::TaskLimits::default(),
         );
+        maos_bin::enterprise_identity::install_assertion_check(&tasks, enterprise_runtime.as_ref());
         door.set_directed_tasks(Arc::clone(&tasks));
         directed_tasks = Some(tasks);
     }
@@ -6310,6 +6437,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     Arc::clone(&transparency_log),
                                 ),
                                 maos_bin::directed_task::TaskLimits::default(),
+                            );
+                            maos_bin::enterprise_identity::install_assertion_check(
+                                &tasks,
+                                enterprise_runtime.as_ref(),
                             );
                             door.set_directed_tasks(Arc::clone(&tasks));
                             tasks
@@ -10195,7 +10326,6 @@ description = "smoke test spirit successor"
     }
     // ─────────────────────────────────────────────────────────────
 
-    let cancel = CancellationToken::new();
     let enterprise_pdp_runtime = enterprise_pdp_runtime.map(|runtime| {
         let handle = runtime.spawn(cancel.child_token());
         eprintln!("maos: EnterprisePdpRuntime spawned (Story 11.4a)");
@@ -10933,31 +11063,12 @@ impl maos_bin::operator_door::BinPrivateOps for BinPrivateOpsImpl {
         ),
         maos_bin::admission::AdmissionRefusal,
     > {
-        let mut gated = maos_bin::admission::gate_manifest(&manifest_toml, &|name| {
-            classify_spirit(name).is_some()
-        })?;
-        gated.bind_registry_package_at(manifest)?;
-        maos_bin::admission::check_gated_pins(&gated, self.provider_catalog.get())?;
-        gated.require_in_process("operator door")?;
-        if requires_epistemic_halt_port(gated.epistemic_policy.as_ref())
-            && classify_spirit(&gated.class_section.name) == Some(LoadedSpiritKind::Mira)
-        {
-            return Err(
-                maos_bin::admission::AdmissionRefusal::EpistemicPortRequired {
-                    detail: format!(
-                        "{} requires a synchronous epistemic halt port",
-                        gated.class_section.name
-                    ),
-                },
-            );
-        }
-        let spirit_obj = build_spirit_obj(
+        prepare_spirit_from(
+            self.provider_catalog.get(),
             &self.spirit_build,
-            &gated.class_section.name,
-            Some(manifest),
+            manifest,
+            manifest_toml,
         )
-        .map_err(|detail| maos_bin::admission::AdmissionRefusal::ClassBuild { detail })?;
-        Ok((gated, spirit_obj))
     }
 
     async fn load_spirit(
@@ -10965,10 +11076,7 @@ impl maos_bin::operator_door::BinPrivateOps for BinPrivateOpsImpl {
         manifest: &std::path::Path,
         pread: Option<std::sync::Arc<String>>,
     ) -> Result<maos_bin::admission::Admitted, maos_bin::admission::AdmissionRefusal> {
-        let manifest_toml = match pread {
-            Some(text) => text,
-            None => std::sync::Arc::new(maos_bin::admission::read_manifest(manifest)?),
-        };
+        let manifest_toml = door_manifest_text(manifest, pread)?;
         let (gated, spirit_obj) =
             self.prepare_spirit(manifest, &manifest_toml)
                 .map_err(|refusal| {
@@ -13003,7 +13111,9 @@ impl EnterpriseDaemonGovernance {
     /// Fails CLOSED at every stage — the caller turns an `Err` into a NACK, so
     /// an ungovernable collective read is refused, never silently served.
     fn govern_collective_read(&self, requester: &str, request_id: &str) -> Result<(), String> {
-        let token = issue_enterprise_governed_capability(
+        // Inside the cohort admission guard: the SSO step never waits on key discovery (an
+        // unknown key id or a stale key set is refused and nudges the refresher, Story 23-2).
+        let token = issue_enterprise_governed_capability_no_wait(
             self.capability.as_ref(),
             self.enterprise_runtime.as_deref(),
             self.enterprise_pdp_runtime.as_ref(),
@@ -13068,55 +13178,15 @@ impl EnterpriseDaemonGovernance {
     }
 }
 
-/// Story 13.5a — the governed decorator over the daemon's collective-serve
-/// seam.
-///
-/// `note_admitted_request` is the daemon's collective-operation chokepoint.
-/// The inner state atomically rejects malformed, duplicate, and over-capacity
-/// requests before running the governance guard; only a new admissible request
-/// may mint a capability and publish the reply obligation.
+/// Story 13.5a — the governed decorator over the daemon's collective-serve seam is
+/// `maos_bin::governed_digest_read::GovernedDigestReadPort`: the inner state atomically rejects
+/// malformed, duplicate, and over-capacity requests before running the guard; only a new
+/// admissible request runs `govern_collective_read` (inside the admission guard, with the
+/// non-waiting SSO verification, Story 23-2) and may publish the reply obligation.
 #[cfg(feature = "network")]
-struct EnterpriseGovernedDigestReadPort {
-    inner: Arc<dyn maos_a2a_core::DigestReadPort>,
-    governance: Arc<EnterpriseDaemonGovernance>,
-}
-
-#[cfg(feature = "network")]
-impl maos_a2a_core::DigestReadPort for EnterpriseGovernedDigestReadPort {
-    fn classify(&self, frame: &maos_domain::frame::IacFrame) -> maos_a2a_core::DigestFrameClass {
-        self.inner.classify(frame)
-    }
-
-    fn note_admitted_request_guarded(
-        &self,
-        requester: &maos_spirit_abi::identity::HostId,
-        request_id: &str,
-        frame: &maos_domain::frame::IacFrame,
-        before_commit: &mut dyn FnMut() -> Result<(), String>,
-    ) -> Result<(), String> {
-        self.inner
-            .note_admitted_request_guarded(requester, request_id, frame, &mut || {
-                before_commit()?;
-                self.governance
-                    .govern_collective_read(requester.as_str(), request_id)
-            })
-    }
-
-    fn authorize_reply_send(
-        &self,
-        peer: &maos_spirit_abi::identity::HostId,
-        request_id: &str,
-    ) -> bool {
-        self.inner.authorize_reply_send(peer, request_id)
-    }
-
-    fn observe_reply_guarded(
-        &self,
-        peer: &maos_spirit_abi::identity::HostId,
-        frame: &maos_domain::frame::IacFrame,
-        before_commit: &mut dyn FnMut() -> Result<(), String>,
-    ) -> Result<maos_a2a_core::DigestReplyObservation, String> {
-        self.inner.observe_reply_guarded(peer, frame, before_commit)
+impl maos_bin::governed_digest_read::CollectiveReadGovernor for EnterpriseDaemonGovernance {
+    fn govern(&self, requester: &str, request_id: &str) -> Result<(), String> {
+        self.govern_collective_read(requester, request_id)
     }
 }
 
@@ -13242,7 +13312,9 @@ fn build_enterprise_daemon_governance(
     )?;
 
     let seal_hook = enterprise_runtime.and_then(|runtime| runtime.at_rest_seal_hook());
-    if enterprise_runtime.is_some_and(|runtime| runtime.kms_configured()) && seal_hook.is_none() {
+    if enterprise_runtime.is_some_and(|runtime| runtime.kms_configured())
+        && (seal_hook.is_none() || enterprise_runtime.is_some_and(|runtime| runtime.kms_unbuilt()))
+    {
         return Err(
             "enterprise daemon posture: MAOS_KMS_* is configured but no healthy at-rest \
              seal hook is available; refusing to start rather than persisting plaintext"
@@ -13713,7 +13785,7 @@ struct CohortDaemonRuntime {
     /// Story 13.5a — the collective-serve port this boot actually installed
     /// into the router. Retained (not rebuilt) so the daemon's governance
     /// posture is observable from the booted runtime: under an enterprise
-    /// posture this is the `EnterpriseGovernedDigestReadPort`, otherwise the
+    /// posture this is the `GovernedDigestReadPort`, otherwise the
     /// bare `CohortManifestState`. It is the SAME `Arc` handed to
     /// `bind_with_cohort_wiring_and_digest`.
     digest_port: std::sync::Arc<dyn maos_a2a_core::DigestReadPort>,
@@ -13984,10 +14056,12 @@ async fn build_cohort_a2a_daemon_runtime(
     // is the bare state, byte-for-byte the pre-13.5a wiring.
     let digest_port: std::sync::Arc<dyn maos_a2a_core::DigestReadPort> =
         match enterprise_daemon_governance {
-            Some(governance) => std::sync::Arc::new(EnterpriseGovernedDigestReadPort {
-                inner: state.clone(),
-                governance,
-            }),
+            Some(governance) => {
+                std::sync::Arc::new(maos_bin::governed_digest_read::GovernedDigestReadPort::new(
+                    state.clone(),
+                    governance,
+                ))
+            }
             None => state.clone(),
         };
     // Story 13.5c — the rupture journal writes to the PRIMARY Transparency Log
@@ -18506,3 +18580,7 @@ mod provider_config_review {
 #[cfg(all(test, feature = "network"))]
 #[path = "../tests/support/uninstall_review_20_11.rs"]
 mod uninstall_review_20_11;
+
+#[cfg(all(test, feature = "network"))]
+#[path = "../tests/support/door_bind_27_1.rs"]
+mod door_bind_27_1;

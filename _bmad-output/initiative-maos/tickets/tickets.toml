@@ -1,0 +1,47 @@
+next_id = 29
+
+[[epic]]
+id = 27
+slug = "epic-27-reasoning-model-adapter"
+title = "Reasoning-Model Adapter"
+description = "Manifest pins reach the wire and provider usage is recorded faithfully. Later slices remain unfiled until separately created."
+covers = ["R5"]
+
+[[epic]]
+id = 28
+slug = "epic-28-spirit-prompts-and-evaluation"
+title = "Spirit prompts and evaluation"
+description = "Version and evaluate model-driven prompts with bound replay, measured calibration and recorded provenance."
+covers = ["R6"]
+after = [{ epic = 27, needs = "Filed S1/S2 only: model pin and usage evidence, not closure of E27" }]
+
+[[epic]]
+id = 23
+slug = "epic-23-standards-interop-w8"
+title = "Standards Interop (W8)"
+description = "Run the supported enterprise adapters in a governed session and keep the ruled offline, identity and outbound-policy boundaries."
+covers = ["R1"]
+
+[[epic]]
+id = 24
+slug = "epic-24-multi-operator-control-plane-w9"
+title = "Multi-Operator Control Plane (W9)"
+description = "Attribute operator actions and enforce operator policies, approvals, containment and budgets."
+covers = ["R2"]
+after = [{ epic = 23, needs = "Closed E23 and its retrospective preflight of E24" }, { epic = 27, needs = "27.2 provider usage for 24.6 only" }]
+
+[[epic]]
+id = 25
+slug = "epic-25-proof-you-can-run-w10"
+title = "Proof You Can Run (W10)"
+description = "Generate offline verification reports and map claims to the controls actually delivered."
+covers = ["R3"]
+after = [{ epic = 24, needs = "Closed E24 and its retrospective preflight of E25" }]
+
+[[epic]]
+id = 26
+slug = "epic-26-worker-fleet-w11"
+title = "Worker Fleet (W11)"
+description = "Fan out independent Workers without dropping work and bound crash reconciliation, spend and workspace growth."
+covers = ["R4"]
+after = [{ epic = 25, needs = "Closed E25 and its retrospective preflight of E26" }, { epic = 27, needs = "27.2 provider usage for 26.3 only" }]

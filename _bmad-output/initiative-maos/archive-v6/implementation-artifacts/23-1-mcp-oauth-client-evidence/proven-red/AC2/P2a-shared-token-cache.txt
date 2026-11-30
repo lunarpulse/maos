@@ -1,0 +1,11 @@
+Plant E231-PLANT-P2a (crates/maos-mcp/src/oauth/mod.rs): one process-wide token (`static SHARED_TOKEN`) is stored on every
+acquisition and returned by `current()` for every server: a token cache shared across servers.
+
+Command: cargo test --locked --offline -p maos-journey-test --test mcp_oauth_23_1 a_token_never_reaches
+Observed (exit 101):
+test a_token_never_reaches_another_server_across_expiry_and_renewal ... FAILED
+thread 'a_token_never_reaches_another_server_across_expiry_and_renewal' panicked at crates/maos-journey-test/tests/mcp_oauth_23_1.rs:551:14:
+A after a 401-driven renewal: OAuth(TokenRejected)
+(Server B was sent server A's token and rejected it, so the first unwrap of the interleaved sequence fails before the per-request prefix
+assertion at mcp_oauth_23_1.rs:559 is reached. With the plant the whole file shows 13 failing tests, because a process-wide cache is shared
+by every test of the process.)

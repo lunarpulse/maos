@@ -41,10 +41,13 @@ decision is pending (listed), `3` a gate could not be run. A clean tree must be 
 
 `--apply` exits `0` applied / nothing to do, `2` **refused (nothing written)**, `1` post-write verification failed
 (`check-kernel-baseline` is re-run; all files are restored), `3` tool error. It prints a unified diff (very long
-lines are truncated for display only) and is idempotent: the second `--apply` is a no-op. Needs `--story` (full key
-or unique prefix, must be `in-progress`, `review` or `ready-for-dev` in
-`_bmad-output/implementation-artifacts/sprint-status.yaml`; epic rows and `done` stories are refused). `--note` is
-optional free text printed to stdout only; no comment is written to any file.
+lines are truncated for display only) and is idempotent: the second `--apply` is a no-op. Needs `--story`: a v7
+ticket reference (such as `23.1`), its historical v6 key, or a unique key prefix. V7 tickets come from
+`_bmad-output/initiative-*/tickets/`; their joined plan status must not be `done` or `dropped` (no plan means
+backlog). Historical keys not in that tree resolve through `_bmad-output/implementation-artifacts/sprint-status.yaml`,
+where the status must be `in-progress`, `review` or `ready-for-dev`. Ambiguous prefixes, epic rows and non-live
+stories are refused. V7 references resolve to their v6 keys for output. `--note` is optional free text printed to
+stdout only; no comment is written to any file.
 
 ### Refused for a human (exit 2)
 

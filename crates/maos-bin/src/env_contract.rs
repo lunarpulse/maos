@@ -559,6 +559,21 @@ pub const MAOS_ENV_REGISTRY: &[EnvVar] = &[
         stability: EnvStability::UserFacing,
     },
     EnvVar {
+        name: "MAOS_KMS_ENDPOINT",
+        purpose: "Base URL of an operator-run maos.kms.v1 sidecar that wraps and unwraps at-rest data keys; https, or http only to a literal loopback address; setting it together with MAOS_KMS_MASTER_KEY refuses the boot; absent keeps byte-identical Option-A plaintext; needs the online-adapters build (Story 23-8)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_KMS_BEARER",
+        purpose: "Optional bearer token sent to MAOS_KMS_ENDPOINT on wrap and unwrap; read through the credential store (the environment under MAOS_SECRETS_BACKEND=encrypted-file); never logged (Story 23-8)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_KMS_ALLOW_PRIVATE",
+        purpose: "1 or true admits private (RFC 1918 / fc00::/7) and loopback addresses for MAOS_KMS_ENDPOINT, including a host name that resolves to them (the connection resolves the name again); link-local and reserved stay refused (Story 23-8)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
         name: "MAOS_SSO_JWKS",
         purpose: "Static JWKS document for the OIDC assertion verifier (Story 11.4c)",
         stability: EnvStability::UserFacing,
@@ -581,6 +596,21 @@ pub const MAOS_ENV_REGISTRY: &[EnvVar] = &[
     EnvVar {
         name: "MAOS_SSO_ASSERTION",
         purpose: "OIDC assertion (JWT) presented at enterprise-governed capability issuance when SSO is configured (Story 11.4c)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_SSO_DISCOVERY_ISSUER",
+        purpose: "OIDC issuer URL (https, no userinfo/query/fragment) whose discovery document and rotating keys the verifier follows instead of MAOS_SSO_JWKS; MAOS_SSO_ISSUERS must hold exactly this one issuer; setting it together with MAOS_SSO_JWKS leaves SSO configured-down; needs the online-adapters build (Story 23-2)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_SSO_JWKS_TTL_SECS",
+        purpose: "Seconds a discovered key set is trusted (default 3600, 1..=604800); past it assertions fail closed; a key is dropped only by a successful refresh whose set omits it, never verifies past the TTL from the last fetch whose set held it; only with MAOS_SSO_DISCOVERY_ISSUER (Story 23-2)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_SSO_JWKS_MIN_REFRESH_SECS",
+        purpose: "Minimum seconds between two discovery refresh attempts (default 30, at most the TTL); an unknown-kid refresh nudge that arrives inside the interval is dropped, not queued, so the read is refused again; an already-running refresh may publish the key earlier, and a retry after publication succeeds; a reused kid on a fresh cache does not itself nudge (recovery is on the next successful publication); only with MAOS_SSO_DISCOVERY_ISSUER (Story 23-2)",
         stability: EnvStability::UserFacing,
     },
     EnvVar {
@@ -675,7 +705,7 @@ pub const MAOS_ENV_REGISTRY: &[EnvVar] = &[
     },
     EnvVar {
         name: "MAOS_SECRETS_BACKEND",
-        purpose: "Credential source selected at the composition root: keyring (default, with bounded env fallback), env (CI), or encrypted-file (requires MAOS_KMS_MASTER_KEY) (Story 16-4)",
+        purpose: "Credential source selected at the composition root: keyring (default, with bounded env fallback), env (CI), or encrypted-file (requires a configured KMS: MAOS_KMS_MASTER_KEY or MAOS_KMS_ENDPOINT; the KMS bearer is then read from the environment) (Story 16-4, Story 23-8)",
         stability: EnvStability::UserFacing,
     },
     EnvVar {

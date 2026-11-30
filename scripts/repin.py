@@ -38,6 +38,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import tomllib
 from pathlib import Path
 
 KERNEL_CRATE = "maos-kernel-core"
@@ -202,25 +203,85 @@ def load_tracker(root: Path) -> dict[str, str]:
     return out
 
 
+def load_v7_stories(root: Path) -> list[tuple[str, str, str]]:
+    """Return (reference, historical key, plan status) for indexed v7 entries."""
+    stories = []
+    try:
+        for index in sorted((root / "_bmad-output").glob("initiative-*/tickets/tickets.toml")):
+            with index.open("rb") as f:
+                epics = tomllib.load(f).get("epic", [])
+            for epic in epics:
+                tickets = index.parent / epic["slug"] / "tickets"
+                with (tickets / "tickets.toml").open("rb") as f:
+                    entries = tomllib.load(f).get("entry", [])
+                plans = {}
+                for path in sorted(tickets.glob("*-plan.md")):
+                    text = path.read_text(encoding="utf-8-sig")
+                    lines = text.splitlines()
+                    if not lines or lines[0].strip() != "---":
+                        raise Refuse(f"invalid plan frontmatter: {path}")
+                    fields = {}
+                    for line in lines[1:]:
+                        if line.strip() == "---":
+                            break
+                        match = re.match(r"^(ticket|status):\s*(.*?)\s*$", line)
+                        if match:
+                            value = match[2]
+                            if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+                                value = value[1:-1]
+                            fields[match[1]] = value
+                    else:
+                        raise Refuse(f"invalid plan frontmatter: {path}")
+                    ticket = fields.get("ticket")
+                    if not ticket or ticket in plans:
+                        raise Refuse(f"missing or duplicate plan ticket in {path}")
+                    plans[ticket] = fields.get("status", "")
+                for entry in entries:
+                    ticket = str(entry["id"])
+                    ref = f"{epic['id']}.{ticket}"
+                    # Entries filed natively in v7 (e.g. 23.9) have no v6 key; the ticket ref is their key.
+                    stories.append((ref, entry.get("v6_key") or ref, plans.get(ticket, "")))
+    except (OSError, tomllib.TOMLDecodeError, KeyError, TypeError) as e:
+        raise Refuse(f"cannot read the v7 story tree: {e}") from e
+    return stories
+
+
 def resolve_story(root: Path, story: str) -> str:
     tracker = load_tracker(root)
-    if not tracker:
+    v7 = load_v7_stories(root)
+    if not tracker and not v7:
         raise Refuse(f"cannot read the story tracker {TRACKER}")
-    if story in tracker:
+
+    # A migrated key is one story, even if a stale tracker row still exists.
+    candidates = {key: ("tracker", status) for key, status in tracker.items()}
+    refs = {}
+    for ref, key, status in v7:
+        if key in refs.values() or ref in refs:
+            raise Refuse(f"duplicate v7 story reference or key: {ref} ({key})")
+        refs[ref] = key
+        candidates[key] = ("v7", status)
+
+    if story in refs:
+        key = refs[story]
+    elif story in candidates:
         key = story
     else:
-        hits = [k for k in tracker if k.startswith(story + "-")]
+        hits = [k for k in candidates if k.startswith(story + "-")]
         if len(hits) != 1:
             raise Refuse(
                 f"story `{story}` is not a live tracker key"
-                + (f" (ambiguous prefix: {', '.join(hits)})" if hits else f" (no key in {TRACKER})")
+                + (f" (ambiguous prefix: {', '.join(hits)})" if hits else f" (no key in v7 tickets or {TRACKER})")
             )
         key = hits[0]
     if key.startswith("epic-"):
         raise Refuse(f"`{key}` is an epic row; a kernel pin move must cite a live story")
-    if tracker[key] not in LIVE_STATUSES:
+    source, status = candidates[key]
+    if source == "v7":
+        if status not in ("", "draft", "ready-for-dev", "in-progress", "in-review", "built", "blocked"):
+            raise Refuse(f"story `{key}` has v7 plan status `{status}`; a pin move must cite a live story")
+    elif status not in LIVE_STATUSES:
         raise Refuse(
-            f"story `{key}` has tracker status `{tracker[key]}`; a pin move must cite a live story "
+            f"story `{key}` has tracker status `{status}`; a pin move must cite a live story "
             f"({'/'.join(LIVE_STATUSES)}). Ask the operator which open story owns this landing."
         )
     return key
@@ -408,7 +469,7 @@ def main(argv=None) -> int:
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check", action="store_true", help="print kernel pin vs measured; rc != 0 on drift")
     mode.add_argument("--apply", action="store_true", help="rewrite the kernel pin and print the diff")
-    ap.add_argument("--story", help="live tracker story key (or unique prefix, e.g. 20-13); --apply only")
+    ap.add_argument("--story", help="v7 ticket reference or story key (or unique prefix, e.g. 20-13); --apply only")
     ap.add_argument("--note", help="free text, printed to stdout only (history is the commit message)")
     ap.add_argument("--root", help="repo root (default: parent of scripts/)")
     ap.add_argument("--xtask", help="prebuilt xtask binary (default: $REPIN_XTASK, $CARGO_TARGET_DIR, <root>/target)")
