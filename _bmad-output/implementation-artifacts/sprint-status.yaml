@@ -436,47 +436,11 @@ development_status:
   22-8-always-on-scene: backlog  # Closes J5; first 30 minutes; J4 pair from the binary (ex 21-1, 21-13); creates the Epic 22 exit (SCP 2026-11-13 §6)
   22-9-wasm-form-residuals: in-progress  # Closes the 21-9 rows moved by SCP 2026-11-13 §2 (21-9 AC10 and the rest of AC11) (SCP 2026-11-13 §6)
   epic-22-retrospective: backlog  # NOT optional: a REFINEMENT session that preflights Epic 23 before its first story is created (lane rule 6)
-  epic-23: backlog  # Standards Interop (W8) — epic-23-standards-interop-w8.md; hermetic exit interop_session_23, created by 23-5; it absorbs 21-8.
-  23-0b-outbound-connection-binding: review  # Binds a host-name URL's connection to the addresses the outbound policy vetted (closes RELEASE-HOLDS 23-0.a for host names); the one Epic 23 story that touches the kernel (io/mod.rs, +19 tokei measured); D-23-0b-01..07 CONFIRMED 2026-11-25. Row added to the code repo's tracker copy so scripts/repin.py can resolve the story key; the docs-worktree tracker is the live copy.
-  23-1-mcp-oauth-client: backlog  # Closes FR67, NFR-Sec-20 (SCP 2026-11-13 §6)
-  23-2-oidc-discovery-and-key-rotation: backlog  # Closes the NFR-Sec-18 extension (SCP 2026-11-13 §6)
-  23-3-otel-wiring-and-genai-projection: backlog  # Closes FR69, NFR-Obs-2 live, NFR-Obs-6 (SCP 2026-11-13 §6)
-  23-4-siem-network-sink-and-durable-watermark: backlog  # Closes the NFR-Aud-11 network half (SCP 2026-11-13 §6)
-  23-5-a2a-v1-agent-card-and-jsonrpc-binding: backlog  # Closes FR68; success-criteria.md:50 (ex 21-8); creates the Epic 23 exit (SCP 2026-11-13 §6)
-  23-6-enterprise-posture-in-air-gap: backlog  # Closes FR76 (air-gap) (SCP 2026-11-13 §6)
-  23-7-peer-identity-rotation: backlog  # Closes 21-3 AC2–AC4; 14-2 clause (c.2) (SCP 2026-11-13 §6)
-  23-8-external-kms-adapter: backlog  # Closes decision 3: one generic external KMS adapter, no vendor backend in-tree (SCP 2026-11-13 §3, §6)
-  epic-23-retrospective: backlog  # NOT optional: a REFINEMENT session that preflights Epic 24 before its first story is created (lane rule 6)
-  epic-24: backlog  # Multi-Operator Control Plane (W9) — epic-24-multi-operator-control-plane-w9.md; hermetic exit operator_plane_24, created by 24-1 AC1 and extended by each later Epic 24 story.
-  24-1-operator-principal-and-door-authz: backlog  # Closes FR70, NFR-Ops-13, RELEASE-HOLDS v2.2 row 2 (SCP 2026-11-13 §6)
-  24-2-needs-you-inbox: backlog  # Closes FR71 (inbox) (SCP 2026-11-13 §6)
-  24-3-interactive-approval-hold: backlog  # Closes FR72; the lane's only kernel-touching story (lane rule 1) (SCP 2026-11-13 §6)
-  24-4-policy-driven-containment: backlog  # Closes FR74 (SCP 2026-11-13 §6)
-  24-5-per-spirit-pdp-subjects: backlog  # Closes the per-posture PDP subject limit of docs/runbooks/ent-1-enterprise-daemon-posture.md:181 (SCP 2026-11-13 §6)
-  24-6-budgets-as-policy: backlog  # Closes FR73, NFR-Cost-2 (SCP 2026-11-13 §6)
-  epic-24-retrospective: backlog  # NOT optional: a REFINEMENT session that preflights Epic 25 before its first story is created (lane rule 6)
-  epic-25: backlog  # Proof You Can Run (W10) — epic-25-proof-you-can-run-w10.md; hermetic exit `maos verify --offline`, created by 25-1 AC1. Depends on 21-10.
-  25-1-maos-verify: backlog  # Closes FR75; creates the Epic 25 exit (SCP 2026-11-13 §6)
-  25-2-control-map: backlog  # Closes NFR-Comp-6 (SCP 2026-11-13 §6)
-  epic-25-retrospective: backlog  # NOT optional: a REFINEMENT session that preflights Epic 26 before its first story is created (lane rule 6)
-  epic-26: backlog  # Worker Fleet (W11) — epic-26-worker-fleet-w11.md; hermetic exit journey_fleet, created by 26-1 AC1.
-  26-1-concurrent-worker-fanout: backlog  # Closes NFR-Perf-8; creates the Epic 26 exit (SCP 2026-11-13 §6)
-  26-2-crash-safe-delegation-reconciliation: backlog  # Closes RELEASE-HOLDS.md:84 row 10 (SCP 2026-11-13 §6)
-  26-3-worker-egress-usage-metering: backlog  # Closes deferred-work.md:1518 (Worker CLI spend produces no cost frames); FR73 (metering) (SCP 2026-11-13 §6)
-  26-4-worker-workspace-size-cap: backlog  # Closes RELEASE-HOLDS.md:94 row 20 (SCP 2026-11-13 §6)
-  epic-26-retrospective: backlog  # NOT optional: a REFINEMENT session; it closes the lane
-  # === REASONING-MODEL ADAPTER = EPIC 27 (design report 2026-11-13 rev 7; epics/epic-27-reasoning-model-adapter.md; filed 2026-11-14 for the two implemented slices). Design slices S3a–S9 are NOT filed: each becomes a key when it is created after `v1.0.0` (SCP 2026-11-13 §4). ===
-  epic-27: backlog  # Reasoning-Model Adapter — epic-27-reasoning-model-adapter.md; exit lines `manifest_model_pin_s1` (27-1) and `usage_s2` (27-2); S3a–S9 unfiled until after GA.
-  27-1-manifest-model-pin-to-wire: review  # Design S1 (Q6: manifest pin > provider default on every admission/staging path; kernel-core -1 line, kernel pin 26062 -> 26061). Implemented; GPT review 2 rounds, ship; hosted proof PENDING. Story file 27-1-manifest-model-pin-to-wire.md; evidence in a local archive, not in git (B7a)
-  27-2-provider-usage-fixes: review  # Design S2 (Anthropic usage fails closed; Gemini candidates+thoughts, checked_add; Ollama absent counters 0, present-invalid refused; reasoning_tokens breakdown deferred to S4). Implemented; GPT review, ship; hosted proof PENDING. `v1.0.0` GA precondition (SCP 2026-11-13). Story file 27-2-provider-usage-fixes.md; evidence in a local archive, not in git (B7a)
-  epic-27-retrospective: backlog  # NOT optional: a REFINEMENT session; it preflights the post-GA slices S3a–S9 before the first of them is created
-  # === SPIRIT PROMPTS AND EVALUATION = EPIC 28 (operator ruling 2026-11-15, planning-artifacts/decisions-2026-11-15-spirit-quality.md; epics/epic-28-spirit-prompts-and-evaluation.md). 28-1 and 28-2 are `v1.0.0` GA preconditions (RELEASE-HOLDS.md GA-tag procedure item 1); no wave label. ===
-  epic-28: backlog  # Spirit prompts and evaluation — epic-28-spirit-prompts-and-evaluation.md; exit lines spirit_eval_protocol_28_1, halt_live_baseline_28_2 + `maos eval halt --class butler`, distill_live_baseline_28_3 + `maos eval distill --class researcher`.
-  28-1-spirit-evaluation-protocol: review  # Implemented 2026-11-15: families + hold-out, hash-bound replay, k=5 live repeats with Wilson intervals, reference-vs-candidate rule, floor = max(spec minimum, Wilson lower bound) enforced at load, cost record (xtask eval-report). `v1.0.0` GA precondition (ruling 2026-11-15). Two GPT review rounds, ship; hosted proof of the k-repeat dispatch PENDING (ops-nightly-cassette-rerecord). Story file 28-1-spirit-evaluation-protocol.md.
-  28-2-butler-halt-prompt: review  # Implemented 2026-11-15: versioned rule-based Butler proposal prompt v1 + train split; paid live run 43770006257 on claude-haiku-5-5 (k=5): precision 0.652 -> 1.0, recall 1.0, 0 format errors, 0 flips; floors stay at the spec minimums (0.90/0.90/0.85); live cassette promoted; floors.toml written. `v1.0.0` GA precondition (ruling 2026-11-15). GPT review ship. Limits in deferred-work.md (n=15 halts, same boundary families, one model). Story file 28-2-butler-halt-prompt.md.
-  28-3-researcher-distill-prompt: ready-for-dev  # Versioned synthesis prompt that copies hedges verbatim (2026-11-15: hedge_preservation 17/18 = 0.944 vs 0.95, rd05-c1 "seem to" -> "appear to"); judge variance measured. GA-recommended, NOT a GA precondition (D-28-3-01 ruled B, 2026-11-15). After 28-1.
-  28-4-other-spirits-prompts-and-evals: backlog  # Inventory and order for orchestrator, hello-spirit, observer, mira, nash, architect, reviewer, worker (+ digest, D-28-4-04) under the 28-1 method; not GA; re-created with ACs before it leaves backlog.
-  epic-28-retrospective: backlog  # NOT optional: a REFINEMENT session; it re-measures the calibrated floors and preflights 28-4 per Spirit
+  # === EPICS 23–28 MOVED TO BMAD v7 (cutover 2026-11-30, operator) ===
+  # Their keys, statuses and action items are tracked ONLY in the v7 ticket tree `_bmad-output/initiative-maos/`
+  # (ticket refs such as 23.1; the old key is each entry's `v6_key`; status lives in the plan file's frontmatter).
+  # The rows removed here and the files they named are preserved in `_bmad-output/initiative-maos/archive-v6/`
+  # (scoped snapshot + `main-2398d248/`). Do not re-add E23+ rows; E0–E22 rows above are frozen history.
   # === OPERATOR LANE — RE-RULED 2026-11-12 (asks ga3, wasm, live, authors, drop, kfree; planning-artifacts/decisions-2026-11-12-dedrift.md). Nothing in this lane blocks a story, an epic exit or development. Rows removed that day are kept verbatim in tracker-notes-archive-2026-11-12.md. ===
   # --- Release acts: tag pushes and what a tag needs. The only rows a release waits for. ---
   # RULED 2026-11-12 (drop): the row below shrinks to what a tag needs and the gh token cannot do: `release` environment protection (optional for an rc, labelled when absent). Docker Hub push, the Homebrew tap, the AUR account and a dedicated perf runner are not owed here any more; "stays unclaimed" in the comment below now reads "not owed".

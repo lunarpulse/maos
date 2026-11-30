@@ -2,10 +2,14 @@
 
 Story `20-12-test-cost-budget-and-review-execution-contract` (2026-10-23), with the operator rulings for stories
 `20-15-ci-build-once-nextest-archive` and `20-16-prepush-drift-gate` (2026-10-27). This page is the tracked
-contract; the dev-story and code-review customizations (`_bmad/custom/bmad-dev-story.user.toml`,
+contract; the build and code-review customizations (`_bmad/custom/bmad-build.user.toml`,
 `_bmad/custom/bmad-code-review.user.toml`) mirror it locally. `_bmad/` is gitignored, so those are per-checkout
 copies, not the source of truth. The 20-15 and 20-16 sections state the ruled requirements, not evidence of landing
 or passing runs.
+
+Since the 2026-11-30 cutover, E0–E22 status is frozen in
+`_bmad-output/implementation-artifacts/sprint-status.yaml`; E23+ status is the plan frontmatter `status` in
+`_bmad-output/initiative-maos/`. Ticket references use the form `23.1`.
 
 ## The rule
 
@@ -17,7 +21,7 @@ on one image.**
   has not changed.
 - *Proven-red on one image.* A planted mutation proves its control can fail. It is run once, on one image
   (`ubuntu-24.04` unless the plant's subject is image-specific), and recorded once under
-  `_bmad-output/implementation-artifacts/<story>-evidence/`.
+  `_bmad-output/implementation-artifacts/<story>-evidence/` for historical stories, or alongside the E23+ ticket.
 - *Before* (17-8): three full runs × four images = **6.3 job-hours** for one story's exit-line proof
   (`17-8-evidence/ci/run-c1-attempt2.json`, `run-c2.json`, `run-c3.json`).
 
@@ -26,22 +30,23 @@ on one image.**
 - In place in the real tree; restored with `git checkout -- <file>` / `git stash`; rebuilt incrementally. Never a
   workspace copy, never a git worktree built into the shared target dir, never a second `CARGO_TARGET_DIR`.
 - At most **one plant per AC** by default; more only where no gate or test can otherwise falsify the AC, each named.
-- The Dev Agent Record states the plant count and the per-plant wall-clock.
+- The Dev Agent Record, or E23+ plan evidence, states the plant count and the per-plant wall-clock.
 - `profile.dev` uses `debug = "line-tables-only"` and `split-debuginfo = "unpacked"`, so the relink a plant forces
   writes less.
 
 ## Review re-execution (AC5)
 
 - The reviewer re-runs the **focused suites** of the crates the diff touches and the gates those crates enrol, and
-  names them with wall-clock in the Review section. A focused suite is
+  names them with wall-clock in the Review section, or the E23+ plan's review evidence. A focused suite is
   `cargo nextest run -p <crate> --locked`; when the diff touches `maos-kernel-core`, add
   `cargo test -p maos-kernel-core --lib` (nextest's `default-filter` excludes those unit tests — they share one
   process-global clock base and run under libtest).
 - The **workspace suite runs in CI**, not as a separate review re-execution. The required pre-push command below is
   an exception: it includes a local workspace suite before a story-tree push and does not replace CI proof.
 - Mutation re-plants are recorded once by the dev pass; the review repeats one only for a disputed finding.
-- **Closing a story re-runs the tree-bound tests that read its status.** Flipping a sprint key to `done` changes the
-  verdict of tests that read `sprint-status.yaml` and the story records: before the closing commit, run
+- **Closing a ticket re-runs the tree-bound tests that read its status.** Before the closing commit changing an
+  E23+ plan `status` to `done`, run the ticket-tree gate and the relevant status readers. For frozen E0–E22 history,
+  the former sprint-key rule required, before closing,
   `cargo nextest run -p xtask --locked --test recovery_lane_ceiling_rule`. (It keeps the ADR-069 envelope/alarm
   checks (24,000 / 23,000) and pins that the kernel row is the only `kloc.toml` ceiling; the per-crate ceilings were
   removed by operator decision 11 (WP-23), so the d11 ceiling ratchet and the cited-open-story rule no longer exist.
@@ -162,7 +167,7 @@ workspace feature unification means a workspace archive must not replace a packa
 ## Pre-push (20-16)
 
 Before **every push of a story tree**, require `cargo run -p xtask -- prepush` to exit 0. Record its exit and
-wall-clock in the story's Dev Agent Record before the landing push. It mirrors CI's drift classes; the landing CI
+wall-clock in the story's Dev Agent Record or the E23+ plan before the landing push. It mirrors CI's drift classes; the landing CI
 run remains authoritative, and a local pass does not prove substrate-dependent marker values.
 
 - **Default run is scoped (lean-gates WP-11, operator decision 6, 2026-11-23).** It runs `cargo fmt --all -- --check`, the

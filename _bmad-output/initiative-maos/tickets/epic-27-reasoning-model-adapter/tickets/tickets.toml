@@ -1,0 +1,25 @@
+[[entry]]
+id = 1
+type = "story"
+title = "Manifest model pin reaches the wire"
+v6_key = "27-1-manifest-model-pin-to-wire"
+description = "Manifest model pin reaches the wire."
+verify = "cargo test -p maos-bin --test manifest_model_pin_s1"
+covers = ["R1"]
+after = []
+hitl = false
+risk = "high"
+refine = true
+
+[[entry]]
+id = 2
+type = "story"
+title = "Provider usage is accurately accounted"
+v6_key = "27-2-provider-usage-fixes"
+description = "Provider usage is accurately accounted."
+verify = "cargo test -p maos-providers --test usage_s2"
+covers = ["R2"]
+after = []
+hitl = false
+risk = "high"
+refine = true
