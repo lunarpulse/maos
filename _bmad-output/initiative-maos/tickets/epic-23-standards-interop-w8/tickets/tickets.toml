@@ -1,0 +1,173 @@
+# Historical keys remain permanent; table order is topological.
+
+[[entry]]
+id = 0
+type = "story"
+title = "Online adapters and outbound policy"
+v6_key = "23-0-online-adapters-skeleton-and-outbound-policy"
+description = "Online adapters share a default-on feature umbrella and a fail-closed endpoint policy."
+outcome = "Online adapters share a default-on feature umbrella and a fail-closed endpoint policy."
+verify = "Review the landed policy and its original AC1–AC8 evidence."
+covers = ["R1"]
+after = []
+hitl = false
+risk = "high"
+refine = true
+
+[[entry]]
+id = "0b"
+type = "story"
+title = "Bind outbound connections to vetted addresses"
+v6_key = "23-0b-outbound-connection-binding"
+description = "Host-name connections use only addresses vetted by the outbound policy."
+outcome = "Host-name connections use only addresses vetted by the outbound policy."
+verify = "Review AC1–AC11 and PR #64 connection-binding evidence."
+covers = ["R2"]
+after = [0]
+hitl = false
+risk = "high"
+refine = true
+
+[[entry]]
+id = 2
+type = "story"
+title = "OIDC discovery and key rotation"
+v6_key = "23-2-oidc-discovery-and-key-rotation"
+description = "OIDC discovery refreshes rotated keys and fails closed while preserving static-key posture."
+outcome = "OIDC discovery refreshes rotated keys and fails closed while preserving static-key posture."
+verify = "Review original AC1–AC5, acceptance limits, and merged PR #68."
+covers = ["R3"]
+after = [0, "0b"]
+hitl = false
+risk = "high"
+refine = true
+
+[[entry]]
+id = 1
+type = "story"
+title = "MCP OAuth client"
+v6_key = "23-1-mcp-oauth-client"
+description = "MCP obtains resource-bound client-credentials tokens without disclosing secrets or crossing server boundaries."
+outcome = "MCP obtains resource-bound client-credentials tokens without disclosing secrets or crossing server boundaries."
+verify = "Exercise original AC1–AC9 except AC6g (moved to 23.9); independent review of the OAuth hardening evidence."
+covers = ["R4"]
+after = [0, "0b", 2]
+hitl = false
+risk = "high"
+refine = true
+plan_checkpoint = true
+done_checkpoint = true
+
+[[entry]]
+id = 4
+type = "story"
+title = "SIEM network sink and durable watermark"
+v6_key = "23-4-siem-network-sink-and-durable-watermark"
+description = "A TLS-only SIEM network sink persists its network export cursor without falsely claiming collector receipt."
+outcome = "A TLS-only SIEM network sink persists its network export cursor without falsely claiming collector receipt."
+verify = "Exercise original AC1–AC9 subject to the confirmed file-sink scope cut and review post-round-9 evidence."
+covers = ["R5"]
+after = [0]
+hitl = false
+risk = "high"
+refine = true
+plan_checkpoint = true
+done_checkpoint = true
+
+[[entry]]
+id = 8
+type = "story"
+title = "External KMS adapter"
+v6_key = "23-8-external-kms-adapter"
+description = "A generic external KMS wraps and unwraps keys and configured-down sealed writes fail closed."
+outcome = "A generic external KMS wraps and unwraps keys and configured-down sealed writes fail closed."
+verify = "Review AC1–AC9 and merged PRs #62 and #63, including unwrap-before-commit."
+covers = ["R6"]
+after = [0]
+hitl = false
+risk = "high"
+refine = true
+
+[[entry]]
+id = 3
+type = "story"
+title = "OpenTelemetry wiring and GenAI projection"
+v6_key = "23-3-otel-wiring-and-genai-projection"
+description = "Configured OTLP exports redacted GenAI task traces with matching cost-frame token counts."
+outcome = "Configured OTLP exports redacted GenAI task traces with matching cost-frame token counts."
+verify = "Run the original AC1–AC10 trace, privacy, cursor and cost witnesses once prerequisites and hold clear."
+covers = ["R7"]
+after = [0, 8, 4]
+hitl = false
+risk = "medium"
+refine = true
+unknown = "23-4 cursor and floor idiom must land and be usable; dependency order is not evidence of merge."
+plan_checkpoint = true
+done_checkpoint = true
+
+[[entry]]
+id = 5
+type = "story"
+title = "A2A v1 Agent Card and JSON-RPC binding"
+v6_key = "23-5-a2a-v1-agent-card-and-jsonrpc-binding"
+description = "Signed per-Spirit cards and consented A2A v1 tasks interoperate with authorized MCP and ACP in one hermetic session."
+outcome = "Signed per-Spirit cards and consented A2A v1 tasks interoperate with authorized MCP and ACP in one hermetic session."
+verify = "Run original AC1–AC10, including cargo test -p maos-journey-test --test interop_session_23."
+covers = ["R8"]
+after = [1, 2]
+hitl = false
+risk = "high"
+refine = true
+unknown = "23-1 must merge and D-23-5-09 A size spike must independently measure the listener before development; stop above 41,943,040 bytes. The size ruling does not waive the spike."
+plan_checkpoint = true
+done_checkpoint = true
+
+[[entry]]
+id = 6
+type = "story"
+title = "Enterprise posture in air-gap"
+v6_key = "23-6-enterprise-posture-in-air-gap"
+description = "The shipped default build supports enterprise posture under a zero-outbound netns witness and online adapters are separately removable."
+outcome = "The shipped default build supports enterprise posture under a zero-outbound netns witness and online adapters are separately removable."
+verify = "Run original AC1–AC7, including default-build netns witness and network,wasm-host without online-adapters."
+covers = ["R9"]
+after = [2]
+hitl = false
+risk = "high"
+refine = true
+unknown = "V1.1.0 tag and formal release closure remain external gates before E23 work resumes; the 23-2 merge does not satisfy those gates."
+plan_checkpoint = true
+done_checkpoint = true
+
+[[entry]]
+id = 7
+type = "story"
+title = "Peer identity rotation"
+v6_key = "23-7-peer-identity-rotation"
+description = "Operators can perform honest best-effort single-leaf identity rotation with typed refusal and explicit manual recovery."
+outcome = "Operators can perform honest best-effort single-leaf identity rotation with typed refusal and explicit manual recovery."
+verify = "Obtain outstanding protocol and revised-AC decisions, then independently review and prove the resulting production protocol."
+covers = ["R10"]
+after = [0]
+hitl = false
+risk = "high"
+refine = true
+unknown = "Revision 3 section 6 operator decisions and revised acceptance criteria remain required before implementation on a fresh main branch; resolve applicable policy gaps and secure independent design approval, not merely engineering review."
+plan_checkpoint = true
+done_checkpoint = true
+
+[[entry]]
+id = 9
+type = "story"
+title = "Butler MCP execution redesign and production AC6g proof"
+v6_source = "23-1-mcp-oauth-client: D-23-1-08 and AC6g, split out by operator 2026-11-30"
+description = "The Butler runs paired MCP reads on the host idle callback with one firing deadline, cancellation bound to its runtime and a typed terminal Director result, proven in production by AC6g."
+verify = "Original 23-1 AC6g in production; RevButlerDesign P1s resolved; kernel delta measured under ADR-069; independent design and evidence review."
+covers = ["R4"]
+after = [1]
+hitl = true
+risk = "high"
+refine = true
+notes = ["Design input: archive-v6/planning-artifacts/23-1-butler-mcp-execution-design-2026-11-26.md. RevButlerDesign verdict fix-first, five P1s: bind cancellation to the exact runtime before queueing under the SCB gate; release workers, one slot per lane, execution lease; serialize actual publication; keep topology out of AC6g; Director typed terminal result not_dispatched / remote_outcome_unknown with MayHaveSent and no replay.", "Merge only after the v1.1.0 tag."]
+plan_checkpoint = true
+done_checkpoint = true

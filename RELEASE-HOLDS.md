@@ -16,8 +16,10 @@
   All PRD journeys served.
   **Corrected 2026-11-12:** this bullet records the harness-layer state of
   2026-08. The 2026-09-04 review measured 22 of 66 FRs live from a product
-  binary; the recovery lane (Epics 15–21) is the delivery record, and
-  `_bmad-output/implementation-artifacts/sprint-status.yaml` is authoritative.
+  binary; the recovery lane (Epics 15–21) is the delivery record. As of the
+  2026-11-30 cutover, E0–E22 status is frozen in
+  `_bmad-output/implementation-artifacts/sprint-status.yaml`; E23+ status is
+  the plan `status` in the v7 tree `_bmad-output/initiative-maos/`.
 - **GA tag:** Holds 1–2 are **claim boundaries, not GA preconditions**
   (operator ruling 2026-11-12). `v1.0.0` needs the GA preconditions listed under
   "GA-tag procedure" (operator ruling `ga3`, 2026-11-12) and the tag push; it may
@@ -242,7 +244,9 @@ This section governs GA tags only. The signed `v0.1.0-alpha.1` pre-release and t
 `v1.0.0-rc.N` release candidates follow `docs/release/tag-procedure.md`.
 
 1. The engineering preconditions are green on the tagged tree (operator ruling
-   `ga3`, 2026-11-12; `sprint-status.yaml` is authoritative for each key): the
+   `ga3`, 2026-11-12; the frozen E0–E22 `sprint-status.yaml` records these
+   historical keys; E23+ status is the plan `status` in
+   `_bmad-output/initiative-maos/` since the 2026-11-30 cutover): the
    Epic 20 exit; `21-3` durable TOFU and self-leaf rotation; `21-6` memory-tier
    quota (FR28); `21-7` production consent granter and gate (FR29); `21-8`
    three-protocol session witness; `21-9` the WASM host on by default; `21-10`

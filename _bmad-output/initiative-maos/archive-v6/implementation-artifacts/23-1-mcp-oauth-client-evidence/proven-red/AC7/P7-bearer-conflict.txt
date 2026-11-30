@@ -1,0 +1,8 @@
+Plant E231-PLANT-P7 (crates/maos-bin/src/mcp_oauth.rs, wire): the bearer-beside-OAuth refusal is dropped (`let _ = has_bearer;`).
+
+Command: cargo test --locked --offline -p maos-journey-test --test mcp_oauth_23_1 a_bearer_and
+Observed (exit 101):
+test a_bearer_and_oauth_together_leave_the_server_unconfigured ... FAILED
+panicked at crates/maos-journey-test/tests/mcp_oauth_23_1.rs:1365:5: assertion `left == right` failed
+  left: Ok(true)
+ right: Err("oauth_bearer_conflict")

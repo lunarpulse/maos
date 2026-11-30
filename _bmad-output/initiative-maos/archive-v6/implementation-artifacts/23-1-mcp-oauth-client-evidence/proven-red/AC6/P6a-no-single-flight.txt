@@ -1,0 +1,11 @@
+Plant E231-PLANT-P6a (crates/maos-mcp/src/oauth/mod.rs, OAuthClient::acquire): the "another caller is fetching" wait is skipped
+(`if true { break; }`): every caller becomes a leader, i.e. no single-flight cell.
+
+Command: cargo test --locked --offline -p maos-journey-test --test mcp_oauth_23_1
+Observed (exit 101): 25 passed; 1 failed
+test a_hung_token_endpoint_does_not_block_another_server ... FAILED
+thread 'a_hung_token_endpoint_does_not_block_another_server' panicked at crates/maos-journey-test/tests/mcp_oauth_23_1.rs:1067:5:
+assertion `left == right` failed
+  left: 2
+ right: 1
+(two token requests while the first one is held)
