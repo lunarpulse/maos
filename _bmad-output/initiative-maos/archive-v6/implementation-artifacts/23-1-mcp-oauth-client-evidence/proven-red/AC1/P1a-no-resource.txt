@@ -1,0 +1,16 @@
+Plant E231-PLANT-P1a (crates/maos-mcp/src/oauth/mod.rs, request_token): the token request is sent without `resource`
+(the `.append_pair("resource", &self.resource)` call removed).
+
+Command: cargo test --locked --offline -p maos-journey-test --test mcp_oauth_23_1
+Observed (exit 101):
+test a_401_leads_to_discovery_a_resource_bound_token_and_a_successful_retry ... FAILED
+test a_token_never_reaches_another_server_across_expiry_and_renewal ... FAILED
+thread 'a_401_leads_to_discovery_a_resource_bound_token_and_a_successful_retry' panicked at crates/maos-journey-test/tests/mcp_oauth_23_1.rs:338:5:
+  left: None
+ right: Some("http://127.0.0.1:34671/mcp")
+thread 'a_token_never_reaches_another_server_across_expiry_and_renewal' panicked at crates/maos-journey-test/tests/mcp_oauth_23_1.rs:567:13:
+  left: None
+ right: Some("http://127.0.0.1:43225/mcp")
+test result: FAILED. 24 passed; 2 failed
+
+Plant removed afterwards (see grep-verify at the end of the evidence README).

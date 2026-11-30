@@ -64,6 +64,8 @@ gates = [
     "isolation-framework-tests",
     "server-exit-drain",
     "check-workspace-count",
+    # BMad v7 ticket tree (E23–E28): structural gate over `_bmad-output/initiative-*/`; a step of `xtask-gates`.
+    "check-ticket-tree",
     # Story 8.8 AC3 — cross-Host A2A sender-completeness (no unclassified
     # consent_envelope reaches the router-entry seam); GREEN-at-HEAD precondition
     # for the fail-closed flip (never flipped-while-red).

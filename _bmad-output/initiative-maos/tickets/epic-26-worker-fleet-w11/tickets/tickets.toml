@@ -1,0 +1,63 @@
+[[entry]]
+id = 1
+type = "story"
+title = "Concurrent Worker fan-out"
+v6_key = "26-1-concurrent-worker-fanout"
+description = "Concurrent Worker fan-out — closes NFR-Perf-8."
+verify = "Original AC1–AC3 hold; `cargo test -p maos-journey-test --test journey_fleet` passes."
+covers = ["R1"]
+after = ["epic-25-proof-you-can-run-w10"]
+hitl = false
+risk = "high"
+refine = true
+unknown = "Epic not started. Before refinement completes, the create/refine step must re-measure every cite recorded at HEAD 1a57035e against the current base and may tighten, not add uncited, criteria."
+plan_checkpoint = true
+done_checkpoint = true
+
+[[entry]]
+id = 2
+type = "story"
+title = "Crash-safe delegation reconciliation"
+v6_key = "26-2-crash-safe-delegation-reconciliation"
+description = "Crash-safe delegation reconciliation — closes RELEASE-HOLDS row 10."
+verify = "Original AC1–AC1 hold; `cargo test -p maos-journey-test --test journey_fleet` passes."
+covers = ["R2"]
+after = []
+hitl = false
+risk = "medium"
+refine = true
+unknown = "Pulled forward by operator 2026-11-30 into the next bundled release (no E25 wait). Refinement must re-measure cites, settle whether the 19-6 re-dispatch / task.orphaned machinery applies to the j1 delegation path, and preflight in place of the E25 retrospective."
+plan_checkpoint = true
+done_checkpoint = true
+
+[[entry]]
+id = 3
+type = "story"
+title = "Worker egress usage metering"
+v6_key = "26-3-worker-egress-usage-metering"
+description = "Worker egress usage metering — closes deferred-work \"Worker CLI spend through the egress proxy does not produce cost frames\"; FR73 (metering)."
+verify = "Original AC1–AC1 hold; `cargo test -p maos-journey-test --test journey_fleet` passes."
+covers = ["R3"]
+after = ["27.2", "epic-25-proof-you-can-run-w10"]
+hitl = false
+risk = "medium"
+refine = true
+unknown = "Epic not started. Before refinement completes, the create/refine step must re-measure every cite recorded at HEAD 1a57035e against the current base and may tighten, not add uncited, criteria."
+plan_checkpoint = true
+done_checkpoint = true
+
+[[entry]]
+id = 4
+type = "story"
+title = "Worker workspace size cap"
+v6_key = "26-4-worker-workspace-size-cap"
+description = "Worker workspace size cap — closes RELEASE-HOLDS row 20."
+verify = "Original AC1–AC1 hold; `cargo test -p maos-journey-test --test journey_fleet` passes."
+covers = ["R4"]
+after = []
+hitl = false
+risk = "low"
+refine = true
+unknown = "Pulled forward by operator 2026-11-30 into the next bundled release (no E25 wait). Refinement must restate RELEASE-HOLDS row 20 as concrete checkable criteria with its proven-red vector and preflight in place of the E25 retrospective."
+plan_checkpoint = true
+done_checkpoint = true

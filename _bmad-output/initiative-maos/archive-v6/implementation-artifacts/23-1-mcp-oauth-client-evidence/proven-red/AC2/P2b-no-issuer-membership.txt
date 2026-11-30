@@ -1,0 +1,11 @@
+Plant E231-PLANT-P2b (crates/maos-mcp/src/oauth/metadata.rs, ProtectedResourceMetadata::validate): the check that the
+PRM's `authorization_servers` contains the pinned issuer is dropped (`let _ = listed;`).
+
+Command: cargo test --locked --offline -p maos-journey-test --test mcp_oauth_23_1 ; cargo test --locked --offline -p maos-mcp --features oauth --lib
+Observed:
+ journey (exit 101): 25 passed; 1 failed
+  test a_binding_that_does_not_hold_is_refused_before_any_secret_is_sent ... FAILED
+  panicked at crates/maos-journey-test/tests/mcp_oauth_23_1.rs:201:18: expected an OAuth error, the call succeeded
+  (first case: "the PRM lacks the pinned issuer")
+ unit (exit 101): 45 passed; 1 failed
+  oauth::metadata::tests::a_prm_must_name_the_resource_and_the_pinned_issuer panicked at crates/maos-mcp/src/oauth/metadata.rs:368:9

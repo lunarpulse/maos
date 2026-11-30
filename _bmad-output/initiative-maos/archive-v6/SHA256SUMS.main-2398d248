@@ -1,0 +1,10 @@
+856fa675fd1d3c2a660af7ed05ed3d193800cd42a1bcaf490987edb62d0a1e32  implementation-artifacts/27-1-manifest-model-pin-to-wire.md
+cc1c678ecd6e693194757ca046bdbe2cd6c979fad54605afce5dacd912bc13f6  implementation-artifacts/27-2-provider-usage-fixes.md
+bdf4470ad49dda33311cda47754734bb06502852ad85a72d4043f74c657364ab  implementation-artifacts/28-1-spirit-evaluation-protocol.md
+22db3ded7951ea3168826b373580c00547d818f42f949de6c3b436cf6147b47e  implementation-artifacts/28-2-butler-halt-prompt.md
+dffd41d50ceeb2bc4dd172cc0e24d5bc007a2e7c2cf9b01ed09aca14e1e90e88  implementation-artifacts/28-3-researcher-distill-prompt.md
+c54dc46af315cfec08a9da2a9f02ab7beab4a6fa82109e5f5e49a75d8c905823  implementation-artifacts/28-4-other-spirits-prompts-and-evals.md
+b85244e380cdf6ad88888a2aa7c388e3974cc077e73df96ddd411ee7c90689a6  implementation-artifacts/sprint-status.yaml
+f0108cc4e76d7695aa4a9ecc3f205edc2add242b5d09eb5e2d629cf80959b8cc  planning-artifacts/epics/epic-23-standards-interop-w8.md
+06b38b629b520dbb1411e430a21f17e0a22c66a3d2eb77cbfc362d59a67bd0c0  planning-artifacts/epics/epic-27-reasoning-model-adapter.md
+e54c363685c7054ae19a7163822956fa37f29282e6c5e0278d67024312f67b81  planning-artifacts/epics/epic-28-spirit-prompts-and-evaluation.md

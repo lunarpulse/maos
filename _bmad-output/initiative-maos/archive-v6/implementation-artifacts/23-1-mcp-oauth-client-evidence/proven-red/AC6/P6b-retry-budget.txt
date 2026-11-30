@@ -1,0 +1,12 @@
+Plant E231-PLANT-P6b (crates/maos-mcp/src/transport/streamable_http.rs, post_oauth): the retry budget of one is raised to three
+(`retried` becomes a counter, `401 if retried >= 3`). A fully removed budget would loop forever against a server that rejects every
+token; the plant bounds it at three so the run ends.
+
+Command: cargo test --locked --offline -p maos-journey-test --test mcp_oauth_23_1
+Observed (exit 101): 25 passed; 1 failed
+test a_revoked_token_is_renewed_once_and_a_rejecting_server_is_not_looped ... FAILED
+thread 'a_revoked_token_is_renewed_once_and_a_rejecting_server_is_not_looped' panicked at crates/maos-journey-test/tests/mcp_oauth_23_1.rs:1142:5:
+assertion `left == right` failed
+  left: 3
+ right: 1
+(token requests against a server that rejects every token: 3 instead of 1)

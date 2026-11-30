@@ -88,6 +88,7 @@ mod check_ship_gate_completeness;
 mod check_test_budget;
 mod check_test_cost;
 mod check_third_party_trial;
+mod check_ticket_tree;
 // Story 10.3 — v1.0 compliance ship-gates (export-control, fuzz-targets).
 // `check_cna_registration` was RETIRED 2026-09-07 by Story 15-3 per ADR-065:
 // its two live `SECURITY.md` controls are re-homed into `check_security_md`.
@@ -492,6 +493,12 @@ enum Commands {
         binary: Option<String>,
         #[arg(long)]
         build_first: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// BMad v7 ticket tree (`_bmad-output/initiative-*/`): tickets.toml, envelopes, leaf and plan frontmatter, `after` graph.
+    #[command(name = "check-ticket-tree")]
+    CheckTicketTree {
         #[arg(long)]
         json: bool,
     },
@@ -1337,6 +1344,10 @@ fn main() {
             build_first,
             json,
         ),
+        Commands::CheckTicketTree { json } => {
+            let workspace_root = std::env::current_dir().expect("failed to get current dir");
+            check_ticket_tree::run(&workspace_root, json)
+        }
         Commands::CheckPubFieldConstructors { json } => check_pub_field_constructors::run(json),
         Commands::CheckCompositionRootCompleteness {
             api_rs,
