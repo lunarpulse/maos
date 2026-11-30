@@ -1,0 +1,59 @@
+[[entry]]
+id = 1
+type = "story"
+title = "Spirit evaluation protocol"
+v6_key = "28-1-spirit-evaluation-protocol"
+description = "Spirit evaluation protocol."
+verify = "cargo test -p xtask --test spirit_eval_protocol_28_1"
+covers = ["R1"]
+after = ["27.2"]
+hitl = false
+risk = "high"
+refine = true
+plan_checkpoint = true
+done_checkpoint = true
+
+[[entry]]
+id = 2
+type = "story"
+title = "Butler halt prompt and live baseline"
+v6_key = "28-2-butler-halt-prompt"
+description = "Butler halt prompt and live baseline."
+verify = "cargo test -p butler --test halt_live_baseline_28_2; MAOS_INFERENCE_MODE=replay maos eval halt --class butler"
+covers = ["R2"]
+after = ["27.1", "27.2"]
+hitl = true
+risk = "high"
+refine = true
+
+[[entry]]
+id = 3
+type = "story"
+title = "Researcher distillation preserves uncertainty"
+v6_key = "28-3-researcher-distill-prompt"
+description = "Researcher distillation preserves uncertainty."
+verify = "cargo test -p researcher --test distill_live_baseline_28_3; MAOS_INFERENCE_MODE=replay maos eval distill --class researcher"
+covers = ["R3"]
+after = ["27.1", "27.2"]
+hitl = true
+risk = "high"
+refine = true
+notes = ["Paid T4 and promotion require separate operator approval; the 2026-11-30 hold lift covers no-spend local work only."]
+plan_checkpoint = true
+done_checkpoint = true
+
+[[entry]]
+id = 4
+type = "story"
+title = "Other Spirit prompts and evaluations"
+v6_key = "28-4-other-spirits-prompts-and-evals"
+description = "Other Spirit prompts and evaluations."
+verify = "Renew preflight, re-create per-Spirit criteria and add each approved exit before activation."
+covers = ["R4", "R5", "R6"]
+after = [2]
+hitl = true
+risk = "high"
+refine = true
+unknown = "Global migration hold; renew preflight and obtain approval of recreated per-Spirit criteria, ordering, corpora, floors and exits before activation."
+plan_checkpoint = true
+done_checkpoint = true

@@ -1,0 +1,9 @@
+Plant E231-PLANT-P8 (crates/maos-secrets/src/http_kms.rs, TimedHttp::bind): the bound agent is built WITHOUT the pinned
+resolver (vetted netloc and addresses dropped).
+
+Command: cargo test --locked --offline -p maos-secrets --features http-kms --test timed_http_bind_23_1
+Observed (exit 101): 1 passed; 2 failed
+test a_changed_second_answer_does_not_move_the_connection ... FAILED
+ panicked at crates/maos-secrets/tests/timed_http_bind_23_1.rs:163:5: listener A saw exactly one connection  left: 0  right: 1
+test a_bound_port_refuses_a_different_host_or_port_and_never_connects ... FAILED
+ panicked at crates/maos-secrets/tests/timed_http_bind_23_1.rs:194:5: no connection left the bound port  left: 2  right: 0

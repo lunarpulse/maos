@@ -1,0 +1,31 @@
+[[entry]]
+id = 1
+type = "story"
+title = "maos verify"
+v6_key = "25-1-maos-verify"
+description = "maos verify — closes FR75."
+verify = "Original AC1–AC3 hold; `maos verify --offline` passes."
+covers = ["R1"]
+after = []
+hitl = false
+risk = "high"
+refine = true
+unknown = "Global migration hold; epic not started. Before refinement completes, the create/refine step must re-measure every cite recorded at HEAD 1a57035e against the current base and may tighten, not add uncited, criteria."
+plan_checkpoint = true
+done_checkpoint = true
+
+[[entry]]
+id = 2
+type = "story"
+title = "Control map"
+v6_key = "25-2-control-map"
+description = "Control map — closes NFR-Comp-6."
+verify = "Original AC1–AC2 hold; `maos verify --offline` passes."
+covers = ["R2"]
+after = []
+hitl = false
+risk = "low"
+refine = true
+unknown = "Global migration hold; epic not started. Before refinement completes, the create/refine step must re-measure every cite recorded at HEAD 1a57035e against the current base and may tighten, not add uncited, criteria."
+plan_checkpoint = true
+done_checkpoint = true

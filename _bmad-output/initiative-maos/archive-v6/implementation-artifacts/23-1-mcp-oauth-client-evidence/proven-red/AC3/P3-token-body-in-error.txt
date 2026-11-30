@@ -1,0 +1,12 @@
+Plant E231-PLANT-P3 (crates/maos-mcp/src/oauth/mod.rs): the response body of a failed token request is kept
+(`thread_local LAST_BODY`) and written after the code in `OAuthError`'s Display.
+
+Command: cargo test --locked --offline -p maos-journey-test --test mcp_oauth_23_1
+Observed (exit 101): 24 passed; 2 failed
+test the_oauth_error_text_is_a_code_and_the_server_config_is_not_in_it ... FAILED
+ panicked at crates/maos-journey-test/tests/mcp_oauth_23_1.rs:687:5: assertion `left == right` failed
+  left: "oauth_token_refused {\"error\":\"invalid_client\",\"error_description\":\"echo canary-secret-23-1 tok-LEAK\"} OAuth(TokenRefused)"
+ right: "oauth_token_refused OAuth(TokenRefused)"
+test a_token_and_a_secret_appear_in_no_row_response_or_error ... FAILED
+ panicked at crates/maos-journey-test/tests/mcp_oauth_23_1.rs:850:9:
+ a canary reached a Spirit-visible surface: transport error: primary transport error: oauth_token_refused {"error":"invalid_client","echo":"canary-secret-23-1:+&=%! CANARY-TOKEN-23-1-9"} | Transport("primary transport error: oauth_token_refused {...}")

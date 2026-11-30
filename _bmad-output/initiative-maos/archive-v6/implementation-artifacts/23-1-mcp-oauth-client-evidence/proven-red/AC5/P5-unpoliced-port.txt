@@ -1,0 +1,14 @@
+Plant E231-PLANT-P5 (crates/maos-bin/src/mcp_oauth.rs, build): the OAuth client is given the bare `TimedHttp`
+instead of `PolicedIo<TimedHttp, R>` (the unpoliced port; the policy value is built and dropped).
+
+Command: cargo test --locked --offline -p maos-journey-test --test mcp_oauth_23_1
+Observed (exit 101): 23 passed; 3 failed
+test a_challenge_url_the_policy_refuses_is_never_connected_to ... FAILED
+ panicked at crates/maos-journey-test/tests/mcp_oauth_23_1.rs:907:5: assertion `left == right` failed: https://169.254.169.254/prm?token=QUERYCANARY
+  left: "oauth_token_unavailable"  (the link-local address was CONNECTED to; it timed out)
+ right: "oauth_url_refused"
+test a_token_endpoint_the_policy_refuses_receives_no_secret ... FAILED
+ panicked at crates/maos-journey-test/tests/mcp_oauth_23_1.rs:993:9: https://169.254.169.254/token  left: "oauth_token_unavailable" right: "oauth_url_refused"
+test a_remote_https_configuration_admits_no_http_url_even_when_the_server_names_one ... FAILED
+ panicked at crates/maos-journey-test/tests/mcp_oauth_23_1.rs:955:5: left: "oauth_discovery_failed" right: "oauth_url_refused"
+ (the loopback http URL the server named was fetched)

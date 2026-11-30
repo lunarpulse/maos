@@ -1,0 +1,95 @@
+[[entry]]
+id = 1
+type = "story"
+title = "Operator principal and door authorization"
+v6_key = "24-1-operator-principal-and-door-authz"
+description = "Operator principal and door authorization — closes FR70, NFR-Ops-13, RELEASE-HOLDS v2.2 row 2."
+verify = "Original AC1–AC4 hold; `cargo test -p maos-bin --test operator_plane_24` passes."
+covers = ["R1"]
+after = []
+hitl = false
+risk = "high"
+refine = true
+unknown = "Global migration hold; epic not started. Before refinement completes, the create/refine step must re-measure every cite recorded at HEAD 1a57035e against the current base and may tighten, not add uncited, criteria."
+plan_checkpoint = true
+done_checkpoint = true
+
+[[entry]]
+id = 2
+type = "story"
+title = "The needs-you inbox"
+v6_key = "24-2-needs-you-inbox"
+description = "The needs-you inbox — closes FR71 (inbox)."
+verify = "Original AC1–AC2 hold; `cargo test -p maos-bin --test operator_plane_24` passes."
+covers = ["R2"]
+after = [1]
+hitl = false
+risk = "medium"
+refine = true
+unknown = "Global migration hold; epic not started. Before refinement completes, the create/refine step must re-measure every cite recorded at HEAD 1a57035e against the current base and may tighten, not add uncited, criteria."
+plan_checkpoint = true
+done_checkpoint = true
+
+[[entry]]
+id = 3
+type = "story"
+title = "Interactive approval hold"
+v6_key = "24-3-interactive-approval-hold"
+description = "Interactive approval hold — closes FR72."
+verify = "Original AC1–AC3 hold; `cargo test -p maos-bin --test operator_plane_24` passes."
+covers = ["R3"]
+after = [1]
+hitl = false
+risk = "high"
+refine = true
+unknown = "Global migration hold; epic not started. Before refinement completes, the create/refine step must re-measure every cite recorded at HEAD 1a57035e against the current base and may tighten, not add uncited, criteria."
+plan_checkpoint = true
+done_checkpoint = true
+
+[[entry]]
+id = 4
+type = "story"
+title = "Policy-driven containment"
+v6_key = "24-4-policy-driven-containment"
+description = "Policy-driven containment — closes FR74."
+verify = "Original AC1–AC3 hold; `cargo test -p maos-bin --test operator_plane_24` passes."
+covers = ["R4"]
+after = [1]
+hitl = false
+risk = "medium"
+refine = true
+unknown = "Global migration hold; epic not started. Before refinement completes, the create/refine step must re-measure every cite recorded at HEAD 1a57035e against the current base and may tighten, not add uncited, criteria."
+plan_checkpoint = true
+done_checkpoint = true
+
+[[entry]]
+id = 5
+type = "story"
+title = "Per-Spirit PDP subjects"
+v6_key = "24-5-per-spirit-pdp-subjects"
+description = "Per-Spirit PDP subjects — closes runbook docs/runbooks/ent-1-enterprise-daemon-posture.md:181 (\"PDP subject granularity is per-posture\")."
+verify = "Original AC1–AC1 hold; `cargo test -p maos-bin --test operator_plane_24` passes."
+covers = ["R5"]
+after = [1]
+hitl = false
+risk = "medium"
+refine = true
+unknown = "Global migration hold; epic not started. Before refinement completes, the create/refine step must re-measure every cite recorded at HEAD 1a57035e against the current base and may tighten, not add uncited, criteria."
+plan_checkpoint = true
+done_checkpoint = true
+
+[[entry]]
+id = 6
+type = "story"
+title = "Budgets as policy"
+v6_key = "24-6-budgets-as-policy"
+description = "Budgets as policy — closes FR73, NFR-Cost-2."
+verify = "Original AC1–AC3 hold; `cargo test -p maos-bin --test operator_plane_24` passes."
+covers = ["R6"]
+after = [1, "27.2"]
+hitl = false
+risk = "medium"
+refine = true
+unknown = "Global migration hold; epic not started. Before refinement completes, the create/refine step must re-measure every cite recorded at HEAD 1a57035e against the current base and may tighten, not add uncited, criteria."
+plan_checkpoint = true
+done_checkpoint = true
