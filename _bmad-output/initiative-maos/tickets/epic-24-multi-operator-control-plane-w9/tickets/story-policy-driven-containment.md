@@ -36,5 +36,5 @@ Keep the parent epic's lane rules, decision 2 and exclusions. Code cites were me
 
 ## Notes
 - Original size M; kernel-Δ forecast 0.
-- Unknown: Global migration hold; epic not started. Before refinement completes, the create/refine step must re-measure every cite recorded at HEAD 1a57035e against the current base and may tighten, not add uncited, criteria.
+- Unknown: Epic not started. Before refinement completes, the create/refine step must re-measure every cite recorded at HEAD 1a57035e against the current base and may tighten, not add uncited, criteria.
 - Re-measured 2026-11-30 at main 2398d24849a71d8f32d4c0790fe5c7b7d6011c18 (cites only; not a refinement): Observer is still notification-only: AnomalyKind and the AnomalyFlagged conversion remain at spirits/observer/src/lib.rs:370-383. Still open.

@@ -37,5 +37,5 @@ Keep the parent epic's lane rules, decision 2 and exclusions. Code cites were me
 ## Notes
 - Original size M; kernel-Δ forecast 0; writes its part of the ADR-046 amendment.
 - Spend figure comes from 27.2 (done in the archived tracker); a dependency edge is not proof that cost frames are sufficient for this AC.
-- Unknown: Global migration hold; epic not started. Before refinement completes, the create/refine step must re-measure every cite recorded at HEAD 1a57035e against the current base and may tighten, not add uncited, criteria.
+- Unknown: Epic not started. Before refinement completes, the create/refine step must re-measure every cite recorded at HEAD 1a57035e against the current base and may tighten, not add uncited, criteria.
 - Re-measured 2026-11-30 at main 2398d24849a71d8f32d4c0790fe5c7b7d6011c18 (cites only; not a refinement): PolicyTable::update() now crates/maos-kernel-core/src/capability/cap_policy/mod.rs:284 (was :251); field per_spirit_capability_deny still :42; read now :176 (was :141-144). 27.2 is done. Still open.

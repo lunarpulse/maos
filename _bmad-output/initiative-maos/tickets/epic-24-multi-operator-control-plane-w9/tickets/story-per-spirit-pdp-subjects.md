@@ -34,5 +34,5 @@ Keep the parent epic's lane rules, decision 2 and exclusions. Code cites were me
 
 ## Notes
 - Original size M; kernel-Δ forecast 0.
-- Unknown: Global migration hold; epic not started. Before refinement completes, the create/refine step must re-measure every cite recorded at HEAD 1a57035e against the current base and may tighten, not add uncited, criteria.
+- Unknown: Epic not started. Before refinement completes, the create/refine step must re-measure every cite recorded at HEAD 1a57035e against the current base and may tighten, not add uncited, criteria.
 - Re-measured 2026-11-30 at main 2398d24849a71d8f32d4c0790fe5c7b7d6011c18 (cites only; not a refinement): crates/maos-domain/src/ports/policy_decision.rs:112 and crates/maos-pdp/src/adapter.rs:75-76 unchanged (principal_attributes still not modeled into Cedar); the runbook limit moved to docs/runbooks/ent-1-enterprise-daemon-posture.md:205 (was :181). Still open.

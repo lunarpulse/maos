@@ -4,7 +4,7 @@ type: feature
 ticket: 3
 status: ready-for-dev
 blocked_at: "2026-11-29"
-blocked_reason: "Global migration hold; 23-4 cursor and floor idiom must land and be usable; dependency order is not evidence of merge."
+blocked_reason: "23-4 cursor and floor idiom must land and be usable; dependency order is not evidence of merge."
 risk: medium
 ---
 

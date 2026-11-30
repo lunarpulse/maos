@@ -33,4 +33,4 @@ Preserve the original story's decision rulings, controls, proof boundaries, and 
 
 ## Notes
 - At 41e9cd61 current inventory supersedes original: Orchestrator then Hello, plus newly eligible Mira incident-to-signal extraction and Nash bounded faithful phrasing; preserve deterministic direct JSON/diagnosis and Nash deterministic outputs/refusal. Observer, Architect, Reviewer out absent model calls; Worker quality E26; Digest inventory only. The ordering of Mira/Nash, corpora, floors and hosted exits is not established. Not GA.
-- Unknown: Global migration hold; renew preflight and obtain approval of recreated per-Spirit criteria, ordering, corpora, floors and exits before activation.
+- Unknown: Renew preflight and obtain approval of recreated per-Spirit criteria, ordering, corpora, floors and exits before activation.

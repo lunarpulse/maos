@@ -36,5 +36,5 @@ Keep the parent epic's lane rules, decision 2 and exclusions. Code cites were me
 
 ## Notes
 - Original size L; kernel-Δ forecast 0…+120 tokei [INFERENCE]; the lane's only kernel-touching story (lane rule 1).
-- Unknown: Global migration hold; epic not started. Before refinement completes, the create/refine step must re-measure every cite recorded at HEAD 1a57035e against the current base and may tighten, not add uncited, criteria.
+- Unknown: Epic not started. Before refinement completes, the create/refine step must re-measure every cite recorded at HEAD 1a57035e against the current base and may tighten, not add uncited, criteria.
 - Re-measured 2026-11-30 at main 2398d24849a71d8f32d4c0790fe5c7b7d6011c18 (cites only; not a refinement): RequireApproval → CapError::PolicyDenied unchanged at crates/maos-kernel-core/src/capability/mod.rs:221-223. The auto-allow ApprovalManager and crates/maos-kernel-core/src/security/approval.rs were deleted by 1bf300c7 (21-10, I4), so the main.rs:3443 cite is obsolete and the decision-2 precondition holds. Spirit contract capability-denied at wit/spirit.wit:347 and :381.

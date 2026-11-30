@@ -54,6 +54,6 @@ after = [2]
 hitl = true
 risk = "high"
 refine = true
-unknown = "Global migration hold; renew preflight and obtain approval of recreated per-Spirit criteria, ordering, corpora, floors and exits before activation."
+unknown = "Renew preflight and obtain approval of recreated per-Spirit criteria, ordering, corpora, floors and exits before activation."
 plan_checkpoint = true
 done_checkpoint = true

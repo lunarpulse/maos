@@ -38,5 +38,5 @@ Keep the parent epic's lane rules, decision 2 and exclusions. Code cites were me
 
 ## Notes
 - Original size L; kernel-Δ forecast 0; writes its part of the ADR-062 amendment.
-- Unknown: Global migration hold; epic not started. Before refinement completes, the create/refine step must re-measure every cite recorded at HEAD 1a57035e against the current base and may tighten, not add uncited, criteria.
+- Unknown: Epic not started. Before refinement completes, the create/refine step must re-measure every cite recorded at HEAD 1a57035e against the current base and may tighten, not add uncited, criteria.
 - Re-measured 2026-11-30 at main 2398d24849a71d8f32d4c0790fe5c7b7d6011c18 (cites only; not a refinement): single shared bearer, constant-time compare now crates/maos-control/src/lib.rs:1226 (was :1064); loopback refusal now :862 (was :697); RELEASE-HOLDS v2.2 row 2 now RELEASE-HOLDS.md:80 (was :76). Still open. Exit target crates/maos-bin/tests/operator_plane_24.rs absent (exit still red).

@@ -46,4 +46,4 @@ Keep the parent epic’s lane, security, release and frozen-migration boundaries
 ## Notes
 
 - Historical evidence: D-23-6-01/02 and 03–11 confirmed; D-23-6-03 A starts after 23-2, not 23-5. Static JWKS, local key, file sink; later adapters extend matrix and witness. The air-gap feature is compile-shape only, not the security boundary.
-- Unknown: Global migration hold; v1.1.0 tag and formal release closure remain external gates before E23 work resumes; the 23-2 merge does not satisfy those gates.
+- Unknown: V1.1.0 tag and formal release closure remain external gates before E23 work resumes; the 23-2 merge does not satisfy those gates.

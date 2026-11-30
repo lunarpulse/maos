@@ -10,7 +10,7 @@ after = ["epic-25-proof-you-can-run-w10"]
 hitl = false
 risk = "high"
 refine = true
-unknown = "Global migration hold; epic not started. Before refinement completes, the create/refine step must re-measure every cite recorded at HEAD 1a57035e against the current base and may tighten, not add uncited, criteria."
+unknown = "Epic not started. Before refinement completes, the create/refine step must re-measure every cite recorded at HEAD 1a57035e against the current base and may tighten, not add uncited, criteria."
 plan_checkpoint = true
 done_checkpoint = true
 
@@ -42,7 +42,7 @@ after = ["27.2", "epic-25-proof-you-can-run-w10"]
 hitl = false
 risk = "medium"
 refine = true
-unknown = "Global migration hold; epic not started. Before refinement completes, the create/refine step must re-measure every cite recorded at HEAD 1a57035e against the current base and may tighten, not add uncited, criteria."
+unknown = "Epic not started. Before refinement completes, the create/refine step must re-measure every cite recorded at HEAD 1a57035e against the current base and may tighten, not add uncited, criteria."
 plan_checkpoint = true
 done_checkpoint = true
 

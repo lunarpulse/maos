@@ -48,4 +48,4 @@ Keep the parent epic’s lane, security, release and frozen-migration boundaries
 ## Notes
 
 - Historical evidence: GenAI semantic conventions v0.1.0 at d0e74ba6c48b; OTLP/HTTP JSON, traces only; cursor idiom depends on 23-4. Operator-set endpoint does not require 23-0b.
-- Unknown: Global migration hold; 23-4 cursor and floor idiom must land and be usable; dependency order is not evidence of merge.
+- Unknown: 23-4 cursor and floor idiom must land and be usable; dependency order is not evidence of merge.

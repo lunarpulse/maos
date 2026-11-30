@@ -36,5 +36,5 @@ Keep the parent epic's lane rules, decision 2 and exclusions. Code cites were me
 ## Notes
 - Original size M; kernel-Δ forecast 0; writes its part of the ADR-046 amendment.
 - Open D-row: whether the proxy sees response bodies [INFERENCE]; resolve at refinement before acceptance criteria are final.
-- Unknown: Global migration hold; epic not started. Before refinement completes, the create/refine step must re-measure every cite recorded at HEAD 1a57035e against the current base and may tighten, not add uncited, criteria.
+- Unknown: Epic not started. Before refinement completes, the create/refine step must re-measure every cite recorded at HEAD 1a57035e against the current base and may tighten, not add uncited, criteria.
 - Re-measured 2026-11-30 at main 2398d24849a71d8f32d4c0790fe5c7b7d6011c18 (cites only; not a refinement): crates/maos-egress/src/proxy.rs present with no cost-frame emission; the deferred-work entry is _bmad-output/implementation-artifacts/deferred-work.md:1519 on main (was :1518). The D-row on response-body visibility stays open.

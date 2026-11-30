@@ -53,4 +53,4 @@ No claim of outage-free or bounded-outage recovery; ALT-2 and a new operator mut
 ## Notes
 
 - Historical evidence: Paused branch e23-7-peer-rotation-2026-11-25 at 0ecb87ee is not a landing base. ALT-1 only, H=0, manual recovery; ALT-2 out of scope, v1.1.0 excludes 23-7. Revision 2 found unsound; revision 3 records independent engineering re-review but is not approved for implementation. ADR-062 remains intact; ADR-063 is ratified and requires a dated amendment where appropriate.
-- Unknown: Global migration hold; revision 3 section 6 operator decisions and revised acceptance criteria remain required before implementation on a fresh main branch; resolve applicable policy gaps and secure independent design approval, not merely engineering review.
+- Unknown: Revision 3 section 6 operator decisions and revised acceptance criteria remain required before implementation on a fresh main branch; resolve applicable policy gaps and secure independent design approval, not merely engineering review.

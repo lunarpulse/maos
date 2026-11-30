@@ -4,7 +4,7 @@ type: feature
 ticket: 7
 status: in-progress
 blocked_at: "2026-11-29"
-blocked_reason: "Global migration hold; revision 3 section 6 operator decisions and revised acceptance criteria remain required before implementation on a fresh main branch; resolve applicable policy gaps and secure independent design approval, not merely engineering review."
+blocked_reason: "Revision 3 section 6 operator decisions and revised acceptance criteria remain required before implementation on a fresh main branch; resolve applicable policy gaps and secure independent design approval, not merely engineering review."
 risk: high
 ---
 

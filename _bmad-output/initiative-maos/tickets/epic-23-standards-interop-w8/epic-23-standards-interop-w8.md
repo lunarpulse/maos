@@ -36,7 +36,7 @@ Enterprise operators can use the supported standards with explicit security and 
 ## Constraints
 
 - External prerequisite: Epic 22 completion and its retrospective preflight; the source tracker still records epic-22-retrospective as backlog. Do not represent an invented Epic 22 ticket as closure.
-- Release v1.1.0 is Epic 22's release; formal release and post-publication closure and explicit operator go are distinct gates. Its runbook freezes 23-x merges; the global migration hold pauses all implementation. The PR #69 and tag preparation records are not proof of a release. No release dispatch or tag during this migration.
+- Release v1.1.0 is Epic 22's release; formal release and post-publication closure and explicit operator go are distinct gates. Its runbook freezes 23-x merges until the `v1.1.0` tag. The PR #69 and tag preparation records are not proof of a release. Release dispatch and tagging are separate operator approvals.
 - One hermetic exit per epic, no secrets, key, human, wall-clock or network: fixture authorization, MCP and A2A peers. Every external standard is version-pinned and re-read; controls must be wired or labelled. No new xtask exit gate.
 - Adapters stay outside the kernel behind existing ports except the ruled 23-0b connection-binding seam; kernel ceiling 24,000 tokei with alarm 23,000, non-kernel per-crate ceilings removed. A proposed 23-1 design requires a newly measured kernel delta and ADR-069 process; the old zero forecast is not a grant.
 - Size ceiling 41,943,040 bytes was ruled for the release; it does not waive 23-5's independently required pre-development listener-size spike.
@@ -66,5 +66,5 @@ Enterprise operators can use the supported standards with explicit security and 
 ## Notes
 
 - Source conflict: the archived epic's backlog and proposed-decision text is stale where the later tracker and dated rulings differ; preserve the original wording, use the tracker for historical status.
-- Unknown: global migration hold and external Epic 22 / v1.1.0 release closure; no implementation resumes until explicitly released.
+- Unknown: external Epic 22 / v1.1.0 release closure; 23-x merges wait for it, and each story keeps its own recorded blocker.
 - Decision: 23-7 ALT-1, H=0, best effort and manual recovery only; revision 3 engineering re-review is not operator approval of its open decisions or revised acceptance criteria.

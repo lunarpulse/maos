@@ -47,6 +47,6 @@ Closes: NFR-Perf-8, FR73 (Worker metering). Re-owned: RELEASE-HOLDS row 10 → 2
 - proposal — _bmad-output/initiative-maos/archive-v6/planning-artifacts/sprint-change-proposal-2026-11-13.md, §3–§6
 
 ## Notes
-- Unknown: Global migration hold; epic not started. Before refinement completes, the create/refine step must re-measure every cite recorded at HEAD 1a57035e against the current base and may tighten, not add uncited, criteria.
+- Unknown: Epic not started. Before refinement completes, the create/refine step must re-measure every cite recorded at HEAD 1a57035e against the current base and may tighten, not add uncited, criteria.
 - Decision (operator 2026-11-30): 26.2 and 26.4 (RELEASE-HOLDS rows 10 and 20) are pulled forward into the next bundled release and do not wait on E25. Their preflight happens at their own refinement instead of the E25 retrospective (explicit lane-rule-6 exception). 26.1 and 26.3 still wait on E25 through their own `after`.
 - Decision: ticket risk is mapped from the original size (L→high, M→medium, S–M→low); it is a migration assessment, not a source ruling.

@@ -36,5 +36,5 @@ Keep the parent epic's lane rules, decision 2 and exclusions. Code cites were me
 
 ## Notes
 - Original size L; kernel-Δ forecast 0.
-- Unknown: Global migration hold; epic not started. Before refinement completes, the create/refine step must re-measure every cite recorded at HEAD 1a57035e against the current base and may tighten, not add uncited, criteria.
+- Unknown: Epic not started. Before refinement completes, the create/refine step must re-measure every cite recorded at HEAD 1a57035e against the current base and may tighten, not add uncited, criteria.
 - Re-measured 2026-11-30 at main 2398d24849a71d8f32d4c0790fe5c7b7d6011c18 (cites only; not a refinement): the Worker call inside block_in_place is now crates/maos-bin/src/main.rs:5977 (was :5661); SUPPORTED_WORKER_CLIS unchanged at crates/maos-bin/src/worker_cli.rs:943-944; no --parallel flag; crates/maos-journey-test/tests/journey_fleet.rs absent (exit still red).

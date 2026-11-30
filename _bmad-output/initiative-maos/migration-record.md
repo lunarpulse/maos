@@ -28,3 +28,32 @@ The native plan keeps `done`, `in-progress`, or `ready-for-dev`, as recorded. Ba
 - Do not set `core.active_initiative`, invoke Build/Build Auto, edit a legacy tracker, change a product branch, dispatch a workflow, or start paid evaluation as part of this migration. Inspect using the explicit initiative path.
 - Before resuming, respect the blockers in each ticket. In particular: `23.1` and `23.4` are fix-first; `23.3` requires the accepted `23.4` cursor; `23.5` requires the landed MCP/OIDC pieces and prior size measurement; `23.6` requires the release tag; `23.7` requires the outstanding operator wording/repair decision and implementation approval. `28.3` requires trustworthy T2 evidence and eligible independent review; separate approval still governs T4 and T5.
 - Migration verification: archive hashes; original key/status parity; requirement and reference closure; BMad `tickets.py status`, `next`, and exact `find` lookups; zero ready-to-start entries, and no dependency drift or order conflicts. These are migration checks, not new product acceptance results.
+
+## Cutover (operator, 2026-11-30)
+
+The operator chose BMad v7 as the only tracker for E23–E28. This section supersedes the pause contract above; the per-ticket blockers it lists still hold where the ticket still records them.
+
+- Tooling: BMad core-tools and method `7.0.1` (pinned in `skills-lock.json`), `bmad setup` current, retired `bmad-ux` and `bmad-architecture` removed.
+- Store: repo store. The tree is committed in the code repository and changes with code PRs; the absolute shared output folder and `_bmad`/`.agents` links are superseded. `active_initiative = "initiative-maos"` stays a personal setting in `_bmad/custom/config.user.toml`.
+- Hold: the global migration hold is ended; its marker was removed from every live ticket, keeping each ticket's own blocker text. Merges of 23-x still wait for the `v1.1.0` tag.
+- v6 tracker: the E23–E28 rows of `_bmad-output/implementation-artifacts/sprint-status.yaml` are removed and replaced by a pointer comment (it had no E23–E28 action items). E0–E22 rows stay as frozen history; `check-rc-readiness` keeps reading E20 from it.
+- v6 files on `main` at `2398d248`: the epic files for E24–E26 were byte-identical to `archive-v6/` and are removed; the E23, E27 and E28 epic files, the six E27/E28 story files and the pre-cutover tracker differ from the scoped snapshot and are moved (history kept) to `archive-v6/main-2398d248/`, hashed in `archive-v6/SHA256SUMS.main-2398d248`. Evidence folders (`<story>-evidence/`) stay at their paths. `planning-artifacts/epics/index.md` links to the tree.
+- Gates: `cargo xtask check-ticket-tree` validates the tree's structure in CI; `scripts/repin.py --story` resolves v7 refs (`23.1`) and `v6_key`s.
+
+### Status reconciliation
+
+Three records disagreed. The code repository's tracker copy was deliberately stale (the live v6 tracker was the docs worktree, whose snapshot is `archive-v6/implementation-artifacts/sprint-status.yaml`); no branch updated E23–E28 rows. The tree follows the snapshot plus the operator's 2026-11-30 rulings; merged work was checked against `origin/main`.
+
+| Ticket | Snapshot (live v6) | Code-repo copy | v7 status | Evidence |
+|---|---|---|---|---|
+| 23.0, 23.0b, 23.2, 23.8 | done | absent/review/backlog/backlog | done | merged on `main` (23-0b PR #64, 23-2 PR #68, 23-8 PR #63) |
+| 27.1, 27.2, 28.2 | done | review | done | merged on `main` (S1/S2 in `b990bdc1`, 27-1 closure `f58e1b4e`, 28-2 `70dba5c9`) |
+| 23.1 | in-progress | backlog | draft | v7 plan 2026-11-30 (hardening; 23.9 split out), branch `e23-1-mcp-oauth-2026-11-26`, awaits plan checkpoint |
+| 23.4 | in-progress | backlog | draft | v7 plan 2026-11-30, branch `e23-4-siem-sink-2026-11-25`, awaits plan checkpoint |
+| 28.1 | in-progress | review | draft | v7 plan 2026-11-30 (review corrections), branch `e28-1-review-fixes-2026-11-30` |
+| 28.3 | in-progress | ready-for-dev | draft | v7 plan 2026-11-30, branch `e28-3-integrate-2026-11-25` |
+| 23.3 | ready-for-dev | backlog | ready-for-dev, blocked | needs the landed 23.4 cursor |
+| 23.7 | in-progress | backlog | in-progress, blocked | needs operator decisions on revision 3 |
+| 23.5, 23.6, 23.9, 24.x, 25.x, 26.x, 28.4 | backlog | backlog | backlog | not started |
+
+`draft` is v7's state for a written plan that the operator has not approved at the plan checkpoint; the work already on those branches continues under the approved plan.

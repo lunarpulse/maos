@@ -35,5 +35,5 @@ Keep the parent epic's lane rules, decision 2 and exclusions. Code cites were me
 
 ## Notes
 - Original size S–M; kernel-Δ forecast 0.
-- Unknown: Global migration hold; epic not started. Before refinement completes, the create/refine step must re-measure every cite recorded at HEAD 1a57035e against the current base and may tighten, not add uncited, criteria.
+- Unknown: Epic not started. Before refinement completes, the create/refine step must re-measure every cite recorded at HEAD 1a57035e against the current base and may tighten, not add uncited, criteria.
 - Re-measured 2026-11-30 at main 2398d24849a71d8f32d4c0790fe5c7b7d6011c18 (cites only; not a refinement): the compliance table moved to STABILITY.md:88-90 (was :79-83), still SOC 2, ISO 27001 and FedRAMP only. docs/compliance/ exists with cna-registration.md and eccn-classification.md; control-map.md absent; no EU AI Act, ISO/IEC 42001, NIST AI RMF or AIUC-1 rows. Still open.

@@ -101,7 +101,7 @@ after = [0, 8, 4]
 hitl = false
 risk = "medium"
 refine = true
-unknown = "Global migration hold; 23-4 cursor and floor idiom must land and be usable; dependency order is not evidence of merge."
+unknown = "23-4 cursor and floor idiom must land and be usable; dependency order is not evidence of merge."
 plan_checkpoint = true
 done_checkpoint = true
 
@@ -118,7 +118,7 @@ after = [1, 2]
 hitl = false
 risk = "high"
 refine = true
-unknown = "Global migration hold; 23-1 must merge and D-23-5-09 A size spike must independently measure the listener before development; stop above 41,943,040 bytes. The size ruling does not waive the spike."
+unknown = "23-1 must merge and D-23-5-09 A size spike must independently measure the listener before development; stop above 41,943,040 bytes. The size ruling does not waive the spike."
 plan_checkpoint = true
 done_checkpoint = true
 
@@ -135,7 +135,7 @@ after = [2]
 hitl = false
 risk = "high"
 refine = true
-unknown = "Global migration hold; v1.1.0 tag and formal release closure remain external gates before E23 work resumes; the 23-2 merge does not satisfy those gates."
+unknown = "V1.1.0 tag and formal release closure remain external gates before E23 work resumes; the 23-2 merge does not satisfy those gates."
 plan_checkpoint = true
 done_checkpoint = true
 
@@ -152,7 +152,7 @@ after = [0]
 hitl = false
 risk = "high"
 refine = true
-unknown = "Global migration hold; revision 3 section 6 operator decisions and revised acceptance criteria remain required before implementation on a fresh main branch; resolve applicable policy gaps and secure independent design approval, not merely engineering review."
+unknown = "Revision 3 section 6 operator decisions and revised acceptance criteria remain required before implementation on a fresh main branch; resolve applicable policy gaps and secure independent design approval, not merely engineering review."
 plan_checkpoint = true
 done_checkpoint = true
 

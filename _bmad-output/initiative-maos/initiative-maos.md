@@ -41,7 +41,7 @@ R6 (2026-11-15 Spirit-quality rulings 1–5; E28): Maintain deterministic, versi
 - The Enterprise-Fit release lane is E23 → E24 → E25 → E26, with the preceding retrospective used to preflight each epic. E27 and E28 do not wait on that lane unless an explicit story dependency says otherwise.
 - Keep the Enterprise-Fit kernel, adapter, version-pin and hermetic-exit rules from the November 13 ruling; do not treat migration as a grant, waiver, new gate, or release approval.
 - Use `docs/testing/proof-contract.md` and existing MAOS governance: re-derived acceptance evidence, independent review, and required landed/hosted proof or a named operator exception before closure. The board's entry-level `after` allows a prerequisite in review; it is not a substitute for a stricter acceptance, landing, or tag gate.
-- Migration itself started no implementation. Operator ruling 2026-11-30: the hold is lifted for local work on 23.1, 23.4, 28.1 and 28.3 only. Merges stay after the `v1.1.0` tag; release actions, hosted dispatch and paid evaluation remain separate approvals. Every other ticket keeps its recorded blocker.
+- Migration itself started no implementation. Cutover 2026-11-30: the migration hold is ended and this tree is the only tracker for E23–E28. Work starts only on tickets whose own recorded blockers are clear (the operator ruling of 2026-11-30 cleared 23.1, 23.4, 28.1 and 28.3 for local work). Merges stay after the `v1.1.0` tag; release actions, hosted dispatch and paid evaluation remain separate approvals.
 
 ## Done when
 
@@ -54,7 +54,7 @@ R6 (2026-11-15 Spirit-quality rulings 1–5; E28): Maintain deterministic, versi
 
 - E21–E22 are external dependencies, not imported work: E21 invariant predicates for E25, E22 Host/task substrate and the applicable preflight/release gates for E23. `21-8` remains absorbed by the E23 exit, not a new ticket.
 - `v1.1.0` readiness is not inferred from this tree or E22 story completion. The release runbook, approval and CI chain are separate.
-- Previously closed epics, ops, parking-lot and unfiled work are not bulk-converted. Preserve existing legacy paths for the release and CI tooling that still reads them.
+- Previously closed epics, ops, parking-lot and unfiled work are not bulk-converted. E0–E22 history stays at its legacy paths; the frozen `_bmad-output/implementation-artifacts/sprint-status.yaml` keeps their rows, and `check-rc-readiness` reads its E20 keys.
 
 ## References
 
@@ -73,4 +73,5 @@ R6 (2026-11-15 Spirit-quality rulings 1–5; E28): Maintain deterministic, versi
 - Decision (operator 2026-11-30): releases are less frequent; a release bundles the stories that have landed instead of one minor release per Enterprise-Fit epic. The RELEASE-HOLDS safety items 26.2 (delegation crash window) and 26.4 (Worker workspace size cap) are pulled forward into the next bundled release and do not wait on E24/E25.
 - Decision (operator 2026-11-30): 23.1 is split — OAuth hardening stays 23.1; the Butler execution redesign v2 and production AC6g proof are 23.9. 23.1's legacy initialize 403 rule: typed insufficient-scope only from the same response's explicit challenge. 28.1 AC3: no seed-model exemption.
 - Decision (operator 2026-11-30): E24–E26 code cites recorded at `1a57035e` are re-measured against current `main` before each epic's retrospective refinement; results are appended to each leaf's Notes.
-- Decision (operator 2026-11-30): local development runs through BMad v7 `bmad-build` with this initiative active (`_bmad/custom/config.user.toml`, absolute output folder), shared with code worktrees by `_bmad`/`.agents` links. Plans halt at the plan checkpoint for operator approval.
+- Decision (operator 2026-11-30): local development runs through BMad v7 `bmad-build` with this initiative active (`active_initiative` in `_bmad/custom/config.user.toml`). Plans halt at the plan checkpoint for operator approval.
+- Decision (operator 2026-11-30, cutover): this tree is committed in the code repository (repo store, default output folder) and travels with code PRs; it supersedes the absolute shared output folder. The E23–E28 rows and action items are removed from the v6 tracker, and the E23–E28 v6 epic and story files on `main` are moved under `archive-v6/main-2398d248/` (or removed when byte-identical to the archive). `cargo xtask check-ticket-tree` validates the tree in CI. See `migration-record.md` § Cutover.

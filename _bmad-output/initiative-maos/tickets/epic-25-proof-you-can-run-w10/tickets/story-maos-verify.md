@@ -38,5 +38,5 @@ Keep the parent epic's lane rules, decision 2 and exclusions. Code cites were me
 ## Notes
 - Original size L; kernel-Δ forecast 0.
 - External: 21-10 predicates must exist as callable functions; verify before refinement.
-- Unknown: Global migration hold; epic not started. Before refinement completes, the create/refine step must re-measure every cite recorded at HEAD 1a57035e against the current base and may tighten, not add uncited, criteria.
+- Unknown: Epic not started. Before refinement completes, the create/refine step must re-measure every cite recorded at HEAD 1a57035e against the current base and may tighten, not add uncited, criteria.
 - Re-measured 2026-11-30 at main 2398d24849a71d8f32d4c0790fe5c7b7d6011c18 (cites only; not a refinement): no top-level verify verb (crates/maos-bin/src/verbs.rs:92-140 unchanged in substance); `maos backup verify` now crates/maos-bin/src/main.rs:1609 (was :1607); crates/maos-eval/fixtures/t3-escape-corpus-v1 present (five escape sets plus methodology-attestation.json). 21-10 predicates landed in 1bf300c7 (I1–I14); whether they are callable as functions is unverified [INFERENCE] and is a refinement check.
