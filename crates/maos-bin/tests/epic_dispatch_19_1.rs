@@ -97,6 +97,7 @@ fn run_maos(home: &DataHome, args: &[&str], env: &[(&str, &str)]) -> Output {
     for (key, value) in env {
         command.env(key, value);
     }
+    t3_substrate::configure_workspace(&mut command, &home.0);
     command
         .current_dir(workspace_root())
         .output()

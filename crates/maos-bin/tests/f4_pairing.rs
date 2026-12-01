@@ -259,6 +259,7 @@ fn fingerprint_toml(fingerprint: &str) -> String {
 fn write_daemon_config(
     fixture: &Fixture,
     host: &str,
+    local_host: &str,
     cert: &Path,
     private_key: &Path,
     peer_id: &str,
@@ -280,7 +281,7 @@ fn write_daemon_config(
     let peer_fingerprint = fingerprint_toml(peer_fingerprint);
     let config = format!(
         "manifest_path = '{manifest}'\nauthority_keys = ['{authority}']\n\
-         local_host = '{host}'\ncontrol_spirit = 'orchestrator'\n{worker_manifest}\n\
+         local_host = '{local_host}'\ncontrol_spirit = 'orchestrator'\n{worker_manifest}\n\
          [[peers]]\npeer_id = '{peer_id}'\nendpoint = '{peer_endpoint}'\n\
          cert_fingerprint = {peer_fingerprint}\nsend_allowlist = ['{intent}']\n\
          accept_allowlist = ['{intent}']\n\n[tcp]\nlisten_addr = '{listen_addr}'\n\
@@ -318,6 +319,7 @@ fn host_a_config_pinning(fixture: &Fixture, port_b: u16, nonce_b: u64) -> PathBu
     write_daemon_config(
         fixture,
         "host-a",
+        delegation::FROM_HOST,
         &fixture.a_cert,
         &fixture.a_key,
         delegation::TO_HOST,
@@ -333,6 +335,7 @@ fn host_b_config(fixture: &Fixture, pinned_nonce_for_a: u64, listen_addr: &str) 
     write_daemon_config(
         fixture,
         "host-b",
+        delegation::TO_HOST,
         &fixture.b_cert,
         &fixture.b_key,
         delegation::FROM_HOST,
@@ -375,6 +378,7 @@ fn daemon_command_random_nonce(config: &Path, audit_db: &Path) -> Command {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     add_t3_environment(&mut command);
+    t3_substrate::configure_workspace(&mut command, &home);
     command
 }
 

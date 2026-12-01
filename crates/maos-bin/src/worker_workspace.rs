@@ -10,20 +10,30 @@
 //! the Worker wrote are subuid-owned: remove a retained workspace with
 //! `podman unshare rm -rf <dir>`.
 //!
-//! Operator ruling r19_3_disk: a workspace has NO size quota (a RELEASE-HOLDS
-//! row). The root is configurable so it can live off the filesystem holding
-//! the MAOS home's audit store, and [`warn_if_low_space`] runs after each
-//! Worker run.
+//! Story 26.4 (D-26.4-01 A, supersedes ruling r19_3_disk for T3): production
+//! workspaces are created by [`create`] only inside host-provisioned XFS
+//! project-quota slots (`<root>/slots/<slot>/<container_name>/`), under an
+//! explicit positive `MAOS_WORKER_WORKSPACE_LIMIT_BYTES`; there is no uncapped
+//! fallback. See the private `quota` module for the layout and the verified
+//! prerequisites.
 
 use std::path::{Path, PathBuf};
+
+#[cfg(target_os = "linux")]
+mod quota;
+#[cfg(target_os = "linux")]
+pub use quota::{HEADROOM_RESERVE_BYTES, INVENTORY_HEADER, WORKSPACE_LIMIT_ENV};
+
+/// Story 26.4 — the operator-owned read-only quota inventory, directly under
+/// the workspaces root.
+pub const INVENTORY_FILE: &str = "quota-inventory";
+/// Story 26.4 — the directory of quota slot directories, directly under the
+/// workspaces root.
+pub const SLOTS_DIR: &str = "slots";
 
 /// Story 19-3 (ruling r19_3_disk) — an absolute path used verbatim as the
 /// workspaces root. Unset or empty: `<MAOS home>/workspaces`.
 pub const WORKSPACES_ROOT_ENV: &str = "MAOS_WORKER_WORKSPACES_ROOT";
-
-/// Below this many bytes free on the workspaces filesystem after a Worker run,
-/// [`warn_if_low_space`] warns on stderr (1 GiB). It never refuses.
-pub const LOW_SPACE_WARN_BYTES: u64 = 1 << 30;
 
 /// The configured workspaces root, from the environment, WITHOUT creating or
 /// checking it: [`WORKSPACES_ROOT_ENV`], else `<MAOS home>/workspaces`.
@@ -89,15 +99,226 @@ pub fn ensure_workspaces_root(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Create the fresh workspace of ONE Worker run under the configured root.
-pub fn create(container_name: &str) -> Result<PathBuf, String> {
-    create_in(&resolve_workspaces_root()?, container_name)
+/// Story 26.4 — the production workspace under the configured root: a fresh
+/// child of a free, verified quota slot whose hard limit equals
+/// `MAOS_WORKER_WORKSPACE_LIMIT_BYTES`. Refuses (naming the prerequisite,
+/// leaving no new directory) when the limit, backend, slot or headroom is not
+/// as provisioned.
+#[cfg(target_os = "linux")]
+pub fn create(container_name: &str) -> Result<(PathBuf, SlotLock), String> {
+    let root = resolve_workspaces_root()?;
+    // The literal (not `WORKSPACE_LIMIT_ENV`) so `check-env-contract` sees it.
+    let configured = std::env::var_os("MAOS_WORKER_WORKSPACE_LIMIT_BYTES");
+    let limit = quota::parse_limit(configured.as_deref())?;
+    create_capped_in(&root, container_name, limit)
 }
 
-/// Create the fresh workspace of ONE Worker run, named by its container name,
-/// under `root` (made ready by [`ensure_workspaces_root`]). An existing
-/// directory is refused, never reused: a workspace is diffed against an empty
-/// start.
+/// [`create`] over an explicit root and limit.
+#[cfg(target_os = "linux")]
+pub fn create_capped_in(
+    root: &Path,
+    container_name: &str,
+    limit: u64,
+) -> Result<(PathBuf, SlotLock), String> {
+    check_container_name(container_name)?;
+    quota::create_capped_in(root, container_name, limit)
+}
+
+/// The exclusive lock of a quota slot, held while a Worker runs in it. Dropping
+/// it releases the lock; the child directory is the durable occupancy.
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+pub struct SlotLock(std::os::fd::OwnedFd);
+
+/// Non-Linux hosts have no project-quota backend: no slot is ever lockable.
+#[cfg(not(target_os = "linux"))]
+#[derive(Debug)]
+pub struct SlotLock(());
+
+/// Try the nonblocking exclusive `flock` of a slot directory (opened
+/// `NOFOLLOW`, required on device `root_dev`). `Ok(None)`: held elsewhere.
+#[cfg(target_os = "linux")]
+pub fn lock_slot(slot: &Path, root_dev: u64) -> std::io::Result<Option<SlotLock>> {
+    use rustix::fs::{FlockOperation, Mode, OFlags};
+    let fd = rustix::fs::open(
+        slot,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    match rustix::fs::flock(&fd, FlockOperation::NonBlockingLockExclusive) {
+        Ok(()) => {}
+        Err(rustix::io::Errno::WOULDBLOCK) => return Ok(None),
+        Err(errno) => return Err(errno.into()),
+    }
+    let stat = rustix::fs::fstat(&fd)?;
+    if u64::from(stat.st_dev) != root_dev {
+        return Err(std::io::Error::other(
+            "slot is on a different device than the workspaces root",
+        ));
+    }
+    Ok(Some(SlotLock(fd)))
+}
+
+/// Unsupported hosts report an error, so callers treat the slot as unavailable.
+#[cfg(not(target_os = "linux"))]
+pub fn lock_slot(_slot: &Path, _root_dev: u64) -> std::io::Result<Option<SlotLock>> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "the XFS project-quota backend needs Linux",
+    ))
+}
+
+/// Non-Linux hosts have no project-quota backend: refused, never uncapped.
+#[cfg(not(target_os = "linux"))]
+pub fn create(_container_name: &str) -> Result<(PathBuf, SlotLock), String> {
+    Err("Worker workspace: the XFS project-quota backend needs Linux".to_owned())
+}
+
+fn check_container_name(container_name: &str) -> Result<(), String> {
+    if container_name.is_empty()
+        || container_name.starts_with('.')
+        || container_name.contains(['/', '\0'])
+    {
+        return Err(format!(
+            "Worker workspace: invalid container name {container_name:?}"
+        ));
+    }
+    Ok(())
+}
+
+/// `maos-<spirit>-<nonce>`: the container name of a Worker run.
+pub(crate) fn is_retained_workspace_name(name: &std::ffi::OsStr) -> bool {
+    let Some(name) = name.to_str() else {
+        return false;
+    };
+    name.strip_prefix("maos-")
+        .and_then(|rest| rest.rsplit_once('-'))
+        .is_some_and(|(spirit, nonce)| {
+            !spirit.is_empty()
+                && !nonce.is_empty()
+                && nonce.bytes().all(|byte| byte.is_ascii_digit())
+        })
+}
+
+/// Read only the names in the administrator's quota inventory. Untrusted or
+/// malformed layouts confer no purge authority.
+pub(crate) fn provisioned_quota_slots(root: &Path) -> std::io::Result<Vec<String>> {
+    #[cfg(target_os = "linux")]
+    {
+        quota::read_inventory(root)
+            .map(|slots| slots.into_iter().map(|slot| slot.name).collect())
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = root;
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "XFS project quota inventory requires Linux",
+        ))
+    }
+}
+
+/// The retained workspace directories under `root`, symlinks never followed:
+/// canonical `maos-<spirit>-<nonce>` directories directly under it (the
+/// pre-26.4 flat layout) and, only when the root holds a real regular
+/// `quota-inventory` and a real `slots/` directory, the same under each real
+/// `slots/<slot>/`. A missing root is empty; a root that is a symlink or not a
+/// directory, or any other read error, is returned as an error.
+pub fn retained_workspace_paths(root: &Path) -> std::io::Result<Vec<PathBuf>> {
+    retained_workspace_paths_inner(root, false)
+}
+
+/// [`retained_workspace_paths`] for read-only accounting that attests absence:
+/// additionally, any entry under `slots/` that the quota inventory does not
+/// list (a real unknown slot, or a mis-shaped one that might hide a workspace)
+/// is `InvalidData` with the stable diagnostic `unlisted quota slot`, rather
+/// than being silently dropped. Purge keeps the lenient variant.
+pub fn retained_workspace_paths_complete(root: &Path) -> std::io::Result<Vec<PathBuf>> {
+    retained_workspace_paths_inner(root, true)
+}
+
+fn retained_workspace_paths_inner(root: &Path, complete: bool) -> std::io::Result<Vec<PathBuf>> {
+    fn entries(dir: &Path) -> std::io::Result<Vec<(PathBuf, std::fs::Metadata)>> {
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir(dir)? {
+            let path = entry?.path();
+            let metadata = std::fs::symlink_metadata(&path)?;
+            found.push((path, metadata));
+        }
+        Ok(found)
+    }
+    fn workspaces_in(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+        for (path, metadata) in entries(dir)? {
+            if metadata.is_dir() && path.file_name().is_some_and(is_retained_workspace_name) {
+                out.push(path);
+            }
+        }
+        Ok(())
+    }
+    match std::fs::symlink_metadata(root) {
+        Ok(metadata) if metadata.is_dir() => {}
+        Ok(_) => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("{} is not a real directory", root.display()),
+            ))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    }
+    let mut retained = Vec::new();
+    workspaces_in(root, &mut retained)?;
+    let slots = root.join(SLOTS_DIR);
+    match std::fs::symlink_metadata(&slots) {
+        Ok(metadata) if metadata.is_dir() => {
+            let listed = provisioned_quota_slots(root)?;
+            if complete {
+                for (path, _) in entries(&slots)? {
+                    let known = path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| listed.iter().any(|slot| slot == name));
+                    if !known {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            format!("unlisted quota slot {}", path.display()),
+                        ));
+                    }
+                }
+            }
+            for name in listed {
+                let slot = slots.join(name);
+                if !std::fs::symlink_metadata(&slot)?.is_dir() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        format!("quota slot {} is not a real directory", slot.display()),
+                    ));
+                }
+                workspaces_in(&slot, &mut retained)?;
+            }
+        }
+        Ok(_) => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "quota slots are not a real directory",
+            ))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if std::fs::symlink_metadata(root.join(INVENTORY_FILE)).is_ok() {
+                return Err(error);
+            }
+        }
+        Err(error) => return Err(error),
+    }
+    retained.sort();
+    Ok(retained)
+}
+
+/// UNCAPPED fixture primitive (no quota): the red reference of the 26.4
+/// witness and the hermetic walk tests. Production never calls it —
+/// [`create`] is the only spawn-path entry. A fresh workspace named by its
+/// container name under `root`; an existing directory is refused.
 pub fn create_in(root: &Path, container_name: &str) -> Result<PathBuf, String> {
     if container_name.is_empty()
         || container_name.starts_with('.')
@@ -137,40 +358,11 @@ pub fn remove_unused(dir: &Path) {
     }
 }
 
-/// Ruling r19_3_disk — after a Worker run, warn on stderr when the filesystem
-/// holding `workspace` has less than [`LOW_SPACE_WARN_BYTES`] available to
-/// this user, or when its free space cannot be read. Never refuses.
-pub fn warn_if_low_space(workspace: &Path) {
-    match available_bytes(workspace) {
-        Ok(free) if free < LOW_SPACE_WARN_BYTES => eprintln!(
-            "maos run: WARNING: Worker workspaces filesystem at {} has {free} bytes free \
-             (below {LOW_SPACE_WARN_BYTES}); retained workspaces have no quota \
-             (RELEASE-HOLDS) - remove old ones with `podman unshare rm -rf <dir>` or set \
-             {WORKSPACES_ROOT_ENV} to a filesystem other than the MAOS home's audit store",
-            workspace.display()
-        ),
-        Ok(_) => {}
-        Err(error) => eprintln!(
-            "maos run: WARNING: cannot check free space on Worker workspaces filesystem at \
-             {}: {error}",
-            workspace.display()
-        ),
-    }
-}
-
 /// Bytes available to this user on the filesystem holding `path`.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn available_bytes(path: &Path) -> std::io::Result<u64> {
     let stat = rustix::fs::statvfs(path)?;
     Ok(stat.f_bavail.saturating_mul(stat.f_frsize))
-}
-
-#[cfg(not(unix))]
-fn available_bytes(_path: &Path) -> std::io::Result<u64> {
-    Err(std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        "the free-space check needs a unix host",
-    ))
 }
 
 /// D-19-3-03 A — the walk's entry cap. Over it the walk is REFUSED, never

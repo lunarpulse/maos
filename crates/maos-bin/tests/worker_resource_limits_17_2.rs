@@ -71,6 +71,7 @@ impl Root {
             .env("MAOS_OLLAMA_URL", "skip")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        t3_substrate::configure_workspace(&mut command, &runtime_home);
         for key in [
             "MAOS_T3_RUNTIME",
             "MAOS_T3_IMAGE_LOCK_PATH",
@@ -684,6 +685,7 @@ fn fd_request_above_inherited_hard_limit_refuses_before_worker_payload() {
         .env("PATH", paths)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    t3_substrate::configure_workspace(&mut command, &root.dir.join("home"));
     for key in [
         "MAOS_T3_RUNTIME",
         "MAOS_T3_IMAGE_LOCK_PATH",

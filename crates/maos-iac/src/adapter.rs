@@ -41,9 +41,9 @@ pub use metrics::IacRtMetrics;
 pub use redaction::{CorpusBackedRedactionPolicy, RedactionPolicy};
 use transparency_log::capability_token_column;
 pub use transparency_log::{
-    consent_order_key, reconcile_correlated_frames, AuditError, FrameFilter, FrameKind,
-    FrameRecipient, FrameRowWrite, ParticipantAccess, ParticipantScope, RecipientResolver,
-    TeamTransparencyLogEntry, TransparencyLogAdapter, TransparencyLogEntry,
+    consent_order_key, reconcile_correlated_frames, AuditError, DelegationRecoveryRow, FrameFilter,
+    FrameKind, FrameRecipient, FrameRowWrite, ParticipantAccess, ParticipantScope,
+    RecipientResolver, TeamTransparencyLogEntry, TransparencyLogAdapter, TransparencyLogEntry,
 };
 
 /// FR13 (KQ2) — the pids whose own sends are refused. Shared by reference with
@@ -63,6 +63,216 @@ pub type SenderFence = std::sync::Arc<dashmap::DashSet<u32>>;
 struct PromotionRegistration {
     owner: u32,
     set: AllowedPromotionSet,
+}
+/// What one journal row means in the J1 delegation orphan protocol (26.2).
+/// Encoded into the row's `correlation_id` by host-only adapter methods; no
+/// ordinary caller can supply it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DelegationRowRole {
+    /// Host A: the emitted `TaskAssign` (outbound binding).
+    Outgoing,
+    /// Host B: the accepted `TaskAssign` (ingress binding).
+    Ingress,
+    /// Host B: the durable obligation to notify the originator.
+    OrphanOwed,
+    /// Host B: the obligation settled against a persisted origin receipt.
+    OrphanSettled,
+    /// Host A: the durable, deduplicated record of a received notice.
+    OrphanRecorded,
+    /// Worker (host B): the genuine `TaskComplete` outcome sent to the originator.
+    WorkerOutcome,
+}
+
+impl DelegationRowRole {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Outgoing => "outgoing",
+            Self::Ingress => "ingress",
+            Self::OrphanOwed => "owed",
+            Self::OrphanSettled => "settled",
+            Self::OrphanRecorded => "recorded",
+            Self::WorkerOutcome => "outcome",
+        }
+    }
+
+    fn from_label(label: &str) -> Option<Self> {
+        Some(match label {
+            "outgoing" => Self::Outgoing,
+            "ingress" => Self::Ingress,
+            "owed" => Self::OrphanOwed,
+            "settled" => Self::OrphanSettled,
+            "recorded" => Self::OrphanRecorded,
+            "outcome" => Self::WorkerOutcome,
+            _ => return None,
+        })
+    }
+}
+
+/// The authenticated routing of one delegation: originator and addressed
+/// destination (host, Spirit, role), exactly as carried by the `TaskAssign`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DelegationRoute {
+    pub origin_host: String,
+    pub origin_spirit: String,
+    pub origin_role: Option<maos_spirit_abi::identity::SpiritRole>,
+    pub dest_host: String,
+    pub dest_spirit: String,
+    pub dest_role: Option<maos_spirit_abi::identity::SpiritRole>,
+}
+
+const DELEGATION_CORRELATION_PREFIX: &str = "maos-delegation:v1:";
+
+/// Correlation stamped on the audit row of a refused J1 ingress. Deliberately outside the
+/// `maos-delegation:` namespace: it records the refusal, never a recoverable claim.
+const REFUSED_INGRESS_CORRELATION: &str = "maos-ingress-refused:v1";
+
+fn role_code(role: Option<maos_spirit_abi::identity::SpiritRole>) -> &'static str {
+    use maos_spirit_abi::identity::SpiritRole;
+    match role {
+        None => "-",
+        Some(SpiritRole::Director) => "D",
+        Some(SpiritRole::Observer) => "B",
+        Some(SpiritRole::Worker) => "W",
+        Some(SpiritRole::Orchestrator) => "O",
+    }
+}
+
+fn role_from_code(code: &str) -> Option<Option<maos_spirit_abi::identity::SpiritRole>> {
+    use maos_spirit_abi::identity::SpiritRole;
+    Some(match code {
+        "-" => None,
+        "D" => Some(SpiritRole::Director),
+        "B" => Some(SpiritRole::Observer),
+        "W" => Some(SpiritRole::Worker),
+        "O" => Some(SpiritRole::Orchestrator),
+        _ => return None,
+    })
+}
+
+fn hex_encode(text: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(text.len() * 2);
+    for byte in text.bytes() {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+fn hex_decode(text: &str) -> Option<String> {
+    if text.len() % 2 != 0 || !text.is_ascii() {
+        return None;
+    }
+    let bytes = (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok())
+        .collect::<Option<Vec<u8>>>()?;
+    String::from_utf8(bytes).ok()
+}
+
+impl DelegationRoute {
+    /// Derive the route of a cross-host `TaskAssign` frame: exactly one
+    /// recipient, and both the sender and the recipient carry a host.
+    pub fn from_task_assign(
+        frame: &maos_domain::frame::IacFrame,
+    ) -> Result<Self, maos_domain::iac_bus_types::IacBusError> {
+        let refuse = |why: &str| {
+            maos_domain::iac_bus_types::IacBusError::SerializationFailed(format!(
+                "delegation route: {why}"
+            ))
+        };
+        if frame.kind != maos_spirit_abi::identity::FrameKind::TaskAssign
+            || !matches!(
+                frame.payload,
+                maos_domain::frame::FramePayload::TaskAssign(_)
+            )
+        {
+            return Err(refuse("not a TaskAssign"));
+        }
+        let [dest] = frame.to.as_slice() else {
+            return Err(refuse("exactly one recipient is required"));
+        };
+        let origin_host = frame
+            .from
+            .host_id
+            .as_ref()
+            .ok_or_else(|| refuse("the sender carries no host"))?;
+        let dest_host = dest
+            .host_id
+            .as_ref()
+            .ok_or_else(|| refuse("the recipient carries no host"))?;
+        Ok(Self {
+            origin_host: origin_host.as_str().to_string(),
+            origin_spirit: frame.from.spirit_id.as_str().to_string(),
+            origin_role: frame.from.role,
+            dest_host: dest_host.as_str().to_string(),
+            dest_spirit: dest.spirit_id.as_str().to_string(),
+            dest_role: dest.role,
+        })
+    }
+
+    fn encode(&self, role: DelegationRowRole) -> String {
+        format!(
+            "{DELEGATION_CORRELATION_PREFIX}{}:{}:{}:{}:{}:{}:{}",
+            role.label(),
+            hex_encode(&self.origin_host),
+            hex_encode(&self.origin_spirit),
+            role_code(self.origin_role),
+            hex_encode(&self.dest_host),
+            hex_encode(&self.dest_spirit),
+            role_code(self.dest_role),
+        )
+    }
+
+    /// Parse a journaled `correlation_id` back to its role and route. `None` for
+    /// anything that is not exactly a delegation binding.
+    pub fn parse(correlation_id: &str) -> Option<(DelegationRowRole, Self)> {
+        let [role, oh, os, or, dh, ds, dr] = delegation_correlation_parts(correlation_id)?;
+        Some((
+            DelegationRowRole::from_label(role)?,
+            Self {
+                origin_host: hex_decode(oh)?,
+                origin_spirit: hex_decode(os)?,
+                origin_role: role_from_code(or)?,
+                dest_host: hex_decode(dh)?,
+                dest_spirit: hex_decode(ds)?,
+                dest_role: role_from_code(dr)?,
+            },
+        ))
+    }
+}
+
+fn delegation_correlation_parts(correlation_id: &str) -> Option<[&str; 7]> {
+    let mut parts = correlation_id
+        .strip_prefix(DELEGATION_CORRELATION_PREFIX)?
+        .split(':');
+    let out = [
+        parts.next()?,
+        parts.next()?,
+        parts.next()?,
+        parts.next()?,
+        parts.next()?,
+        parts.next()?,
+        parts.next()?,
+    ];
+    parts.next().is_none().then_some(out)
+}
+
+/// Recognize the host-only correlation namespace without decoding route strings
+/// again on the write side. Reads validate and decode the route in `parse`.
+fn delegation_association(correlation_id: &str) -> Option<DelegationRowRole> {
+    let [role, oh, os, or, dh, ds, dr] = delegation_correlation_parts(correlation_id)?;
+    let is_hex = |text: &str| {
+        text.len() % 2 == 0
+            && text
+                .bytes()
+                .all(|ch| ch.is_ascii_digit() || (b'a'..=b'f').contains(&ch))
+    };
+    if ![oh, os, dh, ds].into_iter().all(is_hex) {
+        return None;
+    }
+    role_from_code(or)?;
+    role_from_code(dr)?;
+    DelegationRowRole::from_label(role)
 }
 
 #[derive(Clone)]
@@ -505,7 +715,7 @@ impl IacBusAdapter {
         >,
         maos_domain::iac_bus_types::IacBusError,
     > {
-        self.deliver_typed_inner(frame, spirit_pid, capability_token, None)
+        self.deliver_typed_inner(frame, spirit_pid, capability_token, None, None)
             .await
     }
 
@@ -540,7 +750,7 @@ impl IacBusAdapter {
         route
             .validate(&frame, spirit_pid, Some(capability_token), correlation)
             .map_err(mailbox::ShellReplyError::Refused)?;
-        self.deliver_typed_inner(frame, spirit_pid, Some(capability_token), Some(route))
+        self.deliver_typed_inner(frame, spirit_pid, Some(capability_token), Some(route), None)
             .await
             .map_err(mailbox::ShellReplyError::Bus)
     }
@@ -551,6 +761,7 @@ impl IacBusAdapter {
         spirit_pid: u32,
         capability_token: Option<maos_domain::invariants::i1::TokenId>,
         shell_reply: Option<&mailbox::ShellReplyRoute>,
+        delegation: Option<(DelegationRoute, DelegationRowRole)>,
     ) -> Result<
         maos_domain::invariants::i2::LogBeforeDeliver<
             crate::adapter::transparency_log::FrameRowWrite,
@@ -841,6 +1052,20 @@ impl IacBusAdapter {
             .is_some()
             .then(|| shell_reply.map(mailbox::ShellReplyRoute::journal_correlation))
             .flatten();
+        let ingress_refused = matches!(&delegation, Some((_, DelegationRowRole::Ingress)))
+            && !frame
+                .to
+                .first()
+                .is_some_and(|addr| frame.to.len() == 1 && prepared.accepts_sole_destination(addr));
+        // Only an ACCEPTED sole destination becomes a recoverable Ingress claim; a refused
+        // one keeps its audit row and rupture, marked with a neutral non-recovery
+        // correlation that no delegation scanner can mistake for a binding.
+        let delegation_correlation = if ingress_refused {
+            Some(REFUSED_INGRESS_CORRELATION.to_string())
+        } else {
+            delegation.map(|(route, role)| route.encode(role))
+        };
+        let reply_correlation = reply_correlation.or(delegation_correlation);
         let write = if let Some(drr) = &self.drr_scheduler {
             drr.submit_correlated(
                 frame.clone(),
@@ -899,7 +1124,169 @@ impl IacBusAdapter {
                 }
             }
         }
+        if ingress_refused && write == transparency_log::FrameRowWrite::Written {
+            return Err(
+                maos_domain::iac_bus_types::IacBusError::SerializationFailed(
+                    "delegation ingress refused by local consent; assignment not delivered"
+                        .to_string(),
+                ),
+            );
+        }
         Ok(maos_domain::invariants::i2::LogBeforeDeliver::new(write))
+    }
+
+    /// **Host A — emit a J1 delegation `TaskAssign` with its outbound routing
+    /// binding.** Same pipeline as [`Self::deliver_typed`]; additionally the
+    /// journal row itself (one atomic write with the base row and side rows)
+    /// records the authenticated destination host/spirit/role and the
+    /// originator, derived from the frame and never supplied by a caller, so a
+    /// later reverse notification can be matched against exactly what was sent.
+    pub async fn deliver_delegation_emit(
+        &self,
+        frame: maos_domain::frame::IacFrame,
+        spirit_pid: u32,
+        capability_token: Option<maos_domain::invariants::i1::TokenId>,
+    ) -> Result<
+        maos_domain::invariants::i2::LogBeforeDeliver<
+            crate::adapter::transparency_log::FrameRowWrite,
+        >,
+        maos_domain::iac_bus_types::IacBusError,
+    > {
+        let route = DelegationRoute::from_task_assign(&frame)?;
+        self.deliver_typed_inner(
+            frame,
+            spirit_pid,
+            capability_token,
+            None,
+            Some((route, DelegationRowRole::Outgoing)),
+        )
+        .await
+    }
+
+    /// **Host B — journal and deliver a verified inbound J1 `TaskAssign` with
+    /// its ingress routing binding.** The caller has already run the mTLS/peer/
+    /// TOFU/consent admission chain; the binding (authenticated origin
+    /// host/spirit/role and addressed destination) is derived from the frame
+    /// BEFORE the destination host is stripped for local delivery, and is
+    /// written on the same row as the acceptance evidence — there is no
+    /// second-write gap in which an accepted assignment lacks its origin.
+    pub async fn deliver_delegation_ingress(
+        &self,
+        mut frame: maos_domain::frame::IacFrame,
+    ) -> Result<
+        maos_domain::invariants::i2::LogBeforeDeliver<
+            crate::adapter::transparency_log::FrameRowWrite,
+        >,
+        maos_domain::iac_bus_types::IacBusError,
+    > {
+        let route = DelegationRoute::from_task_assign(&frame)?;
+        for addr in frame.to.iter_mut() {
+            addr.host_id = None;
+        }
+        self.deliver_typed_inner(
+            frame,
+            0,
+            None,
+            None,
+            Some((route, DelegationRowRole::Ingress)),
+        )
+        .await
+    }
+
+    /// Journal the real J1 Worker verdict on B, tied to the accepted route.
+    /// This is terminal evidence, not a local or remote result delivery.
+    pub fn journal_delegation_outcome(
+        &self,
+        frame: &maos_domain::frame::IacFrame,
+        route: &DelegationRoute,
+    ) -> Result<transparency_log::FrameRowWrite, maos_domain::iac_bus_types::IacBusError> {
+        let refuse = |why: &str| {
+            maos_domain::iac_bus_types::IacBusError::SerializationFailed(format!(
+                "delegation outcome: {why}"
+            ))
+        };
+        let [origin] = frame.to.as_slice() else {
+            return Err(refuse("exactly one recipient is required"));
+        };
+        let host_matches = |host: &Option<maos_spirit_abi::identity::HostId>, expected: &str| {
+            host.as_ref().map_or(true, |host| host.as_str() == expected)
+        };
+        if frame.kind != maos_spirit_abi::identity::FrameKind::TaskComplete
+            || !matches!(
+                frame.payload,
+                maos_domain::frame::FramePayload::TaskComplete(_)
+            )
+            || frame.auto_marker != maos_domain::invariants::i3::FrameOrigin::SpiritAuto
+            || frame.from.spirit_id.as_str() != route.dest_spirit
+            || frame.from.role != route.dest_role
+            || !host_matches(&frame.from.host_id, &route.dest_host)
+            || origin.spirit_id.as_str() != route.origin_spirit
+            || origin.role != route.origin_role
+            || !host_matches(&origin.host_id, &route.origin_host)
+        {
+            return Err(refuse(
+                "not a Worker TaskComplete from the assigned destination to its originator",
+            ));
+        }
+        self.journal_delegation_result(DelegationRowRole::WorkerOutcome, frame, route, "standard")
+    }
+
+    /// Journal one orphan-protocol row (`OrphanOwed`, `OrphanSettled` on host B;
+    /// `OrphanRecorded` on host A) directly, with its routing binding, and
+    /// **without** delivering it to any mailbox or router. The row is the durable
+    /// state; transmission is a separate, retryable step. `Duplicate` means the
+    /// obligation/receipt is already recorded (idempotent), never an error.
+    pub fn journal_delegation_orphan_row(
+        &self,
+        role: DelegationRowRole,
+        frame: &maos_domain::frame::IacFrame,
+        route: &DelegationRoute,
+    ) -> Result<transparency_log::FrameRowWrite, maos_domain::iac_bus_types::IacBusError> {
+        if !matches!(
+            role,
+            DelegationRowRole::OrphanOwed
+                | DelegationRowRole::OrphanSettled
+                | DelegationRowRole::OrphanRecorded
+        ) || frame.kind != maos_spirit_abi::identity::FrameKind::TaskComplete
+            || frame.auto_marker != maos_domain::invariants::i3::FrameOrigin::Kernel
+            || !matches!(
+                frame.payload,
+                maos_domain::frame::FramePayload::TaskComplete(_)
+            )
+        {
+            return Err(
+                maos_domain::iac_bus_types::IacBusError::SerializationFailed(
+                    "delegation orphan rows are kernel TaskComplete rows".to_string(),
+                ),
+            );
+        }
+        self.journal_delegation_result(role, frame, route, "task.orphaned")
+    }
+
+    fn journal_delegation_result(
+        &self,
+        role: DelegationRowRole,
+        frame: &maos_domain::frame::IacFrame,
+        route: &DelegationRoute,
+        intent: &str,
+    ) -> Result<transparency_log::FrameRowWrite, maos_domain::iac_bus_types::IacBusError> {
+        let payload = serde_json::to_vec(&frame.payload).map_err(|e| {
+            maos_domain::iac_bus_types::IacBusError::SerializationFailed(e.to_string())
+        })?;
+        let correlation = route.encode(role);
+        Ok(self
+            .transparency_log
+            .insert_routed_frame_correlated(
+                frame,
+                transparency_log::FrameKind::TaskComplete,
+                0,
+                None,
+                intent,
+                &payload,
+                &[],
+                Some(&correlation),
+            )
+            .into_inner())
     }
 
     /// Typed register_spirit (Story 3.1).
@@ -1532,6 +1919,133 @@ mod decision_audit_tests {
             "human-authored with pre-existing lineage should succeed"
         );
         // The frame was consumed; we verify delivery succeeded (no rejection).
+    }
+
+    struct RefuseAll;
+    impl mailbox::ConsentGate for RefuseAll {
+        fn evaluate(
+            &self,
+            _frame: &IacFrame,
+            _to: &FrameAddress,
+        ) -> Result<(), maos_domain::frame::RuptureReason> {
+            Err(maos_domain::frame::RuptureReason::TokenRevoked)
+        }
+    }
+
+    fn j1_assign(origin: FrameOrigin) -> IacFrame {
+        let mut frame = make_cross_spirit_frame("orch", "worker", origin);
+        frame.frame_id = [0x31; 16];
+        frame.from.host_id = Some(maos_spirit_abi::identity::HostId("host-a".into()));
+        frame.to[0].host_id = Some(maos_spirit_abi::identity::HostId("host-b".into()));
+        frame
+    }
+
+    #[tokio::test]
+    async fn j1_ingress_refused_by_local_consent_is_not_recoverable() {
+        let log = Arc::new(TransparencyLogAdapter::open_in_memory(0));
+        let mailbox = Arc::new(
+            Mailbox::new(Arc::new(IacRtMetrics::new())).with_consent_gate(Arc::new(RefuseAll)),
+        );
+        let adapter = IacBusAdapter::new(mailbox, log.clone());
+        let _worker = adapter
+            .register_spirit_typed(&SpiritId::from("worker"))
+            .unwrap();
+
+        let refused = adapter
+            .deliver_delegation_ingress(j1_assign(FrameOrigin::HumanAuthored))
+            .await;
+        assert!(refused.is_err(), "refused ingress must not claim delivery");
+        let ingress = log
+            .query_delegation_recovery_page("ingress", None, 10)
+            .unwrap();
+        assert!(
+            ingress.is_empty(),
+            "refused assignment must not be recoverable"
+        );
+        let audit = log
+            .query_frames(transparency_log::FrameFilter {
+                frame_id: Some([0x31; 16]),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(audit.len(), 1, "the refusal keeps exactly one audit row");
+        assert_eq!(
+            audit[0].correlation_id.as_deref(),
+            Some(REFUSED_INGRESS_CORRELATION)
+        );
+        assert!(
+            DelegationRoute::parse(REFUSED_INGRESS_CORRELATION).is_none()
+                && !REFUSED_INGRESS_CORRELATION.starts_with(DELEGATION_CORRELATION_PREFIX),
+            "the refusal marker is not a delegation binding"
+        );
+    }
+
+    #[test]
+    fn j1_route_requires_matching_task_assign_payload() {
+        let mut frame = j1_assign(FrameOrigin::HumanAuthored);
+        frame.payload = FramePayload::TaskComplete(maos_domain::frame::TaskCompletePayload {
+            result: "x".into(),
+        });
+        assert!(DelegationRoute::from_task_assign(&frame).is_err());
+    }
+
+    #[tokio::test]
+    async fn fr21_ignores_orphan_protocol_rows_but_keeps_real_predecessors() {
+        let log = Arc::new(TransparencyLogAdapter::open_in_memory(0));
+        let mailbox = Arc::new(Mailbox::new(Arc::new(IacRtMetrics::new())));
+        let adapter = IacBusAdapter::new(mailbox, log.clone());
+        let _worker = adapter
+            .register_spirit_typed(&SpiritId::from("worker"))
+            .unwrap();
+
+        let route =
+            DelegationRoute::from_task_assign(&j1_assign(FrameOrigin::HumanAuthored)).unwrap();
+        let complete = |id: u8, origin: FrameOrigin| IacFrame {
+            frame_id: [id; 16],
+            kind: DomainFrameKind::TaskComplete,
+            payload: FramePayload::TaskComplete(maos_domain::frame::TaskCompletePayload {
+                result: "done".into(),
+            }),
+            auto_marker: origin,
+            ..make_cross_spirit_frame("worker", "orch", origin)
+        };
+        adapter
+            .journal_delegation_orphan_row(
+                DelegationRowRole::OrphanOwed,
+                &complete(0x41, FrameOrigin::Kernel),
+                &route,
+            )
+            .unwrap();
+
+        let orchestrator_assign = || {
+            let mut frame = make_cross_spirit_frame("orch", "worker", FrameOrigin::HumanAuthored);
+            frame.from.role = Some(maos_spirit_abi::identity::SpiritRole::Orchestrator);
+            frame.frame_id = [0x51; 16];
+            frame
+        };
+        adapter
+            .deliver_typed(orchestrator_assign(), 0, None)
+            .await
+            .expect("an orphan protocol row is not Worker output");
+
+        let mut genuine = complete(0x42, FrameOrigin::SpiritAuto);
+        genuine.from.role = Some(maos_spirit_abi::identity::SpiritRole::Worker);
+        log.insert_routed_frame_correlated(
+            &genuine,
+            FrameKind::TaskComplete,
+            7,
+            None,
+            "standard",
+            b"{}",
+            &[],
+            None,
+        );
+        let mut second = orchestrator_assign();
+        second.frame_id = [0x52; 16];
+        assert!(matches!(
+            adapter.deliver_typed(second, 0, None).await,
+            Err(maos_domain::iac_bus_types::IacBusError::EOrchestratorDispatchRawOutput { .. })
+        ));
     }
 
     #[test]

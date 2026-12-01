@@ -38,15 +38,15 @@ fn founder_loop_once_drains_capability_audit_writer() {
     let mut command = Command::new(env!("CARGO_BIN_EXE_maos"));
     command.env_clear();
     add_t3_environment(&mut command);
-    let output = command
+    command
         .args(["run", "spirits/topologies/j1-founder-loop.toml", "--once"])
         .env("HOME", t3_substrate::isolated_runtime_home(home.path()))
         .env("XDG_DATA_HOME", home.path())
         .env("MAOS_HOME", home.path())
         .env("PATH", layout::path_with_profile())
-        .current_dir(workspace_root())
-        .output()
-        .expect("spawn founder-loop topology");
+        .current_dir(workspace_root());
+    t3_substrate::configure_workspace(&mut command, home.path());
+    let output = command.output().expect("spawn founder-loop topology");
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);

@@ -361,12 +361,15 @@ impl TransparencyLogAdapter {
             .map_err(AuditError::SqliteRead)
     }
 
-    pub(super) fn is_sealed_id(conn: &Connection, frame_id: &[u8; 16]) -> rusqlite::Result<bool> {
-        conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM transparency_log_sealed_ids WHERE frame_id = ?1)",
-            [frame_id.as_slice()],
-            |row| row.get(0),
-        )
+    pub(super) fn is_retained_frame_id(
+        conn: &Connection,
+        frame_id: &[u8; 16],
+    ) -> rusqlite::Result<bool> {
+        conn.prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM transparency_log_sealed_ids WHERE frame_id = ?1)
+                 OR EXISTS(SELECT 1 FROM transparency_log_delegation_recovery WHERE frame_id = ?1)",
+        )?
+        .query_row([frame_id.as_slice()], |row| row.get(0))
     }
 
     fn live_segments_on(&self, conn: &Connection) -> Result<Vec<SegmentRef>, AuditError> {

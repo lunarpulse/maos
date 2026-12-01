@@ -655,3 +655,182 @@ fn review_f3_home_ancestor_and_parent_components_are_refused() {
     );
     assert!(f.calls().is_empty());
 }
+
+const SCAFFOLD_KEPT: &str = "emptied (operator quota scaffold kept)";
+
+fn running_as_root(scratch: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let probe = scratch.join("uid-probe");
+    std::fs::write(&probe, b"").expect("uid probe");
+    std::fs::metadata(&probe).expect("probe metadata").uid() == 0
+}
+
+/// A quota root as the operator provisions it. The inventory is only trusted
+/// when root-owned, so a nonroot run owns an untrusted one.
+fn provision_quota_root(root: &Path) {
+    std::fs::create_dir_all(root.join("slots/slot-a")).expect("slot");
+    std::fs::write(
+        root.join("quota-inventory"),
+        "maos-worker-workspace-quota v1\nslot slot-a project=4242 bytes=1048576 inodes=1024\n",
+    )
+    .expect("inventory");
+    std::fs::set_permissions(
+        root.join("quota-inventory"),
+        std::fs::Permissions::from_mode(0o644),
+    )
+    .expect("inventory mode");
+}
+
+/// Run purge and return the receipt rows as (path, disposition) plus stdout.
+/// Exit status is not asserted: unrelated secret backends may legitimately
+/// report residue.
+fn quota_purge(f: &Fixture, external: Option<&Path>) -> (Vec<(String, String)>, String) {
+    std::fs::write(f.root().join("candidates"), "").expect("no containers");
+    // No live runtime and no candidates: drop the empty fake storage root so
+    // purge makes no runtime call (as in ac3_no_storage_means_no_runtime_call).
+    std::fs::remove_dir(f.root().join("data/containers/storage")).expect("remove storage fixture");
+    let mut c = f.command();
+    if let Some(external) = external {
+        c.env("MAOS_WORKER_WORKSPACES_ROOT", external);
+    }
+    let out = c
+        .args(["purge", "--yes", "--receipt"])
+        .arg(f.root().join("receipt.json"))
+        .output()
+        .expect("purge");
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    let text = std::fs::read_to_string(f.root().join("receipt.json")).unwrap_or_else(|error| {
+        panic!(
+            "receipt unreadable ({error}); exit={:?} stdout={stdout} stderr={stderr} calls={}",
+            out.status.code(),
+            f.calls()
+        )
+    });
+    let receipt: serde_json::Value = serde_json::from_str(&text).unwrap_or_else(|error| {
+        panic!(
+            "receipt JSON ({error}); exit={:?} stdout={stdout} stderr={stderr} receipt={text}",
+            out.status.code()
+        )
+    });
+    let rows = receipt["roots"]
+        .as_array()
+        .expect("roots")
+        .iter()
+        .map(|row| {
+            (
+                row["path"].as_str().expect("path").to_owned(),
+                row["disposition"].as_str().expect("disposition").to_owned(),
+            )
+        })
+        .collect();
+    (rows, stdout)
+}
+
+fn disposition<'a>(rows: &'a [(String, String)], path: &Path) -> &'a str {
+    rows.iter()
+        .find(|(row, _)| Path::new(row) == path)
+        .map(|(_, disposition)| disposition.as_str())
+        .unwrap_or_else(|| panic!("no receipt row for {}", path.display()))
+}
+
+fn is_residue(disposition: &str) -> bool {
+    disposition.starts_with("left")
+        || disposition == "partially-removed"
+        || disposition == "backend-unavailable"
+}
+
+#[test]
+fn quota_scaffold_preserved_under_home_is_not_residue_but_unknowns_and_untrusted_inventory_are() {
+    // Default quota root `<MAOS_HOME>/workspaces`.
+    for stray in [false, true] {
+        let f = Fixture::new();
+        let home = f.root().join("maos");
+        let quota = home.join("workspaces");
+        std::fs::remove_dir_all(&quota).expect("drop legacy workspace");
+        provision_quota_root(&quota);
+        if stray {
+            std::fs::write(quota.join("stray-file"), b"unknown").expect("stray");
+        }
+        let trusted = running_as_root(f.root());
+        let (rows, _) = quota_purge(&f, None);
+        assert!(
+            quota.join("quota-inventory").exists(),
+            "inventory is operator custody"
+        );
+        let home_row = disposition(&rows, &home);
+        if trusted && !stray {
+            assert_eq!(
+                disposition(&rows, &quota),
+                "emptied (quota inventory and slots kept)"
+            );
+            assert_eq!(home_row, SCAFFOLD_KEPT);
+            assert!(!is_residue(home_row));
+        } else {
+            // Unknown file, or an inventory whose ownership cannot be
+            // validated (nonroot): no success is invented.
+            assert!(quota.join("stray-file").exists() || !stray);
+            assert!(is_residue(disposition(&rows, &quota)), "{rows:?}");
+            assert_eq!(home_row, "partially-removed", "{rows:?}");
+        }
+    }
+}
+
+#[test]
+fn quota_scaffold_on_configured_external_root_is_not_residue() {
+    let f = Fixture::new();
+    let external = f.root().join("external-quota");
+    provision_quota_root(&external);
+    let trusted = running_as_root(f.root());
+    let (rows, _) = quota_purge(&f, Some(&external));
+    assert!(external.join("quota-inventory").exists());
+    let verdict = disposition(&rows, &external);
+    if trusted {
+        assert_eq!(verdict, "emptied (quota inventory and slots kept)");
+        assert!(
+            !is_residue(disposition(&rows, &f.root().join("maos"))),
+            "{rows:?}"
+        );
+    } else {
+        assert!(
+            is_residue(verdict),
+            "untrusted inventory reported as success: {verdict}"
+        );
+    }
+}
+
+#[test]
+fn nested_quota_scaffold_is_never_removed_by_ancestor_default_pool() {
+    let f = Fixture::new();
+    let home = f.root().join("maos");
+    let pool = home.join("workspaces");
+    std::fs::remove_dir_all(&pool).expect("drop legacy workspace");
+    provision_quota_root(&pool);
+    // Purge handles the configured root first. Its inventory and slots must
+    // survive the outer pool also identifying it as a retained workspace.
+    let nested = pool.join("slots/slot-a/maos-worker-7");
+    provision_quota_root(&nested);
+    std::fs::write(nested.join("slots/slot-a/sentinel"), b"retained").expect("sentinel");
+    let trusted = running_as_root(f.root());
+    let (rows, _) = quota_purge(&f, Some(&nested));
+    assert!(
+        nested.join("slots/slot-a/sentinel").exists(),
+        "nested protected root content was removed"
+    );
+    assert!(f.root().join("receipt.json").exists());
+    assert!(pool.join("quota-inventory").exists());
+    assert!(nested.join("quota-inventory").exists());
+    assert!(
+        is_residue(disposition(&rows, &nested)) || disposition(&rows, &nested).starts_with("left"),
+        "{rows:?}"
+    );
+    if trusted {
+        // Positive logic: the default pool did not claim success over a
+        // workspace it had to keep.
+        assert_ne!(
+            disposition(&rows, &pool),
+            "emptied (quota inventory and slots kept)",
+            "{rows:?}"
+        );
+    }
+}

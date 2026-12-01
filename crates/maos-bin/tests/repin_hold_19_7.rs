@@ -162,6 +162,25 @@ fn task_assign_rows(log: &TransparencyLogAdapter) -> usize {
     .len()
 }
 
+#[tokio::test]
+async fn duplicate_emit_never_claims_a_new_cross_host_send() {
+    let router = ScriptedRouter::new(&[], Verdict::Ack);
+    let mut h = harness(Arc::clone(&router), None).await;
+    let original = h
+        .leg
+        .delegate(&h.iac, h.frame.clone(), EMITTER_PID)
+        .await
+        .expect("original send");
+    assert!(matches!(original, DelegationOutcome::SentCrossHost { .. }));
+    let duplicate = h
+        .leg
+        .delegate(&h.iac, h.frame, EMITTER_PID)
+        .await
+        .expect_err("a duplicate was not sent again");
+    assert!(duplicate.contains("no new send was attempted"));
+    assert_eq!(router.routed().len(), 1);
+}
+
 /// Opt-in: with no hold the restart refusal fails the delegation at once, after
 /// exactly one routing attempt — today's behaviour (f4 V3, `demo-j1`).
 #[tokio::test]

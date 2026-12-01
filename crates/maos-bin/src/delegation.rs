@@ -456,7 +456,26 @@ impl DelegationLeg {
         // delegation `TaskAssign` carries a non-empty lineage (`assign_frame_remote`
         // refuses an empty one).
         let held = (self.repin_hold.is_some() && self.cross_host.is_some()).then(|| frame.clone());
-        if let Err(error) = iac.deliver_typed(frame, emitter_pid, None).await {
+        // Durable Outgoing recovery evidence exists only for a genuinely
+        // cross-host send; a loopback rehearsal never leaves the process and is
+        // never eligible for remote orphan-receipt matching.
+        let route_bound = self.cross_host.is_some() && held_route_bindable(&frame);
+        let emitted = if route_bound {
+            iac.deliver_delegation_emit(frame, emitter_pid, None).await
+        } else {
+            iac.deliver_typed(frame, emitter_pid, None).await
+        };
+        let route_error = match emitted.map(|written| written.into_inner()) {
+            Ok(FrameRowWrite::Duplicate) => {
+                return Err(format!(
+                    "delegation {} was already journaled; no new send was attempted",
+                    hex16(frame_id),
+                ));
+            }
+            Ok(_) => None,
+            Err(error) => Some(error),
+        };
+        if let Some(error) = route_error {
             let hold = match (self.repin_hold, self.cross_host.as_ref(), held) {
                 (Some(hold), Some(router), Some(held)) => awaiting_repin_peer(&error)
                     .and_then(|peer| {
@@ -660,6 +679,7 @@ impl DelegationLeg {
     pub async fn accept_inbound(
         &mut self,
         iac: &IacBusAdapter,
+        local_host: &HostId,
         mut frame: IacFrame,
     ) -> Result<InboundDelegation, String> {
         let frame_id = frame.frame_id;
@@ -669,24 +689,46 @@ impl DelegationLeg {
         // addressee of, and the loud failure below arrives too late to un-journal
         // it. The router bound `frame.from` to the TLS-verified peer; the `to`
         // side deserves the same check at the consumer.
-        let addressed_here = frame.to.iter().any(|addr| {
-            addr.spirit_id.as_str() == RECIPIENT_SPIRIT
-                && addr
-                    .host_id
-                    .as_ref()
-                    .is_none_or(|host| host.as_str() == TO_HOST)
-        });
+        let j1 = carries_j1_intent(&frame);
+        // The consumer takes a TaskAssign and nothing else: kind AND payload are
+        // checked before anything is journaled, so a mismatched frame can never
+        // leave durable acceptance evidence behind.
+        if frame.kind != FrameKind::TaskAssign
+            || !matches!(frame.payload, FramePayload::TaskAssign(_))
+        {
+            return Err(format!(
+                "host B intake refuses frame {}: kind {:?} / payload do not form a TaskAssign",
+                hex16(frame.frame_id),
+                frame.kind
+            ));
+        }
+        let addressed_here = if j1 {
+            // J1: exactly one recipient, and it names this host, the delegation
+            // recipient and the Worker role explicitly. Nothing is inferred.
+            matches!(
+                frame.to.as_slice(),
+                [addr] if addr.spirit_id.as_str() == RECIPIENT_SPIRIT
+                    && addr.host_id.as_ref() == Some(local_host)
+                    && addr.role == Some(maos_spirit_abi::identity::SpiritRole::Worker)
+            )
+        } else {
+            frame.to.iter().any(|addr| {
+                addr.spirit_id.as_str() == RECIPIENT_SPIRIT
+                    && addr.host_id.as_ref().is_none_or(|host| host == local_host)
+            })
+        };
         if !addressed_here {
             return Err(format!(
                 "host B intake received a TaskAssign addressed to {:?}, not \
-                 {RECIPIENT_SPIRIT}@{TO_HOST} — refusing before journaling. A TLS-authenticated \
+                 {RECIPIENT_SPIRIT}@{} — refusing before journaling. A TLS-authenticated \
                  peer must not be able to make THIS host journal evidence for a frame it was \
                  never the addressee of",
                 frame
                     .to
                     .iter()
-                    .map(|a| (a.spirit_id.as_str(), a.host_id.clone()))
-                    .collect::<Vec<_>>()
+                    .map(|a| (a.spirit_id.as_str(), a.host_id.clone(), a.role))
+                    .collect::<Vec<_>>(),
+                local_host.as_str()
             ));
         }
         // §A6 review P3 — the high bit of the id head is RESERVED for host B's
@@ -695,29 +737,54 @@ impl DelegationLeg {
         // it would let that frame's outcome row collide with a later inbound id
         // (or vice versa). Host A's real ids are small counters — high bit clear —
         // so refusing here closes the namespace without touching any honest id.
-        let head = u64::from_le_bytes(
-            frame.frame_id[0..8]
-                .try_into()
-                .expect("8-byte head of a 16-byte frame id"),
-        );
-        if head & (1 << 63) != 0 {
-            return Err(format!(
-                "host B intake refuses frame {}: the high bit of the id head is host B's \
-                 outcome-row namespace (outcome_frame_id). A peer-supplied id that sets it \
-                 would collide with another inbound frame's derived outcome id",
-                frame
-                    .frame_id
-                    .iter()
-                    .map(|b| format!("{b:02x}"))
-                    .collect::<String>()
-            ));
+        // The high nibble of the id head's top byte is RESERVED for host B's
+        // derived rows: 0x80 outcome, 0x40 orphan obligation, 0x20 orphan
+        // settlement (and 0x10 host A's orphan record). A peer-supplied id that
+        // sets any of them would let a derived row collide with another
+        // assignment's, so it is refused before anything is journaled.
+        if !j1 {
+            // Not the J1 delegation intent: ordinary historical behaviour — only
+            // the original outcome-namespace bit is reserved and no routing
+            // binding is recorded.
+            if frame.frame_id[7] & 0x80 != 0 {
+                return Err(format!(
+                    "host B intake refuses frame {}: the high bit of the id head is host B's \
+                     outcome-row namespace (outcome_frame_id)",
+                    hex16(frame.frame_id)
+                ));
+            }
+        } else {
+            if frame.frame_id[7] & RESERVED_ID_BITS != 0 {
+                return Err(format!(
+                    "host B intake refuses frame {}: the high nibble of the id head is host B's \
+                     derived-row namespace (outcome/orphan/settlement). A peer-supplied id that \
+                     sets it would collide with another assignment's derived row",
+                    hex16(frame.frame_id)
+                ));
+            }
+            // The authenticated origin host is the one the router bound to the
+            // TLS-verified peer; refusing its absence here keeps a missing origin
+            // from ever being guessed into an orphan route.
+            if frame.from.host_id.is_none() {
+                return Err(format!(
+                    "host B intake refuses frame {}: it carries no origin host, so an orphan \
+                     notification could not be routed back",
+                    hex16(frame.frame_id)
+                ));
+            }
         }
-        for addr in frame.to.iter_mut() {
-            addr.host_id = None;
-        }
-        match iac
-            .deliver_typed(frame, 0, None)
-            .await
+        // J1: journal the acceptance evidence WITH the origin/destination binding
+        // on the same row (one atomic write); the strip of the destination host
+        // for local delivery happens inside, after the route is derived.
+        let written = if j1 {
+            iac.deliver_delegation_ingress(frame).await
+        } else {
+            for addr in frame.to.iter_mut() {
+                addr.host_id = None;
+            }
+            iac.deliver_typed(frame, 0, None).await
+        };
+        match written
             .map_err(|e| format!("host B intake journal/delivery failed: {e}"))?
             .into_inner()
         {
@@ -777,28 +844,51 @@ impl DelegationLeg {
                 .try_into()
                 .expect("8-byte head of a 16-byte frame id"),
         );
-        let frame = completion_frame(outcome_frame_id, seq, label.to_string());
+        // A J1 assignment accepted with an ingress binding gets its real outcome
+        // persisted atomically with the typed association; any other inbound
+        // (historical routes, legacy rows) keeps the ordinary journal path.
+        let route = ingress_route(iac, inbound_frame_id)?;
+        let mut frame = completion_frame(outcome_frame_id, seq, label.to_string());
+        if let Some(route) = &route {
+            // The installed Worker is the author, whatever the assignment's
+            // addressing said; the route's destination is only trusted when it IS
+            // that Worker (admission already required it).
+            if route.dest_spirit != RECIPIENT_SPIRIT
+                || route.dest_role != Some(maos_spirit_abi::identity::SpiritRole::Worker)
+            {
+                return Err(format!(
+                    "host B outcome for {} refused: the persisted route's destination is not \
+                     the installed Worker {RECIPIENT_SPIRIT}",
+                    hex16(inbound_frame_id)
+                ));
+            }
+            frame.from.spirit_id = maos_spirit_abi::identity::SpiritId::from(RECIPIENT_SPIRIT);
+            frame.from.role = Some(maos_spirit_abi::identity::SpiritRole::Worker);
+            // The origin comes from the durable route, never from the frame.
+            frame.to[0].spirit_id =
+                maos_spirit_abi::identity::SpiritId::from(route.origin_spirit.as_str());
+            frame.to[0].role = route.origin_role;
+        }
         // §A6 review P3 — the write verdict is CHECKED, not discarded. A
         // `Duplicate` here means the derived outcome id already has a row —
         // either a namespace collision with a peer-supplied inbound id (which
         // `accept_inbound` now refuses on arrival) or a replayed outcome. Both
         // are "the evidence you are about to claim does not exist": returning
         // the id as if persisted would repeat G1's lie one layer up.
-        match iac
-            .deliver_typed(frame, 0, None)
-            .await
-            .map_err(|e| format!("host B outcome journal failed: {e}"))?
-            .into_inner()
-        {
+        let written = match &route {
+            Some(route) => iac.journal_delegation_outcome(&frame, route),
+            None => iac
+                .deliver_typed(frame, 0, None)
+                .await
+                .map(|written| written.into_inner()),
+        };
+        match written.map_err(|e| format!("host B outcome journal failed: {e}"))? {
             FrameRowWrite::Duplicate => {
                 return Err(format!(
                     "host B outcome row {} was already present — the worker's verdict was NOT \
                      journaled. Namespace collision or outcome replay; audit both ids before \
                      claiming this evidence",
-                    outcome_frame_id
-                        .iter()
-                        .map(|b| format!("{b:02x}"))
-                        .collect::<String>()
+                    hex16(outcome_frame_id)
                 ));
             }
             FrameRowWrite::Written => {}
@@ -853,6 +943,9 @@ pub struct HostBWorkerContext {
     pub capability: Arc<maos_kernel_core::capability::CapabilityRegistryAdapter>,
     pub policy: Arc<maos_kernel_core::capability::cap_policy::PolicyTable>,
     pub spirit_host: Option<Arc<dyn maos_host::SpiritHostPort>>,
+    /// This host's configured identity from the actual cohort bootstrap. Every
+    /// J1 ingress must be explicitly addressed to it.
+    pub local_host: HostId,
     /// Threaded, NOT dropped. Host B mints a `Scope::CliSubprocessSpawn` cap-token
     /// for a task a REMOTE host asked for; running that mint without the SSO/PDP
     /// governance the local `maos run` path applies would make host B the weaker
@@ -903,12 +996,13 @@ pub async fn handle_one_inbound(
     ctx: &HostBWorkerContext,
     frame: IacFrame,
 ) -> Result<HostBOutcome, String> {
-    let (frame_id, goal) = match leg.accept_inbound(iac, frame).await? {
+    let (frame_id, goal) = match leg.accept_inbound(iac, &ctx.local_host, frame).await? {
         InboundDelegation::Duplicate { frame_id } => {
             return Ok(HostBOutcome::Duplicate { frame_id })
         }
         InboundDelegation::TaskAssign { frame_id, goal, .. } => (frame_id, goal),
     };
+    j1_test_cut_after_written(frame_id).await?;
 
     // j1-crosshost-2b AC1.5 — `run_cli_wrapper_manifest` is SYNCHRONOUS and blocks
     // for the worker's entire lifetime: `spawn_and_bridge`, then the blocking
@@ -1024,6 +1118,41 @@ pub async fn serve_host_b_intake(
 /// a frame id carries no payload.
 fn hex16(frame_id: [u8; 16]) -> String {
     frame_id.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Debug-only crash witness (`MAOS_TEST_J1_CUT_AFTER_WRITTEN=1`): after
+/// `accept_inbound` durably wrote the assignment and BEFORE any Worker launch,
+/// announce `j1_test_after_written` with the `frame_id`, then park for a bounded
+/// time so a test can kill the process at exactly this point. If the park ever
+/// times out the assignment is refused rather than started. Release builds
+/// compile this to a no-op that never reads the environment.
+#[cfg(debug_assertions)]
+const J1_TEST_CUT_PARK: Duration = Duration::from_secs(120);
+
+#[cfg(debug_assertions)]
+async fn j1_test_cut_after_written(frame_id: [u8; 16]) -> Result<(), String> {
+    use std::io::Write as _;
+    if std::env::var("MAOS_TEST_J1_CUT_AFTER_WRITTEN").as_deref() != Ok("1") {
+        return Ok(());
+    }
+    println!(
+        "{}",
+        serde_json::json!({
+            "event": "j1_test_after_written",
+            "frame_id": hex16(frame_id),
+        })
+    );
+    let _ = std::io::stdout().flush();
+    tokio::time::sleep(J1_TEST_CUT_PARK).await;
+    Err(format!(
+        "host B refuses to start the Worker for {}: the test cut after the durable write timed out",
+        hex16(frame_id)
+    ))
+}
+
+#[cfg(not(debug_assertions))]
+async fn j1_test_cut_after_written(_frame_id: [u8; 16]) -> Result<(), String> {
+    Ok(())
 }
 
 /// The emit/route failure [`DelegationLeg::delegate`] reports when no re-pin hold
@@ -1212,5 +1341,1070 @@ pub fn orphan_frame(delegation_frame_id: [u8; 16], originator: &str) -> IacFrame
         auto_marker: maos_domain::invariants::i3::FrameOrigin::Kernel,
         consent_envelope: None,
         intent_lineage: Default::default(),
+    }
+}
+
+/// Reserved high nibble of an assignment id's top byte: 0x80 outcome row, 0x40
+/// orphan obligation, 0x20 orphan settlement, 0x10 host A's orphan record.
+const RESERVED_ID_BITS: u8 = 0xF0;
+/// `TaskComplete` result of host B's own settlement row (never sent).
+const ORPHAN_SETTLED_RESULT: &str = "orphan-receipted";
+/// The first and longest waits of the deterministic orphan-notification retry.
+pub const ORPHAN_RETRY_INITIAL: Duration = Duration::from_secs(1);
+pub const ORPHAN_RETRY_MAX: Duration = Duration::from_secs(60);
+const RECONCILE_PAGE: usize = 128;
+
+use maos_a2a_core::router::{A2APeerRouter, DelegationOrphanPort};
+use maos_a2a_core::transport::json_rpc::is_j1_orphan_notice;
+use maos_domain::invariants::i3::FrameOrigin;
+use maos_iac::{DelegationRoute, DelegationRowRole};
+use maos_kernel_core::iac::transparency_log::FrameKind as TlKind;
+use maos_spirit_abi::identity::HostId;
+
+/// Whether an emitted frame carries the sender, one recipient and both hosts an
+/// outbound routing binding is derived from. Production delegations always do;
+/// the guard keeps host-less same-process frames on the ordinary emit.
+fn held_route_bindable(frame: &IacFrame) -> bool {
+    carries_j1_intent(frame)
+        && frame.kind == FrameKind::TaskAssign
+        && frame.from.host_id.is_some()
+        && frame.to.len() == 1
+        && frame.to[0].host_id.is_some()
+}
+
+/// Whether the frame carries exactly the existing J1 delegation consent intent.
+/// Routing bindings are scoped to it; every other route behaves as before.
+fn carries_j1_intent(frame: &IacFrame) -> bool {
+    frame
+        .consent_envelope
+        .as_ref()
+        .and_then(|envelope| envelope.intent_class.as_ref())
+        .map(A2AIntent::as_str)
+        == Some(orchestrator::DELEGATION_CONSENT_INTENT)
+}
+
+fn flip_id_byte(id: [u8; 16], mask: u8) -> [u8; 16] {
+    let mut out = id;
+    out[7] ^= mask;
+    out
+}
+
+/// The orphan obligation's row id on host B (same as [`orphan_frame_id`]).
+pub fn orphan_owed_frame_id(assignment_frame_id: [u8; 16]) -> [u8; 16] {
+    orphan_frame_id(assignment_frame_id)
+}
+
+/// Host B's settlement row id: written only after the origin's durable receipt.
+pub fn orphan_settled_frame_id(assignment_frame_id: [u8; 16]) -> [u8; 16] {
+    flip_id_byte(assignment_frame_id, 0x20)
+}
+
+/// Host A's durable, deduplicated notice-record row id.
+pub fn orphan_recorded_frame_id(assignment_frame_id: [u8; 16]) -> [u8; 16] {
+    flip_id_byte(assignment_frame_id, 0x10)
+}
+
+/// The wire notice host B owes the originator: a kernel-authored
+/// `TaskComplete{"orphaned"}` from `__kernel@<B host>` to the ORIGINAL sender
+/// (host, Spirit, role) recorded in the ingress binding, under the existing
+/// delegation consent intent — no new grant.
+pub fn orphan_notice_frame(assignment_frame_id: [u8; 16], route: &DelegationRoute) -> IacFrame {
+    use maos_domain::frame::{ConsentEnvelope, FrameAddress};
+    use maos_spirit_abi::identity::SpiritId;
+
+    let from = FrameAddress {
+        spirit_id: SpiritId::from(maos_kernel_core::iac::mailbox::KERNEL_SENDER_SPIRIT_ID),
+        host_id: Some(HostId(route.dest_host.clone())),
+        role: None,
+    };
+    let to = FrameAddress {
+        spirit_id: SpiritId::from(route.origin_spirit.as_str()),
+        host_id: Some(HostId(route.origin_host.clone())),
+        role: route.origin_role,
+    };
+    IacFrame {
+        frame_id: orphan_owed_frame_id(assignment_frame_id),
+        timestamp_ns: maos_kernel_core::capability::cap_tokens::monotonic_now_ns(),
+        logical_clock: 0,
+        from: from.clone(),
+        to: vec![to].into(),
+        kind: FrameKind::TaskComplete,
+        intent: maos_domain::invariants::i1::IntentClass::Standard,
+        payload: FramePayload::TaskComplete(TaskCompletePayload {
+            result: ORPHANED_RESULT.to_string(),
+        }),
+        auto_marker: FrameOrigin::Kernel,
+        consent_envelope: Some(ConsentEnvelope::with_fine_grained_intent(
+            from,
+            A2AIntent::new(orchestrator::DELEGATION_CONSENT_INTENT),
+        )),
+        intent_lineage: Default::default(),
+    }
+}
+
+/// Host B's local-only settlement row (never transmitted).
+fn orphan_settled_frame(assignment_frame_id: [u8; 16], route: &DelegationRoute) -> IacFrame {
+    let mut frame = orphan_notice_frame(assignment_frame_id, route);
+    frame.frame_id = orphan_settled_frame_id(assignment_frame_id);
+    frame.payload = FramePayload::TaskComplete(TaskCompletePayload {
+        result: ORPHAN_SETTLED_RESULT.to_string(),
+    });
+    frame.consent_envelope = None;
+    frame
+}
+
+/// The minimal durable metadata of one journaled row, whichever store served it.
+struct Seen {
+    frame_id: [u8; 16],
+    from_spirit_id: String,
+    to_spirit_id: String,
+    correlation_id: Option<String>,
+    kind: TlKind,
+    origin: FrameOrigin,
+}
+
+/// The row at `id`: the persistent recovery table first, then the archival log
+/// (where a foreign or legacy row occupying a derived id lives).
+fn seen_by_id(iac: &IacBusAdapter, id: [u8; 16]) -> Result<Option<Seen>, String> {
+    let log = iac.transparency_log();
+    if let Some(row) = log
+        .query_delegation_recovery_by_id(id)
+        .map_err(|e| format!("recovery row lookup failed: {e}"))?
+    {
+        return Ok(Some(Seen {
+            frame_id: row.frame_id,
+            from_spirit_id: row.from_spirit_id,
+            to_spirit_id: row.to_spirit_id,
+            correlation_id: Some(row.correlation_id),
+            kind: row.kind,
+            origin: row.origin,
+        }));
+    }
+    Ok(log
+        .query_frame_by_id(id)
+        .map_err(|e| format!("row lookup failed: {e}"))?
+        .map(|entry| Seen {
+            frame_id: entry.frame_id,
+            from_spirit_id: entry.from_spirit_id,
+            to_spirit_id: entry.to_spirit_id,
+            correlation_id: entry.correlation_id,
+            kind: entry.kind,
+            origin: entry.origin,
+        }))
+}
+
+/// The persisted ingress route of an accepted assignment, if it has one.
+fn ingress_route(iac: &IacBusAdapter, id: [u8; 16]) -> Result<Option<DelegationRoute>, String> {
+    Ok(seen_by_id(iac, id)?.and_then(|row| {
+        match row
+            .correlation_id
+            .as_deref()
+            .and_then(DelegationRoute::parse)
+        {
+            Some((DelegationRowRole::Ingress, route)) if row.kind == TlKind::TaskAssign => {
+                Some(route)
+            }
+            _ => None,
+        }
+    }))
+}
+
+enum Occupancy {
+    Free,
+    Match,
+    Foreign,
+}
+
+/// Whether the row at `id` is exactly the kernel orphan-protocol row of `role`
+/// on `route`. Anything else occupying the id is `Foreign` and never settled on.
+fn occupancy(
+    iac: &IacBusAdapter,
+    id: [u8; 16],
+    role: DelegationRowRole,
+    route: &DelegationRoute,
+) -> Result<Occupancy, String> {
+    let Some(entry) = seen_by_id(iac, id)? else {
+        return Ok(Occupancy::Free);
+    };
+    let exact = entry.frame_id == id
+        && entry.kind == TlKind::TaskComplete
+        && entry.origin == FrameOrigin::Kernel
+        && entry
+            .correlation_id
+            .as_deref()
+            .and_then(DelegationRoute::parse)
+            == Some((role, route.clone()));
+    Ok(if exact {
+        Occupancy::Match
+    } else {
+        Occupancy::Foreign
+    })
+}
+
+enum RealOutcome {
+    Absent,
+    Real,
+    Foreign,
+}
+
+/// Whether host B's derived outcome id holds a genuine Worker verdict (any
+/// label, success or not): a spirit-authored `TaskComplete` from the assignment's
+/// destination Spirit to its originator. With a route the row must either carry
+/// the exact typed `WorkerOutcome` association or be an exactly matching legacy
+/// (unbound) outcome; without one only the legacy J1 shape counts.
+fn real_outcome(
+    iac: &IacBusAdapter,
+    assignment_id: [u8; 16],
+    route: Option<&DelegationRoute>,
+) -> Result<RealOutcome, String> {
+    let id = DelegationLeg::outcome_frame_id(assignment_id);
+    let Some(row) = seen_by_id(iac, id)? else {
+        return Ok(RealOutcome::Absent);
+    };
+    let (from, to) = match route {
+        Some(route) => (route.dest_spirit.as_str(), route.origin_spirit.as_str()),
+        None => (RECIPIENT_SPIRIT, FROM_SPIRIT),
+    };
+    let association_ok = match row.correlation_id.as_deref() {
+        None => true,
+        Some(correlation) => route.is_some_and(|route| {
+            DelegationRoute::parse(correlation)
+                == Some((DelegationRowRole::WorkerOutcome, route.clone()))
+        }),
+    };
+    let real = row.frame_id == id
+        && row.kind == TlKind::TaskComplete
+        && row.from_spirit_id == from
+        && row.to_spirit_id == to
+        && row.origin == FrameOrigin::SpiritAuto
+        && association_ok;
+    Ok(if real {
+        RealOutcome::Real
+    } else {
+        RealOutcome::Foreign
+    })
+}
+
+/// One owed orphan notification: the original assignment and its authenticated
+/// route, read back from the ingress binding persisted at acceptance.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingOrphan {
+    pub assignment_id: [u8; 16],
+    pub route: DelegationRoute,
+}
+
+/// What the host-B boot scan found. Only `pending` retains ids (it is the retry
+/// work list); every other bucket is a count, and ids that need operator
+/// attention are logged to stderr when classified, so the report stays bounded.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct OrphanReconcileReport {
+    /// Owed and not yet settled against a persisted origin receipt.
+    pub pending: Vec<PendingOrphan>,
+    /// Obligations this scan newly journaled.
+    pub newly_owed: usize,
+    /// Already settled in an earlier boot.
+    pub settled: usize,
+    /// A genuine Worker verdict (any label) exists: left alone.
+    pub real_outcomes: usize,
+    /// Bound evidence that cannot be resolved without guessing: reserved-id
+    /// collisions, an unparsable binding, or a foreign row occupying a derived
+    /// id. Never settled and never replayed.
+    pub unresolved: usize,
+    /// REPORT-ONLY: plausible pre-upgrade J1 assignments (no binding,
+    /// historical `spirit_pid == 0`, exact worker recipient) with no genuine
+    /// legacy outcome. No route is guessed; nothing is journaled or sent.
+    pub legacy_unresolved: usize,
+    /// REPORT-ONLY: plausible legacy assignments with a genuine legacy outcome.
+    pub legacy_real_outcomes: usize,
+}
+
+impl OrphanReconcileReport {
+    fn unresolved(&mut self, id: [u8; 16], why: &str) {
+        self.unresolved += 1;
+        eprintln!("orphan reconcile: {} unresolved: {why}", hex16(id));
+    }
+}
+
+/// Host B boot scan (run BEFORE the first live intake). Pages the persistent
+/// ingress records of earlier boots; for each with no genuine Worker outcome,
+/// durably journals the orphan obligation (idempotent on the derived id) and
+/// reports it pending until a settlement row exists. It never re-executes work
+/// and never writes over a real outcome. With `report_legacy`, a separate
+/// report-only pass counts plausible pre-upgrade rows (see
+/// [`OrphanReconcileReport::legacy_unresolved`]).
+pub fn reconcile_inbound_orphans(
+    iac: &IacBusAdapter,
+    local_host: &HostId,
+    report_legacy: bool,
+) -> Result<OrphanReconcileReport, String> {
+    let log = iac.transparency_log();
+    let current_boot = log.boot_nonce();
+    let mut report = OrphanReconcileReport::default();
+    let mut cursor: Option<i64> = None;
+    loop {
+        let page = log
+            .query_delegation_recovery_page("ingress", cursor, RECONCILE_PAGE)
+            .map_err(|e| format!("orphan boot scan failed: {e}"))?;
+        let Some(last) = page.last() else { break };
+        cursor = Some(last.insertion_id);
+        let full = page.len() >= RECONCILE_PAGE;
+        for row in page {
+            if row.boot_nonce == current_boot {
+                continue;
+            }
+            let id = row.frame_id;
+            let route = match DelegationRoute::parse(&row.correlation_id) {
+                Some((DelegationRowRole::Ingress, route))
+                    if route.dest_spirit == RECIPIENT_SPIRIT
+                        && route.dest_host == local_host.as_str()
+                        && row.to_spirit_id == RECIPIENT_SPIRIT =>
+                {
+                    route
+                }
+                Some((DelegationRowRole::Ingress, _)) => continue,
+                _ => {
+                    report.unresolved(id, "unparsable ingress binding");
+                    continue;
+                }
+            };
+            classify_inbound(iac, id, route, &mut report)?;
+        }
+        if !full {
+            break;
+        }
+    }
+    let canonical_legacy_receiver = local_host.0 == TO_HOST;
+    if report_legacy || canonical_legacy_receiver {
+        scan_legacy_inbound(iac, current_boot, canonical_legacy_receiver, &mut report)?;
+    }
+    Ok(report)
+}
+
+/// Report historical J1 assignments and retain dedupe evidence only on the
+/// canonical legacy receiver, including when its Worker manifest is absent.
+fn scan_legacy_inbound(
+    iac: &IacBusAdapter,
+    current_boot: u64,
+    retain_legacy_ids: bool,
+    report: &mut OrphanReconcileReport,
+) -> Result<(), String> {
+    use maos_kernel_core::iac::FrameFilter;
+    let log = iac.transparency_log();
+    let mut cursor: Option<(u64, [u8; 16])> = None;
+    loop {
+        let page = log
+            .query_frames(FrameFilter {
+                kind: Some(TlKind::TaskAssign),
+                limit: Some(RECONCILE_PAGE),
+                cursor_timestamp_ns: cursor.map(|c| c.0),
+                cursor_frame_id: cursor.map(|c| c.1),
+                ..Default::default()
+            })
+            .map_err(|e| format!("legacy orphan scan failed: {e}"))?;
+        let Some(last) = page.last() else { break };
+        cursor = Some((last.timestamp_ns, last.frame_id));
+        let full = page.len() >= RECONCILE_PAGE;
+        for entry in &page {
+            if entry.correlation_id.is_some()
+                || entry.spirit_pid != 0
+                || entry.to_spirit_id != RECIPIENT_SPIRIT
+                || entry.boot_nonce == current_boot
+            {
+                continue;
+            }
+            // Only the canonical pre-upgrade J1 shape may migrate its dedupe
+            // evidence, and only as an ID-only entry: no host or route is
+            // guessed from the stored body, and no orphan is made. Retention
+            // is independent of any outcome and of the caller's worker
+            // manifest, so the next run cannot replay after the segment expires.
+            if retain_legacy_ids
+                && entry.from_spirit_id == FROM_SPIRIT
+                && entry.intent == "standard"
+                && entry.origin == FrameOrigin::SpiritAuto
+                && entry.frame_id[7] & RESERVED_ID_BITS == 0
+            {
+                log.retain_unbound_legacy_delegation(entry)
+                    .map_err(|e| format!("legacy delegation retention failed: {e}"))?;
+            }
+            match real_outcome(iac, entry.frame_id, None)? {
+                RealOutcome::Real => report.legacy_real_outcomes += 1,
+                RealOutcome::Absent | RealOutcome::Foreign => {
+                    report.legacy_unresolved += 1;
+                    eprintln!(
+                        "orphan reconcile: legacy assignment {} has no genuine outcome and no \
+                         provable origin (report only)",
+                        hex16(entry.frame_id)
+                    );
+                }
+            }
+        }
+        if !full {
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn classify_inbound(
+    iac: &IacBusAdapter,
+    id: [u8; 16],
+    route: DelegationRoute,
+    report: &mut OrphanReconcileReport,
+) -> Result<(), String> {
+    if id[7] & RESERVED_ID_BITS != 0 {
+        report.unresolved(id, "reserved-id collision");
+        return Ok(());
+    }
+    match real_outcome(iac, id, Some(&route))? {
+        RealOutcome::Real => {
+            report.real_outcomes += 1;
+            return Ok(());
+        }
+        RealOutcome::Foreign => {
+            report.unresolved(id, "foreign row occupies the outcome id");
+            return Ok(());
+        }
+        RealOutcome::Absent => {}
+    }
+    let owed_id = orphan_owed_frame_id(id);
+    match occupancy(iac, owed_id, DelegationRowRole::OrphanOwed, &route)? {
+        Occupancy::Match => {}
+        Occupancy::Foreign => {
+            report.unresolved(id, "foreign row occupies the obligation id");
+            return Ok(());
+        }
+        Occupancy::Free => {
+            let written = iac
+                .journal_delegation_orphan_row(
+                    DelegationRowRole::OrphanOwed,
+                    &orphan_notice_frame(id, &route),
+                    &route,
+                )
+                .map_err(|e| format!("orphan obligation journal failed: {e}"))?;
+            match written {
+                FrameRowWrite::Written => report.newly_owed += 1,
+                FrameRowWrite::Duplicate => {
+                    if !matches!(
+                        occupancy(iac, owed_id, DelegationRowRole::OrphanOwed, &route)?,
+                        Occupancy::Match
+                    ) {
+                        report.unresolved(id, "foreign row occupies the obligation id");
+                        return Ok(());
+                    }
+                }
+            }
+        }
+    }
+    match occupancy(
+        iac,
+        orphan_settled_frame_id(id),
+        DelegationRowRole::OrphanSettled,
+        &route,
+    )? {
+        Occupancy::Match => report.settled += 1,
+        Occupancy::Foreign => report.unresolved(id, "foreign row occupies the settlement id"),
+        Occupancy::Free => report.pending.push(PendingOrphan {
+            assignment_id: id,
+            route,
+        }),
+    }
+    Ok(())
+}
+
+/// How one owed notification ended in a delivery pass.
+enum Resolution {
+    /// Sent, ACKed and the settlement row journaled.
+    Settled,
+    /// A genuine Worker outcome exists, so no orphan notice is owed.
+    Superseded,
+    /// A foreign row occupies the outcome id: neither settled nor superseded.
+    Unresolved,
+}
+
+async fn deliver_pass(
+    router: &dyn A2APeerRouter,
+    iac: &IacBusAdapter,
+    pending: &[PendingOrphan],
+    cancel: &tokio_util::sync::CancellationToken,
+) -> Vec<([u8; 16], Resolution)> {
+    let mut done = Vec::new();
+    for owed in pending {
+        if cancel.is_cancelled() {
+            break;
+        }
+        let id = owed.assignment_id;
+        match real_outcome(iac, id, Some(&owed.route)) {
+            Ok(RealOutcome::Absent) => {}
+            Ok(RealOutcome::Real) => {
+                done.push((id, Resolution::Superseded));
+                continue;
+            }
+            Ok(RealOutcome::Foreign) => {
+                done.push((id, Resolution::Unresolved));
+                continue;
+            }
+            Err(error) => {
+                eprintln!("orphan delivery {}: {error}", hex16(id));
+                continue;
+            }
+        }
+        // Classify the settlement slot BEFORE sending: a foreign occupant can
+        // never be settled on, so sending would repeat forever for nothing; a
+        // lookup error is transient and neither sends nor settles this pass.
+        let settled_id = orphan_settled_frame_id(id);
+        match occupancy(
+            iac,
+            settled_id,
+            DelegationRowRole::OrphanSettled,
+            &owed.route,
+        ) {
+            Ok(Occupancy::Match) => {
+                done.push((id, Resolution::Settled));
+                continue;
+            }
+            Ok(Occupancy::Foreign) => {
+                eprintln!(
+                    "orphan settlement id for {} is occupied by a foreign row; not sending",
+                    hex16(id)
+                );
+                done.push((id, Resolution::Unresolved));
+                continue;
+            }
+            Ok(Occupancy::Free) => {}
+            Err(error) => {
+                eprintln!("orphan settlement lookup {}: {error}", hex16(id));
+                continue;
+            }
+        }
+        let peer = HostId(owed.route.origin_host.clone());
+        // Cancellation aborts the in-flight send rather than waiting it out.
+        let sent = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => None,
+            sent = router.route_outbound(orphan_notice_frame(id, &owed.route), &peer) => Some(sent),
+        };
+        let Some(sent) = sent else { break };
+        // `Ok` is the transport's verified durable-receipt success: it is only
+        // returned for the dedicated orphan response carrying the receipt id
+        // derived from THIS notice. Any other outcome keeps the obligation owed.
+        if let Err(error) = sent {
+            eprintln!(
+                "orphan notice for {} to {} stays pending: {error}",
+                hex16(id),
+                peer.as_str()
+            );
+            continue;
+        }
+        match iac.journal_delegation_orphan_row(
+            DelegationRowRole::OrphanSettled,
+            &orphan_settled_frame(id, &owed.route),
+            &owed.route,
+        ) {
+            Ok(FrameRowWrite::Written) => done.push((id, Resolution::Settled)),
+            Ok(FrameRowWrite::Duplicate) => {
+                match occupancy(
+                    iac,
+                    settled_id,
+                    DelegationRowRole::OrphanSettled,
+                    &owed.route,
+                ) {
+                    Ok(Occupancy::Match) => done.push((id, Resolution::Settled)),
+                    Ok(Occupancy::Foreign) => {
+                        eprintln!(
+                            "orphan settlement id for {} is occupied by a foreign row",
+                            hex16(id)
+                        );
+                        done.push((id, Resolution::Unresolved));
+                    }
+                    Ok(Occupancy::Free) | Err(_) => eprintln!(
+                        "orphan settlement for {} could not be confirmed; stays pending",
+                        hex16(id)
+                    ),
+                }
+            }
+            Err(error) => eprintln!(
+                "orphan settlement journal for {} failed: {error}",
+                hex16(id)
+            ),
+        }
+    }
+    done
+}
+
+/// One delivery pass over owed notices. A notice is sent over the existing
+/// authenticated transport (the distinct orphan method); only an ACK — which the
+/// receiver gives solely after its own persisted, deduplicated record — lets this
+/// journal the settlement row. Returns the assignment ids no longer owed
+/// (settled, or superseded by a genuine outcome that appeared); an id whose
+/// outcome slot is held by a foreign row is NOT returned. Failures leave the
+/// obligation pending; nothing here touches the Worker or the TaskAssign.
+pub async fn deliver_pending_orphans_once(
+    router: &dyn A2APeerRouter,
+    iac: &IacBusAdapter,
+    pending: &[PendingOrphan],
+) -> Vec<[u8; 16]> {
+    deliver_pass(
+        router,
+        iac,
+        pending,
+        &tokio_util::sync::CancellationToken::new(),
+    )
+    .await
+    .into_iter()
+    .filter_map(|(id, resolution)| match resolution {
+        Resolution::Settled | Resolution::Superseded => Some(id),
+        Resolution::Unresolved => None,
+    })
+    .collect()
+}
+
+/// Retry owed notices with a deterministic doubling wait (1 s … 60 s) until all
+/// are resolved or the daemon is cancelled (which also aborts an in-flight
+/// send). Unreachable origin, policy refusal and a not-yet-upgraded origin all
+/// just keep the obligation pending. Only a real settlement is reported as
+/// `host_b_orphan_notice_settled`; a foreign outcome row is reported as
+/// unresolved and dropped from the retry set without being settled.
+pub async fn serve_orphan_retry(
+    router: Arc<dyn A2APeerRouter>,
+    iac: Arc<IacBusAdapter>,
+    mut pending: Vec<PendingOrphan>,
+    cancel: tokio_util::sync::CancellationToken,
+) {
+    let mut delay = ORPHAN_RETRY_INITIAL;
+    while !pending.is_empty() {
+        let done = deliver_pass(router.as_ref(), &iac, &pending, &cancel).await;
+        for (id, resolution) in &done {
+            let event = match resolution {
+                Resolution::Settled => "host_b_orphan_notice_settled",
+                Resolution::Superseded => "host_b_orphan_notice_superseded",
+                Resolution::Unresolved => "host_b_orphan_notice_unresolved",
+            };
+            println!(
+                "{}",
+                serde_json::json!({
+                    "event": event,
+                    "frame_id": hex16(*id),
+                })
+            );
+        }
+        let finished: std::collections::HashSet<[u8; 16]> =
+            done.iter().map(|(id, _)| *id).collect();
+        pending.retain(|owed| !finished.contains(&owed.assignment_id));
+        if pending.is_empty() || cancel.is_cancelled() {
+            return;
+        }
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return,
+            _ = tokio::time::sleep(delay) => {}
+        }
+        delay = (delay * 2).min(ORPHAN_RETRY_MAX);
+    }
+}
+
+/// Host A's receiver for the J1 orphan notice (installed on the cohort daemon's
+/// router). `record` runs only after the router's full authenticated admission
+/// and matches the notice against EXACTLY one persisted outgoing assignment.
+pub struct DelegationOrphanReceiver {
+    // The transport's accept task can outlive the root that owns the audit
+    // writer. Keep no audit sender alive while idle or shutting down.
+    iac: std::sync::Weak<IacBusAdapter>,
+    local_host: HostId,
+}
+
+impl DelegationOrphanReceiver {
+    pub fn new(iac: &Arc<IacBusAdapter>, local_host: HostId) -> Self {
+        Self {
+            iac: Arc::downgrade(iac),
+            local_host,
+        }
+    }
+}
+
+impl DelegationOrphanPort for DelegationOrphanReceiver {
+    fn record(&self, verified_peer: &HostId, frame: &IacFrame) -> Result<[u8; 16], String> {
+        if !is_j1_orphan_notice(frame) {
+            return Err("not a J1 orphan notice".into());
+        }
+        // The same exact intent the original delegation used; no other grant.
+        if frame
+            .consent_envelope
+            .as_ref()
+            .and_then(|envelope| envelope.intent_class.as_ref())
+            .map(A2AIntent::as_str)
+            != Some(orchestrator::DELEGATION_CONSENT_INTENT)
+        {
+            return Err("notice does not carry the delegation consent intent".into());
+        }
+        let assignment_id = flip_id_byte(frame.frame_id, 0x40);
+        if assignment_id[7] & RESERVED_ID_BITS != 0
+            || orphan_owed_frame_id(assignment_id) != frame.frame_id
+        {
+            return Err("notice id is not a derived orphan id".into());
+        }
+        let iac = self
+            .iac
+            .upgrade()
+            .ok_or("orphan journal is shutting down")?;
+        let row = seen_by_id(&iac, assignment_id)?
+            .ok_or("no persisted outgoing assignment for this notice")?;
+        let (role, route) = row
+            .correlation_id
+            .as_deref()
+            .and_then(DelegationRoute::parse)
+            .ok_or("the persisted assignment carries no routing binding")?;
+        if row.kind != TlKind::TaskAssign
+            || role != DelegationRowRole::Outgoing
+            || row.from_spirit_id != route.origin_spirit
+            || row.to_spirit_id != route.dest_spirit
+        {
+            return Err("persisted row is not the outgoing assignment".into());
+        }
+        let [to] = frame.to.as_slice() else {
+            return Err("notice must address exactly one recipient".into());
+        };
+        // The receipt is recorded only by the host that originated the
+        // assignment: the configured identity, the persisted route's originator
+        // and the notice's addressed host must all agree (an audit DB reopened
+        // under another identity never produces a receipt).
+        if self.local_host.as_str() != route.origin_host
+            || to.host_id.as_ref() != Some(&self.local_host)
+        {
+            return Err("notice is not addressed to this host's originated assignment".into());
+        }
+        let exact = verified_peer.as_str() == route.dest_host
+            && frame.from.host_id.as_ref().map(HostId::as_str) == Some(route.dest_host.as_str())
+            && to.spirit_id.as_str() == route.origin_spirit
+            && to.host_id.as_ref().map(HostId::as_str) == Some(route.origin_host.as_str())
+            && to.role == route.origin_role;
+        if !exact {
+            return Err("notice does not match the assignment's expected peer/originator".into());
+        }
+        let mut record = frame.clone();
+        record.frame_id = orphan_recorded_frame_id(assignment_id);
+        match iac
+            .journal_delegation_orphan_row(DelegationRowRole::OrphanRecorded, &record, &route)
+            .map_err(|e| format!("notice record failed: {e}"))?
+        {
+            FrameRowWrite::Written => {
+                // Immediate application visibility on the first durable write
+                // only; a duplicate ACK never re-emits. Ids and the originator
+                // name only — no goal or content.
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "event": "task.orphaned",
+                        "frame_id": hex16(assignment_id),
+                        "originator": route.origin_spirit,
+                    })
+                );
+                Ok(record.frame_id)
+            }
+            FrameRowWrite::Duplicate => match occupancy(
+                &iac,
+                record.frame_id,
+                DelegationRowRole::OrphanRecorded,
+                &route,
+            )? {
+                Occupancy::Match => Ok(record.frame_id),
+                _ => Err("the notice-record id is occupied by a different row".into()),
+            },
+        }
+    }
+}
+
+/// The original assignment ids of every orphan receipt persisted in the
+/// authenticated origin inbox of `spirit_id` on `local_host` (read-only; nothing
+/// is executed, sent or written). A row counts only when it is exactly host A's
+/// durable kernel receipt: a recorded-role binding whose route originator is
+/// `spirit_id` on `local_host` (a journal reopened under another host identity
+/// never presents the earlier host's receipts as its own), whose id is the
+/// derived recorded id of the assignment, addressed to that originator, and
+/// whose persisted outgoing assignment carries the same route. Each assignment
+/// appears once, in insertion order.
+pub fn visit_originator_orphan_receipts(
+    iac: &IacBusAdapter,
+    local_host: &HostId,
+    spirit_id: &str,
+    mut visit: impl FnMut([u8; 16]),
+) -> Result<(), String> {
+    let log = iac.transparency_log();
+    let mut cursor: Option<i64> = None;
+    loop {
+        let page = log
+            .query_delegation_recovery_page("recorded", cursor, RECONCILE_PAGE)
+            .map_err(|e| format!("orphan inbox scan failed: {e}"))?;
+        let Some(last) = page.last() else { break };
+        cursor = Some(last.insertion_id);
+        let full = page.len() >= RECONCILE_PAGE;
+        for row in page {
+            let Some((DelegationRowRole::OrphanRecorded, route)) =
+                DelegationRoute::parse(&row.correlation_id)
+            else {
+                continue;
+            };
+            let assignment_id = flip_id_byte(row.frame_id, 0x10);
+            if route.origin_host != local_host.as_str()
+                || route.origin_spirit != spirit_id
+                || assignment_id[7] & RESERVED_ID_BITS != 0
+                || orphan_recorded_frame_id(assignment_id) != row.frame_id
+                || row.kind != TlKind::TaskComplete
+                || row.origin != FrameOrigin::Kernel
+                || row.to_spirit_id != route.origin_spirit
+            {
+                continue;
+            }
+            let outgoing = seen_by_id(iac, assignment_id)?.is_some_and(|assignment| {
+                assignment.kind == TlKind::TaskAssign
+                    && assignment
+                        .correlation_id
+                        .as_deref()
+                        .and_then(DelegationRoute::parse)
+                        == Some((DelegationRowRole::Outgoing, route.clone()))
+            });
+            if outgoing {
+                visit(assignment_id);
+            }
+        }
+        if !full {
+            break;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use maos_iac::adapter::metrics::IacRtMetrics;
+    use maos_kernel_core::iac::TransparencyLogAdapter;
+    use maos_spirit_abi::identity::SpiritRole;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct FakeRouter {
+        sends: AtomicUsize,
+        ok: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl A2APeerRouter for FakeRouter {
+        async fn route_outbound(&self, _frame: IacFrame, _peer: &HostId) -> Result<(), A2AError> {
+            self.sends.fetch_add(1, Ordering::SeqCst);
+            if self.ok {
+                Ok(())
+            } else {
+                Err(A2AError::TransportFailed(
+                    "no valid durable receipt".to_string(),
+                ))
+            }
+        }
+
+        async fn handle_intake(
+            &self,
+            request: maos_a2a_core::A2AJsonRpcRequest,
+        ) -> maos_a2a_core::A2AJsonRpcResponse {
+            maos_a2a_core::A2AJsonRpcResponse::nack(request.id, -32099, "unused")
+        }
+    }
+
+    fn route() -> DelegationRoute {
+        DelegationRoute {
+            origin_host: FROM_HOST.to_string(),
+            origin_spirit: FROM_SPIRIT.to_string(),
+            origin_role: Some(SpiritRole::Orchestrator),
+            dest_host: TO_HOST.to_string(),
+            dest_spirit: RECIPIENT_SPIRIT.to_string(),
+            dest_role: Some(SpiritRole::Worker),
+        }
+    }
+
+    fn fixture() -> (tempfile::TempDir, IacBusAdapter) {
+        maos_kernel_core::capability::cap_tokens::init_monotonic_base();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let log = Arc::new(
+            TransparencyLogAdapter::open(&dir.path().join("tl.sqlite"), 7).expect("open log"),
+        );
+        let mailbox = Arc::new(Mailbox::new(Arc::new(IacRtMetrics::new())));
+        (dir, IacBusAdapter::new(mailbox, log))
+    }
+
+    fn pending(id: [u8; 16]) -> Vec<PendingOrphan> {
+        vec![PendingOrphan {
+            assignment_id: id,
+            route: route(),
+        }]
+    }
+
+    #[tokio::test]
+    async fn failed_send_keeps_the_obligation_pending_without_settling() {
+        let (_dir, iac) = fixture();
+        let id = [3u8; 16];
+        let router = FakeRouter {
+            sends: AtomicUsize::new(0),
+            ok: false,
+        };
+        let done = deliver_pending_orphans_once(&router, &iac, &pending(id)).await;
+        assert!(done.is_empty());
+        assert_eq!(router.sends.load(Ordering::SeqCst), 1);
+        assert!(matches!(
+            occupancy(
+                &iac,
+                orphan_settled_frame_id(id),
+                DelegationRowRole::OrphanSettled,
+                &route()
+            ),
+            Ok(Occupancy::Free)
+        ));
+    }
+
+    #[tokio::test]
+    async fn foreign_settlement_occupant_is_unresolved_and_never_sent() {
+        let (_dir, iac) = fixture();
+        let id = [4u8; 16];
+        // A row of a different protocol role squats on the settlement id.
+        let mut squatter = orphan_notice_frame(id, &route());
+        squatter.frame_id = orphan_settled_frame_id(id);
+        iac.journal_delegation_orphan_row(DelegationRowRole::OrphanOwed, &squatter, &route())
+            .expect("seed foreign occupant");
+        let router = FakeRouter {
+            sends: AtomicUsize::new(0),
+            ok: true,
+        };
+        let done = deliver_pass(
+            &router,
+            &iac,
+            &pending(id),
+            &tokio_util::sync::CancellationToken::new(),
+        )
+        .await;
+        assert!(matches!(done.as_slice(), [(got, Resolution::Unresolved)] if *got == id));
+        assert_eq!(router.sends.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn verified_send_settles_once_and_is_not_resent() {
+        let (_dir, iac) = fixture();
+        let id = [5u8; 16];
+        let router = FakeRouter {
+            sends: AtomicUsize::new(0),
+            ok: true,
+        };
+        assert_eq!(
+            deliver_pending_orphans_once(&router, &iac, &pending(id)).await,
+            vec![id]
+        );
+        assert_eq!(
+            deliver_pending_orphans_once(&router, &iac, &pending(id)).await,
+            vec![id]
+        );
+        assert_eq!(router.sends.load(Ordering::SeqCst), 1);
+    }
+
+    async fn inbound_refusal_journals_nothing(mutate: impl FnOnce(&mut IacFrame)) {
+        inbound_refusal_journals_nothing_on(TO_HOST, mutate).await;
+    }
+
+    #[tokio::test]
+    async fn j1_inbound_addressed_to_another_local_host_is_refused_before_journaling() {
+        inbound_refusal_journals_nothing_on("some-other-host", |_| {}).await;
+    }
+
+    async fn inbound_refusal_journals_nothing_on(local: &str, mutate: impl FnOnce(&mut IacFrame)) {
+        let (_dir, iac) = fixture();
+        let mailbox = Arc::new(Mailbox::new(Arc::new(IacRtMetrics::new())));
+        let mut leg = DelegationLeg::install(
+            mailbox,
+            &A2AIntent::new(orchestrator::DELEGATION_CONSENT_INTENT),
+        )
+        .await
+        .expect("install leg");
+        let emitter = orchestrator::Orchestrator::new(FROM_SPIRIT);
+        let payload = emitter.build_task_assign("goal", "exit 0", None);
+        let mut frame = emitter
+            .assign_frame_remote(
+                9,
+                0xA11CE,
+                RECIPIENT_SPIRIT,
+                SpiritRole::Worker,
+                payload,
+                maos_domain::invariants::i13::IntentLineage::new(vec![A2AIntent::new(
+                    orchestrator::DELEGATION_CONSENT_INTENT,
+                )]),
+                TO_HOST,
+                FROM_HOST,
+                A2AIntent::new(orchestrator::DELEGATION_CONSENT_INTENT),
+            )
+            .expect("frame");
+        mutate(&mut frame);
+        let id = frame.frame_id;
+        let local_host = HostId(local.to_string());
+        assert!(leg.accept_inbound(&iac, &local_host, frame).await.is_err());
+        assert!(iac
+            .transparency_log()
+            .query_frame_by_id(id)
+            .expect("lookup")
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn j1_inbound_without_explicit_host_is_refused_before_journaling() {
+        inbound_refusal_journals_nothing(|frame| frame.to[0].host_id = None).await;
+    }
+
+    #[tokio::test]
+    async fn j1_inbound_with_wrong_role_is_refused_before_journaling() {
+        inbound_refusal_journals_nothing(|frame| frame.to[0].role = Some(SpiritRole::Orchestrator))
+            .await;
+    }
+
+    #[tokio::test]
+    async fn j1_inbound_with_two_recipients_is_refused_before_journaling() {
+        inbound_refusal_journals_nothing(|frame| {
+            let extra = frame.to[0].clone();
+            frame.to.push(extra);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn j1_inbound_with_mismatched_kind_is_refused_before_journaling() {
+        inbound_refusal_journals_nothing(|frame| frame.kind = FrameKind::TaskComplete).await;
+    }
+
+    #[tokio::test]
+    async fn legacy_scan_retains_canonical_shape_without_orphaning_it() {
+        let (dir, first) = fixture();
+        let id = [6u8; 16];
+        first
+            .transparency_log()
+            .insert_frame_event_with_id(
+                Some(id),
+                TlKind::TaskAssign,
+                0,
+                FROM_SPIRIT,
+                RECIPIENT_SPIRIT,
+                None,
+                "standard",
+                b"legacy",
+                FrameOrigin::SpiritAuto,
+            )
+            .into_inner();
+        drop(first);
+        let log = Arc::new(
+            TransparencyLogAdapter::open(&dir.path().join("tl.sqlite"), 8).expect("reopen log"),
+        );
+        let mailbox = Arc::new(Mailbox::new(Arc::new(IacRtMetrics::new())));
+        let iac = IacBusAdapter::new(mailbox, log);
+        let report =
+            reconcile_inbound_orphans(&iac, &HostId(TO_HOST.to_string()), false).expect("scan");
+        assert_eq!(report.legacy_unresolved, 1);
+        assert_eq!(report.newly_owed, 0);
+        assert!(report.pending.is_empty());
+        let claim = iac
+            .transparency_log()
+            .query_delegation_recovery_by_id(id)
+            .expect("query dedupe claim")
+            .expect("legacy assignment must remain reserved");
+        assert!(claim.correlation_id.is_empty(), "legacy claim has no route");
     }
 }

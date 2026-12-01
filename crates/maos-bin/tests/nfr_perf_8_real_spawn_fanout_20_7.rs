@@ -196,7 +196,7 @@ fn supervisor_world(
 /// concurrent, every task one real supervised T3 Worker. Prints one
 /// `MAOS-20-7-TASK` line per finished task.
 #[tokio::main(flavor = "multi_thread", worker_threads = 4)]
-async fn fan_out_child(profile: Profile) {
+async fn fan_out_child(profile: Profile, pool: std::path::PathBuf) {
     let dir = std::env::temp_dir().join(format!("maos-fanout-20-7-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("scratch dir");
     let manifest_path = write_manifest(&dir);
@@ -209,6 +209,7 @@ async fn fan_out_child(profile: Profile) {
     .expect("run args")
     .expect("a run invocation");
     let (tl, capability, policy, supervisor) = supervisor_world(&dir);
+    let pool = Arc::new(pool);
     let in_process = std::env::var_os("MAOS_20_7_FANOUT_IN_PROCESS").is_some();
     let slots = Arc::new(tokio::sync::Semaphore::new(profile.workers));
     assert!(profile.workers > 0 && profile.rate > 0 && profile.secs > 0);
@@ -237,6 +238,7 @@ async fn fan_out_child(profile: Profile) {
             Arc::clone(&policy),
         );
         let supervisor = Arc::clone(&supervisor);
+        let (tl_release, pool) = (Arc::clone(&tl), Arc::clone(&pool));
         tasks.push(tokio::task::spawn_blocking(move || {
             let _permit = permit;
             let outcome = if in_process {
@@ -260,8 +262,11 @@ async fn fan_out_child(profile: Profile) {
                     &maos_kernel_core::security::crypto::RingCryptoProvider,
                     None,
                 )
-                .map(|worker| worker.spirit_pid)
                 .map_err(|error| error.to_string())
+                .and_then(|worker| {
+                    release_fixture_workspace(&tl_release, &pool, worker.spirit_pid)
+                        .map(|()| worker.spirit_pid)
+                })
             };
             match outcome {
                 Ok(pid) => println!(
@@ -284,6 +289,89 @@ async fn fan_out_child(profile: Profile) {
     );
     supervisor.stop_workers();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The child must run on the approved quota backend: a missing setting would
+/// let the real workspace creation succeed unbounded and pass falsely.
+/// Returns the dedicated pool root.
+fn assert_quota_backend() -> std::path::PathBuf {
+    for name in [
+        "MAOS_WORKER_WORKSPACES_ROOT",
+        "MAOS_WORKER_WORKSPACE_LIMIT_BYTES",
+    ] {
+        assert!(
+            std::env::var_os(name).is_some_and(|value| !value.is_empty()),
+            "declared-capable T3 fan-out: {name} must be set by the parent's quota pool"
+        );
+    }
+    let pool = std::path::PathBuf::from(
+        std::env::var_os("MAOS_WORKER_WORKSPACES_ROOT").expect("checked above"),
+    );
+    assert!(
+        pool.is_absolute(),
+        "the dedicated quota pool must be absolute"
+    );
+    pool
+}
+
+/// Release ONE completed fixture Worker's own empty workspace so the bounded
+/// quota pool is not filled by retained fixture directories (production
+/// retention is untouched). The exact workspace path is read from this run's
+/// audited `worker.completion-verdict` row at the Worker's pid; it must be a
+/// direct `<pool>/slots/<slot>/<worker>` directory, and is removed with
+/// `remove_dir` only (never recursive). Any refusal leaves the residue and
+/// returns an error, which the harness counts as a failed task.
+fn release_fixture_workspace(
+    tl: &TransparencyLogAdapter,
+    pool: &Path,
+    pid: u32,
+) -> Result<(), String> {
+    use std::path::Component;
+    let rows = tl
+        .query_frames(maos_iac::FrameFilter {
+            spirit_pid: Some(pid),
+            intent: Some("worker.completion-verdict".to_owned()),
+            order_by_insertion: true,
+            ..Default::default()
+        })
+        .map_err(|error| format!("verdict query for pid {pid}: {error:?}"))?;
+    let [row] = rows.as_slice() else {
+        return Err(format!(
+            "expected exactly one worker.completion-verdict at pid {pid}, found {}",
+            rows.len()
+        ));
+    };
+    let payload: serde_json::Value = serde_json::from_slice(&row.payload_redacted)
+        .map_err(|error| format!("verdict payload at pid {pid}: {error}"))?;
+    let workspace = payload["workspace"]
+        .as_str()
+        .ok_or_else(|| format!("verdict at pid {pid} names no workspace"))?;
+    let workspace = std::path::PathBuf::from(workspace);
+    let relative = workspace.strip_prefix(pool).map_err(|_| {
+        format!(
+            "workspace {} is outside the dedicated pool {}",
+            workspace.display(),
+            pool.display()
+        )
+    })?;
+    let parts: Vec<_> = relative.components().collect();
+    match parts.as_slice() {
+        [Component::Normal(slots), Component::Normal(_slot), Component::Normal(_worker)]
+            if *slots == "slots" => {}
+        _ => {
+            return Err(format!(
+                "workspace {} is not a direct <pool>/slots/<slot>/<worker> path",
+                workspace.display()
+            ))
+        }
+    }
+    let metadata = std::fs::symlink_metadata(&workspace)
+        .map_err(|error| format!("stat {}: {error}", workspace.display()))?;
+    if !metadata.is_dir() {
+        return Err(format!("{} is not a directory", workspace.display()));
+    }
+    std::fs::remove_dir(&workspace)
+        .map_err(|error| format!("release {}: {error}", workspace.display()))
 }
 
 #[derive(Default)]
@@ -312,11 +400,21 @@ fn real_t3_workers_fan_out_through_the_real_supervisor() {
         if !t3_substrate::require_t3("NFR-Perf-8 real-spawn fan-out") {
             return;
         }
+        let pool = assert_quota_backend();
         fixtures::profile_binary_beside_test("worker-cli-fixture");
-        fan_out_child(profile);
+        fan_out_child(profile, pool);
         return;
     }
-    let mut child = Command::new(std::env::current_exe().expect("test binary"))
+    // One dedicated fixture home -> one dedicated quota pool for this fan-out,
+    // provisioned for at least `profile.workers` simultaneous Workers; the
+    // settings go on the child command only, never this process.
+    let quota_home = std::env::temp_dir().join(format!(
+        "maos-fanout-20-7-quota-home-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&quota_home).expect("fan-out quota home");
+    let mut command = Command::new(std::env::current_exe().expect("test binary"));
+    command
         .args([
             "--exact",
             "real_t3_workers_fan_out_through_the_real_supervisor",
@@ -324,9 +422,9 @@ fn real_t3_workers_fan_out_through_the_real_supervisor() {
         ])
         .env(CHILD, "1")
         .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .expect("spawn the fan-out child");
+        .stderr(Stdio::inherit());
+    t3_substrate::configure_workspace_with_slots(&mut command, &quota_home, profile.workers);
+    let mut child = command.spawn().expect("spawn the fan-out child");
     let observed = Arc::new(Mutex::new(Observed::default()));
     let reader = {
         let observed = Arc::clone(&observed);
@@ -382,6 +480,7 @@ fn real_t3_workers_fan_out_through_the_real_supervisor() {
         })
     };
     let status = child.wait().expect("wait for the fan-out child");
+    let _ = std::fs::remove_dir_all(&quota_home);
     reader.join().expect("reader thread");
     let observed = observed.lock().expect("observed");
     let ran = observed

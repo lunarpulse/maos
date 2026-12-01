@@ -78,6 +78,7 @@ fn maos_run_cli_wrapper_worker_spawns_real_subprocess() {
     }
     let home = isolated_data_home("cw-run");
     let mut command = production_command();
+    t3_substrate::configure_workspace(&mut command, &home.path);
     let output = command
         .args(["run", "spirits/worker/manifest.toml", "--once"])
         .env("HOME", t3_substrate::isolated_runtime_home(&home.path))
@@ -152,6 +153,7 @@ fn founder_loop_journey_runs_with_real_worker_subprocess() {
     }
     let home = isolated_data_home("founder");
     let mut command = production_command();
+    t3_substrate::configure_workspace(&mut command, &home.path);
     let output = command
         .args(["run", "spirits/topologies/j1-founder-loop.toml", "--once"])
         .env("HOME", t3_substrate::isolated_runtime_home(&home.path))
@@ -222,6 +224,7 @@ fn ci_local_split_refuses_a_granted_real_agent_without_the_live_flag() {
     .unwrap();
 
     let mut command = production_command();
+    t3_substrate::configure_workspace(&mut command, &home.path);
     let output = command
         .args(["run", manifest.to_str().unwrap(), "--once"])
         .env("HOME", t3_substrate::isolated_runtime_home(&home.path))
@@ -281,6 +284,7 @@ fn delegated_goal_reaches_the_frame_verbatim_with_non_ascii() {
         section.text
     );
     let mut command = production_command();
+    t3_substrate::configure_workspace(&mut command, &home.path);
     let output = command
         .args([
             "run",

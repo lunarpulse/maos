@@ -147,15 +147,16 @@ fn in_fresh_child(name: &str, marker: &str) -> bool {
     let dir = tempfile::tempdir().expect("isolated child home");
     let home = dir.path().join("home");
     std::fs::create_dir_all(&home).expect("create child home");
-    let output = Command::new(std::env::current_exe().expect("current test executable"))
+    let mut command = Command::new(std::env::current_exe().expect("current test executable"));
+    command
         .args(["--exact", name, "--nocapture", "--test-threads=1"])
         .env(CHILD, name)
         .env("HOME", t3_substrate::isolated_runtime_home(&home))
         .env("MAOS_HOME", &home)
         .env("XDG_DATA_HOME", &home)
-        .env_remove("MAOS_LIVE_AGENT")
-        .output()
-        .expect("run isolated CLI quota case");
+        .env_remove("MAOS_LIVE_AGENT");
+    t3_substrate::configure_workspace(&mut command, &home);
+    let output = command.output().expect("run isolated CLI quota case");
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     // Relay prefixed: the child's own `test result:` summary must never be

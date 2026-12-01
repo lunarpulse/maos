@@ -686,6 +686,7 @@ fn t3_worker_quarantine_refuses_next_mediated_call_and_records_activity_ac11_5()
         .env("XDG_DATA_HOME", dir.path())
         .env(CHILD, dir.path())
         .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
+    t3::configure_workspace(&mut child, dir.path());
     for key in [
         "MAOS_T3_RUNTIME",
         "MAOS_T3_IMAGE_LOCK_PATH",

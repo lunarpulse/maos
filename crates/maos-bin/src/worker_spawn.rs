@@ -1176,7 +1176,9 @@ pub fn run_cli_wrapper_manifest(
     // after exit; the kernel mounts it at `/workspace` as the Worker's cwd. The
     // pre-spawn snapshot is empty by construction (D-19-3-03 A). Blind19x3
     // P3-2: a spawn that fails before the Worker runs removes it again.
-    let workspace =
+    // Story 26.4 — the slot lock lives in this scope, through the Worker and
+    // its custody, so a concurrent purge skips the live slot.
+    let (workspace, _workspace_slot_lock) =
         crate::worker_workspace::create(&container_name).map_err(|e| format!("maos run: {e}"))?;
     let pre_spawn =
         crate::worker_workspace::snapshot(&workspace, crate::worker_workspace::WALK_ENTRY_CAP);
@@ -1343,8 +1345,6 @@ pub fn run_cli_wrapper_manifest(
     let workspace_effect =
         crate::worker_workspace::snapshot(&workspace, crate::worker_workspace::WALK_ENTRY_CAP)
             .map(|after| crate::worker_workspace::diff(&workspace_before, &after));
-    // Ruling r19_3_disk — no quota; warn (never refuse) on a filling filesystem.
-    crate::worker_workspace::warn_if_low_space(&workspace);
     let workspace_path = workspace.display().to_string();
     let workspace_effect_json = crate::worker_workspace::effect_json(&workspace_effect);
 

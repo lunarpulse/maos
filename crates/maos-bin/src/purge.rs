@@ -1470,7 +1470,11 @@ fn planned_disposition(plan: &PlannedRoot, protected: &[PathBuf]) -> &'static st
         // its contents do not.
         "would partially remove"
     } else if plan.root.kind == RootKind::WorkerWorkspaces {
-        WORKSPACES_DRY_RUN
+        match classify_quota_layout(&plan.root.path) {
+            QuotaLayout::Legacy => WORKSPACES_DRY_RUN,
+            QuotaLayout::Quota(_) => QUOTA_WORKSPACES_DRY_RUN,
+            QuotaLayout::Unverified(_) => "left (quota layout unverified)",
+        }
     } else {
         "would remove"
     }
@@ -1478,8 +1482,15 @@ fn planned_disposition(plan: &PlannedRoot, protected: &[PathBuf]) -> &'static st
 
 /// Dry-run disposition of a present Worker workspaces root.
 const WORKSPACES_DRY_RUN: &str = "would remove (Worker-written files via podman unshare)";
+const QUOTA_WORKSPACES_DRY_RUN: &str =
+    "would empty Worker workspaces (keep quota inventory and slots)";
 /// Disposition of a Worker workspaces root neither removal could take.
 const WORKSPACES_RESIDUE: &str = "left (subuid-owned residue)";
+/// Disposition of a quota root purge emptied but must keep (inventory, slots).
+const QUOTA_SLOTS_EMPTIED: &str = "emptied (quota inventory and slots kept)";
+/// Disposition of a directory root that survives only because it holds a quota
+/// root purge emptied and verified, with nothing else left inside.
+const QUOTA_SCAFFOLD_KEPT: &str = "emptied (operator quota scaffold kept)";
 
 fn planned_receipt_roots(planned: &[PlannedRoot], protected: &[PathBuf]) -> Vec<ReceiptRoot> {
     planned
@@ -1488,9 +1499,10 @@ fn planned_receipt_roots(planned: &[PlannedRoot], protected: &[PathBuf]) -> Vec<
             path: plan.root.path.display().to_string(),
             written_by: plan.root.written_by,
             disposition: match planned_disposition(plan, protected) {
-                "would remove" | "would partially remove" | WORKSPACES_DRY_RUN => {
-                    "pending".to_string()
-                }
+                "would remove"
+                | "would partially remove"
+                | WORKSPACES_DRY_RUN
+                | QUOTA_WORKSPACES_DRY_RUN => "pending".to_string(),
                 disposition => disposition.to_string(),
             },
         })
@@ -1514,6 +1526,9 @@ where
     // first, so a residue tree is skipped by the walk of the root holding it
     // instead of failing it on a subuid-owned file.
     let mut skip = protected.to_vec();
+    // Quota roots purge verified (inventory validated, no unknown entry, no
+    // retained slot, no residue): the only survivors that are not residue.
+    let mut emptied_quota_roots: Vec<PathBuf> = Vec::new();
     for index in order {
         let plan = &planned[index];
         if !plan.initially_present {
@@ -1559,7 +1574,40 @@ where
                 remove_tree_selective(&plan.root.path, &skip, left_files)?;
             }
             RootKind::WorkerWorkspaces => {
-                let residue = remove_worker_workspaces(&plan.root.path, &skip, left_files)?;
+                let residue = match classify_quota_layout(&plan.root.path) {
+                    QuotaLayout::Unverified(reason) => {
+                        // An incomplete or unreadable quota layout is never
+                        // treated as legacy: nothing under it is touched, and
+                        // an ancestor purge must not delete it either.
+                        skip.push(plan.root.path.clone());
+                        left_files.push(plan.root.path.clone());
+                        dispositions[index] =
+                            format!("left (quota layout unverified: {reason}; nothing removed)");
+                        record(index, &dispositions[index])?;
+                        continue;
+                    }
+                    QuotaLayout::Quota(slots) => {
+                        // Whatever the outcome, an ancestor purge (the MAOS home)
+                        // must not delete the operator's inventory and slots.
+                        let outcome =
+                            remove_quota_workspaces(&plan.root.path, &slots, &skip, left_files);
+                        skip.push(plan.root.path.clone());
+                        if outcome.residue.is_empty() {
+                            dispositions[index] = if outcome.kept.is_empty() {
+                                emptied_quota_roots.push(plan.root.path.clone());
+                                QUOTA_SLOTS_EMPTIED.to_string()
+                            } else {
+                                quota_kept_disposition(&plan.root.path, &outcome.kept)
+                            };
+                            record(index, &dispositions[index])?;
+                            continue;
+                        }
+                        outcome.residue
+                    }
+                    QuotaLayout::Legacy => {
+                        remove_worker_workspaces(&plan.root.path, &skip, left_files)?
+                    }
+                };
                 if !residue.is_empty() {
                     skip.extend(residue.iter().cloned());
                     workspace_residue.extend(residue);
@@ -1571,6 +1619,10 @@ where
         }
         dispositions[index] = if std::fs::symlink_metadata(&plan.root.path).is_err() {
             "removed".to_string()
+        } else if plan.root.kind == RootKind::Directory
+            && only_quota_scaffold_remains(&plan.root.path, &emptied_quota_roots)
+        {
+            QUOTA_SCAFFOLD_KEPT.to_string()
         } else {
             // The root directory survives because protected or foreign
             // content remains inside it — `kept` would overstate what the
@@ -1585,6 +1637,281 @@ where
     Ok(dispositions)
 }
 
+/// True when `root` survives only as real, same-device directories leading to
+/// verified-emptied quota roots (which are not entered). Any other entry —
+/// unknown file, symlink, other-device directory, unreadable listing — is not
+/// scaffold, so the caller keeps the residue verdict.
+fn only_quota_scaffold_remains(root: &Path, emptied: &[PathBuf]) -> bool {
+    fn walk(dir: &Path, dev: u64, emptied: &[PathBuf]) -> bool {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return false;
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                return false;
+            };
+            let path = entry.path();
+            if emptied.contains(&path) {
+                continue;
+            }
+            if !emptied.iter().any(|quota| quota.starts_with(&path)) {
+                return false;
+            }
+            let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+                return false;
+            };
+            if !metadata.is_dir()
+                || metadata.file_type().is_symlink()
+                || device_of(&metadata) != dev
+            {
+                return false;
+            }
+            if !walk(&path, dev, emptied) {
+                return false;
+            }
+        }
+        true
+    }
+    if !emptied.iter().any(|quota| quota.starts_with(root)) {
+        return false;
+    }
+    match std::fs::symlink_metadata(root) {
+        Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {
+            walk(root, device_of(&metadata), emptied)
+        }
+        _ => false,
+    }
+}
+
+/// Story 26.4 — what a Worker workspaces root is. Only a root with neither a
+/// `quota-inventory` nor a `slots/` entry is legacy (flat) and may be walked
+/// whole; a verified quota root is emptied of recognized workspaces only; any
+/// other combination is unverified and left untouched.
+#[derive(Debug)]
+enum QuotaLayout {
+    Legacy,
+    /// The slot names the operator's inventory lists.
+    Quota(Vec<String>),
+    Unverified(String),
+}
+
+fn classify_quota_layout(root: &Path) -> QuotaLayout {
+    use crate::worker_workspace::{INVENTORY_FILE, SLOTS_DIR};
+    let inventory = std::fs::symlink_metadata(root.join(INVENTORY_FILE));
+    let slots = std::fs::symlink_metadata(root.join(SLOTS_DIR));
+    let absent = |probe: &std::io::Result<std::fs::Metadata>| {
+        probe
+            .as_ref()
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    };
+    if absent(&inventory) && absent(&slots) {
+        return QuotaLayout::Legacy;
+    }
+    match inventory {
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => {
+            return QuotaLayout::Unverified(format!("{INVENTORY_FILE} is not a regular file"));
+        }
+        Err(error) => {
+            return QuotaLayout::Unverified(format!("{INVENTORY_FILE} unavailable: {error}"));
+        }
+    }
+    match slots {
+        Ok(metadata) if metadata.is_dir() => {}
+        Ok(_) => return QuotaLayout::Unverified(format!("{SLOTS_DIR} is not a real directory")),
+        Err(error) => {
+            return QuotaLayout::Unverified(format!("{SLOTS_DIR} unavailable: {error}"));
+        }
+    }
+    match crate::worker_workspace::provisioned_quota_slots(root) {
+        Ok(names) => QuotaLayout::Quota(names),
+        Err(error) => QuotaLayout::Unverified(format!("{INVENTORY_FILE} unverified: {error}")),
+    }
+}
+
+/// What emptying a verified quota root left.
+struct QuotaOutcome {
+    /// Workspaces neither the walk nor `podman unshare` removed.
+    residue: Vec<PathBuf>,
+    /// Entries kept in place: unrecognized names, locked or unverifiable slots,
+    /// workspaces holding a protected path.
+    kept: Vec<PathBuf>,
+}
+
+fn keep_quota_entry(outcome: &mut QuotaOutcome, left_files: &mut Vec<PathBuf>, path: PathBuf) {
+    left_files.push(path.clone());
+    outcome.kept.push(path);
+}
+
+fn quota_kept_disposition(root: &Path, kept: &[PathBuf]) -> String {
+    let shown: Vec<String> = kept
+        .iter()
+        .take(8)
+        .map(|path| {
+            path.strip_prefix(root)
+                .unwrap_or(path)
+                .display()
+                .to_string()
+        })
+        .collect();
+    format!(
+        "left (quota root kept {} entries not verified as removable workspaces: {}{})",
+        kept.len(),
+        shown.join(", "),
+        if kept.len() > shown.len() {
+            ", ..."
+        } else {
+            ""
+        }
+    )
+}
+
+/// Story 26.4 — remove the retained workspaces of a verified quota root and
+/// nothing else: canonical workspace directories directly under the root (the
+/// pre-migration flat layout) and under each inventory-listed, flock-held slot
+/// (a live Worker holds that lock, whatever audit home started it). The root,
+/// inventory, `slots/`, slot directories, unlisted slots and every unexpected
+/// name stay and are reported; any listing or lock failure keeps rather than
+/// empties.
+fn remove_quota_workspaces(
+    root: &Path,
+    slots: &[String],
+    skip: &[PathBuf],
+    left_files: &mut Vec<PathBuf>,
+) -> QuotaOutcome {
+    use crate::worker_workspace::{retained_workspace_paths, INVENTORY_FILE, SLOTS_DIR};
+    let mut outcome = QuotaOutcome {
+        residue: Vec::new(),
+        kept: Vec::new(),
+    };
+    let (Ok(root_metadata), Ok(recognized)) = (
+        std::fs::symlink_metadata(root),
+        retained_workspace_paths(root),
+    ) else {
+        keep_quota_entry(&mut outcome, left_files, root.to_path_buf());
+        return outcome;
+    };
+    let root_dev = device_of(&root_metadata);
+    match std::fs::read_dir(root) {
+        Err(_) => keep_quota_entry(&mut outcome, left_files, root.to_path_buf()),
+        Ok(entries) => {
+            for entry in entries {
+                let Ok(entry) = entry else {
+                    keep_quota_entry(&mut outcome, left_files, root.to_path_buf());
+                    continue;
+                };
+                let name = entry.file_name();
+                if name == INVENTORY_FILE || name == SLOTS_DIR {
+                    continue;
+                }
+                let path = entry.path();
+                if recognized.contains(&path) {
+                    remove_quota_workspace(&path, &root_metadata, skip, left_files, &mut outcome);
+                } else {
+                    keep_quota_entry(&mut outcome, left_files, path);
+                }
+            }
+        }
+    }
+    let slots_dir = root.join(SLOTS_DIR);
+    let Ok(entries) = std::fs::read_dir(&slots_dir) else {
+        keep_quota_entry(&mut outcome, left_files, slots_dir);
+        return outcome;
+    };
+    for entry in entries {
+        let Ok(entry) = entry else {
+            keep_quota_entry(&mut outcome, left_files, slots_dir.clone());
+            continue;
+        };
+        let slot = entry.path();
+        let listed = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| slots.iter().any(|known| known == name));
+        if !listed || !std::fs::symlink_metadata(&slot).is_ok_and(|m| m.is_dir()) {
+            keep_quota_entry(&mut outcome, left_files, slot);
+            continue;
+        }
+        let _slot_lock = match crate::worker_workspace::lock_slot(&slot, root_dev) {
+            Ok(Some(lock)) => lock,
+            Ok(None) | Err(_) => {
+                keep_quota_entry(&mut outcome, left_files, slot);
+                continue;
+            }
+        };
+        let (Ok(slot_metadata), Ok(children)) =
+            (std::fs::symlink_metadata(&slot), std::fs::read_dir(&slot))
+        else {
+            keep_quota_entry(&mut outcome, left_files, slot);
+            continue;
+        };
+        for child in children {
+            let Ok(child) = child else {
+                keep_quota_entry(&mut outcome, left_files, slot.clone());
+                continue;
+            };
+            let path = child.path();
+            if recognized.contains(&path) {
+                remove_quota_workspace(&path, &slot_metadata, skip, left_files, &mut outcome);
+            } else {
+                keep_quota_entry(&mut outcome, left_files, path);
+            }
+        }
+    }
+    outcome
+}
+
+/// One recognized workspace: the selective walk, then `podman unshare` for what
+/// the walk cannot unlink. A workspace on another device, or holding a skipped
+/// path, is kept.
+fn remove_quota_workspace(
+    workspace: &Path,
+    parent: &std::fs::Metadata,
+    skip: &[PathBuf],
+    left_files: &mut Vec<PathBuf>,
+    outcome: &mut QuotaOutcome,
+) {
+    let Ok(metadata) = std::fs::symlink_metadata(workspace) else {
+        return; // already gone
+    };
+    // A workspace that is, or lies under, an already-skipped path (a nested
+    // protected or unverified quota root) is never walked: refuse before any
+    // unlink. A skipped path strictly below it is the descendant case, handled
+    // by the selective walk below.
+    if !metadata.is_dir()
+        || !same_device(parent, &metadata)
+        || skip.iter().any(|kept| workspace.starts_with(kept))
+    {
+        keep_quota_entry(outcome, left_files, workspace.to_path_buf());
+        return;
+    }
+    let collected = left_files.len();
+    // Any failure leaves the tree in place; the checks below decide what it is.
+    let _ = remove_tree_selective(workspace, skip, left_files);
+    if std::fs::symlink_metadata(workspace).is_err() {
+        return;
+    }
+    if skip.iter().any(|kept| kept.starts_with(workspace)) {
+        outcome.kept.push(workspace.to_path_buf()); // the walk reported what it left
+        return;
+    }
+    left_files.truncate(collected);
+    if !podman_unshare_remove(workspace) || std::fs::symlink_metadata(workspace).is_ok() {
+        outcome.residue.push(workspace.to_path_buf());
+    }
+}
+
+#[cfg(unix)]
+fn device_of(metadata: &std::fs::Metadata) -> u64 {
+    use std::os::unix::fs::MetadataExt as _;
+    metadata.dev()
+}
+
+#[cfg(not(unix))]
+fn device_of(_metadata: &std::fs::Metadata) -> u64 {
+    0
+}
+
 /// Story 19-3 — remove one Worker workspaces root. The ordinary walk runs
 /// first: it takes operator-owned entries and the empty workspaces of fixture
 /// runs without touching podman. What it cannot unlink — files a Worker wrote
@@ -1593,6 +1920,7 @@ where
 /// audit database, a deeper residue tree) is never handed to `rm -rf`: the
 /// fallback then runs per child holding none. `Ok`: the trees left as residue
 /// for the operator, never a purge failure — empty when none survive.
+/// A legacy root (no quota inventory, no `slots/`) is walked whole.
 fn remove_worker_workspaces(
     path: &Path,
     skip: &[PathBuf],

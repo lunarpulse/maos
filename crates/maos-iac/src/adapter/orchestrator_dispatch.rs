@@ -50,6 +50,28 @@ fn now_ns() -> u64 {
         .unwrap_or(0)
 }
 
+/// A J1 orphan-protocol record (owed / settled / recorded) is kernel bookkeeping stored as a
+/// `TaskComplete` row; it is not Worker output and never a predecessor to distill. Only a row
+/// that is kernel-authored, carries the exact orphan intent AND a typed orphan routing role is
+/// excluded; every other kernel row and every genuine Worker result still counts.
+fn is_j1_orphan_protocol_row(entry: &super::transparency_log::TransparencyLogEntry) -> bool {
+    use super::{DelegationRoute, DelegationRowRole};
+    entry.origin == maos_domain::invariants::i3::FrameOrigin::Kernel
+        && entry.intent == "task.orphaned"
+        && entry
+            .correlation_id
+            .as_deref()
+            .and_then(DelegationRoute::parse)
+            .is_some_and(|(role, _)| {
+                matches!(
+                    role,
+                    DelegationRowRole::OrphanOwed
+                        | DelegationRowRole::OrphanSettled
+                        | DelegationRowRole::OrphanRecorded
+                )
+            })
+}
+
 /// FR21 runtime gate — see module docs.
 ///
 /// Returns `Ok(())` when:
@@ -89,20 +111,39 @@ pub(crate) fn check_orchestrator_distillate_required(
         return Ok(());
     }
     let since = now.saturating_sub(window_ns);
-    let filter = FrameFilter {
-        kind: Some(TlFrameKind::TaskComplete),
-        since_ns: Some(since),
-        until_ns: Some(now),
-        limit: Some(1), // we only need to know whether ANY exist
-        ..Default::default()
-    };
-    let prior_completions = transparency_log
-        .query_frames(filter)
-        .map_err(|e| IacBusError::SerializationFailed(e.to_string()))?;
+    // Walk the window in bounded ascending keyset pages and stop at the first row that is
+    // not J1 orphan bookkeeping: one genuine predecessor is all the gate needs.
+    const PAGE: usize = 64;
+    let mut cursor: Option<(u64, [u8; 16])> = None;
+    let mut has_predecessor = false;
+    loop {
+        let filter = FrameFilter {
+            kind: Some(TlFrameKind::TaskComplete),
+            since_ns: Some(since),
+            until_ns: Some(now),
+            limit: Some(PAGE),
+            cursor_timestamp_ns: cursor.map(|(ts, _)| ts),
+            cursor_frame_id: cursor.map(|(_, id)| id),
+            ..Default::default()
+        };
+        let page = transparency_log
+            .query_frames(filter)
+            .map_err(|e| IacBusError::SerializationFailed(e.to_string()))?;
+        if page.iter().any(|entry| !is_j1_orphan_protocol_row(entry)) {
+            has_predecessor = true;
+            break;
+        }
+        match page.last() {
+            Some(last) if page.len() == PAGE => {
+                cursor = Some((last.timestamp_ns, last.frame_id));
+            }
+            _ => break,
+        }
+    }
 
     // No predecessor — first dispatch in a fan-out. Accept regardless of
     // `prior_distillate_ref`.
-    if prior_completions.is_empty() {
+    if !has_predecessor {
         return Ok(());
     }
 

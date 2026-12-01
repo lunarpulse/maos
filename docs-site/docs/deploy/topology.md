@@ -135,8 +135,9 @@ One host runs the MAOS daemon, which runs the kernel and first-party `rust-inpro
 - `rust-inproc` Spirits run in the daemon process (`T0`), mediated by capability tokens; there is no process isolation.
 - On Linux, WASM-component Spirits run in the `T2` runner process with seccomp allow-list, Landlock, and a delegated cgroup v2 subtree.
 - Each Worker runs in a Linux-only `T3` rootless container with `--network=none`, read-only filesystem, no host home mount, and egress only through its daemon proxy socket at `/proxy/egress.sock`.
-- Each Worker run gets its own workspace, `<workspaces root>/<container_name>/`, mounted at `/workspace` (`rw,U`) as its working directory; podman chowns it to the container's mapped subuid. The workspaces root is `MAOS_WORKER_WORKSPACES_ROOT` when set (absolute path), otherwise `<MAOS_HOME>/workspaces`. The workspace is the Worker's only persistent writable path; the read-only container root also leaves ephemeral tmpfs mounts writable (`/tmp`, `/run`, `/var/tmp`, `/dev/shm`) that go away with the container. It is kept after the Worker exits (remove it with `podman unshare rm -rf <workspace>`), and MAOS diffs it to decide whether a real `codex` or `claude` Worker produced an effect. See the [CLI-wrapper Spirit cookbook](/cookbook/cli-wrapper-spirit).
-- Worker workspaces have no size quota: a runaway Worker can fill the filesystem holding the workspaces root, which by default also holds `MAOS_HOME` and its Transparency Log. Put `MAOS_WORKER_WORKSPACES_ROOT` on a separate filesystem. After each Worker run MAOS prints a stderr warning when that filesystem has less than 1 GiB free; the warning does not stop the run.
+- Each Worker run gets a fresh workspace at `<workspaces root>/slots/<slot>/<container_name>/`, mounted at `/workspace` (`rw,U`) as its working directory; podman chowns it to the container's mapped subuid. `MAOS_WORKER_WORKSPACES_ROOT`, when nonempty, must be absolute; otherwise the root defaults to `<MAOS_HOME>/workspaces`, usable only if commissioned. The workspace is the Worker's only persistent writable path; writable tmpfs mounts disappear with the container. The workspace is retained after exit, occupying its slot until emptied; MAOS diffs it to assess Worker effects. See the [CLI-wrapper Spirit cookbook](/cookbook/cli-wrapper-spirit).
+- Commission the daemon-owned, non-symlink `0700` root on XFS with enforced `prjquota`. Preassign each daemon-owned slot a nonzero project ID and `PROJINHERIT`, with hard byte and inode limits and zero soft limits. Publish root-owned `<root>/quota-inventory`, read-only to MAOS and not group- or other-writable, from a privileged read of the live hard limits. Its first line is `maos-worker-workspace-quota v1`; each slot line is `slot <name> project=<nonzero-u32> bytes=<hard-bytes> inodes=<hard-inodes>`, with bytes a multiple of the filesystem block size. Set `MAOS_WORKER_WORKSPACE_LIMIT_BYTES` to an explicit positive decimal byte count equal to the selected slot's hard byte limit. Missing or inconsistent prerequisites refuse launch; there is no uncapped fallback.
+- Do not change pool limits, assignments or inventory while the pool is in use. Drain it before changes, then re-verify live limits and republish the inventory before reuse. Headroom is sampled at admission, not an aggregate reservation; retained workspaces occupy slots and consume quota. A separate commissioned filesystem can keep Worker output off the audit store.
 
 WASM log recall adds no descriptor, socket, or syscall to T2. Requests and replies ride the runner's existing ADR-032 stdin/stdout channel; the daemon mints a capability for each admitted call and audits every call and refusal. This introduces no deployment condition or change to the T2 allow-list.
 
@@ -148,12 +149,13 @@ WASM log recall adds no descriptor, socket, or syscall to T2. Requests and repli
 - T3 has no MAOS-specific seccomp or AppArmor profile.
 - T3 is Linux-only; elsewhere the launch is refused.
 
-**Setup:** configure the operator-owned host grant and signed image lock, pull the locked image by digest with rootless podman, then run a Worker. The manifest and grant example are in the [CLI-wrapper Spirit cookbook](/cookbook/cli-wrapper-spirit). CI proof uses rootless podman on the Ubuntu 24.04 and 26.04 x64 images (T3 is x64-only); native T2 runtime proof also covers the arm images.
+**Setup:** Commission the quota pool above, configure the operator-owned host grant and signed image lock, pull the locked image by digest with rootless podman, then run a Worker. The manifest and grant example are in the [CLI-wrapper Spirit cookbook](/cookbook/cli-wrapper-spirit). CI proof uses rootless podman on the Ubuntu 24.04 and 26.04 x64 images (T3 is x64-only); native T2 runtime proof also covers the arm images.
 
 ```bash
 export MAOS_T3_IMAGE_LOCK_PATH="/path/to/operator-signed-image-lock.toml"
 export MAOS_T3_IMAGE_TRUST_ANCHOR_PUB_HEX="ED25519_PUBLIC_KEY_HEX"
 export MAOS_HOST_GRANTS="/path/to/host-grants.toml"
+export MAOS_WORKER_WORKSPACE_LIMIT_BYTES="1048576" # Must match a commissioned slot's hard byte limit.
 
 # Replace with the image reference and digest from the signed image lock.
 podman pull "IMAGE@sha256:DIGEST"

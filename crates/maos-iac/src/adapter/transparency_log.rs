@@ -511,6 +511,30 @@ pub struct PersistedLegalHold {
     pub requested_at_ns: u64,
 }
 
+/// J1 delegation recovery (26.2) — the minimal, durable metadata of one typed
+/// `maos-delegation:v1:*` association. Operational control state: it survives
+/// audit segment expiry and never carries payload, tokens or free-form text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DelegationRecoveryRow {
+    pub insertion_id: i64,
+    pub frame_id: [u8; 16],
+    pub boot_nonce: u64,
+    pub from_spirit_id: String,
+    pub to_spirit_id: String,
+    pub correlation_id: String,
+    pub kind: FrameKind,
+    pub origin: FrameOrigin,
+}
+
+const DELEGATION_RECOVERY_SELECT_SQL: &str = "SELECT insertion_id, frame_id, boot_nonce, \
+     from_spirit_id, to_spirit_id, correlation_id, kind, origin \
+     FROM transparency_log_delegation_recovery";
+
+const DELEGATION_RECOVERY_INSERT_SQL: &str = "INSERT INTO \
+     transparency_log_delegation_recovery \
+     (frame_id, boot_nonce, from_spirit_id, to_spirit_id, role, correlation_id, kind, origin) \
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ON CONFLICT(frame_id) DO NOTHING";
+
 /// Typed audit-spine error. Coarse-grained at v0.1-β per the dep-introduction
 /// discipline (no `anyhow` in kernel-core; concrete variants only).
 #[derive(Debug, thiserror::Error)]
@@ -706,6 +730,26 @@ CREATE TABLE IF NOT EXISTS transparency_log_sealed_ids (
     frame_id    BLOB    NOT NULL PRIMARY KEY,
     segment_seq INTEGER NOT NULL
 ) WITHOUT ROWID;
+
+-- J1 delegation recovery (26.2) — OPERATIONAL CONTROL STATE, not an auditable event.
+-- One minimal row per typed `maos-delegation:v1:*` association, committed in the same
+-- transaction as the frame row and its recipients. It holds routing identities only
+-- (never payload bytes or tokens) and is deliberately outside the audit segment
+-- machinery: expiry removes the audit evidence of a frame, never the recovery claim
+-- that keeps its scoped id a duplicate and its obligation resumable across boots.
+CREATE TABLE IF NOT EXISTS transparency_log_delegation_recovery (
+    insertion_id   INTEGER PRIMARY KEY AUTOINCREMENT,
+    frame_id       BLOB    NOT NULL UNIQUE,
+    boot_nonce     INTEGER NOT NULL,
+    from_spirit_id TEXT    NOT NULL,
+    to_spirit_id   TEXT    NOT NULL,
+    role           TEXT    NOT NULL,
+    correlation_id TEXT    NOT NULL,
+    kind           INTEGER NOT NULL,
+    origin         INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_tlog_delegation_recovery_role
+    ON transparency_log_delegation_recovery(role, insertion_id);
 ";
 
 const LEGAL_HOLDS_TABLE_SQL: &str = "\
@@ -1497,26 +1541,22 @@ impl TransparencyLogAdapter {
         let supplied = frame_id.is_some();
         let frame_id =
             frame_id.unwrap_or_else(|| Self::next_frame_id(&mut inner.next_frame_id_counter));
-        // Story 22-6 (D-22-6-09 A): the live primary key no longer sees a sealed frame, so a
-        // peer-supplied id is also checked against the sealed-id table. Kernel-minted ids skip it.
-        if supplied {
-            match Self::is_sealed_id(&inner.conn, &frame_id) {
-                Ok(false) => {}
-                Ok(true) => {
-                    inner.last_frame_id = frame_id;
-                    return FrameRowWrite::Duplicate;
-                }
-                Err(error) => panic!(
-                    "MAOS kernel panic — Transparency Log write failed: {error}. \
-                     Architecture §7.3 I2: log-before-deliver guarantee broken; \
-                     kernel halts. Audit the SQLite file for corruption."
-                ),
-            }
-        }
+        // Both sealed audit IDs and permanent J1 claims protect supplied IDs. The
+        // retained-ID check runs inside the same IMMEDIATE transaction as the
+        // INSERT (below), so no claim can appear between check and write.
         let timestamp_ns = wall_clock_now_ns();
         let boot_nonce = inner.boot_nonce;
-        let transactional = sides.is_some();
+        // The one host-only branch: only the routed writer, carrying an exactly canonical
+        // typed association, records recovery state; every other row skips it.
+        let delegation = correlation_id
+            .filter(|c| c.starts_with(super::DELEGATION_CORRELATION_PREFIX))
+            .filter(|_| matches!(sides, Some(SideRows::Routed { .. })))
+            .and_then(super::delegation_association);
+        let transactional = supplied || sides.is_some() || delegation.is_some();
         let write = |conn: &Connection| {
+            if supplied && Self::is_retained_frame_id(conn, &frame_id)? {
+                return Ok(FrameRowWrite::Duplicate);
+            }
             match conn
                 .prepare_cached(FRAME_ROW_INSERT_SQL)
                 .and_then(|mut statement| {
@@ -1535,10 +1575,35 @@ impl TransparencyLogAdapter {
                         origin as i64,
                     ])
                 }) {
-                Ok(_) => sides.map_or(Ok(FrameRowWrite::Written), |sides| {
-                    sides.write(conn, &frame_id)
-                }),
-                // Only the base row's primary key can mean already journaled.
+                Ok(_) => {
+                    // The recovery row is the scoped frame id's permanent claim: when
+                    // it already exists the frame is a replay even though audit expiry
+                    // removed its live row and sealed id (nothing of this write commits).
+                    let claimed = delegation.map_or(Ok(true), |role| {
+                        conn.execute(
+                            DELEGATION_RECOVERY_INSERT_SQL,
+                            rusqlite::params![
+                                &frame_id[..],
+                                boot_nonce as i64,
+                                from_spirit_id,
+                                to_spirit_id,
+                                role.label(),
+                                correlation_id,
+                                kind as i64,
+                                origin as i64,
+                            ],
+                        )
+                        .map(|inserted| inserted == 1)
+                    })?;
+                    if claimed {
+                        sides.map_or(Ok(FrameRowWrite::Written), |sides| {
+                            sides.write(conn, &frame_id)
+                        })
+                    } else {
+                        Ok(FrameRowWrite::Duplicate)
+                    }
+                }
+                // The base row primary-key conflict is also a duplicate.
                 Err(error) if Self::is_duplicate_primary_key(&error) => {
                     Ok(FrameRowWrite::Duplicate)
                 }
@@ -2944,6 +3009,134 @@ impl TransparencyLogAdapter {
             .pop())
     }
 
+    /// J1 delegation recovery (26.2) — the durable metadata of one
+    /// `maos-delegation:v1:*` association by frame id, `None` if never recorded.
+    /// Reads only the dedicated operational-control table: no payload, token or
+    /// caller-supplied text lives there, and audit segment expiry never touches it.
+    pub fn query_delegation_recovery_by_id(
+        &self,
+        frame_id: [u8; 16],
+    ) -> Result<Option<DelegationRecoveryRow>, AuditError> {
+        let inner = self.inner.lock();
+        let sql = format!("{DELEGATION_RECOVERY_SELECT_SQL} WHERE frame_id = ?1");
+        let mut stmt = inner
+            .conn
+            .prepare_cached(&sql)
+            .map_err(AuditError::SqliteRead)?;
+        let mut rows = stmt
+            .query_map([&frame_id[..]], Self::delegation_recovery_row)
+            .map_err(AuditError::SqliteRead)?;
+        let found = rows
+            .next()
+            .map(|row| row.map_err(AuditError::SqliteRead).and_then(|row| row))
+            .transpose();
+        found
+    }
+    /// Role label of an ID-only legacy dedupe claim. It is not an association role:
+    /// no route, host or intent was recorded for the frame, so nothing may resume,
+    /// route or settle from it; it only keeps the frame id a permanent duplicate.
+    pub const LEGACY_UNBOUND_ROLE: &'static str = "legacy-id";
+
+    /// Permanently retain the exact id of a legacy delegation frame whose route
+    /// cannot be authorized from old audit data (only the coarse intent survives).
+    /// Writes a nonroutable recovery row (blank route/association fields, the
+    /// `legacy-id` role) in the same table `is_retained_frame_id` consults, so the
+    /// id stays a duplicate after audit expiry. Idempotent; an existing claim of
+    /// any role is never replaced. Audit payload retention/purge is unchanged.
+    pub fn retain_unbound_legacy_delegation(
+        &self,
+        entry: &TransparencyLogEntry,
+    ) -> Result<(), AuditError> {
+        let inner = self.inner.lock();
+        inner
+            .conn
+            .execute(
+                DELEGATION_RECOVERY_INSERT_SQL,
+                rusqlite::params![
+                    &entry.frame_id[..],
+                    entry.boot_nonce as i64,
+                    "",
+                    "",
+                    Self::LEGACY_UNBOUND_ROLE,
+                    "",
+                    entry.kind as i64,
+                    entry.origin as i64,
+                ],
+            )
+            .map(|_| ())
+            .map_err(AuditError::SqliteWriteFatal)
+    }
+
+    /// One page of recovery rows whose association role label is `role`
+    /// (`outgoing`, `ingress`, `owed`, `settled`, `recorded`, `outcome`), in
+    /// insertion order, strictly after `cursor` (the last `insertion_id` seen).
+    pub fn query_delegation_recovery_page(
+        &self,
+        role: &str,
+        cursor: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<DelegationRecoveryRow>, AuditError> {
+        let inner = self.inner.lock();
+        let sql = format!(
+            "{DELEGATION_RECOVERY_SELECT_SQL} WHERE role = ?1 AND insertion_id > ?2 \
+             ORDER BY insertion_id LIMIT ?3"
+        );
+        let mut stmt = inner
+            .conn
+            .prepare_cached(&sql)
+            .map_err(AuditError::SqliteRead)?;
+        let rows = stmt
+            .query_map(
+                rusqlite::params![
+                    role,
+                    cursor.unwrap_or(i64::MIN),
+                    limit.min(i64::MAX as usize) as i64
+                ],
+                Self::delegation_recovery_row,
+            )
+            .map_err(AuditError::SqliteRead)?;
+        let page = rows
+            .map(|row| row.map_err(AuditError::SqliteRead).and_then(|row| row))
+            .collect();
+        page
+    }
+
+    fn delegation_recovery_row(
+        row: &rusqlite::Row<'_>,
+    ) -> rusqlite::Result<Result<DelegationRecoveryRow, AuditError>> {
+        let blob: Vec<u8> = row.get(1)?;
+        let kind: i64 = row.get(6)?;
+        let origin = match row.get::<_, i64>(7)? {
+            0 => FrameOrigin::HumanAuthored,
+            1 => FrameOrigin::SpiritAuto,
+            2 => FrameOrigin::SpiritDraftedHumanApproved,
+            3 => FrameOrigin::Kernel,
+            other => {
+                return Ok(Err(AuditError::Serialization(format!(
+                    "delegation recovery row: unknown origin {other}"
+                ))))
+            }
+        };
+        let (Ok(frame_id), Some(kind)) = (
+            <[u8; 16]>::try_from(blob.as_slice()),
+            FrameKind::from_i64(kind),
+        ) else {
+            return Ok(Err(AuditError::Serialization(
+                "delegation recovery row: malformed frame id or kind".to_string(),
+            )));
+        };
+        Ok(Ok(DelegationRecoveryRow {
+            insertion_id: row.get(0)?,
+            frame_id,
+            boot_nonce: row.get::<_, i64>(2)? as u64,
+            from_spirit_id: row.get(3)?,
+            to_spirit_id: row.get(4)?,
+            correlation_id: row.get(5)?,
+            kind,
+            origin,
+        }))
+    }
+
     /// Story 17-8 AC2.6 — classify one frame for a participant caller under the
     /// shared predicate, in this adapter's boot, without loading its payload.
     /// `None` = no such frame.
@@ -3613,3 +3806,141 @@ mod erasure_races_20_11;
 #[cfg(test)]
 #[path = "../../tests/support/transparency_log_unit.rs"]
 mod tests;
+
+#[cfg(test)]
+mod retained_id_contract {
+    use super::*;
+
+    fn supplied_insert(log: &TransparencyLogAdapter, id: [u8; 16]) -> FrameRowWrite {
+        log.insert_frame_event_with_id(
+            Some(id),
+            FrameKind::TaskAssign,
+            7,
+            "",
+            "",
+            None,
+            "contract",
+            b"payload",
+            FrameOrigin::Kernel,
+        )
+        .into_inner()
+    }
+
+    /// A supplied id that is already retained (live row, sealed id, or permanent
+    /// recovery claim) is a `Duplicate` that writes nothing, on the plain
+    /// uncorrelated/no-recipient path as well.
+    #[test]
+    fn supplied_id_duplicates_never_write_a_second_row() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let log = TransparencyLogAdapter::open(&dir.path().join("private.sqlite"), 1).unwrap();
+
+        let live = [0x11; 16];
+        assert_eq!(supplied_insert(&log, live), FrameRowWrite::Written);
+        assert_eq!(supplied_insert(&log, live), FrameRowWrite::Duplicate);
+
+        let claimed = [0x22; 16];
+        let sealed = [0x33; 16];
+        {
+            let inner = log.inner.lock();
+            inner
+                .conn
+                .execute(
+                    DELEGATION_RECOVERY_INSERT_SQL,
+                    rusqlite::params![&claimed[..], 1i64, "a", "b", "worker", "c", 0i64, 0i64],
+                )
+                .unwrap();
+            inner
+                .conn
+                .execute(
+                    "INSERT INTO transparency_log_sealed_ids(frame_id, segment_seq) VALUES (?1, 1)",
+                    [&sealed[..]],
+                )
+                .unwrap();
+        }
+        assert_eq!(supplied_insert(&log, claimed), FrameRowWrite::Duplicate);
+        assert_eq!(supplied_insert(&log, sealed), FrameRowWrite::Duplicate);
+
+        let rows: i64 = log
+            .inner
+            .lock()
+            .conn
+            .query_row("SELECT count(*) FROM transparency_log", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 1, "only the first live frame may be stored");
+        assert_eq!(log.last_frame_id(), sealed);
+    }
+
+    /// An ID-only legacy claim keeps the id a duplicate after the raw audit row is
+    /// gone, never replaces a typed claim, and is invisible to every routing role.
+    #[test]
+    fn legacy_unbound_claim_dedupes_without_routing() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let log = TransparencyLogAdapter::open(&dir.path().join("private.sqlite"), 1).unwrap();
+        let id = [0x44; 16];
+        assert_eq!(supplied_insert(&log, id), FrameRowWrite::Written);
+        let entry = log
+            .query_frames(FrameFilter::default())
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(entry.frame_id, id);
+
+        log.retain_unbound_legacy_delegation(&entry).unwrap();
+        log.retain_unbound_legacy_delegation(&entry).unwrap();
+
+        log.inner
+            .lock()
+            .conn
+            .execute(
+                "DELETE FROM transparency_log WHERE frame_id = ?1",
+                [&id[..]],
+            )
+            .unwrap();
+        assert_eq!(supplied_insert(&log, id), FrameRowWrite::Duplicate);
+
+        let claim = log.query_delegation_recovery_by_id(id).unwrap().unwrap();
+        assert_eq!(
+            (claim.from_spirit_id.as_str(), claim.to_spirit_id.as_str()),
+            ("", "")
+        );
+        assert_eq!(claim.correlation_id, "");
+        for role in [
+            "outgoing", "ingress", "owed", "settled", "recorded", "outcome",
+        ] {
+            assert!(log
+                .query_delegation_recovery_page(role, None, 10)
+                .unwrap()
+                .is_empty());
+        }
+        assert_eq!(
+            log.query_delegation_recovery_page(
+                TransparencyLogAdapter::LEGACY_UNBOUND_ROLE,
+                None,
+                10
+            )
+            .unwrap()
+            .len(),
+            1
+        );
+
+        // A prior typed claim is never replaced.
+        let typed = [0x55; 16];
+        log.inner
+            .lock()
+            .conn
+            .execute(
+                DELEGATION_RECOVERY_INSERT_SQL,
+                rusqlite::params![&typed[..], 1i64, "a", "b", "ingress", "c", 0i64, 0i64],
+            )
+            .unwrap();
+        let mut typed_entry = entry.clone();
+        typed_entry.frame_id = typed;
+        log.retain_unbound_legacy_delegation(&typed_entry).unwrap();
+        assert_eq!(
+            log.query_delegation_recovery_page("ingress", None, 10)
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+}
