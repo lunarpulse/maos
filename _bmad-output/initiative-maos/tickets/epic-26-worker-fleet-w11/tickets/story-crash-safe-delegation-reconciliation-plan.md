@@ -74,6 +74,7 @@ Observed at `baseline_revision` (Rust paths below relative to `crates/`):
 - Replace the pre-launch witness's test-subprocess acceptance cut with real receiver intake, and measure zero launches in its lifecycle journal and private launch receipts. Add negative authentication and settlement checks. See the main workspace's persistent archive `e262/review-v7.json` for all lens findings; the previous passing local run remains historical evidence, not approval.
 
 - Repair pass moved reconciliation before intake, made origin settlement depend on the exact durable receipt, and bound live intake, recovery and inbox handling to the daemon's configured host. Legacy canonical assignments get dedupe-only records while their audit evidence still exists; those records never authorize an orphan notice. Both crash witnesses now use the real receiver and count durable launch events, with private container custody restricted to the fixture daemon incarnation.
+- Resume review at `84d65f00e624cf63f9272c9af85e4e6a7d4887b6`: the archived 6/7 failure used the early liveness assertion. The rebuilt witness waits for B's journaled start marker and durable `SandboxApplied`, then checks the same CID is live and no verdict exists. The rebuilt binary and signed 7/7 receipt were verified in the persistent `dev_ws/_bmad-output/archives/local-worktree-recovery/e26-combined/` archive. The original container state was not captured; no additional 26.2 source change or rerun. Hold 10 remains open.
 
 ## Verification
 

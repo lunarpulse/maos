@@ -95,6 +95,7 @@ Forecast by reading the workspace preparation, bridge and purge seams above: ker
 ## Review Triage Log
 
 - Follow-up fixed three review findings: an outer purge must preserve a nested quota root; a privileged fixture provisioner must reject an untrusted runner-temp ancestor before creating job files; and the substrate-refusal witness must use a mount without enforced project quota, not simply a different device.
+- Resume review, fixed in `bdb2e174558513bdd4dcde8cc9151eb5f787b8ce`: an unsuccessful fresh-child rollback reports the path and cleanup error alongside the original validation error. The bounded reference selects the default from the same kind of verified image lock snapshot as the Worker, with no parse-only second read.
 
 Local verification of the repair: `purge_residue_20_10` passed **19/19**, and all **3** ownership-sensitive quota purge cases passed in the isolated guest. The corrected provisioner commissioned **1,088** XFS project IDs with separate hard byte/inode limits and both soft limits zero. Artifacts: persistent `dev_ws/_bmad-output/archives/local-worktree-recovery/e264/`.
 
@@ -103,5 +104,7 @@ Local verification of the repair: `purge_residue_20_10` passed **19/19**, and al
 **Status:** In review. Signed workspace target **23/23** without skips; the exact quota/refusal witness passed again after the final test-mount correction. Purge passed **19/19**, plus **3/3** ownership-sensitive cases inside the guest. Final commissioning attested 1,088 projects at 1 MiB and 64 inodes hard, both soft limits zero.
 
 Combined with 26.2 on `e26-2-4-signed-integration`: signed workspace **23/23**, rootless canary **1/1**, lifecycle isolation **2/2**, purge **19/19** plus **3/3** guest ownership checks, and live uninstall **1/1**. An unlisted quota slot produces a signed coverage gap, not a false empty attestation; retained data is untouched. Logs and recovery bundle: persistent `dev_ws/_bmad-output/archives/local-worktree-recovery/e26-combined/`.
+
+On `bdb2e174558513bdd4dcde8cc9151eb5f787b8ce`, rollback regressions passed 2/2 and the exact signed-T3 quota witness passed 1/1 without skips. The reference accepted 1,052,672 bytes; the capped Worker accepted and retained 1,048,576 with `ENOSPC` and the same-filesystem audit verdict remained readable. See `resume-quota-unit.log` and `resume-quota-signed.log` in the persistent combined archive. Post-run allocation is not a measured peak or formal committed planted-red proof.
 
 **Landing gate:** Hosted signed-T3 matrix and committed proven-red evidence under the release proof contract. Hold 20 remains open; a per-run cap is not a global retention budget.
