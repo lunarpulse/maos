@@ -537,9 +537,7 @@ pub fn create_capped_in(
             .and_then(|()| verify_project(&child, slot, "workspace"))
             .and_then(|()| verify_scope(&child, &root_totals, slot, "workspace"));
         if let Err(error) = verified {
-            // Empty and fresh: removing it frees the slot again.
-            let _ = std::fs::remove_dir(&child);
-            return Err(error);
+            return Err(rollback_fresh_child(&child, error));
         }
         return Ok((child, lock));
     }
@@ -548,4 +546,45 @@ pub fn create_capped_in(
          (a slot frees only when `maos purge` empties it)",
         taken.join(", ")
     ))
+}
+
+/// Removes the empty, freshly created `child` (freeing the slot again) and returns `error`
+/// unchanged; if the removal fails, the diagnostic also says the child may remain.
+fn rollback_fresh_child(child: &Path, error: String) -> String {
+    match std::fs::remove_dir(child) {
+        Ok(()) => error,
+        Err(remove_error) => format!(
+            "{error}; additionally, rollback could not remove {} and the fresh workspace \
+             directory may remain: {remove_error}",
+            child.display()
+        ),
+    }
+}
+
+#[cfg(test)]
+mod rollback_tests {
+    use super::rollback_fresh_child;
+
+    #[test]
+    fn successful_rollback_keeps_the_original_error() {
+        let parent = tempfile::tempdir().unwrap();
+        let child = parent.path().join("workspace");
+        std::fs::create_dir(&child).unwrap();
+        let message = rollback_fresh_child(&child, "validation failed".to_owned());
+        assert_eq!(message, "validation failed");
+        assert!(!child.exists());
+    }
+
+    #[test]
+    fn failed_rollback_reports_the_remaining_child() {
+        let parent = tempfile::tempdir().unwrap();
+        let child = parent.path().join("workspace");
+        std::fs::create_dir(&child).unwrap();
+        std::fs::write(child.join("stray"), b"x").unwrap();
+        let message = rollback_fresh_child(&child, "validation failed".to_owned());
+        assert!(message.starts_with("validation failed; "), "{message}");
+        assert!(message.contains(&child.display().to_string()), "{message}");
+        assert!(message.contains("may remain"), "{message}");
+        assert!(child.join("stray").exists());
+    }
 }

@@ -799,26 +799,51 @@ mod t3_runs {
     /// The signed default image's reference as the Worker argv pins it
     /// (`<repository>@sha256:<digest>`), after the lock verifies.
     fn signed_image_ref() -> String {
-        use maos_kernel_core::security::sandbox::t3::{
-            image_lock::{load_and_verify_lock, T3ImageLock},
-            image_verify::{normalize_repository, read_trust_anchor_pub},
+        use maos_domain::{invariants::i9::SandboxTier, sandbox::ContainerRuntimeKind};
+        use maos_kernel_core::security::sandbox::{
+            t3::{
+                argv::build_runtime_argv, image_lock::load_and_verify_lock,
+                image_verify::read_trust_anchor_pub, runtime_detect::ContainerRuntime,
+            },
+            SandboxSpec,
         };
         let anchor = read_trust_anchor_pub().expect("trust anchor");
-        let verified = load_and_verify_lock(
+        // One verified snapshot supplies the image; the parse-only lock is
+        // never consulted. The argv builder is pure, so these reserved inert
+        // inputs are only formatted into the vector and never executed.
+        let image = load_and_verify_lock(
             &anchor,
             &maos_kernel_core::security::crypto::RingCryptoProvider,
         )
-        .expect("the signed image lock verifies");
-        let lock = T3ImageLock::load_default().expect("load the image lock");
-        let entry = lock.default_entry().expect("default image entry");
-        verified
-            .resolve_pin(&entry.image_uri)
-            .expect("the default entry is in the verified lock");
-        format!(
-            "{}@sha256:{}",
-            normalize_repository(&entry.image_uri).expect("image repository"),
-            hex::encode(entry.image_sha256)
+        .expect("the signed image lock verifies")
+        .default_entry()
+        .expect("verified default image entry");
+        let runtime = ContainerRuntime {
+            kind: ContainerRuntimeKind::Podman,
+            path: PathBuf::from("/nonexistent/maos-inert-runtime"),
+            version: String::new(),
+        };
+        let spec = SandboxSpec::new_for_test(SandboxTier::T3);
+        let argv = build_runtime_argv(
+            &runtime,
+            &image,
+            &spec,
+            Path::new("/nonexistent/maos-inert-spirit"),
+            &[],
+            "inert-image-ref",
+            0,
+            "inert-image-ref",
+            Path::new("/nonexistent/maos-inert-state"),
+            None,
+            None,
+            &[],
         )
+        .expect("build inert argv from the verified default");
+        let delimiter = argv
+            .iter()
+            .position(|arg| arg == "--")
+            .expect("argv delimiter");
+        argv[delimiter - 1].clone()
     }
 
     /// `maos run <args> --once` on a fresh data home, clean environment. The
