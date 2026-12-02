@@ -838,11 +838,43 @@ fn run_scene(
         let (line, column) = location.trim_end_matches(':').split_once(':')?;
         Some((line.parse::<u32>().ok()?, column.parse::<u32>().ok()?))
     });
+    const WORKER_PHASES: &[&str] = &[
+        "run-enter",
+        "pump-enter",
+        "pump-recv",
+        "pump-received",
+        "journal-insert",
+        "journal-inserted",
+        "pump-return",
+        "finalize-enter",
+        "client-wait",
+        "client-reaped",
+        "terminal-teardown",
+        "terminal-facts",
+        "finalize-return",
+        "run-return",
+    ];
+    let worker_phases = if std::env::var("MAOS_PR69_FULL_TRACE").as_deref() == Ok("1") {
+        let mut markers = String::new();
+        for phase in stderr
+            .lines()
+            .filter_map(|line| line.strip_prefix("pr69-worker-phase="))
+            .filter_map(|value| WORKER_PHASES.iter().find(|phase| **phase == value))
+            .take(48)
+        {
+            markers.push_str("pr69-worker-phase=");
+            markers.push_str(phase);
+            markers.push('\n');
+        }
+        markers
+    } else {
+        String::new()
+    };
     panic!(
         "{scene_name} phase=child-result outcome={outcome} status={status:?}; \
          elapsed={elapsed:?}; cid-receipt={cid_received}; \
          cleanup={cleanup:?}; S5 assertion site={assertion_site:?}\n\
-         {phases}stderr: {}",
+         {phases}{worker_phases}stderr: {}",
         diagnostic_tags(&stderr)
     );
 }

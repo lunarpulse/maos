@@ -461,6 +461,18 @@ pub enum BridgePoll {
     Idle,
     Closed,
 }
+/// Diagnostic-only (PR69, never merged): opt-in fixed phase breadcrumb.
+/// Read once per stage by the caller; carries no values.
+fn pr69_trace_enabled() -> bool {
+    std::env::var_os("MAOS_PR69_FULL_TRACE").is_some_and(|v| v == "1")
+}
+
+fn pr69_phase(on: bool, name: &str) {
+    if on {
+        eprintln!("pr69-worker-phase={name}");
+    }
+}
+
 /// Result of waiting for and finalizing a subprocess (ADR-022). For T3,
 /// `container` carries the one terminal snapshot and the removal verdict.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1163,6 +1175,11 @@ impl SpawnedBridge {
         cli_name: &str,
         intent_lineage: &[String],
     ) -> PumpOutcome {
+        let trace = pr69_trace_enabled();
+        // Bounded: only the first 8 recv/journal transitions are reported.
+        let mut trace_recv = 0u8;
+        let mut trace_journal = 0u8;
+        pr69_phase(trace, "pump-enter");
         let mut out = PumpOutcome::default();
         let mut eofs = 0u8;
         let rx = self
@@ -1170,7 +1187,15 @@ impl SpawnedBridge {
             .as_ref()
             .expect("pump_to_journal: rx already taken (double-pump?)");
         while eofs < 2 {
-            match rx.recv() {
+            if trace_recv < 8 {
+                pr69_phase(trace, "pump-recv");
+            }
+            let received = rx.recv();
+            if trace_recv < 8 {
+                pr69_phase(trace, "pump-received");
+                trace_recv += 1;
+            }
+            match received {
                 Ok(ReaderMsg::Line {
                     stream,
                     line_no,
@@ -1211,6 +1236,9 @@ impl SpawnedBridge {
                     // LogBeforeDeliver (not Result) — it panics on write failure.
                     // The journal_failures counter stays 0 under I2 but exists for
                     // future non-panic journal backends.
+                    if trace_journal < 8 {
+                        pr69_phase(trace, "journal-insert");
+                    }
                     let _ = journal.insert_frame_event_with_sender(
                         FrameKind::CliSubprocessOutput,
                         spirit_pid,
@@ -1221,6 +1249,10 @@ impl SpawnedBridge {
                         payload.to_string().as_bytes(),
                         FrameOrigin::Kernel,
                     );
+                    if trace_journal < 8 {
+                        pr69_phase(trace, "journal-inserted");
+                        trace_journal += 1;
+                    }
                 }
                 Ok(ReaderMsg::Eof { .. }) => {
                     eofs += 1;
@@ -1233,6 +1265,7 @@ impl SpawnedBridge {
             }
         }
         out.dropped = self.dropped.load(std::sync::atomic::Ordering::Relaxed);
+        pr69_phase(trace, "pump-return");
         out
     }
 
@@ -1252,6 +1285,9 @@ impl SpawnedBridge {
     where
         F: FnOnce(Option<i32>),
     {
+        let trace = pr69_trace_enabled();
+        pr69_phase(trace, "finalize-enter");
+        pr69_phase(trace, "client-wait");
         let cause = match self.child.as_mut() {
             Some(child) => match child.get().wait() {
                 Ok(status) => ExitCause::classify(status),
@@ -1259,6 +1295,7 @@ impl SpawnedBridge {
             },
             None => ExitCause::Unknown,
         };
+        pr69_phase(trace, "client-reaped");
         // Read the cgroup's OOM count while the guard still owns the directory.
         #[cfg(target_os = "linux")]
         let oom_kills = self
@@ -1273,7 +1310,9 @@ impl SpawnedBridge {
         let container = self.child.as_ref().and_then(|child| match child {
             BridgeChild::Container(guard, _) => {
                 let terminal = guard.terminal();
+                pr69_phase(trace, "terminal-facts");
                 let facts = terminal.facts_capped(terminal_deadline);
+                pr69_phase(trace, "terminal-teardown");
                 let verdict = guard.teardown(terminal_deadline);
                 Some((facts, verdict))
             }
@@ -1332,6 +1371,7 @@ impl SpawnedBridge {
 
         revoke_on_exit(cause.exit_code());
 
+        pr69_phase(trace, "finalize-return");
         BridgeExit {
             cause,
             child_pid: self.child_pid,

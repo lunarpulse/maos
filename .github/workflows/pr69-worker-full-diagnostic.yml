@@ -1,0 +1,298 @@
+name: pr69-worker-full-diagnostic
+
+# One-off hosted diagnostic for PR #69 (Story 17-7 `worker_terminal_facts_17_7`).
+# Replays the historical `discipline.yml` `ci-test-producer` -> `epic-17-exit`
+# archive path on ubuntu-24.04 x64 with the exact historical archive target
+# lists, executing only the one rootless canary (`smoke_cli_wrapper_8_12`) and
+# the one Worker suite binary, in one delegated cgroup unit. Runs only on
+# pushes to the literal diagnostic branch. No secrets,
+# no release environment, no write permission. Raw nextest and wrapper logs stay
+# in a 0700 private directory and are never echoed or uploaded; only the
+# sanitized report and the runner/tool version record are uploaded.
+on:
+  push:
+    branches: [diagnostic/pr69-worker-full-ubuntu24]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_NET_RETRY: "10"
+  MAOS_SECRETS_BACKEND: env
+  EXPECTED_PARENT: 79a24252290bf340fcd1eb2e6f27627b85e18829
+
+jobs:
+  pr69-worker-producer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      MAOS_FIXTURE_TRANSPORT: '1'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Assert exact commit and parent
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse 'HEAD^')" = "$EXPECTED_PARENT"
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+          targets: wasm32-wasip2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.149
+      - name: Install pinned WASM fixture assembler
+        uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-tools@1.259.0
+      # Historical invocation families with their exact historical archive target
+      # lists (default features, binaries and metadata match). Execution is still
+      # narrowed by the consumer's exact filters. Nothing is run here.
+      - name: Build invocation-family nextest archives
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ci-test-archives" "$RUNNER_TEMP/ci-test-files"
+          cargo nextest archive --locked -p maos-bin --features network,wasm-host \
+            --test spawned_scope_17_3c --test worker_resource_limits_17_2 \
+            --test live_escape_anomaly_17_10 --test recall_17_3d --test participant_recall_17_8 \
+            --test consent_gate_21_7 \
+            --test smoke_cli_wrapper_8_12 \
+            --archive-file "$RUNNER_TEMP/ci-test-archives/maos-bin-network-wasm.tar.zst"
+          cargo nextest archive --locked -p maos-bin --features network \
+            --test worker_terminal_facts_17_7 --test cli_wrapper_exhaustion_17_9 \
+            --test observer_live_17_4 --test observer_activity_corpus_17_4 \
+            --archive-file "$RUNNER_TEMP/ci-test-archives/maos-bin-network.tar.zst"
+      - name: Build the release CLI invocation family
+        run: |
+          set -euo pipefail
+          cargo build --locked --release -p maos-bin -p maos-wasm-host \
+            --features maos-bin/wasm-host --bin maos --bin maos-wasm-runner
+          tar -C / -cf "$RUNNER_TEMP/ci-test-files/release-epic17.tar" \
+            "${GITHUB_WORKSPACE#/}/target/release/maos" \
+            "${GITHUB_WORKSPACE#/}/target/release/maos-wasm-runner"
+      - name: Build the fixtures and debug exit binaries
+        run: |
+          set -euo pipefail
+          cargo build --locked -p maos-bin --bin maos
+          cargo run --locked -p xtask -- build-test-fixtures --only forbidden-syscall-probe,escape-forbidden-syscall-probe,maos-wasm-runner,maos-wasm-runner-fault-inject,echo_spirit.wasm,routed_relay.wasm,recall_probe.wasm,lifecycle_probe.wasm,compat_echo_2_0.wasm,equiv-native-twin,maosctl,worker-cli-fixture,maos-spirit
+          mkdir -p target/tmp
+          rustc --edition=2021 -C opt-level=1 --crate-name cgroup_ceiling_fixture \
+            crates/maos-kernel-core/tests/fixtures/native/cgroup_ceiling.rs \
+            -o target/tmp/cgroup-ceiling-fixture
+          RUSTFLAGS='-C target-feature=+crt-static' cargo build --locked \
+            -p worker --bin worker-probe-fixture --target x86_64-unknown-linux-gnu
+      - name: Pack exact producer fixtures, tools and identity
+        env:
+          BUNDLE_ARCH: x64
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, pathlib, shutil, subprocess, tarfile
+          root = pathlib.Path(os.environ['GITHUB_WORKSPACE']).resolve()
+          bundle = pathlib.Path(os.environ['RUNNER_TEMP']) / 'ci-test-files'
+          tree = subprocess.check_output(['git', 'rev-parse', 'HEAD^{tree}'], text=True).strip()
+          manifest_path = root / 'target/maos-fixtures/manifest.json'
+          manifest = json.loads(manifest_path.read_text())
+          # The rewrite below re-emits exactly these keys; any other would be dropped.
+          assert set(manifest) == {'schema', 'command', 'fixtures'}, sorted(manifest)
+          assert manifest['schema'] == 3, manifest['schema']
+          # Archive extraction can replace the profile's runner with a different
+          # family build. Keep the fixture's verified bytes at an immutable path;
+          # profile_binary entries (maosctl/worker fixtures) stay profile-coupled.
+          runner = manifest['fixtures']['maos-wasm-runner']
+          stable_runner = root / 'target/maos-fixtures/maos-wasm-runner'
+          shutil.copy2(runner['path'], stable_runner)
+          runner['path'] = str(stable_runner)
+          entries = [f'    {json.dumps(name)}: {json.dumps(entry, separators=(",", ":"))}'
+                     for name, entry in sorted(manifest['fixtures'].items())]
+          manifest_path.write_text(
+              '{\n  "schema": 3,\n  "command": ' + json.dumps(manifest['command']) +
+              ',\n  "fixtures": {\n' + ',\n'.join(entries) + '\n  }\n}\n')
+          paths = {manifest_path, root / 'target/debug/maos',
+                   root / 'target/debug/maos-wasm-runner',
+                   root / 'target/tmp/cgroup-ceiling-fixture'}
+          for name, entry in manifest['fixtures'].items():
+              assert entry.get('tree') == tree and entry.get('artifact'), (name, entry)
+              artifact = subprocess.check_output(
+                  ['git', 'hash-object', '--no-filters', '--', entry['path']], cwd=root, text=True).strip()
+              assert artifact == entry['artifact'], (name, entry)
+              paths.add(pathlib.Path(entry['path']))
+          paths.add(root / 'target/x86_64-unknown-linux-gnu/debug/worker-probe-fixture')
+          with tarfile.open(bundle / 'fixtures-debug.tar', 'w') as archive:
+              for path in sorted(paths):
+                  assert path.is_file(), str(path)
+                  archive.add(path, arcname=str(path).lstrip('/'), recursive=False)
+          with tarfile.open(bundle / 'tools.tar', 'w') as archive:
+              for name in ('cargo-nextest', 'wasm-tools'):
+                  path = shutil.which(name)
+                  assert path, name
+                  archive.add(path, arcname=name, recursive=False)
+                  if name == 'cargo-nextest':
+                      # The packed binary's own report; consumers compare the extracted one.
+                      nextest = subprocess.check_output([path, 'nextest', '--version'], text=True).splitlines()[0]
+                      assert nextest.startswith('cargo-nextest 0.9.149 '), nextest
+          identity = dict(sha=os.environ['GITHUB_SHA'], run_id=os.environ['GITHUB_RUN_ID'],
+                          arch=os.environ['BUNDLE_ARCH'], workspace=str(root), tree=tree,
+                          nextest=nextest)
+          (bundle / 'producer.json').write_text(json.dumps(identity) + '\n')
+          PY
+      - name: Seal the upload sets with exact membership and checksums
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/ci-test-archives"
+          test "$(ls -A | sort | tr '\n' ' ')" = 'maos-bin-network-wasm.tar.zst maos-bin-network.tar.zst '
+          sha256sum maos-bin-network-wasm.tar.zst maos-bin-network.tar.zst > SHA256SUMS
+          cd "$RUNNER_TEMP/ci-test-files"
+          test "$(ls -A | sort | tr '\n' ' ')" = 'fixtures-debug.tar producer.json release-epic17.tar tools.tar '
+          sha256sum fixtures-debug.tar producer.json release-epic17.tar tools.tar > SHA256SUMS
+      - name: Upload archives
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr69-worker-archives-${{ github.sha }}
+          path: ${{ runner.temp }}/ci-test-archives/
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+      - name: Upload fixtures and binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr69-worker-files-${{ github.sha }}
+          path: ${{ runner.temp }}/ci-test-files/
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  pr69-worker-consumer:
+    needs: [pr69-worker-producer]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      RUSTC: /bin/false
+      CARGO_BUILD_RUSTC: /bin/false
+      CARGO: /bin/false
+      MAOS_FIXTURE_DIR: ${{ github.workspace }}/target/maos-fixtures
+      MAOS_FIXTURE_TRANSPORT: '1'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Assert exact commit and parent
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse 'HEAD^')" = "$EXPECTED_PARENT"
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          name: pr69-worker-archives-${{ github.sha }}
+          path: ${{ runner.temp }}/ci-test-archives
+      - uses: actions/download-artifact@v4
+        with:
+          name: pr69-worker-files-${{ github.sha }}
+          path: ${{ runner.temp }}/ci-test-files
+      - name: Restore exact producer workspace files
+        run: |
+          set -euo pipefail
+          (cd "$RUNNER_TEMP/ci-test-archives" && sha256sum --strict -c SHA256SUMS \
+            && test "$(ls -A | sort | tr '\n' ' ')" = 'SHA256SUMS maos-bin-network-wasm.tar.zst maos-bin-network.tar.zst ')
+          (cd "$RUNNER_TEMP/ci-test-files" && sha256sum --strict -c SHA256SUMS \
+            && test "$(ls -A | sort | tr '\n' ' ')" = 'SHA256SUMS fixtures-debug.tar producer.json release-epic17.tar tools.tar ')
+          mkdir -p "$RUNNER_TEMP/ci-test-tools"
+          tar -C "$RUNNER_TEMP/ci-test-tools" -xf "$RUNNER_TEMP/ci-test-files/tools.tar"
+          python3 - <<'PY'
+          import json, os, pathlib, subprocess
+          producer = json.loads((pathlib.Path(os.environ['RUNNER_TEMP']) / 'ci-test-files/producer.json').read_text())
+          nextest = subprocess.check_output([os.environ['RUNNER_TEMP'] + '/ci-test-tools/cargo-nextest', 'nextest', '--version'], text=True).splitlines()[0]
+          expected = dict(sha=os.environ['GITHUB_SHA'], run_id=os.environ['GITHUB_RUN_ID'],
+                          arch='x64', workspace=str(pathlib.Path(os.environ['GITHUB_WORKSPACE']).resolve()),
+                          tree=subprocess.check_output(['git', 'rev-parse', 'HEAD^{tree}'], text=True).strip(),
+                          nextest=nextest)
+          assert producer == expected, (producer, expected)
+          PY
+          echo "$RUNNER_TEMP/ci-test-tools" >> "$GITHUB_PATH"
+          tar -C / -xf "$RUNNER_TEMP/ci-test-files/fixtures-debug.tar"
+          tar -C / -xf "$RUNNER_TEMP/ci-test-files/release-epic17.tar"
+      # ubuntu-26.04's /tmp is a quota-limited tmpfs (actions/runner-images#14777);
+      # the historical job kept the same setting on every image.
+      - name: Keep build and image temporaries off /tmp
+        run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/provision-t3-test-substrate
+      - name: Verify the restored Worker root and fixtures
+        run: |
+          set -euo pipefail
+          test -x target/debug/maos
+          test -x target/debug/maosctl
+          test -x target/x86_64-unknown-linux-gnu/debug/worker-probe-fixture
+          test -x target/debug/worker-cli-fixture
+      - name: Record runner image, kernel and tool versions
+        run: |
+          set -euo pipefail
+          {
+            echo "sha=$GITHUB_SHA"
+            echo "parent=$(git rev-parse 'HEAD^')"
+            echo "run_id=$GITHUB_RUN_ID run_attempt=$GITHUB_RUN_ATTEMPT"
+            echo "tree=$(git rev-parse 'HEAD^{tree}')"
+            echo "archive_sha256_network_wasm=$(sha256sum "$RUNNER_TEMP/ci-test-archives/maos-bin-network-wasm.tar.zst" | cut -d' ' -f1)"
+            echo "archive_sha256_network=$(sha256sum "$RUNNER_TEMP/ci-test-archives/maos-bin-network.tar.zst" | cut -d' ' -f1)"
+            echo "runner_image=${ImageOS:-unknown} ${ImageVersion:-unknown}"
+            echo "os=$(. /etc/os-release && echo "$PRETTY_NAME")"
+            echo "kernel=$(uname -r)"
+            echo "podman=$(podman version --format '{{.Client.Version}}')"
+            echo "conmon=$(conmon --version | head -n1)"
+            echo "oci_runtime=$(podman info --format '{{.Host.OCIRuntime.Name}} {{.Host.OCIRuntime.Version}}' | head -n1)"
+            echo "cgroup_manager=$(podman info --format '{{.Host.CgroupManager}}')"
+            echo "cargo_nextest=$(cargo-nextest nextest --version | head -n1)"
+            echo "wasm_tools=$(wasm-tools --version | head -n1)"
+            echo "python=$(python3 --version)"
+          } > "$RUNNER_TEMP/pr69-worker-full-environment.txt"
+          cat "$RUNNER_TEMP/pr69-worker-full-environment.txt"
+      - name: Run the Worker suite in the historical delegated unit
+        shell: bash
+        env:
+          MAOS_CGROUP_CANARY_ARCHIVE: ${{ runner.temp }}/ci-test-archives/maos-bin-network-wasm.tar.zst
+        run: |
+          set -uo pipefail
+          umask 077
+          priv="$(mktemp -d "$RUNNER_TEMP/pr69-worker-private.XXXXXX")"
+          trap 'rm -rf "$priv"' EXIT
+          nextest_log="$priv/nextest.raw.log"
+          wrapper_log="$priv/wrapper.raw.log"
+          report="$RUNNER_TEMP/pr69-worker-full-report.txt"
+          : > "$nextest_log"
+          : > "$wrapper_log"
+          # The rootless canary runs first, untraced. MAOS_PR69_FULL_TRACE is set
+          # only inside the delegated command, for the one Worker suite process.
+          # Raw output goes to the private files only; it is never echoed.
+          wrapper_rc=0
+          python3 scripts/run_cgroup_ceiling_17_2.py run --mode delegated --unit maos-17-7-terminal --timeout 1800 --rootless-canary -- \
+            bash -euo pipefail -c 'MAOS_PR69_FULL_TRACE=1 cargo-nextest nextest run --archive-file "$RUNNER_TEMP/ci-test-archives/maos-bin-network.tar.zst" --extract-to "$GITHUB_WORKSPACE" --workspace-remap "$GITHUB_WORKSPACE" --extract-overwrite --color never --profile archive-consumer --no-capture --test-threads 1 -E "binary_id(maos-bin::worker_terminal_facts_17_7)" > "$1" 2>&1' \
+            _ "$nextest_log" > "$wrapper_log" 2>&1 || wrapper_rc=$?
+          report_rc=0
+          python3 scripts/pr69_full_diagnostic_report.py "$nextest_log" "$wrapper_log" "$report" "$wrapper_rc" || report_rc=$?
+          echo "wrapper_exit=$wrapper_rc report_exit=$report_rc" >> "$RUNNER_TEMP/pr69-worker-full-environment.txt"
+          if [ "$wrapper_rc" -ne 0 ] || [ "$report_rc" -ne 0 ]; then
+            echo "::error title=PR69 Worker full diagnostic::wrapper_exit=$wrapper_rc report_exit=$report_rc"
+            exit 1
+          fi
+      - name: Upload sanitized report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr69-worker-full-report-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/pr69-worker-full-report.txt
+            ${{ runner.temp }}/pr69-worker-full-environment.txt
+          retention-days: 3
+          if-no-files-found: warn

@@ -687,6 +687,11 @@ pub fn run_cli_wrapper_manifest(
     crypto: &dyn maos_domain::ports::CryptoProvider,
     #[cfg(unix)] egress: Option<&crate::egress::EgressHandle>,
 ) -> Result<WorkerRun, Box<dyn std::error::Error>> {
+    // Diagnostic-only (PR69, never merged): env read once for this run.
+    let pr69_trace = std::env::var_os("MAOS_PR69_FULL_TRACE").is_some_and(|v| v == "1");
+    if pr69_trace {
+        eprintln!("pr69-worker-phase=run-enter");
+    }
     use maos_domain::host_grant::HostGrantAllowlist;
     use maos_domain::invariants::i9::SandboxTier;
     use maos_kernel_core::lifecycle::cli_wrapper::{
@@ -1494,6 +1499,9 @@ pub fn run_cli_wrapper_manifest(
     // `TaskComplete` only for `WorkerCompletion::Completed`; a crash or missing
     // marker must leave the delegation in flight and fail the run. Story 19-1
     // (D-19-1-07 A) — with the Worker's pid and the stdout rows it journaled.
+    if pr69_trace {
+        eprintln!("pr69-worker-phase=run-return");
+    }
     Ok(WorkerRun {
         completion,
         spirit_pid,
