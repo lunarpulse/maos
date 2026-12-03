@@ -50,3 +50,4 @@ Do not reopen v1–v3 as unseen holdouts; use them only for regression and analy
 ## Notes
 
 - The operator approved the [pilot acceptance charter](tickets/story-set-invoice-pilot-acceptance-criteria-before-live-evaluation.md#approved-charter) on 2026-12-03. The evaluator records the exact execution environment and cutoff in 2.8 before inference. Model support and deployment remain separate decisions.
+- The completed holdout and [2.9 decision](tickets/story-decide-go-or-no-go-for-a-supported-supervised-pilot-plan.md) record a no-go: none of the four local candidate conditions qualified. See the [retrospective](epic-evidence-quality-retrospective.md) for the test limits and CI landing gate.

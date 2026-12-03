@@ -72,6 +72,7 @@ Command: `python3 examples/workflows/score_invoice_evidence.py --cases CASES --r
 
 - Receipt lens: all rubric alternatives now validated; only the four public group names can appear; route validation distinguishes baseline from candidate; the Rust citation refusal counts as abstention; impossible call or latency totals are refused; verified report and revision digests remain visible; no recovery work on two abstentions; the CLI guide states the pre-inference length limit; blank checks follow Rust whitespace.
 - Acceptance lens: the rebound-rubric and mismatch rejections now actually exercise their named cases; impossible calls are negative fixtures; a valid second alternative is scored; assertions cover stratum totals; documentation names public strata, rate denominators, and latency units.
+- Epic verification lens: fixed reused or noncanonical run IDs and reports that omit a required counted inference attempt. Tests now isolate ID/group collisions, assert each case's completed/abstained flags, require fixed refusal text, and include a settled call beyond the deadline.
 
 ## Verification
 
@@ -82,6 +83,6 @@ Command: `python3 examples/workflows/score_invoice_evidence.py --cases CASES --r
 
 Status: built
 
-- 24 public CLI tests passed in 1.59 s, including rejection of rebound bad receipts, incorrect plan routes, impossible counters, and unsafe rubric inputs.
+- Final scorer: 25 public CLI tests passed in 1.69 s. Both the pinned live scorer and the final scorer reproduced all four saved 2.8 scores byte for byte; the validation hardening did not change a metric.
 - Both retained v3 reports reproduced their original aggregate counts in a compatibility check. This does not supply the missing historical plan-to-prompt/rubric provenance.
 - `xtask check-ticket-tree --json` and `git diff --check` passed. Final-branch hosted CI is a separate landing gate. No inference was performed for this ticket.
