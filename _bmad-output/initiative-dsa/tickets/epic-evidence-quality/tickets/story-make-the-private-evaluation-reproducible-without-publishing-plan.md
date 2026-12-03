@@ -86,3 +86,4 @@ Status: built
 - Final scorer: 25 public CLI tests passed in 1.69 s. Both the pinned live scorer and the final scorer reproduced all four saved 2.8 scores byte for byte; the validation hardening did not change a metric.
 - Both retained v3 reports reproduced their original aggregate counts in a compatibility check. This does not supply the missing historical plan-to-prompt/rubric provenance.
 - `xtask check-ticket-tree --json` and `git diff --check` passed. Final-branch hosted CI is a separate landing gate. No inference was performed for this ticket.
+- Required scoped `cargo run --locked --offline -p xtask -- prepush --json` on delivery commit `fb7ee531` exited 0; gate wall time 58.731 s (47 passes, six skips, no diagnostics). The receipt is local; hosted discipline remains required.
