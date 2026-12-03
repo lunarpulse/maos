@@ -1,0 +1,113 @@
+next_id = 10
+
+[[entry]]
+id = 1
+type = "story"
+title = "Document the first live model reference"
+description = "The README provides a runnable local Ollama example with a strict JSON prompt and a clearly bounded first measurement."
+verify = "The public 12-case reference runs on Llama 3.1 8B and is labeled as a development measurement rather than an operating floor."
+covers = ["R1"]
+after = ["1.3"]
+hitl = false
+risk = "low"
+refine = true
+
+[[entry]]
+id = 2
+type = "story"
+title = "Report decision and exact evidence independently"
+description = "An evaluator can distinguish a correct workflow decision from matching labeled evidence and from an abstention."
+verify = "Change only a labeled quote: the decision still passes, evidence fails, and the report identifies the mismatch without disclosing the raw quote."
+covers = ["R2"]
+after = [1]
+hitl = false
+risk = "medium"
+refine = true
+
+[[entry]]
+id = 3
+type = "story"
+title = "Measure three model sizes on private set v1"
+description = "Compare Llama 3.1 8B and Qwen 2.5 14B/32B on the same 24 synthetic excerpts under the initial strict prompt."
+verify = "Each retained candidate report identifies the frozen v1 case hash and 24 scheduled cases; report exact evidence, decision, and mean call latency by model."
+covers = ["R3"]
+after = [2]
+hitl = false
+risk = "low"
+refine = true
+
+[[entry]]
+id = 4
+type = "story"
+title = "Measure 14B and 32B after TTL fix on private set v2"
+description = "Run both sizes on fresh synthetic excerpts and locate the common wrong decision and the causes of 32B exact-match misses."
+verify = "Both reports have the same frozen case hash and 48 live calls; validate each reconstructed quote against the receipt and distinguish context loss from a shorter valid quote."
+covers = ["R3"]
+after = [3,"1.4"]
+hitl = false
+risk = "low"
+refine = true
+
+[[entry]]
+id = 5
+type = "story"
+title = "Measure the revised prompt and sufficient evidence on private set v3"
+description = "Require issuance for the current charges by the stated cutoff and score exact match separately from a pre-registered sufficient span."
+verify = "Match both retained reports to the frozen case hash, check the prompt and rubric checksums separately, and derive decision, exact match, sufficiency, abstention, and latency. The reports do not bind prompt or rubric digests to their plan revisions."
+covers = ["R4"]
+after = [4]
+hitl = false
+risk = "low"
+refine = true
+
+[[entry]]
+id = 6
+type = "story"
+title = "Set invoice pilot acceptance criteria before live evaluation"
+description = "The operator fixes acceptable false-ready, insufficient-evidence, abstention, and latency limits under the existing deadline. The resulting charter also fixes the case mix, sample-size rationale, spend ceiling, and authorized environment before held-out responses are seen."
+verify = "A dated operator-approved charter defines thresholds, denominators, confidence or uncertainty reporting, at least one scope/cutoff stratum, and how to record a no-go; it authorizes no live calls by itself."
+covers = ["R5"]
+after = [5]
+hitl = true
+risk = "medium"
+refine = true
+references = ["_bmad-output/initiative-dsa/migration-record.md","docs/testing/proof-contract.md"]
+
+[[entry]]
+id = 7
+type = "story"
+title = "Make the private evaluation reproducible without publishing cases"
+description = "A clean checkout can score public fixtures and separately supplied private cases, rubric, and reports. The scorer verifies receipt-bound quotes or reconstructs them against the receipt digest; it rejects missing or mismatched evidence."
+verify = "On a public fixture, a shorter sufficient quote passes sufficiency but fails exact match; a missing qualifier, wrong boolean, or abstention fails sufficiency; missing or mismatched provenance is refused and no raw private evidence is emitted by default."
+covers = ["R5"]
+after = [6]
+hitl = false
+risk = "medium"
+refine = true
+references = ["_bmad-output/initiative-dsa/migration-record.md","examples/workflows/README.md"]
+
+[[entry]]
+id = 8
+type = "story"
+title = "Run a matched old-versus-revised prompt holdout"
+description = "Compare both prompts with both Qwen sizes on one new sealed corpus, using the same routing, pinned builds and weights, scoring, and 30-second deadline. Record enough environment and run-order data to interpret latency without reusing v1–v3 as unseen."
+verify = "All four arms use an identical new case/rubric hash; verify matched results by case and report false-ready, decision, exact, sufficient, abstained, latency including late calls, and usage. Run only after independent label review and a separately approved call budget."
+covers = ["R6"]
+after = [7]
+hitl = true
+risk = "medium"
+refine = true
+references = ["_bmad-output/initiative-dsa/migration-record.md","examples/workflows/README.md"]
+
+[[entry]]
+id = 9
+type = "story"
+title = "Decide go or no-go for a supported supervised pilot"
+description = "Apply the pre-agreed thresholds to the matched results and record a recommendation, including a no-go if neither setting qualifies. Record operator approval separately before any model allowlist change, routing cutover, or broader evaluation."
+verify = "A signed-off decision identifies the exact evidence, eligible settings or no-go, remaining limitations and rollback boundary; absent approval, no supported pins or pilot configuration change."
+covers = ["R7"]
+after = [8]
+hitl = true
+risk = "medium"
+refine = true
+references = ["_bmad-output/initiative-dsa/migration-record.md","docs/testing/proof-contract.md"]

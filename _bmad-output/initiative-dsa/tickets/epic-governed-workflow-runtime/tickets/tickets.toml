@@ -1,0 +1,49 @@
+next_id = 5
+
+[[entry]]
+id = 1
+type = "story"
+title = "Approve local topologies and hand off governed evidence"
+description = "A business author plans and runs a digest-approved local topology. A reviewer consumes a typed, authorized evidence artifact instead of the source document."
+verify = "The book-return and invoice examples run locally; revoking catalog authority prevents activation and a denied inference does not call the provider or reviewer."
+covers = ["R1"]
+after = []
+hitl = false
+risk = "high"
+refine = true
+
+[[entry]]
+id = 2
+type = "story"
+title = "Compare labeled candidates before activation"
+description = "An operator compares the active plan and its proposed child on identical labeled cases without activating the child."
+verify = "A missing-order reroute changes the labeled outcome, a planted wrong quote fails even with the right route, and the deployment database remains unchanged."
+covers = ["R2"]
+after = [1]
+hitl = false
+risk = "medium"
+refine = true
+
+[[entry]]
+id = 3
+type = "story"
+title = "Run a bounded live model comparison"
+description = "An evaluator explicitly opts into governed live inference for comparison; runtime call limits, metering, and abstentions are visible without activating the candidate."
+verify = "The real driver against a local test server enforces exact pins and the call budget, reports soft failures independently, and aborts without a report on governance failure."
+covers = ["R3"]
+after = [2]
+hitl = false
+risk = "high"
+refine = true
+
+[[entry]]
+id = 4
+type = "bug"
+title = "Keep inference call tokens valid through the drain window"
+description = "The 150-second call token covers the existing 30-second hook deadline and 120-second drain without changing workflow routing or token revocation."
+verify = "A 65-second provider response yields a case abstention and report; a 160-second provider response fails closed without a report."
+covers = ["R4"]
+after = [3]
+hitl = false
+risk = "high"
+refine = true
