@@ -97,10 +97,20 @@ STATS = {
                   "latency_ms_total": 5100, "latency_ms_max": 2000},
 }
 
+CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+
+def run_ulid(plan, index):
+    """Deterministic canonical ULID, distinct per (plan, index), derived from a label hash."""
+    value = int.from_bytes(hashlib.sha256(f"fixture-run:{plan}:{index}".encode()).digest()[:16], "big")
+    return "".join(CROCKFORD[(value >> shift) & 31] for shift in range(125, -1, -5))
+
+
 PRIVATE_TEXT = (
     [case[0] for case in CASES]
     + ["voided", "replacement", "Facture", "commande", "PO-711", "PO-900",
-       "PO-505", "No purchase order", "run-baseline", "run-candidate"]
+       "PO-505", "No purchase order"]
+    + [run_ulid(plan, i) for plan in ("baseline", "candidate") for i in range(len(CASES))]
 )
 
 
@@ -183,7 +193,7 @@ def build_detail(plan, index, answer):
     ]
     return {
         "passed": decision and evidence, "decision": decision,
-        "observed_outcome": final, "path": path, "run_id": f"run-{plan}-{index}",
+        "observed_outcome": final, "path": path, "run_id": run_ulid(plan, index),
         "evidence": evidence,
         "artifact_checks": [
             {"step": "extract", "visited": True, "mismatched_fields": mismatched},
@@ -191,7 +201,7 @@ def build_detail(plan, index, answer):
     }
 
 
-def build_plan_report(plan, details):
+def build_plan_report(plan, details, stats=None):
     runs = len(details)
     ran = sum("error" not in d for d in details)
     passed = sum(d["passed"] for d in details)
@@ -205,14 +215,14 @@ def build_plan_report(plan, details):
         "evidence_runs": runs, "evidence_passed": evidenced,
         "evidence_rate": evidenced / runs, "decision_without_evidence": split,
     }
-    summary.update(STATS[plan])
+    summary.update(STATS[plan] if stats is None else stats)
     return summary
 
 
-def build_report(cases_sha):
+def build_report(cases_sha, answers=ANSWERS, stats=STATS):
     details = {
-        plan: [build_detail(plan, i, answer) for i, answer in enumerate(ANSWERS[plan])]
-        for plan in ANSWERS
+        plan: [build_detail(plan, i, answer) for i, answer in enumerate(answers[plan])]
+        for plan in answers
     }
     compared = []
     for i, case in enumerate(CASES):
@@ -231,7 +241,7 @@ def build_report(cases_sha):
         "workflow": "invoice-evidence",
         "baseline_revision": "b" * 64, "candidate_revision": "c" * 64,
         "cases_sha256": cases_sha, "repeat": 1, "max_inference_calls": 40,
-        "plans": {plan: build_plan_report(plan, details[plan]) for plan in details},
+        "plans": {plan: build_plan_report(plan, details[plan], stats[plan]) for plan in details},
         "cases": compared,
     }
 
@@ -294,7 +304,7 @@ class ScorerTestCase(unittest.TestCase):
         result = self.run_cli()
         self.assertNotEqual(result.returncode, 0, label)
         self.assertEqual(result.stdout.strip(), "", label)
-        self.assertNotEqual(result.stderr.strip(), "", label)
+        self.assertEqual(result.stderr, "error: invalid evidence bundle\n", label)
         self.assert_no_private_text(result.stdout + result.stderr, label)
 
     def assert_no_private_text(self, text, label=""):
@@ -391,6 +401,9 @@ class ScoreVectorTests(ScorerTestCase):
                     (decision, exact, sufficient, decision and sufficient, false_ready),
                     (plan, entry["id"]),
                 )
+                abstained = plan == "candidate" and entry["id"] == "case-abstains"
+                self.assertIs(entry["completed"], not abstained, (plan, entry["id"]))
+                self.assertIs(entry["abstained"], abstained, (plan, entry["id"]))
 
     def test_rust_citation_failure_is_scored_as_invalid_citation_abstention(self):
         report = copy.deepcopy(self.report)
@@ -404,6 +417,35 @@ class ScoreVectorTests(ScorerTestCase):
         entry = out["case_scores"]["candidate"][4]
         for flag in FLAGS:
             self.assertIs(entry[flag], False)
+
+    def test_timeout_and_hook_abstentions_and_late_call_latency_stay_included(self):
+        answers = copy.deepcopy(ANSWERS)
+        answers["candidate"][1] = "inference timeout"
+        answers["candidate"][5] = "hook did not complete"
+        stats = copy.deepcopy(STATS)
+        stats["candidate"].update(latency_ms_total=36000, latency_ms_max=31000)
+        self.report = build_report(sha(self.cases_bytes), answers, stats)
+        self.publish()
+        out = self.score("--case-scores")
+        cand = out["plans"]["candidate"]
+        self.assertEqual(
+            (cand["scheduled"], cand["completed"], cand["abstained"]), (6, 3, 3)
+        )
+        self.assertEqual(
+            cand["abstention_reasons"],
+            {"inference timeout": 1, BAD_JSON: 1, "hook did not complete": 1},
+        )
+        self.assertEqual((cand["decision"], cand["exact"], cand["sufficient"], cand["joint"]),
+                         (2, 1, 1, 1))
+        self.assertEqual(
+            (cand["calls"], cand["latency_ms_total"], cand["latency_ms_max"]), (6, 36000, 31000)
+        )
+        for index in (1, 4, 5):
+            entry = out["case_scores"]["candidate"][index]
+            self.assertIs(entry["completed"], False)
+            self.assertIs(entry["abstained"], True)
+            for flag in FLAGS:
+                self.assertIs(entry[flag], False)
 
     def test_actual_call_stats_are_propagated(self):
         self.publish()
@@ -717,7 +759,38 @@ class FailClosedTests(ScorerTestCase):
         def total_latency_above_max_times_calls(report):
             report["plans"]["baseline"]["latency_ms_total"] = 1500 * 6 + 1
 
+        def duplicate_run_id_across_plans(report):
+            self.first_detail(report, "candidate", 1)["run_id"] = (
+                self.first_detail(report, "baseline", 1)["run_id"]
+            )
+
+        def lowercase_run_id(report):
+            d = self.first_detail(report, "candidate", 1)
+            d["run_id"] = d["run_id"].lower()
+
+        def short_run_id(report):
+            d = self.first_detail(report, "candidate", 1)
+            d["run_id"] = d["run_id"][:-1]
+
+        def non_crockford_run_id(report):
+            d = self.first_detail(report, "candidate", 1)
+            d["run_id"] = "U" + d["run_id"][1:]
+
+        def overflowing_run_id(report):
+            d = self.first_detail(report, "candidate", 1)
+            d["run_id"] = "8" + d["run_id"][1:]
+
+        def missing_counted_attempt(report):
+            # Five completed rows plus one counted malformed-JSON refusal need six calls.
+            report["plans"]["candidate"]["calls"] = 5
+
         cases = {
+            "duplicate run id across plans": duplicate_run_id_across_plans,
+            "lowercase run id": lowercase_run_id,
+            "short run id": short_run_id,
+            "non-Crockford run id": non_crockford_run_id,
+            "overflowing run id": overflowing_run_id,
+            "missing counted attempt for refusal row": missing_counted_attempt,
             "max latency above total": max_latency_above_total,
             "total latency above max times calls": total_latency_above_max_times_calls,
             "baseline rerouted to candidate hold": baseline_route_rewritten_to_candidate,
@@ -759,10 +832,21 @@ class FailClosedTests(ScorerTestCase):
                 self.assert_rejected(repr(bad))
 
     def test_group_equal_to_a_case_id_rejected(self):
-        rubric = copy.deepcopy(self.rubric)
-        rubric["case-short-adequate"]["group"] = "case-hold-exact"
+        # Fully rebound bundle where the only defect is a case ID that equals a group name.
+        renamed = "scope"
+        cases = copy.deepcopy(self.cases)
+        cases[1]["id"] = renamed
+        rubric = {
+            (renamed if key == "case-short-adequate" else key): value
+            for key, value in copy.deepcopy(self.rubric).items()
+        }
+        self.assertEqual(rubric[renamed]["group"], "scope")
+        cases_sha = sha(dump(cases))
+        report = build_report(cases_sha)
+        report["cases"][1]["id"] = renamed
+        self.manifest["cases_sha256"] = cases_sha
         self.manifest["rubric_sha256"] = sha(dump(rubric))
-        self.publish(rubric_obj=rubric)
+        self.publish(cases_obj=cases, rubric_obj=rubric, report_obj=report)
         self.assert_rejected()
 
     def test_unreadable_inputs_and_bad_arguments_fail_without_output(self):

@@ -65,6 +65,7 @@ ERRORS = {"provider transport error", "inference timeout", "provider response ma
           "unknown outcome", "hook did not complete"}
 STATUS = re.compile(r"provider rejected \(status [0-9]{1,3}\)")
 HEX = re.compile(r"[0-9a-f]{64}")
+ULID = re.compile(r"[0-7][0-9A-HJKMNP-TV-Z]{25}")
 IDENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,95}")
 GROUPS = ("scope", "status", "time", "distractor")
 TERMINAL = {"baseline": "request_order", "candidate": "hold_for_procurement"}
@@ -216,7 +217,7 @@ def parse_detail(case, plan, detail):
                   or STATUS.fullmatch(detail["error"])))
         return ("invalid citation" if detail["error"] == CITATION else detail["error"]), None
     keys(detail, "passed decision observed_outcome path run_id evidence artifact_checks")
-    need(isinstance(detail["run_id"], str) and detail["run_id"])
+    need(isinstance(detail["run_id"], str) and ULID.fullmatch(detail["run_id"]))
     path = detail["path"]
     need(isinstance(path, list) and len(path) == 2)
     for receipt, (step, package, schema) in zip(path, STEPS):
@@ -293,6 +294,7 @@ def score(cases, rubric, report, files):
     entries = report["cases"]
     need(isinstance(entries, list) and len(entries) == len(cases))
     rows = {"baseline": [], "candidate": []}
+    run_ids = set()
     for case, entry in zip(cases, entries):
         keys(entry, "id baseline candidate")
         need(entry["id"] == case["id"])
@@ -301,6 +303,9 @@ def score(cases, rubric, report, files):
             side = keys(entry[plan], "runs ran passed decision_passed evidence_passed details")
             need(isinstance(side["details"], list) and len(side["details"]) == 1)
             parsed[plan] = (side, *parse_detail(case, plan, side["details"][0]))
+            if parsed[plan][2]:
+                need(parsed[plan][2]["run_id"] not in run_ids)
+                run_ids.add(parsed[plan][2]["run_id"])
         found = recover(case["text"], [d["path"][0]["output_digest"]
                                        for _, reason, d in parsed.values() if d])
         for plan, (side, reason, detail) in parsed.items():
@@ -340,7 +345,8 @@ def score(cases, rubric, report, files):
         for key in STATS:
             integer(summary[key])
         calls, total_ms, max_ms = (summary[k] for k in ("calls", "latency_ms_total", "latency_ms_max"))
-        need(2 * n <= report["max_inference_calls"] and ran <= calls <= n)
+        counted = ran + sum(r["reason"] not in (None, "hook did not complete") for r in plan_rows)
+        need(2 * n <= report["max_inference_calls"] and counted <= calls <= n)
         if calls:
             need(max_ms <= total_ms <= max_ms * calls)
         else:
