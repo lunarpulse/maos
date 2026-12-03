@@ -54,4 +54,4 @@ Operators can evaluate an invoice-review candidate with attributable, bounded in
 ## Notes
 
 - Decision (2026-12-03): Import DSA separately from the `initiative-maos` release board. The imported experimental outcomes close measurement tasks only; model support, production readiness, new spend, and implementation are not approved by migration.
-- Open question: What false-ready, evidence-sufficiency, abstention, and latency thresholds are acceptable for the read-only pilot? Resolve in ticket 2.6 before the next live holdout.
+- The operator-approved [pilot acceptance charter](tickets/epic-evidence-quality/tickets/story-set-invoice-pilot-acceptance-criteria-before-live-evaluation.md#approved-charter) defines the evaluation limits; it does not authorize rollout.

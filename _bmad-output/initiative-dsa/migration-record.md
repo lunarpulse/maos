@@ -38,6 +38,6 @@ Candidate results only. Denominators are scheduled cases; mean is per inference 
 - v3 provenance limit: the retained reports identify the case hash and plan revisions, but not the prompt or rubric hash. The separately verified checksum manifest does not bind either input to the recorded plan revisions.
 - Custody (operator-local; no contents imported): `/mnt/build/dsa-eval-private/unseen-v1.json` and `report-unseen-v1-{8b,14b,32b}.json`; `/mnt/build/dsa-eval-private/unseen-v2.Pe5WR2/`; `/mnt/build/dsa-eval-private/unseen-v3.1KQMHu/`. Earlier Ollama runtimes, weights, and measurement sandboxes were cleaned up. These sets have been examined and are no longer fresh holdouts.
 
-## Not started
+## Next work
 
-The board orders operating criteria → reproducible scorer → matched old/revised prompt experiment → go/no-go. Criteria and independent label review come before model execution; pinning or deployment does not follow automatically from experimental scores. No approved model, budget, production floor, or external tracker is inferred.
+The operator approved the [2.6 acceptance charter](tickets/epic-evidence-quality/tickets/story-set-invoice-pilot-acceptance-criteria-before-live-evaluation.md#approved-charter). Remaining work: reproducible scorer → matched old/revised prompt experiment → go/no-go. The charter bounds the experiment but does not choose a model, approve a production floor, or authorize deployment.

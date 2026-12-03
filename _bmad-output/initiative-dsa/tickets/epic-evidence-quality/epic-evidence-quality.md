@@ -7,7 +7,7 @@ sources:
   - _bmad-output/initiative-dsa/initiative-dsa.md
   - _bmad-output/initiative-dsa/migration-record.md
   - examples/workflows/README.md
-refined: false
+refined: true
 status: in-progress
 ---
 
@@ -49,4 +49,4 @@ Do not reopen v1–v3 as unseen holdouts; use them only for regression and analy
 
 ## Notes
 
-- Open question: Operator acceptance thresholds and live-call budget for the next private measurement. Resolve in 2.6; the remaining future stories are intentionally unrefined.
+- The operator approved the [pilot acceptance charter](tickets/story-set-invoice-pilot-acceptance-criteria-before-live-evaluation.md#approved-charter) on 2026-12-03. The evaluator records the exact execution environment and cutoff in 2.8 before inference. Model support and deployment remain separate decisions.
