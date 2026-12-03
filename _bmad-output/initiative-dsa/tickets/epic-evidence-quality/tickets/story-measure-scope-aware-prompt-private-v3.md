@@ -19,7 +19,7 @@ Require issuance for the current charges by the stated cutoff and score exact ma
 
 ## Requirements
 
-- R4 (parent epic): Match both reports to the frozen v3 cases, prompt, and rubric; independently derive decision, exact, sufficiency, abstention, and latency for both models.
+- R4 (parent epic): Match both retained reports to the frozen case hash, check the prompt and rubric checksums separately, and derive decision, exact match, sufficiency, abstention, and latency. The reports do not bind prompt or rubric digests to their plan revisions.
 
 ## Boundaries
 

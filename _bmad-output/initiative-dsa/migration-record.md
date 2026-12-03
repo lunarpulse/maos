@@ -14,9 +14,9 @@ Imported into the BMad Method 7.1.0 repo store as a separate initiative. Sources
 | 2.2 | Independent decision and exact artifact scores | [PR #40](https://github.com/lunarpulse/maos/pull/40), `600511d3`; format-2 and replay detail contract documented in the README. |
 | 2.3 | Private v1 size comparison | Frozen 24 cases; 8B, 14B and 32B reports retained locally. |
 | 2.4 | Private v2 post-fix 14B/32B comparison and error analysis | Frozen 24 new cases on the TTL-fixed build; report counters and quote receipt digests verified. |
-| 2.5 | Private v3 revised prompt and evidence-sufficiency measure | Frozen 24 new cases, prompt, sufficient-span rubric, and per-plan reports verified; both comparisons completed despite timeouts. |
+| 2.5 | Private v3 revised prompt and evidence-sufficiency measure | Both reports match the frozen case hash and completed despite timeouts; prompt and sufficient-span rubric checksums were verified separately. |
 
-`done` means the specific implementation or experiment above completed; it does not mean a model passed an operating threshold. Local experiments did not add Qwen pins to the supported allowlist on `main`. The PR #42 rerun's only root failure was a cargo-deny process crash independent of the TTL change; the later `main` run passed. No CI was rerun for this migration.
+`done` means the specific implementation or experiment above completed; it does not mean a model passed an operating threshold. Local experiments did not add Qwen pins to the supported allowlist on `main`. The PR #42 rerun's only root failure was a cargo-deny process crash independent of the TTL change; the later `main` run passed.
 
 ## Private evaluations
 
@@ -33,8 +33,9 @@ Candidate results only. Denominators are scheduled cases; mean is per inference 
 | v3 / Qwen 2.5 32B | 18/24 | 16/24 | 17/24 | 26.4s | 6 |
 
 - v1: a 32B baseline call around 60.5s exposed the original TTL failure; a later run produced a report. Candidate numbers above do not imply no baseline timeouts.
-- v2: both models incorrectly treated a purchase order for other charges as covering the current invoice. The eight 32B exact misses broke down into five shorter but adequate quotes, one missing cutoff qualifier, one order number lacking issuance/applicability, and the wrong-scope decision. That classification was retrospective, not a v2 sufficiency score.
+- v2: the candidates shared one wrong decision. In the retrospective review of eight 32B exact misses, five shorter quotes were judged adequate and three were not. This was not a pre-registered v2 sufficiency score. Case-level analysis stays in local custody.
 - v3: the prompt bound issuance to this invoice's charges and cutoff; the rubric was frozen before either model ran. On the candidate, 32B returned 18 correct decisions and six timeouts; 14B returned 18 correct decisions, five wrong decisions, and one timeout. Each model used 48 actual calls across baseline and candidate; no governance abort. The old prompt was not run on v3, so do not attribute the differences across sets to the revised prompt alone.
+- v3 provenance limit: the retained reports identify the case hash and plan revisions, but not the prompt or rubric hash. The separately verified checksum manifest does not bind either input to the recorded plan revisions.
 - Custody (operator-local; no contents imported): `/mnt/build/dsa-eval-private/unseen-v1.json` and `report-unseen-v1-{8b,14b,32b}.json`; `/mnt/build/dsa-eval-private/unseen-v2.Pe5WR2/`; `/mnt/build/dsa-eval-private/unseen-v3.1KQMHu/`. Earlier Ollama runtimes, weights, and measurement sandboxes were cleaned up. These sets have been examined and are no longer fresh holdouts.
 
 ## Not started

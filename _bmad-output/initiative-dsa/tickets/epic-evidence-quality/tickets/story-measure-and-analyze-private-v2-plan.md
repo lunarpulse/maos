@@ -20,6 +20,6 @@ Both reports have the same frozen case hash and 48 live calls; validate each rec
 
 ## Verification
 
-Both models decided 23/24 with no candidate abstentions. Their common miss used a purchase order for other charges; 32B improved exact evidence to 16/24 vs 3/24. Classification of five shorter-but-adequate 32B quotes was retrospective, not a registered v2 sufficiency metric.
+Both models decided 23/24 with no candidate abstentions and shared one decision mistake. Exact evidence was 16/24 for 32B and 3/24 for 14B. Five shorter 32B quotes were judged adequate retrospectively; this was not a pre-registered v2 sufficiency score. Case-level analysis stays in local custody.
 
 [Closure crosswalk](../../../migration-record.md#closure-crosswalk).
