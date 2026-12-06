@@ -77,15 +77,14 @@ export MAOS_A2A_CA="/etc/maos/tls/ca.crt"
 
 ## Air-gapped
 
-A hardened topology where the MAOS binary is built with **all network surface compiled out** at build time. No HTTP clients, no TCP listeners, no DNS resolvers exist in the binary.
+A hardened topology where the **shipped default build** of the MAOS Host runs inside a host-enforced network namespace with no external interface. The namespace is the boundary; the binary still contains networking code, and no "zero networking code" claim is made.
 
 ```
 ┌─────────────────────────────────┐
 │      Air-Gapped Host            │
-│      (no network interfaces)    │
+│  (network namespace, no route)  │
 │                                 │
-│   MAOS Kernel (--features       │
-│              air-gap)           │
+│   MAOS Host (default build)     │
 │   ┌──────────┐                  │
 │   │ Spirit A │ (offline import) │
 │   └──────────┘                  │
@@ -101,11 +100,13 @@ A hardened topology where the MAOS binary is built with **all network surface co
 
 - Spirits must be imported offline via `maosctl install --source ./bundle.tar.gz`
 - No remote inference — LLM providers are unreachable
-- No A2A cross-host communication
-- No MCP over HTTP (stdio transport only)
-- Capability tokens for `Scope::NetworkOutbound` and `Scope::RegistryPoll` are never issued
+- No A2A to hosts outside the enclave (cohort mTLS reaches in-enclave peers only)
+- No MCP servers outside the enclave (stdio transport or in-enclave servers only)
+- Capability scopes are the real ones (`NetHttps`, `ProviderInfer`, `FsRead`, …); there are no `NetworkOutbound` or `RegistryPoll` scopes
 
-See the full [Air-Gap Deployment](./air-gap-deployment) guide for build instructions and verification.
+`--no-default-features --features air-gap` is a compile-shape control, not this topology.
+
+See the full [Air-Gap Deployment](./air-gap-deployment) guide for the deployment procedure, the witness and the enterprise posture that works in the enclave.
 
 ## Contained Workers (T3)
 
@@ -165,8 +166,8 @@ podman pull "IMAGE@sha256:DIGEST"
 | Feature | Single-host | Multi-host (A2A) | Air-gapped | Contained Workers (T3) |
 |---------|-------------|------------------|------------|------------------------|
 | Network required | Optional | Yes (mTLS) | No | Optional; Worker egress only through the proxy allowlist |
-| Spirit communication | In-process | A2A over mTLS | In-process only | In-process for Spirits; stdio bridge for Workers |
+| Spirit communication | In-process | A2A over mTLS | In-process; cohort mTLS to in-enclave peers | In-process for Spirits; stdio bridge for Workers |
 | Remote inference | Yes | Yes | No | Workers reach vendor APIs only through the proxy allowlist |
 | Transparency Log | Local SQLite | Per-host SQLite | Local SQLite | Local SQLite, written by the daemon |
-| Isolation level | Capability tokens | Capability tokens + network | Capability tokens + no network | Capability tokens; T3 containers for Workers (no network, proxy-only egress); T2 runner for WASM Spirits |
+| Isolation level | Capability tokens | Capability tokens + network | Capability tokens + network namespace | Capability tokens; T3 containers for Workers (no network, proxy-only egress); T2 runner for WASM Spirits |
 | Complexity | Low | Medium | Medium | High |

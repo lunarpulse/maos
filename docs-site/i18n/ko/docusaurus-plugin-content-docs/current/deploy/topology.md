@@ -78,15 +78,14 @@ export MAOS_A2A_CA="/etc/maos/tls/ca.crt"
 
 ## 에어갭 (Air-gapped)
 
-MAOS 바이너리가 빌드 타임에 **모든 네트워크 표면을 컴파일에서 제거**한 강화 토폴로지. 바이너리에 HTTP 클라이언트, TCP 리스너, DNS 리졸버가 존재하지 않습니다.
+MAOS Host의 **릴리스된 기본 빌드**가 외부 인터페이스가 없는 호스트 강제 네트워크 네임스페이스 안에서 실행되는 강화 토폴로지. 경계는 네임스페이스입니다. 바이너리에는 여전히 네트워킹 코드가 있으며 "네트워킹 코드 없음"이라는 주장은 하지 않습니다.
 
 ```
 ┌─────────────────────────────────┐
 │      Air-Gapped Host            │
-│      (no network interfaces)    │
+│  (network namespace, no route)  │
 │                                 │
-│   MAOS Kernel (--features       │
-│              air-gap)           │
+│   MAOS Host (default build)     │
 │   ┌──────────┐                  │
 │   │ Spirit A │ (offline import) │
 │   └──────────┘                  │
@@ -102,11 +101,13 @@ MAOS 바이너리가 빌드 타임에 **모든 네트워크 표면을 컴파일�
 
 - Spirit은 `maosctl install --source ./bundle.tar.gz`로 오프라인 임포트해야 합니다
 - 원격 추론 불가 — LLM 프로바이더에 도달할 수 없습니다
-- A2A 크로스 호스트 통신 불가
-- HTTP를 통한 MCP 불가(stdio 전송만)
-- `Scope::NetworkOutbound`와 `Scope::RegistryPoll`에 대한 역량 토큰은 발급되지 않습니다
+- 구역 밖 호스트로의 A2A 불가(cohort mTLS는 구역 내부 피어에만 도달)
+- 구역 밖 MCP 서버 불가(stdio 전송 또는 구역 내부 서버만)
+- 역량 스코프는 실제 스코프(`NetHttps`, `ProviderInfer`, `FsRead` 등)이며 `NetworkOutbound`나 `RegistryPoll` 스코프는 없습니다
 
-빌드 지침과 검증은 전체 [에어갭 배포](./air-gap-deployment) 가이드를 참조하세요.
+`--no-default-features --features air-gap`는 이 토폴로지가 아니라 컴파일 형태 통제입니다.
+
+배포 절차, 동작 증명, 구역에서 동작하는 엔터프라이즈 설정은 전체 [에어갭 배포](./air-gap-deployment) 가이드를 참조하세요.
 
 ## Contained Workers (T3)
 
@@ -166,10 +167,10 @@ podman pull "IMAGE@sha256:DIGEST"
 | 기능 | 단일 호스트 | 멀티 호스트(A2A) | 에어갭 | Contained Workers (T3) |
 |---------|-------------|------------------|------------|------------------------|
 | 네트워크 필요 | 선택 | Yes (mTLS) | No | 선택; Worker egress는 proxy allowlist를 통해서만 가능 |
-| Spirit 통신 | 인프로세스 | mTLS를 통한 A2A | 인프로세스 전용 | Spirit은 인프로세스, Worker는 stdio bridge |
+| Spirit 통신 | 인프로세스 | mTLS를 통한 A2A | 인프로세스; 구역 내부 피어와 cohort mTLS | Spirit은 인프로세스, Worker는 stdio bridge |
 | 원격 추론 | Yes | Yes | No | Worker는 proxy allowlist를 통해서만 vendor API에 연결 |
 | Transparency Log | 로컬 SQLite | 호스트별 SQLite | 로컬 SQLite | 데몬이 기록하는 로컬 SQLite |
-| 격리 수준 | 역량 토큰 | 역량 토큰 + 네트워크 | 역량 토큰 + 네트워크 없음 | capability tokens; Worker용 T3 container(네트워크 없음, proxy-only egress); WASM Spirit용 T2 runner |
+| 격리 수준 | 역량 토큰 | 역량 토큰 + 네트워크 | 역량 토큰 + 네트워크 네임스페이스 | capability tokens; Worker용 T3 container(네트워크 없음, proxy-only egress); WASM Spirit용 T2 runner |
 | 복잡도 | 낮음 | 중간 | 중간 | 높음 |
 
 ## 한국 규제 참고사항

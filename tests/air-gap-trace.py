@@ -26,13 +26,16 @@ def outbound(text):
 def main():
     mode, filename = sys.argv[1:]
     path = pathlib.Path(filename)
-    if mode == "rows":
+    if mode in ("rows", "identity"):
+        # `rows`: every Transparency Log row. `identity`: the kind-30 `identity.asserted` rows only
+        # (Story 23-6: the witnessed enterprise workload must grow this count).
         if not path.exists():
             print(0)
             return
+        query = "SELECT COUNT(*) FROM transparency_log" + (" WHERE kind = 30" if mode == "identity" else "")
         with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as db:
             exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='transparency_log'").fetchone()
-            print(db.execute("SELECT COUNT(*) FROM transparency_log").fetchone()[0] if exists else 0)
+            print(db.execute(query).fetchone()[0] if exists else 0)
         return
     text = path.read_text()
     if not text.strip():

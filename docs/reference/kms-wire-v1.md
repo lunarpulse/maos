@@ -118,5 +118,6 @@ means an unhealthy KMS and refused writes, never plaintext.
   production reader of a sealed value is the encrypted-file secret store.
 - It does not seal identity assertions: `identity.asserted` rows in the
   Transparency Log are plain JSON and are not sealed by this story.
-- The air-gap build (no `online-adapters`) refuses `MAOS_KMS_ENDPOINT`
-  (`kms_endpoint_unsupported_build`) and keeps the local master key only.
+- The profile without `online-adapters` (`--no-default-features --features network,wasm-host`)
+  refuses `MAOS_KMS_ENDPOINT` (`kms_endpoint_unsupported_build`) and keeps the local master key
+  only. This is not the compile-shape `air-gap` build, which does not boot.

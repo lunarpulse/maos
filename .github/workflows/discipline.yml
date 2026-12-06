@@ -692,6 +692,13 @@ jobs:
           cargo test --locked -p maos-bin --no-default-features --features network,wasm-host --test online_adapters_23_0 -- --exact the_profile_without_online_adapters_has_network_and_wasm_host 2>&1 | tee "$RUNNER_TEMP/online-shape.log"
           grep -q "test result: ok. 1 passed" "$RUNNER_TEMP/online-shape.log"
           cargo test --locked -p maos-bin --test online_adapters_23_0
+          # Story 23-6 AC1/AC3/AC4: the posture and removability tests in the profile, exact pass count.
+          # The profile-only matrix test is also pinned by name: the file has 7 tests in either shape
+          # (matrix in the profile, control in the default build), so the count alone cannot tell them apart.
+          cargo test --locked -p maos-bin --no-default-features --features network,wasm-host --test airgap_posture_23_6 2>&1 | tee "$RUNNER_TEMP/airgap-posture.log"
+          grep -q "test result: ok. 7 passed" "$RUNNER_TEMP/airgap-posture.log"
+          grep -q "test every_online_adapter_is_absent_in_the_profile_and_dials_nothing ... ok" "$RUNNER_TEMP/airgap-posture.log"
+          cargo test --locked -p maos-bin --test airgap_posture_23_6
 
   # Story 20-12 AC1 — every test binary in the workspace suite's nextest junit
   # keeps its Σ per-test time under its `xtask/test-budgets.toml` budget

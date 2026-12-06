@@ -377,9 +377,26 @@ fn help_output_parses_like_the_gate_parses_it() {
 fn version_flag_prints_the_version_line() {
     let mut expected = Vec::new();
     verbs::print_version(&mut expected);
+    // Story 23-6 (D-23-6-09 A): line one is the unchanged `maos <version>` (the packaging
+    // witnesses grep it); line two lists the compiled features, or `none` in the compile-shape build.
+    let text = String::from_utf8(expected.clone()).unwrap();
+    let mut lines = text.lines();
     assert_eq!(
-        String::from_utf8(expected.clone()).unwrap(),
-        format!("maos {}\n", env!("CARGO_PKG_VERSION"))
+        lines.next(),
+        Some(format!("maos {}", env!("CARGO_PKG_VERSION")).as_str())
+    );
+    assert!(
+        lines
+            .next()
+            .is_some_and(|line| line.starts_with("features: ")),
+        "{text:?}"
+    );
+    assert_eq!(lines.next(), None, "{text:?}");
+    // The compile-shape build has none of the posture features: one recorded choice, pinned exactly.
+    #[cfg(not(feature = "network"))]
+    assert_eq!(
+        text,
+        format!("maos {}\nfeatures: none\n", env!("CARGO_PKG_VERSION"))
     );
     for flag in ["--version", "-V"] {
         let out = output_with_deadline(maos().arg(flag));

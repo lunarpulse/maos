@@ -45,5 +45,9 @@ Keep the parent epic’s lane, security, release and frozen-migration boundaries
 
 ## Notes
 
+Done under 2026-12-06 local-evidence ruling (extending the 2026-11-21 ruling), not new hosted or paid evidence; candidate unmerged; v1.1.0 tag, release approval, hosted/macOS legs and exact-landing-revision review deferred.
+
+Residuals: netns witness and its hosted plants not run; cargo deny advisories fail identically on clean base and candidate (pre-existing wasmtime advisories); shellcheck not run (not installed); LOW findings L2, L4, L5, L7, L8 and L12 remain open. AC6 integration with 23.4 and the 23-6.b hold-row rewrite remain landing-time obligations. Evidence: orchestrator-observed local run (hosted CI not run); details and AC readiness are in the companion plan.
+
 - Historical evidence: D-23-6-01/02 and 03–11 confirmed; D-23-6-03 A starts after 23-2, not 23-5. Static JWKS, local key, file sink; later adapters extend matrix and witness. The air-gap feature is compile-shape only, not the security boundary.
-- Unknown: V1.1.0 tag and formal release closure remain external gates before E23 work resumes; the 23-2 merge does not satisfy those gates.
+- The v1.1.0 tag and formal release closure remain external landing gates; the 23-2 merge does not satisfy them. Local completion is qualified by the ruling and residuals above.
