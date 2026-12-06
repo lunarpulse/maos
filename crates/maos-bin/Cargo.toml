@@ -32,7 +32,7 @@ network = [
     "dep:maos-persistence",
 ]
 # Story 23-0 (D-23-6-02 A, D-23-6-01 A iii) — the one umbrella for every online adapter. It enables `network`; `network` must NOT enable it, so `--no-default-features --features network,wasm-host` builds the profile without online adapters. Story 23-8 (D-23-8-09 A) adds the first member: the external KMS adapter (`maos-secrets/http-kms`), the sixth adapter that dials out. Story 23-2 adds OIDC discovery (`maos-sso/discovery`).
-online-adapters = ["network", "maos-secrets/http-kms", "maos-sso/discovery"]
+online-adapters = ["network", "maos-secrets/http-kms", "maos-sso/discovery", "dep:maos-telemetry", "dep:url"]
 air-gap = []  # Compile-out all networking: reqwest, hyper client, tokio::net, DNS resolvers
 wasm-host = ["dep:maos-wasm-host"]  # Story 11.1a / 21-9 — ON by default. Gates the vendored `wasmtime` engine + maos-wasm-host (the `maos-wasm-runner` bin lives in maos-wasm-host, released as its own artifact). 5D002.c.1 stays unclassified; no counsel review or ECCN determination is claimed — see docs/compliance/export-counsel-precondition.md. Engine-free build: `--no-default-features` (drops `network` too; add `--features network` as needed).
 spirit_test = ["network", "maos-kernel-core/spirit_test", "maos-spirit-sdk/spirit_test"]
@@ -105,6 +105,8 @@ tokio-util = { version = "0.7", features = ["rt"] }
 getrandom = "0.3"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+maos-telemetry = { path = "../maos-telemetry", optional = true, features = ["otlp-http", "iac-reader"] }
+url = { version = "2", optional = true }
 toml = "0.8"
 parking_lot = "0.12"
 crossbeam-channel = "0.5"

@@ -119,6 +119,14 @@ The keyring is safer for secrets at rest and keeps them out of process
 environment listings. It does not protect a key from another process running as
 your user on the same host.
 
+### OpenTelemetry traces
+
+Set `MAOS_OTLP_ENDPOINT` to a trusted OTLP collector base URL to enable traces.
+Use HTTPS, or HTTP on a literal loopback IP. Set `MAOS_OTLP_ALLOW_PRIVATE=1`
+only for a private collector. Supply optional `MAOS_OTLP_BEARER` through the
+SecretStore (`otlp-bearer`). Unset the endpoint to disable all OTLP export;
+standard `OTEL_*` variables are not read.
+
 ### MCP server bearers
 
 Each live MCP server (`MAOS_MCP_<SERVER>_URI` for calendar, slack, linear,

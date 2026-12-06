@@ -933,7 +933,7 @@ fn composition_root_does_not_seed_manifest_scopes() {
     // Story 20-9 — 39 → 40: `spawned_lifecycle.rs` joins it.
     // Story 20-9 (round 4) — 40 → 41: `invocation.rs` joins it.
     // Ring the doorbell, do not widen the wall.
-    const SCANNED_SOURCE_FILES: [(&str, &str); 52] = [
+    const SCANNED_SOURCE_FILES: [(&str, &str); 53] = [
         ("main.rs", include_str!("../src/main.rs")),
         ("workflow.rs", include_str!("../src/workflow.rs")),
         ("invocation.rs", include_str!("../src/invocation.rs")),
@@ -961,6 +961,7 @@ fn composition_root_does_not_seed_manifest_scopes() {
             include_str!("../src/cross_team_consent.rs"),
         ),
         ("env_contract.rs", include_str!("../src/env_contract.rs")),
+        ("otel_wiring.rs", include_str!("../src/otel_wiring.rs")),
         ("lib.rs", include_str!("../src/lib.rs")),
         ("worker_cli.rs", include_str!("../src/worker_cli.rs")),
         (

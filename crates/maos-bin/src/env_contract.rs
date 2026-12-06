@@ -574,6 +574,21 @@ pub const MAOS_ENV_REGISTRY: &[EnvVar] = &[
         stability: EnvStability::UserFacing,
     },
     EnvVar {
+        name: "MAOS_OTLP_ENDPOINT",
+        purpose: "Operator-configured OTLP/HTTP trace receiver base URL; unset disables export; plain HTTP requires a literal loopback address and the adapter requires online-adapters (Story 23.3)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_OTLP_BEARER",
+        purpose: "Optional OTLP collector bearer, read through the credential store and never logged (Story 23.3)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_OTLP_ALLOW_PRIVATE",
+        purpose: "1 admits private-address HTTPS OTLP collectors; link-local and reserved addresses remain refused (Story 23.3)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
         name: "MAOS_SSO_JWKS",
         purpose: "Static JWKS document for the OIDC assertion verifier (Story 11.4c)",
         stability: EnvStability::UserFacing,

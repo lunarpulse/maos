@@ -90,9 +90,8 @@ pub struct IacBusAdapter {
     /// FR13 (KQ2) — pids a quarantine fenced: `deliver_typed` refuses them before the log append.
     fenced_senders: SenderFence,
     /// Story 9.5b — optional OTel trace sink for IAC-frame span emission.
-    /// `None` = off (no-op branch; zero allocation). Wired from
-    /// composition root via [`IacBusAdapter::with_trace_sink`].
-    trace_sink: Option<std::sync::Arc<dyn maos_domain::ports::TraceSink>>,
+    /// Empty = off. The composition root installs the sink once credentials are ready.
+    trace_sink: std::sync::OnceLock<std::sync::Arc<dyn maos_domain::ports::TraceSink>>,
     /// Story 4.5 — AC5 isolation hook for corpus runner observation.
     #[cfg(feature = "spirit_test")]
     isolation_hook: Option<
@@ -126,7 +125,7 @@ impl IacBusAdapter {
             consent_policy: std::sync::Arc::default(),
             promotion_audit_last: std::sync::Arc::new(std::sync::Mutex::new(None)),
             fenced_senders: SenderFence::default(),
-            trace_sink: None,
+            trace_sink: std::sync::OnceLock::new(),
             #[cfg(feature = "spirit_test")]
             isolation_hook: None,
         }
@@ -145,15 +144,23 @@ impl IacBusAdapter {
         mut self,
         sink: std::sync::Arc<dyn maos_domain::ports::TraceSink>,
     ) -> Self {
-        self.trace_sink = Some(sink);
+        self.trace_sink = std::sync::OnceLock::from(sink);
         self
+    }
+
+    /// Install from the composition root before starting an enabled Host.
+    pub fn install_trace_sink(
+        &self,
+        sink: std::sync::Arc<dyn maos_domain::ports::TraceSink>,
+    ) -> Result<(), std::sync::Arc<dyn maos_domain::ports::TraceSink>> {
+        self.trace_sink.set(sink)
     }
 
     /// Story 9.5b — accessor for the trace sink. Callers outside
     /// kernel-core (composition root, tests) use this to create
     /// capability spans as children of the IAC-frame span.
     pub fn trace_sink(&self) -> Option<&std::sync::Arc<dyn maos_domain::ports::TraceSink>> {
-        self.trace_sink.as_ref()
+        self.trace_sink.get()
     }
 
     /// Story 4.5 — attach an isolation hook for cross-Spirit corpus observation.
@@ -585,7 +592,7 @@ impl IacBusAdapter {
         // nothing allocates when the sink is `None` (AC-2).
         // Named `_frame_span_guard` — bare `let _ =` drops at semicolon
         // → zero-duration span (grep gate).
-        let _frame_span_guard = if let Some(sink) = &self.trace_sink {
+        let _frame_span_guard = if let Some(sink) = self.trace_sink() {
             let kind_label: &'static str = match frame.kind {
                 maos_spirit_abi::identity::FrameKind::TaskAssign => "task_assign",
                 maos_spirit_abi::identity::FrameKind::TaskComplete => "task_complete",
@@ -1215,7 +1222,7 @@ impl Default for IacBusAdapter {
             consent_policy: std::sync::Arc::default(),
             promotion_audit_last: std::sync::Arc::new(std::sync::Mutex::new(None)),
             fenced_senders: SenderFence::default(),
-            trace_sink: None,
+            trace_sink: std::sync::OnceLock::new(),
             #[cfg(feature = "spirit_test")]
             isolation_hook: None,
         }

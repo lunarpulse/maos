@@ -116,22 +116,25 @@ impl Default for Timeouts {
 #[derive(Debug, Clone)]
 pub struct TimedHttp {
     agent: ureq::Agent,
-    probe_overall: Duration,
+    timeouts: Timeouts,
 }
 
 impl TimedHttp {
     #[must_use]
     pub fn new(timeouts: Timeouts) -> Self {
         Self {
-            agent: ureq::AgentBuilder::new()
-                .redirects(0)
-                .timeout_connect(timeouts.connect)
-                .timeout_read(timeouts.io)
-                .timeout_write(timeouts.io)
-                .timeout(timeouts.overall)
-                .build(),
-            probe_overall: timeouts.probe,
+            agent: Self::agent_builder(timeouts).build(),
+            timeouts,
         }
+    }
+
+    fn agent_builder(timeouts: Timeouts) -> ureq::AgentBuilder {
+        ureq::AgentBuilder::new()
+            .redirects(0)
+            .timeout_connect(timeouts.connect)
+            .timeout_read(timeouts.io)
+            .timeout_write(timeouts.io)
+            .timeout(timeouts.overall)
     }
 }
 
@@ -141,15 +144,20 @@ impl Default for TimedHttp {
     }
 }
 
-/// `truncate`: a non-2xx body over the cap is cut so its status survives; a
-/// 2xx body over the cap is an error.
+/// `truncate`: the answer is a non-2xx one. Its body over the cap is cut, and
+/// a body that cannot be read is kept as far as it was read, so the status
+/// survives and the caller classifies by status (a failed status never turns
+/// into a decode error, and never into a success). A 2xx body over the cap or
+/// unreadable is an error.
 fn read_capped(response: ureq::Response, truncate: bool) -> Result<Vec<u8>, IoError> {
     let mut body = Vec::new();
-    response
+    let read = response
         .into_reader()
         .take(MAX_RESPONSE_BYTES + 1)
-        .read_to_end(&mut body)
-        .map_err(|_| IoError::Decode("response body read failed".to_owned()))?;
+        .read_to_end(&mut body);
+    if read.is_err() && !truncate {
+        return Err(IoError::Decode("response body read failed".to_owned()));
+    }
     if body.len() as u64 > MAX_RESPONSE_BYTES {
         if !truncate {
             return Err(IoError::Decode(
@@ -170,7 +178,7 @@ fn transport_error(error: &ureq::Transport) -> IoError {
 
 impl IoSubsystemPort for TimedHttp {
     fn http_get(&self, url: &str) -> Result<Vec<u8>, IoError> {
-        let response = match self.agent.get(url).timeout(self.probe_overall).call() {
+        let response = match self.agent.get(url).timeout(self.timeouts.probe).call() {
             Ok(response) => response,
             Err(ureq::Error::Status(status, _)) => {
                 return Err(IoError::Transport(format!("status {status}")))
@@ -229,6 +237,32 @@ impl IoSubsystemPort for TimedHttp {
             body,
             header,
         })
+    }
+
+    fn never_follows_redirects(&self) -> bool {
+        true
+    }
+
+    fn bind(
+        &self,
+        vetted: &maos_domain::outbound::VettedUrl,
+    ) -> Result<Box<dyn IoSubsystemPort>, IoError> {
+        let netloc = format!("{}:{}", vetted.host_str(), vetted.port());
+        let addresses = vetted.socket_addrs();
+        let agent = Self::agent_builder(self.timeouts)
+            .max_idle_connections(0)
+            .resolver(move |asked: &str| {
+                if asked == netloc {
+                    Ok(addresses.clone())
+                } else {
+                    Err(std::io::Error::other("outbound_unbound_refused"))
+                }
+            })
+            .build();
+        Ok(Box::new(Self {
+            agent,
+            timeouts: self.timeouts,
+        }))
     }
 }
 

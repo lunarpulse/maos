@@ -403,7 +403,7 @@ fn purge_dry_run_is_inert_then_removes_only_maos_owned_state() {
     assert_eq!(
         credential_roots.len(),
         maos_domain::ports::SecretKey::ALL.len(),
-        "receipt must cover every known credential (four provider keys, eight MCP bearers, the KMS bearer)"
+        "receipt must cover every known credential, including the OTLP bearer"
     );
     for key in maos_domain::ports::SecretKey::ALL {
         let path = format!("keyring://maos/{}", key.as_str());
@@ -1102,6 +1102,15 @@ fn override_audit_db_under_maos_home_is_enumerated_and_removed() {
         b"leak",
     )
     .expect("write leaked SIEM snapshot");
+    let cursor = maos_bin::purge::otel_cursor_path(&audit).expect("OTLP cursor path");
+    let cursor_name = cursor.file_name().unwrap().to_str().unwrap();
+    let cursor_temp = cursor.with_file_name(format!("{cursor_name}.tmp-42"));
+    let cursor_moved = cursor.with_file_name(format!("{cursor_name}.corrupt-42"));
+    let sibling_cursor =
+        maos_bin::purge::otel_cursor_path(&audit.with_file_name("other.db")).unwrap();
+    for path in [&cursor, &cursor_temp, &cursor_moved, &sibling_cursor] {
+        std::fs::write(path, b"checkpoint").expect("write cursor fixture");
+    }
 
     let dry_run = maos_command(root)
         .env("MAOS_MEMORY_ROOT", &memory)
@@ -1123,6 +1132,8 @@ fn override_audit_db_under_maos_home_is_enumerated_and_removed() {
             "dry run must enumerate the shadowed override and its sidecars: {dry_stdout}"
         );
     }
+    assert!(dry_stdout.contains(&format!("OTLP export residue ({cursor_name})")));
+    assert!(!dry_stdout.contains(sibling_cursor.file_name().unwrap().to_str().unwrap()));
 
     let receipt = root.join("override-enumeration-receipt.json");
     let purge = maos_command(root)
@@ -1141,7 +1152,14 @@ fn override_audit_db_under_maos_home_is_enumerated_and_removed() {
         audit.symlink_metadata().is_err(),
         "the shadowed override database must be removed by a confirmed purge"
     );
+    assert!(
+        sibling_cursor.exists(),
+        "a different audit log's cursor survived"
+    );
     for sidecar in [
+        cursor,
+        cursor_temp,
+        cursor_moved,
         audit.with_extension("db.team"),
         audit.parent().unwrap().join("export-seq.json"),
         audit.parent().unwrap().join("transparency.airgap-stub.log"),

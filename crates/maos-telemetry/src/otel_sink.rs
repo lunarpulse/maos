@@ -19,7 +19,8 @@ use opentelemetry::trace::{
 };
 use opentelemetry::{Context, KeyValue};
 use opentelemetry_sdk::error::{OTelSdkError, OTelSdkResult};
-use opentelemetry_sdk::trace::{SdkTracerProvider, SpanData, SpanExporter};
+use opentelemetry_sdk::trace::{Sampler, SdkTracerProvider, SpanData, SpanExporter, SpanLimits};
+use opentelemetry_sdk::Resource;
 
 /// Service metadata injected into every span (R2-6).
 #[derive(Debug, Clone)]
@@ -37,8 +38,8 @@ impl Default for OtelTraceSinkConfig {
     }
 }
 
-const SCOPE_NAME: &str = "maos-telemetry";
-const SCOPE_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub(crate) const SCOPE_NAME: &str = "maos-telemetry";
+pub(crate) const SCOPE_VERSION: &str = env!("CARGO_PKG_VERSION");
 const DEFAULT_EMIT_CAPACITY: usize = 256;
 const WORKER_NAME: &str = "maos-otel-export";
 
@@ -389,7 +390,22 @@ impl OtelTraceSink {
             shared,
             tx: tx.clone(),
         };
+        // Explicit sampler, limits and resource: the SDK's default config reads
+        // OTEL_TRACES_SAMPLER*, OTEL_SPAN_*_COUNT_LIMIT, OTEL_RESOURCE_ATTRIBUTES
+        // and OTEL_SERVICE_NAME, so an operator environment could silence or
+        // reshape live spans. The limits equal the SDK 0.32 defaults
+        // (`span_limit.rs`: 128 each). The SDK resource never reaches the wire;
+        // the OTLP exporter writes its own.
         let provider = SdkTracerProvider::builder()
+            .with_sampler(Sampler::AlwaysOn)
+            .with_span_limits(SpanLimits {
+                max_events_per_span: 128,
+                max_attributes_per_span: 128,
+                max_links_per_span: 128,
+                max_attributes_per_event: 128,
+                max_attributes_per_link: 128,
+            })
+            .with_resource(Resource::builder_empty().build())
             .with_simple_exporter(QueueingSpanExporter {
                 tx,
                 shared: Arc::clone(&probe.shared),

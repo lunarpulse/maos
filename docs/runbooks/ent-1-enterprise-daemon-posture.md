@@ -30,7 +30,7 @@ Without the posture the daemon serves those same reads with none of it. That was
 
 ---
 
-## 2. The four environment groups
+## 2. Environment groups
 
 Set as many groups as your deployment governs. Setting **none** leaves the daemon byte-for-byte in its pre-v2.2 behaviour, and the daemon says so on stderr at boot.
 
@@ -89,6 +89,16 @@ The endpoint is vetted once at boot. A host **name** is not SSRF-protected (the 
 | Variable | Required | Meaning |
 |---|---|---|
 | `MAOS_SIEM_FILE` | yes | localhost sink path for the redacted NDJSON/CEF projection |
+
+### OTLP — optional traces
+
+| Variable | Meaning |
+|---|---|
+| `MAOS_OTLP_ENDPOINT` | Trusted collector base URL. MAOS appends `/v1/traces`. Use HTTPS; plain HTTP is allowed only on a literal loopback IP. Unset disables the exporter. Requires `online-adapters`. |
+| `MAOS_OTLP_BEARER` | Optional `otlp-bearer` credential in the SecretStore. Sent only to the configured collector; MAOS never follows a redirect. |
+| `MAOS_OTLP_ALLOW_PRIVATE` | Set to `1` to admit private collector addresses. Link-local and reserved destinations remain refused. |
+
+MAOS exports trace metadata, not prompts, tool arguments, answers or principal IDs. See [GenAI trace fields](../reference/otel-genai-v0.1.0.md) for delivery and retention behavior.
 
 ---
 

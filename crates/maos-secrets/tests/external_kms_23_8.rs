@@ -1016,3 +1016,209 @@ fn a_wrapped_key_that_discloses_the_data_key_is_refused_and_nothing_is_sealed() 
         );
     }
 }
+
+// ── Story 23-3 / 23-0b: a host name is bound to its vetted address ───────────
+//
+// The OTLP exporter's transport is `PolicedIo<TimedHttp, _>`. A name is vetted once and the
+// request goes through `TimedHttp::bind`: the bound agent connects to the vetted addresses
+// and to nothing else. The fixture is a plain TCP listener standing where the name's vetted
+// address points; a TLS client that reaches it fails its handshake, so the oracle is the
+// number of connections the listener accepted, not the call's outcome. No clock is read.
+
+mod bound_transport {
+    use maos_domain::outbound::{OutboundPolicy, PolicedIo, ResolveFailed, ResolveHost};
+    use maos_domain::ports::io_subsystem::IoSubsystemPort;
+    use maos_secrets::http_kms::TimedHttp;
+    use std::net::{IpAddr, Ipv4Addr, TcpListener};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    const NAME: &str = "collector.test";
+
+    /// Answers `NAME` with the loopback address the fixture listens on, and nothing else. The
+    /// system resolver knows no `.test` name, so a connection that is not bound to the vetted
+    /// address cannot reach the listener at all.
+    struct VettedAnswer;
+
+    impl ResolveHost for VettedAnswer {
+        fn resolve(&self, host: &str, _port: u16) -> Result<Vec<IpAddr>, ResolveFailed> {
+            if host == NAME {
+                Ok(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)])
+            } else {
+                Err(ResolveFailed)
+            }
+        }
+    }
+
+    /// A listener that counts and immediately closes every connection it accepts.
+    struct Listener {
+        port: u16,
+        accepted: Arc<AtomicUsize>,
+        stop: Arc<AtomicBool>,
+        worker: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl Listener {
+        fn start() -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let accepted = Arc::new(AtomicUsize::new(0));
+            let stop = Arc::new(AtomicBool::new(false));
+            let (count, halt) = (Arc::clone(&accepted), Arc::clone(&stop));
+            let worker = std::thread::spawn(move || {
+                while !halt.load(Ordering::SeqCst) {
+                    match listener.accept() {
+                        Ok((stream, _)) => {
+                            count.fetch_add(1, Ordering::SeqCst);
+                            drop(stream);
+                        }
+                        Err(_) => std::thread::yield_now(),
+                    }
+                }
+            });
+            Self {
+                port,
+                accepted,
+                stop,
+                worker: Some(worker),
+            }
+        }
+
+        fn accepted(&self) -> usize {
+            self.accepted.load(Ordering::SeqCst)
+        }
+    }
+
+    impl Drop for Listener {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+            if let Some(worker) = self.worker.take() {
+                let _ = worker.join();
+            }
+        }
+    }
+
+    fn policy() -> OutboundPolicy {
+        // https to a name that resolves to loopback needs the private opt-in; plain http to a
+        // name is refused by the policy itself.
+        OutboundPolicy::strict().allow_private()
+    }
+
+    /// `PolicedIo` over `TimedHttp` reaches the vetted address for a host name. Bug guarded: a
+    /// transport that is not bound (`bind` not implemented, or the bound agent ignoring the
+    /// vetted addresses) resolves the name through the system, fails to find it and never
+    /// connects: the listener would see no connection.
+    #[test]
+    fn a_name_through_policed_io_connects_to_its_vetted_address() {
+        let listener = Listener::start();
+        let io = PolicedIo::new(TimedHttp::default(), VettedAnswer, policy()).unwrap();
+        let outcome = io.http_post_exchange(
+            &format!("https://{NAME}:{}/v1/traces", listener.port),
+            b"{}",
+            &[("content-type", "application/json")],
+            "",
+        );
+        // The listener closes the connection, so the TLS handshake cannot complete.
+        assert!(
+            outcome.is_err(),
+            "a handshake against a closing peer succeeded"
+        );
+        assert_eq!(
+            listener.accepted(),
+            1,
+            "the request never reached the vetted address"
+        );
+    }
+
+    /// The bound transport connects to the vetted address only. Bug guarded: a bound agent
+    /// whose resolver answers any name (or any port) with the vetted addresses would carry a
+    /// second destination there, e.g. a redirect target or a re-used agent.
+    #[test]
+    fn a_bound_transport_refuses_every_other_destination_without_connecting() {
+        let listener = Listener::start();
+        let vetted = policy()
+            .vet_url(&format!("https://{NAME}:{}/", listener.port), &VettedAnswer)
+            .unwrap();
+        assert!(vetted.is_name());
+        let bound = TimedHttp::default().bind(&vetted).expect("TimedHttp binds");
+        assert!(bound.never_follows_redirects());
+
+        for other in [
+            format!("https://elsewhere.test:{}/", listener.port),
+            format!("https://{NAME}:{}/", listener.port.wrapping_add(1)),
+        ] {
+            assert!(bound.http_get(&other).is_err(), "{other}");
+            assert!(
+                bound.http_post_exchange(&other, b"{}", &[], "").is_err(),
+                "{other}"
+            );
+        }
+        assert_eq!(
+            listener.accepted(),
+            0,
+            "a destination other than the vetted one was connected to"
+        );
+
+        // The vetted destination itself is reachable through the same bound transport.
+        assert!(bound
+            .http_get(&format!("https://{NAME}:{}/", listener.port))
+            .is_err());
+        assert_eq!(listener.accepted(), 1);
+    }
+}
+
+// ── An answer whose body is announced longer than it is delivered ────────────
+
+mod short_body {
+    use maos_domain::ports::io_subsystem::{IoError, IoSubsystemPort};
+    use maos_secrets::http_kms::TimedHttp;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    /// Serves one request: the head of `status_line` announcing 100 body bytes, 3 bytes of
+    /// body, then a closed connection.
+    fn serve_short(status_line: &'static str) -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buffer = [0_u8; 4096];
+                let _ = stream.read(&mut buffer);
+                let _ = stream.write_all(
+                    format!("HTTP/1.1 {status_line}\r\nContent-Length: 100\r\n\r\nabc").as_bytes(),
+                );
+            }
+        });
+        port
+    }
+
+    /// Bug guarded: a non-2xx answer whose body is cut short comes back as a decode error, so
+    /// its status (503: retryable) is lost to the caller.
+    #[test]
+    fn a_503_with_a_short_body_keeps_its_status() {
+        let port = serve_short("503 Service Unavailable");
+        let exchange = TimedHttp::default()
+            .http_post_exchange(
+                &format!("http://127.0.0.1:{port}/v1/traces"),
+                b"{}",
+                &[],
+                "",
+            )
+            .expect("a failed status survives an unreadable body");
+        assert_eq!(exchange.status, 503);
+    }
+
+    /// Bug guarded: a 2xx answer with a cut-short body is taken as a success on the bytes read.
+    #[test]
+    fn a_200_with_a_short_body_is_a_decode_error() {
+        let port = serve_short("200 OK");
+        let outcome = TimedHttp::default().http_post_exchange(
+            &format!("http://127.0.0.1:{port}/v1/traces"),
+            b"{}",
+            &[],
+            "",
+        );
+        assert!(matches!(outcome, Err(IoError::Decode(_))), "{outcome:?}");
+    }
+}
