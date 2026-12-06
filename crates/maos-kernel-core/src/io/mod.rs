@@ -171,6 +171,33 @@ impl IoSubsystemPort for IoSubsystemAdapter {
         headers: &[(&str, &str)],
         response_header: &str,
     ) -> Result<HttpExchange, IoError> {
+        self.post_exchange(url, body, headers, response_header, None)
+    }
+
+    fn http_post_exchange_with_forbidden_header(
+        &self,
+        url: &str,
+        body: &[u8],
+        headers: &[(&str, &str)],
+        response_header: &str,
+        forbidden_header: &str,
+    ) -> Result<HttpExchange, IoError> {
+        self.post_exchange(url, body, headers, response_header, Some(forbidden_header))
+    }
+}
+
+impl IoSubsystemAdapter {
+    /// The single POST exchange behind both exchange methods. The header is
+    /// read from the one response: `forbidden_header` on a 403 when given,
+    /// otherwise `response_header`.
+    fn post_exchange(
+        &self,
+        url: &str,
+        body: &[u8],
+        headers: &[(&str, &str)],
+        response_header: &str,
+        forbidden_header: Option<&str>,
+    ) -> Result<HttpExchange, IoError> {
         #[cfg(feature = "io_call_journal")]
         journal_record("POST", url);
         let mut req = self.agent.post(url);
@@ -198,12 +225,21 @@ impl IoSubsystemPort for IoSubsystemAdapter {
                 header: None,
             });
         }
-        let header = response.header(response_header).map(str::to_owned);
+        let selected = match (status, forbidden_header) {
+            (403, Some(forbidden)) => forbidden,
+            _ => response_header,
+        };
+        // The selected value (a credential on some paths) is held in `Zeroizing` until the
+        // body has been read, so a failed read wipes it; on success it is moved out, not
+        // copied.
+        let header = response
+            .header(selected)
+            .map(|value| zeroize::Zeroizing::new(value.to_owned()));
         let body = read_capped(response, "POST", !(200..=299).contains(&status))?;
         Ok(HttpExchange {
             status,
             body,
-            header,
+            header: header.map(|mut value| std::mem::take(&mut *value)),
         })
     }
 }

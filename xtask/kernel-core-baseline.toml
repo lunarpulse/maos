@@ -1,12 +1,12 @@
 # Exact kernel pin: src_lines (physical, formatted), per-file digests and set_hash of crates/maos-kernel-core/src.
 # Regenerate with `xtask check-kernel-baseline --emit-pin` and `scripts/repin.py`; history is `git log -p`, not prose here.
-src_lines = 28394
+src_lines = 28434
 
 
 
 [kernel_src]
 root = "crates/maos-kernel-core/src"
-set_hash = "9437c81eb6e2b06a28baf063e83363984b039edf15ba1c2b60db5d10b737be9c"
+set_hash = "f92fcc497b0fe63340f92456fcf9cbbf380bd19826f1254f49f0c745b12348fe"
 
 [kernel_src.files]
 "api.rs" = "253cb0c7f80ea784da2587aaec3956a77ae6d888e094ff205bd610bd4f3e057e"
@@ -35,7 +35,7 @@ set_hash = "9437c81eb6e2b06a28baf063e83363984b039edf15ba1c2b60db5d10b737be9c"
 "iac.rs" = "18c0b4e562376fd5b6170fac0544bb3465c4fc452b46c702a8bc1c070d7a08bf"
 "inference/mod.rs" = "864778ae4df25be04404c707b81fb73147e22af98d2dc2ac16d74ea3eaea21d0"
 "inference/router.rs" = "82135d50d4187cc946044802c9adb5d378e023440d790c8fd1e6ebe51cceee29"
-"io/mod.rs" = "9d8ef63b8e0fdd55fd0248e57907eccb38beca9e8d02ec8aaaffd3844b82ce45"
+"io/mod.rs" = "8eaa519b24ae0325025b17cad78d30e92643d338e39f712e08a109115959da5c"
 "isolation/mod.rs" = "e6c54ed505f5f6fc9e07fe28ca239504dcdc02abae039f021dfaf17ecf047b24"
 "isolation/runner.rs" = "3b4890261b2116d91efe15a9e0369ad8e1544b056a5286826ab7ee87ead593ff"
 "journal/mod.rs" = "ec7fa9c2b4508a5d339b6ffd6d0aac0030956c7c504ef9042582cc95f14c51bf"
@@ -46,7 +46,7 @@ set_hash = "9437c81eb6e2b06a28baf063e83363984b039edf15ba1c2b60db5d10b737be9c"
 "lifecycle/cli_wrapper/runtime.rs" = "b1ec6d39a726f37347c9ffa89d667cffc893537b27f15fa1a58d6a5bace27a9e"
 "lifecycle/mod.rs" = "b4d995c3b6887d905790611f4145f1ea8eb349e0dc73a923d13e56abcd09d335"
 "lifecycle/upgrade.rs" = "14462e5ebdf0f3d465e558be4a91bc7a70dc891c2970ad6ea3082a9d97512804"
-"mcp/mod.rs" = "12604548a8daa78a2786b820733f4639f06759f893856745027c8083c8a42bfd"
+"mcp/mod.rs" = "332f4a916108171d1068a6aea57f3b75d6fcbff8d80301b020b840b92afcc9b2"
 "memory/for_spirit.rs" = "cc0ed13874a5aebbf9886783df56d5f7dc86126580547c825bab51b5bae30b9c"
 "memory/mod.rs" = "99091bc693ffb414926a1966b36515650bba4c6cf1cf7531884b70baedeaee6d"
 "memory/principal.rs" = "587e4282a36c13d1ea4de000c0cab6ff368c7fb755cefe0fc3531f2d98de18d8"

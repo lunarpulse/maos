@@ -14,6 +14,8 @@ use std::sync::Arc;
 
 use maos_domain::ports::mcp::{McpCallResponse, McpError, McpRequest, McpResponse, McpTransportId};
 
+#[cfg(feature = "oauth")]
+use crate::oauth::OAuthError;
 use crate::transport::{McpTransport, McpTransportError};
 
 /// MCP client — holds a map of transports and a map of server entries.
@@ -101,13 +103,29 @@ impl McpClientImpl {
             Err(McpTransportError::ServerError { code, message }) => {
                 Err(McpError::ServerError { code, message })
             }
+            #[cfg(feature = "oauth")]
+            Err(McpTransportError::OAuth(OAuthError::InsufficientScope)) => {
+                Err(McpError::InsufficientScope)
+            }
+            #[cfg(feature = "oauth")]
+            Err(McpTransportError::OAuth(OAuthError::CredentialReflected)) => {
+                Err(McpError::CredentialReflected)
+            }
             Err(te) => {
                 // Walk fallback if present
                 if let Some(fb_id) = &entry.fallback_transport {
                     if let Some(fb_transport) = self.transports.get(fb_id) {
-                        fb_transport
-                            .invoke(request)
-                            .map_err(|fb_err| McpError::Transport(fb_err.to_string()))
+                        fb_transport.invoke(request).map_err(|fb_err| match fb_err {
+                            #[cfg(feature = "oauth")]
+                            McpTransportError::OAuth(OAuthError::InsufficientScope) => {
+                                McpError::InsufficientScope
+                            }
+                            #[cfg(feature = "oauth")]
+                            McpTransportError::OAuth(OAuthError::CredentialReflected) => {
+                                McpError::CredentialReflected
+                            }
+                            other => McpError::Transport(other.to_string()),
+                        })
                     } else {
                         Err(McpError::Transport(format!(
                             "primary transport error: {te}"
@@ -242,6 +260,150 @@ mod tests {
         let client = build_client(servers, transports);
         let resp = client.call("svc", "echo", json!({})).unwrap();
         assert_eq!(resp.attribution.transport_id, McpTransportId::Stdio);
+    }
+
+    #[cfg(feature = "oauth")]
+    #[test]
+    fn call_maps_oauth_insufficient_scope_without_fallback() {
+        let primary = Arc::new(FixtureReplayMcpServer::new(
+            vec![Err(McpTransportError::OAuth(OAuthError::InsufficientScope))],
+            McpTransportId::StreamableHttp,
+        ));
+        let fallback = Arc::new(FixtureReplayMcpServer::new(
+            vec![Ok(fake_response("svc", "echo", McpTransportId::Stdio))],
+            McpTransportId::Stdio,
+        ));
+        let mut transports = BTreeMap::new();
+        transports.insert(
+            McpTransportId::StreamableHttp,
+            primary as Arc<dyn McpTransport>,
+        );
+        transports.insert(McpTransportId::Stdio, fallback as Arc<dyn McpTransport>);
+        let mut servers = BTreeMap::new();
+        servers.insert(
+            "svc".into(),
+            McpServerEntry {
+                name: "svc".into(),
+                transport: McpTransportId::StreamableHttp,
+                fallback_transport: Some(McpTransportId::Stdio),
+            },
+        );
+        let err = build_client(servers, transports)
+            .call("svc", "echo", json!({}))
+            .unwrap_err();
+        assert!(matches!(err, McpError::InsufficientScope));
+        assert_eq!(err.to_string(), "oauth_insufficient_scope");
+    }
+
+    #[cfg(feature = "oauth")]
+    #[test]
+    fn call_maps_oauth_insufficient_scope_from_fallback() {
+        let primary = Arc::new(FixtureReplayMcpServer::new(
+            vec![Err(McpTransportError::Transport("boom".into()))],
+            McpTransportId::StreamableHttp,
+        ));
+        let fallback = Arc::new(FixtureReplayMcpServer::new(
+            vec![Err(McpTransportError::OAuth(OAuthError::InsufficientScope))],
+            McpTransportId::Stdio,
+        ));
+        let mut transports = BTreeMap::new();
+        transports.insert(
+            McpTransportId::StreamableHttp,
+            primary as Arc<dyn McpTransport>,
+        );
+        transports.insert(McpTransportId::Stdio, fallback as Arc<dyn McpTransport>);
+        let mut servers = BTreeMap::new();
+        servers.insert(
+            "svc".into(),
+            McpServerEntry {
+                name: "svc".into(),
+                transport: McpTransportId::StreamableHttp,
+                fallback_transport: Some(McpTransportId::Stdio),
+            },
+        );
+        let err = build_client(servers, transports)
+            .call("svc", "echo", json!({}))
+            .unwrap_err();
+        assert!(matches!(err, McpError::InsufficientScope));
+    }
+
+    #[cfg(feature = "oauth")]
+    #[test]
+    fn call_maps_oauth_credential_reflected_without_fallback() {
+        let primary = Arc::new(FixtureReplayMcpServer::new(
+            vec![Err(McpTransportError::OAuth(
+                OAuthError::CredentialReflected,
+            ))],
+            McpTransportId::StreamableHttp,
+        ));
+        let fallback = Arc::new(FixtureReplayMcpServer::new(
+            vec![Ok(fake_response("svc", "echo", McpTransportId::Stdio))],
+            McpTransportId::Stdio,
+        ));
+        let mut transports = BTreeMap::new();
+        transports.insert(
+            McpTransportId::StreamableHttp,
+            primary.clone() as Arc<dyn McpTransport>,
+        );
+        transports.insert(
+            McpTransportId::Stdio,
+            fallback.clone() as Arc<dyn McpTransport>,
+        );
+        let mut servers = BTreeMap::new();
+        servers.insert(
+            "svc".into(),
+            McpServerEntry {
+                name: "svc".into(),
+                transport: McpTransportId::StreamableHttp,
+                fallback_transport: Some(McpTransportId::Stdio),
+            },
+        );
+        let err = build_client(servers, transports)
+            .call("svc", "echo", json!({}))
+            .unwrap_err();
+        assert!(matches!(err, McpError::CredentialReflected));
+        assert_eq!(err.to_string(), "oauth_credential_reflected");
+        assert_eq!(primary.take_calls().len(), 1);
+        assert_eq!(fallback.take_calls().len(), 0);
+    }
+
+    #[cfg(feature = "oauth")]
+    #[test]
+    fn call_maps_oauth_credential_reflected_from_fallback() {
+        let primary = Arc::new(FixtureReplayMcpServer::new(
+            vec![Err(McpTransportError::Transport("boom".into()))],
+            McpTransportId::StreamableHttp,
+        ));
+        let fallback = Arc::new(FixtureReplayMcpServer::new(
+            vec![Err(McpTransportError::OAuth(
+                OAuthError::CredentialReflected,
+            ))],
+            McpTransportId::Stdio,
+        ));
+        let mut transports = BTreeMap::new();
+        transports.insert(
+            McpTransportId::StreamableHttp,
+            primary.clone() as Arc<dyn McpTransport>,
+        );
+        transports.insert(
+            McpTransportId::Stdio,
+            fallback.clone() as Arc<dyn McpTransport>,
+        );
+        let mut servers = BTreeMap::new();
+        servers.insert(
+            "svc".into(),
+            McpServerEntry {
+                name: "svc".into(),
+                transport: McpTransportId::StreamableHttp,
+                fallback_transport: Some(McpTransportId::Stdio),
+            },
+        );
+        let err = build_client(servers, transports)
+            .call("svc", "echo", json!({}))
+            .unwrap_err();
+        assert!(matches!(err, McpError::CredentialReflected));
+        assert_eq!(primary.take_calls().len(), 1);
+        assert_eq!(fallback.take_calls().len(), 1);
     }
 
     #[test]

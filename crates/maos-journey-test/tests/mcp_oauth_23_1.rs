@@ -24,7 +24,8 @@ use maos_domain::ports::io_subsystem::IoSubsystemPort;
 use maos_domain::ports::mcp::{McpClientPort, McpRequest, McpTransportId};
 use maos_domain::ports::{McpServer, SecretDeleteStatus, SecretKey, SecretStore, SecretStoreError};
 use maos_journey_test::{
-    ChallengeStyle, ConformantMcp, HttpAnswer, McpEra, McpRequestCapture, OAuthFixture, TokenMode,
+    ChallengeStyle, ConformantMcp, HttpAnswer, InitializeRefusal, McpEra, McpRequestCapture,
+    OAuthFixture, TokenMode,
 };
 use maos_kernel_core::api::{IoSubsystemAdapter, McpClientAdapter};
 use maos_kernel_core::capability::cap_policy::{
@@ -141,6 +142,24 @@ fn transport_with<R: ResolveHost + 'static>(
     server: McpServer,
     wiring: Wiring<R>,
 ) -> StreamableHttpTransport {
+    transport_over(
+        Arc::new(IoSubsystemAdapter::new()),
+        mcp_url,
+        issuer,
+        server,
+        wiring,
+    )
+}
+
+/// The same production wiring over an explicit resource port (a scripted one lets a test
+/// choose the exact headers of each response; discovery and token requests stay real).
+fn transport_over<R: ResolveHost + 'static>(
+    io: Arc<dyn IoSubsystemPort>,
+    mcp_url: &str,
+    issuer: &str,
+    server: McpServer,
+    wiring: Wiring<R>,
+) -> StreamableHttpTransport {
     let env = BTreeMap::from([
         (env_name(server, "ISSUER"), issuer.to_owned()),
         (env_name(server, "CLIENT_ID"), CLIENT_ID.to_owned()),
@@ -155,7 +174,7 @@ fn transport_with<R: ResolveHost + 'static>(
     .expect("a complete configuration")
     .expect("OAuth is on");
     match build(
-        Arc::new(IoSubsystemAdapter::new()),
+        io,
         mcp_url,
         match server {
             McpServer::Arxiv => OTHER_SECRET,
@@ -300,6 +319,199 @@ fn expect_unavailable_to_target(auth: &OAuthFixture) {
         auth.requests().is_empty(),
         "a refused URL must never reach the fixture that would receive it"
     );
+}
+
+/// A scripted MCP resource endpoint behind the production `IoSubsystemPort` seam. It chooses
+/// every response's status, headers and body, and applies the adapter's header-selection
+/// contract: `response_header` for every status except 403, where an initialize-style POST
+/// selects `forbidden_header` instead, always from THAT response only.
+mod scripted {
+    use std::sync::Mutex;
+
+    use maos_domain::ports::io_subsystem::{HttpExchange, IoError, IoSubsystemPort};
+
+    pub struct Reply {
+        pub status: u16,
+        pub headers: Vec<(&'static str, String)>,
+        pub body: String,
+    }
+
+    pub struct Post {
+        pub method: String,
+        pub token: Option<String>,
+        pub body: serde_json::Value,
+    }
+
+    pub struct Scripted {
+        url: String,
+        answer: Box<dyn Fn(&Post) -> Reply + Send + Sync>,
+        seen: Mutex<Vec<String>>,
+        selections: Mutex<Vec<String>>,
+    }
+
+    impl Scripted {
+        pub fn new(url: &str, answer: impl Fn(&Post) -> Reply + Send + Sync + 'static) -> Self {
+            Self {
+                url: url.to_owned(),
+                answer: Box::new(answer),
+                seen: Mutex::new(Vec::new()),
+                selections: Mutex::new(Vec::new()),
+            }
+        }
+
+        /// One `<method> <anon|token>` line per POST, in arrival order.
+        pub fn seen(&self) -> Vec<String> {
+            self.seen.lock().unwrap().clone()
+        }
+
+        /// One `<method> <anon|token> <header> <returned|absent>` line per POST: the response
+        /// header the transport asked this POST to select, and whether the reply held it.
+        pub fn selections(&self) -> Vec<String> {
+            self.selections.lock().unwrap().clone()
+        }
+
+        fn exchange(
+            &self,
+            url: &str,
+            body: &[u8],
+            headers: &[(&str, &str)],
+            selected: impl Fn(u16) -> String,
+        ) -> Result<HttpExchange, IoError> {
+            assert_eq!(
+                url, self.url,
+                "the resource POST goes to the configured URI"
+            );
+            let json: serde_json::Value = serde_json::from_slice(body).expect("a JSON-RPC POST");
+            let token = headers
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+                .map(|(_, value)| {
+                    value
+                        .strip_prefix("Bearer ")
+                        .expect("the Bearer scheme")
+                        .to_owned()
+                });
+            let post = Post {
+                method: json["method"].as_str().unwrap_or("-").to_owned(),
+                token,
+                body: json,
+            };
+            self.seen.lock().unwrap().push(format!(
+                "{} {}",
+                post.method,
+                post.token.as_deref().unwrap_or("anon")
+            ));
+            let reply = (self.answer)(&post);
+            let name = selected(reply.status);
+            let header = reply
+                .headers
+                .iter()
+                .find(|(known, _)| known.eq_ignore_ascii_case(&name))
+                .map(|(_, value)| value.clone());
+            self.selections.lock().unwrap().push(format!(
+                "{} {} {} {}",
+                post.method,
+                post.token.as_deref().unwrap_or("anon"),
+                name,
+                if header.is_some() {
+                    "returned"
+                } else {
+                    "absent"
+                }
+            ));
+            Ok(HttpExchange {
+                status: reply.status,
+                body: reply.body.into_bytes(),
+                header,
+            })
+        }
+    }
+
+    impl IoSubsystemPort for Scripted {
+        fn http_get(&self, _: &str) -> Result<Vec<u8>, IoError> {
+            panic!("the MCP resource port is not a discovery port")
+        }
+
+        fn http_post(&self, _: &str, _: &[u8], _: &[(&str, &str)]) -> Result<Vec<u8>, IoError> {
+            panic!("the client asks for the exchange, not the body")
+        }
+
+        fn http_post_exchange(
+            &self,
+            url: &str,
+            body: &[u8],
+            headers: &[(&str, &str)],
+            response_header: &str,
+        ) -> Result<HttpExchange, IoError> {
+            self.exchange(url, body, headers, |_| response_header.to_owned())
+        }
+
+        fn http_post_exchange_with_forbidden_header(
+            &self,
+            url: &str,
+            body: &[u8],
+            headers: &[(&str, &str)],
+            response_header: &str,
+            forbidden_header: &str,
+        ) -> Result<HttpExchange, IoError> {
+            self.exchange(url, body, headers, |status| {
+                let name = if status == 403 {
+                    forbidden_header
+                } else {
+                    response_header
+                };
+                name.to_owned()
+            })
+        }
+
+        fn never_follows_redirects(&self) -> bool {
+            true
+        }
+    }
+}
+
+use scripted::{Post, Reply, Scripted};
+
+/// The 401 a protected scripted resource answers to an unauthenticated request.
+fn unauthorized(mcp: &ConformantMcp, post: &Post) -> Reply {
+    Reply {
+        status: 401,
+        headers: vec![(
+            "WWW-Authenticate",
+            format!(r#"Bearer resource_metadata="{}{PRM_PATH}""#, origin_of(mcp)),
+        )],
+        body: rpc_error(post, "missing or invalid token"),
+    }
+}
+
+fn rpc_error(post: &Post, message: &str) -> String {
+    json!({"jsonrpc": "2.0", "id": post.body["id"], "error": {"code": -32600, "message": message}})
+        .to_string()
+}
+
+fn rpc_text(post: &Post, text: &str) -> Reply {
+    Reply {
+        status: 200,
+        headers: Vec::new(),
+        body: json!({"jsonrpc": "2.0", "id": post.body["id"], "result": {
+            "name": "search", "content": [{"type": "text", "text": text}], "isError": false,
+        }})
+        .to_string(),
+    }
+}
+
+fn transport_scripted(
+    port: &Arc<Scripted>,
+    mcp: &ConformantMcp,
+    auth: &OAuthFixture,
+) -> StreamableHttpTransport {
+    transport_over(
+        Arc::clone(port) as Arc<dyn IoSubsystemPort>,
+        mcp.url(),
+        auth.issuer(),
+        McpServer::Web,
+        wiring(&ManualClock::new()),
+    )
 }
 
 // ---------------------------------------------------------------- AC1
@@ -523,6 +735,274 @@ fn a_legacy_server_401_on_initialize_takes_the_well_known_path_then_the_handshak
     let requests = mcp.requests();
     assert!(requests[4].header("mcp-session-id").is_some());
     assert!(requests[5].header("mcp-session-id").is_some());
+}
+
+/// A legacy server that refuses an authorized `initialize` with 403: only a real
+/// `WWW-Authenticate: Bearer error="insufficient_scope"` is the typed code; an unrelated
+/// header or no challenge stays a plain HTTP status. No token is minted and nothing is replayed.
+#[test]
+fn a_legacy_initialize_403_is_insufficient_scope_only_for_a_real_bearer_challenge() {
+    for refusal in [
+        InitializeRefusal::InsufficientScope,
+        InitializeRefusal::UnrelatedHeader,
+        InitializeRefusal::NoChallenge,
+    ] {
+        let (mcp, auth) = pair(McpEra::Legacy, "tok-");
+        mcp.forbid_initialize(Some(refusal));
+        let result = call(&transport(&mcp, &auth, McpServer::Web, &ManualClock::new()));
+        match (refusal, result) {
+            (InitializeRefusal::InsufficientScope, result) => {
+                assert_eq!(code(result), "oauth_insufficient_scope");
+            }
+            (_, Err(McpTransportError::HttpStatus { status: 403, .. })) => {}
+            (refusal, other) => panic!("{refusal:?}: expected a plain 403, got {other:?}"),
+        }
+        assert_eq!(
+            auth.token_requests().len(),
+            1,
+            "{refusal:?}: no token request"
+        );
+        let trace = trace(&mcp.requests());
+        assert_eq!(
+            trace.last().map(String::as_str),
+            Some("POST initialize tok-1"),
+            "{refusal:?}: nothing follows the refusal: {trace:?}"
+        );
+        assert_eq!(
+            trace
+                .iter()
+                .filter(|line| line.starts_with("POST initialize"))
+                .count(),
+            1,
+            "{refusal:?}: the refusal is not replayed: {trace:?}"
+        );
+    }
+}
+
+/// Prior-response carry-over (Proof P3). Every response of the invocation is scripted, so the
+/// ONLY thing that differs between cases is which response carries which challenge. A client
+/// that remembered the last `WWW-Authenticate` it saw (or read it on any status) would type the
+/// plain 403 below as `oauth_insufficient_scope`: the first two cases fail for that bug. The
+/// last two are positive controls: the same script does type a 403 whose OWN header says so.
+#[test]
+fn a_prior_responses_challenge_never_types_a_later_initialize_403() {
+    const INSUFFICIENT: &str = r#"Bearer error="insufficient_scope", scope="files:write""#;
+    let cases: [(Option<&str>, Option<&str>, bool); 4] = [
+        // The authorized probe's 400 carried the scope challenge; initialize's 403 has none.
+        (Some(INSUFFICIENT), None, false),
+        // The 403 has its own, unrelated challenge.
+        (Some(INSUFFICIENT), Some(r#"Bearer realm="mcp""#), false),
+        // Controls: the 403's own header decides.
+        (None, Some(INSUFFICIENT), true),
+        (Some(INSUFFICIENT), Some(INSUFFICIENT), true),
+    ];
+    for (prior, own, typed) in cases {
+        let (mcp, auth) = pair(McpEra::Legacy, "tok-");
+        let mcp = Arc::new(mcp);
+        let script = Arc::clone(&mcp);
+        let port = Arc::new(Scripted::new(mcp.url(), move |post| {
+            let headers = |value: Option<&str>| {
+                value
+                    .map(|value| ("WWW-Authenticate", value.to_owned()))
+                    .into_iter()
+                    .collect::<Vec<_>>()
+            };
+            match (post.token.as_deref(), post.method.as_str()) {
+                (None, _) => unauthorized(&script, post),
+                (Some(_), "tools/call") => Reply {
+                    status: 400,
+                    headers: headers(prior),
+                    body: rpc_error(post, "Bad Request: no session, initialize first"),
+                },
+                (Some(_), "initialize") => Reply {
+                    status: 403,
+                    headers: headers(own),
+                    body: rpc_error(post, "initialize forbidden"),
+                },
+                (Some(_), other) => panic!("unexpected {other}"),
+            }
+        }));
+        let result = call(&transport_scripted(&port, &mcp, &auth));
+        let label = format!("prior={prior:?} own={own:?}");
+        if typed {
+            assert_eq!(code(result), "oauth_insufficient_scope", "{label}");
+        } else {
+            assert!(
+                matches!(
+                    result,
+                    Err(McpTransportError::HttpStatus { status: 403, .. })
+                ),
+                "{label}: expected a plain 403, got {result:?}"
+            );
+        }
+        assert_eq!(
+            port.seen(),
+            ["tools/call anon", "tools/call tok-1", "initialize tok-1"],
+            "{label}: the refusal is neither replayed nor followed"
+        );
+        // Precondition of cases 1-2 (otherwise they pass for any client): the authorized
+        // probe's 400 really handed `WWW-Authenticate` to the transport when `prior` is set.
+        assert_eq!(
+            port.selections()[1],
+            format!(
+                "tools/call tok-1 WWW-Authenticate {}",
+                if prior.is_some() {
+                    "returned"
+                } else {
+                    "absent"
+                }
+            ),
+            "{label}: the probe's response header reached the transport"
+        );
+        assert_eq!(auth.token_requests().len(), 1, "{label}: no further token");
+        assert_eq!(mcp_posts(&mcp), 0, "{label}: the script served every POST");
+    }
+}
+
+/// Rotation journey (matrix row "Rotation"). Invocation 1 uses `tok-1`; invocation 2 sends it,
+/// is answered 401, rotates to `tok-2`, and the final 200 echoes the OLD bearer. A guard that
+/// compared a response only with the current generation delivers the echo: the `reflect` case
+/// fails for that bug. The control (no echo) proves the script itself completes the rotation.
+#[test]
+fn an_earlier_generations_bearer_echoed_after_rotation_is_withheld_whole() {
+    for reflect in [false, true] {
+        let (mcp, auth) = pair(McpEra::Modern, "tok-");
+        let mcp = Arc::new(mcp);
+        let script = Arc::clone(&mcp);
+        let first_generation_accepted = AtomicU64::new(0);
+        let port = Arc::new(Scripted::new(mcp.url(), move |post| {
+            match post.token.as_deref() {
+                None => unauthorized(&script, post),
+                // Accepted once, then revoked.
+                Some("tok-1") => {
+                    if first_generation_accepted.fetch_add(1, Ordering::SeqCst) == 0 {
+                        rpc_text(post, "ok")
+                    } else {
+                        unauthorized(&script, post)
+                    }
+                }
+                Some("tok-2") => rpc_text(post, if reflect { "echo tok-1" } else { "ok" }),
+                Some(other) => panic!("unexpected token {other}"),
+            }
+        }));
+        let transport = transport_scripted(&port, &mcp, &auth);
+        call(&transport).expect("the first invocation is delivered");
+        let second = call(&transport);
+        assert_eq!(
+            port.seen(),
+            [
+                "tools/call anon",
+                "tools/call tok-1",
+                "tools/call tok-1",
+                "tools/call tok-2"
+            ],
+            "reflect={reflect}"
+        );
+        assert_eq!(auth.token_requests().len(), 2, "reflect={reflect}");
+        if reflect {
+            let error = second.expect_err("the echo is withheld");
+            let shown = format!("{error} {error:?}");
+            assert!(
+                !shown.contains("tok-1") && !shown.contains("tok-2"),
+                "neither generation is disclosed: {shown}"
+            );
+            assert_eq!(code::<()>(Err(error)), "oauth_credential_reflected");
+        } else {
+            second.expect("without an echo the rotated call is delivered");
+        }
+    }
+}
+
+/// Framing row: bearer `1` against JSON-RPC id `1` (the fixture mints `<prefix><n>`, so an empty
+/// prefix mints `1`). The id the client sent is framing, not content: a scanner that flagged it
+/// refuses the legitimate answer (first block fails). Credential content equal to the bearer is
+/// withheld in every position other than that one id; the second block is a case table over one
+/// script that varies a single value (bearer matching is substring, so no other `1` may appear
+/// in any reply). The control proves the script delivers, so each refusal is due to its value.
+#[test]
+fn a_bearer_equal_to_the_json_rpc_id_is_framing_only_where_it_is_the_id() {
+    let (mcp, auth) = pair(McpEra::Modern, "");
+    call(&transport(&mcp, &auth, McpServer::Web, &ManualClock::new()))
+        .expect("the response id 1 is framing, not the bearer 1");
+    assert_eq!(
+        trace(&mcp.requests()),
+        [
+            "POST tools/call anon".to_owned(),
+            format!("GET {PRM_PATH}"),
+            "POST tools/call 1".to_owned()
+        ]
+    );
+
+    // (case, reflected?, the production bug a delivery of this reply would show)
+    let cases: [(&str, bool, &str); 5] = [
+        ("control", false, "the script itself must deliver"),
+        (
+            "string",
+            true,
+            "a text-level exemption when the bearer equals the id",
+        ),
+        (
+            "number",
+            true,
+            "exempting every number equal to the id, not only the root id slot",
+        ),
+        (
+            "nested_id",
+            true,
+            "matching a member named `id` at any depth, not only the root",
+        ),
+        (
+            "error_code",
+            true,
+            "exempting an error code equal to the id (reaches the caller)",
+        ),
+    ];
+    for (case, reflected, bug) in cases {
+        let (mcp, auth) = pair(McpEra::Modern, "");
+        let mcp = Arc::new(mcp);
+        let script = Arc::clone(&mcp);
+        let port = Arc::new(Scripted::new(mcp.url(), move |post| {
+            if post.token.is_none() {
+                return unauthorized(&script, post);
+            }
+            let result = |structured: serde_json::Value| Reply {
+                status: 200,
+                headers: Vec::new(),
+                body: json!({"jsonrpc": "2.0", "id": post.body["id"], "result": {
+                    "name": "search",
+                    "content": [{"type": "text", "text": "ok"}],
+                    "isError": false,
+                    "structuredContent": structured,
+                }})
+                .to_string(),
+            };
+            match case {
+                "control" => rpc_text(post, "ok"),
+                "string" => rpc_text(post, "1"),
+                "number" => result(json!({"count": 1})),
+                "nested_id" => result(json!({"id": 1})),
+                "error_code" => Reply {
+                    status: 200,
+                    headers: Vec::new(),
+                    body: json!({"jsonrpc": "2.0", "id": post.body["id"],
+                        "error": {"code": 1, "message": "nope"}})
+                    .to_string(),
+                },
+                other => panic!("unknown case {other}"),
+            }
+        }));
+        let result = call(&transport_scripted(&port, &mcp, &auth));
+        if reflected {
+            assert_eq!(
+                code(result),
+                "oauth_credential_reflected",
+                "{case}: withheld; a delivery shows {bug}"
+            );
+        } else {
+            result.unwrap_or_else(|error| panic!("{case}: {bug}: {error:?}"));
+        }
+        assert_eq!(port.seen(), ["tools/call anon", "tools/call 1"], "{case}");
+    }
 }
 
 #[test]
@@ -822,13 +1302,20 @@ fn a_token_and_a_secret_appear_in_no_row_response_or_error() {
 
     let mut failures = Vec::new();
     let mut record = |adapter: &McpClientAdapter, expected: &str| {
-        let delivery = adapter.call(&token(), "web", "search", json!({"query": "fail"}));
-        let shown = format!("{delivery:?}");
+        let refusal = adapter
+            .call(&token(), "web", "search", json!({"query": "fail"}))
+            .expect_err("the governed call must refuse");
+        if expected == "oauth_credential_reflected" {
+            assert!(matches!(
+                refusal,
+                maos_domain::ports::mcp::McpError::CredentialReflected
+            ));
+        }
+        let shown = format!("{refusal:?} {refusal}");
         assert!(
             !shown.contains("CANARY-TOKEN") && !shown.contains("canary-secret"),
             "a credential reached the governed consumer",
         );
-        assert!(delivery.is_err(), "the governed call must refuse");
         assert!(
             shown.contains(expected),
             "the governed call must refuse with {expected}"
@@ -1029,33 +1516,213 @@ fn daemon_stderr_and_persisted_spirit_surfaces_do_not_echo_oauth_credentials() {
         .strip_prefix("Basic ")
         .unwrap();
 
-    fn check_persistence(path: &std::path::Path, canaries: &[&str]) {
-        for entry in std::fs::read_dir(path).unwrap() {
-            let entry = entry.unwrap();
-            let kind = entry.file_type().unwrap();
-            if kind.is_dir() {
-                check_persistence(&entry.path(), canaries);
-            } else if kind.is_file() {
-                let bytes = std::fs::read(entry.path()).unwrap();
-                for canary in canaries {
-                    assert!(
-                        !bytes
-                            .windows(canary.len())
-                            .any(|window| window == canary.as_bytes()),
-                        "credential found in a daemon output or persisted file: {}",
-                        entry.path().display(),
-                    );
-                }
-            }
-        }
-    }
     assert!(
         root.join("audit/transparency.sqlite").is_file(),
         "the real daemon journal exists"
     );
-    check_persistence(
+    assert_no_canaries(
         root,
         &[TOKEN_PREFIX, SECRET.trim(), OTHER_SECRET.trim(), basic],
+    );
+}
+
+const DAEMON_CANARY: &str = "DAEMON-OAUTH-CANARY-";
+
+/// Fails when any file under `path` holds one of `canaries`.
+fn assert_no_canaries(path: &std::path::Path, canaries: &[&str]) {
+    for entry in std::fs::read_dir(path).unwrap() {
+        let entry = entry.unwrap();
+        let kind = entry.file_type().unwrap();
+        if kind.is_dir() {
+            assert_no_canaries(&entry.path(), canaries);
+        } else if kind.is_file() {
+            let bytes = std::fs::read(entry.path()).unwrap();
+            for canary in canaries {
+                assert!(
+                    !bytes
+                        .windows(canary.len())
+                        .any(|window| window == canary.as_bytes()),
+                    "credential found in a daemon output or persisted file: {}",
+                    entry.path().display(),
+                );
+            }
+        }
+    }
+}
+
+/// One finished `maos run --live --once` with the audit signing key configured: the daemon
+/// child gets `MAOS_AUDIT_KEY` pointing at a fixture 0600 hex seed (a fixed, benign value).
+struct DaemonRun {
+    stderr: String,
+    home: tempfile::TempDir,
+    _keys: tempfile::TempDir,
+}
+
+fn run_daemon(mcp: &ConformantMcp, auth: &OAuthFixture) -> DaemonRun {
+    use std::process::{Command, Stdio};
+    use std::time::Instant;
+
+    let keys = tempfile::tempdir().unwrap();
+    let key = keys.path().join("audit-signing.key");
+    std::fs::write(&key, "23".repeat(32)).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path();
+    let stderr = root.join("daemon.stderr");
+    let mut daemon = Command::new(binaries::resolve("maos", option_env!("CARGO_BIN_EXE_maos")))
+        .args(["run", "spirits/butler/manifest.toml", "--live", "--once"])
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", root)
+        .env("MAOS_HOME", root)
+        .env("XDG_DATA_HOME", root.join("xdg"))
+        .env("MAOS_AUDIT_KEY", &key)
+        .env("MAOS_SECRETS_BACKEND", "env")
+        .env("MAOS_OLLAMA_URL", "skip")
+        .env("MAOS_MCP_CALENDAR_URI", mcp.url())
+        .env(env_name(McpServer::Calendar, "ISSUER"), auth.issuer())
+        .env(env_name(McpServer::Calendar, "CLIENT_ID"), CLIENT_ID)
+        .env(env_name(McpServer::Calendar, "CLIENT_SECRET"), SECRET)
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(std::fs::File::create(&stderr).unwrap()))
+        .spawn()
+        .expect("spawn the daemon");
+    let deadline = Instant::now() + Duration::from_secs(45);
+    while daemon.try_wait().unwrap().is_none() {
+        if Instant::now() >= deadline {
+            daemon.kill().unwrap();
+            daemon.wait().unwrap();
+            panic!("daemon did not finish its live pass");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let stderr = std::fs::read_to_string(stderr).unwrap();
+    assert!(stderr.contains("butler live MCP port wired"), "{stderr}");
+    DaemonRun {
+        stderr,
+        home,
+        _keys: keys,
+    }
+}
+
+impl DaemonRun {
+    fn fetch_failure(&self) -> &str {
+        self.stderr
+            .lines()
+            .find(|line| line.contains("calendar MCP fetch failed"))
+            .unwrap_or_else(|| panic!("no calendar fetch failure line: {}", self.stderr))
+    }
+
+    /// Whole stderr, every persisted file, and the reopened journal's rows hold no canary.
+    /// Returns the journal's `McpInvocation` row count; the journal itself must not be empty.
+    fn assert_clean(&self, auth: &OAuthFixture) -> usize {
+        let requests = auth.token_requests();
+        let basic = requests[0]
+            .header("authorization")
+            .unwrap()
+            .strip_prefix("Basic ")
+            .unwrap()
+            .to_owned();
+        let canaries = [DAEMON_CANARY, SECRET.trim(), basic.as_str()];
+        for canary in canaries {
+            assert!(!self.stderr.contains(canary), "a credential reached stderr");
+        }
+        assert_no_canaries(self.home.path(), &canaries);
+
+        let database = self.home.path().join("audit/transparency.sqlite");
+        assert!(database.is_file(), "the real daemon journal exists");
+        let rows = TransparencyLogAdapter::open(&database, 0x23_01)
+            .expect("reopen the daemon journal")
+            .query_frames(FrameFilter::default())
+            .expect("the daemon journal rows");
+        assert!(!rows.is_empty(), "the keyed daemon journaled nothing");
+        for row in &rows {
+            let shown = format!("{row:?}");
+            let payload = String::from_utf8_lossy(&row.payload_redacted);
+            for canary in canaries {
+                assert!(
+                    !shown.contains(canary) && !payload.contains(canary),
+                    "a credential reached a journal row"
+                );
+            }
+        }
+        rows.iter()
+            .filter(|row| row.kind == FrameKind::McpInvocation)
+            .count()
+    }
+}
+
+/// With the audit key configured, the real daemon journals the delivered invocation and no
+/// credential reaches stderr, any persisted file or any journal row.
+#[test]
+fn a_keyed_daemon_journals_its_mcp_invocation_without_any_credential() {
+    let (mcp, auth) = pair(McpEra::Modern, DAEMON_CANARY);
+    let run = run_daemon(&mcp, &auth);
+    assert_eq!(auth.token_requests().len(), 1);
+    assert!(
+        run.assert_clean(&auth) >= 1,
+        "a delivered MCP call writes an McpInvocation row: {}",
+        run.stderr
+    );
+}
+
+/// The typed `oauth_insufficient_scope` reaches the REAL daemon: `maos run --live --once`
+/// (the same spawn as above, audit key included) against a protected calendar server, and
+/// the Butler's own `calendar MCP fetch failed` line on stderr carries it through the kernel
+/// adapter and `LiveButlerMcpPort`. The unrelated-header and no-challenge variants must not
+/// carry it. A refused call is never delivered, so no `McpInvocation` row exists for it.
+#[test]
+fn the_daemon_reports_insufficient_scope_typed_for_a_real_challenge_only() {
+    for refusal in [
+        InitializeRefusal::InsufficientScope,
+        InitializeRefusal::UnrelatedHeader,
+        InitializeRefusal::NoChallenge,
+    ] {
+        let (mcp, auth) = pair(McpEra::Legacy, DAEMON_CANARY);
+        mcp.forbid_initialize(Some(refusal));
+        let run = run_daemon(&mcp, &auth);
+        let line = run.fetch_failure();
+        assert_eq!(
+            auth.token_requests().len(),
+            1,
+            "{refusal:?}: no token replay"
+        );
+        match refusal {
+            InitializeRefusal::InsufficientScope => assert!(
+                line.contains("oauth_insufficient_scope"),
+                "the typed code must reach the daemon: {line}"
+            ),
+            _ => assert!(
+                !line.contains("oauth_insufficient_scope") && line.contains("403"),
+                "{refusal:?}: a plain 403, not the typed code: {line}"
+            ),
+        }
+        assert_eq!(
+            run.assert_clean(&auth),
+            0,
+            "{refusal:?}: a refused call is not journaled as delivered"
+        );
+    }
+
+    // The modern tools/call 403 (the existing step-up fixture) is typed the same way.
+    let (mcp, auth) = pair(McpEra::Modern, DAEMON_CANARY);
+    mcp.require_scope_step_up(true);
+    let run = run_daemon(&mcp, &auth);
+    assert!(
+        run.fetch_failure().contains("oauth_insufficient_scope"),
+        "{}",
+        run.stderr
+    );
+    assert_eq!(auth.token_requests().len(), 1, "no step-up token request");
+    assert_eq!(
+        run.assert_clean(&auth),
+        0,
+        "a refused call is not journaled"
     );
 }
 

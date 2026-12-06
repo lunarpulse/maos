@@ -31,6 +31,7 @@ mod challenge;
 mod metadata;
 
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -156,39 +157,65 @@ impl Clock for MonotonicClock {
     }
 }
 
-/// An access token on loan to one request. Not `Debug`; zeroized after its last owner drops.
-pub struct Lease {
+/// One acquired access token. Freshness belongs to the generation, not to whichever caller
+/// or invocation holds it: a generation is fresh from the moment it is minted until a
+/// response shows the server accepted it. Rejection of a fresh generation means discovery
+/// itself is suspect.
+struct Generation {
     id: u64,
-    value: Arc<Zeroizing<String>>,
-    fresh: bool,
+    value: Zeroizing<String>,
+    accepted: AtomicBool,
+}
+
+/// An access token on loan to one request. Not `Debug`; zeroized after its last owner drops.
+#[derive(Clone)]
+pub struct Lease {
+    generation: Arc<Generation>,
 }
 
 impl Lease {
     /// The `Authorization` header value.
     #[must_use]
     pub fn authorization(&self) -> Zeroizing<String> {
-        let mut header = Zeroizing::new(String::with_capacity("Bearer ".len() + self.value.len()));
+        let value = &self.generation.value;
+        let mut header = Zeroizing::new(String::with_capacity("Bearer ".len() + value.len()));
         header.push_str("Bearer ");
-        header.push_str(&self.value);
+        header.push_str(value);
         header
     }
 
     pub(crate) fn reflected_in(&self, text: &str) -> bool {
-        text.contains(self.value.as_str())
+        text.contains(self.generation.value.as_str())
     }
 
-    pub(crate) fn track_freshness(&mut self, invocation_generation: &mut Option<u64>) {
-        if self.fresh {
-            *invocation_generation = Some(self.id);
-        } else {
-            self.fresh = *invocation_generation == Some(self.id);
+    pub(crate) fn same_generation(&self, other: &Lease) -> bool {
+        self.generation.id == other.generation.id
+    }
+
+    /// The server answered this generation with something other than a 401: later rejection
+    /// is ordinary revocation or expiry, not stale discovery.
+    pub(crate) fn mark_accepted(&self) {
+        self.generation.accepted.store(true, Ordering::Release);
+    }
+
+    fn fresh(&self) -> bool {
+        !self.generation.accepted.load(Ordering::Acquire)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture(id: u64, value: &str) -> Lease {
+        Lease {
+            generation: Arc::new(Generation {
+                id,
+                value: Zeroizing::new(value.into()),
+                accepted: AtomicBool::new(false),
+            }),
         }
     }
 }
 
 struct Token {
-    id: u64,
-    value: Arc<Zeroizing<String>>,
+    generation: Arc<Generation>,
     /// Renewal instant on the injected clock; `None` = used until the server says 401.
     renew_at: Option<Duration>,
 }
@@ -198,11 +225,9 @@ impl Token {
         self.renew_at.is_none_or(|renew_at| now < renew_at)
     }
 
-    fn lease(&self, fresh: bool) -> Lease {
+    fn lease(&self) -> Lease {
         Lease {
-            id: self.id,
-            value: Arc::clone(&self.value),
-            fresh,
+            generation: Arc::clone(&self.generation),
         }
     }
 }
@@ -366,9 +391,10 @@ impl OAuthClient {
             .ok_or(OAuthError::TokenUnavailable)
     }
 
-    /// The invocation's retry budget is exhausted. Invalidate this generation only.
+    /// The invocation's retry budget is exhausted. Invalidate this generation only; its
+    /// discovery goes with it only while the generation is still fresh, as in `acquire`.
     pub fn reject(&self, used: Option<&Lease>) {
-        self.cell().invalidate(used, true);
+        self.cell().invalidate(used, used.is_some_and(Lease::fresh));
     }
 
     /// A usable cached token, the outcome of the joined flight, or a new acquisition.
@@ -380,10 +406,10 @@ impl OAuthClient {
     ) -> Result<Option<Lease>, OAuthError> {
         let start = Instant::now();
         let mut cell = self.cell();
-        cell.invalidate(used, used.is_some_and(|lease| lease.fresh));
+        cell.invalidate(used, used.is_some_and(Lease::fresh));
         let now = self.clock.now();
         if let Some(token) = cell.token.as_ref().filter(|token| token.usable(now)) {
-            return Ok(Some(token.lease(false)));
+            return Ok(Some(token.lease()));
         }
         if let Some(flight) = cell.flight.clone() {
             drop(cell);
@@ -398,8 +424,8 @@ impl OAuthClient {
             return cell
                 .token
                 .as_ref()
-                .filter(|token| token.id == id && token.usable(self.clock.now()))
-                .map(|token| Some(token.lease(true)))
+                .filter(|token| token.generation.id == id && token.usable(self.clock.now()))
+                .map(|token| Some(token.lease()))
                 .ok_or(OAuthError::TokenUnavailable);
         }
         if !unauthorized && cell.discovery.is_none() {
@@ -427,11 +453,14 @@ impl OAuthClient {
                 } else {
                     cell.next_token_id += 1;
                     let token = Token {
-                        id: cell.next_token_id,
-                        value: Arc::new(grant.access_token),
+                        generation: Arc::new(Generation {
+                            id: cell.next_token_id,
+                            value: grant.access_token,
+                            accepted: AtomicBool::new(false),
+                        }),
                         renew_at,
                     };
-                    let lease = token.lease(true);
+                    let lease = token.lease();
                     cell.token = Some(token);
                     Ok(lease)
                 }
@@ -444,7 +473,7 @@ impl OAuthClient {
         flight.finish(
             result
                 .as_ref()
-                .map(|lease| lease.id)
+                .map(|lease| lease.generation.id)
                 .map_err(|error| *error),
         );
         cell.flight = None;
@@ -586,7 +615,7 @@ impl Cell {
             .token
             .as_ref()
             .zip(used)
-            .is_some_and(|(token, used)| token.id == used.id)
+            .is_some_and(|(token, used)| token.generation.id == used.generation.id)
         {
             self.token = None;
             if discovery {
@@ -730,20 +759,26 @@ mod tests {
         );
     }
 
+    fn generation(id: u64, value: &str) -> Arc<Generation> {
+        Arc::new(Generation {
+            id,
+            value: Zeroizing::new(value.into()),
+            accepted: AtomicBool::new(false),
+        })
+    }
+
+    fn token(id: u64, value: &str) -> Token {
+        Token {
+            generation: generation(id, value),
+            renew_at: None,
+        }
+    }
+
     #[test]
     fn a_stale_rejection_cannot_evict_new_discovery() {
-        let stale = Lease {
-            id: 1,
-            value: Arc::new(Zeroizing::new("old".into())),
-            fresh: true,
-        };
-        let current = Token {
-            id: 2,
-            value: Arc::new(Zeroizing::new("new".into())),
-            renew_at: None,
-        };
+        let stale = token(1, "old").lease();
         let mut cell = Cell {
-            token: Some(current),
+            token: Some(token(2, "new")),
             discovery: Some(Discovery {
                 token_endpoint: "https://as.test/token".into(),
                 scope: None,
@@ -751,12 +786,31 @@ mod tests {
             ..Cell::default()
         };
         cell.invalidate(Some(&stale), true);
-        assert_eq!(cell.token.as_ref().map(|token| token.id), Some(2));
+        assert_eq!(
+            cell.token.as_ref().map(|token| token.generation.id),
+            Some(2)
+        );
         assert!(cell.discovery.is_some());
-        let current = cell.token.as_ref().unwrap().lease(true);
+        let current = cell.token.as_ref().unwrap().lease();
         cell.invalidate(Some(&current), true);
         assert!(cell.token.is_none());
         assert!(cell.discovery.is_none());
+    }
+
+    #[test]
+    fn freshness_follows_the_generation_not_the_holder() {
+        let minted = token(3, "benign-fixture");
+        // Two holders of one generation, obtained by different paths, agree on freshness.
+        let (first, second) = (minted.lease(), minted.lease());
+        assert!(first.fresh() && second.fresh());
+        assert!(first.same_generation(&second));
+        // Acceptance by any holder ends the freshness of the generation for all holders.
+        first.mark_accepted();
+        assert!(!first.fresh() && !second.fresh());
+        // A newer generation is fresh whatever happened to the older one.
+        let newer = token(4, "benign-fixture-2").lease();
+        assert!(newer.fresh());
+        assert!(!newer.same_generation(&first));
     }
 
     #[test]

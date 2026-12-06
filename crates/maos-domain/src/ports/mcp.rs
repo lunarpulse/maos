@@ -145,6 +145,16 @@ pub enum McpError {
     /// `MAOS_MCP_ENABLE` gate or no transports registered).
     #[error("unconfigured")]
     Unconfigured,
+
+    /// The remote authorization server refused the call for insufficient
+    /// OAuth scope. Stable code; carries no token or server detail.
+    #[error("oauth_insufficient_scope")]
+    InsufficientScope,
+
+    /// The remote exchange reflected a credential; refused before any retry.
+    /// Stable code; carries no token or server detail.
+    #[error("oauth_credential_reflected")]
+    CredentialReflected,
 }
 
 #[cfg(test)]
@@ -216,6 +226,14 @@ mod tests {
             }
             .to_string(),
             "capability denied: scope mismatch on s/t"
+        );
+        assert_eq!(
+            McpError::InsufficientScope.to_string(),
+            "oauth_insufficient_scope"
+        );
+        assert_eq!(
+            McpError::CredentialReflected.to_string(),
+            "oauth_credential_reflected"
         );
     }
 }

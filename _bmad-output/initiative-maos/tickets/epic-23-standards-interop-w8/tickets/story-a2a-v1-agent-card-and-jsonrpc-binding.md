@@ -49,4 +49,4 @@ Keep the parent epic’s lane, security, release and frozen-migration boundaries
 ## Notes
 
 - Historical evidence: A2A v1.0.1 tag 3303592588e3, wire 1.0; D-23-5-09–29 confirmed 2026-11-26 (26 B with T0 fallback, rest A). AC5 creates the epic exit and absorbs 21-8; D-23-5-08 A means repository maos-acp NDJSON, not a Zed compatibility claim.
-- Unknown: 23-1 must merge and D-23-5-09 A size spike must independently measure the listener before development; stop above 41,943,040 bytes. The size ruling does not waive the spike.
+- Size boundary: 23-1 must merge and D-23-5-09 A requires an independent listener-size spike; it is not waived. The historical 41,943,040-byte ceiling is superseded for the in-tree gate by the 2026-12-06 ceiling of 48,836,277 bytes; re-measure the integrated binary at landing.

@@ -50,7 +50,11 @@ The Butler execution design is proposed, not accepted or implemented; its kernel
 
 ## Notes
 
+Done under 2026-12-06 local-evidence ruling (extending the 2026-11-21 ruling), not new hosted or paid evidence; candidate unmerged; v1.1.0 tag, release approval, hosted/macOS legs and exact-landing-revision review deferred.
+
 - Historical evidence: Worktree e23-1-mcp-oauth-2026-11-26 based on 41e9cd61; story creation measured at 7628b3b9. MCP 2026-07-28, extension a90221ae4e42. D-23-1-01–05 and 06–21 were ruled, but D-23-1-08 redesign and AC6g remain open.
-- Open work (migration hold lifted 2026-11-30 by operator for local work; merge only after the v1.1.0 tag): Rev231G2 findings; legacy initialize 403 rule below; hosted/macOS and integration evidence.
+- Deferred: hosted Linux/macOS and macOS runtime evidence, exact-landing-revision independent review, AC6g owned by 23.9, and `RELEASE-HOLDS.md` 23-1.a–e. AC9 hold rows require landing-time re-derivation and do not establish the held claims. The full positive HTTPS resource-POST journey is unproved and remains a release hold; a live operator HTTPS run is only a release-time exception.
 - Decision (operator 2026-11-30): split. This ticket is OAuth hardening (Rev231G2 findings and AC1–AC9 except AC6g). The D-23-1-08 Butler execution redesign v2 and the production AC6g proof are ticket 23.9. The v6 story 23-1 closes only when both 23.1 and 23.9 are done.
 - Decision (operator 2026-11-30): legacy initialize 403 — a typed insufficient-scope refusal is selected only from explicit evidence in the same 403 response (its WWW-Authenticate challenge); unrelated headers or earlier responses are never used to infer it.
+- Operator rulings 2026-12-06: D-23-1-13-R A amends D-23-1-06 A narrowly to select `WWW-Authenticate` only from the same legacy initialize 403 and type only Bearer `insufficient_scope`, without mint or initialize replay; measured kernel delta +40 physical lines. D-23-1-22 A accepts the loopback-HTTP OAuth journey plus the separate hermetic-CA HTTPS transport exchange; original AC8 did not require a full positive HTTPS resource-POST journey.
+- Size: the individual stripped binary measured 39,293,528 B. The 48,836,277 B in-tree ceiling supersedes the older 41,943,040 B ruling for that gate; D-23-1-16 A's edit prohibition is lifted and the orchestrator changed the limit file. Re-measure the integrated binary at landing.

@@ -513,6 +513,18 @@ impl ConformantState {
                 let challenge = r#"Bearer error= insufficient_scope, scope = "files:write""#;
                 return (status, vec![("WWW-Authenticate", challenge.into())], body);
             }
+            if let Some(refusal) = rule
+                .forbid_initialize
+                .filter(|_| body["method"] == "initialize")
+            {
+                let (status, _, body) = error(
+                    "403 Forbidden",
+                    -32001,
+                    "initialize forbidden",
+                    none.clone(),
+                );
+                return (status, refusal.headers(), body);
+            }
         }
         if let Some(bearer) = &self.bearer {
             if request.header("authorization") != Some(format!("Bearer {bearer}").as_str()) {
@@ -799,6 +811,7 @@ impl ConformantMcp {
             revoked: Vec::new(),
             reject_all: false,
             insufficient_scope: false,
+            forbid_initialize: None,
             open_probe: false,
             reject_initialize: false,
             challenge,
@@ -834,6 +847,13 @@ impl ConformantMcp {
     pub fn require_scope_step_up(&self, on: bool) {
         if let Some(rule) = self.state.lock().unwrap().oauth.as_mut() {
             rule.insufficient_scope = on;
+        }
+    }
+
+    /// Answer an authorized `initialize` with a 403 worded as `refusal` (`None` stops it).
+    pub fn forbid_initialize(&self, refusal: Option<InitializeRefusal>) {
+        if let Some(rule) = self.state.lock().unwrap().oauth.as_mut() {
+            rule.forbid_initialize = refusal;
         }
     }
 
@@ -886,6 +906,29 @@ pub enum ChallengeStyle {
     Absent,
 }
 
+/// How a protected legacy [`ConformantMcp`] words a 403 to an authorized `initialize`
+/// (Story 23-1). It mints no token and is never replayed by the fixture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InitializeRefusal {
+    /// `WWW-Authenticate: Bearer error="insufficient_scope"` (RFC 6750 §3.1).
+    InsufficientScope,
+    /// The same words in a header that is not `WWW-Authenticate`.
+    UnrelatedHeader,
+    /// No challenge header at all.
+    NoChallenge,
+}
+
+impl InitializeRefusal {
+    fn headers(self) -> Vec<(&'static str, String)> {
+        const CHALLENGE: &str = r#"Bearer error="insufficient_scope", scope="files:write""#;
+        match self {
+            Self::InsufficientScope => vec![("WWW-Authenticate", CHALLENGE.into())],
+            Self::UnrelatedHeader => vec![("X-Auth-Detail", CHALLENGE.into())],
+            Self::NoChallenge => Vec::new(),
+        }
+    }
+}
+
 impl ChallengeStyle {
     fn header(&self) -> Option<String> {
         match self {
@@ -904,6 +947,7 @@ struct OAuthRule {
     revoked: Vec<String>,
     reject_all: bool,
     insufficient_scope: bool,
+    forbid_initialize: Option<InitializeRefusal>,
     open_probe: bool,
     reject_initialize: bool,
     challenge: ChallengeStyle,

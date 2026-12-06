@@ -55,6 +55,28 @@ pub trait IoSubsystemPort: Send + Sync {
 
     /// Class: data-movement
     ///
+    /// One POST exchange that selects `response_header` for every status
+    /// except 403, where it selects `forbidden_header` from the same
+    /// response. The default performs a single `http_post_exchange` and
+    /// drops the header on 403 (it never infers another header); an
+    /// adapter with a wire overrides it to read `forbidden_header`.
+    fn http_post_exchange_with_forbidden_header(
+        &self,
+        url: &str,
+        body: &[u8],
+        headers: &[(&str, &str)],
+        response_header: &str,
+        _forbidden_header: &str,
+    ) -> Result<HttpExchange, IoError> {
+        let mut exchange = self.http_post_exchange(url, body, headers, response_header)?;
+        if exchange.status == 403 {
+            exchange.header = None;
+        }
+        Ok(exchange)
+    }
+
+    /// Class: data-movement
+    ///
     /// Story 23-0b (D-23-0b-02 a): a port bound to one vetted URL. The
     /// returned port connects, for that URL's host and port, only to the
     /// addresses the outbound policy vetted (TLS still names and verifies

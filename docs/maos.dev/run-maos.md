@@ -248,6 +248,39 @@ URL, token, secret or response body is in it. Every OAuth request is policed: ht
 redirect is followed, and the connection goes only to the addresses the policy vetted.
 `https` trusts the bundled root set only, so an authorization server behind a private CA fails.
 
+Set `MAOS_MCP_<S>_URI` as well, register the client for that exact resource and
+provision its secret through the selected secret store. Rotate the long-lived
+client secret at the authorization server if compromised; compromise need not be
+detected by MAOS. `maos purge` removes the OAuth client-secret entries along
+with the static bearer entries. Tokens are opaque to MAOS: the authorization
+server and MCP server, not the client, enforce audience binding.
+
+Only the pre-registered client-credentials grant with `client_secret_basic` is
+supported. There is no browser authorization-code or device flow, Client ID
+Metadata Documents, Dynamic Client Registration or `private_key_jwt`. Scope
+comes from the challenge, then protected-resource metadata; there is no scope
+environment setting. The eight servers above are the complete set; stdio MCP
+servers use environment credentials instead. A 403 with an explicit Bearer
+`insufficient_scope` challenge is a refusal, not a request for a broader token.
+
+OAuth discovery and token exchanges use a 2 s default connect and socket I/O
+timeout and an absolute 2 s GET or 5 s POST deadline. DNS lookup has its own
+2 s deadline. These do not bound the MCP resource POST or the whole tool
+invocation. One acquisition attempts at most two protected-resource metadata
+GETs, three authorization-server metadata GETs and
+one token POST; one acquisition is in flight per server, with a 10 s waiter
+deadline. One 401 retry is allowed per tool call. A token with `expires_in`
+renews at `expires_in - min(60 s, expires_in/10)`; without it, the token is
+used until a 401.
+
+OAuth responses are capped at 64 KiB; challenges at 4 KiB, eight challenges
+and 32 parameters; tokens at 16 KiB of visible ASCII; and scope at 1 KiB
+without `"` or `\`. Protected-resource metadata is limited to 16 issuers and
+64 scopes. Userinfo and fragments are refused in OAuth-supplied URLs; this is
+not a general shared outbound-policy guarantee. See `RELEASE-HOLDS.md` rows
+23-1.a–e for claim boundaries, including the open Butler scheduling proof and
+the historical HTTPS and platform evidence limits.
+
 ### Enterprise identity (SSO) key sources
 
 The SSO key source and its tuning are set with these variables

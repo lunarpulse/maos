@@ -158,8 +158,12 @@ fn tls_with_roots(roots: rustls::RootCertStore) -> Arc<rustls::ClientConfig> {
     )
 }
 
+/// Puts the absolute-deadline socket under every pinned connection. `plain` is
+/// set by [`carry_plain`] once the parsed URL is `http`: the exchange is then
+/// carried over the same socket without encryption.
 struct DeadlineTls {
     tls: Arc<rustls::ClientConfig>,
+    plain: Arc<std::sync::atomic::AtomicBool>,
     deadline: Instant,
     io_timeout: Duration,
 }
@@ -172,15 +176,19 @@ impl ureq::TlsConnector for DeadlineTls {
     ) -> Result<Box<dyn ureq::ReadWrite>, ureq::Error> {
         // ureq calls rustls's complete_io before wrapping the HTTP stream in
         // its DeadlineStream. Put our deadline below rustls so every underlying
-        // read/write, including successive handshake reads, observes it.
-        self.tls.connect(
-            name,
-            Box::new(DeadlineSocket {
-                io,
-                deadline: self.deadline,
-                io_timeout: self.io_timeout,
-            }),
-        )
+        // read/write, including successive handshake reads, observes it. A
+        // plain-HTTP exchange gets the same socket, so each write of the
+        // request, not only each read of the response, observes the deadline.
+        let socket = Box::new(DeadlineSocket {
+            io,
+            deadline: self.deadline,
+            io_timeout: self.io_timeout,
+        });
+        if self.plain.load(std::sync::atomic::Ordering::Acquire) {
+            Ok(socket)
+        } else {
+            self.tls.connect(name, socket)
+        }
     }
 }
 
@@ -279,6 +287,7 @@ impl TimedHttp {
         let tls = bound
             .as_ref()
             .map_or_else(|| Arc::clone(&BUNDLED_TLS), |bound| Arc::clone(&bound.tls));
+        let plain = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let agent = agent_builder(self.timeouts)
             .try_proxy_from_env(false)
             .max_idle_connections(0)
@@ -297,12 +306,17 @@ impl TimedHttp {
             })
             .tls_connector(Arc::new(DeadlineTls {
                 tls,
+                plain: Arc::clone(&plain),
                 deadline,
                 io_timeout: self.timeouts.io,
             }))
             .build();
         let left = time_left(deadline).map_err(|_| IoError::Timeout)?;
-        Ok((agent.request(method, url).timeout(left), Some(deadline)))
+        let request = agent.request(method, url).timeout(left);
+        Ok((
+            carry_plain(&agent, method, request, left, &plain)?,
+            Some(deadline),
+        ))
     }
 
     fn call(
@@ -318,6 +332,81 @@ impl TimedHttp {
         let response = result.map_err(|error| transport_error(&error))?;
         Ok((response, deadline))
     }
+
+    /// The one POST exchange behind both trait methods: call, redirect refusal
+    /// and body cap are shared. `select` names the response header from the
+    /// status. The selected value is held in `Zeroizing` until the body has been
+    /// read, so a failed read wipes it; on success it is moved out, not copied.
+    fn post_exchange<'a>(
+        &self,
+        url: &str,
+        body: &[u8],
+        headers: &[(&str, &str)],
+        select: impl FnOnce(u16) -> &'a str,
+    ) -> Result<HttpExchange, IoError> {
+        let (response, deadline) =
+            self.call("POST", url, self.timeouts.overall, |mut request| {
+                for (name, value) in headers {
+                    request = request.set(name, value);
+                }
+                request.send_bytes(body)
+            })?;
+        let status = response.status();
+        // A redirect is a refusal: status only, so no `Location` or body can
+        // reach an error.
+        if (300..400).contains(&status) {
+            return Ok(HttpExchange {
+                status,
+                body: Vec::new(),
+                header: None,
+            });
+        }
+        let header = response
+            .header(select(status))
+            .map(|value| Zeroizing::new(value.to_owned()));
+        let body = read_capped(response, !(200..=299).contains(&status), deadline)?;
+        Ok(HttpExchange {
+            status,
+            body,
+            header: header.map(|mut value| std::mem::take(&mut *value)),
+        })
+    }
+}
+
+/// The URL is parsed once, here, and its parsed scheme decides. ureq offers no
+/// hook below a plain `http` stream, only below `https`, so an `http` URL is
+/// presented as `https` with the port made explicit and the original `Host`
+/// header, and `plain` makes the connector return its pass-through socket (no
+/// TLS). Routing is unchanged: the resolver is asked for the same `host:port`.
+/// An `https` request is returned as is. A URL that cannot be parsed, or an
+/// `http` one that cannot be carried, is refused: it is never sent without the
+/// absolute deadline.
+fn carry_plain(
+    agent: &ureq::Agent,
+    method: &str,
+    request: ureq::Request,
+    left: Duration,
+    plain: &std::sync::atomic::AtomicBool,
+) -> Result<ureq::Request, IoError> {
+    let refused = || IoError::InvalidUrl("url not accepted".to_owned());
+    let parsed = request.request_url().map_err(|_| refused())?;
+    if parsed.scheme() != "http" {
+        return Ok(request);
+    }
+    let port = parsed.as_url().port_or_known_default();
+    let host = match parsed.port() {
+        Some(port) => format!("{}:{port}", parsed.host()),
+        None => parsed.host().to_owned(),
+    };
+    let mut carried = parsed.as_url().clone();
+    if carried.set_scheme("https").is_err() || carried.set_port(port).is_err() {
+        return Err(refused());
+    }
+    plain.store(true, std::sync::atomic::Ordering::Release);
+    Ok(agent
+        .request(method, carried.as_str())
+        .timeout(left)
+        .set("Host", &host))
 }
 
 impl Default for TimedHttp {
@@ -333,20 +422,29 @@ fn read_capped(
     truncate: bool,
     deadline: Option<Instant>,
 ) -> Result<Vec<u8>, IoError> {
-    let mut body = Zeroizing::new(Vec::new());
-    response
-        .into_reader()
-        .take(MAX_RESPONSE_BYTES + 1)
-        .read_to_end(&mut body)
-        .map_err(|error| {
-            if is_timeout(&error) {
-                IoError::Timeout
-            } else {
-                IoError::Decode("response body read failed".to_owned())
+    const CAPACITY: usize = MAX_RESPONSE_BYTES as usize + 1;
+    // The one allocation: the final bounded storage, wiped on every exit
+    // (error, timeout, over-cap) by `Zeroizing`. Nothing grows or reallocates,
+    // so no earlier copy of secret-bearing bytes is left behind.
+    let mut body = Zeroizing::new(vec![0_u8; CAPACITY]);
+    let mut reader = response.into_reader();
+    let mut len = 0;
+    while len < CAPACITY {
+        match reader.read(&mut body[len..]) {
+            Ok(0) => break,
+            Ok(read) => len += read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => {
+                return Err(if is_timeout(&error) {
+                    IoError::Timeout
+                } else {
+                    IoError::Decode("response body read failed".to_owned())
+                });
             }
-        })?;
+        }
+    }
     check_deadline(deadline)?;
-    if body.len() as u64 > MAX_RESPONSE_BYTES {
+    if len > MAX_RESPONSE_BYTES as usize {
         if !truncate {
             return Err(IoError::Decode(
                 "response exceeds the 64 KiB cap".to_owned(),
@@ -354,9 +452,10 @@ fn read_capped(
         }
         // Wipe the discarded tail before shortening the buffer.
         use zeroize::Zeroize as _;
-        body[MAX_RESPONSE_BYTES as usize..].zeroize();
-        body.truncate(MAX_RESPONSE_BYTES as usize);
+        body[MAX_RESPONSE_BYTES as usize..len].zeroize();
+        len = MAX_RESPONSE_BYTES as usize;
     }
+    body.truncate(len);
     Ok(std::mem::take(&mut *body))
 }
 
@@ -439,29 +538,24 @@ impl IoSubsystemPort for TimedHttp {
         headers: &[(&str, &str)],
         response_header: &str,
     ) -> Result<HttpExchange, IoError> {
-        let (response, deadline) =
-            self.call("POST", url, self.timeouts.overall, |mut request| {
-                for (name, value) in headers {
-                    request = request.set(name, value);
-                }
-                request.send_bytes(body)
-            })?;
-        let status = response.status();
-        // A redirect is a refusal: status only, so no `Location` or body can
-        // reach an error.
-        if (300..400).contains(&status) {
-            return Ok(HttpExchange {
-                status,
-                body: Vec::new(),
-                header: None,
-            });
-        }
-        let header = response.header(response_header).map(str::to_owned);
-        let body = read_capped(response, !(200..=299).contains(&status), deadline)?;
-        Ok(HttpExchange {
-            status,
-            body,
-            header,
+        self.post_exchange(url, body, headers, |_| response_header)
+    }
+
+    /// The same exchange; the 403 response alone selects `forbidden_header`.
+    fn http_post_exchange_with_forbidden_header(
+        &self,
+        url: &str,
+        body: &[u8],
+        headers: &[(&str, &str)],
+        response_header: &str,
+        forbidden_header: &str,
+    ) -> Result<HttpExchange, IoError> {
+        self.post_exchange(url, body, headers, |status| {
+            if status == 403 {
+                forbidden_header
+            } else {
+                response_header
+            }
         })
     }
 }
@@ -1146,6 +1240,7 @@ mod oauth_transport_tests {
         }
         let connector = DeadlineTls {
             tls: Arc::clone(&BUNDLED_TLS),
+            plain: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             deadline: Instant::now(),
             io_timeout: Duration::from_secs(5),
         };

@@ -36,10 +36,10 @@ Enterprise operators can use the supported standards with explicit security and 
 ## Constraints
 
 - External prerequisite: Epic 22 completion and its retrospective preflight; the source tracker still records epic-22-retrospective as backlog. Do not represent an invented Epic 22 ticket as closure.
-- Release v1.1.0 is Epic 22's release; formal release and post-publication closure and explicit operator go are distinct gates. Its runbook freezes 23-x merges until the `v1.1.0` tag. The PR #69 and tag preparation records are not proof of a release. Release dispatch and tagging are separate operator approvals.
+- Release v1.1.0 is Epic 22's release; formal release and post-publication closure and explicit operator go are distinct gates. The historical runbook froze 23-x merges until the `v1.1.0` tag; the 2026-12-06 ruling places merge at the operator-chosen landing and defers release. The PR #69 and tag preparation records are not proof of a release. Release dispatch and tagging are separate operator approvals.
 - One hermetic exit per epic, no secrets, key, human, wall-clock or network: fixture authorization, MCP and A2A peers. Every external standard is version-pinned and re-read; controls must be wired or labelled. No new xtask exit gate.
 - Adapters stay outside the kernel behind existing ports except the ruled 23-0b connection-binding seam; kernel ceiling 24,000 tokei with alarm 23,000, non-kernel per-crate ceilings removed. A proposed 23-1 design requires a newly measured kernel delta and ADR-069 process; the old zero forecast is not a grant.
-- Size ceiling 41,943,040 bytes was ruled for the release; it does not waive 23-5's independently required pre-development listener-size spike.
+- The 2026-12-06 in-tree size ceiling is 48,836,277 B, superseding the older ruled 41,943,040 B ceiling for that gate. It is not an integrated binary measurement: re-measure at landing. It does not waive 23-5's independently required listener-size spike.
 
 ## Done when
 
@@ -66,5 +66,9 @@ Enterprise operators can use the supported standards with explicit security and 
 ## Notes
 
 - Source conflict: the archived epic's backlog and proposed-decision text is stale where the later tracker and dated rulings differ; preserve the original wording, use the tracker for historical status.
-- Unknown: external Epic 22 / v1.1.0 release closure; 23-x merges wait for it, and each story keeps its own recorded blocker.
+- External Epic 22 / v1.1.0 release closure remains open; 23-x merges await the operator-chosen landing, and each story keeps its own recorded blocker.
 - Decision: 23-7 ALT-1, H=0, best effort and manual recovery only; revision 3 engineering re-review is not operator approval of its open decisions or revised acceptance criteria.
+- **Operator rulings 2026-12-06:** Stories 23.1, 23.3, 23.4, 23.5, 23.6 and 23.7 are done under the local-evidence ruling extending the 2026-11-21 ruling, not new hosted or paid evidence. The candidate remains unmerged; the v1.1.0 tag, release approval, hosted/macOS legs and exact-landing-revision review are deferred. For 23.7, AC5 was narrowed to `peer_san = off` and the D-S3 signature gate and journal lanes; residuals are recorded in its plan. Epic 23 remains `in-progress`; Epics 24, 25 and 26.1/26.3 remain gated on its closure. Story 23.9 is the only story still open.
+  - **23.6 done:** The second independent re-review closed with changes applied and re-verified; 21 plants were red, and the docs-site build and KO gates passed. The AC2 netns witness and hosted AC7 legs are deferred; AC6 landing integration with 23.4 and the 23-6.b hold rewrite are landing-time obligations. `cargo deny` advisories fail identically on base and are pre-existing.
+  - **23.9 open (`draft`):** Design revision 5 has two non-Claude and one Claude design reviews done. Slice S1 is blocked on operator rulings D-22, D-24/D-28, D-27 and D-35..D-38.
+  - **Epic closure remains:** 23.9 implementation and its AC6g proof; the `interop_session_23` exit on an integrated landing tree (it ran only on the pinned composite candidate); the Epic 22 formal/release gates; the Epic 23 retrospective preflighting Epic 24; and the deferred hosted, tag and release approvals. The operator defers the v1.1.0 release and tag; these are separate approvals.

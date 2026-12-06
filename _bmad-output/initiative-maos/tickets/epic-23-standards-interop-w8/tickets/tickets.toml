@@ -118,7 +118,7 @@ after = [1, 2]
 hitl = false
 risk = "high"
 refine = true
-unknown = "23-1 must merge and D-23-5-09 A size spike must independently measure the listener before development; stop above 41,943,040 bytes. The size ruling does not waive the spike."
+unknown = "23-1 must merge and D-23-5-09 A requires an independent listener-size spike; it is not waived. The historical 41,943,040-byte ceiling is superseded for the in-tree gate by the 2026-12-06 ceiling of 48,836,277 bytes; re-measure the integrated binary at landing."
 plan_checkpoint = true
 done_checkpoint = true
 

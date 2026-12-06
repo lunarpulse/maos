@@ -102,7 +102,11 @@ impl McpClientPort for McpClientAdapter {
         let response = self
             .client
             .call(server, tool, args.clone())
-            .map_err(|e| McpError::Transport(e.to_string()))?;
+            .map_err(|e| match e {
+                McpError::InsufficientScope => McpError::InsufficientScope,
+                McpError::CredentialReflected => McpError::CredentialReflected,
+                other => McpError::Transport(other.to_string()),
+            })?;
 
         let end_ns = crate::capability::cap_tokens::monotonic_now_ns();
 

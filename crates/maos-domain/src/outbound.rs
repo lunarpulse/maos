@@ -438,4 +438,29 @@ impl<P: IoSubsystemPort, R: ResolveHost> IoSubsystemPort for PolicedIo<P, R> {
         }
         Ok(exchange)
     }
+
+    fn http_post_exchange_with_forbidden_header(
+        &self,
+        url: &str,
+        body: &[u8],
+        headers: &[(&str, &str)],
+        response_header: &str,
+        forbidden_header: &str,
+    ) -> Result<HttpExchange, IoError> {
+        let exchange = self.through(url, |port, url| {
+            port.http_post_exchange_with_forbidden_header(
+                url,
+                body,
+                headers,
+                response_header,
+                forbidden_header,
+            )
+        })?;
+        if (300..400).contains(&exchange.status) {
+            return Err(IoError::Transport(
+                OutboundRefusal::Redirect.code().to_owned(),
+            ));
+        }
+        Ok(exchange)
+    }
 }
