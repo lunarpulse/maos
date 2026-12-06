@@ -447,8 +447,8 @@ removed by `maos purge`) add mutual TLS. A collector on a private or loopback ad
 `MAOS_SIEM_ALLOW_PRIVATE=1`.
 
 The network sink sends redacted rows in insertion order with CEF `externalId`. It resumes after its valid,
-durable `siem-cursor.json`; a crash before cursor persistence can replay the in-flight batch, and a cursor
-reset can replay retained rows. Deduplicate on `externalId`. At-least-once applies to retained, sendable rows
+database-scoped cursor beside the audit database. A crash before cursor persistence can replay the in-flight
+batch, and a cursor reset can replay retained rows. Deduplicate on `externalId`. At-least-once applies to retained, sendable rows
 and collectors that process the batch before replying to the TLS close. A crossed `close_notify` can be
 accepted without application receipt. If segment expiry removes unsent rows, MAOS journals a `siem.gap`.
 

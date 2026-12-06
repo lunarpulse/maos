@@ -16,16 +16,18 @@ use std::time::Duration;
 use fake_siem::{
     external_ids, id_set, octet_frames, Ca, Event, FakeSiem, Mode, Options, StubResolver,
 };
+use maos_audit::siem_cursor::cursor_path_for;
 use maos_audit::AuditFilter;
 use maos_domain::invariants::i3::FrameOrigin;
 use maos_domain::outbound::OutboundPolicy;
 use maos_kernel_core::iac::transparency_log::{FrameKind, TransparencyLogAdapter};
-use maos_siem::cursor::{Cursor, CursorStore, CURSOR_FILE};
+use maos_siem::cursor::{Cursor, CursorStore};
 use maos_siem::export::{
-    run_tick, run_tick_cancellable, BatchSink, Frame, Tick, TickFailure, MAX_BATCH_BYTES,
-    MAX_BATCH_FRAMES,
+    run_tick, run_tick_cancellable, run_tick_live, BatchSink, Frame, IdleGuard, TickFailure,
+    MAX_BATCH_BYTES, MAX_BATCH_FRAMES,
 };
 use maos_siem::tls_sink::{client_config, client_config_pinned, SetupError, Timeouts, TlsSink};
+use maos_siem::Tick;
 use tempfile::TempDir;
 
 const HOST: &str = "siem.test";
@@ -175,7 +177,7 @@ impl Rig {
     }
 
     fn cursor_path(&self) -> PathBuf {
-        self.db.with_file_name(CURSOR_FILE)
+        cursor_path_for(&self.db).expect("an ordinary audit name has a cursor")
     }
 
     fn acked_frames(&self) -> Vec<String> {
@@ -527,19 +529,29 @@ fn a_collector_that_closes_without_close_notify_does_not_move_the_cursor() {
 
 #[test]
 fn a_failure_between_the_ack_and_the_cursor_write_resends_exactly_that_batch() {
+    use std::sync::atomic::{AtomicBool, Ordering};
     let rig = Rig::new();
     seed(&rig.db, 3, "batch");
-    let (mut sink, store) = (rig.sink(), rig.store());
-    // The temporary file's name is taken by a directory: the cursor cannot be written.
-    let tmp = rig.cursor_path().with_extension("json.tmp");
-    std::fs::create_dir(&tmp).expect("block the temporary file");
+    let fails = Arc::new(AtomicBool::new(true));
+    let store = {
+        let fails = Arc::clone(&fails);
+        // The rename is refused before the cursor lands, until the test clears the failure.
+        rig.store().with_rename(Arc::new(move |from, to| {
+            if fails.load(Ordering::SeqCst) {
+                Err(std::io::Error::other("injected pre-rename failure"))
+            } else {
+                std::fs::rename(from, to)
+            }
+        }))
+    };
+    let mut sink = rig.sink();
     let failure = rig.tick(&mut sink, &store).expect_err("cursor write fails");
     assert_eq!(failure.code(), "siem_cursor_io");
     let first = external_ids(&rig.acked_frames());
     assert_eq!(first.len(), 3, "the collector did acknowledge the batch");
     assert!(!rig.cursor_path().exists(), "no cursor was persisted");
 
-    std::fs::remove_dir(&tmp).unwrap();
+    fails.store(false, Ordering::SeqCst);
     assert_eq!(rig.tick(&mut sink, &store).unwrap().delivered, 3);
     let second = external_ids(&rig.acked_frames());
     assert_eq!(
@@ -563,13 +575,23 @@ fn a_cursor_whose_directory_sync_failed_is_not_trusted_until_the_barrier_is_dura
     let calls = Arc::new(AtomicUsize::new(0));
     let store = {
         let (failing, calls) = (Arc::clone(&failing), Arc::clone(&calls));
-        rig.store().with_dir_sync(Arc::new(move |_| {
+        rig.store().with_dir_sync(Arc::new(move |file| {
             // Call 0 is the start-of-process barrier (it succeeds); then the directory refuses
-            // until the test lets it through.
+            // until the test lets it through. Every success is a REAL directory sync.
             if calls.fetch_add(1, Ordering::SeqCst) > 0 && failing.load(Ordering::SeqCst) {
                 Err(std::io::Error::other("injected directory sync failure"))
             } else {
-                Ok(())
+                #[cfg(unix)]
+                {
+                    let dir = file.parent().filter(|dir| !dir.as_os_str().is_empty());
+                    std::fs::File::open(dir.unwrap_or_else(|| std::path::Path::new(".")))?
+                        .sync_all()
+                }
+                #[cfg(not(unix))]
+                {
+                    let _ = file;
+                    Ok(())
+                }
             }
         }))
     };
@@ -640,11 +662,9 @@ fn a_cursor_whose_directory_sync_failed_is_not_trusted_until_the_barrier_is_dura
 fn a_stray_temporary_file_is_ignored_at_start_and_the_cursor_is_written_atomically() {
     let rig = Rig::new();
     seed(&rig.db, 2, "tmp");
-    std::fs::write(
-        rig.cursor_path().with_extension("json.tmp"),
-        b"{ half a cur",
-    )
-    .unwrap();
+    let cursor = rig.cursor_path();
+    std::fs::write(format!("{}.tmp", cursor.display()), b"{ half a cur").unwrap();
+    std::fs::write(format!("{}.tmp-1-2-3", cursor.display()), b"{ half a cur").unwrap();
     let (mut sink, store) = (rig.sink(), rig.store());
     assert_eq!(rig.tick(&mut sink, &store).unwrap().delivered, 2);
     assert!(
@@ -680,6 +700,56 @@ fn a_row_inserted_late_with_an_older_stamp_is_delivered() {
 }
 
 #[test]
+fn a_live_scrub_during_tls_setup_discards_the_pending_batch() {
+    use maos_siem::tls_sink::CloseStage;
+    use std::sync::atomic::AtomicBool;
+
+    let rig = Rig::new();
+    let tl = Arc::new(
+        TransparencyLogAdapter::open_with_global_legal_holds(&rig.db, &rig.db, 1).unwrap(),
+    );
+    let before = "local-proof-before-scrub";
+    let marker = "local-proof-scrubbed";
+    raw_insert(&rig.db, 1, "test.live.scrub", before.as_bytes());
+    let frame: Vec<u8> = raw(&rig.db)
+        .query_row("SELECT frame_id FROM transparency_log", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    let frame: [u8; 16] = frame.try_into().unwrap();
+    let mut sink = rig.sink().with_close_hook(Arc::new(move |_, stage| {
+        if stage == CloseStage::BeforeHandshake {
+            tl.scrub_frame_body(frame, 4, marker).unwrap();
+        }
+    }));
+    let store = rig.store();
+    let idle = IdleGuard::default();
+    let cancel = AtomicBool::new(false);
+    let journal = |_: &str, _: serde_json::Value| Ok(());
+    let failure = run_tick_live(&rig.db, &store, &mut sink, &journal, &cancel, &idle)
+        .expect_err("the completed scrub invalidates the batch already projected");
+    assert_eq!(failure.code(), "siem_source_unavailable");
+    assert!(!store.path().exists());
+    assert!(matches!(rig.fake.next_event(), Event::Unacked { bytes } if bytes.is_empty()));
+
+    run_tick_live(&rig.db, &store, &mut rig.sink(), &journal, &cancel, &idle).unwrap();
+    assert!(
+        store.path().exists(),
+        "acknowledged retry advanced the cursor"
+    );
+    let frames = rig.acked_frames();
+    // The scrub also writes a receipt. Identify the original by its stable frame ID.
+    let original = hex::encode(frame);
+    let mut copies = frames
+        .iter()
+        .zip(external_ids(&frames))
+        .filter_map(|(wire, id)| (id == original).then_some(wire));
+    assert!(copies.next().is_some_and(|wire| wire.contains(marker)));
+    assert!(copies.next().is_none());
+    assert!(frames.iter().all(|frame| !frame.contains(before)));
+}
+
+#[test]
 fn a_cursor_that_does_not_match_the_log_takes_the_reset_path() {
     let rig = Rig::new();
     seed(&rig.db, 3, "anchor");
@@ -709,6 +779,10 @@ fn a_cursor_that_does_not_match_the_log_takes_the_reset_path() {
         "{:?}",
         tick.notes
     );
+    let corrupt_prefix = format!(
+        "{}.corrupt-",
+        rig.cursor_path().file_name().unwrap().to_string_lossy()
+    );
     let aside = std::fs::read_dir(rig.db.parent().unwrap())
         .unwrap()
         .flatten()
@@ -716,7 +790,7 @@ fn a_cursor_that_does_not_match_the_log_takes_the_reset_path() {
             entry
                 .file_name()
                 .to_string_lossy()
-                .contains("siem-cursor.json.corrupt-")
+                .starts_with(&corrupt_prefix)
         })
         .count();
     assert_eq!(aside, 1, "the bad cursor is moved aside, not deleted");
@@ -967,16 +1041,208 @@ fn a_cancel_stops_an_export_stuck_in_a_held_handshake() {
     let store = rig.store();
     let snapshot = snapshot(&rig.db);
     let flag = Arc::clone(&cancel);
+    let (done, finished) = std::sync::mpsc::channel();
     let worker = std::thread::spawn(move || {
-        run_tick_cancellable(&snapshot, &store, &mut sink, &|_, _| Ok(()), &flag)
+        let outcome = run_tick_cancellable(&snapshot, &store, &mut sink, &|_, _| Ok(()), &flag);
+        let _ = done.send(outcome);
     });
     assert!(matches!(rig.fake.next_event(), Event::Held));
     cancel.store(true, std::sync::atomic::Ordering::SeqCst);
-    let failure = worker.join().unwrap().expect_err("cancelled");
+    let outcome = finished.recv_timeout(Duration::from_secs(10));
+    if outcome.is_err() {
+        rig.fake.handshake_gate.open();
+    }
+    let failure = outcome
+        .expect("the cancel did not end the held export in time")
+        .expect_err("cancelled");
+    worker.join().unwrap();
     assert_eq!(failure.code(), "siem_export_cancelled");
+    assert_eq!(
+        failure.buffered(),
+        None,
+        "a stopping worker does not scan the backlog"
+    );
     rig.fake.handshake_gate.open();
     assert!(matches!(rig.fake.next_event(), Event::Unacked { .. }));
     assert!(!rig.cursor_path().exists());
+}
+
+/// F07: a parsed, valid collector close that is accepted by the sink, but loses to a stop
+/// raised before the authoritative cursor commit, does not advance the real cursor. The
+/// result is the typed cancellation, and the next run resends exactly the same batch.
+#[test]
+fn a_parsed_peer_close_that_loses_to_cancellation_does_not_advance_the_cursor() {
+    let rig = Rig::new();
+    seed(&rig.db, 3, "f07");
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let raised = Arc::clone(&cancel);
+    let mut sink = rig.sink().with_close_hook(Arc::new(move |_, stage| {
+        if stage == CloseStage::PeerCloseAccepted {
+            raised.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }));
+    sink.set_cancel(Arc::clone(&cancel));
+    let store = rig.store();
+    let snapshot = snapshot(&rig.db);
+    let failure = run_tick_cancellable(&snapshot, &store, &mut sink, &|_, _| Ok(()), &cancel)
+        .expect_err("the stop won before the cursor commit");
+    assert_eq!(failure.code(), "siem_export_cancelled");
+    assert_eq!(failure.buffered(), None);
+    assert!(
+        !rig.cursor_path().exists(),
+        "a cancelled acknowledgement moved the cursor"
+    );
+    let first = rig.acked_frames();
+    assert_eq!(first.len(), 3, "the collector did get the batch");
+
+    // Nothing was committed, so a fresh run resends exactly that batch and then commits.
+    let mut fresh = rig.sink();
+    let tick = rig.tick(&mut fresh, &rig.store()).expect("resend");
+    assert_eq!(tick.delivered, 3);
+    assert_eq!(rig.acked_frames(), first);
+    assert!(rig.cursor_path().exists());
+}
+
+/// F07, the sink's own guard: a stop raised right after the collector's close is parsed (before
+/// the sink classifies it) must win over the close. `PeerCloseAccepted` never fires and no cursor
+/// is written. The export-level recheck would also stop the cursor, so the proof that the SINK
+/// guard holds is the unseen `PeerCloseAccepted`.
+///
+/// Named bug: deleting `self.check_cancel()?` before the `if peer_closed` accept branch in
+/// `TlsSink::send` (`crates/maos-siem/src/tls_sink.rs`, just above the close-deadline check)
+/// lets the parsed close be accepted; this test then fails on the `accepted` assertion.
+#[test]
+fn a_stop_raised_after_the_peer_close_is_parsed_never_accepts_the_close() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let rig = Rig::new();
+    seed(&rig.db, 3, "f07-parsed-cancel");
+    let cancel = Arc::new(AtomicBool::new(false));
+    let raised = Arc::clone(&cancel);
+    let parsed = Arc::new(AtomicBool::new(false));
+    let accepted = Arc::new(AtomicBool::new(false));
+    let (hook_parsed, hook_accepted) = (Arc::clone(&parsed), Arc::clone(&accepted));
+    let mut sink = rig
+        .sink()
+        .with_close_hook(Arc::new(move |_, stage| match stage {
+            CloseStage::PeerCloseParsed => {
+                hook_parsed.store(true, Ordering::SeqCst);
+                raised.store(true, Ordering::SeqCst);
+            }
+            CloseStage::PeerCloseAccepted => hook_accepted.store(true, Ordering::SeqCst),
+            _ => {}
+        }));
+    sink.set_cancel(Arc::clone(&cancel));
+    let store = rig.store();
+    let snapshot = snapshot(&rig.db);
+    let failure = run_tick_cancellable(&snapshot, &store, &mut sink, &|_, _| Ok(()), &cancel)
+        .expect_err("the stop won after the close was parsed");
+    assert_eq!(failure.code(), "siem_export_cancelled");
+    assert!(
+        parsed.load(Ordering::SeqCst),
+        "the collector's close was never parsed, so no race was exercised"
+    );
+    assert!(
+        !accepted.load(Ordering::SeqCst),
+        "a parsed close was accepted although a stop was already raised"
+    );
+    assert!(
+        !rig.cursor_path().exists(),
+        "a cancelled acknowledgement moved the cursor"
+    );
+    let first = rig.acked_frames();
+    assert_eq!(first.len(), 3, "the collector did get the batch");
+
+    let mut fresh = rig.sink();
+    let tick = rig.tick(&mut fresh, &rig.store()).expect("resend");
+    assert_eq!(tick.delivered, 3);
+    assert_eq!(rig.acked_frames(), first);
+    assert!(rig.cursor_path().exists());
+}
+
+/// F07 deadline race: the collector's close_notify is PARSED, and only then does the
+/// close-notify deadline expire, before the sink classifies the close. The delivery must fail
+/// typed, the durable cursor must never be written for a batch whose close missed its deadline,
+/// and nothing leaves the backlog: a fresh run resends every frame.
+///
+/// Deterministic by construction: the close phase reads an injected clock (no sleeping, no
+/// elapsed-time assertion). The clock returns a fixed base until the `PeerCloseParsed` hook
+/// fires (right after the parse, before cancellation/deadline classification) and one hour
+/// later afterwards, so expiry lands exactly between the parse and the classification. Bounded:
+/// the tick runs on a worker awaited with a timeout, so a stuck sink fails instead of hanging.
+///
+/// Named bug: "the cursor advances although the deadline expired mid-send". In
+/// `TlsSink::send` (`crates/maos-siem/src/tls_sink.rs`), removing the
+/// `if close <= self.close_now()` check, or moving it after the `if peer_closed` branch, makes
+/// the loop return `Ok` after the parsed close (`PeerCloseAccepted` fires), the tick commits the
+/// cursor, and this test fails on the code, the accept flag and the cursor-absence assertions.
+#[test]
+fn a_close_deadline_that_expires_mid_send_does_not_advance_the_cursor() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let rig = Rig::new();
+    seed(&rig.db, 3, "f07-deadline");
+    let base = std::time::Instant::now();
+    let parsed = Arc::new(AtomicBool::new(false));
+    let accepted = Arc::new(AtomicBool::new(false));
+    let (clock_parsed, hook_parsed, hook_accepted) = (
+        Arc::clone(&parsed),
+        Arc::clone(&parsed),
+        Arc::clone(&accepted),
+    );
+    let mut sink = rig
+        .sink()
+        .with_close_clock(Arc::new(move || {
+            if clock_parsed.load(Ordering::SeqCst) {
+                base + Duration::from_secs(3600)
+            } else {
+                base
+            }
+        }))
+        .with_close_hook(Arc::new(move |_, stage| match stage {
+            CloseStage::PeerCloseParsed => hook_parsed.store(true, Ordering::SeqCst),
+            CloseStage::PeerCloseAccepted => hook_accepted.store(true, Ordering::SeqCst),
+            _ => {}
+        }));
+    let store = rig.store();
+    let snapshot = snapshot(&rig.db);
+    let (done, finished) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let outcome = run_tick(&snapshot, &store, &mut sink, &|_, _| Ok(()));
+        let _ = done.send(outcome);
+    });
+    let outcome = finished.recv_timeout(Duration::from_secs(20));
+    let failure = outcome
+        .expect("the expired deadline did not end the delivery in time")
+        .expect_err("the deadline expired after the close was parsed");
+    worker.join().unwrap();
+    assert_eq!(failure.code(), "siem_sink_no_close_notify");
+    assert_eq!(
+        failure.buffered(),
+        Some(3),
+        "the backlog after a missed close deadline must be exactly the three unacknowledged rows"
+    );
+    assert!(
+        parsed.load(Ordering::SeqCst),
+        "the collector's close was never parsed, so no race was exercised"
+    );
+    assert!(
+        !accepted.load(Ordering::SeqCst),
+        "a close that lost to the deadline was still accepted as the acknowledgement"
+    );
+    assert!(
+        !rig.cursor_path().exists(),
+        "the cursor advanced for a batch whose close missed its deadline"
+    );
+    let first = rig.acked_frames();
+    assert_eq!(first.len(), 3, "the collector did get the batch");
+
+    // Nothing was dropped from the backlog: a fresh run resends the same frames, then commits.
+    let mut fresh = rig.sink();
+    let tick = rig.tick(&mut fresh, &rig.store()).expect("resend");
+    assert_eq!(tick.delivered, 3);
+    assert_eq!(rig.acked_frames(), first);
+    assert!(rig.cursor_path().exists());
 }
 
 /// Negative control for the CA-only witness: a client whose root store is WIDENED with the
@@ -1366,19 +1632,31 @@ const TLS12_ALERT_LEN: usize = 31;
 /// CPU load, so a single `peek` proves nothing; this polls until the bytes are there.
 fn alert_is_queued(tcp: &std::net::TcpStream, len: usize) -> bool {
     let mut buffer = [0_u8; 256];
-    for _ in 0..1_000_000 {
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let original = tcp.read_timeout().expect("read timeout of test connection");
+    let queued = loop {
+        let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) else {
+            break false;
+        };
+        if remaining.is_zero() {
+            break false;
+        }
+        tcp.set_read_timeout(Some(remaining.min(Duration::from_millis(25))))
+            .expect("cap the test peek");
         match tcp.peek(&mut buffer) {
-            Ok(0) => return false,
-            Ok(n) if n >= len => return true,
+            Ok(0) => break false,
+            Ok(n) if n >= len => break true,
             Ok(_) => std::thread::yield_now(),
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                 std::thread::yield_now();
             }
             Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {}
-            Err(_) => return false,
+            Err(_) => break false,
         }
-    }
-    false
+    };
+    tcp.set_read_timeout(original)
+        .expect("restore the transport timeout");
+    queued
 }
 
 /// R3-7: the collector's alert is on the wire BEFORE our pre-close look (the fake proves it
@@ -1520,6 +1798,11 @@ fn the_singleton_ceiling_is_inclusive_and_an_oversize_frame_stops_the_cursor() {
     let (mut sink, store) = (rig.sink(), rig.store());
     let failure = rig.tick(&mut sink, &store).expect_err("oversize frame");
     assert_eq!(failure.code(), "siem_frame_too_large");
+    assert_eq!(
+        failure.buffered(),
+        Some(2),
+        "the refused row and the one behind it remain after the cursor"
+    );
     assert_eq!((failure.tick.delivered, failure.tick.batches), (3, 2));
     assert_eq!(rig.acked_frames().len(), 2, "the two small rows go first");
     let singleton = rig.acked_frames();
@@ -1530,6 +1813,11 @@ fn the_singleton_ceiling_is_inclusive_and_an_oversize_frame_stops_the_cursor() {
         .tick(&mut sink, &store)
         .expect_err("frame still blocked");
     assert_eq!(failure.code(), "siem_frame_too_large");
+    assert_eq!(
+        failure.buffered(),
+        Some(2),
+        "the refused cursor did not advance"
+    );
     assert_eq!((failure.tick.delivered, failure.tick.batches), (0, 0));
     assert_eq!(std::fs::read(store.path()).unwrap(), cursor);
     assert!(
@@ -1809,21 +2097,12 @@ fn an_expired_write_deadline_alone_is_not_reported_as_a_blocked_write() {
     );
 }
 
-/// Y4, positive control: the same expired deadline against a socket whose send buffer is
-/// really full IS reported, because the transport itself answered `WouldBlock`.
+/// Y4: even against a socket whose send buffer is already full, a deadline that is over before
+/// the write is a timeout with NO write started and nothing reported as backpressure.
 #[test]
-fn an_expired_write_deadline_over_a_full_socket_is_reported_as_a_blocked_write() {
+fn an_expired_write_deadline_over_a_full_socket_starts_no_write_and_reports_no_block() {
     let (mut tcp, _server) = silent_peer();
-    tcp.set_nonblocking(true).unwrap();
-    let chunk = [0_u8; 65_536];
-    loop {
-        match Write::write(&mut tcp, &chunk) {
-            Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
-            Err(error) => panic!("filling the send buffer: {error}"),
-        }
-    }
-    tcp.set_nonblocking(false).unwrap();
+    fill_send_buffer(&mut tcp);
     let (_rig, mut tls) = fresh_client_connection();
     let blocked = std::sync::atomic::AtomicBool::new(false);
     let failure = maos_siem::tls_sink::flush(&mut tls, &mut tcp, Instant::now(), &|_| {
@@ -1832,9 +2111,22 @@ fn an_expired_write_deadline_over_a_full_socket_is_reported_as_a_blocked_write()
     .expect_err("the deadline is over");
     assert_eq!(failure.code, "siem_sink_timeout");
     assert!(
-        blocked.load(Ordering::SeqCst),
-        "the socket answered WouldBlock: that is backpressure"
+        !blocked.load(Ordering::SeqCst),
+        "no write started after the deadline: nothing is backpressure"
     );
+}
+
+fn fill_send_buffer(tcp: &mut std::net::TcpStream) {
+    tcp.set_nonblocking(true).unwrap();
+    let chunk = [0_u8; 65_536];
+    loop {
+        match Write::write(tcp, &chunk) {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+            Err(error) => panic!("filling the send buffer: {error}"),
+        }
+    }
+    tcp.set_nonblocking(false).unwrap();
 }
 
 /// Y7: the fixture's teardown ABORTS a held acknowledgement; it never releases it as one. (A

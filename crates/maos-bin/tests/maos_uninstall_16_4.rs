@@ -1100,14 +1100,32 @@ fn override_audit_db_under_maos_home_is_enumerated_and_removed() {
         b"stub",
     )
     .expect("write air-gap stub");
-    std::fs::write(
-        audit
-            .parent()
-            .unwrap()
-            .join("custom-name.siem-snapshot-42.sqlite"),
-        b"leak",
-    )
-    .expect("write leaked SIEM snapshot");
+    let snapshot = maos_audit::siem_cursor::snapshot_path_for(&audit, 42, 1)
+        .expect("a database name owns a snapshot name");
+    let snapshot_name = snapshot
+        .file_name()
+        .expect("snapshot file name")
+        .to_string_lossy()
+        .into_owned();
+    std::fs::write(&snapshot, b"leak").expect("write leaked SIEM snapshot");
+    // Same stem, different extension: a different database, so the snapshot is not owned.
+    let other_db_snapshot =
+        maos_audit::siem_cursor::snapshot_path_for(&audit.with_extension("sqlite3"), 42, 2)
+            .expect("other database owns a snapshot name");
+    std::fs::write(&other_db_snapshot, b"other").expect("write other database snapshot");
+    // Released v1.0.0 wrote `<stem>.siem-snapshot-<pid>-<seq>.sqlite`; a leaked one must still be
+    // purged (fails if purge owns only the digest-prefixed shape).
+    let legacy_snapshot = audit
+        .parent()
+        .unwrap()
+        .join("custom-name.siem-snapshot-42-1.sqlite");
+    std::fs::write(&legacy_snapshot, b"leak").expect("write v1.0.0 leaked snapshot");
+    // Negative control: same stem, only one numeric group; no build ever wrote it.
+    let look_alike = audit
+        .parent()
+        .unwrap()
+        .join("custom-name.siem-snapshot-42.sqlite");
+    std::fs::write(&look_alike, b"look-alike").expect("write look-alike");
 
     let dry_run = maos_command(root)
         .env("MAOS_MEMORY_ROOT", &memory)
@@ -1118,17 +1136,22 @@ fn override_audit_db_under_maos_home_is_enumerated_and_removed() {
     assert!(dry_run.status.success());
     let dry_stdout = String::from_utf8_lossy(&dry_run.stdout);
     for disclosure in [
-        "maos purge: would remove: Transparency Log override (custom-name.db)",
-        "audit team binding (custom-name.db.team)",
-        "audit export residue (export-seq.json)",
-        "audit export residue (transparency.airgap-stub.log)",
-        "leaked audit SIEM snapshot (custom-name.siem-snapshot-42.sqlite)",
+        "maos purge: would remove: Transparency Log override (custom-name.db)".to_owned(),
+        "audit team binding (custom-name.db.team)".to_owned(),
+        "audit export residue (export-seq.json)".to_owned(),
+        "audit export residue (transparency.airgap-stub.log)".to_owned(),
+        format!("leaked audit SIEM snapshot ({snapshot_name})"),
+        "leaked audit SIEM snapshot (custom-name.siem-snapshot-42-1.sqlite)".to_owned(),
     ] {
         assert!(
-            dry_stdout.contains(disclosure),
+            dry_stdout.contains(&disclosure),
             "dry run must enumerate the shadowed override and its sidecars: {dry_stdout}"
         );
     }
+    assert!(
+        !dry_stdout.contains("custom-name.siem-snapshot-42.sqlite"),
+        "a look-alike without `<pid>-<seq>` is not owned: {dry_stdout}"
+    );
 
     let receipt = root.join("override-enumeration-receipt.json");
     let purge = maos_command(root)
@@ -1151,10 +1174,8 @@ fn override_audit_db_under_maos_home_is_enumerated_and_removed() {
         audit.with_extension("db.team"),
         audit.parent().unwrap().join("export-seq.json"),
         audit.parent().unwrap().join("transparency.airgap-stub.log"),
-        audit
-            .parent()
-            .unwrap()
-            .join("custom-name.siem-snapshot-42.sqlite"),
+        snapshot.clone(),
+        legacy_snapshot.clone(),
     ] {
         assert!(
             sidecar.symlink_metadata().is_err(),
@@ -1169,9 +1190,19 @@ fn override_audit_db_under_maos_home_is_enumerated_and_removed() {
         "an override containing a `maos` component must not widen deletion"
     );
     let purge_stdout = String::from_utf8_lossy(&purge.stdout);
+    let removed_snapshot_line =
+        format!("maos purge: removed: leaked audit SIEM snapshot ({snapshot_name})");
+    let removed_legacy_line =
+        "maos purge: removed: leaked audit SIEM snapshot (custom-name.siem-snapshot-42-1.sqlite)";
+    assert_eq!(
+        std::fs::read(&look_alike).expect("look-alike survives purge"),
+        b"look-alike",
+        "a name that is not `<stem>.siem-snapshot-<pid>-<seq>.sqlite` must be left alone"
+    );
     for line in [
         "maos purge: removed: Transparency Log override (custom-name.db)",
-        "maos purge: removed: leaked audit SIEM snapshot (custom-name.siem-snapshot-42.sqlite)",
+        removed_snapshot_line.as_str(),
+        removed_legacy_line,
     ] {
         assert!(
             purge_stdout.contains(line),
@@ -1198,12 +1229,7 @@ fn override_audit_db_under_maos_home_is_enumerated_and_removed() {
             .join("transparency.airgap-stub.log")
             .display()
             .to_string(),
-        audit
-            .parent()
-            .unwrap()
-            .join("custom-name.siem-snapshot-42.sqlite")
-            .display()
-            .to_string(),
+        snapshot.display().to_string(),
     ] {
         assert!(
             roots
@@ -1212,6 +1238,127 @@ fn override_audit_db_under_maos_home_is_enumerated_and_removed() {
             "receipt must carry {removed} as removed: {roots:#?}"
         );
     }
+}
+
+/// A relocated database's generated SIEM cursor family (exact names only) is removed; a
+/// neighbouring database's cursor, the canonical fixed name, earlier ambiguous names, near-miss
+/// suffixes and operator files survive.
+#[test]
+fn relocated_audit_db_purge_removes_only_its_own_generated_cursor_family() {
+    let temp = tempfile::tempdir().expect("create cursor-family fixture");
+    let root = temp.path();
+    initialize_and_boot(root);
+
+    let memory = root.join("operator-owned/maos/runtime-memory");
+    std::fs::create_dir_all(&memory).expect("create explicit memory override");
+    let dir = root.join("custom-audit");
+    std::fs::create_dir_all(&dir).expect("create custom audit parent");
+    let audit = dir.join("other.db");
+    let connection = rusqlite::Connection::open(&audit).expect("open custom audit database");
+    connection
+        .execute_batch("CREATE TABLE retained(marker TEXT NOT NULL);")
+        .expect("seed custom audit database");
+    drop(connection);
+
+    let cursor_name = |database: &str| -> String {
+        maos_audit::siem_cursor::cursor_path_for(&dir.join(database))
+            .expect("an ordinary audit name has a cursor")
+            .file_name()
+            .expect("cursor file name")
+            .to_string_lossy()
+            .into_owned()
+    };
+    let own = cursor_name("other.db");
+    let neighbour = cursor_name("another.db");
+    assert_ne!(own, neighbour);
+    let snapshot_name = |database: &str, pid: u32, sequence: u64| -> String {
+        maos_audit::siem_cursor::snapshot_path_for(&dir.join(database), pid, sequence)
+            .expect("an ordinary audit name has a snapshot name")
+            .file_name()
+            .expect("snapshot file name")
+            .to_string_lossy()
+            .into_owned()
+    };
+    let own_snapshot = snapshot_name("other.db", 42, 1);
+    // Same stem, different extension: a different database's snapshot is not owned.
+    let other_extension_snapshot = snapshot_name("other.sqlite3", 42, 1);
+    assert_ne!(own_snapshot, other_extension_snapshot);
+    assert!(own_snapshot.contains(".siem-snapshot-"));
+    let generated = [
+        own.clone(),
+        format!("{own}.tmp"),
+        format!("{own}.tmp-12-345-6"),
+        format!("{own}.corrupt-99"),
+        own_snapshot.clone(),
+        // The released v1.0.0 file sink wrote `<stem>.siem-snapshot-<pid>-<seq>.sqlite`.
+        "other.siem-snapshot-42-1.sqlite".to_owned(),
+    ];
+    let survivors = [
+        // The fixed name is the canonical database's cursor, not this database's.
+        "siem-cursor.json".to_owned(),
+        // Earlier builds' ambiguous per-name cursors are not adopted, so never purged.
+        "other.db.siem-cursor.json".to_owned(),
+        "other.dbx.siem-cursor.json".to_owned(),
+        neighbour.clone(),
+        format!("{neighbour}.tmp"),
+        format!("{own}.keep"),
+        format!("{own}.tmp-12-345"),
+        format!("{own}.corrupt-"),
+        other_extension_snapshot,
+        // The ownerless stem shape without `<pid>-<seq>` is not the released shape.
+        "other.siem-snapshot-42.sqlite".to_owned(),
+        "other.siem-snapshot-42-1-2.sqlite".to_owned(),
+        "other.siem-snapshot-notes.sqlite".to_owned(),
+        "other-notes.siem-snapshot-1.sqlite.txt".to_owned(),
+        // Near-miss suffixes of the owned snapshot name.
+        format!("{own_snapshot}.txt"),
+        own_snapshot.replace("-1.sqlite", "-1-2.sqlite"),
+        own_snapshot.replace("-42-1", "-42-x"),
+    ];
+    for name in generated.iter().chain(survivors.iter()) {
+        std::fs::write(dir.join(name), b"bytes").expect("write fixture file");
+    }
+    // A benign unrelated SQLite database carrying a cursor-family name is not a cursor.
+    let sqlite_named = format!("{own}.corrupt-100");
+    let unrelated =
+        rusqlite::Connection::open(dir.join(&sqlite_named)).expect("open unrelated sqlite fixture");
+    unrelated
+        .execute_batch("CREATE TABLE unrelated(value TEXT NOT NULL);")
+        .expect("seed unrelated sqlite fixture");
+    drop(unrelated);
+    let sqlite_bytes = std::fs::read(dir.join(&sqlite_named)).expect("read sqlite fixture");
+    assert!(sqlite_bytes.starts_with(b"SQLite format 3\0"));
+
+    let purge = maos_command(root)
+        .env("MAOS_MEMORY_ROOT", &memory)
+        .env("MAOS_AUDIT_DB", &audit)
+        .args(["purge", "--yes", "--receipt"])
+        .arg(root.join("cursor-family-receipt.json"))
+        .output()
+        .expect("run cursor-family purge");
+    assert!(
+        purge_completed(&purge),
+        "purge failed: {}",
+        String::from_utf8_lossy(&purge.stderr)
+    );
+    for name in generated {
+        assert!(
+            dir.join(&name).symlink_metadata().is_err(),
+            "generated file must be removed: {name}"
+        );
+    }
+    for name in survivors {
+        assert_eq!(
+            std::fs::read(dir.join(&name)).expect("survivor readable"),
+            b"bytes",
+            "unrelated file must survive: {name}"
+        );
+    }
+    assert_eq!(
+        std::fs::read(dir.join(&sqlite_named)).expect("sqlite survivor readable"),
+        sqlite_bytes,
+        "unrelated SQLite database with a cursor-family name must survive"
+    );
 }
 
 #[test]

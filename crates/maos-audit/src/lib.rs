@@ -26,6 +26,7 @@ pub mod insertion;
 pub mod release_verify;
 pub mod sealed_export;
 pub mod segment;
+pub mod siem_cursor;
 
 use std::io::Write;
 use std::path::Path;

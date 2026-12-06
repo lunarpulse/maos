@@ -3883,6 +3883,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             std::process::exit(78);
         })
     };
+    // F06 — the selected primary store's verdict on the SIEM client key. `Some(reason)` means
+    // the keyring was selected but cannot authoritatively say the key is absent (keyring
+    // unavailable, no home, or the SiemClientKey probe errored); an env fallback's `None`
+    // (or a fallback store's `Ok(None)` after a primary error) is then NOT proof of absence.
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut siem_key_absence_unproven: Option<&'static str> = None;
     let secret_store: Arc<dyn maos_domain::ports::SecretStore> = match secret_backend {
         maos_secrets::Backend::Env => Arc::clone(&env_secrets),
         maos_secrets::Backend::EncryptedFile => {
@@ -3938,10 +3944,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 }
                             }
                             Ok(Some(_)) => {}
-                            Err(error) => record_secret_fallback(
-                                key,
-                                &format!("keyring probe failed: {error}"),
-                            ),
+                            Err(error) => {
+                                if matches!(key, maos_domain::ports::SecretKey::SiemClientKey) {
+                                    siem_key_absence_unproven =
+                                        Some("the OS keyring probe for the key failed");
+                                }
+                                record_secret_fallback(
+                                    key,
+                                    &format!("keyring probe failed: {error}"),
+                                );
+                            }
                         }
                     }
                     Arc::new(maos_secrets::FallbackSecretStore::new(
@@ -3950,6 +3962,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         Arc::clone(&record_secret_fallback),
                     ))
                 } else {
+                    siem_key_absence_unproven = Some("the OS keyring is unavailable");
                     for key in maos_domain::ports::SecretKey::ALL {
                         if matches!(
                             maos_domain::ports::SecretStore::get(env_secrets.as_ref(), key),
@@ -3962,6 +3975,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             None => {
+                siem_key_absence_unproven =
+                    Some("the OS keyring is unavailable (MAOS_HOME and HOME unset)");
                 for key in maos_domain::ports::SecretKey::ALL {
                     if matches!(
                         maos_domain::ports::SecretStore::get(env_secrets.as_ref(), key),
@@ -4017,11 +4032,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    // Story 23-4 (D-23-4-11 A) — settle the optional mTLS client key of the SIEM sink now
-    // that a secret store exists. Read through the configured store, whatever the backend.
-    // With a client certificate configured a
-    // missing, unparsable or foreign key is a boot refusal; until this runs the network
-    // sink sends nothing. The key is never printed.
+    // Story 23-4 (D-23-4-11 A) — settle the optional mTLS client key of the network SIEM sink
+    // now that a secret store exists. Read through the configured store, whatever the
+    // backend, for EVERY network sink: with a client certificate a missing, unparsable or
+    // foreign key is a boot refusal; without one a stored key is an orphan and is refused
+    // (`siem_client_incomplete`) rather than silently running server-only TLS. Until this
+    // runs the network sink sends nothing. The key is never printed.
     if let Some(siem) = configured_siem
         .as_ref()
         .filter(|siem| siem.needs_client_key())
@@ -4036,14 +4052,39 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 eprintln!(
                     "maos: the SIEM client key could not be read from the credential store ({error})"
                 );
+                if !siem.has_client_certificate() {
+                    // Without a certificate an unreadable store cannot prove the pair is
+                    // absent: refuse instead of assuming server-only TLS.
+                    eprintln!(
+                        "maos: siem_client_incomplete: the credential store must be readable to \
+                         confirm no orphan SIEM client key exists"
+                    );
+                    std::process::exit(78);
+                }
                 None
             }
         };
+        if let Some(reason) =
+            siem_key_absence_unproven.filter(|_| key.is_none() && !siem.has_client_certificate())
+        {
+            // The configured keyring cannot authoritatively confirm absence; an env
+            // fallback returning nothing is not proof, so a certificate-less network sink
+            // is refused rather than started server-only.
+            eprintln!(
+                "maos: siem_client_incomplete: {reason}, so the absence of an orphan SIEM \
+                 client key cannot be confirmed"
+            );
+            std::process::exit(78);
+        }
         if let Err(refusal) = siem.provision_client_key(key.as_deref()) {
             eprintln!("maos: {refusal}");
             std::process::exit(78);
         }
-        eprintln!("maos: SIEM client key read; the syslog-over-TLS sink presents its certificate");
+        if siem.has_client_certificate() {
+            eprintln!(
+                "maos: SIEM client key read; the syslog-over-TLS sink presents its certificate"
+            );
+        }
     }
 
     let mut providers_map: std::collections::BTreeMap<String, Arc<dyn maos_providers::Provider>> =

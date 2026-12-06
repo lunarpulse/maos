@@ -343,11 +343,13 @@ mod online {
 
     // ── the runtime over a real adapter: rotation, expiry, the snapshot path ─────
 
+    use maos_audit::siem_cursor::cursor_path_for;
     use maos_cli::audit_rotation::DaemonSealer;
     use maos_domain::invariants::i3::FrameOrigin;
     use maos_iac::adapter::transparency_log::{
         FrameKind, FrameRowWrite, RotationOutcome, TransparencyLogAdapter,
     };
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     const SEED: [u8; 32] = [0x23; 32];
     const NONCE: u64 = 0x23_04;
@@ -359,6 +361,8 @@ mod online {
         tl: Arc<TransparencyLogAdapter>,
         fake: FakeSiem,
         runtime: Arc<EnterpriseRuntime>,
+        /// While set, the production cursor store's rename fails before the cursor lands.
+        rename_fails: Arc<AtomicBool>,
     }
 
     impl Host {
@@ -394,6 +398,7 @@ mod online {
             .expect("select the sink")
             .expect("a network sink");
             let _ = listening;
+            let rename_fails = Arc::new(AtomicBool::new(false));
             let runtime = EnterpriseRuntime::from_ports(
                 EnterpriseConfig::empty().with_siem_available(),
                 None,
@@ -404,7 +409,17 @@ mod online {
                 None,
                 NONCE,
             )
-            .with_configured_siem(&siem);
+            .with_configured_siem(&siem)
+            .with_cursor_rename({
+                let fails = Arc::clone(&rename_fails);
+                Arc::new(move |from, to| {
+                    if fails.load(Ordering::SeqCst) {
+                        Err(std::io::Error::other("injected pre-rename failure"))
+                    } else {
+                        std::fs::rename(from, to)
+                    }
+                })
+            });
             let runtime = Arc::new(runtime);
             Self {
                 _dir: dir,
@@ -412,6 +427,7 @@ mod online {
                 tl,
                 fake,
                 runtime,
+                rename_fails,
             }
         }
 
@@ -420,7 +436,7 @@ mod online {
         }
 
         fn cursor(&self) -> PathBuf {
-            self.db.with_file_name("siem-cursor.json")
+            cursor_path_for(&self.db).expect("an ordinary audit name has a cursor")
         }
 
         fn put(&self, n: u32) {
@@ -642,8 +658,7 @@ mod online {
             vec![1]
         );
 
-        let blocked = host.cursor().with_file_name("siem-cursor.json.tmp");
-        std::fs::create_dir(&blocked).unwrap();
+        host.rename_fails.store(true, Ordering::SeqCst);
         let failure = host.export().expect_err("the cursor temp file is blocked");
         assert!(matches!(
             failure,
@@ -668,7 +683,7 @@ mod online {
             )
             .unwrap();
         drop(sealed);
-        std::fs::remove_dir(blocked).unwrap();
+        host.rename_fails.store(false, Ordering::SeqCst);
 
         let ids = host.export().expect("retry with the same pre-gap cursor");
         assert_eq!(
@@ -1029,7 +1044,7 @@ mod online {
             "PRIVATE KEY".to_owned(),
         ];
         let wal = db.with_file_name("transparency.sqlite-wal");
-        let mut files = vec![db.clone(), wal, db.with_file_name("siem-cursor.json")];
+        let mut files = vec![db.clone(), wal, cursor_path_for(&db).unwrap()];
         files.extend(
             std::fs::read_dir(db.parent().unwrap().join("segments"))
                 .into_iter()
@@ -1238,14 +1253,13 @@ mod online {
             .collect()
     }
 
-    /// A blocked cursor temp file fails every tick AFTER the gap row is written. However many
-    /// ticks fail, the log holds exactly one `siem.gap` row (the writer dedupes by the
-    /// deterministic payload), and no snapshot is left behind by a failed tick.
+    /// A cursor whose rename fails before it lands fails every tick AFTER the gap row is
+    /// written. However many ticks fail, the log holds exactly one `siem.gap` row (the writer
+    /// dedupes by the deterministic payload), and no snapshot is left behind by a failed tick.
     #[test]
     fn a_blocked_cursor_write_adds_one_gap_row_however_many_ticks_fail() {
         let host = host_with_expired_segment(Options::default());
-        let tmp = host.cursor().with_extension("json.tmp");
-        std::fs::create_dir(&tmp).expect("block the cursor temp file");
+        host.rename_fails.store(true, Ordering::SeqCst);
         for _ in 0..4 {
             match host.runtime.forward_audit_to_siem() {
                 Err(EnterpriseFailure::SiemSinkDown { reason, .. }) => {
@@ -1260,9 +1274,23 @@ mod online {
             1,
             "one row after four failing ticks"
         );
-        std::fs::remove_dir(&tmp).unwrap();
+        let keys = || {
+            rusqlite::Connection::open(&host.db)
+                .unwrap()
+                .query_row("SELECT count(*) FROM siem_gap_keys", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .unwrap()
+        };
+        assert_eq!(keys(), 1, "the unsaved transition remains retryable");
+        host.rename_fails.store(false, Ordering::SeqCst);
         assert!(host.export().is_ok());
         assert_eq!(host.rows_with_intent("siem.gap").len(), 1);
+        assert_eq!(
+            keys(),
+            0,
+            "the real exporter retired the durably covered key"
+        );
     }
 
     /// A gap journaled earlier in a tick that then fails on the sink is still reported: the
@@ -1293,13 +1321,22 @@ mod online {
         let host = Arc::new(Host::with(Options::default(), true));
         host.put(1);
         host.fake.set_mode(Mode::HoldHandshake);
+        let (done, finished) = std::sync::mpsc::channel();
         let exporter = {
             let runtime = Arc::clone(&host.runtime);
-            std::thread::spawn(move || runtime.forward_audit_to_siem())
+            std::thread::spawn(move || {
+                let _ = done.send(runtime.forward_audit_to_siem());
+            })
         };
         assert!(matches!(host.fake.next_event(), Event::Held));
         host.runtime.cancel_siem_export();
-        match exporter.join().unwrap() {
+        let outcome = finished.recv_timeout(std::time::Duration::from_secs(10));
+        if outcome.is_err() {
+            host.fake.handshake_gate.open();
+        }
+        let outcome = outcome.expect("the cancel did not end the held export in time");
+        exporter.join().unwrap();
+        match outcome {
             Err(EnterpriseFailure::SiemSinkDown { reason, .. }) => {
                 assert_eq!(reason, "siem_export_cancelled")
             }
@@ -1335,6 +1372,38 @@ fn audit_key_file(root: &Path, name: &str) -> String {
     path.to_string_lossy().into_owned()
 }
 
+/// Upper bound for one scrubbed `maos` boot (healthy boots finish in a few seconds).
+const BOOT_BUDGET: std::time::Duration = std::time::Duration::from_secs(120);
+/// How long the output pipes may stay open after the child is gone.
+const PIPE_SETTLE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Collect one child pipe on its own thread so a full pipe never blocks the child and the
+/// captured bytes stay readable when the deadline expires.
+fn drain_pipe(
+    mut pipe: impl std::io::Read + Send + 'static,
+) -> (
+    Arc<std::sync::Mutex<Vec<u8>>>,
+    std::sync::mpsc::Receiver<()>,
+) {
+    let sink: Arc<std::sync::Mutex<Vec<u8>>> = Arc::default();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let writer = Arc::clone(&sink);
+    std::thread::spawn(move || {
+        let mut chunk = [0_u8; 4096];
+        while let Ok(n) = pipe.read(&mut chunk) {
+            if n == 0 {
+                break;
+            }
+            writer
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .extend_from_slice(&chunk[..n]);
+        }
+        let _ = done_tx.send(());
+    });
+    (sink, done_rx)
+}
+
 fn boot(root: &Path, name: &str, vars: &[(&str, &str)]) -> Output {
     use std::io::Write;
 
@@ -1360,13 +1429,55 @@ fn boot(root: &Path, name: &str, vars: &[(&str, &str)]) -> Output {
         command.env(key, value);
     }
     let mut child = command.spawn().expect("start maos");
-    child
-        .stdin
-        .as_mut()
-        .expect("stdin")
-        .write_all(b"/quit\n")
-        .ok();
-    child.wait_with_output().expect("wait for maos")
+    let (out, out_done) = drain_pipe(child.stdout.take().expect("piped stdout"));
+    let (err, err_done) = drain_pipe(child.stderr.take().expect("piped stderr"));
+    // Close stdin after the quit request so the child sees EOF.
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(b"/quit\n").ok();
+    }
+    let captured = |sink: &Arc<std::sync::Mutex<Vec<u8>>>| {
+        sink.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    };
+    let text = |sink: &Arc<std::sync::Mutex<Vec<u8>>>| {
+        String::from_utf8_lossy(&captured(sink)).into_owned()
+    };
+
+    let deadline = std::time::Instant::now() + BOOT_BUDGET;
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("poll maos") {
+            break status;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            // Let the readers reach EOF so the diagnostics are complete.
+            let _ = out_done.recv_timeout(PIPE_SETTLE);
+            let _ = err_done.recv_timeout(PIPE_SETTLE);
+            panic!(
+                "maos boot `{name}` did not exit within {BOOT_BUDGET:?}; it was killed and reaped.\n\
+                 stderr:\n{}\nstdout:\n{}",
+                text(&err),
+                text(&out)
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    for (pipe, done) in [("stdout", &out_done), ("stderr", &err_done)] {
+        assert!(
+            done.recv_timeout(PIPE_SETTLE).is_ok(),
+            "maos boot `{name}` exited ({status:?}) but its {pipe} pipe stayed open \
+             (a descendant inherited it).\nstderr:\n{}\nstdout:\n{}",
+            text(&err),
+            text(&out)
+        );
+    }
+    Output {
+        status,
+        stdout: captured(&out),
+        stderr: captured(&err),
+    }
 }
 
 fn stderr(output: &Output) -> String {
@@ -1581,6 +1692,48 @@ fn boot_reads_the_client_key_from_the_encrypted_file_store() {
     assert!(!text.contains("PRIVATE KEY"), "{text}");
 }
 
+/// An orphaned client key (no certificate configured) in the selected store is refused on
+/// every backend, not silently dropped to server-only TLS. The key is never printed.
+#[cfg(feature = "online-adapters")]
+#[test]
+fn boot_refuses_an_orphan_client_key_in_the_encrypted_file_store() {
+    use maos_domain::ports::SecretStore as _;
+
+    let temp = tempfile::tempdir().expect("fixture");
+    let root = temp.path();
+    let ca = Ca::new("siem-boot-ca");
+    let client = ca.client("maos-host");
+    let ca_file = write(root, "ca.pem", &ca.pem);
+    let maos_home = root.join("maos-home-orphan");
+    std::fs::create_dir_all(&maos_home).unwrap();
+    let kms = maos_secrets::LocalMasterKeyKms::from_master_key(&[0x42_u8; 32]).expect("kms");
+    maos_secrets::EncryptedFileSecretStore::new(
+        maos_home.join("secrets"),
+        Arc::new(kms),
+        Arc::new(maos_kernel_core::security::RingCryptoProvider),
+    )
+    .put(SecretKey::SiemClientKey, &client.key_pem)
+    .expect("seal the client key");
+
+    let master = "42".repeat(32);
+    let audit_key = audit_key_file(root, "orphan");
+    let output = boot(
+        root,
+        "orphan",
+        &[
+            ("MAOS_AUDIT_KEY", &audit_key),
+            ("MAOS_SECRETS_BACKEND", "encrypted-file"),
+            ("MAOS_KMS_MASTER_KEY", &master),
+            ("MAOS_SIEM_ENDPOINT", "127.0.0.1:1"),
+            ("MAOS_SIEM_ALLOW_PRIVATE", "1"),
+            ("MAOS_SIEM_CA_FILE", &ca_file),
+        ],
+    );
+    let text = assert_refused(&output, "siem_client_incomplete");
+    assert!(!text.contains("PRIVATE KEY"), "{text}");
+    assert!(!text.contains("SIEM client key read"), "{text}");
+}
+
 /// Scope cut (operator ruling 2026-11-26 (2)): `MAOS_SIEM_FILE` is the pre-23-4 simple append.
 /// The bytes are EXACTLY what `forward_to_file_with_port` writes for the same rows (no CEF
 /// `externalId`), the watermark is process-local (a second tick appends nothing, a restarted
@@ -1670,7 +1823,9 @@ fn the_file_sink_appends_the_pre_story_bytes_with_a_process_local_watermark() {
         assert!(text.contains(&format!("wal.only.{n}")), "row {n} missing");
     }
     assert!(
-        !dir.path().join("siem-cursor.json").exists(),
+        !maos_audit::siem_cursor::cursor_path_for(&db)
+            .expect("an ordinary audit name has a cursor")
+            .exists(),
         "the file sink keeps no durable cursor"
     );
 
@@ -1684,4 +1839,457 @@ fn the_file_sink_appends_the_pre_story_bytes_with_a_process_local_watermark() {
     let doubled = [first.clone(), first].concat();
     assert_eq!(std::fs::read(&sink).unwrap(), doubled);
     drop(tl);
+}
+
+/// The legacy snapshot decision follows SQLite's real sidecar name (`<db file name>-wal`),
+/// whatever the database extension: a live `audit.db` is exported through a consistent snapshot.
+#[test]
+fn the_file_sink_exports_a_live_log_whose_extension_is_not_sqlite() {
+    use maos_domain::invariants::i3::FrameOrigin;
+    use maos_iac::adapter::transparency_log::{FrameKind, TransparencyLogAdapter};
+
+    maos_kernel_core::capability::cap_tokens::init_monotonic_base();
+
+    let dir = tempfile::tempdir().expect("fixture dir");
+    let db = dir.path().join("audit.db");
+    let tl = TransparencyLogAdapter::open(&db, 0x23_04).expect("open log");
+    for n in 0..3 {
+        tl.insert_frame_event(
+            FrameKind::TaskAssign,
+            7,
+            None,
+            &format!("ext.wal.{n}"),
+            b"x",
+            FrameOrigin::HumanAuthored,
+        );
+    }
+    assert!(
+        maos_audit::wal_sidecar(&db).exists(),
+        "the rows are in the live WAL"
+    );
+
+    let sink = dir.path().join("siem.log");
+    let siem = configure_siem(
+        &SiemEnv {
+            file: Some(sink.to_str().unwrap()),
+            ..SiemEnv::default()
+        },
+        public(),
+    )
+    .unwrap()
+    .unwrap();
+    let runtime = EnterpriseRuntime::from_ports(
+        EnterpriseConfig::empty().with_siem_available(),
+        None,
+        None,
+        Some(Arc::new(SiemExporter) as Arc<dyn SiemProjectionPort>),
+        None,
+        Some(db.clone()),
+        None,
+        0x23_04,
+    )
+    .with_configured_siem(&siem);
+    let tick = runtime.forward_audit_to_siem().expect("export");
+    assert_eq!(tick.delivered, 3);
+    let text = std::fs::read_to_string(&sink).unwrap();
+    for n in 0..3 {
+        assert!(text.contains(&format!("ext.wal.{n}")), "row {n} missing");
+    }
+    drop(tl);
+}
+
+// ── gap dedupe keys: digest, atomic commit, migration, retirement (23-4 ticket 4) ─────────
+
+/// The dedupe store is exercised through the same public entry the exporter's journal
+/// callback uses, one fresh connection per call (so every call is also a restart of the
+/// writer). Deterministic: no clock, no sleeps, no network.
+mod gap_keys {
+    use maos_bin::enterprise_identity::{append_siem_event, MAX_PENDING_GAP_KEYS};
+    use maos_siem::SIEM_GAP_RETIRE_INTENT;
+    use rusqlite::Connection;
+    use serde_json::{json, Value};
+    use sha2::{Digest, Sha256};
+    use std::path::PathBuf;
+
+    const SCHEMA: &str = "CREATE TABLE transparency_log (
+        frame_id BLOB NOT NULL PRIMARY KEY, timestamp_ns INTEGER NOT NULL,
+        spirit_pid INTEGER NOT NULL, boot_nonce INTEGER NOT NULL, capability_token BLOB,
+        kind INTEGER NOT NULL, intent TEXT NOT NULL, payload_redacted BLOB NOT NULL,
+        origin INTEGER NOT NULL);";
+    const SINK_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const SINK_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    struct Db {
+        _dir: tempfile::TempDir,
+        path: PathBuf,
+    }
+
+    impl Db {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().expect("fixture dir");
+            let path = dir.path().join("audit.sqlite");
+            Connection::open(&path)
+                .unwrap()
+                .execute_batch(SCHEMA)
+                .unwrap();
+            Self { _dir: dir, path }
+        }
+
+        fn conn(&self) -> Connection {
+            Connection::open(&self.path).unwrap()
+        }
+
+        fn scalar(&self, sql: &str) -> i64 {
+            self.conn().query_row(sql, [], |row| row.get(0)).unwrap()
+        }
+
+        fn gap_rows(&self) -> i64 {
+            self.scalar("SELECT COUNT(*) FROM transparency_log WHERE intent = 'siem.gap'")
+        }
+
+        fn keys(&self, sink: &str) -> i64 {
+            self.conn()
+                .query_row(
+                    "SELECT COUNT(*) FROM siem_gap_keys WHERE sink = ?1",
+                    [sink],
+                    |row| row.get(0),
+                )
+                .unwrap_or(0)
+        }
+
+        fn gap(&self, payload: &Value) -> Result<(), String> {
+            append_siem_event(&self.path, 1, "siem.gap", payload).map_err(|e| e.to_string())
+        }
+
+        fn retire(&self, sink: &str, through: Value) -> Result<(), String> {
+            append_siem_event(
+                &self.path,
+                1,
+                SIEM_GAP_RETIRE_INTENT,
+                &json!({ "sink": sink, "through": through }),
+            )
+            .map_err(|e| e.to_string())
+        }
+    }
+
+    fn gap(sink: &str, from: i64, to: i64, seq: i64) -> Value {
+        json!({ "from": from, "to": to, "segment_seq": seq, "sink": sink })
+    }
+
+    /// The documented v1 canonical encoding, written out independently of the source.
+    fn expected_digest(sink: &str, from: i64, to: i64, seq: i64) -> Vec<u8> {
+        let mut hash = Sha256::new();
+        hash.update(b"maos.siem.gap.transition.v1\0");
+        hash.update((sink.len() as u64).to_be_bytes());
+        hash.update(sink.as_bytes());
+        for n in [from, to, seq] {
+            hash.update(n.to_be_bytes());
+        }
+        hash.finalize().to_vec()
+    }
+
+    #[test]
+    fn the_key_is_a_versioned_domain_separated_digest_never_the_gap_json() {
+        let db = Db::new();
+        db.gap(&gap(SINK_A, 1, 2, 7)).unwrap();
+        assert_eq!(db.gap_rows(), 1);
+        let (digest, version, sink, through): (Vec<u8>, i64, String, i64) = db
+            .conn()
+            .query_row(
+                "SELECT digest, version, sink, through FROM siem_gap_keys",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(digest, expected_digest(SINK_A, 1, 2, 7));
+        assert_eq!((version, sink.as_str(), through), (1, SINK_A, 2));
+        assert_eq!(digest.len(), 32);
+        // Nothing of the transition text is stored as a key, and the legacy table is not made.
+        let raw = serde_json::to_vec(&gap(SINK_A, 1, 2, 7)).unwrap();
+        assert!(!digest.windows(raw.len().min(8)).any(|w| raw.starts_with(w)));
+        assert_eq!(
+            db.scalar("SELECT COUNT(*) FROM sqlite_master WHERE name = 'siem_journaled_gaps'"),
+            0
+        );
+    }
+
+    #[test]
+    fn identical_transitions_dedupe_and_distinct_ones_stay_distinct() {
+        let db = Db::new();
+        db.gap(&gap(SINK_A, 1, 2, 7)).unwrap();
+        db.gap(&gap(SINK_A, 1, 2, 7)).unwrap();
+        assert_eq!((db.gap_rows(), db.keys(SINK_A)), (1, 1));
+        for distinct in [
+            gap(SINK_A, 1, 2, 8),
+            gap(SINK_A, 1, 3, 7),
+            gap(SINK_A, 2, 2, 7),
+            gap(SINK_B, 1, 2, 7),
+        ] {
+            db.gap(&distinct).unwrap();
+        }
+        assert_eq!(db.gap_rows(), 5);
+        assert_eq!((db.keys(SINK_A), db.keys(SINK_B)), (4, 1));
+    }
+
+    #[test]
+    fn the_row_and_its_key_commit_or_roll_back_together() {
+        let db = Db::new();
+        db.conn()
+            .execute_batch(
+                "CREATE TRIGGER refuse BEFORE INSERT ON transparency_log \
+                 WHEN NEW.intent = 'siem.gap' BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+            )
+            .unwrap();
+        db.gap(&gap(SINK_A, 1, 2, 7))
+            .expect_err("the row insert is refused");
+        assert_eq!((db.gap_rows(), db.keys(SINK_A)), (0, 0), "no orphan key");
+        db.conn().execute_batch("DROP TRIGGER refuse").unwrap();
+        db.gap(&gap(SINK_A, 1, 2, 7)).unwrap();
+        assert_eq!((db.gap_rows(), db.keys(SINK_A)), (1, 1));
+    }
+
+    #[test]
+    fn a_sealed_gap_row_still_dedupes_a_retry_before_cursor_progress() {
+        let db = Db::new();
+        db.gap(&gap(SINK_A, 1, 2, 7)).unwrap();
+        // Rotation seals the row out of the live log; the key outlives it.
+        db.conn()
+            .execute("DELETE FROM transparency_log", [])
+            .unwrap();
+        db.gap(&gap(SINK_A, 1, 2, 7)).unwrap();
+        assert_eq!((db.gap_rows(), db.keys(SINK_A)), (0, 1));
+        // A retirement below the gap (cursor not yet past it) keeps the key too.
+        db.retire(SINK_A, json!(1)).unwrap();
+        db.gap(&gap(SINK_A, 1, 2, 7)).unwrap();
+        assert_eq!((db.gap_rows(), db.keys(SINK_A)), (0, 1));
+    }
+
+    #[test]
+    fn legacy_raw_keys_migrate_without_losing_retry_state() {
+        let db = Db::new();
+        let legacy = gap(SINK_A, 1, 2, 7);
+        {
+            let conn = db.conn();
+            conn.execute_batch(
+                "CREATE TABLE siem_journaled_gaps (transition BLOB NOT NULL PRIMARY KEY) \
+                 WITHOUT ROWID;",
+            )
+            .unwrap();
+            let mut insert = conn
+                .prepare("INSERT INTO siem_journaled_gaps(transition) VALUES (?1)")
+                .unwrap();
+            insert
+                .execute([serde_json::to_vec(&legacy).unwrap()])
+                .unwrap();
+            insert.execute([b"not a gap transition".to_vec()]).unwrap();
+        }
+        // The retry that raced the upgrade is still deduped (no second row) ...
+        db.gap(&legacy).unwrap();
+        assert_eq!(db.gap_rows(), 0);
+        assert_eq!(
+            db.scalar("SELECT COUNT(*) FROM sqlite_master WHERE name = 'siem_journaled_gaps'"),
+            0,
+            "the raw-JSON table is gone"
+        );
+        assert_eq!(db.keys(SINK_A), 1);
+        assert_eq!(db.scalar("SELECT COUNT(*) FROM siem_gap_keys"), 1);
+        // Migrating on a retire is equivalent and the migrated key retires normally.
+        db.retire(SINK_A, json!(2)).unwrap();
+        assert_eq!(db.keys(SINK_A), 0);
+        db.gap(&legacy).unwrap();
+        assert_eq!(db.gap_rows(), 1, "after retirement a replay journals anew");
+    }
+
+    #[test]
+    fn a_retire_alone_migrates_and_never_writes_a_telemetry_row() {
+        let db = Db::new();
+        db.conn()
+            .execute_batch(
+                "CREATE TABLE siem_journaled_gaps (transition BLOB NOT NULL PRIMARY KEY) \
+                 WITHOUT ROWID;",
+            )
+            .unwrap();
+        db.conn()
+            .execute(
+                "INSERT INTO siem_journaled_gaps(transition) VALUES (?1)",
+                [serde_json::to_vec(&gap(SINK_A, 1, 2, 7)).unwrap()],
+            )
+            .unwrap();
+        db.retire(SINK_A, json!(1)).unwrap();
+        assert_eq!(db.keys(SINK_A), 1, "not yet passed");
+        db.retire(SINK_A, json!(2)).unwrap();
+        assert_eq!(db.keys(SINK_A), 0);
+        assert_eq!(db.scalar("SELECT COUNT(*) FROM transparency_log"), 0);
+    }
+
+    #[test]
+    fn retirement_is_scoped_to_its_sink_and_to_the_durable_position() {
+        let db = Db::new();
+        db.gap(&gap(SINK_A, 1, 2, 1)).unwrap();
+        db.gap(&gap(SINK_A, 5, 9, 2)).unwrap();
+        db.gap(&gap(SINK_B, 1, 2, 1)).unwrap();
+        db.retire(SINK_A, json!(8)).unwrap();
+        assert_eq!((db.keys(SINK_A), db.keys(SINK_B)), (1, 1), "only to <= 8");
+        db.retire(SINK_A, json!(9)).unwrap();
+        assert_eq!(
+            (db.keys(SINK_A), db.keys(SINK_B)),
+            (0, 1),
+            "the other sink keeps its key"
+        );
+        // A reset rewinds the cursor to 0 and replays the retained rows: the validated
+        // position 0 retires nothing, so the replayed gaps dedupe instead of journaling twice.
+        db.gap(&gap(SINK_A, 1, 2, 1)).unwrap();
+        db.gap(&gap(SINK_A, 5, 9, 2)).unwrap();
+        let rows = db.gap_rows();
+        db.retire(SINK_A, json!(0)).unwrap();
+        assert_eq!(
+            (db.keys(SINK_A), db.keys(SINK_B)),
+            (2, 1),
+            "a rewind keeps every key"
+        );
+        db.gap(&gap(SINK_A, 1, 2, 1)).unwrap();
+        db.gap(&gap(SINK_A, 5, 9, 2)).unwrap();
+        assert_eq!(
+            db.gap_rows(),
+            rows,
+            "replay after a rewind journals nothing new"
+        );
+        assert_eq!(db.gap_rows(), 5, "retirement journals nothing");
+    }
+
+    #[test]
+    fn malformed_retirements_and_gaps_are_refused_without_effect() {
+        let db = Db::new();
+        db.gap(&gap(SINK_A, 1, 2, 1)).unwrap();
+        let raw = |payload: Value| {
+            append_siem_event(&db.path, 1, SIEM_GAP_RETIRE_INTENT, &payload).unwrap_err();
+        };
+        raw(json!({ "through": 5 }));
+        raw(json!({ "sink": "", "through": 5 }));
+        raw(json!({ "sink": SINK_A }));
+        raw(json!({ "sink": SINK_A, "through": "5" }));
+        raw(json!({ "sink": SINK_A, "through": 1.5 }));
+        raw(json!({ "sink": SINK_A, "through": null }));
+        db.gap(&json!({ "from": 1, "to": 2, "sink": SINK_A }))
+            .expect_err("a gap without segment_seq is not a typed transition");
+        assert_eq!((db.gap_rows(), db.keys(SINK_A)), (1, 1));
+    }
+
+    #[test]
+    fn pending_keys_are_bounded_across_sinks_and_never_evicted() {
+        let db = Db::new();
+        db.gap(&gap(SINK_A, 0, 1, 0)).unwrap();
+        {
+            let mut conn = db.conn();
+            let tx = conn.transaction().unwrap();
+            let mut fill = tx
+                .prepare(
+                    "INSERT INTO siem_gap_keys(digest, version, sink, through) \
+                     VALUES (?1, 1, ?2, ?3)",
+                )
+                .unwrap();
+            for n in 1..MAX_PENDING_GAP_KEYS {
+                fill.execute(rusqlite::params![n.to_be_bytes().to_vec(), SINK_A, n + 1])
+                    .unwrap();
+            }
+            drop(fill);
+            tx.commit().unwrap();
+        }
+        assert_eq!(db.keys(SINK_A), MAX_PENDING_GAP_KEYS);
+        let rows = db.gap_rows();
+        db.gap(&gap(SINK_A, 10, 11, 9))
+            .expect_err("the bound refuses a new gap");
+        assert_eq!(
+            (db.gap_rows(), db.keys(SINK_A)),
+            (rows, MAX_PENDING_GAP_KEYS)
+        );
+        db.gap(&gap(SINK_A, 0, 1, 0))
+            .expect("a known key is still a duplicate");
+        db.gap(&gap(SINK_B, 10, 11, 9))
+            .expect_err("changing the sink does not bypass the bound");
+        db.retire(SINK_A, json!(MAX_PENDING_GAP_KEYS)).unwrap();
+        db.gap(&gap(SINK_A, 10, 11, 9))
+            .expect("retirement frees the bound");
+    }
+
+    /// Historical raw keys of another sink configuration (more than the pending bound) are
+    /// fixed state: they never block a new sink, are never evicted, still dedupe their own
+    /// replay and retire on their own sink's durable progress. New keys stay bounded.
+    #[test]
+    fn a_large_legacy_table_does_not_wedge_a_new_sink_or_lose_replay_keys() {
+        let db = Db::new();
+        let legacy_count = MAX_PENDING_GAP_KEYS + 10;
+        {
+            let mut conn = db.conn();
+            conn.execute_batch(
+                "CREATE TABLE siem_journaled_gaps (transition BLOB NOT NULL PRIMARY KEY) \
+                 WITHOUT ROWID;",
+            )
+            .unwrap();
+            let tx = conn.transaction().unwrap();
+            {
+                let mut insert = tx
+                    .prepare("INSERT INTO siem_journaled_gaps(transition) VALUES (?1)")
+                    .unwrap();
+                for n in 0..legacy_count {
+                    insert
+                        .execute([serde_json::to_vec(&gap(SINK_A, n, n, n)).unwrap()])
+                        .unwrap();
+                }
+            }
+            tx.commit().unwrap();
+        }
+        db.gap(&gap(SINK_B, 1, 2, 1))
+            .expect("a new sink is admitted past a large legacy table");
+        assert_eq!((db.keys(SINK_A), db.keys(SINK_B)), (legacy_count, 1));
+        assert_eq!(db.gap_rows(), 1);
+        // A legacy transition replayed after migration is still a duplicate.
+        db.gap(&gap(SINK_A, 5, 5, 5)).unwrap();
+        assert_eq!(db.gap_rows(), 1);
+        // Only pending keys count: 4096 pending fill the bound, the legacy ones do not add.
+        {
+            let mut conn = db.conn();
+            let tx = conn.transaction().unwrap();
+            {
+                let mut fill = tx
+                    .prepare(
+                        "INSERT INTO siem_gap_keys(digest, version, sink, through) \
+                         VALUES (?1, 1, ?2, ?3)",
+                    )
+                    .unwrap();
+                for n in 1..MAX_PENDING_GAP_KEYS {
+                    fill.execute(rusqlite::params![
+                        (n + 1_000_000).to_be_bytes().to_vec(),
+                        SINK_B,
+                        n + 2
+                    ])
+                    .unwrap();
+                }
+            }
+            tx.commit().unwrap();
+        }
+        db.gap(&gap(SINK_B, 90, 91, 9))
+            .expect_err("new pending keys stay bounded");
+        // Legacy keys of SINK_A retire only on SINK_A's durable progress.
+        db.retire(SINK_A, json!(legacy_count)).unwrap();
+        assert_eq!(db.keys(SINK_A), 0);
+        assert_eq!(db.keys(SINK_B), MAX_PENDING_GAP_KEYS);
+    }
+
+    #[test]
+    fn a_long_sequence_with_progress_keeps_the_store_at_one_key() {
+        let db = Db::new();
+        let mut most = 0;
+        for n in 1..=300_i64 {
+            let to = n * 10;
+            db.gap(&gap(SINK_A, to - 9, to, n)).unwrap();
+            most = most.max(db.keys(SINK_A));
+            // A restart between the journal and the cursor save repeats the gap, not the row.
+            db.gap(&gap(SINK_A, to - 9, to, n)).unwrap();
+            db.retire(SINK_A, json!(to)).unwrap();
+            assert_eq!(db.keys(SINK_A), 0);
+        }
+        assert_eq!(most, 1);
+        assert_eq!(db.gap_rows(), 300);
+    }
 }

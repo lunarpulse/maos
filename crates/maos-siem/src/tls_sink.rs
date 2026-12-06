@@ -161,6 +161,12 @@ pub enum CloseStage {
     AfterEarlyCheck,
     /// A socket write reported `TimedOut` or `WouldBlock`.
     WriteBlocked,
+    /// The collector's `close_notify` has just been parsed; cancellation and the close
+    /// deadline have NOT yet been classified.
+    PeerCloseParsed,
+    /// The collector's `close_notify` is parsed and cancellation and the close deadline have
+    /// both been classified; the delivery is about to return as acknowledged.
+    PeerCloseAccepted,
 }
 
 /// A test hook (see [`TlsSink::with_close_hook`]).
@@ -171,6 +177,10 @@ pub type CloseHook = Arc<dyn Fn(&TcpStream, CloseStage) + Send + Sync>;
 /// default is `TcpStream::connect_timeout`).
 #[doc(hidden)]
 pub type Connector = Arc<dyn Fn(&SocketAddr, Duration) -> std::io::Result<TcpStream> + Send + Sync>;
+
+/// The clock the close-notify phase reads (a test seam: the default is `Instant::now`).
+#[doc(hidden)]
+pub type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
 
 /// The syslog-over-TLS [`BatchSink`].
 pub struct TlsSink {
@@ -183,6 +193,7 @@ pub struct TlsSink {
     cancel: Option<Arc<AtomicBool>>,
     hook: Option<CloseHook>,
     connector: Option<Connector>,
+    clock: Option<Clock>,
 }
 
 impl std::fmt::Debug for TlsSink {
@@ -220,6 +231,7 @@ impl TlsSink {
             cancel: None,
             hook: None,
             connector: None,
+            clock: None,
         }
     }
     /// Replace the TCP connector for a test; production uses `TcpStream::connect_timeout`.
@@ -228,6 +240,21 @@ impl TlsSink {
     pub fn with_connector(mut self, connector: Connector) -> Self {
         self.connector = Some(connector);
         self
+    }
+
+    /// Replace the clock the close-notify phase reads, so a test can expire its deadline at an
+    /// exact step; production reads `Instant::now`.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_close_clock(mut self, clock: Clock) -> Self {
+        self.clock = Some(clock);
+        self
+    }
+
+    fn close_now(&self) -> Instant {
+        self.clock
+            .as_ref()
+            .map_or_else(Instant::now, |clock| clock())
     }
 
     /// Observe the handshake entry, pre-close ordering and write backpressure in tests.
@@ -281,6 +308,27 @@ impl BatchSink for TlsSink {
     }
 
     fn deliver(&mut self, frames: &[Frame]) -> Result<(), SinkFailure> {
+        self.send(frames, None)
+    }
+
+    fn deliver_fenced(
+        &mut self,
+        frames: &[Frame],
+        ticket: &maos_audit::insertion::DispatchTicket,
+    ) -> Result<(), SinkFailure> {
+        self.send(frames, Some(ticket))
+    }
+}
+
+impl TlsSink {
+    /// Connect and build the octet-counted payload before handoff. A forget during the
+    /// handshake still invalidates the pending batch. Only the owned buffer transfers
+    /// under the fence; the accepted transport starts writing after the lock is released.
+    fn send(
+        &mut self,
+        frames: &[Frame],
+        ticket: Option<&maos_audit::insertion::DispatchTicket>,
+    ) -> Result<(), SinkFailure> {
         self.check_cancel()?;
         // One resolution per connection; the connection goes only to what it vetted.
         let addresses = self
@@ -306,9 +354,15 @@ impl BatchSink for TlsSink {
             &|| self.check_cancel().is_err(),
         )?;
 
-        // The payload is built BEFORE the write deadline starts: assembling a large batch is
-        // not "the collector is slow to read".
+        // The payload is built BEFORE the handoff and before the write deadline starts:
+        // assembling a large batch is not "the collector is slow to read".
         let payload = octet_counted(frames);
+        let payload = match ticket {
+            Some(ticket) => ticket
+                .handoff(move || payload)
+                .map_err(|_| SinkFailure::new(crate::export::FENCED_CODE))?,
+            None => payload,
+        };
         let write = Instant::now() + self.timeouts.write;
         let mut sent = 0;
         while sent < payload.len() {
@@ -341,16 +395,29 @@ impl BatchSink for TlsSink {
         flush(&mut tls, &mut tcp, write, &|_| {})?;
 
         // RFC 5425 §4.4: the receiver answers our close_notify with its own.
-        let close = Instant::now() + self.timeouts.close;
+        let close = self.close_now() + self.timeouts.close;
         loop {
-            if tls
+            let peer_closed = tls
                 .process_new_packets()
                 .map_err(|_| SinkFailure::new("siem_sink_tls_refused"))?
-                .peer_has_closed()
-            {
+                .peer_has_closed();
+            if peer_closed {
+                if let Some(hook) = &self.hook {
+                    hook(&tcp, CloseStage::PeerCloseParsed);
+                }
+            }
+            // Cancellation and the phase deadline are classified BEFORE a parsed peer close
+            // can count as the acknowledgement.
+            self.check_cancel()?;
+            if close <= self.close_now() {
+                return Err(SinkFailure::new("siem_sink_no_close_notify"));
+            }
+            if peer_closed {
+                if let Some(hook) = &self.hook {
+                    hook(&tcp, CloseStage::PeerCloseAccepted);
+                }
                 return Ok(());
             }
-            self.check_cancel()?;
             if arm(&tcp, close).is_err() {
                 return Err(SinkFailure::new("siem_sink_no_close_notify"));
             }
@@ -506,11 +573,11 @@ fn octet_counted(frames: &[Frame]) -> Vec<u8> {
     out
 }
 
-/// Write what `tls` owes to `tcp`, bounded by `deadline`. `on_blocked` runs ONLY when the
-/// TRANSPORT reported backpressure: a socket write that waited out its bound, or (when the
-/// deadline ran out between two writes) a non-blocking write that the socket answered with
-/// `WouldBlock`. An expired deadline alone says nothing about the collector: nothing was
-/// attempted, so it is never reported as a blocked write.
+/// Write what `tls` owes to `tcp`, bounded by `deadline`. Every socket write is bounded by
+/// what is left of the deadline, and NO write starts once it has expired. `on_blocked` runs
+/// ONLY when an in-budget socket write itself waited out its bound (the collector is not
+/// reading); an expired deadline alone says nothing about the collector, so it is never
+/// reported as a blocked write.
 #[doc(hidden)]
 pub fn flush(
     tls: &mut ClientConnection,
@@ -518,14 +585,7 @@ pub fn flush(
     deadline: Instant,
     on_blocked: &dyn Fn(&TcpStream),
 ) -> Result<(), SinkFailure> {
-    flush_with(
-        tls,
-        tcp,
-        deadline,
-        &Instant::now,
-        socket_is_backpressured,
-        on_blocked,
-    )
+    flush_with(tls, tcp, deadline, &Instant::now, on_blocked)
 }
 
 fn flush_with<S: StepIo>(
@@ -533,7 +593,6 @@ fn flush_with<S: StepIo>(
     transport: &mut S,
     deadline: Instant,
     now: &dyn Fn() -> Instant,
-    probe: impl Fn(&mut ClientConnection, &mut S) -> bool,
     on_blocked: &dyn Fn(&S),
 ) -> Result<(), SinkFailure> {
     while tls.wants_write() {
@@ -541,47 +600,30 @@ fn flush_with<S: StepIo>(
             .checked_duration_since(now())
             .filter(|left| !left.is_zero())
         else {
-            if probe(tls, transport) {
-                on_blocked(transport);
-            }
             return Err(SinkFailure::new("siem_sink_timeout"));
         };
+        // A write-only bounded slice: a blocking write that moved part of the data returns
+        // only when its bound expires, so one whole-budget bound could hide a stopped reader.
         transport
-            .bound(left)
+            .bound(left.min(SLICE))
             .map_err(|_| SinkFailure::new("siem_sink_io"))?;
+        // Setting the bound is itself an operation that can consume the rest of the deadline:
+        // look at the clock once more immediately before the socket write.
+        if deadline
+            .checked_duration_since(now())
+            .is_none_or(|left| left.is_zero())
+        {
+            return Err(SinkFailure::new("siem_sink_timeout"));
+        }
         match tls.write_tls(transport) {
             Ok(_) => {}
-            Err(error) => {
-                if is_timeout(&error) {
-                    on_blocked(transport);
-                }
-                return Err(classify(&error, "siem_sink_io"));
-            }
+            // The write started in budget and waited out its slice: the collector is not
+            // reading. Retry for what is left of the original budget (the loop head ends it).
+            Err(error) if is_timeout(&error) => on_blocked(transport),
+            Err(error) => return Err(classify(&error, "siem_sink_io")),
         }
     }
     Ok(())
-}
-
-/// After the write bound ran out: one more non-blocking attempt per owed record. `true` only
-/// when the socket itself answers `WouldBlock` (its send buffer is full: the collector is not
-/// reading); bytes that go out, or any other outcome, are not backpressure.
-fn socket_is_backpressured(tls: &mut ClientConnection, tcp: &mut TcpStream) -> bool {
-    if tcp.set_nonblocking(true).is_err() {
-        return false;
-    }
-    let mut blocked = false;
-    while tls.wants_write() {
-        match tls.write_tls(tcp) {
-            Ok(0) => break,
-            Ok(_) => {}
-            Err(error) => {
-                blocked = error.kind() == std::io::ErrorKind::WouldBlock;
-                break;
-            }
-        }
-    }
-    let _ = tcp.set_nonblocking(false);
-    blocked
 }
 
 fn remaining(deadline: Instant) -> Option<Duration> {
@@ -677,24 +719,70 @@ mod tests {
             accepted: 0,
             limit: 1,
         };
-        let failure = flush_with(
-            &mut tls,
-            &mut writable,
-            deadline,
-            &|| now.get(),
-            |tls, io| {
-                assert_eq!(io.accepted, 1, "the preceding write succeeded");
-                assert!(tls.wants_write(), "ciphertext remains after that write");
-                io.limit = usize::MAX;
-                while tls.wants_write() {
-                    assert!(tls.write_tls(io).unwrap() > 0);
-                }
-                false
-            },
-            &|_| panic!("no transport write blocked"),
-        )
+        let failure = flush_with(&mut tls, &mut writable, deadline, &|| now.get(), &|_| {
+            panic!("no transport write blocked")
+        })
         .expect_err("the deadline expired between two writes");
         assert_eq!(failure.code, "siem_sink_timeout");
-        assert!(writable.accepted > 1, "the probe also succeeded");
+        assert_eq!(writable.accepted, 1, "no write starts after the deadline");
+    }
+
+    #[test]
+    fn a_bound_that_crosses_the_deadline_starts_no_socket_write() {
+        struct Crossing<'a> {
+            now: &'a Cell<Instant>,
+            deadline: Instant,
+            writes: usize,
+        }
+
+        impl std::io::Read for Crossing<'_> {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                unreachable!("the write phase never reads")
+            }
+        }
+
+        impl Write for Crossing<'_> {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.writes += 1;
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        impl StepIo for Crossing<'_> {
+            fn bound(&mut self, _: Duration) -> std::io::Result<()> {
+                self.now.set(self.deadline);
+                Ok(())
+            }
+        }
+
+        let config =
+            ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_root_certificates(RootCertStore::empty())
+                .with_no_client_auth();
+        let mut tls =
+            ClientConnection::new(Arc::new(config), ServerName::try_from("siem.test").unwrap())
+                .unwrap();
+        let now = Cell::new(Instant::now());
+        let deadline = now.get() + Duration::from_secs(1);
+        let mut transport = Crossing {
+            now: &now,
+            deadline,
+            writes: 0,
+        };
+        let failure = flush_with(&mut tls, &mut transport, deadline, &|| now.get(), &|_| {
+            panic!("an expired deadline is not a blocked write")
+        })
+        .expect_err("the bound consumed the deadline");
+        assert_eq!(failure.code, "siem_sink_timeout");
+        assert_eq!(
+            transport.writes, 0,
+            "no socket write after the bound crossed"
+        );
     }
 }

@@ -743,6 +743,9 @@ pub struct TransparencyLogAdapter {
     rotation_gate: Mutex<()>,
     /// Story 22-6 — live erasure sweeps; rotation defers while any exists.
     active_erasures: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// Story 23-4 — the forget-completion fence of this log file (`None` for an in-memory or
+    /// read-only log, which never scrubs): a SIEM handoff compares against it.
+    forget_fence: Option<std::sync::Arc<maos_domain::forget_fence::ForgetFence>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -868,6 +871,7 @@ impl TransparencyLogAdapter {
             sealer: Default::default(),
             rotation_gate: Mutex::new(()),
             active_erasures: Default::default(),
+            forget_fence: None,
         }
     }
 
@@ -1003,6 +1007,7 @@ impl TransparencyLogAdapter {
             sealer: Default::default(),
             rotation_gate: Mutex::new(()),
             active_erasures: Default::default(),
+            forget_fence: Some(maos_domain::forget_fence::for_log(path)),
         })
     }
 
@@ -1060,7 +1065,19 @@ impl TransparencyLogAdapter {
             sealer: Default::default(),
             rotation_gate: Mutex::new(()),
             active_erasures: Default::default(),
+            forget_fence: None,
         }
+    }
+
+    /// Story 23-4 — hold the forget fence open across a scrub that mutates this log or its
+    /// sealed segments. A SIEM batch materialised before the guard is dropped is refused at
+    /// its handoff. `None` for an in-memory or read-only log. The mutating paths hold it
+    /// themselves (`write_erasure_body` for live rewrites, the sealed reseal pass, and
+    /// [`Self::scrub_forget_frames`]), so `sweep_erasure` and `certify_erasure` callers need
+    /// no guard of their own.
+    #[must_use]
+    pub fn forget_fence_guard(&self) -> Option<maos_domain::forget_fence::ScrubGuard> {
+        self.forget_fence.as_ref().map(|fence| fence.begin_scrub())
     }
 
     /// Boot incarnation bound to writes and local Spirit recall.
@@ -1743,6 +1760,8 @@ impl TransparencyLogAdapter {
             })
             .transpose()?;
         let payload = payload.as_ref().map(|bytes| self.redaction.redact(bytes));
+        // Begun before the lock and dropped after the commit (locals drop in reverse order).
+        let _fence = self.forget_fence_guard();
         let _hold_guard = self
             .erasure_holds
             .lock()
@@ -2170,6 +2189,8 @@ impl TransparencyLogAdapter {
         ),
         AuditError,
     > {
+        // The whole sweep, sealed reseals included, is one fenced completion.
+        let _fence = self.forget_fence_guard();
         let mut state = ErasureSweep::new(vec![principal.to_owned()], None);
         let mut settled = false;
         for _ in 0..8 {

@@ -388,6 +388,156 @@ fn the_backlog_count_is_exact_and_excludes_deleted_rows() {
     assert_eq!(view.count_after(8).unwrap(), 2);
 }
 
+/// Registers a one-row sealed segment at `rowid` whose frame id is `frame_hex`.
+fn segment_with_frame_at(dir: &TempDir, db: &Path, seq: i64, rowid: i64, frame_hex: &str) {
+    let segments = dir.path().join("segments");
+    std::fs::create_dir_all(&segments).unwrap();
+    let seg = rusqlite::Connection::open(segments.join(format!("{seq:010}.sqlite"))).unwrap();
+    seg.execute_batch(SEGMENT_SCHEMA).unwrap();
+    seg.execute(
+        "INSERT INTO transparency_log (rowid, frame_id, timestamp_ns, spirit_pid, boot_nonce, \
+         kind, intent, payload_redacted, origin) VALUES (?1, unhex(?2), 1, 1, 1, 4, 'x', X'', 0)",
+        rusqlite::params![rowid, frame_hex],
+    )
+    .unwrap();
+    raw(db)
+        .execute_batch(&format!(
+            "INSERT INTO transparency_log_segments VALUES ({seq}, 0, {rowid}, {rowid}, 1, 1, 2, 'a', NULL, 3, NULL);"
+        ))
+        .unwrap();
+}
+
+fn segment_with_frame(dir: &TempDir, db: &Path, rowid: i64, frame_hex: &str) {
+    segment_with_frame_at(dir, db, 1, rowid, frame_hex);
+}
+
+/// F11 control: sources with disjoint id ranges (the normal rotated layout) sum exactly, and a
+/// cursor past the segment sees only the live rows.
+#[test]
+fn the_count_over_disjoint_segments_is_the_sum_of_their_rows() {
+    let (_dir, db, tl, _segment) = log_with_one_segment();
+    drop(tl);
+    let view = LogView::open(&db).unwrap();
+    assert_eq!(view.count_after(0).unwrap(), 4);
+    assert_eq!(view.count_after(3).unwrap(), 1);
+    assert_eq!(view.count_after(100).unwrap(), 0);
+}
+
+/// F11: one identity held by two sources with the same frame is delivered once, so it is
+/// counted once; the count agrees with what the delivery merge returns.
+#[test]
+fn an_identity_held_by_two_sources_with_one_frame_is_counted_once() {
+    let (dir, db, tl) = seeded(3);
+    drop(tl);
+    let frame_hex = rows(&db)[1].1.clone();
+    segment_with_frame(&dir, &db, 2, &frame_hex);
+    let view = LogView::open(&db).unwrap();
+    assert_eq!(view.count_after(0).unwrap(), 3);
+    assert_eq!(view.count_after(1).unwrap(), 2);
+    assert_eq!(view.count_after(2).unwrap(), 1);
+    assert_eq!(
+        view.count_after(0).unwrap() as usize,
+        view.read_after(0, 100, usize::MAX).unwrap().len()
+    );
+}
+
+/// F11: delivery refuses one id under two different frames, so its backlog is unknown (an
+/// error, never a number); a cursor already past the conflict is still countable.
+#[test]
+fn a_conflicting_identity_makes_the_count_unknown_not_a_number() {
+    let (dir, db, tl) = seeded(3);
+    drop(tl);
+    segment_with_frame(&dir, &db, 2, "0102030405060708090A0B0C0D0E0F10");
+    let view = LogView::open(&db).unwrap();
+    assert!(view.count_after(0).is_err());
+    assert!(view.count_after(1).is_err());
+    assert_eq!(view.count_after(2).unwrap(), 1);
+}
+
+/// F09: a count crossing several chunks is exact, and a raised stop flag ends it without a
+/// number on both the disjoint and the overlapping path.
+#[test]
+fn a_long_count_is_exact_across_chunks_and_stops_when_cancelled() {
+    let (dir, db, tl) = seeded(3);
+    drop(tl);
+    raw(&db)
+        .execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 4 UNION ALL SELECT i + 1 FROM n WHERE i < 20000) \
+             INSERT INTO transparency_log (rowid, frame_id, timestamp_ns, spirit_pid, \
+             boot_nonce, kind, intent, payload_redacted, origin) \
+             SELECT i, randomblob(16), 1, 1, 1, 4, 'x', X'', 0 FROM n;",
+        )
+        .unwrap();
+    let view = LogView::open(&db).unwrap();
+    assert_eq!(view.count_after(0).unwrap(), 20_000);
+    assert_eq!(view.count_after(8192).unwrap(), 20_000 - 8192);
+    assert_eq!(view.count_after_cancellable(0, &|| true).unwrap(), None);
+    let polls = std::cell::Cell::new(0_u32);
+    let stop_after_two = || {
+        polls.set(polls.get() + 1);
+        polls.get() > 2
+    };
+    assert_eq!(
+        view.count_after_cancellable(0, &stop_after_two).unwrap(),
+        None,
+        "the chunked scan polls between chunks"
+    );
+    drop(view);
+
+    let frame_hex = rows(&db)[1].1.clone();
+    segment_with_frame(&dir, &db, 2, &frame_hex);
+    let view = LogView::open(&db).unwrap();
+    assert_eq!(view.count_after_cancellable(0, &|| true).unwrap(), None);
+    assert_eq!(view.count_after(0).unwrap(), 20_000);
+}
+
+/// Two sealed files can contribute to one insertion identity. Once the first has been
+/// read, stopping must avoid the second file and must never return a partial backlog.
+#[test]
+fn stopping_between_overlapping_sources_does_not_open_the_next_file() {
+    let (dir, db, tl) = seeded(3);
+    drop(tl);
+    let frame_hex = &rows(&db)[1].1;
+    segment_with_frame_at(&dir, &db, 1, 2, frame_hex);
+    segment_with_frame_at(&dir, &db, 2, 2, frame_hex);
+    let control = LogView::open(&db).unwrap();
+    let stopped = LogView::open(&db).unwrap();
+    std::fs::remove_file(dir.path().join("segments/0000000002.sqlite")).unwrap();
+
+    assert!(
+        control.count_after(1).is_err(),
+        "the next source is missing"
+    );
+    assert_eq!(
+        stopped
+            .count_after_cancellable(1, &|| stopped.peak_open_sealed() != 0)
+            .unwrap(),
+        None,
+        "a stop observed after reading the first source ends the count"
+    );
+    assert_eq!(stopped.peak_open_sealed(), 1);
+}
+
+/// The merge never reports a numeric backlog when it is cancelled or a conflict is found.
+#[test]
+fn a_stop_never_turns_a_conflicting_overlap_into_a_count() {
+    let (dir, db, tl) = seeded(3);
+    drop(tl);
+    segment_with_frame(&dir, &db, 2, "0102030405060708090A0B0C0D0E0F10");
+    let view = LogView::open(&db).unwrap();
+    for stop_at in 1..=12_u32 {
+        let polls = std::cell::Cell::new(0_u32);
+        let outcome = view.count_after_cancellable(0, &|| {
+            polls.set(polls.get() + 1);
+            polls.get() >= stop_at
+        });
+        assert!(
+            matches!(outcome, Err(_) | Ok(None)),
+            "stop at poll {stop_at} produced {outcome:?}"
+        );
+    }
+}
+
 /// R4-2: the idle probe reads the newest live row WITH its frame id.
 #[test]
 fn the_live_probe_returns_the_newest_row_and_its_frame_id() {
@@ -759,4 +909,215 @@ fn a_missing_file_that_the_registry_still_lists_is_refused_not_retried() {
     assert_eq!(listed.get(), 1, "refused at once, not retried");
     assert!(failure.to_string().contains("unavailable"), "{failure}");
     drop(tl);
+}
+
+// ── review round 9 (F03): bounded sealed handles ─────────────────────────────
+
+const MANY_SEGMENTS: i64 = 40;
+const PER_MANY_SEGMENT: i64 = 10;
+
+/// One live row (id 1) and `MANY_SEGMENTS` registered sealed segments of ids 100.. (ten each).
+fn log_with_many_segments() -> (TempDir, PathBuf, Arc<TransparencyLogAdapter>) {
+    let (dir, db, tl) = seeded(1);
+    let segments = dir.path().join("segments");
+    std::fs::create_dir_all(&segments).unwrap();
+    let registry = raw(&db);
+    for seq in 1..=MANY_SEGMENTS {
+        let first = 100 + (seq - 1) * PER_MANY_SEGMENT;
+        let last = first + PER_MANY_SEGMENT - 1;
+        let seg = rusqlite::Connection::open(segments.join(format!("{seq:010}.sqlite"))).unwrap();
+        seg.execute_batch(SEGMENT_SCHEMA).unwrap();
+        for id in first..=last {
+            seg.execute(
+                "INSERT INTO transparency_log (rowid, frame_id, timestamp_ns, spirit_pid, \
+                 boot_nonce, kind, intent, payload_redacted, origin) \
+                 VALUES (?1, randomblob(16), 1, 1, 1, 4, 'x', X'', 0)",
+                [id],
+            )
+            .unwrap();
+        }
+        registry
+            .execute(
+                "INSERT INTO transparency_log_segments VALUES (?1, 0, ?2, ?3, ?4, 1, 2, 'a', NULL, 3, NULL)",
+                rusqlite::params![seq, first, last, PER_MANY_SEGMENT],
+            )
+            .unwrap();
+    }
+    (dir, db, tl)
+}
+
+/// F03: every segment's rows are delivered and counted while the view never holds more than
+/// the bounded number of sealed handles open.
+#[test]
+fn many_sealed_segments_are_delivered_and_counted_within_a_bounded_handle_count() {
+    let (_dir, db, tl) = log_with_many_segments();
+    drop(tl);
+    let total = (MANY_SEGMENTS * PER_MANY_SEGMENT + 1) as usize;
+    let view = LogView::open(&db).unwrap();
+    assert_eq!(view.read_after(0, 4096, usize::MAX).unwrap().len(), total);
+    assert_eq!(view.count_after(0).unwrap(), total as u64);
+    assert!(
+        (1..=maos_audit::segment::MAX_OPEN_SEALED).contains(&view.peak_open_sealed()),
+        "open sealed handles stayed bounded: {}",
+        view.peak_open_sealed()
+    );
+    assert!(
+        view.peak_open_sealed() < MANY_SEGMENTS as usize,
+        "not one handle per segment"
+    );
+}
+
+/// F03: the live (pinned-snapshot) view obeys the same bound, and its dispatch validation
+/// still passes: a sealed file that was never replaced is the generation it opened against.
+#[test]
+fn the_live_view_over_many_segments_stays_bounded_and_validates() {
+    let (_dir, db, _tl) = log_with_many_segments();
+    let view = LogView::open_live(&db).unwrap();
+    let total = (MANY_SEGMENTS * PER_MANY_SEGMENT + 1) as usize;
+    assert_eq!(view.read_after(0, 4096, usize::MAX).unwrap().len(), total);
+    assert!(view.peak_open_sealed() <= maos_audit::segment::MAX_OPEN_SEALED);
+    view.validate_for_dispatch(&db)
+        .expect("nothing was replaced since the view opened");
+}
+
+/// F03: a cursor past many older archives never reads them for its batch: their files can
+/// vanish after the view is built (each was validated once, one at a time, and closed) and
+/// the batch past the cursor is still delivered.
+#[test]
+fn a_cursor_that_skips_many_older_segments_never_opens_them() {
+    let (dir, db, tl) = log_with_many_segments();
+    drop(tl);
+    let view = LogView::open(&db).unwrap();
+    let skipped = 35;
+    for seq in 1..=skipped {
+        std::fs::remove_file(dir.path().join(format!("segments/{seq:010}.sqlite"))).unwrap();
+    }
+    let after = 100 + skipped * PER_MANY_SEGMENT - 1;
+    let rows = view.read_after(after, 4096, usize::MAX).unwrap();
+    assert_eq!(
+        rows.len() as i64,
+        (MANY_SEGMENTS - skipped) * PER_MANY_SEGMENT
+    );
+    assert_eq!(rows[0].insertion_id, after + 1);
+    assert_eq!(
+        view.count_after(after).unwrap() as i64,
+        (MANY_SEGMENTS - skipped) * PER_MANY_SEGMENT
+    );
+    assert!(view.peak_open_sealed() <= maos_audit::segment::MAX_OPEN_SEALED);
+}
+
+/// F03: a lazily opened segment is validated against the identity recorded when the view was
+/// built: a replaced file is refused, never read as a different generation.
+#[test]
+fn a_segment_replaced_after_the_view_opened_is_refused_when_it_is_first_read() {
+    let (_dir, db, tl, segment) = log_with_one_segment();
+    drop(tl);
+    let view = LogView::open(&db).unwrap();
+    replace_segment_file(&segment);
+    let failure = view
+        .read_after(0, 100, usize::MAX)
+        .expect_err("the replaced file is another generation");
+    assert!(failure.to_string().contains("replaced"), "{failure}");
+}
+
+/// F03: a registered segment that disappears after the view opened is the typed refusal,
+/// never a silently shorter log.
+#[test]
+fn a_segment_that_vanishes_after_the_view_opened_is_refused_not_skipped() {
+    let (_dir, db, tl, segment) = log_with_one_segment();
+    drop(tl);
+    let view = LogView::open(&db).unwrap();
+    std::fs::remove_file(&segment).unwrap();
+    let failure = view
+        .read_after(0, 100, usize::MAX)
+        .expect_err("a registered segment is missing");
+    assert!(failure.to_string().contains("unavailable"), "{failure}");
+    assert!(view.count_after(0).is_err());
+}
+
+// ── review round 10 (F03/F09/F11): registered ranges are validated, not trusted ──────────
+
+/// A registry range that is not what the file holds (wider, narrower or disjoint) could prune
+/// the file's rows out of the merge before any range assertion ran: both opens refuse it.
+#[test]
+fn a_registered_range_that_the_file_does_not_hold_is_refused_at_open() {
+    for (first, last) in [(150, 150), (90, 100), (100, 120), (101, 101)] {
+        let (_dir, db, tl, _segment) = log_with_one_segment();
+        raw(&db)
+            .execute(
+                "UPDATE transparency_log_segments SET first_rowid = ?1, last_rowid = ?2",
+                [first, last],
+            )
+            .unwrap();
+        let live = LogView::open_live(&db)
+            .err()
+            .unwrap_or_else(|| panic!("live open trusted {first}..={last}"));
+        assert!(live.to_string().contains("registers"), "{live}");
+        drop(tl);
+        let quiesced = LogView::open(&db)
+            .err()
+            .unwrap_or_else(|| panic!("quiesced open trusted {first}..={last}"));
+        assert!(quiesced.to_string().contains("registers"), "{quiesced}");
+    }
+}
+
+/// The sealed files are validated one connection at a time OUTSIDE the live read transaction:
+/// a checkpoint attempted from the validation's own cancellation poll is never busy.
+#[test]
+fn sealed_validation_holds_no_live_read_mark() {
+    let (_dir, db, tl) = log_with_many_segments();
+    let busy_seen = Cell::new(0_i64);
+    let polls = Cell::new(0_usize);
+    let view = LogView::open_live_cancellable(&db, &|| {
+        polls.set(polls.get() + 1);
+        let busy: i64 = raw(&db)
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))
+            .unwrap();
+        busy_seen.set(busy_seen.get().max(busy));
+        false
+    })
+    .unwrap()
+    .expect("never cancelled");
+    assert_eq!(
+        polls.get(),
+        MANY_SEGMENTS as usize,
+        "one poll per sealed file"
+    );
+    assert_eq!(busy_seen.get(), 0, "a read mark was held during validation");
+    assert!(view.peak_open_sealed() <= maos_audit::segment::MAX_OPEN_SEALED);
+    drop(view);
+    drop(tl);
+}
+
+/// The preflight is cancellable between sealed files: a stop ends it without a view and
+/// without validating the remainder.
+#[test]
+fn the_sealed_preflight_stops_between_files_when_cancelled() {
+    let (_dir, db, tl) = log_with_many_segments();
+    let polls = Cell::new(0_usize);
+    let outcome = LogView::open_live_cancellable(&db, &|| {
+        polls.set(polls.get() + 1);
+        polls.get() > 3
+    })
+    .unwrap();
+    assert!(outcome.is_none(), "cancelled before a view exists");
+    assert_eq!(
+        polls.get(),
+        4,
+        "stopped at the first poll that answered true"
+    );
+    drop(tl);
+}
+
+/// A count whose cursor sits inside one sealed segment and inside the live file is exact and
+/// stops promptly; its endpoint lookups are separate indexed reads.
+#[test]
+fn a_count_that_straddles_a_sealed_segment_is_exact_and_cancellable() {
+    let (_dir, db, tl) = log_with_many_segments();
+    drop(tl);
+    let view = LogView::open(&db).unwrap();
+    // Segment 1 holds ids 100..=109; the cursor is mid-segment.
+    let expected = (MANY_SEGMENTS * PER_MANY_SEGMENT) - 5;
+    assert_eq!(view.count_after(104).unwrap() as i64, expected);
+    assert_eq!(view.count_after_cancellable(104, &|| true).unwrap(), None);
 }

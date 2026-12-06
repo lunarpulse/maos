@@ -112,8 +112,8 @@ materialization and bounded in-memory lifetime remain open.
 To send the redacted audit log to a SIEM, set `MAOS_SIEM_FILE=<path>` (local file) or
 `MAOS_SIEM_ENDPOINT=host:port` with `MAOS_SIEM_CA_FILE` (syslog over TLS, RFC 5425; Story 23-4), one sink per
 Host. The optional mutual-TLS client key is `MAOS_SIEM_CLIENT_KEY`, read through the same credential store and
-removed by `maos purge`. The network sink resumes after a valid durable cursor (`siem-cursor.json` beside the
-audit database). At-least-once applies to retained, sendable rows and collectors that process a batch before
+removed by `maos purge`. The network sink resumes after a valid database-scoped cursor beside the audit
+database. At-least-once applies to retained, sendable rows and collectors that process a batch before
 replying to the TLS close. A crossed `close_notify` can be accepted without application receipt. Deduplicate
 replays on CEF `externalId`. A row over 1 MiB stops export with `siem_frame_too_large` without advancing past
 it. Collector I/O holds neither the audit writer nor a WAL snapshot. The file sink has no durable cursor:

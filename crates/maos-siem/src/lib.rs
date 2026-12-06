@@ -14,15 +14,44 @@
 //! The shipped sinks are the LOCALHOST-ONLY file appender ([`forward_to_file`] and
 //! [`forward_to_file_with_port`], the pre-23-4 simple append the daemon still uses for
 //! `MAOS_SIEM_FILE`) and, behind the `tls-sink` feature, a TLS-only RFC 5425 syslog client
-//! (`tls_sink`, Story 23-4; ADR-051 amendment) driven by [`export::run_tick_live`] over the
-//! durable [`cursor::CursorStore`]. Retained, sendable rows are at-least-once for collectors
+//! (`tls_sink`, Story 23-4; ADR-051 amendment) driven by `export::run_tick_live` over the
+//! durable `cursor::CursorStore`. Retained, sendable rows are at-least-once for collectors
 //! that process a batch before replying to the TLS close. A crossed close can be accepted
 //! without application receipt. TLS-only `externalId` is the receiver's dedupe key.
 
+/// The durable cursor store: production-only for the network sink, so compiled only with
+/// `tls-sink`. Its naming rules live in `maos_audit::siem_cursor` (always built, shared with
+/// purge).
+#[cfg(feature = "tls-sink")]
 pub mod cursor;
+/// The cursor-driven network export driver: compiled only with `tls-sink`.
+#[cfg(feature = "tls-sink")]
 pub mod export;
 #[cfg(feature = "tls-sink")]
 pub mod tls_sink;
+
+/// Callback operation of the export driver; not an audit row. Its payload identifies the
+/// sink and the insertion id through which a validated cursor is already durable.
+pub const SIEM_GAP_RETIRE_INTENT: &str = "siem.gap.retire";
+
+/// What one export tick did (the plain report type shared by the file and network sinks).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Tick {
+    /// Rows acknowledged by the sink.
+    pub delivered: usize,
+    pub batches: usize,
+    /// Typed lines for the operator (gaps, resets), in the order they happened.
+    pub notes: Vec<String>,
+}
+
+/// The operator wording of an exact backlog count, or of an unreadable backlog (never 0).
+#[must_use]
+pub fn describe_backlog(buffered: Option<u64>) -> String {
+    match buffered {
+        Some(count) => count.to_string(),
+        None => "an unknown number of".to_owned(),
+    }
+}
 
 #[cfg(all(feature = "siem-fault-inject", not(debug_assertions)))]
 compile_error!("siem-fault-inject is dev/CI-only and MUST NOT ship in release builds");
@@ -372,7 +401,7 @@ impl fmt::Display for CefEscaped<'_> {
 /// On I/O error this returns [`SiemError::Io`] — it does NOT silently drop
 /// records; buffering / backpressure is the caller's responsibility (wired in
 /// `maos-bin`). The network export of Story 23-4 is the TLS sink driven by
-/// [`export::run_tick_live`]; this file path is the pre-23-4 simple append.
+/// `export::run_tick_live`; this file path is the pre-23-4 simple append.
 pub fn forward_to_file(
     db_path: &Path,
     filter: AuditFilter,

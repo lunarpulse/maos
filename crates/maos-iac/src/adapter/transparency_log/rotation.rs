@@ -1241,6 +1241,10 @@ impl TransparencyLogAdapter {
                     .collect(),
             });
         }
+        // The sealed mutation proper: fenced from before the first durable step (requests,
+        // staged copy, rename, registry update) to after the last marker row, and on every
+        // early return or failure, so a SIEM batch materialised in between is refused.
+        let _fence = self.forget_fence_guard();
         // Durable requests before the scrub: a lost request cannot be rediscovered afterwards.
         for request in &requests {
             self.insert_redistill_request(request)?;

@@ -37,3 +37,9 @@ default = []
 # Story 23-4 — syslog over TLS (RFC 5425). Off by default; `maos-bin`'s `online-adapters` enables it.
 tls-sink = ["dep:rustls"]
 siem-fault-inject = ["maos-audit/siem-fault-inject"]
+
+# Story 23-4 — the export core drives the network sink; it exists only with `tls-sink`.
+[[test]]
+name = "export_core_23_4"
+path = "tests/export_core_23_4.rs"
+required-features = ["tls-sink"]

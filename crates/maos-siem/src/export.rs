@@ -4,22 +4,35 @@
 //! batch at a time to a [`BatchSink`] and persists the cursor after acknowledgement. The log
 //! itself is the spool; a sink failure leaves the cursor at the last persisted batch.
 //!
-//! Journaled events carry deterministic payloads. In production the gap journal retains the
-//! transition key in the live database, atomically with the audit row, even after it is sealed.
+//! Journaled events carry deterministic payloads. The gap key commits with its row and
+//! survives sealing; only durable cursor progress can retire it.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use maos_audit::insertion::LogView;
+use maos_audit::insertion::{DispatchTicket, LogView};
 
 use crate::cursor::{Cursor, CursorStore, Loaded, ResetReason};
+use crate::{describe_backlog, Tick, SIEM_GAP_RETIRE_INTENT};
 
 /// At most this many frames per batch (and so per TLS connection).
 pub const MAX_BATCH_FRAMES: usize = 512;
 /// At most this many bytes of projected syslog messages per batch. The RFC 5425 length
 /// prefixes are transport framing. A message above this ceiling cannot be sent or split.
 pub const MAX_BATCH_BYTES: usize = 1 << 20;
+/// The typed code of a handoff the forget fence refused (a forget overlapped the batch).
+pub const FENCED_CODE: &str = "siem_forget_fenced";
+/// The typed code of a sink that stopped because shutdown was requested.
+const CANCELLED_CODE: &str = "siem_export_cancelled";
+
+/// The refusal of a stale batch: a source error, so the cursor stays and the next tick reads
+/// the scrubbed log.
+fn fenced() -> ExportError {
+    ExportError::Source(maos_audit::AuditError::Row(
+        "a forget completed after the batch was materialised; retry later".into(),
+    ))
+}
 
 /// One row ready to leave the host over the network sink: the redacted projection as an
 /// RFC 5424 syslog message that additionally carries the receiver's dedupe key.
@@ -60,20 +73,28 @@ pub trait BatchSink {
     /// # Errors
     /// Why the batch is not acknowledged; the caller re-sends it next tick.
     fn deliver(&mut self, frames: &[Frame]) -> Result<(), SinkFailure>;
+    /// As [`Self::deliver`], except ownership of the batch must be handed off through
+    /// `ticket` before it can be dispatched. The default hands off the frame slice;
+    /// a sink with slow preparation can instead hand off its prepared buffer.
+    /// No network I/O, copies or blocking queue operations are allowed in the handoff.
+    ///
+    /// # Errors
+    /// As [`Self::deliver`], or [`FENCED_CODE`] when the handoff was refused.
+    fn deliver_fenced(
+        &mut self,
+        frames: &[Frame],
+        ticket: &DispatchTicket,
+    ) -> Result<(), SinkFailure> {
+        let accepted = ticket
+            .handoff(|| frames)
+            .map_err(|_| SinkFailure::new(FENCED_CODE))?;
+        self.deliver(accepted)
+    }
     /// Hand the sink the shutdown flag, so a wait inside `deliver` can end promptly.
     fn set_cancel(&mut self, _cancel: Arc<AtomicBool>) {}
 }
 
-/// The operator wording of an exact backlog count, or of an unreadable backlog (never 0).
-#[must_use]
-pub fn describe_backlog(buffered: Option<u64>) -> String {
-    match buffered {
-        Some(count) => count.to_string(),
-        None => "an unknown number of".to_owned(),
-    }
-}
-
-/// Why a tick stopped. None of these moves the cursor.
+/// Why the current step stopped; an earlier step may already have persisted the cursor.
 #[derive(Debug, thiserror::Error)]
 pub enum ExportError {
     /// The log could not be read (never a gap: a registered segment that is missing is this).
@@ -87,9 +108,11 @@ pub enum ExportError {
         buffered: Option<u64>,
     },
     /// The next projected syslog frame exceeds the singleton ceiling; the cursor stays.
-    #[error("siem_frame_too_large: next syslog message exceeds 1 MiB")]
-    FrameTooLarge,
-    /// A `siem.gap` or `siem.cursor.reset` row could not be journaled.
+    /// `buffered` is the exact count of deliverable rows after the cursor (the refused one
+    /// included), or `None` when the log could not be counted (unknown, never 0).
+    #[error("siem_frame_too_large: next syslog message exceeds 1 MiB; {} record(s) remain after the cursor", describe_backlog(*buffered))]
+    FrameTooLarge { buffered: Option<u64> },
+    /// A gap/reset row or the retirement of a durably covered gap key failed.
     #[error("siem_journal_failed: {0}")]
     Journal(String),
     /// The cursor file could not be written or moved aside.
@@ -110,7 +133,7 @@ impl ExportError {
         match self {
             Self::Source(_) => "siem_source_unavailable",
             Self::Sink { failure, .. } => failure.code,
-            Self::FrameTooLarge => "siem_frame_too_large",
+            Self::FrameTooLarge { .. } => "siem_frame_too_large",
             Self::Journal(_) => "siem_journal_failed",
             Self::Cursor(_) | Self::CursorRead(_) => "siem_cursor_io",
             Self::Cancelled => "siem_export_cancelled",
@@ -122,20 +145,10 @@ impl ExportError {
     #[must_use]
     pub fn buffered(&self) -> Option<u64> {
         match self {
-            Self::Sink { buffered, .. } => *buffered,
+            Self::Sink { buffered, .. } | Self::FrameTooLarge { buffered } => *buffered,
             _ => None,
         }
     }
-}
-
-/// What one tick did.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct Tick {
-    /// Rows acknowledged by the sink.
-    pub delivered: usize,
-    pub batches: usize,
-    /// Typed lines for the operator (gaps, resets), in the order they happened.
-    pub notes: Vec<String>,
 }
 
 /// A tick that stopped on an error, with everything it completed before that: the typed
@@ -166,9 +179,8 @@ impl std::fmt::Display for TickFailure {
 
 impl std::error::Error for TickFailure {}
 
-/// Journals one operator-relevant event (`siem.gap`, `siem.cursor.reset`) into the live log.
-/// The payload is deterministic: the writer must not insert a row whose intent and payload
-/// already exist.
+/// Journals `siem.gap` or `siem.cursor.reset`, or retires gap keys on
+/// [`SIEM_GAP_RETIRE_INTENT`]. The audit payloads are deterministic for deduplication.
 pub type Journal<'a> = &'a dyn Fn(&str, serde_json::Value) -> Result<(), String>;
 
 /// [`run_tick_cancellable`] with a flag that is never raised.
@@ -229,6 +241,8 @@ pub struct IdleGuard {
     ticks: std::sync::atomic::AtomicU32,
     failing: AtomicBool,
     last_cheap: AtomicBool,
+    /// The current daemon run has already retired keys through its initial durable cursor.
+    gap_recovery_checked: AtomicBool,
 }
 
 impl IdleGuard {
@@ -278,11 +292,15 @@ fn run_with(
     }
 }
 
-fn open_view(source: &Path, live: bool) -> Result<LogView, maos_audit::AuditError> {
+fn open_view(source: &Path, live: bool, cancel: &AtomicBool) -> Result<LogView, ExportError> {
+    let stop = || cancel.load(Ordering::SeqCst);
+    if stop() {
+        return Err(ExportError::Cancelled);
+    }
     if live {
-        LogView::open_live(source)
+        LogView::open_live_cancellable(source, &stop)?.ok_or(ExportError::Cancelled)
     } else {
-        LogView::open(source)
+        Ok(LogView::open(source)?)
     }
 }
 
@@ -326,13 +344,33 @@ fn drive(
         }
         // One view per batch: for a live log it holds ONE read transaction until it is
         // dropped below, before the sink is touched.
-        let view = open_view(source, live)?;
+        let view = open_view(source, live, cancel)?;
         if let Some(loaded) = pending.take() {
             after = match loaded {
-                Loaded::Absent => 0,
+                Loaded::Absent => {
+                    if let Some(idle) = idle {
+                        idle.gap_recovery_checked.store(true, Ordering::Relaxed);
+                    }
+                    0
+                }
                 Loaded::Io(kind) => return Err(ExportError::CursorRead(kind)),
                 Loaded::Valid(cursor) => match check_anchor(&view, &cursor)? {
-                    None => cursor.insertion_id,
+                    None => {
+                        if cursor.frame_id.is_none()
+                            || idle.is_some_and(|i| !i.gap_recovery_checked.load(Ordering::Relaxed))
+                        {
+                            // A prior rename may have needed a later directory barrier;
+                            // load settled it, and check_anchor validated this log.
+                            after = cursor.insertion_id;
+                            drop(view);
+                            retire_gaps(journal, sink_tag, after)?;
+                            if let Some(idle) = idle {
+                                idle.gap_recovery_checked.store(true, Ordering::Relaxed);
+                            }
+                            continue;
+                        }
+                        cursor.insertion_id
+                    }
                     Some(reason) => {
                         // Decided: release the read transaction, THEN journal and move the
                         // cursor aside, and start over from the oldest retained row.
@@ -390,6 +428,7 @@ fn drive(
                         frame_id: None,
                     })
                     .map_err(ExportError::Cursor)?;
+                retire_gaps(journal, sink_tag, after)?;
                 continue;
             }
         }
@@ -409,24 +448,48 @@ fn drive(
                 syslog,
             });
         }
-        // The immutable sealed handles can outlive a forget/expiry rename. Check after
-        // materialization and immediately before handoff. No writer lock or WAL reader
-        // crosses dispatch; a replacement after this check can still race TLS delivery.
+        // The immutable sealed handles can outlive a forget/expiry rename, and a live-only
+        // scrub leaves the sealed identity unchanged. Validate (which ends the read
+        // transaction and drops every handle) and keep only the fence ticket. The ticket is
+        // then compared with forget completion at the sink's linearised handoff, under a
+        // short mutex and never over TLS or a blocking queue.
         before_dispatch();
-        view.validate_for_dispatch(source)?;
-        if oversize {
-            return Err(ExportError::FrameTooLarge);
+        // An oversize refusal counts on the SAME view that detected it, then validates that
+        // view's generation, so a concurrent expiry cannot make the report describe another
+        // backlog than the one the refusal saw.
+        let oversize_backlog = if oversize {
+            Some(count(&view, after, cancel)?)
+        } else {
+            None
+        };
+        let ticket = view.validate_for_dispatch(source)?;
+        if let Some(buffered) = oversize_backlog {
+            // Nothing was sent and the cursor did not move.
+            return Err(ExportError::FrameTooLarge { buffered });
         }
         let Some(last) = frames.last() else {
             return Ok(());
         };
-        if let Err(failure) = sink.deliver(&frames) {
+        if !ticket.is_current() {
+            return Err(fenced());
+        }
+        if let Err(failure) = sink.deliver_fenced(&frames, &ticket) {
+            if failure.code == FENCED_CODE {
+                return Err(fenced());
+            }
+            // A stopping worker reports the cancellation alone: no diagnostics, no backlog scan.
+            if failure.code == CANCELLED_CODE || cancel.load(Ordering::SeqCst) {
+                return Err(ExportError::Cancelled);
+            }
             // Count from a fresh view after the failed delivery, never while TLS is in flight.
-            // The count may scan a large backlog; a missing source is unknown, not zero.
-            let buffered = open_view(source, live)
-                .and_then(|view| view.count_after(after))
-                .ok();
+            // The count is cancellable; a conflict or missing source is unknown, not zero.
+            let buffered = backlog(source, live, after, cancel)?;
             return Err(ExportError::Sink { failure, buffered });
+        }
+        // An acknowledgement that raced a stop is not committed: the cursor is the only
+        // authority, it stays, and the next run resends this batch (at-least-once).
+        if cancel.load(Ordering::SeqCst) {
+            return Err(ExportError::Cancelled);
         }
         after = last.insertion_id;
         store
@@ -438,6 +501,43 @@ fn drive(
         tick.delivered += frames.len();
         tick.batches += 1;
     }
+}
+
+/// The exact count of deliverable rows after `after` on `view`: `None` when the log holds
+/// conflicting identities or cannot be read (unknown, never 0). A raised `cancel` ends the
+/// count as [`ExportError::Cancelled`].
+fn count(view: &LogView, after: i64, cancel: &AtomicBool) -> Result<Option<u64>, ExportError> {
+    let stop = || cancel.load(Ordering::SeqCst);
+    match view.count_after_cancellable(after, &stop) {
+        Ok(Some(count)) => Ok(Some(count)),
+        Ok(None) => Err(ExportError::Cancelled),
+        Err(_) => Ok(None),
+    }
+}
+
+/// The backlog after `after` from a fresh view, whose generation is validated after the
+/// count: a source replaced during the count reports unknown, never a stale number.
+fn backlog(
+    source: &Path,
+    live: bool,
+    after: i64,
+    cancel: &AtomicBool,
+) -> Result<Option<u64>, ExportError> {
+    let view = match open_view(source, live, cancel) {
+        Ok(view) => view,
+        Err(ExportError::Cancelled) => return Err(ExportError::Cancelled),
+        Err(_) => return Ok(None),
+    };
+    let counted = count(&view, after, cancel)?;
+    Ok(view.validate_for_dispatch(source).ok().and(counted))
+}
+
+fn retire_gaps(journal: Journal<'_>, sink: &str, through: i64) -> Result<(), ExportError> {
+    journal(
+        SIEM_GAP_RETIRE_INTENT,
+        serde_json::json!({ "sink": sink, "through": through }),
+    )
+    .map_err(ExportError::Journal)
 }
 
 /// `Some(reason)` when the log is not the one this cursor was taken from (D-23-4-07 A).
@@ -598,5 +698,153 @@ mod tests {
         assert_eq!(sink.0.len(), 1);
         assert!(sink.0[0].contains("SCRUBBED"));
         assert!(!sink.0[0].contains("PRESCRUB"));
+    }
+}
+
+#[cfg(test)]
+mod forget_fence_tests {
+    use super::*;
+    use rusqlite::Connection;
+
+    const SCHEMA: &str = "CREATE TABLE transparency_log (\
+        frame_id BLOB NOT NULL PRIMARY KEY, timestamp_ns INTEGER NOT NULL, \
+        spirit_pid INTEGER NOT NULL, boot_nonce INTEGER NOT NULL, capability_token BLOB, \
+        kind INTEGER NOT NULL, intent TEXT NOT NULL, payload_redacted BLOB NOT NULL, \
+        origin INTEGER NOT NULL);";
+
+    /// Records what reached the wire. `before_handoff` runs just before the fence is asked,
+    /// where a forget can complete after validation or after an accepted handoff.
+    struct Fenced<'a> {
+        wire: Vec<String>,
+        before_handoff: Box<dyn FnMut() + 'a>,
+        after_handoff: Box<dyn FnMut() + 'a>,
+    }
+
+    impl BatchSink for Fenced<'_> {
+        fn identity(&self) -> String {
+            "test:fence".to_owned()
+        }
+
+        fn deliver(&mut self, frames: &[Frame]) -> Result<(), SinkFailure> {
+            self.wire
+                .extend(frames.iter().map(|frame| frame.syslog.clone()));
+            Ok(())
+        }
+
+        fn deliver_fenced(
+            &mut self,
+            frames: &[Frame],
+            ticket: &DispatchTicket,
+        ) -> Result<(), SinkFailure> {
+            (self.before_handoff)();
+            let accepted = ticket
+                .handoff(|| frames)
+                .map_err(|_| SinkFailure::new(FENCED_CODE))?;
+            (self.after_handoff)();
+            self.deliver(accepted)
+        }
+    }
+
+    fn live_log(dir: &Path, body: &[u8]) -> (std::path::PathBuf, Connection) {
+        let path = dir.join("audit.sqlite");
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch("PRAGMA journal_mode=WAL;").unwrap();
+        db.execute_batch(SCHEMA).unwrap();
+        db.execute(
+            "INSERT INTO transparency_log VALUES (zeroblob(16), 1, 1, 1, NULL, 4, 'test', ?1, 0)",
+            [body],
+        )
+        .unwrap();
+        (path, db)
+    }
+
+    #[test]
+    fn a_live_only_scrub_after_validation_sends_nothing_and_retry_sends_the_scrubbed_form() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, db) = live_log(dir.path(), b"PRESCRUB");
+        let fence = maos_domain::forget_fence::for_log(&path);
+        let store = CursorStore::beside(&path, "test:fence");
+        let journal = |_: &str, _: serde_json::Value| -> Result<(), String> {
+            panic!("no transition should be journaled")
+        };
+        let cancel = AtomicBool::new(false);
+        let mut sink = Fenced {
+            wire: Vec::new(),
+            before_handoff: Box::new(|| {
+                let scrub = fence.begin_scrub();
+                db.execute(
+                    "UPDATE transparency_log SET payload_redacted = ?1",
+                    [b"SCRUBBED".as_slice()],
+                )
+                .unwrap();
+                drop(scrub);
+            }),
+            after_handoff: Box::new(|| {}),
+        };
+        let error = run_tick_live(
+            &path,
+            &store,
+            &mut sink,
+            &journal,
+            &cancel,
+            &IdleGuard::default(),
+        )
+        .expect_err("the overlapped batch is refused");
+        assert_eq!(error.error.code(), "siem_source_unavailable");
+        assert!(sink.wire.is_empty(), "no pre-forget bytes reached the sink");
+        assert!(!store.path().exists(), "the cursor did not move");
+
+        sink.before_handoff = Box::new(|| {});
+        let tick = run_tick_live(
+            &path,
+            &store,
+            &mut sink,
+            &journal,
+            &cancel,
+            &IdleGuard::default(),
+        )
+        .unwrap();
+        assert_eq!(tick.delivered, 1);
+        assert!(sink.wire[0].contains("SCRUBBED") && !sink.wire[0].contains("PRESCRUB"));
+    }
+
+    #[test]
+    fn a_forget_completing_after_the_handoff_does_not_unsend_the_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, db) = live_log(dir.path(), b"PRESCRUB");
+        let fence = maos_domain::forget_fence::for_log(&path);
+        let store = CursorStore::beside(&path, "test:fence");
+        let journal = |_: &str, _: serde_json::Value| -> Result<(), String> {
+            panic!("no transition should be journaled")
+        };
+        let cancel = AtomicBool::new(false);
+        let mut sink = Fenced {
+            wire: Vec::new(),
+            before_handoff: Box::new(|| {}),
+            after_handoff: Box::new(|| {
+                let scrub = fence.begin_scrub();
+                db.execute(
+                    "UPDATE transparency_log SET payload_redacted = ?1",
+                    [b"SCRUBBED".as_slice()],
+                )
+                .unwrap();
+                drop(scrub);
+            }),
+        };
+        let tick = run_tick_live(
+            &path,
+            &store,
+            &mut sink,
+            &journal,
+            &cancel,
+            &IdleGuard::default(),
+        )
+        .unwrap();
+        assert_eq!(tick.delivered, 1);
+        assert!(
+            sink.wire[0].contains("PRESCRUB"),
+            "no remote retraction is claimed"
+        );
+        assert!(store.path().exists(), "the acknowledged cursor advanced");
     }
 }

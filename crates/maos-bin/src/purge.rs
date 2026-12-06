@@ -322,12 +322,7 @@ fn audit_sidecar_roots(database: &Path) -> Vec<MaosRoot> {
     let Some(dir) = database.parent() else {
         return roots;
     };
-    for name in [
-        "export-seq.json",
-        "transparency.airgap-stub.log",
-        "siem-cursor.json",
-        "siem-cursor.json.tmp",
-    ] {
+    for name in ["export-seq.json", "transparency.airgap-stub.log"] {
         push(
             &mut roots,
             "audit export residue",
@@ -338,28 +333,22 @@ fn audit_sidecar_roots(database: &Path) -> Vec<MaosRoot> {
     }
     if let Ok(entries) = std::fs::read_dir(dir) {
         for entry in entries.flatten() {
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                continue;
+            }
             let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if name.starts_with("siem-cursor.json.corrupt-") {
+            if maos_audit::siem_cursor::is_generated_name(database, &name) {
+                if !is_regular_non_sqlite_candidate(&entry.path()) {
+                    continue;
+                }
                 push(
                     &mut roots,
-                    "moved-aside SIEM cursor",
+                    "SIEM cursor residue",
                     entry.path(),
                     RootKind::File,
                     WrittenBy::Maos,
                 );
-            }
-        }
-    }
-    if let (Some(stem), Ok(entries)) = (database.file_stem(), std::fs::read_dir(dir)) {
-        let stem = stem.to_string_lossy();
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if name.starts_with(stem.as_ref())
-                && name.contains(".siem-snapshot-")
-                && name.ends_with(".sqlite")
-            {
+            } else if maos_audit::siem_cursor::is_generated_snapshot_name(database, &name) {
                 push(
                     &mut roots,
                     "leaked audit SIEM snapshot",
@@ -371,6 +360,33 @@ fn audit_sidecar_roots(database: &Path) -> Vec<MaosRoot> {
         }
     }
     roots
+}
+
+/// A cursor-family name is purge-owned only when it is a regular, readable file
+/// that does not start with the SQLite header (the cursor runtime refuses a real
+/// SQLite document there). Malformed ordinary cursors still qualify; unreadable or
+/// non-regular entries are left for the operator.
+fn is_regular_non_sqlite_candidate(path: &Path) -> bool {
+    use std::io::Read;
+    const SQLITE_HEADER: &[u8; 16] = b"SQLite format 3\0";
+    let Ok(metadata) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !metadata.is_file() {
+        return false;
+    }
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut head = Vec::with_capacity(SQLITE_HEADER.len());
+    if file
+        .take(SQLITE_HEADER.len() as u64)
+        .read_to_end(&mut head)
+        .is_err()
+    {
+        return false;
+    }
+    head != SQLITE_HEADER
 }
 
 /// Tenant Transparency Logs retained under `--keep-log` beyond the resolved

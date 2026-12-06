@@ -48,9 +48,13 @@ use maos_domain::ports::{
 };
 use maos_loom_lite::seal::AtRestSeal;
 use maos_secrets::{seal_at_rest_opt, LocalMasterKeyKms};
-use maos_siem::cursor::CursorStore;
-use maos_siem::export::{run_tick_live, BatchSink, IdleGuard, Tick};
-use maos_siem::{export_report_from_tl, forward_to_file_with_port, SiemExporter};
+#[cfg(feature = "online-adapters")]
+use maos_siem::cursor::{CursorRename, CursorStore};
+#[cfg(feature = "online-adapters")]
+use maos_siem::export::{run_tick_live, BatchSink, IdleGuard};
+use maos_siem::{
+    export_report_from_tl, forward_to_file_with_port, SiemExporter, Tick, SIEM_GAP_RETIRE_INTENT,
+};
 use maos_sso::{OidcAlgorithm, OidcVerifier};
 use rusqlite::OpenFlags;
 use tokio_util::sync::CancellationToken;
@@ -169,7 +173,11 @@ pub struct EnterpriseRuntime {
     /// pre-23-4 file branch (`MAOS_SIEM_FILE`).
     siem_watermark: std::sync::Mutex<Option<u64>>,
     /// Idle ticks since the last full check (the cheap probe is bounded).
+    #[cfg(feature = "online-adapters")]
     siem_idle: IdleGuard,
+    /// Test-only cursor rename injection (`with_cursor_rename`); `None` in production.
+    #[cfg(feature = "online-adapters")]
+    cursor_rename: Option<CursorRename>,
     /// Raised at shutdown: the running export stops at its next step.
     siem_cancel: Arc<std::sync::atomic::AtomicBool>,
     /// Acknowledged batches so far (D-23-4-09 A).
@@ -201,10 +209,13 @@ impl EnterpriseRuntime {
             #[cfg(feature = "online-adapters")]
             siem_network: None,
             siem_watermark: std::sync::Mutex::new(None),
+            #[cfg(feature = "online-adapters")]
             siem_idle: IdleGuard::default(),
             siem_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             siem_delivery: tokio::sync::watch::channel(0).0,
             boot_nonce: 0,
+            #[cfg(feature = "online-adapters")]
+            cursor_rename: None,
             kms_probe: None,
             sso_down_reason: None,
             sso_diagnostic: None,
@@ -329,6 +340,16 @@ impl EnterpriseRuntime {
         self
     }
 
+    /// Test seam: route the production cursor store's rename through `rename`, so a
+    /// pre-rename failure can be injected and later cleared. Production never sets it.
+    #[cfg(feature = "online-adapters")]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_cursor_rename(mut self, rename: CursorRename) -> Self {
+        self.cursor_rename = Some(rename);
+        self
+    }
+
     /// Ask a running export to stop at its next step (a bounded read slice, a batch boundary):
     /// shutdown cannot interrupt a blocking thread, so the export looks for this flag itself.
     pub fn cancel_siem_export(&self) {
@@ -363,10 +384,13 @@ impl EnterpriseRuntime {
             #[cfg(feature = "online-adapters")]
             siem_network: None,
             siem_watermark: std::sync::Mutex::new(None),
+            #[cfg(feature = "online-adapters")]
             siem_idle: IdleGuard::default(),
             siem_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             siem_delivery: tokio::sync::watch::channel(0).0,
             boot_nonce,
+            #[cfg(feature = "online-adapters")]
+            cursor_rename: None,
             kms_probe: None,
             sso_down_reason: None,
             sso_diagnostic: None,
@@ -663,8 +687,8 @@ impl EnterpriseRuntime {
                     .audit_db_path
                     .as_ref()
                     .ok_or(down("siem_sink_unconfigured"))?;
-                let tick = match self.network_sink().map_err(down)? {
-                    Some(mut network) => self.export_network(db, &mut *network)?,
+                let tick = match self.export_network(db)? {
+                    Some(tick) => tick,
                     None => {
                         let sink = self
                             .siem_sink_path
@@ -683,17 +707,38 @@ impl EnterpriseRuntime {
         }
     }
 
+    /// The network branch when `MAOS_SIEM_ENDPOINT` selected a sink (refused until its client
+    /// key is settled); `None` when the sink is the file sink or the build has no TLS sink.
+    fn export_network(&self, db: &Path) -> Result<Option<Tick>, EnterpriseFailure> {
+        #[cfg(feature = "online-adapters")]
+        if let Some(network) = &self.siem_network {
+            let mut sink = network.sink().ok_or(EnterpriseFailure::SiemSinkDown {
+                buffered: None,
+                reason: "siem_client_key_pending",
+                notes: Vec::new(),
+            })?;
+            return self.run_network_tick(db, &mut sink).map(Some);
+        }
+        let _ = db;
+        Ok(None)
+    }
+
     /// The network branch: a cursor-driven tick over the LIVE log.
     ///
     /// The exporter reads each bounded batch from a live snapshot, releases the WAL
     /// read mark and rechecks the sealed generation before handing the batch to TLS.
     /// No copy is made; SQLite rowids keep insertion order through rotation (ADR-072).
-    fn export_network(
+    #[cfg(feature = "online-adapters")]
+    fn run_network_tick(
         &self,
         db: &Path,
         sink: &mut dyn BatchSink,
     ) -> Result<Tick, EnterpriseFailure> {
         let store = CursorStore::beside(db, &sink.identity());
+        let store = match &self.cursor_rename {
+            Some(rename) => store.with_rename(Arc::clone(rename)),
+            None => store,
+        };
         let boot_nonce = self.boot_nonce;
         sink.set_cancel(Arc::clone(&self.siem_cancel));
         run_tick_live(
@@ -728,19 +773,6 @@ impl EnterpriseRuntime {
     #[must_use]
     pub fn siem_delivery_events(&self) -> tokio::sync::watch::Receiver<u64> {
         self.siem_delivery.subscribe()
-    }
-
-    /// The network sink when `MAOS_SIEM_ENDPOINT` selected one (refused until its client key
-    /// is settled); `None` when the sink is the file sink.
-    fn network_sink(&self) -> Result<Option<Box<dyn BatchSink>>, &'static str> {
-        #[cfg(feature = "online-adapters")]
-        if let Some(network) = &self.siem_network {
-            return network
-                .sink()
-                .map(|sink| Some(Box::new(sink) as Box<dyn BatchSink>))
-                .ok_or("siem_client_key_pending");
-        }
-        Ok(None)
     }
 
     /// Build the loom-lite at-rest seal hook from the configured KMS + crypto.
@@ -835,7 +867,7 @@ pub enum EnterpriseFailure {
     SsoIssuanceDenied { spirit_pid: u32, reason: String },
     #[error("KMS sealed write refused: {reason}")]
     KmsSealedWriteRefused { reason: String },
-    #[error("SIEM sink down ({reason}); {} record(s) buffered", maos_siem::export::describe_backlog(*buffered))]
+    #[error("SIEM sink down ({reason}); {} record(s) buffered", maos_siem::describe_backlog(*buffered))]
     SiemSinkDown {
         /// Rows after the cursor; `None` when the log could not be counted (unknown, not 0).
         buffered: Option<u64>,
@@ -888,7 +920,7 @@ impl SiemReport {
                     lines.push(format!(
                         "maos: SIEM export not acknowledged ({reason}) — {} record(s) \
                          remain in the Transparency Log; operator action may be required",
-                        maos_siem::export::describe_backlog(*buffered)
+                        maos_siem::describe_backlog(*buffered)
                     ));
                 }
             }
@@ -926,14 +958,12 @@ fn forward_file_legacy(
     // transactionally consistent SQLite snapshot and export that snapshot within this same
     // daemon lifecycle instead of silently buffering every live record.
     static SNAPSHOT_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let wal_path = db.with_extension("sqlite-wal");
+    let wal_path = maos_audit::wal_sidecar(db);
     let mut snapshot = None;
     let source_db = if wal_path.exists() {
         let sequence = SNAPSHOT_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let path = db.with_extension(format!(
-            "siem-snapshot-{}-{sequence}.sqlite",
-            std::process::id()
-        ));
+        let path = maos_audit::siem_cursor::snapshot_path_for(db, std::process::id(), sequence)
+            .ok_or_else(|| down(None))?;
         let path_text = path.to_str().ok_or_else(|| down(None))?;
         let _ = std::fs::remove_file(&path);
         let connection = rusqlite::Connection::open(db).map_err(|_| down(None))?;
@@ -1121,23 +1151,37 @@ impl ConfiguredSiem {
         }
     }
 
-    /// Whether the sink needs the client key from the credential store (a client certificate
-    /// is configured).
+    /// Whether the credential store must be consulted for the client key: every network sink
+    /// (with a certificate the key is required; without one any stored key is an orphan and
+    /// refused, so the both-or-neither pairing holds on every secret backend).
     #[must_use]
     pub fn needs_client_key(&self) -> bool {
         match &self.kind {
             SiemKind::File(_) => false,
             #[cfg(feature = "online-adapters")]
-            SiemKind::Network(network) => network.needs_client_key(),
+            SiemKind::Network(_) => true,
+        }
+    }
+
+    /// Whether a client certificate is configured (its key is then mandatory).
+    #[must_use]
+    pub fn has_client_certificate(&self) -> bool {
+        match &self.kind {
+            SiemKind::File(_) => false,
+            #[cfg(feature = "online-adapters")]
+            SiemKind::Network(network) => network.has_client_certificate(),
         }
     }
 
     /// Settle the client key (`None` = the credential store holds none). With a client
     /// certificate configured a missing, unparsable or foreign key is a refusal; without
-    /// one this is a no-op. Until it runs a network sink with a certificate sends nothing.
+    /// one a non-empty key is [`SiemBootRefusal::ClientIncomplete`] (never silent
+    /// server-only TLS). A file sink ignores it. Until it runs a network sink with a
+    /// certificate sends nothing.
     ///
     /// # Errors
-    /// [`SiemBootRefusal::ClientKeyInvalid`] (or the certificate / CA refusal).
+    /// [`SiemBootRefusal::ClientKeyInvalid`], [`SiemBootRefusal::ClientIncomplete`] (or the
+    /// certificate / CA refusal).
     pub fn provision_client_key(&self, key: Option<&str>) -> Result<(), SiemBootRefusal> {
         match &self.kind {
             SiemKind::File(_) => Ok(()),
@@ -1395,18 +1439,20 @@ impl NetworkSiem {
     }
 
     #[must_use]
-    pub fn needs_client_key(&self) -> bool {
+    pub fn has_client_certificate(&self) -> bool {
         self.client_cert.is_some()
     }
 
     fn provision_client_key(&self, key: Option<&str>) -> Result<(), SiemBootRefusal> {
+        let key = key.map(str::trim).filter(|value| !value.is_empty());
         let Some(cert) = &self.client_cert else {
-            return Ok(());
+            return if key.is_some() {
+                Err(SiemBootRefusal::ClientIncomplete)
+            } else {
+                Ok(())
+            };
         };
-        let key = key
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .ok_or(SiemBootRefusal::ClientKeyInvalid)?;
+        let key = key.ok_or(SiemBootRefusal::ClientKeyInvalid)?;
         let config = maos_siem::tls_sink::client_config(&self.ca_pem, Some((cert, key.as_bytes())))
             .map_err(|error| match error {
                 maos_siem::tls_sink::SetupError::CaInvalid => SiemBootRefusal::CaInvalid,
@@ -2150,9 +2196,212 @@ pub fn append_identity_asserted(
     )
 }
 
+/// Most newly pending gap keys one log may hold across sinks. Historical keys imported from
+/// the old schema are excluded; retire them only when that sink has durable progress.
+/// A full pending set refuses new transitions rather than evicting an unresolved gap.
+pub const MAX_PENDING_GAP_KEYS: i64 = 4096;
+
+/// Domain separation and version of the gap-transition digest. A change of the canonical
+/// encoding MUST bump both this tag and [`GAP_KEY_VERSION`].
+const GAP_DOMAIN_V1: &[u8] = b"maos.siem.gap.transition.v1\0";
+const GAP_KEY_VERSION: i64 = 1;
+
+const GAP_KEYS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS siem_gap_keys (\
+         digest BLOB NOT NULL PRIMARY KEY, \
+         version INTEGER NOT NULL, \
+         sink TEXT NOT NULL, \
+         through INTEGER NOT NULL, \
+         legacy INTEGER NOT NULL DEFAULT 0\
+     ) WITHOUT ROWID; \
+     CREATE INDEX IF NOT EXISTS siem_gap_keys_by_sink ON siem_gap_keys(sink, through)";
+
+fn prepare_gap_keys(conn: &rusqlite::Connection) -> Result<(), AuditError> {
+    conn.execute_batch(GAP_KEYS_SCHEMA)
+        .map_err(AuditError::Query)?;
+    migrate_legacy_gap_keys(conn)
+}
+
+fn invalid_siem_payload(what: &'static str) -> AuditError {
+    AuditError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, what))
+}
+
+/// The typed gap transition a `siem.gap` payload names.
+#[derive(serde::Deserialize)]
+struct GapTransition<'a> {
+    sink: &'a str,
+    from: i64,
+    to: i64,
+    segment_seq: i64,
+}
+
+fn valid_siem_sink_hash(sink: &str) -> bool {
+    sink.len() == 64
+        && sink
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+impl<'a> GapTransition<'a> {
+    fn parse(payload: &'a [u8]) -> Option<Self> {
+        let gap: Self = serde_json::from_slice(payload).ok()?;
+        (valid_siem_sink_hash(gap.sink)
+            && gap.from >= 0
+            && gap.from <= gap.to
+            && gap.segment_seq >= 0)
+            .then_some(gap)
+    }
+
+    /// `SHA-256(domain || len(sink) || sink || from || to || segment_seq)`, integers big-endian.
+    /// The digest is not a MAC: it keeps the gap text out of the store and keeps sinks and
+    /// transitions distinct, nothing more.
+    fn digest(&self) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        hash.update(GAP_DOMAIN_V1);
+        hash.update(
+            u64::try_from(self.sink.len())
+                .unwrap_or(u64::MAX)
+                .to_be_bytes(),
+        );
+        hash.update(self.sink.as_bytes());
+        hash.update(self.from.to_be_bytes());
+        hash.update(self.to.to_be_bytes());
+        hash.update(self.segment_seq.to_be_bytes());
+        hash.finalize().into()
+    }
+}
+
+/// Convert legacy raw-JSON keys in the caller's transaction, then drop the old table.
+/// Unparseable keys cannot match a valid transition; they are not retained.
+fn migrate_legacy_gap_keys(conn: &rusqlite::Connection) -> Result<(), AuditError> {
+    let legacy: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' \
+             AND name = 'siem_journaled_gaps')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(AuditError::Read)?;
+    if !legacy {
+        return Ok(());
+    }
+    {
+        let mut read = conn
+            .prepare("SELECT transition FROM siem_journaled_gaps")
+            .map_err(AuditError::Read)?;
+        let mut write = conn
+            .prepare(
+                "INSERT INTO siem_gap_keys(digest, version, sink, through, legacy) \
+                 VALUES (?1, ?2, ?3, ?4, 1) \
+                 ON CONFLICT(digest) DO NOTHING",
+            )
+            .map_err(AuditError::Query)?;
+        let mut rows = read.query([]).map_err(AuditError::Read)?;
+        while let Some(row) = rows.next().map_err(AuditError::Read)? {
+            let bytes: Vec<u8> = row.get(0).map_err(AuditError::Read)?;
+            if let Some(gap) = GapTransition::parse(&bytes) {
+                write
+                    .execute(rusqlite::params![
+                        gap.digest().as_slice(),
+                        GAP_KEY_VERSION,
+                        gap.sink,
+                        gap.to
+                    ])
+                    .map_err(AuditError::Query)?;
+            }
+        }
+    }
+    conn.execute("DROP TABLE siem_journaled_gaps", [])
+        .map_err(AuditError::Query)?;
+    Ok(())
+}
+
+enum GapKey<'c> {
+    /// The transition already has a committed key: nothing to journal.
+    Duplicate,
+    /// The key is inserted in this open transaction; committing it commits the journal row too.
+    Fresh(rusqlite::Transaction<'c>),
+}
+
+fn reserve_gap_key<'c>(
+    conn: &'c rusqlite::Connection,
+    payload: &[u8],
+) -> Result<GapKey<'c>, AuditError> {
+    let gap =
+        GapTransition::parse(payload).ok_or_else(|| invalid_siem_payload("siem.gap payload"))?;
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+        .map_err(AuditError::Query)?;
+    prepare_gap_keys(&tx)?;
+    let digest = gap.digest();
+    let known: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM siem_gap_keys WHERE digest = ?1)",
+            [&digest[..]],
+            |row| row.get(0),
+        )
+        .map_err(AuditError::Read)?;
+    if known {
+        // Commit the migration (and nothing else) so a converted legacy table is not redone.
+        tx.commit().map_err(AuditError::Query)?;
+        return Ok(GapKey::Duplicate);
+    }
+    // Only keys born pending count against the bound: keys migrated from the raw-JSON table
+    // are fixed historical state (possibly of another sink configuration) and never admit-block.
+    let pending: i64 = tx
+        .query_row(
+            "SELECT COUNT(*) FROM siem_gap_keys WHERE legacy = 0",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(AuditError::Read)?;
+    if pending >= MAX_PENDING_GAP_KEYS {
+        return Err(invalid_siem_payload("siem gap key bound reached"));
+    }
+    tx.execute(
+        "INSERT INTO siem_gap_keys(digest, version, sink, through) VALUES (?1, ?2, ?3, ?4)",
+        rusqlite::params![&digest[..], GAP_KEY_VERSION, &gap.sink, gap.to],
+    )
+    .map_err(AuditError::Query)?;
+    Ok(GapKey::Fresh(tx))
+}
+
+/// Delete the gap keys of `sink` that the durable cursor has passed (`through` = its
+/// insertion id). A reset retires nothing: it rewinds the cursor, replay revisits the gaps
+/// and the surviving keys dedupe them; progress past them retires them later.
+fn retire_gap_keys(db_path: &Path, sink: &str, through: i64) -> Result<(), AuditError> {
+    let conn = open_siem_connection(db_path)?;
+    let tx = rusqlite::Transaction::new_unchecked(&conn, rusqlite::TransactionBehavior::Immediate)
+        .map_err(AuditError::Query)?;
+    prepare_gap_keys(&tx)?;
+    tx.execute(
+        "DELETE FROM siem_gap_keys WHERE sink = ?1 AND through <= ?2",
+        rusqlite::params![sink, through],
+    )
+    .map_err(AuditError::Query)?;
+    tx.commit().map_err(AuditError::Query)
+}
+
+/// The SIEM journal's connection: it waits for the kernel adapter's lock rather than lose a
+/// gap/reset row or a retirement to `SQLITE_BUSY`, and commits with a full sync so a cursor
+/// persisted after the commit never outlives the gap row and its key.
+fn open_siem_connection(db_path: &Path) -> Result<rusqlite::Connection, AuditError> {
+    let conn = rusqlite::Connection::open_with_flags(
+        db_path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(AuditError::Open)?;
+    conn.busy_timeout(Duration::from_secs(5))
+        .map_err(AuditError::Open)?;
+    conn.pragma_update(None, "synchronous", "FULL")
+        .map_err(AuditError::Open)?;
+    Ok(conn)
+}
+
 /// Journal one `siem.gap` or `siem.cursor.reset` row (Story 23-4, D-23-4-06 A / -08 A) into
 /// the LIVE Transparency Log: a raw kind-4 `telemetry.event` row (no kernel `FrameKind`
 /// variant, no payload beyond the ids or reason code), written like `identity.asserted`.
+///
+/// The intent [`SIEM_GAP_RETIRE_INTENT`] is not a row: it retires dedupe keys (see there).
 ///
 /// # Errors
 /// Any SQLite, serialization or clock error; the exporter then moves nothing and retries.
@@ -2162,6 +2411,19 @@ pub fn append_siem_event(
     intent: &str,
     payload: &serde_json::Value,
 ) -> Result<(), AuditError> {
+    if intent == SIEM_GAP_RETIRE_INTENT {
+        let sink = payload
+            .get("sink")
+            .and_then(serde_json::Value::as_str)
+            .filter(|sink| valid_siem_sink_hash(sink))
+            .ok_or_else(|| invalid_siem_payload("siem.gap.retire sink"))?;
+        let through = payload
+            .get("through")
+            .and_then(serde_json::Value::as_i64)
+            .filter(|through| *through >= 0)
+            .ok_or_else(|| invalid_siem_payload("siem.gap.retire through"))?;
+        return retire_gap_keys(db_path, sink, through);
+    }
     let now = now_ns().map_err(|error| AuditError::Io(std::io::Error::other(error)))?;
     append_raw_row(
         db_path,
@@ -2203,47 +2465,30 @@ fn append_raw_row(
         value: timestamp_ns,
     })?;
 
-    let conn = rusqlite::Connection::open_with_flags(
-        db_path,
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(AuditError::Open)?;
-    // The SIEM journal waits for the kernel adapter's lock rather than lose a gap/reset row
-    // to SQLITE_BUSY; `identity.asserted` keeps its original no-wait behaviour.
-    if let Some(wait) = busy_wait {
-        conn.busy_timeout(wait).map_err(AuditError::Open)?;
-    }
+    let conn = if busy_wait.is_some() {
+        open_siem_connection(db_path)?
+    } else {
+        // `identity.asserted` keeps its original no-wait behaviour.
+        rusqlite::Connection::open_with_flags(
+            db_path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(AuditError::Open)?
+    };
 
     // Plain INSERT (NOT `INSERT OR IGNORE`): a frame_id PK collision surfaces as
     // SQLITE_CONSTRAINT_PRIMARYKEY → AuditError::Query rather than being silently
     // swallowed (Story 11.4c "fail closed" requirement).
-    // A gap's idempotency key lives in the same database and commits atomically with
-    // the journal row, but is not a row that rotation or expiry can remove. Neither a
-    // failed cursor rename nor a crash between the SQLite commit and cursor persistence
-    // can cause a second row for the same transition.
+    // A gap's idempotency key is a digest of its typed transition in the same database; it
+    // commits atomically with the journal row, but is not a row that rotation or expiry can
+    // remove. It is retired only after the cursor moves durably past it (`siem.gap.retire`).
+    // Neither a failed cursor rename nor a crash between the SQLite commit and cursor
+    // persistence can cause a second row for the same transition.
     let gap = if busy_wait.is_some() && intent == "siem.gap" {
-        let tx =
-            rusqlite::Transaction::new_unchecked(&conn, rusqlite::TransactionBehavior::Immediate)
-                .map_err(AuditError::Query)?;
-        tx.execute(
-            "CREATE TABLE IF NOT EXISTS siem_journaled_gaps (\
-                 transition BLOB NOT NULL PRIMARY KEY\
-             ) WITHOUT ROWID",
-            [],
-        )
-        .map_err(AuditError::Query)?;
-        if tx
-            .execute(
-                "INSERT INTO siem_journaled_gaps(transition) VALUES (?1) \
-                 ON CONFLICT(transition) DO NOTHING",
-                [payload],
-            )
-            .map_err(AuditError::Query)?
-            == 0
-        {
-            return Ok(());
+        match reserve_gap_key(&conn, payload)? {
+            GapKey::Duplicate => return Ok(()),
+            GapKey::Fresh(tx) => Some(tx),
         }
-        Some(tx)
     } else {
         None
     };
@@ -2395,7 +2640,10 @@ mod available_arm_tests {
             #[cfg(feature = "online-adapters")]
             siem_network: None,
             siem_watermark: std::sync::Mutex::new(None),
+            #[cfg(feature = "online-adapters")]
             siem_idle: IdleGuard::default(),
+            #[cfg(feature = "online-adapters")]
+            cursor_rename: None,
             siem_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             siem_delivery: tokio::sync::watch::channel(0).0,
             boot_nonce: 7,

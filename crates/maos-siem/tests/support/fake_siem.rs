@@ -240,6 +240,8 @@ pub struct FakeSiem {
     pub handshake_gate: Gate,
     mode: Arc<Mutex<Mode>>,
     stop: Arc<AtomicBool>,
+    /// The connection being served, so teardown can interrupt its active I/O.
+    active: Arc<Mutex<Option<TcpStream>>>,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -302,12 +304,14 @@ impl FakeSiem {
         let alert_sent = Gate::new(false);
         let mode = Arc::new(Mutex::new(Mode::Ack));
         let stop = Arc::new(AtomicBool::new(false));
+        let active = Arc::new(Mutex::new(None::<TcpStream>));
         let handle = {
-            let (ack, hold, mode, stop) = (
+            let (ack, hold, mode, stop, active) = (
                 ack_gate.clone(),
                 handshake_gate.clone(),
                 Arc::clone(&mode),
                 Arc::clone(&stop),
+                Arc::clone(&active),
             );
             let gates = Gates {
                 alert_hold: alert_hold.clone(),
@@ -319,6 +323,13 @@ impl FakeSiem {
                         return;
                     }
                     let Ok(stream) = stream else { continue };
+                    let _ = stream.set_write_timeout(Some(OUTER));
+                    *active.lock().unwrap() = stream.try_clone().ok();
+                    if stop.load(Ordering::SeqCst) {
+                        let _ = stream.shutdown(std::net::Shutdown::Both);
+                        *active.lock().unwrap() = None;
+                        return;
+                    }
                     let mode = *mode.lock().unwrap();
                     serve(
                         stream,
@@ -329,6 +340,7 @@ impl FakeSiem {
                         &gates,
                         &sender,
                     );
+                    *active.lock().unwrap() = None;
                 }
             })
         };
@@ -341,6 +353,7 @@ impl FakeSiem {
             handshake_gate,
             mode,
             stop,
+            active,
             handle: Some(handle),
         }
     }
@@ -372,6 +385,12 @@ impl FakeSiem {
         self.ack_gate.abort();
         self.handshake_gate.abort();
         self.alert_hold.abort();
+        // Interrupt any I/O the worker is blocked in (a read or a write to a peer that
+        // stopped reading); the worker registers its stream before serving, then re-checks
+        // `stop`, so one of the two sides always sees the other.
+        if let Some(active) = self.active.lock().unwrap().as_ref() {
+            let _ = active.shutdown(std::net::Shutdown::Both);
+        }
         let _ = TcpStream::connect(self.addr);
         if let Some(handle) = self.handle.take() {
             handle.join().expect("fake SIEM thread");
