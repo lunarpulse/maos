@@ -52,12 +52,18 @@ fn the_umbrella_is_in_default_and_enables_network() {
         "default must contain {UMBRELLA}: {:?}",
         features["default"]
     );
-    // Story 23-8 (D-23-8-09 A): the umbrella enables `network` and the
-    // external KMS adapter of maos-secrets, and no other feature of this crate.
+    // Only approved online adapters belong in this feature closure.
     assert_eq!(
         features[UMBRELLA],
-        ["network", "maos-secrets/http-kms", "maos-sso/discovery"],
-        "{UMBRELLA} enables network and the KMS adapter (23-8) and nothing else"
+        [
+            "network",
+            "maos-secrets/http-kms",
+            "maos-sso/discovery",
+            "dep:maos-a2a-http",
+            "dep:rustls",
+            "dep:base64"
+        ],
+        "{UMBRELLA} enables the approved online adapters only"
     );
     for kept in ["network", "wasm-host"] {
         assert!(

@@ -48,6 +48,11 @@ spec:
           image: {{ include "maos.image" . | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args: ["serve", "--config", "/etc/maos/host.toml"]
+          {{- if .Values.a2a.enabled }}
+          ports:
+            - name: a2a-https
+              containerPort: {{ .Values.a2a.port }}
+          {{- end }}
           env:
             - name: HOME
               value: /var/lib/maos
@@ -83,12 +88,23 @@ spec:
             - name: host
               mountPath: /etc/maos
               readOnly: true
+            {{- if .Values.a2a.enabled }}
+            - name: a2a-tls
+              mountPath: /etc/maos/a2a
+              readOnly: true
+            {{- end }}
             - name: tmp
               mountPath: /tmp
       volumes:
         - name: host
           configMap:
             name: {{ include "maos.fullname" . }}-host
+        {{- if .Values.a2a.enabled }}
+        - name: a2a-tls
+          secret:
+            secretName: {{ required "a2a.tlsSecret is required when a2a is enabled" .Values.a2a.tlsSecret | quote }}
+            defaultMode: 0440
+        {{- end }}
         - name: tmp
           emptyDir: {}
       {{- with .Values.nodeSelector }}

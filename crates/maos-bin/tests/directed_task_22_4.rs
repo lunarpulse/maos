@@ -1162,3 +1162,206 @@ fn a_replay_with_a_different_assertion_returns_the_first_task() {
     );
     host.stop("-TERM");
 }
+
+#[cfg(feature = "online-adapters")]
+#[test]
+fn a2a_peer_task_round_trips_through_the_real_installed_spirit() {
+    use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
+    use serde_json::{json, Value};
+    use std::io::{Read as _, Write as _};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::Arc;
+
+    let mut host = Host::new(false);
+    let addr = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let server = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    let peer = rcgen::generate_simple_self_signed(vec!["test-peer".into()]).unwrap();
+    let home = &host.scratch.0;
+    std::fs::write(home.join("listener.pem"), server.cert.pem()).unwrap();
+    std::fs::write(home.join("listener.key"), server.key_pair.serialize_pem()).unwrap();
+    let fingerprint = format!(
+        "sha256:{}",
+        hex::encode(ring::digest::digest(
+            &ring::digest::SHA256,
+            peer.cert.der().as_ref(),
+        ))
+    );
+    let mut config = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&host.config)
+        .unwrap();
+    write!(
+        config,
+        r#"
+[host.a2a]
+bind = "{addr}"
+public_url = "https://{addr}"
+tls_cert = "listener.pem"
+tls_key = "listener.key"
+
+[[host.a2a.expose]]
+spirit = "{ID}"
+alias = "public-probe"
+
+[[host.a2a.peer]]
+name = "test-peer"
+cert_fingerprint = "{fingerprint}"
+intents = {{ public-probe = ["a2a-task:send", "a2a-task:read"] }}
+"#
+    )
+    .unwrap();
+    drop(config);
+    host.boot();
+
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(server.cert.der().clone()).unwrap();
+    let client = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_root_certificates(roots)
+    .with_client_auth_cert(
+        vec![peer.cert.der().clone()],
+        PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(peer.key_pair.serialize_der())),
+    )
+    .unwrap();
+    let client = Arc::new(client);
+    let fetch = |verb: &str, path: &str, body: &str| -> String {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let tcp = loop {
+            match TcpStream::connect_timeout(&addr, Duration::from_millis(200)) {
+                Ok(socket) => break socket,
+                Err(error) if Instant::now() >= deadline => panic!("{error}: {}", host.stderr()),
+                Err(_) => std::thread::yield_now(),
+            }
+        };
+        tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        tcp.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
+        let tls = rustls::ClientConnection::new(
+            Arc::clone(&client),
+            ServerName::try_from("localhost").unwrap(),
+        )
+        .unwrap();
+        let mut stream = rustls::StreamOwned::new(tls, tcp);
+        write!(stream, "{verb} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nA2A-Version: 1.0\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+        let mut response = String::new();
+        if let Err(error) = stream.read_to_string(&mut response) {
+            assert_eq!(
+                error.kind(),
+                std::io::ErrorKind::UnexpectedEof,
+                "{response}"
+            );
+        }
+        assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
+        response.split_once("\r\n\r\n").unwrap().1.to_owned()
+    };
+    let card_bytes = fetch("GET", "/.well-known/agent-card.json", "");
+    let pub_jwk = std::fs::read(
+        host.scratch
+            .0
+            .join("home/.maos/a2a/card-signing-key.pub.jwk"),
+    )
+    .unwrap();
+    let key =
+        maos_a2a_http::TrustedKey::from_jwk(&serde_json::from_slice(&pub_jwk).unwrap()).unwrap();
+    let (card, _) = maos_a2a_http::verify_card_json(card_bytes.as_bytes(), &[key]).unwrap();
+    assert_eq!(card["name"], "public-probe");
+    assert!(
+        !card_bytes.contains(ID),
+        "card must not expose the installed Spirit id"
+    );
+
+    let request = json!({
+        "jsonrpc":"2.0", "id":1, "method":"SendMessage",
+        "params":{"message":{"messageId":"proof-1","role":"ROLE_USER","parts":[{"text":"hello peer"}]}}
+    });
+    let result: Value =
+        serde_json::from_str(&fetch("POST", "/a2a/public-probe", &request.to_string())).unwrap();
+    assert_eq!(
+        result["result"]["task"]["status"]["state"], "TASK_STATE_COMPLETED",
+        "{result}"
+    );
+    let id = result["result"]["task"]["id"].as_str().unwrap();
+    let reply: Value = serde_json::from_str(&fetch(
+        "POST",
+        "/a2a/public-probe",
+        &json!({"jsonrpc":"2.0","id":2,"method":"GetTask","params":{"id":id}}).to_string(),
+    ))
+    .unwrap();
+    assert_eq!(
+        reply["result"]["artifacts"][0]["parts"][0]["text"], "recall-probe ok",
+        "{reply}"
+    );
+    let id_bytes = ulid::Ulid::from_string(id).unwrap().to_bytes();
+    assert_eq!(
+        host.count(
+            "SELECT COUNT(*) FROM transparency_log WHERE frame_id = ?1 AND kind = 0 AND origin = 1",
+            [&id_bytes[..]]
+        ),
+        1
+    );
+    assert_eq!(host.count(
+        "SELECT COUNT(*) FROM transparency_log AS acceptance JOIN transparency_log AS delivery ON delivery.frame_id = ?1 WHERE acceptance.intent = ?2 AND acceptance.rowid < delivery.rowid AND json_extract(CAST(acceptance.payload_redacted AS TEXT), '$.origin') = 'a2a' AND json_extract(CAST(acceptance.payload_redacted AS TEXT), '$.actor') = 'test-peer'",
+        rusqlite::params![&id_bytes[..], format!("task.{id}:accepted")],
+    ), 1);
+    // The peer's `TaskAssign` row is journaled from the local shell pseudo-address, never from
+    // the peer or the Spirit. The TL stores no lineage column, so the lineage is proven at its
+    // two ends: the author mints exactly `[a2a-task:send]`, and the session claimed this very
+    // frame (the answer above), which it does only for that exact origin and lineage.
+    assert_eq!(
+        host.count(
+            "SELECT COUNT(*) FROM transparency_log WHERE frame_id = ?1 AND kind = 0 AND from_spirit_id = ?2",
+            rusqlite::params![&id_bytes[..], maos_iac::adapter::mailbox::SHELL_REPLY_DESTINATION],
+        ),
+        1
+    );
+    let lineage = maos_bin::spirit_session::TurnAuthor::Peer {
+        intent: maos_bin::directed_task::INTENT_A2A_SEND,
+    }
+    .lineage();
+    assert_eq!(
+        lineage
+            .as_slice()
+            .iter()
+            .map(|intent| intent.as_str())
+            .collect::<Vec<_>>(),
+        vec!["a2a-task:send"]
+    );
+    // AC2 d: no task with an `a2a` accept row has a `HumanAuthored` `TaskAssign` row.
+    let journal = host.journal();
+    let mut accepts = journal
+        .prepare(
+            "SELECT intent FROM transparency_log WHERE intent LIKE 'task.%:accepted' AND json_extract(CAST(payload_redacted AS TEXT), '$.origin') = 'a2a'",
+        )
+        .unwrap();
+    let a2a_tasks: Vec<String> = accepts
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+        .map(|intent| {
+            intent
+                .unwrap()
+                .trim_start_matches("task.")
+                .trim_end_matches(":accepted")
+                .to_owned()
+        })
+        .collect();
+    assert!(a2a_tasks.contains(&id.to_owned()), "{a2a_tasks:?}");
+    for task in &a2a_tasks {
+        let bytes = ulid::Ulid::from_string(task).unwrap().to_bytes();
+        let human_assigns: i64 = journal
+            .query_row(
+                "SELECT COUNT(*) FROM transparency_log WHERE frame_id = ?1 AND kind = 0 AND origin = 0",
+                [&bytes[..]],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            human_assigns, 0,
+            "a2a task {task} has a HumanAuthored TaskAssign"
+        );
+    }
+}

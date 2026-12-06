@@ -94,3 +94,52 @@ governs.
   `diagnosis-handoff:read-only-evidence`; Nash's intake consumer journals each admitted frame at his pid
   before he architects, then journals the proposal row correlated to the advisory's frame id. Mira's task
   answer says `advisory: "delivered"` or `"denied:<code>"`.
+
+## Amendment — Story 23-5
+
+`[host.a2a]` enables the separate A2A v1.0 listener (ADR-073). Set `bind`,
+`public_url`, `tls_cert`, and `tls_key`. Give each directable Spirit one public
+alias via `[[host.a2a.expose]]` (`spirit`, `alias`). For each `[[host.a2a.peer]]`,
+set `name`, either `issuer` plus `subject` or `cert_fingerprint`, and the
+granted `intents` per alias. Bearers default to the individual interface URL
+as audience; `audience` can pin a different one. The optional `jwks` map pins
+a local static JWKS file per admitted issuer; otherwise discovery applies.
+
+`[[host.a2a.outbound]]` names an operator-only outgoing peer (`name`,
+`card_url`, public JWK table `key`, and optional `bearer_file`). Private
+outbound addresses require `outbound_allow_private = true`. Credential paths
+resolve relative to the Host file. A2A introduces no environment variables.
+
+A `[host.a2a]` table that holds only `[[host.a2a.outbound]]` entries (and, optionally,
+`outbound_allow_private`) is valid and opens no listener: the operator door sends and polls, and
+the Host binds no A2A socket and writes no card key. Any inbound key (`bind`, `public_url`,
+`tls_cert`, `tls_key`, `audience`, `expose`, `peer`, `jwks`) makes it a listener table, and then
+every listener rule above applies.
+
+Every effective listener audience must differ from the operator door's SSO audience (`MAOS_SSO_AUDIENCE`,
+a trailing `/` ignored): the configured `audience`, else the interface URL of every exposed alias.
+Equal values are refused at boot with `host_config_a2a`, since with a
+shared identity provider a door assertion would otherwise authenticate at the A2A port.
+
+A `bearer_file` must be a regular file, not a symlink, with no group or other mode bit (`0600`),
+and at most 4,096 bytes of UTF-8 text; its trailing newline is trimmed and an empty file is
+refused. Any other shape is refused at boot with `host_config_a2a`, naming the path and never the
+content.
+
+`[host.a2a.limits]` is optional, and so is every key in it. A key that is absent takes its
+default; an unknown key is refused. Every count is an integer from 1 to 1,000,000 (0 and larger
+values are refused at boot with `host_config_a2a`), except where a row says otherwise.
+
+| Key | Unit | Default | Bound |
+| --- | --- | --- | --- |
+| `connections` | TLS connections open at once, Host-wide; the next is closed unanswered | 64 | 1..=1,000,000 |
+| `peer_in_flight` | requests of one authenticated peer being served at once; the next is refused 429 (`-31002`, `Retry-After: 1`) | 4 | 1..=1,000,000 |
+| `rate_per_sec` | sustained requests per second per authenticated peer (token bucket refill) | 10 | 1..=1,000,000 |
+| `rate_burst` | token-bucket capacity per peer, in requests | 20 | 1..=1,000,000 |
+| `blocking_wait_secs` | seconds a blocking `SendMessage` waits for its task before answering with the task in its current state | 60 | 1..=3,600 |
+| `peer_blocking` | blocking `SendMessage` calls one peer may hold at once; the next is refused `-31002` | 2 | 1..=1,000,000 |
+| `peer_queued` | queued and running directed tasks one peer may hold | 8 | 1..=16 (half of one Spirit's 32 queue slots), and not above `host_queued` |
+| `host_queued` | queued and running directed tasks of origin `a2a`, Host-wide | 128 | 1..=256 (half of the Host's 512 task slots, so the operator's door always has room) |
+
+A value outside its bound, or `peer_queued` above `host_queued`, is refused at boot with
+`host_config_a2a`, naming the key and never a secret.

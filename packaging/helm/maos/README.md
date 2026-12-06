@@ -23,6 +23,15 @@ kubectl exec maos-0 -c maos -- /usr/local/bin/maosctl status
   root on the volume.
 - **Shutdown.** `terminationGracePeriodSeconds: 30`, matching the systemd unit's `TimeoutStopSec`.
 
+## A2A (off by default)
+
+Set `a2a.enabled: true`, `a2a.port`, and `a2a.tlsSecret` (an existing TLS Secret).
+In `hostToml`, configure `[host.a2a]` with the same port on the pod interface,
+`tls_cert = "/etc/maos/a2a/tls.crt"`, `tls_key = "/etc/maos/a2a/tls.key"`, and
+the client-visible HTTPS `public_url`. Expose only the aliases and grant only the
+peer intents required. The enabled chart exposes just A2A through a ClusterIP
+Service, not the operator door. The chart does not install a NetworkPolicy.
+
 ## T3 Workers are not supported in a pod
 
 T3 Workers need a rootless container runtime (the detector probes `/usr/bin/podman`), which a pod

@@ -498,6 +498,15 @@ pub enum OperatorCommand {
         approve: bool,
         actor: String,
     },
+    /// Story 23-5 (D-23-5-25 A) — send one text message to a CONFIGURED outbound A2A peer.
+    /// The Host fetches the peer's card from its configured URL, verifies the signature
+    /// against the pinned key and only then sends `SendMessage` (`returnImmediately`).
+    /// Completes with `{peer, task_id, state, kid}`; the answer is read through
+    /// `GET /v1/a2a/send/{peer}/{task_id}`. No URL, key or credential travels on the wire.
+    A2aSend {
+        peer: String,
+        text: String,
+    },
 }
 
 impl OperatorCommand {
@@ -541,6 +550,8 @@ impl OperatorCommand {
             // serializes decisions itself, so two operators cannot interleave
             // record → Approval Decision Log row → consent on one peer.
             | Self::RepinDecision { .. }
+            // Story 23-5 — a peer send serializes on no Spirit.
+            | Self::A2aSend { .. }
             | Self::Load { .. } => None,
         }
     }
@@ -573,6 +584,8 @@ impl OperatorCommand {
             | Self::Resume { .. }
             // Story 22-6 — a seal copies a prefix of the log window by window; a large
             // prefix does not fit inside a 10 s route.
+            // Story 23-5 — a card fetch and one `SendMessage`, each bounded by the transport.
+            | Self::A2aSend { .. }
             | Self::AuditRotate => LONG_ROUTE_BUDGET,
             // Story 19-7 — explicit, never inherited from `_`: a re-pin
             // decision is a store lookup, one Approval Decision Log row and a
@@ -780,6 +793,13 @@ pub trait OperatorCommandPort: Send + Sync + 'static {
     /// Story 22-4 (D-22-4-05 A) — one directed task by id. `None` when this process holds no
     /// such task (or serves no tasks): the route then answers 404 `task_not_found`.
     fn task_status(&self, _task_id: &str) -> Option<TaskStatusRow> {
+        None
+    }
+
+    /// Story 23-5 (D-23-5-25 A) — poll one task a prior `A2aSend` created: the card is fetched
+    /// and verified again (one verdict per fetch), then `GetTask` goes to the peer. `None` when
+    /// this process configures no outbound peers: the route then answers 404.
+    fn a2a_poll(&self, _peer: &str, _task_id: &str) -> Option<OperatorOutcome> {
         None
     }
 
@@ -1328,6 +1348,36 @@ fn route<S: SandboxReportSource>(routes: &Routes<'_, S>, request: &mut Incoming<
         // segment validated before the method guard like every id route.
         ["v1", "a2a", "repins"] => get_only(method, || pending_repins(routes)),
         ["v1", "a2a", "pins"] => get_only(method, || peer_pins(routes)),
+        // Story 23-5 (D-23-5-25 A) — the operator's outbound send; the peer is a configured
+        // NAME, never a URL. Body: exactly `{"peer": <id>, "text": <string>}`.
+        ["v1", "a2a", "send"] => {
+            if let Err(response) = post_guard(method, request) {
+                return response;
+            }
+            match body_json(request) {
+                Ok(body) => a2a_send(routes, &body),
+                Err(response) => response,
+            }
+        }
+        ["v1", "a2a", "send", peer, task_id] => {
+            let peer = match validate_id(peer) {
+                Ok(peer) => peer,
+                Err(response) => return response,
+            };
+            let task_id = match validate_peer_task_id(task_id) {
+                Ok(task_id) => task_id,
+                Err(response) => return response,
+            };
+            get_only(method, || {
+                match routes
+                    .commands
+                    .and_then(|port| port.a2a_poll(peer, task_id))
+                {
+                    Some(outcome) => outcome.into_response(),
+                    None => Response::new(404, NOT_FOUND_BODY),
+                }
+            })
+        }
         ["v1", "a2a", "repins", peer] => {
             let peer = match validate_id(peer) {
                 Ok(peer) => peer,
@@ -1999,6 +2049,29 @@ fn validate_id<'a>(id: &'a str) -> Result<&'a str, Response> {
     Ok(id)
 }
 
+/// The `task_id` segment of `GET /v1/a2a/send/<peer>/<task_id>`: an id the PEER minted, so
+/// it follows the inbound A2A id grammar (which also allows `:` and `~`), bounded like
+/// [`validate_id`]. Every other id on the door keeps the stricter rule.
+fn validate_peer_task_id<'a>(id: &'a str) -> Result<&'a str, Response> {
+    if id.is_empty() || id.len() > 128 {
+        return Err(Response::error(
+            400,
+            "bad_request",
+            "identifier must be 1..=128 characters",
+        ));
+    }
+    if !id.bytes().all(|byte| {
+        byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b':' | b'~')
+    }) {
+        return Err(Response::error(
+            400,
+            "bad_request",
+            "identifier must match [A-Za-z0-9._~:-]",
+        ));
+    }
+    Ok(id)
+}
+
 /// An empty body is `{}` — `POST /v1/spirits/x/pause` takes no parameters, and
 /// requiring `{}` on the wire would be ceremony.
 fn body_json(request: &mut Incoming<'_>) -> Result<serde_json::Value, Response> {
@@ -2344,6 +2417,37 @@ fn repin_decision<S: SandboxReportSource>(
             boot_nonce,
             approve,
             actor,
+        },
+    )
+}
+
+/// Story 23-5 — `POST /v1/a2a/send` with exactly `{"peer": <id>, "text": <string>}`. Unknown
+/// fields are refused: a `url`, `jku`, key or header can never ride along.
+fn a2a_send<S: SandboxReportSource>(routes: &Routes<'_, S>, body: &serde_json::Value) -> Response {
+    let Some(fields) = body.as_object() else {
+        return Response::error(400, "bad_request", "body must be a JSON object");
+    };
+    if let Some(unknown) = fields
+        .keys()
+        .find(|key| !matches!(key.as_str(), "peer" | "text"))
+    {
+        return Response::error(400, "bad_request", &format!("unknown field `{unknown}`"));
+    }
+    let peer = match required_str(body, "peer") {
+        Ok(peer) => match validate_id(&peer) {
+            Ok(_) => peer,
+            Err(response) => return response,
+        },
+        Err(response) => return response,
+    };
+    let Some(text) = fields.get("text").and_then(serde_json::Value::as_str) else {
+        return Response::error(400, "bad_request", "field `text` must be a string");
+    };
+    submit(
+        routes,
+        OperatorCommand::A2aSend {
+            peer,
+            text: text.to_owned(),
         },
     )
 }

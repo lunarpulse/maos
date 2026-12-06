@@ -124,6 +124,62 @@ enum ConsentDecision {
     Unclassified { reason: UnclassifiedReason },
 }
 
+/// Why the shared consent chain refused a frame (Story 23-5 / D-23-5-10 A).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConsentRefusalKind {
+    GranterMismatch,
+    Expired,
+    Unclassified,
+    /// Classified, not allowlisted (the rupture row was written first).
+    Denied,
+    /// Denied, but the rupture row could not be persisted (fail-closed).
+    RuptureFailed,
+}
+
+/// A typed refusal of the shared consent chain. The cohort intake turns it into the
+/// byte-identical NACK ([`Self::into_response`]); an external listener maps `kind` to
+/// its own wire and never exposes `code`/`message` (internal namespace).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConsentRefusal {
+    pub kind: ConsentRefusalKind,
+    pub code: i32,
+    pub message: String,
+    pub data: Option<serde_json::Value>,
+}
+
+impl ConsentRefusal {
+    fn new(
+        kind: ConsentRefusalKind,
+        code: i32,
+        message: String,
+        data: Option<serde_json::Value>,
+    ) -> Self {
+        Self {
+            kind,
+            code,
+            message,
+            data,
+        }
+    }
+
+    /// The cohort wire NACK for this refusal.
+    pub fn into_response(self, id: u64) -> A2AJsonRpcResponse {
+        match self.data {
+            Some(data) => A2AJsonRpcResponse::nack_with_data(id, self.code, self.message, data),
+            None => A2AJsonRpcResponse::nack(id, self.code, self.message),
+        }
+    }
+}
+
+/// The authenticated identity and operator allowlist of an external (non-cohort) caller
+/// for [`A2ARouterCore::admit_external`]. Only `accept_allowlist` is consulted.
+#[derive(Debug, Clone, Copy)]
+pub struct ExternalPeerConsent<'a> {
+    /// The operator's peer name (never a raw `sub` or token).
+    pub peer: &'a str,
+    pub allowlists: &'a ConsentAllowlists,
+}
+
 /// A2A router core engine — `127.0.0.1`-bound endpoints with self-signed mTLS
 /// + TOFU pinning at the loopback profile; operator-managed PKI at cross-Host.
 /// Holds the transport-agnostic state (`peers`, `tofu`, `clock`) and the
@@ -1279,6 +1335,158 @@ impl A2ARouterCore {
         }
     }
 
+    /// Story 23-5 / D-23-5-10 A — the consent FORM checks shared by the cohort intake
+    /// and [`Self::admit_external`]: the Story 8.9 granter binding, then expiry, then the
+    /// Story 8.8 fail-closed classification. Byte-identical to the checks
+    /// `handle_intake_inner` ran inline before the extraction.
+    fn consent_form(&self, frame: &IacFrame, peer: &str) -> Result<(), ConsentRefusal> {
+        if let Some(envelope) = &frame.consent_envelope {
+            // (2a) granter binding: the envelope's granter MUST be the frame's own `from`.
+            if !envelope.granted_by(&frame.from) {
+                let granter = format!(
+                    "{}@{}",
+                    envelope.granter.spirit_id.as_str(),
+                    envelope
+                        .granter
+                        .host_id
+                        .as_ref()
+                        .map(|h| h.as_str())
+                        .unwrap_or("<none>")
+                );
+                let frame_from = format!(
+                    "{}@{}",
+                    frame.from.spirit_id.as_str(),
+                    frame
+                        .from
+                        .host_id
+                        .as_ref()
+                        .map(|h| h.as_str())
+                        .unwrap_or("<none>")
+                );
+                let data = serde_json::json!({
+                    "granter": granter,
+                    "frame_from": frame_from,
+                });
+                return Err(ConsentRefusal::new(
+                    ConsentRefusalKind::GranterMismatch,
+                    CODE_CONSENT_GRANTER_MISMATCH,
+                    format!("consent granter {granter} does not match frame from {frame_from}"),
+                    Some(data),
+                ));
+            }
+            // (2b) expiry, after the granter gate.
+            if let Some(valid_until_ns) = envelope.valid_until_ns {
+                let now_ns = self.consent_now_ns();
+                if envelope.expired_at(now_ns) {
+                    let data = serde_json::json!({
+                        "expired_at_ns": valid_until_ns,
+                        "now_ns": now_ns,
+                    });
+                    return Err(ConsentRefusal::new(
+                        ConsentRefusalKind::Expired,
+                        CODE_CONSENT_EXPIRED,
+                        format!("consent envelope expired at {valid_until_ns} (now {now_ns})"),
+                        Some(data),
+                    ));
+                }
+            }
+        }
+        // (2.5) unconditional fail-closed classification (Story 8.8): no band fallback.
+        if let ConsentDecision::Unclassified { reason } = Self::consent_decision(frame) {
+            let data = serde_json::json!({ "reason": reason, "peer": peer });
+            return Err(ConsentRefusal::new(
+                ConsentRefusalKind::Unclassified,
+                CODE_CONSENT_UNCLASSIFIED,
+                format!("cross-Host consent unclassified ({reason}) from peer {peer} — fail-closed deny (no 3-band downgrade)"),
+                Some(data),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Story 23-5 / D-23-5-10 A — the ADR-012 accept-allowlist step shared by the cohort
+    /// intake and [`Self::admit_external`]. A denied intent EARNS its `ConsentRupture`
+    /// through the rupture sink BEFORE the refusal is returned. `require_sink` makes a
+    /// missing sink a fail-closed `RuptureFailed` (external callers); the cohort path
+    /// passes `false` and keeps its historical behaviour.
+    async fn admit_by_accept_allowlist(
+        &self,
+        frame: &IacFrame,
+        allow: Option<&ConsentAllowlists>,
+        peer: &str,
+        require_sink: bool,
+    ) -> Result<(), ConsentRefusal> {
+        // `None` is an unconditional deny (a cohort-only intent from an external peer).
+        if allow.is_some_and(|allow| self.accept_admits(allow, frame, peer)) {
+            return Ok(());
+        }
+        let rupture = if require_sink && self.rupture_sink.lock().await.is_none() {
+            Err("rupture sink is not installed".to_string())
+        } else {
+            self.emit_consent_rupture(frame).await
+        };
+        if let Err(error) = rupture {
+            return Err(ConsentRefusal::new(
+                ConsentRefusalKind::RuptureFailed,
+                CODE_INTERNAL,
+                format!("consent denied but rupture persistence failed: {error}"),
+                None,
+            ));
+        }
+        Err(ConsentRefusal::new(
+            ConsentRefusalKind::Denied,
+            CODE_INTENT_DENIED,
+            format!(
+                "intent {} not in accept_allowlist for peer {}",
+                // Story 8.7 — report the SAME key `accept_admits` tested.
+                Self::consent_match_key(frame),
+                peer
+            ),
+            None,
+        ))
+    }
+
+    /// Story 23-5 / D-23-5-10 A — the shared consent entry for an EXTERNAL caller (an
+    /// authenticated A2A v1.0 peer that has no cohort `A2APeerConfig` and no TOFU pin).
+    ///
+    /// Runs, in order, the same consent chain the cohort intake runs: granter binding,
+    /// expiry, fail-closed classification, then the accept-allowlist with its rupture
+    /// row. TOFU, boot-nonce, the digest-read exemption and the cohort verdict are
+    /// cohort-only and NEVER run here. The caller's identity is whatever the transport
+    /// authenticated (`peer.peer`); `peer.allowlists.accept_allowlist` is the operator's
+    /// intents for that peer on the target. A cohort-only intent (the reserved
+    /// reissue / halt-receipt controls, digest-read, collective share and erase) is
+    /// never admitted from an external peer, whatever its allowlist says. A rupture sink
+    /// MUST be installed: without one a denial is refused as `RuptureFailed`, and an
+    /// admission is unaffected.
+    ///
+    /// # Errors
+    /// A typed [`ConsentRefusal`]; `Ok(())` is the only admission.
+    pub async fn admit_external(
+        &self,
+        peer: ExternalPeerConsent<'_>,
+        frame: &IacFrame,
+    ) -> Result<(), ConsentRefusal> {
+        self.consent_form(frame, peer.peer)?;
+        if Self::is_cohort_only_intent(&Self::consent_match_key(frame)) {
+            // `accept_admits` waves reserved cohort controls through; an external peer
+            // never holds them, so skip the allowlist and take the shared deny path
+            // (rupture first), so the refusal is the ordinary -32001.
+            return self
+                .admit_by_accept_allowlist(frame, None, peer.peer, true)
+                .await;
+        }
+        self.admit_by_accept_allowlist(frame, Some(peer.allowlists), peer.peer, true)
+            .await
+    }
+
+    fn is_cohort_only_intent(intent: &str) -> bool {
+        Self::is_reserved_cohort_intent(intent)
+            || intent.eq_ignore_ascii_case(COHORT_INTENT_DIGEST_READ)
+            || intent.eq_ignore_ascii_case(COHORT_INTENT_COLLECTIVE_SHARE)
+            || intent.eq_ignore_ascii_case(CROSS_TEAM_COLLECTIVE_ERASE_INTENT)
+    }
+
     /// Receiver-side intake — TOFU verify, restart detection, accept-allowlist,
     /// consent-expiry, Lamport advance, then the (test) intake sink. Returns the
     /// JSON-RPC ACK/NACK. Transport-independent: the loopback router calls this
@@ -1386,87 +1594,12 @@ impl A2ARouterCore {
             }
         }
 
-        // (2) Story 8.9 / AC4 (G2) — consent block, evaluated BEFORE the
-        // accept-allowlist so an expired or wrong-granter consent is rejected
-        // regardless of whether the intent is allowlisted.
-        //
-        // Ordering WITHIN the block: granter binding FIRST, then expiry.
-        // Per spec AC4.2. A stolen-but-unexpired envelope (the real G1 replay
-        // attack) fails closed at the granter gate. An expired envelope with a
-        // valid granter fails at expiry. Both are rejected before the allowlist.
-        if let Some(envelope) = &frame.consent_envelope {
-            // (2a) Story 8.9 / AC2 (G1) — granter binding: the envelope's granter
-            // MUST be the frame's own `from` (compare spirit_id AND host_id).
-            // Closes stolen-envelope replay (granted by X, replayed from Y).
-            if !envelope.granted_by(&frame.from) {
-                let granter = format!(
-                    "{}@{}",
-                    envelope.granter.spirit_id.as_str(),
-                    envelope
-                        .granter
-                        .host_id
-                        .as_ref()
-                        .map(|h| h.as_str())
-                        .unwrap_or("<none>")
-                );
-                let frame_from = format!(
-                    "{}@{}",
-                    frame.from.spirit_id.as_str(),
-                    frame
-                        .from
-                        .host_id
-                        .as_ref()
-                        .map(|h| h.as_str())
-                        .unwrap_or("<none>")
-                );
-                let data = serde_json::json!({
-                    "granter": granter,
-                    "frame_from": frame_from,
-                });
-                return A2AJsonRpcResponse::nack_with_data(
-                    request.id,
-                    CODE_CONSENT_GRANTER_MISMATCH,
-                    format!("consent granter {granter} does not match frame from {frame_from}"),
-                    data,
-                );
-            }
-            // (2b) Expiry (G2 — the existing check, moved ahead of the allowlist).
-            if let Some(valid_until_ns) = envelope.valid_until_ns {
-                let now_ns = self.consent_now_ns();
-                if envelope.expired_at(now_ns) {
-                    let data = serde_json::json!({
-                        "expired_at_ns": valid_until_ns,
-                        "now_ns": now_ns,
-                    });
-                    return A2AJsonRpcResponse::nack_with_data(
-                        request.id,
-                        CODE_CONSENT_EXPIRED,
-                        format!("consent envelope expired at {valid_until_ns} (now {now_ns})"),
-                        data,
-                    );
-                }
-            }
-        }
-
-        // (2.5) Story 8.8 / AC1 (G7) — UNCONDITIONAL fail-closed cross-Host consent
-        // (team consensus 2026-06-07, Option 2: no band-fallback toggle exists).
-        // Evaluated immediately BEFORE the accept-allowlist (it replaces the point
-        // where an unclassified frame would otherwise silently band-fall-back). The
-        // 8.9 consent block (granter → expiry) ran first, so a stolen/expired
-        // envelope already failed; here the WELL-FORMEDNESS of the classification is
-        // checked before allowlist matching. An unclassified frame is DENIED with
-        // the distinct CODE_CONSENT_UNCLASSIFIED (-32009) — NOT -32001 (which means
-        // classified-but-not-allowlisted) — and the NACK carries the peer + the
-        // reason so the deny is legible in the Transparency Log.
-        if let ConsentDecision::Unclassified { reason } = Self::consent_decision(frame) {
-            let peer = peer_cfg.peer_id.as_str();
-            let data = serde_json::json!({ "reason": reason, "peer": peer });
-            return A2AJsonRpcResponse::nack_with_data(
-                request.id,
-                CODE_CONSENT_UNCLASSIFIED,
-                format!("cross-Host consent unclassified ({reason}) from peer {peer} — fail-closed deny (no 3-band downgrade)"),
-                data,
-            );
+        // (2) + (2.5) Story 8.9 granter → expiry, then Story 8.8 fail-closed
+        // classification: the shared consent form (`consent_form`), evaluated BEFORE
+        // the accept-allowlist so an expired / wrong-granter / unclassified frame is
+        // rejected regardless of whether the intent is allowlisted.
+        if let Err(refusal) = self.consent_form(frame, peer_cfg.peer_id.as_str()) {
+            return refusal.into_response(request.id);
         }
         if Self::consent_match_key(frame).eq_ignore_ascii_case(COHORT_INTENT_DIGEST_READ)
             && matches!(
@@ -1558,32 +1691,17 @@ impl A2ARouterCore {
             }
         }
 
-        // (3) ADR-012 accept-allowlist check.
-        if !self.accept_admits(&peer_cfg.allowlists, frame, peer_cfg.peer_id.as_str()) {
-            // Story 8.13.1 / AC3 — EARN the rupture: emit a genuine typed
-            // ConsentRupture frame on this classified-but-policy-denied (-32001)
-            // leg, produced by the production deny path itself (NOT hand-inserted
-            // by a smoke). Mirrors the same-host 6.4 `iac_bus` rupture-frame
-            // semantics. Emitted BEFORE the NACK so an observer that drains the
-            // rupture sink sees the record bound to the verified peer + denied
-            // intent. The wire NACK below is byte-for-byte unchanged.
-            if let Err(error) = self.emit_consent_rupture(frame).await {
-                return A2AJsonRpcResponse::nack(
-                    request.id,
-                    CODE_INTERNAL,
-                    format!("consent denied but rupture persistence failed: {error}"),
-                );
-            }
-            return A2AJsonRpcResponse::nack(
-                request.id,
-                CODE_INTENT_DENIED,
-                format!(
-                    "intent {} not in accept_allowlist for peer {}",
-                    // Story 8.7 — report the SAME key `accept_admits` tested.
-                    Self::consent_match_key(frame),
-                    peer_cfg.peer_id.as_str()
-                ),
-            );
+        // (3) ADR-012 accept-allowlist check (shared body, `admit_by_accept_allowlist`).
+        if let Err(refusal) = self
+            .admit_by_accept_allowlist(
+                frame,
+                Some(&peer_cfg.allowlists),
+                peer_cfg.peer_id.as_str(),
+                false,
+            )
+            .await
+        {
+            return refusal.into_response(request.id);
         }
 
         let cohort_intent = Self::consent_match_key(frame);

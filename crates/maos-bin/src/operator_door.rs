@@ -673,6 +673,8 @@ struct DoorInner {
     audit_store_path: std::sync::OnceLock<std::path::PathBuf>,
     /// Story 22-4 — the Host's directed tasks; set once by the composition root.
     directed_tasks: Mutex<Option<Arc<crate::directed_task::DirectedTasks>>>,
+    /// Story 23-5 (D-23-5-25 A) — the outbound A2A peers; set once by the composition root.
+    a2a_outbound: Mutex<Option<Arc<dyn A2aOutboundPort>>>,
 }
 
 /// Longest the writability probe waits for the audit store's write lock. Well under the
@@ -776,6 +778,7 @@ impl OperatorDoor {
             quarantine: Mutex::default(),
             audit_store_path: std::sync::OnceLock::new(),
             directed_tasks: Mutex::default(),
+            a2a_outbound: Mutex::default(),
         }))
     }
 
@@ -1098,6 +1101,7 @@ impl DoorInner {
                     })
                     .await
             }
+            OperatorCommand::A2aSend { peer, text } => self.a2a_send_command(peer, text).await,
             #[cfg(feature = "network")]
             OperatorCommand::Load { manifest } => self.load_command(&manifest, pread).await,
             // Air-gap build: the load verb needs the provenance gate, and the
@@ -2884,6 +2888,24 @@ impl DoorInner {
         }))
     }
 
+    /// Story 23-5 (D-23-5-25 A) — one card fetch, one verified `SendMessage`. The transport is
+    /// blocking, so it runs on the blocking pool, never on a runtime worker.
+    async fn a2a_send_command(&self, peer: String, text: String) -> OperatorOutcome {
+        let Some(port) = installed(&self.a2a_outbound) else {
+            return OperatorOutcome::NotFound {
+                code: "a2a_outbound_unconfigured".into(),
+                detail: "this Host configures no outbound A2A peers".into(),
+            };
+        };
+        match tokio::task::spawn_blocking(move || port.send(&peer, &text)).await {
+            Ok(outcome) => outcome,
+            Err(_) => OperatorOutcome::Failed {
+                code: "a2a_send_failed".into(),
+                detail: "the outbound send did not finish".into(),
+            },
+        }
+    }
+
     /// Story 22-4 (D-22-4-05 A) — `POST /v1/spirits/{id}/ask`: accept one task for a running,
     /// directable Spirit into its bounded queue and return its id. Every refusal is typed and
     /// mints nothing; the answer is read later through `GET /v1/tasks/{id}`.
@@ -3454,6 +3476,11 @@ impl OperatorCommandPort for OperatorDoor {
             .map(|record| record.to_row())
     }
 
+    /// Story 23-5 — poll runs on the connection's own thread; the transport bounds it.
+    fn a2a_poll(&self, peer: &str, task_id: &str) -> Option<OperatorOutcome> {
+        Some(installed(&self.0.a2a_outbound)?.poll(peer, task_id))
+    }
+
     /// Story 22-5 (AC1) — rows from ONE `scbs()` pass, each ledger cloned under its own lock;
     /// both guards are gone before the journal is read.
     fn agents(&self) -> Option<Vec<serde_json::Value>> {
@@ -3572,6 +3599,64 @@ fn installed<T: Clone>(slot: &Mutex<Option<T>>) -> Option<T> {
     slot.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
+/// Story 23-5 (D-23-5-25 A) — the outbound A2A client as the door sees it. The implementation
+/// (`a2a_outbound::A2aOutbound`, `online-adapters`) does the blocking card fetch,
+/// verification and JSON-RPC call; it answers with the door's typed outcome.
+pub trait A2aOutboundPort: Send + Sync + 'static {
+    /// Fetch and verify the configured peer's card, then `SendMessage`.
+    fn send(&self, peer: &str, text: &str) -> OperatorOutcome;
+    /// Fetch and verify the card again, then `GetTask`.
+    fn poll(&self, peer: &str, task_id: &str) -> OperatorOutcome;
+}
+
+/// One outbound card fetch's verdict (D-23-5-24 A: one row per fetch).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct A2aCardVerdict {
+    pub peer: String,
+    /// The thumbprint of the key that verified; `None` when no signature verified.
+    pub kid: Option<String>,
+    /// A stable `[a-z0-9_]` code (`verified`, `card_signature_invalid`, ...).
+    pub verdict: &'static str,
+}
+
+/// Where the outbound client reports one verdict per card fetch.
+pub type A2aVerdictSink = Arc<dyn Fn(&A2aCardVerdict) -> bool + Send + Sync>;
+
+impl OperatorDoor {
+    /// Story 23-5 — install the outbound A2A client (the `a2a/send` verb and its poll).
+    /// Uninstalled, send is a typed `a2a_outbound_unconfigured` and poll answers 404.
+    pub fn set_a2a_outbound(&self, port: Arc<dyn A2aOutboundPort>) {
+        *self
+            .0
+            .a2a_outbound
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(port);
+    }
+
+    /// Story 23-5 — the sink that journals one `telemetry.event` row per outbound card fetch:
+    /// intent `a2a.card.<peer>:<verdict>`, receipt `{peer, kid, verdict}`. Peer names and
+    /// verdict codes are operator-configured or fixed; no card byte is journaled.
+    pub fn a2a_verdict_sink(&self) -> A2aVerdictSink {
+        let log = Arc::clone(&self.0.transparency_log);
+        Arc::new(move |verdict: &A2aCardVerdict| {
+            #[derive(serde::Serialize)]
+            struct Receipt<'a> {
+                peer: &'a str,
+                kid: Option<&'a str>,
+                verdict: &'a str,
+            }
+            let receipt = serde_json::to_vec(&Receipt {
+                peer: &verdict.peer,
+                kid: verdict.kid.as_deref(),
+                verdict: verdict.verdict,
+            })
+            .unwrap_or_default();
+            let intent = format!("a2a.card.{}:{}", verdict.peer, verdict.verdict);
+            log.try_append_telemetry_event(&intent, &receipt).is_ok()
+        })
+    }
+}
+
 /// A stable machine label per command for the completion row's intent.
 fn command_verb(command: &OperatorCommand) -> &'static str {
     match command {
@@ -3602,6 +3687,7 @@ fn command_verb(command: &OperatorCommand) -> &'static str {
         // Story 19-7 — the completion row reads
         // `operator.a2a-repin.<operation_id>:<outcome>`.
         OperatorCommand::RepinDecision { .. } => "a2a-repin",
+        OperatorCommand::A2aSend { .. } => "a2a-send",
         // ⚠ Not cosmetic. This is the machine label written into the
         // completion TL row's intent as
         // `operator.{verb}.{operation_id}:{outcome}` — it is what the audit

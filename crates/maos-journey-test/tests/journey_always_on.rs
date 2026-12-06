@@ -13,9 +13,9 @@
 #[path = "support/binaries.rs"]
 mod binaries;
 
+use maos_journey_test::host::{text, workspace_root, Binaries, Host, WAIT};
 use rusqlite::{Connection, OpenFlags};
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 const ADMIT_INTENT: &str = "diagnosis-handoff:read-only-evidence";
@@ -25,208 +25,27 @@ const INCIDENT: &str = "payments-api error rate jumped to 42% right after the 14
 /// A severe anomaly on a metric Mira has no pattern for: a JSON signal, so no completion.
 const SEVERE: &str =
     r#"{"subject":"ledger-sync","metric":"queue_skew","observed":9.0,"baseline":1.0}"#;
-const WAIT: Duration = Duration::from_secs(90);
 
-fn workspace_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
-}
-
-fn maos() -> PathBuf {
-    PathBuf::from(binaries::resolve("maos", option_env!("CARGO_BIN_EXE_maos")))
-}
-
-fn maosctl() -> PathBuf {
-    PathBuf::from(binaries::resolve("maosctl", None))
-}
-
-fn text(output: &Output) -> String {
-    format!(
-        "stdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
+fn new_host(peers: &str) -> Host {
+    Host::new(
+        Binaries {
+            maos: PathBuf::from(binaries::resolve("maos", option_env!("CARGO_BIN_EXE_maos"))),
+            maosctl: PathBuf::from(binaries::resolve("maosctl", None)),
+        },
+        workspace_root().join(CASSETTE),
+        peers,
     )
 }
 
-struct Host {
-    dir: PathBuf,
-    home: PathBuf,
-    config: PathBuf,
-    child: Option<Child>,
-}
-
-impl Host {
-    fn new(peers: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!(
-            "maos-j5-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let home = dir.join("home");
-        std::fs::create_dir_all(&home).unwrap();
-        let config = dir.join("host.toml");
-        let host = Self {
-            dir,
-            home,
-            config,
-            child: None,
-        };
-        let init = host.command(&maos()).arg("init").output().unwrap();
-        assert!(init.status.success(), "init: {}", text(&init));
-        std::fs::write(
-            &host.config,
-            format!(
-                "[host]\nhome = '{home}'\ninference_mode = 'replay'\n\n\
-                 [[host.spirits]]\nmanifest = '{root}/spirits/mira/manifest.toml'\n\n\
-                 [[host.spirits]]\nmanifest = '{root}/spirits/nash/manifest.toml'\n\n{peers}",
-                home = host.home.display(),
-                root = workspace_root().canonicalize().unwrap().display(),
-            ),
-        )
-        .unwrap();
-        host
-    }
-
-    fn command(&self, program: &Path) -> Command {
-        let mut command = Command::new(program);
-        command
-            .env("HOME", &self.dir)
-            .env("MAOS_HOME", &self.home)
-            .env("XDG_DATA_HOME", self.dir.join("xdg"))
-            .env("MAOS_NOTIFY_DISABLE", "1")
-            .env_remove("MAOS_INFERENCE_MODE")
-            .env_remove("MAOS_OPERATOR_HTTP_BIND")
-            .current_dir(workspace_root());
-        command
-    }
-
-    fn stderr(&self) -> String {
-        std::fs::read_to_string(self.dir.join("serve.stderr")).unwrap_or_default()
-    }
-
-    fn ctl(&self, args: &[&str]) -> Output {
-        self.command(&maosctl()).args(args).output().unwrap()
-    }
-
-    fn boot(&mut self) {
-        let log = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(self.dir.join("serve.stderr"))
-            .unwrap();
-        self.child = Some(
-            self.command(&maos())
-                .args(["serve", "--config"])
-                .arg(&self.config)
-                .env("MAOS_REPLAY_CASSETTE", workspace_root().join(CASSETTE))
-                .env("MAOS_REPLAY_STRICT", "1")
-                .stdout(Stdio::null())
-                .stderr(log)
-                .spawn()
-                .expect("spawn maos serve"),
-        );
-    }
-
-    /// `maosctl agents`, read by id and state only: `(id, state)` per line.
-    fn agents(&self) -> Vec<(String, String)> {
-        let out = self.ctl(&["agents"]);
-        if !out.status.success() {
-            return Vec::new();
-        }
-        String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .map(|line| {
-                let mut fields = line.split('\t');
-                (
-                    fields.next().unwrap_or_default().to_owned(),
-                    fields.nth(1).unwrap_or_default().to_owned(),
-                )
-            })
-            .collect()
-    }
-
-    fn await_cast(&mut self) -> Vec<(String, String)> {
-        let until = Instant::now() + WAIT;
-        loop {
-            let mut agents = self.agents();
-            agents.sort();
-            if agents.len() == 2 && agents.iter().all(|(_, state)| state == "Running") {
-                return agents;
-            }
-            if let Some(status) = self
-                .child
-                .as_mut()
-                .and_then(|c| c.try_wait().ok().flatten())
-            {
-                panic!("maos serve exited early: {status}\n{}", self.stderr());
-            }
-            assert!(
-                Instant::now() < until,
-                "the cast never came up Running: {agents:?}\n{}",
-                self.stderr()
-            );
-            std::thread::sleep(Duration::from_millis(200));
-        }
-    }
-
-    fn pid_of(&self, id: &str) -> i64 {
-        let out = self.ctl(&["agents"]);
-        String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .find_map(|line| {
-                let mut fields = line.split('\t');
-                (fields.next() == Some(id))
-                    .then(|| fields.next().and_then(|pid| pid.parse().ok()))
-                    .flatten()
-            })
-            .unwrap_or_else(|| panic!("no pid for {id}: {}", text(&out)))
-    }
-
-    fn stop(&mut self) {
-        let mut child = self.child.take().expect("a running host");
-        Command::new("kill")
-            .args(["-TERM", &child.id().to_string()])
-            .status()
-            .unwrap();
-        let _ = child.wait();
-    }
-
-    fn journal(&self) -> Connection {
-        let conn = Connection::open_with_flags(
-            self.home.join("audit/transparency.sqlite"),
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .expect("the audit store opens read-only");
-        conn.busy_timeout(Duration::from_secs(5)).unwrap();
-        conn
-    }
-
-    fn ask_waited(&self, text_of_task: &str) -> (Option<i32>, serde_json::Value) {
-        let out = self.ctl(&["ask", "mira", text_of_task, "--wait"]);
-        let shown = serde_json::from_slice(&out.stdout).unwrap_or(serde_json::Value::Null);
-        (out.status.code(), shown)
-    }
-
-    fn show(&self, id: &str) -> serde_json::Value {
-        let out = self.ctl(&["task", "show", id]);
-        assert!(out.status.success(), "task show {id}: {}", text(&out));
-        serde_json::from_slice(&out.stdout).expect("task show prints JSON")
-    }
-}
-
-impl Drop for Host {
-    fn drop(&mut self) {
-        if std::thread::panicking() {
-            eprintln!("--- maos serve stderr ---\n{}", self.stderr());
-        }
-        if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
+/// The Transparency Log, read-only (the shared helper only names its path).
+fn journal(host: &Host) -> Connection {
+    let conn = Connection::open_with_flags(
+        host.journal_path(),
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .expect("the audit store opens read-only");
+    conn.busy_timeout(Duration::from_secs(5)).unwrap();
+    conn
 }
 
 fn result_of(shown: &serde_json::Value) -> serde_json::Value {
@@ -247,7 +66,7 @@ fn peers(accept: &str) -> String {
 
 #[test]
 fn the_standing_cast_takes_a_task_and_survives_a_restart() {
-    let mut host = Host::new(&peers(&format!("'{ADMIT_INTENT}'")));
+    let mut host = new_host(&peers(&format!("'{ADMIT_INTENT}'")));
     host.boot();
     // (3) the cast, read by id and state only.
     assert_eq!(
@@ -278,8 +97,7 @@ fn the_standing_cast_takes_a_task_and_survives_a_restart() {
     let nash_pid = host.pid_of("nash");
     let until = Instant::now() + WAIT;
     let proposal = loop {
-        let row: Option<String> = host
-            .journal()
+        let row: Option<String> = journal(&host)
             .query_row(
                 "SELECT CAST(p.payload_redacted AS TEXT) \
                  FROM transparency_log a \

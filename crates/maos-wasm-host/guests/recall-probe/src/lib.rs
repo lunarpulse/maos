@@ -157,10 +157,12 @@ fn filter<'a>(
 impl Guest for RecallProbe {
     fn handle_frame(mut frame: IacFrame) -> Result<Vec<IacFrame>, Halt> {
         let mut report = String::new();
-        // The local shell is the host-only `@maos-shell` pseudo-address; this only selects
-        // the probe's reply behaviour, the host binds the actual reply route.
-        let shell_request = frame.auto_marker == FrameOrigin::HumanAuthored
-            && frame.kind == FrameKind::TaskAssign
+        // Reply to the two host-bound task shapes. The fixture requires the
+        // peer lineage so the real A2A test also proves what reached WASM.
+        let direct_author = frame.auto_marker == FrameOrigin::HumanAuthored
+            || (frame.auto_marker == FrameOrigin::SpiritAuto
+                && frame.intent_lineage.as_slice() == ["a2a-task:send"]);
+        let shell_request = direct_author && frame.kind == FrameKind::TaskAssign
             && frame.frame_from.spirit_id == "@maos-shell"
             && frame.frame_from.host_id.is_none()
             && frame.frame_from.role.is_none();

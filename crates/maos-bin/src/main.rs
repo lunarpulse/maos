@@ -3738,6 +3738,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         door.set_forget_pump(&hook_pump);
         door.set_quarantine(Arc::clone(&quarantine));
         door.set_audit_store_path(audit_db_path.clone());
+        #[cfg(feature = "online-adapters")]
+        if let Some(config) = host_boot.as_ref().and_then(|(host, _)| host.a2a()) {
+            if let Err(error) = config.wire_outbound(&door) {
+                eprintln!("maos serve: {error}");
+                std::process::exit(78);
+            }
+        }
         operator_door_port = Some(door);
         if let Some(config) = operator_http_config {
             let bind_door = |bind: std::net::SocketAddr| {
@@ -4714,7 +4721,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Arc::clone(&halt_registry),
                 Arc::clone(&transparency_log),
             ),
-            maos_bin::directed_task::TaskLimits::default(),
+            maos_bin::host_a2a::task_limits(
+                host_boot.as_ref().and_then(|(host, _)| host.a2a()),
+                maos_bin::directed_task::TaskLimits::default(),
+            ),
         );
         maos_bin::enterprise_identity::install_assertion_check(&tasks, enterprise_runtime.as_ref());
         door.set_directed_tasks(Arc::clone(&tasks));
@@ -6288,11 +6298,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     pid_of.clone(),
                                 )
                                 .map_err(|error| format!("maos run: {error}"))?;
+                                // The peer's turn runs on a second instance WITHOUT the
+                                // scalar port: a peer's severe signal is answered but never
+                                // raises a kernel halt under Mira's own identity.
+                                let peer_mira = mira::Mira::default().with_id(&spirit_id);
                                 let mira_obj = mira::Mira::default()
                                     .with_id(&spirit_id)
                                     .with_scalar_port(adapter);
                                 native_runner = Some(maos_bin::native_task::MiraRunner::new(
                                     mira_obj.clone(),
+                                    peer_mira,
                                     inference,
                                     maos_bin::native_task::PidBoundDiagnosisMemory::new(
                                         Arc::downgrade(&memory),
@@ -6401,7 +6416,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     Arc::clone(&halt_registry),
                                     Arc::clone(&transparency_log),
                                 ),
-                                maos_bin::directed_task::TaskLimits::default(),
+                                maos_bin::host_a2a::task_limits(
+                                    host_boot.as_ref().and_then(|(host, _)| host.a2a()),
+                                    maos_bin::directed_task::TaskLimits::default(),
+                                ),
                             );
                             maos_bin::enterprise_identity::install_assertion_check(
                                 &tasks,
@@ -10391,6 +10409,75 @@ description = "smoke test spirit successor"
         .spawn(cancel.child_token());
     eprintln!("maos: SilentFailureDetector spawned (Story 5.3)");
 
+    // Story 23-5 (D-23-5-16 A) — the A2A v1.0 listener, started only for a present
+    // `[host.a2a]` table and only here, after every cast member registered its runner, so
+    // an exposed Spirit is directable. An absent table leaves no thread, socket or file.
+    #[cfg(feature = "online-adapters")]
+    let mut a2a_listener = match host_boot
+        .as_ref()
+        .and_then(|(host, _)| host.a2a())
+        .filter(|a2a| a2a.listens())
+    {
+        None => None,
+        Some(a2a) => {
+            let Some(tasks) = directed_tasks.as_ref() else {
+                eprintln!(
+                    "maos serve: host_config_a2a: [host.a2a] needs the directed-task door, \
+                     and this Host has none"
+                );
+                std::process::exit(78)
+            };
+            let manifests = Arc::clone(&admitted_manifests);
+            let installed = host_boot
+                .as_ref()
+                .map(|(_, installed)| installed.clone())
+                .unwrap_or_default();
+            let deps = maos_bin::a2a_listener::ListenerDeps {
+                config: Arc::new(a2a.clone()),
+                tasks: Arc::clone(tasks),
+                rupture: Arc::new(maos_cohort::CohortRuptureLogSink::new(Arc::clone(
+                    &transparency_log,
+                ))),
+                log: Arc::clone(&transparency_log),
+                key_dir: maos_domain::data_root::resolve("a2a"),
+                card_text: Box::new(move |spirit| {
+                    let held = manifests.read().unwrap_or_else(|error| error.into_inner());
+                    if let Some(text) = held.get(spirit) {
+                        return maos_bin::a2a_listener::card_text_of_manifest(text.as_str());
+                    }
+                    let (_, path) = installed.iter().find(|(name, _)| name == spirit)?;
+                    let text = std::fs::read_to_string(path).ok()?;
+                    maos_bin::a2a_listener::card_text_of_manifest(&text)
+                }),
+                discovery: None,
+                door_audience: maos_bin::enterprise_identity::SsoEnv::from_process().audience,
+            };
+            match maos_bin::a2a_listener::start(deps).await {
+                Ok(listener) => {
+                    eprintln!(
+                        "maos: A2A v1.0 listener serving on {}",
+                        listener.local_addr()
+                    );
+                    Some(listener)
+                }
+                Err(error) => {
+                    eprintln!("maos serve: {error}");
+                    std::process::exit(78)
+                }
+            }
+        }
+    };
+    // A listener that ends on its own ends the Host's serving loop: the Host never keeps
+    // serving as if the door it was configured to open were still open.
+    #[cfg(feature = "online-adapters")]
+    let a2a_exited = async {
+        match a2a_listener.as_ref() {
+            Some(listener) => listener.exited().await,
+            None => std::future::pending::<()>().await,
+        }
+    };
+    #[cfg(not(feature = "online-adapters"))]
+    let a2a_exited = std::future::pending::<()>();
     // Story 16-3 (D-16-3-H/M) — the serving loop also wakes on the root
     // listener's `root_shutdown`. It cannot wait for a SECOND signal: tokio's
     // delivery is a `watch` broadcast and a registration never restores the
@@ -10409,6 +10496,7 @@ description = "smoke test spirit successor"
                 None => std::future::pending::<()>().await,
             }
         } => "root-supervision-shutdown",
+        _ = a2a_exited => "a2a-listener-exited",
     };
     // Signal yank poller to exit gracefully.
     yank_poller_task.shutdown().await;
@@ -10429,6 +10517,12 @@ description = "smoke test spirit successor"
     // daemon-owned store writer is still alive.
     // Story 22-4 — the Host is stopping: nothing more is accepted or delivered, and a turn the
     // unload below cuts short is left to read `interrupted`, never journaled as a failure.
+    // Story 23-5 — the listener stops first: no peer request reaches a registry that is
+    // being quiesced.
+    #[cfg(feature = "online-adapters")]
+    if let Some(listener) = a2a_listener.take() {
+        listener.shutdown().await;
+    }
     if let Some(tasks) = directed_tasks.as_ref() {
         tasks.quiesce();
     }
