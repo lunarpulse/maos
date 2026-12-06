@@ -25,6 +25,13 @@ hostToml: |
   [[host.spirits]]
   manifest = "/usr/share/maos/spirits/observer/manifest.toml"
 
+# Opt-in A2A listener. Also configure [host.a2a] in hostToml, using the same
+# port and TLS files at /etc/maos/a2a/tls.crt and /etc/maos/a2a/tls.key.
+a2a:
+  enabled: false
+  port: 8443
+  tlsSecret: ""
+
 # Secrets injected as environment variables. Every key must be a registered MAOS_* name.
 # Either list them here (rendered into a Secret) or name an existing Secret whose keys are
 # registered MAOS_* names (existingSecret wins; the chart then renders no Secret).

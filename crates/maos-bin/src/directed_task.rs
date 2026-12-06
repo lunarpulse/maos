@@ -24,6 +24,46 @@ use maos_control::Assertion;
 pub const ORIGIN_DOOR: &str = "door";
 /// `actor` of a door task until 24-1 replaces it with the operator principal.
 pub const ACTOR_DIRECTOR: &str = "director";
+/// `origin` of a task an authenticated A2A peer submitted (Story 23-5, D-23-5-05 A).
+pub const ORIGIN_A2A: &str = "a2a";
+/// The intent a peer task is consented under, and its frame's intent lineage (D-23-5-11 A).
+pub const INTENT_A2A_SEND: &str = "a2a-task:send";
+
+/// Who submits a task: the operator's door, or an authenticated peer (by operator name).
+#[derive(Clone, Copy)]
+enum Submitter<'a> {
+    Door,
+    Peer(&'a str),
+}
+
+impl<'a> Submitter<'a> {
+    fn origin(self) -> &'static str {
+        match self {
+            Self::Door => ORIGIN_DOOR,
+            Self::Peer(_) => ORIGIN_A2A,
+        }
+    }
+
+    fn actor(self) -> &'a str {
+        match self {
+            Self::Door => ACTOR_DIRECTOR,
+            Self::Peer(peer) => peer,
+        }
+    }
+}
+
+/// The in-memory idempotency key of a peer's `messageId`: `a2a.send:<sha256(peer, spirit,
+/// key)>`, in its own namespace so it can never meet a door key.
+pub fn peer_message_key(peer: &str, spirit_id: &str, key: &str) -> String {
+    use sha2::{Digest as _, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(b"maos.a2a.send.v1");
+    for part in [peer, spirit_id, key] {
+        hash.update((part.len() as u64).to_le_bytes());
+        hash.update(part.as_bytes());
+    }
+    format!("a2a.send:{:x}", hash.finalize())
+}
 
 /// The bounds of D-22-4-06 A, in one place.
 #[derive(Debug, Clone, Copy)]
@@ -37,6 +77,13 @@ pub struct TaskLimits {
     /// How long a session end waits for the kernel's `task.orphaned` row before it is read
     /// as a plain `session_ended`.
     pub orphan_grace: Duration,
+    /// Story 23-5 (D-23-5-22 A) — queued and running `a2a` tasks per peer.
+    pub a2a_peer: usize,
+    /// Queued and running `a2a` tasks across the Host (a quarter of `host`).
+    pub a2a_host: usize,
+    // The per-Spirit room of `a2a` tasks is not a field: it is half of `per_spirit` (no
+    // floor), see `TaskLimits::a2a_spirit_room`, so the rest of an exposed Spirit's queue is
+    // always the operator door's (D-23-5-22 A).
 }
 
 impl Default for TaskLimits {
@@ -46,7 +93,20 @@ impl Default for TaskLimits {
             host: 512,
             finished: 1024,
             orphan_grace: Duration::from_secs(2),
+            a2a_peer: 8,
+            a2a_host: 128,
         }
+    }
+}
+
+impl TaskLimits {
+    /// Queued and running `a2a` tasks one Spirit may hold: half of `per_spirit`, rounded
+    /// down, with no floor (16 under the defaults). Peers together can never take the other
+    /// half, so a full `a2a` room never makes the operator's own `ask` answer `QueueFull`.
+    /// A `per_spirit` of 0 or 1 gives a room of 0: no peer task is admitted (`QueueFull`,
+    /// scope `a2a_spirit`) and the door keeps the slot.
+    pub fn a2a_spirit_room(&self) -> usize {
+        self.per_spirit / 2
     }
 }
 
@@ -154,6 +214,33 @@ pub trait TaskRunner: Send + Sync {
         text: &str,
         assertion: Option<&Assertion>,
     ) -> Result<String, RunFailure>;
+
+    /// Story 23-5 (D-23-5-11 A) — run a task an authenticated A2A PEER submitted. The turn is
+    /// peer-authored: it must be delivered as `SpiritAuto` with the intent lineage
+    /// `[peer.intent]`, never as the shell's `HumanAuthored` frame, and the peer's token is
+    /// never an assertion. The default REFUSES: a runner that has not implemented the peer
+    /// shape fails the task `peer_origin_unsupported` instead of running it with the
+    /// operator's authority.
+    fn run_peer(
+        &self,
+        task_id: [u8; 16],
+        text: &str,
+        peer: &PeerTask<'_>,
+    ) -> Result<String, RunFailure> {
+        let _ = (task_id, text, peer);
+        Err(RunFailure {
+            reason: "peer_origin_unsupported",
+            detail: "this Spirit's runner has no peer-authored turn".into(),
+        })
+    }
+}
+
+/// Who a peer task is for the runner: the operator's peer name and the consented intent that
+/// becomes the frame's intent lineage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PeerTask<'a> {
+    pub peer: &'a str,
+    pub intent: &'static str,
 }
 
 /// A carried assertion was refused. Carries nothing: the door answers a typed
@@ -246,6 +333,7 @@ struct Live {
     /// row or `to_row`; dropped when the task starts, ends or is drained.
     assertion: Option<Assertion>,
     key_hash: Option<String>,
+    accepted: bool,
 }
 
 struct SpiritSlot {
@@ -279,12 +367,43 @@ pub struct DirectedTasks {
     limits: TaskLimits,
     inner: Mutex<Inner>,
     wake: Condvar,
+    key_wait_ms: std::sync::atomic::AtomicU64,
     threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
     assertion_check: Mutex<Option<Arc<dyn AssertionCheck>>>,
+    #[cfg(feature = "online-adapters")]
+    peer_completed: tokio::sync::Notify,
 }
 
 /// How long an idle or held pump sleeps between checks of its queue and its Spirit.
 const PUMP_TICK: Duration = Duration::from_millis(250);
+
+/// Undoes the provisional entry of an accept whose row was not written (the write returned an
+/// error or panicked): the task, its key and its pending slot, then wakes any waiter on the key.
+struct AcceptRollback<'a> {
+    tasks: &'a DirectedTasks,
+    task_id: &'a str,
+    key_hash: Option<&'a str>,
+    spirit_id: &'a str,
+    armed: bool,
+}
+
+impl Drop for AcceptRollback<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let mut inner = self.tasks.lock();
+        inner.tasks.remove(self.task_id);
+        if let Some(hash) = self.key_hash {
+            inner.keys.remove(hash);
+        }
+        if let Some(slot) = inner.spirits.get_mut(self.spirit_id) {
+            slot.pending = slot.pending.saturating_sub(1);
+        }
+        drop(inner);
+        self.tasks.wake.notify_all();
+    }
+}
 
 impl DirectedTasks {
     pub fn new(host: Arc<dyn TaskHost>, limits: TaskLimits) -> Arc<Self> {
@@ -293,13 +412,35 @@ impl DirectedTasks {
             limits,
             inner: Mutex::new(Inner::default()),
             wake: Condvar::new(),
+            key_wait_ms: std::sync::atomic::AtomicU64::new(10_000),
             threads: Mutex::new(Vec::new()),
             assertion_check: Mutex::new(None),
+            #[cfg(feature = "online-adapters")]
+            peer_completed: tokio::sync::Notify::new(),
         })
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    /// How long a repeat of a peer `messageId` waits for the first accept's row before it is
+    /// refused (`QueueFull`, scope `a2a_message_key`): a stuck write never parks a thread forever.
+    fn key_wait(&self) -> Duration {
+        Duration::from_millis(self.key_wait_ms.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// Bound the wait of a repeated peer `messageId` (default 10 s). For tests and the listener.
+    pub fn set_key_wait(&self, wait: Duration) {
+        self.key_wait_ms.store(
+            u64::try_from(wait.as_millis()).unwrap_or(u64::MAX),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
+
+    #[cfg(feature = "online-adapters")]
+    pub(crate) fn peer_completed(&self) -> &tokio::sync::Notify {
+        &self.peer_completed
     }
 
     /// Install the verifier a carried assertion is checked with at accept. Until it is set,
@@ -419,6 +560,34 @@ impl DirectedTasks {
         key: Option<&str>,
         assertion: Option<&Assertion>,
     ) -> Result<Accepted, AcceptError> {
+        self.accept_as(Submitter::Door, spirit_id, text, key, assertion)
+    }
+
+    /// Story 23-5 — accept one task for an authenticated A2A peer. The task carries origin
+    /// `a2a` and `peer` (the operator's peer NAME, never a subject or token) as its actor; it
+    /// carries no assertion (a remote token never governs local capability mints,
+    /// D-23-5-17 A), and it counts against the `a2a` quotas as well as the shared ones.
+    /// `message_key` is the peer's `messageId`: a repeat returns the first task, never a
+    /// second accept row. The CALLER must already have passed the shared consent entry; this
+    /// registry only mints and bounds. Off the async workers (it journals).
+    pub fn accept_peer(
+        &self,
+        peer: &str,
+        spirit_id: &str,
+        text: &str,
+        message_key: Option<&str>,
+    ) -> Result<Accepted, AcceptError> {
+        self.accept_as(Submitter::Peer(peer), spirit_id, text, message_key, None)
+    }
+
+    fn accept_as(
+        &self,
+        who: Submitter<'_>,
+        spirit_id: &str,
+        text: &str,
+        key: Option<&str>,
+        assertion: Option<&Assertion>,
+    ) -> Result<Accepted, AcceptError> {
         if let Some(assertion) = assertion {
             let check = self
                 .assertion_check
@@ -429,14 +598,40 @@ impl DirectedTasks {
                 return Err(AcceptError::AssertionInvalid);
             }
         }
-        let key_hash = key.map(|key| ask_replay_key(spirit_id, key));
-        // An earlier boot's task under this key: the audit trail, then the live registry.
+        let key_hash = key.map(|key| match who {
+            Submitter::Door => ask_replay_key(spirit_id, key),
+            Submitter::Peer(peer) => peer_message_key(peer, spirit_id, key),
+        });
+        // An earlier boot's task under this key: the audit trail, then the live registry. A
+        // peer's `messageId` is deduplicated in memory only (D-23-5-18 A): no journal key row.
         let journaled = key_hash
             .as_deref()
+            .filter(|_| matches!(who, Submitter::Door))
             .and_then(|hash| self.host.find_key(hash));
         let (task_id, record) = {
             let mut inner = self.lock();
             if let Some(hash) = &key_hash {
+                let deadline = std::time::Instant::now() + self.key_wait();
+                while matches!(who, Submitter::Peer(_))
+                    && inner
+                        .keys
+                        .get(hash)
+                        .and_then(|id| inner.tasks.get(id))
+                        .is_some_and(|live| !live.accepted)
+                {
+                    let now = std::time::Instant::now();
+                    if now >= deadline {
+                        return Err(AcceptError::QueueFull {
+                            scope: "a2a_message_key",
+                            limit: 1,
+                        });
+                    }
+                    inner = self
+                        .wake
+                        .wait_timeout(inner, deadline - now)
+                        .unwrap_or_else(|error| error.into_inner())
+                        .0;
+                }
                 let known = inner.keys.get(hash).cloned().or(journaled.clone());
                 if let Some(task_id) = known {
                     let state = inner.tasks.get(&task_id).map(|live| live.record.state);
@@ -456,6 +651,24 @@ impl DirectedTasks {
                 .values()
                 .map(|slot| slot.queue.len() + slot.pending + usize::from(slot.running.is_some()))
                 .sum();
+            // Story 23-5 (D-23-5-22 A): the `a2a` origin's own occupancy, so an admitted peer
+            // can never fill the room the operator's door needs. Queued and running count.
+            let a2a_active = match who {
+                Submitter::Door => (0, 0, 0),
+                Submitter::Peer(peer) => inner
+                    .tasks
+                    .values()
+                    .filter(|live| {
+                        live.record.origin == ORIGIN_A2A && !live.record.state.is_finished()
+                    })
+                    .fold((0, 0, 0), |(by_peer, host, spirit), live| {
+                        (
+                            by_peer + usize::from(live.record.actor == peer),
+                            host + 1,
+                            spirit + usize::from(live.record.spirit_id == spirit_id),
+                        )
+                    }),
+            };
             if inner.shutdown {
                 return Err(AcceptError::ShuttingDown);
             }
@@ -474,14 +687,36 @@ impl DirectedTasks {
                     limit: self.limits.host,
                 });
             }
+            if let Submitter::Peer(_) = who {
+                let (peer_active, host_a2a, spirit_a2a) = a2a_active;
+                let room = self.limits.a2a_spirit_room();
+                if spirit_a2a >= room {
+                    return Err(AcceptError::QueueFull {
+                        scope: "a2a_spirit",
+                        limit: room,
+                    });
+                }
+                if peer_active >= self.limits.a2a_peer {
+                    return Err(AcceptError::QueueFull {
+                        scope: "a2a_peer",
+                        limit: self.limits.a2a_peer,
+                    });
+                }
+                if host_a2a >= self.limits.a2a_host {
+                    return Err(AcceptError::QueueFull {
+                        scope: "a2a_host",
+                        limit: self.limits.a2a_host,
+                    });
+                }
+            }
             slot.pending += 1;
             let task_id = ulid::Ulid::new().to_string();
             let accepted_ns = self.host.now_ns();
             let record = TaskRecord {
                 task_id: task_id.clone(),
                 spirit_id: spirit_id.to_owned(),
-                origin: ORIGIN_DOOR.into(),
-                actor: ACTOR_DIRECTOR.into(),
+                origin: who.origin().into(),
+                actor: who.actor().into(),
                 state: TaskState::Queued,
                 result: None,
                 halt: None,
@@ -499,23 +734,31 @@ impl DirectedTasks {
                     text: Some(text.to_owned()),
                     assertion: assertion.cloned(),
                     key_hash: key_hash.clone(),
+                    accepted: false,
                 },
             );
             (task_id, record)
         };
         // Log before deliver (I2): the accept row precedes anything the pump can do with it.
+        // If the write fails or panics, the guard removes the provisional entry and its key so a
+        // retry of the same `messageId` starts clean.
+        let mut rollback = AcceptRollback {
+            tasks: self,
+            task_id: &task_id,
+            key_hash: key_hash.as_deref(),
+            spirit_id,
+            armed: true,
+        };
         if let Err(error) = self.host.write_accepted(&record) {
-            let mut inner = self.lock();
-            inner.tasks.remove(&task_id);
-            if let Some(hash) = &key_hash {
-                inner.keys.remove(hash);
-            }
-            if let Some(slot) = inner.spirits.get_mut(spirit_id) {
-                slot.pending = slot.pending.saturating_sub(1);
-            }
+            drop(rollback);
             return Err(AcceptError::Log(error));
         }
+        rollback.armed = false;
+        drop(rollback);
         let mut inner = self.lock();
+        if let Some(live) = inner.tasks.get_mut(&task_id) {
+            live.accepted = true;
+        }
         if let Some(slot) = inner.spirits.get_mut(spirit_id) {
             slot.pending = slot.pending.saturating_sub(1);
             slot.queue.push_back(task_id.clone());
@@ -536,6 +779,38 @@ impl DirectedTasks {
             return Some(live.record.clone());
         }
         self.host.read_back(task_id)
+    }
+
+    /// The Story 23-5 read boundary (D-23-5-12 A): one task, only if it is an `a2a` task
+    /// accepted for `peer`. A task of another peer, of the door, or one this Host never
+    /// accepted are all `None`, indistinguishable to the caller (A2A §3.3.2). The audit-trail
+    /// read-back is held to the same origin and actor check.
+    pub fn get_for_peer(&self, peer: &str, task_id: &str) -> Option<TaskRecord> {
+        let own = |record: &TaskRecord| record.origin == ORIGIN_A2A && record.actor == peer;
+        if let Some(live) = self.lock().tasks.get(task_id) {
+            return (live.accepted && own(&live.record)).then(|| live.record.clone());
+        }
+        self.host.read_back(task_id).filter(own)
+    }
+
+    /// `peer`'s own `a2a` tasks held in memory, newest first (accept time, then id). After a
+    /// restart this is empty until the peer submits again; [`Self::get_for_peer`] still reads
+    /// back (D-23-5-21 A). Bounded by the registry's own bounds.
+    pub fn list_for_peer(&self, peer: &str) -> Vec<TaskRecord> {
+        let mut records: Vec<TaskRecord> = self
+            .lock()
+            .tasks
+            .values()
+            .filter(|live| {
+                live.accepted && live.record.origin == ORIGIN_A2A && live.record.actor == peer
+            })
+            .map(|live| live.record.clone())
+            .collect();
+        records.sort_by(|a, b| {
+            (b.ended_ns.unwrap_or(b.accepted_ns), b.task_id.as_str())
+                .cmp(&(a.ended_ns.unwrap_or(a.accepted_ns), a.task_id.as_str()))
+        });
+        records
     }
 
     /// The Spirit left (unload, uninstall): its queued tasks end `failed/spirit_unloaded`. The
@@ -594,7 +869,7 @@ impl DirectedTasks {
                 }
             }
             let started_ns = self.host.now_ns();
-            let (text, assertion) = {
+            let (text, assertion, peer) = {
                 let mut inner = self.lock();
                 let Some(slot) = inner.spirits.get_mut(spirit_id) else {
                     return;
@@ -609,7 +884,12 @@ impl DirectedTasks {
                     continue;
                 };
                 live.record.state = TaskState::Running;
-                (live.text.take().unwrap_or_default(), live.assertion.take())
+                let peer = (live.record.origin == ORIGIN_A2A).then(|| live.record.actor.clone());
+                (
+                    live.text.take().unwrap_or_default(),
+                    live.assertion.take(),
+                    peer,
+                )
             };
             let Ok(ulid) = ulid::Ulid::from_string(&task_id) else {
                 self.finish(
@@ -623,8 +903,16 @@ impl DirectedTasks {
                 );
                 continue;
             };
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                runner.run(ulid.to_bytes(), &text, assertion.as_ref())
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &peer {
+                Some(peer) => runner.run_peer(
+                    ulid.to_bytes(),
+                    &text,
+                    &PeerTask {
+                        peer,
+                        intent: INTENT_A2A_SEND,
+                    },
+                ),
+                None => runner.run(ulid.to_bytes(), &text, assertion.as_ref()),
             }))
             .unwrap_or_else(|_| {
                 Err(RunFailure {
@@ -682,16 +970,30 @@ impl DirectedTasks {
                         record.result = Some(result);
                         record.ended_ns = Some(ended_ns);
                     }
+                    None if record.origin == ORIGIN_A2A => {
+                        // The runner's raw answer is not what was journaled: a peer never
+                        // receives it.
+                        record.state = TaskState::Failed;
+                        record.reason = Some("reply_unavailable".into());
+                    }
                     None => record.result = Some(answer),
                 }
             }
             (None, Err(failure)) => {
                 record.state = TaskState::Failed;
                 record.reason = Some(failure.reason.into());
-                eprintln!(
-                    "maos: task {task_id} for '{spirit_id}' gave no answer: {}: {}",
-                    failure.reason, failure.detail
-                );
+                if record.origin == ORIGIN_A2A {
+                    // A peer's task never prints the Spirit id or the runner's detail.
+                    eprintln!(
+                        "maos: a2a task {task_id} gave no answer: {}",
+                        failure.reason
+                    );
+                } else {
+                    eprintln!(
+                        "maos: task {task_id} for '{spirit_id}' gave no answer: {}: {}",
+                        failure.reason, failure.detail
+                    );
+                }
                 if failure.reason == "session_ended" {
                     if self.orphan_row_within_grace(task_id) {
                         record.state = TaskState::Orphaned;
@@ -752,6 +1054,8 @@ impl DirectedTasks {
             }
         }
         let task_id = record.task_id.clone();
+        #[cfg(feature = "online-adapters")]
+        let peer = record.origin == ORIGIN_A2A;
         if let Some(live) = inner.tasks.get_mut(&task_id) {
             live.record = record;
             live.text = None;
@@ -770,6 +1074,10 @@ impl DirectedTasks {
         }
         drop(inner);
         self.wake.notify_all();
+        #[cfg(feature = "online-adapters")]
+        if peer {
+            self.peer_completed.notify_waiters();
+        }
     }
 }
 

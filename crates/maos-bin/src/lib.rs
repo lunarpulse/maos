@@ -1,5 +1,18 @@
 #![forbid(unsafe_code)]
 
+/// Story 23-5 — what an authenticated A2A peer may do: the shared consent entry, then a
+/// directed task of origin `a2a` (the only path from a peer's request to a task).
+#[cfg(feature = "network")]
+pub mod a2a_authority;
+/// Story 23-5 — the A2A v1.0 listener's composition: TLS, per-issuer bearer and certificate
+/// authentication, the card key and the four methods over the authority. Online adapters only.
+#[cfg(feature = "online-adapters")]
+pub mod a2a_listener;
+#[cfg(feature = "online-adapters")]
+pub mod a2a_outbound;
+/// Story 23-5 — how a directed task reads on the v1.0 wire (states, timestamps, paging).
+#[cfg(feature = "online-adapters")]
+pub mod a2a_view;
 /// Story 16-6 — the ONE `load → admit → start` admission path, shared by
 /// `maos run`'s standalone and topology arms and by the operator door's
 /// `load` verb. In the library, not `main.rs`, because the door's port lives
@@ -68,6 +81,9 @@ pub mod halt_carry;
 /// `fire_on_telemetry_event` and `fire_on_consolidate`. In the library beside
 /// `admission`, so `crates/maos-bin/tests/` drives the real pump.
 pub mod hook_pump;
+/// Story 23-5 — the `[host.a2a]` table: typed, fail-closed opt-in to the A2A v1.0 listener.
+#[cfg(feature = "network")]
+pub mod host_a2a;
 /// Story 22-1 — the Host configuration file and the standing cast (`maos serve`).
 #[cfg(feature = "network")]
 pub mod host_config;

@@ -254,6 +254,7 @@ impl InstalledSpirits {
                 ulid::Ulid::new().to_bytes(),
                 message,
                 maos_iac::adapter::mailbox::ReplyLabel::Shell,
+                crate::spirit_session::TurnAuthor::Human,
                 iac,
                 &runtime,
                 None,
@@ -334,7 +335,8 @@ impl TurnFailure {
 }
 
 /// The one turn: wait for the session's readiness, queue `message` under the host-minted
-/// `frame_id`, deliver its `HumanAuthored` `TaskAssign` from the host pseudo-address, and hold
+/// `frame_id`, deliver its `TaskAssign` from the host pseudo-address (`HumanAuthored` for the
+/// operator, `SpiritAuto` with the consented intent lineage for a peer, per `author`), and hold
 /// the routed answer until the matching clean turn completion. Blocks; call it off the async
 /// workers. The port's `serialize()` makes the shell REPL and the door take turns.
 #[cfg(feature = "wasm-host")]
@@ -344,11 +346,12 @@ pub fn run_turn(
     frame_id: [u8; 16],
     message: &str,
     label: maos_iac::adapter::mailbox::ReplyLabel,
+    author: crate::spirit_session::TurnAuthor,
     iac: &maos_iac::adapter::IacBusAdapter,
     runtime: &tokio::runtime::Handle,
     assertion: Option<&maos_control::Assertion>,
 ) -> Result<String, TurnFailure> {
-    use crate::spirit_session::TurnError;
+    use crate::spirit_session::{TurnAuthor, TurnError};
     let _serial = port.serialize();
     let (pid, generation) = port.await_ready().map_err(TurnFailure::Turn)?;
     // The task's assertion governs the mints for this pid for exactly this turn's export
@@ -359,7 +362,9 @@ pub fn run_turn(
     // is still working (`ShellPort::claim`, the session loop).
     let deadline = std::time::Instant::now() + port.turn_budget();
     let turn = port
-        .arm_labelled(label, frame_id, name, pid, generation, deadline, assertion)
+        .arm_labelled(
+            label, author, frame_id, name, pid, generation, deadline, assertion,
+        )
         .map_err(TurnFailure::Turn)?;
     let frame = maos_domain::frame::IacFrame {
         frame_id,
@@ -381,14 +386,18 @@ pub fn run_turn(
             maos_domain::frame::TaskAssignPayload {
                 goal: message.to_owned(),
                 scope: Vec::new(),
-                success_criteria: "Answer the operator's shell message".into(),
+                success_criteria: match author {
+                    TurnAuthor::Human => "Answer the operator's shell message",
+                    TurnAuthor::Peer { .. } => "Answer the A2A peer's task",
+                }
+                .into(),
                 posture_preferences: Default::default(),
                 prior_distillate_ref: None,
             },
         ),
-        auto_marker: maos_domain::invariants::i3::FrameOrigin::HumanAuthored,
+        auto_marker: author.origin(),
         consent_envelope: None,
-        intent_lineage: Default::default(),
+        intent_lineage: author.lineage(),
     };
     let remaining = turn
         .deadline()
@@ -427,9 +436,41 @@ impl crate::directed_task::TaskRunner for PortRunner {
             task_id,
             text,
             maos_iac::adapter::mailbox::ReplyLabel::Task,
+            crate::spirit_session::TurnAuthor::Human,
             &self.iac,
             &self.runtime,
             assertion,
+        )
+        .map_err(|failure| crate::directed_task::RunFailure {
+            reason: failure.reason(),
+            detail: match failure {
+                TurnFailure::Turn(error) => error.to_string(),
+                TurnFailure::DispatchRefused(error) => error,
+            },
+        })
+    }
+
+    /// Story 23-5 (D-23-5-11 A): the same turn through the same armed slot, but peer-authored:
+    /// a `SpiritAuto` `TaskAssign` with the literal consented intent as its lineage, from the
+    /// Host pseudo-address. No assertion rides it, so its mints resolve the Host's own principal.
+    fn run_peer(
+        &self,
+        task_id: [u8; 16],
+        text: &str,
+        peer: &crate::directed_task::PeerTask<'_>,
+    ) -> Result<String, crate::directed_task::RunFailure> {
+        run_turn(
+            &self.port,
+            &self.name,
+            task_id,
+            text,
+            maos_iac::adapter::mailbox::ReplyLabel::Task,
+            crate::spirit_session::TurnAuthor::Peer {
+                intent: peer.intent,
+            },
+            &self.iac,
+            &self.runtime,
+            None,
         )
         .map_err(|failure| crate::directed_task::RunFailure {
             reason: failure.reason(),

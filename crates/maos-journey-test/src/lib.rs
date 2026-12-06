@@ -44,6 +44,8 @@ use std::time::Duration;
 #[path = "../../../tests/harness/doorless_home.rs"]
 mod doorless_home;
 
+pub mod host;
+
 /// The world a journey test drives: a pinned clock, mock MCP endpoints, a replay
 /// LLM provider, and a temp audit DB. Construct via [`JourneyWorld::builder`].
 pub struct JourneyWorld {

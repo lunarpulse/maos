@@ -39,6 +39,10 @@ archives, CRLs, and the registry yank cursor. It also carries the permanent
 `$HOME/.local/share/maos` legacy leg because the registry and skill stores still
 use that location independently of `XDG_DATA_HOME`.
 
+The `a2a` directory contains MAOS's private card-signing key and public JWK
+(ADR-073). Purge removes these files, not separate operator TLS or outbound
+credential files.
+
 Provider credentials are removed by their closed `SecretKey` names through the
 `SecretStore` port. Purge does not enumerate a user's credential collection and
 cannot touch credentials belonging to a different MAOS-home namespace.

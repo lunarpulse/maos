@@ -167,6 +167,8 @@ impl mira::DiagnosisMemory for PidBoundDiagnosisMemory {
 /// components': the same bounds, accept row, idempotency key and halt correlation apply).
 pub struct MiraRunner {
     mira: mira::Mira,
+    /// The same Spirit without a scalar port: a peer's turn never raises a halt.
+    peer_mira: mira::Mira,
     inference: Option<Arc<dyn InferencePort + Send + Sync>>,
     memory: PidBoundDiagnosisMemory,
     route: Option<Arc<dyn mira::AdvisoryRoute>>,
@@ -181,8 +183,12 @@ pub struct MiraRunner {
 }
 
 impl MiraRunner {
+    /// `mira` is the operator's instance (with her scalar port, so a severe task halts);
+    /// `peer_mira` is the same Spirit WITHOUT the scalar port, the only instance a peer's
+    /// turn ever runs on.
     pub fn new(
         mira: mira::Mira,
+        peer_mira: mira::Mira,
         inference: Option<Arc<dyn InferencePort + Send + Sync>>,
         memory: PidBoundDiagnosisMemory,
         route: Option<Arc<dyn mira::AdvisoryRoute>>,
@@ -191,6 +197,7 @@ impl MiraRunner {
     ) -> Self {
         Self {
             mira,
+            peer_mira,
             inference,
             memory,
             route,
@@ -210,12 +217,18 @@ impl MiraRunner {
     }
 }
 
-impl TaskRunner for MiraRunner {
-    fn run(
+impl MiraRunner {
+    /// One turn of Mira's task handler on `mira`. `mira`, `memory` and `route` are the state a
+    /// caller may touch: the operator's turn gets Mira's own (scalar port included), a peer's
+    /// turn gets the peer instance (no scalar port), no memory and no route.
+    fn turn(
         &self,
         task_id: [u8; 16],
         text: &str,
         assertion: Option<&maos_control::Assertion>,
+        mira: &mira::Mira,
+        memory: &dyn mira::DiagnosisMemory,
+        route: Option<&dyn mira::AdvisoryRoute>,
     ) -> Result<String, RunFailure> {
         let _serial = match self.serial.try_lock() {
             Ok(guard) => guard,
@@ -237,15 +250,14 @@ impl TaskRunner for MiraRunner {
             reason: "dispatch_refused",
             detail: "an assertion scope is already active for this Spirit".into(),
         })?;
-        let answer = self
-            .mira
+        let answer = mira
             .handle_task(
                 text,
                 self.inference
                     .as_deref()
                     .map(|port| port as &dyn InferencePort),
-                &self.memory,
-                self.route.as_deref(),
+                memory,
+                route,
             )
             .map_err(|error| RunFailure {
                 reason: error.code(),
@@ -267,5 +279,62 @@ impl TaskRunner for MiraRunner {
             )
             .into_inner();
         Ok(answer)
+    }
+}
+
+/// The diagnosis memory of a peer turn: none. A remote peer holds none of the operator's
+/// authority over Mira's records: it reads no count of earlier diagnoses and overwrites none.
+struct PeerDiagnosisMemory;
+
+impl mira::DiagnosisMemory for PeerDiagnosisMemory {
+    fn read(&self, _key: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    fn write(&self, _key: &str, _markdown: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+impl TaskRunner for MiraRunner {
+    fn run(
+        &self,
+        task_id: [u8; 16],
+        text: &str,
+        assertion: Option<&maos_control::Assertion>,
+    ) -> Result<String, RunFailure> {
+        self.turn(
+            task_id,
+            text,
+            assertion,
+            &self.mira,
+            &self.memory,
+            self.route.as_deref(),
+        )
+    }
+
+    /// Story 23-5 (D-23-5-05 A, D-23-5-11 A; provisional until the operator rules): a peer never
+    /// holds human authority. Mira's turn is native (no frame crosses a session), so the claim
+    /// is made here: a peer task is her diagnosis of the submitted text and nothing else. It
+    /// carries no assertion (a peer's bearer never governs mints), reads and writes no
+    /// diagnosis memory, routes no advisory under her identity, reports no internal denial
+    /// code, and RAISES NO KERNEL HALT: it runs on the peer instance, which has no scalar
+    /// port, so a severe diagnosis is answered but never written as a halt scalar under
+    /// Mira's identity. The peer's identity is the task's actor on the accept row.
+    fn run_peer(
+        &self,
+        task_id: [u8; 16],
+        text: &str,
+        peer: &crate::directed_task::PeerTask<'_>,
+    ) -> Result<String, RunFailure> {
+        let _ = peer;
+        self.turn(
+            task_id,
+            text,
+            None,
+            &self.peer_mira,
+            &PeerDiagnosisMemory,
+            None,
+        )
     }
 }

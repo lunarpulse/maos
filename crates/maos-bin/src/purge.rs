@@ -216,6 +216,8 @@ pub fn maos_roots() -> Vec<MaosRoot> {
         ("private memory", "memory"),
         ("registry store", "registry"),
         ("migration plans", "upgrade-plans"),
+        // Story 23-5 (D-23-5-15 A): the A2A card-signing key and its public JWK.
+        ("A2A card signing key", "a2a"),
     ] {
         for path in maos_domain::data_root::locations(rel) {
             push(

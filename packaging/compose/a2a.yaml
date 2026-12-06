@@ -1,0 +1,11 @@
+# Opt in with: docker compose -f packaging/compose/compose.yaml -f packaging/compose/a2a.yaml …
+# Put [host.a2a] in A2A_HOST_TOML, bind 0.0.0.0:8443 in the container, and
+# reference tls.crt/tls.key under /etc/maos/a2a. Use a certificate matching public_url.
+# Only the A2A port is published; the operator door stays private.
+services:
+  maos:
+    ports:
+      - "${A2A_PUBLISH_ADDRESS:-127.0.0.1}:${A2A_PUBLISH_PORT:-8443}:8443"
+    volumes:
+      - "${A2A_HOST_TOML:?set A2A_HOST_TOML}:/etc/maos/host.toml:ro"
+      - "${A2A_TLS_DIR:?set A2A_TLS_DIR}:/etc/maos/a2a:ro"

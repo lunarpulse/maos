@@ -118,7 +118,7 @@ Dependencies point inward (adapter ring → kernel services → domain core), wi
 
 **Workspace member count (post Story 21-5):** Story 21-5 adds one leaf crate `crates/maos-orchestrator-buffer/`, moving the count from 58 to **59 workspace members**.
 
-**Workspace member count (DSA pilot):**<!-- workspace-count-authoritative --> The DSA pilot adds `crates/maos-topology/`, a workflow compiler and runtime contract library outside the kernel and domain dependency closures, moving the count from 59 to **60 workspace members**.
+**Workspace member count (Story 23.5):**<!-- workspace-count-authoritative --> The A2A v1 HTTP/1 adapter `crates/maos-a2a-http/` stays outside the kernel and domain dependency closures, moving the count from 60 to **61 workspace members**.
 
 **A2A transport layering (post Story 8.6).** The A2A surface is now three crates with the dependency arrows drawn explicitly:
 

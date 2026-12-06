@@ -1146,6 +1146,45 @@ impl TransparencyLogAdapter {
         Ok(id)
     }
 
+    /// Append operational telemetry whose callers can refuse or retry on a write error;
+    /// unlike the kernel delivery path, a failed write does not panic.
+    pub fn try_append_telemetry_event(
+        &self,
+        intent: &str,
+        payload: &[u8],
+    ) -> Result<(), AuditError> {
+        let redacted = self.redaction.redact(payload);
+        let mut inner = self.inner.lock();
+        let frame_id = Self::next_frame_id(&mut inner.next_frame_id_counter);
+        let changed = inner
+            .conn
+            .prepare_cached(FRAME_ROW_INSERT_SQL)
+            .and_then(|mut statement| {
+                statement.execute(rusqlite::params![
+                    &frame_id[..],
+                    wall_clock_now_ns() as i64,
+                    0_i64,
+                    "",
+                    "",
+                    inner.boot_nonce as i64,
+                    Option::<&[u8]>::None,
+                    FrameKind::TelemetryEvent as i64,
+                    intent,
+                    Option::<&str>::None,
+                    &redacted[..],
+                    FrameOrigin::Kernel as i64,
+                ])
+            })
+            .map_err(AuditError::SqliteWriteFatal)?;
+        if changed != 1 {
+            return Err(AuditError::SqliteWriteFatal(
+                rusqlite::Error::QueryReturnedNoRows,
+            ));
+        }
+        inner.last_frame_id = frame_id;
+        Ok(())
+    }
+
     /// Backward-compatible wrapper — delegates to [`Self::insert_frame_event_with_sender`]
     /// with empty sender/recipient IDs. Used by callers that do not need
     /// retraction authority tracking.
