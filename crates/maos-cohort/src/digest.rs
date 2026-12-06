@@ -142,6 +142,32 @@ impl DigestReadControl {
     }
 }
 
+/// Replies a pass has drained from the pending queue but not finished. If the pass is cancelled
+/// (aborted task, shutdown) the drained replies are abandoned and their admitted grants released,
+/// so cancellation can never leak a held reply capability or a slot in the admitted table.
+struct DrainedReplies<'a> {
+    state: &'a CohortManifestState,
+    queue: std::collections::VecDeque<(String, String, String)>,
+}
+
+impl Drop for DrainedReplies<'_> {
+    fn drop(&mut self) {
+        for (requester, request_id, _) in self.queue.drain(..) {
+            let _ = self
+                .state
+                .complete_admitted_digest_reply(&HostId(requester), &request_id);
+        }
+    }
+}
+
+/// What one pass over the pending digest replies did: replies shipped, and the
+/// requesters whose reply was abandoned after its single attempt.
+#[derive(Debug, Default)]
+pub struct ReplyServiceReport {
+    pub shipped: usize,
+    pub failed: Vec<(String, CohortError)>,
+}
+
 /// Composition-owned courier for the `cohort:digest-read` request/reply pair. A
 /// structural sibling of [`crate::distribution::CohortDistributor`] /
 /// [`crate::halt_receipt::HaltReceiptDistributor`], swapping the intent + event
@@ -241,35 +267,52 @@ impl CohortDigestDistributor {
     /// admitting a request, shipping each correlated reply (send-exempt) with
     /// the target's chosen `summary`. The reader dedups by `request_id`, so a
     /// re-serviced reply never double-counts.
+    ///
+    /// Each obligation gets exactly ONE attempt. A reply whose send fails is
+    /// abandoned: its admitted grant is released and it is never requeued, so an
+    /// unreachable or retired requester cannot make this host redial, rewrite
+    /// audit rows or fill its logs for as long as the request stays pending (R3
+    /// §4 "no retry backlog or failure logging"). The requester may ask again.
     pub async fn service_pending_replies(
         &self,
         summary: &DigestSummary,
     ) -> Result<usize, CohortError> {
-        let pending = self.state.drain_pending_digest_replies()?;
-        let mut shipped = 0usize;
-        let mut first_error = None;
-        for (requester, request_id, scope) in pending {
-            if scope != DIGEST_DAILY_SCOPE {
-                self.state
-                    .requeue_pending_digest_reply(requester, request_id, scope)?;
-                first_error.get_or_insert(CohortError::EControlEnvelopeInvalid);
-                continue;
-            }
-            match self
-                .reply_read(&HostId(requester.clone()), &request_id, summary)
-                .await
-            {
-                Ok(()) => shipped += 1,
+        let report = self.service_pending_replies_report(summary).await?;
+        match report.failed.into_iter().next() {
+            Some((_, error)) => Err(error),
+            None => Ok(report.shipped),
+        }
+    }
+
+    /// [`Self::service_pending_replies`] reporting every abandoned reply by
+    /// requester, so a caller can log each destination at its own bounded rate.
+    pub async fn service_pending_replies_report(
+        &self,
+        summary: &DigestSummary,
+    ) -> Result<ReplyServiceReport, CohortError> {
+        let mut owed = DrainedReplies {
+            state: &self.state,
+            queue: self.state.drain_pending_digest_replies()?.into(),
+        };
+        let mut report = ReplyServiceReport::default();
+        while let Some((requester, request_id, scope)) = owed.queue.front().cloned() {
+            let outcome = if scope != DIGEST_DAILY_SCOPE {
+                Err(CohortError::EControlEnvelopeInvalid)
+            } else {
+                self.reply_read(&HostId(requester.clone()), &request_id, summary)
+                    .await
+            };
+            owed.queue.pop_front();
+            match outcome {
+                Ok(()) => report.shipped += 1,
                 Err(error) => {
                     self.state
-                        .requeue_pending_digest_reply(requester, request_id, scope)?;
-                    if first_error.is_none() {
-                        first_error = Some(error);
-                    }
+                        .complete_admitted_digest_reply(&HostId(requester.clone()), &request_id)?;
+                    report.failed.push((requester, error));
                 }
             }
         }
-        first_error.map_or(Ok(shipped), Err)
+        Ok(report)
     }
 
     fn frame_for(&self, peer: &HostId, payload: TelemetryEventPayload) -> IacFrame {
@@ -307,6 +350,35 @@ impl CohortDigestDistributor {
     }
 }
 
+/// Intent stamped on a transport-layer peer-identity `ConsentRupture` (a pin mismatch, SAN or
+/// certificate-validity refusal). Such a rupture has no denied frame and therefore no envelope;
+/// without a stable intent the daemon's rupture sink would refuse to journal it. One row per
+/// refused attempt; the bounded listen aggregate is the separate `cohort:peer-identity-refusals`.
+pub const PEER_IDENTITY_REFUSAL_INTENT: &str = "a2a:peer-identity-refusal";
+
+/// True only for the envelope-less, DIAL-side rupture `A2ARouterCore::journal_peer_identity_refusal*`
+/// builds: every rejection is a peer-identity reason. Any other envelope-less rupture stays
+/// refused, so a denial can never be journaled without its denied intent, and a listen-side
+/// refusal never gets a per-refusal row here (the bounded digest owns it; R3 §4).
+fn is_peer_identity_rupture(frame: &IacFrame) -> bool {
+    let FramePayload::ConsentRupture(rupture) = &frame.payload else {
+        return false;
+    };
+    frame.consent_envelope.is_none()
+        && frame
+            .to
+            .first()
+            .is_some_and(|address| address.spirit_id.as_str() == "dial")
+        && !rupture.rejected.is_empty()
+        && rupture.rejected.iter().all(|rejection| {
+            matches!(
+                rejection.reason,
+                maos_domain::frame::RuptureReason::PeerIdentityUnverified
+                    | maos_domain::frame::RuptureReason::CertPostGraceReject
+            )
+        })
+}
+
 /// Story 12.4a / AC4 — journal a production-produced `ConsentRupture` frame into
 /// the Transparency Log, preserving the router-minted `rupture_id`. This is the
 /// receiver-drain endpoint the F4 fix wires: `A2ARouterCore::install_rupture_sink`
@@ -328,14 +400,31 @@ pub fn journal_rupture_frame(log: &TransparencyLogAdapter, frame: &IacFrame) -> 
     if frame.kind != FrameKind::ConsentRupture {
         return Err("rupture sink received a non-rupture frame".into());
     }
-    let intent = frame
+    let envelope_intent = frame
         .consent_envelope
         .as_ref()
         .and_then(|envelope| envelope.intent_class.as_ref())
-        .map(|intent| intent.as_str())
+        .map(|intent| intent.as_str());
+    // The transport intent is reserved: a peer-authored envelope (a consent denial keeps the
+    // denied frame's envelope) must not be able to forge a peer-identity row.
+    if envelope_intent == Some(PEER_IDENTITY_REFUSAL_INTENT) {
+        return Err("rupture frame carries the reserved peer-identity refusal intent".into());
+    }
+    let intent = envelope_intent
+        .or_else(|| is_peer_identity_rupture(frame).then_some(PEER_IDENTITY_REFUSAL_INTENT))
         .ok_or_else(|| "rupture frame is missing denied intent attribution".to_string())?;
     let payload_bytes = serde_json::to_vec(&frame.payload).map_err(|error| error.to_string())?;
-    let to_spirit_id = frame.to.first().map_or("", |a| a.spirit_id.as_str());
+    let direction = frame.to.first().map_or("", |a| a.spirit_id.as_str());
+    // A dial-side peer-identity row names its configured destination (`dial@<peer>`); a listen
+    // hint is an unauthenticated claim and stays unattributed (the bounded digest names only
+    // configured peers).
+    let dial_destination = frame
+        .to
+        .first()
+        .and_then(|address| address.host_id.as_ref())
+        .filter(|_| direction == "dial" && is_peer_identity_rupture(frame))
+        .map(|host| format!("dial@{}", host.as_str()));
+    let to_spirit_id = dial_destination.as_deref().unwrap_or(direction);
     let grant = frame.consent_envelope.as_ref().filter(|envelope| {
         frame
             .to

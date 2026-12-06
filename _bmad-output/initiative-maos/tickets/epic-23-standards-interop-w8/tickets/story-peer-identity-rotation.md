@@ -20,9 +20,9 @@ Operators can perform honest best-effort single-leaf identity rotation with type
 
 ## Requirements
 
-Verify: Obtain outstanding protocol and revised-AC decisions, then independently review and prove the resulting production protocol.
+Verify: Obtain independent design approval for the operator-ratified revision-3 protocol, then prove its revised AC1–AC10 and preserved historical obligations on the production path from a fresh base.
 
-The frozen original contains the complete, verbatim criteria and subcriteria; each reference below incorporates that criterion, not just its heading. Later operator rulings and review dispositions in Notes govern conflicts.
+The operator-ratified [revision 3, §§6–7](../../../archive-v6/planning-artifacts/23-7-rotation-protocol-design-revision-3.md#6-acceptance-changes-and-decision-boundary) and dated rulings in the [plan](story-peer-identity-rotation-plan.md) control conflicts. The 2026-12-06 ruling amends AC5 to `peer_san = off` only; `required` is unimplemented and unclaimed. Original criteria supply unchanged obligations.
 
 1. **AC1** (R10): _bmad-output/initiative-maos/archive-v6/implementation-artifacts/23-7-peer-identity-rotation.md#acceptance-criteria — original AC1 and all its subcriteria and proof obligations.
 2. **AC2** (R10): _bmad-output/initiative-maos/archive-v6/implementation-artifacts/23-7-peer-identity-rotation.md#acceptance-criteria — original AC2 and all its subcriteria and proof obligations.
@@ -39,7 +39,7 @@ The frozen original contains the complete, verbatim criteria and subcriteria; ea
 
 Keep the parent epic’s lane, security, release and frozen-migration boundaries. Historical test reports are evidence of their stated revisions, not fresh verification.
 
-No claim of outage-free or bounded-outage recovery; ALT-2 and a new operator mutation verb are outside this story. Old AC text is historical and conflicts with the later ruling; revised ACs need approval.
+No claim of outage-free or bounded-outage recovery; ALT-2 and a new operator mutation verb are outside this story. The revised ACs and closure claim boundaries are now approved; actual proof and the technical plan checkpoint remain required.
 
 ## References
 
@@ -53,4 +53,7 @@ No claim of outage-free or bounded-outage recovery; ALT-2 and a new operator mut
 ## Notes
 
 - Historical evidence: Paused branch e23-7-peer-rotation-2026-11-25 at 0ecb87ee is not a landing base. ALT-1 only, H=0, manual recovery; ALT-2 out of scope, v1.1.0 excludes 23-7. Revision 2 found unsound; revision 3 records independent engineering re-review but is not approved for implementation. ADR-062 remains intact; ADR-063 is ratified and requires a dated amendment where appropriate.
-- Unknown: Revision 3 section 6 operator decisions and revised acceptance criteria remain required before implementation on a fresh main branch; resolve applicable policy gaps and secure independent design approval, not merely engineering review.
+- Decision (operator, 2026-12-05): The revision-3 acceptance criteria and eight policy defaults are recorded in the plan. No change to the release exclusion or existing proof gates.
+- Decision (operator, 2026-12-06): AC5 is amended to flat `peer_san = off` only. SAN-required witnesses are not required for this story; `required` is unimplemented and unclaimed.
+- Done under 2026-12-06 local-evidence ruling (extending the 2026-11-21 ruling), not new hosted or paid evidence; candidate unmerged; v1.1.0 tag, release approval, hosted/macOS legs and exact-landing-revision review deferred.
+- Residuals: P12a/P12b/P12c remain GREEN without a TLS validity-clock witness; A8 is an absence-witness limit; R60 and P19 are timeout-red, not proof. The unconfirmed `apply_exclusive` RepairOnly→Advance observation awaits operator decision; L6, L1–L3 and the ungated no-arbiter arm remain open. SAN-required is unimplemented and unclaimed. The same 28 no-default test targets fail on base and candidate, and the cert-rotation-trigger gate is unregistered on both; `check-test-budget` awaits nextest junit and hosted confirmation. See the plan for named evidence and boundaries.

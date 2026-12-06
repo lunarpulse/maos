@@ -20,6 +20,9 @@ const NASH_NONCE: u64 = 2;
 /// cert Nash presents; `mira_pins_nash` is what Mira pins for host_b (allowing
 /// deliberate mismatches). Returns the dial result + the live Nash transport
 /// (for `intake_entered`) + the live Mira transport (for pin-store asserts).
+/// Nash binds through the STRICT production bind, so `nash_serves` must be a
+/// valid own identity; see [`mira_dials_invalid_nash`] for the invalid-server
+/// negative controls.
 #[allow(clippy::too_many_arguments)]
 async fn mira_dials_nash(
     clock: &Clock,
@@ -31,22 +34,94 @@ async fn mira_dials_nash(
     nash_pins_mira: &maos_a2a_core::identity::PeerCertFingerprint,
     retry: HandshakeRetryPolicy,
 ) -> (TcpA2ATransport, TcpA2ATransport, Result<(), A2AError>) {
-    let nash = bind_endpoint(
-        nash_serves,
-        nash_ca,
-        NASH_NONCE,
-        vec![pin("host_a", nash_pins_mira, MIRA_NONCE)],
-        vec![peer_cfg(
-            "host_a",
-            "tls://127.0.0.1:0",
-            nash_pins_mira,
-            &[],
-            &["readonly"],
-        )],
+    mira_dials_nash_with(
+        true,
         clock,
-        retry.clone(),
+        mira_ca,
+        nash_ca,
+        mira_leaf,
+        nash_serves,
+        mira_pins_nash,
+        nash_pins_mira,
+        retry,
     )
-    .await;
+    .await
+}
+
+/// Like [`mira_dials_nash`], but Nash holds a DELIBERATELY invalid own identity
+/// (expired / not-yet-valid / wrong CA) via the debug-only test seam that skips
+/// the bind-time own-identity check. The claim of every caller is that the OTHER
+/// side (Mira's verifier / the chain layer) rejects it; the strict bind would
+/// pre-empt that by refusing Nash before any dial. Only Nash is unvalidated —
+/// Mira, the dialer, always binds strictly.
+#[allow(clippy::too_many_arguments)]
+async fn mira_dials_invalid_nash(
+    clock: &Clock,
+    mira_ca: Option<&Ca>,
+    nash_ca: Option<&Ca>,
+    mira_leaf: &Leaf,
+    nash_serves: &Leaf,
+    mira_pins_nash: &maos_a2a_core::identity::PeerCertFingerprint,
+    nash_pins_mira: &maos_a2a_core::identity::PeerCertFingerprint,
+    retry: HandshakeRetryPolicy,
+) -> (TcpA2ATransport, TcpA2ATransport, Result<(), A2AError>) {
+    mira_dials_nash_with(
+        false,
+        clock,
+        mira_ca,
+        nash_ca,
+        mira_leaf,
+        nash_serves,
+        mira_pins_nash,
+        nash_pins_mira,
+        retry,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn mira_dials_nash_with(
+    strict_nash: bool,
+    clock: &Clock,
+    mira_ca: Option<&Ca>,
+    nash_ca: Option<&Ca>,
+    mira_leaf: &Leaf,
+    nash_serves: &Leaf,
+    mira_pins_nash: &maos_a2a_core::identity::PeerCertFingerprint,
+    nash_pins_mira: &maos_a2a_core::identity::PeerCertFingerprint,
+    retry: HandshakeRetryPolicy,
+) -> (TcpA2ATransport, TcpA2ATransport, Result<(), A2AError>) {
+    let nash_pins = vec![pin("host_a", nash_pins_mira, MIRA_NONCE)];
+    let nash_cfgs = vec![peer_cfg(
+        "host_a",
+        "tls://127.0.0.1:0",
+        nash_pins_mira,
+        &[],
+        &["readonly"],
+    )];
+    let nash = if strict_nash {
+        bind_endpoint(
+            nash_serves,
+            nash_ca,
+            NASH_NONCE,
+            nash_pins,
+            nash_cfgs,
+            clock,
+            retry.clone(),
+        )
+        .await
+    } else {
+        bind_endpoint_invalid_own_identity(
+            nash_serves,
+            nash_ca,
+            NASH_NONCE,
+            nash_pins,
+            nash_cfgs,
+            clock,
+            retry.clone(),
+        )
+        .await
+    };
     let nash_addr = nash.local_addr().unwrap();
 
     let mira = bind_endpoint(
@@ -121,7 +196,7 @@ async fn t4_wrong_ca_rejected_at_chain_layer_even_if_pinned() {
 
     // Mira runs chain mode (ca_good) and — to prove the discriminating clause —
     // COINCIDENTALLY pins the evil leaf's fingerprint.
-    let (_mira, nash, res) = mira_dials_nash(
+    let (_mira, nash, res) = mira_dials_invalid_nash(
         &clock,
         Some(&ca_good),
         Some(&ca_good),
@@ -208,7 +283,7 @@ async fn t4b_pin_only_expiry_still_rejected() {
     let mira_leaf = mk_self_signed(&clock, -HOUR, HOUR);
     let nash_expired = mk_self_signed(&clock, -2 * HOUR, -HOUR); // expired
 
-    let (_mira, nash, res) = mira_dials_nash(
+    let (_mira, nash, res) = mira_dials_invalid_nash(
         &clock,
         None,
         None,
@@ -241,7 +316,7 @@ async fn t5_expired_cert_retries_then_fails() {
         jitter_pct: 0,
         max_attempts: 3,
     };
-    let (mira, nash, res) = mira_dials_nash(
+    let (mira, nash, res) = mira_dials_invalid_nash(
         &clock,
         Some(&ca),
         Some(&ca),
@@ -275,7 +350,7 @@ async fn t5_not_yet_valid_cert_rejected() {
     let mira_leaf = valid_leaf(&ca, &clock);
     let nash_future = not_yet_valid_leaf(&ca, &clock);
 
-    let (_mira, nash, res) = mira_dials_nash(
+    let (_mira, nash, res) = mira_dials_invalid_nash(
         &clock,
         Some(&ca),
         Some(&ca),

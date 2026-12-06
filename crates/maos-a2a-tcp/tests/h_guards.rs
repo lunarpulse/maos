@@ -47,7 +47,9 @@ async fn h2_pinned_clock_governs_validity() {
     let nash_expired = expired_leaf(&ca, &clock);
     let mira_leaf = valid_leaf(&ca, &clock);
 
-    let nash = bind_endpoint(
+    // The strict bind refuses an expired OWN leaf; this test's claim is that the
+    // PEER rejects it under the pinned T0, so the seam skips only that bind check.
+    let nash = bind_endpoint_invalid_own_identity(
         &nash_expired,
         Some(&ca),
         2,

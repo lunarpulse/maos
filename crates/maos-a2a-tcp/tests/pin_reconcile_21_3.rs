@@ -59,6 +59,10 @@ fn config(pins: &[(&str, u8, u64)]) -> TcpA2AConfig {
             .collect(),
         handshake_timeout: Duration::from_secs(30),
         ca_roots: None,
+        peer_san: Default::default(),
+        peer_trust_domain: None,
+        max_pending_handshakes: 64,
+        max_pending_handshakes_per_source: 8,
     }
 }
 
@@ -82,6 +86,7 @@ fn record(
         },
         anchor: (fp(anchor_seed), anchor_nonce),
         generation,
+        promoted: false,
         pending_observed: None,
     }
 }

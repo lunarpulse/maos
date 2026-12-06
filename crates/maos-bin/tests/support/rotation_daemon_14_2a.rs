@@ -30,6 +30,11 @@ pub const OPERATOR_TOKEN: &str = "story-14-2a-operator-token";
 /// in its pin (`router.rs:1325-1361`), so the test endpoint's boot nonce and the
 /// daemon's configured `peer_pins[].boot_nonce` MUST be the same value.
 pub const HOST_B_NONCE: u64 = 424_242;
+/// The signed lease (`t_stale_secs`) of every manifest `signed_manifest` mints. The window a
+/// signed reissue opens is armed for `G = cold_deployment_t_grace() + (lease + 1) / 2`
+/// (Story 23.7: the candidate's own confirmation interval), so a leg that waits for the close
+/// derives its deadline from this lease, never from `T_grace` alone.
+pub const MANIFEST_T_STALE_SECS: u64 = 120;
 
 pub fn signing_key() -> SigningKey {
     SigningKey::from_bytes(&[142; 32])
@@ -113,7 +118,7 @@ pub fn signed_manifest(
             RESERVED_INTENT_REISSUE.to_string(),
             RESERVED_INTENT_HALT_RECEIPT.to_string(),
         ],
-        t_stale_secs: 120,
+        t_stale_secs: MANIFEST_T_STALE_SECS,
         teams: None,
         signature: ManifestSignature { sig: String::new() },
         cross_team_consent: Vec::new(),
@@ -386,6 +391,10 @@ pub async fn drive_a_signed_rotation(tag: &str) -> Rotation {
         }],
         handshake_timeout: Duration::from_secs(5),
         ca_roots: None,
+        peer_san: Default::default(),
+        peer_trust_domain: None,
+        max_pending_handshakes: 64,
+        max_pending_handshakes_per_source: 8,
     };
     let host_b = Arc::new(
         maos_a2a_tcp::TcpA2ATransport::bind(

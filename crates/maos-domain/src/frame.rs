@@ -435,6 +435,17 @@ pub enum RuptureReason {
     /// grant this addressee. Distinct from `IntentAllowlistMismatch`, which is
     /// the RECEIVER's allowlist.
     ConsentNotGranted,
+    /// Additive domain contract (2026-12-05), ADR-063 — a post-grace certificate
+    /// refusal for a KNOWN subject: the peer has a durable rotation promotion and
+    /// the presented leaf, verified against the configured roots, does not match
+    /// the promoted pin.
+    ///
+    /// This is a conservative classification, not proof that the presented bytes
+    /// are a retired leaf and not proof of possession of any key. When the emitter
+    /// cannot establish those conditions it must emit `PeerIdentityUnverified`.
+    /// The WIT 2.x enum has no such variant; the WASM bridge shows guests the
+    /// nearest existing reason, `PeerIdentityUnverified`.
+    CertPostGraceReject,
 }
 
 /// Story 6.4 / NFR-Scale-4 — RateLimited payload.

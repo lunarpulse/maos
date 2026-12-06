@@ -6,7 +6,7 @@ parent: epic-23-standards-interop-w8
 covers: [R8]
 sources: ["_bmad-output/initiative-maos/archive-v6/implementation-artifacts/23-5-a2a-v1-agent-card-and-jsonrpc-binding.md", "_bmad-output/initiative-maos/archive-v6/implementation-artifacts/sprint-status.yaml", "_bmad-output/initiative-maos/archive-v6/planning-artifacts/release-v1.1.0-runbook-2026-11-26.md"]
 companions: []
-after: [1, 2]
+after: [2]
 refined: true
 hitl: false
 risk: high
@@ -49,4 +49,4 @@ Keep the parent epic’s lane, security, release and frozen-migration boundaries
 ## Notes
 
 - Historical evidence: A2A v1.0.1 tag 3303592588e3, wire 1.0; D-23-5-09–29 confirmed 2026-11-26 (26 B with T0 fallback, rest A). AC5 creates the epic exit and absorbs 21-8; D-23-5-08 A means repository maos-acp NDJSON, not a Zed compatibility claim.
-- Unknown: 23-1 must merge and D-23-5-09 A size spike must independently measure the listener before development; stop above 41,943,040 bytes. The size ruling does not waive the spike.
+- Decision (operator, 2026-12-05): planning and the mandatory D-23-5-09 A pre-development listener size spike can start without the 23.1 merge. Stop above 41,943,040 bytes. AC5 must use the real authorized 23.1 MCP path and 23.2; verify the combined hermetic session and 23.1 landing before declaring completion.

@@ -16,13 +16,25 @@
 
 pub mod config;
 pub mod error;
+pub mod rotation_limits;
+pub mod san;
 pub mod transport;
 pub mod verifier;
 
 pub use config::{clone_key, load_certs, load_private_key, PinnedFingerprint, TcpA2AConfig};
 pub use error::TcpTransportError;
+pub use rotation_limits::{
+    AdmissionCounters, AdmissionRefusal, CourierSlot, EstablishedPermit, GateClock,
+    HandshakeLimits, HandshakePermit, SignatureJobPermit, SourceKey, TransportAdmission,
+    TransportSignatureGate,
+};
+pub use san::{SanPolicy, SanRefusal, TrustDomain};
 pub use transport::{
-    build_client_config, build_server_config, length_delimited_codec, TcpA2ATransport, TcpTimeouts,
+    build_client_config, build_server_config, length_delimited_codec, DialGeneration, DialOutcome,
+    DisplacedIdentity, IdentityGeneration, PreparedIdentity, PublishRefusal, RefusalClass,
+    RefusalEvent, RefusalSide, RefusalSink, TcpA2ATransport, TcpTimeouts, TransportOptions,
     MAX_FRAME_LEN,
 };
-pub use verifier::{TofuPinningVerifier, TrustPosture, VerifyDirection};
+pub use verifier::{
+    typed_rejection, RejectKind, TlsRejection, TofuPinningVerifier, TrustPosture, VerifyDirection,
+};

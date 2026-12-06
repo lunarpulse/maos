@@ -58,6 +58,12 @@ pub use rotation::{
     SegmentSealRequest, SegmentSealer, KEEP_FLOOR_DAYS, SEGMENTS_DIR_NAME, SEGMENT_EXPIRED_INTENT,
     SEGMENT_RESEALED_INTENT,
 };
+mod rotation_evidence;
+pub use rotation_evidence::{
+    ApplyAuditError, ApplyAuditRecord, ApplyAuditWrite, ApplyCompletion, ApplyOccurrenceKey,
+    ApplyTuple, TelemetryWriteError, MAX_APPLY_EVENTS_PER_TUPLE, MAX_APPLY_RECORD_BYTES,
+    PEER_IDENTITY_REFUSALS_INTENT,
+};
 /// Frame-kind discriminator for the Transparency Log row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i64)]
@@ -705,6 +711,37 @@ CREATE TABLE IF NOT EXISTS transparency_log_segments (
 CREATE TABLE IF NOT EXISTS transparency_log_sealed_ids (
     frame_id    BLOB    NOT NULL PRIMARY KEY,
     segment_seq INTEGER NOT NULL
+) WITHOUT ROWID;
+-- 23.7 R3 §2 — apply-completion keys: independent of row retention and segment rotation.
+-- version/schema are 8-byte big-endian blobs so memcmp order is numeric order.
+CREATE TABLE IF NOT EXISTS transparency_log_apply_completion (
+    authority      TEXT    NOT NULL,
+    host           TEXT    NOT NULL,
+    version        BLOB    NOT NULL,
+    canonical_hash BLOB    NOT NULL,
+    schema_version BLOB    NOT NULL,
+    event_kind     TEXT    NOT NULL,
+    occurrence     TEXT    NOT NULL,
+    intent         TEXT    NOT NULL,
+    payload_sha256 BLOB    NOT NULL,
+    payload_len    INTEGER NOT NULL,
+    frame_id       BLOB    NOT NULL,
+    recorded_ns    INTEGER NOT NULL,
+    PRIMARY KEY (authority, host, version, canonical_hash, schema_version, event_kind, occurrence)
+) WITHOUT ROWID;
+CREATE TRIGGER IF NOT EXISTS transparency_log_apply_completion_immutable
+    BEFORE UPDATE ON transparency_log_apply_completion
+    BEGIN SELECT RAISE(ABORT, 'apply completion keys are immutable'); END;
+-- One active admitted tuple per (authority, host) with its key count: O(1) capacity and
+-- prior-set checks, maintained in the same IMMEDIATE transaction as every key insert.
+CREATE TABLE IF NOT EXISTS transparency_log_apply_active (
+    authority      TEXT    NOT NULL,
+    host           TEXT    NOT NULL,
+    version        BLOB    NOT NULL,
+    canonical_hash BLOB    NOT NULL,
+    schema_version BLOB    NOT NULL,
+    key_count      INTEGER NOT NULL,
+    PRIMARY KEY (authority, host)
 ) WITHOUT ROWID;
 ";
 

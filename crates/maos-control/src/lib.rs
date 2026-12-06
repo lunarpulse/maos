@@ -152,6 +152,15 @@ pub struct SelfIdentityRow {
     pub peers_total: usize,
     /// Each peer's most recent failed pull, absent after its next success.
     pub last_pull_errors: std::collections::BTreeMap<String, String>,
+    /// The cohort manifest admission phase of THIS process
+    /// (`booting`, `ready`, `applying`, `repair_only`, `floor_write_uncertain`).
+    pub admission_phase: String,
+    /// Per other cohort member: the cohort-clock second at which THIS process
+    /// last locally Applied or Confirmed a signed manifest artifact received
+    /// from that member, authenticated on this host. `None` = never. This is
+    /// NOT the remote Pull ACK and NOT the peer's self-reported version
+    /// (`/v1/cohort/peer-versions`); only a locally received artifact moves it.
+    pub artifact_receipt_clock_secs: std::collections::BTreeMap<String, Option<u64>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2186,6 +2195,9 @@ fn self_identity<S: SandboxReportSource>(routes: &Routes<'_, S>) -> Response {
                 "peers_observed": identity.peers_observed,
                 "peers_total": identity.peers_total,
                 "last_pull_errors": identity.last_pull_errors,
+                "admission_phase": identity.admission_phase,
+                "artifact_receipt_source": "local_authenticated_artifact_apply_or_confirm",
+                "artifact_receipt_clock_secs": identity.artifact_receipt_clock_secs,
             }
         }),
     )

@@ -44,16 +44,18 @@ pub mod manifest;
 pub mod migration;
 pub mod pin;
 pub mod rotation;
+pub mod rotation_courier;
 pub mod state;
 
 pub use audit::{
-    CohortAuditEvent, CohortAuditSink, CohortTransparencyLogSink, InMemoryCohortAuditSink,
-    CERT_ROTATION_INTENT,
+    CohortApplyAuditSink, CohortAuditEvent, CohortAuditSink, CohortTransparencyLogSink,
+    InMemoryApplyAuditSink, InMemoryCohortAuditSink, CERT_ROTATION_INTENT,
 };
 pub use control::{CohortManifestControl, CONTROL_EVENT_TYPE};
 pub use digest::{
     journal_rupture_frame, CohortDigestDistributor, CohortRuptureLogSink, DigestReadControl,
-    DigestSummary, DIGEST_DAILY_SCOPE, DIGEST_READ_EVENT_TYPE,
+    DigestSummary, ReplyServiceReport, DIGEST_DAILY_SCOPE, DIGEST_READ_EVENT_TYPE,
+    PEER_IDENTITY_REFUSAL_INTENT,
 };
 pub use distribution::CohortDistributor;
 pub use error::{CohortError, CohortManifestForkReason, MigrationChainNotLinearReason};
@@ -73,10 +75,12 @@ pub use migration::{
 };
 pub use pin::PinnedAuthorityKeys;
 pub use rotation::{
-    cold_deployment_t_grace, PeerCertRotation, RotationGraceTimer, RotationOutcome,
-    RotationRefusal, RotationWindow, COLD_DEPLOYMENT_DAYS_OF_HISTORY, COLD_DEPLOYMENT_HANDSHAKE_MS,
+    cold_deployment_t_grace, PeerCertRotation, PlannedWindow, PromotionAuthority, PromotionDenied,
+    PromotionTicket, RotationGraceTimer, RotationOutcome, RotationRefusal, RotationWindow,
+    COLD_DEPLOYMENT_DAYS_OF_HISTORY, COLD_DEPLOYMENT_HANDSHAKE_MS,
 };
 pub use state::{
-    CohortClock, CohortManifestState, PeerConvergence, ReissueOutcome, CONVERGENCE_OBSERVED,
-    CONVERGENCE_RESTARTED, CONVERGENCE_STALE,
+    BootPolicy, CohortClock, CohortManifestState, LocalDeclaration, ManifestPhase, PeerConvergence,
+    PreparedLocalLeaf, PublicationGuard, PublicationRefusal, ReissueOutcome, RepinPermit,
+    CONVERGENCE_OBSERVED, CONVERGENCE_RESTARTED, CONVERGENCE_STALE,
 };

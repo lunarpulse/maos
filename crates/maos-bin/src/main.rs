@@ -13468,7 +13468,12 @@ async fn run_cohort_a2a_daemon(
             "a2a-pins-{}.json",
             hex::encode(bootstrap.local_host.as_str())
         ));
-    bootstrap.pin_persistence = Some(Arc::new(maos_persistence::FilePinStore::open(&pin_file)?));
+    let pin_store = Arc::new(maos_persistence::FilePinStore::open(&pin_file)?);
+    // R3 — the boot policy follows the ACTUAL backing file, never a flag: no file is a
+    // fresh install, a v1 image has no floor to inherit (upgrade), a v2 image carries one.
+    let pin_backing = pin_store.backing();
+    let pin_persistence: Arc<dyn maos_a2a_core::tofu::PinPersistence> = pin_store;
+    bootstrap.pin_persistence = Some(pin_persistence);
     validate_enterprise_daemon_wiring(enterprise_posture_required, &enterprise_daemon_governance)?;
     // Story 13.5a — the SIEM export consumer previously never ran in daemon
     // mode (the dispatch returns above its spawn). It shares the posture's
@@ -13583,7 +13588,7 @@ async fn run_cohort_a2a_daemon(
     // handle the operator read surface already holds (`:2661`), so both
     // consumers observe the same set-once control.
     let rotation_state = Arc::clone(&bootstrap.state);
-    let runtime = build_cohort_a2a_daemon_runtime(
+    let mut runtime = build_cohort_a2a_daemon_runtime(
         Arc::clone(&transparency_log),
         boot_nonce,
         bootstrap,
@@ -13613,6 +13618,15 @@ async fn run_cohort_a2a_daemon(
     // accepts signed reissues, and silently stops rotating — which is why the
     // gate's control leg is a RUNTIME observation of the pin set changing and
     // its proven-red vector is removing this install.
+    // R3 order (state owner): the apply-audit sink FIRST (it marks the state
+    // production-bound, so the rotation install below makes no install-time
+    // reconcile or peer effect), then rotation, then `boot_admit`.
+    let apply_audit = runtime
+        .durable
+        .as_ref()
+        .map(|daemon| daemon.digest_writer.ledger_sink())
+        .ok_or("cohort daemon: the durable runtime parts are missing")?;
+    rotation_state.install_apply_audit(apply_audit)?;
     rotation_state.install_cert_rotation(
         runtime.transport.pins(),
         runtime.transport.core(),
@@ -13638,7 +13652,37 @@ async fn run_cohort_a2a_daemon(
         if !control.install(repin_pins) {
             return Err("cohort daemon: the re-pin control was already installed".into());
         }
+        if !control.install_admission(Arc::new(
+            maos_bin::cert_rotation::CohortRepinAdmission::new(Arc::clone(&rotation_state)),
+        )) {
+            return Err("cohort daemon: the re-pin admission gate was already installed".into());
+        }
     }
+    // ── Story 23.7 (R3) — BOOT ADMISSION ────────────────────────────────────
+    //
+    // Everything the router can reach is installed and CLOSED by now: the
+    // transport bound with the state as its admission arbiter (Booting), so the
+    // listener never exposed a v2 effect; the rotation planes, the pin/role
+    // projection inputs and the re-pin door above are in place. Only now may the
+    // state establish the durable floor, complete the immutable apply-audit set
+    // and project, ending in `Ready` or a permitted `RepairOnly`. Any error
+    // refuses startup: no repair shortcut, and no service (courier, reconciler,
+    // Pull) runs before this returns.
+    let boot_policy = match pin_backing {
+        maos_persistence::PinBacking::Absent => maos_cohort::BootPolicy::Fresh,
+        maos_persistence::PinBacking::V1 => maos_cohort::BootPolicy::Upgrade,
+        maos_persistence::PinBacking::V2 => maos_cohort::BootPolicy::Normal,
+    };
+    match rotation_state.boot_admit(boot_policy)? {
+        maos_cohort::ManifestPhase::Ready | maos_cohort::ManifestPhase::RepairOnly => {}
+        other => {
+            return Err(format!(
+                "cohort daemon: boot admission ended in {other:?}; refusing to serve"
+            )
+            .into());
+        }
+    }
+    runtime.start_durable_service();
     // Spawned AFTER the bind so the sink is installed before the listener exists,
     // and BEFORE the readiness line below, so a peer that connects the instant the
     // daemon announces itself finds a live consumer rather than a full queue with
@@ -13759,7 +13803,10 @@ struct CohortDaemonRuntime {
     /// SAME identity the manifest distributor does.
     from: maos_domain::frame::FrameAddress,
     cancel: tokio_util::sync::CancellationToken,
-    service: tokio::task::JoinHandle<Result<(), maos_cohort::CohortError>>,
+    service: Option<tokio::task::JoinHandle<Result<(), maos_cohort::CohortError>>>,
+    /// R3 — the durable daemon's failure-isolated service, built before boot
+    /// admission and started only after it (`start_durable_service`).
+    durable: Option<maos_bin::cert_rotation::DaemonService>,
 }
 
 #[cfg(feature = "network")]
@@ -13785,11 +13832,21 @@ impl CohortDaemonRuntime {
         Ok(())
     }
 
+    /// Spawn the durable service after boot admission returned `Ready` or
+    /// `RepairOnly`. Idempotent: the parts are taken once.
+    fn start_durable_service(&mut self) {
+        if let Some(daemon) = self.durable.take() {
+            self.service = Some(tokio::spawn(daemon.run(self.cancel.child_token())));
+        }
+    }
+
     async fn shutdown(self) -> Result<(), Box<dyn std::error::Error>> {
         self.cancel.cancel();
-        self.service
-            .await
-            .map_err(|error| format!("cohort distributor task join failed: {error}"))??;
+        if let Some(service) = self.service {
+            service
+                .await
+                .map_err(|error| format!("cohort distributor task join failed: {error}"))??;
+        }
         Ok(())
     }
 }
@@ -13809,6 +13866,8 @@ fn reconcile_transport_identity_with_manifest(
     state: &std::sync::Arc<maos_cohort::CohortManifestState>,
     tcp_config: &maos_a2a_tcp::TcpA2AConfig,
     peer_configs: &[maos_a2a_core::A2APeerConfig],
+    // The ONE identity loaded at boot (R3): never re-read from disk here.
+    own_leaf: &maos_a2a_core::PeerCertFingerprint,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use maos_a2a_core::PeerCertFingerprint;
 
@@ -13861,11 +13920,7 @@ fn reconcile_transport_identity_with_manifest(
     // (c) This host's own leaf must equal its own signed member fingerprint —
     // the local half of the same binding.
     if let Some(signed_own) = signed_fingerprint(state.local_host().as_str()) {
-        let (own_chain, _own_key) = tcp_config.load_identity()?;
-        let own_leaf = own_chain
-            .first()
-            .ok_or("cohort daemon identity chain is empty")?;
-        let own_fingerprint = PeerCertFingerprint::from_cert_der(own_leaf.as_ref());
+        let own_fingerprint = own_leaf.clone();
         if own_fingerprint != signed_own {
             return Err(format!(
                 "the daemon's own certificate does not match the signed manifest fingerprint \
@@ -14003,13 +14058,42 @@ async fn build_cohort_a2a_daemon_runtime(
         worker_manifest: _,
         pin_persistence,
     } = bootstrap;
+    // Story 23.7 (R3) — only the root that opened the durable pin file (the cohort
+    // daemon) is a durable daemon: it alone gets the admission gate, the bounded
+    // courier, the local-leaf reconciler and the refusal digest. The one-shot erase
+    // emitter keeps the pre-R3 flat wiring.
+    let durable = pin_persistence.is_some();
     let pull_peers: Vec<maos_spirit_abi::identity::HostId> = peer_configs
         .iter()
         .map(|peer| maos_spirit_abi::identity::HostId(peer.peer_id.as_str().to_string()))
         .collect();
+    let peer_san = maos_bin::cert_rotation::san_policy(&tcp_config)?;
+    tcp_config.validate_handshake_limits()?;
+    let handshake_limits = maos_a2a_tcp::HandshakeLimits::from_config(
+        Some(tcp_config.max_pending_handshakes),
+        Some(tcp_config.max_pending_handshakes_per_source),
+    )?;
+    // Load the PEM chain and key ONCE. This same prepared identity feeds the boot
+    // check (c) below, TLS serve/dial and the self-identity source; nothing
+    // re-reads the files after this point.
+    let boot_identity =
+        maos_bin::cert_rotation::load_boot_identity(&tcp_config, &peer_san, local_host.as_str())
+            .await?;
     // Story 13.6a (review P1) — fail the boot on any config-vs-manifest
     // identity disagreement BEFORE the transport starts.
-    reconcile_transport_identity_with_manifest(&state, &tcp_config, &peer_configs)?;
+    reconcile_transport_identity_with_manifest(
+        &state,
+        &tcp_config,
+        &peer_configs,
+        boot_identity.leaf_fingerprint(),
+    )?;
+    let digest_writer = durable.then(|| {
+        std::sync::Arc::new(maos_bin::cert_rotation::RefusalDigestWriter::new(
+            peer_configs.iter().map(|peer| peer.peer_id.as_str()),
+            &transparency_log,
+        ))
+    });
+    let reconciler_tcp = tcp_config.clone();
     // Story 12.3 — wire the gate AND the halt-receipt observer as the SAME
     // CohortManifestState (P7b single-object wiring) the tenant map also holds.
     let gate: std::sync::Arc<dyn maos_a2a_core::CohortManifestGate> = state.clone();
@@ -14033,8 +14117,23 @@ async fn build_cohort_a2a_daemon_runtime(
     // (the daemon no longer opens its own).
     let rupture_sink: std::sync::Arc<dyn maos_a2a_core::ConsentRuptureSink> =
         std::sync::Arc::new(maos_cohort::CohortRuptureLogSink::new(transparency_log));
+    let transport_options = maos_a2a_tcp::TransportOptions {
+        san: peer_san.clone(),
+        handshake: handshake_limits,
+        boot_identity: Some(boot_identity),
+        // The state IS the arbiter and starts in Booting: the closed gate is on the
+        // router before the listener accepts anything, so no v2 effect is reachable
+        // until boot admission returns Ready or RepairOnly.
+        arbiter: durable.then(|| {
+            state.clone() as std::sync::Arc<dyn maos_a2a_core::cohort::CohortAdmissionArbiter>
+        }),
+        authority: durable.then(|| state.authority()),
+        refusal_sink: digest_writer.as_ref().map(|writer| writer.refusal_sink()),
+        // The transport's own peer id: a runtime identity's SPIFFE SAN must name it.
+        local_peer_id: Some(maos_a2a_core::PeerId::new(local_host.as_str())),
+    };
     let transport = std::sync::Arc::new(
-        maos_a2a_tcp::TcpA2ATransport::bind_with_intake_sink(
+        maos_a2a_tcp::TcpA2ATransport::bind_with_options(
             tcp_config,
             peer_configs,
             boot_nonce,
@@ -14049,6 +14148,7 @@ async fn build_cohort_a2a_daemon_runtime(
             crossing_port,
             intake_sink,
             pin_persistence,
+            transport_options,
         )
         .await
         .map_err(|error| format!("cohort a2a-tcp daemon bind failed: {error}"))?,
@@ -14070,6 +14170,39 @@ async fn build_cohort_a2a_daemon_runtime(
         from.clone(),
     ));
     let cancel = tokio_util::sync::CancellationToken::new();
+    if let Some(digest_writer) = digest_writer {
+        // R3 durable daemon: the service is CONSTRUCTED here but started by the
+        // caller only after boot admission (`start_durable_service`).
+        let driver = std::sync::Arc::new(maos_bin::cert_rotation::CourierDriver::new(
+            state.clone(),
+            std::sync::Arc::clone(&transport),
+            distributor,
+            pull_peers,
+            std::sync::Arc::clone(&pull_health),
+        ));
+        let reconciler = std::sync::Arc::new(maos_bin::cert_rotation::LocalLeafReconciler::new(
+            state.clone(),
+            std::sync::Arc::clone(&transport),
+            &reconciler_tcp,
+            peer_san,
+        ));
+        let daemon = maos_bin::cert_rotation::DaemonService {
+            state: state.clone(),
+            driver,
+            reconciler,
+            digest_writer,
+            digest_distributor,
+            digest_summary,
+        };
+        return Ok(CohortDaemonRuntime {
+            transport,
+            digest_port,
+            from,
+            cancel,
+            service: None,
+            durable: Some(daemon),
+        });
+    }
     let service_cancel = cancel.child_token();
     let refresh_state = state.clone();
     let service_pull_health = std::sync::Arc::clone(&pull_health);
@@ -14130,7 +14263,8 @@ async fn build_cohort_a2a_daemon_runtime(
         digest_port,
         from,
         cancel,
-        service,
+        service: Some(service),
+        durable: None,
     })
 }
 
@@ -14513,6 +14647,10 @@ async fn smoke_a2a_tcp_8_6() -> Result<(), Box<dyn std::error::Error>> {
         }],
         handshake_timeout: std::time::Duration::from_secs(30),
         ca_roots: Some(ca_path.clone()),
+        peer_san: Default::default(),
+        peer_trust_domain: None,
+        max_pending_handshakes: 64,
+        max_pending_handshakes_per_source: 8,
     };
     let nash_peers = vec![A2APeerConfig {
         peer_id: PeerId::new("host_a"),
@@ -14540,6 +14678,10 @@ async fn smoke_a2a_tcp_8_6() -> Result<(), Box<dyn std::error::Error>> {
         }],
         handshake_timeout: std::time::Duration::from_secs(30),
         ca_roots: Some(ca_path.clone()),
+        peer_san: Default::default(),
+        peer_trust_domain: None,
+        max_pending_handshakes: 64,
+        max_pending_handshakes_per_source: 8,
     };
     let mira_peers = vec![A2APeerConfig {
         peer_id: PeerId::new("host_b"),
@@ -17900,6 +18042,10 @@ mod story_13_5a_enterprise_daemon_seam {
             }],
             handshake_timeout: std::time::Duration::from_secs(5),
             ca_roots: None,
+            peer_san: Default::default(),
+            peer_trust_domain: None,
+            max_pending_handshakes: 64,
+            max_pending_handshakes_per_source: 8,
         };
         let gate: Arc<dyn maos_a2a_core::CohortManifestGate> = state.clone();
         let observer: Arc<dyn maos_a2a_core::HaltReceiptObserver> = state.clone();
@@ -18344,7 +18490,9 @@ mod story_13_5a_enterprise_daemon_seam {
             "subject-specific refusal must come from the PDP; got: {refusal}"
         );
         daemon.cancel.cancel();
-        let _ = daemon.service.await;
+        if let Some(service) = daemon.service {
+            let _ = service.await;
+        }
 
         let seen = recorder.seen.lock().expect("pdp recorder").clone();
         assert_eq!(

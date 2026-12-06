@@ -434,6 +434,10 @@ fn fault_inject_blocked_in_release() -> Result<(), String> {
             "check",
             "--release",
             "--tests",
+            // Story 23.7: the crate's own test targets use debug-only seams that cannot compile in a
+            // release profile, so several targets fail for that reason; `--keep-going` still builds
+            // the guard's target, so its message is in the output whatever the scheduling order.
+            "--keep-going",
             "--features",
             FAULT_INJECT_FEATURE,
             "-p",

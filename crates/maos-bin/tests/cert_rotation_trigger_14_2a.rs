@@ -32,6 +32,8 @@
 //! and still advances its manifest version. That mutation — not the deletion of
 //! a line of text — is the proven-red vector for this story's deliverable.
 
+#[path = "support/rotation_23_7.rs"]
+mod rotation_23_7;
 #[path = "support/rotation_daemon_14_2a.rs"]
 mod rotation_daemon;
 
@@ -253,11 +255,14 @@ async fn t_14_2a_the_installed_production_closer_closes_the_window_and_journals_
     // ── 5. The window must survive until the grace and be gone after it ─────
     let mut seen = rotation.windows.clone();
     let mut closed_observed_at: Option<Instant> = None;
-    let deadline = rotation.acked_at + grace + Duration::from_secs(45);
+    // The candidate's closer fires at `G = T_grace + confirmation interval` after the ACK (the
+    // manifest lease is `MANIFEST_T_STALE_SECS`, so the interval is `(lease + 1) / 2`).
+    let closer_g = grace + Duration::from_secs((rotation_daemon::MANIFEST_T_STALE_SECS + 1) / 2);
+    let deadline = rotation.acked_at + closer_g + Duration::from_secs(45);
     while closed_observed_at.is_none() {
         assert!(
             Instant::now() < deadline,
-            "the window must close within T_grace + 45 s of the reissue ACK; the operator \
+            "the window must close within G + 45 s of the reissue ACK (G = T_grace + the confirmation interval); the operator \
              surface still reports {seen}\n(a no-op timer installed at the composition root \
              leaves every widened trust set open forever)"
         );
@@ -333,4 +338,133 @@ async fn t_14_2a_the_installed_production_closer_closes_the_window_and_journals_
     // as ROTATION_WINDOWS_OBSERVED above: the gate matches it as an exact
     // trimmed line, so an early return that skips the close cannot go green.
     println!("\nROTATION_WINDOW_CLOSED_OBSERVED=1");
+}
+
+/// Story 23-7 / AC3 — candidate `G`, exercised through the PRODUCTION install and apply path with
+/// a recording timer, so the formula is observed at the exact `RotationGraceTimer::schedule`
+/// call the daemon's `TokioGraceTimer` receives, with no wall-clock wait.
+///
+/// `G = cold_deployment_t_grace() + candidate.confirmation_interval()` at opening: 20 / 65 /
+/// 1,805 s for signed leases of 30 / 120 / 3,600 s. It derives from the CANDIDATE's signed
+/// lease, not from the cache being replaced, and a later confirmation does not extend it.
+struct RecordingTimer(std::sync::Mutex<Vec<Duration>>);
+
+impl maos_cohort::rotation::RotationGraceTimer for RecordingTimer {
+    fn schedule(&self, grace: Duration, _on_expiry: Box<dyn FnOnce() + Send>) {
+        self.0.lock().expect("timer lock").push(grace);
+    }
+}
+
+async fn open_one_window(
+    cached_lease: u64,
+    candidate_lease: u64,
+) -> (
+    Arc<RecordingTimer>,
+    Arc<maos_cohort::CohortManifestState>,
+    String,
+    tempfile::TempDir,
+) {
+    use maos_a2a_core::TofuPinStore;
+    use maos_a2a_core::{A2ARouterCore, InMemoryTofuPinStore, PeerCertFingerprint, PeerId};
+    use maos_cohort::{CohortManifestState, InMemoryCohortAuditSink, PinnedAuthorityKeys};
+    use maos_spirit_abi::identity::HostId;
+
+    let fp = |seed: &str| {
+        PeerCertFingerprint::parse(&format!("sha256:{}", seed.repeat(32))).expect("fixture fp")
+    };
+    let (a, b1, b2) = (fp("a1"), fp("b1"), fp("b2"));
+    let v1 = rotation_23_7::manifest(1, cached_lease, &[("host-a", &a), ("host-b", &b1)]);
+    let v2 = rotation_23_7::manifest(2, candidate_lease, &[("host-a", &a), ("host-b", &b2)]);
+    let state = Arc::new(
+        CohortManifestState::load(
+            HostId("host-a".into()),
+            &v1,
+            PinnedAuthorityKeys::from_keys(vec![rotation_23_7::authority().verifying_key()])
+                .expect("authority pin"),
+            Arc::new(InMemoryCohortAuditSink::default()),
+        )
+        .expect("v1 loads"),
+    );
+    // The PRODUCTION order of the composition root: durable pin file, apply sink, rotation
+    // install, then `boot_admit`. A bare `load` state keeps the legacy fixed grace.
+    let scratch = tempfile::tempdir().expect("pin dir");
+    let store = maos_persistence::FilePinStore::open(&scratch.path().join("a2a-pins.json"))
+        .expect("open the real pin file");
+    let pins = Arc::new(
+        InMemoryTofuPinStore::new()
+            .with_persistence(Arc::new(store) as Arc<dyn maos_a2a_core::tofu::PinPersistence>),
+    );
+    pins.pin_first_contact(&PeerId::new("host-b"), &b1, &b1, 1)
+        .await
+        .expect("peer pin");
+    let tofu: Arc<dyn TofuPinStore> = pins.clone();
+    let core = A2ARouterCore::try_new(
+        vec![rotation_daemon::peer_config(
+            "host-b",
+            "tls://127.0.0.1:1",
+            &b1,
+        )],
+        tofu,
+    )
+    .expect("router core");
+    let timer = Arc::new(RecordingTimer(std::sync::Mutex::new(Vec::new())));
+    state
+        .install_apply_audit(Arc::new(maos_cohort::InMemoryApplyAuditSink::default()))
+        .expect("apply sink installs once");
+    state
+        .install_cert_rotation(
+            pins,
+            Arc::new(core),
+            timer.clone(),
+            maos_cohort::cold_deployment_t_grace(),
+        )
+        .expect("rotation control installs");
+    assert_eq!(
+        state
+            .boot_admit(maos_cohort::BootPolicy::Fresh)
+            .expect("fresh boot installs the floor"),
+        maos_cohort::ManifestPhase::Ready
+    );
+    state.apply_reissue(&v2).expect("signed v2 applies");
+    (timer, state, v2, scratch)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn t_23_7_candidate_g_is_grace_plus_the_candidates_confirmation_interval() {
+    let cold = maos_cohort::cold_deployment_t_grace();
+    for (cached, candidate, expected_secs) in [
+        (120, 30, 20),
+        (120, 120, 65),
+        (120, 3600, 1805),
+        (3600, 30, 20),
+        (30, 120, 65),
+    ] {
+        let (timer, _state, _v2, _dir) = open_one_window(cached, candidate).await;
+        let scheduled = timer.0.lock().expect("timer lock").clone();
+        assert_eq!(
+            scheduled,
+            vec![cold + Duration::from_secs((candidate + 1) / 2)],
+            "cached lease {cached}s, candidate lease {candidate}s: G must be T_grace {cold:?} + \
+             the candidate's confirmation interval"
+        );
+        assert_eq!(
+            scheduled[0],
+            Duration::from_secs(expected_secs),
+            "the derived values are 20 / 65 / 1,805 s"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn t_23_7_a_confirmation_does_not_extend_g_or_arm_a_second_closer() {
+    let (timer, state, v2, _dir) = open_one_window(120, 30).await;
+    assert_eq!(timer.0.lock().expect("timer lock").len(), 1);
+    // The same signed artifact again (an equal-version confirmation) must neither open a second
+    // window nor reset the closer.
+    let _ = state.apply_reissue(&v2);
+    assert_eq!(
+        timer.0.lock().expect("timer lock").len(),
+        1,
+        "a confirmation must not schedule another closer"
+    );
 }

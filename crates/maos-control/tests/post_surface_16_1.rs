@@ -149,6 +149,11 @@ impl CohortSelfIdentitySource for SelfIdentity {
             verdict: "diverged".into(),
             peers_observed: 0,
             peers_total: 2,
+            admission_phase: "ready".into(),
+            artifact_receipt_clock_secs: std::collections::BTreeMap::from([
+                ("host_a".into(), Some(1234)),
+                ("host_b".into(), None),
+            ]),
             last_pull_errors: std::collections::BTreeMap::from([(
                 "host_b".into(),
                 "PIN_MISMATCH".into(),
@@ -167,6 +172,8 @@ impl CohortSelfIdentitySource for UnconfirmableSelfIdentity {
             verdict: "unconfirmable".into(),
             peers_observed: 0,
             peers_total: 2,
+            admission_phase: "booting".into(),
+            artifact_receipt_clock_secs: std::collections::BTreeMap::new(),
             last_pull_errors: std::collections::BTreeMap::new(),
         }))
     }
@@ -1179,6 +1186,13 @@ fn self_identity_route_is_authenticated_read_only_and_reports_divergence() {
     assert_eq!(identity["peers_observed"], 0);
     assert_eq!(identity["peers_total"], 2);
     assert_eq!(identity["last_pull_errors"]["host_b"], "PIN_MISMATCH");
+    assert_eq!(identity["admission_phase"], "ready");
+    assert_eq!(identity["artifact_receipt_clock_secs"]["host_a"], 1234);
+    assert!(identity["artifact_receipt_clock_secs"]["host_b"].is_null());
+    assert_eq!(
+        identity["artifact_receipt_source"],
+        "local_authenticated_artifact_apply_or_confirm"
+    );
     // ⚠ Story 16-1 / D-16-1-G — ADR-062 asked for "the generic read-only
     // assertion" to be narrowed; measurement says this one is not generic.
     // Self-identity IS "this host's signed and serving certificate identity",

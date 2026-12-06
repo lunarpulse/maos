@@ -66,6 +66,7 @@ binary_id(xtask::example_spirit_regen_integration)
 | binary_id(maos-journey-test::journey_j4)
 | binary_id(maos-bin::root_shutdown_unload_16_3)
 | binary_id(maos-kernel-core::t3_terminal_helpers_17_7)
+| binary_id(maos-bin::self_leaf_rotation_23_7)
 """
 test-group = "serial"
 # AC15 real TLS/CLI and 20-8 skill witnesses share the owned serial resource
@@ -84,6 +85,13 @@ test-group = "serial"
 # 1 s/2 s/3 s teardown bounds, a 20-thread stalled-snapshot vector), so its tests must not overlap each
 # other under load. Serialising the group removes the self-inflicted overlap; it does not make the
 # rest of the suite quieter, and it relaxes no assertion or budget.
+# Story 23-7 (local candidate): `maos-bin::self_leaf_rotation_23_7` boots 2-4 real `maos` daemons
+# per test with fixed relay ports and waits on the daemons' own confirmation cadence (15 s at the
+# code-owned minimum lease); its tests must not overlap each other or the other daemon binaries. A
+# passing W1 took 136-142 s locally, which the default profile's 120 s kill (`terminate-after = 4`)
+# would cut: run the binary under the dedicated `rotation-daemon` profile below (no per-test kill).
+# Overrides may not set a slow-timeout (see below), so the kill is NOT raised here; hosted
+# confirmation of that profile is an open gate of the story.
 
 [profile.ci]
 fail-fast = false
@@ -104,6 +112,21 @@ store-failure-output = true
 [profile.archive-consumer]
 fail-fast = false
 slow-timeout = { period = "60s" }
+
+# Story 23-7 (local candidate, ruling 2026-12-06) — the daemon rotation binary runs real `maos`
+# daemons on the 15 s confirmation cadence and a passing W1 takes 136-142 s locally, above the
+# default profile's 120 s per-test kill. This profile selects only that binary and reports slow
+# tests without terminating them (no `terminate-after`; the same shape as `archive-consumer`).
+# `[[profile.default.overrides]]` (the serial group) apply here too and never set a slow-timeout.
+#   cargo nextest run -p maos-bin --features network --locked --profile rotation-daemon
+# Not yet run by any workflow: hosted confirmation is an open gate of the story.
+[profile.rotation-daemon]
+default-filter = "binary_id(maos-bin::self_leaf_rotation_23_7)"
+fail-fast = false
+slow-timeout = { period = "60s" }
+
+[profile.rotation-daemon.junit]
+path = "junit.xml"
 
 # The `expensive-tests` job: real workloads and cargo-spawning tests, opted in
 # with `--run-ignored ignored-only` and the filter from

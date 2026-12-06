@@ -6,7 +6,7 @@ parent: epic-23-standards-interop-w8
 covers: [R7]
 sources: ["_bmad-output/initiative-maos/archive-v6/implementation-artifacts/23-3-otel-wiring-and-genai-projection.md", "_bmad-output/initiative-maos/archive-v6/implementation-artifacts/sprint-status.yaml"]
 companions: []
-after: [0, 8, 4]
+after: [0, 8]
 refined: true
 hitl: false
 risk: medium
@@ -48,4 +48,4 @@ Keep the parent epic’s lane, security, release and frozen-migration boundaries
 ## Notes
 
 - Historical evidence: GenAI semantic conventions v0.1.0 at d0e74ba6c48b; OTLP/HTTP JSON, traces only; cursor idiom depends on 23-4. Operator-set endpoint does not require 23-0b.
-- Unknown: 23-4 cursor and floor idiom must land and be usable; dependency order is not evidence of merge.
+- Decision (operator, 2026-12-05): start independent local projection on `main`; keep the original size gate before choosing and installing the exporter. Integrate the real 23.4 cursor/reader from an exact locally evidenced candidate if needed, and revalidate when it lands. D-23-4-06 A removes the SIEM floor, not the OTLP floor required by D-23-3-15 A; disposition and prove the OTLP-specific floor before closing AC7.

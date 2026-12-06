@@ -357,4 +357,30 @@ pub enum CohortError {
     },
     #[error("cohort manifest distribution failed: {0}")]
     EDistributionFailed(String),
+
+    /// Story 23.7 R3 — manifest admission is closed in this phase.
+    #[error("cohort manifest admission is closed in phase {phase}")]
+    EManifestPhase { phase: &'static str },
+
+    /// Story 23.7 R3 — the durable floor could not be published (or its outcome
+    /// is uncertain). Nothing was admitted.
+    #[error("cohort manifest floor not durable: {0}")]
+    EManifestFloorNotDurable(String),
+
+    /// Story 23.7 R3 — the bounded apply-event set is incomplete; admission
+    /// stays closed until an exact retry completes it.
+    #[error("cohort apply audit incomplete: {0}")]
+    EApplyAuditIncomplete(String),
+
+    /// Story 23.7 R3 — the apply plan exceeds its event or byte bound.
+    #[error("cohort manifest apply plan exceeds its bound: {0}")]
+    EApplyPlanBound(String),
+
+    /// Story 23.7 R3 — boot admission refused startup.
+    #[error("cohort manifest boot admission refused: {0}")]
+    EManifestBoot(String),
+
+    /// Story 23.7 R3 — local identity publication was refused.
+    #[error("cohort local identity publication refused: {0}")]
+    EManifestPublication(String),
 }
