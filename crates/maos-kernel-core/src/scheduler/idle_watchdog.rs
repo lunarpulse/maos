@@ -149,14 +149,17 @@ impl IdleWatchdog {
                 // dispatch (Fired / BudgetWarning80 / BudgetExceeded).  Storing
                 // unconditionally hid SkippedManifest cases (the previous test
                 // `idle_watchdog_skips_manifest_disabled_hook` passed for the
-                // wrong reason — see test comment for context).
+                // wrong reason — see test comment for context). A scoped firing
+                // refused as stale (`SkippedStale`) never ran either.
                 let outcome = dispatcher
-                    .fire_on_idle_guarded(&scb, Arc::clone(&reservation))
+                    .fire_on_idle_scoped_guarded(&scb, Arc::clone(&reservation))
                     .await;
                 use crate::scheduler::hook_dispatch::HookOutcome;
                 let actually_fired = !matches!(
                     outcome,
-                    HookOutcome::SkippedManifest | HookOutcome::SkippedQuarantined
+                    HookOutcome::SkippedManifest
+                        | HookOutcome::SkippedQuarantined
+                        | HookOutcome::SkippedStale
                 );
                 if actually_fired {
                     let now_ns = crate::capability::cap_tokens::monotonic_now_ns();

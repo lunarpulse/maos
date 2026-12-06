@@ -12,11 +12,15 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use maos_domain::ports::mcp::{McpCallResponse, McpError, McpRequest, McpResponse, McpTransportId};
+use maos_domain::ports::mcp::{
+    CallScope, McpCallResponse, McpError, McpRequest, McpResponse, McpTransportId,
+    NotDispatchedReason,
+};
 
 #[cfg(feature = "oauth")]
 use crate::oauth::OAuthError;
-use crate::transport::{McpTransport, McpTransportError};
+use crate::transport::{McpTransport, McpTransportError, ScopedIo};
+use crate::PreparedWrite;
 
 /// MCP client — holds a map of transports and a map of server entries.
 pub struct McpClientImpl {
@@ -97,52 +101,171 @@ impl McpClientImpl {
         })?;
 
         let request = McpRequest::new(server_name.into(), tool.into(), args);
+        invoke_with_fallback(&self.transports, entry, transport, request, true)
+    }
 
-        match transport.invoke(request.clone()) {
-            Ok(resp) => Ok(resp),
-            Err(McpTransportError::ServerError { code, message }) => {
-                Err(McpError::ServerError { code, message })
-            }
-            #[cfg(feature = "oauth")]
-            Err(McpTransportError::OAuth(OAuthError::InsufficientScope)) => {
-                Err(McpError::InsufficientScope)
-            }
-            #[cfg(feature = "oauth")]
-            Err(McpTransportError::OAuth(OAuthError::CredentialReflected)) => {
-                Err(McpError::CredentialReflected)
-            }
-            Err(te) => {
-                // Walk fallback if present
-                if let Some(fb_id) = &entry.fallback_transport {
-                    if let Some(fb_transport) = self.transports.get(fb_id) {
-                        fb_transport.invoke(request).map_err(|fb_err| match fb_err {
-                            #[cfg(feature = "oauth")]
-                            McpTransportError::OAuth(OAuthError::InsufficientScope) => {
-                                McpError::InsufficientScope
-                            }
-                            #[cfg(feature = "oauth")]
-                            McpTransportError::OAuth(OAuthError::CredentialReflected) => {
-                                McpError::CredentialReflected
-                            }
-                            other => McpError::Transport(other.to_string()),
-                        })
-                    } else {
-                        Err(McpError::Transport(format!(
-                            "primary transport error: {te}"
-                        )))
-                    }
-                } else {
-                    Err(McpError::Transport(format!(
-                        "primary transport error: {te}"
-                    )))
-                }
-            }
+    /// Story 23.9 (D-23-9-32): the per-call view of this client. Every transport is mapped
+    /// through [`McpTransport::scoped`]; one with no scoped form is absent from the view, and
+    /// a scoped call on it is refused as `NotDispatched(NoScopedTransport)`. Assumes one
+    /// client per server (the transports and their shared state are the server's).
+    #[must_use]
+    pub fn scoped(&self, io: ScopedIo) -> ScopedMcpClient {
+        let transports = self
+            .transports
+            .iter()
+            .filter_map(|(id, transport)| transport.scoped(&io).map(|scoped| (*id, scoped)))
+            .collect();
+        ScopedMcpClient {
+            transports,
+            servers: self.servers.clone(),
+            scope: io.scope,
         }
     }
 
     /// Registered server names — the operator-visible inventory.
     pub fn registered_servers(&self) -> Vec<String> {
         self.servers.keys().cloned().collect()
+    }
+}
+
+/// One call's view of an [`McpClientImpl`]: its scoped transports and its one immutable
+/// [`CallScope`]. Reads go through [`ScopedMcpClient::call`]; the one mutating exchange goes
+/// through [`ScopedMcpClient::prepare_write`] and `PreparedWrite::send`.
+pub struct ScopedMcpClient {
+    transports: BTreeMap<McpTransportId, Arc<dyn McpTransport>>,
+    servers: BTreeMap<String, McpServerEntry>,
+    scope: CallScope,
+}
+
+impl ScopedMcpClient {
+    /// A read under this call's scope: today's behaviour at every replay site. A mutating
+    /// scope never walks to the fallback transport (R5), and its primary transport sends
+    /// nothing without `prepare_write`.
+    ///
+    /// # Errors
+    /// As [`McpClientImpl::call`]; `NotDispatched(NoScopedTransport)` when the server's
+    /// transport has no scoped form.
+    pub fn call(
+        &self,
+        server_name: &str,
+        tool: &str,
+        args: serde_json::Value,
+    ) -> Result<McpCallResponse, McpError> {
+        let entry = self
+            .servers
+            .get(server_name)
+            .ok_or_else(|| McpError::UnknownServer(server_name.into()))?;
+        let transport = self
+            .transports
+            .get(&entry.transport)
+            .ok_or(McpError::NotDispatched(
+                NotDispatchedReason::NoScopedTransport,
+            ))?;
+        let request = McpRequest::new(server_name.into(), tool.into(), args);
+        invoke_with_fallback(
+            &self.transports,
+            entry,
+            transport,
+            request,
+            !self.scope.mutating(),
+        )
+    }
+
+    /// Everything before the intent row of a write: negotiation, the probe and the token.
+    /// Sends no mutating byte and never walks to a fallback transport.
+    ///
+    /// # Errors
+    /// `NotDispatched(reason)` for every refusal; `UnknownServer`.
+    pub fn prepare_write(
+        &self,
+        server_name: &str,
+        tool: &str,
+        args: serde_json::Value,
+    ) -> Result<Box<dyn PreparedWrite>, McpError> {
+        let entry = self
+            .servers
+            .get(server_name)
+            .ok_or_else(|| McpError::UnknownServer(server_name.into()))?;
+        let transport = self
+            .transports
+            .get(&entry.transport)
+            .ok_or(McpError::NotDispatched(
+                NotDispatchedReason::NoScopedTransport,
+            ))?;
+        transport.prepare_scoped_write(McpRequest::new(server_name.into(), tool.into(), args))
+    }
+}
+
+impl crate::McpClient for ScopedMcpClient {
+    fn call(
+        &self,
+        server_name: &str,
+        tool: &str,
+        args: serde_json::Value,
+    ) -> Result<McpCallResponse, McpError> {
+        ScopedMcpClient::call(self, server_name, tool, args)
+    }
+
+    fn prepare_write(
+        &self,
+        server: &str,
+        tool: &str,
+        args: serde_json::Value,
+    ) -> Result<Box<dyn PreparedWrite>, McpError> {
+        ScopedMcpClient::prepare_write(self, server, tool, args)
+    }
+}
+
+/// One invocation on the server's transport; on a transport error the fallback transport
+/// (when configured and `walk_fallback`) gets the same request (R5: never for a mutating call).
+fn invoke_with_fallback(
+    transports: &BTreeMap<McpTransportId, Arc<dyn McpTransport>>,
+    entry: &McpServerEntry,
+    transport: &Arc<dyn McpTransport>,
+    request: McpRequest,
+    walk_fallback: bool,
+) -> Result<McpCallResponse, McpError> {
+    match transport.invoke(request.clone()) {
+        Ok(resp) => Ok(resp),
+        Err(McpTransportError::ServerError { code, message }) => {
+            Err(McpError::ServerError { code, message })
+        }
+        Err(McpTransportError::CredentialReflected) => Err(McpError::CredentialReflected),
+        #[cfg(feature = "oauth")]
+        Err(McpTransportError::OAuth(OAuthError::InsufficientScope)) => {
+            Err(McpError::InsufficientScope)
+        }
+        #[cfg(feature = "oauth")]
+        Err(McpTransportError::OAuth(OAuthError::CredentialReflected)) => {
+            Err(McpError::CredentialReflected)
+        }
+        Err(te) => {
+            // Walk fallback if present
+            if let Some(fb_id) = entry.fallback_transport.as_ref().filter(|_| walk_fallback) {
+                if let Some(fb_transport) = transports.get(fb_id) {
+                    fb_transport.invoke(request).map_err(|fb_err| match fb_err {
+                        McpTransportError::CredentialReflected => McpError::CredentialReflected,
+                        #[cfg(feature = "oauth")]
+                        McpTransportError::OAuth(OAuthError::InsufficientScope) => {
+                            McpError::InsufficientScope
+                        }
+                        #[cfg(feature = "oauth")]
+                        McpTransportError::OAuth(OAuthError::CredentialReflected) => {
+                            McpError::CredentialReflected
+                        }
+                        other => McpError::Transport(other.to_string()),
+                    })
+                } else {
+                    Err(McpError::Transport(format!(
+                        "primary transport error: {te}"
+                    )))
+                }
+            } else {
+                Err(McpError::Transport(format!(
+                    "primary transport error: {te}"
+                )))
+            }
+        }
     }
 }
 

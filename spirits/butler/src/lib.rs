@@ -27,8 +27,11 @@
 //! kernel adapters in `tests/`, which carry kernel crates as dev-dependencies
 //! only (dev-deps do not enter the kernel-API surface the boundary gate guards).
 
+use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use maos_audit::log_composition::{ranged_recall, ComposedPayload, LogRange, LogSource};
 use maos_audit::{query, AuditError, AuditFilter};
@@ -38,7 +41,7 @@ use maos_domain::invariants::i1::CapabilityToken;
 use maos_domain::notification::NotificationEvent;
 use maos_domain::ports::context_budget::{ContextBudgetPort, ContextLevel, ContextStatus};
 use maos_domain::ports::inference::{InferenceError, InferenceOptions, InferenceRequest};
-use maos_domain::ports::mcp::McpError;
+use maos_domain::ports::mcp::{McpCallResponse, McpError, NotDispatchedReason, UnknownDetail};
 use maos_domain::ports::{EpistemicScalarPort, InferencePort};
 use maos_spirit_sdk::clock::{local_day, Clock, SystemClock};
 use maos_spirit_sdk::principal::PrincipalMemoryPort;
@@ -88,27 +91,206 @@ pub enum ButlerMcpError {
     /// Story 18-4 (D-18-4-03 A) — the picked option declares no known action.
     #[error("the picked option declares no known action: {0}")]
     UndeclaredAction(String),
+    /// Story 23.9 (D-23-9-44) — the pending notification was replaced between
+    /// `inspect_pick` and `commit_pick`; nothing was consumed.
+    #[error("the pending notification changed since it was inspected; nothing was consumed")]
+    NotificationChanged,
+    /// Story 23.9 (H3) — the pick's admitted firing is no longer current
+    /// (cancelled, replaced, unloaded, past its wall) at the publication
+    /// gate; nothing was consumed, recorded or attested.
+    #[error("the pick's firing is no longer current; nothing was consumed")]
+    FiringNotCurrent,
     /// Story 18-4 (D-18-4-02 A) — the decision could not be recorded in the
     /// principal namespace or attested in the TL; its effect did not run.
     #[error("acceptance record: {0}")]
     Ledger(String),
 }
 
-/// Story 8.14b FORK 1 — the MCP domain port Butler's `on_idle` calls to
-/// fetch real calendar/comms data and write a Linear note on option pick.
+/// Story 23.9 — the firing a pass runs under, as Butler sees it. Butler never
+/// names a kernel type: the host implements this over its scope. Every method
+/// is lock-free by contract (`is_current` is read inside the publication
+/// gate).
+pub trait FiringHandle: Send + Sync {
+    /// The pid the firing was admitted at.
+    fn pid(&self) -> u32;
+    /// The wall of the firing.
+    fn deadline(&self) -> Instant;
+    /// `false` once the firing was cancelled, replaced or unloaded.
+    fn is_current(&self) -> bool;
+}
+
+/// A firing that is always current: the unscoped `on_idle` (no wall, no
+/// cancellation) and hosts or tests that need no scope. The pid names the
+/// firing's admitted pid.
+#[derive(Debug, Clone, Copy)]
+pub struct UnscopedFiring {
+    pid: u32,
+    deadline: Instant,
+}
+
+impl UnscopedFiring {
+    pub fn new(pid: u32) -> Self {
+        let now = Instant::now();
+        Self {
+            pid,
+            deadline: now
+                .checked_add(Duration::from_secs(365 * 24 * 3600))
+                .unwrap_or(now),
+        }
+    }
+}
+
+impl FiringHandle for UnscopedFiring {
+    fn pid(&self) -> u32 {
+        self.pid
+    }
+    fn deadline(&self) -> Instant {
+        self.deadline
+    }
+    fn is_current(&self) -> bool {
+        true
+    }
+}
+
+/// Story 23.9 (D-23-9-26/27 A) — the publication gate of one Spirit id: a
+/// firing's publication set runs under this mutex, and the firing's liveness
+/// is evaluated INSIDE it, so a stale firing never lands after a newer one's
+/// publication. No kernel lock is held and none is taken for write.
+#[derive(Debug, Default)]
+pub struct PublicationGate {
+    lock: parking_lot::Mutex<()>,
+}
+
+impl PublicationGate {
+    /// Take the gate, evaluate `firing.is_current()` inside it, and run
+    /// `effects` only if the firing is current. `None` ⇒ nothing ran. Once
+    /// admitted, `effects` finishes even if the firing is cancelled after the
+    /// check (D-23-9-09 `finish`).
+    pub fn publish<R>(&self, firing: &dyn FiringHandle, effects: impl FnOnce() -> R) -> Option<R> {
+        let _held = self.lock.lock();
+        firing.is_current().then(effects)
+    }
+
+    /// Run `read` serialized with every publication, without a liveness
+    /// check (the `--once` root's reader).
+    pub fn serialized<R>(&self, read: impl FnOnce() -> R) -> R {
+        let _held = self.lock.lock();
+        read()
+    }
+
+    /// Whether some thread holds the gate now (test seam: a liveness check
+    /// asserts it runs inside the gate).
+    #[doc(hidden)]
+    pub fn is_held(&self) -> bool {
+        self.lock.is_locked()
+    }
+}
+
+/// The seam's gates, keyed by the exact manifest Spirit id (the upgrade
+/// successor of a Spirit shares its predecessor's gate). Holds no Butler.
+pub type GateRegistry = Arc<std::sync::Mutex<BTreeMap<String, Arc<PublicationGate>>>>;
+
+/// The two reads of one pass, submitted together by the host.
+pub struct PairedRead {
+    pub calendar: Result<Vec<CalendarEvent>, ButlerMcpError>,
+    pub comms: Result<Vec<CommsMessage>, ButlerMcpError>,
+}
+
+/// Story 8.14b FORK 1; Story 23.9 — the MCP domain port Butler's scoped
+/// `on_idle` calls to fetch real calendar/comms data. The Linear write is not
+/// on the port: it is the host's governed write job, fed by
+/// [`Butler::commit_pick`] and mapped back by [`Butler::finish_pick`].
 ///
 /// `async-trait` in butler, no `spawn_blocking`, no tokio in `[dependencies]`.
-/// MCP calls are low-frequency (once per `on_idle` cycle), not inner loops.
 #[async_trait::async_trait]
 pub trait ButlerMcpPort: Send + Sync {
-    /// Fetch calendar events from the real Calendar MCP server.
-    async fn calendar_events(&self) -> Result<Vec<CalendarEvent>, ButlerMcpError>;
-    /// Fetch comms messages from the real Slack MCP server.
-    async fn comms_messages(&self) -> Result<Vec<CommsMessage>, ButlerMcpError>;
-    /// Write a Linear note (issue) with the given title and content.
-    async fn write_linear_note(&self, title: &str, content: &str) -> Result<(), ButlerMcpError>;
+    /// Fetch the Calendar and Slack reads of one pass. Synchronous: the host
+    /// submits both to their lanes before waiting for either.
+    fn paired_read(&self, firing: &dyn FiringHandle) -> PairedRead;
     /// Fetch a Figma file summary (design context for future reasoning).
-    async fn fetch_figma_summary(&self) -> Result<serde_json::Value, ButlerMcpError>;
+    async fn fetch_figma_summary(
+        &self,
+        firing: &dyn FiringHandle,
+    ) -> Result<serde_json::Value, ButlerMcpError>;
+}
+
+/// The owned arguments of the Linear write a `LinearNote` pick commits to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinearWriteArgs {
+    pub title: String,
+    pub content: String,
+}
+
+/// What an answered, accepted Linear write reported.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinearNoteWritten {
+    /// The issue reference (`identifier`, else `id`) when the answer named one.
+    pub reference: Option<String>,
+}
+
+/// The Linear answer carries no usable content, or the tool reported an error:
+/// the host records the write as outcome-unknown, never as written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LinearExtractError;
+
+/// The pure extractor the host passes to the governed write: `response.content` is the
+/// tool's whole result object, and an answered response with `is_error == false` is a
+/// written note ONLY if that object carries real content: a `content` array with a `text`
+/// block whose text is non-empty, or a non-empty `structuredContent` object. Anything else
+/// (no content, empty or null text, unknown block types only, a bare object or string) is
+/// rejected. The issue reference is the `identifier`, else `id`, string of the result, of
+/// `structuredContent`, or of a text block that parses as a JSON object. A tool error is
+/// rejected, never read as written.
+pub fn parse_linear_note_response(
+    response: &McpCallResponse,
+) -> Result<LinearNoteWritten, LinearExtractError> {
+    use serde_json::Value;
+    if response.is_error {
+        return Err(LinearExtractError);
+    }
+    let result = &response.content;
+    // Every present block is validated: a malformed one rejects the whole result.
+    let mut texts: Vec<&str> = Vec::new();
+    if let Some(blocks) = result.get("content") {
+        for block in blocks.as_array().ok_or(LinearExtractError)? {
+            let kind = block
+                .get("type")
+                .and_then(Value::as_str)
+                .ok_or(LinearExtractError)?;
+            if kind == "text" {
+                let text = block
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .ok_or(LinearExtractError)?;
+                if !text.trim().is_empty() {
+                    texts.push(text);
+                }
+            }
+        }
+    }
+    let structured = match result.get("structuredContent") {
+        None => None,
+        Some(Value::Object(fields)) => (!fields.is_empty()).then(|| &result["structuredContent"]),
+        Some(_) => return Err(LinearExtractError),
+    };
+    if texts.is_empty() && structured.is_none() {
+        return Err(LinearExtractError);
+    }
+    let reference_in = |value: &Value| {
+        ["identifier", "id"]
+            .into_iter()
+            .find_map(|key| value.get(key).and_then(Value::as_str).map(str::to_owned))
+    };
+    let reference = reference_in(result)
+        .or_else(|| structured.and_then(reference_in))
+        .or_else(|| {
+            texts.iter().find_map(|text| {
+                serde_json::from_str::<Value>(text)
+                    .ok()
+                    .and_then(|parsed| reference_in(&parsed))
+            })
+        });
+    Ok(LinearNoteWritten { reference })
 }
 
 /// The notification payload Butler stores from its last `on_idle` pass, so
@@ -129,6 +311,11 @@ pub struct NotificationPayload {
     pub options: Vec<String>,
     /// The conflict summary used as content for a Linear note (option a).
     pub conflict_summary: String,
+    /// Monotonic sequence of the publication that stored this notification
+    /// (never serialized): `commit_pick` consumes only the notification
+    /// `inspect_pick` saw.
+    #[serde(skip)]
+    pub seq: u64,
 }
 
 /// Story 18-1 (D-18-1-03 A) — the deterministic path's options. Story 18-4
@@ -352,6 +539,9 @@ pub struct ButlerSeam {
     /// Story 18-5 (CR-3) — the host's context binder; every Butler and
     /// Researcher this host builds is bound through it.
     pub context: Option<ContextBinder>,
+    /// Story 23.9 (D-23-9-26) — the publication gates by exact Spirit id,
+    /// shared by every Butler of that id (the seam keeps no Butler here).
+    pub gates: GateRegistry,
 }
 
 impl ButlerSeam {
@@ -372,6 +562,17 @@ impl ButlerSeam {
             .filter(|butler| butler.pid_of.as_ref().and_then(|pid_of| pid_of()) == Some(pid))
     }
 
+    /// The publication gate of `spirit_id`, created on first use.
+    pub fn gate_for(&self, spirit_id: &str) -> Arc<PublicationGate> {
+        Arc::clone(
+            self.gates
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .entry(spirit_id.to_owned())
+                .or_default(),
+        )
+    }
+
     /// Bind `butler` (D-18-1-02/05 A): its token names its first declared
     /// `ProviderInfer` (`declared`: provider and the model its manifest pins
     /// for it, S1) and the request names the same ids; the
@@ -385,10 +586,12 @@ impl ButlerSeam {
     /// HOST's binder resolves through `pid_of` (review TIA-1/BH-2).
     pub fn attach(
         &self,
+        spirit_id: &str,
         mut butler: Butler,
         declared: impl FnOnce() -> Option<(String, Option<String>)>,
         pid_of: PidSource,
     ) -> Result<Butler, String> {
+        butler.gate = self.gate_for(spirit_id);
         butler = butler.with_clock(Arc::clone(&self.clock));
         butler.pid_of = Some(Arc::clone(&pid_of));
         butler.context = self.context.as_ref().map(|bind| bind(Arc::clone(&pid_of)));
@@ -426,8 +629,8 @@ impl ButlerSeam {
         }
         if self.rollover {
             let digest = Arc::clone(&self.digest);
-            butler = butler.with_post_pass_hook(Arc::new(move || {
-                digest.render_logged(pid_of().unwrap_or(0));
+            butler = butler.with_post_pass_hook(Arc::new(move |pid| {
+                digest.render_logged(pid);
             }));
         }
         if self.acceptance.is_some() {
@@ -543,9 +746,9 @@ pub struct OptionPickOutcome {
     pub action: OptionAction,
     /// A pick whose action is not `snooze` (D-18-4-01 A).
     pub accepted: bool,
-    /// `written`, `refused (mcp unconfigured)`, `stub (live send v0.4)` or
-    /// `snoozed` — never "written" for an effect that did not run.
-    pub effect: String,
+    /// What the effect was, typed: never `written` for an effect that did not
+    /// run, and never text for a not-dispatched or outcome-unknown write.
+    pub effect: PickEffect,
     /// true if a Linear note was written.
     pub linear_note_written: bool,
     /// true if a Slack reminder was queued (stub until v0.4).
@@ -556,6 +759,114 @@ pub struct OptionPickOutcome {
     pub snooze_until_ns: Option<u64>,
     /// Human-readable message for the shell to render.
     pub message: String,
+}
+
+/// The typed effect of a director's pick (Story 23.9, D-23-9-44/46, O5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PickEffect {
+    /// The Linear write was answered and accepted.
+    LinearNoteWritten,
+    /// No MCP port is configured; nothing was sent.
+    Refused,
+    /// The Slack reminder stub (live send v0.4).
+    ReminderStub,
+    /// The notification was snoozed.
+    Snoozed,
+    /// The Linear write provably sent no mutating byte; the decision is
+    /// recorded and the option consumed.
+    NotDispatched(NotDispatchedReason),
+    /// The Linear write may have reached the server; never resent.
+    RemoteOutcomeUnknown(UnknownDetail),
+    /// Any other typed failure of the write (the error's stable text).
+    Failed(String),
+}
+
+impl PickEffect {
+    /// The stable label scene lines and replies carry.
+    pub fn label(&self) -> String {
+        match self {
+            Self::LinearNoteWritten => "written".into(),
+            Self::Refused => "refused (mcp unconfigured)".into(),
+            Self::ReminderStub => "stub (live send v0.4)".into(),
+            Self::Snoozed => "snoozed".into(),
+            Self::NotDispatched(reason) => format!("not_dispatched:{}", reason.code()),
+            Self::RemoteOutcomeUnknown(detail) => {
+                format!("remote_outcome_unknown:{}", detail.audit.code())
+            }
+            Self::Failed(_) => "failed".into(),
+        }
+    }
+}
+
+impl Serialize for PickEffect {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.label())
+    }
+}
+
+impl OptionPickOutcome {
+    fn new(action: OptionAction, effect: PickEffect, message: String) -> Self {
+        Self {
+            action,
+            accepted: action != OptionAction::Snooze,
+            linear_note_written: effect == PickEffect::LinearNoteWritten,
+            reminder_set: effect == PickEffect::ReminderStub,
+            snoozed: effect == PickEffect::Snoozed,
+            snooze_until_ns: None,
+            effect,
+            message,
+        }
+    }
+}
+
+/// `inspect_pick`'s plan: what the pick would do, bound to the exact
+/// notification it saw. Consumes nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PickPlan {
+    /// The action the picked option declares.
+    pub action: OptionAction,
+    /// The 1-based pick.
+    pub pick: usize,
+    /// The `seq` of the inspected notification.
+    pub notification_seq: u64,
+}
+
+/// `commit_pick`'s result: the decision is recorded and the inspected
+/// notification consumed; nothing was sent.
+#[derive(Debug)]
+pub struct PickCommit {
+    action: OptionAction,
+    kind: CommitKind,
+}
+
+#[derive(Debug)]
+enum CommitKind {
+    /// Reminder and Snooze: the local effect ran; the outcome is final.
+    Done(OptionPickOutcome),
+    /// `LinearNote`: the governed write is the host's.
+    Linear { args: LinearWriteArgs },
+}
+
+impl PickCommit {
+    pub fn action(&self) -> OptionAction {
+        self.action
+    }
+
+    /// The owned Linear write arguments, for a `LinearNote` commit.
+    pub fn linear_write(&self) -> Option<LinearWriteArgs> {
+        match &self.kind {
+            CommitKind::Linear { args } => Some(args.clone()),
+            CommitKind::Done(_) => None,
+        }
+    }
+
+    /// The finished outcome of a Reminder or Snooze commit.
+    pub fn finished(&self) -> Option<&OptionPickOutcome> {
+        match &self.kind {
+            CommitKind::Done(outcome) => Some(outcome),
+            CommitKind::Linear { .. } => None,
+        }
+    }
 }
 
 /// Butler's own Spirit id — the `spirit_id` it writes scalars under and the id
@@ -906,6 +1217,13 @@ pub enum ButlerError {
     /// Story 18-4 (D-18-4-02 A) — the acceptance record could not be
     /// restored from (or written to) the principal namespace.
     Ledger(String),
+    /// Story 23.9 — the unscoped `on_idle` of a Butler with a live MCP port:
+    /// no network call is made; the host must fire it scoped.
+    ScopedFiringRequired,
+    /// Story 23.9 — the scalar write was refused: the firing's admitted pid is
+    /// not the pid the scalar port is bound to (`bound` is `None` while the
+    /// host resolves none).
+    ScalarPidMismatch { firing: u32, bound: Option<u32> },
 }
 
 impl std::fmt::Display for ButlerError {
@@ -925,6 +1243,12 @@ impl std::fmt::Display for ButlerError {
                 )
             }
             ButlerError::Ledger(s) => write!(f, "acceptance record: {s}"),
+            ButlerError::ScopedFiringRequired => write!(f, "scoped firing required"),
+            ButlerError::ScalarPidMismatch { firing, bound } => write!(
+                f,
+                "scalar write refused: firing pid {firing} is not the scalar port's bound pid \
+                 {bound:?}"
+            ),
         }
     }
 }
@@ -979,7 +1303,7 @@ pub struct Butler {
     pass_error: Arc<std::sync::Mutex<Option<ButlerError>>>,
     /// Story 18-1 (D-18-1-08 A) — run after every `on_idle` pass; the
     /// composition root renders the morning digest from it on a day rollover.
-    post_pass_hook: Option<Arc<dyn Fn() + Send + Sync>>,
+    post_pass_hook: Option<Arc<dyn Fn(u32) + Send + Sync>>,
     /// Story 18-4 (CR-1) — the clock the renderer, the snooze and the
     /// acceptance window read (the wall clock in UTC unless a host binds one).
     clock: Arc<dyn Clock>,
@@ -995,6 +1319,12 @@ pub struct Butler {
     /// of Butler's most recent report.
     context: Option<Arc<dyn ContextBudgetPort>>,
     last_context: Arc<std::sync::Mutex<Option<ContextStatus>>>,
+    /// Story 23.9 (D-23-9-26) — the publication gate. A host's
+    /// [`ButlerSeam::attach`] installs the gate of the Spirit id; a bare
+    /// Butler owns its own.
+    gate: Arc<PublicationGate>,
+    /// Story 23.9 (D-23-9-44) — the sequence the next stored notification takes.
+    notification_seq: Arc<AtomicU64>,
 }
 
 impl std::fmt::Debug for Butler {
@@ -1024,10 +1354,36 @@ impl Butler {
         if ctx.cancellation().is_cancelled() {
             return;
         }
-        self.idle_pass();
-        if let Some(hook) = &self.post_pass_hook {
-            hook();
+        self.idle_pass_unscoped();
+    }
+}
+
+impl Butler {
+    /// Story 23.9 — the scoped `on_idle` body the host's scoped-idle hook
+    /// runs: cancellation-aware, then [`Self::idle_pass_scoped`].
+    pub fn on_idle_scoped(&self, ctx: &mut Ctx, firing: &dyn FiringHandle) {
+        if ctx.cancellation().is_cancelled() {
+            return;
         }
+        self.idle_pass_scoped(firing);
+    }
+
+    /// The runtime-owned handle the scoped-idle hooks return: a clone (every
+    /// piece of state is `Arc`-shared) the door downcasts back with
+    /// [`Self::from_runtime_handle`]. The seam keeps no Butler.
+    pub fn runtime_handle(&self) -> Arc<dyn std::any::Any + Send + Sync> {
+        Arc::new(self.clone())
+    }
+
+    /// The Butler a [`Self::runtime_handle`] carries.
+    pub fn from_runtime_handle(handle: &(dyn std::any::Any + Send + Sync)) -> Option<&Butler> {
+        handle.downcast_ref::<Butler>()
+    }
+
+    /// The publication gate this Butler publishes under (the `--once` root's
+    /// reader takes it before reading the output channel and `pass_error`).
+    pub fn gate(&self) -> &Arc<PublicationGate> {
+        &self.gate
     }
 }
 
@@ -1050,40 +1406,76 @@ impl Default for Butler {
             pid_of: None,
             context: None,
             last_context: Arc::default(),
+            gate: Arc::default(),
+            notification_seq: Arc::default(),
         }
     }
 }
 
 impl Butler {
-    /// The body of [`Butler::on_idle`].
-    fn idle_pass(&self) {
+    /// The body of [`Butler::on_idle`]: no scope. A Butler with a live MCP
+    /// port makes NO network call here (`pass_error` = `scoped firing
+    /// required`); the built-in scenario path is unchanged.
+    fn idle_pass_unscoped(&self) {
+        let pid = self
+            .pid_of
+            .as_ref()
+            .and_then(|pid_of| pid_of())
+            .unwrap_or(0);
+        self.pass(&UnscopedFiring::new(pid), false);
+    }
+
+    /// Story 23.9 — one idle pass under `firing`: the MCP reads take the
+    /// firing, the inference runs only while it is current, and the whole
+    /// publication set runs under the gate with the liveness check inside it.
+    /// The post-pass hook then runs outside the gate with the firing's
+    /// admitted pid, once the firing's publication (or refusal) committed.
+    pub fn idle_pass_scoped(&self, firing: &dyn FiringHandle) {
+        self.pass(firing, true);
+    }
+
+    fn pass(&self, firing: &dyn FiringHandle, scoped: bool) {
+        if self.run_pass(firing, scoped) {
+            if let Some(hook) = &self.post_pass_hook {
+                hook(firing.pid());
+            }
+        }
+    }
+
+    /// Returns whether the pass's publication or refusal committed.
+    fn run_pass(&self, firing: &dyn FiringHandle, scoped: bool) -> bool {
+        if !firing.is_current() {
+            return false;
+        }
+        let mcp = self.mcp_port();
+        if mcp.is_some() && !scoped {
+            return self.refuse(firing, ButlerError::ScopedFiringRequired);
+        }
         // Story 18-4 (D-18-4-02 A; review EC-1/AA-1) — every pass reads the
         // record the principal namespace holds now before the window; a failed
         // read refuses the pass typed.
         if let Err(error) = self.refresh_record() {
-            return self.refuse(error);
+            return self.refuse(firing, error);
         }
         // Story 8.14b — build the scenario from real MCP data when the port
         // is wired (--live), otherwise fall back to the injected pending
         // scenario (fixture-replay / smoke tests).
-        let scenario = if let Some(mcp) = self.mcp_port() {
-            // MCP calls are low-frequency (once per on_idle cycle), not inner
-            // loops. block_on is safe here because on_idle runs inside
-            // spawn_blocking and the underlying MCP client is sync.
-            let calendar = block_on_sync(mcp.calendar_events());
-            let comms = block_on_sync(mcp.comms_messages());
+        let scenario = if let Some(mcp) = mcp {
+            let PairedRead { calendar, comms } = mcp.paired_read(firing);
             match (calendar, comms) {
                 // Story 18-8 AC5 (review ruling D-18-8-R4): bound, and BOTH
                 // fetches failed with something other than `Unconfigured` —
                 // the model would reason over nothing, so the pass is refused
                 // before `complete`. One unconfigured server plus one failed
-                // fetch (or any partial data) is not "both": it proceeds.
+                // fetch (or any partial data) is not "both": it proceeds. A
+                // lane-busy refusal on both is such a failure: a live firing
+                // refuses and clears the pending option (L8).
                 (Err(calendar), Err(comms))
                     if self.inference.is_some()
                         && !is_unconfigured(&calendar)
                         && !is_unconfigured(&comms) =>
                 {
-                    return self.refuse(ButlerError::McpUnavailable { calendar, comms });
+                    return self.refuse(firing, ButlerError::McpUnavailable { calendar, comms });
                 }
                 (calendar, comms) => Some(ScenarioInput {
                     calendar: fetched("calendar", calendar),
@@ -1095,27 +1487,34 @@ impl Butler {
             self.pending.clone()
         };
 
-        if let Some(scenario) = &scenario {
-            // Run the anticipatory reasoning and store the result so it is
-            // observable (not silently discarded).
-            let mut assessment = self.assess(scenario);
-            let conflict_summary = assessment
-                .conflicts
-                .iter()
-                .map(|c| format!("{} ↔ {}", c.a, c.b))
-                .collect::<Vec<_>>()
-                .join("; ");
+        let Some(scenario) = &scenario else {
+            return firing.is_current();
+        };
+        // Run the anticipatory reasoning (local, unpublished).
+        let mut assessment = self.assess(scenario);
+        let conflict_summary = assessment
+            .conflicts
+            .iter()
+            .map(|c| format!("{} ↔ {}", c.a, c.b))
+            .collect::<Vec<_>>()
+            .join("; ");
 
-            let notification = match &self.inference {
-                // Story 18-1 (D-18-1-03/04 A) — bound: the proposal and
-                // `user_preference_drift` are the model's. A failed or
-                // malformed completion refuses the pass typed: no
-                // notification, no scalar write, never the arithmetic one.
-                // Review ruling D-18-1-R6: the model is called every pass
-                // (the drift scalar is its), but a notification is stored and
-                // emitted only when conflicts exist, as on the deterministic
-                // path.
-                Some(live) => match self.infer_proposal(live, scenario, &assessment) {
+        let notification = match &self.inference {
+            // Story 18-1 (D-18-1-03/04 A) — bound: the proposal and
+            // `user_preference_drift` are the model's. A failed or
+            // malformed completion refuses the pass typed: no
+            // notification, no scalar write, never the arithmetic one.
+            // Review ruling D-18-1-R6: the model is called every pass
+            // (the drift scalar is its), but a notification is stored and
+            // emitted only when conflicts exist, as on the deterministic
+            // path. Story 23.9: a firing that is no longer current never
+            // reaches the model (a cancel between this check and the call
+            // can waste one inference but cannot publish).
+            Some(live) => {
+                if !firing.is_current() {
+                    return false;
+                }
+                match self.infer_proposal(live, scenario, &assessment) {
                     Ok(proposal) => {
                         assessment.user_preference_drift = proposal.user_preference_drift;
                         (!assessment.conflicts.is_empty()).then(|| NotificationPayload {
@@ -1124,28 +1523,65 @@ impl Butler {
                             evidence: proposal.evidence,
                             options: proposal.options,
                             conflict_summary,
+                            seq: 0,
                         })
                     }
-                    Err(error) => return self.refuse(error),
-                },
-                // Story 8.14b FORK 2 — if there are conflicts, store a
-                // notification payload so handle_option_pick can dispatch.
-                None if !assessment.conflicts.is_empty() => Some(NotificationPayload {
-                    pattern: "calendar-conflict".into(),
-                    confidence: assessment.belief_variance,
-                    evidence: format!(
-                        "{} unresolved calendar conflict(s)",
-                        assessment.conflicts.len()
-                    ),
-                    options: DETERMINISTIC_OPTIONS
-                        .iter()
-                        .map(|o| (*o).to_owned())
-                        .collect(),
-                    conflict_summary,
-                }),
-                None => None,
-            };
-            if let Some(notification) = notification {
+                    Err(error) => return self.refuse(firing, error),
+                }
+            }
+            // Story 8.14b FORK 2 — if there are conflicts, store a
+            // notification payload so handle_option_pick can dispatch.
+            None if !assessment.conflicts.is_empty() => Some(NotificationPayload {
+                pattern: "calendar-conflict".into(),
+                confidence: assessment.belief_variance,
+                evidence: format!(
+                    "{} unresolved calendar conflict(s)",
+                    assessment.conflicts.len()
+                ),
+                options: DETERMINISTIC_OPTIONS
+                    .iter()
+                    .map(|o| (*o).to_owned())
+                    .collect(),
+                conflict_summary,
+                seq: 0,
+            }),
+            None => None,
+        };
+        self.publish_pass(firing, notification, assessment)
+    }
+
+    /// The publication set of one firing, all-or-none under the gate with the
+    /// liveness check inside it: `last_notification`, the output channel, the
+    /// scalar write with `last_halt_receipt`, `last_assessment`. Returns
+    /// whether it committed.
+    fn publish_pass(
+        &self,
+        firing: &dyn FiringHandle,
+        notification: Option<NotificationPayload>,
+        assessment: Assessment,
+    ) -> bool {
+        let committed = self.gate.publish(firing, || {
+            // The scalar port writes at the pid the host binds it to; a
+            // firing admitted at another pid is refused before any effect.
+            if self.scalar_port.is_some() {
+                if let Some(pid_of) = &self.pid_of {
+                    let bound = pid_of();
+                    if bound != Some(firing.pid()) {
+                        let error = ButlerError::ScalarPidMismatch {
+                            firing: firing.pid(),
+                            bound,
+                        };
+                        eprintln!("butler: on_idle pass refused: {error}");
+                        *self.pass_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(error);
+                        return false;
+                    }
+                }
+            }
+            if let Some(mut notification) = notification {
+                notification.seq = self
+                    .notification_seq
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                    + 1;
                 *self.last_notification.lock() = Some(notification);
             }
 
@@ -1153,7 +1589,7 @@ impl Butler {
             // daemon can validate it against the manifest's OutputShapePredicate.
             if let Some(ch) = &self.output_channel {
                 let guard = self.last_notification.lock();
-                if let Some(ref notification) = *guard {
+                if let Some(notification) = &*guard {
                     let json = serde_json::to_value(notification).unwrap_or_default();
                     *ch.lock().unwrap() = Some(json);
                 }
@@ -1181,9 +1617,10 @@ impl Butler {
                 }
             }
 
-            let mut guard = self.last_assessment.lock().unwrap();
-            *guard = Some(assessment);
-        }
+            *self.last_assessment.lock().unwrap() = Some(assessment);
+            true
+        });
+        committed == Some(true)
     }
 
     /// Story 18-1 (AC1) — one `InferencePort::complete` per pass: mint the
@@ -1428,7 +1865,11 @@ impl Butler {
                 let outcome = self
                     .handle_option_pick(n, &day.work_mode, None)
                     .map_err(|e| format!("butler scene day {}: pick {n}: {e}", day.day))?;
-                (outcome.action.name(), outcome.accepted, outcome.effect)
+                (
+                    outcome.action.name(),
+                    outcome.accepted,
+                    outcome.effect.label(),
+                )
             }
             Response::Ignored => {
                 self.ignore_pending(&day.work_mode)
@@ -1457,21 +1898,23 @@ impl Butler {
     /// Story 18-4 — the director let the pending notification go: a declined
     /// offer, recorded and attested; no effect runs.
     pub fn ignore_pending(&self, work_mode: &str) -> Result<(), ButlerMcpError> {
-        let mut pending = self.last_notification.lock();
-        if pending.is_none() {
-            return Err(ButlerMcpError::NoPendingNotification);
-        }
-        self.record_decision(AcceptanceRecord {
-            local_day: self.today(),
-            sim_ns: self.clock.now_ns(),
-            work_mode: work_mode.to_owned(),
-            response: "ignored".into(),
-            action: "ignored".into(),
-            accepted: false,
+        self.gate.serialized(|| -> Result<(), ButlerMcpError> {
+            let mut pending = self.last_notification.lock();
+            if pending.is_none() {
+                return Err(ButlerMcpError::NoPendingNotification);
+            }
+            self.record_decision(AcceptanceRecord {
+                local_day: self.today(),
+                sim_ns: self.clock.now_ns(),
+                work_mode: work_mode.to_owned(),
+                response: "ignored".into(),
+                action: "ignored".into(),
+                accepted: false,
+            })
+            .map_err(ButlerMcpError::Ledger)?;
+            *pending = None;
+            Ok(())
         })
-        .map_err(ButlerMcpError::Ledger)?;
-        *pending = None;
-        Ok(())
     }
 
     /// Story 18-1 (AC1) — wire the Inference Port before scheduler load,
@@ -1502,19 +1945,25 @@ impl Butler {
 
     /// Refuse this pass typed (D-18-1-04 A): no notification, no output, no
     /// scalar write. Review BH-3 (18-1): a refused pass leaves no stale
-    /// notification pending from an earlier pass.
-    fn refuse(&self, error: ButlerError) {
-        eprintln!("butler: on_idle pass refused: {error}");
-        *self.last_notification.lock() = None;
-        if let Some(ch) = &self.output_channel {
-            *ch.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        }
-        *self.pass_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(error);
+    /// notification pending from an earlier pass. Story 23.9: under the gate,
+    /// with the liveness check inside it — a dead firing's refusal is a no-op
+    /// and wipes nothing. Returns whether the refusal committed.
+    fn refuse(&self, firing: &dyn FiringHandle, error: ButlerError) -> bool {
+        self.gate
+            .publish(firing, || {
+                eprintln!("butler: on_idle pass refused: {error}");
+                *self.last_notification.lock() = None;
+                if let Some(ch) = &self.output_channel {
+                    *ch.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                }
+                *self.pass_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(error);
+            })
+            .is_some()
     }
 
-    /// Story 18-1 (D-18-1-08 A) — install the hook `on_idle` runs after
-    /// every pass.
-    pub fn with_post_pass_hook(mut self, hook: Arc<dyn Fn() + Send + Sync>) -> Self {
+    /// Story 18-1 (D-18-1-08 A) — install the hook a pass runs after it
+    /// committed, outside the gate, with the firing's admitted pid.
+    pub fn with_post_pass_hook(mut self, hook: Arc<dyn Fn(u32) + Send + Sync>) -> Self {
         self.post_pass_hook = Some(hook);
         self
     }
@@ -1558,23 +2007,59 @@ impl Butler {
     /// Story 8.14b FORK 2; Story 18-4 (D-18-4-03/04 A) — the director picks
     /// option `pick` (1-based) of the pending notification, and Butler runs
     /// the action THAT option declares (`"<action>: <text>"`), whatever its
-    /// position: `linear_note` writes the option's text through `mcp_port`
-    /// (none ⇒ the effect is refused, typed — never "written"), `reminder`
-    /// is the v0.4 stub (labelled), `snooze` re-checks at the clock + 15 min.
-    /// The decision is recorded and attested before the effect (I2).
+    /// position: `linear_note` writes through `write` (none ⇒ the effect is
+    /// refused, typed — never "written"), `reminder` is the v0.4 stub
+    /// (labelled), `snooze` re-checks at the clock + 15 min. The decision is
+    /// recorded and attested before the effect (I2).
     ///
-    /// `NoPendingNotification` when nothing is pending; an out-of-range pick
-    /// or an option with no declared action consumes nothing.
+    /// This is the in-process composition of [`Self::inspect_pick`] and
+    /// [`Self::handle_option_pick_planned`]; the host's door runs the same
+    /// steps with its governed write between commit and finish.
     pub fn handle_option_pick(
         &self,
         pick: usize,
         work_mode: &str,
-        mcp_port: Option<&dyn ButlerMcpPort>,
+        write: Option<&dyn Fn(LinearWriteArgs) -> Result<LinearNoteWritten, McpError>>,
     ) -> Result<OptionPickOutcome, ButlerMcpError> {
-        let mut pending = self.last_notification.lock();
+        let plan = self.inspect_pick(pick)?;
+        self.handle_option_pick_planned(plan, work_mode, write)
+    }
+
+    /// [`Self::commit_pick`] the inspected `plan`, run `write` for a
+    /// `LinearNote` (none ⇒ unconfigured), and [`Self::finish_pick`].
+    pub fn handle_option_pick_planned(
+        &self,
+        plan: PickPlan,
+        work_mode: &str,
+        write: Option<&dyn Fn(LinearWriteArgs) -> Result<LinearNoteWritten, McpError>>,
+    ) -> Result<OptionPickOutcome, ButlerMcpError> {
+        let commit = self.commit_pick(plan, work_mode, &UnscopedFiring::new(0))?;
+        let result = match (commit.linear_write(), write) {
+            (Some(args), Some(write)) => write(args),
+            _ => Err(McpError::Unconfigured),
+        };
+        Ok(Self::finish_pick(commit, result))
+    }
+
+    /// Story 23.9 (D-23-9-44) — validate the pick (range, declared action)
+    /// under the pending lock and consume NOTHING.
+    pub fn inspect_pick(&self, pick: usize) -> Result<PickPlan, ButlerMcpError> {
+        let pending = self.last_notification.lock();
         let notification = pending
             .as_ref()
             .ok_or(ButlerMcpError::NoPendingNotification)?;
+        let (action, _) = Self::picked_option(notification, pick)?;
+        Ok(PickPlan {
+            action,
+            pick,
+            notification_seq: notification.seq,
+        })
+    }
+
+    fn picked_option(
+        notification: &NotificationPayload,
+        pick: usize,
+    ) -> Result<(OptionAction, String), ButlerMcpError> {
         let option = pick
             .checked_sub(1)
             .and_then(|i| notification.options.get(i))
@@ -1583,65 +2068,132 @@ impl Butler {
                 options: notification.options.len(),
             })?;
         let (action, text) = parse_option(option).map_err(ButlerMcpError::UndeclaredAction)?;
-        let text = text.to_owned();
-        let now_ns = self.clock.now_ns();
-        self.record_decision(AcceptanceRecord {
-            local_day: self.today(),
-            sim_ns: now_ns,
-            work_mode: work_mode.to_owned(),
-            response: format!("pick:{pick}"),
-            action: action.name().to_owned(),
-            accepted: action != OptionAction::Snooze,
-        })
-        .map_err(ButlerMcpError::Ledger)?;
-        let Some(notification) = pending.take() else {
-            return Err(ButlerMcpError::NoPendingNotification);
-        };
-        drop(pending);
-        let mut outcome = OptionPickOutcome {
-            action,
-            accepted: action != OptionAction::Snooze,
-            effect: String::new(),
-            linear_note_written: false,
-            reminder_set: false,
-            snoozed: false,
-            snooze_until_ns: None,
-            message: String::new(),
-        };
-        match action {
-            OptionAction::LinearNote => {
-                let title = format!("Calendar conflict — {}", notification.conflict_summary);
-                match mcp_port {
-                    Some(port) => {
-                        block_on_sync(port.write_linear_note(&title, &text))?;
-                        outcome.linear_note_written = true;
-                        outcome.effect = "written".into();
-                        outcome.message = format!("Linear note written: {title}");
-                    }
-                    None => {
-                        outcome.effect = "refused (mcp unconfigured)".into();
-                        outcome.message =
-                            "Butler: Linear note not written — no MCP port is configured".into();
-                    }
+        Ok((action, text.to_owned()))
+    }
+
+    /// Story 23.9 (D-23-9-44) — under the publication gate (the same gate a
+    /// publication takes) and the pending lock: require `firing.is_current()`
+    /// (`FiringNotCurrent`, nothing consumed, recorded or attested, otherwise),
+    /// require that the pending notification is the one `plan` inspected
+    /// (`NotificationChanged`, nothing consumed, otherwise), record and attest
+    /// the decision, and consume exactly that notification. Calls no port and
+    /// no network: a `LinearNote` returns the owned write arguments, Reminder
+    /// and Snooze run their local effect. The live Director path passes its
+    /// admitted firing; the local paths pass an [`UnscopedFiring`].
+    pub fn commit_pick(
+        &self,
+        plan: PickPlan,
+        work_mode: &str,
+        firing: &dyn FiringHandle,
+    ) -> Result<PickCommit, ButlerMcpError> {
+        self.gate
+            .publish(firing, || -> Result<PickCommit, ButlerMcpError> {
+                let mut pending = self.last_notification.lock();
+                let notification = pending
+                    .as_ref()
+                    .ok_or(ButlerMcpError::NoPendingNotification)?;
+                if notification.seq != plan.notification_seq {
+                    return Err(ButlerMcpError::NotificationChanged);
                 }
+                let (action, text) = Self::picked_option(notification, plan.pick)?;
+                let now_ns = self.clock.now_ns();
+                self.record_decision(AcceptanceRecord {
+                    local_day: self.today(),
+                    sim_ns: now_ns,
+                    work_mode: work_mode.to_owned(),
+                    response: format!("pick:{}", plan.pick),
+                    action: action.name().to_owned(),
+                    accepted: action != OptionAction::Snooze,
+                })
+                .map_err(ButlerMcpError::Ledger)?;
+                let Some(notification) = pending.take() else {
+                    return Err(ButlerMcpError::NoPendingNotification);
+                };
+                drop(pending);
+                let kind = match action {
+                    OptionAction::LinearNote => CommitKind::Linear {
+                        args: LinearWriteArgs {
+                            title: format!("Calendar conflict — {}", notification.conflict_summary),
+                            content: text,
+                        },
+                    },
+                    OptionAction::Reminder => CommitKind::Done(OptionPickOutcome::new(
+                        action,
+                        PickEffect::ReminderStub,
+                        format!("Butler: Slack message queued: {text} (live send v0.4)"),
+                    )),
+                    OptionAction::Snooze => {
+                        let until = now_ns + SNOOZE_NS;
+                        let mut outcome = OptionPickOutcome::new(
+                            action,
+                            PickEffect::Snoozed,
+                            format!(
+                                "Butler: snoozed — will re-check at {}",
+                                clock_hhmm(until, self.clock.utc_offset_secs())
+                            ),
+                        );
+                        outcome.snooze_until_ns = Some(until);
+                        CommitKind::Done(outcome)
+                    }
+                };
+                Ok(PickCommit { action, kind })
+            })
+            .ok_or(ButlerMcpError::FiringNotCurrent)?
+    }
+
+    /// Story 23.9 (D-23-9-44, O5) — pure: map the governed write's typed
+    /// `result` onto the outcome of a `LinearNote` commit. The decision is
+    /// recorded and the option consumed in every case, so a not-dispatched or
+    /// outcome-unknown write is still an outcome, never `written`. A Reminder
+    /// or Snooze commit returns its finished outcome and ignores `result`.
+    pub fn finish_pick(
+        commit: PickCommit,
+        result: Result<LinearNoteWritten, McpError>,
+    ) -> OptionPickOutcome {
+        let PickCommit { action, kind } = commit;
+        let args = match kind {
+            CommitKind::Done(outcome) => return outcome,
+            CommitKind::Linear { args } => args,
+        };
+        let (effect, message) = match result {
+            Ok(_) => (
+                PickEffect::LinearNoteWritten,
+                format!("Linear note written: {}", args.title),
+            ),
+            Err(McpError::Unconfigured) => (
+                PickEffect::Refused,
+                "Butler: Linear note not written — no MCP port is configured".to_owned(),
+            ),
+            Err(McpError::NotDispatched(reason)) => (
+                PickEffect::NotDispatched(reason),
+                format!(
+                    "Butler: Linear note not written — not dispatched ({})",
+                    reason.code()
+                ),
+            ),
+            Err(McpError::RemoteOutcomeUnknown(detail)) => (
+                PickEffect::RemoteOutcomeUnknown(detail),
+                format!(
+                    "Butler: Linear note outcome unknown — it may or may not have been written \
+                     (audit {})",
+                    detail.audit.code()
+                ),
+            ),
+            // H4: a definitive server error's `message` is untrusted remote text (it can
+            // echo entity payload); only the stable numeric code is rendered.
+            Err(McpError::ServerError { code, .. }) => {
+                let text = format!("server error {code}");
+                (
+                    PickEffect::Failed(text.clone()),
+                    format!("Butler: Linear note not written — {text}"),
+                )
             }
-            OptionAction::Reminder => {
-                outcome.reminder_set = true;
-                outcome.effect = "stub (live send v0.4)".into();
-                outcome.message = format!("Butler: Slack message queued: {text} (live send v0.4)");
-            }
-            OptionAction::Snooze => {
-                let until = now_ns + SNOOZE_NS;
-                outcome.snoozed = true;
-                outcome.snooze_until_ns = Some(until);
-                outcome.effect = "snoozed".into();
-                outcome.message = format!(
-                    "Butler: snoozed — will re-check at {}",
-                    clock_hhmm(until, self.clock.utc_offset_secs())
-                );
-            }
-        }
-        Ok(outcome)
+            Err(other) => (
+                PickEffect::Failed(other.to_string()),
+                format!("Butler: Linear note not written — {other}"),
+            ),
+        };
+        OptionPickOutcome::new(action, effect, message)
     }
 
     /// The pending notification from the last `on_idle`, if any.
@@ -2020,7 +2572,7 @@ impl Butler {
 }
 
 // ───────────────────────────────────────────────────────────────────────────
-// Story 8.14b — sync/async bridge + stub helpers.
+// Story 8.14b — MCP fetch helpers + stub helpers.
 // ───────────────────────────────────────────────────────────────────────────
 
 /// Story 18-8 AC5 — an unconfigured server is absent data, not a failure.
@@ -2040,26 +2592,6 @@ fn fetched<T>(what: &str, result: Result<Vec<T>, ButlerMcpError>) -> Vec<T> {
         eprintln!("butler: {what} MCP fetch failed: {e}");
         vec![]
     })
-}
-
-/// Minimal single-threaded `block_on` for bridging async-trait futures inside
-/// `on_idle` (which runs in `spawn_blocking`). The underlying MCP calls are
-/// synchronous (`McpClientPort::call` is sync), so the future resolves
-/// immediately — no waker parking needed.
-fn block_on_sync<F: std::future::Future>(fut: F) -> F::Output {
-    use std::pin::pin;
-    use std::task::{Context, Poll, Waker};
-
-    let waker = Waker::noop();
-    let mut cx = Context::from_waker(&waker);
-    let mut fut = pin!(fut);
-    match fut.as_mut().poll(&mut cx) {
-        Poll::Ready(val) => val,
-        Poll::Pending => panic!(
-            "ButlerMcpPort future returned Pending — MCP calls must resolve immediately \
-             (sync McpClientPort under the hood)"
-        ),
-    }
 }
 
 /// Story 18-4 (D-18-4-04 A) — a snooze re-checks this long after the pick,
@@ -2293,7 +2825,9 @@ pub mod test_support {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    /// A test double for `ButlerMcpPort` that returns canned data and records calls.
+    /// A test double for `ButlerMcpPort` that returns canned data. The Linear
+    /// write is not on the port (Story 23.9): `write_linear_note` stands in for
+    /// the host's governed write job and records its calls.
     pub struct FakeButlerMcpPort {
         pub calendar: Vec<CalendarEvent>,
         pub comms: Vec<CommsMessage>,
@@ -2324,36 +2858,31 @@ pub mod test_support {
             }
         }
 
-        pub fn empty() -> Self {
-            Self {
-                calendar: vec![],
-                comms: vec![],
-                write_linear_call_count: AtomicUsize::new(0),
-            }
-        }
-
         pub fn linear_writes(&self) -> usize {
             self.write_linear_call_count.load(Ordering::SeqCst)
+        }
+
+        pub fn write_linear_note(
+            &self,
+            _args: LinearWriteArgs,
+        ) -> Result<LinearNoteWritten, McpError> {
+            self.write_linear_call_count.fetch_add(1, Ordering::SeqCst);
+            Ok(LinearNoteWritten { reference: None })
         }
     }
 
     #[async_trait::async_trait]
     impl ButlerMcpPort for FakeButlerMcpPort {
-        async fn calendar_events(&self) -> Result<Vec<CalendarEvent>, ButlerMcpError> {
-            Ok(self.calendar.clone())
+        fn paired_read(&self, _firing: &dyn FiringHandle) -> PairedRead {
+            PairedRead {
+                calendar: Ok(self.calendar.clone()),
+                comms: Ok(self.comms.clone()),
+            }
         }
-        async fn comms_messages(&self) -> Result<Vec<CommsMessage>, ButlerMcpError> {
-            Ok(self.comms.clone())
-        }
-        async fn write_linear_note(
+        async fn fetch_figma_summary(
             &self,
-            _title: &str,
-            _content: &str,
-        ) -> Result<(), ButlerMcpError> {
-            self.write_linear_call_count.fetch_add(1, Ordering::SeqCst);
-            Ok(())
-        }
-        async fn fetch_figma_summary(&self) -> Result<serde_json::Value, ButlerMcpError> {
+            _firing: &dyn FiringHandle,
+        ) -> Result<serde_json::Value, ButlerMcpError> {
             Ok(serde_json::json!({"status": "mock"}))
         }
     }
@@ -2384,6 +2913,7 @@ mod live_handle_tests {
             acceptance,
             scene_butler: Arc::default(),
             context: None,
+            gates: Arc::default(),
         }
     }
 
@@ -2405,14 +2935,14 @@ mod live_handle_tests {
         let (first, second) = (Arc::new(AtomicU32::new(7)), Arc::new(AtomicU32::new(9)));
         let unbound = seam(None);
         unbound
-            .attach(Butler::new(), || None, pid_source(&first))
+            .attach("butler", Butler::new(), || None, pid_source(&first))
             .unwrap();
         assert!(
             unbound.live_butler(7).is_none(),
             "an unbound Butler is never retained"
         );
         let seam = seam(Some(binder()));
-        seam.attach(Butler::new(), || None, pid_source(&first))
+        seam.attach("butler", Butler::new(), || None, pid_source(&first))
             .unwrap();
         let live = seam.live_butler(7).expect("attached at pid 7");
         assert!(live.principal_bound());
@@ -2423,7 +2953,7 @@ mod live_handle_tests {
         first.store(0, Ordering::SeqCst);
         assert!(seam.live_butler(7).is_none(), "an unresolved pid is stale");
         first.store(7, Ordering::SeqCst);
-        seam.attach(Butler::new(), || None, pid_source(&second))
+        seam.attach("butler", Butler::new(), || None, pid_source(&second))
             .unwrap();
         assert!(
             seam.live_butler(7).is_none(),
@@ -2437,11 +2967,11 @@ mod live_handle_tests {
         let seam = seam(Some(binder()));
         let cell = Arc::new(AtomicU32::new(3));
         let butler = seam
-            .attach(Butler::new(), || None, pid_source(&cell))
+            .attach("butler", Butler::new(), || None, pid_source(&cell))
             .unwrap();
         let live = seam.live_butler(3).expect("attached at pid 3");
         assert!(live.mcp_port().is_none());
-        let _butler = butler.with_mcp_port(Arc::new(FakeButlerMcpPort::empty()));
+        let _butler = butler.with_mcp_port(Arc::new(FakeButlerMcpPort::with_conflict()));
         assert!(
             seam.live_butler(3).and_then(|b| b.mcp_port()).is_some(),
             "the boot `--live` port, installed after attach, reaches the handle"
@@ -2461,12 +2991,8 @@ mod mcp_port_tests {
         let fake = Arc::new(FakeButlerMcpPort::with_conflict());
         let butler = Butler::new().with_mcp_port(fake);
 
-        // Drive on_idle through the spirit hook (simulated).
-        let mut ctx = maos_spirit_abi::ctx::Ctx::for_rust_inproc_hook(
-            maos_spirit_abi::ctx::CapabilityHandle(0),
-            maos_spirit_abi::ctx::MailboxHandle(0),
-        );
-        butler.on_idle(&mut ctx);
+        // Story 23.9: a Butler with a live port only reads under a scoped firing.
+        butler.idle_pass_scoped(&UnscopedFiring::new(1));
 
         let assessment = butler
             .last_assessment()
@@ -2483,24 +3009,21 @@ mod mcp_port_tests {
         // AC3 test 2: picking option 1 (`linear_note: …`) writes the note.
         let fake = Arc::new(FakeButlerMcpPort::with_conflict());
         let butler = Butler::new().with_mcp_port(fake.clone());
+        butler.idle_pass_scoped(&UnscopedFiring::new(1));
 
-        let mut ctx = maos_spirit_abi::ctx::Ctx::for_rust_inproc_hook(
-            maos_spirit_abi::ctx::CapabilityHandle(0),
-            maos_spirit_abi::ctx::MailboxHandle(0),
-        );
-        butler.on_idle(&mut ctx);
-
-        // A notification should be pending after on_idle detected a conflict.
+        // A notification should be pending after the pass detected a conflict.
         assert!(butler.last_notification().is_some(), "notification pending");
 
+        let write = |args: LinearWriteArgs| fake.write_linear_note(args);
         let outcome = butler
-            .handle_option_pick(1, "deep", Some(fake.as_ref()))
+            .handle_option_pick(1, "deep", Some(&write))
             .expect("option a should succeed");
         assert!(outcome.linear_note_written, "linear note written flag set");
+        assert_eq!(outcome.effect, PickEffect::LinearNoteWritten);
         assert_eq!(
             fake.linear_writes(),
             1,
-            "mcp_port.write_linear_note must be called"
+            "the governed Linear write must be called"
         );
         assert!(
             outcome.message.contains("Linear note written"),
@@ -2549,8 +3072,7 @@ mod mcp_port_tests {
     #[test]
     fn handle_option_pick_no_pending_returns_error() {
         let butler = Butler::new();
-        let fake = FakeButlerMcpPort::empty();
-        let result = butler.handle_option_pick(1, "deep", Some(&fake));
+        let result = butler.handle_option_pick(1, "deep", None);
         assert!(result.is_err(), "no pending notification → error");
     }
 
@@ -2566,16 +3088,11 @@ mod mcp_port_tests {
     #[test]
     fn option_b_stub_renders_message() {
         let fake = Arc::new(FakeButlerMcpPort::with_conflict());
-        let butler = Butler::new().with_mcp_port(fake.clone());
-
-        let mut ctx = maos_spirit_abi::ctx::Ctx::for_rust_inproc_hook(
-            maos_spirit_abi::ctx::CapabilityHandle(0),
-            maos_spirit_abi::ctx::MailboxHandle(0),
-        );
-        butler.on_idle(&mut ctx);
+        let butler = Butler::new().with_mcp_port(fake);
+        butler.idle_pass_scoped(&UnscopedFiring::new(1));
 
         let outcome = butler
-            .handle_option_pick(2, "deep", Some(fake.as_ref()))
+            .handle_option_pick(2, "deep", None)
             .expect("option b should succeed");
         assert!(outcome.reminder_set);
         assert!(outcome.message.contains("Slack message queued"));
@@ -2584,16 +3101,11 @@ mod mcp_port_tests {
     #[test]
     fn option_c_stub_renders_snooze() {
         let fake = Arc::new(FakeButlerMcpPort::with_conflict());
-        let butler = Butler::new().with_mcp_port(fake.clone());
-
-        let mut ctx = maos_spirit_abi::ctx::Ctx::for_rust_inproc_hook(
-            maos_spirit_abi::ctx::CapabilityHandle(0),
-            maos_spirit_abi::ctx::MailboxHandle(0),
-        );
-        butler.on_idle(&mut ctx);
+        let butler = Butler::new().with_mcp_port(fake);
+        butler.idle_pass_scoped(&UnscopedFiring::new(1));
 
         let outcome = butler
-            .handle_option_pick(3, "deep", Some(fake.as_ref()))
+            .handle_option_pick(3, "deep", None)
             .expect("option c should succeed");
         assert!(outcome.snoozed);
         assert!(outcome.message.contains("snoozed"));

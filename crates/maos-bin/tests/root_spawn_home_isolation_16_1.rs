@@ -61,6 +61,13 @@ const ALLOWED: &[(&str, &str)] = &[
          and every spawn goes through `Pty::spawn`, so the home comes from \
          `JourneyWorldBuilder::build`'s env map.",
     ),
+    (
+        "crates/maos-journey-test/tests/butler_mcp_execution_23_9.rs",
+        "Every daemon is started through `DaemonHome::spawn` in \
+         crates/maos-journey-test/src/lib.rs, which sets a scratch `HOME`, \
+         `MAOS_HOME` and `XDG_DATA_HOME` for the child; this file only names \
+         the binary path and never builds a `Command` itself.",
+    ),
 ];
 
 fn workspace_root() -> PathBuf {

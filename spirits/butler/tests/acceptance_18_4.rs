@@ -29,14 +29,16 @@ use std::sync::{Arc, Mutex};
 use butler::__maos_spirit_vtable_Butler;
 use butler::{
     AcceptanceFixture, AcceptanceSeam, Butler, ButlerInferenceBinding, ButlerMcpError,
-    ButlerMcpPort, ButlerSeam, CalendarEvent, CommsMessage, EventStatus, MorningDigestRenderer,
-    OptionAction, PidSource, ScenarioInput,
+    ButlerMcpPort, ButlerSeam, CalendarEvent, EventStatus, FiringHandle, LinearNoteWritten,
+    LinearWriteArgs, MorningDigestRenderer, OptionAction, PairedRead, PickEffect, PidSource,
+    ScenarioInput,
 };
 use maos_domain::invariants::i1::{CapabilityToken, TokenId};
 use maos_domain::ports::inference::{
     InferenceError, InferenceRequest, InferenceResponse, ProviderAttribution, StopReason,
     TokenUsage,
 };
+use maos_domain::ports::mcp::McpError;
 use maos_domain::ports::InferencePort;
 use maos_spirit_sdk::clock::{Clock, ScenarioClock, NANOS_PER_DAY};
 use maos_spirit_sdk::principal::PrincipalMemoryPort;
@@ -88,31 +90,41 @@ impl InferencePort for Scripted {
     }
 }
 
-/// Records every Linear write (and its order in `log`).
+/// Records every Linear write (and its order in `log`). Story 23.9: the write
+/// is the host's governed job, not a port method; the test stands in for it.
 struct ScriptedMcp {
     notes: Mutex<Vec<(String, String)>>,
     log: Arc<Mutex<Vec<String>>>,
 }
 
+impl ScriptedMcp {
+    fn write(&self, args: LinearWriteArgs) -> Result<LinearNoteWritten, McpError> {
+        self.log.lock().unwrap().push("effect".into());
+        self.notes.lock().unwrap().push((args.title, args.content));
+        Ok(LinearNoteWritten { reference: None })
+    }
+}
+
 #[async_trait::async_trait]
 impl ButlerMcpPort for ScriptedMcp {
-    async fn calendar_events(&self) -> Result<Vec<CalendarEvent>, ButlerMcpError> {
-        Ok(vec![])
+    fn paired_read(&self, _firing: &dyn FiringHandle) -> PairedRead {
+        PairedRead {
+            calendar: Ok(vec![]),
+            comms: Ok(vec![]),
+        }
     }
-    async fn comms_messages(&self) -> Result<Vec<CommsMessage>, ButlerMcpError> {
-        Ok(vec![])
-    }
-    async fn write_linear_note(&self, title: &str, content: &str) -> Result<(), ButlerMcpError> {
-        self.log.lock().unwrap().push("effect".into());
-        self.notes
-            .lock()
-            .unwrap()
-            .push((title.to_owned(), content.to_owned()));
-        Ok(())
-    }
-    async fn fetch_figma_summary(&self) -> Result<serde_json::Value, ButlerMcpError> {
+    async fn fetch_figma_summary(
+        &self,
+        _firing: &dyn FiringHandle,
+    ) -> Result<serde_json::Value, ButlerMcpError> {
         Ok(serde_json::Value::Null)
     }
+}
+
+fn writer(
+    mcp: &ScriptedMcp,
+) -> impl Fn(LinearWriteArgs) -> Result<LinearNoteWritten, McpError> + '_ {
+    move |args| mcp.write(args)
 }
 
 fn scripted_mcp(log: &Arc<Mutex<Vec<String>>>) -> ScriptedMcp {
@@ -145,7 +157,7 @@ fn a_pick_runs_the_action_the_option_declares_not_its_position() {
     let mcp = scripted_mcp(&log);
 
     drive_on_idle(&butler);
-    let out_of_range = butler.handle_option_pick(3, "deep", Some(&mcp));
+    let out_of_range = butler.handle_option_pick(3, "deep", Some(&writer(&mcp)));
     assert!(
         matches!(
             out_of_range,
@@ -162,10 +174,12 @@ fn a_pick_runs_the_action_the_option_declares_not_its_position() {
     );
     assert!(butler.acceptance_window().offers == 0 && mcp.notes.lock().unwrap().is_empty());
 
-    let note = butler.handle_option_pick(2, "deep", Some(&mcp)).unwrap();
+    let note = butler
+        .handle_option_pick(2, "deep", Some(&writer(&mcp)))
+        .unwrap();
     assert_eq!(note.action, OptionAction::LinearNote);
     assert!(note.linear_note_written && note.accepted);
-    assert_eq!(note.effect, "written");
+    assert_eq!(note.effect, PickEffect::LinearNoteWritten);
     let notes = mcp.notes.lock().unwrap().clone();
     assert_eq!(notes.len(), 1, "pick 2 writes exactly one Linear note");
     assert_eq!(
@@ -178,7 +192,9 @@ fn a_pick_runs_the_action_the_option_declares_not_its_position() {
     );
 
     drive_on_idle(&butler);
-    let snooze = butler.handle_option_pick(1, "shallow", Some(&mcp)).unwrap();
+    let snooze = butler
+        .handle_option_pick(1, "shallow", Some(&writer(&mcp)))
+        .unwrap();
     assert_eq!(snooze.action, OptionAction::Snooze);
     assert!(snooze.snoozed && !snooze.accepted && !snooze.linear_note_written);
     assert_eq!(
@@ -204,13 +220,14 @@ fn a_linear_note_pick_without_an_mcp_port_is_refused_typed() {
     let outcome = butler.handle_option_pick(1, "deep", None).unwrap();
     assert_eq!(outcome.action, OptionAction::LinearNote);
     assert!(outcome.accepted && !outcome.linear_note_written);
-    assert_eq!(outcome.effect, "refused (mcp unconfigured)");
+    assert_eq!(outcome.effect, PickEffect::Refused);
     let reminder = {
         drive_on_idle(&butler);
         butler.handle_option_pick(2, "deep", None).unwrap()
     };
     assert_eq!(
-        reminder.effect, "stub (live send v0.4)",
+        reminder.effect,
+        PickEffect::ReminderStub,
         "the v0.4 stub is labelled"
     );
 }
@@ -378,6 +395,7 @@ fn seam(
         })),
         scene_butler: Arc::default(),
         context: None,
+        gates: Arc::default(),
     }
 }
 
@@ -398,12 +416,19 @@ fn the_record_restores_at_the_resolved_pid_and_attests_before_the_effect() {
     };
 
     let first = seam
-        .attach(Butler::with_scenario(conflict()), || None, pid_of.clone())
+        .attach(
+            "butler",
+            Butler::with_scenario(conflict()),
+            || None,
+            pid_of.clone(),
+        )
         .unwrap();
     first.seed_acceptance_history(&fx).unwrap();
     drive_on_idle(&first);
     let mcp = scripted_mcp(&log);
-    first.handle_option_pick(1, "deep", Some(&mcp)).unwrap();
+    first
+        .handle_option_pick(1, "deep", Some(&writer(&mcp)))
+        .unwrap();
     let log_now = log.lock().unwrap().clone();
     assert_eq!(log_now.len(), 2, "{log_now:?}");
     assert!(
@@ -445,7 +470,12 @@ fn the_record_restores_at_the_resolved_pid_and_attests_before_the_effect() {
     // A restart at the same pid restores all 8 records before its first pass.
     clock.set_ns(fx.day_ns(2));
     let resumed = seam
-        .attach(Butler::with_scenario(conflict()), || None, pid_of.clone())
+        .attach(
+            "butler",
+            Butler::with_scenario(conflict()),
+            || None,
+            pid_of.clone(),
+        )
         .unwrap();
     drive_on_idle(&resumed);
     assert_eq!(resumed.acceptance_window().offers, 7, "days -5..1 restored");
@@ -453,7 +483,7 @@ fn the_record_restores_at_the_resolved_pid_and_attests_before_the_effect() {
     // A door reload allocates a new pid: the record is not visible there.
     pid.store(2, Ordering::SeqCst);
     let reloaded = seam
-        .attach(Butler::with_scenario(conflict()), || None, pid_of)
+        .attach("butler", Butler::with_scenario(conflict()), || None, pid_of)
         .unwrap();
     drive_on_idle(&reloaded);
     assert_eq!(
@@ -500,6 +530,7 @@ fn a_refused_write_counts_nothing() {
     }));
     let butler = seam
         .attach(
+            "butler",
             Butler::with_scenario(conflict()),
             || None,
             Arc::new(|| Some(1)),
@@ -531,6 +562,7 @@ fn a_resume_needs_the_record_to_reach_the_day_before_the_previous_one() {
     let pid_of: PidSource = Arc::new(|| Some(1));
     let first = seam
         .attach(
+            "butler",
             Butler::with_scenario(conflict()),
             || None,
             Arc::clone(&pid_of),
@@ -544,6 +576,7 @@ fn a_resume_needs_the_record_to_reach_the_day_before_the_previous_one() {
         let lines: Vec<(i64, &str, &str)> =
             (from..=from + 2).map(|d| (d, "deep", "pick:1")).collect();
         seam.attach(
+            "butler",
             Butler::with_scenario(conflict()),
             || None,
             Arc::clone(&pid_of),

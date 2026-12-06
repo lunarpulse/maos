@@ -217,6 +217,11 @@ pub const MAOS_ENV_REGISTRY: &[EnvVar] = &[
         stability: EnvStability::UserFacing,
     },
     EnvVar {
+        name: "MAOS_MCP_CALENDAR_ALLOW_PRIVATE",
+        purpose: "true/1 lets the static (non-OAuth) MCP calendar server resolve to private ranges; loopback http literals stay allowed, other plain http, link-local and reserved ranges are always refused (default: refused)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
         name: "MAOS_MCP_SLACK_OAUTH_ISSUER",
         purpose: "OAuth issuer pinned for the MCP Slack server; its presence switches OAuth (client-credentials) on for that server",
         stability: EnvStability::UserFacing,
@@ -234,6 +239,11 @@ pub const MAOS_ENV_REGISTRY: &[EnvVar] = &[
     EnvVar {
         name: "MAOS_MCP_SLACK_OAUTH_ALLOW_PRIVATE",
         purpose: "true/1 lets the MCP Slack server OAuth endpoints resolve to private or loopback addresses (default: refused)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_MCP_SLACK_ALLOW_PRIVATE",
+        purpose: "true/1 lets the static (non-OAuth) MCP Slack server resolve to private ranges; loopback http literals stay allowed, other plain http, link-local and reserved ranges are always refused (default: refused)",
         stability: EnvStability::UserFacing,
     },
     EnvVar {
@@ -257,6 +267,11 @@ pub const MAOS_ENV_REGISTRY: &[EnvVar] = &[
         stability: EnvStability::UserFacing,
     },
     EnvVar {
+        name: "MAOS_MCP_LINEAR_ALLOW_PRIVATE",
+        purpose: "true/1 lets the static (non-OAuth) MCP Linear server resolve to private ranges; loopback http literals stay allowed, other plain http, link-local and reserved ranges are always refused (default: refused)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
         name: "MAOS_MCP_FIGMA_OAUTH_ISSUER",
         purpose: "OAuth issuer pinned for the MCP Figma server; its presence switches OAuth (client-credentials) on for that server",
         stability: EnvStability::UserFacing,
@@ -274,6 +289,11 @@ pub const MAOS_ENV_REGISTRY: &[EnvVar] = &[
     EnvVar {
         name: "MAOS_MCP_FIGMA_OAUTH_ALLOW_PRIVATE",
         purpose: "true/1 lets the MCP Figma server OAuth endpoints resolve to private or loopback addresses (default: refused)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_MCP_FIGMA_ALLOW_PRIVATE",
+        purpose: "true/1 lets the static (non-OAuth) MCP Figma server resolve to private ranges; loopback http literals stay allowed, other plain http, link-local and reserved ranges are always refused (default: refused)",
         stability: EnvStability::UserFacing,
     },
     EnvVar {

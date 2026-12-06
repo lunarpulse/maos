@@ -10,7 +10,26 @@ pub mod sse;
 pub mod stdio;
 pub mod streamable_http;
 
-use maos_domain::ports::mcp::{McpAttribution, McpRequest, McpResponse, McpTransportId};
+use std::sync::Arc;
+
+use maos_domain::ports::io_subsystem::IoSubsystemPort;
+use maos_domain::ports::mcp::{
+    CallScope, McpAttribution, McpError, McpRequest, McpResponse, McpTransportId,
+    NotDispatchedReason,
+};
+
+use crate::PreparedWrite;
+
+/// The per-call I/O of one scoped call (Story 23.9, D-23-9-32): the call's scope, the scoped
+/// port for resource requests and, for an OAuth server, the scoped port for discovery,
+/// metadata and token requests. The ports enforce the scope on the wire; the transport
+/// threads the one immutable scope through every step.
+#[derive(Clone)]
+pub struct ScopedIo {
+    pub scope: CallScope,
+    pub resource: Arc<dyn IoSubsystemPort>,
+    pub oauth: Option<Arc<dyn IoSubsystemPort>>,
+}
 
 /// MCP transport — per-server-URI selectable.
 ///
@@ -21,6 +40,24 @@ pub trait McpTransport: Send + Sync {
 
     /// Transport identifier — `stdio` / `sse` / `streamable_http`.
     fn id(&self) -> McpTransportId;
+
+    /// A transport for ONE call, over this transport's shared state and `view`'s scoped I/O.
+    /// `None` (the default) means this transport has no scoped form: a scoped call on it is
+    /// refused as `NotDispatched(NoScopedTransport)`.
+    fn scoped(&self, _view: &ScopedIo) -> Option<Arc<dyn McpTransport>> {
+        None
+    }
+
+    /// Everything before the intent row of a mutating call; sends no mutating byte. Only a
+    /// scoped transport (one returned by [`McpTransport::scoped`]) can prepare a write.
+    fn prepare_scoped_write(
+        &self,
+        _request: McpRequest,
+    ) -> Result<Box<dyn PreparedWrite>, McpError> {
+        Err(McpError::NotDispatched(
+            NotDispatchedReason::NoScopedTransport,
+        ))
+    }
 }
 
 /// MCP transport-level error.
@@ -61,6 +98,10 @@ pub enum McpTransportError {
     /// validation error would echo it. Never carries the value.
     #[error("MCP bearer refused: a byte outside visible ASCII (value withheld)")]
     InvalidBearer,
+
+    /// A static-bearer server's response carried the bearer: withheld whole. Never carries it.
+    #[error("response withheld: it reflected the configured bearer")]
+    CredentialReflected,
 
     /// Story 23-1 — OAuth did not produce an authorized call. `Display` is the
     /// stable `oauth_*` code and nothing else (no URL, header, body, token or secret).

@@ -326,6 +326,7 @@ impl HotSwapCoordinator {
             | HookOutcome::BudgetWarning80 { .. }
             | HookOutcome::SkippedManifest
             | HookOutcome::SkippedQuarantined
+            | HookOutcome::SkippedStale
             | HookOutcome::DeferredToNextStory
             | HookOutcome::HaltPending => {}
             HookOutcome::BudgetExceeded { .. } | HookOutcome::Panicked { .. } => {
@@ -471,6 +472,7 @@ impl HotSwapCoordinator {
             | HookOutcome::BudgetWarning80 { .. }
             | HookOutcome::SkippedManifest
             | HookOutcome::SkippedQuarantined
+            | HookOutcome::SkippedStale
             | HookOutcome::DeferredToNextStory
             | HookOutcome::HaltPending => {}
             HookOutcome::BudgetExceeded { .. } | HookOutcome::Panicked { .. } => {

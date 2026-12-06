@@ -568,6 +568,25 @@ no persistence across restarts. The denylisted `Arc<dyn AnySpiritObj>` field is 
 Spirit object handle itself, deliberately outside the identity atomics that survive
 hot swaps.
 
+### `FiringScope` — `crates/maos-kernel-core/src/scheduler/control_block.rs`
+
+**Reason:** Story 23.9. The identity of ONE scoped idle firing: the SCB it was admitted
+under, the publication generation and activation epoch observed at admission, one
+real-time deadline, and a single `AtomicBool` cancel flag. It is created per firing,
+bounded by that firing's wall (the dispatcher cancels it at the wall), and dropped with
+the firing; nothing is cached across firings, learned, or persisted. `is_live()` and
+`cancel()` use atomics only so a cancel never waits on a gate holder. Structural-state
+per I9, scoped to one operation.
+
+### `LiveScoped` — `crates/maos-kernel-core/src/scheduler/control_block.rs`
+
+**Reason:** Story 23.9. The read-only triple `{handle, generation, epoch}` returned by
+`HookDispatcher::live_scoped_identity` for the currently published runtime, where
+`handle` is the opaque `Arc<dyn Any + Send + Sync>` the Spirit's scoped-idle capability
+exposes. It is a short-lived value that the Director door and the dispatcher read and
+drop within one operation; it owns no state beyond the clone of the published handle
+and is never stored by the kernel.
+
 ### `VerifiedImageLock` — `crates/maos-kernel-core/src/security/sandbox/t3/image_lock.rs`
 
 **Reason:** a T3 image lock that has already passed trust-anchor, signature, and

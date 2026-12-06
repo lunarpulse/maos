@@ -18,8 +18,8 @@ use std::sync::{Arc, Mutex};
 use butler::__maos_spirit_vtable_Butler;
 use butler::{
     parse_proposal, Butler, ButlerError, ButlerInferenceBinding, ButlerMcpError, ButlerMcpPort,
-    ButlerSeam, CalendarEvent, EventStatus, MorningDigestRenderer, ScenarioInput,
-    DETERMINISTIC_OPTIONS,
+    ButlerSeam, CalendarEvent, EventStatus, FiringHandle, MorningDigestRenderer, PairedRead,
+    ScenarioInput, UnscopedFiring, DETERMINISTIC_OPTIONS,
 };
 use maos_domain::halt::HaltReceipt;
 use maos_domain::invariants::i1::{CapabilityToken, TokenId};
@@ -56,6 +56,12 @@ fn drive_on_idle(spirit: &Butler) {
         report.base.hooks_fired.get("on_idle").copied().unwrap_or(0),
         1
     );
+}
+
+/// Story 23.9 — a Butler with a live MCP port only reads under a scoped
+/// firing: the unscoped `on_idle` makes no network call.
+fn drive_scoped(butler: &Butler) {
+    butler.idle_pass_scoped(&UnscopedFiring::new(1));
 }
 
 /// Answers every call with `text`, or with `error` when set; records requests.
@@ -317,7 +323,7 @@ fn the_post_pass_hook_runs_after_every_pass_refused_or_not() {
     let counter = Arc::clone(&runs);
     let butler = Butler::with_scenario(conflict())
         .with_deferred_inference_port(ScriptedPort::answering("{}"), Arc::new(Mutex::new(None)))
-        .with_post_pass_hook(Arc::new(move || {
+        .with_post_pass_hook(Arc::new(move |_pid| {
             counter.fetch_add(1, Ordering::SeqCst);
         }));
     drive_on_idle(&butler);
@@ -488,7 +494,7 @@ fn a_bound_butler_reasons_over_the_mcp_scenario() {
     struct FakeMcp;
     #[async_trait::async_trait]
     impl ButlerMcpPort for FakeMcp {
-        async fn calendar_events(&self) -> Result<Vec<CalendarEvent>, ButlerMcpError> {
+        fn paired_read(&self, _: &dyn FiringHandle) -> PairedRead {
             let event = |id: &str, start, end| CalendarEvent {
                 id: id.into(),
                 title: id.into(),
@@ -496,15 +502,15 @@ fn a_bound_butler_reasons_over_the_mcp_scenario() {
                 end_min: end,
                 status: EventStatus::Confirmed,
             };
-            Ok(vec![event("mcp-a", 540, 600), event("mcp-b", 570, 630)])
+            PairedRead {
+                calendar: Ok(vec![event("mcp-a", 540, 600), event("mcp-b", 570, 630)]),
+                comms: Ok(Vec::new()),
+            }
         }
-        async fn comms_messages(&self) -> Result<Vec<butler::CommsMessage>, ButlerMcpError> {
-            Ok(Vec::new())
-        }
-        async fn write_linear_note(&self, _: &str, _: &str) -> Result<(), ButlerMcpError> {
-            Ok(())
-        }
-        async fn fetch_figma_summary(&self) -> Result<serde_json::Value, ButlerMcpError> {
+        async fn fetch_figma_summary(
+            &self,
+            _: &dyn FiringHandle,
+        ) -> Result<serde_json::Value, ButlerMcpError> {
             Ok(serde_json::json!({}))
         }
     }
@@ -514,7 +520,7 @@ fn a_bound_butler_reasons_over_the_mcp_scenario() {
         .butler
         .clone()
         .with_mcp_port(Arc::new(FakeMcp) as Arc<dyn ButlerMcpPort>);
-    drive_on_idle(&butler);
+    drive_scoped(&butler);
     assert!(butler.take_pass_error().is_none());
     let prompt = port.requests.lock().unwrap()[0].2.clone();
     assert!(
@@ -563,6 +569,7 @@ fn seam(
         acceptance: None,
         scene_butler: Arc::default(),
         context: None,
+        gates: Arc::default(),
     }
 }
 
@@ -579,6 +586,7 @@ fn the_seam_binds_the_declared_provider_at_the_resolved_pid() {
         Arc::clone(&port),
     )
     .attach(
+        "butler",
         Butler::with_scenario(conflict()),
         || Some(("anthropic".into(), None)),
         Arc::new(|| Some(77)),
@@ -604,6 +612,7 @@ fn the_seam_binds_the_declared_provider_at_the_resolved_pid() {
 fn the_seam_refuses_an_unregistered_declared_provider() {
     let err = seam(&["ollama"], Arc::default(), ScriptedPort::answering(GOOD))
         .attach(
+            "butler",
             Butler::with_scenario(conflict()),
             || Some(("anthropic".into(), None)),
             Arc::new(|| Some(77)),
@@ -625,16 +634,16 @@ struct ScriptedMcp {
 
 #[async_trait::async_trait]
 impl ButlerMcpPort for ScriptedMcp {
-    async fn calendar_events(&self) -> Result<Vec<CalendarEvent>, ButlerMcpError> {
-        (self.calendar)()
+    fn paired_read(&self, _: &dyn FiringHandle) -> PairedRead {
+        PairedRead {
+            calendar: (self.calendar)(),
+            comms: (self.comms)(),
+        }
     }
-    async fn comms_messages(&self) -> Result<Vec<butler::CommsMessage>, ButlerMcpError> {
-        (self.comms)()
-    }
-    async fn write_linear_note(&self, _: &str, _: &str) -> Result<(), ButlerMcpError> {
-        Ok(())
-    }
-    async fn fetch_figma_summary(&self) -> Result<serde_json::Value, ButlerMcpError> {
+    async fn fetch_figma_summary(
+        &self,
+        _: &dyn FiringHandle,
+    ) -> Result<serde_json::Value, ButlerMcpError> {
         Ok(serde_json::json!({}))
     }
 }
@@ -660,7 +669,7 @@ fn bound_over(mcp: ScriptedMcp) -> (Bound, Arc<ScriptedPort>) {
     let port = ScriptedPort::answering(GOOD);
     let mut b = bound_on(Arc::clone(&port), ScenarioInput::default());
     b.butler = b.butler.clone().with_mcp_port(Arc::new(mcp));
-    drive_on_idle(&b.butler);
+    drive_scoped(&b.butler);
     (b, port)
 }
 
@@ -722,6 +731,6 @@ fn an_unbound_butler_does_not_refuse_on_mcp_failure() {
         calendar: || Err(failed("calendar")),
         comms: || Err(failed("slack")),
     }));
-    drive_on_idle(&butler);
+    drive_scoped(&butler);
     assert!(butler.take_pass_error().is_none());
 }

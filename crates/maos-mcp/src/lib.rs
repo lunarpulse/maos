@@ -23,8 +23,8 @@ pub mod oauth;
 pub mod transport;
 
 // Re-export the trait (primary port abstraction) and the concrete impl.
-pub use client::{McpClientImpl, McpServerEntry};
-pub use transport::{McpTransport, McpTransportError};
+pub use client::{McpClientImpl, McpServerEntry, ScopedMcpClient};
+pub use transport::{McpTransport, McpTransportError, ScopedIo};
 
 /// Story 7.2 (closes 5.5d Medium #23) — `McpClient` trait abstraction.
 ///
@@ -40,6 +40,33 @@ pub trait McpClient: Send + Sync {
         server_name: &str,
         tool: &str,
         args: serde_json::Value,
+    ) -> Result<maos_domain::ports::mcp::McpCallResponse, maos_domain::ports::mcp::McpError>;
+
+    /// Story 23.9 (D-23-9-41) — everything before the intent row: negotiation,
+    /// the probe and token acquisition. Sends no mutating byte. The default
+    /// refuses (`NotDispatched(NoScopedTransport)`), so existing implementers
+    /// compile unchanged.
+    fn prepare_write(
+        &self,
+        _server: &str,
+        _tool: &str,
+        _args: serde_json::Value,
+    ) -> Result<Box<dyn PreparedWrite>, maos_domain::ports::mcp::McpError> {
+        Err(maos_domain::ports::mcp::McpError::NotDispatched(
+            maos_domain::ports::mcp::NotDispatchedReason::NoScopedTransport,
+        ))
+    }
+}
+
+/// Story 23.9 (D-23-9-41) — a write prepared by [`McpClient::prepare_write`].
+///
+/// `send` is the only method that sends the request. It takes the permit by
+/// value and validates `permit.scope_id()` against the scope it was prepared
+/// with before any I/O (`NotDispatched(PermitMismatch)`).
+pub trait PreparedWrite: Send {
+    fn send(
+        self: Box<Self>,
+        permit: maos_domain::ports::mcp::WritePermit,
     ) -> Result<maos_domain::ports::mcp::McpCallResponse, maos_domain::ports::mcp::McpError>;
 }
 

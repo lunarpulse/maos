@@ -5,8 +5,10 @@
 //!
 //! Architecture §4.1 + Story 5.1 Task 3.
 
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::any::Any;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use parking_lot::RwLock;
 
@@ -137,6 +139,11 @@ pub trait AnySpiritObj: Send + Sync {
     ) {
         self.on_schedule(ctx, payload);
     }
+    /// Pre-dispatch capability (read from the bound object at admission, before queueing):
+    /// `Some` only for an object built with [`make_spirit_obj_with_scoped_idle`].
+    fn scoped_idle(&self) -> Option<ScopedIdleRef<'_>> {
+        None
+    }
 }
 
 /// Typed host callbacks of a spawned Spirit for kernel `on_idle` / `on_schedule` firings.
@@ -150,6 +157,188 @@ pub struct FiringHooks<T> {
     ),
 }
 
+/// Typed callbacks of an object that opts in to scoped `on_idle` firings
+/// ([`make_spirit_obj_with_scoped_idle`]). Function pointers over `T` (no TLS, no capture).
+pub struct ScopedIdleHooks<T> {
+    /// The `on_idle` body, run with the firing's scope.
+    pub idle: fn(&T, &mut maos_spirit_abi::ctx::Ctx, &Arc<FiringScope>),
+    /// The runtime-owned handle the door downcasts to reach this object (no seam map).
+    pub handle: fn(&T) -> Arc<dyn Any + Send + Sync>,
+}
+
+trait ScopedIdleOps {
+    fn run_idle(&self, kctx: &mut KernelCtx, scope: &Arc<FiringScope>);
+    fn handle(&self) -> Arc<dyn Any + Send + Sync>;
+}
+
+/// Borrow of an opted-in object's scoped-idle capability.
+pub struct ScopedIdleRef<'a>(&'a dyn ScopedIdleOps);
+
+impl ScopedIdleRef<'_> {
+    pub(crate) fn run_idle(&self, kctx: &mut KernelCtx, scope: &Arc<FiringScope>) {
+        self.0.run_idle(kctx, scope);
+    }
+    pub(crate) fn handle(&self) -> Arc<dyn Any + Send + Sync> {
+        self.0.handle()
+    }
+}
+
+/// Observation points of a *leaving* transition (`Running` → other): the test seam of
+/// [`SpiritControlBlock::try_transition_observed`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    /// Another leaving writer holds the claim; this one yields and retries.
+    Spinning,
+    /// The claim is held (epoch odd); the state CAS has not run.
+    AfterClaim,
+    /// The state CAS ran; the claim is not yet released.
+    AfterCas,
+}
+
+/// Observation point of a stable-epoch read (reader-side test seam).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadPhase {
+    AfterFirstEpochRead,
+}
+
+/// Why a scope or identity was refused. A scope is an execution bound, never an authorization.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScopeRefusal {
+    /// The SCB is not `Running`.
+    NotRunning,
+    /// A leaving writer is in flight or the epoch moved during the read.
+    Unstable,
+    /// The generation or epoch differs from the one the caller bound.
+    Stale,
+    /// The live object declares no scoped-idle capability.
+    NotScoped,
+}
+
+/// The identity of one firing: the admitted PID, publication generation and activation epoch,
+/// one real-time wall and a cancel flag. `is_live()` and `cancel()` use atomics only.
+#[maos_attrs::i9_exempt(
+    reason = "one scoped firing's identity, bounded by its wall and dropped with it; no state across firings; structural-state per I9 (Story 23-9)"
+)]
+pub struct FiringScope {
+    scb: Arc<SpiritControlBlock>,
+    generation: u64,
+    epoch: u64,
+    deadline: Instant,
+    cancelled: AtomicBool,
+}
+
+impl std::fmt::Debug for FiringScope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FiringScope")
+            .field("pid", &self.scb.pid)
+            .field("generation", &self.generation)
+            .field("epoch", &self.epoch)
+            .field("cancelled", &self.is_cancelled())
+            .finish_non_exhaustive()
+    }
+}
+
+impl FiringScope {
+    pub(crate) fn new(
+        scb: &Arc<SpiritControlBlock>,
+        generation: u64,
+        epoch: u64,
+        deadline: Instant,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            scb: Arc::clone(scb),
+            generation,
+            epoch,
+            deadline,
+            cancelled: AtomicBool::new(false),
+        })
+    }
+
+    /// The admitted PID.
+    pub fn pid(&self) -> u32 {
+        self.scb.pid
+    }
+    /// The publication generation bound at admission.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+    /// The even activation epoch bound at admission.
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+    /// The real-time wall of this scope.
+    pub fn deadline(&self) -> Instant {
+        self.deadline
+    }
+    /// Non-blocking, lock-free, idempotent.
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+    }
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    /// Same generation, `Running`, the same even epoch at both reads (a pause then resume
+    /// between two polls changes the epoch), then, as the LAST read, not cancelled and the
+    /// wall not passed: that read is the admission instant (D-27 A: a publication admitted
+    /// before a later cancel may finish). Atomics only.
+    pub fn is_live(&self) -> bool {
+        self.is_live_observed(&|_| {})
+    }
+
+    #[doc(hidden)]
+    pub fn is_live_observed(&self, observe: &dyn Fn(ReadPhase)) -> bool {
+        let first = self.scb.activation_epoch();
+        observe(ReadPhase::AfterFirstEpochRead);
+        first == self.epoch
+            && self.scb.runtime_generation() == self.generation
+            && self.scb.state.load(Ordering::SeqCst) == ScbLifecycleState::Running as u8
+            && self.scb.activation_epoch() == self.epoch
+            && !self.is_cancelled()
+            && Instant::now() < self.deadline
+    }
+}
+
+/// What the door holds after `HookDispatcher::live_scoped_identity`: the runtime-owned handle
+/// of the live object and the generation and epoch it was read at.
+#[derive(Clone)]
+#[maos_attrs::i9_exempt(
+    reason = "short-lived read-only admission triple holding one clone of the published handle; never stored by the kernel; structural-state per I9 (Story 23-9)"
+)]
+pub struct LiveScoped {
+    pub handle: Arc<dyn Any + Send + Sync>,
+    pub generation: u64,
+    pub epoch: u64,
+}
+
+impl std::fmt::Debug for LiveScoped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LiveScoped")
+            .field("generation", &self.generation)
+            .field("epoch", &self.epoch)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Releases a leaving writer's claim on every exit, including a panic: success or a drop
+/// without an outcome stores `base + 2` (even, conservative), a lost state CAS stores `base`.
+struct LeaveGuard<'a> {
+    epoch: &'a AtomicU64,
+    base: u64,
+    unchanged: bool,
+}
+
+impl Drop for LeaveGuard<'_> {
+    fn drop(&mut self) {
+        let next = if self.unchanged {
+            self.base
+        } else {
+            self.base + 2
+        };
+        self.epoch.store(next, Ordering::SeqCst);
+    }
+}
+
 /// Wraps a concrete `T: Spirit` with its `SpiritVtable` into an `AnySpiritObj`.
 struct VtableSpiritObj<T: Spirit + Send + Sync + 'static> {
     spirit: T,
@@ -158,6 +347,8 @@ struct VtableSpiritObj<T: Spirit + Send + Sync + 'static> {
     finalizer: Option<fn(&T, HostLifecycleEvent)>,
     /// Optional typed host callbacks for a kernel firing's absolute deadline.
     firing: Option<FiringHooks<T>>,
+    /// Optional pre-dispatch scoped-idle capability; see [`make_spirit_obj_with_scoped_idle`].
+    scoped: Option<ScopedIdleHooks<T>>,
 }
 
 impl<T: Spirit + Send + Sync + 'static> AnySpiritObj for VtableSpiritObj<T> {
@@ -272,6 +463,23 @@ impl<T: Spirit + Send + Sync + 'static> AnySpiritObj for VtableSpiritObj<T> {
             None => self.on_schedule(kctx, payload),
         }
     }
+    fn scoped_idle(&self) -> Option<ScopedIdleRef<'_>> {
+        self.scoped.as_ref().map(|_| ScopedIdleRef(self))
+    }
+}
+
+impl<T: Spirit + Send + Sync + 'static> ScopedIdleOps for VtableSpiritObj<T> {
+    fn run_idle(&self, kctx: &mut KernelCtx, scope: &Arc<FiringScope>) {
+        if let Some(hooks) = &self.scoped {
+            (hooks.idle)(&self.spirit, kctx.ctx, scope);
+        }
+    }
+    fn handle(&self) -> Arc<dyn Any + Send + Sync> {
+        match &self.scoped {
+            Some(hooks) => (hooks.handle)(&self.spirit),
+            None => Arc::new(()),
+        }
+    }
 }
 
 /// Construct an `Arc<dyn AnySpiritObj>` from a concrete Spirit and its vtable.
@@ -282,6 +490,7 @@ pub fn make_spirit_obj<T: Spirit + Send + Sync + 'static>(spirit: T) -> Arc<dyn 
         vtable,
         finalizer: None,
         firing: None,
+        scoped: None,
     })
 }
 
@@ -312,6 +521,25 @@ pub fn make_spirit_obj_with_host_hooks<T: Spirit + Send + Sync + 'static>(
         vtable,
         finalizer: Some(finalizer),
         firing: Some(firing),
+        scoped: None,
+    })
+}
+
+/// An object with the scoped-idle capability and **no** finalizer: `on_idle` firings that go
+/// through `HookDispatcher::fire_on_idle_scoped` bind the object, generation and epoch at
+/// admission and run `hooks.idle` with the firing's scope; the unscoped `on_idle` stays the
+/// plain Spirit hook.
+pub fn make_spirit_obj_with_scoped_idle<T: Spirit + Send + Sync + 'static>(
+    spirit: T,
+    hooks: ScopedIdleHooks<T>,
+) -> Arc<dyn AnySpiritObj> {
+    let vtable = maos_spirit_abi::lifecycle::SpiritVtable::<T>::from_spirit();
+    Arc::new(VtableSpiritObj {
+        spirit,
+        vtable,
+        finalizer: None,
+        firing: None,
+        scoped: Some(hooks),
     })
 }
 
@@ -414,6 +642,10 @@ pub struct SpiritControlBlock {
     /// replacement, so a record of one publication can never act on a later one even
     /// when both install the same `Arc` object.
     runtime_generation: AtomicU64,
+    /// Claimed-transition epoch: odd exactly while a leaving writer holds the claim, even
+    /// otherwise; it only grows (a lost leave restores its pre-claim value). Entering
+    /// `Running` never touches it. Every operation is `SeqCst`.
+    activation_epoch: AtomicU64,
 }
 
 impl std::fmt::Debug for SpiritControlBlock {
@@ -484,6 +716,7 @@ impl SpiritControlBlock {
             boot_nonce,
             sandbox_report: RwLock::new(None),
             runtime_generation: AtomicU64::new(0),
+            activation_epoch: AtomicU64::new(0),
             runtime: Arc::new(RwLock::new(ScbRuntimeSnapshot {
                 manifest,
                 spirit_obj,
@@ -577,12 +810,60 @@ impl SpiritControlBlock {
         }
     }
 
-    /// Attempt a state transition via CAS.
+    /// The activation epoch (odd while a leaving transition is in flight).
+    pub fn activation_epoch(&self) -> u64 {
+        self.activation_epoch.load(Ordering::SeqCst)
+    }
+
+    /// An even epoch observed stable across a state check: refuses an in-flight leave
+    /// (`Unstable`), a non-`Running` state, and any epoch movement between the two reads.
+    pub(crate) fn stable_epoch(&self) -> Result<u64, ScopeRefusal> {
+        self.stable_epoch_observed(&|_| {})
+    }
+
+    #[doc(hidden)]
+    pub fn stable_epoch_observed(&self, observe: &dyn Fn(ReadPhase)) -> Result<u64, ScopeRefusal> {
+        let first = self.activation_epoch();
+        observe(ReadPhase::AfterFirstEpochRead);
+        if first & 1 == 1 {
+            return Err(ScopeRefusal::Unstable);
+        }
+        if self.state.load(Ordering::SeqCst) != ScbLifecycleState::Running as u8 {
+            return Err(ScopeRefusal::NotRunning);
+        }
+        if self.activation_epoch() != first {
+            return Err(ScopeRefusal::Unstable);
+        }
+        Ok(first)
+    }
+
+    /// Attempt a state transition via CAS (see [`Self::try_transition_observed`]).
     pub fn try_transition(
         &self,
         expected: ScbLifecycleState,
         next: ScbLifecycleState,
     ) -> Result<ScbLifecycleState, StateTransitionError> {
+        self.try_transition_observed(expected, next, &|_| {})
+    }
+
+    /// A leave (`expected == Running`) is a *claimed* transition: the writer first CAS-claims
+    /// the epoch odd (a competing leaving writer yields until release), then takes the runtime
+    /// write lock for `Unloaded` and CASes the state; the `LeaveGuard` releases the claim on
+    /// every exit. Entering `Running` and every transition from another state leave the epoch
+    /// alone. No caller holds the runtime lock or a Butler gate across this call.
+    pub fn try_transition_observed(
+        &self,
+        expected: ScbLifecycleState,
+        next: ScbLifecycleState,
+        observe: &dyn Fn(Phase),
+    ) -> Result<ScbLifecycleState, StateTransitionError> {
+        // Declared first so it is dropped (released) last, after the runtime write lock.
+        let mut claim = (expected == ScbLifecycleState::Running)
+            .then(|| self.claim_leave(observe))
+            .transpose()?;
+        if claim.is_some() {
+            observe(Phase::AfterClaim);
+        }
         // Entering `Unloaded` is serialized with runtime publication: a publish holds
         // the runtime write lock while it checks the state and replaces the runtime,
         // so it either lands before this CAS or sees the terminal state.
@@ -590,9 +871,13 @@ impl SpiritControlBlock {
         let old = self.state.compare_exchange(
             expected as u8,
             next as u8,
-            Ordering::AcqRel,
-            Ordering::Acquire,
+            Ordering::SeqCst,
+            Ordering::SeqCst,
         );
+        if let Some(claim) = claim.as_mut() {
+            claim.unchanged = old.is_err();
+            observe(Phase::AfterCas);
+        }
         match old {
             Ok(prev) => {
                 let prev_state = match prev {
@@ -614,6 +899,36 @@ impl SpiritControlBlock {
                     expected,
                     actual: actual_state,
                 })
+            }
+        }
+    }
+
+    /// Claim the epoch for a leave: not `Running` is `RaceLost` with no bump; an odd epoch
+    /// (another leaving writer in flight) yields and retries; otherwise CAS `e → e + 1`.
+    fn claim_leave(&self, observe: &dyn Fn(Phase)) -> Result<LeaveGuard<'_>, StateTransitionError> {
+        loop {
+            let e = self.activation_epoch.load(Ordering::SeqCst);
+            if self.state.load(Ordering::SeqCst) != ScbLifecycleState::Running as u8 {
+                return Err(StateTransitionError::RaceLost {
+                    expected: ScbLifecycleState::Running,
+                    actual: self.current_state(),
+                });
+            }
+            if e & 1 == 1 {
+                observe(Phase::Spinning);
+                std::thread::yield_now();
+                continue;
+            }
+            if self
+                .activation_epoch
+                .compare_exchange(e, e + 1, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+            {
+                return Ok(LeaveGuard {
+                    epoch: &self.activation_epoch,
+                    base: e,
+                    unchanged: false,
+                });
             }
         }
     }

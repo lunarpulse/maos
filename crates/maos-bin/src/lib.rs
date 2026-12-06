@@ -15,6 +15,11 @@ pub mod audit_rotation;
 /// Story 23-2 — the production bounded `ResolveHost` (one worker, bounded queue, deadline,
 /// capped answers) shared by every caller that resolves a name the outbound policy vets.
 pub mod bounded_resolver;
+/// Story 23-9 — Butler MCP execution: the per-server lanes, the per-call scoped clients, the
+/// live Butler MCP port and the Director's write chain (`door_pick`). In the library so
+/// `crates/maos-bin/tests/` drives the production types.
+#[cfg(feature = "network")]
+pub mod butler_lanes;
 /// Story 18-1 — the `--once` Butler pass verdict.
 #[cfg(feature = "network")]
 pub mod butler_root;

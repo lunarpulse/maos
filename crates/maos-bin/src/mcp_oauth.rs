@@ -20,6 +20,7 @@
 #[cfg(not(feature = "online-adapters"))]
 use std::sync::Arc;
 
+use maos_domain::outbound::{OutboundPolicy, ResolveFailed, ResolveHost};
 use maos_domain::ports::McpServer;
 #[cfg(not(feature = "online-adapters"))]
 use maos_domain::ports::{IoSubsystemPort, SecretStore};
@@ -120,6 +121,135 @@ pub fn read_settings(
     }))
 }
 
+/// Story 23-9 (D-23-9-22 A) — the refusal codes of a static server's outbound policy, each
+/// naming the setting that caused it (never a value).
+pub const STATIC_ALLOW_PRIVATE_INVALID: &str = "mcp_static_allow_private_invalid";
+pub const STATIC_URI_REFUSED: &str = "mcp_static_uri_refused";
+
+/// A refused per-server outbound configuration: a stable code, the setting to change and, for
+/// a vetted URI, the outbound class that refused it. Carries no value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PolicyRefusal {
+    pub code: &'static str,
+    pub setting: String,
+    pub outbound: Option<&'static str>,
+}
+
+impl std::fmt::Display for PolicyRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} ({}", self.code, self.setting)?;
+        if let Some(class) = self.outbound {
+            write!(f, ": {class}")?;
+        }
+        f.write_str(")")
+    }
+}
+
+/// `MAOS_MCP_<S>_ALLOW_PRIVATE`: the static-server allowance (distinct from the OAuth
+/// `_OAUTH_ALLOW_PRIVATE`; it does not make the server OAuth).
+#[must_use]
+pub fn static_allow_private_name(server: McpServer) -> String {
+    format!("MAOS_MCP_{}_ALLOW_PRIVATE", server.env_stem())
+}
+
+/// The outbound policies of one Butler server's per-call views: the resource view always, the
+/// OAuth view (discovery, metadata, token) only for an OAuth server.
+#[derive(Debug, Clone, Copy)]
+pub struct ServerPolicy {
+    pub resource: OutboundPolicy,
+    pub oauth: Option<OutboundPolicy>,
+}
+
+/// Boot-time stand-in that vets a URI's scheme and literal host class without any DNS: a name
+/// is vetted per call, by the scoped resolver, against the same policy.
+struct NamesVettedPerCall;
+
+impl ResolveHost for NamesVettedPerCall {
+    fn resolve(&self, _host: &str, _port: u16) -> Result<Vec<std::net::IpAddr>, ResolveFailed> {
+        Ok(vec![std::net::IpAddr::V4(std::net::Ipv4Addr::new(
+            1, 1, 1, 1,
+        ))])
+    }
+}
+
+/// The static-server `MAOS_MCP_<S>_ALLOW_PRIVATE` flag: absent is `false`, `1`/`true` and
+/// `0`/`false` parse, anything else refuses.
+fn static_allow_private(env: &EnvReader<'_>, server: McpServer) -> Result<bool, PolicyRefusal> {
+    let name = static_allow_private_name(server);
+    let invalid = |name: String| PolicyRefusal {
+        code: STATIC_ALLOW_PRIVATE_INVALID,
+        setting: name,
+        outbound: None,
+    };
+    let Some(raw) = (env.read)(&name) else {
+        return Ok(false);
+    };
+    match raw.to_str().map(str::trim) {
+        Some(value) if value.eq_ignore_ascii_case("true") || value == "1" => Ok(true),
+        Some(value) if value.eq_ignore_ascii_case("false") || value == "0" => Ok(false),
+        _ => Err(invalid(name)),
+    }
+}
+
+/// Story 23-9 (D-23-9-22 A) — the outbound policy of `server`'s per-call views.
+///
+/// An OAuth server keeps the per-server OAuth policy for both views. A **static** server is
+/// `OutboundPolicy::strict()` plus loopback `http` literals, plus `MAOS_MCP_<S>_ALLOW_PRIVATE`
+/// for private ranges; non-loopback plain `http`, link-local and reserved ranges are always
+/// refused. A refused configuration is a typed [`PolicyRefusal`] the boot fails on.
+///
+/// # Errors
+/// A [`PolicyRefusal`] naming the setting.
+pub fn server_policy(
+    server: McpServer,
+    uri: &str,
+    env: EnvReader<'_>,
+) -> Result<ServerPolicy, PolicyRefusal> {
+    let oauth_env = EnvReader {
+        read: env.read,
+        secret: env.secret,
+    };
+    let oauth = read_settings(server, oauth_env).map_err(|code| PolicyRefusal {
+        code,
+        setting: env_name(server, "ISSUER"),
+        outbound: None,
+    })?;
+    if let Some(settings) = oauth {
+        #[cfg(feature = "online-adapters")]
+        {
+            let policy = online::policy(&settings, uri);
+            return Ok(ServerPolicy {
+                resource: policy,
+                oauth: Some(policy),
+            });
+        }
+        #[cfg(not(feature = "online-adapters"))]
+        {
+            let _ = settings;
+            return Err(PolicyRefusal {
+                code: UNSUPPORTED_BUILD,
+                setting: env_name(server, "ISSUER"),
+                outbound: None,
+            });
+        }
+    }
+    let mut policy = OutboundPolicy::strict().allow_loopback_http();
+    if static_allow_private(&env, server)? {
+        policy = policy.allow_private();
+    }
+    policy
+        .vet_url(uri, &NamesVettedPerCall)
+        .map_err(|refusal| PolicyRefusal {
+            code: STATIC_URI_REFUSED,
+            setting: format!("MAOS_MCP_{}_URI", server.env_stem()),
+            outbound: Some(refusal.code()),
+        })?;
+    Ok(ServerPolicy {
+        resource: policy,
+        oauth: None,
+    })
+}
+
 /// Without `online-adapters`: OAuth is unsupported, so any OAuth variable refuses the server.
 ///
 /// # Errors
@@ -190,7 +320,7 @@ mod online {
     }
 
     /// The per-server policy, from operator config only (D-23-1-18 A).
-    fn policy(settings: &Settings, uri: &str) -> OutboundPolicy {
+    pub(super) fn policy(settings: &Settings, uri: &str) -> OutboundPolicy {
         let mut policy = OutboundPolicy::strict();
         if settings.allow_private {
             policy = policy.allow_private();

@@ -567,6 +567,7 @@ fn the_root_binding_mints_once_per_pass_on_one_instance() {
         acceptance: None,
         scene_butler: Arc::default(),
         context: None,
+        gates: Arc::default(),
     };
     let tl = Arc::new(TransparencyLogAdapter::open_in_memory(183));
     let host = maos_bin::researcher_root::ResearcherHost::new(

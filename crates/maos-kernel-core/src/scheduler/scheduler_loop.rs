@@ -623,6 +623,7 @@ impl SpiritSchedulerAdapter {
             HookOutcome::Fired { .. }
             | HookOutcome::SkippedManifest
             | HookOutcome::SkippedQuarantined
+            | HookOutcome::SkippedStale
             | HookOutcome::BudgetWarning80 { .. }
             | HookOutcome::DeferredToNextStory
             | HookOutcome::HaltPending => Ok(()),

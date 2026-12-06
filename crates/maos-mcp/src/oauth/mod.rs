@@ -38,6 +38,7 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use maos_domain::outbound::OutboundRefusal;
 use maos_domain::ports::io_subsystem::{IoError, IoSubsystemPort};
+use maos_domain::ports::mcp::CallScope;
 use zeroize::Zeroizing;
 
 pub use challenge::{
@@ -58,6 +59,11 @@ pub const CHALLENGE_HEADER: &str = "WWW-Authenticate";
 pub const DEFAULT_WAIT: Duration = Duration::from_secs(10);
 /// Renewal margin cap: a token is renewed `min(this, expires_in / 10)` before it expires.
 const MAX_RENEW_MARGIN_SECS: u64 = 60;
+/// Slack a write needs on top of its remaining wall: a token whose KNOWN lifetime is shorter
+/// than `scope remaining + TOKEN_MARGIN` is refused for a write (D-23-9-35 A).
+pub const TOKEN_MARGIN: Duration = Duration::from_secs(5);
+/// How often a flight waiter that belongs to a scope re-checks that scope while it waits.
+const SCOPE_POLL: Duration = Duration::from_millis(25);
 
 /// Why OAuth did not produce an authorized call. `Display` is the stable code only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,6 +97,10 @@ pub enum OAuthError {
     ConfigInvalid,
     /// A resource response reflected an access token and cannot be delivered.
     CredentialReflected,
+    /// Story 23.9: the call's scope was cancelled (or its wall passed); nothing was published.
+    ScopeCancelled,
+    /// Story 23.9: the call's one token acquisition is already spent.
+    AcquisitionExhausted,
 }
 
 impl OAuthError {
@@ -112,6 +122,8 @@ impl OAuthError {
             Self::InsufficientScope => "oauth_insufficient_scope",
             Self::ConfigInvalid => "oauth_config_invalid",
             Self::CredentialReflected => "oauth_credential_reflected",
+            Self::ScopeCancelled => "oauth_scope_cancelled",
+            Self::AcquisitionExhausted => "oauth_acquisition_exhausted",
         }
     }
 }
@@ -165,6 +177,8 @@ struct Generation {
     id: u64,
     value: Zeroizing<String>,
     accepted: AtomicBool,
+    /// Expiry instant on the injected clock; `None` = the grant gave no lifetime.
+    expires_at: Option<Duration>,
 }
 
 /// An access token on loan to one request. Not `Debug`; zeroized after its last owner drops.
@@ -209,6 +223,7 @@ impl Lease {
                 id,
                 value: Zeroizing::new(value.into()),
                 accepted: AtomicBool::new(false),
+                expires_at: None,
             }),
         }
     }
@@ -257,19 +272,30 @@ impl Flight {
         self.ready.notify_all();
     }
 
-    fn wait(&self, deadline: Instant) -> Result<u64, OAuthError> {
+    /// Waits for the leader. A caller that belongs to a scope re-checks it every `SCOPE_POLL`
+    /// and gives up with `ScopeCancelled` once the scope is cancelled; its wall is the clamped
+    /// `deadline` (the caller passes the scope's own, never a recomputed one).
+    fn wait(&self, deadline: Instant, scope: Option<&CallScope>) -> Result<u64, OAuthError> {
         let mut outcome = self.outcome.lock().unwrap_or_else(PoisonError::into_inner);
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 return Err(OAuthError::TokenUnavailable);
             }
+            if scope.is_some_and(CallScope::is_cancelled) {
+                return Err(OAuthError::ScopeCancelled);
+            }
             if let Some(result) = *outcome {
                 return result;
             }
+            let slice = if scope.is_some() {
+                left.min(SCOPE_POLL)
+            } else {
+                left
+            };
             outcome = self
                 .ready
-                .wait_timeout(outcome, left)
+                .wait_timeout(outcome, slice)
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
         }
@@ -301,10 +327,18 @@ impl OAuthConfig {
     }
 }
 
-/// One MCP server's OAuth client: configuration, discovery cache and token cell.
+/// One MCP server's OAuth client view: the shared state (configuration, discovery cache,
+/// token cell, flight) plus the I/O this view fetches through. A scoped call gets its own view
+/// over the SAME shared state ([`OAuthClient::with_io`]); the acquisition budget is not in
+/// shared state, it is the call's scope.
 /// Deliberately not `Debug`: it holds the client secret and the token.
 pub struct OAuthClient {
+    shared: Arc<OAuthShared>,
     io: Arc<dyn IoSubsystemPort>,
+}
+
+/// What every view of one server's OAuth client shares. No per-call state.
+struct OAuthShared {
     clock: Arc<dyn Clock>,
     resource: String,
     issuer: String,
@@ -318,6 +352,25 @@ pub struct OAuthClient {
 enum Fetched {
     Document(Vec<u8>),
     NotFound,
+}
+
+/// A fresh grant, with its renewal point and its expiry on the injected clock.
+struct Minted {
+    grant: TokenGrant,
+    renew_at: Option<Duration>,
+    expires_at: Option<Duration>,
+}
+
+/// What an acquisition came to: the lease (if any) and whether THIS call led a fresh
+/// acquisition (and so was charged to its scope).
+pub struct Acquired {
+    pub lease: Option<Lease>,
+    pub led: bool,
+}
+
+/// The scope is cancelled or its wall has passed.
+fn scope_dead(scope: &CallScope) -> bool {
+    scope.is_cancelled() || scope.wall_passed()
 }
 
 impl OAuthClient {
@@ -346,25 +399,45 @@ impl OAuthClient {
             return Err(OAuthError::ConfigInvalid);
         }
         Ok(Self {
+            shared: Arc::new(OAuthShared {
+                clock,
+                resource,
+                issuer: config.issuer,
+                client_id: config.client_id,
+                client_secret: config.client_secret,
+                wait,
+                cell: Mutex::new(Cell::default()),
+            }),
             io,
-            clock,
-            resource,
-            issuer: config.issuer,
-            client_id: config.client_id,
-            client_secret: config.client_secret,
-            wait,
-            cell: Mutex::new(Cell::default()),
         })
+    }
+
+    /// A view over the SAME shared state (discovery cache, token cell, flight) that fetches
+    /// through `io`: the per-call, scoped port of one call. No per-call state is shared.
+    #[must_use]
+    pub fn with_io(&self, io: Arc<dyn IoSubsystemPort>) -> OAuthClient {
+        OAuthClient {
+            shared: Arc::clone(&self.shared),
+            io,
+        }
+    }
+
+    /// This view again (same shared state, same port).
+    pub(crate) fn share(&self) -> OAuthClient {
+        self.with_io(Arc::clone(&self.io))
     }
 
     /// The canonical URI of the server this client serves: the `resource` of its token requests.
     #[must_use]
     pub fn resource(&self) -> &str {
-        &self.resource
+        &self.shared.resource
     }
 
     fn cell(&self) -> MutexGuard<'_, Cell> {
-        self.cell.lock().unwrap_or_else(PoisonError::into_inner)
+        self.shared
+            .cell
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The token to send with the next request. `None` before the first 401 (the server is
@@ -374,7 +447,7 @@ impl OAuthClient {
     /// # Errors
     /// The [`OAuthError`] of a failed fetch.
     pub fn current(&self) -> Result<Option<Lease>, OAuthError> {
-        self.acquire(None, None, false)
+        self.acquire(None, None, None, false).map(|a| a.lease)
     }
 
     /// A 401: invalidate only the rejected generation and fetch a token to retry with.
@@ -387,8 +460,52 @@ impl OAuthClient {
         used: Option<&Lease>,
         challenge: Option<&BearerChallenge>,
     ) -> Result<Lease, OAuthError> {
-        self.acquire(challenge, used, true)?
+        self.acquire(None, challenge, used, true)?
+            .lease
             .ok_or(OAuthError::TokenUnavailable)
+    }
+
+    /// [`OAuthClient::current`] for one call: the flight wait is clamped to the scope's wall,
+    /// a scope that starts leading a fresh acquisition is charged for it, and a cancelled
+    /// scope publishes nothing.
+    ///
+    /// # Errors
+    /// The [`OAuthError`] of a failed fetch; `ScopeCancelled`; `AcquisitionExhausted`.
+    pub fn current_scoped(&self, scope: &CallScope) -> Result<Acquired, OAuthError> {
+        self.acquire_scoped(scope, None, None, false)
+    }
+
+    /// [`OAuthClient::after_unauthorized`] for one call (see [`OAuthClient::current_scoped`]).
+    ///
+    /// # Errors
+    /// As [`OAuthClient::current_scoped`].
+    pub fn after_unauthorized_scoped(
+        &self,
+        scope: &CallScope,
+        used: Option<&Lease>,
+        challenge: Option<&BearerChallenge>,
+    ) -> Result<Acquired, OAuthError> {
+        let acquired = self.acquire_scoped(scope, challenge, used, true)?;
+        if acquired.lease.is_none() {
+            return Err(OAuthError::TokenUnavailable);
+        }
+        Ok(acquired)
+    }
+
+    /// One acquisition for one call. The scope's budget (exactly one) is charged only when
+    /// this call starts leading a fresh acquisition: a joiner of an in-flight flight is not
+    /// charged, and a waiter whose leader was cancelled may lead ONE, charged to itself.
+    ///
+    /// # Errors
+    /// As [`OAuthClient::current_scoped`].
+    pub fn acquire_scoped(
+        &self,
+        scope: &CallScope,
+        challenge: Option<&BearerChallenge>,
+        used: Option<&Lease>,
+        unauthorized: bool,
+    ) -> Result<Acquired, OAuthError> {
+        self.acquire(Some(scope), challenge, used, unauthorized)
     }
 
     /// The invocation's retry budget is exhausted. Invalidate this generation only; its
@@ -397,88 +514,156 @@ impl OAuthClient {
         self.cell().invalidate(used, used.is_some_and(Lease::fresh));
     }
 
+    /// Drops this generation (not the discovery): a cached token that is too short-lived for
+    /// a write is replaced by a fresh acquisition.
+    pub(crate) fn discard(&self, used: &Lease) {
+        self.cell().invalidate(Some(used), false);
+    }
+
+    /// Whether `lease` has a KNOWN lifetime shorter than `needed`. An absent lifetime is
+    /// accepted with no guarantee (D-23-9-35 A).
+    pub(crate) fn is_short(&self, lease: &Lease, needed: Duration) -> bool {
+        lease
+            .generation
+            .expires_at
+            .is_some_and(|at| at.saturating_sub(self.shared.clock.now()) < needed)
+    }
+
     /// A usable cached token, the outcome of the joined flight, or a new acquisition.
     fn acquire(
         &self,
+        scope: Option<&CallScope>,
         challenge: Option<&BearerChallenge>,
         used: Option<&Lease>,
         unauthorized: bool,
-    ) -> Result<Option<Lease>, OAuthError> {
+    ) -> Result<Acquired, OAuthError> {
         let start = Instant::now();
-        let mut cell = self.cell();
-        cell.invalidate(used, used.is_some_and(Lease::fresh));
-        let now = self.clock.now();
-        if let Some(token) = cell.token.as_ref().filter(|token| token.usable(now)) {
-            return Ok(Some(token.lease()));
-        }
-        if let Some(flight) = cell.flight.clone() {
-            drop(cell);
-            let deadline = start
-                .checked_add(self.wait)
-                .ok_or(OAuthError::TokenUnavailable)?;
-            let id = flight.wait(deadline)?;
-            let cell = self.cell();
-            if Instant::now() >= deadline {
-                return Err(OAuthError::TokenUnavailable);
+        loop {
+            let mut cell = self.cell();
+            cell.invalidate(used, used.is_some_and(Lease::fresh));
+            let now = self.shared.clock.now();
+            if let Some(token) = cell.token.as_ref().filter(|token| token.usable(now)) {
+                return Ok(Acquired {
+                    lease: Some(token.lease()),
+                    led: false,
+                });
             }
-            return cell
-                .token
-                .as_ref()
-                .filter(|token| token.generation.id == id && token.usable(self.clock.now()))
-                .map(|token| Some(token.lease()))
-                .ok_or(OAuthError::TokenUnavailable);
-        }
-        if !unauthorized && cell.discovery.is_none() {
-            return Ok(None);
-        }
-        let flight = Arc::new(Flight::default());
-        cell.flight = Some(Arc::clone(&flight));
-        // This flight owns the discovery generation being renewed. A delayed 401
-        // for the previous token can no longer evict state owned by this flight.
-        cell.token = None;
-        let cached = cell.discovery.take();
-        drop(cell);
-        let mut guard = FlightGuard {
-            client: self,
-            flight: &flight,
-            armed: true,
-        };
-        let outcome = self.fetch(cached, challenge);
-        let mut cell = self.cell();
-        let result = match outcome {
-            Ok((discovery, grant, renew_at)) => {
-                cell.discovery = Some(discovery);
-                if renew_at.is_some_and(|deadline| deadline <= self.clock.now()) {
-                    Err(OAuthError::ResponseMalformed)
-                } else {
-                    cell.next_token_id += 1;
-                    let token = Token {
-                        generation: Arc::new(Generation {
-                            id: cell.next_token_id,
-                            value: grant.access_token,
-                            accepted: AtomicBool::new(false),
-                        }),
-                        renew_at,
-                    };
-                    let lease = token.lease();
-                    cell.token = Some(token);
-                    Ok(lease)
+            if let Some(flight) = cell.flight.clone() {
+                drop(cell);
+                let mut deadline = start
+                    .checked_add(self.shared.wait)
+                    .ok_or(OAuthError::TokenUnavailable)?;
+                if let Some(scope) = scope {
+                    deadline = deadline.min(scope.deadline());
                 }
+                let id = match flight.wait(deadline, scope) {
+                    // The leader was cancelled and published nothing: this caller may lead
+                    // one acquisition itself, charged to its own scope.
+                    Err(OAuthError::ScopeCancelled)
+                        if scope.is_none_or(|scope| !scope_dead(scope)) =>
+                    {
+                        continue;
+                    }
+                    other => other?,
+                };
+                let cell = self.cell();
+                if Instant::now() >= deadline {
+                    return Err(OAuthError::TokenUnavailable);
+                }
+                return cell
+                    .token
+                    .as_ref()
+                    .filter(|token| {
+                        token.generation.id == id && token.usable(self.shared.clock.now())
+                    })
+                    .map(|token| Acquired {
+                        lease: Some(token.lease()),
+                        led: false,
+                    })
+                    .ok_or(OAuthError::TokenUnavailable);
             }
-            Err((discovery, error)) => {
-                cell.discovery = discovery;
-                Err(error)
+            if !unauthorized && cell.discovery.is_none() {
+                return Ok(Acquired {
+                    lease: None,
+                    led: false,
+                });
             }
-        };
-        flight.finish(
-            result
-                .as_ref()
-                .map(|lease| lease.generation.id)
-                .map_err(|error| *error),
-        );
-        cell.flight = None;
-        guard.armed = false;
-        result.map(Some)
+            if let Some(scope) = scope {
+                if scope_dead(scope) {
+                    return Err(OAuthError::ScopeCancelled);
+                }
+                // One acquisition per call: charged only when this call starts leading.
+                scope
+                    .try_charge_acquisition()
+                    .map_err(|_| OAuthError::AcquisitionExhausted)?;
+            }
+            let flight = Arc::new(Flight::default());
+            cell.flight = Some(Arc::clone(&flight));
+            // This flight owns the discovery generation being renewed. A delayed 401
+            // for the previous token can no longer evict state owned by this flight.
+            cell.token = None;
+            let cached = cell.discovery.take();
+            drop(cell);
+            let mut guard = FlightGuard {
+                client: self,
+                flight: &flight,
+                armed: true,
+            };
+            let outcome = if scope.is_some_and(scope_dead) {
+                Err((cached, OAuthError::ScopeCancelled))
+            } else {
+                self.fetch(cached, challenge)
+            };
+            let mut cell = self.cell();
+            let result = match outcome {
+                Ok((discovery, minted)) => {
+                    cell.discovery = Some(discovery);
+                    if scope.is_some_and(scope_dead) {
+                        // A cancelled leader publishes no token.
+                        Err(OAuthError::ScopeCancelled)
+                    } else if minted
+                        .renew_at
+                        .is_some_and(|deadline| deadline <= self.shared.clock.now())
+                    {
+                        Err(OAuthError::ResponseMalformed)
+                    } else {
+                        cell.next_token_id += 1;
+                        let token = Token {
+                            generation: Arc::new(Generation {
+                                id: cell.next_token_id,
+                                value: minted.grant.access_token,
+                                accepted: AtomicBool::new(false),
+                                expires_at: minted.expires_at,
+                            }),
+                            renew_at: minted.renew_at,
+                        };
+                        let lease = token.lease();
+                        cell.token = Some(token);
+                        Ok(lease)
+                    }
+                }
+                Err((discovery, error)) => {
+                    cell.discovery = discovery;
+                    Err(if scope.is_some_and(scope_dead) {
+                        OAuthError::ScopeCancelled
+                    } else {
+                        error
+                    })
+                }
+            };
+            flight.finish(
+                result
+                    .as_ref()
+                    .map(|lease| lease.generation.id)
+                    .map_err(|error| *error),
+            );
+            cell.flight = None;
+            guard.armed = false;
+            return result.map(|lease| Acquired {
+                lease: Some(lease),
+                led: true,
+            });
+        }
     }
 
     /// Discovery (when nothing is cached), then the token request. Runs without any lock.
@@ -487,13 +672,13 @@ impl OAuthClient {
         &self,
         cached: Option<Discovery>,
         challenge: Option<&BearerChallenge>,
-    ) -> Result<(Discovery, TokenGrant, Option<Duration>), (Option<Discovery>, OAuthError)> {
+    ) -> Result<(Discovery, Minted), (Option<Discovery>, OAuthError)> {
         let discovery = match cached {
             Some(discovery) => discovery,
             None => self.discover(challenge).map_err(|error| (None, error))?,
         };
         match self.request_token(&discovery) {
-            Ok((grant, renew_at)) => Ok((discovery, grant, renew_at)),
+            Ok(minted) => Ok((discovery, minted)),
             Err(error) => Err((Some(discovery), error)),
         }
     }
@@ -507,22 +692,22 @@ impl OAuthClient {
                     checked_url(url)?;
                     (vec![url.to_owned()], true)
                 }
-                None => (prm_urls(&self.resource)?, false),
+                None => (prm_urls(&self.shared.resource)?, false),
             };
         let prm = ProtectedResourceMetadata::parse(
             &self.first_document(&prm_candidates, from_challenge)?,
         )?;
-        let advertised = prm.validate(&self.resource, &self.issuer)?;
+        let advertised = prm.validate(&self.shared.resource, &self.shared.issuer)?;
         let scope = match challenge.and_then(|challenge| challenge.scope.as_deref()) {
             Some(scope) => Some(metadata::checked_scope(scope)?.to_owned()),
             None => advertised
                 .map(|scopes| metadata::checked_scope(&scopes).map(str::to_owned))
                 .transpose()?,
         };
-        let candidates = as_metadata_urls(&self.issuer)?;
+        let candidates = as_metadata_urls(&self.shared.issuer)?;
         let meta = AuthorizationServerMetadata::parse(&self.first_document(&candidates, false)?)?;
         Ok(Discovery {
-            token_endpoint: meta.validate(&self.issuer)?,
+            token_endpoint: meta.validate(&self.shared.issuer)?,
             scope,
         })
     }
@@ -553,22 +738,19 @@ impl OAuthClient {
     }
 
     /// The client-credentials request (`client_secret_basic`, RFC 6749 §2.3.1, §4.4).
-    fn request_token(
-        &self,
-        discovery: &Discovery,
-    ) -> Result<(TokenGrant, Option<Duration>), OAuthError> {
+    fn request_token(&self, discovery: &Discovery) -> Result<Minted, OAuthError> {
         let mut form = url::form_urlencoded::Serializer::new(String::new());
         form.append_pair("grant_type", "client_credentials")
-            .append_pair("resource", &self.resource);
+            .append_pair("resource", &self.shared.resource);
         if let Some(scope) = &discovery.scope {
             form.append_pair("scope", scope);
         }
         let body = form.finish();
         let form_encoded_credentials = || {
-            url::form_urlencoded::byte_serialize(self.client_id.as_bytes())
+            url::form_urlencoded::byte_serialize(self.shared.client_id.as_bytes())
                 .chain(std::iter::once(":"))
                 .chain(url::form_urlencoded::byte_serialize(
-                    self.client_secret.as_bytes(),
+                    self.shared.client_secret.as_bytes(),
                 ))
         };
         let mut credentials = Zeroizing::new(String::with_capacity(
@@ -594,13 +776,21 @@ impl OAuthClient {
                 "",
             )
             .map_err(|error| coarse(&error))?;
-        let received = self.clock.now();
+        let received = self.shared.clock.now();
         let body = Zeroizing::new(exchange.body);
         match exchange.status {
             200..=299 => {
                 let grant = TokenGrant::parse(&body)?;
                 let renew_at = renewal_deadline(received, grant.expires_in)?;
-                Ok((grant, renew_at))
+                // `renewal_deadline` proved `received + lifetime` does not overflow.
+                let expires_at = grant
+                    .expires_in
+                    .and_then(|seconds| received.checked_add(Duration::from_secs(seconds)));
+                Ok(Minted {
+                    grant,
+                    renew_at,
+                    expires_at,
+                })
             }
             300..=399 => Err(OAuthError::RedirectRefused),
             500..=599 => Err(OAuthError::TokenUnavailable),
@@ -751,10 +941,10 @@ mod tests {
         cell.flight = Some(Arc::clone(&second));
         second.finish(Ok(2));
         let deadline = Instant::now() + Duration::from_secs(30);
-        assert_eq!(joined.wait(deadline), Err(OAuthError::TokenRefused));
-        assert_eq!(cell.flight.unwrap().wait(deadline), Ok(2));
+        assert_eq!(joined.wait(deadline, None), Err(OAuthError::TokenRefused));
+        assert_eq!(cell.flight.unwrap().wait(deadline, None), Ok(2));
         assert_eq!(
-            second.wait(Instant::now()),
+            second.wait(Instant::now(), None),
             Err(OAuthError::TokenUnavailable)
         );
     }
@@ -764,6 +954,7 @@ mod tests {
             id,
             value: Zeroizing::new(value.into()),
             accepted: AtomicBool::new(false),
+            expires_at: None,
         })
     }
 
@@ -837,5 +1028,293 @@ mod tests {
             Some(404)
         );
         assert_eq!(status_of(&IoError::Transport("status x".into())), None);
+    }
+
+    // ---- Story 23.9: scoped acquisition, the deterministic leader and waiter cases ----
+
+    use maos_domain::ports::io_subsystem::HttpExchange;
+    use maos_domain::ports::mcp::{CallId, SocketCloser};
+    use std::sync::atomic::AtomicUsize;
+
+    #[derive(Default)]
+    struct GateState {
+        arrived: usize,
+        released: bool,
+        closed: bool,
+    }
+
+    #[derive(Default)]
+    struct Gate {
+        state: Mutex<GateState>,
+        changed: Condvar,
+    }
+
+    impl Gate {
+        fn wait_arrived(&self) {
+            let limit = Instant::now() + Duration::from_secs(10);
+            let mut state = self.state.lock().unwrap();
+            while state.arrived == 0 {
+                let left = limit.saturating_duration_since(Instant::now());
+                assert!(!left.is_zero(), "no exchange was held");
+                state = self.changed.wait_timeout(state, left).unwrap().0;
+            }
+        }
+
+        fn release(&self) {
+            self.state.lock().unwrap().released = true;
+            self.changed.notify_all();
+        }
+    }
+
+    struct GateCloser(Arc<Gate>);
+
+    impl SocketCloser for GateCloser {
+        fn close(&mut self) {
+            self.0.state.lock().unwrap().closed = true;
+            self.0.changed.notify_all();
+        }
+    }
+
+    /// A scripted port for the token flow: documents on GET; the token POST parks (when `gate`
+    /// is set) until released, or fails when the scope closes its registered socket.
+    struct Scripted {
+        scope: CallScope,
+        gate: Option<Arc<Gate>>,
+        posts: AtomicUsize,
+    }
+
+    impl Scripted {
+        fn new(scope: &CallScope, gate: Option<&Arc<Gate>>) -> Arc<Scripted> {
+            Arc::new(Scripted {
+                scope: scope.clone(),
+                gate: gate.map(Arc::clone),
+                posts: AtomicUsize::new(0),
+            })
+        }
+
+        fn posts(&self) -> usize {
+            self.posts.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    impl IoSubsystemPort for Scripted {
+        fn http_get(&self, url: &str) -> Result<Vec<u8>, IoError> {
+            if url.contains("protected-resource") {
+                Ok(
+                    br#"{"resource":"https://mcp.test/mcp","authorization_servers":["https://as.test"]}"#
+                        .to_vec(),
+                )
+            } else {
+                Ok(br#"{"issuer":"https://as.test","token_endpoint":"https://as.test/token","token_endpoint_auth_methods_supported":["client_secret_basic"]}"#.to_vec())
+            }
+        }
+
+        fn http_post(&self, _: &str, _: &[u8], _: &[(&str, &str)]) -> Result<Vec<u8>, IoError> {
+            Err(IoError::Transport("unused".into()))
+        }
+
+        fn http_post_exchange(
+            &self,
+            _: &str,
+            _: &[u8],
+            _: &[(&str, &str)],
+            _: &str,
+        ) -> Result<HttpExchange, IoError> {
+            self.posts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if let Some(gate) = &self.gate {
+                let _registration = self
+                    .scope
+                    .register_socket(Box::new(GateCloser(Arc::clone(gate))))
+                    .map_err(|_| IoError::Transport("cancelled".into()))?;
+                let mut state = gate.state.lock().unwrap();
+                state.arrived += 1;
+                gate.changed.notify_all();
+                let limit = Instant::now() + Duration::from_secs(10);
+                while !state.released {
+                    if state.closed {
+                        return Err(IoError::Transport("closed".into()));
+                    }
+                    let left = limit.saturating_duration_since(Instant::now());
+                    assert!(!left.is_zero(), "a held exchange was never released");
+                    state = gate.changed.wait_timeout(state, left).unwrap().0;
+                }
+            }
+            Ok(HttpExchange {
+                status: 200,
+                body: br#"{"access_token":"tok","token_type":"Bearer","expires_in":3600}"#.to_vec(),
+                header: None,
+            })
+        }
+    }
+
+    struct Idle;
+
+    impl IoSubsystemPort for Idle {
+        fn http_get(&self, _: &str) -> Result<Vec<u8>, IoError> {
+            Err(IoError::Transport("the unscoped port was used".into()))
+        }
+
+        fn http_post(&self, _: &str, _: &[u8], _: &[(&str, &str)]) -> Result<Vec<u8>, IoError> {
+            Err(IoError::Transport("the unscoped port was used".into()))
+        }
+    }
+
+    fn shared_client() -> OAuthClient {
+        OAuthClient::new(
+            OAuthConfig::new(
+                "https://mcp.test/mcp".into(),
+                "https://as.test".into(),
+                "client-id".into(),
+                "client-secret".into(),
+            ),
+            Arc::new(Idle),
+            Arc::new(MonotonicClock::new()),
+            Duration::from_secs(10),
+        )
+        .unwrap()
+    }
+
+    fn test_scope(seconds: u64) -> CallScope {
+        CallScope::new(
+            Instant::now() + Duration::from_secs(seconds),
+            false,
+            CallId::generate(),
+        )
+    }
+
+    /// Spins (bounded, no sleep) until a second holder of the leader's flight exists: the
+    /// waiter clones the flight before it waits.
+    fn wait_for_a_waiter(flight: &Arc<Flight>, baseline: usize) {
+        let limit = Instant::now() + Duration::from_secs(10);
+        while Arc::strong_count(flight) == baseline {
+            assert!(Instant::now() < limit, "the waiter never joined the flight");
+            std::thread::yield_now();
+        }
+    }
+
+    // Catches: a cancelled leader publishing a token, a waiter that cannot lead after it, or an
+    // acquisition charged twice to one scope.
+    #[test]
+    fn a_waiter_leads_one_acquisition_after_its_leader_is_cancelled() {
+        let client = shared_client();
+        let (scope_a, scope_b) = (test_scope(30), test_scope(30));
+        let gate = Arc::new(Gate::default());
+        let port_a = Scripted::new(&scope_a, Some(&gate));
+        let port_b = Scripted::new(&scope_b, None);
+        let view_a = client.with_io(port_a.clone());
+        let leader = {
+            let scope = scope_a.clone();
+            std::thread::spawn(move || view_a.after_unauthorized_scoped(&scope, None, None))
+        };
+        gate.wait_arrived();
+        let flight = client
+            .cell()
+            .flight
+            .clone()
+            .expect("the leader registered its flight");
+        let baseline = Arc::strong_count(&flight);
+        let view_b = client.with_io(port_b.clone());
+        let waiter = {
+            let scope = scope_b.clone();
+            std::thread::spawn(move || view_b.after_unauthorized_scoped(&scope, None, None))
+        };
+        wait_for_a_waiter(&flight, baseline);
+        scope_a.cancel();
+        assert_eq!(
+            leader.join().unwrap().err(),
+            Some(OAuthError::ScopeCancelled)
+        );
+        let acquired = waiter
+            .join()
+            .unwrap()
+            .expect("the waiter leads one acquisition");
+        assert!(acquired.led && acquired.lease.is_some());
+        assert_eq!(port_a.posts(), 1, "the cancelled leader tried once");
+        assert_eq!(port_b.posts(), 1, "the waiter led one, charged to itself");
+        assert!(scope_a.try_charge_acquisition().is_err());
+        assert!(scope_b.try_charge_acquisition().is_err());
+        assert!(client.cell().flight.is_none());
+    }
+
+    // Catches: a joiner of an in-flight flight being charged for an acquisition it did not lead.
+    #[test]
+    fn a_joiner_of_a_flight_is_not_charged() {
+        let client = shared_client();
+        let (scope_a, scope_b) = (test_scope(30), test_scope(30));
+        let gate = Arc::new(Gate::default());
+        let port_a = Scripted::new(&scope_a, Some(&gate));
+        let port_b = Scripted::new(&scope_b, None);
+        let view_a = client.with_io(port_a.clone());
+        let leader = {
+            let scope = scope_a.clone();
+            std::thread::spawn(move || view_a.after_unauthorized_scoped(&scope, None, None))
+        };
+        gate.wait_arrived();
+        let flight = client.cell().flight.clone().expect("flight");
+        let baseline = Arc::strong_count(&flight);
+        let view_b = client.with_io(port_b.clone());
+        let joiner = {
+            let scope = scope_b.clone();
+            std::thread::spawn(move || view_b.after_unauthorized_scoped(&scope, None, None))
+        };
+        wait_for_a_waiter(&flight, baseline);
+        gate.release();
+        let led = leader.join().unwrap().expect("the leader's token");
+        let joined = joiner.join().unwrap().expect("the joiner's token");
+        assert!(led.led && !joined.led);
+        assert_eq!(port_b.posts(), 0, "the joiner fetched nothing");
+        assert!(
+            scope_b.try_charge_acquisition().is_ok(),
+            "the joiner was not charged"
+        );
+        assert!(scope_a.try_charge_acquisition().is_err());
+    }
+
+    // (plant a) Catches: a flight wait that is not clamped to the scope's wall (it would wait
+    // for the leader instead of returning at the scope's own deadline).
+    #[test]
+    fn a_flight_waiter_past_its_wall_does_not_wait_for_the_leader() {
+        let client = shared_client();
+        let scope_a = test_scope(30);
+        let gate = Arc::new(Gate::default());
+        let view_a = client.with_io(Scripted::new(&scope_a, Some(&gate)));
+        let leader = {
+            let scope = scope_a.clone();
+            std::thread::spawn(move || view_a.after_unauthorized_scoped(&scope, None, None))
+        };
+        gate.wait_arrived();
+        let expired = CallScope::new(Instant::now(), false, CallId::generate());
+        let view_w = client.with_io(Scripted::new(&expired, None));
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let waiter = std::thread::spawn(move || {
+            let _ = sender.send(view_w.acquire_scoped(&expired, None, None, true).err());
+        });
+        let outcome = receiver.recv_timeout(Duration::from_secs(5));
+        // Release the leader whatever happened, so no thread outlives the test.
+        gate.release();
+        assert_eq!(
+            outcome.expect("the waiter returned while the leader was held"),
+            Some(OAuthError::TokenUnavailable)
+        );
+        waiter.join().unwrap();
+        leader.join().unwrap().expect("the leader finishes");
+    }
+
+    // (plant i) Catches: the acquisition budget not being charged: a second acquisition
+    // (a second token request) in one scope.
+    #[test]
+    fn a_second_acquisition_in_one_scope_is_refused_without_any_io() {
+        let client = shared_client();
+        let scope = test_scope(30);
+        let port = Scripted::new(&scope, None);
+        let view = client.with_io(port.clone());
+        let first = view
+            .after_unauthorized_scoped(&scope, None, None)
+            .expect("the one acquisition");
+        assert!(first.led);
+        assert_eq!(port.posts(), 1);
+        let second = view.after_unauthorized_scoped(&scope, first.lease.as_ref(), None);
+        assert_eq!(second.err(), Some(OAuthError::AcquisitionExhausted));
+        assert_eq!(port.posts(), 1, "no second token request");
     }
 }

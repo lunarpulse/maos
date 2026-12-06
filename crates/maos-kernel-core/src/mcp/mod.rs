@@ -10,11 +10,61 @@
 use std::sync::Arc;
 
 use maos_domain::invariants::i1::{CapabilityToken, Scope, TokenId};
-use maos_domain::ports::mcp::{McpCallResponse, McpClientPort, McpError, McpRequest};
+use maos_domain::ports::mcp::{
+    ArmRefused, AuditState, CallScope, ClaimToken, Lost, McpCallResponse, McpClientPort, McpError,
+    McpRequest, NotDispatchedReason, Outcome as Terminal, UnknownDetail,
+};
 
 use crate::capability::CapabilityRegistryAdapter;
 use crate::iac::{FrameKind, TransparencyLogAdapter};
 use crate::telemetry::iac_rt::{IacRtMetrics, Outcome, Service};
+
+/// Whether an adapter serves reads (`call`) or mutating writes (`call_write`).
+/// A read adapter cannot be used for the write path and the reverse (D-23-9-31).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OperationClass {
+    Read,
+    Write,
+}
+
+/// Everything one write needs, built by the caller before `call_write` (P0). The
+/// audit rows carry `scope.call_id()` as their correlation id.
+#[derive(Clone)]
+pub struct WriteContext {
+    pub token: CapabilityToken,
+    pub server: String,
+    pub tool: String,
+    pub args: serde_json::Value,
+}
+
+/// The caller's extractor found no usable content in an answered response.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExtractError;
+
+/// A write audit row that could not be recorded. Each has a fixed, payload-free
+/// stderr line and quarantines the write lane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteFault {
+    /// The row of a sent or unknown outcome failed to append.
+    OutcomeUnrecorded,
+    /// The `#not_dispatched` closing row after a committed intent failed to append.
+    ClosingUnrecorded,
+    /// An intent append never resolved.
+    IntentUnresolved,
+}
+
+impl WriteFault {
+    pub const fn stderr_line(self) -> &'static str {
+        match self {
+            Self::OutcomeUnrecorded => "write-outcome-unrecorded",
+            Self::ClosingUnrecorded => "write-closing-unrecorded",
+            Self::IntentUnresolved => "write-intent-unresolved",
+        }
+    }
+}
+
+/// Receives each [`WriteFault`] so the owner can quarantine the lane.
+pub type FaultSink = Arc<dyn Fn(WriteFault) + Send + Sync>;
 
 /// Kernel-side adapter for the MCP client port.
 #[maos_attrs::i9_exempt(
@@ -25,20 +75,55 @@ pub struct McpClientAdapter {
     capability: Arc<CapabilityRegistryAdapter>,
     transparency_log: Arc<TransparencyLogAdapter>,
     telemetry: Arc<IacRtMetrics>,
+    class: OperationClass,
+    fault_sink: Option<FaultSink>,
 }
 
 impl McpClientAdapter {
+    /// A read adapter.
     pub fn new(
         client: Arc<dyn maos_mcp::McpClient + Send + Sync>,
         capability: Arc<CapabilityRegistryAdapter>,
         transparency_log: Arc<TransparencyLogAdapter>,
         telemetry: Arc<IacRtMetrics>,
     ) -> Self {
+        Self::with_class(
+            client,
+            capability,
+            transparency_log,
+            telemetry,
+            OperationClass::Read,
+        )
+    }
+
+    pub fn with_class(
+        client: Arc<dyn maos_mcp::McpClient + Send + Sync>,
+        capability: Arc<CapabilityRegistryAdapter>,
+        transparency_log: Arc<TransparencyLogAdapter>,
+        telemetry: Arc<IacRtMetrics>,
+        class: OperationClass,
+    ) -> Self {
         Self {
             client,
             capability,
             transparency_log,
             telemetry,
+            class,
+            fault_sink: None,
+        }
+    }
+
+    /// Registers the owner of the write lane, told of every [`WriteFault`].
+    pub fn with_fault_sink(mut self, sink: FaultSink) -> Self {
+        self.fault_sink = Some(sink);
+        self
+    }
+
+    /// Emits the fault's payload-free stderr line and tells the lane owner.
+    pub fn signal_fault(&self, fault: WriteFault) {
+        eprintln!("{}", fault.stderr_line());
+        if let Some(sink) = &self.fault_sink {
+            sink(fault);
         }
     }
 
@@ -83,6 +168,269 @@ impl McpClientAdapter {
             }),
         }
     }
+
+    /// One row of a write, correlated by the scope's canonical `call_id`.
+    fn append_row(
+        &self,
+        scope: &CallScope,
+        ctx: &WriteContext,
+        suffix: &str,
+        payload: &[u8],
+    ) -> bool {
+        let mut token_bytes = [0u8; 32];
+        token_bytes[..16].copy_from_slice(&ctx.token.token_id.0);
+        let intent = format!("mcp:{}/{}{suffix}", ctx.server, ctx.tool);
+        self.transparency_log
+            .try_append_mcp_write_row(
+                ctx.token.spirit_pid,
+                Some(&token_bytes),
+                scope.call_id().as_str(),
+                &intent,
+                payload,
+                maos_domain::invariants::i3::FrameOrigin::SpiritAuto,
+            )
+            .is_ok()
+    }
+
+    /// `begin_append`, the row, `finalize`. A failed row signals its fault and the
+    /// state records `IntentOnly`; the claim is finalized either way.
+    fn append_claimed(
+        &self,
+        scope: &CallScope,
+        ctx: &WriteContext,
+        token: &ClaimToken,
+        outcome: Terminal,
+        suffix: &str,
+    ) -> Result<AuditState, Lost> {
+        scope.begin_append(token).map_err(|_| Lost)?;
+        let payload = serde_json::to_vec(&ctx.args).unwrap_or_default();
+        let recorded = self.append_row(scope, ctx, suffix, &payload);
+        let audit = if recorded {
+            AuditState::Recorded
+        } else {
+            self.signal_fault(match outcome {
+                Terminal::NotDispatched(_) => WriteFault::ClosingUnrecorded,
+                _ => WriteFault::OutcomeUnrecorded,
+            });
+            AuditState::IntentOnly
+        };
+        let outcome = match outcome {
+            Terminal::Unknown(_) => Terminal::Unknown(audit),
+            other => other,
+        };
+        scope.finalize(token, outcome).map_err(|_| Lost)?;
+        Ok(audit)
+    }
+
+    fn close_write(
+        &self,
+        scope: &CallScope,
+        ctx: &WriteContext,
+        outcome: Terminal,
+        suffix: &str,
+    ) -> Result<AuditState, Lost> {
+        let token = scope.claim(outcome.kind()).map_err(|_| Lost)?;
+        self.append_claimed(scope, ctx, &token, outcome, suffix)
+    }
+
+    /// The waiter's helper: appends `#unknown` for a claim it holds (taken or
+    /// taken over) and finalizes. `Lost` if the claim was revoked.
+    pub fn record_unknown(
+        &self,
+        scope: &CallScope,
+        ctx: &WriteContext,
+        token: &ClaimToken,
+    ) -> Result<UnknownDetail, Lost> {
+        self.append_claimed(
+            scope,
+            ctx,
+            token,
+            Terminal::Unknown(AuditState::IntentOnly),
+            "#unknown",
+        )
+        .map(|audit| UnknownDetail { audit })
+    }
+
+    /// The waiter's helper for a committed intent that sent nothing: appends
+    /// `#not_dispatched`. A failed row quarantines; the reply stays `NotDispatched`.
+    pub fn record_not_dispatched(
+        &self,
+        scope: &CallScope,
+        ctx: &WriteContext,
+        token: &ClaimToken,
+        reason: NotDispatchedReason,
+    ) -> Result<AuditState, Lost> {
+        self.append_claimed(
+            scope,
+            ctx,
+            token,
+            Terminal::NotDispatched(reason),
+            "#not_dispatched",
+        )
+    }
+
+    /// What the worker returns when another resolver owns the terminal: the
+    /// final outcome if known, else the conservative truth. The value is discarded
+    /// by the owner of the claim.
+    fn lost_reply(scope: &CallScope, fallback: NotDispatchedReason) -> McpError {
+        let unknown = |audit| McpError::RemoteOutcomeUnknown(UnknownDetail { audit });
+        match scope.terminal() {
+            Some(Terminal::NotDispatched(r)) => McpError::NotDispatched(r),
+            Some(Terminal::Unknown(a)) => unknown(a),
+            Some(Terminal::Returned) => unknown(AuditState::IntentOnly),
+            None if scope.may_have_sent() => unknown(AuditState::IntentOnly),
+            None => McpError::NotDispatched(fallback),
+        }
+    }
+
+    fn finish_not_dispatched(
+        &self,
+        scope: &CallScope,
+        ctx: &WriteContext,
+        reason: NotDispatchedReason,
+    ) -> McpError {
+        match self.close_write(
+            scope,
+            ctx,
+            Terminal::NotDispatched(reason),
+            "#not_dispatched",
+        ) {
+            Ok(_) => McpError::NotDispatched(reason),
+            Err(Lost) => Self::lost_reply(scope, reason),
+        }
+    }
+
+    fn finish_unknown(&self, scope: &CallScope, ctx: &WriteContext) -> McpError {
+        match self.close_write(
+            scope,
+            ctx,
+            Terminal::Unknown(AuditState::IntentOnly),
+            "#unknown",
+        ) {
+            Ok(audit) => McpError::RemoteOutcomeUnknown(UnknownDetail { audit }),
+            Err(Lost) => Self::lost_reply(scope, NotDispatchedReason::Cancelled),
+        }
+    }
+
+    /// The one mutating call (D-23-9-37): P1 prepare, P2 to P4 intent row, P5 permit,
+    /// P6 send, P7 recheck and the caller's `extract` (only for an answered
+    /// response), P8 claim, staged append, finalize. P0 belongs to the caller.
+    pub fn call_write<T>(
+        &self,
+        scope: &CallScope,
+        ctx: WriteContext,
+        extract: &dyn Fn(&McpCallResponse) -> Result<T, ExtractError>,
+    ) -> Result<T, McpError> {
+        use NotDispatchedReason as Nd;
+        if self.class != OperationClass::Write || !scope.mutating() {
+            return Err(McpError::NotDispatched(Nd::ScopeRefused));
+        }
+        if self
+            .check_capability(&ctx.token, &ctx.server, &ctx.tool)
+            .is_err()
+        {
+            return Err(McpError::NotDispatched(Nd::CapabilityUnavailable));
+        }
+        let _inflight = self.telemetry.inflight(Service::Capability);
+        let payload = serde_json::to_vec(&ctx.args).map_err(McpError::Encode)?;
+
+        // P1: no intent row, no claim, no mutating byte.
+        let prepared = self
+            .client
+            .prepare_write(&ctx.server, &ctx.tool, ctx.args.clone())
+            .map_err(|e| match e {
+                McpError::NotDispatched(_)
+                | McpError::InsufficientScope
+                | McpError::CredentialReflected => e,
+                _ => McpError::NotDispatched(Nd::ProbeFailed),
+            })?;
+
+        // P2..P4: the intent row exists before any byte can be sent.
+        scope
+            .begin_intent()
+            .map_err(|_| McpError::NotDispatched(Nd::Cancelled))?;
+        if !self.append_row(scope, &ctx, "#intent", &payload) {
+            scope.intent_failed();
+            return Err(McpError::NotDispatched(Nd::AuditUnavailable));
+        }
+        scope.intent_committed();
+
+        // P5: the only producer of a permit.
+        let permit = match scope.arm_write() {
+            Ok(p) => p,
+            Err(refused) => {
+                let reason = match refused {
+                    ArmRefused::Cancelled | ArmRefused::Claimed => Nd::Cancelled,
+                    ArmRefused::WallPassed => Nd::WallPassed,
+                    ArmRefused::NotMutating
+                    | ArmRefused::IntentNotCommitted
+                    | ArmRefused::AlreadyArmed => Nd::ScopeRefused,
+                };
+                return Err(self.finish_not_dispatched(scope, &ctx, reason));
+            }
+        };
+
+        // P6: the one send.
+        let start_ns = crate::capability::cap_tokens::monotonic_now_ns();
+        match prepared.send(permit) {
+            Ok(response) => {
+                let duration_us =
+                    (crate::capability::cap_tokens::monotonic_now_ns() - start_ns) / 1000;
+                let outcome = if response.is_error {
+                    Outcome::Err
+                } else {
+                    Outcome::Ok
+                };
+                self.telemetry
+                    .record_iac_rt(Service::Capability, outcome, duration_us);
+                // P7: recheck, then the caller's extraction; either failing means a
+                // sent write whose content cannot be used.
+                let value = match self.capability.recheck(&ctx.token) {
+                    Ok(()) => extract(&response).ok(),
+                    Err(_) => None,
+                };
+                let Some(value) = value else {
+                    return Err(self.finish_unknown(scope, &ctx));
+                };
+                // P8: success is never reported before its row is durable.
+                match self.close_write(scope, &ctx, Terminal::Returned, "") {
+                    Ok(AuditState::Recorded) => Ok(value),
+                    Ok(AuditState::IntentOnly) => {
+                        Err(McpError::RemoteOutcomeUnknown(UnknownDetail {
+                            audit: AuditState::IntentOnly,
+                        }))
+                    }
+                    Err(Lost) => Err(Self::lost_reply(scope, Nd::Cancelled)),
+                }
+            }
+            // Post-marker: a matching JSON-RPC error is an answer (P7 recheck first; a
+            // failed recheck falls to the unknown arm below), the rest unknown.
+            Err(e @ McpError::ServerError { .. })
+                if scope.may_have_sent() && self.capability.recheck(&ctx.token).is_ok() =>
+            {
+                match self.close_write(scope, &ctx, Terminal::Returned, "#server_error") {
+                    Ok(AuditState::Recorded) => Err(e),
+                    Ok(AuditState::IntentOnly) => {
+                        Err(McpError::RemoteOutcomeUnknown(UnknownDetail {
+                            audit: AuditState::IntentOnly,
+                        }))
+                    }
+                    Err(Lost) => Err(Self::lost_reply(scope, Nd::Cancelled)),
+                }
+            }
+            Err(_) if scope.may_have_sent() => Err(self.finish_unknown(scope, &ctx)),
+            Err(e) => {
+                let reason = match e {
+                    McpError::NotDispatched(r) => r,
+                    McpError::InsufficientScope | McpError::CredentialReflected => {
+                        Nd::TokenRejected
+                    }
+                    _ => Nd::ProbeFailed,
+                };
+                Err(self.finish_not_dispatched(scope, &ctx, reason))
+            }
+        }
+    }
 }
 
 impl McpClientPort for McpClientAdapter {
@@ -93,6 +441,10 @@ impl McpClientPort for McpClientAdapter {
         tool: &str,
         args: serde_json::Value,
     ) -> Result<McpCallResponse, McpError> {
+        if self.class != OperationClass::Read {
+            // A write adapter has no unscoped, unarmed path to the wire.
+            return Err(McpError::NotDispatched(NotDispatchedReason::ScopeRefused));
+        }
         self.check_capability(token, server, tool)?;
 
         let _inflight = self.telemetry.inflight(Service::Capability);
@@ -105,6 +457,7 @@ impl McpClientPort for McpClientAdapter {
             .map_err(|e| match e {
                 McpError::InsufficientScope => McpError::InsufficientScope,
                 McpError::CredentialReflected => McpError::CredentialReflected,
+                e @ (McpError::NotDispatched(_) | McpError::RemoteOutcomeUnknown(_)) => e,
                 other => McpError::Transport(other.to_string()),
             })?;
 

@@ -550,6 +550,7 @@ impl Shared {
             }
             HookOutcome::SkippedManifest
             | HookOutcome::SkippedQuarantined
+            | HookOutcome::SkippedStale
             | HookOutcome::DeferredToNextStory
             | HookOutcome::HaltPending => {}
         }

@@ -45,3 +45,6 @@ pub use crate::hot_swap::HotSwapCoordinator;
 // Story 5.5c — MCP client adapter + port trait
 pub use crate::mcp::McpClientAdapter;
 pub use maos_domain::ports::McpClientPort;
+
+// Story 23.9 — scoped firings (execution bounds, never authorizations)
+pub use crate::scheduler::control_block::{FiringScope, LiveScoped, ScopeRefusal};

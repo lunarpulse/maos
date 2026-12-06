@@ -550,6 +550,7 @@ fn root_seam(
         )),
         scene_butler: Arc::default(),
         context: None,
+        gates: Arc::default(),
     }
 }
 
@@ -619,7 +620,7 @@ fn the_root_fuses_the_principal_port_and_another_pids_record_is_unreachable() {
     let clock = Arc::new(maos_spirit_sdk::clock::ScenarioClock::new(fx.day_ns(1), 0));
     let seam = root_seam(&memory, &tl, &clock);
     let butler = seam
-        .attach(conflicted(), || None, Arc::new(|| Some(1)))
+        .attach("butler", conflicted(), || None, Arc::new(|| Some(1)))
         .unwrap();
     butler.seed_acceptance_history(&fx).unwrap();
     assert_eq!(
@@ -655,7 +656,7 @@ fn the_root_fuses_the_principal_port_and_another_pids_record_is_unreachable() {
 
     // An unauthorised pid (no admission) is refused, typed.
     let unadmitted = seam
-        .attach(conflicted(), || None, Arc::new(|| Some(7)))
+        .attach("butler", conflicted(), || None, Arc::new(|| Some(7)))
         .unwrap();
     let refused = unadmitted
         .seed_acceptance_history(&fx)
@@ -664,7 +665,7 @@ fn the_root_fuses_the_principal_port_and_another_pids_record_is_unreachable() {
     assert!(refused.to_lowercase().contains("authoriz"), "{refused}");
     // And an unresolved pid is refused before any read.
     let unresolved = seam
-        .attach(conflicted(), || None, Arc::new(|| None))
+        .attach("butler", conflicted(), || None, Arc::new(|| None))
         .unwrap();
     let refused = unresolved
         .seed_acceptance_history(&fx)
@@ -685,7 +686,7 @@ fn a_forget_between_decisions_resurrects_nothing() {
     let fx = history();
     let clock = Arc::new(maos_spirit_sdk::clock::ScenarioClock::new(fx.day_ns(1), 0));
     let butler = root_seam(&memory, &tl, &clock)
-        .attach(conflicted(), || None, Arc::new(|| Some(1)))
+        .attach("butler", conflicted(), || None, Arc::new(|| Some(1)))
         .unwrap();
     butler.seed_acceptance_history(&fx).unwrap();
     pass(&butler);
@@ -998,8 +999,12 @@ fn recycled_pid_cannot_poison_butlers_acceptance_restore() -> Result<(), Box<dyn
     memory.bind_storage_identity(1, "butler")?;
     memory.authorize_principal_writes(1);
     let clock = Arc::new(maos_spirit_sdk::clock::ScenarioClock::new(fx.day_ns(1), 0));
-    let butler =
-        root_seam(&memory, &tl, &clock).attach(conflicted(), || None, Arc::new(|| Some(1)))?;
+    let butler = root_seam(&memory, &tl, &clock).attach(
+        "butler",
+        conflicted(),
+        || None,
+        Arc::new(|| Some(1)),
+    )?;
     // No seed history: this exercises Butler's real restore path without
     // masking an inherited record by replacing its local days.
     let empty_history = AcceptanceFixture::parse(

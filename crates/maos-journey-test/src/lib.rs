@@ -228,8 +228,36 @@ impl McpRequestCapture {
     }
 }
 
+/// What a server does with a request once its headers are parsed (Story 23-9 fixtures).
+enum ReadPlan {
+    Full,
+    /// Read the headers only, then drop the connection (the named tool's call).
+    HeadersOnly(String),
+    /// Read half the body, then drop the connection.
+    HalfBody(String),
+}
+
+/// One request read in stages.
+enum Staged {
+    Complete(McpRequestCapture),
+    /// The request was cut on purpose by a [`ReadPlan`] other than `Full`.
+    Cut(String),
+    Gone,
+}
+
 /// Read one HTTP/1.1 request: request line, headers, `Content-Length` body.
 fn read_http_request(stream: &mut std::net::TcpStream) -> Option<McpRequestCapture> {
+    match read_http_request_planned(stream, &|_| ReadPlan::Full) {
+        Staged::Complete(request) => Some(request),
+        Staged::Cut(_) | Staged::Gone => None,
+    }
+}
+
+/// [`read_http_request`] with a decision taken once the headers are known.
+fn read_http_request_planned(
+    stream: &mut std::net::TcpStream,
+    plan: &dyn Fn(&[(String, String)]) -> ReadPlan,
+) -> Staged {
     static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let mut bytes = Vec::new();
     let mut buf = [0u8; 4096];
@@ -237,12 +265,17 @@ fn read_http_request(stream: &mut std::net::TcpStream) -> Option<McpRequestCaptu
         if let Some(pos) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
             break pos + 4;
         }
-        let n = stream.read(&mut buf).ok().filter(|n| *n > 0)?;
+        let Some(n) = stream.read(&mut buf).ok().filter(|n| *n > 0) else {
+            return Staged::Gone;
+        };
         bytes.extend_from_slice(&buf[..n]);
     };
     let head = String::from_utf8_lossy(&bytes[..header_end]).into_owned();
     let mut lines = head.lines();
-    let mut request_line = lines.next()?.split_whitespace();
+    let Some(first) = lines.next() else {
+        return Staged::Gone;
+    };
+    let mut request_line = first.split_whitespace();
     let method = request_line.next().unwrap_or("").to_string();
     let path = request_line.next().unwrap_or("").to_string();
     let headers: Vec<(String, String)> = lines
@@ -254,12 +287,27 @@ fn read_http_request(stream: &mut std::net::TcpStream) -> Option<McpRequestCaptu
         .find(|(name, _)| name == "content-length")
         .and_then(|(_, value)| value.parse().ok())
         .unwrap_or(0);
+    match plan(&headers) {
+        ReadPlan::Full => {}
+        ReadPlan::HeadersOnly(tool) => return Staged::Cut(tool),
+        ReadPlan::HalfBody(tool) => {
+            while bytes.len() < header_end + length / 2 {
+                let Some(n) = stream.read(&mut buf).ok().filter(|n| *n > 0) else {
+                    return Staged::Gone;
+                };
+                bytes.extend_from_slice(&buf[..n]);
+            }
+            return Staged::Cut(tool);
+        }
+    }
     while bytes.len() < header_end + length {
-        let n = stream.read(&mut buf).ok().filter(|n| *n > 0)?;
+        let Some(n) = stream.read(&mut buf).ok().filter(|n| *n > 0) else {
+            return Staged::Gone;
+        };
         bytes.extend_from_slice(&buf[..n]);
     }
     let body = bytes[header_end..header_end + length].to_vec();
-    Some(McpRequestCapture {
+    Staged::Complete(McpRequestCapture {
         sequence: SEQUENCE.fetch_add(1, Ordering::Relaxed),
         method,
         path,
@@ -454,10 +502,56 @@ struct ConformantState {
     oauth: Option<OAuthRule>,
     /// Story 23-1 — answers to `GET <path>` (protected-resource metadata).
     documents: Vec<(String, Answer)>,
+    /// Story 23-9 — the `result` a `tools/call` of a tool answers, by tool name.
+    tool_results: BTreeMap<String, serde_json::Value>,
+    /// Story 23-9 — a scripted fault of one tool's `tools/call`, by tool name.
+    faults: BTreeMap<String, ToolFault>,
+    /// Story 23-9 — per-tool request accounting.
+    counts: BTreeMap<String, ToolCounts>,
+    /// The tool whose answer waits at the fixture's gate.
+    hold: Option<String>,
+    /// Set by `answer` when the request reached the tool handler.
+    handled_now: Option<String>,
+    /// Set by `answer` when the connection must close without a response.
+    suppress: bool,
 }
 
 /// One answer: status line, extra headers, body.
 type Answer = (&'static str, Vec<(&'static str, String)>, String);
+
+/// Story 23-9 — a scripted fault of one tool's `tools/call` on a [`ConformantMcp`].
+#[derive(Debug, Clone)]
+pub enum ToolFault {
+    /// Header failure: the request's headers are read (the modern `Mcp-Method` and `Mcp-Name`
+    /// name the call), then the connection closes before the body is read. The handler never
+    /// runs.
+    HeaderFailure,
+    /// Partial body: the headers and half of the body are read, then the connection closes.
+    /// The handler never runs.
+    TruncatedBody,
+    /// The request is read in full and the handler runs; the connection closes unanswered.
+    NoAnswerAfterHandler,
+    /// The handler runs and the answer is a `200` JSON-RPC error object.
+    RpcError { code: i64, message: String },
+    /// This status and body answer the call BEFORE the handler: the handler never runs.
+    Status(&'static str, String),
+    /// This call, though authorized, is answered `401` with the OAuth challenge BEFORE the
+    /// handler: a token the server rejects at the write. The handler never runs.
+    Unauthorized,
+}
+
+/// Story 23-9 — what a [`ConformantMcp`] counted of one tool's `tools/call`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ToolCounts {
+    /// Every request that began (a cut request counts here only).
+    pub started: usize,
+    /// Requests whose whole body arrived: the `tools/call`-bodied requests.
+    pub complete: usize,
+    /// Requests that reached the tool handler (era, header and auth checks all passed).
+    pub handled: usize,
+    /// Answers fully written to the client.
+    pub answered: usize,
+}
 
 impl ConformantState {
     fn answer(&mut self, request: &McpRequestCapture) -> Answer {
@@ -635,6 +729,38 @@ impl ConformantState {
             }
         }
         let tool = body["params"]["name"].as_str().unwrap_or_default();
+        if method == "tools/call" {
+            let fault = self.faults.get(tool).cloned();
+            if let Some(ToolFault::Status(status, text)) = &fault {
+                return (*status, Vec::new(), text.clone());
+            }
+            if matches!(fault, Some(ToolFault::Unauthorized)) {
+                let (status, _, body) = error(
+                    "401 Unauthorized",
+                    -32001,
+                    "missing or invalid token",
+                    none.clone(),
+                );
+                let challenge = self.oauth.as_ref().and_then(|rule| rule.challenge.header());
+                let headers = challenge
+                    .map(|value| vec![("WWW-Authenticate", value)])
+                    .unwrap_or_default();
+                return (status, headers, body);
+            }
+            self.counts.entry(tool.to_owned()).or_default().handled += 1;
+            self.handled_now = Some(tool.to_owned());
+            match fault {
+                Some(ToolFault::RpcError { code, message }) => {
+                    return error("200 OK", code, &message, none);
+                }
+                Some(ToolFault::NoAnswerAfterHandler) => self.suppress = true,
+                _ => {}
+            }
+            if let Some(result) = self.tool_results.get(tool) {
+                let rpc = serde_json::json!({"jsonrpc": "2.0", "id": id, "result": result});
+                return ("200 OK", Vec::new(), rpc.to_string());
+            }
+        }
         let result = serde_json::json!({"jsonrpc": "2.0", "id": id, "result": {
             "name": tool, "content": [{"type": "text", "text": "ok"}], "isError": false,
         }});
@@ -666,6 +792,8 @@ pub struct ConformantMcp {
     state: Arc<Mutex<ConformantState>>,
     shutdown: Arc<AtomicBool>,
     server_handle: Option<std::thread::JoinHandle<()>>,
+    changed: Arc<std::sync::Condvar>,
+    gate: Arc<Gate>,
 }
 
 impl ConformantMcp {
@@ -693,19 +821,80 @@ impl ConformantMcp {
             requests: Vec::new(),
             oauth: None,
             documents: Vec::new(),
+            tool_results: BTreeMap::new(),
+            faults: BTreeMap::new(),
+            counts: BTreeMap::new(),
+            hold: None,
+            handled_now: None,
+            suppress: false,
         }));
         let shutdown = Arc::new(AtomicBool::new(false));
+        let changed = Arc::new(std::sync::Condvar::new());
+        let gate = Arc::new(Gate::open());
         let (server_state, server_shutdown) = (Arc::clone(&state), Arc::clone(&shutdown));
+        let (server_changed, server_gate) = (Arc::clone(&changed), Arc::clone(&gate));
         let server_handle = std::thread::spawn(move || {
             while let Some(mut stream) = accept_until(&listener, &server_shutdown) {
-                let Some(request) = read_http_request(&mut stream) else {
-                    continue;
+                let plan = |headers: &[(String, String)]| -> ReadPlan {
+                    let header = |name: &str| {
+                        headers
+                            .iter()
+                            .find(|(key, _)| key == name)
+                            .map(|(_, value)| value.as_str())
+                    };
+                    let (Some("tools/call"), Some(tool)) =
+                        (header("mcp-method"), header("mcp-name"))
+                    else {
+                        return ReadPlan::Full;
+                    };
+                    match server_state.lock().unwrap().faults.get(tool) {
+                        Some(ToolFault::HeaderFailure) => ReadPlan::HeadersOnly(tool.to_owned()),
+                        Some(ToolFault::TruncatedBody) => ReadPlan::HalfBody(tool.to_owned()),
+                        _ => ReadPlan::Full,
+                    }
+                };
+                let request = match read_http_request_planned(&mut stream, &plan) {
+                    Staged::Complete(request) => request,
+                    Staged::Cut(tool) => {
+                        server_state
+                            .lock()
+                            .unwrap()
+                            .counts
+                            .entry(tool)
+                            .or_default()
+                            .started += 1;
+                        server_changed.notify_all();
+                        // Dropping the stream closes the connection mid-request.
+                        continue;
+                    }
+                    Staged::Gone => continue,
+                };
+                let call_tool = {
+                    let body = request.json();
+                    (body["method"] == "tools/call").then(|| {
+                        body["params"]["name"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_owned()
+                    })
                 };
                 let mut state = server_state.lock().unwrap();
                 let (status, headers, body) = state.answer(&request);
+                let handled = state.handled_now.take();
+                let suppress = std::mem::take(&mut state.suppress);
+                let held = handled.is_some() && handled == state.hold;
+                if let Some(tool) = &call_tool {
+                    let counts = state.counts.entry(tool.clone()).or_default();
+                    counts.started += 1;
+                    counts.complete += 1;
+                }
                 let sse = state.sse && status.starts_with("200");
                 state.requests.push(request);
                 drop(state);
+                server_changed.notify_all();
+                if suppress || (held && !server_gate.pass()) {
+                    continue;
+                }
                 let (status, content_type, body) = match sse {
                     true => match sse_frame(&body) {
                         Ok(framed) => (status, "text/event-stream", framed),
@@ -728,6 +917,16 @@ impl ConformantMcp {
                     body.len()
                 );
                 let _ = std::io::Write::write_all(&mut stream, response.as_bytes());
+                if let Some(tool) = call_tool {
+                    server_state
+                        .lock()
+                        .unwrap()
+                        .counts
+                        .entry(tool)
+                        .or_default()
+                        .answered += 1;
+                    server_changed.notify_all();
+                }
             }
         });
         Self {
@@ -735,6 +934,8 @@ impl ConformantMcp {
             state,
             shutdown,
             server_handle: Some(server_handle),
+            changed,
+            gate,
         }
     }
 
@@ -884,11 +1085,84 @@ impl ConformantMcp {
         state.documents.retain(|(known, _)| known != path);
         state.documents.push((path.to_owned(), answer));
     }
+
+    /// Story 23-9 — `tools/call` of `tool` answers `result` (the JSON-RPC `result` value as is).
+    pub fn set_tool_result(&self, tool: &str, result: serde_json::Value) {
+        self.state
+            .lock()
+            .unwrap()
+            .tool_results
+            .insert(tool.to_owned(), result);
+    }
+
+    /// Story 23-9 — script (`Some`) or clear (`None`) a fault of `tool`'s `tools/call`.
+    pub fn set_tool_fault(&self, tool: &str, fault: Option<ToolFault>) {
+        let mut state = self.state.lock().unwrap();
+        match fault {
+            Some(fault) => {
+                state.faults.insert(tool.to_owned(), fault);
+            }
+            None => {
+                state.faults.remove(tool);
+            }
+        }
+    }
+
+    /// Story 23-9 — hold the answer of `tool`'s `tools/call` at the gate, AFTER the handler ran,
+    /// until [`Self::release_tool_response`]. A held answer FAILS CLOSED when the fixture drops
+    /// or [`FIXTURE_DEADLINE`] passes: the connection closes unanswered.
+    pub fn hold_tool_response(&self, tool: &str) {
+        self.state.lock().unwrap().hold = Some(tool.to_owned());
+        *self.gate.held.lock().unwrap() = true;
+    }
+
+    /// Open the gate of [`Self::hold_tool_response`].
+    pub fn release_tool_response(&self) {
+        *self.gate.held.lock().unwrap() = false;
+        self.gate.opened.notify_all();
+    }
+
+    /// What was counted of `tool`'s `tools/call` so far.
+    pub fn tool_counts(&self, tool: &str) -> ToolCounts {
+        self.state
+            .lock()
+            .unwrap()
+            .counts
+            .get(tool)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// Block up to `secs` until `ready(counts of tool)` holds; `false` on timeout. A bounded
+    /// wait on a state change, never a sleep.
+    pub fn wait_tool_counts(
+        &self,
+        tool: &str,
+        secs: u64,
+        ready: impl Fn(ToolCounts) -> bool,
+    ) -> bool {
+        let deadline = std::time::Instant::now() + Duration::from_secs(secs);
+        let mut state = self.state.lock().unwrap();
+        loop {
+            let counts = state.counts.get(tool).copied().unwrap_or_default();
+            if ready(counts) {
+                return true;
+            }
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            state = self.changed.wait_timeout(state, left).unwrap().0;
+        }
+    }
 }
 
 impl Drop for ConformantMcp {
     fn drop(&mut self) {
         self.shutdown.store(true, Ordering::Relaxed);
+        // A held answer must not keep the server thread alive: it fails closed.
+        self.gate.closed.store(true, Ordering::SeqCst);
+        self.gate.opened.notify_all();
         if let Some(handle) = self.server_handle.take() {
             let _ = handle.join();
         }
@@ -1760,5 +2034,216 @@ pub fn wait_until(timeout_secs: u64, label: &str, mut cond: impl FnMut() -> bool
             return false;
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Story 23.9 — production-daemon journeys (`maos run … --live`, with or without `--once`)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// An isolated `maos` home for a daemon journey: the home, a fixed benign 0600 audit signing
+/// seed (a keyed daemon journals), and the minimal environment every child of it gets (nothing
+/// of the runner's `HOME`, so no decoy door or developer endpoint is found).
+pub struct DaemonHome {
+    home: tempfile::TempDir,
+    logs: tempfile::TempDir,
+    key: PathBuf,
+}
+
+impl Default for DaemonHome {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DaemonHome {
+    pub fn new() -> Self {
+        let logs = tempfile::tempdir().expect("DaemonHome: logs dir");
+        let key = logs.path().join("audit-signing.key");
+        std::fs::write(&key, "23".repeat(32)).expect("DaemonHome: write the signing seed");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600))
+                .expect("DaemonHome: chmod the signing seed");
+        }
+        Self {
+            home: tempfile::tempdir().expect("DaemonHome: home dir"),
+            logs,
+            key,
+        }
+    }
+
+    /// The `MAOS_HOME` of the daemon.
+    pub fn path(&self) -> &Path {
+        self.home.path()
+    }
+
+    /// Where the daemon's transparency journal lives once it ran.
+    pub fn journal_path(&self) -> PathBuf {
+        self.home.path().join("audit/transparency.sqlite")
+    }
+
+    fn command(&self, program: &str, extra_env: &[(String, String)]) -> std::process::Command {
+        let mut cmd = std::process::Command::new(program);
+        cmd.current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", self.home.path())
+            .env("MAOS_HOME", self.home.path())
+            .env("XDG_DATA_HOME", self.home.path().join("xdg"))
+            .env("MAOS_AUDIT_KEY", &self.key)
+            .env("MAOS_SECRETS_BACKEND", "env")
+            .env("MAOS_OLLAMA_URL", "skip");
+        for (name, value) in extra_env {
+            cmd.env(name, value);
+        }
+        cmd
+    }
+
+    /// One bounded child run in this home (`maos init`, `maosctl …`).
+    pub fn run(
+        &self,
+        program: &str,
+        args: &[&str],
+        extra_env: &[(String, String)],
+        timeout_secs: u64,
+        label: &str,
+    ) -> BoundedRun {
+        let mut cmd = self.command(program, extra_env);
+        cmd.args(args);
+        bounded_command(cmd, timeout_secs, label)
+    }
+
+    /// Start `maos <args>` as a daemon whose stdout and stderr go to files (read any time,
+    /// never a full pipe).
+    pub fn spawn(&self, maos: &str, args: &[&str], extra_env: &[(String, String)]) -> Daemon {
+        let stdout = self.logs.path().join("daemon.stdout");
+        let stderr = self.logs.path().join("daemon.stderr");
+        let child = self
+            .command(maos, extra_env)
+            .args(args)
+            .stdout(std::process::Stdio::from(
+                std::fs::File::create(&stdout).expect("Daemon: stdout file"),
+            ))
+            .stderr(std::process::Stdio::from(
+                std::fs::File::create(&stderr).expect("Daemon: stderr file"),
+            ))
+            .spawn()
+            .expect("Daemon: spawn the daemon");
+        Daemon {
+            child: Some(child),
+            stdout,
+            stderr,
+        }
+    }
+}
+
+/// A running `maos` daemon child of a [`DaemonHome`]; killed when dropped.
+pub struct Daemon {
+    child: Option<std::process::Child>,
+    stdout: PathBuf,
+    stderr: PathBuf,
+}
+
+impl Daemon {
+    /// Everything the daemon wrote to stdout so far.
+    pub fn stdout(&self) -> String {
+        std::fs::read_to_string(&self.stdout).unwrap_or_default()
+    }
+
+    /// Everything the daemon wrote to stderr so far.
+    pub fn stderr(&self) -> String {
+        std::fs::read_to_string(&self.stderr).unwrap_or_default()
+    }
+
+    /// Whether the daemon already exited.
+    pub fn has_exited(&mut self) -> bool {
+        match self.child.as_mut() {
+            Some(child) => !matches!(child.try_wait(), Ok(None)),
+            None => true,
+        }
+    }
+
+    /// Wait up to `timeout_secs` for the daemon to exit; a child still running then is killed
+    /// and the wait panics with its stderr.
+    pub fn wait_exit(&mut self, timeout_secs: u64, label: &str) -> std::process::ExitStatus {
+        let deadline = std::time::Instant::now() + Duration::from_secs(timeout_secs);
+        loop {
+            let child = self.child.as_mut().expect("Daemon: already reaped");
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    self.child = None;
+                    return status;
+                }
+                Ok(None) if std::time::Instant::now() >= deadline => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    self.child = None;
+                    panic!(
+                        "{label}: the daemon did not exit within {timeout_secs}s; stderr:\n{}",
+                        self.stderr()
+                    );
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+                Err(error) => panic!("{label}: wait failed: {error}"),
+            }
+        }
+    }
+
+    /// SIGTERM the daemon (its root drains and exits) and wait up to `timeout_secs`.
+    pub fn terminate(&mut self, timeout_secs: u64, label: &str) -> std::process::ExitStatus {
+        let pid = self.child.as_ref().expect("Daemon: already reaped").id();
+        let signalled = std::process::Command::new("kill")
+            .args(["-TERM", &pid.to_string()])
+            .status()
+            .expect("Daemon: run kill");
+        assert!(signalled.success(), "{label}: could not signal pid {pid}");
+        self.wait_exit(timeout_secs, label)
+    }
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            if matches!(child.try_wait(), Ok(None)) {
+                let _ = child.kill();
+            }
+            let _ = child.wait();
+        }
+    }
+}
+
+/// [`run_bounded`] for a prepared command (its env is the caller's).
+fn bounded_command(mut cmd: std::process::Command, timeout_secs: u64, label: &str) -> BoundedRun {
+    let mut child = cmd
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap_or_else(|e| panic!("{label}: spawn failed: {e}"));
+    let stdout_pipe = child.stdout.take().expect("stdout was piped");
+    let stderr_pipe = child.stderr.take().expect("stderr was piped");
+    let stdout_drain = std::thread::spawn(move || drain_bounded(stdout_pipe));
+    let stderr_drain = std::thread::spawn(move || drain_bounded(stderr_pipe));
+    let deadline = std::time::Instant::now() + Duration::from_secs(timeout_secs);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let out = stdout_drain.join().expect("stdout drain thread panicked");
+                let err = stderr_drain.join().expect("stderr drain thread panicked");
+                return BoundedRun {
+                    code: status.code(),
+                    stdout: String::from_utf8_lossy(&out).into_owned(),
+                    stderr: String::from_utf8_lossy(&err).into_owned(),
+                };
+            }
+            Ok(None) if std::time::Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("{label}: did not exit within {timeout_secs}s");
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Err(e) => panic!("{label}: wait failed: {e}"),
+        }
     }
 }

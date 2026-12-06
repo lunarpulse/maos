@@ -218,6 +218,15 @@ speaks MCP 2026-07-28 first and falls back to the `initialize` handshake and
 `Mcp-Session-Id` of a 2025-11-25 server. `maos purge` removes the bearer entries
 with the provider keys.
 
+**Butler's calendar, Slack, Linear and Figma servers (breaking change).** Every call to these
+four servers goes out under a strict outbound policy: `https` to a public address, or `http` to
+a literal loopback address. A name or literal that resolves to a private range (RFC 1918,
+`fc00::/7`) is refused unless `MAOS_MCP_<S>_ALLOW_PRIVATE` is `true` or `1` (distinct from the
+OAuth setting below; it does not switch OAuth on). Plain `http` to anything but a literal
+loopback address, link-local and reserved ranges are always refused. A refused
+`MAOS_MCP_<S>_URI` (or an invalid `MAOS_MCP_<S>_ALLOW_PRIVATE`) fails the boot with a typed code
+(`mcp_static_uri_refused`, `mcp_static_allow_private_invalid`) naming the setting, never a value.
+
 ### MCP server OAuth (client-credentials)
 
 A live MCP server behind an enterprise authorization server takes short-lived tokens

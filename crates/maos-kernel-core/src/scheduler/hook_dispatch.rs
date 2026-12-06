@@ -13,7 +13,9 @@ use std::time::Duration;
 use tokio::time::timeout;
 
 use crate::iac::transparency_log::{FrameKind, TransparencyLogAdapter};
-use crate::scheduler::control_block::SpiritControlBlock;
+use crate::scheduler::control_block::{
+    FiringScope, LiveScoped, ReadPhase, ScopeRefusal, SpiritControlBlock,
+};
 use crate::scheduler::kernel_ctx::KernelCtx;
 use crate::telemetry::iac_rt::IacRtMetrics;
 use maos_domain::invariants::i3::FrameOrigin;
@@ -39,6 +41,9 @@ pub enum HookOutcome {
     SkippedManifest,
     /// FR13: the pid is quarantined; an event-driven hook was refused. Never a strike or crash.
     SkippedQuarantined,
+    /// A scoped `on_idle` firing was refused before its body: the runtime, generation or
+    /// epoch it bound is no longer live, or its wall had passed. Never stamped as fired.
+    SkippedStale,
     BudgetExceeded {
         wall_ns: u64,
         cap_seconds: u64,
@@ -300,6 +305,16 @@ impl HookDispatcher {
         self.fire_on_idle_guarded(scb, ()).await
     }
 
+    /// `on_idle` for an object that declares scoped-idle hooks: the object, publication
+    /// generation and activation epoch are bound **before queueing**, the body runs that bound
+    /// object under a [`FiringScope`] (refused with `SkippedStale` if the scope is no longer
+    /// live when the body would start), the dispatcher's timeout calls `cancel()`, and a
+    /// return at or after the wall or a cancel reports `BudgetExceeded`. An object without
+    /// the capability fires exactly as [`Self::fire_on_idle`].
+    pub async fn fire_on_idle_scoped(&self, scb: &Arc<SpiritControlBlock>) -> HookOutcome {
+        self.fire_on_idle_scoped_guarded(scb, ()).await
+    }
+
     /// `fire_on_idle` with an execution guard. `guard` moves into the
     /// blocking closure and drops only when the native hook actually returns
     /// (or immediately when the hook is not dispatched). The dispatch wait is
@@ -309,15 +324,90 @@ impl HookDispatcher {
         scb: &SpiritControlBlock,
         guard: G,
     ) -> HookOutcome {
+        self.fire_idle(scb, None, guard).await
+    }
+
+    /// `fire_on_idle_scoped` with an execution guard; see `fire_on_idle_guarded`.
+    pub(crate) async fn fire_on_idle_scoped_guarded<G: Send + 'static>(
+        &self,
+        scb: &Arc<SpiritControlBlock>,
+        guard: G,
+    ) -> HookOutcome {
+        self.fire_idle(scb, Some(scb), guard).await
+    }
+
+    async fn fire_idle<G: Send + 'static>(
+        &self,
+        scb: &SpiritControlBlock,
+        scoped: Option<&Arc<SpiritControlBlock>>,
+        guard: G,
+    ) -> HookOutcome {
         if let Some(halts) = &self.halt_registry {
             if !halts.drain_for_spirit_dry_run(scb.pid).is_empty() {
                 return HookOutcome::HaltPending;
             }
         }
-        self.fire_payload_hook_guarded(scb, "on_idle", &[], guard, |obj, ctx, _, deadline| {
-            obj.on_idle_until(ctx, deadline)
-        })
+        self.fire_payload_hook_guarded(
+            scb,
+            "on_idle",
+            &[],
+            guard,
+            scoped,
+            |obj, ctx, _, deadline| obj.on_idle_until(ctx, deadline),
+        )
         .await
+    }
+
+    /// The runtime-owned handle, generation and stable epoch of the live object, read from one
+    /// runtime snapshot. The door downcasts `handle` to the Spirit; a staged object that did
+    /// not commit is not in the cell and is never returned. Refused for an object without the
+    /// scoped-idle capability, a non-`Running` SCB and an in-flight leaving transition.
+    pub fn live_scoped_identity(scb: &SpiritControlBlock) -> Result<LiveScoped, ScopeRefusal> {
+        let (runtime, generation) = scb.runtime_snapshot_with_generation();
+        let handle = runtime
+            .spirit_obj
+            .scoped_idle()
+            .ok_or(ScopeRefusal::NotScoped)?
+            .handle();
+        let epoch = scb.stable_epoch()?;
+        Ok(LiveScoped {
+            handle,
+            generation,
+            epoch,
+        })
+    }
+
+    /// A scope for a non-hook operation (O3): wall = the `on_idle` firing ceiling
+    /// ([`Self::hook_cap_seconds`]). Refuses a non-running SCB, an odd or unstable epoch, and a
+    /// generation or epoch different from `live`; creates no task, timer or lease. A scope is an
+    /// execution bound, never an authorization.
+    pub fn admit_operation_scope(
+        &self,
+        scb: &Arc<SpiritControlBlock>,
+        live: &LiveScoped,
+    ) -> Result<Arc<FiringScope>, ScopeRefusal> {
+        self.admit_operation_scope_observed(scb, live, &|_| {})
+    }
+
+    #[doc(hidden)]
+    pub fn admit_operation_scope_observed(
+        &self,
+        scb: &Arc<SpiritControlBlock>,
+        live: &LiveScoped,
+        observe: &dyn Fn(ReadPhase),
+    ) -> Result<Arc<FiringScope>, ScopeRefusal> {
+        let epoch = scb.stable_epoch_observed(observe)?;
+        let generation = scb.runtime_generation();
+        if epoch != live.epoch || generation != live.generation {
+            return Err(ScopeRefusal::Stale);
+        }
+        let wall = Duration::from_secs(self.hook_cap_seconds(scb, "on_idle"));
+        Ok(FiringScope::new(
+            scb,
+            generation,
+            epoch,
+            std::time::Instant::now() + wall,
+        ))
     }
 
     pub async fn fire_on_pause(&self, scb: &SpiritControlBlock) -> HookOutcome {
@@ -367,6 +457,7 @@ impl HookDispatcher {
             "on_schedule",
             payload,
             guard,
+            None,
             |obj, ctx, p, deadline| obj.on_schedule_until(ctx, p, deadline),
         )
         .await
@@ -652,7 +743,7 @@ impl HookDispatcher {
             + Sync
             + 'static,
     {
-        self.fire_payload_hook_guarded(scb, hook_name, payload, (), move |obj, ctx, p, _| {
+        self.fire_payload_hook_guarded(scb, hook_name, payload, (), None, move |obj, ctx, p, _| {
             fire_fn(obj, ctx, p)
         })
         .await
@@ -661,13 +752,16 @@ impl HookDispatcher {
     /// `guard` is owned by the blocking closure: it drops when the native
     /// callable returns or unwinds, not when the dispatch wait times out
     /// (a timed-out native call is detached, not preempted). Paths that do
-    /// not dispatch drop it on return.
+    /// not dispatch drop it on return. `scoped` is `Some` only for
+    /// `fire_on_idle_scoped`: an object that declares the scoped-idle capability is then
+    /// bound (object, generation, epoch) before queueing and run under a [`FiringScope`].
     async fn fire_payload_hook_guarded<G, F>(
         &self,
         scb: &SpiritControlBlock,
         hook_name: &'static str,
         payload: &[u8],
         guard: G,
+        scoped: Option<&Arc<SpiritControlBlock>>,
         fire_fn: F,
     ) -> HookOutcome
     where
@@ -705,6 +799,27 @@ impl HookDispatcher {
         let async_deadline = tokio::time::Instant::now() + cap;
         let real_deadline = std::time::Instant::now() + cap;
 
+        // The scoped-idle binding: one runtime snapshot (object + generation) and a stable
+        // epoch, taken before queueing. The closure runs this object, never the cell's later one.
+        let bound = match scoped.filter(|_| hook_name == "on_idle") {
+            Some(arc) => {
+                let (snapshot, generation) = arc.runtime_snapshot_with_generation();
+                if snapshot.spirit_obj.scoped_idle().is_some() {
+                    let Ok(epoch) = arc.stable_epoch() else {
+                        return HookOutcome::SkippedStale;
+                    };
+                    let scope = FiringScope::new(arc, generation, epoch, real_deadline);
+                    Some((snapshot.spirit_obj, scope))
+                } else {
+                    None
+                }
+            }
+            None => None,
+        };
+        let scope = bound.as_ref().map(|(_, scope)| Arc::clone(scope));
+        // A dropped dispatch future (the `--once` root) cancels the scope.
+        let mut cancel_on_drop = CancelOnDrop(scope.clone());
+
         let runtime = scb.runtime_cell();
         let payload = payload.to_vec(); // clone for 'static closure
 
@@ -715,6 +830,10 @@ impl HookDispatcher {
             tokio::task::spawn_blocking(move || {
                 // Held until the hook returns or unwinds.
                 let _guard = guard;
+                // A scoped body starts only while its scope is live; `false` = refused.
+                if bound.as_ref().is_some_and(|(_, scope)| !scope.is_live()) {
+                    return false;
+                }
                 let mut ctx = maos_spirit_abi::ctx::Ctx::for_rust_inproc_hook(
                     maos_spirit_abi::ctx::CapabilityHandle(0),
                     maos_spirit_abi::ctx::MailboxHandle(0),
@@ -723,8 +842,18 @@ impl HookDispatcher {
                 if let Some(s) = &spirits {
                     kernel_ctx = kernel_ctx.with_spirits(Arc::clone(s));
                 }
-                let spirit_obj = runtime.read().spirit_obj.clone();
-                fire_fn(&spirit_obj, &mut kernel_ctx, &payload, real_deadline)
+                match &bound {
+                    Some((obj, scope)) => {
+                        if let Some(idle) = obj.scoped_idle() {
+                            idle.run_idle(&mut kernel_ctx, scope);
+                        }
+                    }
+                    None => {
+                        let spirit_obj = runtime.read().spirit_obj.clone();
+                        fire_fn(&spirit_obj, &mut kernel_ctx, &payload, real_deadline);
+                    }
+                }
+                true
             }),
         );
 
@@ -760,7 +889,7 @@ impl HookDispatcher {
 
         // Record iac_rt_duration_us metric.
         let outcome_label = match &result {
-            Ok(Ok(())) => "ok",
+            Ok(Ok(_)) => "ok",
             Ok(Err(_)) => "err",
             Err(_) => "timeout",
         };
@@ -779,9 +908,15 @@ impl HookDispatcher {
         // `timeout_at` is polled; such a firing exceeded its budget however it ended.
         let over_wall =
             matches!(result, Ok(Err(_))) && tokio::time::Instant::now() >= async_deadline;
+        // A scoped body that returned after its wall or its cancel did not finish in budget.
+        let scoped_over = matches!(result, Ok(Ok(true)))
+            && scope
+                .as_ref()
+                .is_some_and(|s| s.is_cancelled() || std::time::Instant::now() >= s.deadline());
 
-        match result {
-            Ok(Ok(())) => {
+        let outcome = match result {
+            Ok(Ok(false)) => HookOutcome::SkippedStale,
+            Ok(Ok(true)) if !scoped_over => {
                 if warned {
                     HookOutcome::BudgetWarning80 {
                         wall_ns,
@@ -809,6 +944,11 @@ impl HookDispatcher {
                 }
             }
             _ => {
+                // The wall passed: cancel the scope (an atomic store) before anything else; the
+                // dispatcher never waits on a gate holder or any Butler lock.
+                if let Some(scope) = &scope {
+                    scope.cancel();
+                }
                 if !warned {
                     // Emit BudgetWarning if we haven't already.
                     self.emit_budget_frame(
@@ -833,6 +973,21 @@ impl HookDispatcher {
                     cap_seconds,
                 }
             }
+        };
+        // Completed normally: the drop guard must not cancel a scope whose body already returned.
+        cancel_on_drop.0 = None;
+        outcome
+    }
+}
+
+/// Cancels its scope when dropped while still armed: the dispatch future was dropped before
+/// it completed (the `--once` root, a task abort). An atomic store; never blocks.
+struct CancelOnDrop(Option<Arc<FiringScope>>);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        if let Some(scope) = &self.0 {
+            scope.cancel();
         }
     }
 }

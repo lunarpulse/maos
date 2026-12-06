@@ -88,7 +88,9 @@ fn maos_run_butler_live_once_wires_mcp_port() {
         .args(["run", "spirits/butler/manifest.toml", "--live", "--once"])
         .env("XDG_DATA_HOME", home.path.clone())
         .env("MAOS_HOME", home.path.clone())
-        .env("MAOS_MCP_CALENDAR_URI", "http://localhost:9999")
+        // Story 23-9 (D-23-9-22 A): a static server is dialled under the strict outbound policy,
+        // so cleartext http is accepted only for a loopback literal.
+        .env("MAOS_MCP_CALENDAR_URI", "http://127.0.0.1:9999")
         // Story 18-1 review ruling D-18-1-R2: `--live` refuses a boot whose
         // router lacks Butler's declared provider. No key and no Ollama leave
         // the `anthropic` Unconfigured placeholder registered (no network), so

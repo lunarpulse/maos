@@ -533,6 +533,16 @@ pub enum AuditError {
     ErasurePending,
 }
 
+/// Failure of [`TransparencyLogAdapter::try_append_mcp_write_row`]. Carries no SQL
+/// text and no payload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum AuditAppendError {
+    #[error("transparency log write failed")]
+    WriteFailed,
+    #[error("transparency log row already present")]
+    Duplicate,
+}
+
 /// j1-crosshost-2b AC3.2 — the outcome of one Transparency Log row write.
 ///
 /// The shape mirrors `DigestReplyObservation::{Accepted, Duplicate, Unauthorized}`
@@ -1146,6 +1156,59 @@ impl TransparencyLogAdapter {
         Ok(id)
     }
 
+    /// The one Story 8.10 AC2 (I11 citer-authorization gate) guard: a `Distillate`
+    /// row may ONLY be inserted via `insert_distillate_frame` (which the
+    /// `DistillateWriter` holds the `DistillateWriteToken` for). A direct public
+    /// insert of a `Distillate` kind would bypass the I11 audit-chain validation
+    /// and citer-auth check, so every public writer calls this at its entry.
+    fn deny_distillate(kind: FrameKind) {
+        assert!(
+            kind != FrameKind::Distillate,
+            "MAOS I11 enforcement (Story 8.10 AC2): FrameKind::Distillate rows \
+             may only be inserted via DistillateWriter (insert_distillate_frame); \
+             a direct insert_frame_event(FrameKind::Distillate, …) bypasses the \
+             I11 audit-chain + citer-authorization checks and is forbidden."
+        );
+    }
+
+    /// Fallible append of one Butler MCP write row (intent, `#not_dispatched`,
+    /// `#unknown` or success row), correlated to the write by `correlation_id`
+    /// (the 26-character `call_id`). The kind is fixed to `McpInvocation`, so
+    /// this entry can never write a `Distillate`; it still calls the shared
+    /// [`Self::deny_distillate`] guard. Unlike every other writer it RETURNS a
+    /// SQLite write failure (`WriteFailed`) instead of panicking, and a row that
+    /// already exists (`Duplicate`) instead of halting; the caller fails closed.
+    /// `LogBeforeDeliver` is constructed only on `Ok`, so the I2 typestate still
+    /// gates delivery. The error carries no SQL text and no payload.
+    pub fn try_append_mcp_write_row(
+        &self,
+        spirit_pid: u32,
+        capability_token: Option<&[u8; 32]>,
+        correlation_id: &str,
+        intent: &str,
+        payload: &[u8],
+        origin: FrameOrigin,
+    ) -> Result<LogBeforeDeliver<()>, AuditAppendError> {
+        Self::deny_distillate(FrameKind::McpInvocation);
+        match self.try_insert_frame_row_with_correlation(
+            None,
+            FrameKind::McpInvocation,
+            spirit_pid,
+            "",
+            "",
+            capability_token,
+            Some(correlation_id),
+            intent,
+            payload,
+            origin,
+            None,
+        ) {
+            Ok(FrameRowWrite::Written) => Ok(LogBeforeDeliver::new(())),
+            Ok(FrameRowWrite::Duplicate) => Err(AuditAppendError::Duplicate),
+            Err(_) => Err(AuditAppendError::WriteFailed),
+        }
+    }
+
     /// Backward-compatible wrapper — delegates to [`Self::insert_frame_event_with_sender`]
     /// with empty sender/recipient IDs. Used by callers that do not need
     /// retraction authority tracking.
@@ -1188,12 +1251,7 @@ impl TransparencyLogAdapter {
     ) -> LogBeforeDeliver<()> {
         // Kernel-minted `frame_id` (`None` below), so a duplicate here is a kernel
         // sequence collision, not a peer replay — it keeps halting (AC3.2 scope).
-        if kind == FrameKind::Distillate {
-            panic!(
-                "MAOS I11 enforcement (Story 8.10 AC2): FrameKind::Distillate rows \
-                 may only be inserted via DistillateWriter"
-            );
-        }
+        Self::deny_distillate(kind);
         Self::halt_on_duplicate(self.insert_frame_row_with_correlation(
             None,
             kind,
@@ -1277,20 +1335,7 @@ impl TransparencyLogAdapter {
         payload: &[u8],
         origin: FrameOrigin,
     ) -> LogBeforeDeliver<FrameRowWrite> {
-        // Story 8.10 AC2 (I11 citer-authorization gate): a `Distillate` row may
-        // ONLY be inserted via `insert_distillate_frame` (which the
-        // `DistillateWriter` holds the `DistillateWriteToken` for). A direct
-        // public insert of a `Distillate` kind would bypass the I11 audit-chain
-        // validation + citer-auth check — forbidden at runtime, not just by
-        // convention. This is an enforcement panic in the I2 family.
-        if kind == FrameKind::Distillate {
-            panic!(
-                "MAOS I11 enforcement (Story 8.10 AC2): FrameKind::Distillate rows \
-                 may only be inserted via DistillateWriter (insert_distillate_frame); \
-                 a direct insert_frame_event(FrameKind::Distillate, …) bypasses the \
-                 I11 audit-chain + citer-authorization checks and is forbidden."
-            );
-        }
+        Self::deny_distillate(kind);
         LogBeforeDeliver::new(self.insert_frame_row(
             frame_id,
             kind,
@@ -1408,11 +1453,7 @@ impl TransparencyLogAdapter {
         recipients: &[FrameRecipient],
         correlation_id: Option<&str>,
     ) -> LogBeforeDeliver<FrameRowWrite> {
-        assert!(
-            kind != FrameKind::Distillate,
-            "MAOS I11 enforcement (Story 8.10 AC2): FrameKind::Distillate rows may only be \
-             inserted via DistillateWriter"
-        );
+        Self::deny_distillate(kind);
         LogBeforeDeliver::new(self.insert_frame_row_with_correlation(
             Some(frame.frame_id),
             kind,
@@ -1477,6 +1518,9 @@ impl TransparencyLogAdapter {
         LogBeforeDeliver::new(write)
     }
 
+    /// The panicking core: the I2 failure boundary for every existing writer. A
+    /// SQLite write failure halts here, before delivery; the fair mutex is not a
+    /// poisoned-state authority.
     #[allow(clippy::too_many_arguments)]
     fn insert_frame_row_with_correlation(
         &self,
@@ -1492,6 +1536,46 @@ impl TransparencyLogAdapter {
         origin: FrameOrigin,
         sides: Option<SideRows<'_>>,
     ) -> FrameRowWrite {
+        match self.try_insert_frame_row_with_correlation(
+            frame_id,
+            kind,
+            spirit_pid,
+            from_spirit_id,
+            to_spirit_id,
+            capability_token,
+            correlation_id,
+            intent,
+            payload,
+            origin,
+            sides,
+        ) {
+            Ok(write) => write,
+            Err(error) => panic!(
+                "MAOS kernel panic — Transparency Log write failed: {error}. \
+                 Architecture §7.3 I2: log-before-deliver guarantee broken; \
+                 kernel halts. Audit the SQLite file for corruption."
+            ),
+        }
+    }
+
+    /// The fallible core: identical row semantics (sealed-id check, duplicate
+    /// primary key, side-row transaction) but a SQLite failure is returned
+    /// instead of panicking.
+    #[allow(clippy::too_many_arguments)]
+    fn try_insert_frame_row_with_correlation(
+        &self,
+        frame_id: Option<[u8; 16]>,
+        kind: FrameKind,
+        spirit_pid: u32,
+        from_spirit_id: &str,
+        to_spirit_id: &str,
+        capability_token: Option<&[u8; 32]>,
+        correlation_id: Option<&str>,
+        intent: &str,
+        payload: &[u8],
+        origin: FrameOrigin,
+        sides: Option<SideRows<'_>>,
+    ) -> Result<FrameRowWrite, rusqlite::Error> {
         let redacted = self.redaction.redact(payload);
         let mut inner = self.inner.lock();
         let supplied = frame_id.is_some();
@@ -1504,13 +1588,9 @@ impl TransparencyLogAdapter {
                 Ok(false) => {}
                 Ok(true) => {
                     inner.last_frame_id = frame_id;
-                    return FrameRowWrite::Duplicate;
+                    return Ok(FrameRowWrite::Duplicate);
                 }
-                Err(error) => panic!(
-                    "MAOS kernel panic — Transparency Log write failed: {error}. \
-                     Architecture §7.3 I2: log-before-deliver guarantee broken; \
-                     kernel halts. Audit the SQLite file for corruption."
-                ),
+                Err(error) => return Err(error),
             }
         }
         let timestamp_ns = wall_clock_now_ns();
@@ -1564,17 +1644,9 @@ impl TransparencyLogAdapter {
         match result {
             Ok(write) => {
                 inner.last_frame_id = frame_id;
-                write
+                Ok(write)
             }
-            Err(error) => {
-                // This panic, before delivery, is the I2 failure boundary.
-                // The fair mutex is not a poisoned-state authority.
-                panic!(
-                    "MAOS kernel panic — Transparency Log write failed: {error}. \
-                     Architecture §7.3 I2: log-before-deliver guarantee broken; \
-                     kernel halts. Audit the SQLite file for corruption."
-                );
-            }
+            Err(error) => Err(error),
         }
     }
 

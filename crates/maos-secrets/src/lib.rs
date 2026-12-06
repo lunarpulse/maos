@@ -16,6 +16,9 @@
 #[cfg(all(feature = "kms-fault-inject", not(debug_assertions)))]
 compile_error!("kms-fault-inject is dev/CI-only and MUST NOT ship in release builds");
 
+#[cfg(feature = "timed-http")]
+pub mod timed_http;
+
 #[cfg(feature = "http-kms")]
 pub mod http_kms;
 

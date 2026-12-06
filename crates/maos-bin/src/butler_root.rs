@@ -24,16 +24,40 @@ use maos_kernel_core::scheduler::HookOutcome;
 use maos_kernel_core::security::OutputShapePredicate;
 use maos_spirit_sdk::principal::PrincipalMemoryPort;
 
+/// Story 23-9 — reads the Spirit's shared output channel under the Butler's publication gate
+/// (the `--once` root's reader is serialized with every publication). `take` clears it.
+pub fn read_output(
+    butler: Option<&butler::Butler>,
+    channel: &std::sync::Mutex<Option<serde_json::Value>>,
+    take: bool,
+) -> Option<serde_json::Value> {
+    let read = || {
+        let mut guard = channel.lock().unwrap_or_else(|error| error.into_inner());
+        if take {
+            guard.take()
+        } else {
+            guard.clone()
+        }
+    };
+    match butler {
+        Some(butler) => butler.gate().serialized(read),
+        None => read(),
+    }
+}
+
 /// A refused pass, a bound pass the dispatcher did not run to completion
 /// (budget exceeded, panicked — its blocking thread may still be running) and
 /// an `output_shape` violation are all refusals the root exits non-zero on.
+/// The pass error is read under the Butler's publication gate (Story 23-9).
 pub fn pass_verdict(
     butler: Option<&butler::Butler>,
     outcome: &HookOutcome,
     output: Option<&serde_json::Value>,
     predicate: &OutputShapePredicate,
 ) -> Result<(), String> {
-    if let Some(error) = butler.and_then(butler::Butler::take_pass_error) {
+    if let Some(error) =
+        butler.and_then(|butler| butler.gate().serialized(|| butler.take_pass_error()))
+    {
         return Err(format!("butler on_idle pass refused: {error}"));
     }
     let completed = matches!(

@@ -17,7 +17,7 @@ thiserror = "2.0"
 # neighbours): zero new crates. Enabled only by maos-bin's `online-adapters`.
 url = { version = "2.5", optional = true }
 base64 = { version = "0.22", optional = true }
-zeroize = { version = "1.8", optional = true }
+zeroize = "1.8"
 
 [dev-dependencies]
 serde_json = "1.0"
@@ -26,7 +26,7 @@ serde_json = "1.0"
 default = []
 fixture_replay = []
 # Story 23-1 — MCP authorization 2026-07-28, client-credentials extension (see `oauth`).
-oauth = ["dep:url", "dep:base64", "dep:zeroize"]
+oauth = ["dep:url", "dep:base64"]
 
 # The integration test consumes `maos_mcp::fixture_replay`, which is gated
 # behind `#[cfg(any(test, feature = "fixture_replay"))]`. `cfg(test)` does NOT

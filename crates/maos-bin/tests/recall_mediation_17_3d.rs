@@ -1022,6 +1022,7 @@ fn root_redistill_uses_governed_fetch_in_live_and_nonlive_constructions() {
         acceptance: None,
         scene_butler: Arc::default(),
         context: None,
+        gates: Arc::default(),
     };
     for live in [false, true] {
         for authorization in ["granted", "scope-denied", "posture-missing"] {

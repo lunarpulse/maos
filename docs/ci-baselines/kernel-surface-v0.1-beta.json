@@ -205,7 +205,7 @@
     {
       "kind": "enum",
       "path": "maos_kernel_core::scheduler::hook_dispatch::HookOutcome",
-      "signature_hash": "c8223de921df6ab003aca35e43ffbeffc6f536937570f73001bfff71f344a989"
+      "signature_hash": "7a7b948d3984b069cf5b914fd8c36eb9a05e5cb38e50b9b09489445a3532f33f"
     },
     {
       "kind": "enum",
@@ -785,7 +785,7 @@
     {
       "kind": "struct",
       "path": "maos_kernel_core::mcp::McpClientAdapter",
-      "signature_hash": "8d979201b2c75f50bf593729c3de24412c55544e648dcc1956571eea08a168fe"
+      "signature_hash": "508e9fc4de56f7c3a712b390a1464c787a622a333194ee495ebd2bf2a87aa596"
     },
     {
       "kind": "struct",
@@ -845,7 +845,7 @@
     {
       "kind": "struct",
       "path": "maos_kernel_core::scheduler::control_block::SpiritControlBlock",
-      "signature_hash": "0a76ea75538291229aea99ed2071367115d7d96b073156e3d358284338e60945"
+      "signature_hash": "c963e58c4c4c50ea1c9c65231e04820dc8ae432eb07a55eb63ab389fb2a5af2a"
     },
     {
       "kind": "struct",
@@ -1020,7 +1020,7 @@
     {
       "kind": "trait",
       "path": "maos_kernel_core::scheduler::control_block::AnySpiritObj",
-      "signature_hash": "79145673a119e556cc917b55743e3a0cf89844ac22554438c9b9dde75d843f0d"
+      "signature_hash": "83549a35c4fe71607acc3e1f5f5243f269b04db83dfe1a07eee43ae5de4ff680"
     },
     {
       "kind": "use",

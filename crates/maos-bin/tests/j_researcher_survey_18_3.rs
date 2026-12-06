@@ -868,6 +868,7 @@ async fn mcp_response_only_principal_is_purged_without_cached_claim_resurrection
         acceptance: None,
         scene_butler: Arc::default(),
         context: None,
+        gates: Arc::default(),
     };
     let remote = Arc::new(ForgetMcp {
         personal_fetched: AtomicBool::new(false),

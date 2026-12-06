@@ -62,6 +62,7 @@ fn seam() -> butler::ButlerSeam {
         acceptance: None,
         scene_butler: Arc::default(),
         context: None,
+        gates: Arc::default(),
     }
 }
 
@@ -134,6 +135,7 @@ fn deps(dir: &std::path::Path) -> SpiritBuildDeps {
         boot_nonce: NONCE,
         activity_sink: Arc::new(NullSink),
         butler_seam: Arc::new(Mutex::new(Some(seam()))),
+        butler_mcp: Arc::default(),
         distillate_writer: Arc::new(maos_kernel_core::iac::distillate::DistillateWriter::new(
             tl,
             memory_any,

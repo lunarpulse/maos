@@ -30,6 +30,7 @@ network = [
     "dep:maos-siem",
     "dep:maos-topology",
     "dep:maos-persistence",
+    "maos-secrets/timed-http",  # Story 23-9 (D-23-9-21 B) — the scoped per-call socket (`TimedHttp::scoped`) is in every `network` build; `http-kms` stays under `online-adapters`.
 ]
 # Story 23-0 (D-23-6-02 A, D-23-6-01 A iii) — the one umbrella for every online adapter. It enables `network`; `network` must NOT enable it, so `--no-default-features --features network,wasm-host` builds the profile without online adapters. Story 23-8 (D-23-8-09 A) adds the first member: the external KMS adapter (`maos-secrets/http-kms`), the sixth adapter that dials out. Story 23-2 adds OIDC discovery (`maos-sso/discovery`). Story 23-1 adds MCP OAuth (`maos-mcp/oauth`).
 online-adapters = ["network", "maos-secrets/http-kms", "maos-sso/discovery", "maos-mcp/oauth"]

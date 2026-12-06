@@ -196,6 +196,7 @@ impl Rig {
             acceptance: None,
             scene_butler: Arc::default(),
             context: None,
+            gates: Arc::default(),
         }
     }
 
@@ -299,6 +300,7 @@ fn a_haiku_pinned_butler_carries_haiku_and_a_provider_only_orchestrator_the_defa
     let butler = rig
         .seam()
         .attach(
+            "butler",
             butler::Butler::with_scenario(butler::ScenarioInput {
                 calendar: vec![
                     butler::CalendarEvent {
@@ -365,6 +367,7 @@ fn a_butler_pin_listed_after_a_provider_only_entry_reaches_the_wire() {
     let butler = rig
         .seam()
         .attach(
+            "butler",
             butler::Butler::with_scenario(butler::ScenarioInput {
                 calendar: vec![
                     butler::CalendarEvent {

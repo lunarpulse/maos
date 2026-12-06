@@ -1435,6 +1435,7 @@ mod races {
             acceptance: None,
             scene_butler: Arc::default(),
             context: None,
+            gates: Arc::default(),
         };
         let successor = root::construct(
             orchestrator::Orchestrator::new("orchestrator"),

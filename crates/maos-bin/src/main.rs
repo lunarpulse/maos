@@ -59,7 +59,7 @@ use maos_bin::inference_mode::{InferenceModeError, ResolvedInferenceMode};
 #[cfg(feature = "network")]
 use maos_bin::worker_spawn::{
     issue_enterprise_governed_capability, issue_enterprise_governed_capability_no_wait,
-    issue_governed_mcp_capability, parse_run_args, resolve_cli_binary, run_cli_wrapper_manifest,
+    parse_run_args, resolve_cli_binary, run_cli_wrapper_manifest,
 };
 
 use std::sync::Arc;
@@ -716,7 +716,12 @@ fn construct_butler_core(
             butler.with_scalar_port(adapter as Arc<dyn maos_domain::ports::EpistemicScalarPort>);
         last_receipt = Some(receipt);
     }
-    let butler = seam.attach(butler, declared, Arc::new(move || pid_source.get()))?;
+    let butler = seam.attach(
+        spirit_id,
+        butler,
+        declared,
+        Arc::new(move || pid_source.get()),
+    )?;
     Ok((butler, last_receipt, pid_binding))
 }
 
@@ -887,6 +892,8 @@ struct SpiritBuildDeps {
     /// Story 18-1 (review ruling D-18-1-R1) — the root's Butler seam, filled
     /// once the router exists (it holds the `audit_tx` owners only weakly).
     butler_seam: ButlerSeamSlot,
+    /// Story 23-9 — the root's shared live Butler MCP port (`--live`).
+    butler_mcp: ButlerMcpSlot,
     /// Story 18-3 (AC4.1) — a bound Researcher's distillate writer.
     distillate_writer: Arc<maos_kernel_core::iac::distillate::DistillateWriter>,
     /// Story 18-3 (review rulings D-18-3-R1/R2, BH-1) — the Researcher wiring.
@@ -1070,7 +1077,7 @@ fn build_spirit_obj(
                     .as_ref()
                     .and_then(maos_bin::admission::first_declared_pin)
             };
-            let (butler, _receipt, _fixed_pid_binding) = construct_butler_core(
+            let (mut butler, _receipt, _fixed_pid_binding) = construct_butler_core(
                 Some(policy),
                 Arc::new(std::sync::Mutex::new(None)),
                 Arc::clone(&deps.orchestrator),
@@ -1082,7 +1089,17 @@ fn build_spirit_obj(
                 &seam,
                 declared,
             )?;
-            make_spirit_obj(butler)
+            // Story 23-9 — the successor shares the root's live MCP port (and, through the
+            // seam, its publication gate) and carries the scoped-idle capability.
+            if let Some(port) = deps
+                .butler_mcp
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .clone()
+            {
+                butler = butler.with_mcp_port(Arc::new(port) as Arc<dyn butler::ButlerMcpPort>);
+            }
+            maos_bin::butler_lanes::butler_spirit_obj(butler)
         }
     })
 }
@@ -1139,168 +1156,68 @@ fn door_manifest_text(
         None => Ok(Arc::new(maos_bin::admission::read_manifest(manifest)?)),
     }
 }
+/// Story 23-9 — the root's shared live Butler MCP port (`--live`): the reads of every pass
+/// and the Director's Linear write go through its lanes
+/// ([`maos_bin::butler_lanes::LiveButlerMcpPort`]). Filled by the boot arm, read by every later
+/// Butler builder and the door's pick, emptied (and its lanes stopped) at teardown.
 #[cfg(feature = "network")]
-/// Story 8.14b — Live MCP port for Butler. Wraps the kernel's
-/// `McpClientAdapter` (capability mediation + audit) with per-tool-type
-/// token issuance.
+type ButlerMcpSlot = Arc<std::sync::Mutex<Option<maos_bin::butler_lanes::LiveButlerMcpPort>>>;
+
+/// Empties the slot and stops the lane workers (a bounded join after cancelling the running
+/// scopes), so the root's audit drain is not held by a lane's captured handles.
 #[cfg(feature = "network")]
-struct LiveButlerMcpPort {
-    spirit_pid: std::sync::atomic::AtomicU32,
-    #[allow(dead_code)]
-    posture_hash: [u8; 32],
-    mcp_client: Arc<dyn maos_domain::ports::mcp::McpClientPort>,
-    capability: Arc<CapabilityRegistryAdapter>,
-    enterprise_runtime: Option<Arc<maos_bin::enterprise_identity::EnterpriseRuntime>>,
-    enterprise_pdp_runtime: Option<enterprise_pdp_runtime::EnterprisePdpRuntime>,
-    /// Story 17-9 — where a refused mint's receipt goes, and whose it is.
-    journal: Arc<maos_kernel_core::iac::TransparencyLogAdapter>,
-    spirit_id: String,
+fn stop_butler_mcp(slot: &ButlerMcpSlot) {
+    let port = slot
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .take();
+    if let Some(port) = port {
+        port.shutdown(maos_bin::butler_lanes::SHUTDOWN_JOIN);
+    }
 }
+
+/// Story 23-9 — one `--live` Butler server: its long-lived client (era and token state shared
+/// by every call) and the outbound policy of its per-call views. `Ok(None)` when the server is
+/// unconfigured; a **refused configuration** (D-23-9-22 A: a static server's strict policy,
+/// `MAOS_MCP_<S>_ALLOW_PRIVATE`) is `Err` naming the setting, and the boot fails on it.
 #[cfg(feature = "network")]
-impl LiveButlerMcpPort {
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        spirit_pid: u32,
-        posture_hash: [u8; 32],
-        mcp_client: Arc<dyn maos_domain::ports::mcp::McpClientPort>,
-        capability: Arc<CapabilityRegistryAdapter>,
-        enterprise_runtime: Option<Arc<maos_bin::enterprise_identity::EnterpriseRuntime>>,
-        enterprise_pdp_runtime: Option<enterprise_pdp_runtime::EnterprisePdpRuntime>,
-        journal: Arc<maos_kernel_core::iac::TransparencyLogAdapter>,
-        spirit_id: &str,
-    ) -> Self {
-        Self {
-            spirit_pid: std::sync::atomic::AtomicU32::new(spirit_pid),
-            posture_hash,
-            mcp_client,
-            capability,
-            enterprise_runtime,
-            enterprise_pdp_runtime,
-            journal,
-            spirit_id: spirit_id.to_owned(),
+fn butler_endpoint(
+    io: &Arc<dyn maos_domain::ports::IoSubsystemPort>,
+    secrets: &dyn maos_domain::ports::SecretStore,
+    server: maos_domain::ports::McpServer,
+    name: &'static str,
+    uri: String,
+    oauth_secret: maos_bin::mcp_oauth::SecretEnv,
+) -> Result<Option<maos_bin::butler_lanes::ServerEndpoint>, String> {
+    let policy_uri = uri.clone();
+    let client = match live_mcp_client(io, secrets, server, uri, oauth_secret) {
+        Ok(Some(client)) => client,
+        Ok(None) => return Ok(None),
+        Err(error) => {
+            eprintln!(
+                "maos run: warning — failed to construct the {name} MCP client for --live: \
+                 {error}. Butler will fall back to fixture-replay scenario."
+            );
+            return Ok(None);
         }
-    }
-    // Comment budget on Winston's request
-    // spawn_blocking budget comment: MCP calls are low-frequency (once per on_idle cycle), not inner loops.
-}
-#[cfg(feature = "network")]
-#[async_trait::async_trait]
-impl butler::ButlerMcpPort for LiveButlerMcpPort {
-    async fn calendar_events(&self) -> Result<Vec<butler::CalendarEvent>, butler::ButlerMcpError> {
-        self.call_mcp(
-            "calendar",
-            "list_events",
-            maos_mcp::drivers::butler::calendar_list_events_args(),
-        )
-        .await
-        .and_then(|content| {
-            serde_json::from_value(content).map_err(|e| butler::ButlerMcpError::CallFailed {
-                server: "calendar".into(),
-                tool: "list_events".into(),
-                cause: maos_domain::ports::mcp::McpError::Decode(e.to_string()),
-            })
-        })
-    }
-    async fn comms_messages(&self) -> Result<Vec<butler::CommsMessage>, butler::ButlerMcpError> {
-        self.call_mcp(
-            "slack",
-            "list_messages",
-            maos_mcp::drivers::butler::slack_list_messages_args(),
-        )
-        .await
-        .and_then(|content| {
-            serde_json::from_value(content).map_err(|e| butler::ButlerMcpError::CallFailed {
-                server: "slack".into(),
-                tool: "list_messages".into(),
-                cause: maos_domain::ports::mcp::McpError::Decode(e.to_string()),
-            })
-        })
-    }
-    async fn write_linear_note(
-        &self,
-        title: &str,
-        content: &str,
-    ) -> Result<(), butler::ButlerMcpError> {
-        let _ = self
-            .call_mcp(
-                "linear",
-                "create_issue",
-                maos_mcp::drivers::butler::linear_create_issue_args(title, content),
-            )
-            .await?;
-        Ok(())
-    }
-    async fn fetch_figma_summary(&self) -> Result<serde_json::Value, butler::ButlerMcpError> {
-        self.call_mcp(
-            "figma",
-            "get_file",
-            maos_mcp::drivers::butler::figma_get_file_args(),
-        )
-        .await
-    }
-}
-#[cfg(feature = "network")]
-impl LiveButlerMcpPort {
-    async fn call_mcp(
-        &self,
-        server: &str,
-        tool: &str,
-        args: serde_json::Value,
-    ) -> Result<serde_json::Value, butler::ButlerMcpError> {
-        let token = issue_governed_mcp_capability(
-            self.capability.as_ref(),
-            self.enterprise_runtime.as_deref(),
-            self.enterprise_pdp_runtime.as_ref(),
-            &self.journal,
-            self.spirit_pid.load(std::sync::atomic::Ordering::SeqCst),
-            &self.spirit_id,
-            server,
-            tool,
-            // Pass [0u8; 32] because the kernel's McpClientAdapter is hardcoded to verify using [0u8; 32]
-            [0u8; 32],
-        )
-        .map_err(|e| match e {
-            maos_bin::worker_spawn::GovernedMintError::ContextExhausted => {
-                butler::ButlerMcpError::ContextExhausted
-            }
-            _ => butler::ButlerMcpError::TokenIssuanceFailed,
-        })?;
-        // Story 23-1 (D-23-1-08): Butler's `on_idle` already runs on the blocking pool and polls
-        // this future once (`block_on_sync`), so the synchronous call stays inline here.
-        let response = self
-            .mcp_client
-            .call(&token, server, tool, args)
-            .map_err(|e| match e {
-                maos_domain::ports::mcp::McpError::CapabilityDenied { .. } => {
-                    butler::ButlerMcpError::Unauthorized
-                }
-                maos_domain::ports::mcp::McpError::ContextExhausted { .. } => {
-                    butler::ButlerMcpError::ContextExhausted
-                }
-                other => butler::ButlerMcpError::CallFailed {
-                    server: server.into(),
-                    tool: tool.into(),
-                    // Story 18-8 AC5 — the kernel adapter flattens the live
-                    // client's `Unconfigured` to its text; restore the variant.
-                    cause: match other {
-                        maos_domain::ports::mcp::McpError::Transport(text)
-                            if text
-                                == maos_domain::ports::mcp::McpError::Unconfigured.to_string() =>
-                        {
-                            maos_domain::ports::mcp::McpError::Unconfigured
-                        }
-                        other => other,
-                    },
-                },
-            })?;
-        maos_mcp::drivers::butler::extract_content(&response).map_err(|e| {
-            butler::ButlerMcpError::CallFailed {
-                server: server.into(),
-                tool: tool.into(),
-                cause: e,
-            }
-        })
-    }
+    };
+    let policy = maos_bin::mcp_oauth::server_policy(
+        server,
+        &policy_uri,
+        maos_bin::mcp_oauth::EnvReader {
+            read: &|var| std::env::var_os(var),
+            secret: oauth_secret,
+        },
+    )
+    .map_err(|refusal| format!("butler {name} MCP server refused: {refusal}"))?;
+    Ok(Some(maos_bin::butler_lanes::ServerEndpoint::new(
+        name,
+        client,
+        policy,
+        maos_bin::bounded_resolver::BoundedResolver::os(
+            maos_bin::bounded_resolver::RESOLVE_DEADLINE,
+        ),
+    )))
 }
 
 /// Story 18-8 CR-5 — one `--live` MCP server's client, for Butler and the
@@ -3410,6 +3327,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let factory_successor_slot = successor_manifest_slot.clone();
     let butler_seam: ButlerSeamSlot = Arc::default();
     let factory_butler_seam = Arc::clone(&butler_seam);
+    // Story 23-9 — the shared live Butler MCP port (`--live`), filled by the boot arm and read by
+    // every later Butler builder and the door's pick; emptied (and its lanes stopped) at teardown.
+    let butler_mcp: ButlerMcpSlot = Arc::default();
+    let factory_butler_mcp = Arc::clone(&butler_mcp);
     // Story 19-2 (D-19-2-08 A) — the Butler principal bound at boot, read by
     // the door's pick route (filled below, once the scene is loaded).
     let butler_principal: Arc<std::sync::OnceLock<String>> = Arc::default();
@@ -3543,6 +3464,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     boot_nonce,
                     activity_sink: Arc::clone(&factory_activity_sink),
                     butler_seam: Arc::clone(&factory_butler_seam),
+                    butler_mcp: Arc::clone(&factory_butler_mcp),
                     distillate_writer: Arc::clone(&factory_distillate_writer),
                     researcher: Arc::clone(&factory_researcher_wiring),
                     redistill_sink: Arc::clone(&factory_redistill_sink),
@@ -3730,6 +3652,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 boot_nonce,
                 activity_sink: hook_pump.activity_sink(),
                 butler_seam: Arc::clone(&butler_seam),
+                butler_mcp: Arc::clone(&butler_mcp),
                 distillate_writer: Arc::clone(&distillate_writer),
                 researcher: Arc::clone(&researcher_wiring),
                 redistill_sink: hook_pump.redistill_sink(),
@@ -4548,6 +4471,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             &iac,
             &scheduler.scbs(),
         )),
+        gates: Arc::default(),
     });
     // Story 18-3 (review rulings D-18-3-R1/R2, BH-1) — what every Researcher
     // of this root is built with: `--live` surveys MCP (a configured client
@@ -6559,7 +6483,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         break;
                     };
                     fired_pids.push(scb.pid);
-                    let outcome = scheduler.dispatcher_arc().fire_on_idle(&scb).await;
+                    let outcome = scheduler.dispatcher_arc().fire_on_idle_scoped(&scb).await;
                     println!(
                         "{}",
                         serde_json::json!({
@@ -6660,6 +6584,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 // Story 19-2 (D-19-2-08 A) — a door-loaded, principal-bound
                 // Butler the seam retains holds `capability` too.
                 drop(butler_seam.lock().unwrap_or_else(|e| e.into_inner()).take());
+                stop_butler_mcp(&butler_mcp);
                 // Story 16-3 — a NEW `audit_tx` owner: the Worker supervisor
                 // holds the crash detector (which holds the capability
                 // registry) and the IAC bus. Left alive, the writer await below
@@ -7011,128 +6936,51 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         )
                             .into());
                         }
-                        // Story 8.14b FORK 1 — wire LiveButlerMcpPort when --live.
-                        let mut butler_mcp_ref: Option<Arc<LiveButlerMcpPort>> = None;
+                        // Story 8.14b FORK 1; Story 23-9 — the shared live MCP port when
+                        // `--live`: one lane per server, per-call scoped clients, minted at
+                        // the firing's admitted pid. A static server's outbound policy is
+                        // strict (D-23-9-22 A); a refused configuration fails the boot.
                         if run.live {
-                            use maos_mcp::client::McpClientImpl;
-
-                            struct ButlerLiveMcpClient {
-                                calendar: Option<McpClientImpl>,
-                                slack: Option<McpClientImpl>,
-                                linear: Option<McpClientImpl>,
-                                figma: Option<McpClientImpl>,
-                            }
-
-                            impl maos_mcp::McpClient for ButlerLiveMcpClient {
-                                fn call(
-                                    &self,
-                                    server_name: &str,
-                                    tool: &str,
-                                    args: serde_json::Value,
-                                ) -> Result<
-                                    maos_domain::ports::mcp::McpCallResponse,
-                                    maos_domain::ports::mcp::McpError,
-                                > {
-                                    match server_name {
-                                        "calendar" => self
-                                            .calendar
-                                            .as_ref()
-                                            .ok_or(maos_domain::ports::mcp::McpError::Unconfigured)?
-                                            .call(server_name, tool, args),
-                                        "slack" => self
-                                            .slack
-                                            .as_ref()
-                                            .ok_or(maos_domain::ports::mcp::McpError::Unconfigured)?
-                                            .call(server_name, tool, args),
-                                        "linear" => self
-                                            .linear
-                                            .as_ref()
-                                            .ok_or(maos_domain::ports::mcp::McpError::Unconfigured)?
-                                            .call(server_name, tool, args),
-                                        "figma" => self
-                                            .figma
-                                            .as_ref()
-                                            .ok_or(maos_domain::ports::mcp::McpError::Unconfigured)?
-                                            .call(server_name, tool, args),
-                                        _ => Err(maos_domain::ports::mcp::McpError::UnknownServer(
-                                            server_name.into(),
-                                        )),
-                                    }
-                                }
-                            }
-
-                            let mcp_io = Arc::clone(&io_arc);
-
-                            // Story 18-8 CR-5 — each server's client and bearer.
                             use maos_domain::ports::McpServer;
-                            let make_client = |server: McpServer, uri: String| {
-                                live_mcp_client(
+                            let mcp_io = Arc::clone(&io_arc);
+                            let mut endpoints = Vec::new();
+                            for (server, name, uri_var) in [
+                                (McpServer::Calendar, "calendar", "MAOS_MCP_CALENDAR_URI"),
+                                (McpServer::Slack, "slack", "MAOS_MCP_SLACK_URI"),
+                                (McpServer::Linear, "linear", "MAOS_MCP_LINEAR_URI"),
+                                (McpServer::Figma, "figma", "MAOS_MCP_FIGMA_URI"),
+                            ] {
+                                let uri = std::env::var(uri_var).unwrap_or_default();
+                                if let Some(endpoint) = butler_endpoint(
                                     &mcp_io,
                                     secret_store.as_ref(),
                                     server,
+                                    name,
                                     uri,
                                     oauth_secrets[server as usize],
                                 )
-                            };
-
-                            let calendar_uri =
-                                std::env::var("MAOS_MCP_CALENDAR_URI").unwrap_or_default();
-                            let slack_uri = std::env::var("MAOS_MCP_SLACK_URI").unwrap_or_default();
-                            let linear_uri =
-                                std::env::var("MAOS_MCP_LINEAR_URI").unwrap_or_default();
-                            let figma_uri = std::env::var("MAOS_MCP_FIGMA_URI").unwrap_or_default();
-
-                            let mcp_adapter = match (|| -> Result<Option<Arc<dyn maos_domain::ports::mcp::McpClientPort>>, maos_domain::ports::mcp::McpError> {
-                        let calendar = make_client(McpServer::Calendar, calendar_uri)?;
-                        let slack = make_client(McpServer::Slack, slack_uri)?;
-                        let linear = make_client(McpServer::Linear, linear_uri)?;
-                        let figma = make_client(McpServer::Figma, figma_uri)?;
-
-                        if calendar.is_some() || slack.is_some() || linear.is_some() || figma.is_some() {
-                            let client = Arc::new(ButlerLiveMcpClient {
-                                calendar,
-                                slack,
-                                linear,
-                                figma,
-                            }) as Arc<dyn maos_mcp::McpClient + Send + Sync>;
-                            Ok(Some(Arc::new(maos_kernel_core::api::McpClientAdapter::new(
-                                client,
-                                Arc::clone(&capability),
-                                Arc::clone(&transparency_log),
-                                Arc::clone(&telemetry),
-                            )) as Arc<dyn maos_domain::ports::mcp::McpClientPort>))
-                        } else {
-                            Ok(None)
-                        }
-                    })() {
-                        Ok(adapter_opt) => adapter_opt,
-                        Err(e) => {
-                            eprintln!(
-                                "maos run: warning — failed to construct MCP client for --live: {e}. \
-                                 Butler will fall back to fixture-replay scenario."
-                            );
-                            None
-                        }
-                    };
-
-                            if let Some(adapter) = mcp_adapter {
-                                // Hardcode [0u8;32] to match the kernel McpClientAdapter
-                                // check_capability verification (which also uses [0u8;32]).
-                                let posture_hash = [0u8; 32];
-                                let live_mcp = Arc::new(LiveButlerMcpPort::new(
-                                    0,
-                                    posture_hash,
-                                    adapter,
+                                .map_err(|error| format!("maos run: {error}"))?
+                                {
+                                    endpoints.push(endpoint);
+                                }
+                            }
+                            if !endpoints.is_empty() {
+                                let port = maos_bin::butler_lanes::LiveButlerMcpPort::new(
+                                    Arc::new(maos_bin::butler_lanes::LaneTable::new()),
+                                    endpoints,
                                     Arc::clone(&capability),
                                     enterprise_runtime.clone(),
                                     enterprise_pdp_runtime.clone(),
                                     Arc::clone(&transparency_log),
+                                    Arc::clone(&telemetry),
                                     &spirit_id,
-                                ));
-                                butler = butler.with_mcp_port(
-                                    Arc::clone(&live_mcp) as Arc<dyn butler::ButlerMcpPort>
                                 );
-                                butler_mcp_ref = Some(live_mcp);
+                                butler =
+                                    butler
+                                        .with_mcp_port(Arc::new(port.clone())
+                                            as Arc<dyn butler::ButlerMcpPort>);
+                                *butler_mcp.lock().unwrap_or_else(|error| error.into_inner()) =
+                                    Some(port);
                                 eprintln!("maos run: butler live MCP port wired (--live)");
                             }
                         }
@@ -7141,23 +6989,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         // on a day rollover; `--once` renders it after its pass.
                         butler_morning_digest = Some(Arc::clone(&seam.digest));
                         butler_pass_handle = Some(butler.clone());
-                        // Patch 4 / Story 16-3 (D-16-3-N) — the MCP port and the
-                        // scalar port were built with a placeholder pid; they are
-                        // re-pointed the instant the scheduler assigns the real
-                        // one. Safe before `start`: both are reached only from
-                        // `on_idle`.
-                        if let Some(mcp) = butler_mcp_ref {
-                            pid_fixups.push(Box::new(move |pid| {
-                                mcp.spirit_pid
-                                    .store(pid, std::sync::atomic::Ordering::SeqCst);
-                            }));
-                        }
+                        // Patch 4 / Story 16-3 (D-16-3-N) — the scalar port was built with
+                        // a placeholder pid; it is re-pointed the instant the scheduler
+                        // assigns the real one. Safe before `start`: it is reached only
+                        // from `on_idle`. The MCP port holds no pid (Story 23-9, D-23-9-03
+                        // A): every mint runs at the firing's admitted pid.
                         if let Some(binding) = butler_pid_binding {
                             pid_fixups.push(Box::new(move |pid| {
                                 binding.store(pid, std::sync::atomic::Ordering::Release);
                             }));
                         }
-                        maos_kernel_core::scheduler::make_spirit_obj(butler)
+                        maos_bin::butler_lanes::butler_spirit_obj(butler)
                     }
                     Some(LoadedSpiritKind::Researcher) => {
                         // Story 18-3 (D-18-3-09 A) — the Researcher's declared
@@ -7585,11 +7427,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             let butler = butler_seam.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(butler::ButlerSeam::scene_butler);
                             let (scb, butler) = scb.zip(butler).ok_or_else(gone)?;
                             scene.clock.set_ns(scene.fixture.day_ns(day.day));
-                            let outcome = scheduler.dispatcher_arc().fire_on_idle(&scb).await;
-                            let output = butler_output_ch
-                                .lock()
-                                .unwrap_or_else(|error| error.into_inner())
-                                .take();
+                            let outcome = scheduler
+                                .dispatcher_arc()
+                                .fire_on_idle_scoped(&scb)
+                                .await;
+                            let output = maos_bin::butler_root::read_output(
+                                Some(&butler),
+                                &butler_output_ch,
+                                true,
+                            );
                             let halted = maos_bin::butler_root::pass_verdict(
                                 Some(&butler),
                                 &outcome,
@@ -7622,7 +7468,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         );
                         return Ok(());
                     }
-                    let outcome = scheduler.dispatcher_arc().fire_on_idle(&scb).await;
+                    let outcome = scheduler.dispatcher_arc().fire_on_idle_scoped(&scb).await;
                     println!(
                         "{}",
                         serde_json::json!({ "event": "on_idle_fired", "outcome": format!("{outcome:?}") })
@@ -7689,7 +7535,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     {
                         let predicate =
                             maos_kernel_core::security::OutputShapePredicate::from(&gated.output_shape);
-                        let output = butler_output_ch.lock().unwrap().clone();
+                        let output = maos_bin::butler_root::read_output(
+                            butler_pass_handle.as_ref(),
+                            &butler_output_ch,
+                            false,
+                        );
                         let verdict = maos_bin::butler_root::pass_verdict(
                             butler_pass_handle.as_ref(),
                             &outcome,
@@ -7794,6 +7644,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 drop((butler_pass_handle, researcher_pass_handle));
                 // Story 18-4 (D-18-4-R3) — so does the seam's scene Butler.
                 drop(butler_seam.lock().unwrap_or_else(|e| e.into_inner()).take());
+                stop_butler_mcp(&butler_mcp);
                 drop(orchestrator);
                 drop(root_worker_supervision);
                 drop(scheduler);
@@ -7871,6 +7722,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             drop(inference);
             drop(orchestrator);
             drop(butler_seam.lock().unwrap_or_else(|e| e.into_inner()).take());
+            stop_butler_mcp(&butler_mcp);
             drop(scheduler);
             drop(revocation_poller);
             drop(policy);
@@ -10064,6 +9916,7 @@ description = "smoke test spirit successor"
             drop(inference);
             drop(orchestrator);
             drop(butler_seam.lock().unwrap_or_else(|e| e.into_inner()).take());
+            stop_butler_mcp(&butler_mcp);
             drop(cohort_worker_supervision);
             drop(scheduler);
             drop(revocation_poller);
@@ -10593,6 +10446,7 @@ description = "smoke test spirit successor"
     drop(inference);
     drop(orchestrator);
     drop(butler_seam.lock().unwrap_or_else(|e| e.into_inner()).take());
+    stop_butler_mcp(&butler_mcp);
     drop(scheduler);
     drop(revocation_poller);
     drop(policy);
@@ -11334,12 +11188,11 @@ impl maos_bin::operator_door::BinPrivateOps for BinPrivateOpsImpl {
         self.butler_principal.get().cloned()
     }
 
-    /// Story 19-2 (CR-1, D-19-2-08 A) — `pid` is a Butler by the `[class]`
-    /// its admitted manifest declares. With no boot principal the seam never
-    /// retains a Butler, so the class is the whole answer and the door's
-    /// next check refuses 409 `principal_unbound`; with one, only the
-    /// retained Butler at its own resolved `pid` is live (never a stale
-    /// handle).
+    /// Story 19-2 (CR-1, D-19-2-08 A); Story 23-9 (M2) — `pid` is a Butler by the `[class]`
+    /// its admitted manifest declares. The class is the whole answer here: the live object is
+    /// the kernel's published runtime, which `option_pick` reads through `door_pick`
+    /// (`live_scoped_identity`), so a staged, failed or differently named Butler attached
+    /// to the seam (the last attached, never the published one) cannot refuse a live Butler.
     fn is_live_butler(&self, pid: u32) -> bool {
         let scb = self
             .scheduler
@@ -11348,27 +11201,22 @@ impl maos_bin::operator_door::BinPrivateOps for BinPrivateOpsImpl {
             .unwrap()
             .get(&pid)
             .map(Arc::clone);
-        let is_butler = scb.is_some_and(|scb| {
-            scb.runtime_snapshot()
-                .manifest
-                .class
-                .as_ref()
-                .and_then(|class| classify_spirit(&class.name))
-                == Some(LoadedSpiritKind::Butler)
-        });
-        if !is_butler {
-            return false;
-        }
-        if self.butler_principal.get().is_none() {
-            return true;
-        }
-        let seam = self.spirit_build.butler_seam.lock();
-        let seam = seam.unwrap_or_else(|e| e.into_inner()).clone();
-        seam.is_some_and(|seam| seam.live_butler(pid).is_some())
+        scb.is_some_and(|scb| {
+            maos_bin::butler_lanes::is_butler_scb(&scb, |name| {
+                classify_spirit(name) == Some(LoadedSpiritKind::Butler)
+            })
+        })
     }
 
-    /// Story 19-2 (D-19-2-07 A) — the live Butler at `pid` (never a stale
-    /// handle), picked off the runtime with its own MCP port.
+    /// Story 19-2 (D-19-2-07 A); Story 23-9 (H3, O3, M8) — the live Butler at `pid` (never a
+    /// stale handle): the kernel's runtime-owned handle, then the one call chain D1..D6
+    /// ([`maos_bin::butler_lanes::door_pick`]): inspect, admit the operation scope, take the
+    /// `linear` lane, commit, run the governed write on the lane worker, finish.
+    ///
+    /// Door codes: `pick_scope_refused`, `pick_lane_busy`, `pick_lane_settling`,
+    /// `pick_lane_quarantined` (409, nothing consumed); `pick_not_dispatched`,
+    /// `pick_outcome_unknown`, `pick_write_failed`, `pick_outcome_finalizing` (500, the
+    /// decision is consumed; typed); the existing codes are kept.
     async fn option_pick(
         &self,
         spirit_id: &str,
@@ -11376,62 +11224,42 @@ impl maos_bin::operator_door::BinPrivateOps for BinPrivateOpsImpl {
         pick: usize,
         work_mode: &str,
     ) -> maos_control::OperatorOutcome {
-        use butler::ButlerMcpError as E;
         use maos_control::OperatorOutcome as O;
-        let seam = self
+        let scb = self
+            .scheduler
+            .scbs()
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&pid)
+            .map(Arc::clone);
+        let Some(scb) = scb else {
+            return O::NotFound {
+                code: "butler_not_found".into(),
+                detail: format!("no running Butler at pid {pid}"),
+            };
+        };
+        let port = self
             .spirit_build
-            .butler_seam
+            .butler_mcp
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        let picked = match seam.and_then(|seam| seam.live_butler(pid)) {
-            None => Err((
-                "butler_not_found",
-                format!("no running Butler at pid {pid}"),
-            )),
-            Some(butler) if !butler.principal_bound() => Err((
-                "principal_unbound",
-                "no Butler principal bound at boot".into(),
-            )),
-            Some(butler) => {
-                let work_mode = work_mode.to_owned();
-                tokio::task::spawn_blocking(move || {
-                    let port = butler.mcp_port();
-                    butler.handle_option_pick(pick, &work_mode, port.as_deref())
-                })
-                .await
-                .map_err(|error| ("pick_task_failed", error.to_string()))
-                .and_then(|picked| {
-                    picked.map_err(|error| match &error {
-                        E::NoPendingNotification => ("no_pending_notification", error.to_string()),
-                        E::PickOutOfRange { .. } => ("pick_out_of_range", error.to_string()),
-                        E::UndeclaredAction(_) => ("undeclared_action", error.to_string()),
-                        E::Ledger(_) => ("acceptance_ledger_failed", error.to_string()),
-                        _ => ("mcp_failed", format!("pick {pick} was recorded; {error}")),
-                    })
-                })
+        let dispatcher = self.scheduler.dispatcher_arc();
+        let work_mode = work_mode.to_owned();
+        let reply = tokio::task::spawn_blocking(move || {
+            maos_bin::butler_lanes::door_pick(port.as_ref(), &dispatcher, &scb, pick, &work_mode)
+        })
+        .await;
+        let reply = match reply {
+            Ok(reply) => reply,
+            Err(error) => {
+                return O::Failed {
+                    code: "pick_task_failed".into(),
+                    detail: error.to_string(),
+                }
             }
         };
-        let (code, detail) = match picked {
-            Ok(outcome) => {
-                return O::Completed(serde_json::json!({
-                    "spirit_id": spirit_id,
-                    "action": outcome.action.name(),
-                    "accepted": outcome.accepted,
-                    "effect": outcome.effect,
-                    "message": outcome.message,
-                }))
-            }
-            Err((code, detail)) => (code.to_owned(), detail),
-        };
-        match code.as_str() {
-            "butler_not_found" => O::NotFound { code, detail },
-            "principal_unbound"
-            | "no_pending_notification"
-            | "pick_out_of_range"
-            | "undeclared_action" => O::Conflict { code, detail },
-            _ => O::Failed { code, detail },
-        }
+        maos_bin::butler_lanes::pick_outcome(reply, spirit_id, pick)
     }
 }
 
@@ -16951,8 +16779,9 @@ mod tests {
     }
 
     /// Every MCP pair the live-port tests mint for.
-    const LIVE_MCP_TOOLS: [(&str, &str); 6] = [
+    const LIVE_MCP_TOOLS: [(&str, &str); 7] = [
         ("calendar", "list_events"),
+        ("slack", "list_messages"),
         ("web", "search"),
         ("arxiv", "search"),
         ("github", "search_code"),
@@ -16987,31 +16816,86 @@ mod tests {
             .collect()
     }
 
-    #[tokio::test]
-    async fn live_mcp_butler_refused_mint_preserves_error_and_never_calls_client() {
+    /// A transport that must never be reached: a refused mint sends nothing.
+    #[derive(Default)]
+    struct NeverReachedTransport(std::sync::atomic::AtomicUsize);
+
+    impl maos_mcp::McpTransport for NeverReachedTransport {
+        fn invoke(
+            &self,
+            _: maos_domain::ports::mcp::McpRequest,
+        ) -> Result<maos_domain::ports::mcp::McpResponse, maos_mcp::McpTransportError> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err(maos_mcp::McpTransportError::Transport("unreachable".into()))
+        }
+        fn id(&self) -> maos_domain::ports::mcp::McpTransportId {
+            maos_domain::ports::mcp::McpTransportId::StreamableHttp
+        }
+    }
+
+    #[test]
+    fn live_mcp_butler_refused_mint_preserves_error_and_never_calls_client() {
         use butler::ButlerMcpPort;
+        use maos_domain::ports::mcp::McpTransportId;
         let (cap, quota, log) = live_mcp_fixture(1);
         let _reserved = quota.charge(179).unwrap();
-        let client = Arc::new(CountingMcpClient::default());
-        let port = LiveButlerMcpPort::new(
-            179,
-            [0; 32],
-            client.clone(),
+        let transport = Arc::new(NeverReachedTransport::default());
+        let endpoint = |name: &'static str| {
+            let client = maos_mcp::McpClientImpl::new(
+                std::collections::BTreeMap::from([(
+                    McpTransportId::StreamableHttp,
+                    Arc::clone(&transport) as Arc<dyn maos_mcp::McpTransport>,
+                )]),
+                McpTransportId::StreamableHttp,
+                std::collections::BTreeMap::from([(
+                    name.to_owned(),
+                    maos_mcp::McpServerEntry {
+                        name: name.into(),
+                        transport: McpTransportId::StreamableHttp,
+                        fallback_transport: None,
+                    },
+                )]),
+            )
+            .unwrap();
+            maos_bin::butler_lanes::ServerEndpoint::new(
+                name,
+                client,
+                maos_bin::mcp_oauth::ServerPolicy {
+                    resource: maos_domain::outbound::OutboundPolicy::strict(),
+                    oauth: None,
+                },
+                maos_bin::bounded_resolver::system(),
+            )
+        };
+        let port = maos_bin::butler_lanes::LiveButlerMcpPort::new(
+            Arc::new(maos_bin::butler_lanes::LaneTable::new()),
+            vec![endpoint("calendar"), endpoint("slack")],
             cap,
             None,
             None,
             log.clone(),
+            Arc::new(IacRtMetrics::new()),
             "trusted-live-spirit",
         );
+        let read = port.paired_read(&butler::UnscopedFiring::new(179));
         assert!(matches!(
-            port.calendar_events().await,
+            read.calendar,
             Err(butler::ButlerMcpError::TokenIssuanceFailed)
         ));
-        assert!(client.0.lock().is_empty());
+        assert!(matches!(
+            read.comms,
+            Err(butler::ButlerMcpError::TokenIssuanceFailed)
+        ));
+        assert_eq!(transport.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let mut receipts = live_mcp_receipts(&log);
+        receipts.sort();
         assert_eq!(
-            live_mcp_receipts(&log),
-            [("calendar".to_owned(), "list_events".to_owned())],
-            "exactly one receipt for the one refused mint"
+            receipts,
+            [
+                ("calendar".to_owned(), "list_events".to_owned()),
+                ("slack".to_owned(), "list_messages".to_owned()),
+            ],
+            "exactly one receipt per refused mint"
         );
     }
 

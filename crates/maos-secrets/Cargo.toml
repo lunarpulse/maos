@@ -30,7 +30,9 @@ rcgen = "0.13"
 default = ["keyring"]
 keyring = ["dep:keyring"]
 encrypted-file = ["dep:tempfile"]
-http-kms = ["dep:ureq", "dep:rustls", "dep:webpki-roots", "dep:zeroize", "dep:serde_json", "dep:base64", "encrypted-file"]  # the external KMS's production reader is the encrypted-file store (D-23-8-05 A)
+# Story 23-9 (D-23-9-21 B): the deadline-bounded transport alone, so the `network` profile can carry it without the KMS adapter.
+timed-http = ["dep:ureq", "dep:rustls", "dep:webpki-roots", "dep:zeroize"]
+http-kms = ["timed-http", "dep:serde_json", "dep:base64", "encrypted-file"]  # the external KMS's production reader is the encrypted-file store (D-23-8-05 A)
 kms-fault-inject = []
 
 [target.'cfg(target_os = "linux")'.dependencies]
