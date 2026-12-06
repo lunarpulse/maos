@@ -18,7 +18,7 @@ risk: low
 Worker workspace size cap — closes RELEASE-HOLDS row 20.
 
 ## Requirements
-Verify: Original AC1–AC1 hold; `cargo test -p maos-journey-test --test journey_fleet` passes.
+Verify: RELEASE-HOLDS row 20's criterion holds on a provisioned XFS project-quota substrate with no skipped witness: `cargo test --locked -p maos-bin --test worker_workspace_19_3` passes, including `t3_runs::workspace_hard_limit_preserves_audit` (one bounded over-limit request refused inside the slot, the uncapped reference accepts it, a fresh same-filesystem `worker.completion-verdict` is readable) and refusal before bridge launch for a missing, unverified or mismatched quota root. Landing also requires `cargo run --locked -p xtask -- prepush` exit 0, the hosted signed-T3 matrix on the final tree, and row 20's committed proven-red vector or an operator-approved equivalent recorded by name; RELEASE-HOLDS row 20 stays open until then and keeps the disclosure that a per-run cap is not an aggregate retention budget. The epic exit `journey_fleet` is created and owned by 26.1 and is not a 26.4 criterion.
 
 Criteria as recorded in the archived epic (section `26-4-worker-workspace-size-cap`); refinement re-measures every cite and may tighten, not add uncited criteria.
 

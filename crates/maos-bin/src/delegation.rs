@@ -2407,4 +2407,221 @@ mod tests {
             .expect("legacy assignment must remain reserved");
         assert!(claim.correlation_id.is_empty(), "legacy claim has no route");
     }
+
+    // ── Story 26.2 — boot-reconciliation DECISIONS, in-process ─────────────
+    //
+    // The vectors below drive the real receiver acceptance (`accept_inbound`)
+    // in "boot 7", reopen the same audit file as "boot 8" (a restart), and
+    // read what `reconcile_inbound_orphans` decides. Nothing is spawned: no
+    // Worker, container or network. They prove the decisions fail closed; the
+    // signed-T3 `two_host_delegation_2b` witnesses own the real kill cuts.
+    // Each names the one-line plant of `classify_inbound` /
+    // `reconcile_inbound_orphans` that turns it red (plan: "planted-red
+    // vectors").
+
+    fn j1_assignment(seq: u64) -> IacFrame {
+        let emitter = orchestrator::Orchestrator::new(FROM_SPIRIT);
+        let payload = emitter.build_task_assign("goal", "exit 0", None);
+        emitter
+            .assign_frame_remote(
+                seq,
+                0xA11CE,
+                RECIPIENT_SPIRIT,
+                SpiritRole::Worker,
+                payload,
+                maos_domain::invariants::i13::IntentLineage::new(vec![A2AIntent::new(
+                    orchestrator::DELEGATION_CONSENT_INTENT,
+                )]),
+                TO_HOST,
+                FROM_HOST,
+                A2AIntent::new(orchestrator::DELEGATION_CONSENT_INTENT),
+            )
+            .expect("frame")
+    }
+
+    fn local_host() -> HostId {
+        HostId(TO_HOST.to_string())
+    }
+
+    /// Boot 7: the receiver durably accepts one J1 assignment through the
+    /// real intake and (optionally) journals a real Worker verdict, then
+    /// stops before anything else happens.
+    async fn accepted_in_boot_7(
+        seq: u64,
+        verdict: Option<&str>,
+    ) -> (tempfile::TempDir, IacBusAdapter, [u8; 16]) {
+        maos_kernel_core::capability::cap_tokens::init_monotonic_base();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let log = Arc::new(
+            TransparencyLogAdapter::open(&dir.path().join("tl.sqlite"), 7).expect("open log"),
+        );
+        let mailbox = Arc::new(Mailbox::new(Arc::new(IacRtMetrics::new())));
+        let iac = IacBusAdapter::new(Arc::clone(&mailbox), log);
+        let mut leg = DelegationLeg::install(
+            mailbox,
+            &A2AIntent::new(orchestrator::DELEGATION_CONSENT_INTENT),
+        )
+        .await
+        .expect("install leg");
+        let frame = j1_assignment(seq);
+        let id = frame.frame_id;
+        let accepted = leg
+            .accept_inbound(&iac, &local_host(), frame)
+            .await
+            .expect("real intake accepts the assignment");
+        assert!(matches!(
+            accepted,
+            InboundDelegation::TaskAssign { frame_id, .. } if frame_id == id
+        ));
+        if let Some(label) = verdict {
+            leg.journal_inbound_outcome(&iac, id, label)
+                .await
+                .expect("journal the real verdict");
+        }
+        (dir, iac, id)
+    }
+
+    /// Stop the receiver and boot it again under `nonce` over the same audit file.
+    fn restarted(dir: &tempfile::TempDir, previous: IacBusAdapter, nonce: u64) -> IacBusAdapter {
+        drop(previous);
+        let log = Arc::new(
+            TransparencyLogAdapter::open(&dir.path().join("tl.sqlite"), nonce).expect("reopen log"),
+        );
+        IacBusAdapter::new(Arc::new(Mailbox::new(Arc::new(IacRtMetrics::new()))), log)
+    }
+
+    /// PLANTS (each turns this red): `classify_inbound` returns before
+    /// journaling the obligation (`newly_owed` 0); the scan never reads the
+    /// ingress route (`pending` empty or wrong route); the second boot
+    /// re-journals instead of recognising the owed row (`newly_owed` 1 again);
+    /// the scan drops a pending row it already owes (`pending` empty).
+    #[tokio::test]
+    async fn a_boot_after_acceptance_without_a_verdict_owes_one_orphan_to_the_origin_and_keeps_owing_it(
+    ) {
+        let (dir, iac7, id) = accepted_in_boot_7(9, None).await;
+        let iac8 = restarted(&dir, iac7, 8);
+        let first = reconcile_inbound_orphans(&iac8, &local_host(), false).expect("scan");
+        assert_eq!(first.newly_owed, 1, "{first:?}");
+        assert_eq!(first.real_outcomes, 0, "{first:?}");
+        assert_eq!(first.unresolved, 0, "{first:?}");
+        assert_eq!(first.pending.len(), 1, "{first:?}");
+        let owed = &first.pending[0];
+        assert_eq!(owed.assignment_id, id);
+        assert_eq!(owed.route.origin_host, FROM_HOST);
+        assert_eq!(owed.route.origin_spirit, FROM_SPIRIT);
+        // No verdict was invented for the unknown execution.
+        assert!(matches!(
+            real_outcome(&iac8, id, Some(&owed.route)),
+            Ok(RealOutcome::Absent)
+        ));
+        // The obligation survives another boot, journaled once, still pending.
+        let iac9 = restarted(&dir, iac8, 9);
+        let second = reconcile_inbound_orphans(&iac9, &local_host(), false).expect("scan");
+        assert_eq!(second.newly_owed, 0, "one logical obligation: {second:?}");
+        assert_eq!(second.pending.len(), 1, "{second:?}");
+    }
+
+    /// PLANT: the `RealOutcome::Real` arm of `classify_inbound` falls through
+    /// to the obligation journal (or the scan treats a non-success label as
+    /// "no verdict"). A genuine `not_completed:process_crash` verdict must not
+    /// be answered with an orphan.
+    #[tokio::test]
+    async fn a_real_non_success_verdict_is_left_alone_across_boots() {
+        let (dir, iac7, id) = accepted_in_boot_7(10, Some("not_completed:process_crash")).await;
+        let iac8 = restarted(&dir, iac7, 8);
+        let report = reconcile_inbound_orphans(&iac8, &local_host(), false).expect("scan");
+        assert_eq!(report.real_outcomes, 1, "{report:?}");
+        assert_eq!(report.newly_owed, 0, "{report:?}");
+        assert!(report.pending.is_empty(), "{report:?}");
+        let route = ingress_route(&iac8, id)
+            .expect("ingress lookup")
+            .expect("the acceptance bound its route");
+        assert!(matches!(
+            occupancy(
+                &iac8,
+                orphan_owed_frame_id(id),
+                DelegationRowRole::OrphanOwed,
+                &route
+            ),
+            Ok(Occupancy::Free)
+        ));
+    }
+
+    /// PLANT: delete the `row.boot_nonce == current_boot` skip in
+    /// `reconcile_inbound_orphans`. An assignment accepted by THIS boot is
+    /// live (its Worker may be running); it must not be orphaned.
+    #[tokio::test]
+    async fn an_assignment_accepted_by_the_current_boot_is_not_orphaned() {
+        let (_dir, iac, _id) = accepted_in_boot_7(11, None).await;
+        let report = reconcile_inbound_orphans(&iac, &local_host(), false).expect("scan");
+        assert_eq!(report.newly_owed, 0, "{report:?}");
+        assert!(report.pending.is_empty(), "{report:?}");
+        assert_eq!(report.unresolved, 0, "{report:?}");
+    }
+
+    /// PLANT: a failed send settles anyway (settle before the verified send),
+    /// or the settled row is not recognised on the next boot. Red: the first
+    /// reboot must still owe it; the last must see it settled and not re-owe.
+    #[tokio::test]
+    async fn the_obligation_survives_a_failed_delivery_and_settles_once_after_a_verified_one() {
+        let (dir, iac7, id) = accepted_in_boot_7(12, None).await;
+        let iac8 = restarted(&dir, iac7, 8);
+        let report = reconcile_inbound_orphans(&iac8, &local_host(), false).expect("scan");
+        let down = FakeRouter {
+            sends: AtomicUsize::new(0),
+            ok: false,
+        };
+        assert!(deliver_pending_orphans_once(&down, &iac8, &report.pending)
+            .await
+            .is_empty());
+        let iac9 = restarted(&dir, iac8, 9);
+        let again = reconcile_inbound_orphans(&iac9, &local_host(), false).expect("scan");
+        assert_eq!(
+            again.pending.len(),
+            1,
+            "origin absent: still owed: {again:?}"
+        );
+        assert_eq!(again.settled, 0, "{again:?}");
+        let up = FakeRouter {
+            sends: AtomicUsize::new(0),
+            ok: true,
+        };
+        assert_eq!(
+            deliver_pending_orphans_once(&up, &iac9, &again.pending).await,
+            vec![id]
+        );
+        let iac10 = restarted(&dir, iac9, 10);
+        let settled = reconcile_inbound_orphans(&iac10, &local_host(), false).expect("scan");
+        assert_eq!(settled.settled, 1, "{settled:?}");
+        assert_eq!(settled.newly_owed, 0, "{settled:?}");
+        assert!(settled.pending.is_empty(), "{settled:?}");
+        assert_eq!(up.sends.load(Ordering::SeqCst), 1);
+    }
+
+    /// PLANT: treat `RealOutcome::Foreign` like `Absent` in `classify_inbound`.
+    /// A row squatting on the outcome id is unresolved evidence: never
+    /// answered with an orphan (it could hide a genuine verdict) and never
+    /// replayed.
+    #[tokio::test]
+    async fn a_foreign_row_on_the_outcome_id_is_unresolved_not_orphaned() {
+        let (dir, iac7, id) = accepted_in_boot_7(13, None).await;
+        let iac8 = restarted(&dir, iac7, 8);
+        iac8.transparency_log()
+            .insert_frame_event_with_id(
+                Some(DelegationLeg::outcome_frame_id(id)),
+                TlKind::TaskComplete,
+                0,
+                "intruder",
+                FROM_SPIRIT,
+                None,
+                "standard",
+                b"squat",
+                FrameOrigin::SpiritAuto,
+            )
+            .into_inner();
+        let report = reconcile_inbound_orphans(&iac8, &local_host(), false).expect("scan");
+        assert_eq!(report.unresolved, 1, "{report:?}");
+        assert_eq!(report.newly_owed, 0, "{report:?}");
+        assert!(report.pending.is_empty(), "{report:?}");
+    }
 }

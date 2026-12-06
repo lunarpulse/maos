@@ -682,6 +682,133 @@ mod t3_runs {
             .push((owner.to_path_buf(), dir));
     }
 
+    /// What [`PeakSampler`] observed about the workspaces under a pool.
+    #[derive(Debug, Default)]
+    struct PeakReport {
+        samples: u64,
+        /// Workspace samples taken while the stop flag was still down, i.e.
+        /// while the Worker run was in progress.
+        samples_before_stop: u64,
+        workspaces_seen: usize,
+        /// Highest project-scoped `statvfs` usage (bytes); scope check only.
+        scoped_used_peak: u64,
+        /// Smallest and largest project-scoped `statvfs` total over all samples.
+        total_min: u64,
+        total_max: u64,
+        /// Highest sum of `st_blocks * 512` over the workspace's non-directory
+        /// entries in one sample: the allocation gauge the quota does not clip.
+        file_bytes_peak: u64,
+    }
+
+    /// Sum of `st_blocks * 512` over the non-directory entries below `dir`
+    /// (symlinks are not followed; unreadable entries are skipped).
+    fn allocated_bytes(dir: &Path) -> u64 {
+        use std::os::unix::fs::MetadataExt as _;
+        let mut total = 0u64;
+        let mut pending = vec![dir.to_path_buf()];
+        while let Some(next) = pending.pop() {
+            let Ok(entries) = std::fs::read_dir(&next) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
+                    continue;
+                };
+                if meta.is_dir() {
+                    pending.push(entry.path());
+                } else {
+                    total = total.saturating_add(meta.blocks() * 512);
+                }
+            }
+        }
+        total
+    }
+
+    /// Samples every workspace under `<root>/slots/*/` on a background
+    /// thread, with no mutation: the project-scoped `statvfs` totals (scope)
+    /// and the allocated bytes of the workspace's files (allocation). The
+    /// last pass is taken after `finish` raises the stop flag, so it always
+    /// reflects the post-run state. `Drop` raises the flag too, so the thread
+    /// ends even if the owner panics.
+    struct PeakSampler {
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        handle: Option<std::thread::JoinHandle<PeakReport>>,
+    }
+
+    impl PeakSampler {
+        fn start(root: PathBuf) -> Self {
+            use std::sync::atomic::Ordering;
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let flag = std::sync::Arc::clone(&stop);
+            let handle = std::thread::spawn(move || {
+                let mut report = PeakReport {
+                    total_min: u64::MAX,
+                    ..PeakReport::default()
+                };
+                let mut seen = std::collections::BTreeSet::new();
+                loop {
+                    // Read the flag before sampling: the pass that follows a
+                    // raised flag is the post-run one, then the loop ends.
+                    let stopping = flag.load(Ordering::Acquire);
+                    let Ok(slots) = std::fs::read_dir(root.join("slots")) else {
+                        break;
+                    };
+                    for slot in slots.flatten() {
+                        let Ok(children) = std::fs::read_dir(slot.path()) else {
+                            continue;
+                        };
+                        for child in children.flatten() {
+                            let path = child.path();
+                            let Ok(stat) = rustix::fs::statvfs(&path) else {
+                                continue;
+                            };
+                            let total = stat.f_blocks * stat.f_frsize;
+                            let used = stat.f_blocks.saturating_sub(stat.f_bfree) * stat.f_frsize;
+                            report.scoped_used_peak = report.scoped_used_peak.max(used);
+                            report.total_min = report.total_min.min(total);
+                            report.total_max = report.total_max.max(total);
+                            report.file_bytes_peak =
+                                report.file_bytes_peak.max(allocated_bytes(&path));
+                            report.samples += 1;
+                            if !stopping {
+                                report.samples_before_stop += 1;
+                            }
+                            seen.insert(path);
+                        }
+                    }
+                    if stopping {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                report.workspaces_seen = seen.len();
+                if report.samples == 0 {
+                    report.total_min = 0;
+                }
+                report
+            });
+            PeakSampler {
+                stop,
+                handle: Some(handle),
+            }
+        }
+
+        fn finish(mut self) -> PeakReport {
+            self.stop.store(true, std::sync::atomic::Ordering::Release);
+            self.handle
+                .take()
+                .expect("sampler thread")
+                .join()
+                .expect("the sampler thread did not panic")
+        }
+    }
+
+    impl Drop for PeakSampler {
+        fn drop(&mut self) {
+            self.stop.store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+
     /// True only when the mount holding `path` is positively declared (per
     /// `/proc/self/mountinfo`) as not enforcing project quota: any non-XFS
     /// type, or XFS without `prjquota`/`pquota` or with `pqnoenforce`. An
@@ -1258,7 +1385,9 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0
             ),
         );
         let topology = write_topology(&t.0, "claude", CLAUDE_ARGV, "Anthropic");
+        let sampler = PeakSampler::start(q.root.clone());
         let out = run_live(&t.0, "claude", "Anthropic", &topology);
+        let peak = sampler.finish();
         let stderr = String::from_utf8_lossy(&out.stderr);
         let (workspace, completion) = the_workspace(&q.root, &out);
         let capped = std::fs::metadata(workspace.join("big.bin"))
@@ -1303,6 +1432,44 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0
         assert!(
             scoped_used <= LIMIT && scoped_used >= allocated,
             "scoped usage {scoped_used} covers the file's {allocated} allocated bytes"
+        );
+
+        // PEAK (26.4 plan, section 1): the sampler ran from before the Worker
+        // launched until after it exited and read two things. (a) The
+        // project-scoped `statvfs` total of the workspace: a SCOPE check only
+        // (it cannot exceed itself, so it says nothing about allocation). (b)
+        // The sum of `st_blocks * 512` over the workspace's files, which is
+        // not clipped by the quota: a workspace that is not under the project
+        // limit (planted unprojected directory, enforcement bypass) lets the
+        // request through and this high-water reaches REQUEST_BYTES > LIMIT.
+        // `[UNVERIFIED]` whether XFS `st_blocks` includes delayed-allocation
+        // blocks of a write that is still in flight; if it does not, the
+        // high-water is only the post-flush allocation. It is a sampled lower
+        // bound either way; the hard bound remains the filesystem's.
+        eprintln!(
+            "26.4 peak: samples={} before_stop={} workspaces={} file_blocks_peak={} \
+             scoped_used_peak={} final_allocated={allocated} limit={LIMIT} \
+             request={REQUEST_BYTES}",
+            peak.samples,
+            peak.samples_before_stop,
+            peak.workspaces_seen,
+            peak.file_bytes_peak,
+            peak.scoped_used_peak
+        );
+        assert!(
+            peak.samples_before_stop > 0 && peak.workspaces_seen == 1,
+            "the sampler observed exactly this run's workspace while the Worker could still \
+             write: {peak:?}"
+        );
+        assert!(
+            peak.total_min == LIMIT && peak.total_max == LIMIT,
+            "every sample was project-scoped: {peak:?}"
+        );
+        assert!(
+            peak.file_bytes_peak <= LIMIT && peak.file_bytes_peak >= allocated,
+            "sampled allocation high-water {} stays within the {LIMIT}-byte limit and covers the \
+             final {allocated}",
+            peak.file_bytes_peak
         );
 
         // The verdict is read fresh from the audit DB on the same filesystem.

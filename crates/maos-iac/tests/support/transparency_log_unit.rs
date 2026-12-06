@@ -409,7 +409,7 @@ fn approval_log_is_distinct_table() {
     let inner = log.inner.lock();
     let conn = &inner.conn;
 
-    // 1. Verify two audit tables exist (sqlite_sequence is an internal table from AUTOINCREMENT)
+    // 1. Verify the audit tables exist (sqlite_sequence is an internal table from AUTOINCREMENT)
     let mut stmt = conn
             .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
             .unwrap();
@@ -431,13 +431,23 @@ fn approval_log_is_distinct_table() {
             // Story 17-8 — participant recall side tables.
             "transparency_log_consent",
             "transparency_log_consent_ruptures",
+            // Story 26.2 — J1 delegation recovery claims. Retention disposition:
+            // operational control state holding routing identities only (spirit
+            // ids, host-bound correlation, no payload bytes or tokens), created
+            // in the same transaction as the frame row. It is outside the
+            // audit segment machinery by design: segment expiry removes a
+            // frame's audit evidence, never this claim, which keeps the scoped
+            // id a duplicate and its orphan obligation resumable across boots.
+            // No code path deletes from it (nothing in crates/*/src issues a
+            // DELETE against it), so it is retained for the life of the store.
+            "transparency_log_delegation_recovery",
             "transparency_log_recipients",
             "transparency_log_retractions",
             // Story 22-6 — the sealed-segment registry and the peer-replay id table.
             "transparency_log_sealed_ids",
             "transparency_log_segments"
         ],
-        "expected exactly ten tables"
+        "expected exactly eleven tables"
     );
 
     // 2. No foreign keys on transparency_log

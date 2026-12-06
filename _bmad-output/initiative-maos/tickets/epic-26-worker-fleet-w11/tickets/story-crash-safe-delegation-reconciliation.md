@@ -18,7 +18,7 @@ risk: medium
 Crash-safe delegation reconciliation — closes RELEASE-HOLDS row 10.
 
 ## Requirements
-Verify: Original AC1–AC1 hold; `cargo test -p maos-journey-test --test journey_fleet` passes.
+Verify: Original AC1 holds on a signed-T3 substrate with no skipped witness: `cargo test --locked -p maos-bin --test two_host_delegation_2b` passes, including the pre-launch crash cut (zero Worker launches), the post-launch crash cut (one launch, no relaunch) and preservation of a sealed non-success verdict, each orphan settled only against one durable origin receipt. Landing also requires `cargo run --locked -p xtask -- prepush` exit 0, the hosted signed-T3 matrix on the final tree and committed proven-red evidence under docs/testing/proof-contract.md; RELEASE-HOLDS row 10 stays open until then. The epic exit `journey_fleet` is created and owned by 26.1 and is not a 26.2 criterion.
 
 Criteria as recorded in the archived epic (section `26-2-crash-safe-delegation-reconciliation`); refinement re-measures every cite and may tighten, not add uncited criteria.
 

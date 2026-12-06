@@ -588,3 +588,231 @@ mod rollback_tests {
         assert!(child.join("stray").exists());
     }
 }
+
+/// Story 26.4 — the admission DECISIONS that make the per-run cap real, driven
+/// in-process with text and a throwaway temp dir: no mount, no quota
+/// administration, no write past any limit. Each test names the plant (a
+/// one-line mutation of the decision under test) that turns it red; the plants
+/// are in the plan's "planted-red equivalent" section. They prove the
+/// decision fails closed. They do NOT prove that the kernel refuses a write
+/// past the limit; the signed-T3 `workspace_hard_limit_preserves_audit`
+/// witness owns that.
+#[cfg(test)]
+mod decision_tests {
+    use super::{
+        create_capped_in, mount_enforces_project_quota, parse_inventory, parse_limit, parse_lsattr,
+        scope_mismatch, Slot, WORKSPACE_LIMIT_ENV,
+    };
+    use std::ffi::OsStr;
+    use std::path::Path;
+
+    const MIB: u64 = 1 << 20;
+
+    fn slot(bytes: u64, inodes: u64) -> Slot {
+        Slot {
+            name: "s1".to_owned(),
+            project: 1001,
+            bytes,
+            inodes,
+        }
+    }
+
+    /// PLANT: `scope_mismatch` returns `None` unconditionally. Red: the three
+    /// refusal assertions below.
+    #[test]
+    fn an_unscoped_or_mismatched_directory_is_never_accepted_as_the_cap() {
+        let gib = 1u64 << 30;
+        // The correct slot: exactly the inventory, strictly below the root's.
+        assert_eq!(scope_mismatch((MIB, 64), (gib, 1000), &slot(MIB, 64)), None);
+        // A directory outside every project reports the filesystem's totals
+        // (equal to the root's): equal-to-inventory is still not a cap.
+        let uncapped = scope_mismatch((gib, 1000), (gib, 1000), &slot(gib, 1000))
+            .expect("an unscoped directory is refused");
+        assert!(uncapped.contains("not below"), "{uncapped}");
+        // Bytes differ from the inventory (a changed limit).
+        let bytes = scope_mismatch((2 * MIB, 64), (gib, 1000), &slot(MIB, 64))
+            .expect("a changed byte limit is refused");
+        assert!(bytes.contains("inventory"), "{bytes}");
+        // Inodes differ from the inventory.
+        assert!(scope_mismatch((MIB, 65), (gib, 1000), &slot(MIB, 64)).is_some());
+        // PLANT (`||` -> `&&` or the inode comparison dropped): bytes below
+        // the root but inodes equal to it is still an unscoped inode budget.
+        assert!(
+            scope_mismatch((MIB, 1000), (gib, 1000), &slot(MIB, 1000)).is_some(),
+            "an inode budget equal to the filesystem's is not a cap"
+        );
+        // PLANT (the byte arm `scoped.0 >= root.0 ||` deleted, or its `>=`
+        // made `>`): a project with an inode limit and no block limit reads
+        // the filesystem's byte total with a real inode limit. Equal bytes
+        // to the root's is not a cap even when the inodes are.
+        assert!(
+            scope_mismatch((gib, 64), (gib, 1000), &slot(gib, 64)).is_some(),
+            "a byte total equal to the filesystem's is not a cap"
+        );
+    }
+
+    const XFS_PRJQUOTA: &str = "36 1 8:1 / / rw,relatime shared:1 - xfs /dev/vda1 rw,prjquota\n";
+
+    /// PLANT: accept `pqnoenforce`, accept a non-XFS type, or take the
+    /// shallowest instead of the deepest enclosing mount. Red: the matching
+    /// assertion below.
+    #[test]
+    fn only_an_enforcing_xfs_project_quota_mount_is_accepted() {
+        let path = Path::new("/pool/root");
+        assert_eq!(mount_enforces_project_quota(XFS_PRJQUOTA, path), Ok(()));
+        let refused = |mountinfo: &str| {
+            mount_enforces_project_quota(mountinfo, path).expect_err("must refuse")
+        };
+        // Accounting only: counts but does not enforce.
+        assert!(
+            refused("36 1 8:1 / / rw - xfs /dev/vda1 rw,prjquota,pqnoenforce\n")
+                .contains("does not enforce")
+        );
+        // XFS without project quota.
+        assert!(
+            refused("36 1 8:1 / / rw - xfs /dev/vda1 rw,noquota\n").contains("does not enforce")
+        );
+        // Another filesystem type, even with a quota-looking option.
+        assert!(refused("36 1 8:1 / / rw - ext4 /dev/vda1 rw,prjquota\n").contains("needs XFS"));
+        // The deepest enclosing mount decides: an enforcing XFS root does not
+        // vouch for a plain tmpfs mounted over the pool.
+        let nested = format!("{XFS_PRJQUOTA}40 36 0:30 / /pool rw - tmpfs tmpfs rw\n");
+        assert!(refused(&nested).contains("needs XFS"));
+        // No mount encloses the path: unknown is a refusal, never acceptance.
+        assert!(mount_enforces_project_quota("", path)
+            .expect_err("empty mountinfo")
+            .contains("no mount found"));
+    }
+
+    /// PLANT: default an unset limit (e.g. `unwrap_or("1048576")`), accept
+    /// `0`, or accept a suffixed / signed / overflowing value. Red: the loop.
+    #[test]
+    fn the_limit_is_explicit_decimal_and_positive_with_no_default() {
+        assert_eq!(parse_limit(Some(OsStr::new("1048576"))), Ok(MIB));
+        for bad in [
+            None,
+            Some(""),
+            Some("0"),
+            Some("+5"),
+            Some("-1"),
+            Some("1k"),
+            Some("1 "),
+            Some("18446744073709551616"),
+        ] {
+            let error = parse_limit(bad.map(OsStr::new)).expect_err("must refuse");
+            assert!(error.contains(WORKSPACE_LIMIT_ENV), "{bad:?}: {error}");
+        }
+    }
+
+    /// PLANT: skip the duplicate check, accept a zero byte/inode value, or
+    /// accept an empty inventory. Red: the matching refusal below.
+    #[test]
+    fn a_malformed_or_ambiguous_inventory_is_refused_not_skipped() {
+        let header = "maos-worker-workspace-quota v1\n";
+        let ok = format!(
+            "{header}# comment\nslot a project=1001 bytes=1048576 inodes=64\n\
+             slot b project=1002 bytes=1048576 inodes=64\n"
+        );
+        assert_eq!(parse_inventory(&ok).expect("valid inventory").len(), 2);
+        for (what, text) in [
+            ("no header", "slot a project=1 bytes=1048576 inodes=64\n".to_owned()),
+            ("no slots", header.to_owned()),
+            (
+                "duplicate project",
+                format!("{header}slot a project=1 bytes=4096 inodes=8\nslot b project=1 bytes=4096 inodes=8\n"),
+            ),
+            (
+                "duplicate name",
+                format!("{header}slot a project=1 bytes=4096 inodes=8\nslot a project=2 bytes=4096 inodes=8\n"),
+            ),
+            ("zero bytes", format!("{header}slot a project=1 bytes=0 inodes=8\n")),
+            ("zero inodes", format!("{header}slot a project=1 bytes=4096 inodes=0\n")),
+            ("zero project", format!("{header}slot a project=0 bytes=4096 inodes=8\n")),
+            ("trailing field", format!("{header}slot a project=1 bytes=4096 inodes=8 soft=0\n")),
+            ("unknown directive", format!("{header}pool a project=1 bytes=4096 inodes=8\n")),
+        ] {
+            assert!(parse_inventory(&text).is_err(), "{what}: must be refused");
+        }
+    }
+
+    /// A throwaway `0700` directory on a mount that cannot enforce project
+    /// quota: the default temp dir, else `/dev/shm`. Panics when neither
+    /// qualifies, so the test never goes green without exercising its premise.
+    fn non_enforcing_pool() -> (tempfile::TempDir, std::path::PathBuf) {
+        let mountinfo = std::fs::read_to_string("/proc/self/mountinfo").unwrap();
+        let mut candidates = vec![tempfile::tempdir().unwrap()];
+        if Path::new("/dev/shm").is_dir() {
+            candidates.push(tempfile::tempdir_in("/dev/shm").unwrap());
+        }
+        for parent in candidates {
+            let root = parent.path().join("pool");
+            std::fs::create_dir(&root).unwrap();
+            std::fs::set_permissions(&root, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+                .unwrap();
+            let canonical = std::fs::canonicalize(&root).unwrap();
+            if mount_enforces_project_quota(&mountinfo, &canonical).is_err() {
+                return (parent, root);
+            }
+        }
+        panic!(
+            "no directory on a non-enforcing mount is available (temp dir and /dev/shm are both \
+             enforcing XFS project-quota mounts); this vector cannot run here"
+        );
+    }
+
+    /// PLANT: delete the `mount_enforces_project_quota` call in
+    /// `create_capped_in` (or reorder it after directory creation). The
+    /// refusal then comes from a later prerequisite with a different message
+    /// (or, worse, a directory is created), and the message assertion fails.
+    /// The directory is a throwaway `0700` directory. (The "created nothing"
+    /// assertion alone cannot kill that plant: the next step, reading the
+    /// missing inventory, also refuses before creating anything.)
+    #[test]
+    fn a_root_on_a_mount_that_cannot_enforce_is_refused_before_anything_is_created() {
+        let (_parent, root) = non_enforcing_pool();
+        let error = create_capped_in(&root, "w-1", MIB).expect_err("unsupported substrate");
+        assert!(
+            error.contains("needs XFS")
+                || error.contains("does not enforce project quota")
+                || error.contains("no mount found"),
+            "the refusal names the mount prerequisite, not a later one: {error}"
+        );
+        assert_eq!(
+            std::fs::read_dir(&root).unwrap().count(),
+            0,
+            "the refusal created no slot, directory or inventory"
+        );
+    }
+
+    /// PLANT: `parse_lsattr` returns `inherit = true` unconditionally
+    /// (`flags.contains('P')` replaced by `true`), skips the path match, or
+    /// accepts a non-numeric project. Red: the matching assertion.
+    #[test]
+    fn lsattr_output_must_name_the_path_a_numeric_project_and_the_inherit_flag() {
+        let path = Path::new("/pool/slots/s1");
+        assert_eq!(
+            parse_lsattr("1001 --------------P----- /pool/slots/s1\n", path),
+            Ok((1001, true))
+        );
+        // No inherit flag: a child created later would escape the project.
+        assert_eq!(
+            parse_lsattr("1001 ---------------------- /pool/slots/s1\n", path),
+            Ok((1001, false))
+        );
+        // Output for a different path, a non-numeric project, and garbage.
+        assert!(parse_lsattr("1001 --------------P----- /pool/slots/other\n", path).is_err());
+        assert!(parse_lsattr("abc --------------P----- /pool/slots/s1\n", path).is_err());
+        assert!(parse_lsattr("", path).is_err());
+    }
+
+    /// PLANT: create the missing root instead of refusing (`create_dir_all`
+    /// before the existence check). Red: the root must not appear.
+    #[test]
+    fn a_missing_root_is_refused_and_not_created() {
+        let parent = tempfile::tempdir().unwrap();
+        let root = parent.path().join("absent");
+        let error = create_capped_in(&root, "w-1", MIB).expect_err("missing root");
+        assert!(error.contains("not provisioned"), "{error}");
+        assert!(!root.exists(), "no uncapped fallback root was created");
+    }
+}

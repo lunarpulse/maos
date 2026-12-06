@@ -72,6 +72,12 @@ Fanout custody check (10-second fixture, eight concurrent Workers): **10/10** di
 
 Forecast by reading the workspace preparation, bridge and purge seams above: kernel Δ 0 LOC / 0 kLOC; all proposed enforcement is host-side before the existing bind. No surface change or kernel grant assumed.
 
+### Verification record (2026-12-06)
+
+After the review fixes, orchestrator-observed in the local verification run (hosted CI not run): `cargo test -p maos-bin --lib worker_workspace` passed; `--lib delegation` passed 14; `--test worker_workspace_19_3` passed 23, with seven quota tests skipping without the XFS substrate; `maos-iac approval_log_is_distinct_table` and the ticket tree check passed. The skipped tests are not sampler evidence. Fixes include the restored eleven-name closed table list, allocated-block sampling in `PeakSampler`, the E2 byte-arm assertion, the `parse_lsattr` vector and the E6 non-enforcing-directory fallback.
+
+E1, E2a, E2b, E3, E4, E5, E6, E7 and E9 each went red on its intended test in the plant table below: nine plants, run in place one at a time, each 3–6 seconds wall-clock with lib-only relink. Hashed restoration verified byte-identical. D-26.4-03 option B is **RULED**, subject to the four conditions in section 7: conditions (1) and (2) are satisfied; conditions (3) and (4), concerning E8, remain open. E8 and the peak measurement are **[blocked: needs substrate]**: orchestrator-observed on 2026-12-06, this host has no XFS project-quota mount and no writable cgroup, so neither can run locally. Story 26.4 remains `in-review`, not done.
+
 ## Implementation Notes
 
 ## Plan Change Log
@@ -108,3 +114,130 @@ Combined with 26.2 on `e26-2-4-signed-integration`: signed workspace **23/23**, 
 On `bdb2e174558513bdd4dcde8cc9151eb5f787b8ce`, rollback regressions passed 2/2 and the exact signed-T3 quota witness passed 1/1 without skips. The reference accepted 1,052,672 bytes; the capped Worker accepted and retained 1,048,576 with `ENOSPC` and the same-filesystem audit verdict remained readable. See `resume-quota-unit.log` and `resume-quota-signed.log` in the persistent combined archive. Post-run allocation is not a measured peak or formal committed planted-red proof.
 
 **Landing gate:** Hosted signed-T3 matrix and committed proven-red evidence under the release proof contract. Hold 20 remains open; a per-run cap is not a global retention budget.
+
+## Peak Measurement, Planted-Red Equivalent And Pre-Push Handoff (2026-12-06)
+
+Status unchanged: `in-review`. Hold 20 stays open. Sections 1–6 describe the measurement and proposed vectors; the verification record and section 7 record the subsequent observed plants. No host was filled, no enforcement was disabled, no mount or quota was administered.
+
+### 1. Peak measurement (implemented, not run)
+
+What is measured, and what is not claimed. The earlier evidence is the post-run allocation only. `crates/maos-bin/tests/worker_workspace_19_3.rs`, `t3_runs::workspace_hard_limit_preserves_audit` starts `PeakSampler` before the one `run_live` and joins it after: a bounded background thread (stop flag raised when the run returns; `Drop` raises it too) that, every 5 ms and once more after the stop flag, reads for every workspace under `<pool>/slots/*/` (a) the project-scoped `statvfs` total and used (a **scope** check: `used <= total` holds by arithmetic, so it says nothing about allocation) and (b) the sum of `st_blocks * 512` over the workspace's non-directory entries, **which the quota does not clip**. No real exhaustion is possible: the only write is the existing bounded 1 MiB + 4 KiB request.
+
+It asserts, in the same run as the existing assertions: at least one workspace sample was taken while the Worker could still write (`samples_before_stop > 0`) and exactly this run's one workspace was seen; every sample was project-scoped (`total_min == total_max == 1 MiB`); the allocation high-water is `<= 1 MiB` and `>=` the final allocation. It prints `26.4 peak: samples=… before_stop=… workspaces=… file_blocks_peak=… scoped_used_peak=… final_allocated=… limit=… request=…`. It runs only under the quota fixture (see the receipt rule in section 7: a host without the substrate prints `SKIP:` and passes without running it).
+
+Limits: a **sampled lower bound** (5 ms period; a shorter transient is not observable); `[UNVERIFIED]` whether XFS `st_blocks` counts delayed-allocation blocks of a write still in flight, so the high-water may equal the post-flush allocation; no monotonicity is asserted (delayed-allocation reservations may be released after a refused write, `[INFERENCE]`). The assertion can fail for a named bug: a workspace not under the project limit accepts the whole request, so the allocation high-water reaches 1,052,672 > `LIMIT` (and `total` equals the filesystem's). It has never run; the earlier "Gap closed" claim is withdrawn: the sampler is a measurement that can fail, not yet a measured peak.
+
+### 2. Planted-red: what row 20 and the plan formally require
+
+Row 20 / plan Intent: "a committed proven-red vector showing a Worker that writes past the cap cannot exhaust the host filesystem". The plan's Auto Run Result keeps the formal requirement open pending committed proven-red evidence under the release proof contract. `docs/testing/proof-contract.md` specifies one plant per AC and one image; for this uncommitted candidate, restore from the saved byte-identical copy and touch.
+
+Why the concern about a shared host is narrower than it looks: the witness never issues an unbounded write. Its only write is the 1,052,672-byte request, and the uncapped reference in the same run already shows an uncapped directory accepting all of it. Disabling enforcement therefore cannot exhaust anything *for this witness*; what is unsafe on a shared host is only running a plant where the pool shares the operator's filesystem or where a different (unbounded) Worker is used. Both stay excluded.
+
+### 3. The vectors
+
+**In-process (observed).** `crates/maos-bin/src/worker_workspace/quota.rs`, `mod decision_tests`: pure text and a throwaway `0700` temp dir, no mount, no quota call, no write past any limit. They mutate the *decision*, not the host.
+
+| Id | Mutation (in place, one line) | Test that must go red |
+|---|---|---|
+| E1 | `scope_mismatch` returns `None` unconditionally (an unscoped directory is accepted as the cap) | `an_unscoped_or_mismatched_directory_is_never_accepted_as_the_cap` |
+| E2 | `scope_mismatch`: delete either arm of `scoped.0 >= root.0 \|\| scoped.1 >= root.1` (the byte arm needs the `(gib, 64)` assertion added 2026-12-06) | same test |
+| E3 | `mount_enforces_project_quota`: accept `pqnoenforce`, a non-XFS type, or the shallowest mount | `only_an_enforcing_xfs_project_quota_mount_is_accepted` |
+| E4 | `parse_limit`: default an unset limit, accept `0`, signs, suffixes or overflow | `the_limit_is_explicit_decimal_and_positive_with_no_default` |
+| E5 | `parse_inventory`: skip the duplicate, zero-value, trailing-field or empty checks | `a_malformed_or_ambiguous_inventory_is_refused_not_skipped` |
+| E6 | delete the `mount_enforces_project_quota` call in `create_capped_in` | `a_root_on_a_mount_that_cannot_enforce_is_refused_before_anything_is_created` (panics rather than passing if neither the temp dir nor `/dev/shm` is on a non-enforcing mount) |
+| E7 | create a missing root instead of refusing | `a_missing_root_is_refused_and_not_created` |
+
+Not covered in-process, stated so it is not counted: see the extended list in section 7 (headroom floor, limit-to-slot match, inventory owner/mode, slot occupancy, the `lsattr` subprocess).
+
+**Bounded guest plant (ruled, not run) — E8.** On the isolated QEMU guest only (its disk is disposable, the request is bounded, so the plant cannot exhaust anything):
+
+1. Fixture: commission one pool with the project-ID/inherit step omitted for its slots (the step is part of "Provision per-job XFS project-quota pools", `.github/actions/provision-t3-test-substrate/action.yml`), inventory still publishing 1 MiB / 64 inodes.
+2. Source, in place: make `verify_project` and `verify_scope` in `crates/maos-bin/src/worker_workspace/quota.rs` return `Ok(())` as their first statement. Admission then accepts an uncapped slot, the intended failure of a disabled enforcement. Restore from the saved byte-identical copy and touch.
+3. Run once: `cargo test --locked --offline -p maos-bin --test worker_workspace_19_3 t3_runs::workspace_hard_limit_preserves_audit -- --exact --nocapture` in the guest.
+4. Expected first red `[INFERENCE]`: `assert_eq!(scoped_total, LIMIT, …)` ("statvfs of the workspace is the project limit", an unprojected slot reports the filesystem's totals), reached after the `26.4 witness:` line showing `accepted=1052672`. The allocation high-water assertion is unreachable after that panic.
+
+### 4. Operator decision D-26.4-03 — what satisfies row 20's "committed proven-red vector"?
+
+| Option | What it proves | What it does not | Cost / risk |
+|---|---|---|---|
+| **A.** In-process E1–E7 (and E9) only | The admission decisions fail closed when mutated, once each plant is observed red | That a real write past a real cap is refused; no run where enforcement is absent. **It does not by itself deserve the label "named equivalent"** | None on any host; weakest |
+| **B.** A plus the bounded guest plant E8, recorded as `26.4-EQ-1` + `26.4-EQ-2` (with the four conditions in section 7) | Additionally: the signed witness itself goes red when the workspace is uncapped, with the bounded request fully accepted | The hosted image (the contract names one image; XFS quota is image-specific, so the guest is the available one); not a Worker "exhausting the host" because the request is deliberately bounded | One guest start, one rebuild with two source mutations and a fixture change (a named exception to one plant per AC), one restore; no host risk (disposable disk, bounded request) |
+| **C.** Formal literal: the plant on the hosted signed-T3 matrix at landing | The contract's own image and a committed record | Nothing extra; blocked until a push and hosted dispatch are authorised | Needs a pushed plant commit and a hosted run, neither authorised now |
+
+Comparison to the formal text: none of A or B shows an *unbounded* Worker failing to exhaust a filesystem; that sentence is shown by the kernel quota (positive witness: 1,048,576 accepted of 1,052,672 with `ENOSPC`, audit verdict readable) together with the uncapped reference (all accepted). B supplies the missing "red" half on the real substrate with a bounded write; A supplies it only for the decision layer. **RULED 2026-12-06: B**, subject to all four conditions in section 7. The formal requirement remains open until the outstanding conditions are met. Hosted landing work is not permission to dispatch now.
+
+### 5. Pre-push handoff (verbatim-runnable on a writable-delegation runner)
+
+Identical to the handoff in `story-crash-safe-delegation-reconciliation-plan.md`, section "Planted-Red Vectors And Pre-Push Handoff"; copied here so this plan stands alone.
+
+Failing list from the recorded `prepush` receipt (exit 1, 965 s, tree `04998a71`; the only red leg is `scoped-nextest`):
+
+| # | Test | Why it failed | Substrate it needs |
+|---|---|---|---|
+| 1–7 | `maos-bin` `spawned_scope_17_3c`: `admitted_t2_echo_enforces_exact_live_caps_in_delegated_mode`, `fast_t2_crash_then_restart_orders_one_downgrade_after_crash`, `memory_only_t2_live_child_has_exact_rlimits_and_mode_truthful_journal`, `resource_downgrade_append_panic_follows_live_child_observer_installation`, `resource_downgrade_memory_only_is_persisted_for_each_fast_t2_restart`, `resource_downgrade_no_resource_or_fd_only_t2_spawn_emits_no_row`, `resource_downgrade_strict_cpu_pid_and_failed_t2_spawns_emit_no_row` | `MAOS_17_2_CGROUP_MODE` unset (`cgroup_test_mode()` panics) | an explicit mode; `delegated` for the delegated branch |
+| 8 | `maos-bin` `wasm_skill_authoring_20_8` `signed::installed_signed_manifest_journals_verified_publisher_and_rejects_tamper` | `declared CPU or PID cap requires a writable delegated cgroup` | writable delegated cgroup v2 with `cpu memory pids` |
+
+So "eight cgroup-substrate failures" is seven declaration failures plus one delegation failure. Recorded: an `undelegated` declaration passed 1–7 (7/7); that proves only the undelegated branches.
+
+**Repaired approval-log assertion (reversed 2026-12-06):** `crates/maos-iac/tests/support/transparency_log_unit.rs`, `approval_log_is_distinct_table`: the earlier `count == 2` replacement was withdrawn (it could not fail independently and removed the only closed-schema tripwire). The closed list is restored with an eleventh name, `transparency_log_delegation_recovery` (Story 26.2: routing identities only, outside the audit segment machinery by design, nothing deletes from it; confirmed by reading `transparency_log.rs`). The earlier reason "a closed list cannot survive additive schema work" was wrong: the list was edited for 9.3b, 17-8 and 22-6. In the working tree, **not in `04998a71`**. The repaired assertion passed in the local verification run.
+
+**Runner prerequisites:** (1) systemd PID 1 and a non-root user with `sudo` for `systemd-run` (transient unit with `Delegate=yes`, run as that user); (2) cgroup v2 at `/sys/fs/cgroup`, unit cgroup exactly `/system.slice/<unit>.service`, `cgroup.type` `domain`, controllers `cpu memory pids`; (3) the unit user may create the `daemon` leaf and write `+cpu +memory +pids` to `cgroup.subtree_control`; (4) the final-tree checkout with the pinned toolchain, `cargo-nextest` and the tools `prepush`'s triggered legs need; (5) `env -u CI -u GITHUB_ACTIONS`. The agent container fails all of 1–3 (read-only cgroup mount, no systemd manager).
+
+Commands, from the repository root (`[INFERENCE]`: composed from the harness's argument parser; not executed here):
+
+```
+# 1. Focused: the eight failing tests in delegated mode.
+env -u CI -u GITHUB_ACTIONS python3 scripts/run_cgroup_ceiling_17_2.py run \
+  --mode delegated --unit maos-17-2-e26-focused --timeout 3600 -- \
+  cargo nextest run --locked -p maos-bin --test spawned_scope_17_3c \
+  --test wasm_skill_authoring_20_8 --no-fail-fast
+
+# 2. The gate.
+env -u CI -u GITHUB_ACTIONS python3 scripts/run_cgroup_ceiling_17_2.py run \
+  --mode delegated --unit maos-17-2-e26-prepush --timeout 5400 -- \
+  cargo run --locked -p xtask -- prepush
+```
+
+Accept only on a `CGROUP-17-2 delegated membership=… controllers=cpu,memory,pids` line, all eight names `ok` without `SKIP`, and `prepush` exit 0; record exit and wall-clock here. An undelegated pass is not delegated proof.
+
+The `worker_workspace` library tests passed locally; the signed-T3 quota-fixture peak measurement still requires execution with `--nocapture` and the `26.4 peak:` receipt.
+
+### 6. Not closed by this pass
+
+E8 and the peak measurement [blocked: needs substrate]; the "Cover the other matrix rows" task; independent review; the hosted signed-T3 matrix on the final tree; `prepush` exit 0; Hold 20. D-26.4-03 is ruled, but its outstanding conditions are not yet met.
+
+### 7. Review closure and plant status (2026-12-06, after the independent review)
+
+**State.** The orchestrator reports `--lib worker_workspace` passing, `--lib delegation` passing 14 and `--test worker_workspace_19_3` passing 23 locally. Seven quota tests, including the witness, return before their body without the substrate, so that result is **not** evidence for the peak sampler or witness. E1, E2a, E2b, E3, E4, E5, E6, E7 and E9 were observed red; E8 was not run. See the verification record for restoration and timings.
+
+**Receipt rule for the signed witness.** A receipt counts only if it was taken on the signed-T3 quota fixture with `--nocapture` and its output contains both the `26.4 witness:` line and the `26.4 peak:` line. A host without the substrate prints `SKIP:` and the run is green without exercising the body; that is documented local profile, not evidence. (A declared-CI runner, or one with `MAOS_T3_RUNTIME` set but `MAOS_TEST_QUOTA_BASE` missing and `CI` unset, differ: the first fails closed, the second still skips.) This replaces the earlier sentence that the sampler "cannot pass silently without the substrate".
+
+**D-26.4-03 refined.** Option A alone does **not** deserve the label "named equivalent of a planted-red": E1–E7 mutate admission parsing and decisions, whereas row 20's sentence is about a Worker writing past the cap, and no option-A vector runs with enforcement absent. **B is the recommended minimum**, on four conditions: (1) each of E1–E7 is planted once, in place, and the red recorded with wall-clock; (2) the M1 fix (below) is in before that, so E2 is red for each arm; (3) E8's first expected red is `assert_eq!(scoped_total, LIMIT, …)` at `crates/maos-bin/tests/worker_workspace_19_3.rs` (the `statvfs of the workspace is the project limit` assertion, about line 1400), with the `26.4 witness:` line printed just before it showing `accepted=1052672`; the new allocation high-water assertion is unreachable after that panic; (4) E8 is recorded as **two source mutations plus a fixture change** (both `verify_*` functions, and a pool commissioned without project IDs), which is a named exception to "at most one plant per AC" in `docs/testing/proof-contract.md`. C remains the landing obligation. No equivalent is self-approved.
+
+**Findings closed in the code:** The local tests and plants described in the verification record ran; the substrate-dependent peak measurement remains unverified.
+
+- *Allocation gauge (review H1).* The first sampler asserted `used <= LIMIT` on `(f_blocks - f_bfree) * f_frsize` against `total == LIMIT`, which cannot fail. The sampler now also sums `st_blocks * 512` over the workspace's non-directory entries in every pass (`allocated_bytes`) and asserts that high-water `<= LIMIT` and `>=` the final allocation; the `statvfs` total is kept as a scope check (`total_min == total_max == LIMIT`) only. `[UNVERIFIED]` whether XFS `st_blocks` includes delayed-allocation blocks of a write still in flight; if not, the high-water is the post-flush allocation, which the plan's earlier evidence already had. Section 1 above is reworded accordingly.
+- *In-run samples (M3).* `samples_before_stop > 0` is asserted, so a sample taken only after the Worker exited cannot satisfy it; `total` is tracked as min and max, not overwritten. The sampling period is 5 ms; the 900 s ceiling is removed (`Drop` ends the thread).
+- *E2 (M1).* Added `assert!(scope_mismatch((gib, 64), (gib, 1000), &slot(gib, 64)).is_some())`: deleting the byte arm `scoped.0 >= root.0 ||` now turns `an_unscoped_or_mismatched_directory_is_never_accepted_as_the_cap` red. Earlier text claimed `>=`→`>` alone was killed; that held only if both arms were mutated.
+- *E6 (M2).* The vector no longer prints `NOT RUN` and returns green: it takes a throwaway directory on a non-enforcing mount from the default temp dir, else `/dev/shm`, and **panics** if neither exists. The message assertion, not the "created nothing" assertion, is what kills the plant (the next prerequisite, the missing inventory, also refuses before creating anything).
+- *`parse_lsattr` (M5).* New vector `lsattr_output_must_name_the_path_a_numeric_project_and_the_inherit_flag`; plant: `flags.contains('P')` → `true`.
+
+**Runnable plant table for E1–E7 (plus E9).** Each: restore from the saved byte-identical copy and touch, then rebuild; one plant at a time; all in `crates/maos-bin/src/worker_workspace/quota.rs` (line numbers are those of the tree this note was written against; the anchor text is authoritative). Run: `cargo test --locked --offline -p maos-bin --lib <filter>` with the filter shown.
+
+| Id | Anchor (verbatim) | Mutation | Test that must go red | `<filter>` |
+|---|---|---|---|---|
+| E1 | `    if scoped != (slot.bytes, slot.inodes) {` (~396, first statement of `scope_mismatch`) | insert `if true { return None; }` on the line before it | `an_unscoped_or_mismatched_directory_is_never_accepted_as_the_cap` | `worker_workspace::quota::decision_tests::an_unscoped` |
+| E2a | `    if scoped.0 >= root.0 \|\| scoped.1 >= root.1 {` (~402) | delete `scoped.0 >= root.0 \|\| ` (the byte arm; the inode arm remains) | same test (red only through the `(gib, 64)` assertion) | same |
+| E2b | same line | delete ` \|\| scoped.1 >= root.1` (the inode arm; the byte arm remains) | same test (the inode-equal-to-root case) | same |
+| E3 | `    if options.contains(&"pqnoenforce")` (~259) | replace with `    if false && options.contains(&"pqnoenforce")` | `only_an_enforcing_xfs_project_quota_mount_is_accepted` | `worker_workspace::quota::decision_tests::only_an_enforcing` |
+| E4 | `        Some(limit) if limit > 0 => Ok(limit),` (~81) | replace with `        Some(limit) => Ok(limit),` | `the_limit_is_explicit_decimal_and_positive_with_no_default` | `worker_workspace::quota::decision_tests::the_limit` |
+| E5 | `            .any(\|slot\| slot.name == name \|\| slot.project == project)` (~141) | replace with `            .any(\|slot\| slot.name == name)` | `a_malformed_or_ambiguous_inventory_is_refused_not_skipped` | `worker_workspace::quota::decision_tests::a_malformed` |
+| E6 | `    mount_enforces_project_quota(&mountinfo, &canonical)?;` (~451) | delete the line | `a_root_on_a_mount_that_cannot_enforce_is_refused_before_anything_is_created` | `worker_workspace::quota::decision_tests::a_root_on_a_mount` |
+| E7 | `    match std::fs::symlink_metadata(root) {` (~436, first statement of `create_capped_in`) | insert `let _ = std::fs::create_dir_all(root);` on the line before it | `a_missing_root_is_refused_and_not_created` | `worker_workspace::quota::decision_tests::a_missing_root` |
+| E9 | `            Ok((project, flags.contains('P')))` (~282) | replace with `            Ok((project, true))` | `lsattr_output_must_name_the_path_a_numeric_project_and_the_inherit_flag` | `worker_workspace::quota::decision_tests::lsattr_output` |
+
+**Observed:** every red in this table, including both E2 arms. E1 uses `if true { return None; }` rather than a bare `return None;` to avoid an unreachable-code diagnostic.
+
+**Not covered in-process (extended list, so none is counted):** the sampled headroom floor (inline, `available < limit + HEADROOM_RESERVE_BYTES`, ~468); the limit-to-slot match (`slots.iter().filter(|slot| slot.bytes == limit)`, ~453); the inventory file's owner and mode check in `read_inventory` (~181-190, needs root-owned files); slot occupancy (`taken`, ~518-525, needs a real slot directory and the `flock`); and the `lsattr` subprocess itself (`project_of`). All stay with the signed witness, which covers the limit mismatch and missing/unverified root refusals.
+
+**Handoff command 1, CI shape (supersedes the focused command in section 5).** The seven declaration failures and the eighth delegation failure are run exactly as in the 26.2 plan, subsection "Handoff command 1, in the shape CI uses": `run_cgroup_ceiling_17_2.py run --mode delegated … -- bash -euo pipefail -c 'cargo nextest run --locked -p maos-bin --test spawned_scope_17_3c --no-capture --test-threads 1 2>&1 | tee <log>; test ${PIPESTATUS[0]} -eq 0'`, followed by `check-log --exit-code 0 --expected-count 24 --required-test <each of the seven names> <log>` (24 matches the `#[tokio::test]` count in that binary and CI's own `--expected-count 24`); and for the WASM test `cargo test --locked -p maos-bin --test wasm_skill_authoring_20_8 -- --nocapture` with `check-log --expected-count 2 --required-test installed_signed_manifest_journals_verified_publisher_and_rejects_tamper` (`2` is `[INFERENCE]` from two `#[test]` attributes; confirm on first run). `check-log` refuses explicit `SKIP` lines and a run count different from the expected one, which is what "no skipped witness" means mechanically. The "all eight names `ok` without `SKIP`" wording in section 5 is withdrawn because passing tests hide stderr under nextest's default.
