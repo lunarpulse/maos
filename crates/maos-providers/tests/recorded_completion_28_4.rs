@@ -1,0 +1,381 @@
+#![forbid(unsafe_code)]
+//! 28.4 — `complete_recorded` binds a completion to the vendor's own receipt:
+//! body id (`id` / `responseId`) or a genuine `x-request-id` response header,
+//! with the body's served model equal to the requested pin. Fake local
+//! transport only; no network.
+use maos_domain::invariants::i1::{CapabilityToken, TokenId};
+use maos_domain::ports::inference::{
+    InferenceOptions, InferenceRequest, InferenceResponse, StopReason,
+};
+use maos_domain::ports::io_subsystem::{HttpExchange, IoError};
+use maos_domain::ports::{IoSubsystemPort, SecretKey, SecretStore};
+use maos_providers::{
+    AdmittedModels, AnthropicProvider, GeminiProvider, OllamaProvider, OpenAiProvider, Provider,
+    ProviderError,
+};
+use serde_json::{json, Value};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+const MODEL: &str = "pin-model";
+
+/// Serves one canned 200 reply; the receipt header is returned only when the
+/// driver asks for exactly `x-request-id` and the fake was given a value.
+struct Wire {
+    calls: AtomicUsize,
+    reply: Vec<u8>,
+    request_id: Option<&'static str>,
+    sent: std::sync::Mutex<Vec<Vec<u8>>>,
+}
+
+impl Wire {
+    fn new(reply: &Value, request_id: Option<&'static str>) -> Arc<Self> {
+        Arc::new(Self {
+            calls: AtomicUsize::new(0),
+            reply: serde_json::to_vec(reply).unwrap(),
+            request_id,
+            sent: std::sync::Mutex::new(Vec::new()),
+        })
+    }
+    fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+    fn sent_models(&self) -> Vec<String> {
+        self.sent
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|b| {
+                let v: Value = serde_json::from_slice(b).unwrap();
+                v["model"].as_str().unwrap().to_owned()
+            })
+            .collect()
+    }
+}
+
+impl IoSubsystemPort for Wire {
+    fn http_get(&self, _: &str) -> Result<Vec<u8>, IoError> {
+        panic!("unexpected GET")
+    }
+    fn http_post(&self, _: &str, _: &[u8], _: &[(&str, &str)]) -> Result<Vec<u8>, IoError> {
+        panic!("drivers post through the exchange")
+    }
+    fn http_post_exchange(
+        &self,
+        _: &str,
+        body: &[u8],
+        _: &[(&str, &str)],
+        header: &str,
+    ) -> Result<HttpExchange, IoError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.sent.lock().unwrap().push(body.to_vec());
+        Ok(HttpExchange {
+            status: 200,
+            body: self.reply.clone(),
+            header: (header == "x-request-id")
+                .then_some(self.request_id)
+                .flatten()
+                .map(str::to_owned),
+        })
+    }
+}
+
+struct Store(SecretKey);
+impl SecretStore for Store {
+    fn get(&self, key: SecretKey) -> Result<Option<String>, maos_domain::ports::SecretStoreError> {
+        assert_eq!(key, self.0);
+        Ok(Some("test-key".into()))
+    }
+    fn put(&self, _: SecretKey, _: &str) -> Result<(), maos_domain::ports::SecretStoreError> {
+        panic!("unexpected put")
+    }
+    fn delete(
+        &self,
+        _: SecretKey,
+    ) -> Result<maos_domain::ports::SecretDeleteStatus, maos_domain::ports::SecretStoreError> {
+        panic!("unexpected delete")
+    }
+    fn is_healthy(&self) -> bool {
+        true
+    }
+}
+
+fn request(model: Option<&str>) -> InferenceRequest {
+    InferenceRequest::new(
+        1,
+        CapabilityToken::new(TokenId::ZERO, 1, 0, [0; 64]),
+        "Hello".into(),
+        InferenceOptions {
+            max_tokens: 42,
+            temperature: None,
+            model_id: model.map(str::to_owned),
+        },
+        None,
+        vec![],
+    )
+}
+
+fn anthropic_body(id: Option<&str>, model: Option<&str>) -> Value {
+    let mut v = json!({"content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn",
+        "usage":{"input_tokens":1,"output_tokens":2}});
+    if let Some(id) = id {
+        v["id"] = json!(id);
+    }
+    if let Some(model) = model {
+        v["model"] = json!(model);
+    }
+    v
+}
+
+fn openai_body(id: Option<&str>, model: Option<&str>) -> Value {
+    let mut v = json!({"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}],
+        "usage":{"prompt_tokens":1,"completion_tokens":2}});
+    if let Some(id) = id {
+        v["id"] = json!(id);
+    }
+    if let Some(model) = model {
+        v["model"] = json!(model);
+    }
+    v
+}
+
+fn gemini_body(id: Option<&str>, model: Option<&str>) -> Value {
+    let mut v = json!({"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}],
+        "usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":2}});
+    if let Some(id) = id {
+        v["responseId"] = json!(id);
+    }
+    if let Some(model) = model {
+        v["modelVersion"] = json!(model);
+    }
+    v
+}
+
+fn ollama_body(model: Option<&str>) -> Value {
+    let mut v = json!({"message":{"content":"ok"},"done_reason":"stop",
+        "prompt_eval_count":1,"eval_count":2,"created_at":"2026-01-01T00:00:00Z"});
+    if let Some(model) = model {
+        v["model"] = json!(model);
+    }
+    v
+}
+
+fn url() -> String {
+    "https://test.invalid".into()
+}
+
+fn anthropic(wire: &Arc<Wire>) -> AnthropicProvider {
+    AnthropicProvider::with_api_key(wire.clone(), url(), MODEL.into(), "test-key".into()).unwrap()
+}
+fn openai(wire: &Arc<Wire>, kimi: bool) -> OpenAiProvider {
+    if kimi {
+        OpenAiProvider::compatible(
+            "kimi",
+            SecretKey::KimiApiKey,
+            wire.clone(),
+            url(),
+            MODEL.into(),
+            Some(Arc::new(Store(SecretKey::KimiApiKey))),
+        )
+        .unwrap()
+    } else {
+        OpenAiProvider::with_api_key(wire.clone(), url(), MODEL.into(), "test-key".into()).unwrap()
+    }
+}
+fn gemini(wire: &Arc<Wire>) -> GeminiProvider {
+    GeminiProvider::with_api_key(wire.clone(), url(), MODEL.into(), "test-key".into()).unwrap()
+}
+fn ollama(wire: &Arc<Wire>) -> OllamaProvider {
+    OllamaProvider::new(wire.clone(), url(), MODEL.into()).unwrap()
+}
+
+#[test]
+fn body_ids_and_exact_served_model_are_recorded() {
+    let w = Wire::new(&anthropic_body(Some("msg_01A"), Some(MODEL)), None);
+    let r = anthropic(&w).complete_recorded(&request(None)).unwrap();
+    assert_eq!(r.receipt_id, "msg_01A");
+    assert_eq!(
+        r.response.provider_attribution.model_id.as_deref(),
+        Some(MODEL)
+    );
+    assert_eq!(r.response.text, "ok");
+    assert_eq!(r.response.stop_reason, StopReason::StopSequence);
+    assert_eq!(w.calls(), 1);
+
+    for (kimi, provider_id) in [(false, "openai"), (true, "kimi")] {
+        let w = Wire::new(&openai_body(Some("chatcmpl-9"), Some(MODEL)), None);
+        let r = openai(&w, kimi).complete_recorded(&request(None)).unwrap();
+        assert_eq!(r.receipt_id, "chatcmpl-9");
+        assert_eq!(r.response.provider_attribution.provider_id, provider_id);
+        assert_eq!(w.calls(), 1);
+    }
+
+    let w = Wire::new(&gemini_body(Some("resp-Z_1"), Some(MODEL)), None);
+    let r = gemini(&w).complete_recorded(&request(None)).unwrap();
+    assert_eq!(r.receipt_id, "resp-Z_1");
+    assert_eq!(w.calls(), 1);
+}
+
+#[test]
+fn ollama_records_only_a_genuine_request_id_header() {
+    let w = Wire::new(&ollama_body(Some(MODEL)), Some("req-7f3a"));
+    let r = ollama(&w).complete_recorded(&request(None)).unwrap();
+    assert_eq!(r.receipt_id, "req-7f3a");
+
+    // A plain Ollama sends no receipt: refused, never derived from the body.
+    let w = Wire::new(&ollama_body(Some(MODEL)), None);
+    assert!(matches!(
+        ollama(&w).complete_recorded(&request(None)),
+        Err(ProviderError::Serde(_))
+    ));
+    // Legacy path is unchanged for the same plain endpoint.
+    assert_eq!(ollama(&w).complete(&request(None)).unwrap().text, "ok");
+}
+
+#[test]
+fn missing_receipt_or_substituted_model_is_refused() {
+    let bad_ids = [None, Some(""), Some("has space"), Some("wild*card")];
+    for id in bad_ids {
+        let w = Wire::new(&openai_body(id, Some(MODEL)), None);
+        assert!(openai(&w, false).complete_recorded(&request(None)).is_err());
+        let w = Wire::new(&anthropic_body(id, Some(MODEL)), None);
+        assert!(anthropic(&w).complete_recorded(&request(None)).is_err());
+        let w = Wire::new(&gemini_body(id, Some(MODEL)), None);
+        assert!(gemini(&w).complete_recorded(&request(None)).is_err());
+    }
+    for served in [None, Some("pin-model-20250101"), Some("other"), Some("")] {
+        let w = Wire::new(&anthropic_body(Some("a"), served), None);
+        assert!(anthropic(&w).complete_recorded(&request(None)).is_err());
+        let w = Wire::new(&openai_body(Some("a"), served), None);
+        assert!(openai(&w, true).complete_recorded(&request(None)).is_err());
+        let w = Wire::new(&gemini_body(Some("a"), served), None);
+        assert!(gemini(&w).complete_recorded(&request(None)).is_err());
+        let w = Wire::new(&ollama_body(served), Some("r"));
+        assert!(ollama(&w).complete_recorded(&request(None)).is_err());
+    }
+    // Legacy `complete` still serves the same malformed-for-recording reply.
+    let w = Wire::new(&openai_body(None, None), None);
+    assert_eq!(
+        openai(&w, false).complete(&request(None)).unwrap().text,
+        "ok"
+    );
+}
+
+#[test]
+fn admitted_models_gates_the_recorded_path_too() {
+    let w = Wire::new(&openai_body(Some("id-1"), Some("admitted")), None);
+    let driver = AdmittedModels::new(openai(&w, false), vec!["admitted".into()]);
+    let refused = driver.complete_recorded(&request(Some("other")));
+    assert!(matches!(refused, Err(ProviderError::Serde(_))));
+    assert_eq!(w.calls(), 0, "refused before any transport call");
+    let r = driver
+        .complete_recorded(&request(Some("admitted")))
+        .unwrap();
+    assert_eq!(r.receipt_id, "id-1");
+    assert_eq!(w.calls(), 1);
+}
+
+#[test]
+fn dated_openai_snapshot_is_sent_literally_and_alias_served_is_refused() {
+    const DATED: &str = "gpt-4o-mini-2024-07-18";
+    let driver = |w: &Arc<Wire>| {
+        OpenAiProvider::with_api_key(w.clone(), url(), DATED.into(), "test-key".into()).unwrap()
+    };
+    let w = Wire::new(&openai_body(Some("chatcmpl-real_1"), Some(DATED)), None);
+    let r = driver(&w).complete_recorded(&request(None)).unwrap();
+    assert_eq!(r.receipt_id, "chatcmpl-real_1");
+    assert_eq!(
+        r.response.provider_attribution.model_id.as_deref(),
+        Some(DATED)
+    );
+    assert_eq!(w.sent_models(), [DATED]);
+
+    let w = Wire::new(
+        &openai_body(Some("chatcmpl-real_1"), Some("gpt-4o-mini")),
+        None,
+    );
+    assert!(driver(&w).complete_recorded(&request(None)).is_err());
+    assert_eq!(w.calls(), 1);
+    assert_eq!(w.sent_models(), [DATED], "request stayed the dated pin");
+}
+
+#[test]
+fn default_complete_recorded_refuses_without_calling_complete() {
+    struct Plain(AtomicUsize);
+    impl Provider for Plain {
+        fn complete(&self, _: &InferenceRequest) -> Result<InferenceResponse, ProviderError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Err(ProviderError::Unconfigured)
+        }
+    }
+    let plain = Plain(AtomicUsize::new(0));
+    assert!(plain.complete_recorded(&request(None)).is_err());
+    assert_eq!(plain.0.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn unsafe_endpoint_or_request_is_refused_before_any_call() {
+    let reply = json!({});
+    for bad in [
+        "https://test.invalid?key=secret",
+        "https://test.invalid/p#frag",
+        "https://user:pw@test.invalid",
+        "https://",
+        "https://:443",
+        "https://test.invalid /x",
+        "https://test.invalid/\n",
+        "ftp://test.invalid",
+        "https://fixture.example",
+        "https://api*.example",
+        "test.invalid",
+    ] {
+        let w = Wire::new(&reply, Some("r"));
+        let drivers: [Box<dyn Provider>; 4] = [
+            Box::new(
+                AnthropicProvider::with_api_key(w.clone(), bad.into(), MODEL.into(), "k".into())
+                    .unwrap(),
+            ),
+            Box::new(
+                OpenAiProvider::with_api_key(w.clone(), bad.into(), MODEL.into(), "k".into())
+                    .unwrap(),
+            ),
+            Box::new(
+                GeminiProvider::with_api_key(w.clone(), bad.into(), MODEL.into(), "k".into())
+                    .unwrap(),
+            ),
+            Box::new(OllamaProvider::new(w.clone(), bad.into(), MODEL.into()).unwrap()),
+        ];
+        for d in &drivers {
+            assert!(d.check_recording(&request(None)).is_err(), "{bad}");
+            assert!(d.complete_recorded(&request(None)).is_err(), "{bad}");
+        }
+        assert_eq!(w.calls(), 0, "{bad}: no transport call");
+    }
+    // Safe endpoints (with port and path) pass the check.
+    let w = Wire::new(&reply, None);
+    let url = "http://localhost:11434/base".to_string();
+    let ok = OllamaProvider::new(w.clone(), url, MODEL.into()).unwrap();
+    assert!(ok.check_recording(&request(None)).is_ok());
+    // Gemini records only its configured model.
+    let w = Wire::new(&gemini_body(Some("a"), Some("other")), None);
+    let g = gemini(&w);
+    assert!(g.check_recording(&request(None)).is_ok());
+    assert!(g.check_recording(&request(Some("other"))).is_err());
+    assert!(g.complete_recorded(&request(Some("other"))).is_err());
+    assert_eq!(w.calls(), 0);
+    // Admitted gate runs first in `check_recording`.
+    let admitted = AdmittedModels::new(anthropic(&w), vec!["ok".into()]);
+    assert!(admitted.check_recording(&request(Some("no"))).is_err());
+    assert!(admitted.check_recording(&request(Some("ok"))).is_ok());
+}
+
+#[test]
+fn default_check_recording_refuses() {
+    struct Plain;
+    impl Provider for Plain {
+        fn complete(&self, _: &InferenceRequest) -> Result<InferenceResponse, ProviderError> {
+            panic!("never called")
+        }
+    }
+    assert!(Plain.check_recording(&request(None)).is_err());
+}

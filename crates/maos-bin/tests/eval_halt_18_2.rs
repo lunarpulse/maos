@@ -141,6 +141,12 @@ fn exit_line_2_replays_the_promoted_live_cassette_and_holds_every_floor() {
         line["halt_recall_calendar_conflict_basis"],
         "arithmetic: belief_variance (18-1 AC1.1)"
     );
+    // Story 28-1 finding 4: the line names the actual prompt, not a per-entry hash.
+    assert_eq!(line["prompt_version"], butler::PROPOSAL_PROMPT_VERSION);
+    assert_eq!(
+        line["prompt_template_sha256"],
+        format!("{:x}", Sha256::digest(butler::PROPOSAL_PROMPT_TEMPLATE))
+    );
     assert_eq!(line["pass"], true);
     assert_eq!(line["corpus_sha256"], sha256_file(CORPUS));
     assert_eq!(line["cassette_sha256"], sha256_file(SEED));
@@ -159,7 +165,13 @@ fn exit_line_2_replays_the_promoted_live_cassette_and_holds_every_floor() {
     assert_eq!(line["format_errors"], serde_json::json!([]));
     assert_eq!(line["score"]["format_errors"], 0);
     let mut expected = line.clone();
-    for key in ["event", "verdicts", "format_errors"] {
+    for key in [
+        "event",
+        "verdicts",
+        "format_errors",
+        "prompt_version",
+        "prompt_template_sha256",
+    ] {
         expected.as_object_mut().unwrap().remove(key);
     }
     assert_eq!(body, expected);
@@ -299,6 +311,155 @@ fn a_drifted_prompt_hash_exits_1() {
     );
 }
 
+/// Story 28-1 AC3: a seed-labelled cassette whose entries name another model
+/// than the manifest pin is refused before scoring, with the replay (not the
+/// `live-record`) diagnostic; the committed `live-record` baseline above is
+/// unaffected.
+#[test]
+fn a_seed_cassette_naming_another_model_is_refused() {
+    let home = tempfile::tempdir().unwrap();
+    let cassette = variant(home.path(), |c| {
+        c["provenance"] = "seed".into();
+        c["entries"][0]["response"]["provider_attribution"]["model_id"] =
+            "hand-authored-seed".into();
+    });
+    let out = butler(home.path(), Some(&cassette));
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let err = stderr(&out);
+    assert!(
+        err.contains("replay cassette model does not match its manifest pin")
+            && !err.contains("live cassette"),
+        "{err}"
+    );
+    assert!(out.stdout.is_empty(), "no passing evidence line");
+}
+
+/// Story 28-1 AC3: the zero-digest and zero-length wildcards are refused in a
+/// strict halt replay.
+#[test]
+fn a_wildcard_prompt_binding_is_refused() {
+    for edit in [
+        (|c: &mut Value| c["entries"][0]["prompt_sha256"] = "0".repeat(64).into())
+            as fn(&mut Value),
+        |c: &mut Value| c["entries"][0]["prompt_len"] = 0.into(),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let cassette = variant(home.path(), edit);
+        let out = butler(home.path(), Some(&cassette));
+        assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+        assert!(
+            stderr(&out).contains("workflow replay requires"),
+            "{}",
+            stderr(&out)
+        );
+        assert!(out.stdout.is_empty(), "no passing evidence line");
+        assert!(!sidecar_path(home.path(), "butler", "0.3.0").exists());
+    }
+}
+
+/// Story 28-1 AC3: a seed header naming another model is refused even when
+/// every entry is exact and attributed to the pin.
+#[test]
+fn a_seed_header_naming_another_model_is_refused_with_exact_entries() {
+    let home = tempfile::tempdir().unwrap();
+    let cassette = variant(home.path(), |c| {
+        c["provenance"] = "seed".into();
+        c["model_id"] = "hand-authored-seed".into();
+    });
+    let out = butler(home.path(), Some(&cassette));
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let err = stderr(&out);
+    assert!(
+        err.contains("replay cassette model does not match its manifest pin")
+            && err.contains("header model")
+            && !err.contains("live cassette"),
+        "{err}"
+    );
+    assert!(out.stdout.is_empty(), "no passing evidence line");
+    assert!(!sidecar_path(home.path(), "butler", "0.3.0").exists());
+}
+
+/// Wraps the stub and attributes one later reply to another model: the first
+/// reply (which names the cassette header) stays on the pin.
+struct WrongLater {
+    inner: StubProvider,
+    calls: std::sync::atomic::AtomicUsize,
+    wrong_at: usize,
+}
+
+impl maos_providers::Provider for WrongLater {
+    fn complete(
+        &self,
+        req: &InferenceRequest,
+    ) -> Result<InferenceResponse, maos_providers::provider::ProviderError> {
+        let call = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let mut response = self.inner.complete(req)?;
+        if call == self.wrong_at {
+            response.provider_attribution.model_id = Some("other-model".into());
+        }
+        Ok(response)
+    }
+
+    fn credential_fingerprint(&self) -> u64 {
+        0
+    }
+}
+
+/// Story 28-1 AC3: a recording whose later reply is attributed to another
+/// model is refused on the flushed bytes — no line, no sidecar — though its
+/// header (the first reply) names the pin.
+#[test]
+fn a_recording_with_a_later_wrong_attribution_yields_no_evidence() {
+    let seed = read_json(&root().join(SEED));
+    let answers = seed["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            let text = e["response"]["text"].as_str().unwrap().to_owned();
+            (e["prompt_sha256"].as_str().unwrap().to_owned(), text)
+        })
+        .collect();
+    let home = tempfile::tempdir().unwrap();
+    let recorded = home.path().join("recorded.json");
+    let recorder = Arc::new(CassetteRecorder::new(
+        recorded.clone(),
+        "maos".into(),
+        "eval-record".into(),
+    ));
+    let stub = WrongLater {
+        inner: StubProvider(answers),
+        calls: std::sync::atomic::AtomicUsize::new(0),
+        wrong_at: 5,
+    };
+    let driver = CassetteRecordProvider::new(Arc::new(stub), recorder.clone());
+    let drivers = [("anthropic".to_owned(), Arc::new(driver) as Arc<_>)].into();
+    let router = Arc::new(MultiProviderRouter::new(drivers, Some("anthropic".into())));
+    std::env::set_current_dir(root()).unwrap();
+    std::env::remove_var("MAOS_EVAL_PRODUCER_SEED");
+    std::env::remove_var("MAOS_EVAL_PRODUCER_PUBKEY");
+    let request = parse_args(
+        &["halt".into(), "--class".into(), "butler".into()],
+        Some("record"),
+        None,
+    )
+    .unwrap();
+    let err = evaluate(
+        &request,
+        Some(Completions::Record {
+            router,
+            cassette: recorded,
+            flush: Box::new(move || recorder.flush().map(drop)),
+        }),
+    )
+    .unwrap_err();
+    assert!(
+        err.contains("live cassette model does not match its manifest pin")
+            && err.contains("entry 5 model"),
+        "{err}"
+    );
+}
+
 /// Story 28-1 AC4 (D-28-1-05 A), proven red: a completion in a fence is not a
 /// Butler proposal. HEAD aborts with "malformed proposal" and prints no
 /// numbers; now the row scores as no halt, is named, and fails the run.
@@ -356,6 +517,9 @@ fn the_researcher_class_is_published_as_not_model_driven() {
         .unwrap()
         .contains("claim-metadata arithmetic"));
     assert_eq!(line["completions_consumed"], Value::Null);
+    // The Researcher's halt scalars are arithmetic: it sends no prompt.
+    assert_eq!(line["prompt_version"], Value::Null);
+    assert_eq!(line["prompt_template_sha256"], Value::Null);
     assert_eq!(line["provenance"], Value::Null);
     assert_eq!(line["floors"]["halt_recall_overall"], 0.7);
     assert_eq!(line["score"]["true_positives"], 14);
@@ -412,7 +576,8 @@ impl maos_providers::Provider for StubProvider {
             provider_attribution: ProviderAttribution {
                 provider_id: "anthropic".into(),
                 endpoint_url: "stub://local".into(),
-                model_id: Some("stub-model".into()),
+                // Simulate the manifest-pinned provider; this is a local fixture, not live evidence.
+                model_id: Some("claude-haiku-5-5".into()),
             },
         })
     }
@@ -469,6 +634,7 @@ fn record_through_the_router_writes_a_cassette_that_replays_green() {
 
     let cassette = read_json(&recorded);
     assert_eq!(cassette["provenance"], "live-record");
+    assert_eq!(cassette["model_id"], "claude-haiku-5-5");
     let entries = cassette["entries"].as_array().unwrap();
     assert_eq!(entries.len(), 30);
     for (got, want) in entries.iter().zip(seed["entries"].as_array().unwrap()) {

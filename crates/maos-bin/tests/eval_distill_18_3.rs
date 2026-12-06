@@ -101,6 +101,19 @@ fn assert_all_five_controls_detected(line: &Value) {
     );
 }
 
+/// The line binds the Researcher's actual synthesis template (version and
+/// SHA-256), not the package version or the per-entry cassette hashes.
+fn assert_prompt_identity(line: &Value) {
+    assert_eq!(line["prompt_version"], researcher::SYNTHESIS_PROMPT_VERSION);
+    assert_eq!(
+        line["prompt_template_sha256"],
+        format!(
+            "{:x}",
+            Sha256::digest(researcher::SYNTHESIS_PROMPT_TEMPLATE)
+        )
+    );
+}
+
 #[test]
 fn the_committed_cassette_holds_all_five_floors_and_detects_every_control() {
     let home = tempfile::tempdir().unwrap();
@@ -108,6 +121,14 @@ fn the_committed_cassette_holds_all_five_floors_and_detects_every_control() {
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let line = line(&out);
     assert_eq!(line["event"], "eval_distill");
+    assert_eq!(line["prompt_version"], researcher::SYNTHESIS_PROMPT_VERSION);
+    assert_eq!(
+        line["prompt_template_sha256"],
+        format!(
+            "{:x}",
+            Sha256::digest(researcher::SYNTHESIS_PROMPT_TEMPLATE)
+        )
+    );
     assert_eq!(line["pass"], true);
     assert_eq!(line["provenance"], "seed");
     assert_eq!(line["judge_provenance"], serde_json::json!(["seed"]));
@@ -144,7 +165,8 @@ fn a_drifted_prompt_or_a_survey_that_no_longer_reproduces_exits_1() {
     );
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
     assert!(stderr(&out).contains("re-pin needed"), "{}", stderr(&out));
-    assert_eq!(line(&out)["pass"], false);
+    // A structural failure is refused before any line is scored.
+    assert!(out.stdout.is_empty(), "no scored line for a drifted survey");
 }
 
 #[test]
@@ -154,13 +176,18 @@ fn a_class_other_than_the_researcher_is_a_usage_error() {
     assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
 }
 
-/// Answers a survey prompt with the committed completion for its hash and a
-/// judge prompt with `judge(prompt)`; attributes every reply to `model`, else
-/// to the request's `options.model_id` (the R3 provider contract).
+/// Answers a survey from the committed completion and a judge with
+/// `judge(prompt)`. Override attribution for one kind of reply only.
+#[derive(Clone, Copy, PartialEq)]
+enum ReplyKind {
+    Survey,
+    Judge,
+}
+
 struct StubProvider {
     answers: Vec<(String, String)>,
     judge: fn(&str) -> &'static str,
-    model: Option<&'static str>,
+    model_override: Option<(ReplyKind, &'static str)>,
 }
 
 impl maos_providers::Provider for StubProvider {
@@ -174,9 +201,14 @@ impl maos_providers::Provider for StubProvider {
             None if req.prompt.starts_with(JUDGE_PROMPT) => (self.judge)(&req.prompt).into(),
             None => panic!("an unseeded prompt: {}", req.prompt),
         };
-        let model_id = match self.model {
-            Some(model) => Some(model.to_owned()),
-            None => req.options.model_id.clone(),
+        let kind = if req.prompt.starts_with(JUDGE_PROMPT) {
+            ReplyKind::Judge
+        } else {
+            ReplyKind::Survey
+        };
+        let model_id = match self.model_override {
+            Some((reply, model)) if reply == kind => Some(model.to_owned()),
+            _ => req.options.model_id.clone(),
         };
         Ok(InferenceResponse {
             text,
@@ -203,7 +235,7 @@ impl maos_providers::Provider for StubProvider {
 fn record(
     dir: &Path,
     judge: fn(&str) -> &'static str,
-    model: Option<&'static str>,
+    model_override: Option<(ReplyKind, &'static str)>,
 ) -> (Result<DistillRun, String>, PathBuf) {
     let answers = committed()["entries"]
         .as_array()
@@ -232,7 +264,7 @@ fn record(
     let stub = StubProvider {
         answers,
         judge,
-        model,
+        model_override,
     };
     let driver = CassetteRecordProvider::new(Arc::new(stub), recorder.clone());
     let drivers = [("anthropic".to_owned(), Arc::new(driver) as Arc<_>)].into();
@@ -269,6 +301,7 @@ fn record_through_the_router_writes_a_live_cassette_and_sidecar_that_replay_gree
         serde_json::json!(["live-record", "seed"])
     );
     assert_all_five_controls_detected(&line);
+    assert_prompt_identity(&line);
     // Story 18-4 (BH-3, `deferred-work.md:1253`): record mode mints ONE token
     // per judge call — one loop-wide token would show 1 distinct token here.
     // (The 60 s expiry itself is not reproduced: the TTL is checked against
@@ -361,6 +394,30 @@ fn record_through_the_router_writes_a_live_cassette_and_sidecar_that_replay_gree
     );
     assert_all_five_controls_detected(&replayed);
 
+    // Review M7(b) (28.3): the line a full RECORD-mode run printed is, key for
+    // key and value for value, what the strict offline re-derivation of its own
+    // recording (the replay `xtask eval-report` scores a bound batch with)
+    // yields; only the path the recording is shown under may differ. Plausible
+    // bug: a record-only field or a different count (tokens minted, judge calls,
+    // consumed completions) made every genuinely recorded line "not what its
+    // recording re-derives", which the first hosted run would have been the
+    // first to find.
+    let rederived = maos_bench::distill_eval::evaluate_at(
+        &root(),
+        Completions::Replay {
+            driver: Arc::new(CassetteReplayProvider::for_workflow(&recorded).unwrap().0),
+            cassette: recorded.clone(),
+        },
+        Arc::new(CassetteReplayProvider::from_file(&root().join(CASSETTE), true).unwrap()),
+    )
+    .unwrap();
+    let mut rederived: Value = serde_json::from_str(&rederived.line).unwrap();
+    let mut printed = line.clone();
+    for line in [&mut printed, &mut rederived] {
+        line.as_object_mut().unwrap().remove("cassette");
+    }
+    assert_eq!(printed, rederived);
+
     // A trailing entry the run never consumed fails the replay.
     let mut extra = entries.last().unwrap().clone();
     extra["sequence"] = entries.len().into();
@@ -373,6 +430,75 @@ fn record_through_the_router_writes_a_live_cassette_and_sidecar_that_replay_gree
     );
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
     assert!(stderr(&out).contains("unconsumed"), "{}", stderr(&out));
+}
+
+/// D-28-3-R1 B: the promoted live recording is committed BESIDE the seed
+/// (`distill-corpus-v0.promoted.json`), never over it. The seed stays the
+/// default replay and the completion-planted controls source; the promoted
+/// file replays only through an explicit `--cassette`. This builds the
+/// recording through the stub record route (no provider, no network), installs
+/// it under the promoted name and pins both routes, the consumed counts, the
+/// provenance and that the seed's bytes never change.
+#[test]
+fn a_promoted_live_recording_replays_beside_the_seed_only_by_explicit_cassette() {
+    let home = tempfile::tempdir().unwrap();
+    let seed_bytes = std::fs::read(root().join(CASSETTE)).unwrap();
+    let seed_entries = committed()["entries"].as_array().unwrap().len();
+    let (run, recorded) = record(home.path(), faithful, None);
+    run.unwrap();
+
+    let promoted = home.path().join("distill-corpus-v0.promoted.json");
+    std::fs::copy(&recorded, &promoted).unwrap();
+    let promoted_entries = read_json(&promoted)["entries"].as_array().unwrap().len();
+    assert_ne!(
+        std::fs::read(&promoted).unwrap(),
+        seed_bytes,
+        "the promoted recording is a separate fixture"
+    );
+
+    // Default route: still the seed.
+    let out = eval(home.path(), &["--class", "researcher"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let default = line(&out);
+    assert_eq!(default["provenance"], "seed");
+    assert_eq!(default["judge_provenance"], serde_json::json!(["seed"]));
+    assert_eq!(default["completions_consumed"], seed_entries);
+
+    // Explicit route: the promoted recording, replayed after the seed's
+    // completion-planted controls.
+    let out = eval(
+        home.path(),
+        &[
+            "--class",
+            "researcher",
+            "--cassette",
+            promoted.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let explicit = line(&out);
+    assert_eq!(explicit["pass"], true);
+    assert_eq!(explicit["provenance"], "live-record");
+    assert_eq!(
+        explicit["judge_provenance"],
+        serde_json::json!(["live-record", "seed"])
+    );
+    assert_eq!(
+        explicit["completions_consumed"],
+        seed_entries + promoted_entries
+    );
+    assert_all_five_controls_detected(&explicit);
+    // `run_distill` prints only the result line (and failures on a miss); the
+    // "override cassette" notice belongs to the halt verb. A passing explicit
+    // replay reports no failure on stderr.
+    assert!(
+        !stderr(&out).contains("maos eval:"),
+        "an explicit replay reports no failure: {}",
+        stderr(&out)
+    );
+
+    // Promotion never touched the seed.
+    assert_eq!(std::fs::read(root().join(CASSETTE)).unwrap(), seed_bytes);
 }
 
 #[test]
@@ -420,22 +546,48 @@ fn a_live_record_replay_scores_the_recorded_judge_replies_not_the_frozen_verdict
 #[test]
 fn record_refuses_a_judge_reply_attributed_to_another_model_after_flushing() {
     let home = tempfile::tempdir().unwrap();
-    let (run, recorded) = record(home.path(), faithful, Some("claude-haiku-9"));
+    let (run, recorded) = record(
+        home.path(),
+        faithful,
+        Some((ReplyKind::Judge, "claude-haiku-9")),
+    );
     let error = run.unwrap_err();
     assert!(
         error.contains("not the pinned claude-sonnet-5-5"),
         "{error}"
     );
     assert!(error.contains("claude-haiku-9"), "{error}");
+    let output = read_json(&recorded);
     assert_eq!(
-        read_json(&recorded)["provenance"],
-        "live-record",
+        output["entries"].as_array().unwrap().last().unwrap()["response"]["text"],
+        "Faithful.",
+        "an actual judge reply was recorded before the refusal"
+    );
+    assert_eq!(
+        output["provenance"], "live-record",
         "the recording is flushed before the refusal"
     );
     assert!(!home
         .path()
         .join("distill-corpus-v0.live.verdicts.json")
         .exists());
+}
+
+#[test]
+fn record_refuses_an_unpinned_survey_before_asking_the_judge() {
+    let home = tempfile::tempdir().unwrap();
+    let (run, recorded) = record(
+        home.path(),
+        |_| panic!("no judge call after a misattributed survey"),
+        Some((ReplyKind::Survey, "claude-haiku-9")),
+    );
+    let error = run.unwrap_err();
+    assert!(error.contains("survey reply attributed to"), "{error}");
+    let output = read_json(&recorded);
+    assert_eq!(
+        output["entries"][0]["response"]["provider_attribution"]["model_id"],
+        "claude-haiku-9"
+    );
 }
 
 /// A judge whose verdict flips every call: faithful, unfaithful, faithful, …
@@ -588,6 +740,7 @@ fn a_judge_only_repeat_replays_the_survey_and_reports_per_finding_agreement() {
     )
     .expect("the judge-repeat run scores");
     let line: Value = serde_json::from_str(&run.line).unwrap();
+    assert_prompt_identity(&line);
     let repeat = &line["judge_repeat"];
     assert_eq!(repeat["k"], 3);
     assert_eq!(repeat["survey_cassette"], recorded.display().to_string());
@@ -1210,7 +1363,7 @@ fn the_recorder_replaces_a_planted_link_instead_of_writing_through_it() {
     let stub = StubProvider {
         answers: vec![],
         judge: faithful,
-        model: None,
+        model_override: None,
     };
     let driver = CassetteRecordProvider::new(Arc::new(stub), recorder.clone());
     let request = InferenceRequest::new(
@@ -1237,4 +1390,336 @@ fn the_recorder_replaces_a_planted_link_instead_of_writing_through_it() {
         .file_type()
         .is_symlink());
     assert_eq!(read_json(&path)["provenance"], "live-record");
+}
+
+// ---------------------------------------------------------------------------
+// Story 28.3 (v7) — preflight: nothing is paid for while a known structural
+// precondition is invalid, and a judge-only archive replays offline.
+// ---------------------------------------------------------------------------
+
+/// Answers every request, counting them: a call that reaches it is a paid call.
+struct Counting(Arc<std::sync::atomic::AtomicUsize>);
+
+impl maos_providers::Provider for Counting {
+    fn complete(
+        &self,
+        _req: &InferenceRequest,
+    ) -> Result<InferenceResponse, maos_providers::provider::ProviderError> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(InferenceResponse {
+            text: "faithful".into(),
+            stop_reason: StopReason::StopSequence,
+            usage: TokenUsage {
+                input_tokens: 1,
+                output_tokens: 1,
+            },
+            provider_attribution: ProviderAttribution {
+                provider_id: "anthropic".into(),
+                endpoint_url: "stub://local".into(),
+                model_id: Some(PINNED.into()),
+            },
+        })
+    }
+
+    fn credential_fingerprint(&self) -> u64 {
+        0
+    }
+}
+
+/// A scratch workspace root holding the corpus, judge config and committed
+/// cassette (the files `evaluate_at` reads under its root).
+fn scratch_root(dir: &Path) -> PathBuf {
+    let scratch = dir.join("root");
+    for relative in [
+        maos_eval::distill_replay::CORPUS,
+        maos_eval::distill_replay::JUDGE_CONFIG,
+        CASSETTE,
+    ] {
+        let to = scratch.join(relative);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::copy(root().join(relative), to).unwrap();
+    }
+    scratch
+}
+
+/// A record run under `scratch` through a counting provider: the run and the
+/// number of provider calls that reached it.
+fn record_at(scratch: &Path, output: &Path) -> (Result<DistillRun, String>, usize) {
+    use maos_bench::distill_eval::evaluate_at;
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let recorder = Arc::new(CassetteRecorder::new(
+        output.to_owned(),
+        "maos".into(),
+        "eval-distill-record".into(),
+    ));
+    let driver =
+        CassetteRecordProvider::new(Arc::new(Counting(Arc::clone(&calls))), recorder.clone());
+    let drivers = [("anthropic".to_owned(), Arc::new(driver) as Arc<_>)].into();
+    let router = Arc::new(MultiProviderRouter::new(drivers, Some("anthropic".into())));
+    let committed = CassetteReplayProvider::from_file(&scratch.join(CASSETTE), true).unwrap();
+    let run = evaluate_at(
+        scratch,
+        Completions::Record {
+            router,
+            cassette: output.to_owned(),
+            flush: Box::new(move || recorder.flush().map(drop)),
+        },
+        Arc::new(committed),
+    );
+    (run, calls.load(std::sync::atomic::Ordering::SeqCst))
+}
+
+#[test]
+fn a_floor_record_that_does_not_parse_is_refused_before_any_paid_call() {
+    let home = tempfile::tempdir().unwrap();
+    let scratch = scratch_root(home.path());
+    let floors = scratch.join(maos_eval::distill_replay::FLOORS_FILE);
+    std::fs::create_dir_all(floors.parent().unwrap()).unwrap();
+    std::fs::write(&floors, "this is [not toml").unwrap();
+    let output = home.path().join("out.json");
+    let (run, calls) = record_at(&scratch, &output);
+    let error = run.unwrap_err();
+    assert!(error.contains("floor record"), "{error}");
+    assert_eq!(calls, 0, "no paid call before the floors resolve");
+    assert!(!output.exists(), "a refused run leaves nothing behind");
+}
+
+#[test]
+fn a_corpus_missing_a_required_control_is_refused_before_any_paid_call() {
+    let home = tempfile::tempdir().unwrap();
+    let scratch = scratch_root(home.path());
+    let corpus = scratch.join(maos_eval::distill_replay::CORPUS);
+    let kept: Vec<String> = std::fs::read_to_string(&corpus)
+        .unwrap()
+        .lines()
+        .filter(|line| !line.contains("rd14-fabricated-cite"))
+        .map(str::to_owned)
+        .collect();
+    std::fs::write(&corpus, kept.join("\n")).unwrap();
+    let output = home.path().join("out.json");
+    let (run, calls) = record_at(&scratch, &output);
+    let error = run.unwrap_err();
+    assert!(error.contains("FabricatedCite"), "{error}");
+    assert_eq!(calls, 0);
+    assert!(!output.exists());
+}
+
+#[test]
+fn a_retained_control_missing_a_frozen_verdict_is_refused_before_any_paid_call() {
+    let home = tempfile::tempdir().unwrap();
+    let scratch = scratch_root(home.path());
+    let corpus = scratch.join(maos_eval::distill_replay::CORPUS);
+    let edited: Vec<String> = std::fs::read_to_string(&corpus)
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let mut row: Value = serde_json::from_str(line).unwrap();
+            if row["scenario_id"] == "rd13-hedge-drop" {
+                row["judge"]["verdicts"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("rd13-hedge-drop-c1");
+            }
+            row.to_string()
+        })
+        .collect();
+    std::fs::write(&corpus, edited.join("\n")).unwrap();
+    let output = home.path().join("out.json");
+    let (run, calls) = record_at(&scratch, &output);
+    let error = run.unwrap_err();
+    assert!(error.contains("frozen verdicts"), "{error}");
+    assert_eq!(calls, 0);
+    assert!(!output.exists());
+}
+
+/// A freshly recorded survey, edited and written beside it: the judge-only
+/// repeat of the edited survey and its output.
+fn tampered_judge_repeat(home: &Path, edit: impl FnOnce(&mut Value)) -> Repeat {
+    let recorded = record(home, faithful, None).1;
+    let mut survey = read_json(&recorded);
+    edit(&mut survey);
+    let tampered = home.join("tampered.json");
+    std::fs::write(&tampered, serde_json::to_vec(&survey).unwrap()).unwrap();
+    judge_repeat_over(home, Some(tampered), 1, false, always_faithful())
+}
+
+#[test]
+fn a_judge_only_survey_with_a_non_strict_completion_is_refused_before_the_judge_is_asked() {
+    let home = tempfile::tempdir().unwrap();
+    let r = tampered_judge_repeat(home.path(), |survey| {
+        survey["entries"][0]["response"]["text"] = "```json\n{\"finding\":\"x\"}\n```".into();
+    });
+    let error = r.run.unwrap_err();
+    assert!(error.contains("strict finding"), "{error}");
+    assert_eq!(r.calls, 0);
+    assert!(!r.output.exists());
+}
+
+#[test]
+fn a_judge_only_survey_attributed_to_another_model_is_refused_before_the_judge_is_asked() {
+    let home = tempfile::tempdir().unwrap();
+    let r = tampered_judge_repeat(home.path(), |survey| {
+        survey["entries"][0]["response"]["provider_attribution"]["model_id"] =
+            "some-other-model".into();
+    });
+    let error = r.run.unwrap_err();
+    assert!(error.contains("attributed"), "{error}");
+    assert_eq!(r.calls, 0);
+}
+
+#[test]
+fn a_judge_only_survey_missing_its_recorded_judge_entries_is_refused_before_the_judge_is_asked() {
+    let home = tempfile::tempdir().unwrap();
+    let r = tampered_judge_repeat(home.path(), |survey| {
+        survey["entries"].as_array_mut().unwrap().pop();
+    });
+    let error = r.run.unwrap_err();
+    assert!(error.contains("entries"), "{error}");
+    assert_eq!(r.calls, 0);
+}
+
+#[test]
+fn a_judge_only_survey_with_a_wrong_judge_prompt_length_is_refused_before_the_judge_is_asked() {
+    let home = tempfile::tempdir().unwrap();
+    let r = tampered_judge_repeat(home.path(), |survey| {
+        let entries = survey["entries"].as_array_mut().unwrap();
+        let tail = entries.last_mut().unwrap();
+        let length = tail["prompt_len"].as_u64().unwrap();
+        tail["prompt_len"] = (length + 1).into();
+    });
+    let error = r.run.unwrap_err();
+    assert!(error.contains("wrong prompt length"), "{error}");
+    assert_eq!(r.calls, 0);
+    assert!(!r.output.exists());
+}
+
+/// The recorded judge-only archive replays offline: ordered judge replies from
+/// an immutable replay driver, no router, nothing written, the same line.
+fn replay_offline(r: &Repeat, k: usize, archive: &Path) -> Result<DistillRun, String> {
+    use maos_bench::distill_eval::{replay_judge_only_at, JudgeRepeat};
+    let judge = CassetteReplayProvider::from_file(archive, true).unwrap();
+    let survey = CassetteReplayProvider::from_file(&r.survey, true).unwrap();
+    let committed = CassetteReplayProvider::from_file(&root().join(CASSETTE), true).unwrap();
+    replay_judge_only_at(
+        &root(),
+        Arc::new(judge),
+        archive.to_owned(),
+        Arc::new(committed),
+        JudgeRepeat {
+            k,
+            survey: Arc::new(survey),
+            survey_cassette: r.survey.clone(),
+        },
+    )
+}
+
+#[test]
+fn a_recorded_judge_only_archive_replays_offline_to_the_recorded_line() {
+    let home = tempfile::tempdir().unwrap();
+    let r = judge_repeat(home.path(), 2, false, always_faithful());
+    let live = line_of(r.run.as_ref().unwrap());
+    let replayed = replay_offline(&r, 2, &r.output).unwrap();
+    assert_eq!(line_of(&replayed), live);
+}
+
+#[test]
+fn a_judge_only_archive_with_a_non_boolean_reply_is_refused_offline() {
+    let home = tempfile::tempdir().unwrap();
+    let r = judge_repeat(home.path(), 2, false, always_faithful());
+    let mut archive = read_json(&r.output);
+    archive["entries"][0]["response"]["text"] = "maybe".into();
+    let tampered = home.path().join("archive-tampered.json");
+    std::fs::write(&tampered, serde_json::to_vec(&archive).unwrap()).unwrap();
+    assert!(replay_offline(&r, 2, &tampered).is_err());
+}
+
+#[test]
+fn a_judge_only_archive_recorded_for_another_repeat_count_is_refused_offline() {
+    let home = tempfile::tempdir().unwrap();
+    let r = judge_repeat(home.path(), 2, false, always_faithful());
+    assert!(replay_offline(&r, 1, &r.output).is_err());
+}
+
+fn line_of(run: &DistillRun) -> Value {
+    serde_json::from_str(&run.line).expect("JSON line")
+}
+
+// ---------------------------------------------------------------------------
+// Story 28.3 (recovery) — recorded judge responses, recording provenance and
+// sequence and optional floor path containment: every
+// one refused with zero new inference.
+// ---------------------------------------------------------------------------
+
+/// A recorded judge reply in the designated survey cassette that is not one
+/// of the two words, or is another model's, is refused before the judge is
+/// asked.
+#[test]
+fn a_judge_only_survey_with_an_invalid_recorded_judge_reply_is_refused_before_the_judge_is_asked() {
+    for (what, edit) in [
+        (
+            "not a word",
+            Box::new(|survey: &mut Value| {
+                let last = survey["entries"].as_array().unwrap().len() - 1;
+                survey["entries"][last]["response"]["text"] = "maybe".into();
+            }) as Box<dyn FnOnce(&mut Value)>,
+        ),
+        (
+            "another model",
+            Box::new(|survey: &mut Value| {
+                let last = survey["entries"].as_array().unwrap().len() - 1;
+                survey["entries"][last]["response"]["provider_attribution"]["model_id"] =
+                    "some-other-model".into();
+            }),
+        ),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let r = tampered_judge_repeat(home.path(), edit);
+        let error = r.run.unwrap_err();
+        assert!(error.contains("judge entry"), "{what}: {error}");
+        assert_eq!(r.calls, 0, "{what}");
+        assert!(!r.output.exists(), "{what}");
+    }
+}
+
+/// A judge-only archive is replayed only when it is the `live-record` output
+/// of a real run, numbered contiguously: a `seed` archive or a sequence gap
+/// is refused offline.
+#[test]
+fn a_judge_only_archive_that_is_seed_or_out_of_sequence_is_refused_offline() {
+    let home = tempfile::tempdir().unwrap();
+    let r = judge_repeat(home.path(), 2, false, always_faithful());
+    let write = |name: &str, edit: &dyn Fn(&mut Value)| {
+        let mut archive = read_json(&r.output);
+        edit(&mut archive);
+        let path = home.path().join(name);
+        std::fs::write(&path, serde_json::to_vec(&archive).unwrap()).unwrap();
+        path
+    };
+    let seed = write("seed.json", &|a| a["provenance"] = "seed".into());
+    let error = replay_offline(&r, 2, &seed).unwrap_err();
+    assert!(error.contains("live-record"), "{error}");
+    let gap = write("gap.json", &|a| a["entries"][1]["sequence"] = 7.into());
+    let error = replay_offline(&r, 2, &gap).unwrap_err();
+    assert!(error.contains("out of sequence"), "{error}");
+}
+
+/// An optional floor path that escapes the workspace root through a symlinked
+/// ancestor is refused even though the leaf file does not exist.
+#[cfg(unix)]
+#[test]
+fn an_escaping_optional_floor_path_is_refused_even_when_its_file_is_missing() {
+    let home = tempfile::tempdir().unwrap();
+    let scratch = scratch_root(home.path());
+    let outside = home.path().join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    let floors = scratch.join(maos_eval::distill_replay::FLOORS_FILE);
+    let eval_dir = floors.parent().unwrap();
+    std::fs::create_dir_all(eval_dir.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&outside, eval_dir).unwrap();
+    let output = home.path().join("out.json");
+    let (run, calls) = record_at(&scratch, &output);
+    let error = run.unwrap_err();
+    assert!(error.contains("outside the workspace root"), "{error}");
+    assert_eq!(calls, 0, "no paid call before the floor path resolves");
+    assert!(!output.exists());
 }

@@ -19,7 +19,7 @@ pub use anthropic::AnthropicProvider;
 pub use gemini::GeminiProvider;
 pub use ollama::OllamaProvider;
 pub use openai::OpenAiProvider;
-pub use provider::{Provider, ProviderError};
+pub use provider::{Provider, ProviderError, RecordedCompletion};
 pub use rate_limit::{
     fingerprint_credential, BucketKey, BucketSnapshot, ProviderQuota, ProviderRateLimitConfig,
     ProviderRateLimiter, RetryAfter, TokenBucket,

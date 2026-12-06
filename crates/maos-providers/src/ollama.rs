@@ -40,6 +40,43 @@ impl OllamaProvider {
     }
 }
 
+impl OllamaProvider {
+    /// S1: an admitted pin (the request's `model_id`) is served — and
+    /// attributed — by that model; else the configured one.
+    fn model<'a>(&'a self, req: &'a InferenceRequest) -> &'a str {
+        req.options.model_id.as_deref().unwrap_or(&self.model_id)
+    }
+
+    /// The single network exchange and parse shared by `complete` and
+    /// `complete_recorded`; `response_header` is the header the exchange
+    /// carries back.
+    fn exchange(
+        &self,
+        req: &InferenceRequest,
+        response_header: &str,
+    ) -> Result<crate::provider::Wire, ProviderError> {
+        let model_id = self.model(req);
+        let body = build_ollama_request_body(req, model_id);
+
+        let url = format!("{}/api/chat", self.endpoint_url);
+        let reply = crate::provider::post_exchange(
+            &*self.transport,
+            &url,
+            &body,
+            &[("content-type", "application/json")],
+            response_header,
+        )?;
+
+        let json = crate::provider::parse_body(&reply.body)?;
+        let response = parse_ollama_response(&json, &self.endpoint_url, model_id)?;
+        Ok(crate::provider::Wire {
+            response,
+            json,
+            header: reply.header,
+        })
+    }
+}
+
 impl Provider for OllamaProvider {
     fn credential_fingerprint(&self) -> u64 {
         // Ollama has no api_key; hash the endpoint_url so per-instance
@@ -48,23 +85,30 @@ impl Provider for OllamaProvider {
     }
 
     fn complete(&self, req: &InferenceRequest) -> Result<InferenceResponse, ProviderError> {
-        // S1: an admitted pin (the request's `model_id`) is served — and
-        // attributed — by that model; else the configured one.
-        let model_id = req.options.model_id.as_deref().unwrap_or(&self.model_id);
-        let body = build_ollama_request_body(req, model_id);
+        self.exchange(req, "retry-after").map(|wire| wire.response)
+    }
 
-        let url = format!("{}/api/chat", self.endpoint_url);
-        let response_bytes = crate::provider::post_json(
-            &*self.transport,
-            &url,
-            &body,
-            &[("content-type", "application/json")],
-        )?;
+    /// A safe configured endpoint; no further constraint on the request.
+    fn check_recording(&self, _req: &InferenceRequest) -> Result<(), ProviderError> {
+        crate::provider::validate_receipt_endpoint(&self.endpoint_url)
+    }
 
-        let response_json: serde_json::Value = serde_json::from_slice(&response_bytes)
-            .map_err(|e| ProviderError::Serde(e.to_string()))?;
-
-        parse_ollama_response(&response_json, &self.endpoint_url, model_id)
+    /// Receipt: the genuine `x-request-id` response header. The Ollama body
+    /// carries no vendor id, so a plain server (which sends no such header)
+    /// is refused; only a receipt-issuing endpoint records. The body `model`
+    /// must equal the requested pin exactly.
+    fn complete_recorded(
+        &self,
+        req: &InferenceRequest,
+    ) -> Result<crate::provider::RecordedCompletion, ProviderError> {
+        self.check_recording(req)?;
+        let wire = self.exchange(req, "x-request-id")?;
+        crate::provider::recorded(
+            wire.response,
+            wire.json.get("model").and_then(|m| m.as_str()),
+            self.model(req),
+            wire.header.as_deref(),
+        )
     }
 }
 

@@ -565,6 +565,7 @@ pub fn seed_claims() -> Vec<ClaimPayload> {
     ]
 }
 
+/// Version of the template used to synthesize a digest finding.
 pub const SYNTHESIS_PROMPT_VERSION: &str = "researcher-synthesis/v1";
 
 /// Story 28-3 — the prompt's fixed sections (ROLE, OBJECTIVE, RULES,

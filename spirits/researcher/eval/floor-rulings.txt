@@ -1,0 +1,11 @@
+# Operator rulings that may lower a Researcher floor below the one its own evidence
+# requires (Story 28-3 AC6; maos-eval `distill_replay::FLOOR_RULINGS_FILE`).
+#
+# One decision id per line, exactly as a floor record's `operator_ruling` writes it
+# (`D-28-3-NN`, `D-28-3-NN X` or `RULING-YYYY-MM-DD-<slug>`). Blank lines and `#`
+# comments are ignored. A floor record naming an id that is not listed here is refused.
+#
+# An entry is added ONLY together with the operator ruling that lowers a floor, in the
+# same change as the working plan row recording that ruling (question, options,
+# consequence). NFR-Aud-7 traceability is never lowered by any entry. The list is
+# empty: no ruling lowers a Researcher floor.

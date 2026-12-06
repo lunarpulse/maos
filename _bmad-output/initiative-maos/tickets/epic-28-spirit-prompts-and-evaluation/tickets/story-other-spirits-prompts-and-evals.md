@@ -5,9 +5,9 @@ title: "Other Spirit prompts and evaluations"
 parent: epic-28-spirit-prompts-and-evaluation
 covers: ["R4", "R5", "R6"]
 sources: [_bmad-output/initiative-maos/archive-v6/implementation-artifacts/28-4-other-spirits-prompts-and-evals.md]
-companions: []
+companions: [story-other-spirits-prompts-and-evals-plan.md]
 after: [2]
-refined: false
+refined: true
 hitl: true
 risk: high
 ---
@@ -18,10 +18,7 @@ risk: high
 Other Spirit prompts and evaluations.
 
 ## Requirements
-Verify: Renew preflight, re-create per-Spirit criteria and add each approved exit before activation.
-
-The following criteria refer individually to the verbatim approved source, not to a rewritten substitute:
-- Per-Spirit acceptance criteria and exit lines must be recreated and approved before activation; no criteria have been approved yet.
+The operator approved the freeze and local-first 28.4 work; the four acceptance groups, exact minima and denominators, and evidence conditions are in the companion plan. The eight approved local exits are recorded in the parent before activation. Approval does not establish corpus admission, provider outcomes, release approval, or authorize live work.
 
 ## Boundaries
 Preserve the original story's decision rulings, controls, proof boundaries, and exclusions in its source.
@@ -32,5 +29,5 @@ Preserve the original story's decision rulings, controls, proof boundaries, and 
 - tracker — _bmad-output/initiative-maos/archive-v6/implementation-artifacts/sprint-status.yaml
 
 ## Notes
-- At 41e9cd61 current inventory supersedes original: Orchestrator then Hello, plus newly eligible Mira incident-to-signal extraction and Nash bounded faithful phrasing; preserve deterministic direct JSON/diagnosis and Nash deterministic outputs/refusal. Observer, Architect, Reviewer out absent model calls; Worker quality E26; Digest inventory only. The ordering of Mira/Nash, corpora, floors and hosted exits is not established. Not GA.
-- Unknown: Renew preflight and obtain approval of recreated per-Spirit criteria, ordering, corpora, floors and exits before activation.
+- D-28-4-06: Orchestrator → Hello → Mira → Nash. D-07: fresh, independently labelled holdouts. D-08: per-Spirit/per-pin minima and denominators precommitted before measurement. D-09: local-first; live work requires separate authorization.
+- The candidate artifacts under `tests/fixtures/spirit-eval-28-4/` are synthetic conformance material, not authentic provider receipts. Admission remains subject to independent labels, adjudication, exposure and source-evidence audit; no signature, clearance or verification is claimed. No kernel edits; 28.4 is not GA.

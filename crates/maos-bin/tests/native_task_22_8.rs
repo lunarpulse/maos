@@ -34,6 +34,8 @@ const SCOPE_PID: u32 = 8;
 const WAIT: Duration = Duration::from_secs(20);
 const KNOWN: &str =
     r#"{"subject":"payments-api","metric":"error_rate","observed":0.42,"baseline":0.02}"#;
+/// The strict six-key reply a model gives for [`KNOWN`].
+const MODEL_KNOWN: &str = r#"{"subject":"payments-api","metric":"error_rate","observed":0.42,"baseline":0.02,"detail":"42% errors","source_log_ref":"tl:1"}"#;
 const SEVERE_UNKNOWN: &str =
     r#"{"subject":"ledger-sync","metric":"queue_skew","observed":9.0,"baseline":1.0}"#;
 
@@ -243,7 +245,7 @@ fn finished(tasks: &DirectedTasks, id: &str) -> TaskRecord {
 fn mira_answers_a_directed_task_and_its_reply_row_is_journaled() {
     let kernel = Kernel::new();
     let fake = Arc::new(FakeInference {
-        reply: KNOWN.into(),
+        reply: MODEL_KNOWN.into(),
         calls: Mutex::new(0),
     });
     let tasks = kernel.tasks();
@@ -511,7 +513,7 @@ impl InferencePort for ScopeProbe {
         self.seen.lock().unwrap().push((caller, seen));
         self.in_flight.fetch_sub(1, SeqCst);
         Ok(InferenceResponse {
-            text: KNOWN.into(),
+            text: MODEL_KNOWN.into(),
             stop_reason: StopReason::StopSequence,
             usage: TokenUsage {
                 input_tokens: 1,

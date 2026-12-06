@@ -92,10 +92,23 @@ fn record_text(judge: &dyn Fn(String) -> String, floor: f64, ruling: Option<&str
     text
 }
 
-fn apply(text: &str) -> Result<DistillFloors, String> {
+/// The rulings the tests treat as listed in `FLOOR_RULINGS_FILE`: a TEST-ONLY
+/// fixture list (ids no real ruling carries), never the committed list.
+const LISTED: [&str; 3] = [
+    "D-28-3-90",
+    "D-28-3-90 A",
+    "RULING-2026-01-01-test-only-fixture",
+];
+
+fn apply_listing(text: &str, listed: &[&str]) -> Result<DistillFloors, String> {
+    let listed: Vec<String> = listed.iter().map(|s| (*s).to_owned()).collect();
     toml::from_str::<DistillFloorRecord>(text)
         .map_err(|e| e.to_string())
-        .and_then(|record| record.apply(DistillFloors::spec(), PIN))
+        .and_then(|record| record.apply(DistillFloors::spec(), PIN, &listed))
+}
+
+fn apply(text: &str) -> Result<DistillFloors, String> {
+    apply_listing(text, &LISTED)
 }
 
 fn keep(text: String) -> String {
@@ -115,15 +128,49 @@ fn a_below_spec_floor_needs_a_non_blank_operator_ruling() {
         let error = apply(&record_text(&keep, 0.80, Some(blank))).unwrap_err();
         assert!(error.contains("operator ruling"), "{blank:?}: {error}");
     }
-    let ruled = apply(&record_text(&keep, 0.80, Some("D-28-3-03 A"))).unwrap();
+    let ruled = apply(&record_text(&keep, 0.80, Some("D-28-3-90 A"))).unwrap();
     assert_eq!(ruled.recall, 0.80);
+}
+
+/// Review M6 (28.3): a shape-valid decision id and a 64-hex hash do not lower a
+/// floor; the id must be on the committed list. Plausible bug: the loader
+/// checked only the id's SHAPE, so an unrelated existing decision such as
+/// `D-28-3-03 A` "ruled" a recall floor of 0.80, or any floor, down.
+#[test]
+fn a_ruling_that_is_not_on_the_list_does_not_lower_a_floor() {
+    let text = record_text(&keep, 0.80, Some("D-28-3-03 A"));
+    assert!(maos_eval::distill_replay::ruling_shape_ok("D-28-3-03 A"));
+    let error = apply(&text).unwrap_err();
+    assert!(error.contains("may lower a floor"), "{error}");
+    // The same record applies once its id is listed, and not for a different
+    // option letter or a different decision of the list.
+    assert_eq!(apply_listing(&text, &["D-28-3-03 A"]).unwrap().recall, 0.80);
+    for other in [&["D-28-3-03 B"][..], &["D-28-3-03"], &["D-28-3-90 A"], &[]] {
+        let error = apply_listing(&text, other).unwrap_err();
+        assert!(error.contains("may lower a floor"), "{other:?}: {error}");
+    }
+    // A floor that needs no ruling never consults the list.
+    assert!(apply_listing(&record_text(&keep, 0.93, None), &[]).is_ok());
+    // The shipped list is a plain list of ids and, today, empty.
+    let shipped = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(maos_eval::distill_replay::FLOOR_RULINGS_FILE),
+    )
+    .unwrap();
+    assert_eq!(
+        maos_eval::distill_replay::parse_floor_rulings(&shipped),
+        Ok(Vec::new())
+    );
+    assert!(maos_eval::distill_replay::parse_floor_rulings("D-28-3-03 A\n# c\n\n").is_ok());
+    assert!(maos_eval::distill_replay::parse_floor_rulings("whatever\n").is_err());
 }
 
 /// Round 3 (6c): the ruling must have the SHAPE of a decision id and the record
 /// must carry the SHA-256 of the text it cites; a placeholder is refused.
 #[test]
 fn a_ruling_must_be_a_decision_id_with_the_hash_of_the_text_it_cites() {
-    for ok in ["D-28-3-03", "D-28-3-03 A", "RULING-2026-11-25-hedge-floor"] {
+    for ok in LISTED {
         assert!(maos_eval::distill_replay::ruling_shape_ok(ok), "{ok}");
         assert!(apply(&record_text(&keep, 0.80, Some(ok))).is_ok(), "{ok}");
     }
@@ -144,11 +191,11 @@ fn a_ruling_must_be_a_decision_id_with_the_hash_of_the_text_it_cites() {
         let error = apply(&record_text(&keep, 0.80, Some(bad))).unwrap_err();
         assert!(error.contains("is not a decision id"), "{bad}: {error}");
     }
-    let no_hash = record_text(&keep, 0.80, Some("D-28-3-03 A"))
+    let no_hash = record_text(&keep, 0.80, Some("D-28-3-90 A"))
         .replace(&format!("ruling_sha256 = \"{RULING_SHA}\"\n"), "");
     let error = apply(&no_hash).unwrap_err();
     assert!(error.contains("needs `ruling_sha256`"), "{error}");
-    let bad_hash = record_text(&keep, 0.80, Some("D-28-3-03 A")).replace(RULING_SHA, "nothex");
+    let bad_hash = record_text(&keep, 0.80, Some("D-28-3-90 A")).replace(RULING_SHA, "nothex");
     assert!(apply(&bad_hash)
         .unwrap_err()
         .contains("needs `ruling_sha256`"));
@@ -163,25 +210,154 @@ fn sha(bytes: &[u8]) -> String {
 /// A judge-only result line: 3 findings judged 5 times; finding a flips once,
 /// b flips twice, c never (agree 4 + 3 + 5 = 12).
 fn judge_line() -> serde_json::Value {
-    let verdicts = |v: [bool; 5]| serde_json::json!({"k": 5, "verdicts": v});
+    line_with(
+        &FINDINGS,
+        &output_bytes_of(&FINDINGS),
+        &survey_bytes_of(&FINDINGS),
+    )
+}
+
+/// A judge-only result line over `findings` that digests the given artifacts.
+fn line_with(findings: &[(&str, [bool; 5])], output: &[u8], survey: &[u8]) -> serde_json::Value {
+    let verdicts: serde_json::Map<String, serde_json::Value> = findings
+        .iter()
+        .map(|(claim, v)| {
+            (
+                (*claim).to_owned(),
+                serde_json::json!({"k": 5, "verdicts": v}),
+            )
+        })
+        .collect();
     serde_json::json!({
         "event": "eval_distill",
+        "cassette": JUDGE_OUT,
+        "cassette_sha256": sha(output),
         "judge_prompt_sha256": prompt_sha(),
         "judge_repeat": {
-            "k": 5, "judge_calls": 15,
-            "findings": {
-                "a": verdicts([true, true, false, true, true]),
-                "b": verdicts([true, false, false, true, true]),
-                "c": verdicts([true, true, true, true, true]),
-            }
+            "k": 5, "judge_calls": 5 * findings.len(),
+            "survey_cassette": SURVEY,
+            "survey_cassette_sha256": sha(survey),
+            "findings": verdicts,
         }
     })
 }
 
+const JUDGE_OUT: &str = "spirits/researcher/eval/judge-output.json";
+const SURVEY: &str = "spirits/researcher/eval/survey.json";
+const FINDINGS: [(&str, [bool; 5]); 3] = [
+    ("a", [true, true, false, true, true]),
+    ("b", [true, false, false, true, true]),
+    ("c", [true, true, true, true, true]),
+];
+
+fn prompt_hash(claim: &str) -> String {
+    sha(format!("judge prompt for {claim}").as_bytes())
+}
+
+/// The byte length of a claim's judge prompt (distinct per claim).
+fn prompt_len(claim: &str) -> usize {
+    100 + claim.len() + usize::from(claim.as_bytes()[0])
+}
+
+fn judge_entry(claim: &str, faithful: bool) -> serde_json::Value {
+    serde_json::json!({
+        "prompt_sha256": prompt_hash(claim),
+        "prompt_len": prompt_len(claim),
+        "response": {
+            "text": if faithful { "faithful" } else { "unfaithful" },
+            "provider_attribution": {"model_id": PIN},
+        },
+    })
+}
+
+fn sequenced(entries: Vec<serde_json::Value>) -> serde_json::Value {
+    let entries: Vec<_> = entries
+        .into_iter()
+        .enumerate()
+        .map(|(i, mut entry)| {
+            entry["sequence"] = i.into();
+            entry
+        })
+        .collect();
+    serde_json::json!({ "provenance": "live-record", "entries": entries })
+}
+
+/// The judge output of a line over `findings`: every finding's 5 repeats
+/// contiguous, findings in the given order.
+fn output_of(findings: &[(&str, [bool; 5])]) -> serde_json::Value {
+    sequenced(
+        findings
+            .iter()
+            .flat_map(|(claim, verdicts)| verdicts.iter().map(|v| judge_entry(claim, *v)))
+            .collect(),
+    )
+}
+
+fn output_bytes_of(findings: &[(&str, [bool; 5])]) -> Vec<u8> {
+    serde_json::to_vec(&output_of(findings)).unwrap()
+}
+
+/// The full survey recording: two survey completions, then one typed pinned
+/// judge completion per finding (the original judge prompts, in ask order).
+fn survey_of(findings: &[(&str, [bool; 5])]) -> serde_json::Value {
+    let surveys = (0..2usize).map(|i| {
+        serde_json::json!({
+            "prompt_sha256": sha(format!("survey prompt {i}").as_bytes()),
+            "prompt_len": 20 + i,
+            "response": {
+                "text": "{\"finding\":\"x\"}",
+                "provider_attribution": {"model_id": PIN},
+            },
+        })
+    });
+    let judges = findings.iter().map(|(claim, _)| judge_entry(claim, true));
+    sequenced(surveys.chain(judges).collect())
+}
+
+fn survey_bytes_of(findings: &[(&str, [bool; 5])]) -> Vec<u8> {
+    serde_json::to_vec(&survey_of(findings)).unwrap()
+}
+
+fn survey_bytes() -> Vec<u8> {
+    survey_bytes_of(&FINDINGS)
+}
+
+/// The judge output of [`judge_line`].
+fn judge_output() -> serde_json::Value {
+    output_of(&FINDINGS)
+}
+
+fn judge_output_bytes() -> Vec<u8> {
+    output_bytes_of(&FINDINGS)
+}
+
+fn place(root: &std::path::Path, rel: &str, bytes: &[u8]) {
+    let path = root.join(rel);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, bytes).unwrap();
+}
+
+fn expectation() -> Vec<maos_eval::distill_replay::JudgeExpectation> {
+    FINDINGS
+        .iter()
+        .map(|(claim, _)| maos_eval::distill_replay::JudgeExpectation {
+            claim_id: (*claim).into(),
+            prompt_sha256: prompt_hash(claim),
+        })
+        .collect()
+}
+
 /// A record whose `[judge]` evidence matches `bytes` (the archived line).
 fn record_for(bytes: &[u8], agree: usize) -> DistillFloorRecord {
+    record_sized(bytes, 3, agree)
+}
+
+/// [`record_for`] over `n` findings of 5 repeats.
+fn record_sized(bytes: &[u8], n: usize, agree: usize) -> DistillFloorRecord {
     let text = record_text(&keep, 0.93, None)
         .replace(ARCHIVE_SHA, &sha(bytes))
+        .replace("findings = 3", &format!("findings = {n}"))
+        .replace("calls = 15", &format!("calls = {}", 5 * n))
         .replace("agree = 14", &format!("agree = {agree}"));
     toml::from_str(&text).unwrap()
 }
@@ -203,7 +379,9 @@ fn the_loader_recomputes_judge_evidence_from_the_archive() {
     assert!(error.contains("--require-archive"), "{error}");
 
     // Present and true: both modes pass.
-    std::fs::write(dir.path().join(rel), &bytes).unwrap();
+    place(dir.path(), rel, &bytes);
+    place(dir.path(), JUDGE_OUT, &judge_output_bytes());
+    place(dir.path(), SURVEY, &survey_bytes());
     assert!(record.verify_archive(dir.path(), true).is_ok());
 
     // Invented counts (self-consistent: calls = k * findings, agree in range).
@@ -355,7 +533,7 @@ fn the_record_carries_the_judge_model_and_agreement_or_it_is_refused() {
 
 #[test]
 fn no_ruling_lowers_traceability() {
-    let text = record_text(&keep, 0.50, Some("D-28-3-03 A"))
+    let text = record_text(&keep, 0.50, Some("D-28-3-90 A"))
         .replace("metric = \"recall\"", "metric = \"traceability\"");
     let error = apply(&text).unwrap_err();
     assert!(
@@ -363,7 +541,7 @@ fn no_ruling_lowers_traceability() {
         "{error}"
     );
     // The same ruling still lowers recall (the open decision J-2 of the evidence note).
-    let recall = record_text(&keep, 0.50, Some("D-28-3-03 A"));
+    let recall = record_text(&keep, 0.50, Some("D-28-3-90 A"));
     assert_eq!(apply(&recall).unwrap().recall, 0.50);
 }
 
@@ -412,4 +590,476 @@ fn the_calibrated_gate_holds_the_zero_leakage_ceiling() {
             .any(|f| f.starts_with("secret_leakage 0.040 misses its floor")),
         "{failures:?}"
     );
+}
+
+/// The archive result, both artifacts and the record naming them under a fresh root.
+fn archive() -> (tempfile::TempDir, DistillFloorRecord) {
+    let dir = tempfile::tempdir().unwrap();
+    let bytes = serde_json::to_vec(&judge_line()).unwrap();
+    place(
+        dir.path(),
+        "spirits/researcher/eval/judge-repeat.json",
+        &bytes,
+    );
+    (dir, record_for(&bytes, 12))
+}
+
+/// Archive proof requires BOTH underlying artifacts and re-hashes each.
+#[test]
+fn archive_proof_requires_and_rehashes_both_underlying_artifacts() {
+    let (dir, record) = archive();
+    let error = record.verify_archive(dir.path(), true).unwrap_err();
+    assert!(error.contains("--require-archive"), "{error}");
+    place(dir.path(), SURVEY, &survey_bytes());
+    assert!(
+        record.verify_archive(dir.path(), true).is_err(),
+        "judge output absent"
+    );
+    std::fs::remove_file(dir.path().join(SURVEY)).unwrap();
+    place(dir.path(), JUDGE_OUT, &judge_output_bytes());
+    assert!(
+        record.verify_archive(dir.path(), true).is_err(),
+        "survey absent"
+    );
+    place(dir.path(), SURVEY, &survey_bytes());
+    record.verify_archive(dir.path(), true).unwrap();
+    record.verify_archive(dir.path(), false).unwrap();
+
+    // Each artifact edited after the line digested it.
+    place(dir.path(), SURVEY, br#"{"entries": []}"#);
+    let error = record.verify_archive(dir.path(), true).unwrap_err();
+    assert!(
+        error.contains("survey cassette") && error.contains("digest"),
+        "{error}"
+    );
+    assert!(record.verify_archive(dir.path(), false).is_err());
+    place(dir.path(), SURVEY, &survey_bytes());
+    let mut edited = judge_output();
+    edited["entries"][0]["response"]["text"] = serde_json::json!("unfaithful");
+    place(dir.path(), JUDGE_OUT, &serde_json::to_vec(&edited).unwrap());
+    let error = record.verify_archive(dir.path(), true).unwrap_err();
+    assert!(
+        error.contains("judge output cassette") && error.contains("digest"),
+        "{error}"
+    );
+}
+
+/// A result line that names no artifact cannot back required proof; one whose
+/// two artifacts are the same file is not a survey plus a judge output.
+#[test]
+fn required_proof_refuses_a_line_without_two_distinct_artifacts() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut bare = judge_line();
+    bare.as_object_mut().unwrap().remove("cassette");
+    bare.as_object_mut().unwrap().remove("cassette_sha256");
+    let bytes = serde_json::to_vec(&bare).unwrap();
+    place(
+        dir.path(),
+        "spirits/researcher/eval/judge-repeat.json",
+        &bytes,
+    );
+    let record = record_for(&bytes, 12);
+    assert!(record
+        .verify_archive(dir.path(), true)
+        .unwrap_err()
+        .contains("names no survey"));
+
+    let mut same = judge_line();
+    same["judge_repeat"]["survey_cassette"] = serde_json::json!(JUDGE_OUT);
+    same["judge_repeat"]["survey_cassette_sha256"] = serde_json::json!(sha(&judge_output_bytes()));
+    let bytes = serde_json::to_vec(&same).unwrap();
+    place(
+        dir.path(),
+        "spirits/researcher/eval/judge-repeat.json",
+        &bytes,
+    );
+    place(dir.path(), JUDGE_OUT, &judge_output_bytes());
+    let record = record_for(&bytes, 12);
+    assert!(record
+        .verify_archive(dir.path(), true)
+        .unwrap_err()
+        .contains("one artifact"));
+}
+
+/// Place `line` and its two artifacts under a fresh root, with the record
+/// that names the archived line.
+fn present(
+    line: &serde_json::Value,
+    output: &[u8],
+    survey: &[u8],
+) -> (tempfile::TempDir, DistillFloorRecord) {
+    let dir = tempfile::tempdir().unwrap();
+    let bytes = serde_json::to_vec(line).unwrap();
+    place(
+        dir.path(),
+        "spirits/researcher/eval/judge-repeat.json",
+        &bytes,
+    );
+    place(dir.path(), JUDGE_OUT, output);
+    place(dir.path(), SURVEY, survey);
+    let counts = maos_eval::distill_replay::judge_repeat_counts(line).unwrap();
+    (dir, record_sized(&bytes, counts.findings, counts.agree))
+}
+
+/// A present archive need not have the corpus' size: two findings (10 judge
+/// calls) behind a survey recording of two surveys and two judge prompts pass.
+#[test]
+fn a_smaller_than_corpus_archive_in_survey_order_passes() {
+    let findings = &FINDINGS[..2];
+    let output = output_bytes_of(findings);
+    let survey = survey_bytes_of(findings);
+    let (dir, record) = present(&line_with(findings, &output, &survey), &output, &survey);
+    record.verify_archive(dir.path(), true).unwrap();
+    record.verify_archive(dir.path(), false).unwrap();
+}
+
+/// A whole judge block moved to another position, every dependent digest
+/// refreshed: the digests, identity and replay all hold, so only the order
+/// against the survey cassette's trailing judge entries refuses it.
+#[test]
+fn a_whole_block_reorder_with_refreshed_digests_is_refused_by_survey_order() {
+    let mut output = judge_output();
+    let entries = output["entries"].as_array_mut().unwrap();
+    for i in 0..5 {
+        entries.swap(i, 10 + i);
+    }
+    resequence(&mut output);
+    let output = serde_json::to_vec(&output).unwrap();
+    let survey = survey_bytes();
+    let line = line_with(&FINDINGS, &output, &survey);
+    maos_eval::distill_replay::verify_judge_replay(
+        &line,
+        &serde_json::from_slice(&output).unwrap(),
+        None,
+        PIN,
+    )
+    .unwrap();
+    let (dir, record) = present(&line, &output, &survey);
+    let error = record.verify_archive(dir.path(), true).unwrap_err();
+    assert!(
+        error.contains("judge reply 0 is not bound to the prompt")
+            && error.contains("survey cassette's judge entry 2"),
+        "{error}"
+    );
+    assert!(
+        record.verify_archive(dir.path(), false).unwrap_err() == error,
+        "an ordinary run proves the same order"
+    );
+}
+
+type Mutate = Box<dyn Fn(&mut serde_json::Value, &mut serde_json::Value)>;
+
+fn boxed(f: impl Fn(&mut serde_json::Value, &mut serde_json::Value) + 'static) -> Mutate {
+    Box::new(f)
+}
+
+/// Malformed layouts of a present archive, each with consistent digests.
+#[test]
+fn a_survey_or_output_that_is_not_the_full_ordered_recording_is_refused() {
+    let cases: Vec<(&str, Mutate, &str)> = vec![
+        (
+            "no survey entry before the judge tail",
+            boxed(|survey, _| {
+                let entries = survey["entries"].as_array_mut().unwrap();
+                entries.drain(..2);
+                resequence(survey);
+            }),
+            "full recording",
+        ),
+        (
+            "shorter than the findings",
+            boxed(|survey, _| {
+                survey["entries"].as_array_mut().unwrap().drain(..3);
+                resequence(survey);
+            }),
+            "full recording",
+        ),
+        (
+            "a seed survey",
+            boxed(|survey, _| survey["provenance"] = serde_json::json!("seed")),
+            "live-record",
+        ),
+        (
+            "survey out of sequence",
+            boxed(|survey, _| survey["entries"][1]["sequence"] = serde_json::json!(9)),
+            "out of sequence",
+        ),
+        (
+            "tail without a prompt length",
+            boxed(|survey, _| {
+                survey["entries"][3]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("prompt_len");
+            }),
+            "survey cassette judge entry 3",
+        ),
+        (
+            "tail with a wildcard hash",
+            boxed(|survey, _| {
+                survey["entries"][3]["prompt_sha256"] = serde_json::json!("0".repeat(64));
+            }),
+            "survey cassette judge entry 3",
+        ),
+        (
+            "tail reply not typed",
+            boxed(|survey, _| {
+                survey["entries"][4]["response"]["text"] = serde_json::json!("maybe");
+            }),
+            "survey cassette judge entry 4",
+        ),
+        (
+            "tail reply not pinned",
+            boxed(|survey, _| {
+                survey["entries"][2]["response"]["provider_attribution"]["model_id"] =
+                    serde_json::json!("other");
+            }),
+            "survey cassette judge entry 2",
+        ),
+        (
+            "output block with another prompt length",
+            boxed(|_, output| output["entries"][7]["prompt_len"] = serde_json::json!(1)),
+            "judge reply 7 is not bound",
+        ),
+        (
+            "output block unbound",
+            boxed(|_, output| {
+                output["entries"][12]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("prompt_len");
+            }),
+            "judge reply 12 is not bound",
+        ),
+    ];
+    for (name, mutate, needle) in cases {
+        let (mut survey, mut output) = (survey_of(&FINDINGS), judge_output());
+        mutate(&mut survey, &mut output);
+        let (output, survey) = (
+            serde_json::to_vec(&output).unwrap(),
+            serde_json::to_vec(&survey).unwrap(),
+        );
+        let (dir, record) = present(&line_with(&FINDINGS, &output, &survey), &output, &survey);
+        let error = record.verify_archive(dir.path(), true).unwrap_err();
+        assert!(error.contains(needle), "{name}: {error}");
+    }
+}
+
+#[test]
+fn the_judge_output_replays_in_order_to_the_reported_verdicts_and_agreement() {
+    use maos_eval::distill_replay::verify_judge_replay;
+    let line = judge_line();
+    let counts = verify_judge_replay(&line, &judge_output(), None, PIN).unwrap();
+    assert_eq!(counts.agree, 12);
+    let ordered = expectation();
+    verify_judge_replay(&line, &judge_output(), Some(&ordered), PIN).unwrap();
+
+    let entry = |output: &mut serde_json::Value, i: usize| output["entries"][i].clone();
+    // A non-boolean reply at the first, a middle and the last position.
+    for position in [0usize, 7, 14] {
+        for reply in ["maybe", "faithful unfaithful", ""] {
+            let mut output = judge_output();
+            output["entries"][position]["response"]["text"] = serde_json::json!(reply);
+            let error = verify_judge_replay(&line, &output, None, PIN).unwrap_err();
+            assert!(
+                error.contains(&format!("judge reply {position}")),
+                "{position} {reply}: {error}"
+            );
+        }
+    }
+    // Another model's or no attribution at a later position.
+    let mut other = judge_output();
+    other["entries"][9]["response"]["provider_attribution"]["model_id"] =
+        serde_json::json!("other");
+    assert!(verify_judge_replay(&line, &other, None, PIN)
+        .unwrap_err()
+        .contains("not the pinned"));
+    let mut unattributed = judge_output();
+    unattributed["entries"][11]["response"]["provider_attribution"] = serde_json::json!({});
+    assert!(verify_judge_replay(&line, &unattributed, None, PIN)
+        .unwrap_err()
+        .contains("no model attribution"));
+    // A reply that disagrees with the line's verdict for its finding.
+    let mut flipped = judge_output();
+    flipped["entries"][2] = judge_entry("a", true);
+    resequence(&mut flipped);
+    assert!(verify_judge_replay(&line, &flipped, None, PIN).is_err());
+    // Interleaved repeats of different findings.
+    let mut interleaved = judge_output();
+    let (first, sixth) = (entry(&mut interleaved, 0), entry(&mut interleaved, 5));
+    interleaved["entries"][0] = sixth;
+    interleaved["entries"][5] = first;
+    resequence(&mut interleaved);
+    assert!(verify_judge_replay(&line, &interleaved, None, PIN)
+        .unwrap_err()
+        .contains("out of order"));
+    // Whole findings swapped: only the ordered expectation can tell.
+    let mut swapped = judge_output();
+    let entries = swapped["entries"].as_array_mut().unwrap();
+    for i in 0..5 {
+        entries.swap(i, 10 + i);
+    }
+    resequence(&mut swapped);
+    verify_judge_replay(&line, &swapped, None, PIN).unwrap();
+    assert!(verify_judge_replay(&line, &swapped, Some(&ordered), PIN)
+        .unwrap_err()
+        .contains("order or prompt"));
+    // A short output, and an expectation for the wrong number of findings.
+    let mut short = judge_output();
+    short["entries"].as_array_mut().unwrap().pop();
+    assert!(verify_judge_replay(&line, &short, None, PIN).is_err());
+    assert!(verify_judge_replay(&line, &judge_output(), Some(&ordered[..2]), PIN).is_err());
+    // A later non-boolean verdict in the LINE is refused, not counted as disagreement.
+    let mut typed = judge_line();
+    typed["judge_repeat"]["findings"]["c"]["verdicts"][4] = serde_json::json!("faithful");
+    assert!(maos_eval::distill_replay::judge_repeat_counts(&typed)
+        .unwrap_err()
+        .contains("not a boolean"));
+}
+
+fn resequence(output: &mut serde_json::Value) {
+    for (i, entry) in output["entries"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .enumerate()
+    {
+        entry["sequence"] = i.into();
+    }
+}
+
+/// Judge-only recording verification needs a `live-record` cassette whose
+/// entries are numbered contiguously from 0.
+#[test]
+fn a_judge_recording_must_be_live_record_and_contiguous() {
+    use maos_eval::distill_replay::{check_recording, verify_judge_replay};
+    let line = judge_line();
+    check_recording(&judge_output()).unwrap();
+    let mut seed = judge_output();
+    seed["provenance"] = serde_json::json!("seed");
+    let error = verify_judge_replay(&line, &seed, None, PIN).unwrap_err();
+    assert!(error.contains("live-record"), "{error}");
+    let mut bare = judge_output();
+    bare.as_object_mut().unwrap().remove("provenance");
+    assert!(verify_judge_replay(&line, &bare, None, PIN)
+        .unwrap_err()
+        .contains("live-record"));
+    let mut gap = judge_output();
+    gap["entries"][4]["sequence"] = serde_json::json!(40);
+    let error = verify_judge_replay(&line, &gap, None, PIN).unwrap_err();
+    assert!(error.contains("entry 4 is out of sequence"), "{error}");
+    let mut repeated = judge_output();
+    repeated["entries"][3]["sequence"] = serde_json::json!(2);
+    assert!(verify_judge_replay(&line, &repeated, None, PIN)
+        .unwrap_err()
+        .contains("out of sequence"));
+    let mut missing = judge_output();
+    missing["entries"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("sequence");
+    assert!(verify_judge_replay(&line, &missing, None, PIN)
+        .unwrap_err()
+        .contains("out of sequence"));
+}
+
+/// An optional file that does not exist is `None` only where the workspace
+/// puts it: an ancestor that leaves the root is refused with the leaf missing.
+#[cfg(unix)]
+#[test]
+fn a_missing_optional_file_behind_an_escaping_ancestor_is_refused() {
+    use maos_eval::distill_replay::{read_in_root, FLOORS_FILE};
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join("spirits/researcher")).unwrap();
+    assert!(
+        read_in_root(root.path(), FLOORS_FILE, false, "floor record")
+            .unwrap()
+            .is_none()
+    );
+
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(outside.path().join("researcher")).unwrap();
+    let aliased = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(outside.path(), aliased.path().join("spirits")).unwrap();
+    let error = read_in_root(aliased.path(), FLOORS_FILE, false, "floor record").unwrap_err();
+    assert!(error.contains("outside the workspace root"), "{error}");
+
+    let dangling = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(
+        outside.path().join("nowhere"),
+        dangling.path().join("spirits"),
+    )
+    .unwrap();
+    assert!(read_in_root(dangling.path(), FLOORS_FILE, false, "floor record").is_err());
+}
+
+/// An ancestor directory that aliases a location outside the root is refused
+/// whether or not the archive is required; a lexical in-root path with `.`
+/// components still resolves.
+#[cfg(unix)]
+#[test]
+fn an_ancestor_alias_outside_the_root_is_refused_and_dot_paths_resolve() {
+    let outside = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let bytes = serde_json::to_vec(&judge_line()).unwrap();
+    place(outside.path(), "researcher/eval/judge-repeat.json", &bytes);
+    std::os::unix::fs::symlink(outside.path(), root.path().join("spirits")).unwrap();
+    let record = record_for(&bytes, 12);
+    for require in [false, true] {
+        let error = record.verify_archive(root.path(), require).unwrap_err();
+        assert!(
+            error.contains("outside the workspace root"),
+            "{require}: {error}"
+        );
+    }
+
+    let inside = tempfile::tempdir().unwrap();
+    place(inside.path(), "a/f.json", b"{}");
+    let dotted = inside.path().join(".");
+    let (canonical, relative) =
+        maos_eval::distill_replay::contain_in_root(&dotted, &dotted.join("a/./f.json")).unwrap();
+    assert_eq!(relative, "a/f.json");
+    assert!(canonical.is_absolute());
+    assert!(maos_eval::distill_replay::contain_in_root(
+        inside.path(),
+        &outside.path().join("researcher/eval/judge-repeat.json")
+    )
+    .unwrap_err()
+    .contains("outside the workspace root"));
+    assert!(maos_eval::distill_replay::contain_in_root(inside.path(), inside.path()).is_err());
+}
+
+/// A ruling id with a multi-byte character at any position is a shape error,
+/// never a slicing panic.
+#[test]
+fn a_non_ascii_ruling_id_is_refused_without_panicking() {
+    for bad in [
+        "D-28-3-é",
+        "D-28-3-0é",
+        "D-28-3-é0",
+        "D-28-3-0\u{1F600}",
+        "D-28-3-03 É",
+        "RULING-2026-11-25-héllo",
+        "RULING-2026-11-25-\u{1F600}\u{1F600}\u{1F600}",
+    ] {
+        assert!(!maos_eval::distill_replay::ruling_shape_ok(bad), "{bad}");
+        let error = apply(&record_text(&keep, 0.80, Some(bad))).unwrap_err();
+        assert!(error.contains("is not a decision id"), "{bad}: {error}");
+    }
+}
+
+/// A configured judge row whose prompt hash is not the shipped prompt's is a
+/// stale pin: `wire_model` refuses it before any record or call.
+#[test]
+fn a_judge_config_row_with_a_stale_prompt_hash_is_refused() {
+    let config = |hash: &str| -> maos_eval::distill_replay::JudgeConfig {
+        toml::from_str(&format!(
+            "[judge.researcher-faithfulness]\nmodel = \"anthropic:{PIN}@2026-10-25\"\n\
+             prompt_version_hash = \"{hash}\"\n"
+        ))
+        .unwrap()
+    };
+    assert_eq!(config(&prompt_sha()).wire_model().unwrap(), PIN);
+    let error = config(&"0".repeat(64)).wire_model().unwrap_err();
+    assert!(error.contains("stale"), "{error}");
 }

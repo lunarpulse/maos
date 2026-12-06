@@ -191,6 +191,43 @@ pub fn round_down_hundredth(x: f64) -> f64 {
     (x * 100.0).floor() / 100.0
 }
 
+impl FloorEntry {
+    /// The identity and provenance a floor rests on must be real: a positive
+    /// `k`, nonblank text fields and a lowercase 64-hex `prompt_sha256`.
+    /// `prompt_sha256` is the digest of the measured evidence the producer
+    /// reported (for the historical Butler record, a digest of the run's
+    /// per-entry prompt hashes); it is not asserted to be the template digest.
+    fn check_evidence(&self) -> Result<(), String> {
+        let m = &self.metric;
+        if self.k == 0 {
+            return Err(format!("floor record '{m}': k must be positive"));
+        }
+        for (name, value) in [
+            ("spec_source", &self.spec_source),
+            ("model_id", &self.model_id),
+            ("rule", &self.rule),
+            ("rationale", &self.rationale),
+            ("date", &self.date),
+            ("result_file", &self.result_file),
+        ] {
+            if value.trim().is_empty() {
+                return Err(format!("floor record '{m}': {name} is blank"));
+            }
+        }
+        let sha = &self.prompt_sha256;
+        if sha.len() != 64 || !sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            return Err(format!(
+                "floor record '{m}': prompt_sha256 must be 64 lowercase hex characters"
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Tolerance for a measured mean against its spec minimum; the same value
+/// `xtask eval-report --calibrate` uses, so both refuse the same records.
+const MEAN_EPS: f64 = 1e-9;
+
 impl FloorRecord {
     /// `base` (the spec minimums) with this record's floors applied. Refused:
     /// a wrong schema, an unknown or repeated metric, a floor outside [0, 1],
@@ -200,6 +237,9 @@ impl FloorRecord {
     pub fn apply(&self, base: ClassFloors) -> Result<ClassFloors, String> {
         if self.schema != FLOORS_SCHEMA {
             return Err(format!("floor record schema is '{}'", self.schema));
+        }
+        if self.floor.is_empty() {
+            return Err("floor record has no floor entries".into());
         }
         let mut floors = base;
         let mut seen = Vec::new();
@@ -224,13 +264,18 @@ impl FloorRecord {
                 return Err(format!("floor record repeats '{}'", e.metric));
             }
             seen.push(e.metric.clone());
-            let ruled = e
-                .operator_ruling
-                .as_deref()
-                .is_some_and(|r| !r.trim().is_empty());
+            if let Some(r) = e.operator_ruling.as_deref() {
+                if r.trim().is_empty() {
+                    return Err(format!(
+                        "floor record '{}': operator_ruling is blank; omit it or name the ruling",
+                        e.metric
+                    ));
+                }
+            }
+            let ruled = e.operator_ruling.is_some();
             let [lo, hi] = e.wilson95;
             let unit = |v: f64| (0.0..=1.0).contains(&v);
-            if !(e.spec_minimum.is_finite()
+            if !(unit(e.spec_minimum)
                 && unit(e.floor)
                 && unit(e.measured_mean)
                 && unit(lo)
@@ -238,13 +283,22 @@ impl FloorRecord {
                 && lo <= hi)
             {
                 return Err(format!(
-                    "floor record '{}': floor, measured_mean and wilson95 must be finite and \
-                     within [0, 1] with lo <= hi, and spec_minimum finite",
+                    "floor record '{}': floor, spec_minimum, measured_mean and wilson95 must be \
+                     finite and within [0, 1] with lo <= hi",
                     e.metric
                 ));
             }
             let lower = round_down_hundredth(lo);
-            let required = e.spec_minimum.max(compiled).max(lower);
+            e.check_evidence()?;
+            let spec = e.spec_minimum.max(compiled);
+            if !ruled && e.measured_mean + MEAN_EPS < spec {
+                return Err(format!(
+                    "measured mean {} of '{}' is below its spec minimum {spec} without an \
+                     operator ruling: open an operator spec-change D-row",
+                    e.measured_mean, e.metric
+                ));
+            }
+            let required = spec.max(lower);
             if !ruled && e.floor < required {
                 return Err(format!(
                     "floor {} of '{}' is below its calibrated {required} (spec minimum {}, \

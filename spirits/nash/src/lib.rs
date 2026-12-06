@@ -32,10 +32,15 @@ use maos_domain::ports::inference::{InferenceOptions, InferencePort, InferenceRe
 use maos_spirit_sdk::{spirit, Ctx, Spirit};
 use serde::{Deserialize, Serialize};
 
-/// The instruction that precedes the facts Nash asks to have phrased.
-pub const PHRASING_PROMPT: &str =
-    "You are a senior architect. Rephrase the deterministic fix below as one \
-short, concrete recommendation for the named subject, in plain prose, no markdown.\n\n";
+/// Version of the fixed phrasing template ([`PHRASING_PROMPT`]).
+pub const PHRASING_PROMPT_VERSION: &str = "phrasing-v1";
+
+/// The reserved exact completion text by which the model declares it cannot comply.
+const PHRASING_REFUSE_MARKER: &str = "REFUSE";
+
+/// The fixed instruction that precedes the facts Nash asks to have phrased
+/// (`prompts/phrasing-v1.txt`, version [`PHRASING_PROMPT_VERSION`]).
+pub const PHRASING_PROMPT: &str = include_str!("../prompts/phrasing-v1.txt");
 
 /// The cross-Host advisory Nash receives from Mira (the A2A wire payload). The
 /// field names mirror `mira::DiagnosticAdvisory` exactly so a frame Mira
@@ -270,13 +275,44 @@ impl Nash {
         let response = port
             .complete(request)
             .map_err(|error| format!("the completion was refused: {error}"))?;
-        let phrased = response.text.trim();
+        let text = response.text;
+        let phrased = text.trim();
+        let already_trimmed = phrased.len() == text.len();
         if phrased.is_empty() {
             return Err("the completion was empty".into());
         }
-        proposal.proposed_fix = phrased.to_owned();
+        if phrased == PHRASING_REFUSE_MARKER {
+            return Err("the completion declared it could not comply (REFUSE)".into());
+        }
+        if phrased.contains("```") {
+            return Err("the completion was not plain text: it contains a code fence".into());
+        }
+        if is_markdown_block(phrased) {
+            return Err("the completion was not plain text: it starts with a Markdown list or heading marker".into());
+        }
+        if phrased.contains('\n') || phrased.contains('\r') {
+            return Err("the completion was not a single plain-text recommendation: it spans multiple lines".into());
+        }
+        proposal.proposed_fix = if already_trimmed {
+            text
+        } else {
+            phrased.to_owned()
+        };
         Ok(proposal)
     }
+}
+
+/// True when `phrased` opens with an unambiguous Markdown list item or heading marker.
+fn is_markdown_block(phrased: &str) -> bool {
+    let hashes = phrased.bytes().take_while(|b| *b == b'#').count();
+    if (1..=6).contains(&hashes) && phrased[hashes..].starts_with(' ') {
+        return true;
+    }
+    if ["- ", "* ", "+ "].iter().any(|m| phrased.starts_with(m)) {
+        return true;
+    }
+    let digits = phrased.bytes().take_while(u8::is_ascii_digit).count();
+    digits > 0 && (phrased[digits..].starts_with(". ") || phrased[digits..].starts_with(") "))
 }
 
 #[cfg(test)]

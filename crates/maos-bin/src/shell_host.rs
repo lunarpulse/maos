@@ -28,6 +28,7 @@ use maos_domain::ports::inference::{
     InferenceError, InferencePort, InferenceRequest, InferenceResponse,
 };
 use maos_domain::ports::{CapabilityRegistryPort, MemoryManagerPort};
+use maos_kernel_core::capability::cap_policy::PolicyTable;
 use maos_kernel_core::capability::CapabilityRegistryAdapter;
 use maos_kernel_core::halt::{invoke_halt, HaltRegistry};
 use maos_kernel_core::iac::TransparencyLogAdapter;
@@ -58,6 +59,64 @@ pub const AMBIGUITY_TAG: &str = "task.acceptance_criterion.ambiguous";
 const AMBIGUITY_POLICY_ID: &str = "hello-spirit.ambiguity";
 const AMBIGUITY_DERIVED_FROM: &str = "shell.directive";
 
+/// The effective posture spelled exactly as the manifest and `maosctl posture` spell it.
+fn posture_spelling(posture: maos_manifest::Posture) -> &'static str {
+    match posture {
+        maos_manifest::Posture::Cautious => "cautious",
+        maos_manifest::Posture::Assistive => "assistive",
+        maos_manifest::Posture::AutonomousWithHalt => "autonomous-with-halt",
+        maos_manifest::Posture::Autonomous => "autonomous",
+    }
+}
+
+/// A disclosed text is representable only if it is non-empty and has no control character;
+/// halt tags additionally may not contain `,` (the list separator of the disclosure prose).
+fn exactly_representable(label: &str, text: &str, list_item: bool) -> Result<(), String> {
+    if text.is_empty() || text.chars().any(char::is_control) || (list_item && text.contains(',')) {
+        return Err(format!(
+            "{label} {text:?} is not exactly representable in the turn disclosure"
+        ));
+    }
+    Ok(())
+}
+
+/// The facts one turn may truthfully disclose, read from the admitted runtime: the scope the
+/// issuer recorded for THIS token, the Spirit's effective policy posture right now, and the
+/// halt tags the calling entry point can actually raise (`halt_tags`, supplied by the entry
+/// point — never taken from a manifest declaration). Anything absent or not exactly
+/// representable refuses; nothing is invented.
+pub fn admitted_turn_facts(
+    capability: &CapabilityRegistryAdapter,
+    policy: &PolicyTable,
+    token: &CapabilityToken,
+    halt_tags: &[&str],
+) -> Result<maos_shell::TurnFacts, String> {
+    let issued_scope = capability
+        .get_token_scope(&token.token_id)
+        .ok_or_else(|| "the issuer holds no scope for this turn's token".to_string())?;
+    let Scope::ProviderInfer { provider } = &issued_scope else {
+        return Err(format!(
+            "the turn token's issued scope {issued_scope:?} is not a provider-inference scope"
+        ));
+    };
+    exactly_representable("provider", provider, false)?;
+    let posture = policy
+        .inner()
+        .load_full()
+        .spirit_postures
+        .get(&token.spirit_pid)
+        .map(|state| posture_spelling(state.current))
+        .ok_or_else(|| format!("no effective posture state for pid {}", token.spirit_pid))?;
+    for tag in halt_tags {
+        exactly_representable("halt tag", tag, true)?;
+    }
+    Ok(maos_shell::TurnFacts {
+        issued_scope,
+        posture: posture.to_string(),
+        halt_tags: halt_tags.iter().map(|tag| (*tag).to_string()).collect(),
+    })
+}
+
 /// D-16-2-B — the shell's kernel-side port.
 pub struct ShellHost {
     spirit_pid: u32,
@@ -73,6 +132,9 @@ pub struct ShellHost {
     door: Arc<dyn OperatorCommandPort>,
     /// Story 20-14 — the boot's session principal, bound to every turn's task.
     session_principal: Option<String>,
+    /// The policy table whose per-Spirit posture state the turn disclosure reads the effective
+    /// posture from.
+    policy: Arc<PolicyTable>,
     #[cfg(feature = "network")]
     installed: Option<(
         Arc<crate::installed_spirits::InstalledSpirits>,
@@ -91,6 +153,7 @@ impl ShellHost {
         halt_registry: Arc<HaltRegistry>,
         memory: Arc<MemoryManagerAdapter>,
         door: Arc<dyn OperatorCommandPort>,
+        policy: Arc<PolicyTable>,
     ) -> Self {
         Self {
             spirit_pid,
@@ -103,6 +166,7 @@ impl ShellHost {
             memory,
             door,
             session_principal: None,
+            policy,
             #[cfg(feature = "network")]
             installed: None,
         }
@@ -123,6 +187,7 @@ impl ShellHost {
         self.session_principal = principal;
         self
     }
+
     /// The context key the kernel's `KernelHaltResolver` writes the resolution
     /// text under (`resolver.rs` — the Story 4.3 delivery channel).
     fn context_key(halt_id: &str) -> String {
@@ -200,6 +265,19 @@ impl maos_shell::ShellHost for ShellHost {
             self.session_principal.as_deref(),
         );
         Ok(token)
+    }
+
+    fn turn_facts(&self, token: &CapabilityToken) -> Result<maos_shell::TurnFacts, String> {
+        let policy = self.policy.as_ref();
+        // The shell's only executable halt is the ambiguity halt `raise_ambiguity_halt` raises.
+        let facts = admitted_turn_facts(&self.capability, policy, token, &[AMBIGUITY_TAG])?;
+        match &facts.issued_scope {
+            Scope::ProviderInfer { provider } if *provider == self.default_provider => Ok(facts),
+            other => Err(format!(
+                "the turn token's issued scope {other:?} is not the shell's provider scope {:?}",
+                self.default_provider
+            )),
+        }
     }
 
     fn record_turn(&self, token: &CapabilityToken, payload: &[u8]) -> Result<(), CapError> {

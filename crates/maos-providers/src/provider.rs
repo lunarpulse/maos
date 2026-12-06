@@ -7,6 +7,17 @@
 
 use maos_domain::ports::inference::{InferenceRequest, InferenceResponse};
 
+/// One completion plus the vendor's own receipt for that exact wire exchange.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RecordedCompletion {
+    pub response: InferenceResponse,
+    /// The vendor-issued identifier of the exchange: the response body id
+    /// (`id` Anthropic/OpenAI-compatible, `responseId` Gemini) or a genuine
+    /// `x-request-id` response header (Ollama behind a receipt-issuing
+    /// endpoint). Never derived from the prompt, model or a timestamp.
+    pub receipt_id: String,
+}
+
 /// Provider driver trait — implemented by each LLM backend (Anthropic, OpenAI, …).
 ///
 /// Story 8.11 — `Send + Sync` so an `Arc<dyn Provider>` (hence `MultiProviderRouter`
@@ -17,6 +28,29 @@ use maos_domain::ports::inference::{InferenceRequest, InferenceResponse};
 pub trait Provider: Send + Sync {
     /// Perform a single completion call.
     fn complete(&self, req: &InferenceRequest) -> Result<InferenceResponse, ProviderError>;
+
+    /// Perform a single completion call and return the vendor's receipt for
+    /// it. Only a driver that can attribute the exchange to the wire
+    /// overrides this; the default refuses WITHOUT calling [`Self::complete`],
+    /// so an unsupported driver never spends a request it cannot record.
+    fn complete_recorded(
+        &self,
+        _req: &InferenceRequest,
+    ) -> Result<RecordedCompletion, ProviderError> {
+        Err(ProviderError::Serde(
+            "provider does not support recorded completions".into(),
+        ))
+    }
+
+    /// Verify, before any call, that this driver can record `req`: a safe
+    /// configured receipt endpoint and every driver-specific request
+    /// constraint. The default refuses; a driver that overrides
+    /// [`Self::complete_recorded`] MUST override this and call it first.
+    fn check_recording(&self, _req: &InferenceRequest) -> Result<(), ProviderError> {
+        Err(ProviderError::Serde(
+            "provider does not support recorded completions".into(),
+        ))
+    }
 
     /// Story 6.4 / NFR-Scale-4 — return a 64-bit fingerprint of this driver's
     /// credential bytes for cross-credential isolation in the rate-limit
@@ -101,29 +135,122 @@ const MIN_CREDENTIAL_SKELETON: usize = 16;
 /// may be truncated.
 const TRANSPORT_BODY_CAP: usize = 10 * 1024 * 1024;
 
-/// POST and return the body of a 2xx; any other status is a typed
+/// The 2xx exchange of a POST, status checked. Any other status is a typed
 /// [`ProviderError::ProviderRejected`] carrying a bounded (512-byte) excerpt of
 /// the vendor's own error body (see [`rejection_excerpt`]), so its reason
 /// survives and 4xx is never mistaken for a (retryable) transport fault.
+/// `response_header` names the one response header the exchange carries back.
 ///
 /// The kernel IO adapter never follows a redirect (21-12): a 3xx is a rejection
 /// carrying its status, so a request and its credential reach only the pinned URL.
+pub(crate) fn post_exchange(
+    transport: &dyn maos_domain::ports::IoSubsystemPort,
+    url: &str,
+    body: &serde_json::Value,
+    headers: &[(&str, &str)],
+    response_header: &str,
+) -> Result<maos_domain::ports::io_subsystem::HttpExchange, ProviderError> {
+    let bytes = serde_json::to_vec(body).map_err(|e| ProviderError::Serde(e.to_string()))?;
+    let reply = transport
+        .http_post_exchange(url, &bytes, headers, response_header)
+        .map_err(transport_error)?;
+    if (200..=299).contains(&reply.status) {
+        return Ok(reply);
+    }
+    Err(ProviderError::ProviderRejected {
+        status: reply.status,
+        body: rejection_excerpt(&reply.body, headers),
+    })
+}
+
+/// POST and return the body of a 2xx (see [`post_exchange`]).
 pub(crate) fn post_json(
     transport: &dyn maos_domain::ports::IoSubsystemPort,
     url: &str,
     body: &serde_json::Value,
     headers: &[(&str, &str)],
 ) -> Result<Vec<u8>, ProviderError> {
-    let bytes = serde_json::to_vec(body).map_err(|e| ProviderError::Serde(e.to_string()))?;
-    let reply = transport
-        .http_post_exchange(url, &bytes, headers, "retry-after")
-        .map_err(transport_error)?;
-    if (200..=299).contains(&reply.status) {
-        return Ok(reply.body);
+    post_exchange(transport, url, body, headers, "retry-after").map(|reply| reply.body)
+}
+
+/// What one parsed exchange yields: the response, its body (for the wire id
+/// and served model) and the requested response header.
+pub(crate) struct Wire {
+    pub(crate) response: InferenceResponse,
+    pub(crate) json: serde_json::Value,
+    pub(crate) header: Option<String>,
+}
+
+/// Parse a 2xx exchange body into the wire JSON.
+pub(crate) fn parse_body(body: &[u8]) -> Result<serde_json::Value, ProviderError> {
+    serde_json::from_slice(body).map_err(|e| ProviderError::Serde(e.to_string()))
+}
+
+/// A configured endpoint safe to record against: `http(s)://host[:port][/path]`
+/// with a host, no userinfo, query or fragment, and no whitespace or control
+/// characters. Nothing of the URL is echoed in the refusal.
+pub fn validate_receipt_endpoint(url: &str) -> Result<(), ProviderError> {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"));
+    let authority = rest.map(|r| r.split('/').next().unwrap_or(""));
+    let safe = authority.is_some_and(|a| {
+        !a.is_empty()
+            && !a.starts_with(':')
+            && !url.contains(['@', '?', '#', '*', '\\'])
+            && !fixture_marker(url)
+            && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+    });
+    if safe {
+        Ok(())
+    } else {
+        Err(ProviderError::Serde(
+            "endpoint is not a safe http(s) receipt endpoint".into(),
+        ))
     }
-    Err(ProviderError::ProviderRejected {
-        status: reply.status,
-        body: rejection_excerpt(&reply.body, headers),
+}
+
+fn fixture_marker(value: &str) -> bool {
+    [b"fixture".as_slice(), b"seed".as_slice()]
+        .iter()
+        .any(|marker| {
+            value
+                .as_bytes()
+                .windows(marker.len())
+                .any(|part| part.eq_ignore_ascii_case(marker))
+        })
+}
+
+/// Whether an upstream receipt is a bounded, printable, non-fixture token.
+pub fn valid_vendor_receipt(id: &str) -> bool {
+    (1..=256).contains(&id.len())
+        && id.bytes().all(|b| (0x21..=0x7e).contains(&b) && b != b'*')
+        && !fixture_marker(id)
+}
+
+/// Bind `wire` to its receipt for the recording path: the body's served
+/// `model` must be present and EXACTLY the requested pin (no alias, no
+/// fabricated fallback), and `receipt_id` must be a present, printable-ASCII
+/// token of 1..=256 bytes with no wildcard. Nothing is substituted.
+pub(crate) fn recorded(
+    response: InferenceResponse,
+    served_model: Option<&str>,
+    requested_model: &str,
+    receipt_id: Option<&str>,
+) -> Result<RecordedCompletion, ProviderError> {
+    if served_model != Some(requested_model) || requested_model.is_empty() {
+        return Err(ProviderError::Serde(
+            "response model is missing or is not the requested model".into(),
+        ));
+    }
+    let receipt_id = receipt_id
+        .filter(|id| valid_vendor_receipt(id))
+        .ok_or_else(|| {
+            ProviderError::Serde("response carries no valid vendor receipt id".into())
+        })?;
+    Ok(RecordedCompletion {
+        response,
+        receipt_id: receipt_id.to_owned(),
     })
 }
 

@@ -1,0 +1,4 @@
+You are the MAOS Orchestrator. Before this story section is dispatched to a Worker, judge how ambiguous its acceptance criteria are: could a competent Worker build the wrong thing from this text alone? Reply with exactly one JSON object and nothing else: {"dispatch_ambiguity": number in [0,1]}. dispatch_ambiguity: 0.0 = unambiguous, every criterion is testable as written; 1.0 = the section cannot be dispatched without the director's clarification.
+
+Section:
+{section}

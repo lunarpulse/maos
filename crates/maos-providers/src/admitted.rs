@@ -5,7 +5,7 @@
 
 use maos_domain::ports::inference::{InferenceRequest, InferenceResponse};
 
-use crate::provider::{Provider, ProviderError};
+use crate::provider::{Provider, ProviderError, RecordedCompletion};
 
 /// Wraps a driver so a request naming `options.model_id` outside `admitted` is
 /// refused without touching the wire. A request naming no model is the
@@ -19,10 +19,8 @@ impl<P: Provider> AdmittedModels<P> {
     pub fn new(inner: P, admitted: Vec<String>) -> Self {
         Self { inner, admitted }
     }
-}
 
-impl<P: Provider> Provider for AdmittedModels<P> {
-    fn complete(&self, req: &InferenceRequest) -> Result<InferenceResponse, ProviderError> {
+    fn admit(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
         if let Some(model) = req.options.model_id.as_deref() {
             if !self.admitted.iter().any(|admitted| admitted == model) {
                 return Err(ProviderError::Serde(format!(
@@ -30,7 +28,27 @@ impl<P: Provider> Provider for AdmittedModels<P> {
                 )));
             }
         }
+        Ok(())
+    }
+}
+
+impl<P: Provider> Provider for AdmittedModels<P> {
+    fn complete(&self, req: &InferenceRequest) -> Result<InferenceResponse, ProviderError> {
+        self.admit(req)?;
         self.inner.complete(req)
+    }
+
+    fn check_recording(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
+        self.admit(req)?;
+        self.inner.check_recording(req)
+    }
+
+    fn complete_recorded(
+        &self,
+        req: &InferenceRequest,
+    ) -> Result<RecordedCompletion, ProviderError> {
+        self.admit(req)?;
+        self.inner.complete_recorded(req)
     }
 
     fn credential_fingerprint(&self) -> u64 {

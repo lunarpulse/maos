@@ -108,7 +108,29 @@ impl maos_control::OperatorCommandPort for NoDoor {
     }
 }
 
+/// The kernel test world's policy table carries no per-Spirit posture state of its own, so
+/// install the effective posture for `pid` onto the world's existing policy (CoW, keeping every
+/// other entry) — the state the admitted runtime would hold for that Spirit.
+fn install_effective_posture(world: &KernelWorld, pid: u32) {
+    use maos_kernel_core::security::manifest::{EpistemicAction, EpistemicPolicySection, Posture};
+    use maos_kernel_core::security::posture::PostureState;
+    let mut inner = (*world.policy.inner().load_full()).clone();
+    inner.spirit_postures.insert(
+        pid,
+        PostureState {
+            current: Posture::Assistive,
+            allowed_max: Posture::AutonomousWithHalt,
+            epistemic_policy: EpistemicPolicySection {
+                rules: vec![],
+                default_action: EpistemicAction::VerbalizeOnly,
+            },
+        },
+    );
+    world.policy.update(inner);
+}
+
 fn host_for(world: &KernelWorld, spirit_pid: u32, boot_nonce: u64) -> ShellHost {
+    install_effective_posture(world, spirit_pid);
     ShellHost::new(
         spirit_pid,
         boot_nonce,
@@ -119,6 +141,7 @@ fn host_for(world: &KernelWorld, spirit_pid: u32, boot_nonce: u64) -> ShellHost 
         Arc::clone(&world.halt_registry),
         Arc::clone(&world.memory),
         Arc::new(NoDoor),
+        Arc::clone(&world.policy),
     )
 }
 
@@ -768,6 +791,7 @@ fn both_surfaces_resolving_one_halt_journal_one_approval_and_type_the_loser_409(
     // exactly the production wiring (D-16-2-C): the REPL clarification and
     // `maosctl halt resolve` reach ONE mechanism. The raise goes through the
     // host (the kernel's invoke_halt), so the halt is genuinely pending.
+    install_effective_posture(&world, pid);
     let host = ShellHost::new(
         pid,
         boot_nonce,
@@ -778,6 +802,7 @@ fn both_surfaces_resolving_one_halt_journal_one_approval_and_type_the_loser_409(
         Arc::clone(&world.halt_registry),
         Arc::clone(&world.memory),
         Arc::clone(&door) as Arc<dyn maos_control::OperatorCommandPort>,
+        Arc::clone(&world.policy),
     );
     let halt_id = host
         .raise_ambiguity_halt(AMBIGUITY_TAG, "both surfaces race")

@@ -43,8 +43,8 @@ use serde::{Deserialize, Serialize};
 
 mod task;
 pub use task::{
-    memory_key, AdvisoryRoute, DiagnosisMemory, TaskAnswer, TaskError, MEMORY_KEY_PREFIX,
-    SIGNAL_PROMPT,
+    extract_signal, memory_key, AbstentionReason, AdvisoryRoute, DiagnosisMemory, Extraction,
+    SignalField, TaskAnswer, TaskError, MEMORY_KEY_PREFIX, SIGNAL_PROMPT, SIGNAL_PROMPT_VERSION,
 };
 
 /// The scalar tag Mira's `[epistemic_policy]` halt rule watches (must match

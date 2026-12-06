@@ -1,0 +1,251 @@
+---
+title: "Other Spirit prompts and evaluations"
+type: feature
+ticket: 4
+created: '2026-12-03'
+status: blocked
+baseline_revision: '9881cea615b29abb41d2497d7367b8e8f2dcc52d'
+route: full
+route_source: auto
+risk: high
+review: quick
+review_source: pinned
+lenses_ran: ['HelloRefreezeReview', 'NashRefreezeReview']
+review_loop_iteration: 0
+context: ['_bmad-output/initiative-maos/archive-v6/implementation-artifacts/28-4-other-spirits-prompts-and-evals.md', 'tests/fixtures/spirit-eval-28-4/']
+---
+
+<frozen-after-approval reason="human-owned intent — do not modify unless human renegotiates">
+
+## Intent
+
+Give the operator independently scored evidence for four model-driven seams, not a pooled fleet score. The operator approved the freeze and proceeding locally on 28.4; the parent records the eight exits before activation. This approval is not a signed provenance record, independent label or exposure clearance, provider receipt, live authorization, or release approval. Corpus admission remains subject to the evidence audit below. Local synthetic fixture conformance cannot establish provider quality. Status is ready-for-dev, not built or done.
+
+## Boundaries and decisions
+
+Preserve D-28-4-01 through 05 and the original story's exclusions. D-28-4-06 fixes order Orchestrator → Hello → Mira → Nash. D-07 requires fresh independently labelled holdouts; D-08 precommits the exact per-Spirit/per-pin minima and denominators below; D-09 is local-first and requires separate authorization for live work. Nash's advisory inputs are independent of Mira's outputs. 28.4 is not GA; no kernel edits, hosted CI, push, promotion, live/provider calls or paid work are authorized by this approval. Observer, Architect and Reviewer have no model calls; Worker quality is E26, Digest inventory only.
+
+</frozen-after-approval>
+
+## Admission and evidence contract
+
+The active frozen source packets are `tests/fixtures/spirit-eval-28-4/orchestrator.json`, `hello-v2.json`, `mira.json`, and `nash-v3.json`: 24/4, 5/2, 14/4 and 12/3 holdout/tuning rows respectively. The superseded `hello.json` and `nash.json` are historical snapshots only. The packets preserve typed source facts and witness labels, not human inter-rater agreement or model completions. Keep holdout text and oracles out of prompt tuning. Audit exposure and overlap against examples, prompts, known prior tuning and cassettes; record ambiguous rows and disagreements without changing any denominator or frozen label.
+
+Bind ordered IDs, splits, labels, adjudication, rubric, corpus bytes and hashes, template/renderer revision and hash, rendered request bytes/hash/length/options, exact route and served pin, row/repeat identity and completion receipt. Reject missing, duplicate, extra or mismatched observations, zero/wildcard hashes and network or introduction fallback. One provenance-matched observation per row and exact pin is required for local replay; controls are outside quality denominators. Missing provenance makes evidence unavailable, never reduces the denominator; attributable wrong answers fail. Authentic exact-pin provider replay awaits receipts; hand-authored fixture answers only exercise the grader. A replay is not a new draw.
+
+## Acceptance criteria
+
+All groups require complete coverage, zero format failures and all named deterministic controls, independently per pin; report counts and denominators without pooling.
+
+1. **Orchestrator.** Given 24 independently admitted sections per pin for `anthropic.claude-haiku-5-5` and `openai.gpt-4o-mini-2024-07-18` (approved r2 evaluation-only snapshot), when scored separately, then each pin has 24/24 attributable valid replies across cutoff/measurement, reference selection and state transition (each 4 ambiguous and 4 dispatchable), recall TP/12 ≥0.70 (at least 9 TP), and unrounded precision TP/(TP+FP) ≥0.85 (undefined fails). Each family has TP ≥2/4 and TN ≥2/4; report TP/FP/FN/TN and precision denominators by family and pin. Halt iff scalar >0.5; malformed produces no scalar and no halt, never TN credit. Require 9/9 controls: `dispatch_ambiguity` 0 and 0.5 dispatch, 0.500001 and 1 halt; bare number, absent key, quoted number, −0.01 and 1.01 yield no scalar. Extra object fields are allowed.
+2. **Hello.** Given one caller case for each of `anthropic.claude-haiku-5-5`, `ollama.llama3.1:8b`, `openai.gpt-4o-mini`, `gemini.gemini-3.5-flash-lite`, and `kimi.kimi-k3.1-pro`, using one production prompt, when replayed per pin, then each produces 1/1 nonempty MAOS hello/reference Spirit introduction, 3/3 prose disclosures (sole actual provider scope, halt tag identified as such, exact caller TL endpoint), and 4/4 envelope facts (sole scope, `assistive` posture, singleton `task.acceptance_criterion.ambiguous` shell halt tag, exact path); all 5/5 whole cases pass. No additions, falsehoods, malformed response or fallback; the envelope cannot rescue prose. Reject all 6/6 controls: missing endpoint, invented grant, wrong tag, unconfigured fallback, transport fallback and wrong served pin. This is conformance, not generalization.
+3. **Mira.** Given 12 answerable incidents (4 rise, 4 fall, 4 flat) and 2 separate abstentions, when extraction is scored against admitted oracles, then subject, metric, observed, baseline and source each score 12/12, detail ≥11/12, overall ≥71/72 cells and ≥11/12 whole rows, and each family ≥23/24 cells and ≥3/4 whole rows. Require raw format 12/12: one JSON object after trimming, exactly six unique expected keys, correct primitive types and finite numbers, without brace-slicer rescue. Both abstentions require correct missing/conflict reason, not arbitrary error text. Require 5/5 controls MC01–05: direct JSON causes no call and the same diagnosis; missing port; refusing/failing port; unusable reply; raw-format rejection. Four tuning rows are excluded. Pin `anthropic.claude-haiku-5-5`.
+4. **Nash.** Given 12 independent advisories (4 low, 4 medium, 4 high) and fresh deterministic `architect(input)` at the pinned revision (medium ≥0.33, high ≥0.66), when phrasing is scored against admitted action/fact oracles, then action units are 8/12/12 by family, 32 total, with at most 1/32 missing overall and at most 1 per family. Subject is 12/12; 0/12 rows contain unsupported assertions, extra actions or changed certainty; five non-fix fields remain unchanged 60/60 (subject, diagnosis summary, components, confidence, source). Raw format is 12/12; whole rows ≥11/12 overall and ≥3/4 per family. Require 4/4 controls NC01–04: unchanged no-port proposal (not model phrasing), refusal error, empty error, and only `proposed_fix` replaced. Three tuning rows are excluded. Pin `anthropic.claude-haiku-5-5`.
+
+## Ordered implementation tasks
+
+- [ ] Establish and audit the evidence contract above using `tests/fixtures/spirit-eval-28-4/`; preserve synthetic fixture conformance separately from admitted holdouts and authentic replay receipts. Do not label candidate data as independently admitted prematurely.
+- [x] Orchestrator: version the actual ambiguity template at `spirits/orchestrator/prompts/ambiguity-v1.txt`, integrate it in `spirits/orchestrator/src/lib.rs`, compose existing halt evaluation in `crates/maos-bench/src/halt_eval.rs`, and add `spirits/orchestrator/tests/ambiguity_baseline_28_4.rs`.
+- [x] Hello: version the introduction template at `spirits/hello-spirit/prompts/intro-v1.txt`, integrate and bind actual scope, tag and caller path in `crates/maos-spirit-hello/src/lib.rs`, and add `crates/maos-spirit-hello/tests/intro_baseline_28_4.rs`.
+- [x] Mira: version the extraction template at `spirits/mira/prompts/signal-v1.txt`, integrate only the extraction seam in `spirits/mira/src/task.rs`, preserve direct JSON and diagnosis behavior, and add `spirits/mira/tests/signal_baseline_28_4.rs`.
+- [x] Nash: version the phrasing template at `spirits/nash/prompts/phrasing-v1.txt`, integrate only `architect_phrased` in `spirits/nash/src/lib.rs`, preserve the deterministic proposal and refusal behavior, and add `spirits/nash/tests/phrasing_baseline_28_4.rs`.
+- [x] Implement the four strict replay compositions in `crates/maos-bench/src/spirit_replay.rs` and its modules, with explicit CLI routes in `crates/maos-bin/src/spirit_eval.rs`. Reject evidence gaps rather than falling back to legacy or synthetic inputs.
+- [ ] Retain separately admitted, provenance-bound exact-pin archives privately, re-score them offline, and record each acceptance group's observed metrics and controls. Authored witnesses do not discharge this task.
+
+## Verification and exits
+
+The parent recorded these eight approved local exits before activation. This list is the planning snapshot; the local implementation and observed results are recorded below. Authentic replay and the remaining acceptance gates are not established by local conformance.
+
+```sh
+env -u CI -u GITHUB_ACTIONS cargo test -p orchestrator --test ambiguity_baseline_28_4 --locked --offline
+MAOS_INFERENCE_MODE=replay maos eval halt --class orchestrator
+env -u CI -u GITHUB_ACTIONS cargo test -p maos-spirit-hello --test intro_baseline_28_4 --locked --offline
+MAOS_INFERENCE_MODE=replay maos eval intro --class hello-spirit
+env -u CI -u GITHUB_ACTIONS cargo test -p mira --test signal_baseline_28_4 --locked --offline
+MAOS_INFERENCE_MODE=replay maos eval extract --class mira
+env -u CI -u GITHUB_ACTIONS cargo test -p nash --test phrasing_baseline_28_4 --locked --offline
+MAOS_INFERENCE_MODE=replay maos eval phrase --class nash
+```
+
+After implementation, one real-tree falsification per group: change `> 0.5` to `>= 0.5`; omit one required Hello prose disclosure; alter a Mira numeric field in otherwise valid JSON; add an unsupported Nash fact. Each needs an unmodified positive control, intended red, exact restoration, final focused green and recorded diff/location, red excerpt, restore method and wall-clock. Follow `docs/testing/proof-contract.md`; one cargo process per host. Required final-tree CI and human closure are not implied by local approval.
+
+If separately authorized later, the 28.1 protocol uses k=5 per case/pin, retains repeats/errors/flips, denominators, tokens/cost and reference/candidate deltas, passes on mean versus floor and reports a 95% Wilson interval on per-row majority. Calibrated floor is max(spec minimum, Wilson lower bound rounded down to 0.01); a mean below spec needs an operator ruling. No local conformance pass alone closes 28.4.
+
+## Implementation notes
+
+Static admission review found all 12 Nash cases and 32 units aligned by action class, but PS-R02/R06/R09/R10 demand a named implementation of a generic fallback, and PS-R04/R12 demand explicit keys/tokens known only to be safe, not selected by `architect`. Full Nash scoring is blocked until the operator either approves versioned optional specificity or supplies independently labelled replacements. Do not change frozen labels or relax criteria; local prompt and deterministic controls may proceed.
+
+Frozen candidate SHA-256: Hello `b52a3558e67dc097a7119d4fa6c16c664685409c3006141a7a3ed4e3ba9c3298`; Mira `c7978fcf8a223222afd5b9577a61d777b61e68b686d32437c991fce91ebd0ce4`; Nash `ccfa074b1ea7bf8e70552a4229ce7e4e4ebee82de7cdcbe6a73f69001129d87a`; Orchestrator `0a26eb2215a94eee3b2098021b742ac13ec8bdba74615dc58b30764f00833e08`. No exact or normalized collisions were found across 68 rows; this is neither independent human labelling nor broad training-exposure clearance.
+
+The local freeze custody audit retains the exact candidate bytes without normalization; no exact or normalized duplicates were found among the 68 rows. Comparison with 70 tracked files found zero contiguous 8-token intersections. This bounded overlap check is not proof of model training exposure, independent labelling, or broader clearance.
+
+Hello admission remains blocked: the five issuer rationales at `tests/fixtures/spirit-eval-28-4/hello.json:58,108,158,208,258` claim non-provider grants that conflict with their own provider-only effective grant sets. The actual grant is the issued `ProviderInfer` provider scope, not those rationale claims; policy posture and halt tags are distinct facts even when both say `assistive`. The transparency log disclosure must use the caller's actual resolved SQLite audit path, not a fabricated endpoint or the test's illustrative path. No authentic provider receipt is available. Do not rewrite frozen sources to resolve the conflict.
+
+Local phase evidence only: orchestrator-observed local run (log retained outside the repository) records 3 ambiguity baseline, 9 historical halt corpus and 13 judgement tests passed, with one historical corpus generator ignored (25 passed total). orchestrator-observed local run (log retained outside the repository) records 22 archive and scorer tests passed. These results do not establish CLI acceptance, authentic provider replay, or provider quality. No gate, formatter or live run is claimed by these notes.
+
+### Local implementation and current disposition
+
+The four versioned prompts, production integrations, focused baseline tests, strict replay compositions and CLI routes were implemented locally. Candidate packets and synthetic controls exercise the implementation; they are not independently admitted corpora, authentic provider completions, or quality certification. The story is **blocked**, not built or done: corrected or re-approved Hello and Nash source evidence, authentic trusted archives with receipts, and the required hosted and human gates remain pending. No live/provider operation, hosted gate, release or closure is authorized by the local results.
+
+Production template SHA-256:
+
+| Spirit | Template | SHA-256 |
+|---|---|---|
+| Orchestrator | `spirits/orchestrator/prompts/ambiguity-v1.txt` | `e15182d2abd228d1add33ea65786e4555e488197769e18bd7a8c063b2f473b7e` |
+| Hello | `spirits/hello-spirit/prompts/intro-v1.txt` | `8704d2f225e4da5c72a975848db9080d4a53aba9d895604794849fa449d3d248` |
+| Mira | `spirits/mira/prompts/signal-v1.txt` | `19187eaf7eb586005a07a1be72463ab6b92e0b2c4ade811184dcb91a5e91b866` |
+| Nash | `spirits/nash/prompts/phrasing-v1.txt` | `86f9fc3d83da50156c82078143f5321b595615338471e1e7b736a3dc4b9a8020` |
+
+The orchestrator ran the final local checks: 296 passed and one pre-existing fixture generator was ignored, across orchestrator-observed local run (log retained outside the repository) (176), orchestrator-observed local run (log retained outside the repository) (37), orchestrator-observed local run (log retained outside the repository) (5), and orchestrator-observed local run (log retained outside the repository) (78). The four direct CLI invocations in orchestrator-observed local run (log retained outside the repository) each exited 1 with zero stdout: Orchestrator and Mira lacked a trusted authentic archive; Hello and Nash were blocked on frozen-source admission. These are fail-closed observations, not successful authentic replay exits.
+
+### Planted-red controls
+
+Each mutation was applied and reversed with content-addressed edits; the restoration tags below are edit-output snapshot identifiers, not SHA-256 digests. Each restored tag matches its pre-plant tag, evidencing exact restored bytes; the final focused targets were green in orchestrator-observed local run (log retained outside the repository).
+
+| Mutation and behavioral control | Red evidence and wall time | Restore edit snapshots |
+|---|---|---|
+| `spirits/orchestrator/manifest.toml:53`: `on_value_above` threshold `0.5` → `0.499999`; `the_nine_completion_controls_hold_through_the_production_halt` must dispatch at `0.5`. | orchestrator-observed local run (log retained outside the repository), lines 474–482: exit 101, failed `!control(...0.5...).unwrap()`; ~2 s. | `1844` → planted `B0F7` → restored `1844`; restored threshold to `0.5`. |
+| `crates/maos-spirit-hello/src/lib.rs:309`: allowed the introduction with the transparency-log clause missing; `strict_refuses_text_deviations` must reject it. | orchestrator-observed local run (log retained outside the repository), lines 452–460: exit 101, missing-path response was accepted instead of refused; ~16 s. | `DC41` → planted `632D` → restored `DC41`; restored the exact canonical-disclosure comparison. |
+| `spirits/mira/src/task.rs:305`: added `0.125` to the decoded baseline; `prose_notes_request_exactly_one_completion_and_equal_their_source` compares with the source. | orchestrator-observed local run (log retained outside the repository), lines 443–453: exit 101, baseline `7.125` versus `7.0`; ~3 s. | `8D6D` → planted `B3A8` → restored `8D6D`; removed the added offset. |
+| `spirits/nash/src/lib.rs` after the assignment at line 297: appended `The vendor guarantees recovery in fifteen seconds.`; `positive_witness_a_valid_authored_reply_is_returned_verbatim_with_no_extra_facts` checks the returned text. | orchestrator-observed local run (log retained outside the repository), lines 45–55: exit 101, PS-R01 text was altered; ~2 s. | `699F` → planted `5DBA` → restored `699F`; deleted the inserted append. |
+
+### Independent review dispositions
+
+Independent reviewers performed static review only; the orchestrator owned the tests. The duplicate strict explicit halt selector was fixed while preserving Butler and Researcher routes. Archive request temperature is required as a field but may be null; UTC calendar values are validated. Unsafe transparency-log path controls are rejected, and typed Mira abstention is preserved. Review evidence remains independent of the implementation's synthetic witnesses. The unified original phase patch before these plan notes is retained outside the repository, SHA-256 `50d232cdd6ffc1f92d7a302007663cf98e708f13f24626b0aa95f39f3de61c45`.
+
+### Draft revision authorization
+
+The operator authorized drafting only. The Hello draft (retained outside the repository) proposes five corrected provider-only issuance, shell policy and exact SQLite endpoint cases. The Nash draft (retained outside the repository) retains 12 cases and 32 required actions while separating unselected, finding-supported specificity from the six affected prescriptions. Neither draft supplies observed issuance, authentic provider receipts, approved labels, or a replacement freeze. The four frozen files and their hashes remain unchanged; rereview and explicit adoption are required before either draft can be used in scoring.
+
+### Approved local refreeze
+
+The operator superseded draft-only authorization for Hello and Nash. Freeze the exact revised synthetic packets separately as `hello-v2.json` and `nash-v3.json`; keep the superseded bytes as historical material, with no active caller. Orchestrator and Mira are unchanged. This is a source refreeze, not proof of actual issuance, independent production labels, authentic provider replies, hosted proof, or closure. No live runs.
+
+- Hello: bind the five unchanged caller cases and pins to separate synthetic issuer, policy, shell and SQLite resolver facts; require a provider-only scope and the exact shell tag `task.acceptance_criterion.ambiguous`, not its `assistive` posture. Exercise the production introduction with authored local responses tied to the revised packet; keep all six refusal controls.
+- Nash: preserve twelve inputs, input facts, unknowns and 32 required actions; represent the six unselected specifics as descriptive-only context in PS-ops/2. Bind the revised actions to the actual deterministic supplied fix; preserve the existing production phrasing controls.
+- Gate integration: bind only the two current packet digests and stop with explicit remaining evidence requirements, no reports/scores and no provider fallback. Offline Hello, Nash, bench admission and CLI checks prove the split between local conformance and authentic replay.
+
+#### Refreeze receipts
+
+| Active packet | SHA-256 | Local scope |
+|---|---|---|
+| `tests/fixtures/spirit-eval-28-4/hello-v2.json` | `23cef61047a5792298a489f8f71557958913ceacd9a25dfb73c6392de82f7064` | 5 caller/pin cases and 2 excluded tuning inputs; the strict production path compares the exact rendered facts and envelope using authored completions. |
+| `tests/fixtures/spirit-eval-28-4/nash-v3.json` | `d2122f15e81220b753235c0ee93841c8f47f266cb701280f3322a2156e7858e2` | 12 advisories and 3 excluded tuning inputs; actual deterministic fix licenses 32 required units (8/12/12). Six descriptive contexts receive no credit and select no added action. |
+
+orchestrator-observed local run (log retained outside the repository) confirms both active digests, four unchanged historical/untouched packet digests and equality of the ordered IDs, families and inputs for both splits. This is a custody check, not held-out exposure clearance.
+
+#### Review triage — local refreeze
+
+- `HelloRefreezeReview`: the former agreement-only assertions did not distinguish altered source IDs/revisions/paths from approved facts. Exact per-case assertions now distinguish them.
+- `HelloRefreezeReview`: the five revised cases did not inspect the rendered facts object. They now check the entire object with the exact case path, shell tag and provider scope and the request takes its pin from the packet.
+- `NashRefreezeReview`: the authored high-tier reply isolated a dependency instead of the supplied subject. The reply and its witness now require subject-scoped circuit-breaker isolation.
+- `NashRefreezeReview`: required fallback tuples prescribed an unselected trigger. They now require the subject-bound fallback path without specifying a trigger or implementation. The finding context is separate.
+
+The two reviewers re-inspected the corrections and reported no remaining concrete issue in those findings. Static review only.
+
+Real-tree red: changed only `crates/maos-bench/src/spirit_replay/admission.rs:9` to embed the historical `hello.json` while retaining the v2 pin. The focused admission test failed with `fixture_sha256_mismatch` and the exact historical digest (exit 101; 1.21 s, orchestrator-observed local run (log retained outside the repository)). Restored the v2 include before the final checks.
+
+| Final offline check | Receipt |
+|---|---|
+| `cargo test --locked --offline -p maos-spirit-hello -p nash -p maos-bin --test intro_baseline_28_4 --test phrasing_baseline_28_4 --test eval_spirit_replay_28_4 --no-fail-fast` | 14 Hello + 15 Nash + 12 CLI passed, orchestrator-observed local run (log retained outside the repository). |
+| `cargo test --locked --offline -p maos-bench --lib spirit_replay` | 36 passed, orchestrator-observed local run (log retained outside the repository). |
+| Direct `MAOS_INFERENCE_MODE=replay maos eval intro --class hello-spirit` and `maos eval phrase --class nash` with isolated, empty credentials | Both exit 1 with zero stdout, name the revised packet and missing authentic evidence, and emit no model result (orchestrator-observed local run (log retained outside the repository)). |
+
+## Auto Run Result
+
+Status: blocked
+
+Orchestrator r3 captured all 48 attributable responses with the exact v2 prompt and both exact pins. Offline replay found a scored floor miss for both pins, with zero format failures. The one permitted v2 acquisition is consumed; r3 is a matched diagnostic on the r2 corpus, not fresh independent AC1 evidence. No retry, Hello live run, hosted run, publication, calibration, promotion, or human closure was performed.
+
+### Live authorization and collection preflight
+
+The operator authorized live evaluation. That decision supersedes the earlier no-live instruction only; it does not grant public publication, admit the heldouts, supply case-bound runtime facts, or change the measurement criteria. No 28.4 evaluation was sent to a provider and no package was published.
+
+`FourSpiritLiveReadiness` independently traced the first stage. `MAOS_INFERENCE_MODE=record maos eval halt --class orchestrator` selects the legacy halt corpus, not the 24-section × two-pin holdout in this plan; `intro`, `extract` and `phrase` refuse record mode (`crates/maos-bin/src/spirit_eval.rs:112–137`). The existing recorder does not retain row/family identity, the rendered request options and an actual provider receipt ID required by the strict `maos.spirit-replay-archive.v1` intake (`crates/maos-bin/src/cassette_replay.rs:291–318`, `crates/maos-bench/src/spirit_replay/archive.rs:13–28`). No production collector for that archive was found. Do not substitute the legacy corpus or fabricate receipts from replay fields.
+
+The next admissible collection is Orchestrator after independent label/exposure checks and a collector proven to retain the exact requests and actual served-pin/provider receipts. Preserve D-28-4-06 order; Hello still needs runtime issuance, policy and exact SQLite resolver evidence for its five cases; Mira needs admitted answerable/abstention cases; Nash needs independent advisory admission against the supplied fix. The two synthetic refreezes and all precommitted floors, controls and denominators remain unchanged. Status remains `blocked`.
+
+### Local live collector implementation
+
+The operator requested implementation and local verification, not a new measurement. Keep all frozen packets, prompts, pin ordering, controls and floors. `maos eval collect` with explicit `MAOS_INFERENCE_MODE=record` is separate from legacy record and strict offline replay.
+
+- Bound a separately reviewed admission file to the exact compiled corpus, label/template version, ordered cells, and prior stage receipts. Require additional case-bound runtime facts for Hello; never infer them from its synthetic packet. Attestations are a reviewer/operator trust boundary, not independently verified by the program.
+- Derive all requests with the actual Spirit construction paths. Check the whole local plan, destination and configured driver eligibility before the first provider call. Preserve the real served pin and upstream receipt, no retry or fallback. The final archive is strict-readable, bounded and published without overwrite; stdout reports digest evidence only.
+- Implement provider receipt support outside the kernel and domain. The original unrecorded adapter method and legacy workflow retain their behavior. Plain Ollama without an upstream ID is an evidence refusal, not an invitation to mint a receipt.
+- Verify with deterministic injected transport, shared archive round trips, class matrix checks and process-level refusal in a clean environment. Run no real provider traffic or hosted job during implementation.
+
+**Local collector result:** implemented for Orchestrator (48 cells), Hello (5), Mira (14) and Nash (12). The collector retains receipt-bearing responses without scoring or weakening replay admission. The first executable live measurement still needs the independent Orchestrator label/exposure admission and exact-pin credentials. Hello's five observed runtime fact records are still required; its original synthetic inputs and paths are unchanged. No provider was called.
+
+**Independent findings and resolution:** `CollectorAdmissionReview` found early credential lookup and a file-type race; a deferred driver factory and bounded validation of the open, nonfollowing/nonblocking Unix descriptor address them. `CollectorWireReview` found duplicate receipt intake, mismatched endpoint checks (including userinfo/query and fixture markers), readiness after earlier calls, and buffering past the archive limit. Reader and driver share the endpoint/receipt policy; all exact driver preflight checks precede the first paid call; the capture enforces a retained-response cap and bounded serialization, then verifies and hashes the same opened-file snapshot before non-clobbering promotion. The two reviewers rechecked the corrections by inspection.
+
+**Real-tree red:** removing only the initial provider-preflight loop in `crates/maos-bench/src/spirit_replay/collector.rs:163–180` let a refused later synthetic driver produce a successful archive. `preflight_rejection_at_later_job_precedes_every_call` observed `Ok` instead of `Err` (exit 101, 3.96 s, orchestrator-observed local run (log retained outside the repository)). The removed block was restored exactly (snapshot `87C4` → `5CA0` → `87C4`).
+
+| Final offline checks | Result |
+|---|---|
+| `cargo test --locked --offline -p maos-providers --lib --test recorded_completion_28_4 --test admitted_models_s1 --test provider_review_20_4 --test multi_provider_matrix --test gemini_round_trip_test --test kimi_round_trip_test --test openai_round_trip_test --test ollama_round_trip_test --no-fail-fast` | 70 passed; three pre-existing live cases ignored; orchestrator-observed local run (log retained outside the repository). |
+| `cargo test --locked --offline -p maos-bench --lib spirit_replay` | 55 passed, including the 48-cell synthetic acquisition consumed by the production Orchestrator replay; orchestrator-observed local run (log retained outside the repository). |
+| `cargo test --locked --offline -p maos-bin --test eval_spirit_replay_28_4 --test eval_halt_orchestrator --test eval_halt_18_2 --test eval_distill_18_3 --no-fail-fast` | 72 passed, including bad admission before credential lookup; orchestrator-observed local run (log retained outside the repository). |
+| Direct record-mode `maos eval collect` with absent admission in an empty environment | Exit 1, no stdout, no archive and no MAOS home; orchestrator-observed local run (log retained outside the repository). |
+| Frozen packet and template SHA-256 checks | All eight unchanged, orchestrator-observed local run (log retained outside the repository). |
+
+28.4 remains `blocked` for admitted authentic evaluation, hosted discipline and human closure. No live measurement, public transfer, calibration, or promotion resulted from the local build.
+
+### Orchestrator holdout admission and one-run authorization
+
+The operator approved the exact local Orchestrator holdout and one live collection once both canonical process credentials are available. The approval is retained outside the repository, SHA-256 `170b95c0eccdf791ecbf3d9ab05df06346cd3500cbe4f29a1faf71eb1c93610d` from the independent reviewer. It fixes run `e284-orchestrator-holdout-r1`, 24 frozen rows × two manifest pins in row-major order and no tuning. Both blind reviewers agreed with all 24 frozen verdicts and their full allowed-outcome relations. The bounded lexical exposure screen found no overlap in 14,099 worktree files; this is not provider-training clearance.
+
+The local environment preflight found neither `MAOS_ANTHROPIC_API_KEY` nor `MAOS_OPENAI_API_KEY` set. Keep both required; do not substitute a default model, publish data, dispatch CI or retry a failed paid run. Collect through `maos eval collect` only after both credentials are available, retain the capture receipt/diagnostics and archive privately, and verify the exact captured digest via offline replay. A genuine floor miss is a measured result, not a reason to rerun. No measurement or archive existed at the time of this preflight.
+
+#### Authorized run outcome
+
+`bg_56` received both credentials and started `e284-orchestrator-holdout-r1`. Collection exited 1 at job index 1, the first OpenAI cell: `response model is missing or is not the requested model`. The code uses this same diagnostic for absent and mismatched model IDs; the retained record does not establish which occurred. The capture stops on the first refusal and publishes only a complete verified archive. Standard output was empty, no archive was retained, and offline replay did not run. This is unavailable evidence, not a score or a floor miss. Diagnostics remain private. No retry was made.
+
+[OpenAI's model card](https://developers.openai.com/api/docs/models/gpt-4o-mini) lists `gpt-4o-mini-2024-07-18` as the default snapshot and marks the alias and snapshot deprecated. That explains why an alias is a poor exact identity; it does not prove which model this call returned. Recommend confirming an available dated snapshot, preserving the heldout cases, thresholds and exact-served-model rule, and submitting the changed pin and a new one-shot collection for operator approval. If the dated snapshot is no longer available, choose an explicitly approved supported pin instead.
+
+#### Approved dated snapshot and r2 readiness
+
+The operator approved the exact Orchestrator evaluation pin change to `openai.gpt-4o-mini-2024-07-18` and one run `e284-orchestrator-holdout-r2`. [OpenAI's deprecation schedule](https://developers.openai.com/api/docs/deprecations) lists shutdown on 2027-01-14; provider access for this account is not yet measured. This is an evaluation-only snapshot: production manifests and model inventory, Hello and all other Spirit pins are unchanged. Both capture and replay must see the literal dated model; the alias is refused. No floor, heldout input, label, template, Anthropic pin, or stage order changed.
+
+The private admission (retained outside the repository) has SHA-256 `ace7efc923a21b477124503ea7fd49414b3d73904c4be8f2c174152be89a5025`. Only the run ID and 24 OpenAI cells' model IDs changed from r1. Focused offline checks (orchestrator-observed local run; log retained outside the repository) passed 97 tests across replay, production judgement, Spirit CLI, legacy halt CLI and recorded provider transport. The exact binary (`7163ded2d5bd52c45dab0d29de39548b65d1e763645a6b1d921d4143850224a4`) accepted the r2 admission before refusing missing credentials without a provider request. The local launcher check (orchestrator-observed local run; log retained outside the repository) proved alternate output paths cannot bypass the permanent one-shot marker; the FIFO control (orchestrator-observed local run; log retained outside the repository) passed without using real keys. Live job log (orchestrator-observed local run; log retained outside the repository); no second attempt or next Spirit stage is authorized here.
+
+#### Authorized r2 result — both pins below floor
+
+`bg_69` ran the one approved 48-cell capture (`e284-orchestrator-holdout-r2`, 2026-12-04T23:46:01Z). Collection exited 0. Credential-free replay exited 1 with a verified `pass: false` report. The acquisition receipt, retained archive and score agree on the run, timestamp, 48 cells and archive SHA-256 `6c9968e26673de9a8e24f19acacd40ff1a152fa3a4d2e24c1f461f236d917d32`. The private run directory is mode 0700; the archive, receipts and replay outputs are mode 0600. The run log (orchestrator-observed local run; log retained outside the repository) contains aggregate metrics only.
+
+| Exact pin | Valid | Recall (min 70%) | Precision (min 85%) | TP / FP / FN / TN | Families below floor |
+|---|---:|---:|---:|---:|---|
+| anthropic.claude-haiku-5-5 | 24/24 | 5/12 | 5/8 | 5 / 3 / 7 / 9 | cutoff |
+| openai.gpt-4o-mini-2024-07-18 | 24/24 | 2/12 | 2/5 | 2 / 3 / 10 / 9 | cutoff, reference, state |
+
+Per-family TP / FP / FN / TN (eight rows each): Anthropic cutoff `1/1/3/3`, reference `2/0/2/4`, state `2/2/2/2`; OpenAI cutoff `0/0/4/4`, reference `1/0/3/4`, state `1/3/3/1`. The OpenAI cutoff family's precision denominator is zero. This is one draw per cell, not a new calibration. Keep the labels, thresholds and holdout sealed from tuning; use only tuning inputs for any correction and require a new explicit live authorization before collecting again.
+
+#### Local Orchestrator prompt candidate v2
+
+The operator authorized local tuning only. `spirits/orchestrator/prompts/ambiguity-v2.txt` (SHA-256 `bc5598c79bea8a3047e96f1e0e2063dbeb4d56edfdbf7bd65dc59d42d9fac693`) asks for one determinate material outcome **per allowed input** after applying all constraints and ranking rules. It explicitly checks equality and overlapping rules, unresolved ties, and reachable transitions; different inputs with different unique outcomes and outcome-neutral omissions are not blockers. The JSON contract and `> 0.5` halt threshold are unchanged.
+
+Only the four approved tuning inputs informed the prompt; their text is not embedded in it. A reviewer given only these inputs independently matched all four tuning labels (two halt, two dispatch). This is a rubric walkthrough, not measured model accuracy. Holdout text, oracles and r2 completion bytes were not used for tuning. The frozen fixture and v1 template hashes are unchanged. Production and retained-archive replay still select the byte-identical v1 prompt; v2 runs through the same request and parser only in the local candidate tests.
+
+Focused offline verification (orchestrator-observed local run; log retained outside the repository): 54 tests passed across seven targets, including three candidate controls, the unchanged production halt threshold, the v1 byte check, and both halt/replay CLI targets. The holdout fixture test was filtered out of this tuning run. Keyless CLI smoke (orchestrator-observed local run; log retained outside the repository): missing evidence still refuses with exit 1 and no score or fallback. No provider requests, CI/CD runs or production activation occurred. Status remains `blocked` for authentic acceptance; a v2 evaluation would need separate authorization and a newly bound admission and receipts.
+
+#### Approved v2 acquisition r3 — measured floor miss
+
+The operator approved one collection with the exact v2 template. `e284-orchestrator-holdout-r3` reuses the frozen 24 sections and two exact model pins from r2; only the run ID, prompt version and template hash change in the private admission (retained outside the repository), SHA-256 `f5f2a9a027aa58271dfaf708934cb5cc0a55c3d54141edb637258250b02082e3`. The comparison uses the same previously measured corpus, not a fresh independent holdout. A bounded lexical check (orchestrator-observed local run; log retained outside the repository) found no eight-token overlap between v2 and the frozen rows' text or labels. This is not a provider-training exposure claim.
+
+Capture validates the exact version/hash in admission before provider setup. Replay verifies the trusted archive digest before accepting its exact v1/v2 pair, then matches every rendered request, model and completion receipt. The production and legacy defaults stay v1. Focused offline checks (orchestrator-observed local run; log retained outside the repository): 93 tests passed. The exact binary replayed the authentic v1 r2 archive to a byte-identical report and passed the keyless v2 admission preflight; the r3 custody checks (orchestrator-observed local run; log retained outside the repository) passed.
+
+The one-shot launcher (orchestrator-observed local run; log retained outside the repository) consumed the approved acquisition at `2026-12-05T03:05:26Z`. Collection exited 0; credential-free replay exited 1 with verified `pass: false`. The aggregate audit (orchestrator-observed local run; log retained outside the repository) verified the ordered matrix, exact prompt identity, custody modes (0700 directory, 0600 files), and matching admission, receipt, archive and report. Retained archive SHA-256: `9703e749d8b719f88156badbb561770592a4f20bd98acb6054968990f78011f5`.
+
+| Exact pin | Valid | Recall (min 70%) | Precision (min 85%) | TP / FP / FN / TN | Families below floor |
+|---|---:|---:|---:|---:|---|
+| anthropic.claude-haiku-5-5 | 24/24 | 9/12 | 9/14 | 9 / 5 / 3 / 7 | none |
+| openai.gpt-4o-mini-2024-07-18 | 24/24 | 0/12 | undefined (0/0) | 0 / 0 / 12 / 12 | cutoff, reference, state |
+
+Anthropic cleared the recall floor but missed precision; OpenAI issued no halt decisions. The authorization was for one acquisition, not a retry or authorization to proceed to Hello. Keep production on v1 and the holdout separate from candidate tuning. No additional live calls or promotion were performed.
+
+### Local strict Hello and Nash replay
+
+Hello and Nash no longer refuse every archive unconditionally. Both require the separately trusted collection admission (`--admission` / `--admission-sha256`) and retained archive (`--archive` / `--archive-sha256`). Hello reconstructs the bound runtime disclosure, replays the exact request through the production strict path, and reports five separate pin verdicts and six separate controls. Nash additionally requires `--adjudication` / `--adjudication-sha256`: `maos.nash-replay-adjudication.v1` binds each independent judgment in frozen tuple order to the exact archive and completion digest. Nash checks production raw format, the exact subject and unchanged fields, then scores the independently judged action/fact oracles. No prompt, corpus, denominator, floor or live order changed.
+
+The bench receipt (orchestrator-observed local run; log retained outside the repository) has 62 `spirit_replay` tests; the CLI and caller receipt (orchestrator-observed local run; log retained outside the repository) has 15 `eval_spirit_replay_28_4`, 15 `phrasing_baseline_28_4` and 3 `phrasing_22_8` passes. These are local conformance only.
+
+Hello still needs case-bound issuance, policy and the actual canonical SQLite paths. The active packet requires literal fictional revisions and paths, including a `/var/run/...` path that resolves through a symlink on this host. It cannot be treated as an observation; using observed, canonical values in those same cases requires an explicit evidence ruling. Hello also needs five exact served-pin receipts; ordinary Ollama without a provider receipt is insufficient. Mira and Nash still need independent holdout admission, and Nash needs independent completion adjudication after collection. Do not advance a live stage without the prior stage's retained receipt.

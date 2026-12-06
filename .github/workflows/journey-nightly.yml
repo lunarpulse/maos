@@ -221,12 +221,14 @@ jobs:
       # judge model, prompt SHA-256); the upload below carries them. Every stdout
       # line is appended to `eval-results/researcher.results.jsonl`; exit 1 (a missed
       # floor) is kept and the loop goes on. Runs even if the Butler steps missed a
-      # floor. Promotion is the D-18-2-R3 operator procedure: download
+      # floor. Promotion (D-28-3-R1 B) is the D-18-2-R3 operator procedure: download
       # `refreshed-cassettes`, replay with `maos eval distill --class researcher
       # --cassette <live>` (it scores the RECORDED judge completions and fails on any
-      # unconsumed entry), then re-pin the corpus's frozen surveys and copy the
-      # sidecar's verdicts into the corpus rows (`provenance: live-record`) in a PR
-      # (owner `ops-nightly-cassette-rerecord`).
+      # unconsumed entry), then commit the live recording BESIDE the seed as
+      # `distill-corpus-v0.promoted.json` in a PR (owner
+      # `ops-nightly-cassette-rerecord`). The seed stays the default CI cassette and
+      # the completion-planted controls source; the corpus and seed are not
+      # replaced, and the promoted file is replayed only by explicit `--cassette`.
       - name: Re-record the Researcher five-metric cassette and judge (live)
         id: researcher-record
         if: ${{ !cancelled() && inputs.include_researcher == true && steps.repeats-validation.outcome == 'success' }}
@@ -234,18 +236,43 @@ jobs:
           MAOS_INFERENCE_MODE: record
           MAOS_ANTHROPIC_API_KEY: ${{ secrets.MAOS_ANTHROPIC_API_KEY }}
           REPEATS: ${{ inputs.repeats }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
-          results=crates/maos-journey-test/cassettes/eval-results
+          # Artifact root: the retained `refreshed-cassettes` upload. Every path
+          # recorded in provenance is relative to it.
+          root=crates/maos-journey-test/cassettes
+          results="$root/eval-results"
           mkdir -p "$results"
+          dispatch="$results/researcher.dispatch.jsonl"
+          # A fresh batch: both collection files start empty, so line counts below
+          # never depend on a missing file (the shell runs with `-eo pipefail`).
+          : > "$results/researcher.results.jsonl"
+          : > "$dispatch"
           # A provider refusal exits 1 like a measured floor miss, but prints no
           # result line: only a LINE makes exit 1 a measurement. A repeat that
           # exits 1 without appending one stops the loop here.
+          #
+          # Per-invocation dispatch provenance (28-3): each full survey invocation
+          # appends ONE `maos.eval.dispatch/v1` line to `researcher.dispatch.jsonl`
+          # tying it to this run id/attempt, its unique ordinal, the exact requested
+          # k, the sha256 of the survey recording it actually wrote, the sha256 of
+          # the one result line it emitted (exact line, no trailing newline), and its
+          # retained stdout/stderr evidence files (raw-byte sha256; uploaded with the
+          # cassettes). A whole-file hash alone does not prove independence; the
+          # report verifies these lines and fails closed. Recorded here, before and
+          # independent of any later judge leg.
           for i in $(seq 1 "$REPEATS"); do
             rc=0
-            before=$(cat "$results/researcher.results.jsonl" 2>/dev/null | wc -l)
+            cassette="j-researcher/distill-corpus-v0.live.$i.json"
+            stdout="eval-results/researcher.invocation.$i.stdout.json"
+            stderr="eval-results/researcher.invocation.$i.stderr.log"
+            before=$(( $(wc -l < "$results/researcher.results.jsonl") ))
             MAOS_REPLAY_CASSETTE="crates/maos-journey-test/cassettes/j-researcher/distill-corpus-v0.live.$i.json" \
-              target/debug/maos eval distill --class researcher >> "$results/researcher.results.jsonl" || rc=$?
-            after=$(cat "$results/researcher.results.jsonl" 2>/dev/null | wc -l)
+              target/debug/maos eval distill --class researcher > "$root/$stdout" 2> "$root/$stderr" || rc=$?
+            cat "$root/$stderr" >&2
+            cat "$root/$stdout" >> "$results/researcher.results.jsonl"
+            after=$(( $(wc -l < "$results/researcher.results.jsonl") ))
             if [ "$rc" -gt 1 ]; then
               echo "::error::Researcher repeat $i exited $rc"
               exit "$rc"
@@ -254,34 +281,58 @@ jobs:
               echo "::error::Researcher repeat $i exited 1 without a result line (a refusal, not a floor miss)"
               exit 1
             fi
+            if [ "$((after - before))" -ne 1 ]; then
+              echo "::error::Researcher repeat $i emitted $((after - before)) result lines, expected exactly 1"
+              exit 1
+            fi
+            if [ ! -s "$root/$cassette" ]; then
+              echo "::error::Researcher repeat $i left no survey recording at $cassette"
+              exit 1
+            fi
+            line=$(tail -n 1 "$root/$stdout")
+            # Every value is a GitHub-issued number/hex digest or a fixed relative
+            # path (no quoting hazards), so the line is printed, not templated.
+            printf '{"schema":"maos.eval.dispatch/v1","class":"researcher","run_id":"%s","run_attempt":%s,"ordinal":%s,"repeats":%s,"event":"workflow_dispatch","sha":"%s","exit_code":%s,"cassette":"%s","cassette_sha256":"%s","result_line_index":%s,"result_line_sha256":"%s","evidence":{"stdout":"%s","stdout_sha256":"%s","stderr":"%s","stderr_sha256":"%s"}}\n' \
+              "$RUN_ID" "$RUN_ATTEMPT" "$i" "$REPEATS" "$GITHUB_SHA" "$rc" \
+              "$cassette" "$(sha256sum "$root/$cassette" | cut -d' ' -f1)" \
+              "$after" "$(printf '%s' "$line" | sha256sum | cut -d' ' -f1)" \
+              "$stdout" "$(sha256sum "$root/$stdout" | cut -d' ' -f1)" \
+              "$stderr" "$(sha256sum "$root/$stderr" | cut -d' ' -f1)" \
+              >> "$dispatch"
           done
 
       # Exactly k structurally valid, digest-checked result lines, whatever the
       # metrics say (a genuine floor miss is a valid line; a missing, short,
       # duplicated or inconsistent set is not). The paid judge-only step below
-      # needs this to succeed.
+      # needs this to succeed. D-28-3-R2 B (fail-closed): one structural failure in
+      # ANY repeat, not only repeat 1, fails this step and skips the judge-only leg
+      # and calibration; no paid smoke or re-dispatch is implied by that rule.
       - name: Validate the Researcher result set (k lines)
         id: researcher-structure
         if: ${{ !cancelled() && inputs.include_researcher == true && steps.repeats-validation.outcome == 'success' && steps.researcher-record.outcome == 'success' }}
         env:
           REPEATS: ${{ inputs.repeats }}
           RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           results=crates/maos-journey-test/cassettes/eval-results
           cargo run --locked -p xtask -- eval-report --structure-only \
             --results "$results/researcher.results.jsonl" \
-            --repeats "$REPEATS" --run-id "$RUN_ID"
+            --dispatch "$results/researcher.dispatch.jsonl" \
+            --repeats "$REPEATS" --run-id "$RUN_ID" --run-attempt "$RUN_ATTEMPT"
 
       - name: Report the Researcher live evaluation (k repeats)
         if: ${{ !cancelled() && inputs.include_researcher == true && steps.repeats-validation.outcome == 'success' }}
         env:
           REPEATS: ${{ inputs.repeats }}
           RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           results=crates/maos-journey-test/cassettes/eval-results
           cargo run --locked -p xtask -- eval-report \
             --results "$results/researcher.results.jsonl" \
-            --repeats "$REPEATS" --run-id "$RUN_ID" \
+            --dispatch "$results/researcher.dispatch.jsonl" \
+            --repeats "$REPEATS" --run-id "$RUN_ID" --run-attempt "$RUN_ATTEMPT" \
             --out "$results/researcher.report.json"
 
       # Story 28-3 AC5 / D-28-3-03 A — judge variance is measured on ONE fixed
@@ -299,6 +350,8 @@ jobs:
           MAOS_INFERENCE_MODE: record
           MAOS_ANTHROPIC_API_KEY: ${{ secrets.MAOS_ANTHROPIC_API_KEY }}
           REPEATS: ${{ inputs.repeats }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
           MAOS_REPLAY_CASSETTE: crates/maos-journey-test/cassettes/j-researcher/distill-corpus-v0.judge-only.live.json
         run: |
           results=crates/maos-journey-test/cassettes/eval-results
@@ -313,6 +366,20 @@ jobs:
             echo "::error::Researcher judge-only evaluation produced no result (exit $rc)"
             exit 2
           fi
+          # Judge-only receipt (a separate file, never part of the full-run
+          # provenance; the full-run report does not need it):
+          # run id/attempt, k, designated survey (full repeat 1) and the distinct
+          # judge recording, paths relative to the artifact root.
+          root=crates/maos-journey-test/cassettes
+          survey=j-researcher/distill-corpus-v0.live.1.json
+          judge=j-researcher/distill-corpus-v0.judge-only.live.json
+          result=eval-results/researcher.judge-only.json
+          printf '{"schema":"maos.eval.dispatch/v1","class":"researcher-judge-only","run_id":"%s","run_attempt":%s,"repeats":%s,"event":"workflow_dispatch","sha":"%s","exit_code":%s,"survey_cassette":"%s","survey_sha256":"%s","judge_cassette":"%s","judge_sha256":"%s","result":"%s","result_sha256":"%s"}\n' \
+            "$RUN_ID" "$RUN_ATTEMPT" "$REPEATS" "$GITHUB_SHA" "$rc" \
+            "$survey" "$(sha256sum "$root/$survey" | cut -d' ' -f1)" \
+            "$judge" "$(sha256sum "$root/$judge" | cut -d' ' -f1)" \
+            "$result" "$(sha256sum "$root/$result" | cut -d' ' -f1)" \
+            > "$root/eval-results/researcher.judge-only.dispatch.json"
 
       # The cassettes directory carries every `.live.<i>.json`, the Researcher judge
       # sidecars `j-researcher/distill-corpus-v0.live.<i>.verdicts.json` and

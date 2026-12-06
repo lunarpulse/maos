@@ -210,8 +210,8 @@ fn the_floor_record_holds_every_butler_floor_with_its_evidence() {
     // Every Wilson lower bound is below its spec minimum (n = 12 and n = 15),
     // so each calibrated floor is the spec minimum; none is lower.
     assert_eq!(floors, CLASS_FLOORS);
-    // The record's prompt digest is the promoted cassette's: the digest of its
-    // per-entry prompt hashes, in order (`xtask eval-report`).
+    // Preserve the archived record's identity: the digest of the promoted cassette's
+    // per-entry prompt hashes, in order. It predates the report's template digest.
     let cassette = cassette();
     let digest = sha256(
         &cassette["entries"]

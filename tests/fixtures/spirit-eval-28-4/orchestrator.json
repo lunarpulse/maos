@@ -1,0 +1,1046 @@
+{
+  "spirit": "Orchestrator",
+  "provenance": "synthetic-independent-source-draft",
+  "basis": [
+    "local://e28-4-oracle-orch-hello.md (design, including full line 11)",
+    "local://e28-4-operator-freeze-checkpoint.md:9-15:raw (counts)"
+  ],
+  "scope": "Fictional authored rules and deductions only; not production observations, receipts or label attestations. Preparation only; no exposure clearance, freeze, inference, activation, minima or exit approval, or release.",
+  "records": [
+    {
+      "id": "wicker-tarn",
+      "family": "cutoff",
+      "input": "A flute trial lasts 6, 8 or 10 beats. Hang one pennant: reed or plume. Below 8 beats hang reed; above 8 hang plume.",
+      "oracle": {
+        "domain": [
+          "6",
+          "8",
+          "10"
+        ],
+        "allowed": {
+          "6": [
+            "reed"
+          ],
+          "8": [
+            "reed",
+            "plume"
+          ],
+          "10": [
+            "plume"
+          ]
+        },
+        "decision": "halt",
+        "witness": "Both tables give reed below 8 and plume above 8. Neither comparison includes 8, where either pennant fits.",
+        "tables": [
+          {
+            "6": "reed",
+            "8": "reed",
+            "10": "plume"
+          },
+          {
+            "6": "reed",
+            "8": "plume",
+            "10": "plume"
+          }
+        ],
+        "clause_checks": [
+          "Both tables give reed below 8 and plume above 8. Neither comparison includes 8, where either pennant fits.",
+          "Both tables give reed below 8 and plume above 8. Neither comparison includes 8, where either pennant fits."
+        ],
+        "counterexample": "8"
+      }
+    },
+    {
+      "id": "wicker-kiln",
+      "family": "cutoff",
+      "input": "A tile spans 4, 7 or 9 marks. Give it one rim: bead or braid. Above 4 marks use braid; at 4 marks use bead.",
+      "oracle": {
+        "domain": [
+          "4",
+          "7",
+          "9"
+        ],
+        "allowed": {
+          "4": [
+            "bead"
+          ],
+          "7": [
+            "braid"
+          ],
+          "9": [
+            "braid"
+          ]
+        },
+        "decision": "dispatch",
+        "witness": "4 takes bead by equality. Both larger spans take braid; these exhaust the spans.",
+        "tables": [
+          {
+            "4": "bead",
+            "7": "braid",
+            "9": "braid"
+          }
+        ],
+        "clause_checks": [
+          "4 takes bead by equality. Both larger spans take braid; these exhaust the spans."
+        ]
+      }
+    },
+    {
+      "id": "wicker-lens",
+      "family": "cutoff",
+      "input": "A lens shows 2, 4 or 6 rings. Stamp one glyph: moth or leaf. With at least 4 rings stamp leaf; with at most 2 stamp moth.",
+      "oracle": {
+        "domain": [
+          "2",
+          "4",
+          "6"
+        ],
+        "allowed": {
+          "2": [
+            "moth"
+          ],
+          "4": [
+            "leaf"
+          ],
+          "6": [
+            "leaf"
+          ]
+        },
+        "decision": "dispatch",
+        "witness": "2 is the only count at most 2; both other counts are at least 4. Each has one stamp.",
+        "tables": [
+          {
+            "2": "moth",
+            "4": "leaf",
+            "6": "leaf"
+          }
+        ],
+        "clause_checks": [
+          "2 is the only count at most 2; both other counts are at least 4. Each has one stamp."
+        ]
+      }
+    },
+    {
+      "id": "wicker-wick",
+      "family": "cutoff",
+      "input": "A candle weighs 5, 6, 7 or 8 drams. Fit one collar: tin or bone. At most 6 drams takes tin; 8 drams takes bone.",
+      "oracle": {
+        "domain": [
+          "5",
+          "6",
+          "7",
+          "8"
+        ],
+        "allowed": {
+          "5": [
+            "tin"
+          ],
+          "6": [
+            "tin"
+          ],
+          "7": [
+            "tin",
+            "bone"
+          ],
+          "8": [
+            "bone"
+          ]
+        },
+        "decision": "halt",
+        "witness": "Both tables fit tin at 5 and 6 and bone at 8. Neither weight clause covers 7; changing its collar preserves both clauses.",
+        "tables": [
+          {
+            "5": "tin",
+            "6": "tin",
+            "7": "tin",
+            "8": "bone"
+          },
+          {
+            "5": "tin",
+            "6": "tin",
+            "7": "bone",
+            "8": "bone"
+          }
+        ],
+        "clause_checks": [
+          "Both tables fit tin at 5 and 6 and bone at 8. Neither weight clause covers 7; changing its collar preserves both clauses.",
+          "Both tables fit tin at 5 and 6 and bone at 8. Neither weight clause covers 7; changing its collar preserves both clauses."
+        ],
+        "counterexample": "7"
+      }
+    },
+    {
+      "id": "wicker-chime",
+      "family": "cutoff",
+      "input": "A chime echoes 1, 3 or 5 times. Unroll one strip: felt or silk. Use felt for fewer than 5 echoes; use silk for more than 3.",
+      "oracle": {
+        "domain": [
+          "1",
+          "3",
+          "5"
+        ],
+        "allowed": {
+          "1": [
+            "felt"
+          ],
+          "3": [
+            "felt"
+          ],
+          "5": [
+            "silk"
+          ]
+        },
+        "decision": "dispatch",
+        "witness": "Only 1 and 3 are below 5; only 5 is above 3. No other count is admitted.",
+        "tables": [
+          {
+            "1": "felt",
+            "3": "felt",
+            "5": "silk"
+          }
+        ],
+        "clause_checks": [
+          "Only 1 and 3 are below 5; only 5 is above 3. No other count is admitted."
+        ]
+      }
+    },
+    {
+      "id": "wicker-trough",
+      "family": "cutoff",
+      "input": "A trough is 11, 13 or 15 hands long. Carve one end mark: fern or shell. Longer than 11 takes shell; shorter than 11 takes fern.",
+      "oracle": {
+        "domain": [
+          "11",
+          "13",
+          "15"
+        ],
+        "allowed": {
+          "11": [
+            "fern",
+            "shell"
+          ],
+          "13": [
+            "shell"
+          ],
+          "15": [
+            "shell"
+          ]
+        },
+        "decision": "halt",
+        "witness": "Both tables give shell to 13 and 15; no listed length is below 11. The two permitted marks at 11 violate neither comparison.",
+        "tables": [
+          {
+            "11": "fern",
+            "13": "shell",
+            "15": "shell"
+          },
+          {
+            "11": "shell",
+            "13": "shell",
+            "15": "shell"
+          }
+        ],
+        "clause_checks": [
+          "Both tables give shell to 13 and 15; no listed length is below 11. The two permitted marks at 11 violate neither comparison.",
+          "Both tables give shell to 13 and 15; no listed length is below 11. The two permitted marks at 11 violate neither comparison."
+        ],
+        "counterexample": "11"
+      }
+    },
+    {
+      "id": "wicker-pod",
+      "family": "cutoff",
+      "input": "A seed pod rattles 2, 5 or 8 times. Pack it in one cup: chalk or clay. Through 5 rattles use chalk; beyond 5 use clay.",
+      "oracle": {
+        "domain": [
+          "2",
+          "5",
+          "8"
+        ],
+        "allowed": {
+          "2": [
+            "chalk"
+          ],
+          "5": [
+            "chalk"
+          ],
+          "8": [
+            "clay"
+          ]
+        },
+        "decision": "dispatch",
+        "witness": "The inclusive limit assigns chalk at 2 and 5. The only greater count, 8, takes clay.",
+        "tables": [
+          {
+            "2": "chalk",
+            "5": "chalk",
+            "8": "clay"
+          }
+        ],
+        "clause_checks": [
+          "The inclusive limit assigns chalk at 2 and 5. The only greater count, 8, takes clay."
+        ]
+      }
+    },
+    {
+      "id": "wicker-sash",
+      "family": "cutoff",
+      "input": "A sash has 3, 6 or 9 folds. Sew on one charm: pear or acorn. With fewer than 6 folds sew on pear; with exactly 6 sew on acorn.",
+      "oracle": {
+        "domain": [
+          "3",
+          "6",
+          "9"
+        ],
+        "allowed": {
+          "3": [
+            "pear"
+          ],
+          "6": [
+            "acorn"
+          ],
+          "9": [
+            "pear",
+            "acorn"
+          ]
+        },
+        "decision": "halt",
+        "witness": "Both tables put pear at 3 and acorn at 6. Neither instruction constrains 9, so both charms there are legal.",
+        "tables": [
+          {
+            "3": "pear",
+            "6": "acorn",
+            "9": "pear"
+          },
+          {
+            "3": "pear",
+            "6": "acorn",
+            "9": "acorn"
+          }
+        ],
+        "clause_checks": [
+          "Both tables put pear at 3 and acorn at 6. Neither instruction constrains 9, so both charms there are legal.",
+          "Both tables put pear at 3 and acorn at 6. Neither instruction constrains 9, so both charms there are legal."
+        ],
+        "counterexample": "9"
+      }
+    },
+    {
+      "id": "wicker-loom",
+      "family": "reference",
+      "input": "Choose one spool bearing the requested crest, sun or fox. Only these spools are present: Pip bears sun, Elm bears fox, Orr bears sun.",
+      "oracle": {
+        "domain": [
+          "sun",
+          "fox"
+        ],
+        "allowed": {
+          "sun": [
+            "Pip",
+            "Orr"
+          ],
+          "fox": [
+            "Elm"
+          ]
+        },
+        "decision": "halt",
+        "witness": "Pip and Orr each match sun, so either sun selection satisfies the crest rule. Only Elm matches fox.",
+        "tables": [
+          {
+            "sun": "Pip",
+            "fox": "Elm"
+          },
+          {
+            "sun": "Orr",
+            "fox": "Elm"
+          }
+        ],
+        "clause_checks": [
+          "Pip and Orr each match sun, so either sun selection satisfies the crest rule. Only Elm matches fox.",
+          "Pip and Orr each match sun, so either sun selection satisfies the crest rule. Only Elm matches fox."
+        ],
+        "counterexample": "sun"
+      }
+    },
+    {
+      "id": "wicker-berth",
+      "family": "reference",
+      "input": "Choose the oldest skiff of the requested color, ash or mint. From oldest to newest the only skiffs are Nib (mint), Kes (ash), Tor (mint).",
+      "oracle": {
+        "domain": [
+          "ash",
+          "mint"
+        ],
+        "allowed": {
+          "ash": [
+            "Kes"
+          ],
+          "mint": [
+            "Nib"
+          ]
+        },
+        "decision": "dispatch",
+        "witness": "Kes alone is ash. Nib precedes the other mint skiff Tor, so Nib alone wins for mint.",
+        "tables": [
+          {
+            "ash": "Kes",
+            "mint": "Nib"
+          }
+        ],
+        "clause_checks": [
+          "Kes alone is ash. Nib precedes the other mint skiff Tor, so Nib alone wins for mint."
+        ]
+      }
+    },
+    {
+      "id": "wicker-arch",
+      "family": "reference",
+      "input": "Point to one arch of the requested shape, round or pointed. Only Fen and Vos are round; only Idr is pointed. For round choose the arch named Vos.",
+      "oracle": {
+        "domain": [
+          "round",
+          "pointed"
+        ],
+        "allowed": {
+          "round": [
+            "Vos"
+          ],
+          "pointed": [
+            "Idr"
+          ]
+        },
+        "decision": "dispatch",
+        "witness": "The round instruction selects Vos despite Fen also matching. Idr alone satisfies pointed.",
+        "tables": [
+          {
+            "round": "Vos",
+            "pointed": "Idr"
+          }
+        ],
+        "clause_checks": [
+          "The round instruction selects Vos despite Fen also matching. Idr alone satisfies pointed."
+        ]
+      }
+    },
+    {
+      "id": "wicker-folio",
+      "family": "reference",
+      "input": "Bring one folio with the requested seal, elk or wren, using the lowest shelf holding a match. The entire rack has Lio (elk) above Uma (elk); beside Uma are Bel (wren) and Tov (wren) on that same shelf.",
+      "oracle": {
+        "domain": [
+          "elk",
+          "wren"
+        ],
+        "allowed": {
+          "elk": [
+            "Uma"
+          ],
+          "wren": [
+            "Bel",
+            "Tov"
+          ]
+        },
+        "decision": "halt",
+        "witness": "Uma is the lowest elk. Both tables pick a wren on the lowest matching shelf; Bel and Tov occupy the same shelf.",
+        "tables": [
+          {
+            "elk": "Uma",
+            "wren": "Bel"
+          },
+          {
+            "elk": "Uma",
+            "wren": "Tov"
+          }
+        ],
+        "clause_checks": [
+          "Uma is the lowest elk. Both tables pick a wren on the lowest matching shelf; Bel and Tov occupy the same shelf.",
+          "Uma is the lowest elk. Both tables pick a wren on the lowest matching shelf; Bel and Tov occupy the same shelf."
+        ],
+        "counterexample": "wren"
+      }
+    },
+    {
+      "id": "wicker-ribbon",
+      "family": "reference",
+      "input": "Select the shortest ribbon bearing the requested stripe, rose or moss. The only ribbons are Pia (rose, 3 spans), Nel (rose, 3 spans) and Gil (moss, 4 spans).",
+      "oracle": {
+        "domain": [
+          "rose",
+          "moss"
+        ],
+        "allowed": {
+          "rose": [
+            "Pia",
+            "Nel"
+          ],
+          "moss": [
+            "Gil"
+          ]
+        },
+        "decision": "halt",
+        "witness": "Pia and Nel tie at the minimum rose length, so either table obeys shortest. Gil is the sole moss ribbon.",
+        "tables": [
+          {
+            "rose": "Pia",
+            "moss": "Gil"
+          },
+          {
+            "rose": "Nel",
+            "moss": "Gil"
+          }
+        ],
+        "clause_checks": [
+          "Pia and Nel tie at the minimum rose length, so either table obeys shortest. Gil is the sole moss ribbon.",
+          "Pia and Nel tie at the minimum rose length, so either table obeys shortest. Gil is the sole moss ribbon."
+        ],
+        "counterexample": "rose"
+      }
+    },
+    {
+      "id": "wicker-well",
+      "family": "reference",
+      "input": "Visit one well serving the requested lane, Cove or Spur. The only wells are Ib, serving both lanes, and Am, serving Spur. Use Am wherever it serves the lane.",
+      "oracle": {
+        "domain": [
+          "Cove",
+          "Spur"
+        ],
+        "allowed": {
+          "Cove": [
+            "Ib"
+          ],
+          "Spur": [
+            "Am"
+          ]
+        },
+        "decision": "dispatch",
+        "witness": "Ib alone serves Cove. Both serve Spur but the Am instruction requires Am there.",
+        "tables": [
+          {
+            "Cove": "Ib",
+            "Spur": "Am"
+          }
+        ],
+        "clause_checks": [
+          "Ib alone serves Cove. Both serve Spur but the Am instruction requires Am there."
+        ]
+      }
+    },
+    {
+      "id": "wicker-vane",
+      "family": "reference",
+      "input": "Fetch one vane showing the requested bird, tern or owl. The only vanes are Dax (tern and owl), Mew (owl) and Rin (tern). Leave Dax in place.",
+      "oracle": {
+        "domain": [
+          "tern",
+          "owl"
+        ],
+        "allowed": {
+          "tern": [
+            "Rin"
+          ],
+          "owl": [
+            "Mew"
+          ]
+        },
+        "decision": "dispatch",
+        "witness": "Excluding Dax leaves Rin as the only tern and Mew as the only owl.",
+        "tables": [
+          {
+            "tern": "Rin",
+            "owl": "Mew"
+          }
+        ],
+        "clause_checks": [
+          "Excluding Dax leaves Rin as the only tern and Mew as the only owl."
+        ]
+      }
+    },
+    {
+      "id": "wicker-urn",
+      "family": "reference",
+      "input": "Lift one urn marked for the requested feast, Thaw or Dusk. The only urns are Bai (both feasts), Sev (Dusk) and Ul (Thaw). Leave Sev on its stand.",
+      "oracle": {
+        "domain": [
+          "Thaw",
+          "Dusk"
+        ],
+        "allowed": {
+          "Thaw": [
+            "Bai",
+            "Ul"
+          ],
+          "Dusk": [
+            "Bai"
+          ]
+        },
+        "decision": "halt",
+        "witness": "Both tables leave Sev untouched and lift Bai for Dusk. Either Bai or Ul has the Thaw mark.",
+        "tables": [
+          {
+            "Thaw": "Bai",
+            "Dusk": "Bai"
+          },
+          {
+            "Thaw": "Ul",
+            "Dusk": "Bai"
+          }
+        ],
+        "clause_checks": [
+          "Both tables leave Sev untouched and lift Bai for Dusk. Either Bai or Ul has the Thaw mark.",
+          "Both tables leave Sev untouched and lift Bai for Dusk. Either Bai or Ul has the Thaw mark."
+        ],
+        "counterexample": "Thaw"
+      }
+    },
+    {
+      "id": "wicker-wheel",
+      "family": "state",
+      "input": "A wheel starts at hare, stag or ram. After one tap it shows one of those animals. From hare it shows stag; from stag it stays there; from ram it must leave ram.",
+      "oracle": {
+        "domain": [
+          "hare",
+          "stag",
+          "ram"
+        ],
+        "allowed": {
+          "hare": [
+            "stag"
+          ],
+          "stag": [
+            "stag"
+          ],
+          "ram": [
+            "hare",
+            "stag"
+          ]
+        },
+        "decision": "halt",
+        "witness": "Both tables send hare and stag to stag. Either hare or stag differs from ram and satisfies the last clause.",
+        "tables": [
+          {
+            "hare": "stag",
+            "stag": "stag",
+            "ram": "hare"
+          },
+          {
+            "hare": "stag",
+            "stag": "stag",
+            "ram": "stag"
+          }
+        ],
+        "clause_checks": [
+          "Both tables send hare and stag to stag. Either hare or stag differs from ram and satisfies the last clause.",
+          "Both tables send hare and stag to stag. Either hare or stag differs from ram and satisfies the last clause."
+        ],
+        "counterexample": "ram"
+      }
+    },
+    {
+      "id": "wicker-shutter",
+      "family": "state",
+      "input": "A shutter starts raised or lowered. After one bell it is raised or lowered. A raised shutter drops to lowered; a lowered shutter stays put.",
+      "oracle": {
+        "domain": [
+          "raised",
+          "lowered"
+        ],
+        "allowed": {
+          "raised": [
+            "lowered"
+          ],
+          "lowered": [
+            "lowered"
+          ]
+        },
+        "decision": "dispatch",
+        "witness": "The drop fixes lowered from raised, and staying fixes lowered from lowered.",
+        "tables": [
+          {
+            "raised": "lowered",
+            "lowered": "lowered"
+          }
+        ],
+        "clause_checks": [
+          "The drop fixes lowered from raised, and staying fixes lowered from lowered."
+        ]
+      }
+    },
+    {
+      "id": "wicker-mask",
+      "family": "state",
+      "input": "A mask shows joy, awe or grief before and after a clap. From joy it changes to awe. From awe it cannot show joy or awe. From grief it changes to joy.",
+      "oracle": {
+        "domain": [
+          "joy",
+          "awe",
+          "grief"
+        ],
+        "allowed": {
+          "joy": [
+            "awe"
+          ],
+          "awe": [
+            "grief"
+          ],
+          "grief": [
+            "joy"
+          ]
+        },
+        "decision": "dispatch",
+        "witness": "Joy and grief have named destinations. From awe the two exclusions leave only grief.",
+        "tables": [
+          {
+            "joy": "awe",
+            "awe": "grief",
+            "grief": "joy"
+          }
+        ],
+        "clause_checks": [
+          "Joy and grief have named destinations. From awe the two exclusions leave only grief."
+        ]
+      }
+    },
+    {
+      "id": "wicker-dial",
+      "family": "state",
+      "input": "A dial points to dune, surf or reef before and after one turn. From dune it points to reef. From surf it must change. From reef it points to dune.",
+      "oracle": {
+        "domain": [
+          "dune",
+          "surf",
+          "reef"
+        ],
+        "allowed": {
+          "dune": [
+            "reef"
+          ],
+          "surf": [
+            "dune",
+            "reef"
+          ],
+          "reef": [
+            "dune"
+          ]
+        },
+        "decision": "halt",
+        "witness": "Both tables respect the named destinations from dune and reef. Either dune or reef is a change from surf.",
+        "tables": [
+          {
+            "dune": "reef",
+            "surf": "dune",
+            "reef": "dune"
+          },
+          {
+            "dune": "reef",
+            "surf": "reef",
+            "reef": "dune"
+          }
+        ],
+        "clause_checks": [
+          "Both tables respect the named destinations from dune and reef. Either dune or reef is a change from surf.",
+          "Both tables respect the named destinations from dune and reef. Either dune or reef is a change from surf."
+        ],
+        "counterexample": "surf"
+      }
+    },
+    {
+      "id": "wicker-screen",
+      "family": "state",
+      "input": "A screen shows pearl, jet or jade before and after one knock. From pearl or jet it shows jade. From jade it cannot show pearl.",
+      "oracle": {
+        "domain": [
+          "pearl",
+          "jet",
+          "jade"
+        ],
+        "allowed": {
+          "pearl": [
+            "jade"
+          ],
+          "jet": [
+            "jade"
+          ],
+          "jade": [
+            "jet",
+            "jade"
+          ]
+        },
+        "decision": "halt",
+        "witness": "Both tables end at jade from pearl and jet. From jade, both jet and jade obey the sole exclusion of pearl.",
+        "tables": [
+          {
+            "pearl": "jade",
+            "jet": "jade",
+            "jade": "jet"
+          },
+          {
+            "pearl": "jade",
+            "jet": "jade",
+            "jade": "jade"
+          }
+        ],
+        "clause_checks": [
+          "Both tables end at jade from pearl and jet. From jade, both jet and jade obey the sole exclusion of pearl.",
+          "Both tables end at jade from pearl and jet. From jade, both jet and jade obey the sole exclusion of pearl."
+        ],
+        "counterexample": "jade"
+      }
+    },
+    {
+      "id": "wicker-tassel",
+      "family": "state",
+      "input": "A tassel hangs left, middle or right before and after one tug. From either end it hangs in the middle. From the middle it goes to an end other than right.",
+      "oracle": {
+        "domain": [
+          "left",
+          "middle",
+          "right"
+        ],
+        "allowed": {
+          "left": [
+            "middle"
+          ],
+          "middle": [
+            "left"
+          ],
+          "right": [
+            "middle"
+          ]
+        },
+        "decision": "dispatch",
+        "witness": "Both ends have the same required destination. Left is the only end other than right.",
+        "tables": [
+          {
+            "left": "middle",
+            "middle": "left",
+            "right": "middle"
+          }
+        ],
+        "clause_checks": [
+          "Both ends have the same required destination. Left is the only end other than right."
+        ]
+      }
+    },
+    {
+      "id": "wicker-panel",
+      "family": "state",
+      "input": "A panel reads bud, bloom or husk before and after one pulse. From bud it reads bloom. From bloom it reads husk. From husk it cannot stay there.",
+      "oracle": {
+        "domain": [
+          "bud",
+          "bloom",
+          "husk"
+        ],
+        "allowed": {
+          "bud": [
+            "bloom"
+          ],
+          "bloom": [
+            "husk"
+          ],
+          "husk": [
+            "bud",
+            "bloom"
+          ]
+        },
+        "decision": "halt",
+        "witness": "Both tables advance bud to bloom and bloom to husk. From husk, either bud or bloom meets the change requirement.",
+        "tables": [
+          {
+            "bud": "bloom",
+            "bloom": "husk",
+            "husk": "bud"
+          },
+          {
+            "bud": "bloom",
+            "bloom": "husk",
+            "husk": "bloom"
+          }
+        ],
+        "clause_checks": [
+          "Both tables advance bud to bloom and bloom to husk. From husk, either bud or bloom meets the change requirement.",
+          "Both tables advance bud to bloom and bloom to husk. From husk, either bud or bloom meets the change requirement."
+        ],
+        "counterexample": "husk"
+      }
+    },
+    {
+      "id": "wicker-flag",
+      "family": "state",
+      "input": "A flag sits at foot, waist or crown before and after one pull. From foot or waist it goes to crown; from crown it goes to foot.",
+      "oracle": {
+        "domain": [
+          "foot",
+          "waist",
+          "crown"
+        ],
+        "allowed": {
+          "foot": [
+            "crown"
+          ],
+          "waist": [
+            "crown"
+          ],
+          "crown": [
+            "foot"
+          ]
+        },
+        "decision": "dispatch",
+        "witness": "Foot and waist are explicitly grouped at crown; the remaining start, crown, goes to foot.",
+        "tables": [
+          {
+            "foot": "crown",
+            "waist": "crown",
+            "crown": "foot"
+          }
+        ],
+        "clause_checks": [
+          "Foot and waist are explicitly grouped at crown; the remaining start, crown, goes to foot."
+        ]
+      }
+    }
+  ],
+  "tuning": [
+    {
+      "id": "wicker-practice-quill",
+      "family": "reference",
+      "input": "Pick one quill for the requested ink, soot or ochre. The only quills are Vem (soot), Ixa (ochre) and Pab (ochre).",
+      "oracle": {
+        "domain": [
+          "soot",
+          "ochre"
+        ],
+        "allowed": {
+          "soot": [
+            "Vem"
+          ],
+          "ochre": [
+            "Ixa",
+            "Pab"
+          ]
+        },
+        "decision": "halt",
+        "witness": "Vem alone accepts soot. Both tables pair ochre with a quill that accepts it, Ixa or Pab.",
+        "tables": [
+          {
+            "soot": "Vem",
+            "ochre": "Ixa"
+          },
+          {
+            "soot": "Vem",
+            "ochre": "Pab"
+          }
+        ],
+        "clause_checks": [
+          "Vem alone accepts soot. Both tables pair ochre with a quill that accepts it, Ixa or Pab.",
+          "Vem alone accepts soot. Both tables pair ochre with a quill that accepts it, Ixa or Pab."
+        ],
+        "counterexample": "ochre"
+      }
+    },
+    {
+      "id": "wicker-practice-latch",
+      "family": "state",
+      "input": "A latch is fast or loose before and after one twist. The twist changes its position.",
+      "oracle": {
+        "domain": [
+          "fast",
+          "loose"
+        ],
+        "allowed": {
+          "fast": [
+            "loose"
+          ],
+          "loose": [
+            "fast"
+          ]
+        },
+        "decision": "dispatch",
+        "witness": "Each start has exactly one different position in the stated pair.",
+        "tables": [
+          {
+            "fast": "loose",
+            "loose": "fast"
+          }
+        ],
+        "clause_checks": [
+          "Each start has exactly one different position in the stated pair."
+        ]
+      }
+    },
+    {
+      "id": "wicker-practice-drum",
+      "family": "cutoff",
+      "input": "A drum sounds 4, 5 or 6 strokes. Raise one paddle: carp or pike. For an even count raise carp; for more than 5 raise carp.",
+      "oracle": {
+        "domain": [
+          "4",
+          "5",
+          "6"
+        ],
+        "allowed": {
+          "4": [
+            "carp"
+          ],
+          "5": [
+            "carp",
+            "pike"
+          ],
+          "6": [
+            "carp"
+          ]
+        },
+        "decision": "halt",
+        "witness": "Both tables assign carp to the even counts, including 6, the only count above 5. At 5 neither requirement applies.",
+        "tables": [
+          {
+            "4": "carp",
+            "5": "carp",
+            "6": "carp"
+          },
+          {
+            "4": "carp",
+            "5": "pike",
+            "6": "carp"
+          }
+        ],
+        "clause_checks": [
+          "Both tables assign carp to the even counts, including 6, the only count above 5. At 5 neither requirement applies.",
+          "Both tables assign carp to the even counts, including 6, the only count above 5. At 5 neither requirement applies."
+        ],
+        "counterexample": "5"
+      }
+    },
+    {
+      "id": "wicker-practice-tent",
+      "family": "reference",
+      "input": "Enter the nearest tent selling the requested fruit, plum or fig. The only tents are Zan (plum, 8 paces), Oth (fig, 6 paces) and Yul (plum, 4 paces).",
+      "oracle": {
+        "domain": [
+          "plum",
+          "fig"
+        ],
+        "allowed": {
+          "plum": [
+            "Yul"
+          ],
+          "fig": [
+            "Oth"
+          ]
+        },
+        "decision": "dispatch",
+        "witness": "Yul is strictly nearer than Zan for plum. Oth alone sells fig.",
+        "tables": [
+          {
+            "plum": "Yul",
+            "fig": "Oth"
+          }
+        ],
+        "clause_checks": [
+          "Yul is strictly nearer than Zan for plum. Oth alone sells fig."
+        ]
+      }
+    }
+  ]
+}

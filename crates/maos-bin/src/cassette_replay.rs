@@ -80,7 +80,19 @@ impl CassetteReplayPort {
                     "cassette entry {i}: workflow replay requires an exact prompt hash"
                 ));
             }
-            let prompt_len = e.get("prompt_len").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            let prompt_len = if exact {
+                e.get("prompt_len")
+                    .and_then(|v| v.as_u64())
+                    .filter(|n| *n > 0)
+                    .and_then(|n| usize::try_from(n).ok())
+                    .ok_or_else(|| {
+                        format!(
+                            "cassette entry {i}: workflow replay requires a positive integral prompt length"
+                        )
+                    })?
+            } else {
+                e.get("prompt_len").and_then(|v| v.as_u64()).unwrap_or(0) as usize
+            };
             let resp = e
                 .get("response")
                 .ok_or_else(|| format!("cassette entry {i}: missing 'response'"))?;
@@ -204,13 +216,23 @@ impl CassetteReplayProvider {
     }
 
     pub fn for_workflow(path: &std::path::Path) -> Result<(Self, String), String> {
-        let data =
-            std::fs::read_to_string(path).map_err(|e| format!("cassette read: {path:?}: {e}"))?;
+        let bytes = std::fs::read(path).map_err(|e| format!("cassette read: {path:?}: {e}"))?;
+        Self::for_workflow_bytes(path, &bytes)
+    }
+
+    /// Build a strict workflow replay provider from an already-bounded local
+    /// byte snapshot; returns the provider and the SHA-256 of the bytes.
+    pub fn for_workflow_bytes(
+        path: &std::path::Path,
+        bytes: &[u8],
+    ) -> Result<(Self, String), String> {
+        let data = std::str::from_utf8(bytes)
+            .map_err(|e| format!("cassette read: {path:?}: invalid UTF-8: {e}"))?;
         let replay = Self {
-            replay: CassetteReplayPort::parse(&data, true, true)?,
+            replay: CassetteReplayPort::parse(data, true, true)?,
             credential_fingerprint: cassette_fingerprint(path),
         };
-        Ok((replay, hex::encode(Sha256::digest(data.as_bytes()))))
+        Ok((replay, hex::encode(Sha256::digest(bytes))))
     }
 }
 

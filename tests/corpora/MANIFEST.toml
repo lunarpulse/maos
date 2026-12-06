@@ -164,6 +164,16 @@ description = "Story 19-1 AC5 NFR-Test-4 Orchestrator class corpus (symlink to s
 # `maos eval distill --class researcher` replays (symlink into the Spirit's
 # fixtures, single source of truth). prompt_version_hash pins the live judge's
 # prompt (tests/judge-config.toml [judge.researcher-faithfulness]).
+# D-28-3-R1 B (ruled 2026-12-06): the hand-authored seed cassette
+# `crates/maos-journey-test/cassettes/j-researcher/distill-corpus-v0.json`
+# stays the default CI cassette and the completion-planted controls source. An
+# authorised promoted live recording is committed BESIDE it as
+# `.../j-researcher/distill-corpus-v0.promoted.json` (`provenance: live-record`,
+# never replacing the seed) and replayed only by an explicit
+# `maos eval distill --class researcher --cassette <promoted>`. No promoted
+# recording is committed yet (paid hosted acquisition is declined), so this
+# table pins the corpus only; the promoted file gets its own manifest entry
+# when it lands.
 [corpus."researcher-distill-corpus-v0"]
 sha256 = "6f69f2e60c23174452e3360a4fffca89ff24e7c3df3f42c46aa89216c7d467e8"
 schema_version = 1

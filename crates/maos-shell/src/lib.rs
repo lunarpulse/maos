@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use maos_cli::accessibility::ColorChoice;
 use maos_domain::halt::HaltState;
-use maos_domain::invariants::i1::CapabilityToken;
+use maos_domain::invariants::i1::{CapabilityToken, Scope};
 use maos_domain::ports::capability::CapError;
 use maos_domain::ports::inference::InferencePort;
 
@@ -290,6 +290,13 @@ pub trait ShellHost: Send + Sync {
     /// Issue this turn's capability token (`cap.issue` at the real pid).
     fn issue_turn_token(&self) -> Result<CapabilityToken, CapError>;
 
+    /// The facts this turn's disclosure may state, for the token just issued by
+    /// [`issue_turn_token`](Self::issue_turn_token): the issuer's recorded scope for THAT token,
+    /// the Spirit's effective posture, and the halt tags the shell can actually raise. An
+    /// `Err` means a fact is unknown or not exactly representable — the turn then fails
+    /// closed rather than disclosing anything invented.
+    fn turn_facts(&self, token: &CapabilityToken) -> Result<TurnFacts, String>;
+
     /// Record a completed turn (`shell.turn`). The result passes through
     /// UNCHANGED — the one swallow stays at the call site in [`run_shell`]
     /// (the `let _ = host.record_turn(..)` Story 16-5 AC1 cites).
@@ -329,6 +336,45 @@ pub trait ShellHost: Send + Sync {
     /// `halt_not_pending`, …), which the REPL prints without un-pending —
     /// the winner still renders on the next tick.
     fn resolve_with_context(&self, halt_id: &str, text: &str) -> Result<(), ResolveRefusal>;
+}
+
+/// The admitted facts one turn's disclosure states; the shell adds the Transparency Log path it
+/// writes. See [`ShellHost::turn_facts`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnFacts {
+    /// The scope the issuer recorded for this turn's token.
+    pub issued_scope: Scope,
+    /// The Spirit's effective policy posture.
+    pub posture: String,
+    /// The halt tags this entry point can actually raise (possibly none).
+    pub halt_tags: Vec<String>,
+}
+
+impl TurnFacts {
+    /// Compose the Spirit's disclosure; refuses what the disclosure cannot state exactly.
+    pub fn into_disclosure(
+        self,
+        transparency_log: &str,
+    ) -> Result<maos_spirit_hello::HelloDisclosure, maos_spirit_hello::HelloError> {
+        maos_spirit_hello::HelloDisclosure::new(
+            self.issued_scope,
+            self.posture,
+            self.halt_tags,
+            transparency_log.to_string(),
+        )
+    }
+}
+
+/// Fetch the turn's facts from the host and compose its disclosure; any refusal fails the turn.
+fn turn_disclosure(
+    host: &dyn ShellHost,
+    token: &CapabilityToken,
+    transparency_log_path: &str,
+) -> Result<maos_spirit_hello::HelloDisclosure, Box<dyn std::error::Error>> {
+    host.turn_facts(token)
+        .map_err(|e| format!("turn disclosure refused: {e}"))?
+        .into_disclosure(transparency_log_path)
+        .map_err(|e| format!("turn disclosure refused: {e}").into())
 }
 
 /// A typed refusal from the door, as [`ShellHost::resolve_with_context`]
@@ -570,12 +616,14 @@ fn handle_line(
         .map_err(|e| format!("capability issue failed: {e}"))?;
 
     // Dispatch to hello-spirit.
+    let disclosure = turn_disclosure(host, &token, transparency_log_path)?;
     let token_for_audit = token.clone();
-    let response = if msg.to_lowercase().starts_with("say hi") {
-        maos_spirit_hello::say_hi(&**inference, token, transparency_log_path)
+    let action = if msg.to_lowercase().starts_with("say hi") {
+        maos_spirit_hello::HelloDirective::Introduction
     } else {
-        maos_spirit_hello::dispatch_directive(&**inference, token, msg, transparency_log_path)
+        maos_spirit_hello::HelloDirective::Directed(msg)
     };
+    let response = maos_spirit_hello::run_disclosed(&**inference, token, &disclosure, action);
 
     match response {
         Ok(resp) => {
@@ -722,13 +770,14 @@ fn proceed_with(
     let token = host
         .issue_turn_token()
         .map_err(|e| format!("capability issue failed: {e}"))?;
+    // A fresh token, so the facts are read for THIS turn's token, not the halted one.
+    let disclosure = turn_disclosure(host, &token, transparency_log_path)?;
     let token_for_audit = token.clone();
-    let response = maos_spirit_hello::proceed_with_context(
+    let response = maos_spirit_hello::run_disclosed(
         &**inference,
         token,
-        directive,
-        context,
-        transparency_log_path,
+        &disclosure,
+        maos_spirit_hello::HelloDirective::Continue { directive, context },
     )?;
     render_turn(output, directive, &response)?;
     let summary = match context {

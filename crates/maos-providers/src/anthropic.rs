@@ -63,22 +63,24 @@ impl AnthropicProvider {
     }
 }
 
-impl Provider for AnthropicProvider {
-    fn credential_fingerprint(&self) -> u64 {
-        crate::rate_limit::fingerprint_credential(&self.api_key)
+impl AnthropicProvider {
+    /// Story 18-3 (R3): a request pinning `options.model_id` (the eval
+    /// judge) is served — and attributed — by that model; else the
+    /// configured one.
+    fn model<'a>(&'a self, req: &'a InferenceRequest) -> &'a str {
+        req.options.model_id.as_deref().unwrap_or(&self.model_id)
     }
 
-    fn complete(&self, req: &InferenceRequest) -> Result<InferenceResponse, ProviderError> {
-        // Story 18-3 (R3): a request pinning `options.model_id` (the eval
-        // judge) is served — and attributed — by that model; else the
-        // configured one.
-        let model_id = req.options.model_id.as_deref().unwrap_or(&self.model_id);
+    /// The single network exchange and parse shared by `complete` and
+    /// `complete_recorded`.
+    fn exchange(&self, req: &InferenceRequest) -> Result<crate::provider::Wire, ProviderError> {
+        let model_id = self.model(req);
         let body = build_request_body(req, model_id);
 
         let url = format!("{}/v1/messages", self.endpoint_url);
         // A non-2xx is a typed rejection carrying Anthropic's own
         // `{"type":"error","error":{"type","message"}}` — never a bare status.
-        let response_bytes = crate::provider::post_json(
+        let reply = crate::provider::post_exchange(
             &*self.transport,
             &url,
             &body,
@@ -87,12 +89,47 @@ impl Provider for AnthropicProvider {
                 ("anthropic-version", "2023-06-01"),
                 ("content-type", "application/json"),
             ],
+            "retry-after",
         )?;
 
-        let response_json: serde_json::Value = serde_json::from_slice(&response_bytes)
-            .map_err(|e| ProviderError::Serde(e.to_string()))?;
+        let json = crate::provider::parse_body(&reply.body)?;
+        let response = parse_response(&json, &self.endpoint_url, model_id)?;
+        Ok(crate::provider::Wire {
+            response,
+            json,
+            header: reply.header,
+        })
+    }
+}
 
-        parse_response(&response_json, &self.endpoint_url, model_id)
+impl Provider for AnthropicProvider {
+    fn credential_fingerprint(&self) -> u64 {
+        crate::rate_limit::fingerprint_credential(&self.api_key)
+    }
+
+    fn complete(&self, req: &InferenceRequest) -> Result<InferenceResponse, ProviderError> {
+        self.exchange(req).map(|wire| wire.response)
+    }
+
+    /// A safe configured endpoint; no further constraint on the request.
+    fn check_recording(&self, _req: &InferenceRequest) -> Result<(), ProviderError> {
+        crate::provider::validate_receipt_endpoint(&self.endpoint_url)
+    }
+
+    /// Receipt: the Messages API body `id`; the served `model` must equal the
+    /// requested pin exactly.
+    fn complete_recorded(
+        &self,
+        req: &InferenceRequest,
+    ) -> Result<crate::provider::RecordedCompletion, ProviderError> {
+        self.check_recording(req)?;
+        let wire = self.exchange(req)?;
+        crate::provider::recorded(
+            wire.response,
+            wire.json.get("model").and_then(|m| m.as_str()),
+            self.model(req),
+            wire.json.get("id").and_then(|i| i.as_str()),
+        )
     }
 }
 
