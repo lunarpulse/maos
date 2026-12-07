@@ -20,7 +20,7 @@ use ed25519_dalek::SigningKey;
 use maos_a2a_core::{
     A2APeerConfig, A2ARouterCore, InMemoryTofuPinStore, PeerCertFingerprint, PeerId, TofuPinStore,
 };
-use maos_cohort::rotation::{RotationGraceTimer, RotationWindow};
+use maos_cohort::rotation::{PeerCertRotation, PlannedWindow, RotationGraceTimer, RotationWindow};
 use maos_cohort::{
     CohortAuditEvent, CohortAuthority, CohortManifest, CohortManifestState, CohortMember,
     ConsentMatrix, ConsentTuple, InMemoryCohortAuditSink, ManifestSignature, PinnedAuthorityKeys,
@@ -1678,4 +1678,273 @@ fn an_unpinned_member_is_reported_as_awaiting_first_contact_not_as_a_divergence(
             .all(|row| row.state != maos_cohort::rotation::DIVERGED),
         "a boot-passing deployment must not be reported as a divergence"
     );
+}
+
+/// A rotation control driven directly (the durable `preview` → `project` seam),
+/// with plane A declaring only the listed peers.
+struct Direct {
+    rotation: Arc<PeerCertRotation>,
+    pins: Arc<InMemoryTofuPinStore>,
+    core: Arc<A2ARouterCore>,
+    audit: Arc<InMemoryCohortAuditSink>,
+    timer: Arc<ManualGraceTimer>,
+}
+
+impl Direct {
+    fn boot(
+        pinned: &[(&str, &PeerCertFingerprint)],
+        declared: &[(&str, &PeerCertFingerprint)],
+    ) -> Self {
+        let pins = Arc::new(InMemoryTofuPinStore::new());
+        let tofu: Arc<dyn TofuPinStore> = pins.clone();
+        let core = Arc::new(
+            A2ARouterCore::try_new(
+                declared
+                    .iter()
+                    .map(|(peer, fp)| peer_config(peer, (*fp).clone()))
+                    .collect(),
+                tofu,
+            )
+            .expect("peer configs are valid"),
+        );
+        for (peer, fp) in pinned {
+            block_on(pins.pin_first_contact(&PeerId::new(*peer), fp, fp, 11)).expect("pin");
+        }
+        let audit = Arc::new(InMemoryCohortAuditSink::default());
+        let timer = Arc::new(ManualGraceTimer::default());
+        let rotation = Arc::new(PeerCertRotation::new(
+            Arc::clone(&pins),
+            Arc::clone(&core),
+            Arc::clone(&audit) as Arc<dyn maos_cohort::CohortAuditSink>,
+            Arc::clone(&timer) as Arc<dyn RotationGraceTimer>,
+            Duration::from_secs(5),
+        ));
+        Self {
+            rotation,
+            pins,
+            core,
+            audit,
+            timer,
+        }
+    }
+
+    fn closed_versions(&self) -> Vec<u64> {
+        self.audit
+            .events()
+            .into_iter()
+            .filter_map(|event| match event {
+                CohortAuditEvent::CertRotationWindowClosed { version, .. } => Some(version),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+/// Preview plans only what the projection will apply: a collision, a peer plane
+/// A never declared and a plain rotation are told apart, and the projection
+/// opens exactly the prepared set while refusing the rest by name.
+#[test]
+fn preview_mints_no_window_for_collisions_or_undeclared_peers_and_project_matches_it() {
+    let (b1, c1, d1, c2, d2) = (
+        fingerprint(0x11),
+        fingerprint(0x21),
+        fingerprint(0x31),
+        fingerprint(0x22),
+        fingerprint(0x32),
+    );
+    let direct = Direct::boot(
+        &[("host_b", &b1), ("host_c", &c1), ("host_d", &d1)],
+        &[("host_b", &b1), ("host_c", &c1)],
+    );
+    // host_b -> host_c's pin (collision); host_c -> fresh; host_d undeclared.
+    let peers = vec![
+        peer_config("host_b", c1.clone()),
+        peer_config("host_c", c2.clone()),
+        peer_config("host_d", d2),
+    ];
+    let planned = direct.rotation.preview(&peers, 2);
+    assert_eq!(
+        planned,
+        vec![PlannedWindow {
+            peer: "host_c".into(),
+            retiring: c1.wire(),
+            next: c2.wire(),
+        }],
+        "only the applicable transition is planned"
+    );
+    let outcome = direct
+        .rotation
+        .project(&peers, 2, 100, Duration::from_secs(5), &planned)
+        .expect("the projection matches the prepared set");
+    assert_eq!(outcome.opened.len(), 1);
+    let refused: Vec<_> = outcome.refused.iter().map(|r| r.peer.as_str()).collect();
+    assert_eq!(refused, vec!["host_b", "host_d"]);
+    assert!(
+        direct
+            .audit
+            .events()
+            .iter()
+            .all(|event| !matches!(event, CohortAuditEvent::CertRotationWindowOpened { .. })),
+        "the durable projection appends no window-open receipt itself"
+    );
+}
+
+/// Negative control: a prepared window the projection cannot apply is a real
+/// refusal, every plane the call moved is rolled back, and no receipt exists.
+#[test]
+fn a_projection_that_does_not_match_the_prepared_set_fails_closed_and_rolls_back() {
+    let (b1, c1, b2, c2) = (
+        fingerprint(0x41),
+        fingerprint(0x51),
+        fingerprint(0x42),
+        fingerprint(0x52),
+    );
+    let direct = Direct::boot(
+        &[("host_b", &b1), ("host_c", &c1)],
+        &[("host_b", &b1), ("host_c", &c1)],
+    );
+    let peers = vec![
+        peer_config("host_b", b2.clone()),
+        peer_config("host_c", c2.clone()),
+    ];
+    let mut prepared = direct.rotation.preview(&peers, 2);
+    assert_eq!(prepared.len(), 2);
+    // A prepared window for a successor the peers never declare.
+    prepared[1].next = fingerprint(0x99).wire();
+    let error = direct
+        .rotation
+        .project(&peers, 2, 100, Duration::from_secs(5), &prepared)
+        .expect_err("a mismatch is a refusal, not a success");
+    assert!(matches!(
+        error,
+        maos_cohort::CohortError::EApplyPlanBound(_)
+    ));
+    for (peer, old) in [("host_b", &b1), ("host_c", &c1)] {
+        assert_eq!(direct.pins.rotation_next(&PeerId::new(peer)), None);
+        assert_eq!(
+            direct
+                .core
+                .lookup_peer(&HostId(peer.into()))
+                .expect("declared")
+                .cert_fingerprint,
+            *old,
+            "plane A is restored"
+        );
+    }
+    assert!(
+        direct.rotation.status(&[]).is_empty(),
+        "no ledger row survives"
+    );
+    // Extra opened window (empty prepared set) is refused the same way.
+    assert!(direct
+        .rotation
+        .project(&peers, 2, 100, Duration::from_secs(5), &[])
+        .is_err());
+    assert_eq!(direct.pins.rotation_next(&PeerId::new("host_b")), None);
+}
+
+/// An exact retry consumes the live window: no second window, closer or reset,
+/// and a newer manifest naming the same successor rebinds the window without
+/// extending `G`.
+#[test]
+fn an_exact_retry_consumes_the_live_window_and_a_newer_version_rebinds_without_extending_g() {
+    let (c1, c2) = (fingerprint(0x61), fingerprint(0x62));
+    let direct = Direct::boot(&[("host_c", &c1)], &[("host_c", &c1)]);
+    let peers = vec![peer_config("host_c", c2.clone())];
+    let prepared = direct.rotation.preview(&peers, 2);
+    direct
+        .rotation
+        .project(&peers, 2, 100, Duration::from_secs(5), &prepared)
+        .expect("first attempt");
+    assert_eq!(direct.timer.armed_windows(), vec![Duration::from_secs(5)]);
+
+    // The retry's prepared set is stable and the live window satisfies it.
+    let again = direct.rotation.preview(&peers, 2);
+    assert_eq!(again, prepared);
+    let retry = direct
+        .rotation
+        .project(&peers, 2, 103, Duration::from_secs(5), &again)
+        .expect("exact retry");
+    assert!(retry.opened.is_empty() && retry.unchanged == vec!["host_c".to_string()]);
+    assert_eq!(direct.timer.armed_windows().len(), 1, "no second closer");
+
+    // A newer manifest re-declaring the same successor rebinds, G unchanged.
+    assert!(direct.rotation.preview(&peers, 3).is_empty());
+    direct
+        .rotation
+        .project(&peers, 3, 104, Duration::from_secs(60), &[])
+        .expect("rebind");
+    assert_eq!(direct.timer.armed_windows().len(), 1);
+    let row = direct.rotation.status(&peers).remove(0);
+    assert_eq!((row.manifest_version, row.opened_at_secs), (3, 100));
+    direct.timer.elapse();
+    assert_eq!(direct.closed_versions(), vec![3]);
+    assert_eq!(
+        direct
+            .pins
+            .get_pin_sync(&PeerId::new("host_c"))
+            .expect("pin")
+            .fingerprint,
+        c2
+    );
+}
+
+struct Gate(std::sync::atomic::AtomicBool);
+
+impl maos_cohort::rotation::PromotionAuthority for Gate {
+    fn authorize_promotion(
+        &self,
+        _peer: &str,
+        _next: &PeerCertFingerprint,
+        _manifest_version: u64,
+    ) -> Result<maos_cohort::rotation::PromotionTicket, maos_cohort::rotation::PromotionDenied>
+    {
+        if self.0.load(std::sync::atomic::Ordering::SeqCst) {
+            Ok(maos_cohort::rotation::PromotionTicket::new(()))
+        } else {
+            Err(maos_cohort::rotation::PromotionDenied::Withdrawn)
+        }
+    }
+}
+
+/// A closer refused while admission is withdrawn promotes nothing; after Ready
+/// the drain re-arms the ORIGINAL deadline (not a fresh G) and the promotion
+/// then lands.
+#[test]
+fn a_withdrawn_closer_is_resumed_after_ready_against_the_original_deadline() {
+    let (c1, c2) = (fingerprint(0x71), fingerprint(0x72));
+    let direct = Direct::boot(&[("host_c", &c1)], &[("host_c", &c1)]);
+    let gate = Arc::new(Gate(std::sync::atomic::AtomicBool::new(false)));
+    direct
+        .rotation
+        .set_promotion_authority(gate.clone())
+        .expect("authority");
+    let peers = vec![peer_config("host_c", c2.clone())];
+    let prepared = direct.rotation.preview(&peers, 2);
+    direct
+        .rotation
+        .project(&peers, 2, 100, Duration::from_secs(5), &prepared)
+        .expect("projection");
+    direct.timer.elapse();
+    assert!(
+        direct.closed_versions().is_empty(),
+        "withdrawn: nothing promoted"
+    );
+    assert_eq!(
+        direct.pins.rotation_next(&PeerId::new("host_c")),
+        Some(c2.clone())
+    );
+
+    gate.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    direct.rotation.resume_deferred(102);
+    assert_eq!(
+        direct.timer.armed_windows(),
+        vec![Duration::from_secs(3)],
+        "re-armed for the remainder of the original deadline"
+    );
+    direct.timer.elapse();
+    assert_eq!(direct.closed_versions(), vec![2]);
+    // Nothing left to drain.
+    direct.rotation.resume_deferred(500);
+    assert!(direct.timer.armed_windows().is_empty());
 }

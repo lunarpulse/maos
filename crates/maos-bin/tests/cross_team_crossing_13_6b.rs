@@ -1486,6 +1486,10 @@ fn write_daemon_file(
                 .collect(),
             handshake_timeout: Duration::from_secs(30),
             ca_roots: None,
+            peer_san: Default::default(),
+            peer_trust_domain: None,
+            max_pending_handshakes: 64,
+            max_pending_handshakes_per_source: 8,
         },
         peers: peers
             .iter()

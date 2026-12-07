@@ -177,6 +177,26 @@ pub enum A2AError {
         reason: UnclassifiedReason,
     },
 
+    /// D-R18 — the peer answered a manifest request of `purpose` with a
+    /// correlated `CODE_INTERNAL` NACK whose versioned, discriminated `data`
+    /// carried a typed fact. Reconstructed ONLY for a matching outbound
+    /// manifest purpose and response id; legacy / unmarked / malformed data is
+    /// [`Self::PeerInternalFailure`] exactly as before.
+    #[error("peer {peer} refused manifest {purpose:?}: {refusal:?}")]
+    ManifestRefusedAtPeer {
+        peer: String,
+        purpose: crate::cohort::ManifestPurpose,
+        refusal: crate::cohort::ManifestRefusal,
+    },
+
+    /// The LOCAL admission arbiter closed this activity before any effect: the
+    /// frame was neither stamped nor sent (outbound) / nothing was applied.
+    #[error("local cohort admission refused ({direction:?}): {refusal:?}")]
+    CohortAdmissionRefused {
+        direction: crate::cohort::AdmissionDirection,
+        refusal: crate::cohort::ManifestRefusal,
+    },
+
     /// Outbound `route_outbound` timed out awaiting receiver ACK — partition
     /// behavior per architecture §7.2 "A2A in-flight frames during partition
     /// are NACKed after a configurable timeout (default 30s); the kernel does
@@ -209,6 +229,13 @@ pub enum A2AError {
     /// JSON-RPC framing or transport-level failure.
     #[error("a2a transport failure: {0}")]
     TransportFailed(String),
+
+    /// A response whose JSON-RPC `id` is not the outbound request's id was
+    /// offered to the request-aware interpreter. It is neither an ACK nor a
+    /// typed refusal of THIS request: no delivery and no typed fact is
+    /// attributed to it.
+    #[error("uncorrelated response: request id {expected}, response id {observed}")]
+    UncorrelatedResponse { expected: u64, observed: u64 },
 
     /// mTLS handshake failed.
     #[error("a2a handshake failed: {class:?}: {message}")]

@@ -137,8 +137,8 @@
 //! ⚠ Implementations of [`RotationGraceTimer`] MUST NOT call back into
 //! `CohortManifestState`: the manifest lock is held across [`PeerCertRotation::reload`].
 
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use maos_a2a_core::{
@@ -208,6 +208,40 @@ pub trait RotationGraceTimer: Send + Sync {
     /// caller's thread. The implementation MUST NOT run it inline: the caller
     /// holds `CohortManifestState.cached`.
     fn schedule(&self, grace: Duration, on_expiry: Box<dyn FnOnce() + Send>);
+}
+
+/// Why a [`PromotionAuthority`] refused a promotion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromotionDenied {
+    /// Admission is withdrawn (not Ready). Retry after repair, same deadline.
+    Withdrawn,
+    /// The admitted manifest no longer authorizes this peer/successor.
+    Stale,
+}
+
+/// RAII proof that a promotion is inside an admission effect section.
+#[must_use = "dropping the ticket ends the effect section"]
+pub struct PromotionTicket {
+    _guard: Box<dyn std::any::Any + Send>,
+}
+
+impl PromotionTicket {
+    pub fn new(guard: impl std::any::Any + Send) -> Self {
+        Self {
+            _guard: Box::new(guard),
+        }
+    }
+}
+
+/// The admission authority consulted at the ACTUAL pin promotion. It must be
+/// non-blocking and must never call back into this module.
+pub trait PromotionAuthority: Send + Sync {
+    fn authorize_promotion(
+        &self,
+        peer: &str,
+        next: &PeerCertFingerprint,
+        manifest_version: u64,
+    ) -> Result<PromotionTicket, PromotionDenied>;
 }
 
 /// [`RotationWindow::state`] — a live one-generation overlap.
@@ -318,6 +352,32 @@ enum AppliedChange {
         prior_window: RotationWindow,
         prior_next: PeerCertFingerprint,
     },
+    WindowRebound {
+        peer: PeerId,
+        next: String,
+        previous_version: u64,
+    },
+}
+
+/// Per-call projection mode: the `G` this reload arms, and whether it appends
+/// the window-opened row itself (legacy) or leaves it to the apply plan.
+#[derive(Clone, Copy)]
+struct Mode {
+    grace: Duration,
+    window_event: bool,
+}
+
+struct WindowMeta {
+    grace: Duration,
+    store_instance: Option<u64>,
+}
+
+/// A window the prospective projection will open (R3 apply plan input).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlannedWindow {
+    pub peer: String,
+    pub retiring: String,
+    pub next: String,
 }
 
 /// The two-plane reload and its grace closer.
@@ -343,6 +403,13 @@ pub struct PeerCertRotation {
     ledger: Arc<Mutex<BTreeMap<String, RotationWindow>>>,
     /// Monotonic source of [`RotationWindow::instance`] ids.
     instances: Arc<std::sync::atomic::AtomicU64>,
+    /// Set-once R3 promotion authority. Unset only in legacy (non-durable)
+    /// fixtures; the daemon installs it at production initialization.
+    authority: Arc<OnceLock<Arc<dyn PromotionAuthority>>>,
+    /// Per-window-instance grace and pin-store window instance.
+    meta: Arc<Mutex<BTreeMap<u64, WindowMeta>>>,
+    /// Window instances whose closer was refused while admission was withdrawn.
+    deferred: Arc<Mutex<BTreeSet<u64>>>,
 }
 
 impl PeerCertRotation {
@@ -362,6 +429,155 @@ impl PeerCertRotation {
             transition_lock: Arc::new(Mutex::new(())),
             ledger: Arc::new(Mutex::new(BTreeMap::new())),
             instances: Arc::new(std::sync::atomic::AtomicU64::new(1)),
+            authority: Arc::new(OnceLock::new()),
+            meta: Arc::new(Mutex::new(BTreeMap::new())),
+            deferred: Arc::new(Mutex::new(BTreeSet::new())),
+        }
+    }
+
+    /// The live pin store this rotation moves (the one durable floor owner).
+    pub fn pins(&self) -> &Arc<InMemoryTofuPinStore> {
+        &self.pins
+    }
+
+    /// Set-once: from now on a closer promotes only under this authority.
+    pub fn set_promotion_authority(
+        &self,
+        authority: Arc<dyn PromotionAuthority>,
+    ) -> Result<(), CohortError> {
+        self.authority.set(authority).map_err(|_| {
+            CohortError::EAuditAppendFailed(
+                "promotion authority is already installed for this rotation control".into(),
+            )
+        })
+    }
+
+    /// The configured plane-A route for a host, if one is declared.
+    pub fn peer_route(&self, host: &HostId) -> Option<A2APeerConfig> {
+        self.core.lookup_peer(host).ok()
+    }
+
+    /// The window transitions the prospective projection will perform, derived
+    /// without mutating anything so the apply plan can fix them before floor I/O.
+    ///
+    /// Only transitions the projection can actually apply are planned: a peer
+    /// whose successor collides with another holder (or with a peer in this
+    /// same batch), whose pin is invalidated or absent, or that the live plane A
+    /// never declared is excluded — [`Self::project`] refuses it, so no
+    /// window-open receipt may be minted for it. A window already open on the
+    /// same successor under THIS `manifest_version` (a partial earlier attempt)
+    /// stays in the set with its real retiring generation, so the prepared set
+    /// is stable across an admission withdrawal and an exact retry. A window
+    /// retained from an older version is not a transition: it rebinds.
+    pub fn preview(&self, peers: &[A2APeerConfig], manifest_version: u64) -> Vec<PlannedWindow> {
+        let _transition = match self.transition_lock.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let mut planned = Vec::new();
+        let mut claimed: Vec<(String, String)> = Vec::new();
+        for peer_config in peers {
+            let peer = &peer_config.peer_id;
+            let declared = &peer_config.cert_fingerprint;
+            if self.pins.rotation_next(peer).as_ref() == Some(declared) {
+                let retained = self.ledger_write(|ledger| {
+                    ledger
+                        .get(peer.as_str())
+                        .filter(|row| {
+                            row.next == declared.wire() && row.manifest_version == manifest_version
+                        })
+                        .cloned()
+                });
+                if let Some(row) = retained {
+                    planned.push(PlannedWindow {
+                        peer: row.peer,
+                        retiring: row.retiring,
+                        next: row.next,
+                    });
+                }
+                continue;
+            }
+            let Some(pin) = self.pins.get_pin_sync(peer) else {
+                continue;
+            };
+            if pin.invalidated.is_some() || &pin.fingerprint == declared {
+                continue;
+            }
+            if self
+                .core
+                .lookup_peer(&HostId(peer.as_str().to_string()))
+                .is_err()
+            {
+                continue;
+            }
+            if self.collides(peer, declared, &claimed) {
+                continue;
+            }
+            claimed.push((peer.as_str().to_string(), declared.wire()));
+            planned.push(PlannedWindow {
+                peer: peer.as_str().to_string(),
+                retiring: pin.fingerprint.wire(),
+                next: declared.wire(),
+            });
+        }
+        planned
+    }
+
+    /// Re-evaluate windows whose closer was refused while admission was
+    /// withdrawn. Each keeps its ORIGINAL deadline (`opened_at + G`); one that is
+    /// already due fires now under the same authorization, one that is not is
+    /// re-armed for the remainder. Call with no state lock held and the phase
+    /// already re-opened.
+    ///
+    /// The deferred registrations are drained under the same transition lock a
+    /// closer holds from authorization through registration, so a closer that
+    /// was denied just before Ready cannot register after the drain and be
+    /// lost. The lock is released before any closer fires or timer is armed.
+    pub fn resume_deferred(&self, now_secs: u64) {
+        let due: Vec<(RotationWindow, Duration)> = {
+            let _transition = match self.transition_lock.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            let ids = {
+                let mut deferred = match self.deferred.lock() {
+                    Ok(deferred) => deferred,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                std::mem::take(&mut *deferred)
+            };
+            if ids.is_empty() {
+                return;
+            }
+            let windows: Vec<RotationWindow> = self.ledger_write(|ledger| {
+                ledger
+                    .values()
+                    .filter(|window| ids.contains(&window.instance))
+                    .cloned()
+                    .collect()
+            });
+            windows
+                .into_iter()
+                .map(|window| {
+                    let grace = self
+                        .meta_write(|meta| meta.get(&window.instance).map(|m| m.grace))
+                        .unwrap_or(self.grace);
+                    (window, grace)
+                })
+                .collect()
+        };
+        for (window, grace) in due {
+            let deadline = window.opened_at_secs.saturating_add(grace.as_secs());
+            let remaining = deadline.saturating_sub(now_secs);
+            let closer = self.closer();
+            if remaining == 0 {
+                closer.fire(&window);
+            } else {
+                self.timer.schedule(
+                    Duration::from_secs(remaining),
+                    Box::new(move || closer.fire(&window)),
+                );
+            }
         }
     }
 
@@ -511,6 +727,66 @@ impl PeerCertRotation {
         commit_event: Option<&CohortAuditEvent>,
         local_leaf_event: Option<&CohortAuditEvent>,
     ) -> Result<RotationOutcome, CohortError> {
+        self.reload_inner(
+            peers,
+            manifest_version,
+            now_secs,
+            Mode {
+                grace: self.grace,
+                window_event: true,
+            },
+            None,
+            commit_event,
+            local_leaf_event,
+        )
+    }
+
+    /// Story 23.7 R3 §3 — the durable-mode projection: planes and windows move,
+    /// but the REQUIRED apply events (accepted, one per opened window, local
+    /// declaration) are NOT appended here. They were fixed in the prepared
+    /// apply plan (`prepared`, from [`Self::preview`]) before the floor write and
+    /// are completed idempotently by the caller, so an exact retry can never
+    /// write a second window row.
+    ///
+    /// The actual projection MUST equal `prepared`: a window opened outside it,
+    /// or a prepared window neither opened now nor retained from an earlier
+    /// attempt of this same manifest version, rolls back everything this call
+    /// moved and returns `Err(EApplyPlanBound)` — never a success. Windows
+    /// already open from a partial earlier attempt are consumed (no second
+    /// window, closer or reset). `grace` is the candidate-derived `G`.
+    pub fn project(
+        &self,
+        peers: &[A2APeerConfig],
+        manifest_version: u64,
+        now_secs: u64,
+        grace: Duration,
+        prepared: &[PlannedWindow],
+    ) -> Result<RotationOutcome, CohortError> {
+        self.reload_inner(
+            peers,
+            manifest_version,
+            now_secs,
+            Mode {
+                grace,
+                window_event: false,
+            },
+            Some(prepared),
+            None,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn reload_inner(
+        &self,
+        peers: &[A2APeerConfig],
+        manifest_version: u64,
+        now_secs: u64,
+        mode: Mode,
+        prepared: Option<&[PlannedWindow]>,
+        commit_event: Option<&CohortAuditEvent>,
+        local_leaf_event: Option<&CohortAuditEvent>,
+    ) -> Result<RotationOutcome, CohortError> {
         let _transition = match self.transition_lock.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
@@ -544,6 +820,7 @@ impl PeerCertRotation {
                 Ok(()) => {
                     if !superseded {
                         outcome.unchanged.push(peer.as_str().to_string());
+                        self.rebind_retained(peer, declared, manifest_version, &mut applied);
                     }
                     Ok(())
                 }
@@ -555,6 +832,7 @@ impl PeerCertRotation {
                     now_secs,
                     &mut outcome,
                     &mut applied,
+                    mode,
                 ),
                 // Hazard (e): no pin exists yet. There is no generation to
                 // overlap, so plane A alone becomes authoritative and first
@@ -566,6 +844,7 @@ impl PeerCertRotation {
                     now_secs,
                     &mut outcome,
                     &mut applied,
+                    mode,
                 ),
                 // An invalidated pin is already refusing every frame and cannot
                 // hold a window (`open_rotation_window` refuses it by name). A
@@ -574,6 +853,12 @@ impl PeerCertRotation {
                 Err(other) => self.refuse(&mut outcome, peer, &other.to_string(), manifest_version),
             };
             if let Err(error) = result {
+                self.rollback(&applied, manifest_version);
+                return Err(error);
+            }
+        }
+        if let Some(prepared) = prepared {
+            if let Err(error) = self.verify_prepared(prepared, &outcome, manifest_version) {
                 self.rollback(&applied, manifest_version);
                 return Err(error);
             }
@@ -692,6 +977,7 @@ impl PeerCertRotation {
         now_secs: u64,
         outcome: &mut RotationOutcome,
         applied: &mut Vec<AppliedChange>,
+        mode: Mode,
     ) -> Result<(), CohortError> {
         let mut window = RotationWindow {
             peer: peer.as_str().to_string(),
@@ -725,21 +1011,36 @@ impl PeerCertRotation {
         self.ledger_write(|ledger| {
             ledger.insert(window.peer.clone(), window.clone());
         });
-        self.schedule_close(&window, manifest_version);
-        if let Err(error) = self
-            .audit
-            .append(&CohortAuditEvent::CertRotationWindowOpened {
-                peer: window.peer.clone(),
-                retiring: window.retiring.clone(),
-                next: window.next.clone(),
-                version: manifest_version,
-            })
-        {
-            self.pins.abort_rotation_window(peer);
-            self.ledger_write(|ledger| {
-                ledger.remove(peer.as_str());
-            });
-            return Err(error);
+        let store_instance = self
+            .pins
+            .pin_view(peer)
+            .and_then(|view| view.window_instance);
+        self.meta_write(|meta| {
+            meta.insert(
+                window.instance,
+                WindowMeta {
+                    grace: mode.grace,
+                    store_instance,
+                },
+            );
+        });
+        self.schedule_close(&window, mode.grace);
+        if mode.window_event {
+            if let Err(error) = self
+                .audit
+                .append(&CohortAuditEvent::CertRotationWindowOpened {
+                    peer: window.peer.clone(),
+                    retiring: window.retiring.clone(),
+                    next: window.next.clone(),
+                    version: manifest_version,
+                })
+            {
+                self.pins.abort_rotation_window(peer);
+                self.ledger_write(|ledger| {
+                    ledger.remove(peer.as_str());
+                });
+                return Err(error);
+            }
         }
         let Some(previous) = self
             .core
@@ -785,6 +1086,7 @@ impl PeerCertRotation {
         now_secs: u64,
         outcome: &mut RotationOutcome,
         applied: &mut Vec<AppliedChange>,
+        mode: Mode,
     ) -> Result<(), CohortError> {
         let Some(previous) = self
             .core
@@ -828,6 +1130,7 @@ impl PeerCertRotation {
                 now_secs,
                 outcome,
                 applied,
+                mode,
             );
         }
         if let Err(error) = self
@@ -849,6 +1152,111 @@ impl PeerCertRotation {
         });
         outcome.declared_only.push(peer.as_str().to_string());
         Ok(())
+    }
+
+    /// A newer manifest that re-declares the successor of a retained window
+    /// rebinds the window to that version. The deadline (`opened_at + G`) and
+    /// the armed closer are untouched, so the rebind never extends `G`.
+    fn rebind_retained(
+        &self,
+        peer: &PeerId,
+        declared: &PeerCertFingerprint,
+        manifest_version: u64,
+        applied: &mut Vec<AppliedChange>,
+    ) {
+        if self.pins.rotation_next(peer).as_ref() != Some(declared) {
+            return;
+        }
+        let next = declared.wire();
+        let previous = self.ledger_write(|ledger| match ledger.get_mut(peer.as_str()) {
+            Some(row) if row.next == next && row.manifest_version < manifest_version => {
+                let previous = row.manifest_version;
+                row.manifest_version = manifest_version;
+                Some(previous)
+            }
+            _ => None,
+        });
+        if let Some(previous_version) = previous {
+            applied.push(AppliedChange::WindowRebound {
+                peer: peer.clone(),
+                next,
+                previous_version,
+            });
+        }
+    }
+
+    /// The actual projection must equal the prepared transition set: every
+    /// window this call opened was prepared, and every prepared window is
+    /// either opened now or is the live retained window of this very manifest
+    /// version (an exact retry), with its closer armed. Anything else is a
+    /// real refusal, never a success.
+    fn verify_prepared(
+        &self,
+        prepared: &[PlannedWindow],
+        outcome: &RotationOutcome,
+        manifest_version: u64,
+    ) -> Result<(), CohortError> {
+        let same = |planned: &PlannedWindow, window: &RotationWindow| {
+            planned.peer == window.peer
+                && planned.retiring == window.retiring
+                && planned.next == window.next
+        };
+        for window in &outcome.opened {
+            if !prepared.iter().any(|planned| same(planned, window)) {
+                return Err(CohortError::EApplyPlanBound(format!(
+                    "the projection opened an unprepared window for {} ({} -> {})",
+                    window.peer, window.retiring, window.next
+                )));
+            }
+        }
+        for planned in prepared {
+            if outcome.opened.iter().any(|window| same(planned, window)) {
+                continue;
+            }
+            let peer = PeerId::new(&planned.peer);
+            let open = self.pins.rotation_next(&peer).map(|next| next.wire());
+            let instance = self.ledger_write(|ledger| {
+                ledger
+                    .get(&planned.peer)
+                    .filter(|row| {
+                        row.state == OPEN
+                            && row.next == planned.next
+                            && row.retiring == planned.retiring
+                            && row.manifest_version == manifest_version
+                    })
+                    .map(|row| row.instance)
+            });
+            let armed = instance
+                .is_some_and(|instance| self.meta_write(|meta| meta.contains_key(&instance)));
+            if open.as_deref() != Some(planned.next.as_str()) || !armed {
+                return Err(CohortError::EApplyPlanBound(format!(
+                    "the prepared window for {} ({} -> {}) was not applied by the projection",
+                    planned.peer, planned.retiring, planned.next
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Would opening `next` for `peer` collide with another holder, as the pin
+    /// store's uniqueness guard would decide it?
+    fn collides(
+        &self,
+        peer: &PeerId,
+        next: &PeerCertFingerprint,
+        claimed: &[(String, String)],
+    ) -> bool {
+        let wire = next.wire();
+        claimed
+            .iter()
+            .any(|(holder, fingerprint)| holder != peer.as_str() && *fingerprint == wire)
+            || self
+                .pins
+                .find_active_pin_by_fingerprint(next)
+                .is_some_and(|holder| holder.as_str() != peer.as_str())
+            || self.pins.records().iter().any(|record| {
+                record.pin.peer.as_str() != peer.as_str() && &record.pin.fingerprint == next
+            })
     }
 
     fn refuse(
@@ -931,11 +1339,23 @@ impl PeerCertRotation {
                              {error}",
                             peer.as_str()
                         );
+                        continue;
                     }
                     self.core.set_peer_cert_fingerprint(
                         &HostId(peer.as_str().to_string()),
                         previous_declaration.clone(),
                     );
+                    // Reopening allocates a new pin-store instance. Keep the
+                    // original timer, but bind it to the restored window.
+                    let instance = self
+                        .pins
+                        .pin_view(peer)
+                        .and_then(|view| view.window_instance);
+                    let mut meta = self.meta.lock().unwrap_or_else(|error| error.into_inner());
+                    if let Some(row) = meta.get_mut(&prior_window.instance) {
+                        row.store_instance = instance;
+                    }
+                    drop(meta);
                     self.ledger_write(|ledger| {
                         ledger.insert(peer.as_str().to_string(), prior_window.clone());
                     });
@@ -954,6 +1374,19 @@ impl PeerCertRotation {
                             peer.as_str()
                         );
                     }
+                }
+                AppliedChange::WindowRebound {
+                    peer,
+                    next,
+                    previous_version,
+                } => {
+                    self.ledger_write(|ledger| {
+                        if let Some(row) = ledger.get_mut(peer.as_str()) {
+                            if row.next == *next {
+                                row.manifest_version = *previous_version;
+                            }
+                        }
+                    });
                 }
             }
         }
@@ -1012,112 +1445,230 @@ impl PeerCertRotation {
     ///    to the serving pin ONLY when no window is open for the peer;
     ///    otherwise a closer whose own window vanished would drag plane A off a
     ///    DIFFERENT, in-flight rotation.
-    fn schedule_close(&self, window: &RotationWindow, manifest_version: u64) {
-        let pins = Arc::clone(&self.pins);
-        let core = Arc::clone(&self.core);
-        let audit = Arc::clone(&self.audit);
-        let ledger = Arc::clone(&self.ledger);
-        let transition_lock = Arc::clone(&self.transition_lock);
+    fn schedule_close(&self, window: &RotationWindow, grace: Duration) {
+        let closer = self.closer();
         let window = window.clone();
-        self.timer.schedule(
-            self.grace,
-            Box::new(move || {
-                let _transition = match transition_lock.lock() {
-                    Ok(guard) => guard,
-                    Err(poisoned) => poisoned.into_inner(),
-                };
-                let peer = PeerId::new(&window.peer);
-                // (1) Still ours? A stale closer touches nothing — not the
-                // store, not the ledger, not the journal.
-                let owns = {
-                    let ledger = match ledger.lock() {
-                        Ok(ledger) => ledger,
-                        Err(poisoned) => poisoned.into_inner(),
-                    };
-                    ledger
-                        .get(&window.peer)
-                        .is_some_and(|row| row.instance == window.instance)
-                };
-                if !owns {
-                    return;
-                }
-                // (2) Did plane A commit? If not, narrowing is the only
-                // coherent ending.
-                let declared_now = core
-                    .lookup_peer(&HostId(window.peer.clone()))
-                    .ok()
-                    .map(|config| config.cert_fingerprint.wire());
-                let plane_a_committed = declared_now.as_deref() == Some(window.next.as_str());
-                let expected = PeerCertFingerprint::parse(&window.next);
-                let event = if plane_a_committed {
-                    match expected
-                        .as_ref()
-                        .and_then(|expected| pins.close_rotation_window_if(&peer, expected))
-                    {
-                        Some(retired) => CohortAuditEvent::CertRotationWindowClosed {
-                            peer: window.peer.clone(),
-                            retired: retired.wire(),
-                            promoted: window.next.clone(),
-                            version: manifest_version,
-                        },
-                        None => {
-                            let realigned = realign_plane_a(&pins, &core, &peer, &window.peer);
-                            CohortAuditEvent::CertRotationRefused {
-                                peer: window.peer.clone(),
-                                reason: format!(
-                                    "grace elapsed with no open window for generation {}; nothing \
-                                     was promoted{realigned}",
-                                    window.next
-                                ),
-                                version: manifest_version,
-                            }
-                        }
+        self.timer
+            .schedule(grace, Box::new(move || closer.fire(&window)));
+    }
+
+    fn closer(&self) -> Closer {
+        Closer {
+            pins: Arc::clone(&self.pins),
+            core: Arc::clone(&self.core),
+            audit: Arc::clone(&self.audit),
+            ledger: Arc::clone(&self.ledger),
+            transition_lock: Arc::clone(&self.transition_lock),
+            authority: Arc::clone(&self.authority),
+            meta: Arc::clone(&self.meta),
+            deferred: Arc::clone(&self.deferred),
+        }
+    }
+
+    fn meta_write<R>(&self, write: impl FnOnce(&mut BTreeMap<u64, WindowMeta>) -> R) -> R {
+        let mut meta = match self.meta.lock() {
+            Ok(meta) => meta,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        write(&mut meta)
+    }
+}
+
+/// Everything a grace closer needs, cloneable so one value serves both the
+/// armed timer and a post-repair resume. Story 23.7 R3 §3: with a
+/// [`PromotionAuthority`] installed the closer promotes only under a live
+/// admission ticket for the exact admitted tuple, peer, successor and window
+/// instance; a withdrawn phase defers (original deadline kept), a no-longer
+/// authorized window is narrowed, never promoted.
+#[derive(Clone)]
+struct Closer {
+    pins: Arc<InMemoryTofuPinStore>,
+    core: Arc<A2ARouterCore>,
+    audit: Arc<dyn CohortAuditSink>,
+    ledger: Arc<Mutex<BTreeMap<String, RotationWindow>>>,
+    transition_lock: Arc<Mutex<()>>,
+    authority: Arc<OnceLock<Arc<dyn PromotionAuthority>>>,
+    meta: Arc<Mutex<BTreeMap<u64, WindowMeta>>>,
+    deferred: Arc<Mutex<BTreeSet<u64>>>,
+}
+
+impl Closer {
+    fn fire(&self, window: &RotationWindow) {
+        let _transition = match self.transition_lock.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let peer = PeerId::new(&window.peer);
+        // (1) Still ours? A stale closer touches nothing. The manifest version
+        // is the LEDGER row's current binding, not the one captured when the
+        // timer was armed: a newer manifest that re-declares the retained
+        // successor rebinds the window without moving its deadline.
+        let owned = {
+            let ledger = match self.ledger.lock() {
+                Ok(ledger) => ledger,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            ledger
+                .get(&window.peer)
+                .filter(|row| row.instance == window.instance)
+                .cloned()
+        };
+        let Some(owned) = owned else {
+            self.forget(window.instance);
+            return;
+        };
+        let manifest_version = owned.manifest_version;
+        // (2) Did plane A commit? If not, narrowing is the only coherent ending.
+        let declared_now = self
+            .core
+            .lookup_peer(&HostId(window.peer.clone()))
+            .ok()
+            .map(|config| config.cert_fingerprint.wire());
+        let plane_a_committed = declared_now.as_deref() == Some(window.next.as_str());
+        let expected = PeerCertFingerprint::parse(&window.next);
+        let store_instance = {
+            let meta = match self.meta.lock() {
+                Ok(meta) => meta,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            meta.get(&window.instance).and_then(|m| m.store_instance)
+        };
+        // The pin store's ACTUAL open window must be this very instance on this
+        // very successor; anything else is not ours to promote or discard.
+        let current = match (store_instance, expected.as_ref()) {
+            (Some(instance), Some(expected)) => self.pins.pin_view(&peer).is_some_and(|view| {
+                view.window_instance == Some(instance) && view.next.as_ref() == Some(expected)
+            }),
+            _ => false,
+        };
+        // (3) R3 §3: authorize at the actual promotion, under admission, only
+        // for a window that is verifiably the live instance of a known
+        // successor.
+        let mut ticket: Option<PromotionTicket> = None;
+        let mut unauthorized = false;
+        if plane_a_committed && current {
+            if let (Some(authority), Some(expected)) = (self.authority.get(), expected.as_ref()) {
+                match authority.authorize_promotion(&window.peer, expected, manifest_version) {
+                    Ok(granted) => ticket = Some(granted),
+                    Err(PromotionDenied::Withdrawn) => {
+                        // Withdrawn phase: nothing is promoted and nothing is
+                        // reset; `resume_deferred` re-evaluates this window
+                        // against its ORIGINAL deadline after repair.
+                        match self.deferred.lock() {
+                            Ok(mut deferred) => deferred.insert(window.instance),
+                            Err(poisoned) => poisoned.into_inner().insert(window.instance),
+                        };
+                        return;
                     }
-                } else {
-                    // The window opened but plane A never declared it — an
-                    // unwind between the two writes, or a refusal. Narrow, do
-                    // not promote.
-                    let discarded = pins.abort_rotation_window(&peer);
+                    Err(PromotionDenied::Stale) => unauthorized = true,
+                }
+            }
+        }
+        let event = if plane_a_committed && !unauthorized {
+            let retired = match (current, expected.as_ref(), store_instance) {
+                (true, Some(expected), Some(instance)) => self
+                    .pins
+                    .close_rotation_window_if_instance(&peer, expected, instance),
+                _ => None,
+            };
+            match retired {
+                Some(retired) => CohortAuditEvent::CertRotationWindowClosed {
+                    peer: window.peer.clone(),
+                    retired: retired.wire(),
+                    promoted: window.next.clone(),
+                    version: manifest_version,
+                },
+                None => {
+                    let realigned = realign_plane_a(&self.pins, &self.core, &peer, &window.peer);
                     CohortAuditEvent::CertRotationRefused {
                         peer: window.peer.clone(),
                         reason: format!(
-                            "grace elapsed with the router declaration still on {} rather than \
-                             {}; the window on {} was DISCARDED, never promoted — promoting a \
-                             generation this node does not declare would refuse every frame in \
-                             both directions",
-                            declared_now.unwrap_or_else(|| "an undeclared peer".to_string()),
-                            window.next,
-                            discarded
-                                .map(|fingerprint| fingerprint.wire())
-                                .unwrap_or_else(|| "nothing".to_string()),
+                            "grace elapsed with no open window for generation {}; nothing \
+                             was promoted{realigned}",
+                            window.next
                         ),
                         version: manifest_version,
                     }
-                };
-                {
-                    let mut ledger = match ledger.lock() {
-                        Ok(ledger) => ledger,
-                        Err(poisoned) => poisoned.into_inner(),
-                    };
-                    // Remove only if it is still ours (re-checked: the
-                    // ownership read above released the lock).
-                    if ledger
-                        .get(&window.peer)
-                        .is_some_and(|row| row.instance == window.instance)
-                    {
-                        ledger.remove(&window.peer);
-                    }
                 }
-                if let Err(error) = audit.append(&event) {
-                    // No caller to return to: fail LOUD instead of losing the
-                    // terminal row silently.
-                    eprintln!(
-                        "cohort cert-rotation: terminal audit row for {} was not written: {error}",
-                        window.peer
-                    );
-                }
-            }),
-        );
+            }
+        } else if unauthorized {
+            let discarded = if current {
+                self.pins.abort_rotation_window(&peer)
+            } else {
+                None
+            };
+            let realigned = realign_plane_a(&self.pins, &self.core, &peer, &window.peer);
+            CohortAuditEvent::CertRotationRefused {
+                peer: window.peer.clone(),
+                reason: format!(
+                    "grace elapsed but the admitted manifest no longer authorizes {}; the \
+                     window on {} was DISCARDED, never promoted{realigned}",
+                    window.next,
+                    discarded
+                        .map(|fingerprint| fingerprint.wire())
+                        .unwrap_or_else(|| "nothing".to_string()),
+                ),
+                version: manifest_version,
+            }
+        } else {
+            // The window opened but plane A never declared it — narrow, do not
+            // promote.
+            let discarded = if current {
+                self.pins.abort_rotation_window(&peer)
+            } else {
+                None
+            };
+            CohortAuditEvent::CertRotationRefused {
+                peer: window.peer.clone(),
+                reason: format!(
+                    "grace elapsed with the router declaration still on {} rather than \
+                     {}; the window on {} was DISCARDED, never promoted — promoting a \
+                     generation this node does not declare would refuse every frame in \
+                     both directions",
+                    declared_now.unwrap_or_else(|| "an undeclared peer".to_string()),
+                    window.next,
+                    discarded
+                        .map(|fingerprint| fingerprint.wire())
+                        .unwrap_or_else(|| "nothing".to_string()),
+                ),
+                version: manifest_version,
+            }
+        };
+        // The promotion effect is complete; release the admission ticket before
+        // any journal I/O.
+        drop(ticket);
+        {
+            let mut ledger = match self.ledger.lock() {
+                Ok(ledger) => ledger,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            if ledger
+                .get(&window.peer)
+                .is_some_and(|row| row.instance == window.instance)
+            {
+                ledger.remove(&window.peer);
+            }
+        }
+        self.forget(window.instance);
+        if let Err(error) = self.audit.append(&event) {
+            // No caller to return to: fail LOUD instead of losing the terminal
+            // row silently.
+            eprintln!(
+                "cohort cert-rotation: terminal audit row for {} was not written: {error}",
+                window.peer
+            );
+        }
+    }
+
+    fn forget(&self, instance: u64) {
+        match self.meta.lock() {
+            Ok(mut meta) => meta.remove(&instance),
+            Err(poisoned) => poisoned.into_inner().remove(&instance),
+        };
+        match self.deferred.lock() {
+            Ok(mut deferred) => deferred.remove(&instance),
+            Err(poisoned) => poisoned.into_inner().remove(&instance),
+        };
     }
 }
 

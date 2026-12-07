@@ -98,8 +98,12 @@ async fn promoted_then_stopped(tag: &str) -> Rotation {
     );
     assert_eq!(host_b(&before)["boot_nonce"], HOST_B_NONCE.to_string());
 
-    let deadline =
-        rotation.acked_at + maos_cohort::cold_deployment_t_grace() + Duration::from_secs(45);
+    // The window opened by the reissue closes at the candidate-derived
+    // `G = T_grace + confirmation_interval` (Story 23.7), with the interval being
+    // `(t_stale_secs + 1) / 2` of the signed manifest the daemon applied.
+    let g = maos_cohort::cold_deployment_t_grace()
+        + Duration::from_secs((rotation_daemon::MANIFEST_T_STALE_SECS + 1) / 2);
+    let deadline = rotation.acked_at + g + Duration::from_secs(45);
     loop {
         let rows = pins(rotation.operator_port);
         let row = host_b(&rows);
@@ -244,6 +248,10 @@ async fn t_21_3_a_consented_repin_survives_a_restart_only_through_the_file() {
         }],
         handshake_timeout: Duration::from_secs(5),
         ca_roots: None,
+        peer_san: Default::default(),
+        peer_trust_domain: None,
+        max_pending_handshakes: 64,
+        max_pending_handshakes_per_source: 8,
     };
 
     // Run 1: the peer restarts (nonce 8), the operator approves.

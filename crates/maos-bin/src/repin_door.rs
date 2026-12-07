@@ -42,6 +42,18 @@ pub const REPIN_REQUESTED_INTENT: &str = "a2a:repin-requested";
 /// stderr), never the pending request, which `GET /v1/a2a/repins` still lists.
 const DETECTION_QUEUE: usize = 64;
 
+/// A shared admission ticket held for the duration of one decision. Dropping it
+/// releases the ticket.
+pub type RepinTicket = Box<dyn std::any::Any + Send>;
+
+/// The phase gate a re-pin decision must pass (Story 23.7 R3). Implemented at
+/// the composition root over the cohort state, which allows `Ready` and
+/// `RepairOnly` only.
+pub trait RepinAdmission: Send + Sync {
+    /// A ticket, or the typed reason the phase is closed.
+    fn admit(&self, peer: &PeerId) -> Result<RepinTicket, String>;
+}
+
 /// The set-once re-pin control the operator door holds.
 #[derive(Default)]
 pub struct RepinControl {
@@ -50,6 +62,12 @@ pub struct RepinControl {
     /// consent` must not interleave with another decision, so a later record
     /// can never overwrite a verdict whose audit row is still being written.
     decisions: tokio::sync::Mutex<()>,
+    /// Story 23.7 (R3) — the daemon's admission phase. Set-once like `pins`; an
+    /// installed gate makes every decision hold a shared admission ticket from
+    /// before the verdict is recorded until the consent is consumed, so a closed
+    /// phase (Booting, Applying, uncertain floor) refuses it and an exclusive
+    /// phase change drains it. `None` only in roots that own no cohort state.
+    admission: OnceLock<Arc<dyn RepinAdmission>>,
 }
 
 impl RepinControl {
@@ -62,6 +80,12 @@ impl RepinControl {
     #[must_use]
     pub fn install(&self, pins: Arc<InMemoryTofuPinStore>) -> bool {
         self.pins.set(pins).is_ok()
+    }
+
+    /// Install the phase gate. `false`: one is already installed.
+    #[must_use]
+    pub fn install_admission(&self, admission: Arc<dyn RepinAdmission>) -> bool {
+        self.admission.set(admission).is_ok()
     }
 
     /// Story 21-3 — every pin as its durable record reads, sorted by peer;
@@ -137,6 +161,23 @@ impl RepinControl {
             };
         };
         let _serialized = self.decisions.lock().await;
+        // Phase check BEFORE any verdict is recorded; the ticket is held to the
+        // end of this call (verdict, I4 row and consent), never across the
+        // exclusive phase change itself.
+        let _admission_ticket = match self.admission.get() {
+            Some(admission) => match admission.admit(&PeerId::new(peer)) {
+                Ok(ticket) => Some(ticket),
+                Err(detail) => {
+                    return OperatorOutcome::Conflict {
+                        code: "repin_phase_closed".into(),
+                        detail: format!(
+                            "{detail}; no verdict was recorded and the pin is unchanged"
+                        ),
+                    };
+                }
+            },
+            None => None,
+        };
         let mut approval_id = [0_u8; 16];
         if let Err(error) = getrandom::fill(&mut approval_id) {
             return OperatorOutcome::Failed {

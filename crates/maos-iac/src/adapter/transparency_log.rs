@@ -58,6 +58,12 @@ pub use rotation::{
     SegmentSealRequest, SegmentSealer, KEEP_FLOOR_DAYS, SEGMENTS_DIR_NAME, SEGMENT_EXPIRED_INTENT,
     SEGMENT_RESEALED_INTENT,
 };
+mod rotation_evidence;
+pub use rotation_evidence::{
+    ApplyAuditError, ApplyAuditRecord, ApplyAuditWrite, ApplyCompletion, ApplyOccurrenceKey,
+    ApplyTuple, TelemetryWriteError, MAX_APPLY_EVENTS_PER_TUPLE, MAX_APPLY_RECORD_BYTES,
+    PEER_IDENTITY_REFUSALS_INTENT,
+};
 /// Frame-kind discriminator for the Transparency Log row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i64)]
@@ -716,6 +722,37 @@ CREATE TABLE IF NOT EXISTS transparency_log_sealed_ids (
     frame_id    BLOB    NOT NULL PRIMARY KEY,
     segment_seq INTEGER NOT NULL
 ) WITHOUT ROWID;
+-- 23.7 R3 §2 — apply-completion keys: independent of row retention and segment rotation.
+-- version/schema are 8-byte big-endian blobs so memcmp order is numeric order.
+CREATE TABLE IF NOT EXISTS transparency_log_apply_completion (
+    authority      TEXT    NOT NULL,
+    host           TEXT    NOT NULL,
+    version        BLOB    NOT NULL,
+    canonical_hash BLOB    NOT NULL,
+    schema_version BLOB    NOT NULL,
+    event_kind     TEXT    NOT NULL,
+    occurrence     TEXT    NOT NULL,
+    intent         TEXT    NOT NULL,
+    payload_sha256 BLOB    NOT NULL,
+    payload_len    INTEGER NOT NULL,
+    frame_id       BLOB    NOT NULL,
+    recorded_ns    INTEGER NOT NULL,
+    PRIMARY KEY (authority, host, version, canonical_hash, schema_version, event_kind, occurrence)
+) WITHOUT ROWID;
+CREATE TRIGGER IF NOT EXISTS transparency_log_apply_completion_immutable
+    BEFORE UPDATE ON transparency_log_apply_completion
+    BEGIN SELECT RAISE(ABORT, 'apply completion keys are immutable'); END;
+-- One active admitted tuple per (authority, host) with its key count: O(1) capacity and
+-- prior-set checks, maintained in the same IMMEDIATE transaction as every key insert.
+CREATE TABLE IF NOT EXISTS transparency_log_apply_active (
+    authority      TEXT    NOT NULL,
+    host           TEXT    NOT NULL,
+    version        BLOB    NOT NULL,
+    canonical_hash BLOB    NOT NULL,
+    schema_version BLOB    NOT NULL,
+    key_count      INTEGER NOT NULL,
+    PRIMARY KEY (authority, host)
+) WITHOUT ROWID;
 ";
 
 const LEGAL_HOLDS_TABLE_SQL: &str = "\
@@ -1228,47 +1265,6 @@ impl TransparencyLogAdapter {
             Ok(FrameRowWrite::Duplicate) => Err(AuditAppendError::Duplicate),
             Err(_) => Err(AuditAppendError::WriteFailed),
         }
-    }
-
-    /// Journal out-of-kernel telemetry before exposing a cursor recovery
-    /// transition. A failed write is returned to the reader, not an I2 panic.
-    /// Callers can refuse or retry on a write error; unlike the kernel delivery
-    /// path, a failed write does not panic.
-    pub fn try_append_telemetry_event(
-        &self,
-        intent: &str,
-        payload: &[u8],
-    ) -> Result<(), AuditError> {
-        let redacted = self.redaction.redact(payload);
-        let mut inner = self.inner.lock();
-        let frame_id = Self::next_frame_id(&mut inner.next_frame_id_counter);
-        let changed = inner
-            .conn
-            .prepare_cached(FRAME_ROW_INSERT_SQL)
-            .and_then(|mut statement| {
-                statement.execute(rusqlite::params![
-                    &frame_id[..],
-                    wall_clock_now_ns() as i64,
-                    0_i64,
-                    "",
-                    "",
-                    inner.boot_nonce as i64,
-                    Option::<&[u8]>::None,
-                    FrameKind::TelemetryEvent as i64,
-                    intent,
-                    Option::<&str>::None,
-                    &redacted[..],
-                    FrameOrigin::Kernel as i64,
-                ])
-            })
-            .map_err(AuditError::SqliteWriteFatal)?;
-        if changed != 1 {
-            return Err(AuditError::SqliteWriteFatal(
-                rusqlite::Error::QueryReturnedNoRows,
-            ));
-        }
-        inner.last_frame_id = frame_id;
-        Ok(())
     }
 
     /// Backward-compatible wrapper — delegates to [`Self::insert_frame_event_with_sender`]

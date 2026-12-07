@@ -170,6 +170,16 @@ impl A2AJsonRpcRequest {
         }
     }
 
+    /// `true` iff the sender supplied an explicit nonzero `boot_nonce`.
+    ///
+    /// The wire decoder defaults an absent field to `0` (`#[serde(default)]`),
+    /// so *missing* and *explicit zero* are indistinguishable by design and get
+    /// the same refusal on a cross-host manifest request (revision 3 §2). Only
+    /// a nonzero value can reach the receiver-side pending/consent path.
+    pub fn carries_nonzero_boot_nonce(&self) -> bool {
+        self.boot_nonce != 0
+    }
+
     /// Set the sender's Spirit `boot_nonce`. Cross-Host v0.7+ callers MUST
     /// invoke this with the live nonce so receivers can detect Spirit
     /// restarts (NFR-Rel-6). v0.5-α loopback callers may leave the default

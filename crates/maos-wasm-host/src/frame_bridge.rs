@@ -216,6 +216,9 @@ fn rupture_reason_to_wit(r: domain::RuptureReason) -> Result<wit::RuptureReason,
         // The WIT 2.x enum predates `ConsentNotGranted` (Story 21-7): a guest sees the nearest
         // refusal; the journal and every native reader keep the typed reason.
         ConsentNotGranted => wit::RuptureReason::IntentAllowlistMismatch,
+        // Likewise `CertPostGraceReject` (ADR-063): a guest sees the nearest existing identity
+        // refusal; the journal and native readers keep the typed reason. WIT is unchanged.
+        CertPostGraceReject => wit::RuptureReason::PeerIdentityUnverified,
         _ => {
             return Err(BridgeError::Unrepresentable {
                 ty: "RuptureReason",

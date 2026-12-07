@@ -70,7 +70,12 @@ async fn t_14_2a_a_retired_leaf_presented_after_the_grace_is_journaled() {
     // The RETIRED generation: correctly pinned, and no longer inside validity —
     // exactly what a peer that missed the rotation still holds.
     let retired = expired_leaf(&ca, &clock);
-    let nash_leaf = valid_leaf(&ca, &clock);
+    let nash_leaf = mk_leaf_signed_by(&ca, &clock, -2 * HOUR, HOUR);
+    // Mira booted while its own credential was still valid. Nash checks it
+    // later, at its actual pinned verification time.
+    let mira_clock = Clock {
+        t0: clock.t0 - Duration::from_secs((3 * HOUR / 2) as u64),
+    };
 
     let nash = bind_endpoint(
         &nash_leaf,
@@ -106,7 +111,7 @@ async fn t_14_2a_a_retired_leaf_presented_after_the_grace_is_journaled() {
             &["readonly"],
             &[],
         )],
-        &clock,
+        &mira_clock,
         no_retry(),
     )
     .await;

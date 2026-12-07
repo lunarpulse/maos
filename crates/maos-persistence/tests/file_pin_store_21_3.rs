@@ -25,6 +25,7 @@ fn record(peer: &str, seed: u8) -> PinRecord {
         anchor: (fp(1), 7),
         generation: 2,
         pending_observed: None,
+        promoted: false,
     }
 }
 
@@ -140,8 +141,8 @@ fn unknown_fields_versions_and_malformed_json_are_typed_refusals() {
     ));
 
     assert!(matches!(
-        refusal(&doc(2, vec![row("peer-a")])),
-        PinFileError::Version { found: 2, .. }
+        refusal(&doc(3, vec![row("peer-a")])),
+        PinFileError::Version { found: 3, .. }
     ));
     assert!(matches!(
         refusal(&json!({"pins": []})),
@@ -426,4 +427,322 @@ fn a_failed_retirement_write_is_not_revived_by_a_restart() {
         FilePinStore::open(&path).unwrap_err(),
         PinFileError::Fenced { .. }
     ));
+}
+
+// ---- Story 23-7 (R3 §3): schema 2, durable floor, serialized writer ----
+
+use maos_a2a_core::tofu::{
+    DurableManifest, InMemoryTofuPinStore, ManifestBlock, ManifestFloor, ManifestWriteError,
+};
+use maos_persistence::PinBacking;
+
+fn manifest(version: u64, hash: u8, schema: u64) -> DurableManifest {
+    DurableManifest {
+        floor: ManifestFloor {
+            version,
+            canonical_hash: [hash; 32],
+            schema,
+        },
+        apply_plan: vec![hash, 1, 2, 3],
+    }
+}
+
+fn floor_json(version: u64, hash: u8, schema: u64) -> Value {
+    json!({
+        "version": version,
+        "canonical_hash": hex::encode([hash; 32]),
+        "schema": schema,
+        "apply_plan": hex::encode([hash, 1, 2, 3]),
+    })
+}
+
+fn v2_row(peer: &str, promoted: Value) -> Value {
+    let mut pin = row(peer);
+    pin["promoted"] = promoted;
+    pin
+}
+
+fn v2_doc(floor: Value, pins: Vec<Value>) -> Value {
+    json!({"version": 2, "floor": floor, "pins": pins})
+}
+
+fn reopened(path: &Path) -> FilePinStore {
+    FilePinStore::open(path).unwrap()
+}
+
+fn on_disk_version(path: &Path) -> u64 {
+    let body: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    body["version"].as_u64().unwrap()
+}
+
+// Planted mutation: accepting a `floor` or `promoted` key (even null/false) in a v1 file.
+#[test]
+fn a_version_one_file_refuses_every_version_two_key_even_when_zero_or_false() {
+    for floor in [json!(null), floor_json(0, 0, 0), floor_json(1, 1, 1)] {
+        let mut body = doc(1, vec![row("peer-a")]);
+        body["floor"] = floor;
+        assert!(matches!(refusal(&body), PinFileError::Schema { .. }));
+    }
+    for marker in [json!(false), json!(true), json!(null)] {
+        let mut pin = row("peer-a");
+        pin["promoted"] = marker;
+        assert!(matches!(
+            refusal(&doc(1, vec![pin])),
+            PinFileError::Schema { .. }
+        ));
+    }
+}
+
+// Planted mutation: defaulting a missing floor/marker (treating the store as fresh or unpromoted).
+#[test]
+fn a_version_two_file_requires_its_floor_and_a_boolean_marker_on_every_record() {
+    let good = || v2_row("peer-a", json!(false));
+    let mut no_floor = v2_doc(json!(null), vec![good()]);
+    assert!(matches!(refusal(&no_floor), PinFileError::Schema { .. }));
+    no_floor.as_object_mut().unwrap().remove("floor");
+    assert!(matches!(refusal(&no_floor), PinFileError::Schema { .. }));
+    for marker in [json!(null), json!("true"), json!(0)] {
+        assert!(matches!(
+            refusal(&v2_doc(floor_json(1, 1, 1), vec![v2_row("peer-a", marker)])),
+            PinFileError::Schema { .. }
+        ));
+    }
+    // The marker is required on EVERY record, not just the first.
+    assert!(matches!(
+        refusal(&v2_doc(floor_json(1, 1, 1), vec![good(), row("peer-b")])),
+        PinFileError::Schema { .. }
+    ));
+    let mut extra = floor_json(1, 1, 1);
+    extra["surprise"] = json!(1);
+    assert!(matches!(
+        refusal(&v2_doc(extra, vec![good()])),
+        PinFileError::Schema { .. }
+    ));
+    let mut missing_plan = floor_json(1, 1, 1);
+    missing_plan.as_object_mut().unwrap().remove("apply_plan");
+    assert!(matches!(
+        refusal(&v2_doc(missing_plan, vec![good()])),
+        PinFileError::Schema { .. }
+    ));
+}
+
+#[test]
+fn invalid_floor_tuples_are_typed_refusals() {
+    let field = |floor: Value| match refusal(&v2_doc(floor, vec![v2_row("peer-a", json!(false))])) {
+        PinFileError::Floor { field, .. } => field,
+        other => panic!("expected Floor, got {other:?}"),
+    };
+    assert_eq!(field(floor_json(0, 1, 1)), "version");
+    assert_eq!(field(floor_json(1, 1, 0)), "schema");
+    let mut bad = floor_json(1, 1, 1);
+    bad["canonical_hash"] = json!("AB".repeat(32));
+    assert_eq!(field(bad), "canonical_hash");
+    let mut bad = floor_json(1, 1, 1);
+    bad["canonical_hash"] = json!(hex::encode([1u8; 31]));
+    assert_eq!(field(bad), "canonical_hash");
+    let mut bad = floor_json(1, 1, 1);
+    bad["apply_plan"] = json!("ABCD");
+    assert_eq!(field(bad), "apply_plan");
+    let mut bad = floor_json(1, 1, 1);
+    bad["apply_plan"] = json!("abc");
+    assert_eq!(field(bad), "apply_plan");
+    let mut bad = floor_json(1, 1, 1);
+    bad["apply_plan"] = json!("00".repeat((1 << 20) + 1));
+    assert_eq!(field(bad), "apply_plan");
+    let mut positional = v2_doc(floor_json(1, 1, 1), vec![]);
+    positional["floor"] = json!([1, "00", 1, ""]);
+    assert!(matches!(refusal(&positional), PinFileError::Schema { .. }));
+}
+
+#[test]
+fn a_valid_version_two_file_loads_its_floor_plan_and_markers() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = path_in(&dir);
+    let body = v2_doc(
+        floor_json(7, 4, 3),
+        vec![
+            v2_row("peer-a", json!(true)),
+            v2_row("peer-b", json!(false)),
+        ],
+    );
+    fs::write(&path, serde_json::to_vec(&body).unwrap()).unwrap();
+    let store = FilePinStore::open(&path).unwrap();
+    assert_eq!(store.backing(), PinBacking::V2);
+    assert_eq!(store.load_manifest(), Some(manifest(7, 4, 3)));
+    let promoted: Vec<bool> = store.load().iter().map(|record| record.promoted).collect();
+    assert_eq!(promoted, vec![true, false]);
+    drop(store);
+    // A fence refuses even a valid floor image; it is never cleared to gain availability.
+    fs::write(
+        dir.path().join(format!("{PIN_FILE_NAME}.lock")),
+        b"fenced\n",
+    )
+    .unwrap();
+    assert!(matches!(
+        FilePinStore::open(&path).unwrap_err(),
+        PinFileError::Fenced { .. }
+    ));
+}
+
+// Planted mutation: `open` or an ordinary write upgrading a v1 file.
+#[test]
+fn open_and_ordinary_writes_never_produce_version_two() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = path_in(&dir);
+    let body = serde_json::to_vec(&doc(1, vec![row("peer-a")])).unwrap();
+    fs::write(&path, &body).unwrap();
+    let store = FilePinStore::open(&path).unwrap();
+    assert_eq!(store.backing(), PinBacking::V1);
+    assert_eq!(store.load_manifest(), None);
+    drop(store);
+    assert_eq!(fs::read(&path).unwrap(), body, "open never rewrites");
+
+    let store = reopened(&path);
+    let mut promoted = record("peer-a", 1);
+    promoted.promoted = true;
+    store.store(&[promoted]).unwrap();
+    assert_eq!(on_disk_version(&path), 1);
+    drop(store);
+    // Schema 1 cannot carry the marker: it is not durable before a floor exists.
+    let store = reopened(&path);
+    assert!(!store.load()[0].promoted);
+    assert_eq!(
+        FilePinStore::open(dir.path().join("fresh").join(PIN_FILE_NAME).as_path())
+            .unwrap()
+            .backing(),
+        PinBacking::Absent
+    );
+    drop(store);
+}
+
+#[test]
+fn a_manifest_commit_is_one_image_of_pins_floor_and_plan_and_is_one_way() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = path_in(&dir);
+    let port = std::sync::Arc::new(FilePinStore::open(&path).unwrap());
+    let store = InMemoryTofuPinStore::new().with_persistence(port.clone());
+    store.restore(record("peer-a", 1)).unwrap();
+    store.flush().unwrap();
+    assert_eq!(on_disk_version(&path), 1, "no v2 before commit_manifest");
+    assert_eq!(store.durable_manifest(), None);
+
+    let first = manifest(2, 1, 2);
+    store.commit_manifest(&first).unwrap();
+    assert_eq!(store.durable_manifest(), Some(first.clone()));
+    assert_eq!(
+        on_disk_version(&path),
+        2,
+        "the old reader refuses this image"
+    );
+
+    // A promotion is committed (and durable) only once its image is complete.
+    let peer = PeerId::new("peer-a");
+    store.open_rotation_window(&peer, &fp(9)).unwrap();
+    assert!(!store.pin_view(&peer).unwrap().promoted);
+    assert_eq!(store.close_rotation_window(&peer), Some(fp(1)));
+    let view = store.pin_view(&peer).unwrap();
+    assert!(view.promoted && view.generation == 3 && view.pin.fingerprint == fp(9));
+    drop(store);
+    drop(port);
+
+    let port = std::sync::Arc::new(reopened(&path));
+    assert_eq!(port.backing(), PinBacking::V2);
+    assert_eq!(port.load_manifest(), Some(first.clone()));
+    let loaded = port.load();
+    assert!(loaded[0].promoted && loaded[0].pin.fingerprint == fp(9));
+    assert_eq!(loaded[0].anchor, (fp(1), 7), "the anchor stays the seed");
+
+    // The floor is monotone through the store, and the failure is typed.
+    let store = InMemoryTofuPinStore::new().with_persistence(port.clone());
+    assert_eq!(store.durable_manifest(), Some(first.clone()));
+    let conflict = Err(ManifestWriteError::Blocked(ManifestBlock::FloorConflict));
+    assert_eq!(
+        store.commit_manifest(&manifest(1, 9, 2)),
+        conflict,
+        "version below"
+    );
+    assert_eq!(
+        store.commit_manifest(&manifest(5, 9, 1)),
+        conflict,
+        "schema downgrade"
+    );
+    assert_eq!(
+        store.commit_manifest(&manifest(2, 9, 2)),
+        conflict,
+        "equal-version fork"
+    );
+    assert_eq!(store.durable_manifest(), Some(first));
+    let advanced = manifest(3, 3, 2);
+    store.commit_manifest(&advanced).unwrap();
+    drop(store);
+    drop(port);
+    assert_eq!(reopened(&path).load_manifest(), Some(advanced));
+}
+
+// Planted mutation: skipping the pre-fence before a narrowing, or clearing it before the
+// covering image is complete.
+#[test]
+fn a_narrowing_fences_before_it_applies_and_a_covering_write_clears_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = path_in(&dir);
+    let port = FilePinStore::open(&path).unwrap();
+    // A crash right after the pre-fence (before any rename) reopens fenced.
+    assert_eq!(port.fence_before_narrowing().unwrap(), 1);
+    drop(port);
+    assert!(matches!(
+        FilePinStore::open(&path).unwrap_err(),
+        PinFileError::Fenced { .. }
+    ));
+    fs::write(dir.path().join(format!("{PIN_FILE_NAME}.lock")), b"").unwrap();
+
+    let port = std::sync::Arc::new(reopened(&path));
+    let store = InMemoryTofuPinStore::new().with_persistence(port.clone());
+    store.restore(record("peer-a", 1)).unwrap();
+    store.flush().unwrap();
+    store
+        .open_rotation_window(&PeerId::new("peer-a"), &fp(2))
+        .unwrap();
+    store.close_rotation_window(&PeerId::new("peer-a")).unwrap();
+    assert!(!store.is_degraded());
+    drop(store);
+    drop(port);
+    reopened(&path); // the successful covering image lifted the fence
+}
+
+// Planted mutation: comparing coverage with the lifetime sequence rather than the
+// outstanding debt keeps a settled narrowing owed forever, or clears a later one early.
+#[test]
+fn the_lifetime_sequence_is_separate_from_outstanding_coverage() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = path_in(&dir);
+    let port = FilePinStore::open(&path).unwrap();
+    assert_eq!(port.fence_before_narrowing().unwrap(), 1);
+    port.store_covering(&[record("peer-a", 1)], 1).unwrap();
+    assert_eq!(
+        fs::metadata(dir.path().join(format!("{PIN_FILE_NAME}.lock")))
+            .unwrap()
+            .len(),
+        0
+    );
+    // The sequence keeps counting; only the new narrowing is owed.
+    assert_eq!(port.fence_before_narrowing().unwrap(), 2);
+    assert!(port.store_covering(&[record("peer-a", 1)], 1).is_err());
+    assert!(
+        fs::metadata(dir.path().join(format!("{PIN_FILE_NAME}.lock")))
+            .unwrap()
+            .len()
+            > 0
+    );
+    port.store_covering(&[record("peer-a", 1)], 2).unwrap();
+    drop(port);
+    reopened(&path);
+}
+
+#[test]
+fn a_floor_commit_without_a_port_or_on_a_non_manifest_port_is_blocked() {
+    let store = InMemoryTofuPinStore::new();
+    assert_eq!(
+        store.commit_manifest(&manifest(1, 1, 1)),
+        Err(ManifestWriteError::Blocked(ManifestBlock::NoDurablePort))
+    );
 }

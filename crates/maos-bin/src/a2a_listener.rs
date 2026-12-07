@@ -822,6 +822,7 @@ impl A2aBackend for Backend {
                         tokio::task::spawn_blocking(move || {
                             log.try_append_telemetry_event(
                                 "a2a.send.blocking_bound",
+                                None,
                                 payload.to_string().as_bytes(),
                             )
                         })

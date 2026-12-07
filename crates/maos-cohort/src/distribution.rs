@@ -3,6 +3,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
+use maos_a2a_core::cohort::ManifestPurpose;
 use maos_a2a_core::router::A2APeerRouter;
 use maos_domain::frame::{
     ConsentEnvelope, FrameAddress, FramePayload, IacFrame, TelemetryEventPayload,
@@ -15,8 +16,20 @@ use maos_spirit_abi::identity::{FrameKind, HostId};
 
 use crate::control::{CohortManifestControl, CONTROL_EVENT_TYPE};
 use crate::error::CohortError;
+use crate::rotation_courier::{CourierJob, CourierKind};
 use crate::state::CohortManifestState;
 use crate::RESERVED_INTENT_REISSUE;
+
+/// A courier job's control frame plus the routing facts the slot-bound
+/// courier route needs.
+#[derive(Debug)]
+pub struct CourierFrame {
+    pub frame: IacFrame,
+    /// The peer to route to (the peer the job's `CourierSlot` is held for).
+    pub peer: HostId,
+    /// Typed wire purpose; never inferred from the frame by the transport.
+    pub purpose: ManifestPurpose,
+}
 
 /// Composition-owned courier for the signed manifest control plane. It owns no
 /// trust decision: state verifies pushes and the shared router authenticates the
@@ -40,6 +53,32 @@ impl CohortDistributor {
             from,
             next_frame_id: AtomicU64::new(1),
         }
+    }
+
+    /// Build the fresh control frame for one authorized [`CourierJob`]
+    /// (signed Push for `ReversePush`, Pull for the two pull kinds). The
+    /// distributor deliberately does not send it: the composition acquires the
+    /// transport `CourierSlot` for `job.peer()` and sends
+    /// [`CourierFrame::frame`] over that slot-bound courier route with
+    /// [`CourierFrame::purpose`], so a courier job can never fall back to the
+    /// ordinary `route_outbound` path. The slot's lifetime is the job's.
+    pub fn frame_for_job(&self, job: &CourierJob) -> Result<CourierFrame, CohortError> {
+        let control = match job.kind() {
+            CourierKind::ReversePush => CohortManifestControl::Push {
+                manifest_toml: self.state.signed_toml()?,
+            },
+            CourierKind::ScheduledPull | CourierKind::AheadDiscovery => {
+                CohortManifestControl::Pull {
+                    known_version: self.state.version()?,
+                    known_hash: hex::encode(self.state.canonical_hash()?),
+                }
+            }
+        };
+        Ok(CourierFrame {
+            frame: self.frame_for(job.peer(), control)?,
+            peer: job.peer().clone(),
+            purpose: job.purpose(),
+        })
     }
 
     /// Send the exact signed artifact previously verified by this member.

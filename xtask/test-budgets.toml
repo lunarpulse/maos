@@ -93,6 +93,12 @@ seconds = 75
 reason = "20-13 real cohort mTLS boot, live CRL and governed token/seal witness; serialized, with bounded 45+10+10 second waits. Pending hosted timing."
 owner = "20-13-pluggable-crypto-provider-selection"
 
+[[exception]]
+binary = "maos-bin::self_leaf_rotation_23_7"
+seconds = 700
+reason = "23-7 hermetic W1-W4, own-leaf and sending-daemon witnesses on real daemons: each waits on the existing 15 s confirmation cadence; local serial run 429 s (W1 alone 136-142 s) plus the sender witness; budget = observed + about 60 %. LOCAL measurement only: pending hosted confirmation. The binary is meant for the dedicated `rotation-daemon` nextest profile (no per-test kill); the default profile's 120 s per-test kill is not raised by this row."
+owner = "23-7-peer-identity-rotation"
+
 # --- Expensive tests (ignored in the default run) ---------------------------
 
 [[expensive]]

@@ -65,6 +65,31 @@ fn default_handshake_timeout() -> Duration {
     Duration::from_secs(30)
 }
 
+/// Story 23-7 / D-R22 — default inbound handshake permits, globally and per source.
+pub const DEFAULT_MAX_PENDING_HANDSHAKES: usize = 64;
+pub const DEFAULT_MAX_PENDING_HANDSHAKES_PER_SOURCE: usize = 8;
+/// The configurable ceiling: limits may only be lowered from the defaults.
+pub const MAX_PENDING_HANDSHAKES_CEILING: usize = 64;
+
+fn default_max_pending_handshakes() -> usize {
+    DEFAULT_MAX_PENDING_HANDSHAKES
+}
+
+fn default_max_pending_handshakes_per_source() -> usize {
+    DEFAULT_MAX_PENDING_HANDSHAKES_PER_SOURCE
+}
+
+/// Whether a peer certificate must also carry the SPIFFE identity of its host.
+/// `Off` is the flat default; `Required` applies to the whole listener/dialer —
+/// there is no per-pin SAN or per-pin roots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PeerSanMode {
+    #[default]
+    Off,
+    Required,
+}
+
 /// Operator config for one live cross-Host TCP endpoint.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -86,9 +111,65 @@ pub struct TcpA2AConfig {
     /// (leaf validity/structure THEN pin, the FR23a self-signed posture).
     #[serde(default)]
     pub ca_roots: Option<PathBuf>,
+    /// `[tcp] peer_san = "off" | "required"` (default `off`).
+    #[serde(default)]
+    pub peer_san: PeerSanMode,
+    /// SPIFFE trust domain for SAN checks; required by `peer_san = "required"`
+    /// and refused otherwise (see [`TcpA2AConfig::validate_peer_san`]).
+    #[serde(default)]
+    pub peer_trust_domain: Option<String>,
+    /// Global cap on concurrently pending inbound handshakes (default 64, `1..=64`).
+    #[serde(default = "default_max_pending_handshakes")]
+    pub max_pending_handshakes: usize,
+    /// Per-source cap on pending inbound handshakes (default 8, `1..=max_pending_handshakes`).
+    #[serde(default = "default_max_pending_handshakes_per_source")]
+    pub max_pending_handshakes_per_source: usize,
 }
 
 impl TcpA2AConfig {
+    /// Story 23-7 / D-R22 — `1 ≤ per-source ≤ global ≤ 64`: only lowering is allowed.
+    pub fn validate_handshake_limits(&self) -> Result<(), TcpTransportError> {
+        let (global, per_source) = (
+            self.max_pending_handshakes,
+            self.max_pending_handshakes_per_source,
+        );
+        let per_source_cap = global.min(DEFAULT_MAX_PENDING_HANDSHAKES_PER_SOURCE);
+        if !(1..=MAX_PENDING_HANDSHAKES_CEILING).contains(&global)
+            || !(1..=per_source_cap).contains(&per_source)
+        {
+            return Err(TcpTransportError::Config(format!(
+                "handshake limits must satisfy 1 <= max_pending_handshakes_per_source ({per_source}) \
+                 <= min(max_pending_handshakes ({global}), {DEFAULT_MAX_PENDING_HANDSHAKES_PER_SOURCE}) \
+                 and max_pending_handshakes <= {MAX_PENDING_HANDSHAKES_CEILING}"
+            )));
+        }
+        Ok(())
+    }
+
+    /// `peer_san = "required"` needs a well-formed `peer_trust_domain`; `off` must not set one.
+    pub fn validate_peer_san(&self) -> Result<(), TcpTransportError> {
+        let well_formed = |domain: &str| {
+            !domain.is_empty()
+                && domain.len() <= 255
+                && domain.bytes().all(|byte| {
+                    byte.is_ascii_lowercase()
+                        || byte.is_ascii_digit()
+                        || matches!(byte, b'.' | b'-' | b'_')
+                })
+        };
+        match (self.peer_san, self.peer_trust_domain.as_deref()) {
+            (PeerSanMode::Off, None) => Ok(()),
+            (PeerSanMode::Off, Some(_)) => Err(TcpTransportError::Config(
+                "peer_trust_domain requires peer_san = \"required\"".into(),
+            )),
+            (PeerSanMode::Required, Some(domain)) if well_formed(domain) => Ok(()),
+            (PeerSanMode::Required, _) => Err(TcpTransportError::Config(
+                "peer_san = \"required\" needs a peer_trust_domain of lowercase letters, digits, '.', '-' or '_'"
+                    .into(),
+            )),
+        }
+    }
+
     /// Build the [`TrustPosture`] this config selects (AC-A5 LOCKED Option A).
     /// `Some(bundle)` loads the roots and produces `ChainToRoots`; `None`
     /// produces `LeafSelfAnchor` (validity/structure-only — NOT fail-open).
@@ -161,6 +242,7 @@ impl TcpA2AConfig {
                 anchor: anchor.clone(),
                 generation,
                 pending_observed: None,
+                promoted: false,
             };
             let found = records
                 .iter()

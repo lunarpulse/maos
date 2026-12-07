@@ -44,6 +44,11 @@ pub mod transport;
 pub use chaos::churn::{AdversarialAttempt, AdversarialDetection, ChurnDrillReport};
 pub use chaos::rotation::{compute_t_grace, AgentRotationTimestamps, RotationDrillReport};
 pub use cohort::{
+    AdmissionActivity, AdmissionAuthority, AdmissionDirection, AdmissionPermit, AdmissionPhase,
+    AdmissionRequest, CohortAdmissionArbiter, ManifestPurpose, ManifestRefusal,
+    ManifestRefusalClass, ManifestSignatureGate, PermitMint, PublicationPermit,
+};
+pub use cohort::{
     CohortConsentDenial, CohortConsentSeam, CohortConsentVerdict, CohortManifestGate,
     CohortReissueDisposition, CohortReissueRejection, ConsentRuptureSink, CrossTeamCrossingPort,
     CrossingOutcome, CrossingRefusal, DigestFrameClass, DigestReadPort, DigestReplyObservation,

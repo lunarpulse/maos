@@ -497,7 +497,8 @@ pub(crate) fn install(
             .collect();
         let payload = serde_json::to_vec(&fields)
             .map_err(|_| "invalid telemetry journal event".to_owned())?;
-        log.try_append_telemetry_event(event.intent, &payload)
+        log.try_append_telemetry_event(event.intent, None, &payload)
+            .map(|_| ())
             .map_err(|_| "telemetry journal write failed".to_owned())
     };
     let store = match maos_bin::purge::otel_cursor_path(audit_path) {

@@ -26,7 +26,7 @@ use maos_a2a_core::{
 use maos_a2a_core::{HandshakeRetryPolicy, InMemoryTofuPinStore, TofuPinStore};
 use maos_a2a_tcp::{
     build_client_config, length_delimited_codec, PinnedFingerprint, TcpA2AConfig, TcpA2ATransport,
-    TcpTimeouts, TrustPosture,
+    TcpTimeouts, TcpTransportError, TrustPosture,
 };
 use maos_cohort::CohortRuptureLogSink;
 use maos_domain::invariants::i1::IntentClass;
@@ -143,6 +143,19 @@ pub fn mk_leaf_signed_by(ca: &Ca, clock: &Clock, before_off: i64, after_off: i64
     let cert = params
         .signed_by(&key, &ca.cert, &ca.key)
         .expect("leaf signed_by ca");
+    finish_leaf(cert, key)
+}
+
+/// A CA-signed leaf carrying one cohort peer URI SAN.
+pub fn peer_leaf(ca: &Ca, clock: &Clock, peer: &str) -> Leaf {
+    let (mut params, key) = leaf_params(clock, -HOUR, HOUR);
+    let uri = format!("spiffe://test.local/maos/peer/{peer}");
+    params
+        .subject_alt_names
+        .push(rcgen::SanType::URI(uri.try_into().expect("ASCII peer URI")));
+    let cert = params
+        .signed_by(&key, &ca.cert, &ca.key)
+        .expect("peer leaf signed by CA");
     finish_leaf(cert, key)
 }
 
@@ -297,6 +310,10 @@ pub fn tcp_config(
         peer_pins,
         handshake_timeout,
         ca_roots: pems.ca_roots.clone(),
+        peer_san: Default::default(),
+        peer_trust_domain: None,
+        max_pending_handshakes: 64,
+        max_pending_handshakes_per_source: 8,
     }
 }
 
@@ -335,8 +352,37 @@ pub async fn bind_endpoint(
     clock: &Clock,
     retry: HandshakeRetryPolicy,
 ) -> TcpA2ATransport {
+    try_bind_endpoint_at(
+        "127.0.0.1:0".parse::<SocketAddr>().unwrap(),
+        own_leaf,
+        ca,
+        own_boot_nonce,
+        peer_pins,
+        peer_configs,
+        clock,
+        retry,
+    )
+    .await
+    .expect("bind endpoint")
+}
+
+/// The STRICT production bind (own-identity validity check ON) at `listen_addr`,
+/// returning the typed result instead of panicking — for tests that pin the
+/// bind REFUSAL itself.
+#[allow(clippy::too_many_arguments)]
+pub async fn try_bind_endpoint_at(
+    listen_addr: SocketAddr,
+    own_leaf: &Leaf,
+    ca: Option<&Ca>,
+    own_boot_nonce: u64,
+    peer_pins: Vec<PinnedFingerprint>,
+    peer_configs: Vec<A2APeerConfig>,
+    clock: &Clock,
+    retry: HandshakeRetryPolicy,
+) -> Result<TcpA2ATransport, TcpTransportError> {
     let pems = write_pem(own_leaf, ca);
-    let cfg = tcp_config(&pems, peer_pins, Duration::from_secs(30));
+    let mut cfg = tcp_config(&pems, peer_pins, Duration::from_secs(30));
+    cfg.listen_addr = listen_addr;
     TcpA2ATransport::bind(
         cfg,
         peer_configs,
@@ -347,7 +393,40 @@ pub async fn bind_endpoint(
         None, // consent expiry: real wall clock unless a test pins it
     )
     .await
-    .expect("bind endpoint")
+}
+
+/// [`bind_endpoint`] through the debug-only test seam that SKIPS the
+/// own-identity validity check. For tests whose claim is that the PEER (or the
+/// chain layer) rejects a deliberately expired / not-yet-valid / wrong-CA leaf:
+/// the strict bind would refuse that node before the peer-side check is ever
+/// reached. Use it ONLY for the node that is meant to hold the invalid leaf.
+///
+/// Compiled only where the seam exists: this module is also included by `maos-bin` tests,
+/// whose build does not enable the transport's `test-unvalidated-own-identity` feature.
+#[cfg(feature = "test-unvalidated-own-identity")]
+#[allow(dead_code)]
+pub async fn bind_endpoint_invalid_own_identity(
+    own_leaf: &Leaf,
+    ca: Option<&Ca>,
+    own_boot_nonce: u64,
+    peer_pins: Vec<PinnedFingerprint>,
+    peer_configs: Vec<A2APeerConfig>,
+    clock: &Clock,
+    retry: HandshakeRetryPolicy,
+) -> TcpA2ATransport {
+    let pems = write_pem(own_leaf, ca);
+    let cfg = tcp_config(&pems, peer_pins, Duration::from_secs(30));
+    TcpA2ATransport::bind_unvalidated_own_identity_for_tests(
+        cfg,
+        peer_configs,
+        own_boot_nonce,
+        TcpTimeouts::test_profile(),
+        retry,
+        Some(clock.unix()),
+        None,
+    )
+    .await
+    .expect("bind endpoint with a deliberately invalid own identity")
 }
 
 /// Configuration for [`bind_endpoint_consent_pinned`].
@@ -623,6 +702,39 @@ async fn build_mesh_inner(
             .collect();
         let pems = write_pem(serving[i], Some(ca));
         let tcp = tcp_config(&pems, peer_pins, Duration::from_secs(30));
+        // ONLY the planted cert-rotation-race adversary is DELIBERATELY given an
+        // expired serving leaf, so only it skips the own-identity bind check
+        // (the dialer-side `CertExpired` rejection is what its scene proves);
+        // every other node binds strictly.
+        #[cfg(feature = "test-unvalidated-own-identity")]
+        let deliberately_invalid = matches!(kind, Some(PlantKind::CertRotationRaceExploit));
+        #[cfg(feature = "test-unvalidated-own-identity")]
+        let transport = if deliberately_invalid {
+            TcpA2ATransport::bind_with_cohort_manifest_gate_unvalidated_own_identity_for_tests(
+                tcp,
+                peer_cfgs,
+                1_000 + i as u64,
+                TcpTimeouts::test_profile(),
+                retry.clone(),
+                Some(clock.unix()),
+                None,
+                gates[i].clone(),
+            )
+            .await
+        } else {
+            TcpA2ATransport::bind_with_cohort_manifest_gate(
+                tcp,
+                peer_cfgs,
+                1_000 + i as u64,
+                TcpTimeouts::test_profile(),
+                retry.clone(),
+                Some(clock.unix()),
+                None,
+                gates[i].clone(),
+            )
+            .await
+        };
+        #[cfg(not(feature = "test-unvalidated-own-identity"))]
         let transport = TcpA2ATransport::bind_with_cohort_manifest_gate(
             tcp,
             peer_cfgs,
@@ -633,8 +745,8 @@ async fn build_mesh_inner(
             None,
             gates[i].clone(),
         )
-        .await
-        .expect("bind mesh endpoint");
+        .await;
+        let transport = transport.expect("bind mesh endpoint");
         let addr = transport.local_addr().expect("bound addr (H3/H4)");
         nodes.push(MeshNode {
             name: names[i].clone(),

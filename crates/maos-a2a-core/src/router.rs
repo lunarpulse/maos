@@ -14,13 +14,15 @@
 //! that crate retains); it is now a thin wrapper around [`A2ARouterCore`].
 
 use crate::cohort::{
-    CohortConsentDenial, CohortConsentSeam, CohortConsentVerdict, CohortManifestGate,
-    ConsentRuptureSink, CrossTeamCrossingPort, CrossingOutcome, CrossingRefusal, DigestFrameClass,
-    DigestReadPort, DigestReplyObservation, HaltReceiptObserver, LegacyCohortManifestGate,
-    LegacyCrossTeamCrossingPort, LegacyDigestReadPort, LegacyHaltReceiptObserver,
-    PeerRefusalDirection, COHORT_INTENT_COLLECTIVE_SHARE, COHORT_INTENT_DIGEST_READ,
-    CROSSING_EVENT_TYPE, CROSS_TEAM_COLLECTIVE_ERASE_INTENT, RESERVED_INTENT_HALT_RECEIPT,
-    RESERVED_INTENT_REISSUE,
+    AdmissionActivity, AdmissionDirection, AdmissionPermit, AdmissionRequest,
+    CohortAdmissionArbiter, CohortConsentDenial, CohortConsentSeam, CohortConsentVerdict,
+    CohortManifestGate, ConsentRuptureSink, CrossTeamCrossingPort, CrossingOutcome,
+    CrossingRefusal, DigestFrameClass, DigestReadPort, DigestReplyObservation, HaltReceiptObserver,
+    LegacyCohortManifestGate, LegacyCrossTeamCrossingPort, LegacyDigestReadPort,
+    LegacyHaltReceiptObserver, ManifestPurpose, ManifestRefusal, ManifestRefusalClass,
+    ManifestSignatureGate, PeerRefusalDirection, ReplyAuthorization, SendAuthorization,
+    COHORT_INTENT_COLLECTIVE_SHARE, COHORT_INTENT_DIGEST_READ, CROSSING_EVENT_TYPE,
+    CROSS_TEAM_COLLECTIVE_ERASE_INTENT, RESERVED_INTENT_HALT_RECEIPT, RESERVED_INTENT_REISSUE,
 };
 use crate::config::A2APeerConfig;
 use crate::consent::{AllowlistDirection, ConsentAllowlists, EIntentDenied};
@@ -30,7 +32,7 @@ use crate::tofu::TofuPinStore;
 use crate::transport::json_rpc::{
     A2AJsonRpcRequest, A2AJsonRpcResponse, AckBody, CODE_CONSENT_EXPIRED,
     CODE_CONSENT_GRANTER_MISMATCH, CODE_CONSENT_UNCLASSIFIED, CODE_CROSSING_SOURCE_TEAM_UNBOUND,
-    CODE_CROSS_TEAM_CROSSING_REFUSED, CODE_INTENT_DENIED, CODE_INTERNAL,
+    CODE_CROSS_TEAM_CROSSING_REFUSED, CODE_FRAME_TOO_LARGE, CODE_INTENT_DENIED, CODE_INTERNAL,
     CODE_PEER_IDENTITY_MISMATCH, CODE_PIN_MISMATCH_NOT_PINNED, CODE_SPIRIT_RESTART_DETECTED,
     CODE_TEAM_IDENTITY_MISMATCH, CODE_TIMEOUT,
 };
@@ -43,6 +45,54 @@ use maos_domain::invariants::i8::{A2AIntent, MAX_CANONICAL_INTENT_LEN};
 use maos_spirit_abi::identity::HostId;
 use std::net::SocketAddr;
 use std::sync::Arc;
+
+/// A prepared outbound send: the stamped wire request plus the non-`Clone`
+/// [`SendAuthorization`] that authorizes each physical send start.
+#[must_use = "the send must start through `send.start_send`"]
+#[derive(Debug)]
+pub struct PreparedOutbound {
+    pub request: A2AJsonRpcRequest,
+    pub peer_cfg: A2APeerConfig,
+    pub frame_id: [u8; 16],
+    pub send: SendAuthorization,
+}
+
+/// The result of [`A2ARouterCore::handle_intake_verified_authorized`]: the
+/// response to write, the host-axis binding flag, and the non-`Clone` reply
+/// authorization. Write it only through [`Self::write_with`].
+#[must_use = "the reply must be written through `write_with`"]
+#[derive(Debug)]
+pub struct VerifiedIntake {
+    pub response: A2AJsonRpcResponse,
+    pub binding_passed: bool,
+    pub reply: ReplyAuthorization,
+}
+
+impl VerifiedIntake {
+    /// Re-authorize the reply at the actual writer handoff and give the FINAL
+    /// response to the synchronous, nonblocking `writer`; see
+    /// [`ReplyAuthorization::handoff`].
+    pub fn write_with<R>(self, writer: impl FnOnce(&A2AJsonRpcResponse) -> R) -> R {
+        self.reply.handoff(self.response, writer)
+    }
+}
+
+/// Per-call facts the intake body needs beyond the request.
+///
+/// * `remote`: the frame arrived through [`A2ARouterCore::handle_intake_verified`]
+///   (a TLS-authenticated cross-host connection). The legacy "boot nonce `0` =
+///   unspecified" exception stays confined to the in-process
+///   [`A2ARouterCore::handle_intake`] loopback path.
+/// * `negotiated_leaf`: the fingerprint of the leaf actually negotiated on this
+///   connection, validated against the LIVE pin for every manifest frame.
+/// * `manifest_purpose`: `Some` iff a scoped arbiter classified this frame as a
+///   manifest request.
+#[derive(Clone, Copy)]
+struct IntakeContext<'a> {
+    remote: bool,
+    negotiated_leaf: Option<&'a PeerCertFingerprint>,
+    manifest_purpose: Option<ManifestPurpose>,
+}
 
 /// Real wall-clock "now" in nanoseconds since the Unix epoch — the reference
 /// the consent-envelope `valid_until_ns` is compared against.
@@ -180,6 +230,12 @@ pub struct ExternalPeerConsent<'a> {
     pub allowlists: &'a ConsentAllowlists,
 }
 
+/// Read-only view of the leaf fingerprint of the identity generation a
+/// transport currently serves. `None` fails closed (e.g. poisoned cell).
+pub trait LocalLeafSource: Send + Sync {
+    fn current_leaf_fingerprint(&self) -> Option<PeerCertFingerprint>;
+}
+
 /// A2A router core engine — `127.0.0.1`-bound endpoints with self-signed mTLS
 /// + TOFU pinning at the loopback profile; operator-managed PKI at cross-Host.
 /// Holds the transport-agnostic state (`peers`, `tofu`, `clock`) and the
@@ -225,6 +281,15 @@ pub struct A2ARouterCore {
     /// crossing until the operator realigns. `None` (non-cohort deployments)
     /// fails closed exactly like an unauthenticated endpoint.
     local_leaf_fingerprint: Option<PeerCertFingerprint>,
+    /// Read-only live source of the served leaf fingerprint. When `Some`, it is
+    /// the sole authority for [`Self::local_leaf_fingerprint`].
+    local_leaf_source: Option<Arc<dyn LocalLeafSource>>,
+    /// Scoped 23.7 admission arbiter. `None` keeps every pre-23.7 generic gate
+    /// policy unchanged.
+    admission: Option<Arc<dyn CohortAdmissionArbiter>>,
+    /// Story 23.7 / C5 — admission for the one expensive step a framed manifest Push triggers
+    /// (signature verification against every configured key). `None` leaves Push unbounded.
+    signature_gate: Option<Arc<dyn ManifestSignatureGate>>,
     /// Optional intake sink for tests — when set, accepted frames are
     /// pushed here so test code can observe them.
     intake_sink: Arc<tokio::sync::Mutex<Option<tokio::sync::mpsc::Sender<IacFrame>>>>,
@@ -275,6 +340,9 @@ impl A2ARouterCore {
             next_id: Arc::new(std::sync::atomic::AtomicU64::new(1)),
             consent_now_ns: None,
             local_leaf_fingerprint: None,
+            local_leaf_source: None,
+            admission: None,
+            signature_gate: None,
             cohort_manifest_gate: Arc::new(LegacyCohortManifestGate),
             halt_receipt_observer: Arc::new(LegacyHaltReceiptObserver),
             digest_read_port: Arc::new(LegacyDigestReadPort),
@@ -303,11 +371,174 @@ impl A2ARouterCore {
         self
     }
 
+    /// Install the scoped 23.7 admission arbiter (the same object that is the
+    /// manifest gate in cohort composition). Must be wired before any transport
+    /// is started; without it no scoped admission, remote-nonce, negotiated-leaf
+    /// or typed-refusal behavior applies.
+    pub fn with_cohort_admission_arbiter(
+        mut self,
+        arbiter: Arc<dyn CohortAdmissionArbiter>,
+    ) -> Self {
+        self.admission = Some(arbiter);
+        self
+    }
+
+    /// Install the signature-job admission gate consulted before a framed manifest Push can reach
+    /// signature verification. Must be wired before any transport accepts a connection.
+    pub fn with_signature_job_gate(mut self, gate: Arc<dyn ManifestSignatureGate>) -> Self {
+        self.signature_gate = Some(gate);
+        self
+    }
+
+    /// NACK for a manifest/admission refusal. With a known request `purpose` the
+    /// `CODE_INTERNAL` NACK carries the versioned, discriminated D-R18 data; with
+    /// no purpose (ordinary frame, malformed manifest control) it is a plain
+    /// internal NACK that a requester can only treat as unclassified.
+    pub(crate) fn refusal_nack(
+        id: u64,
+        purpose: Option<ManifestPurpose>,
+        refusal: &ManifestRefusal,
+    ) -> A2AJsonRpcResponse {
+        match purpose {
+            Some(purpose) => A2AJsonRpcResponse::nack_with_data(
+                id,
+                CODE_INTERNAL,
+                refusal.message(purpose),
+                refusal.to_wire_data(purpose),
+            ),
+            None => A2AJsonRpcResponse::nack(
+                id,
+                CODE_INTERNAL,
+                format!("cohort admission refused: {}", refusal.class),
+            ),
+        }
+    }
+
+    /// Inbound admission, taken before any nonce mutation, queue insertion or
+    /// intake. `Ok((None, None))` when no arbiter is installed or the framing is
+    /// invalid (the intake body then reports the framing NACK; no effect has
+    /// happened). The permit must be held through the decision AND its immediate
+    /// effect, and released (Push) before the exclusive apply.
+    fn admit_inbound(
+        &self,
+        request: &A2AJsonRpcRequest,
+    ) -> Result<(Option<ManifestPurpose>, Option<AdmissionPermit>), A2AJsonRpcResponse> {
+        let Some(arbiter) = self.admission.as_ref() else {
+            return Ok((None, None));
+        };
+        if request.validate().is_err() {
+            return Ok((None, None));
+        }
+        let frame = &request.params;
+        let purpose =
+            if Self::consent_match_key(frame).eq_ignore_ascii_case(RESERVED_INTENT_REISSUE) {
+                match arbiter.manifest_purpose(frame) {
+                    Some(purpose) => Some(purpose),
+                    None => {
+                        return Err(A2AJsonRpcResponse::nack(
+                            request.id,
+                            CODE_INTERNAL,
+                            "cohort manifest control is malformed",
+                        ));
+                    }
+                }
+            } else {
+                None
+            };
+        let activity = match purpose {
+            Some(purpose) => AdmissionActivity::Manifest {
+                purpose,
+                direction: AdmissionDirection::Inbound,
+            },
+            None => AdmissionActivity::Ordinary {
+                direction: AdmissionDirection::Inbound,
+            },
+        };
+        match arbiter.admit(&AdmissionRequest {
+            activity,
+            peer: frame.from.host_id.as_ref(),
+            frame: purpose.map(|_| frame),
+        }) {
+            Ok(permit) => Ok((purpose, Some(permit))),
+            Err(refusal) => Err(Self::refusal_nack(request.id, purpose, &refusal)),
+        }
+    }
+
+    /// Outbound admission at dispatch. The shared ticket is taken for the
+    /// early refusal ONLY and released before returning (the caller awaits
+    /// next); the returned [`SendAuthorization`] re-admits at each physical send
+    /// start, which is the authoritative decision.
+    fn admit_outbound(
+        &self,
+        frame: &IacFrame,
+        peer: &HostId,
+    ) -> Result<SendAuthorization, A2AError> {
+        let Some(arbiter) = self.admission.as_ref() else {
+            return Ok(SendAuthorization::new(
+                None,
+                AdmissionActivity::Ordinary {
+                    direction: AdmissionDirection::Outbound,
+                },
+                peer.clone(),
+                None,
+            ));
+        };
+        let refused = |refusal| A2AError::CohortAdmissionRefused {
+            direction: AdmissionDirection::Outbound,
+            refusal,
+        };
+        let (activity, manifest_frame) = if Self::consent_match_key(frame)
+            .eq_ignore_ascii_case(RESERVED_INTENT_REISSUE)
+        {
+            match arbiter.manifest_purpose(frame) {
+                Some(purpose) => (
+                    AdmissionActivity::Manifest {
+                        purpose,
+                        direction: AdmissionDirection::Outbound,
+                    },
+                    Some(frame),
+                ),
+                None => return Err(refused(ManifestRefusal::new(ManifestRefusalClass::Invalid))),
+            }
+        } else {
+            (
+                AdmissionActivity::Ordinary {
+                    direction: AdmissionDirection::Outbound,
+                },
+                None,
+            )
+        };
+        drop(
+            arbiter
+                .admit(&AdmissionRequest {
+                    activity,
+                    peer: Some(peer),
+                    frame: manifest_frame,
+                })
+                .map_err(refused)?,
+        );
+        Ok(SendAuthorization::new(
+            Some(Arc::clone(arbiter)),
+            activity,
+            peer.clone(),
+            manifest_frame.cloned(),
+        ))
+    }
+
     /// Story 13.6a (review P1) — wire the local TLS leaf fingerprint the
     /// Send-seam team binding is checked against. Builder, same discipline as
     /// [`Self::with_cohort_manifest_gate`].
     pub fn with_local_leaf_fingerprint(mut self, fingerprint: PeerCertFingerprint) -> Self {
         self.local_leaf_fingerprint = Some(fingerprint);
+        self
+    }
+
+    /// Bind the read-only source of the currently served leaf fingerprint (the
+    /// transport's identity cell). Consuming builder only: no setter and no
+    /// callback exist after construction. Once bound, [`Self::local_leaf_fingerprint`]
+    /// reads this source and never the static boot value.
+    pub fn with_local_leaf_source(mut self, source: Arc<dyn LocalLeafSource>) -> Self {
+        self.local_leaf_source = Some(source);
         self
     }
 
@@ -555,6 +786,28 @@ impl A2ARouterCore {
         peer_hint: &str,
         detail: &str,
     ) -> Result<(), String> {
+        self.journal_peer_identity_refusal_with_reason(
+            direction,
+            peer_hint,
+            detail,
+            maos_domain::frame::RuptureReason::PeerIdentityUnverified,
+        )
+        .await
+    }
+
+    /// [`Self::journal_peer_identity_refusal`] with the typed [`RuptureReason`]
+    /// the dial seam classified (e.g. `CertPostGraceReject`). The caller owns
+    /// the classification; this relays it unchanged. Non-cert callers keep
+    /// using the unsuffixed method, which journals `PeerIdentityUnverified`.
+    ///
+    /// [`RuptureReason`]: maos_domain::frame::RuptureReason
+    pub async fn journal_peer_identity_refusal_with_reason(
+        &self,
+        direction: PeerRefusalDirection,
+        peer_hint: &str,
+        detail: &str,
+        reason: maos_domain::frame::RuptureReason,
+    ) -> Result<(), String> {
         let sink = {
             let guard = self.rupture_sink.lock().await;
             guard.as_ref().cloned()
@@ -584,7 +837,7 @@ impl A2ARouterCore {
             accepted: vec![],
             rejected: vec![maos_domain::frame::RuptureRejection {
                 address: local.clone(),
-                reason: maos_domain::frame::RuptureReason::PeerIdentityUnverified,
+                reason,
             }],
             ruptured_at_ns: now_ns,
         };
@@ -662,7 +915,12 @@ impl A2ARouterCore {
 
     /// The TLS leaf fingerprint this process is currently configured to serve.
     pub fn local_leaf_fingerprint(&self) -> Option<PeerCertFingerprint> {
-        self.local_leaf_fingerprint.clone()
+        match &self.local_leaf_source {
+            // Bound: the actual identity source is the only authority; there is
+            // deliberately no fallback to the static boot value.
+            Some(source) => source.current_leaf_fingerprint(),
+            None => self.local_leaf_fingerprint.clone(),
+        }
     }
 
     pub fn lookup_peer(&self, host_id: &HostId) -> Result<A2APeerConfig, A2AError> {
@@ -902,11 +1160,49 @@ impl A2ARouterCore {
     /// Spirit restarts (NFR-Rel-6).
     pub async fn prepare_outbound(
         &self,
-        mut frame: IacFrame,
+        frame: IacFrame,
         peer: &HostId,
         boot_nonce: u64,
     ) -> Result<(A2AJsonRpcRequest, A2APeerConfig, [u8; 16]), A2AError> {
+        let leaf = self.local_leaf_fingerprint.clone();
+        let prepared = self
+            .prepare_outbound_with_leaf(frame, peer, boot_nonce, leaf.as_ref())
+            .await?;
+        Ok((prepared.request, prepared.peer_cfg, prepared.frame_id))
+    }
+
+    /// [`Self::prepare_outbound`] bound to the **selected dial**'s own leaf and
+    /// returning the non-`Clone` [`SendAuthorization`] the transport MUST use to
+    /// start every physical send ([`SendAuthorization::start_send`]).
+    ///
+    /// The Send-seam team declaration is compared with `selected_leaf` — the
+    /// immutable fingerprint of the identity generation the transport selected
+    /// for THIS dial (before TLS) — never the latest process-global fingerprint,
+    /// so an old selected dial cannot stamp a newer declaration. Admission here
+    /// is an early refusal only; the send itself is authorized at its actual
+    /// start, so a phase that closed after prepare refuses the send.
+    pub async fn prepare_outbound_authorized(
+        &self,
+        frame: IacFrame,
+        peer: &HostId,
+        boot_nonce: u64,
+        selected_leaf: &PeerCertFingerprint,
+    ) -> Result<PreparedOutbound, A2AError> {
+        self.prepare_outbound_with_leaf(frame, peer, boot_nonce, Some(selected_leaf))
+            .await
+    }
+
+    async fn prepare_outbound_with_leaf(
+        &self,
+        mut frame: IacFrame,
+        peer: &HostId,
+        boot_nonce: u64,
+        leaf: Option<&PeerCertFingerprint>,
+    ) -> Result<PreparedOutbound, A2AError> {
         let peer_cfg = self.lookup_peer(peer)?;
+        // Scoped admission at dispatch, before any send authorization, clock
+        // tick or nonce stamp. Held to the end of preparation.
+        let send = self.admit_outbound(&frame, peer)?;
 
         // (0) Story 8.8 / AC1 (G7) — UNCONDITIONAL fail-closed cross-Host consent
         // (team consensus 2026-06-07, Option 2: no band-fallback toggle exists).
@@ -995,7 +1291,7 @@ impl A2ARouterCore {
                 let (verdict, declaration) = self.cohort_manifest_gate.consent_and_team(
                     CohortConsentSeam::Send,
                     peer,
-                    self.local_leaf_fingerprint.as_ref(),
+                    leaf,
                     None,
                     &intent,
                     None,
@@ -1108,7 +1404,12 @@ impl A2ARouterCore {
         if let Some(source_team) = source_team_stamp {
             request = request.with_cohort_source_team(source_team);
         }
-        Ok((request, peer_cfg, frame_id))
+        Ok(PreparedOutbound {
+            request,
+            peer_cfg,
+            frame_id,
+            send,
+        })
     }
 
     /// Interpret a peer's JSON-RPC response into the typed outbound result.
@@ -1485,6 +1786,75 @@ impl A2ARouterCore {
             || intent.eq_ignore_ascii_case(COHORT_INTENT_DIGEST_READ)
             || intent.eq_ignore_ascii_case(COHORT_INTENT_COLLECTIVE_SHARE)
             || intent.eq_ignore_ascii_case(CROSS_TEAM_COLLECTIVE_ERASE_INTENT)
+}
+
+    /// [`Self::interpret_response`] for a response to a known outbound
+    /// `request` (D-R18).
+    ///
+    /// A response whose id is not `request.id` attributes NOTHING: not delivery
+    /// (ACK), not a typed fact, not a typed peer refusal — it is
+    /// [`A2AError::UncorrelatedResponse`]. The one carve-out is a
+    /// connection-level NACK (`id == 0`, emitted by a listener before it could
+    /// decode a request) with a transport-level code (`CODE_INTERNAL`,
+    /// `CODE_TIMEOUT`, `CODE_FRAME_TOO_LARGE`), which keeps its legitimate
+    /// generic rendering and can never become a typed manifest fact.
+    ///
+    /// For a matching id, only a `CODE_INTERNAL` NACK answering a manifest
+    /// request whose purpose the installed arbiter classifies, and whose `data`
+    /// carries the exact versioned discriminant for THAT purpose, becomes
+    /// [`A2AError::ManifestRefusedAtPeer`]; every other case takes the unchanged
+    /// generic arm. `Ok(())` for a manifest request means the peer ACKed the
+    /// frame; it is NOT a claim that the peer applied the manifest.
+    pub fn interpret_response_for_request(
+        &self,
+        peer: &HostId,
+        request: &A2AJsonRpcRequest,
+        response: A2AJsonRpcResponse,
+    ) -> Result<(), A2AError> {
+        let observed = match &response {
+            A2AJsonRpcResponse::Ack(ack) => ack.id,
+            A2AJsonRpcResponse::Nack(nack) => nack.id,
+        };
+        if observed != request.id {
+            let connection_level = matches!(
+                &response,
+                A2AJsonRpcResponse::Nack(nack)
+                    if observed == 0
+                        && matches!(
+                            nack.error.code,
+                            CODE_INTERNAL | CODE_TIMEOUT | CODE_FRAME_TOO_LARGE
+                        )
+            );
+            if !connection_level {
+                return Err(A2AError::UncorrelatedResponse {
+                    expected: request.id,
+                    observed,
+                });
+            }
+            return self.interpret_response(peer, response);
+        }
+        if let (Some(arbiter), A2AJsonRpcResponse::Nack(nack)) =
+            (self.admission.as_ref(), &response)
+        {
+            if nack.error.code == CODE_INTERNAL
+                && Self::consent_match_key(&request.params)
+                    .eq_ignore_ascii_case(RESERVED_INTENT_REISSUE)
+            {
+                if let (Some(purpose), Some(data)) = (
+                    arbiter.manifest_purpose(&request.params),
+                    nack.error.data.as_ref(),
+                ) {
+                    if let Some(refusal) = ManifestRefusal::from_wire_data(data, purpose) {
+                        return Err(A2AError::ManifestRefusedAtPeer {
+                            peer: peer.as_str().to_string(),
+                            purpose,
+                            refusal,
+                        });
+                    }
+                }
+            }
+        }
+        self.interpret_response(peer, response)
     }
 
     /// Receiver-side intake — TOFU verify, restart detection, accept-allowlist,
@@ -1493,7 +1863,51 @@ impl A2ARouterCore {
     /// directly; the TCP transport calls it from its per-connection read loop
     /// after `A2AJsonRpcRequest::try_from_bytes` decodes the framed bytes.
     pub async fn handle_intake(&self, request: A2AJsonRpcRequest) -> A2AJsonRpcResponse {
-        self.handle_intake_inner(request, None).await
+        let (manifest_purpose, mut admission) = match self.admit_inbound(&request) {
+            Ok(admitted) => admitted,
+            Err(refusal) => return refusal,
+        };
+        let mut applied = None;
+        let response = self
+            .handle_intake_inner(
+                request,
+                None,
+                IntakeContext {
+                    remote: false,
+                    negotiated_leaf: None,
+                    manifest_purpose,
+                },
+                &mut admission,
+                &mut applied,
+            )
+            .await;
+        drop(admission);
+        self.reauthorize_now(response, applied)
+    }
+
+    /// Generic (non-handoff) callers: re-authorize an applied-Push positive
+    /// reply immediately instead of at a writer handoff.
+    fn reauthorize_now(
+        &self,
+        response: A2AJsonRpcResponse,
+        applied: Option<(HostId, crate::cohort::AppliedToken)>,
+    ) -> A2AJsonRpcResponse {
+        self.reply_authorization(&response, applied)
+            .handoff(response.clone(), A2AJsonRpcResponse::clone)
+    }
+
+    /// A reply is gated on the applied tuple only while it is still the ACK.
+    fn reply_authorization(
+        &self,
+        response: &A2AJsonRpcResponse,
+        applied: Option<(HostId, crate::cohort::AppliedToken)>,
+    ) -> ReplyAuthorization {
+        match (self.admission.as_ref(), applied, response) {
+            (Some(arbiter), Some((peer, token)), A2AJsonRpcResponse::Ack(_)) => {
+                ReplyAuthorization::applied_push(Arc::clone(arbiter), peer, token)
+            }
+            _ => ReplyAuthorization::unrestricted(),
+        }
     }
 
     /// The shared intake body. `precomputed_verdict` is the Accept-seam consent
@@ -1507,8 +1921,10 @@ impl A2ARouterCore {
         &self,
         request: A2AJsonRpcRequest,
         precomputed_verdict: Option<CohortConsentVerdict>,
+        ctx: IntakeContext<'_>,
+        permit: &mut Option<AdmissionPermit>,
+        applied: &mut Option<(HostId, crate::cohort::AppliedToken)>,
     ) -> A2AJsonRpcResponse {
-        // Validate framing
         if let Err(err) = request.validate() {
             return A2AJsonRpcResponse::Nack(crate::transport::json_rpc::NackResponse {
                 jsonrpc: crate::transport::json_rpc::JSONRPC_VERSION.to_string(),
@@ -1538,9 +1954,25 @@ impl A2ARouterCore {
         };
 
         // (1) TOFU pin verify — ensure the cert fingerprint matches the pinned record.
+        // Every scoped manifest frame is checked against the LIVE pin with the
+        // fingerprint actually negotiated on this connection, not the configured
+        // one (which would be tautological after a reassignment).
+        // A remote manifest frame has NO configured-fingerprint fallback: the
+        // negotiated leaf must be supplied or the frame is refused.
+        let pin_observed = match (ctx.manifest_purpose, ctx.negotiated_leaf) {
+            (Some(_), Some(leaf)) => leaf,
+            (Some(_), None) if ctx.remote => {
+                return A2AJsonRpcResponse::nack(
+                    request.id,
+                    CODE_PIN_MISMATCH_NOT_PINNED,
+                    "manifest control requires the negotiated peer leaf fingerprint",
+                );
+            }
+            _ => &peer_cfg.cert_fingerprint,
+        };
         if let Err(e) = self
             .tofu
-            .verify_pinned(&peer_cfg.peer_id, &peer_cfg.cert_fingerprint)
+            .verify_pinned(&peer_cfg.peer_id, pin_observed)
             .await
         {
             return A2AJsonRpcResponse::nack(
@@ -1548,6 +1980,23 @@ impl A2ARouterCore {
                 CODE_PIN_MISMATCH_NOT_PINNED,
                 format!("TOFU pin verify failed: {e}"),
             );
+        }
+
+        // D-R18 / revision 3 §2 — nonce before effects. A remote manifest request
+        // (including a reverse Push) must carry an explicit NONZERO boot nonce.
+        // Missing decodes to 0, so missing and zero are the same refusal; it
+        // runs before the mutating nonce path below and creates no pending
+        // re-pin. A different nonzero nonce still takes the existing path.
+        if ctx.remote {
+            if let Some(purpose) = ctx.manifest_purpose {
+                if !request.carries_nonzero_boot_nonce() {
+                    return Self::refusal_nack(
+                        request.id,
+                        Some(purpose),
+                        &ManifestRefusal::new(ManifestRefusalClass::BootNonceRequired),
+                    );
+                }
+            }
         }
 
         // (1.5) Story 6.3 §A1 P6 — Spirit-restart detection via wire-carried
@@ -1702,6 +2151,37 @@ impl A2ARouterCore {
             .await
         {
             return refusal.into_response(request.id);
+}
+
+        // (3) ADR-012 accept-allowlist check.
+        if !self.accept_admits(&peer_cfg.allowlists, frame, peer_cfg.peer_id.as_str()) {
+            // Story 8.13.1 / AC3 — EARN the rupture: emit a genuine typed
+            // ConsentRupture frame on this classified-but-policy-denied (-32001)
+            // leg, produced by the production deny path itself (NOT hand-inserted
+            // by a smoke). Mirrors the same-host 6.4 `iac_bus` rupture-frame
+            // semantics. Emitted BEFORE the NACK so an observer that drains the
+            // rupture sink sees the record bound to the verified peer + denied
+            // intent. The wire NACK below is byte-for-byte unchanged.
+            // A denial has no effect to protect: release the shared gate before
+            // the slow durable journal append.
+            drop(permit.take());
+            if let Err(error) = self.emit_consent_rupture(frame).await {
+                return A2AJsonRpcResponse::nack(
+                    request.id,
+                    CODE_INTERNAL,
+                    format!("consent denied but rupture persistence failed: {error}"),
+                );
+            }
+            return A2AJsonRpcResponse::nack(
+                request.id,
+                CODE_INTENT_DENIED,
+                format!(
+                    "intent {} not in accept_allowlist for peer {}",
+                    // Story 8.7 — report the SAME key `accept_admits` tested.
+                    Self::consent_match_key(frame),
+                    peer_cfg.peer_id.as_str()
+                ),
+            );
         }
 
         let cohort_intent = Self::consent_match_key(frame);
@@ -1759,6 +2239,7 @@ impl A2ARouterCore {
                 }
                 CohortConsentVerdict::Deny(reason) => {
                     let data = Self::cohort_denial_data(&reason);
+                    drop(permit.take());
                     if let Err(error) = self.emit_consent_rupture(frame).await {
                         return A2AJsonRpcResponse::nack(
                             request.id,
@@ -1782,6 +2263,63 @@ impl A2ARouterCore {
         }
         if cohort_intent.eq_ignore_ascii_case(RESERVED_INTENT_REISSUE) {
             let verified_peer = HostId(peer_cfg.peer_id.as_str().to_string());
+            if let (Some(arbiter), Some(purpose)) = (self.admission.as_ref(), ctx.manifest_purpose)
+            {
+                // A Pull's queue insertion stays inside the shared effect
+                // section. A signed Push needs the EXCLUSIVE phase, so the
+                // shared permit is released first and the arbiter re-checks
+                // admission after off-lock verification.
+                let done = match purpose {
+                    ManifestPurpose::Pull => arbiter.apply_manifest(
+                        &verified_peer,
+                        request.boot_nonce,
+                        frame,
+                        permit.as_ref(),
+                    ),
+                    ManifestPurpose::Push => {
+                        drop(permit.take());
+                        // C5: the signature job is admitted HERE, before the arbiter can verify
+                        // anything. A refusal starts no verification, writes no rejection row
+                        // and queues nothing; the slot is held for the apply and released on
+                        // every exit (permit Drop), including a refusal.
+                        let _signature_job = match self.signature_gate.as_ref() {
+                            Some(gate) => match gate.try_admit(&verified_peer) {
+                                Ok(job) => Some(job),
+                                Err(refusal) => {
+                                    return Self::refusal_nack(request.id, Some(purpose), &refusal)
+                                }
+                            },
+                            None => None,
+                        };
+                        arbiter.apply_manifest(&verified_peer, request.boot_nonce, frame, None)
+                    }
+                };
+                let done = match done {
+                    Ok(done) => done,
+                    Err(refusal) => return Self::refusal_nack(request.id, Some(purpose), &refusal),
+                };
+                // A positive Push reply is authorized at the writer handoff
+                // against the exact applied tuple; without a token fail closed.
+                if purpose == ManifestPurpose::Push {
+                    match done.token {
+                        Some(token) => *applied = Some((verified_peer.clone(), token)),
+                        None => {
+                            return Self::refusal_nack(
+                                request.id,
+                                Some(purpose),
+                                &ManifestRefusal::new(ManifestRefusalClass::Invalid),
+                            );
+                        }
+                    }
+                }
+                return A2AJsonRpcResponse::ack(
+                    request.id,
+                    AckBody {
+                        delivered: true,
+                        receiver_logical_clock: self.clock.recv_advance(frame.logical_clock),
+                    },
+                );
+            }
             return match self.cohort_manifest_gate.apply_reissue(
                 &verified_peer,
                 request.boot_nonce,
@@ -1871,6 +2409,53 @@ impl A2ARouterCore {
         verified_peer: &PeerId,
         peer_leaf_fingerprint: Option<&PeerCertFingerprint>,
     ) -> (A2AJsonRpcResponse, bool) {
+        let mut applied = None;
+        let (response, bound) = self
+            .handle_intake_verified_inner(
+                request,
+                verified_peer,
+                peer_leaf_fingerprint,
+                &mut applied,
+            )
+            .await;
+        (self.reauthorize_now(response, applied), bound)
+    }
+
+    /// [`Self::handle_intake_verified`] returning the reply authorization so a
+    /// transport re-authorizes an applied manifest Push at the actual
+    /// nonblocking writer handoff ([`VerifiedIntake::write_with`]). The shared
+    /// admission gate is released before this returns; nothing is held across
+    /// the socket write.
+    pub async fn handle_intake_verified_authorized(
+        &self,
+        request: A2AJsonRpcRequest,
+        verified_peer: &PeerId,
+        peer_leaf_fingerprint: Option<&PeerCertFingerprint>,
+    ) -> VerifiedIntake {
+        let mut applied = None;
+        let (response, binding_passed) = self
+            .handle_intake_verified_inner(
+                request,
+                verified_peer,
+                peer_leaf_fingerprint,
+                &mut applied,
+            )
+            .await;
+        let reply = self.reply_authorization(&response, applied);
+        VerifiedIntake {
+            response,
+            binding_passed,
+            reply,
+        }
+    }
+
+    async fn handle_intake_verified_inner(
+        &self,
+        request: A2AJsonRpcRequest,
+        verified_peer: &PeerId,
+        peer_leaf_fingerprint: Option<&PeerCertFingerprint>,
+        applied: &mut Option<(HostId, crate::cohort::AppliedToken)>,
+    ) -> (A2AJsonRpcResponse, bool) {
         // Bind the wire identity to the TLS-verified peer.
         // Framing validation is performed by the shared `handle_intake` body;
         // we check identity BEFORE delegating so a forged frame gets the
@@ -1893,6 +2478,15 @@ impl A2ARouterCore {
             );
             return (resp, false);
         }
+
+        // Scoped admission, immediately after the host-axis binding and BEFORE
+        // any team/consent snapshot, nonce mutation, queueing or intake. The
+        // permit lives to the end of this call, so the post-ACK receipt /
+        // digest / crossing effects below are inside the same effect section.
+        let (manifest_purpose, mut admission) = match self.admit_inbound(&request) {
+            Ok(admitted) => admitted,
+            Err(refusal) => return (refusal, true),
+        };
 
         // Story 13.6a / AC2 — the TEAM axis, bound at the SAME spoof-proof site
         // as the host axis above and reported under its OWN code so the two
@@ -1992,7 +2586,19 @@ impl A2ARouterCore {
                 _ => None,
             });
         let response_id = request.id;
-        let mut response = self.handle_intake_inner(request, precomputed_verdict).await;
+        let mut response = self
+            .handle_intake_inner(
+                request,
+                precomputed_verdict,
+                IntakeContext {
+                    remote: true,
+                    negotiated_leaf: peer_leaf_fingerprint,
+                    manifest_purpose,
+                },
+                &mut admission,
+                applied,
+            )
+            .await;
         if matches!(&response, A2AJsonRpcResponse::Ack(_)) {
             if let Some((member, frame)) = receipt_to_observe {
                 self.halt_receipt_observer.observe_receipt(&member, &frame);
@@ -2031,6 +2637,7 @@ impl A2ARouterCore {
                 }
             }
         }
+        drop(admission);
         (response, true)
     }
 }
@@ -2154,6 +2761,14 @@ pub fn map_a2a_error_to_iac_bus(err: A2AError, peer: &str) -> IacBusError {
             peer: p_peer,
             message,
         },
+        A2AError::UncorrelatedResponse { expected, observed } => {
+            IacBusError::CrossHostTransportFailure {
+                peer: peer.to_string(),
+                detail: format!(
+                    "uncorrelated response: request id {expected}, response id {observed}"
+                ),
+            }
+        }
         A2AError::TransportFailed(detail)
         | A2AError::DeserializationFailed(detail)
         | A2AError::Io(detail)
@@ -2237,6 +2852,17 @@ pub fn map_a2a_error_to_iac_bus(err: A2AError, peer: &str) -> IacBusError {
         } => IacBusError::CrossHostConsentUnclassifiedAtPeer {
             peer: denied_peer,
             reason: cross_host_unclassified_reason(reason),
+        },
+        A2AError::ManifestRefusedAtPeer {
+            peer: refused_peer,
+            purpose,
+            refusal,
+        } => IacBusError::CrossHostPeerInternalFailure {
+            peer: refused_peer,
+            message: refusal.message(purpose),
+        },
+        A2AError::CohortAdmissionRefused { refusal, .. } => IacBusError::CrossHostConfigInvalid {
+            detail: format!("cohort admission refused: {}", refusal.class),
         },
     }
 }

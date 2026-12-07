@@ -36,7 +36,7 @@ const REQUIRED_ADRS: &[(&str, &str)] = &[
     ("060", "17-3b-wasm-form-admission-and-contract"),
     ("061", "17-1-worker-egress-allowlist-and-scoped-credential"),
     ("062", "16-1-daemon-post-surface-and-verb-retarget"),
-    ("063", "21-3-durable-tofu-and-self-leaf-rotation"),
+    ("063", "23-7-peer-identity-rotation"),
     ("064", "15-6-inference-replay-seam"),
 ];
 const REQUIRED_FRONTMATTER: &[&str] = &[
@@ -589,32 +589,34 @@ fn validate_anchors(root: &Path, number: &str, body: &str, findings: &mut Vec<St
             if let Some(frame) =
                 anchor_source(root, number, "crates/maos-domain/src/frame.rs", findings)
             {
-                require_absent(
+                // Dated additive domain contract only; this does not assert production
+                // emission or runbook proof.
+                require_contains(
                     number,
                     context,
                     "RuptureReason",
                     "crates/maos-domain/src/frame.rs",
                     &frame,
-                    "CertPostGraceReject",
+                    "Additive domain contract (2026-12-05), ADR-063",
                     findings,
                 );
-            }
-            if let Some(transport) = anchor_source(
-                root,
-                number,
-                "crates/maos-a2a-tcp/src/transport.rs",
-                findings,
-            ) {
                 require_contains(
                     number,
                     context,
-                    "build_server_config",
-                    "crates/maos-a2a-tcp/src/transport.rs",
-                    &transport,
-                    "None, // listen side learns the peer from the cert",
+                    "RuptureReason",
+                    "crates/maos-domain/src/frame.rs",
+                    &frame,
+                    "    CertPostGraceReject,\n",
                     findings,
                 );
             }
+            require_body_contains(
+                number,
+                body,
+                "docs/adr/ADR-063-two-axis-revocation-and-post-grace-identity.md",
+                "## Amendment — Story 23-7",
+                findings,
+            );
         }
         "064" => {
             if let Some(inference_mode) = anchor_source(
@@ -1031,6 +1033,7 @@ impl Fixture {
             let amendment = match number {
                 61 => "\n## Amendment — Story 17-1\n\nThe bearer is daemon-minted; the Worker reaches `/proxy/egress.sock` only.\n",
                 62 => "\n## Amendment — Story 16-1\n\n`control.json` keeps one writer and `cohort-a2a-daemon` is a door root.\n\n## Amendment — Story 19-7\n\nA nonce-only re-pin route keeps the pinned fingerprint.\n",
+                63 => "\n## Amendment — Story 23-7\n\nReceiver classification uses durable promotion and verified roots.\n",
                 _ => "",
             };
             let adr = format!(
@@ -1087,12 +1090,7 @@ impl Fixture {
         write_file(
             root,
             "crates/maos-domain/src/frame.rs",
-            "pub enum RuptureReason { PeerIdentityUnverified }\n",
-        );
-        write_file(
-            root,
-            "crates/maos-a2a-tcp/src/transport.rs",
-            "pub fn build_server_config() { None, // listen side learns the peer from the cert\n}\n",
+            "pub enum RuptureReason { PeerIdentityUnverified,\n    /// Additive domain contract (2026-12-05), ADR-063\n    CertPostGraceReject,\n}\n",
         );
         write_file(
             root,

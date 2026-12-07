@@ -1,6 +1,6 @@
 ---
 Status: ACCEPTED — ratified 2026-09-08 under Story 15-5, decisions F9 and F10
-Gate: `cargo test -p xtask --test decision_adrs_and_provisioning`; implementation gate owned by Story 21-3
+Gate: `cargo test -p xtask --test decision_adrs_and_provisioning`; candidate implementation gates owned by Story 23-7
 Decided: 2026-09-08
 Accepted-in-PR: pending — Story 15-5
 Revisits: RELEASE-HOLDS clause (c.6); architecture §7.2.1.a; Story 14-2a post-grace refusal
@@ -119,6 +119,7 @@ by 21-3. Assigning the durable join and its typed reason to 21-3 also closes
 
 - `21-3-durable-tofu-and-self-leaf-rotation` implements the typed reason,
   durable join, SAN-scoped listener, and its negative controls.
+- `23-7-peer-identity-rotation` owns the amendment below and its candidate implementation gates.
 - `14-2a-production-mtls-rotation-trigger` remains the shipped source of the
   rotation-close and refusal behavior that Story 21-3 strengthens.
 
@@ -148,3 +149,13 @@ late.
   validation must reject missing, ambiguous, or mismatched claims.
 - Story 21-3 grows `maos-a2a-tcp` for listen-side SAN parsing and scoping rather
   than adding a post-handshake protocol.
+
+## Amendment — Story 23-7 (2026-12-05; local candidate)
+
+23-7 owns guarded local publication and post-grace classification. This amendment supersedes the original SAN-scoping decision for this candidate. Classification uses the peer's committed v2 pin promotion marker, not a historical audit join. A mismatch is `CertPostGraceReject` only with a known subject and a chain verified against configured CA roots; without those facts it is `PeerIdentityUnverified`. Neither reason identifies a particular retired generation or proves possession.
+
+**Operator ruling 2026-12-06:** AC5 is amended to the flat default. `peer_san = "off"` is the only supported and claimed behavior; `required` remains unimplemented and unclaimed. The SAN-required witnesses are not required for this story.
+
+On the rotation-enabled daemon, listener refusal evidence goes to the bounded `cohort:peer-identity-refusals` digest. An operator may see aggregation, suppression or append failure, not one durable row per refusal. Dial evidence remains individual for the typed classes that are journaled, as witnessed by `t_14_2a_post_grace_journal` and `ac6_reverse_failure_23_7` test 3. Under `peer_san = "off"` the only named listener bucket is an established socket whose pin stopped binding its leaf (authenticated); handshake-time listener refusals are unattributed overflow. The WIT projection still uses its existing identity-refusal reason. Focused local gates are `t_14_2a_post_grace_journal`, `t_14_2a_post_grace_token`, `rotation_manifest_23_7`, `self_leaf_rotation_23_7`, `ac4_call_sites_23_7`, `ac6_reverse_failure_23_7` and `signature_job_gate_23_7`; this amendment does not close the hosted gate.
+
+Each receiver computes its own grace from the candidate's confirmation interval and `T_grace`. A successful local publication neither changes a remote pin nor proves fleet recovery. A failed write or fence is not durability evidence, and the protocol establishes no bound on key compromise exposure. ADR-062 and its existing re-pin authority are unchanged.

@@ -349,6 +349,51 @@ fn consent_not_granted_rupture_lowers_to_the_nearest_wit_reason() {
     );
 }
 
+/// ADR-063 — a guest is shown the nearest existing identity refusal: `CertPostGraceReject`
+/// lowers to WIT `PeerIdentityUnverified` (WIT unchanged), and the return trip cannot
+/// recreate the newer domain claim.
+#[test]
+fn cert_post_grace_reject_downgrades_to_wit_and_cannot_be_recreated() {
+    let payload = ConsentRupturePayload {
+        rupture_id: [0x06; 16],
+        original_frame_id: [0x07; 16],
+        original_kind: FrameKind::TaskAssign,
+        accepted: vec![],
+        rejected: vec![RuptureRejection {
+            address: address(None),
+            reason: frame::RuptureReason::CertPostGraceReject,
+        }],
+        ruptured_at_ns: 2,
+    };
+    let frame = envelope(
+        FrameKind::ConsentRupture,
+        FramePayload::ConsentRupture(payload),
+    );
+    let lowered = lower(&frame).expect("a post-grace reject is lowered to the guest");
+    let wit::FramePayload::ConsentRupture(body) = &lowered.payload else {
+        panic!("expected ConsentRupture");
+    };
+    assert_eq!(body.rejected.len(), 1);
+    assert!(matches!(
+        body.rejected[0].reason,
+        wit::RuptureReason::PeerIdentityUnverified
+    ));
+
+    let lifted = lift(lowered).expect("the downgraded frame lifts");
+    let FramePayload::ConsentRupture(got) = &lifted.payload else {
+        panic!("expected ConsentRupture");
+    };
+    assert_eq!(
+        got.rejected[0].reason,
+        frame::RuptureReason::PeerIdentityUnverified
+    );
+    assert_ne!(
+        got.rejected[0].reason,
+        frame::RuptureReason::CertPostGraceReject,
+        "the return trip must not recreate the new claim"
+    );
+}
+
 #[test]
 fn rate_limited_payload_round_trips() {
     let payload = RateLimitedPayload {

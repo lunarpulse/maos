@@ -152,6 +152,693 @@ pub struct CohortReissueRejection {
     pub rejected_version: Option<u64>,
 }
 
+/// Which manifest control the **sender** of a manifest request is performing.
+///
+/// This is the purpose of the *outbound* request (what the requester put on the
+/// wire), and it is what a typed refusal must echo for the requester to accept
+/// it as a fact (D-R18): a `Pull` refusal is never interpreted by a requester
+/// that sent a `Push`, and vice versa.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ManifestPurpose {
+    /// A signed artifact is being pushed to the peer (including a reverse
+    /// Push answering an admitted Pull).
+    Push,
+    /// The sender asks the peer to reverse-push its current artifact.
+    Pull,
+}
+
+impl ManifestPurpose {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Push => "push",
+            Self::Pull => "pull",
+        }
+    }
+
+    fn from_wire(value: &str) -> Option<Self> {
+        match value {
+            "push" => Some(Self::Push),
+            "pull" => Some(Self::Pull),
+            _ => None,
+        }
+    }
+}
+
+/// Bounded class of a manifest-control refusal (revision 3 §4). Carries no
+/// text: the wire form is the `snake_case` token of [`Self::as_str`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ManifestRefusalClass {
+    /// Admission is closed (Booting, Applying, uncertain floor, RepairOnly for
+    /// this activity). Says nothing about the artifact.
+    Unavailable,
+    /// A bounded work slot was full; the request was neither admitted nor
+    /// coalesced.
+    Busy,
+    /// The durable floor could not be established or completed.
+    FloorNotDurable,
+    /// Candidate version is below the durable floor.
+    BelowFloor,
+    /// Candidate is below the live cache (cache regression), floor unaffected.
+    CacheRegression,
+    /// Equal version with different hash or schema.
+    Fork,
+    /// Candidate schema is below the durable schema.
+    SchemaDowngrade,
+    /// Wrong cohort identity.
+    WrongCohort,
+    /// Signature valid for no configured signer, or wrong signer.
+    WrongSigner,
+    /// Malformed / failed verification.
+    Invalid,
+    /// A cross-host manifest request carried no explicit nonzero boot nonce.
+    /// Missing and zero are the same refusal and create no pending re-pin.
+    BootNonceRequired,
+    /// Refused for a reason the responder cannot classify.
+    Unclassified,
+}
+
+impl ManifestRefusalClass {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Unavailable => "unavailable",
+            Self::Busy => "busy",
+            Self::FloorNotDurable => "floor_not_durable",
+            Self::BelowFloor => "below_floor",
+            Self::CacheRegression => "cache_regression",
+            Self::Fork => "fork",
+            Self::SchemaDowngrade => "schema_downgrade",
+            Self::WrongCohort => "wrong_cohort",
+            Self::WrongSigner => "wrong_signer",
+            Self::Invalid => "invalid",
+            Self::BootNonceRequired => "boot_nonce_required",
+            Self::Unclassified => "unclassified",
+        }
+    }
+
+    fn from_wire(value: &str) -> Option<Self> {
+        Some(match value {
+            "unavailable" => Self::Unavailable,
+            "busy" => Self::Busy,
+            "floor_not_durable" => Self::FloorNotDurable,
+            "below_floor" => Self::BelowFloor,
+            "cache_regression" => Self::CacheRegression,
+            "fork" => Self::Fork,
+            "schema_downgrade" => Self::SchemaDowngrade,
+            "wrong_cohort" => Self::WrongCohort,
+            "wrong_signer" => Self::WrongSigner,
+            "invalid" => Self::Invalid,
+            "boot_nonce_required" => Self::BootNonceRequired,
+            "unclassified" => Self::Unclassified,
+            _ => return None,
+        })
+    }
+}
+
+impl std::fmt::Display for ManifestRefusalClass {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+/// A classified manifest refusal. `floor_version` and `cached_version` are
+/// independent optional facts; neither implies a servable artifact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ManifestRefusal {
+    pub class: ManifestRefusalClass,
+    /// Responder's durable floor version, if known.
+    pub floor_version: Option<u64>,
+    /// Responder's live-cache version, if known.
+    pub cached_version: Option<u64>,
+    /// Version of the artifact that was refused, if any.
+    pub rejected_version: Option<u64>,
+}
+
+/// D-R18 wire discriminant. Present as `data.discriminant` on a `CODE_INTERNAL`
+/// NACK. Absent or different ⇒ the data is not a typed manifest fact; the
+/// shipped unmarked `{seen_version, rejected_version}` payload is such legacy
+/// data and stays unclassified.
+pub const MANIFEST_REFUSAL_DISCRIMINANT: &str = "maos.cohort.manifest-refusal";
+/// The only supported `data.version`.
+pub const MANIFEST_REFUSAL_WIRE_VERSION: u64 = 1;
+
+impl ManifestRefusal {
+    pub const fn new(class: ManifestRefusalClass) -> Self {
+        Self {
+            class,
+            floor_version: None,
+            cached_version: None,
+            rejected_version: None,
+        }
+    }
+
+    pub fn with_floor_version(mut self, version: u64) -> Self {
+        self.floor_version = Some(version);
+        self
+    }
+
+    pub fn with_cached_version(mut self, version: u64) -> Self {
+        self.cached_version = Some(version);
+        self
+    }
+
+    pub fn with_rejected_version(mut self, version: u64) -> Self {
+        self.rejected_version = Some(version);
+        self
+    }
+
+    /// Human-readable NACK message. Old requesters surface exactly this text
+    /// as `A2AError::PeerInternalFailure` (the generic `CODE_INTERNAL` arm);
+    /// they never see the typed fields.
+    pub fn message(&self, purpose: ManifestPurpose) -> String {
+        format!(
+            "cohort manifest {} refused: {}",
+            purpose.as_str(),
+            self.class.as_str()
+        )
+    }
+
+    /// Versioned, discriminated NACK `data` for the request purpose the
+    /// responder classified.
+    pub fn to_wire_data(&self, purpose: ManifestPurpose) -> serde_json::Value {
+        let mut data = serde_json::Map::new();
+        data.insert(
+            "discriminant".into(),
+            serde_json::Value::from(MANIFEST_REFUSAL_DISCRIMINANT),
+        );
+        data.insert(
+            "version".into(),
+            serde_json::Value::from(MANIFEST_REFUSAL_WIRE_VERSION),
+        );
+        data.insert("purpose".into(), serde_json::Value::from(purpose.as_str()));
+        data.insert("class".into(), serde_json::Value::from(self.class.as_str()));
+        for (key, value) in [
+            ("floor_version", self.floor_version),
+            ("cached_version", self.cached_version),
+            ("rejected_version", self.rejected_version),
+        ] {
+            if let Some(value) = value {
+                data.insert(key.into(), serde_json::Value::from(value));
+            }
+        }
+        serde_json::Value::Object(data)
+    }
+
+    /// Decode NACK `data` as a typed fact **only** if it carries the exact
+    /// discriminant, the supported version, the `expected` outbound purpose, a
+    /// known class and well-typed optional versions. Anything else
+    /// (including the legacy unmarked payload) returns `None` and must stay
+    /// an unclassified internal failure.
+    pub fn from_wire_data(data: &serde_json::Value, expected: ManifestPurpose) -> Option<Self> {
+        let object = data.as_object()?;
+        if object.get("discriminant")?.as_str()? != MANIFEST_REFUSAL_DISCRIMINANT {
+            return None;
+        }
+        if object.get("version")?.as_u64()? != MANIFEST_REFUSAL_WIRE_VERSION {
+            return None;
+        }
+        if ManifestPurpose::from_wire(object.get("purpose")?.as_str()?)? != expected {
+            return None;
+        }
+        let class = ManifestRefusalClass::from_wire(object.get("class")?.as_str()?)?;
+        let optional = |key: &str| -> Option<Option<u64>> {
+            match object.get(key) {
+                None => Some(None),
+                Some(value) => value.as_u64().map(Some),
+            }
+        };
+        Some(Self {
+            class,
+            floor_version: optional("floor_version")?,
+            cached_version: optional("cached_version")?,
+            rejected_version: optional("rejected_version")?,
+        })
+    }
+}
+
+/// Direction of an admission-guarded activity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdmissionDirection {
+    Outbound,
+    Inbound,
+}
+
+/// What the router is about to do under an admission permit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdmissionActivity {
+    /// A reserved `cohort:manifest-reissue` request of known purpose.
+    ///
+    /// Contract (revision 3 §2): in `RepairOnly` only
+    /// `{Pull, Outbound}` and `{Push, Inbound}` may be admitted. Outbound
+    /// Push (local reissue / reverse Push) and inbound Pull (answering with a
+    /// stale artifact) are Ready-only.
+    Manifest {
+        purpose: ManifestPurpose,
+        direction: AdmissionDirection,
+    },
+    /// Every other frame: bilateral `Defer`, reserved `HaltReceipt`, correlated
+    /// digest exceptions, ordinary team/consent intake and send. Ready-only.
+    Ordinary { direction: AdmissionDirection },
+}
+
+/// One admission question. `frame` is supplied for manifest activities so an
+/// implementation can recognise the specifically documented exact retry
+/// (the identical attempted artifact while the floor write is uncertain); it
+/// is `None` otherwise.
+#[derive(Debug, Clone, Copy)]
+pub struct AdmissionRequest<'a> {
+    pub activity: AdmissionActivity,
+    /// TLS-verified (inbound) or configured (outbound) counterparty.
+    pub peer: Option<&'a HostId>,
+    pub frame: Option<&'a IacFrame>,
+}
+
+/// Phase an [`AdmissionPermit`] was granted in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdmissionPhase {
+    Ready,
+    /// Restricted authenticated repair exchange only.
+    RepairOnly,
+    /// The documented exact retry of the identical attempted artifact while
+    /// the floor write is uncertain. Only valid for an inbound Push.
+    ExactRetry,
+}
+
+/// A one-use, non-cloneable **shared effect ticket**.
+///
+/// It owns an implementation-defined RAII guard (e.g. a read guard on the
+/// admission phase lock or a counted in-flight ticket) that an exclusive phase
+/// change (`Applying`) must drain before it starts floor I/O. Dropping the
+/// permit releases the ticket. Only an arbiter can construct one; the router
+/// only holds it across the decision **and its immediate effect** (nonce
+/// mutation, queue insertion, intake push, positive reply construction) and
+/// never across a socket await.
+///
+/// **Deadlock rule:** the router drops the permit before calling
+/// [`CohortAdmissionArbiter::apply_manifest`] for a `Push`, because applying a
+/// signed push needs the exclusive phase. Holding a shared ticket while waiting
+/// for exclusive is forbidden.
+#[must_use = "the permit is the admission; dropping it ends the effect section"]
+pub struct AdmissionPermit {
+    phase: AdmissionPhase,
+    epoch: u64,
+    _effect: Box<dyn std::any::Any + Send>,
+}
+
+impl AdmissionPermit {
+    /// Mint a permit around the arbiter's real guard. `epoch` is the admitted
+    /// state generation the decision was made against.
+    pub fn new(phase: AdmissionPhase, epoch: u64, effect: impl std::any::Any + Send) -> Self {
+        Self {
+            phase,
+            epoch,
+            _effect: Box::new(effect),
+        }
+    }
+
+    pub fn phase(&self) -> AdmissionPhase {
+        self.phase
+    }
+
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+}
+
+impl std::fmt::Debug for AdmissionPermit {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AdmissionPermit")
+            .field("phase", &self.phase)
+            .field("epoch", &self.epoch)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Scoped 23.7 admission arbiter. Installed with
+/// [`crate::router::A2ARouterCore::with_cohort_admission_arbiter`]; when none is
+/// installed every pre-23.7 generic gate policy is byte-for-byte unchanged.
+///
+/// The router calls it at: outbound dispatch (`prepare_outbound*`), inbound
+/// frame intake (before any nonce mutation), each physical send start
+/// ([`SendAuthorization::start_send`]) and the positive-reply writer handoff
+/// ([`ReplyAuthorization::handoff`]). All
+/// methods are synchronous and non-blocking: a closed phase is an immediate
+/// refusal, never a wait, and no implementation may hold a manifest guard
+/// across socket I/O.
+pub trait CohortAdmissionArbiter: Send + Sync {
+    /// Classify a manifest control frame's purpose from the signed payload, or
+    /// `None` if the frame is not a well-formed manifest control.
+    fn manifest_purpose(&self, frame: &IacFrame) -> Option<ManifestPurpose>;
+
+    /// Non-blocking admission. `Ok` is a real shared effect ticket;
+    /// `Err` is a classified refusal (usually `Unavailable`, or `Busy`,
+    /// `FloorNotDurable` while the uncertain floor is retained).
+    ///
+    /// Booting, Applying and uncertain-floor states are closed except the
+    /// documented [`AdmissionPhase::ExactRetry`].
+    fn admit(&self, request: &AdmissionRequest<'_>) -> Result<AdmissionPermit, ManifestRefusal>;
+
+    /// Apply an inbound manifest control that this host admitted, after the
+    /// router's nonce admission for it.
+    ///
+    /// * `Pull`: `shared` is `Some(&permit)` — the queue insertion happens
+    ///   inside the shared effect section.
+    /// * `Push`: `shared` is `None` — the router released its permit; the
+    ///   implementation takes the exclusive Applying phase itself and MUST
+    ///   re-check admission after off-lock verification and before the final
+    ///   mutation.
+    ///
+    /// A successful `Push` MUST return `token: Some(..)` naming the exact
+    /// tuple it admitted; the router fails closed (`Invalid`) without one.
+    fn apply_manifest(
+        &self,
+        verified_peer: &HostId,
+        peer_boot_nonce: u64,
+        frame: &IacFrame,
+        shared: Option<&AdmissionPermit>,
+    ) -> Result<ManifestApplied, ManifestRefusal>;
+
+    /// Authorize the positive reply to a successfully applied `Push` at the
+    /// actual writer handoff. `Ok` only if the CURRENT state still holds
+    /// exactly the tuple `token` names (same epoch, version, canonical hash and
+    /// schema) and the phase is Ready — not merely "is Ready". The returned
+    /// permit is held only across the synchronous, nonblocking handoff.
+    fn authorize_positive_reply(
+        &self,
+        verified_peer: &HostId,
+        token: &AppliedToken,
+    ) -> Result<AdmissionPermit, ManifestRefusal>;
+}
+
+/// Story 23.7 / C5 — admission for signature-verification jobs triggered by an authenticated
+/// member's framed manifest `Push`. A try-admit, never a wait or a queue: `Err` means
+/// verification did not start (and therefore no durable rejection row was produced); the job slot
+/// is held until the returned guard is dropped, which the router does after the apply returns.
+/// The refusal is a typed [`ManifestRefusalClass::Busy`] NACK to the sender.
+pub trait ManifestSignatureGate: Send + Sync {
+    /// Admit one verification job for `verified_peer` (the TLS-authenticated host).
+    fn try_admit(&self, verified_peer: &HostId) -> Result<Box<dyn Send>, ManifestRefusal>;
+}
+
+/// Identity of the exact signed manifest a successful `Push` apply admitted.
+/// Minted only by the arbiter inside `apply_manifest`; `!Clone`, consumed by
+/// reference at the positive-reply handoff.
+#[derive(Debug, PartialEq, Eq)]
+#[must_use = "the token is the proof the positive reply is for the applied tuple"]
+pub struct AppliedToken {
+    epoch: u64,
+    version: u64,
+    canonical_hash: [u8; 32],
+    schema: u64,
+}
+
+impl AppliedToken {
+    pub fn new(epoch: u64, version: u64, canonical_hash: [u8; 32], schema: u64) -> Self {
+        Self {
+            epoch,
+            version,
+            canonical_hash,
+            schema,
+        }
+    }
+
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    pub fn canonical_hash(&self) -> &[u8; 32] {
+        &self.canonical_hash
+    }
+
+    pub fn schema(&self) -> u64 {
+        self.schema
+    }
+}
+
+/// Successful result of [`CohortAdmissionArbiter::apply_manifest`].
+#[derive(Debug)]
+pub struct ManifestApplied {
+    pub disposition: CohortReissueDisposition,
+    /// `Some` for an admitted `Push` (`Applied`/`Confirmed`); `None` for a `Pull`.
+    pub token: Option<AppliedToken>,
+}
+
+/// Non-`Clone` authorization prepared by
+/// [`crate::router::A2ARouterCore::prepare_outbound_authorized`]. The prepare
+/// step only classified and pre-checked the activity; the authoritative
+/// decision is taken by [`Self::start_send`] at EACH actual physical send start
+/// (every dial attempt included), so a phase that closed between prepare and
+/// send refuses the send.
+#[must_use = "an outbound send must start through SendAuthorization::start_send"]
+pub struct SendAuthorization {
+    arbiter: Option<std::sync::Arc<dyn CohortAdmissionArbiter>>,
+    activity: AdmissionActivity,
+    peer: HostId,
+    /// The exact manifest frame for manifest activities (exact-retry matching).
+    frame: Option<IacFrame>,
+}
+
+impl SendAuthorization {
+    pub(crate) fn new(
+        arbiter: Option<std::sync::Arc<dyn CohortAdmissionArbiter>>,
+        activity: AdmissionActivity,
+        peer: HostId,
+        frame: Option<IacFrame>,
+    ) -> Self {
+        Self {
+            arbiter,
+            activity,
+            peer,
+            frame,
+        }
+    }
+
+    /// Re-admit NOW and, only if admitted, run the **synchronous** `handoff`
+    /// (the nonblocking writer handoff, e.g. `start_send` into the framed
+    /// writer's buffer) while the shared effect ticket is held, then release it.
+    /// `handoff` cannot `.await`, so no shared guard is ever held over a socket
+    /// await; the flush/write completion happens after this returns. A refusal
+    /// runs no handoff and puts no byte on the wire.
+    pub fn start_send<R>(&self, handoff: impl FnOnce() -> R) -> Result<R, crate::error::A2AError> {
+        let Some(arbiter) = &self.arbiter else {
+            return Ok(handoff());
+        };
+        let permit = arbiter
+            .admit(&AdmissionRequest {
+                activity: self.activity,
+                peer: Some(&self.peer),
+                frame: self.frame.as_ref(),
+            })
+            .map_err(|refusal| crate::error::A2AError::CohortAdmissionRefused {
+                direction: AdmissionDirection::Outbound,
+                refusal,
+            })?;
+        let written = handoff();
+        drop(permit);
+        Ok(written)
+    }
+}
+
+impl std::fmt::Debug for SendAuthorization {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SendAuthorization")
+            .field("activity", &self.activity)
+            .field("peer", &self.peer)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Non-`Clone` authorization for the reply to a verified intake. Ordinary and
+/// `Pull` replies need none (their effect was committed inside the shared
+/// section). A positive reply to an applied manifest `Push` is re-authorized
+/// against the exact applied tuple at the writer handoff by [`Self::handoff`].
+#[must_use = "a verified intake reply must be written through ReplyAuthorization::handoff"]
+pub struct ReplyAuthorization {
+    manifest: Option<ManifestReply>,
+}
+
+struct ManifestReply {
+    arbiter: std::sync::Arc<dyn CohortAdmissionArbiter>,
+    peer: HostId,
+    token: AppliedToken,
+}
+
+impl ReplyAuthorization {
+    pub(crate) fn unrestricted() -> Self {
+        Self { manifest: None }
+    }
+
+    pub(crate) fn applied_push(
+        arbiter: std::sync::Arc<dyn CohortAdmissionArbiter>,
+        peer: HostId,
+        token: AppliedToken,
+    ) -> Self {
+        Self {
+            manifest: Some(ManifestReply {
+                arbiter,
+                peer,
+                token,
+            }),
+        }
+    }
+
+    /// `true` iff the reply is gated on the exact applied manifest tuple.
+    pub fn is_restricted(&self) -> bool {
+        self.manifest.is_some()
+    }
+
+    /// Authorize `response` for the writer NOW and hand the FINAL response to
+    /// the synchronous, nonblocking `writer` (e.g. `start_send`); `writer`
+    /// cannot `.await`, so the shared ticket is never held over socket I/O.
+    /// An ACK gated on an applied tuple that is no longer exactly current is
+    /// replaced by the typed refusal NACK (same id) before `writer` sees it.
+    pub fn handoff<R>(
+        self,
+        response: crate::transport::json_rpc::A2AJsonRpcResponse,
+        writer: impl FnOnce(&crate::transport::json_rpc::A2AJsonRpcResponse) -> R,
+    ) -> R {
+        use crate::transport::json_rpc::A2AJsonRpcResponse;
+        let (Some(reply), A2AJsonRpcResponse::Ack(ack)) = (self.manifest, &response) else {
+            return writer(&response);
+        };
+        match reply
+            .arbiter
+            .authorize_positive_reply(&reply.peer, &reply.token)
+        {
+            Ok(permit) => {
+                let written = writer(&response);
+                drop(permit);
+                written
+            }
+            Err(refusal) => writer(&crate::router::A2ARouterCore::refusal_nack(
+                ack.id,
+                Some(ManifestPurpose::Push),
+                &refusal,
+            )),
+        }
+    }
+}
+
+impl std::fmt::Debug for ReplyAuthorization {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ReplyAuthorization")
+            .field("restricted", &self.manifest.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Opaque identity of the one state object entitled to authorize an identity
+/// publication. Its identity is the `Arc` pointer: an identity cell binds once
+/// to an `Arc<AdmissionAuthority>` and accepts only a [`PublicationPermit`]
+/// whose authority is `Arc::ptr_eq` to that binding. There is no public
+/// constructor except [`Self::new_pair`], which also returns the only
+/// [`PermitMint`].
+pub struct AdmissionAuthority {
+    // Non-zero-sized so every `Arc` has a distinct allocation.
+    _identity: u8,
+}
+
+impl AdmissionAuthority {
+    /// Create an authority and its single, non-cloneable mint. The mint is held
+    /// privately by the state; a detached caller cannot mint a permit.
+    pub fn new_pair() -> (std::sync::Arc<AdmissionAuthority>, PermitMint) {
+        let authority = std::sync::Arc::new(AdmissionAuthority { _identity: 0 });
+        (std::sync::Arc::clone(&authority), PermitMint { authority })
+    }
+}
+
+impl std::fmt::Debug for AdmissionAuthority {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AdmissionAuthority")
+            .field("id", &(self as *const Self))
+            .finish()
+    }
+}
+
+/// State-private minting capability for [`PublicationPermit`]. `!Clone`.
+pub struct PermitMint {
+    authority: std::sync::Arc<AdmissionAuthority>,
+}
+
+impl PermitMint {
+    pub fn authority(&self) -> &std::sync::Arc<AdmissionAuthority> {
+        &self.authority
+    }
+
+    /// Mint a one-use permit for exactly this prepared generation, borrowing
+    /// the coherent manifest authority (`guard_borrow`) for its whole lifetime
+    /// so the borrow cannot end before the permit is consumed by the identity
+    /// exchange.
+    pub fn permit<'g, G: ?Sized>(
+        &self,
+        fingerprint: PeerCertFingerprint,
+        declaration_instance: u64,
+        prepared_generation: u64,
+        guard_borrow: &'g mut G,
+    ) -> PublicationPermit<'g> {
+        let _ = guard_borrow;
+        PublicationPermit {
+            authority: std::sync::Arc::clone(&self.authority),
+            fingerprint,
+            declaration_instance,
+            prepared_generation,
+            _guard: std::marker::PhantomData,
+        }
+    }
+}
+
+impl std::fmt::Debug for PermitMint {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("PermitMint").finish_non_exhaustive()
+    }
+}
+
+/// One-use, non-cloneable permit to publish exactly one prepared identity
+/// generation. Consumed by value at the exchange; carries no callback.
+#[must_use = "a publication permit authorizes exactly one exchange"]
+pub struct PublicationPermit<'g> {
+    authority: std::sync::Arc<AdmissionAuthority>,
+    fingerprint: PeerCertFingerprint,
+    declaration_instance: u64,
+    prepared_generation: u64,
+    _guard: std::marker::PhantomData<&'g mut ()>,
+}
+
+impl PublicationPermit<'_> {
+    pub fn authority(&self) -> &std::sync::Arc<AdmissionAuthority> {
+        &self.authority
+    }
+
+    pub fn fingerprint(&self) -> &PeerCertFingerprint {
+        &self.fingerprint
+    }
+
+    pub fn declaration_instance(&self) -> u64 {
+        self.declaration_instance
+    }
+
+    pub fn prepared_generation(&self) -> u64 {
+        self.prepared_generation
+    }
+}
+
+impl std::fmt::Debug for PublicationPermit<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PublicationPermit")
+            .field("declaration_instance", &self.declaration_instance)
+            .field("prepared_generation", &self.prepared_generation)
+            .finish_non_exhaustive()
+    }
+}
+
 pub trait CohortManifestGate: Send + Sync {
     /// Evaluate roster currentness and role/version consent from one immutable
     /// manifest snapshot. `NotCurrent` is a fail-closed result, while `Defer`

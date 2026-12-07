@@ -5,13 +5,20 @@
 //!
 //! Per NFR-Rel-6 (Story 6.3 AC4): "Spirit-restart invalidates prior A2A TOFU
 //! pins; re-pin protocol with consent confirmation."
+//!
+//! Story 23-7 (revision 3 §2–3) adds, on the same store, the durable manifest
+//! floor ([`DurableManifest`]) and a coherent per-peer decision view
+//! ([`PinView`]). Nothing here decides whether a manifest is admissible: the
+//! cohort layer owns the comparator and calls [`InMemoryTofuPinStore::commit_manifest`]
+//! only after it has passed; the store enforces monotonicity again so a caller
+//! cannot lower or fork the floor.
 
 use crate::error::A2AError;
 use crate::identity::{PeerCertFingerprint, PeerId};
 use async_trait::async_trait;
 use dashmap::DashMap;
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -169,11 +176,134 @@ pub struct PinRecord {
     /// Observed boot nonce of the pending re-pin request (D-21-3-03 A). A request
     /// armed while a rotation window was open is not recorded: it is not approvable.
     pub pending_observed: Option<u64>,
+    /// Story 23-7 — the pin was promoted past its configured anchor AND the
+    /// image recording that promotion was durably committed. Set only by a
+    /// complete successful write; cleared by a re-seed or a fingerprint-changing
+    /// re-pair. Never inferred from `generation` or `anchor`.
+    pub promoted: bool,
 }
 
-/// Story 21-3 / D-21-3-01 A — the synchronous durability port. `store` runs
-/// under the store's `window_lock` (never on a verifier read path), so it must
-/// not call back into the store.
+/// Upper bound on the immutable apply plan stored beside the floor (C5: ≤ 1 MiB).
+pub const MAX_APPLY_PLAN_BYTES: usize = 1 << 20;
+
+/// Story 23-7 — the independently durable high-water record
+/// `F = (version, canonical_signed_hash, manifest_schema)`. The pin-file format
+/// version is NOT the manifest schema.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManifestFloor {
+    pub version: u64,
+    pub canonical_hash: [u8; 32],
+    pub schema: u64,
+}
+
+/// The floor plus the immutable apply plan persisted in the same image.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DurableManifest {
+    pub floor: ManifestFloor,
+    pub apply_plan: Vec<u8>,
+}
+
+/// How a candidate relates to the current floor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ManifestStep {
+    /// No floor yet: the first install.
+    Install,
+    /// Higher version, nondecreasing schema.
+    Advance,
+    /// Exactly the current floor and plan (an idempotent rewrite).
+    Same,
+}
+
+impl DurableManifest {
+    /// Structural validity: manifest `version ≥ 1`, `schema ≥ 1`, bounded plan.
+    pub fn validate(&self) -> Result<(), ManifestBlock> {
+        if self.floor.version < 1 || self.floor.schema < 1 {
+            return Err(ManifestBlock::InvalidManifest);
+        }
+        if self.apply_plan.len() > MAX_APPLY_PLAN_BYTES {
+            return Err(ManifestBlock::InvalidManifest);
+        }
+        Ok(())
+    }
+
+    /// The store-level monotonic predicate (R3 §2): lower version, lower schema
+    /// and an equal-version fork all conflict; only exact equality or a higher
+    /// version with nondecreasing schema proceeds. Version and schema are
+    /// independent predicates, not a tuple sort.
+    pub fn step_from(&self, current: Option<&Self>) -> Result<ManifestStep, ManifestBlock> {
+        let Some(current) = current else {
+            return Ok(ManifestStep::Install);
+        };
+        let (new, old) = (&self.floor, &current.floor);
+        if new.version < old.version || new.schema < old.schema {
+            return Err(ManifestBlock::FloorConflict);
+        }
+        if new.version == old.version {
+            return if self == current {
+                Ok(ManifestStep::Same)
+            } else {
+                Err(ManifestBlock::FloorConflict)
+            };
+        }
+        Ok(ManifestStep::Advance)
+    }
+}
+
+/// Why a manifest write was refused without any attempt to publish.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ManifestBlock {
+    /// The store has no manifest-capable durable port.
+    NoDurablePort,
+    /// The port does not implement manifest images.
+    Unsupported,
+    /// A previous attempt's outcome is uncertain and a different artifact was presented.
+    UncertainWritePending,
+    /// Lower version, lower schema, or an equal-version fork against the floor.
+    FloorConflict,
+    /// The actual stored image is neither the known prior nor the attempted image.
+    ImageConflict,
+    /// Malformed tuple or oversized plan.
+    InvalidManifest,
+    /// The writer's own state was poisoned by a panic.
+    WriterPoisoned,
+}
+
+/// Closed outcome of a manifest (floor) write.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ManifestWriteError {
+    /// Nothing was published; the prior complete image stands.
+    #[error("manifest not published: {0}")]
+    NotPublished(String),
+    /// The image may or may not have survived (rename done, parent sync failed,
+    /// or reconciliation unfinished). Only the identical artifact may retry.
+    #[error("manifest write outcome uncertain: {0}")]
+    OutcomeUncertain(String),
+    /// The image is durable and the floor advanced; clearing the fence failed or
+    /// the image did not cover outstanding narrowing. Do not roll back or repeat.
+    #[error("manifest durable but cleanup failed: {0}")]
+    DurableCleanupFailed(String),
+    /// Refused before any write.
+    #[error("manifest write blocked: {0:?}")]
+    Blocked(ManifestBlock),
+}
+
+/// Story 23-7 — one peer's decision state read from ONE entry, so flat and
+/// peer-scoped decisions never see a torn mix of pin, window and promotion.
+/// Open windows are in-memory only. `promoted` is the committed marker: it is
+/// `false` while a promotion's image is not yet completely durable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PinView {
+    pub pin: TofuPin,
+    pub next: Option<PeerCertFingerprint>,
+    pub window_instance: Option<u64>,
+    pub generation: u64,
+    pub promoted: bool,
+}
+
+/// Story 21-3 / D-21-3-01 A — the synchronous durability port. Every method runs
+/// under the store's `window_lock` (never on a verifier read path), so none may
+/// call back into the store. The manifest methods have defaults, so a port that
+/// predates Story 23-7 compiles unchanged and refuses manifest writes.
 pub trait PinPersistence: Send + Sync {
     /// The records read and validated when the backing file was opened.
     fn load(&self) -> Vec<PinRecord>;
@@ -184,11 +314,51 @@ pub trait PinPersistence: Send + Sync {
     /// instead of reviving the older snapshot. It must not need a fresh
     /// directory entry, since the failing write may be exactly that.
     fn fence(&self) -> Result<(), String>;
+    /// The floor loaded with the file, if any.
+    fn load_manifest(&self) -> Option<DurableManifest> {
+        None
+    }
+    /// Durably fence BEFORE a live narrowing and return its sequence number.
+    fn fence_before_narrowing(&self) -> Result<u64, String> {
+        Ok(0)
+    }
+    /// `store`, stating the highest narrowing sequence the image reflects; the
+    /// fence is cleared only if that covers every outstanding narrowing.
+    fn store_covering(&self, records: &[PinRecord], _covers: u64) -> Result<(), String> {
+        self.store(records)
+    }
+    /// Write one complete image of `records` plus the advanced floor and plan.
+    fn commit_manifest_image(
+        &self,
+        _records: &[PinRecord],
+        _next: &DurableManifest,
+        _covers: u64,
+    ) -> Result<(), ManifestWriteError> {
+        Err(ManifestWriteError::Blocked(ManifestBlock::Unsupported))
+    }
+    /// Whether `store`/`store_covering` write the committed-promotion marker
+    /// durably. Defaults to `false`: a port that cannot record markers (the v1
+    /// file format) must not let the store claim a promotion is committed. A
+    /// port that does (a v2 file, or a fixture that says so) overrides it. A
+    /// complete manifest image ([`Self::commit_manifest_image`]) is always
+    /// marker-bearing.
+    fn records_promotion_marker(&self) -> bool {
+        false
+    }
 }
 
-struct PinMeta {
+/// One peer's whole in-memory state; reads take a single entry lock.
+struct Entry {
+    pin: TofuPin,
+    /// Open rotation window: `(next fingerprint, instance)`. Never persisted.
+    next: Option<(PeerCertFingerprint, u64)>,
     anchor: (PeerCertFingerprint, u64),
     generation: u64,
+    /// Committed: a known marker-bearing durable write carried it. Never set
+    /// for a store without a port, or for a port that cannot record markers.
+    promoted: bool,
+    /// Promoted in memory; becomes `promoted` after the next complete write.
+    promotion_pending: bool,
 }
 
 /// TOFU pin store trait. [`InMemoryTofuPinStore`] is the only implementation;
@@ -257,23 +427,16 @@ pub trait TofuPinStore: Send + Sync {
 /// durable through an optional [`PinPersistence`] port, never a second store:
 /// the 14-2/19-7 lock-ordering invariants live in this one implementation.
 pub struct InMemoryTofuPinStore {
-    pins: Arc<DashMap<String, TofuPin>>,
-    /// Story 14-2 / AC2.1 — the rotation window side-map: peer → NEXT
-    /// fingerprint. A SIDE-MAP, not a `TofuPin` field, on four measured
-    /// grounds: zero serde delta (`TofuPin` stays byte-identical, so the
-    /// `PinnedFingerprint` / `TcpA2AConfig` strict-schema blast radius is
-    /// untouched); fail-closed on restart by construction (a process-local
-    /// window cannot be persisted, so a reboot closes it — a `TofuPin` field
-    /// would RE-OPEN a widened trust set on reboot, the wrong default);
-    /// `PinnedFingerprint` deliberately gains no `next` (a boot-time window
-    /// nobody closes is the permanently widened trust set this story exists
-    /// to prevent); and the window becomes a state you read rather than a
-    /// field you interpret.
-    rotation_next: Arc<DashMap<String, PeerCertFingerprint>>,
+    /// One entry per peer holding the pin, its rotation window (Story 14-2:
+    /// never persisted, so a reboot closes it and no widened trust is revived;
+    /// `PinnedFingerprint` deliberately has no `next`), anchor, generation and
+    /// committed-promotion marker. Story 23-7 / D-R21: a single entry, so a
+    /// reader sees one coherent decision state without a seqlock.
+    entries: DashMap<String, Entry>,
     /// §A6 mid-story (Blind-3/Edge-2): serializes open's scan+insert,
-    /// close's remove+promote, and the invalidation/re-pin lifecycle — no
-    /// half-applied window can interleave. Lock ORDER: `window_lock` BEFORE
-    /// any `pins` entry lock.
+    /// close's remove+promote, the invalidation/re-pin lifecycle and manifest
+    /// commits — no half-applied window can interleave. Lock ORDER:
+    /// `window_lock` BEFORE any `entries` lock.
     window_lock: Arc<std::sync::Mutex<()>>,
     /// Story 19-7 / D-19-7-06 A — peer → restart detection awaiting consent,
     /// written only under `window_lock`. A detection with a different
@@ -292,28 +455,43 @@ pub struct InMemoryTofuPinStore {
     pending_repins: DashMap<String, PendingRepin>,
     repin_ttl: Duration,
     repin_sink: OnceLock<RepinSink>,
-    /// Story 21-3 — durable-only per-peer fields, written under `window_lock`.
-    meta: DashMap<String, PinMeta>,
     persistence: Option<Arc<dyn PinPersistence>>,
     /// A narrowing transition could not be persisted; cleared by the next
     /// successful write.
     degraded: AtomicBool,
+    /// Instance numbers for opened rotation windows.
+    window_seq: AtomicU64,
+    /// Highest narrowing sequence the port issued; every image written under
+    /// `window_lock` reflects all of them.
+    narrow_seq: AtomicU64,
+    /// The admitted durable floor (never an uncertain attempt).
+    floor: std::sync::Mutex<Option<DurableManifest>>,
+    /// The attempted artifact of a write whose outcome is uncertain.
+    uncertain: std::sync::Mutex<Option<DurableManifest>>,
 }
 
 impl Default for InMemoryTofuPinStore {
     fn default() -> Self {
         Self {
-            pins: Arc::new(DashMap::new()),
-            rotation_next: Arc::new(DashMap::new()),
+            entries: DashMap::new(),
             window_lock: Arc::new(std::sync::Mutex::new(())),
             pending_repins: DashMap::new(),
             repin_ttl: REPIN_REQUEST_TTL,
             repin_sink: OnceLock::new(),
-            meta: DashMap::new(),
             persistence: None,
             degraded: AtomicBool::new(false),
+            window_seq: AtomicU64::new(0),
+            narrow_seq: AtomicU64::new(0),
+            floor: std::sync::Mutex::new(None),
+            uncertain: std::sync::Mutex::new(None),
         }
     }
+}
+
+fn plain<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 impl InMemoryTofuPinStore {
@@ -329,10 +507,101 @@ impl InMemoryTofuPinStore {
     }
 
     /// Story 21-3 / D-21-3-01 A — make every pin-lifecycle write durable
-    /// through `port`.
+    /// through `port`. The port's loaded floor, if any, becomes this store's.
     pub fn with_persistence(mut self, port: Arc<dyn PinPersistence>) -> Self {
+        *plain(&self.floor) = port.load_manifest();
         self.persistence = Some(port);
         self
+    }
+
+    /// Story 23-7 — the admitted durable floor and its apply plan. An uncertain
+    /// attempt is never reported here; see [`Self::uncertain_manifest`].
+    pub fn durable_manifest(&self) -> Option<DurableManifest> {
+        plain(&self.floor).clone()
+    }
+
+    /// Story 23-7 — the retained attempted artifact of a write whose outcome is
+    /// uncertain: a recovery constraint, never an admitted floor.
+    pub fn uncertain_manifest(&self) -> Option<DurableManifest> {
+        plain(&self.uncertain).clone()
+    }
+
+    /// Story 23-7 — `peer`'s promotion is committed: the image recording it
+    /// was completely written by a marker-bearing durable store. `false` for an
+    /// unknown peer, a pending promotion, or a store with no such port.
+    pub fn has_committed_promotion(&self, peer: &PeerId) -> bool {
+        self.entries
+            .get(peer.as_str())
+            .is_some_and(|entry| entry.promoted)
+    }
+
+    /// A write whose outcome is uncertain pins the durable image to one artifact:
+    /// every pin, window and re-pin write is refused while it stands. Read under
+    /// `window_lock` by every writer, before any mutation.
+    fn write_uncertain(&self) -> bool {
+        plain(&self.uncertain).is_some()
+    }
+
+    fn uncertain_refusal(&self, peer: &PeerId) -> EPinMismatch {
+        EPinMismatch::Invalidated {
+            peer: peer.as_str().to_string(),
+            reason: "pin writes refused: manifest write outcome uncertain".into(),
+        }
+    }
+
+    /// A complete pin-set write is known to have carried the promotion marker:
+    /// the port says so, or a durable manifest floor (a v2 file) is held.
+    fn marker_durable(&self) -> bool {
+        self.persistence
+            .as_ref()
+            .is_some_and(|port| port.records_promotion_marker() || plain(&self.floor).is_some())
+    }
+
+    /// Story 23-7 — the one door to a v2 floor image. Serialized with every pin
+    /// writer under `window_lock`; writes the actual whole pin records, the floor
+    /// and the plan as one image. The floor is monotone: lower version, lower
+    /// schema or an equal-version fork is `Blocked(FloorConflict)`. After an
+    /// `OutcomeUncertain`, only the identical artifact may retry.
+    pub fn commit_manifest(&self, next: &DurableManifest) -> Result<(), ManifestWriteError> {
+        use ManifestWriteError::{Blocked, DurableCleanupFailed, OutcomeUncertain};
+        let _guard = self.lock_window();
+        let Some(port) = &self.persistence else {
+            return Err(Blocked(ManifestBlock::NoDurablePort));
+        };
+        next.validate().map_err(Blocked)?;
+        match plain(&self.uncertain).as_ref() {
+            Some(attempted) if attempted != next => {
+                return Err(Blocked(ManifestBlock::UncertainWritePending))
+            }
+            Some(_) => {}
+            None => {
+                next.step_from(plain(&self.floor).as_ref())
+                    .map_err(Blocked)?;
+            }
+        }
+        let records = self.records_with(None);
+        match port.commit_manifest_image(&records, next, self.narrow_seq.load(Ordering::Acquire)) {
+            Ok(()) => {
+                *plain(&self.floor) = Some(next.clone());
+                *plain(&self.uncertain) = None;
+                self.degraded.store(false, Ordering::Release);
+                self.finalize_promotions();
+                Ok(())
+            }
+            Err(DurableCleanupFailed(detail)) => {
+                // Durable: the floor advanced and is not rolled back. Promotions stay
+                // uncommitted while the fence outcome is unresolved.
+                *plain(&self.floor) = Some(next.clone());
+                *plain(&self.uncertain) = None;
+                self.degraded.store(true, Ordering::Release);
+                Err(DurableCleanupFailed(detail))
+            }
+            Err(OutcomeUncertain(detail)) => {
+                *plain(&self.uncertain) = Some(next.clone());
+                Err(OutcomeUncertain(detail))
+            }
+            Err(other) => Err(other),
+        }
     }
 
     /// Story 19-7 / D-19-7-08 A — set-once detection sink, installable on a
@@ -375,11 +644,15 @@ impl InMemoryTofuPinStore {
     /// (D-21-3-03 A); rotation windows are never restored.
     pub fn restore(&self, record: PinRecord) -> Result<(), EPinMismatch> {
         let _guard = self.lock_window();
+        if self.write_uncertain() {
+            return Err(self.uncertain_refusal(&record.pin.peer));
+        }
         let PinRecord {
             pin,
             anchor,
             generation,
             pending_observed,
+            promoted,
         } = record;
         if let Some(colliding_peer) = self.colliding_peer(&pin.peer, &pin.fingerprint) {
             return Err(EPinMismatch::FingerprintCollision {
@@ -388,7 +661,7 @@ impl InMemoryTofuPinStore {
                 fingerprint: pin.fingerprint.wire(),
             });
         }
-        if self.pins.contains_key(pin.peer.as_str()) {
+        if self.entries.contains_key(pin.peer.as_str()) {
             return Err(EPinMismatch::Invalidated {
                 peer: pin.peer.as_str().to_string(),
                 reason: "pin already exists — duplicate peer".into(),
@@ -419,13 +692,18 @@ impl InMemoryTofuPinStore {
                 },
             );
         }
-        self.meta
-            .insert(key.clone(), PinMeta { anchor, generation });
-        self.pins.insert(
+        self.entries.insert(
             key,
-            TofuPin {
-                pinned_at_ns: now_ns(),
-                ..pin
+            Entry {
+                pin: TofuPin {
+                    pinned_at_ns: now_ns(),
+                    ..pin
+                },
+                next: None,
+                anchor,
+                generation,
+                promoted,
+                promotion_pending: false,
             },
         );
         Ok(())
@@ -456,29 +734,20 @@ impl InMemoryTofuPinStore {
         self.degraded.load(Ordering::Acquire)
     }
 
-    /// The pin set as records; `change` replaces (or adds) its peer's record.
-    fn records_with(&self, change: Option<PinRecord>) -> Vec<PinRecord> {
-        let mut records: Vec<PinRecord> = self
-            .pins
-            .iter()
-            .filter(|entry| {
-                change
-                    .as_ref()
-                    .is_none_or(|changed| changed.pin.peer.as_str() != entry.key())
-            })
-            .map(|entry| self.record_of(entry.value().clone()))
-            .collect();
-        records.extend(change);
-        records.sort_by(|left, right| left.pin.peer.as_str().cmp(right.pin.peer.as_str()));
-        records
+    /// Story 23-7 / D-R21 — `peer`'s pin, window, generation and committed
+    /// promotion read from one entry.
+    pub fn pin_view(&self, peer: &PeerId) -> Option<PinView> {
+        self.entries.get(peer.as_str()).map(|entry| PinView {
+            pin: entry.pin.clone(),
+            next: entry.next.as_ref().map(|(next, _)| next.clone()),
+            window_instance: entry.next.as_ref().map(|(_, instance)| *instance),
+            generation: entry.generation,
+            promoted: entry.promoted,
+        })
     }
 
-    fn record_of(&self, pin: TofuPin) -> PinRecord {
-        let key = pin.peer.as_str();
-        let (anchor, generation) = self.meta.get(key).map_or_else(
-            || ((pin.fingerprint.clone(), pin.boot_nonce), 0),
-            |meta| (meta.anchor.clone(), meta.generation),
-        );
+    fn record_of_entry(&self, entry: &Entry) -> PinRecord {
+        let key = entry.pin.peer.as_str();
         // A request armed while a rotation window was open can never be approved
         // (`rotating`); it is not recorded, so a restart cannot re-arm it as approvable.
         let pending_observed = self
@@ -487,22 +756,103 @@ impl InMemoryTofuPinStore {
             .filter(|pending| !pending.rotating)
             .map(|pending| pending.request.observed_boot_nonce);
         PinRecord {
+            pin: entry.pin.clone(),
+            anchor: entry.anchor.clone(),
+            generation: entry.generation,
+            pending_observed,
+            promoted: entry.promoted || entry.promotion_pending,
+        }
+    }
+
+    /// The pin set as records; `change` replaces (or adds) its peer's record.
+    fn records_with(&self, change: Option<PinRecord>) -> Vec<PinRecord> {
+        let mut records: Vec<PinRecord> = self
+            .entries
+            .iter()
+            .filter(|entry| {
+                change
+                    .as_ref()
+                    .is_none_or(|changed| changed.pin.peer.as_str() != entry.key())
+            })
+            .map(|entry| self.record_of_entry(entry.value()))
+            .collect();
+        records.extend(change);
+        records.sort_by(|left, right| left.pin.peer.as_str().cmp(right.pin.peer.as_str()));
+        records
+    }
+
+    /// `pin` as the durable record of its peer (existing anchor, generation, marker).
+    fn record_of(&self, pin: TofuPin) -> PinRecord {
+        let key = pin.peer.as_str().to_string();
+        let (anchor, generation, promoted) = self.entries.get(&key).map_or_else(
+            || ((pin.fingerprint.clone(), pin.boot_nonce), 0, false),
+            |entry| {
+                (
+                    entry.anchor.clone(),
+                    entry.generation,
+                    entry.promoted || entry.promotion_pending,
+                )
+            },
+        );
+        let pending_observed = self
+            .pending_repins
+            .get(&key)
+            .filter(|pending| !pending.rotating)
+            .map(|pending| pending.request.observed_boot_nonce);
+        PinRecord {
             pin,
             anchor,
             generation,
             pending_observed,
+            promoted,
+        }
+    }
+
+    /// A complete write carried every pending promotion: they are now committed.
+    fn finalize_promotions(&self) {
+        for mut entry in self.entries.iter_mut() {
+            if entry.promotion_pending {
+                entry.promotion_pending = false;
+                entry.promoted = true;
+            }
         }
     }
 
     /// Write the pin set (with `change` applied); a success clears `degraded`.
-    /// Caller holds `window_lock`; never called with a `pins` entry guard held.
+    /// Caller holds `window_lock`; never called with an `entries` guard held.
     fn persist(&self, change: Option<PinRecord>) -> Result<(), String> {
         let Some(port) = &self.persistence else {
             return Ok(());
         };
-        port.store(&self.records_with(change))?;
+        if self.write_uncertain() {
+            return Err("pin writes refused: manifest write outcome uncertain".into());
+        }
+        port.store_covering(
+            &self.records_with(change),
+            self.narrow_seq.load(Ordering::Acquire),
+        )?;
         self.degraded.store(false, Ordering::Release);
+        if self.marker_durable() {
+            self.finalize_promotions();
+        }
         Ok(())
+    }
+
+    /// Fence durably BEFORE a live narrowing. A failed pre-fence is the accepted
+    /// residual: the transition still narrows in memory and the store degrades.
+    fn pre_fence(&self) {
+        let Some(port) = &self.persistence else {
+            return;
+        };
+        match port.fence_before_narrowing() {
+            Ok(seq) => {
+                self.narrow_seq.fetch_max(seq, Ordering::AcqRel);
+            }
+            Err(detail) => {
+                self.degraded.store(true, Ordering::Release);
+                tracing::error!(%detail, "TOFU pin file not pre-fenced; pins degraded");
+            }
+        }
     }
 
     /// Narrowing transitions apply in memory; a refused write marks the store
@@ -529,14 +879,6 @@ impl InMemoryTofuPinStore {
         })
     }
 
-    /// A promotion changed `peer`'s fingerprint: bump its durable generation.
-    fn persist_promotion(&self, peer: &PeerId) {
-        if let Some(mut meta) = self.meta.get_mut(peer.as_str()) {
-            meta.generation += 1;
-        }
-        self.persist_narrowed();
-    }
-
     /// Story 19-7 / D-19-7-03 A — record the operator verdict on `peer`'s
     /// pending request; `boot_nonce` must echo its observed nonce. Changes no
     /// pin: [`TofuPinStore::await_repin_consent`] consumes the verdict, called
@@ -548,6 +890,11 @@ impl InMemoryTofuPinStore {
         verdict: RepinVerdict,
     ) -> Result<RepinRequest, RepinDecisionError> {
         let _guard = self.lock_window();
+        if self.write_uncertain() {
+            return Err(RepinDecisionError::NotPending {
+                peer: peer.as_str().to_string(),
+            });
+        }
         let peer_name = || peer.as_str().to_string();
         let mut entry = self
             .pending_repins
@@ -571,10 +918,21 @@ impl InMemoryTofuPinStore {
     /// be written; the request stays pending. `true` if one was dropped.
     pub fn withdraw_repin_decision(&self, peer: &PeerId) -> bool {
         let _guard = self.lock_window();
+        if self.write_uncertain() {
+            return false;
+        }
         self.pending_repins
             .get_mut(peer.as_str())
             .and_then(|mut entry| entry.verdict.take())
             .is_some()
+    }
+
+    /// Try one synchronous read-side effect without a concurrent pin
+    /// transition. The closure may read pin views, but must not write pins or
+    /// await I/O. Contention or poison refuses the effect without blocking.
+    pub fn try_with_stable_pin_transitions<R>(&self, effect: impl FnOnce() -> R) -> Option<R> {
+        let _guard = self.window_lock.try_lock().ok()?;
+        Some(effect())
     }
 
     /// Serialize rotation-window and pin-lifecycle writes. If an earlier
@@ -585,7 +943,9 @@ impl InMemoryTofuPinStore {
             Ok(guard) => guard,
             Err(poisoned) => {
                 let guard = poisoned.into_inner();
-                self.rotation_next.clear();
+                for mut entry in self.entries.iter_mut() {
+                    entry.next = None;
+                }
                 guard
             }
         }
@@ -594,19 +954,15 @@ impl InMemoryTofuPinStore {
     /// Return the other peer already holding `fingerprint` as either a current
     /// pin or an open rotation generation.
     fn colliding_peer(&self, peer: &PeerId, fingerprint: &PeerCertFingerprint) -> Option<String> {
-        self.pins
-            .iter()
-            .find_map(|entry| {
-                let pin = entry.value();
-                (pin.peer.as_str() != peer.as_str() && &pin.fingerprint == fingerprint)
-                    .then(|| pin.peer.as_str().to_string())
-            })
-            .or_else(|| {
-                self.rotation_next.iter().find_map(|entry| {
-                    (entry.key() != peer.as_str() && entry.value() == fingerprint)
-                        .then(|| entry.key().clone())
-                })
-            })
+        self.entries.iter().find_map(|entry| {
+            (entry.key() != peer.as_str()
+                && (&entry.pin.fingerprint == fingerprint
+                    || entry
+                        .next
+                        .as_ref()
+                        .is_some_and(|(next, _)| next == fingerprint)))
+            .then(|| entry.key().clone())
+        })
     }
 
     /// Story 8.6 — synchronous pin lookup for the rustls verifier callback.
@@ -614,7 +970,7 @@ impl InMemoryTofuPinStore {
     /// rustls `ServerCertVerifier`/`ClientCertVerifier` callbacks are **sync**,
     /// but [`TofuPinStore::verify_pinned`] is `async`. Rather than change that
     /// frozen async signature (epic AC-A6), this additive inherent helper does
-    /// the pin comparison synchronously against the in-memory `DashMap`
+    /// the pin comparison synchronously against the in-memory map
     /// (`verify_pinned`'s in-memory body is itself non-blocking; the `async` is
     /// only the trait indirection — see Dev Notes "async verify_pinned inside a
     /// sync rustls callback", bridge option (a)).
@@ -623,35 +979,21 @@ impl InMemoryTofuPinStore {
     /// (unpinned / invalidated). This is the TOFU trust oracle the
     /// `TofuPinningVerifier` consults after WebPKI succeeds.
     pub fn find_active_pin_by_fingerprint(&self, observed: &PeerCertFingerprint) -> Option<PeerId> {
-        if let Some(peer) = self.pins.iter().find_map(|entry| {
-            let pin = entry.value();
-            if pin.invalidated.is_none() && &pin.fingerprint == observed {
-                Some(pin.peer.clone())
-            } else {
-                None
-            }
+        if let Some(peer) = self.entries.iter().find_map(|entry| {
+            (entry.pin.invalidated.is_none() && &entry.pin.fingerprint == observed)
+                .then(|| entry.pin.peer.clone())
         }) {
             return Some(peer);
         }
-        self.rotation_next.iter().find_map(|entry| {
-            if entry.value() == observed {
-                // §A6 mid-story Edge-1: a window is an ACTIVE identity only
-                // while the peer's CURRENT pin is active — an invalidated
-                // pin (Spirit restart) must not keep the replacement
-                // trusted at the listen side.
-                let pin_active = self
-                    .pins
-                    .get(entry.key())
-                    .map(|p| p.value().invalidated.is_none())
-                    .unwrap_or(false);
-                if pin_active {
-                    Some(PeerId::new(entry.key().clone()))
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
+        // §A6 mid-story Edge-1: a window is an ACTIVE identity only while the
+        // peer's CURRENT pin is active — an invalidated pin (Spirit restart)
+        // must not keep the replacement trusted at the listen side.
+        self.entries.iter().find_map(|entry| {
+            let in_window = entry
+                .next
+                .as_ref()
+                .is_some_and(|(next, _)| next == observed);
+            (in_window && entry.pin.invalidated.is_none()).then(|| entry.pin.peer.clone())
         })
     }
 
@@ -677,10 +1019,18 @@ impl InMemoryTofuPinStore {
         next: &PeerCertFingerprint,
     ) -> Result<(), EPinMismatch> {
         let _guard = self.lock_window();
-        let pin = self
-            .pins
+        if self.write_uncertain() {
+            return Err(self.uncertain_refusal(peer));
+        }
+        let (pin, existing) = self
+            .entries
             .get(peer.as_str())
-            .map(|r| r.value().clone())
+            .map(|entry| {
+                (
+                    entry.pin.clone(),
+                    entry.next.as_ref().map(|(next, _)| next.clone()),
+                )
+            })
             .ok_or_else(|| EPinMismatch::NotPinned(peer.as_str().to_string()))?;
         if pin.invalidated.is_some() {
             return Err(EPinMismatch::Invalidated {
@@ -695,15 +1045,15 @@ impl InMemoryTofuPinStore {
                 fingerprint: next.wire(),
             });
         }
-        if let Some(existing) = self.rotation_next.get(peer.as_str()) {
-            if existing.value() == next {
+        if let Some(existing) = existing {
+            if &existing == next {
                 return Ok(());
             }
             return Err(EPinMismatch::Invalidated {
                 peer: peer.as_str().to_string(),
                 reason: format!(
                     "rotation window already open for {}; close it before opening {}",
-                    existing.value().wire(),
+                    existing.wire(),
                     next.wire()
                 ),
             });
@@ -715,121 +1065,159 @@ impl InMemoryTofuPinStore {
                 fingerprint: next.wire(),
             });
         }
-        self.rotation_next
-            .insert(peer.as_str().to_string(), next.clone());
+        let instance = self.window_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        if let Some(mut entry) = self.entries.get_mut(peer.as_str()) {
+            entry.next = Some((next.clone(), instance));
+        }
         Ok(())
     }
 
-    /// Story 14-2 / AC2.1.a — close the window PROMOTE-and-retire, never
-    /// discard: the store must end up holding NEW, not OLD. Promotes
-    /// `next → current` under the pin's entry lock, clears the side-map
-    /// entry, and returns the RETIRED OLD fingerprint. A close that
-    /// merely dropped `next` would leave the mesh pinned to a cert
-    /// nobody serves. Returns `None` if no window was open. Serialized
-    /// against open/re-pin by `window_lock` (§A6 Blind-3): no transition
-    /// can interleave inside the remove→promote pair.
-    pub fn close_rotation_window(&self, peer: &PeerId) -> Option<PeerCertFingerprint> {
+    /// Promote-and-retire the open window when it matches `expected` (any, if
+    /// `None`) and `instance` (any, if `None`). Checked and applied under one
+    /// `window_lock` acquisition; the durable fence precedes the in-memory
+    /// narrowing.
+    fn close_window(
+        &self,
+        peer: &PeerId,
+        expected: Option<&PeerCertFingerprint>,
+        instance: Option<u64>,
+    ) -> Option<PeerCertFingerprint> {
         let _guard = self.lock_window();
-        // Promote first: lock-free readers always accept the serving
-        // generation throughout close. A recovered poisoned lock cleared all
-        // transient windows, so `None` is fail-closed rather than stale trust.
-        let next = self.rotation_next.get(peer.as_str())?.value().clone();
-        let retired = self.pins.get_mut(peer.as_str()).map(|mut entry| {
-            let retired = entry.fingerprint.clone();
-            entry.fingerprint = next;
-            entry.pinned_at_ns = now_ns();
-            retired
-        });
-        // The window is cleared even when the pin has vanished (an invalidation
-        // or a re-pin removed it between the two map reads). Leaving it would
-        // ORPHAN a widened trust set that no later close can reach and that the
-        // operator read surface would keep reporting — narrower is the only
-        // fail-closed answer when the promotion target is gone.
-        self.rotation_next.remove(peer.as_str());
-        if retired.is_some() {
-            self.persist_promotion(peer);
+        if self.write_uncertain() {
+            return None;
         }
-        retired
+        let (next, open_instance) = self.entries.get(peer.as_str())?.next.clone()?;
+        if expected.is_some_and(|expected| expected != &next)
+            || instance.is_some_and(|instance| instance != open_instance)
+        {
+            return None;
+        }
+        self.pre_fence();
+        let retired = {
+            let mut entry = self.entries.get_mut(peer.as_str())?;
+            let retired = std::mem::replace(&mut entry.pin.fingerprint, next);
+            entry.pin.pinned_at_ns = now_ns();
+            entry.next = None;
+            entry.generation += 1;
+            entry.promoted = false;
+            entry.promotion_pending = true;
+            retired
+        };
+        self.persist_narrowed();
+        Some(retired)
+    }
+
+    /// Story 14-2 / AC2.1.a — close the window PROMOTE-and-retire, never
+    /// discard: the store must end up holding NEW, not OLD. Returns the RETIRED
+    /// OLD fingerprint, or `None` if no window was open. A close that merely
+    /// dropped `next` would leave the mesh pinned to a cert nobody serves.
+    /// Serialized against open/re-pin by `window_lock` (§A6 Blind-3).
+    pub fn close_rotation_window(&self, peer: &PeerId) -> Option<PeerCertFingerprint> {
+        self.close_window(peer, None, None)
     }
 
     /// Story 14-2a / AC5.1 — ABORT the window: DISCARD `next` without
-    /// promoting, leaving `pins[peer]` exactly as it was. Returns the
-    /// discarded generation so the caller can audit what it refused.
+    /// promoting, leaving the pin exactly as it was. Returns the discarded
+    /// generation so the caller can audit what it refused.
     ///
     /// This is a DIFFERENT transition from [`Self::close_rotation_window`],
     /// not a variant of it: close is promote-and-retire (14-2 AC2.1.a, which
-    /// this does not reopen), abort is discard-and-keep. Two mechanisms
-    /// wearing one name was 14-2's whole pathology, so they are two methods
-    /// with two names.
-    ///
-    /// It is the ONLY reversible half of a rotation: before promotion the
-    /// retiring fingerprint is still the serving pin, so a reload that fails
-    /// part-way can put the mesh back exactly as it found it. After promotion
-    /// there is no revert — a "rollback" is a NEW rotation back to the old
-    /// fingerprint, subject to the same window, grace and uniqueness guard.
+    /// this does not reopen), abort is discard-and-keep. It is the ONLY
+    /// reversible half of a rotation: after promotion there is no revert — a
+    /// "rollback" is a NEW rotation back to the old fingerprint, subject to
+    /// the same window, grace and uniqueness guard.
     ///
     /// ⚠ Callers restoring a torn reload MUST move plane A
     /// (`A2ARouterCore.peers[p].cert_fingerprint`) back to the serving pin
     /// BEFORE calling this: aborting first leaves plane A holding a
-    /// fingerprint plane B no longer accepts, which sites 5/6 report as a
-    /// `PinMismatch` on every frame in both directions.
+    /// fingerprint plane B no longer accepts.
     pub fn abort_rotation_window(&self, peer: &PeerId) -> Option<PeerCertFingerprint> {
         let _guard = self.lock_window();
-        self.rotation_next
-            .remove(peer.as_str())
-            .map(|(_, next)| next)
+        if self.write_uncertain() {
+            return None;
+        }
+        self.entries
+            .get_mut(peer.as_str())
+            .and_then(|mut entry| entry.next.take())
+            .map(|(next, _)| next)
     }
 
     /// Story 14-2a — promote-and-retire ONLY IF the open window is still the
-    /// generation the caller opened. Returns the retired fingerprint, or
-    /// `None` when no window is open, the open one is a DIFFERENT generation,
-    /// or the pin entry has vanished — in which case the window is still
-    /// CLEARED (fail-closed, mirror of [`Self::close_rotation_window`]) and
-    /// nothing was promoted.
+    /// generation the caller opened. `None` when no window is open or the open
+    /// one is a DIFFERENT generation; nothing is promoted then.
     ///
     /// ⚠ **A grace closer that closes by peer alone promotes the wrong
     /// generation.** A window can be cancelled underneath its own timer —
     /// `invalidate_if_boot_nonce_differs` and `lock_window` poison recovery
-    /// both clear `rotation_next` — and a later reissue can then open a NEW
-    /// window before the old timer fires. An unconditional close would promote
-    /// that newer generation EARLY, before its own grace elapsed, and journal
-    /// the terminal row against the wrong fingerprint. The comparison and the
-    /// promotion happen under one `window_lock` acquisition, so nothing can
-    /// interleave between them.
+    /// both clear it — and a later reissue can then open a NEW window before
+    /// the old timer fires. The comparison and the promotion happen under one
+    /// `window_lock` acquisition, so nothing can interleave between them.
     pub fn close_rotation_window_if(
         &self,
         peer: &PeerId,
         expected: &PeerCertFingerprint,
     ) -> Option<PeerCertFingerprint> {
-        let _guard = self.lock_window();
-        let next = self.rotation_next.get(peer.as_str())?.value().clone();
-        if &next != expected {
-            return None;
-        }
-        // Once the expected generation matches, this closer owns that exact
-        // window instance and must close it even when the promotion target
-        // has vanished — the same fail-closed clear as close_rotation_window.
-        // An early `?` here would ORPHAN a widened trust set no later close
-        // could reach; narrower is the only fail-closed answer.
-        let retired = self.pins.get_mut(peer.as_str()).map(|mut entry| {
-            let retired = entry.fingerprint.clone();
-            entry.fingerprint = next;
-            entry.pinned_at_ns = now_ns();
-            retired
-        });
-        self.rotation_next.remove(peer.as_str());
-        if retired.is_some() {
-            self.persist_promotion(peer);
-        }
-        retired
+        self.close_window(peer, Some(expected), None)
+    }
+
+    /// Story 23-7 — as [`Self::close_rotation_window_if`], additionally requiring
+    /// the window instance reported by [`Self::pin_view`]: a stale closer for a
+    /// superseded instance of the same fingerprint cannot promote.
+    pub fn close_rotation_window_if_instance(
+        &self,
+        peer: &PeerId,
+        expected: &PeerCertFingerprint,
+        instance: u64,
+    ) -> Option<PeerCertFingerprint> {
+        self.close_window(peer, Some(expected), Some(instance))
     }
 
     /// Story 14-2 / AC2.1 — the window oracle: this peer's open `next`,
     /// if a rotation window is currently open.
     pub fn rotation_next(&self, peer: &PeerId) -> Option<PeerCertFingerprint> {
-        self.rotation_next
+        self.entries
             .get(peer.as_str())
-            .map(|e| e.value().clone())
+            .and_then(|entry| entry.next.as_ref().map(|(next, _)| next.clone()))
+    }
+
+    /// One-entry verification shared by the sync mirror and the async trait body.
+    fn verify_entry(
+        &self,
+        peer: &PeerId,
+        observed: &PeerCertFingerprint,
+    ) -> Result<(), EPinMismatch> {
+        let entry = self
+            .entries
+            .get(peer.as_str())
+            .ok_or_else(|| EPinMismatch::NotPinned(peer.as_str().to_string()))?;
+        if let Some(invalidated) = &entry.pin.invalidated {
+            let reason = match invalidated {
+                Invalidated::SpiritRestarted { prior_boot_nonce } => {
+                    format!("Spirit restarted (prior boot_nonce={prior_boot_nonce})")
+                }
+                Invalidated::Manual => "manually invalidated".to_string(),
+            };
+            return Err(EPinMismatch::Invalidated {
+                peer: peer.as_str().to_string(),
+                reason,
+            });
+        }
+        // Story 14-2 / AC2.2: during an open rotation window the peer's `next`
+        // is equally pinned — one-generation overlap, §7.2.1.a.
+        if &entry.pin.fingerprint == observed
+            || entry
+                .next
+                .as_ref()
+                .is_some_and(|(next, _)| next == observed)
+        {
+            Ok(())
+        } else {
+            Err(EPinMismatch::Mismatch {
+                peer: peer.as_str().to_string(),
+                pinned: entry.pin.fingerprint.wire(),
+                observed: observed.wire(),
+            })
+        }
     }
 
     /// Story 8.6 — synchronous mirror of [`TofuPinStore::verify_pinned`] for the
@@ -840,48 +1228,13 @@ impl InMemoryTofuPinStore {
         peer: &PeerId,
         observed: &PeerCertFingerprint,
     ) -> Result<(), EPinMismatch> {
-        let pin = self
-            .pins
-            .get(peer.as_str())
-            .map(|r| r.value().clone())
-            .ok_or_else(|| EPinMismatch::NotPinned(peer.as_str().to_string()))?;
-        if pin.invalidated.is_some() {
-            let reason = match &pin.invalidated {
-                Some(Invalidated::SpiritRestarted { prior_boot_nonce }) => {
-                    format!("Spirit restarted (prior boot_nonce={prior_boot_nonce})")
-                }
-                Some(Invalidated::Manual) => "manually invalidated".to_string(),
-                None => unreachable!(),
-            };
-            return Err(EPinMismatch::Invalidated {
-                peer: peer.as_str().to_string(),
-                reason,
-            });
-        }
-        if &pin.fingerprint == observed {
-            Ok(())
-        } else if self
-            .rotation_next
-            .get(peer.as_str())
-            .is_some_and(|next| next.value() == observed)
-        {
-            // Story 14-2 / AC2.2 (site 1, dial side + the sync mirror of
-            // site 4): during an open rotation window the peer's `next` is
-            // equally pinned — one-generation overlap, §7.2.1.a.
-            Ok(())
-        } else {
-            Err(EPinMismatch::Mismatch {
-                peer: peer.as_str().to_string(),
-                pinned: pin.fingerprint.wire(),
-                observed: observed.wire(),
-            })
-        }
+        self.verify_entry(peer, observed)
     }
 
     /// Read the current pin (if any) synchronously — sync mirror of
     /// [`TofuPinStore::get_pin`] for the verifier callback / teardown asserts.
     pub fn get_pin_sync(&self, peer: &PeerId) -> Option<TofuPin> {
-        self.pins.get(peer.as_str()).map(|r| r.value().clone())
+        self.entries.get(peer.as_str()).map(|r| r.pin.clone())
     }
 }
 
@@ -902,7 +1255,10 @@ impl TofuPinStore for InMemoryTofuPinStore {
             });
         }
         let _guard = self.lock_window();
-        if self.pins.contains_key(peer.as_str()) {
+        if self.write_uncertain() {
+            return Err(self.uncertain_refusal(peer));
+        }
+        if self.entries.contains_key(peer.as_str()) {
             return Err(EPinMismatch::Invalidated {
                 peer: peer.as_str().to_string(),
                 reason: "pin already exists — use re-pin consent path".into(),
@@ -931,19 +1287,23 @@ impl TofuPinStore for InMemoryTofuPinStore {
             anchor: anchor.clone(),
             generation: 0,
             pending_observed: None,
+            promoted: false,
         }))
         .map_err(|detail| EPinMismatch::Invalidated {
             peer: key.clone(),
             reason: format!("pin not persisted, nothing pinned: {detail}"),
         })?;
-        self.meta.insert(
-            key.clone(),
-            PinMeta {
+        self.entries.insert(
+            key,
+            Entry {
+                pin: pin.clone(),
+                next: None,
                 anchor,
                 generation: 0,
+                promoted: false,
+                promotion_pending: false,
             },
         );
-        self.pins.insert(key, pin.clone());
         Ok(pin)
     }
 
@@ -952,44 +1312,9 @@ impl TofuPinStore for InMemoryTofuPinStore {
         peer: &PeerId,
         observed: &PeerCertFingerprint,
     ) -> Result<(), EPinMismatch> {
-        let pin = self
-            .pins
-            .get(peer.as_str())
-            .map(|r| r.value().clone())
-            .ok_or_else(|| EPinMismatch::NotPinned(peer.as_str().to_string()))?;
-        if pin.invalidated.is_some() {
-            let reason = match &pin.invalidated {
-                Some(Invalidated::SpiritRestarted { prior_boot_nonce }) => {
-                    format!("Spirit restarted (prior boot_nonce={prior_boot_nonce})")
-                }
-                Some(Invalidated::Manual) => "manually invalidated".to_string(),
-                None => unreachable!(),
-            };
-            return Err(EPinMismatch::Invalidated {
-                peer: peer.as_str().to_string(),
-                reason,
-            });
-        }
-        if &pin.fingerprint == observed {
-            Ok(())
-        } else if self
-            .rotation_next
-            .get(peer.as_str())
-            .is_some_and(|next| next.value() == observed)
-        {
-            // Story 14-2 / AC2.2 (site 4 — async trait IMPL BODY; the six
-            // trait SIGNATURES are untouched, per the house additive-mirror
-            // convention): during an open rotation window the peer's `next`
-            // is equally pinned. Sites 5/6 (`router.rs`) call this and pass
-            // because of AC2.0's provisioning ordering — they need no edit.
-            Ok(())
-        } else {
-            Err(EPinMismatch::Mismatch {
-                peer: peer.as_str().to_string(),
-                pinned: pin.fingerprint.wire(),
-                observed: observed.wire(),
-            })
-        }
+        // Sites 5/6 (`router.rs`) call this and pass because of AC2.0's
+        // provisioning ordering — they need no edit for the window.
+        self.verify_entry(peer, observed)
     }
 
     async fn invalidate_for_restart(
@@ -998,16 +1323,20 @@ impl TofuPinStore for InMemoryTofuPinStore {
         prior_boot_nonce: u64,
     ) -> Result<(), A2AError> {
         let _guard = self.lock_window();
-        self.rotation_next.remove(peer.as_str());
-        let mut entry =
-            self.pins
-                .get_mut(peer.as_str())
-                .ok_or_else(|| A2AError::PinInvalidated {
-                    peer: peer.as_str().to_string(),
-                    awaiting_repin: false,
-                })?;
-        entry.invalidated = Some(Invalidated::SpiritRestarted { prior_boot_nonce });
-        drop(entry);
+        if self.write_uncertain() {
+            return Err(A2AError::PinMismatch(self.uncertain_refusal(peer)));
+        }
+        if !self.entries.contains_key(peer.as_str()) {
+            return Err(A2AError::PinInvalidated {
+                peer: peer.as_str().to_string(),
+                awaiting_repin: false,
+            });
+        }
+        self.pre_fence();
+        if let Some(mut entry) = self.entries.get_mut(peer.as_str()) {
+            entry.next = None;
+            entry.pin.invalidated = Some(Invalidated::SpiritRestarted { prior_boot_nonce });
+        }
         self.persist_narrowed();
         Ok(())
     }
@@ -1021,7 +1350,8 @@ impl TofuPinStore for InMemoryTofuPinStore {
     /// is absent, no longer `Invalidated::SpiritRestarted`, holds a
     /// fingerprint other than the request's `pinned_fingerprint`, or a
     /// rotation window was open at detection — a consent never resurrects a
-    /// removed or manually invalidated pin.
+    /// removed or manually invalidated pin. A fingerprint-changing approval
+    /// clears the committed-promotion marker.
     async fn await_repin_consent(
         &self,
         peer: &PeerId,
@@ -1029,6 +1359,11 @@ impl TofuPinStore for InMemoryTofuPinStore {
         new_boot_nonce: u64,
     ) -> RePinDecision {
         let _guard = self.lock_window();
+        if self.write_uncertain() {
+            return RePinDecision::PersistFailed {
+                detail: "pin writes refused: manifest write outcome uncertain".into(),
+            };
+        }
         let Some((_, mut pending)) = self.pending_repins.remove_if(peer.as_str(), |_, pending| {
             Instant::now() < pending.deadline
                 && pending.request.observed_boot_nonce == new_boot_nonce
@@ -1047,9 +1382,12 @@ impl TofuPinStore for InMemoryTofuPinStore {
                 RePinDecision::RejectedByOperator { reason }
             }
             Some(RepinVerdict::Approve { approval_id }) => {
-                let awaits_consent = self.pins.get(peer.as_str()).is_some_and(|pin| {
-                    pin.fingerprint == pending.request.pinned_fingerprint
-                        && matches!(pin.invalidated, Some(Invalidated::SpiritRestarted { .. }))
+                let awaits_consent = self.entries.get(peer.as_str()).is_some_and(|entry| {
+                    entry.pin.fingerprint == pending.request.pinned_fingerprint
+                        && matches!(
+                            entry.pin.invalidated,
+                            Some(Invalidated::SpiritRestarted { .. })
+                        )
                 });
                 if pending.rotating || !awaits_consent {
                     if let Err(failed) = self.commit_consumed(peer, pending) {
@@ -1082,8 +1420,10 @@ impl TofuPinStore for InMemoryTofuPinStore {
                     invalidated: None,
                     repin_approval_id: Some(approval_id),
                 };
+                let changed = &pending.request.pinned_fingerprint != new_observed;
                 let mut record = self.record_of(new_pin.clone());
-                record.generation += u64::from(&pending.request.pinned_fingerprint != new_observed);
+                record.generation += u64::from(changed);
+                record.promoted &= !changed;
                 // Widening: persist FIRST. A refused write applies nothing and the
                 // request stays pending, verdict dropped (D-21-3-04 A).
                 if let Err(detail) = self.persist(Some(record.clone())) {
@@ -1091,67 +1431,87 @@ impl TofuPinStore for InMemoryTofuPinStore {
                         .insert(peer.as_str().to_string(), pending);
                     return RePinDecision::PersistFailed { detail };
                 }
-                self.meta.insert(
-                    peer.as_str().to_string(),
-                    PinMeta {
-                        anchor: record.anchor,
-                        generation: record.generation,
-                    },
-                );
-                self.rotation_next.remove(peer.as_str());
-                self.pins.insert(peer.as_str().to_string(), new_pin);
+                if let Some(mut entry) = self.entries.get_mut(peer.as_str()) {
+                    entry.pin = new_pin;
+                    entry.next = None;
+                    entry.anchor = record.anchor;
+                    entry.generation = record.generation;
+                    if changed {
+                        entry.promoted = false;
+                        entry.promotion_pending = false;
+                    }
+                }
                 RePinDecision::AcceptedByOperator { approval_id }
             }
         }
     }
 
     async fn get_pin(&self, peer: &PeerId) -> Option<TofuPin> {
-        self.pins.get(peer.as_str()).map(|r| r.value().clone())
+        self.entries.get(peer.as_str()).map(|r| r.pin.clone())
     }
 
-    /// Story 8.9 / AC6.3 (G5b) — truly-atomic override: the boot-nonce read and
-    /// the invalidation happen under a single `DashMap` `get_mut` entry lock, so
-    /// a concurrent intake racing the same peer cannot interleave between the
-    /// check and the act (the TOCTOU the router's prior `get_pin` + separate
-    /// `invalidate_for_restart` exposed). Story 19-7: the pending re-pin
-    /// request is recorded, and the sink invoked, under the same
-    /// `window_lock` acquisition; whether a rotation window was open is read
-    /// before the window is cleared.
+    /// Story 8.9 / AC6.3 (G5b) — the boot-nonce read and the invalidation happen
+    /// inside ONE `window_lock` acquisition, so a concurrent intake racing the
+    /// same peer cannot interleave between the check and the act. Story 19-7:
+    /// the pending re-pin request is recorded, and the sink invoked, under the
+    /// same acquisition; whether a rotation window was open is read before the
+    /// window is cleared. Story 23-7: the durable fence precedes the narrowing.
     async fn invalidate_if_boot_nonce_differs(
         &self,
         peer: &PeerId,
         observed_boot_nonce: u64,
     ) -> Result<Option<u64>, A2AError> {
         let _guard = self.lock_window();
-        let Some(mut entry) = self.pins.get_mut(peer.as_str()) else {
+        if self.write_uncertain() {
+            return Err(A2AError::PinMismatch(self.uncertain_refusal(peer)));
+        }
+        let Some((boot_nonce, invalidated, pinned_fingerprint)) =
+            self.entries.get(peer.as_str()).map(|entry| {
+                (
+                    entry.pin.boot_nonce,
+                    entry.pin.invalidated.clone(),
+                    entry.pin.fingerprint.clone(),
+                )
+            })
+        else {
             return Ok(None);
         };
-        if entry.boot_nonce == observed_boot_nonce {
+        if boot_nonce == observed_boot_nonce {
             return Ok(None);
         }
-        let prior = match entry.invalidated {
+        let prior = match invalidated {
             Some(Invalidated::SpiritRestarted { prior_boot_nonce }) => prior_boot_nonce,
             Some(Invalidated::Manual) => return Ok(None),
-            None => entry.boot_nonce,
+            None => boot_nonce,
         };
-        let newly = entry.invalidated.is_none();
-        if newly {
-            entry.invalidated = Some(Invalidated::SpiritRestarted {
-                prior_boot_nonce: prior,
-            });
-        }
-        let pinned_fingerprint = entry.fingerprint.clone();
-        drop(entry);
-        let rotating = self.rotation_next.remove(peer.as_str()).is_some();
+        let newly = invalidated.is_none();
         let now = Instant::now();
-        let (fresh, rotating) = match self.pending_repins.get(peer.as_str()) {
-            Some(pending) => (
-                pending.request.observed_boot_nonce != observed_boot_nonce
-                    || now >= pending.deadline,
-                rotating || pending.rotating,
-            ),
-            None => (true, rotating),
-        };
+        let pending_state = self.pending_repins.get(peer.as_str()).map(|pending| {
+            (
+                pending.request.observed_boot_nonce,
+                pending.deadline,
+                pending.rotating,
+            )
+        });
+        let fresh = pending_state.is_none_or(|(observed, deadline, _)| {
+            observed != observed_boot_nonce || now >= deadline
+        });
+        if newly || fresh {
+            self.pre_fence();
+        }
+        let window_open = self
+            .entries
+            .get_mut(peer.as_str())
+            .map(|mut entry| {
+                if newly {
+                    entry.pin.invalidated = Some(Invalidated::SpiritRestarted {
+                        prior_boot_nonce: prior,
+                    });
+                }
+                entry.next.take().is_some()
+            })
+            .unwrap_or(false);
+        let rotating = window_open || pending_state.is_some_and(|(_, _, rotating)| rotating);
         let detected = fresh.then(|| {
             let detected_at = SystemTime::now();
             let request = RepinRequest {
@@ -1188,7 +1548,6 @@ impl TofuPinStore for InMemoryTofuPinStore {
 /// pin staleness diagnostic timeline, and monotonicity (never going
 /// backwards) is more important than correlation with real clocks.
 fn now_ns() -> u64 {
-    use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     COUNTER.fetch_add(1, Ordering::Relaxed)
 }
@@ -1199,6 +1558,17 @@ mod tests {
 
     fn fp(s: &str) -> PeerCertFingerprint {
         PeerCertFingerprint::from_cert_der(s.as_bytes())
+    }
+
+    fn manifest(version: u64, schema: u64, hash: u8, plan: &[u8]) -> DurableManifest {
+        DurableManifest {
+            floor: ManifestFloor {
+                version,
+                canonical_hash: [hash; 32],
+                schema,
+            },
+            apply_plan: plan.to_vec(),
+        }
     }
 
     #[tokio::test]
@@ -1314,16 +1684,12 @@ mod tests {
         }
     }
 
-    /// §A6 close pass (F6) — the fail-closed half. The "window open, pin
-    /// entry gone" state is unreachable through the public API (`open_rotation_window`
-    /// requires a live pin; no public mutator removes a pin), so this unit
-    /// test reaches it through the module-private maps — NOT through a public
-    /// test-only API — and pins the contract: once the expected generation
-    /// matches, the closer owns that window instance and must clear it even
-    /// when it cannot promote. Leaving it would orphan a widened trust set no
-    /// later close could reach.
+    /// §A6 close pass (F6) — the fail-closed half, restated for the single
+    /// entry: the pin and its window are one entry, so "window open, pin gone"
+    /// is unrepresentable. Removing the entry (reachable only here, through the
+    /// module-private map) takes the window with it, and no close can promote.
     #[tokio::test]
-    async fn close_rotation_window_if_clears_the_window_even_when_the_pin_has_vanished() {
+    async fn a_vanished_entry_takes_its_window_with_it() {
         let store = InMemoryTofuPinStore::new();
         let peer = PeerId::new("p");
         let old = fp("cert-A");
@@ -1335,31 +1701,92 @@ mod tests {
         store
             .open_rotation_window(&peer, &next)
             .expect("window opens");
+        store.entries.remove(peer.as_str());
 
-        // Manufacture the promotion-target-gone state directly.
-        store.pins.remove(peer.as_str());
-        assert!(store.pins.get(peer.as_str()).is_none());
-
-        let retired = store.close_rotation_window_if(&peer, &next);
-        assert!(retired.is_none(), "nothing to promote, nothing retired");
-        assert!(
-            store.rotation_next(&peer).is_none(),
-            "no window may survive a close whose promotion target is gone"
-        );
+        assert!(store.close_rotation_window_if(&peer, &next).is_none());
+        assert!(store.close_rotation_window(&peer).is_none());
+        assert_eq!(store.rotation_next(&peer), None);
+        assert!(store.pin_view(&peer).is_none());
         assert!(
             store.verify_pinned(&peer, &next).await.is_err(),
             "the incoming generation is not accepted by a store that never promoted it"
         );
+    }
 
-        // Symmetry check: the identical manufactured state through the
-        // UNCONDITIONAL close must produce the same fail-closed outcome.
-        store
-            .rotation_next
-            .insert(peer.as_str().to_string(), next.clone());
+    #[tokio::test]
+    async fn the_pin_view_is_one_entry_and_a_portless_promotion_is_never_committed() {
+        let store = InMemoryTofuPinStore::new();
+        let peer = PeerId::new("p");
+        let (old, next) = (fp("cert-A"), fp("cert-B"));
+        store.pin_first_contact(&peer, &old, &old, 1).await.unwrap();
+        let view = store.pin_view(&peer).unwrap();
+        assert!(!view.promoted && view.next.is_none() && view.window_instance.is_none());
+        store.open_rotation_window(&peer, &next).unwrap();
+        let open = store.pin_view(&peer).unwrap();
+        assert_eq!(open.next.as_ref(), Some(&next));
+        let instance = open.window_instance.unwrap();
         assert!(
-            store.close_rotation_window(&peer).is_none(),
-            "the unconditional close also retires nothing when the pin is gone"
+            store
+                .close_rotation_window_if_instance(&peer, &next, instance + 1)
+                .is_none(),
+            "a stale instance cannot promote"
         );
-        assert_eq!(store.rotation_next(&peer), None);
+        assert_eq!(
+            store.close_rotation_window_if_instance(&peer, &next, instance),
+            Some(old)
+        );
+        let closed = store.pin_view(&peer).unwrap();
+        assert!(
+            !closed.promoted && closed.next.is_none(),
+            "no durable port: the promotion is never claimed committed"
+        );
+        assert!(!store.has_committed_promotion(&peer));
+        assert_eq!((closed.generation, closed.pin.fingerprint), (1, next));
+    }
+
+    #[test]
+    fn the_substrate_comparator_is_version_and_schema_independent() {
+        let floor = manifest(5, 2, 1, b"p");
+        let step = |candidate: &DurableManifest| candidate.step_from(Some(&floor));
+        assert_eq!(
+            manifest(1, 1, 1, b"").step_from(None),
+            Ok(ManifestStep::Install)
+        );
+        assert_eq!(step(&manifest(6, 2, 9, b"q")), Ok(ManifestStep::Advance));
+        assert_eq!(step(&manifest(6, 3, 9, b"q")), Ok(ManifestStep::Advance));
+        assert_eq!(step(&floor.clone()), Ok(ManifestStep::Same));
+        let conflict = Err(ManifestBlock::FloorConflict);
+        assert_eq!(step(&manifest(4, 2, 1, b"p")), conflict, "version below");
+        assert_eq!(step(&manifest(9, 1, 1, b"p")), conflict, "schema downgrade");
+        assert_eq!(
+            step(&manifest(5, 2, 2, b"p")),
+            conflict,
+            "equal-version fork: hash"
+        );
+        assert_eq!(
+            step(&manifest(5, 2, 1, b"x")),
+            conflict,
+            "equal-version fork: plan"
+        );
+        assert_eq!(
+            step(&manifest(5, 3, 1, b"p")),
+            conflict,
+            "equal version, other schema"
+        );
+        assert!(manifest(0, 1, 1, b"").validate().is_err());
+        assert!(manifest(1, 0, 1, b"").validate().is_err());
+        assert!(manifest(1, 1, 1, &vec![0; MAX_APPLY_PLAN_BYTES + 1])
+            .validate()
+            .is_err());
+    }
+
+    #[test]
+    fn a_store_without_a_port_refuses_manifest_writes() {
+        let store = InMemoryTofuPinStore::new();
+        assert_eq!(
+            store.commit_manifest(&manifest(1, 1, 1, b"")),
+            Err(ManifestWriteError::Blocked(ManifestBlock::NoDurablePort))
+        );
+        assert_eq!(store.durable_manifest(), None);
     }
 }
