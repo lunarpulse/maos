@@ -283,3 +283,21 @@ This procedure is for the rotation-enabled candidate, not the v1.1.0 release. Us
 3. A rotating latch or a leaf refused in TLS cannot be repaired by door consent or by waiting for grace. Preserve the pin file and fence; stop and provision the affected receiver with a floor-admissible signed manifest, matching peer declarations and pin anchors, and the verified live peer nonce. Use only the currently declared key material; never put a retired key back into service. Stage one host at a time and allow the last host's new nonce through the same receiver-side consent procedure. Quarantine an inconsistent or uncertain restore instead of bypassing trust checks.
 
 For evidence, distinguish a fresh TLS handshake, each receiver's own evidence and its application traffic. The digest summarizes receiver-side refusals; absence of an individual event or a pending request is not proof of readiness. Flat listener refusals count only in the unattributed overflow; a named bucket means an authenticated established socket lost its pin binding. A refused reverse Push is logged and does not mark the peer's Pull health. No elapsed time, bounded compromise exposure or release/fleet recovery is guaranteed.
+
+## A2A and the enterprise posture line
+
+The `maos: online adapters compiled: ...; configured: ...` boot line lists
+the adapters tracked by endpoint environment-variable presence, not every
+online adapter. **It does not report A2A**, even when A2A is compiled or
+configured. In particular, `configured: none` does not mean A2A is disabled.
+The 2026-12-07 operator decision keeps it out: A2A is configured by the Host
+file, not an environment variable, and adding it requires a separate predicate.
+This leaves a visibility gap: the line alone cannot tell you A2A's state.
+The counterargument is that a single boot line would make the gap harder to miss.
+Inspect the file passed to `maos serve --config` and its `[host.a2a]` and
+`[[host.a2a.outbound]]` tables (see §2 and [Host configuration](../adr/ADR-071-host-configuration-file.md)).
+Outbound-only configuration opens no listener; the file describes configured
+intent, not proof that a listener is running. Check boot errors and the
+Host's listening sockets separately for runtime evidence.
+Re-open the decision if a later epic adds a Host-file adapter predicate: distinguish
+listener from outbound configuration and do not present either as runtime health.
