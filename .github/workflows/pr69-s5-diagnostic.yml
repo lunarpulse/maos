@@ -1,0 +1,264 @@
+name: pr69-s5-external-diagnostic
+
+# One-off hosted diagnostic for PR #69 (Story 17-7 S5 on_unload scenes).
+# Runs only on pushes to the literal diagnostic branch, so the workflow never
+# has to be merged into the default branch. No secrets, no release environment.
+# The runner ref contains only diagnostics; a separate checkout supplies the exact S5 subject.
+on:
+  push:
+    branches: [diagnostic/pr69-s5-external-runner]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  MAOS_SECRETS_BACKEND: env
+  EXPECTED_RUNNER_PARENT: 040b47ef5f84838d26462caa431e83a2d2f88835
+  EXPECTED_SHA: cb8c246e4060d80d353c78fc71e6ebb2bbea92a6
+  EXPECTED_TREE: 3c26106fbf2064b989c479efad35e05b6d7e9ecf
+  EXPECTED_KERNEL_TREE: 10b68be0c2e93894a196bf75b3409e964635bf3b
+  OVER_BUDGET_TEST: unload_scenes::s5_on_unload_over_budget_keeps_planned_container_ownership
+  PANIC_TEST: unload_scenes::s5_on_unload_panic_before_stop_keeps_planned_container_ownership
+
+jobs:
+  s5-diagnostic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.EXPECTED_SHA }}
+          path: subject
+          persist-credentials: false
+      - name: Bind the runner and unchanged-kernel subject
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse 'HEAD^')" = "$EXPECTED_RUNNER_PARENT"
+          test "$(git -C subject rev-parse HEAD)" = "$EXPECTED_SHA"
+          test "$(git -C subject rev-parse 'HEAD^{tree}')" = "$EXPECTED_TREE"
+          test "$(git -C subject rev-parse HEAD:crates/maos-kernel-core/src)" = "$EXPECTED_KERNEL_TREE"
+          test -z "$(git -C subject status --porcelain)"
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+      - name: Keep build and image temporaries off /tmp
+        run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Compile the S5 test binary (no run)
+        working-directory: subject
+        run: |
+          set -euo pipefail
+          cargo test --locked -p maos-bin --no-default-features --features network \
+            --test worker_terminal_facts_17_7 --no-run --message-format=json \
+            > "$RUNNER_TEMP/cargo-test-build.json"
+          exe="$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "worker_terminal_facts_17_7" and (.target.kind | index("test")) and .executable != null) | .executable' "$RUNNER_TEMP/cargo-test-build.json")"
+          test -n "$exe"
+          test "$(printf '%s\n' "$exe" | wc -l)" -eq 1
+          case "$exe" in /*) ;; *) echo "executable is not absolute: $exe"; exit 1;; esac
+          test -x "$exe"
+          echo "TEST_EXE=$exe" >> "$GITHUB_ENV"
+      - name: Build the Worker CLI fixture
+        working-directory: subject
+        run: cargo build --locked -p worker --bin worker-cli-fixture
+      - uses: ./.github/actions/provision-t3-test-substrate
+      - name: Provision the external debugger
+        run: |
+          set -euo pipefail
+          if ! test -x /usr/bin/gdb; then
+            sudo -n apt-get -q update
+            sudo -n apt-get -qy --no-install-recommends install gdb
+          fi
+          sudo -n /usr/bin/gdb --batch --nx --nh -iex 'set auto-load off' -ex 'python import gdb'
+      - name: Record runtime versions
+        run: |
+          set -euo pipefail
+          diag="$RUNNER_TEMP/pr69-s5-diagnostic.txt"
+          {
+            echo "sha=$GITHUB_SHA"
+            echo "subject_sha=$EXPECTED_SHA"
+            echo "subject_tree=$EXPECTED_TREE"
+            echo "kernel_tree=$EXPECTED_KERNEL_TREE"
+            echo "podman=$(podman version --format '{{.Client.Version}}')"
+            echo "conmon=$(conmon --version | head -n1)"
+            echo "oci_runtime=$(podman info --format '{{.Host.OCIRuntime.Name}} {{.Host.OCIRuntime.Version}}' | head -n1)"
+            echo "cgroup_manager=$(podman info --format '{{.Host.CgroupManager}}')"
+            echo "kernel=$(uname -r)"
+            echo "rustc=$(rustc --version)"
+          } > "$diag"
+      - name: Run S5 scenes in one delegated cgroup unit
+        working-directory: subject
+        shell: bash
+        run: |
+          set -uo pipefail
+          umask 077
+          diag="$RUNNER_TEMP/pr69-s5-diagnostic.txt"
+          priv="$(mktemp -d "$RUNNER_TEMP/pr69-s5-private.XXXXXX")"
+          trap 'rm -rf "$priv"' EXIT
+          # One delegated unit, two sequential exact libtest processes (over-budget
+          # first, then panic; the panic case still runs if over-budget fails).
+          # Raw combined logs stay in the private directory: never echoed, never
+          # uploaded. Only allowlisted metadata is rendered below.
+          wrapper_rc=0
+          python3 scripts/run_cgroup_ceiling_17_2.py run --mode delegated \
+            --unit maos-17-7-pr69-diagnostic --timeout 380 -- \
+            bash -c 'cd "$1" || exit 97
+          exe="$2"; priv="$3"; observer="$6"; status=0
+          run_one() {
+            if [ "$1" = panic ]; then
+              timeout --kill-after=5s 180s python3 -B "$observer" "$exe" > "$priv/$1.log" 2>&1
+            else
+              timeout --kill-after=5s 180s "$exe" --exact "$2" --nocapture --test-threads 1 > "$priv/$1.log" 2>&1
+            fi
+            rc=$?
+            echo "$rc" > "$priv/$1.rc"
+            if [ "$rc" -ne 0 ]; then status=1; fi
+          }
+          run_one over-budget "$4"
+          run_one panic "$5"
+          exit "$status"' \
+            _ "$PWD/crates/maos-bin" "$TEST_EXE" "$priv" "$OVER_BUDGET_TEST" "$PANIC_TEST" \
+            "$GITHUB_WORKSPACE/scripts/pr69_external_s5_observer.py" \
+            > "$priv/wrapper.log" 2>&1 || wrapper_rc=$?
+          python3 - "$priv" "$diag" "$wrapper_rc" <<'PY'
+          import os
+          import re
+          import sys
+          from pathlib import Path
+
+          priv, diag, wrapper_rc = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+          unit = "maos-17-7-pr69-diagnostic"
+          cases = (
+              ("over-budget", os.environ["OVER_BUDGET_TEST"]),
+              ("panic", os.environ["PANIC_TEST"]),
+          )
+          dur = r"[0-9]+(?:\.[0-9]+)?(?:ns|µs|ms|s)"
+          ident = r"ProcIdentity \{ parent: [0-9]+, start_tick: [0-9]+ \}"
+          opt_ident = rf"(?:None|Some\({ident}\))"
+          opt_pipe = r"(?:None|Some\([0-9]+\))"
+          writer = rf"\([0-9]+, [0-9]+, {opt_ident}\)"
+          sample = (
+              r"pipe-writers=not-sampled|pipe-writers=unavailable|"
+              rf"pipe-writers=\[(?:{writer}(?:, {writer}){{0,7}})?\] "
+              r"unavailable=[0-9]+ truncated=(?:true|false)"
+          )
+          await_run = re.compile(
+              r"phase=await-run-return timeout "
+              rf"attach=(?:None|Some\(AttachObservation \{{ pid: [0-9]+, identity: {opt_ident}, "
+              rf"pipes: \[{opt_pipe}, {opt_pipe}\] \}}\)) "
+              r"verified-client-state=(?:None|Some\('[A-Za-z]'\)) "
+              r"worker-tid=(?:None|Some\([0-9]+\)) "
+              r"worker-wait=(?:None|Some\(\"[A-Za-z0-9_.]{1,64}\"\)) "
+              rf"(?:None|Some\(\"(?:{sample})\"\))"
+          )
+          run_return = re.compile(
+              rf"phase=run-return outcome=(ok|error) elapsed={dur} cid-receipt=(true|false)(?:; .*)?"
+          )
+          cid_stopped = re.compile(rf"phase=cid-stopped state=(stopped|absent) elapsed={dur}")
+          libtest_ok = re.compile(
+              r"test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; "
+              r"[0-9]+ filtered out; finished in [0-9.]+s"
+          )
+
+          def read(path):
+              try:
+                  return path.read_text(encoding="utf-8", errors="replace")
+              except OSError:
+                  return None
+
+          def lines_of(text):
+              return [line.rstrip("\r") for line in text.split("\n")]
+
+          out = []
+          failed = []
+          if not re.fullmatch(r"[0-9]{1,3}", wrapper_rc):
+              failed.append("wrapper-exit-invalid")
+              wrapper_rc = "invalid"
+          elif wrapper_rc != "0":
+              failed.append("wrapper-exit")
+          wrapper = read(priv / "wrapper.log")
+          wlines = lines_of(wrapper) if wrapper is not None else []
+          unit_re = re.escape(unit) + r"-[0-9a-f]{12}"
+          membership = [m for l in wlines if (m := re.fullmatch(
+              rf"CGROUP-17-2 delegated membership=/system\.slice/({unit_re})\.service/daemon "
+              r"controllers=cpu,memory,pids", l))]
+          mode = [m for l in wlines if (m := re.fullmatch(
+              rf"CGROUP-17-2 mode=delegated uid=[0-9]+ unit=({unit_re}) "
+              rf"membership=/system\.slice/({unit_re})\.service/daemon Delegate=yes", l))]
+          if (len(membership) == 1 and len(mode) == 1
+                  and len({membership[0][1], mode[0][1], mode[0][2]}) == 1):
+              cgroup = "delegated-ok"
+          else:
+              cgroup = "invalid"
+              failed.append("cgroup-marker")
+          refusal = any(l.startswith("cgroup-ceiling harness:") for l in wlines)
+          out.append(f"wrapper_exit={wrapper_rc} cgroup_delegate={cgroup} harness_refusal={str(refusal).lower()}")
+
+          for label, test_name in cases:
+              rc_text = (read(priv / f"{label}.rc") or "").strip()
+              log = read(priv / f"{label}.log")
+              rc = int(rc_text) if re.fullmatch(r"[0-9]{1,3}", rc_text) else None
+              if log is None or rc is None:
+                  out.append(f"== case={label} exit={rc_text if rc is not None else 'missing'} log=missing")
+                  failed.append(f"{label}-no-result")
+                  continue
+              rows = lines_of(log)
+              running = sum(1 for l in rows if l == "running 1 test")
+              results = sum(1 for l in rows if l.startswith("test result: "))
+              passed = sum(1 for l in rows if libtest_ok.fullmatch(l))
+              named_ok = sum(1 for l in rows if l == f"test {test_name} ... ok")
+              skips = sum(1 for l in rows if "SKIP" in l)
+              out.append(
+                  f"== case={label} exit={rc} running_1={running} results={results} "
+                  f"passed_1={passed} named_ok={named_ok} skip_lines={skips}"
+              )
+              if label == "panic":
+                  stack = [l for l in rows if re.fullmatch(
+                      r"external-s5-stack=(?:not-triggered|unavailable|pump-recv|output-journal|"
+                      r"pump-undetermined|client-wait|terminal-facts|terminal-teardown|"
+                      r"exit-journal|finalize-undetermined|worker-other)", l)]
+                  if len(stack) == 1:
+                      out.append(stack[0])
+                  else:
+                      failed.append("external-stack-record")
+              seen = {"run": 0, "cid": 0, "await": 0}
+              for l in rows:
+                  if seen["await"] < 2 and await_run.fullmatch(l):
+                      seen["await"] += 1
+                      out.append(l)
+                  elif seen["cid"] < 2 and (m := cid_stopped.fullmatch(l)):
+                      seen["cid"] += 1
+                      out.append(f"phase=cid-stopped state={m[1]}")
+                  elif seen["run"] < 2 and (m := run_return.fullmatch(l)):
+                      seen["run"] += 1
+                      out.append(f"phase=run-return outcome={m[1]} cid-receipt={m[2]}")
+              if rc != 0 or running != 1 or results != 1 or passed != 1 or named_ok != 1 or skips != 0:
+                  failed.append(label)
+
+          out.append("diagnostic_result=" + ("fail:" + ",".join(failed) if failed else "pass"))
+          with diag.open("a", encoding="utf-8") as handle:
+              handle.write("\n".join(out) + "\n")
+          print("\n".join(out))
+          if failed:
+              print("::error title=PR69 S5 diagnostic::" + ",".join(failed))
+              sys.exit(1)
+          PY
+        env:
+          CI: "true"
+      - name: Record outcome
+        if: always()
+        run: |
+          echo "job_status=${{ job.status }}" >> "$RUNNER_TEMP/pr69-s5-diagnostic.txt"
+      - name: Upload allowlisted diagnostic
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr69-s5-diagnostic-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pr69-s5-diagnostic.txt
+          retention-days: 3
+          if-no-files-found: warn
