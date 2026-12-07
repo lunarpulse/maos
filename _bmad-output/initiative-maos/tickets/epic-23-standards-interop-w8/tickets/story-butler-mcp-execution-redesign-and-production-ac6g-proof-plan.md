@@ -3,7 +3,7 @@ title: 'Butler MCP execution redesign and production AC6g proof'
 type: feature
 ticket: 9
 created: '2026-12-06'
-status: in-review
+status: done
 baseline_revision: '83cc5122355fe13e5ab96654fb59e64bd75e1b9d'
 route: full
 route_source: auto
@@ -93,6 +93,8 @@ admitted scope, a bounded worker lane per MCP server, serialized publication, an
 mutating Director write; prove it with a production-daemon AC6g witness with proven-red plants.
 
 ## Boundaries & Constraints
+
+Done under 2026-12-06 local-evidence ruling (extending the 2026-11-21 ruling), not new hosted or paid evidence; candidate unmerged; v1.1.0 tag, release approval, hosted/macOS legs and exact-landing-revision review deferred.
 
 **Always:** Preserve 23.1's landed OAuth and transport behavior and its original AC1–AC9 except as 23.9 amends AC6g.
 Independent design review (a model family other than the author's) is required before any code, and again on the final
@@ -1481,14 +1483,14 @@ and SSE answers, static-bearer reflection in every build, tool-result and block 
 `#server_error` audit failure as unknown, the door precheck on the published runtime, the in-gate liveness check for the Director
 pick, the cancel/wall read order, redaction of remote error text, and the error-path capability recheck.
 
-### Operator decision requested (D-23-9-47)
+### Operator decision D-23-9-47 — **A, ruled 2026-12-07**
 
 The 2026-12-06 ruling bound kernel growth to the plan forecast. The measured growth is above it: `maos-kernel-core` +656 against
 +226 to +427 (22,868, below the 23,000 alarm and the 24,000 envelope) and `maos-domain` +435 against +120 to +220. The extra lines are
 the claimed-transition observation seams, the strict claim and terminal rules, the in-gate liveness read and the fallible audit
-contract that five review rounds required; nothing is dead weight that a reviewer named. **A (recommended):** accept the measured delta
+contract that five review rounds required; nothing is dead weight that a reviewer named. **A (RULED):** accept the measured delta
 as landed (the alarm is not crossed). **B:** require a trimming pass before the story is `done` (expected to recover tens of lines, not
-hundreds, without dropping a required witness). Until ruled, the story stays `in-review`.
+hundreds, without dropping a required witness). Ruled A on 2026-12-07: the measured delta stands and the story is `done`.
 
 ### Accepted residuals and open evidence
 
