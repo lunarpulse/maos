@@ -7,7 +7,7 @@ covers: [R1]
 sources: ["_bmad-output/initiative-maos/archive-v6/planning-artifacts/epics/epic-24-multi-operator-control-plane-w9.md", "_bmad-output/initiative-maos/archive-v6/implementation-artifacts/sprint-status.yaml", "_bmad-output/initiative-maos/archive-v6/implementation-artifacts/RELEASE-HOLDS.md"]
 companions: []
 after: []
-refined: false
+refined: true
 hitl: false
 risk: high
 ---
