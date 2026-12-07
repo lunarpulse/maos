@@ -1725,9 +1725,26 @@ pub fn configure_kms_from_env() -> Result<Option<ConfiguredKms>, KmsBootRefusal>
 
 /// Story 23-6 (D-23-6-09 A) — each online adapter the umbrella `online-adapters` gates, with the one
 /// variable that points it at a network endpoint. Each later adapter story adds its row here.
-const ONLINE_ADAPTERS: &[(&str, &str)] = &[
-    ("kms-endpoint", "MAOS_KMS_ENDPOINT"),
-    ("oidc-discovery", "MAOS_SSO_DISCOVERY_ISSUER"),
+const ONLINE_ADAPTERS: &[(&str, &[&str])] = &[
+    ("kms-endpoint", &["MAOS_KMS_ENDPOINT"]),
+    ("oidc-discovery", &["MAOS_SSO_DISCOVERY_ISSUER"]),
+    // Epic 23 integration: the adapters 23-1, 23-3 (OTLP: the label avoids the word the 23-3 witnesses forbid when no exporter is installed) and 23-4 added to the umbrella. An MCP server is
+    // OAuth-configured by its `_OAUTH_ISSUER`; A2A is configured by the host file, not a variable.
+    ("otel-collector", &["MAOS_OTLP_ENDPOINT"]),
+    ("siem-endpoint", &["MAOS_SIEM_ENDPOINT"]),
+    (
+        "mcp-oauth",
+        &[
+            "MAOS_MCP_CALENDAR_OAUTH_ISSUER",
+            "MAOS_MCP_SLACK_OAUTH_ISSUER",
+            "MAOS_MCP_LINEAR_OAUTH_ISSUER",
+            "MAOS_MCP_FIGMA_OAUTH_ISSUER",
+            "MAOS_MCP_WEB_OAUTH_ISSUER",
+            "MAOS_MCP_ARXIV_OAUTH_ISSUER",
+            "MAOS_MCP_GITHUB_OAUTH_ISSUER",
+            "MAOS_MCP_CITATION_GRAPH_OAUTH_ISSUER",
+        ],
+    ),
 ];
 
 /// The posture line printed by every boot that reaches the composition root (including one that then refuses its configuration): which online adapters this binary has, and
@@ -1750,7 +1767,7 @@ pub fn online_adapters_line(is_set: impl Fn(&str) -> bool) -> String {
     let configured = list(
         ONLINE_ADAPTERS
             .iter()
-            .filter(|(_, variable)| is_set(variable))
+            .filter(|(_, variables)| variables.iter().fold(false, |any, v| is_set(v) || any))
             .map(|(name, _)| *name)
             .collect(),
     );

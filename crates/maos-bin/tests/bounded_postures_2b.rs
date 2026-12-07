@@ -118,9 +118,9 @@ hex = "0000000000000000000000000000000000000000000000000000000000000000"
 
 #[test]
 fn cross_host_nonce_path_cannot_inherit_the_loopback_zero_sentinel() {
-    let restart_check = code_window_after(ROUTER_SOURCE, "async fn handle_intake_inner(", 85);
+    let restart_check = code_window_after(ROUTER_SOURCE, "async fn handle_intake_inner(", 100);
     let loopback_route = code_window_after(LOOPBACK_SOURCE, "async fn route_outbound(", 30);
-    let tcp_route = code_window_after(TCP_SOURCE, "async fn route_outbound_observed(", 35);
+    let tcp_route = code_window_after(TCP_SOURCE, "async fn route_inner(", 45);
 
     assert!(
         restart_check.contains("if request.boot_nonce != 0"),
@@ -142,13 +142,17 @@ fn cross_host_nonce_path_cannot_inherit_the_loopback_zero_sentinel() {
     // daemons with chosen `MAOS_TEST_BOOT_NONCE` values and reads the nonce
     // the process publishes (:586-:592, asserted non-zero at :686). This
     // repair deliberately keeps the cheap source oracle and records its
-    // known blind spot here rather than rewriting it.
+    // known blind spot here rather than rewriting it. Story 23-7 moved the call once more:
+    // every ordinary and courier dial now funnels through `route_inner`, which selects the
+    // identity generation and stamps via `prepare_outbound_authorized`; the stamped nonce
+    // argument is unchanged.
     assert!(
-        tcp_route.contains(".prepare_outbound(frame, peer, self.own_boot_nonce)"),
+        tcp_route.contains(".prepare_outbound_authorized(frame, peer, self.own_boot_nonce,"),
         "the live transport must stamp its process boot nonce"
     );
     assert!(
-        !tcp_route.contains("prepare_outbound(frame, peer, 0)"),
+        !tcp_route.contains("prepare_outbound(frame, peer, 0)")
+            && !tcp_route.contains("prepare_outbound_authorized(frame, peer, 0,"),
         "the live transport must never disable restart detection with the loopback sentinel"
     );
 }

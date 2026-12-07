@@ -428,6 +428,9 @@ fn approval_log_is_distinct_table() {
             // Story 9.4b AC-6 regression caught it.
             "schema_lifecycle_registry",
             "transparency_log",
+            // Story 23-7 — the rotation evidence apply tables.
+            "transparency_log_apply_active",
+            "transparency_log_apply_completion",
             // Story 17-8 — participant recall side tables.
             "transparency_log_consent",
             "transparency_log_consent_ruptures",
@@ -437,7 +440,7 @@ fn approval_log_is_distinct_table() {
             "transparency_log_sealed_ids",
             "transparency_log_segments"
         ],
-        "expected exactly ten tables"
+        "expected exactly twelve tables"
     );
 
     // 2. No foreign keys on transparency_log

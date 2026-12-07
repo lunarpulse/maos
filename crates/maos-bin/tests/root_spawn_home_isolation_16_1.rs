@@ -68,6 +68,30 @@ const ALLOWED: &[(&str, &str)] = &[
          `MAOS_HOME` and `XDG_DATA_HOME` for the child; this file only names \
          the binary path and never builds a `Command` itself.",
     ),
+    (
+        "crates/maos-journey-test/tests/a2a_v1_23_5.rs",
+        "Every root is started through `maos_journey_test::host::Host` \
+         (crates/maos-journey-test/src/host.rs), which creates a per-run \
+         temp directory and gives `init`, `serve`, `maosctl` and \
+         `Host::command` a scratch `HOME`, `MAOS_HOME` and `XDG_DATA_HOME`; \
+         this file only names the binary path and never builds a `Command` \
+         of its own.",
+    ),
+    (
+        "crates/maos-journey-test/tests/interop_session_23.rs",
+        "Every process of the session (`acp-server`, the Researcher passes, \
+         `serve`, `maosctl`) is built by `Host::command` over a \
+         `Host::new_isolated` world (crates/maos-journey-test/src/host.rs): \
+         an empty environment plus a scratch `HOME`, `MAOS_HOME` and \
+         `XDG_DATA_HOME`, so nothing is inherited from the developer.",
+    ),
+    (
+        "crates/maos-journey-test/tests/journey_always_on.rs",
+        "Boots its roots through `maos_journey_test::host::Host` \
+         (crates/maos-journey-test/src/host.rs), whose commands carry a \
+         per-run scratch `HOME`, `MAOS_HOME` and `XDG_DATA_HOME`; this file \
+         only names the binary path and never builds a `Command` itself.",
+    ),
 ];
 
 fn workspace_root() -> PathBuf {

@@ -41,8 +41,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use maos_bin::enterprise_identity::{
-    append_identity_asserted, configure_kms_from_env, configure_siem_from_env, online_adapters_line,
-    AuditFilter, EnterpriseRuntime, SsoDownReason, SsoEnv,
+    append_identity_asserted, configure_kms_from_env, configure_siem_from_env,
+    online_adapters_line, AuditFilter, EnterpriseRuntime, SsoDownReason, SsoEnv,
 };
 use maos_domain::ports::CryptoProvider;
 use maos_kernel_core::security::RingCryptoProvider;
@@ -57,7 +57,8 @@ const OUTER_DEADLINE: Duration = Duration::from_secs(120);
 
 /// The compiled-adapter text the boot line must carry in this build shape.
 #[cfg(feature = "online-adapters")]
-const COMPILED: &str = "compiled: kms-endpoint, oidc-discovery;";
+const COMPILED: &str =
+    "compiled: kms-endpoint, oidc-discovery, otel-collector, siem-endpoint, mcp-oauth;";
 #[cfg(not(feature = "online-adapters"))]
 const COMPILED: &str = "compiled: none;";
 
@@ -388,6 +389,8 @@ impl Drop for EnvScope {
 /// plaintext and open with the same local key; one record must reach the sink file.
 #[test]
 fn the_local_key_seal_round_trips_and_the_siem_file_receives_a_record() {
+    // The 23-4 SIEM forward stamps a monotonic time; the test process must start the clock first.
+    maos_kernel_core::capability::cap_tokens::init_monotonic_base();
     const PLAINTEXT: &[u8] = b"{\"collective\":\"row\",\"canary\":\"airgap-seal-canary-2306\"}";
     let key = TestKey::generate();
     let world = tempfile::tempdir().expect("scratch dir");
@@ -725,7 +728,9 @@ fn control_the_fixture_listener_sees_the_default_build_kms_probe() {
     let output = one_shot(world.path(), &vars);
     let stderr = stderr_of(&output);
     assert!(
-        stderr.contains("compiled: kms-endpoint, oidc-discovery; configured: kms-endpoint"),
+        stderr.contains(
+            "compiled: kms-endpoint, oidc-discovery, otel-collector, siem-endpoint, mcp-oauth; configured: kms-endpoint"
+        ),
         "{stderr}"
     );
     assert!(

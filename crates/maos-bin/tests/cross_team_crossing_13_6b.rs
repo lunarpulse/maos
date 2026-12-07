@@ -344,7 +344,10 @@ fn crossing_chain_problems(main_rs: &str, crossing_rs: &str, router_rs: &str) ->
     );
 
     // ── APPLIER: the spoof-proof intake site → the port → apply → is_granted.
-    let intake = item_body_opt(router_rs, "pub async fn handle_intake_verified(").unwrap_or("");
+    // Story 23.7 split the verified intake into `handle_intake_verified` and
+    // `handle_intake_verified_authorized`, both delegating to this one inner body, so the
+    // applier call lives there; the public entry points are pinned to it just below.
+    let intake = item_body_opt(router_rs, "async fn handle_intake_verified_inner(").unwrap_or("");
     require(
         intake.contains("apply_crossing("),
         "5/intake-calls-applier",
@@ -499,7 +502,7 @@ fn every_crossing_wiring_site_is_individually_falsifiable() {
         (
             "5/intake-calls-applier",
             'r',
-            "pub async fn handle_intake_verified(",
+            "async fn handle_intake_verified_inner(",
             "apply_crossing(",
         ),
         (

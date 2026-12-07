@@ -3652,7 +3652,8 @@ impl OperatorDoor {
             })
             .unwrap_or_default();
             let intent = format!("a2a.card.{}:{}", verdict.peer, verdict.verdict);
-            log.try_append_telemetry_event(&intent, None, &receipt).is_ok()
+            log.try_append_telemetry_event(&intent, None, &receipt)
+                .is_ok()
         })
     }
 }
