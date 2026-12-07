@@ -57,7 +57,10 @@ pub use consent::{ConsentAllowlists, EIntentDenied};
 pub use error::{A2AError, A2AResult};
 pub use identity::{PeerCertFingerprint, PeerId};
 pub use mtls::{HandshakeRetryPolicy, LoopbackTlsConfig};
-pub use router::{map_a2a_error_to_iac_bus, A2APeerRouter, A2ARouterCore, A2ATransport};
+pub use router::{
+    map_a2a_error_to_iac_bus, A2APeerRouter, A2ARouterCore, A2ATransport, ConsentRefusal,
+    ConsentRefusalKind, ExternalPeerConsent,
+};
 pub use tofu::{EPinMismatch, InMemoryTofuPinStore, RePinDecision, TofuPin, TofuPinStore};
 pub use transport::json_rpc::{
     A2AJsonRpcRequest, A2AJsonRpcResponse, AckBody, NackError, CODE_CROSSING_SOURCE_TEAM_UNBOUND,

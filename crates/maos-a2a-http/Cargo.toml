@@ -1,0 +1,29 @@
+[package]
+name = "maos-a2a-http"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "MAOS A2A v1.0 wire and Agent Card layer: JSON-RPC binding, JCS, ES256 card signatures, HTTP/1.1 over rustls (Story 23.5)"
+
+# Deliberately no maos-* dependency: the host adapts its consent chain and
+# task registry behind `A2aBackend` and its credential check behind
+# `Authenticator`. The v1.0 error namespace lives only here.
+[dependencies]
+async-trait = "0.1"
+base64 = "0.22"
+bytes = "1"
+http-body-util = "0.1"
+hyper = { version = "1", default-features = false, features = ["server", "http1"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+ring = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = "1"
+serde_json = "1.0"
+tokio = { version = "1", features = ["net", "rt", "sync", "time", "macros"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+
+[dev-dependencies]
+rcgen = "0.13"
+tokio = { version = "1", features = ["net", "rt", "rt-multi-thread", "sync", "time", "macros", "io-util"] }

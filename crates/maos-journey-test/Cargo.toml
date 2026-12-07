@@ -34,3 +34,10 @@ maos-secrets = { path = "../maos-secrets", default-features = false, features = 
 rusqlite = "0.31"
 # Story 23-1 — the tests decode the `Authorization: Basic` the client sent.
 base64 = "0.22"
+# Story 23-5 — the exit session (`interop_session_23`) verifies the Host's signed card against
+# its pinned key and drives the real A2A listener with an mTLS fixture peer.
+maos-a2a-http = { path = "../maos-a2a-http" }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rcgen = "0.13"
+ring = "0.17"
+ulid = "1.1"

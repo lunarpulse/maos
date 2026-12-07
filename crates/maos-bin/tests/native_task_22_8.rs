@@ -206,6 +206,7 @@ impl Kernel {
             }));
         MiraRunner::new(
             mira,
+            mira::Mira::default().with_id("mira"),
             inference,
             PidBoundDiagnosisMemory::new(Arc::downgrade(&self.memory), Self::pid_of()),
             None,
@@ -293,6 +294,148 @@ fn mira_answers_a_directed_task_and_its_reply_row_is_journaled() {
         1,
         "a JSON signal asks no provider"
     );
+}
+
+/// Story 23-5 — a peer task is Mira's diagnosis of the submitted text and nothing else. It
+/// reads no count of the operator's earlier diagnoses, writes no record, routes no advisory
+/// under Mira's identity and reports no internal denial code; the operator's turn keeps all
+/// of that.
+#[test]
+fn a_peer_task_holds_none_of_the_operators_authority_over_miras_state() {
+    use maos_bin::directed_task::{PeerTask, RunFailure, TaskRunner};
+
+    let kernel = Kernel::new();
+    let runner = kernel.mira_runner(None);
+    let answer = |turn: Result<String, RunFailure>| {
+        serde_json::from_str::<serde_json::Value>(&turn.unwrap()).unwrap()
+    };
+
+    // The operator's turns accumulate the subject's record.
+    assert_eq!(
+        answer(runner.run([0; 16], KNOWN, None))["prior_diagnoses"],
+        0
+    );
+    assert_eq!(
+        answer(runner.run([0; 16], KNOWN, None))["prior_diagnoses"],
+        1
+    );
+
+    let peer = PeerTask {
+        peer: "partner",
+        intent: "a2a-task:send",
+    };
+    let from_peer = answer(runner.run_peer([0; 16], KNOWN, &peer));
+    assert_eq!(
+        from_peer["subject"], "payments-api",
+        "the peer still gets the diagnosis"
+    );
+    assert_eq!(
+        from_peer["prior_diagnoses"], 0,
+        "no count of the operator's diagnoses is read"
+    );
+    assert_eq!(from_peer["advisory"], "not_routed");
+    assert_eq!(
+        answer(runner.run([0; 16], KNOWN, None))["prior_diagnoses"],
+        2,
+        "the record still counts the operator's two diagnoses (a peer write would make it 3)"
+    );
+
+    // An advisory route that refuses reports its code to the operator, never to a peer.
+    struct Refusing;
+    impl mira::AdvisoryRoute for Refusing {
+        fn deliver(&self, _: &mira::DiagnosticAdvisory) -> Result<(), String> {
+            Err("consent_internal_code".into())
+        }
+    }
+    let routed = MiraRunner::new(
+        mira::Mira::default().with_id("mira"),
+        mira::Mira::default().with_id("mira"),
+        None,
+        PidBoundDiagnosisMemory::new(Arc::downgrade(&kernel.memory), Kernel::pid_of()),
+        Some(Arc::new(Refusing) as Arc<dyn mira::AdvisoryRoute>),
+        Arc::clone(&kernel.tl),
+        Kernel::pid_of(),
+    );
+    assert_eq!(
+        answer(routed.run([0; 16], KNOWN, None))["advisory"],
+        "denied:consent_internal_code"
+    );
+    assert_eq!(
+        answer(routed.run_peer([0; 16], KNOWN, &peer))["advisory"],
+        "not_routed",
+        "no internal code reaches a peer"
+    );
+}
+
+/// A scalar port that only counts its writes.
+#[derive(Default)]
+struct RecordingScalar(Mutex<Vec<(String, String)>>);
+
+impl EpistemicScalarPort for RecordingScalar {
+    fn write_scalar(
+        &self,
+        _pid: u32,
+        spirit_id: &str,
+        tag: &str,
+        _value: f64,
+        _derived_from: &str,
+    ) -> Result<Option<HaltReceipt>, ScalarPortError> {
+        self.0
+            .lock()
+            .unwrap()
+            .push((spirit_id.to_owned(), tag.to_owned()));
+        Ok(None)
+    }
+}
+
+/// Guards N2: a peer's message must never raise Mira's kernel halt. The operator's instance
+/// carries the scalar port and writes it once for a severe signal; the peer's instance has no
+/// port, so the SAME signal from a peer writes nothing (a peer turn that ran on the
+/// operator's instance would make the second count 2) and still journals its reply row.
+#[test]
+fn a_peer_task_never_raises_miras_halt_while_the_operators_does() {
+    use maos_bin::directed_task::{PeerTask, TaskRunner};
+
+    let kernel = Kernel::new();
+    let scalar = Arc::new(RecordingScalar::default());
+    let runner = MiraRunner::new(
+        mira::Mira::default()
+            .with_id("mira")
+            .with_scalar_port(Arc::clone(&scalar) as Arc<dyn EpistemicScalarPort>),
+        mira::Mira::default().with_id("mira"),
+        None,
+        PidBoundDiagnosisMemory::new(Arc::downgrade(&kernel.memory), Kernel::pid_of()),
+        None,
+        Arc::clone(&kernel.tl),
+        Kernel::pid_of(),
+    );
+
+    runner
+        .run([1; 16], SEVERE_UNKNOWN, None)
+        .expect("the operator's turn answers");
+    assert_eq!(
+        scalar.0.lock().unwrap().len(),
+        1,
+        "the operator's severe turn writes the halt scalar once"
+    );
+
+    let peer = PeerTask {
+        peer: "partner",
+        intent: "a2a-task:send",
+    };
+    let peer_id = [2; 16];
+    let answer = runner
+        .run_peer(peer_id, SEVERE_UNKNOWN, &peer)
+        .expect("the peer's turn still answers");
+    assert_eq!(
+        scalar.0.lock().unwrap().len(),
+        1,
+        "the peer's turn on the same signal writes no scalar"
+    );
+    let row = TaskLog::new(Arc::clone(&kernel.tl))
+        .reply_result(&ulid::Ulid::from_bytes(peer_id).to_string())
+        .expect("the peer's reply is journaled");
+    assert_eq!(row.0, answer);
 }
 
 #[test]

@@ -1232,6 +1232,8 @@ impl TransparencyLogAdapter {
 
     /// Journal out-of-kernel telemetry before exposing a cursor recovery
     /// transition. A failed write is returned to the reader, not an I2 panic.
+    /// Callers can refuse or retry on a write error; unlike the kernel delivery
+    /// path, a failed write does not panic.
     pub fn try_append_telemetry_event(
         &self,
         intent: &str,

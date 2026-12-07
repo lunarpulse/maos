@@ -91,6 +91,46 @@ pub struct SessionLaunch {
     pub origin: PathBuf,
 }
 
+/// Who authored a host-delivered turn (Story 23-5, D-23-5-11 A). The armed slot records it and
+/// the session claims only the frame that carries exactly that origin and lineage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TurnAuthor {
+    /// The operator's shell or door; IAC attaches its standard lineage on delivery.
+    Human,
+    /// An authenticated A2A peer: a `SpiritAuto` frame whose lineage is exactly `[intent]`.
+    Peer { intent: &'static str },
+}
+
+impl TurnAuthor {
+    pub fn origin(self) -> FrameOrigin {
+        match self {
+            Self::Human => FrameOrigin::HumanAuthored,
+            Self::Peer { .. } => FrameOrigin::SpiritAuto,
+        }
+    }
+
+    pub fn lineage(self) -> IntentLineage {
+        match self {
+            Self::Human => IntentLineage::default(),
+            Self::Peer { intent } => {
+                IntentLineage::new(vec![maos_domain::invariants::i8::A2AIntent::new(intent)])
+            }
+        }
+    }
+
+    fn admits(self, frame: &IacFrame) -> bool {
+        match self {
+            // Preserve the existing local claim. IAC attaches the lineage
+            // after the original HumanAuthored frame leaves its mint.
+            Self::Human => frame.auto_marker == FrameOrigin::HumanAuthored,
+            Self::Peer { intent } => {
+                frame.auto_marker == FrameOrigin::SpiritAuto
+                    && matches!(frame.intent_lineage.as_slice(), [held] if held.as_str() == intent)
+            }
+        }
+    }
+}
+
 /// How an installed Spirit's session tells the host owner it is ready, binds the one current
 /// shell `TaskAssign` to its live child, and reports the turn's end. Created by the host owner
 /// and handed to [`run_admitted_shell_session`]; every field is host-side, never guest input.
@@ -125,6 +165,8 @@ struct ShellSlot {
     /// it takes force only when the session claims this exact frame, and ends when that turn's
     /// export ends or the session leaves (see [`ShellBinding::scope`]).
     assertion: Option<maos_control::Assertion>,
+    /// Who authored the turn: the one origin and lineage its frame must carry to be claimed.
+    author: TurnAuthor,
 }
 
 /// The session's view of the one bound shell turn.
@@ -225,6 +267,7 @@ impl ShellPort {
     ) -> Result<ShellTurn, TurnError> {
         self.arm_labelled(
             maos_iac::adapter::mailbox::ReplyLabel::Shell,
+            TurnAuthor::Human,
             id,
             sender,
             pid,
@@ -238,6 +281,7 @@ impl ShellPort {
     pub fn arm_labelled(
         self: &Arc<Self>,
         label: maos_iac::adapter::mailbox::ReplyLabel,
+        author: TurnAuthor,
         id: [u8; 16],
         sender: &str,
         pid: u32,
@@ -273,7 +317,12 @@ impl ShellPort {
             deadline,
             route,
             done,
-            assertion: assertion.cloned(),
+            author,
+            // A peer's bearer is never an assertion: only a human turn carries one.
+            assertion: match author {
+                TurnAuthor::Human => assertion.cloned(),
+                TurnAuthor::Peer { .. } => None,
+            },
         });
         Ok(ShellTurn {
             port: Arc::clone(self),
@@ -301,6 +350,7 @@ impl ShellPort {
         let Some(slot) = state.slot.take_if(|slot| slot.id == frame.frame_id) else {
             return Err("shell turn is no longer active");
         };
+        let author = slot.author;
         let one_target = frame.to.len() == 1
             && frame.to.iter().all(|to| {
                 to.spirit_id.as_str() == slot.sender && to.host_id.is_none() && to.role.is_none()
@@ -309,7 +359,7 @@ impl ShellPort {
         if frame.kind != FrameKind::TaskAssign
             || !local_shell
             || !one_target
-            || !matches!(frame.auto_marker, FrameOrigin::HumanAuthored)
+            || !author.admits(frame)
             || !matches!(frame.intent, IntentClass::Standard)
             || slot.pid != pid
             || slot.generation != generation
@@ -557,6 +607,7 @@ mod shell_turn_tests {
         let turn = port
             .arm_labelled(
                 maos_iac::adapter::mailbox::ReplyLabel::Task,
+                TurnAuthor::Human,
                 id,
                 "example",
                 pid,
@@ -613,6 +664,7 @@ mod shell_turn_tests {
         let arm = |id: [u8; 16], who: &maos_control::Assertion| {
             port.arm_labelled(
                 maos_iac::adapter::mailbox::ReplyLabel::Task,
+                TurnAuthor::Human,
                 id,
                 "example",
                 pid,
@@ -662,6 +714,95 @@ mod shell_turn_tests {
         assert_eq!(supplied().as_deref(), Some(BOB));
         drop(bob_export);
         assert_ne!(supplied().as_deref(), Some(BOB));
+    }
+
+    /// Story 23-5 (D-23-5-11 A): a peer turn is claimed only as the `SpiritAuto` frame with the
+    /// literal `a2a-task:send` lineage, from the same armed slot; a human turn only as the
+    /// exact `HumanAuthored`, lineage-free frame. A refused claim spends the slot, so each
+    /// probe re-arms the same frame id.
+    #[test]
+    fn a_peer_turn_claims_only_its_spirit_auto_lineage_frame_and_a_human_turn_only_its_own() {
+        const BEARER: &str = "bearer-h.bearer-c.bearer-s";
+        let pid = 920_103;
+        let budget = Duration::from_secs(30);
+        let port = ShellPort::new(budget);
+        port.ready(pid, 1);
+        let arm = |id: [u8; 16], author: TurnAuthor, who: Option<&maos_control::Assertion>| {
+            port.arm_labelled(
+                maos_iac::adapter::mailbox::ReplyLabel::Task,
+                author,
+                id,
+                "example",
+                pid,
+                1,
+                Instant::now() + budget,
+                who,
+            )
+            .unwrap()
+        };
+        let peer = TurnAuthor::Peer {
+            intent: "a2a-task:send",
+        };
+        let frame = |author: TurnAuthor, id: [u8; 16]| {
+            let mut frame = request(id, SHELL_REPLY_DESTINATION);
+            frame.auto_marker = author.origin();
+            frame.intent_lineage = author.lineage();
+            frame
+        };
+        let peer_frame = frame(peer, [1; 16]);
+        assert_eq!(peer_frame.auto_marker, FrameOrigin::SpiritAuto);
+        assert_eq!(
+            peer_frame
+                .intent_lineage
+                .as_slice()
+                .iter()
+                .map(|intent| intent.as_str())
+                .collect::<Vec<_>>(),
+            ["a2a-task:send"]
+        );
+        assert!(frame(TurnAuthor::Human, [1; 16]).intent_lineage.is_empty());
+
+        let id = [4; 16];
+        let bearer = asserted(BEARER);
+        let mut turn = arm(id, peer, Some(&bearer));
+        assert!(port.claim(&frame(TurnAuthor::Human, id), pid, 1).is_err());
+        drop(turn);
+        turn = arm(id, peer, Some(&bearer));
+        let mut unlabelled = frame(peer, id);
+        unlabelled.intent_lineage = IntentLineage::default();
+        assert!(port.claim(&unlabelled, pid, 1).is_err());
+        drop(turn);
+        turn = arm(id, peer, Some(&bearer));
+        let mut wrong = frame(peer, id);
+        wrong.intent_lineage =
+            IntentLineage::new(vec![maos_domain::invariants::i8::A2AIntent::new(
+                "a2a-task:read",
+            )]);
+        assert!(port.claim(&wrong, pid, 1).is_err());
+        drop(turn);
+        turn = arm(id, peer, Some(&bearer));
+        let binding = port.claim(&frame(peer, id), pid, 1).unwrap().unwrap();
+        assert_ne!(
+            crate::assertion_supply::supply(pid).as_deref(),
+            Some(BEARER),
+            "a peer's bearer is never an assertion"
+        );
+        assert!(!crate::assertion_supply::is_scoped(pid));
+        drop(binding);
+        drop(turn);
+
+        let id = [5; 16];
+        let mut turn = arm(id, TurnAuthor::Human, None);
+        assert!(port.claim(&frame(peer, id), pid, 1).is_err());
+        drop(turn);
+        turn = arm(id, TurnAuthor::Human, None);
+        let mut delivered = frame(TurnAuthor::Human, id);
+        delivered.intent_lineage =
+            IntentLineage::new(vec![maos_domain::invariants::i8::A2AIntent::new(
+                "standard",
+            )]);
+        assert!(port.claim(&delivered, pid, 1).unwrap().is_some());
+        drop(turn);
     }
 }
 

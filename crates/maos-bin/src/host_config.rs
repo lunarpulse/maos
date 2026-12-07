@@ -79,6 +79,8 @@ pub enum HostConfigKind {
     InstalledMissing,
     InstalledRefused,
     A2aPeer,
+    A2a,
+    A2aUnsupportedBuild,
 }
 
 impl HostConfigKind {
@@ -93,6 +95,8 @@ impl HostConfigKind {
             Self::InstalledMissing => "host_config_installed_missing",
             Self::InstalledRefused => "host_config_installed_refused",
             Self::A2aPeer => "host_config_a2a_peer",
+            Self::A2a => "host_config_a2a",
+            Self::A2aUnsupportedBuild => "a2a_unsupported_build",
         }
     }
 }
@@ -111,7 +115,7 @@ impl std::fmt::Display for HostConfigError {
 
 impl std::error::Error for HostConfigError {}
 
-fn refuse(kind: HostConfigKind, detail: impl Into<String>) -> HostConfigError {
+pub(crate) fn refuse(kind: HostConfigKind, detail: impl Into<String>) -> HostConfigError {
     HostConfigError {
         kind,
         detail: detail.into(),
@@ -142,6 +146,10 @@ struct HostSection {
     /// (which refuses unknown keys). A table, so it carries no `MAOS_*` name (ADR-071 §2).
     #[serde(default)]
     a2a_peers: Vec<toml::Value>,
+    /// Story 23-5 (D-23-5-16 A) — `[host.a2a]`, parsed as a value so every shape error is the
+    /// typed `host_config_a2a` refusal. Absent: no listener. A table carries no `MAOS_*` name.
+    #[serde(default)]
+    a2a: Option<toml::Value>,
 }
 
 /// The keys of `[[topology.spirits]]` plus `installed`. `host` is parsed only so its
@@ -166,6 +174,7 @@ pub struct HostConfig {
     path: PathBuf,
     section: HostSection,
     cast: Vec<CastSpirit>,
+    a2a: Option<crate::host_a2a::A2aHostConfig>,
 }
 
 /// `maos serve --config <path>` — the only form.
@@ -201,10 +210,25 @@ impl HostConfig {
         for (index, entry) in section.spirits.iter().enumerate() {
             cast.push(admit_entry(index, entry, base)?);
         }
+        // A listener is an online adapter: a build without them cannot serve it, and a
+        // configured table is never silently ignored.
+        #[cfg(not(feature = "online-adapters"))]
+        if section.a2a.is_some() {
+            return Err(refuse(
+                HostConfigKind::A2aUnsupportedBuild,
+                "[host.a2a] is configured, but this build has no online adapters (A2A v1.0 listener unsupported)",
+            ));
+        }
+        let a2a = section
+            .a2a
+            .clone()
+            .map(|table| crate::host_a2a::A2aHostConfig::admit(table, base))
+            .transpose()?;
         let config = Self {
             path: path.to_path_buf(),
             section,
             cast,
+            a2a,
         };
         let topology: toml::Value = toml::from_str(&config.topology_toml())
             .map_err(|e| refuse(HostConfigKind::A2aPeer, e.to_string()))?;
@@ -219,6 +243,11 @@ impl HostConfig {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// The validated `[host.a2a]` table; `None` means the Host opens no A2A listener.
+    pub fn a2a(&self) -> Option<&crate::host_a2a::A2aHostConfig> {
+        self.a2a.as_ref()
     }
 
     pub fn cast(&self) -> &[CastSpirit] {

@@ -296,3 +296,21 @@ parsed fields. Payload bytes, a halt's Spirit-supplied `derived_from` and the op
 never returned; an Approval Decision Log row is reduced to actor, capability, the decision and the resolution
 **kind** (`provided_context`, `accepted_halt` or `authorized_override`). The scope is the current boot
 (D-22-5-07 A). `maosctl audit query` remains the forensic path to full rows.
+
+## Amendment — Story 23-5
+
+The existing door bearer protects `POST /v1/a2a/send` with `{peer,text}` and
+`GET /v1/a2a/send/<peer>/<task_id>`. The operator must configure the named peer
+and its pinned public card key. The door does not accept arbitrary destination
+URLs. It verifies the card before sending or polling; the two operations do
+not confer local operator authority on the remote peer. See ADR-073.
+A send reports the peer's task (`peer`, `task_id`, `state`, `kid`), or, when the peer
+answers with a message instead of a task, that sanitized reply text with `peer` and `kid`.
+A poll reports the task and its sanitized result text once the task has one. Both read the
+wire shapes of A2A v1.0 exactly: `SendMessage` answers a task or a message, `GetTask` the
+bare task.
+
+The door verbs need only `[[host.a2a.outbound]]` entries: an outbound-only `[host.a2a]` table
+runs them with no listener (ADR-071). A `bearer_file` for an outbound peer is a regular file, not
+a symlink, without group or other mode bits, at most 4,096 bytes. A configured listener
+`audience` must differ from the door's SSO audience.
