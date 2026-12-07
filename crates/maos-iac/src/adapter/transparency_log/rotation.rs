@@ -131,6 +131,35 @@ pub(super) const OUTSTANDING_REDISTILL_SQL: &str = "SELECT r.payload_redacted, r
          ELSE X'' END = X'' \
        AND json_extract(CAST(bad.payload_redacted AS TEXT),'$') IS NULL)";
 
+impl TransparencyLogInner {
+    /// Try once, without waiting for WAL readers while the audit writer mutex is held.
+    /// A busy result (or an I/O error) keeps the debt for the next policy check, even
+    /// when there is nothing to seal. SQLite's passive autocheckpoint cannot truncate.
+    fn retry_wal_truncate(&mut self) {
+        if !self.wal_truncate_owed {
+            return;
+        }
+        let Ok(wait_ms) = self
+            .conn
+            .query_row("PRAGMA busy_timeout", [], |row| row.get::<_, i64>(0))
+        else {
+            return;
+        };
+        if self.conn.busy_timeout(std::time::Duration::ZERO).is_err() {
+            return;
+        }
+        let checkpoint = self
+            .conn
+            .query_row("PRAGMA main.wal_checkpoint(TRUNCATE)", [], |row| {
+                row.get::<_, i64>(0)
+            });
+        let _ = self
+            .conn
+            .busy_timeout(std::time::Duration::from_millis(wait_ms.max(0) as u64));
+        self.wal_truncate_owed = !matches!(checkpoint, Ok(0));
+    }
+}
+
 pub(super) fn segments_dir_for(db_path: &Path) -> Option<PathBuf> {
     db_path
         .parent()
@@ -617,7 +646,8 @@ impl TransparencyLogAdapter {
         rotate_days: Option<u64>,
         now_ns: u64,
     ) -> Result<Option<i64>, AuditError> {
-        let inner = self.inner.lock();
+        let mut inner = self.inner.lock();
+        inner.retry_wal_truncate();
         let conn = &inner.conn;
         let last_sealed = read_registry(conn)?
             .iter()
@@ -998,8 +1028,8 @@ impl TransparencyLogAdapter {
         let _ = conn.execute_batch("DETACH DATABASE rot_seg");
         let sealed = outcome?;
         if sealed {
-            // Best effort: a busy checkpoint only delays the file-size bound.
-            let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)");
+            inner.wal_truncate_owed = true;
+            inner.retry_wal_truncate();
         }
         Ok(sealed)
     }
@@ -1289,6 +1319,10 @@ impl TransparencyLogAdapter {
                     .collect(),
             });
         }
+        // The sealed mutation proper: fenced from before the first durable step (requests,
+        // staged copy, rename, registry update) to after the last marker row, and on every
+        // early return or failure, so a SIEM batch materialised in between is refused.
+        let _fence = self.forget_fence_guard();
         // Durable requests before the scrub: a lost request cannot be rediscovered afterwards.
         for request in &requests {
             self.insert_redistill_request(request)?;

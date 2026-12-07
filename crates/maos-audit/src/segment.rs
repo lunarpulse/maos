@@ -663,11 +663,103 @@ pub fn open_log_sources(db_path: &Path) -> Result<Vec<Connection>, crate::AuditE
     open_sources(db_path, true)
 }
 
+/// As [`open_log_sources`], but every source is opened `immutable=1`: SQLite never touches a
+/// `-wal`/`-shm` sidecar, so a read leaves nothing beside a quiesced or snapshot database.
+/// Only valid when nothing writes the files while they are read (a checkpointed snapshot).
+pub fn open_log_sources_immutable(db_path: &Path) -> Result<Vec<Connection>, crate::AuditError> {
+    open_sources_with(db_path, true, true)
+}
+
 fn open_sources(db_path: &Path, strict: bool) -> Result<Vec<Connection>, crate::AuditError> {
+    open_sources_with(db_path, strict, false)
+}
+
+/// A normal (never `immutable=1`) read-only connection to a live file.
+pub fn open_ro_live(path: &Path) -> rusqlite::Result<Connection> {
+    open_ro(path, false)
+}
+
+fn open_ro(path: &Path, immutable: bool) -> rusqlite::Result<Connection> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
         | OpenFlags::SQLITE_OPEN_NO_MUTEX
         | OpenFlags::SQLITE_OPEN_NOFOLLOW;
-    let live = Connection::open_with_flags(db_path, flags).map_err(crate::AuditError::Open)?;
+    if !immutable {
+        return Connection::open_with_flags(path, flags);
+    }
+    let mut uri = String::from("file:");
+    let path_text = path
+        .to_str()
+        .ok_or_else(|| rusqlite::Error::InvalidPath(path.to_path_buf()))?;
+    for byte in path_text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' => {
+                uri.push(byte as char)
+            }
+            other => uri.push_str(&format!("%{other:02X}")),
+        }
+    }
+    uri.push_str("?immutable=1");
+    Connection::open_with_flags(uri, flags | OpenFlags::SQLITE_OPEN_URI)
+}
+
+fn registered_seqs(live: &Connection) -> Result<Vec<i64>, crate::AuditError> {
+    Ok(registered_segments(live)?
+        .into_iter()
+        .map(|(seq, _)| seq)
+        .collect())
+}
+
+fn open_segments(
+    db_path: &Path,
+    seqs: &[i64],
+    strict: bool,
+    immutable: bool,
+) -> Result<Vec<Connection>, crate::AuditError> {
+    let dir = db_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("segments");
+    let mut sources = Vec::new();
+    for seq in seqs {
+        let path = dir.join(format!("{seq:010}.sqlite"));
+        match open_ro(&path, immutable) {
+            Ok(conn) => sources.push(conn),
+            Err(_) if !strict => {}
+            Err(error) => {
+                return Err(crate::AuditError::Row(format!(
+                    "sealed segment {seq} is unavailable at {}: {error}",
+                    path.display()
+                )))
+            }
+        }
+    }
+    Ok(sources)
+}
+
+fn open_sources_with(
+    db_path: &Path,
+    strict: bool,
+    immutable: bool,
+) -> Result<Vec<Connection>, crate::AuditError> {
+    let live = open_ro(db_path, immutable).map_err(crate::AuditError::Open)?;
+    let seqs = registered_seqs(&live)?;
+    let mut sources = open_segments(db_path, &seqs, strict, immutable)?;
+    sources.push(live);
+    Ok(sources)
+}
+
+/// How many times [`open_log_sources_live_with`] re-reads a registry that rotation changed
+/// under it before it gives up (the tick then fails with a typed error naming this bound and
+/// is retried by the next tick, which starts the count again: nothing blocks the writer).
+pub const LIVE_OPEN_ATTEMPTS: usize = 5;
+
+/// What the registry says about one live (unexpired) segment: its sequence AND the digest of
+/// the manifest that seals the file's current content. A re-seal (a forget scrub) replaces the
+/// file and moves the digest while the sequence stays the same, so the sequence set alone
+/// cannot tell a pre-scrub view from a current one.
+type Registered = Vec<(i64, String)>;
+
+fn registered_segments(live: &Connection) -> Result<Registered, crate::AuditError> {
     let registered: bool = live
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' \
@@ -676,37 +768,441 @@ fn open_sources(db_path: &Path, strict: bool) -> Result<Vec<Connection>, crate::
             |row| row.get(0),
         )
         .map_err(crate::AuditError::Read)?;
-    let mut sources = Vec::new();
-    if registered {
-        let mut statement = live
-            .prepare("SELECT seq FROM transparency_log_segments WHERE expired_at_ns IS NULL ORDER BY seq")
-            .map_err(crate::AuditError::Read)?;
-        let seqs = statement
-            .query_map([], |row| row.get::<_, i64>(0))
-            .map_err(crate::AuditError::Read)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(crate::AuditError::Read)?;
-        drop(statement);
+    if !registered {
+        return Ok(Vec::new());
+    }
+    let mut statement = live
+        .prepare(
+            "SELECT seq, manifest_sha256 FROM transparency_log_segments \
+             WHERE expired_at_ns IS NULL ORDER BY seq",
+        )
+        .map_err(crate::AuditError::Read)?;
+    let segments = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(crate::AuditError::Read)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(crate::AuditError::Read)?;
+    Ok(segments)
+}
+
+/// Which file a segment path names right now. A re-seal swaps the file by rename, so the
+/// replacement is a different file (inode on Unix; length and modification time elsewhere).
+type FileIdentity = (u64, u64);
+
+fn file_identity(path: &Path) -> std::io::Result<FileIdentity> {
+    let metadata = std::fs::metadata(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Ok((metadata.dev(), metadata.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let modified = metadata
+            .modified()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| {
+                u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX)
+            });
+        Ok((metadata.len(), modified))
+    }
+}
+
+fn segment_identities(
+    db_path: &Path,
+    seqs: &[i64],
+) -> Result<Vec<FileIdentity>, crate::AuditError> {
+    let dir = db_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("segments");
+    seqs.iter()
+        .map(|seq| {
+            let path = dir.join(format!("{seq:010}.sqlite"));
+            file_identity(&path).map_err(|error| {
+                crate::AuditError::Row(format!(
+                    "sealed segment {seq} is unavailable at {}: {error}",
+                    path.display()
+                ))
+            })
+        })
+        .collect()
+}
+
+/// The most sealed-segment handles one lazy view keeps open at once. Descriptors stay bounded
+/// however many segments are registered and however far the cursor skips.
+pub const MAX_OPEN_SEALED: usize = 4;
+
+/// One registered, unexpired sealed segment of a lazy view: its registered id range and the
+/// file identity the view was validated against. No handle is held for it.
+struct SealedSource {
+    seq: i64,
+    first_rowid: i64,
+    last_rowid: i64,
+    path: PathBuf,
+    identity: FileIdentity,
+}
+
+/// The sealed sources of a view, opened lazily and re-validated at every open. At most
+/// [`MAX_OPEN_SEALED`] handles exist at once (least recently used evicted first). A segment
+/// file is immutable apart from a generation-changing replacement, so each open compares the
+/// file's identity with the one recorded when the view's registry snapshot was taken, before
+/// AND after the open; a replaced or missing file is an error, never a silently different or
+/// shorter log. The ranges it reports have been checked against the files themselves (see
+/// [`SealedSet::validated`]), so pruning on them cannot hide a row.
+pub(crate) struct SealedSet {
+    sources: Vec<SealedSource>,
+    /// Most recently used last.
+    open: std::cell::RefCell<Vec<(usize, Connection)>>,
+    peak_open: std::sync::atomic::AtomicUsize,
+}
+
+impl SealedSource {
+    fn unavailable(&self, error: &dyn std::fmt::Display) -> crate::AuditError {
+        crate::AuditError::Row(format!(
+            "sealed segment {} is unavailable at {}: {error}",
+            self.seq,
+            self.path.display()
+        ))
+    }
+
+    fn check_identity(&self) -> Result<(), crate::AuditError> {
+        match file_identity(&self.path) {
+            Ok(now) if now == self.identity => Ok(()),
+            Ok(_) => Err(crate::AuditError::Row(format!(
+                "sealed segment {} was replaced since the view opened; retry later",
+                self.seq
+            ))),
+            Err(error) => Err(self.unavailable(&error)),
+        }
+    }
+
+    /// A read-only handle, opened between two identity checks.
+    fn connect(&self) -> Result<Connection, crate::AuditError> {
+        self.check_identity()?;
+        let conn = open_ro(&self.path, true).map_err(|error| self.unavailable(&error))?;
+        self.check_identity()?;
+        Ok(conn)
+    }
+
+    /// The file's first and last id by two indexed endpoint lookups (no range scan), which
+    /// must be exactly the registered range.
+    fn validate_bounds(&self) -> Result<(), crate::AuditError> {
+        let kind =
+            std::fs::symlink_metadata(&self.path).map_err(|error| self.unavailable(&error))?;
+        if !kind.file_type().is_file() {
+            return Err(self.unavailable(&"not a regular file"));
+        }
+        use rusqlite::OptionalExtension;
+        let conn = self.connect()?;
+        let endpoint = |sql: &str| -> Result<Option<i64>, crate::AuditError> {
+            conn.query_row(sql, [], |row| row.get(0))
+                .optional()
+                .map_err(crate::AuditError::Read)
+        };
+        let first = endpoint("SELECT rowid FROM transparency_log ORDER BY rowid ASC LIMIT 1")?;
+        let last = endpoint("SELECT rowid FROM transparency_log ORDER BY rowid DESC LIMIT 1")?;
+        if first != Some(self.first_rowid) || last != Some(self.last_rowid) {
+            return Err(crate::AuditError::Row(format!(
+                "sealed segment {} holds ids {first:?}..={last:?} but the registry registers {}..={}",
+                self.seq, self.first_rowid, self.last_rowid
+            )));
+        }
+        // The file must not be swapped while it was being read.
+        self.check_identity()
+    }
+}
+
+impl SealedSet {
+    /// The sources, once every registered range has been checked against its file: one
+    /// connection at a time, each closed before the next, `cancel` polled before each file
+    /// (`Ok(None)` when it answered `true`). A registered range is a claim until then; no
+    /// set exists whose ranges were not checked.
+    ///
+    /// # Errors
+    /// A missing, replaced or unreadable file, or one whose first or last id differs from
+    /// the registered range.
+    fn validated(
+        db_path: &Path,
+        bounds: &[(i64, i64, i64)],
+        identities: &[FileIdentity],
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Option<Self>, crate::AuditError> {
         let dir = db_path
             .parent()
             .unwrap_or_else(|| Path::new("."))
             .join("segments");
-        for seq in seqs {
-            let path = dir.join(format!("{seq:010}.sqlite"));
-            match Connection::open_with_flags(&path, flags) {
-                Ok(conn) => sources.push(conn),
-                Err(_) if !strict => {}
-                Err(error) => {
-                    return Err(crate::AuditError::Row(format!(
-                        "sealed segment {seq} is unavailable at {}: {error}",
-                        path.display()
-                    )))
-                }
+        let sources: Vec<SealedSource> = bounds
+            .iter()
+            .zip(identities)
+            .map(
+                |(&(seq, first_rowid, last_rowid), &identity)| SealedSource {
+                    seq,
+                    first_rowid,
+                    last_rowid,
+                    path: dir.join(format!("{seq:010}.sqlite")),
+                    identity,
+                },
+            )
+            .collect();
+        for source in &sources {
+            if cancel() {
+                return Ok(None);
             }
+            source.validate_bounds()?;
         }
+        Ok(Some(Self {
+            sources,
+            open: std::cell::RefCell::new(Vec::new()),
+            peak_open: std::sync::atomic::AtomicUsize::new(0),
+        }))
     }
-    sources.push(live);
-    Ok(sources)
+
+    pub(crate) fn len(&self) -> usize {
+        self.sources.len()
+    }
+
+    /// The `(first_rowid, last_rowid)` of sealed source `index`, validated against the file.
+    pub(crate) fn bounds(&self, index: usize) -> (i64, i64) {
+        let source = &self.sources[index];
+        (source.first_rowid, source.last_rowid)
+    }
+
+    /// The most sealed handles open at once since the view was built.
+    pub(crate) fn peak_open(&self) -> usize {
+        self.peak_open.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Run `read` on sealed source `index`, opening (and validating) it if no handle is held.
+    pub(crate) fn with<T>(
+        &self,
+        index: usize,
+        read: impl FnOnce(&Connection) -> Result<T, crate::AuditError>,
+    ) -> Result<T, crate::AuditError> {
+        let mut open = self.open.borrow_mut();
+        if let Some(position) = open.iter().position(|(held, _)| *held == index) {
+            let entry = open.remove(position);
+            open.push(entry);
+        } else {
+            let source = &self.sources[index];
+            source.check_identity()?;
+            if open.len() >= MAX_OPEN_SEALED {
+                open.remove(0);
+            }
+            let conn = source.connect()?;
+            open.push((index, conn));
+            self.peak_open
+                .fetch_max(open.len(), std::sync::atomic::Ordering::Relaxed);
+        }
+        read(&open.last().expect("just pushed or moved").1)
+    }
+}
+
+fn has_registry(live: &Connection) -> Result<bool, crate::AuditError> {
+    live.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' \
+         AND name='transparency_log_segments')",
+        [],
+        |row| row.get(0),
+    )
+    .map_err(crate::AuditError::Read)
+}
+
+/// `(seq, first_rowid, last_rowid)` of every unexpired registered segment, by sequence.
+fn registered_bounds(live: &Connection) -> Result<Vec<(i64, i64, i64)>, crate::AuditError> {
+    if !has_registry(live)? {
+        return Ok(Vec::new());
+    }
+    let mut statement = live
+        .prepare(
+            "SELECT seq, first_rowid, last_rowid FROM transparency_log_segments \
+             WHERE expired_at_ns IS NULL ORDER BY seq",
+        )
+        .map_err(crate::AuditError::Read)?;
+    let bounds = statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .map_err(crate::AuditError::Read)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(crate::AuditError::Read)?;
+    Ok(bounds)
+}
+
+/// The lazy view of a quiesced log: the live file (opened `immutable=1`) and its sealed
+/// segments, each validated (one connection at a time) against its registered id range and
+/// then closed. Every registered file must exist now (a missing one is an error, never a
+/// shorter log).
+pub(crate) fn open_log_view_immutable(
+    db_path: &Path,
+) -> Result<(Connection, SealedSet), crate::AuditError> {
+    let live = open_ro(db_path, true).map_err(crate::AuditError::Open)?;
+    let seqs = registered_seqs(&live)?;
+    let identities = segment_identities(db_path, &seqs)?;
+    let bounds = registered_bounds(&live)?;
+    if bounds
+        .iter()
+        .map(|(seq, _, _)| *seq)
+        .ne(seqs.iter().copied())
+    {
+        return Err(crate::AuditError::Row(
+            "the segment registry is inconsistent".into(),
+        ));
+    }
+    let sealed = SealedSet::validated(db_path, &bounds, &identities, &|| false)?
+        .expect("a validation that is never cancelled completes");
+    Ok((live, sealed))
+}
+
+pub(crate) struct LiveSources {
+    /// The live file, inside the pinned read transaction.
+    pub(crate) live: Connection,
+    pub(crate) sealed: SealedSet,
+    pub(crate) generation: SealedGeneration,
+}
+
+/// The registered manifest digests and the path identities of the opened files.
+pub(crate) struct SealedGeneration {
+    registered: Registered,
+    identities: Vec<FileIdentity>,
+}
+
+impl SealedGeneration {
+    pub(crate) fn matches(
+        &self,
+        db_path: &Path,
+        live: &Connection,
+    ) -> Result<bool, crate::AuditError> {
+        if registered_segments(live)? != self.registered {
+            return Ok(false);
+        }
+        let dir = db_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join("segments");
+        Ok(self
+            .registered
+            .iter()
+            .zip(&self.identities)
+            .all(|((seq, _), id)| {
+                file_identity(&dir.join(format!("{seq:010}.sqlite"))).is_ok_and(|now| now == *id)
+            }))
+    }
+}
+
+/// A pinned live snapshot over validated sealed sources. The callbacks are test seams:
+/// `after_list` runs after listing, `after_open` after the sealed ranges were validated and
+/// before the live transaction starts.
+///
+/// The registered id ranges are only CLAIMS until the files agree: before the live
+/// transaction begins, every listed file (one connection at a time, under the identity
+/// captured with the list) must hold exactly its registered first and last id, found by two
+/// indexed endpoint lookups. `cancel` is polled before each file, so a stop request never
+/// waits behind the whole set; `Ok(None)` is that cancellation.
+///
+/// The first statement in the live snapshot then checks the registry and every file's
+/// identity and re-reads the ranges, which must equal the validated ones. This prevents
+/// mixing a pre-scrub file with a post-scrub registry. Before dispatch, the exporter must
+/// check again OUTSIDE that snapshot: the sealed file can be replaced after this first
+/// check, without changing what its old handle reads.
+///
+/// KNOWN LIMIT: the validation I/O is outside the read mark, but the batch itself is read
+/// lazily INSIDE the pinned snapshot, so opening a sealed file for a row still happens
+/// while the live read mark is held. That is safe only because the rotation checkpoint
+/// never waits for a read mark (proved by the pinned-snapshot rotation test); a source-I/O
+/// free pinned slice would need the batch materialised before the snapshot begins, which
+/// the view contract (rows read after `open_live`) does not allow.
+///
+/// A segment that expired (its file unlinked) between the list read and the open is not a
+/// failure if the registry no longer lists it: the open is retried against the new registry.
+///
+/// # Errors
+/// An unreadable source, a file whose rows do not span its registered range, or a registry
+/// that kept changing for [`LIVE_OPEN_ATTEMPTS`] attempts.
+pub(crate) fn open_log_sources_live_with(
+    db_path: &Path,
+    cancel: &dyn Fn() -> bool,
+    after_list: &dyn Fn(),
+    after_open: &dyn Fn(),
+) -> Result<Option<LiveSources>, crate::AuditError> {
+    for _ in 0..LIVE_OPEN_ATTEMPTS {
+        // 1. The segment list and its id ranges from one short read transaction (ended
+        //    before anything slow), and the identity of every listed file. Handles are
+        //    opened one at a time, validated against these identities, so the descriptor
+        //    count is bounded by [`MAX_OPEN_SEALED`].
+        let (listed, bounds) = {
+            let probe = open_ro(db_path, false).map_err(crate::AuditError::Open)?;
+            probe
+                .execute_batch("BEGIN")
+                .map_err(crate::AuditError::Read)?;
+            let listed = registered_segments(&probe)?;
+            let bounds = registered_bounds(&probe)?;
+            (listed, bounds)
+        };
+        if bounds
+            .iter()
+            .map(|(seq, _, _)| *seq)
+            .ne(listed.iter().map(|(seq, _)| *seq))
+        {
+            return Err(crate::AuditError::Row(
+                "the segment registry is inconsistent".into(),
+            ));
+        }
+        after_list();
+        let seqs: Vec<i64> = listed.iter().map(|(seq, _)| *seq).collect();
+        let identities = match segment_identities(db_path, &seqs) {
+            Ok(identities) => identities,
+            Err(error) => {
+                // A segment may have expired (unlinked) since the list was read: only a
+                // registry that STILL lists the missing file is a refusal.
+                let probe = open_ro(db_path, false).map_err(crate::AuditError::Open)?;
+                if registered_segments(&probe)? == listed {
+                    return Err(error);
+                }
+                continue;
+            }
+        };
+        // 2. The registered ranges are claims: check them against the files, outside any
+        //    live transaction.
+        let sealed = match SealedSet::validated(db_path, &bounds, &identities, cancel) {
+            Ok(Some(sealed)) => sealed,
+            Ok(None) => return Ok(None),
+            Err(error) => {
+                // A rotation, expiry or re-seal may have swapped a file under the validation:
+                // only a registry that is STILL the listed one makes the failure real.
+                let probe = open_ro(db_path, false).map_err(crate::AuditError::Open)?;
+                if registered_segments(&probe)? == listed {
+                    return Err(error);
+                }
+                continue;
+            }
+        };
+        after_open();
+        // 3. The read transaction, short: begun, the registry re-read as its first statement.
+        let live = open_ro(db_path, false).map_err(crate::AuditError::Open)?;
+        live.execute_batch("BEGIN")
+            .map_err(crate::AuditError::Read)?;
+        let generation = SealedGeneration {
+            registered: listed,
+            identities,
+        };
+        if generation.matches(db_path, &live)? {
+            // Same snapshot as the digests just matched: the ranges must be the validated ones.
+            if registered_bounds(&live)? != bounds {
+                continue;
+            }
+            return Ok(Some(LiveSources {
+                live,
+                sealed,
+                generation,
+            }));
+        }
+        // A rotation, an expiry or a re-seal landed in between: drop everything (ending the
+        // transaction) and start over.
+    }
+    Err(crate::AuditError::Row(format!(
+        "the segment registry kept changing under the export read ({LIVE_OPEN_ATTEMPTS} attempts; retry later)"
+    )))
 }
 
 /// Count and bytes of the sealed segments a log directory holds (`maos purge --keep-log`).

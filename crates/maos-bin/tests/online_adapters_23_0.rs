@@ -61,7 +61,8 @@ fn the_umbrella_is_in_default_and_enables_network() {
             "maos-sso/discovery",
             "maos-mcp/oauth",
             "dep:maos-telemetry",
-            "dep:url"
+            "dep:url",
+            "maos-siem/tls-sink"
         ],
         "{UMBRELLA} enables the approved online adapters only"
     );

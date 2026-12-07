@@ -22,6 +22,10 @@ pub enum SecretKey {
     McpClientSecret(McpServer),
     /// Bearer for the operator-configured OTLP trace collector only.
     OtlpBearer,
+    /// Story 23-4 — the PEM private key of the optional mTLS client certificate
+    /// MAOS presents to the operator's syslog-over-TLS collector
+    /// (`MAOS_SIEM_CLIENT_CERT_FILE`).
+    SiemClientKey,
 }
 
 /// The eight MCP servers with a `MAOS_MCP_<SERVER>_URI` row (closed, like
@@ -110,7 +114,7 @@ impl McpServer {
 }
 
 impl SecretKey {
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 23] = [
         Self::AnthropicApiKey,
         Self::OpenAiApiKey,
         Self::GeminiApiKey,
@@ -133,6 +137,7 @@ impl SecretKey {
         Self::McpClientSecret(McpServer::CitationGraph),
         Self::KmsBearer,
         Self::OtlpBearer,
+        Self::SiemClientKey,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -145,6 +150,7 @@ impl SecretKey {
             Self::McpClientSecret(server) => server.client_secret_names().0,
             Self::KmsBearer => "kms-bearer",
             Self::OtlpBearer => "otlp-bearer",
+            Self::SiemClientKey => "siem-client-key",
         }
     }
 
@@ -158,6 +164,7 @@ impl SecretKey {
             Self::McpClientSecret(server) => server.client_secret_names().1,
             Self::KmsBearer => "MAOS_KMS_BEARER",
             Self::OtlpBearer => "MAOS_OTLP_BEARER",
+            Self::SiemClientKey => "MAOS_SIEM_CLIENT_KEY",
         }
     }
 }

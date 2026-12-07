@@ -49,5 +49,8 @@ The legacy file sink and its durability follow-up are outside this story; only n
 
 ## Notes
 
+Done under 2026-12-06 local-evidence ruling (extending the 2026-11-21 ruling), not new hosted or paid evidence; candidate unmerged; v1.1.0 tag, release approval, hosted/macOS legs and exact-landing-revision review deferred.
+
 - Historical evidence: Local merge 2775834e not pushed. D-23-4-16 A accepts crossed-close limitation; D-23-4-17 A permits a singleton up to and including 1 MiB, not above, and requires exact backlog. MAOS_SIEM_FILE keeps original append and process-local watermark; later-siem-file-sink-durability owns the split.
-- Open work (migration hold lifted 2026-11-30 by operator for local work; merge only after the v1.1.0 tag): Rev234G9 findings incl. the post-validation-to-dispatch stale pre-forget disclosure race; independent review; real collector interoperability; literal additive-root plant; macOS, hosted and final size evidence; current evidence for the earlier rotation checkpoint, cursor directory-sync and write-backpressure blockers.
+- Release holds: broader collector interoperability beyond the rsyslog witness, independent exact-landing-revision review and re-execution bound to a final-tree hash, macOS and hosted legs, and integrated final stripped size at landing remain open. The local final-edit record covers the additive-root plant and rotation checkpoint, cursor directory-sync and write-backpressure witnesses; it does not supply the final-tree hash.
+- D-23-4-18 was ruled A on 2026-12-06: a collector that never answers `close_notify` stalls export after the first batch; the batch is resent every 60 s and on nudges with no backoff. The `siem_sink_no_close_notify` diagnostic makes this visible but not self-healing; up to 512 duplicate rows per attempt can accumulate without a lifetime bound. No code change.

@@ -211,70 +211,60 @@ fn enforce_vetted_upgrade_precondition(
     .map_err(|error| error.to_string())
 }
 
-/// Story 11.4c / 13.5a — ONE SIEM export tick against a shared in-memory
-/// watermark.
+/// Story 11.4c / 13.5a / 23-4 — the ONE SIEM export consumer.
 ///
-/// Extracted from the inline `default-server` consumer so the
-/// `cohort-a2a-daemon` — which returns from the dispatch long before that
-/// spawn is reached — can forward through the identical code path instead of
-/// running SIEM-blind (the 13.5a dead-wire).
+/// Every `siem_configured()` posture runs exactly one of these: `default-server` spawns it
+/// from the serve path and the `cohort-a2a-daemon` — which returns from the dispatch long
+/// before that spawn is reached — spawns it from its own root, so neither runs SIEM-blind
+/// (the 13.5a dead-wire). It drives `EnterpriseRuntime::forward_audit_to_siem`. With
+/// `MAOS_SIEM_ENDPOINT` the live log is read after the durable cursor, which is persisted
+/// after each acknowledged batch. With `MAOS_SIEM_FILE` a restart re-sends the retained tail
+/// because the legacy file append has only a process-local timestamp watermark.
 ///
-/// H5: the watermark is process-local and resets on restart. Callers may claim
-/// once-per-record within ONE daemon lifetime, never exactly-once across
-/// restarts.
-#[cfg(feature = "network")]
-fn forward_audit_to_siem_once(
-    runtime: &maos_bin::enterprise_identity::EnterpriseRuntime,
-    watermark: &std::sync::Mutex<Option<u64>>,
-) -> Result<usize, String> {
-    let mut watermark = watermark
-        .lock()
-        .map_err(|_| "SIEM export watermark poisoned".to_string())?;
-    let now_ns = maos_kernel_core::capability::cap_tokens::monotonic_now_ns();
-    let mut filter = maos_audit::AuditFilter::default();
-    if let Some(since) = *watermark {
-        filter.since_ns = Some(since.saturating_add(1));
-    }
-    let forwarded = runtime
-        .forward_audit_to_siem(filter)
-        .map_err(|error| error.to_string())?;
-    *watermark = Some(now_ns);
-    Ok(forwarded)
-}
-
-/// Story 11.4c — the periodic SIEM export consumer. Periodically snapshots a
-/// live-WAL Transparency Log into a transactionally consistent quiesced copy,
-/// forwards redacted records to the configured localhost sink
-/// (`MAOS_SIEM_FILE`), and advances a serialized in-memory watermark. On
-/// sink-down the runtime surfaces a buffered + operator-visible error (never a
-/// silent drop). Network/HTTPS sinks are additive-deferred and MUST be TLS-only
-/// when introduced (ADR-051); a persistent max-ts watermark is the production
-/// follow-up.
-///
-/// Story 13.5a threads the SAME spawn into `cohort-a2a-daemon` mode.
+/// It wakes on its 60 s interval or a cohort nudge. The first network tick runs at boot;
+/// file delivery keeps its legacy interval. The request path only nudges (D-23-4-09 A);
+/// it does no SIEM I/O. Each export runs on a blocking thread,
+/// never on an async worker. One typed line per distinct failure reason (and one when the
+/// sink recovers), so a collector that stays down prints once, not once a minute.
 #[cfg(feature = "network")]
 fn spawn_siem_export_consumer(
     runtime: Arc<maos_bin::enterprise_identity::EnterpriseRuntime>,
-    watermark: Arc<std::sync::Mutex<Option<u64>>>,
+    wake: Arc<tokio::sync::Notify>,
     cancel: CancellationToken,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
-        interval.tick().await; // skip the immediate first tick
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        if runtime.uses_legacy_siem_file() {
+            interval.tick().await;
+        }
+        let mut report = maos_bin::enterprise_identity::SiemReport::default();
         loop {
             tokio::select! {
                 _ = cancel.cancelled() => break,
-                _ = interval.tick() => {
-                    match forward_audit_to_siem_once(&runtime, &watermark) {
-                        Ok(n) if n > 0 => eprintln!(
-                            "maos: SIEM export forwarded {n} record(s) to the localhost sink (Story 11.4c)"
-                        ),
-                        Ok(_) => {}
-                        Err(e) => eprintln!(
-                            "maos: SIEM export forward failed — records buffered, operator action required: {e}"
-                        ),
+                _ = interval.tick() => {}
+                _ = wake.notified() => {}
+            }
+            let export = {
+                let runtime = Arc::clone(&runtime);
+                tokio::task::spawn_blocking(move || runtime.forward_audit_to_siem())
+            };
+            let outcome = tokio::select! {
+                _ = cancel.cancelled() => {
+                    // A running blocking export cannot be dropped: raise its flag; it stops at
+                    // its next read slice or batch boundary.
+                    runtime.cancel_siem_export();
+                    break;
+                }
+                outcome = export => outcome,
+            };
+            match outcome {
+                Ok(outcome) => {
+                    for line in report.lines(&outcome) {
+                        eprintln!("{line}");
                     }
                 }
+                Err(join) => eprintln!("maos: SIEM export task failed: {join}"),
             }
         }
     })
@@ -2302,12 +2292,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             std::process::exit(78);
         }
     };
+    // Story 23-4 (D-23-4-12 A) — the one SIEM sink (`MAOS_SIEM_ENDPOINT` or
+    // `MAOS_SIEM_FILE`), selected once. A conflict or an invalid endpoint, CA or client
+    // certificate is a boot refusal (exit 78) naming the variables and never a value.
+    let configured_siem = match maos_bin::enterprise_identity::configure_siem_from_env() {
+        Ok(siem) => siem,
+        Err(refusal) => {
+            eprintln!("maos: {refusal}");
+            std::process::exit(78);
+        }
+    };
+    if let Some(siem) = &configured_siem {
+        eprintln!("maos: SIEM sink selected: {}", siem.kind_name());
+    }
     let enterprise_runtime: Option<Arc<maos_bin::enterprise_identity::EnterpriseRuntime>> =
         match maos_bin::enterprise_identity::EnterpriseRuntime::from_env(
             Arc::clone(&crypto),
             audit_db_path.clone(),
             boot_nonce,
             configured_kms.as_ref(),
+            configured_siem.as_ref(),
         ) {
             Ok(rt) if !rt.is_noop() => {
                 eprintln!(
@@ -3877,6 +3881,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             std::process::exit(78);
         })
     };
+    // F06 — the selected primary store's verdict on the SIEM client key. `Some(reason)` means
+    // the keyring was selected but cannot authoritatively say the key is absent (keyring
+    // unavailable, no home, or the SiemClientKey probe errored); an env fallback's `None`
+    // (or a fallback store's `Ok(None)` after a primary error) is then NOT proof of absence.
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut siem_key_absence_unproven: Option<&'static str> = None;
     let secret_store: Arc<dyn maos_domain::ports::SecretStore> = match secret_backend {
         maos_secrets::Backend::Env => Arc::clone(&env_secrets),
         maos_secrets::Backend::EncryptedFile => {
@@ -3932,10 +3942,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 }
                             }
                             Ok(Some(_)) => {}
-                            Err(error) => record_secret_fallback(
-                                key,
-                                &format!("keyring probe failed: {error}"),
-                            ),
+                            Err(error) => {
+                                if matches!(key, maos_domain::ports::SecretKey::SiemClientKey) {
+                                    siem_key_absence_unproven =
+                                        Some("the OS keyring probe for the key failed");
+                                }
+                                record_secret_fallback(
+                                    key,
+                                    &format!("keyring probe failed: {error}"),
+                                );
+                            }
                         }
                     }
                     Arc::new(maos_secrets::FallbackSecretStore::new(
@@ -3944,6 +3960,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         Arc::clone(&record_secret_fallback),
                     ))
                 } else {
+                    siem_key_absence_unproven = Some("the OS keyring is unavailable");
                     for key in maos_domain::ports::SecretKey::ALL {
                         if matches!(
                             maos_domain::ports::SecretStore::get(env_secrets.as_ref(), key),
@@ -3956,6 +3973,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             None => {
+                siem_key_absence_unproven =
+                    Some("the OS keyring is unavailable (MAOS_HOME and HOME unset)");
                 for key in maos_domain::ports::SecretKey::ALL {
                     if matches!(
                         maos_domain::ports::SecretStore::get(env_secrets.as_ref(), key),
@@ -4028,6 +4047,61 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             std::process::exit(78);
         })
     });
+
+    // Story 23-4 (D-23-4-11 A) — settle the optional mTLS client key of the network SIEM sink
+    // now that a secret store exists. Read through the configured store, whatever the
+    // backend, for EVERY network sink: with a client certificate a missing, unparsable or
+    // foreign key is a boot refusal; without one a stored key is an orphan and is refused
+    // (`siem_client_incomplete`) rather than silently running server-only TLS. Until this
+    // runs the network sink sends nothing. The key is never printed.
+    if let Some(siem) = configured_siem
+        .as_ref()
+        .filter(|siem| siem.needs_client_key())
+    {
+        // Unlike the KMS bearer, the client key has no bootstrap dependency: the bearer above
+        // is already settled, so the configured store (keyring, env, or the sealed
+        // encrypted-file vault) is readable here and is the one source.
+        let key_source: &dyn maos_domain::ports::SecretStore = secret_store.as_ref();
+        let key = match key_source.get(maos_domain::ports::SecretKey::SiemClientKey) {
+            Ok(key) => key,
+            Err(error) => {
+                eprintln!(
+                    "maos: the SIEM client key could not be read from the credential store ({error})"
+                );
+                if !siem.has_client_certificate() {
+                    // Without a certificate an unreadable store cannot prove the pair is
+                    // absent: refuse instead of assuming server-only TLS.
+                    eprintln!(
+                        "maos: siem_client_incomplete: the credential store must be readable to \
+                         confirm no orphan SIEM client key exists"
+                    );
+                    std::process::exit(78);
+                }
+                None
+            }
+        };
+        if let Some(reason) =
+            siem_key_absence_unproven.filter(|_| key.is_none() && !siem.has_client_certificate())
+        {
+            // The configured keyring cannot authoritatively confirm absence; an env
+            // fallback returning nothing is not proof, so a certificate-less network sink
+            // is refused rather than started server-only.
+            eprintln!(
+                "maos: siem_client_incomplete: {reason}, so the absence of an orphan SIEM \
+                 client key cannot be confirmed"
+            );
+            std::process::exit(78);
+        }
+        if let Err(refusal) = siem.provision_client_key(key.as_deref()) {
+            eprintln!("maos: {refusal}");
+            std::process::exit(78);
+        }
+        if siem.has_client_certificate() {
+            eprintln!(
+                "maos: SIEM client key read; the syslog-over-TLS sink presents its certificate"
+            );
+        }
+    }
 
     let mut providers_map: std::collections::BTreeMap<String, Arc<dyn maos_providers::Provider>> =
         std::collections::BTreeMap::new();
@@ -10253,16 +10327,21 @@ description = "smoke test spirit successor"
     let revocation_poller_handle = Arc::clone(&revocation_poller).spawn(cancel.child_token());
     eprintln!("maos: RevocationPoller spawned (Story 5.4)");
 
-    // Story 11.4c — SIEM export consumer (see `spawn_siem_export_consumer`).
-    let _siem_forward_handle = enterprise_runtime.as_ref().map(|rt| {
-        spawn_siem_export_consumer(
-            Arc::clone(rt),
-            Arc::new(std::sync::Mutex::new(None)),
-            cancel.clone(),
-        )
-    });
-    if enterprise_runtime.is_some() {
-        eprintln!("maos: SIEM export consumer spawned (Story 11.4c)");
+    // Story 11.4c / 23-4 — SIEM export consumer (see `spawn_siem_export_consumer`). Only a
+    // posture with a SIEM sink configured runs one: with no `MAOS_SIEM_*` there is no
+    // consumer and no socket.
+    let siem_wake = Arc::new(tokio::sync::Notify::new());
+    let _siem_forward_handle = enterprise_runtime
+        .as_ref()
+        .filter(|rt| rt.siem_configured())
+        .map(|rt| {
+            spawn_siem_export_consumer(Arc::clone(rt), Arc::clone(&siem_wake), cancel.clone())
+        });
+    if enterprise_runtime
+        .as_ref()
+        .is_some_and(|rt| rt.siem_configured())
+    {
+        eprintln!("maos: SIEM export consumer spawned (Story 11.4c, durable cursor Story 23-4)");
     }
 
     // Story 5.1 — IdleWatchdog spawned alongside the audit writer.
@@ -12987,7 +13066,8 @@ struct EnterpriseDaemonGovernance {
     transparency_log: Arc<maos_iac::TransparencyLogAdapter>,
     control_spirit: String,
     spirit_pid: u32,
-    siem_watermark: Arc<std::sync::Mutex<Option<u64>>>,
+    /// Wakes the SIEM export consumer (Story 23-4, D-23-4-09 A).
+    siem_wake: Arc<tokio::sync::Notify>,
 }
 
 #[cfg(feature = "network")]
@@ -13045,27 +13125,18 @@ impl EnterpriseDaemonGovernance {
             maos_domain::invariants::i3::FrameOrigin::Kernel,
         );
         // SIEM is the projection stage, and it runs AFTER the record is
-        // durably in the Transparency Log. A sink failure is therefore
-        // operator-visible and buffered (the row is already journaled), never
-        // silent — and never a refusal, because refusing the read would not
-        // improve auditability and would take the daemon down with the sink.
-        // This is the 11.4c posture the periodic consumer already runs under.
-        //
-        if let Some(runtime) = self
+        // durably in the Transparency Log. Story 23-4 (D-23-4-09 A): this request path
+        // does NO SIEM I/O — it only nudges the one export consumer, which reads the log
+        // after its durable cursor on its own blocking thread. A sink that is down
+        // therefore delays delivery (the row is already journaled and the consumer
+        // prints one typed line), never this read, and a refusal would not improve
+        // auditability anyway.
+        if self
             .enterprise_runtime
             .as_ref()
-            .filter(|runtime| runtime.siem_configured())
+            .is_some_and(|runtime| runtime.siem_configured())
         {
-            match forward_audit_to_siem_once(runtime, &self.siem_watermark) {
-                Ok(n) if n > 0 => eprintln!(
-                    "maos: SIEM export forwarded {n} record(s) for governed collective read {request_id}"
-                ),
-                Ok(_) => {}
-                Err(error) => eprintln!(
-                    "maos: SIEM export for governed collective read {request_id} failed — \
-                     records buffered in the Transparency Log, operator action required: {error}"
-                ),
-            }
+            self.siem_wake.notify_one();
         }
         Ok(())
     }
@@ -13232,8 +13303,29 @@ fn build_enterprise_daemon_governance(
         transparency_log: Arc::clone(transparency_log),
         control_spirit,
         spirit_pid: DAEMON_CONTROL_SPIRIT_PID,
-        siem_watermark: Arc::new(std::sync::Mutex::new(None)),
+        siem_wake: Arc::new(tokio::sync::Notify::new()),
     })))
+}
+
+#[cfg(feature = "network")]
+/// Spawn the one SIEM export consumer of a governed cohort daemon (Story 23-4, D-23-4-09 A):
+/// `None` unless the posture has a SIEM sink. The governed-read seam wakes it through the
+/// governance's `siem_wake`. `run_cohort_a2a_daemon` and the 13.5a lifecycle proof both
+/// call this, so the proof exercises the production spawn.
+fn spawn_governance_siem_consumer(
+    governance: &Option<Arc<EnterpriseDaemonGovernance>>,
+    cancel: CancellationToken,
+) -> Option<tokio::task::JoinHandle<()>> {
+    let governance = governance.as_ref()?;
+    let runtime = governance
+        .enterprise_runtime
+        .as_ref()
+        .filter(|runtime| runtime.siem_configured())?;
+    Some(spawn_siem_export_consumer(
+        Arc::clone(runtime),
+        Arc::clone(&governance.siem_wake),
+        cancel,
+    ))
 }
 
 #[cfg(feature = "network")]
@@ -13399,26 +13491,13 @@ async fn run_cohort_a2a_daemon(
     bootstrap.pin_persistence = Some(Arc::new(maos_persistence::FilePinStore::open(&pin_file)?));
     validate_enterprise_daemon_wiring(enterprise_posture_required, &enterprise_daemon_governance)?;
     // Story 13.5a — the SIEM export consumer previously never ran in daemon
-    // mode (the dispatch returns above its spawn). It shares the posture's
-    // watermark so the per-operation forward at the seam and the periodic tail
-    // never re-forward the same record within this daemon lifetime (H5).
+    // mode (the dispatch returns above its spawn). Story 23-4 (D-23-4-09 A): it is the
+    // ONLY exporter; the governed-read seam wakes it through `siem_wake` and does no
+    // SIEM I/O itself, and its durable cursor means nothing is re-sent or lost across a
+    // restart.
     let siem_cancel = tokio_util::sync::CancellationToken::new();
-    let _siem_forward_handle = enterprise_daemon_governance
-        .as_ref()
-        .and_then(|governance| {
-            governance
-                .enterprise_runtime
-                .as_ref()
-                .map(|runtime| (governance, runtime))
-        })
-        .filter(|(_, runtime)| runtime.siem_configured())
-        .map(|(governance, runtime)| {
-            spawn_siem_export_consumer(
-                Arc::clone(runtime),
-                Arc::clone(&governance.siem_watermark),
-                siem_cancel.clone(),
-            )
-        });
+    let _siem_forward_handle =
+        spawn_governance_siem_consumer(&enterprise_daemon_governance, siem_cancel.clone());
     // Story 13.6b / AC1 — the applier port is built HERE, from the one store
     // this process owns, and installed before the accept loop spawns so no
     // inbound connection observes a legacy-applier window.
@@ -17216,6 +17295,11 @@ mod crypto_test_world;
 // `LoomLiteStore::with_at_rest_seal` consumes — NEVER the zero-production-caller
 // `seal_row_at_rest` / `issue_under_principal` (H3).
 // ─────────────────────────────────────────────────────────────────────────
+#[cfg(all(test, feature = "online-adapters"))]
+#[path = "../../maos-siem/tests/support/fake_siem.rs"]
+#[allow(dead_code, clippy::all)]
+mod fake_siem_for_13_5a;
+
 #[cfg(all(test, feature = "network"))]
 mod story_13_5a_enterprise_daemon_seam {
     use super::*;
@@ -17424,6 +17508,7 @@ mod story_13_5a_enterprise_daemon_seam {
         client_cert_path: PathBuf,
         client_key_path: PathBuf,
         client_fingerprint: maos_a2a_core::PeerCertFingerprint,
+        held_siem: Option<HeldSiem>,
     }
 
     impl Drop for Fixture {
@@ -17579,6 +17664,7 @@ mod story_13_5a_enterprise_daemon_seam {
             client_cert_path,
             client_key_path,
             client_fingerprint,
+            held_siem: None,
         }
     }
 
@@ -17641,6 +17727,193 @@ mod story_13_5a_enterprise_daemon_seam {
         )
     }
 
+    /// The held fake collector of the R2-4 witness (the network sink needs `online-adapters`).
+    #[cfg(feature = "online-adapters")]
+    struct HeldSiem {
+        fake: fake_siem_for_13_5a::FakeSiem,
+        ca_file: PathBuf,
+        endpoint: String,
+    }
+
+    #[cfg(not(feature = "online-adapters"))]
+    struct HeldSiem;
+
+    #[cfg(feature = "online-adapters")]
+    const HELD_SIEM_HOST: &str = "siem.held.test";
+
+    #[cfg(feature = "online-adapters")]
+    impl HeldSiem {
+        /// A collector whose TLS handshake stays closed until `fake.handshake_gate` opens.
+        fn start(dir: &std::path::Path) -> Self {
+            let ca = fake_siem_for_13_5a::Ca::new("held-siem-ca");
+            let fake = fake_siem_for_13_5a::FakeSiem::start(
+                &ca.server(HELD_SIEM_HOST),
+                fake_siem_for_13_5a::Options::default(),
+            );
+            fake.set_mode(fake_siem_for_13_5a::Mode::HoldHandshake);
+            let ca_file = dir.join("held-siem-ca.pem");
+            std::fs::write(&ca_file, &ca.pem).expect("write the collector CA");
+            let endpoint = format!("{HELD_SIEM_HOST}:{}", fake.addr.port());
+            Self {
+                fake,
+                ca_file,
+                endpoint,
+            }
+        }
+    }
+
+    #[cfg(not(feature = "online-adapters"))]
+    impl HeldSiem {
+        fn start(_dir: &std::path::Path) -> Self {
+            Self
+        }
+    }
+
+    #[cfg(feature = "online-adapters")]
+    fn held_siem_runtime(
+        ports: &RecordingPorts,
+        fixture: &Fixture,
+        boot_nonce: u64,
+        crypto: Arc<dyn maos_domain::ports::CryptoProvider>,
+    ) -> Arc<maos_bin::enterprise_identity::EnterpriseRuntime> {
+        let held = fixture.held_siem.as_ref().expect("the held collector");
+        let siem = maos_bin::enterprise_identity::configure_siem(
+            &maos_bin::enterprise_identity::SiemEnv {
+                endpoint: Some(&held.endpoint),
+                ca_file: held.ca_file.to_str(),
+                allow_private: true,
+                ..Default::default()
+            },
+            fake_siem_for_13_5a::StubResolver::loopback(HELD_SIEM_HOST),
+        )
+        .expect("select the network sink")
+        .expect("a network sink");
+        Arc::new(
+            maos_bin::enterprise_identity::EnterpriseRuntime::from_ports(
+                maos_bin::enterprise_identity::EnterpriseConfig::empty()
+                    .with_sso_available()
+                    .with_kms_available()
+                    .with_siem_available(),
+                Some(Arc::clone(&ports.sso) as Arc<dyn IdentityAssertionPort>),
+                Some(Arc::clone(&ports.kms) as Arc<dyn KeyManagementPort>),
+                Some(Arc::clone(&ports.siem) as Arc<dyn SiemProjectionPort>),
+                Some(crypto),
+                Some(fixture.audit_db.clone()),
+                Some(fixture.siem_sink.clone()),
+                boot_nonce,
+            )
+            .with_configured_siem(&siem),
+        )
+    }
+
+    #[cfg(not(feature = "online-adapters"))]
+    fn held_siem_runtime(
+        _ports: &RecordingPorts,
+        _fixture: &Fixture,
+        _boot_nonce: u64,
+        _crypto: Arc<dyn maos_domain::ports::CryptoProvider>,
+    ) -> Arc<maos_bin::enterprise_identity::EnterpriseRuntime> {
+        unreachable!("the held-collector witness needs the `online-adapters` feature")
+    }
+
+    /// R3-5: wait (no sleep: the task yields; 30 s is a deadline only) until the collector
+    /// reports it HAS the ClientHello of the exporter's connection and is holding the gate.
+    #[cfg(feature = "online-adapters")]
+    async fn await_held_handshake(fixture: &Fixture) -> Result<(), String> {
+        use fake_siem_for_13_5a::Event;
+        let held = fixture.held_siem.as_ref().ok_or("no held collector")?;
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            loop {
+                match held.fake.events.try_recv() {
+                    Ok(Event::Held) => return Ok(()),
+                    Ok(other) => {
+                        return Err(format!("an event before the handshake parked: {other:?}"))
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => tokio::task::yield_now().await,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        return Err("the collector went away".to_string());
+                    }
+                }
+            }
+        })
+        .await
+        .map_err(|_| "the exporter never reached the held collector".to_string())?
+    }
+
+    /// R3-5/R2-4: with the correlated reply received while the handshake gate was closed the
+    /// whole time, the governed row is in the log and nothing was delivered; THEN the gate is
+    /// released and that row's own `externalId` arrives. The gate has no timeout-open path:
+    /// the fake drops a connection still held after its bound.
+    #[cfg(feature = "online-adapters")]
+    async fn release_held_siem(fixture: &Fixture) -> Result<(), String> {
+        use fake_siem_for_13_5a::Event;
+        let held = fixture.held_siem.as_ref().ok_or("no held collector")?;
+        let governed = maos_audit::query(
+            &fixture.audit_db,
+            maos_audit::AuditFilter {
+                intent_contains: Some("cohort:digest-read-governed".to_string()),
+                ..Default::default()
+            },
+        )
+        .map_err(|error| format!("query governed row: {error}"))?;
+        let frame_id = governed
+            .first()
+            .ok_or("the request completed but its governed row is not in the log")?
+            .frame_id_hex
+            .clone();
+        if let Some(event) = held.fake.drain().into_iter().next() {
+            return Err(format!(
+                "the collector reported {event:?} while its gate was closed"
+            ));
+        }
+
+        held.fake.handshake_gate.open();
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            loop {
+                match held.fake.events.try_recv() {
+                    Ok(Event::Acked { bytes, .. }) => {
+                        let frames = fake_siem_for_13_5a::octet_frames(&bytes);
+                        if fake_siem_for_13_5a::external_ids(&frames).contains(&frame_id) {
+                            return Ok(());
+                        }
+                    }
+                    Ok(Event::Held) => {}
+                    Ok(Event::GateTimedOut) => {
+                        return Err("a collector gate stayed closed past its bound".to_string());
+                    }
+                    Ok(Event::Unacked { .. }) => {
+                        return Err("a delivery went unacknowledged after the release".to_string());
+                    }
+                    Ok(Event::Aborted) => {
+                        return Err("the collector was torn down with a gate held".to_string());
+                    }
+                    Ok(Event::AckWriteFailed { .. }) => {
+                        return Err("the collector could not write its acknowledgement".to_string());
+                    }
+                    Ok(Event::Refused(reason)) => {
+                        return Err(format!("collector refused: {reason}"))
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => tokio::task::yield_now().await,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        return Err("the collector went away".to_string());
+                    }
+                }
+            }
+        })
+        .await
+        .map_err(|_| "the governed row's externalId never reached the collector".to_string())?
+    }
+
+    #[cfg(not(feature = "online-adapters"))]
+    async fn await_held_handshake(_fixture: &Fixture) -> Result<(), String> {
+        Err("the held-collector witness needs the `online-adapters` feature".to_string())
+    }
+
+    #[cfg(not(feature = "online-adapters"))]
+    async fn release_held_siem(_fixture: &Fixture) -> Result<(), String> {
+        Err("the held-collector witness needs the `online-adapters` feature".to_string())
+    }
+
     fn pdp_runtime(ports: &RecordingPorts) -> enterprise_pdp_runtime::EnterprisePdpRuntime {
         enterprise_pdp_runtime::EnterprisePdpRuntime::new(
             Arc::clone(&ports.pdp) as Arc<dyn PolicyDecisionPort>,
@@ -17696,6 +17969,8 @@ mod story_13_5a_enterprise_daemon_seam {
     #[derive(Clone, Copy)]
     enum TestWiring {
         Full,
+        /// Full wiring whose SIEM sink is the NETWORK sink toward a held fake collector.
+        FullHeldSiem,
         PdpOnly,
         RequiredUnwired,
     }
@@ -17816,10 +18091,23 @@ mod story_13_5a_enterprise_daemon_seam {
                 kernel_stack(DAEMON_BOOT_NONCE, Arc::clone(&crypto));
             (crypto, capability, security, Some(audit_rx), None)
         };
-        let runtime = matches!(wiring, TestWiring::Full)
-            .then(|| enterprise_runtime(ports, fixture, DAEMON_BOOT_NONCE, crypto));
-        let pdp =
-            matches!(wiring, TestWiring::Full | TestWiring::PdpOnly).then(|| pdp_runtime(ports));
+        let runtime = match wiring {
+            TestWiring::Full => Some(enterprise_runtime(
+                ports,
+                fixture,
+                DAEMON_BOOT_NONCE,
+                crypto,
+            )),
+            TestWiring::FullHeldSiem => {
+                Some(held_siem_runtime(ports, fixture, DAEMON_BOOT_NONCE, crypto))
+            }
+            TestWiring::PdpOnly | TestWiring::RequiredUnwired => None,
+        };
+        let pdp = matches!(
+            wiring,
+            TestWiring::Full | TestWiring::FullHeldSiem | TestWiring::PdpOnly
+        )
+        .then(|| pdp_runtime(ports));
         let journal_path = fixture.home.join("journal").join("lifecycle.ndjson");
         let journal = maos_kernel_core::journal::JournalAdapter::open(&journal_path)
             .map_err(|error| format!("test journal open failed: {error}"))?;
@@ -17842,6 +18130,21 @@ mod story_13_5a_enterprise_daemon_seam {
             .map_err(|error| error.to_string())?
         };
 
+        if matches!(wiring, TestWiring::FullHeldSiem) {
+            // A row for the immediate first export tick to send, so the exporter dials at boot.
+            transparency_log.insert_frame_event(
+                maos_kernel_core::iac::transparency_log::FrameKind::TaskAssign,
+                1,
+                None,
+                "test.seed.before-the-request",
+                b"seed",
+                maos_domain::invariants::i3::FrameOrigin::Kernel,
+            );
+        }
+        // The production spawn (`run_cohort_a2a_daemon` calls the same helper): without it
+        // nothing exports and the governed-read nudge wakes no one.
+        let siem_cancel = CancellationToken::new();
+        let _siem_consumer = spawn_governance_siem_consumer(&governance, siem_cancel.clone());
         let daemon = build_cohort_a2a_daemon_runtime(
             Arc::clone(&transparency_log),
             DAEMON_BOOT_NONCE,
@@ -17919,6 +18222,11 @@ mod story_13_5a_enterprise_daemon_seam {
                 role: None,
             },
         );
+        if matches!(wiring, TestWiring::FullHeldSiem) {
+            // R3-5: the exporter is PARKED in the collector's handshake (the collector has its
+            // ClientHello and holds the gate) BEFORE the governed request is issued.
+            await_held_handshake(fixture).await?;
+        }
         let target = HostId("host-a".to_string());
         let request = distributor
             .request_read(&target, maos_cohort::DIGEST_DAILY_SCOPE)
@@ -17952,11 +18260,68 @@ mod story_13_5a_enterprise_daemon_seam {
         .await
         .map_err(|_| "timed out waiting for the daemon's correlated digest reply".to_string())?;
 
+        if matches!(wiring, TestWiring::FullHeldSiem) {
+            // The reply is in and the collector's handshake gate is STILL closed (it was parked
+            // before the request was issued, and only this call opens it).
+            release_held_siem(fixture).await?;
+        }
+
         if matches!(wiring, TestWiring::Full) {
+            // Story 23-4 (D-23-4-09 A): the request path only nudges the export consumer.
+            // The witness is the GOVERNED row itself: wait (on the consumer's delivery
+            // counter, no sleep; 30 s is a deadline, not an expectation) until the sink holds
+            // a line of the governed row (the file sink's legacy line, no `externalId`). An
+            // earlier batch that carried only `identity.asserted` rows does not satisfy it.
+            let governed = maos_audit::query(
+                &fixture.audit_db,
+                maos_audit::AuditFilter {
+                    intent_contains: Some("cohort:digest-read-governed".to_string()),
+                    ..Default::default()
+                },
+            )
+            .map_err(|error| format!("query governed row: {error}"))?;
+            // The file sink is the pre-23-4 simple append: its lines carry no `externalId`;
+            // the governed row is recognised by its intent and its own timestamp (the RFC 5424
+            // MSGID `ID<timestamp_ns>`).
+            const GOVERNED_INTENT: &str = "cohort:digest-read-governed";
+            let needle = format!(
+                " ID{} - ",
+                governed
+                    .first()
+                    .ok_or("the governed collective read journaled no row")?
+                    .timestamp_ns
+            );
+            let mut delivered = runtime
+                .as_ref()
+                .expect("full wiring builds a runtime")
+                .siem_delivery_events();
+            let sink_path = fixture.siem_sink.clone();
+            tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                loop {
+                    let sink = std::fs::read_to_string(&sink_path).unwrap_or_default();
+                    if sink
+                        .lines()
+                        .any(|line| line.contains(&needle) && line.contains(GOVERNED_INTENT))
+                    {
+                        break;
+                    }
+                    if delivered.changed().await.is_err() {
+                        break;
+                    }
+                }
+            })
+            .await
+            .map_err(|_| {
+                format!(
+                    "the governed row never reached the SIEM sink (needle {needle:?}; sink holds {:?})",
+                    std::fs::read_to_string(&fixture.siem_sink).unwrap_or_default()
+                )
+            })?;
             let sink = std::fs::read_to_string(&fixture.siem_sink).unwrap_or_default();
-            if sink.trim().is_empty() {
+            if !sink.contains(&needle) {
                 return Err(
-                    "the live daemon lifecycle did not forward governed rows to SIEM".to_string(),
+                    "the live daemon lifecycle did not forward the governed row to SIEM"
+                        .to_string(),
                 );
             }
         }
@@ -18066,6 +18431,40 @@ mod story_13_5a_enterprise_daemon_seam {
         );
     }
 
+    /// Story 23-4 review round 2 (R2-4) — the REQUEST must not wait on the SIEM. The booted
+    /// daemon exports to a NETWORK sink whose handshake is held closed: the governed read is
+    /// still admitted, answered, and its row is in the log while the collector has not even
+    /// finished the handshake; once the gate opens, that row's own `externalId` arrives.
+    #[cfg(all(
+        feature = "online-adapters",
+        not(feature = "kms-fault-inject"),
+        not(feature = "sso-fault-inject")
+    ))]
+    // Multi-thread on purpose: on the current-thread runtime a blocking request path would
+    // starve the test's own 5 s deadline and the witness could not fail.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn story_13_5a_governed_read_completes_while_the_network_sink_handshake_is_held() {
+        let _guard = env_lock();
+        let mut fixture = fixture("held-siem");
+        #[cfg(feature = "crypto-recording")]
+        std::fs::write(
+            fixture.home.join("config.toml"),
+            "[crypto]\nprovider = \"recording\"\n",
+        )
+        .unwrap();
+        set_process_env(&fixture);
+        fixture.held_siem = Some(HeldSiem::start(&fixture.dir));
+        let ports = RecordingPorts::new(PolicyVerdict::Allow);
+
+        boot_and_drive(&fixture, TestWiring::FullHeldSiem, &ports)
+            .await
+            .expect("a governed read must complete while the SIEM handshake is held");
+        let sink_file = std::fs::read_to_string(&fixture.siem_sink).unwrap_or_default();
+        assert!(
+            sink_file.is_empty(),
+            "the network sink is the only sink: the file sink stays untouched"
+        );
+    }
     // ── AC5 leg 2 — the two-sided dead-wire negative ─────────────────────
 
     /// AC5 leg 2 — two-sided. (a) Enterprise configuration with the governed

@@ -354,15 +354,17 @@ fn audit_sidecar_roots(database: &Path) -> Vec<MaosRoot> {
         );
     }
     let otel_checkpoint = otel_cursor_path(database);
-    if let (Some(stem), Ok(entries)) = (database.file_stem(), std::fs::read_dir(dir)) {
-        let stem = stem.to_string_lossy();
+    if let Ok(entries) = std::fs::read_dir(dir) {
         for entry in entries.flatten() {
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                continue;
+            }
             let name = entry.file_name();
-            let name = name.to_string_lossy();
             if let Some(checkpoint) = &otel_checkpoint {
+                let lossy = name.to_string_lossy();
                 let suffix = checkpoint
                     .file_name()
-                    .and_then(|base| name.strip_prefix(base.to_str()?));
+                    .and_then(|base| lossy.strip_prefix(base.to_str()?));
                 if suffix.is_some_and(|suffix| {
                     suffix.is_empty()
                         || suffix.starts_with(".tmp-")
@@ -377,10 +379,18 @@ fn audit_sidecar_roots(database: &Path) -> Vec<MaosRoot> {
                     );
                 }
             }
-            if name.starts_with(stem.as_ref())
-                && name.contains(".siem-snapshot-")
-                && name.ends_with(".sqlite")
-            {
+            if maos_audit::siem_cursor::is_generated_name(database, &name) {
+                if !is_regular_non_sqlite_candidate(&entry.path()) {
+                    continue;
+                }
+                push(
+                    &mut roots,
+                    "SIEM cursor residue",
+                    entry.path(),
+                    RootKind::File,
+                    WrittenBy::Maos,
+                );
+            } else if maos_audit::siem_cursor::is_generated_snapshot_name(database, &name) {
                 push(
                     &mut roots,
                     "leaked audit SIEM snapshot",
@@ -392,6 +402,33 @@ fn audit_sidecar_roots(database: &Path) -> Vec<MaosRoot> {
         }
     }
     roots
+}
+
+/// A cursor-family name is purge-owned only when it is a regular, readable file
+/// that does not start with the SQLite header (the cursor runtime refuses a real
+/// SQLite document there). Malformed ordinary cursors still qualify; unreadable or
+/// non-regular entries are left for the operator.
+fn is_regular_non_sqlite_candidate(path: &Path) -> bool {
+    use std::io::Read;
+    const SQLITE_HEADER: &[u8; 16] = b"SQLite format 3\0";
+    let Ok(metadata) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !metadata.is_file() {
+        return false;
+    }
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut head = Vec::with_capacity(SQLITE_HEADER.len());
+    if file
+        .take(SQLITE_HEADER.len() as u64)
+        .read_to_end(&mut head)
+        .is_err()
+    {
+        return false;
+    }
+    head != SQLITE_HEADER
 }
 
 /// Tenant Transparency Logs retained under `--keep-log` beyond the resolved
@@ -425,7 +462,7 @@ fn sibling_team_logs(keep_log: bool, audit_path: &Path) -> Vec<PathBuf> {
 
 /// Every MAOS-owned credential, from the closed `SecretKey::ALL` (Story 18-8
 /// AC2: the eight MCP bearers ride the same list; Story 23-8: the KMS bearer;
-/// Story 23-1: the eight MCP OAuth client secrets).
+/// Story 23-1: the eight MCP OAuth client secrets; Story 23-4: the SIEM client key).
 fn known_secret_keys() -> [(SecretKey, &'static str); SecretKey::ALL.len()] {
     maos_domain::ports::SecretKey::ALL.map(|key| {
         let label = match key {
@@ -435,6 +472,7 @@ fn known_secret_keys() -> [(SecretKey, &'static str); SecretKey::ALL.len()] {
             maos_domain::ports::SecretKey::KimiApiKey => "Kimi API credential",
             maos_domain::ports::SecretKey::KmsBearer => "KMS bearer credential",
             SecretKey::OtlpBearer => "OTLP bearer credential",
+            SecretKey::SiemClientKey => "SIEM client private key",
             maos_domain::ports::SecretKey::McpBearer(_)
             | maos_domain::ports::SecretKey::McpClientSecret(_) => key.as_str(),
         };

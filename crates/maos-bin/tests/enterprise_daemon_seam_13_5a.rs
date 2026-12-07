@@ -115,13 +115,18 @@ fn story_13_5a_cohort_daemon_dispatch_threads_the_enterprise_runtime() {
         "issue_enterprise_governed_capability_no_wait(",
         "Scope::LoomRead",
         "self.at_rest.seal(",
-        "forward_audit_to_siem_once(",
+        "siem_wake.notify_one()",
     ] {
         assert!(
             seam.contains(required),
             "the daemon governance seam must run `{required}`:\n{seam}"
         );
     }
+    // Story 23-4 (D-23-4-09 A): no request path does SIEM I/O; the seam only wakes the consumer.
+    assert!(
+        !seam.contains("forward_audit_to_siem"),
+        "the governed-read seam must not export inline:\n{seam}"
+    );
     // Story 23-2: the seam runs inside the cohort admission guard, so it must NEVER use the
     // waiting mint (a discovery refresh would park the guard).
     assert!(

@@ -88,7 +88,13 @@ The endpoint is vetted once at boot. A host **name** is not SSRF-protected (the 
 
 | Variable | Required | Meaning |
 |---|---|---|
-| `MAOS_SIEM_FILE` | yes | localhost sink path for the redacted NDJSON/CEF projection |
+| `MAOS_SIEM_FILE` | one of the two sinks | localhost sink path for the redacted NDJSON/CEF projection (plain append, process-local watermark: a restart re-sends the retained tail) |
+| `MAOS_SIEM_ENDPOINT` | one of the two sinks | `host:port` (IPv6 in brackets, port default 6514) of a syslog-over-TLS (RFC 5425) collector; TLS only, one TLS connection per batch, acknowledged by the collector's `close_notify`; needs `MAOS_SIEM_CA_FILE` and an `online-adapters` build; with `MAOS_SIEM_FILE` it refuses the boot (`siem_config_conflict`) |
+| `MAOS_SIEM_CA_FILE` | with the endpoint | PEM CA bundle the collector must chain to (the only trust anchors) |
+| `MAOS_SIEM_CLIENT_CERT_FILE` / `MAOS_SIEM_CLIENT_KEY` | both or neither | mutual TLS: the certificate chain, and its PEM private key read through the credential store (`siem-client-key`; never logged, removed by `maos purge`) |
+| `MAOS_SIEM_ALLOW_PRIVATE` | no | `1` or `true` admits private and loopback collector addresses; link-local and reserved are always refused |
+
+If a collector never answers `close_notify`, export stalls after the first batch and resends it every 60 s and on nudges without backoff. `siem_sink_no_close_notify` makes the stall visible, but it is not self-healing: up to 512 duplicate rows per attempt can accumulate without a lifetime bound. Repair the collector's close behavior (D-23-4-18 A; RELEASE-HOLDS 23-4.c).
 
 ### OTLP — optional traces
 
@@ -170,7 +176,13 @@ export MAOS_PDP_POLICY_FILE=/etc/maos/policy.cedar
 
 export MAOS_KMS_MASTER_KEY="$(cat /run/secrets/org-master-key.hex)"
 
+# Either a local file sink ...
 export MAOS_SIEM_FILE=/var/log/maos/siem.ndjson
+# ... or a syslog-over-TLS collector (one sink per Host; online-adapters build):
+# export MAOS_SIEM_ENDPOINT=siem.example.com:6514
+# export MAOS_SIEM_CA_FILE=/etc/maos/siem-ca.pem
+# export MAOS_SIEM_CLIENT_CERT_FILE=/etc/maos/siem-client.pem   # optional mutual TLS
+# export MAOS_SIEM_CLIENT_KEY="$(cat /run/secrets/siem-client-key.pem)"
 
 export MAOS_COHORT_DAEMON_CONFIG=/etc/maos/daemon.toml
 export MAOS_ONE_SHOT=cohort-a2a-daemon
@@ -204,13 +216,16 @@ maosctl audit query --intent-contains cohort:digest-read-governed
 | Every collective read NACKs with `enterprise PDP denied capability issuance for loom.read` | a Cedar `forbid` fires for the control-Spirit subject | fix the policy, or accept the deny |
 | Every collective read NACKs with `at-rest seal refused` | the KMS is unhealthy: with `MAOS_KMS_ENDPOINT`, the sidecar or its KMS is down, answered 5xx or something other than `maos.kms.v1`, or no probe succeeded in the last 30 s; with `MAOS_KMS_MASTER_KEY`, the key is unusable | repair the KMS or the sidecar; sealing resumes at the next successful probe (every 10 s). The daemon will not write plaintext under a sealed posture |
 | Boot exits 78 with `kms_config_conflict`, `kms_config_incomplete`, `kms_master_key_invalid`, `kms_endpoint_refused` or `kms_endpoint_unsupported_build` | `MAOS_KMS_ENDPOINT` and `MAOS_KMS_MASTER_KEY` both set; a `MAOS_KMS_*` variable with neither; a master key that is not 64 hex characters or is all zero; an endpoint that is `http` to a non-loopback host, a private/link-local address without `MAOS_KMS_ALLOW_PRIVATE`, or carries userinfo/query/fragment; an endpoint host name that resolves to 17 or more distinct addresses (or whose lookup does not finish in 2 s); the endpoint in a build without `online-adapters` | fix the variables named in the message (no value is printed); an endpoint that is merely unreachable is not a boot refusal |
-| `SIEM export ... failed — records buffered` | snapshot, projection, or sink I/O failed | repair the local sink or inspect filesystem/SQLite health; reads keep flowing and records remain buffered |
+| `SIEM export not acknowledged (<code>) — N record(s) remain` | A refusal or other export error stopped the tick. After sink refusal, N is the exact retained backlog after the cursor, or unknown when a source could not be counted. Connect and TLS codes include `siem_sink_connect_failed`, `siem_sink_timeout`, `siem_sink_tls_refused`, `siem_sink_no_close_notify`, `siem_sink_drain_exhausted`, `siem_sink_io` and `outbound_*`. Local codes include `siem_source_unavailable` (missing, unreadable or changed source), `siem_cursor_io`, `siem_journal_failed`, `siem_client_key_pending`, `siem_sink_file_io` and `siem_sink_unconfigured`. | Repair the source, collector, route, credentials or local destination named by the code. A still-retained batch without a durable acknowledgement can be retried; one line is printed per distinct reason. |
+| `siem_frame_too_large` | The next projected syslog message exceeds 1 MiB. It is not sent, truncated or skipped, and later rows cannot overtake it. | Inspect the retained audit log and resolve the oversized row using your retention policy. Increasing the collector's limit does not change MAOS's export limit. |
+| Boot exits 78 with `siem_config_conflict`, `siem_endpoint_unsupported_build`, `siem_endpoint_refused`, `siem_ca_missing`, `siem_ca_invalid`, `siem_client_incomplete`, `siem_client_cert_invalid` or `siem_client_key_invalid` | Conflicting sinks, unsupported build, invalid endpoint/policy, absent or invalid CA, or missing or mismatched client credentials. Non-UTF-8 CA and client certificate paths are invalid. | Fix the named variable (no value is printed). A collector that is merely unreachable does not refuse boot. |
 
 ---
 
 ## 6. Known limitations (v2.2)
 
-- **Live-WAL SIEM export uses a consistent snapshot.** `maos-audit::query_with_redaction` still requires a quiesced database for deterministic projection. The enterprise runtime therefore creates a transactionally consistent `VACUUM INTO` snapshot for each live forward, projects that snapshot, and removes it afterwards. Snapshot creation failure is surfaced as sink-down and leaves the source log untouched.
-- **The SIEM watermark is process-local.** Once-per-record holds within one daemon lifetime. After a restart the tail may be re-projected; deduplicate downstream.
+- **Network cursor and delivery.** On `MAOS_SIEM_ENDPOINT`, the database-scoped cursor records the insertion id, frame id and sink hash. It lives beside the audit database: `siem-cursor.json` for `transparency.sqlite`, `siem-cursor.json.<digest>` for other file names. An old fixed-name cursor is not adopted for a non-default database; plan for replay of retained rows. Restart resumes after a valid durable cursor. The at-least-once guarantee applies to retained, sendable rows and collectors that process a batch before replying to the TLS close. A crossed close can advance the cursor without application receipt or durable storage (D-23-4-16 A). Deduplicate replayed batches on CEF `externalId`. A rejected cursor can replay the retained log and leaves a `siem.cursor.reset` journal entry and `.corrupt-<ns>` file. When segment expiry removes unsent rows, export journals one `siem.gap` per transition before persisting the new position. A failed cursor directory sync blocks dispatch and recovery until it succeeds.
+- **Network batch and live-WAL limits.** One batch holds at most 512 messages and 1 MiB of projected syslog bytes, inclusive of a singleton at 1 MiB (D-23-4-17 A); larger messages stop export without advancing beyond the last delivered row. The live network path takes no snapshot copy. It ends its WAL read transaction and rechecks the sealed generation after materializing the batch, before TLS dispatch. A same-process forget that completes before the linearized exporter handoff invalidates the batch, even after the generation check. A batch already handed off cannot be retracted from the remote collector; there is no cross-process forget/handoff guarantee, and TLS close proves neither application receipt nor durable storage. Other replacements after the last check can still race dispatch. A stalled collector holds no read mark or audit writer lock. Rotation retries a skipped truncate at later policy checks without waiting on a pinned reader; ordinary local I/O and journal writes can still contend.
+- **Legacy file append.** `MAOS_SIEM_FILE` appends redacted snapshot lines in the unchanged format, without `externalId` or a durable cursor. Its process-local timestamp watermark can miss late rows and replay lines after a failed partial append or a restart. A non-UTF-8 path leaves the file sink configured-down; `siem_sink_file_io` reports a failed snapshot or append. There is no directory sync or rotation guarantee beyond plain append. See RELEASE-HOLDS 23-4.k and `later-siem-file-sink-durability`.
 - **PDP subject granularity is per-posture.** The daemon governs under one control-Spirit pid, so a Cedar subject-deny binds to the daemon, not to an individual tenant Spirit.
 - **Air-gap builds cannot take this posture.** `maos-sso`, `maos-secrets`, and `maos-siem` are optional dependencies behind the `network` feature and are compiled out of `air-gap` builds. `maos-pdp` is non-optional, so PDP mediation remains available there; SSO, at-rest seal, and SIEM do not.

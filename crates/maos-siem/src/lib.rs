@@ -11,15 +11,52 @@
 //! [`project`] is crate-private, so external callers cannot bypass redaction —
 //! they go through [`export_from_tl`] or the [`SiemProjectionPort`] impl.
 //!
-//! # Sinks
-//!
-//! The shipped sink is a LOCALHOST-ONLY file appender ([`forward_to_file`]).
-//! Network / HTTPS SIEM collectors are additive-deferred — when introduced they
-//! MUST be TLS-only and live behind a feature flag (ADR-051 / NFR-Aud-11).
+//! The shipped sinks are the LOCALHOST-ONLY file appender ([`forward_to_file`] and
+//! [`forward_to_file_with_port`], the pre-23-4 simple append the daemon still uses for
+//! `MAOS_SIEM_FILE`) and, behind the `tls-sink` feature, a TLS-only RFC 5425 syslog client
+//! (`tls_sink`, Story 23-4; ADR-051 amendment) driven by `export::run_tick_live` over the
+//! durable `cursor::CursorStore`. Retained, sendable rows are at-least-once for collectors
+//! that process a batch before replying to the TLS close. A crossed close can be accepted
+//! without application receipt. TLS-only `externalId` is the receiver's dedupe key.
+
+/// The durable cursor store: production-only for the network sink, so compiled only with
+/// `tls-sink`. Its naming rules live in `maos_audit::siem_cursor` (always built, shared with
+/// purge).
+#[cfg(feature = "tls-sink")]
+pub mod cursor;
+/// The cursor-driven network export driver: compiled only with `tls-sink`.
+#[cfg(feature = "tls-sink")]
+pub mod export;
+#[cfg(feature = "tls-sink")]
+pub mod tls_sink;
+
+/// Callback operation of the export driver; not an audit row. Its payload identifies the
+/// sink and the insertion id through which a validated cursor is already durable.
+pub const SIEM_GAP_RETIRE_INTENT: &str = "siem.gap.retire";
+
+/// What one export tick did (the plain report type shared by the file and network sinks).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Tick {
+    /// Rows acknowledged by the sink.
+    pub delivered: usize,
+    pub batches: usize,
+    /// Typed lines for the operator (gaps, resets), in the order they happened.
+    pub notes: Vec<String>,
+}
+
+/// The operator wording of an exact backlog count, or of an unreadable backlog (never 0).
+#[must_use]
+pub fn describe_backlog(buffered: Option<u64>) -> String {
+    match buffered {
+        Some(count) => count.to_string(),
+        None => "an unknown number of".to_owned(),
+    }
+}
 
 #[cfg(all(feature = "siem-fault-inject", not(debug_assertions)))]
 compile_error!("siem-fault-inject is dev/CI-only and MUST NOT ship in release builds");
 
+use std::fmt::{self, Write as _};
 use std::path::Path;
 
 #[cfg(not(feature = "siem-fault-inject"))]
@@ -54,12 +91,10 @@ pub enum SiemError {
     Io(#[from] std::io::Error),
 }
 
-/// Localhost-only SIEM exporter. Implements [`SiemProjectionPort`] by driving
+/// Legacy file-sink projection adapter. Implements [`SiemProjectionPort`] by driving
 /// the (redaction-applying) projection over already-redacted audit entries.
 ///
-/// The shipped sink is a local-file appender — see [`forward_to_file`].
-/// Network / HTTPS collectors are additive-deferred and MUST be TLS-only when
-/// introduced.
+/// The network sink uses the same redacted CEF projection with TLS-only `externalId`.
 #[derive(Debug, Clone, Default)]
 pub struct SiemExporter;
 
@@ -164,26 +199,78 @@ fn project_one(entry: &AuditEntry) -> Result<ProjectedRecord, SiemError> {
 }
 
 fn to_cef(entry: &AuditEntry) -> String {
-    let signature = cef_escape(&entry.kind);
-    let name = cef_escape(&entry.intent);
-    let payload = cef_escape(&entry.payload);
-    let severity = derive_cef_severity(&entry.kind);
-    format!(
-        "CEF:0|MAOS|maos-siem|0.1|{signature}|{name}|{severity}|rt={} sproc={} cs1Label=kind cs1={} msg={payload}",
-        entry.timestamp_ns, entry.spirit_pid, signature,
+    Cef(entry).to_string()
+}
+
+struct Cef<'a>(&'a AuditEntry);
+
+impl fmt::Display for Cef<'_> {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let entry = self.0;
+        let signature = CefEscaped(&entry.kind);
+        let name = CefEscaped(&entry.intent);
+        let payload = CefEscaped(&entry.payload);
+        let severity = derive_cef_severity(&entry.kind);
+        write!(
+            out,
+            "CEF:0|MAOS|maos-siem|0.1|{signature}|{name}|{severity}|rt={} sproc={} cs1Label=kind cs1={signature} msg={payload}",
+            entry.timestamp_ns, entry.spirit_pid,
+        )
+    }
+}
+
+/// The syslog message of one TLS frame (Story 23-4): the file line of the same row, plus
+/// `externalId` (the row's `frame_id`) as the LAST CEF key: the receiver's dedupe key. The
+/// file sink never carries it.
+pub(crate) fn project_network_syslog(entry: &AuditEntry, limit: usize) -> Option<String> {
+    struct Bounded {
+        text: String,
+        limit: usize,
+    }
+
+    impl fmt::Write for Bounded {
+        fn write_str(&mut self, value: &str) -> fmt::Result {
+            if value.len() > self.limit - self.text.len() {
+                return Err(fmt::Error);
+            }
+            self.text.push_str(value);
+            Ok(())
+        }
+    }
+
+    let mut out = Bounded {
+        text: String::new(),
+        limit,
+    };
+    write!(
+        out,
+        "{}{} externalId={}",
+        SyslogHeader(entry),
+        Cef(entry),
+        entry.frame_id_hex
     )
+    .ok()?;
+    Some(out.text)
 }
 
 fn to_rfc5424(entry: &AuditEntry, message: &str) -> String {
-    // PRI 134 = facility local0 (16) * 8 + severity info (6).
-    // TIMESTAMP: ISO-8601 UTC derived from the entry's epoch-nanosecond clock.
-    // HOSTNAME: from MAOS_SIEM_HOSTNAME or a constant default (never nil `-`).
-    let timestamp = rfc3339_from_nanos(entry.timestamp_ns);
-    let hostname = siem_hostname();
-    format!(
-        "<134>1 {timestamp} {hostname} maos-siem {} ID{} - {}",
-        entry.spirit_pid, entry.timestamp_ns, message,
-    )
+    format!("{}{message}", SyslogHeader(entry))
+}
+
+struct SyslogHeader<'a>(&'a AuditEntry);
+
+impl fmt::Display for SyslogHeader<'_> {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let entry = self.0;
+        // PRI 134 = facility local0 (16) * 8 + severity info (6).
+        let timestamp = rfc3339_from_nanos(entry.timestamp_ns);
+        let hostname = siem_hostname();
+        write!(
+            out,
+            "<134>1 {timestamp} {hostname} maos-siem {} ID{} - ",
+            entry.spirit_pid, entry.timestamp_ns,
+        )
+    }
 }
 
 /// Hostname for the RFC5424 frame. Precedence: `MAOS_SIEM_HOSTNAME` env, then a
@@ -275,23 +362,33 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 ///
 /// `AuditEntry.payload` originates from `String::from_utf8_lossy`, so NUL and
 /// other control bytes can be present and MUST be neutralised here.
-fn cef_escape(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for c in input.chars() {
-        match c {
-            '\\' => out.push_str(r"\\"),
-            '|' => out.push_str(r"\|"),
-            '=' => out.push_str(r"\="),
-            ' ' => out.push_str(r"\s"),
-            '\n' => out.push_str(r"\n"),
-            '\r' => out.push_str(r"\r"),
-            c if (c as u32) <= 0x1F || (c as u32) == 0x7F => {
-                out.push_str(&format!("\\x{:02x}", c as u32));
+struct CefEscaped<'a>(&'a str);
+
+impl fmt::Display for CefEscaped<'_> {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let input = self.0;
+        let mut start = 0;
+        for (offset, byte) in input.bytes().enumerate() {
+            let escape = match byte {
+                b'\\' => r"\\",
+                b'|' => r"\|",
+                b'=' => r"\=",
+                b' ' => r"\s",
+                b'\n' => r"\n",
+                b'\r' => r"\r",
+                0x00..=0x1f | 0x7f => "",
+                _ => continue,
+            };
+            out.write_str(&input[start..offset])?;
+            if escape.is_empty() {
+                write!(out, "\\x{byte:02x}")?;
+            } else {
+                out.write_str(escape)?;
             }
-            c => out.push(c),
+            start = offset + 1;
         }
+        out.write_str(&input[start..])
     }
-    out
 }
 
 /// LOCALHOST-ONLY file sink.
@@ -303,8 +400,8 @@ fn cef_escape(input: &str) -> String {
 ///
 /// On I/O error this returns [`SiemError::Io`] — it does NOT silently drop
 /// records; buffering / backpressure is the caller's responsibility (wired in
-/// `maos-bin`). Network / HTTPS SIEM collectors are deferred and MUST be
-/// TLS-only when introduced.
+/// `maos-bin`). The network export of Story 23-4 is the TLS sink driven by
+/// `export::run_tick_live`; this file path is the pre-23-4 simple append.
 pub fn forward_to_file(
     db_path: &Path,
     filter: AuditFilter,
@@ -437,6 +534,29 @@ mod tests {
         assert_ne!(
             records[0].cef, records[1].cef,
             "distinct audit entries must project to distinct CEF lines"
+        );
+    }
+
+    /// Story 23-4 scope cut: the FILE line is byte-for-byte the pre-23-4 format (no
+    /// `externalId`), and the TLS syslog message is that same line plus ` externalId=<frame
+    /// id>` as the last key.
+    #[test]
+    fn file_line_is_the_pre_story_format_and_only_the_tls_frame_adds_external_id() {
+        let entry = sample_entry("task.assign", 42, 1_000_000_000, r#"{"v":1}"#);
+        let record = project_one(&entry).expect("projection succeeds");
+        let hostname = siem_hostname();
+        // The literal pre-23-4 line, spelled out independently of `to_cef`/`to_rfc5424`.
+        let pre_story = format!(
+            "<134>1 1970-01-01T00:00:01.000000000Z {hostname} maos-siem 42 ID1000000000 - \
+             CEF:0|MAOS|maos-siem|0.1|task.assign|intent-42|3|rt=1000000000 sproc=42 \
+             cs1Label=kind cs1=task.assign msg={{\"v\":1}}"
+        );
+        assert_eq!(record.rfc5424, pre_story, "the file line changed");
+        assert!(!record.rfc5424.contains("externalId"));
+        assert_eq!(
+            project_network_syslog(&entry, usize::MAX).unwrap(),
+            format!("{pre_story} externalId={}", entry.frame_id_hex),
+            "the TLS frame is the file line plus the additive externalId"
         );
     }
 
