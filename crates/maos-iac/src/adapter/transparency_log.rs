@@ -1209,6 +1209,45 @@ impl TransparencyLogAdapter {
         }
     }
 
+    /// Journal out-of-kernel telemetry before exposing a cursor recovery
+    /// transition. A failed write is returned to the reader, not an I2 panic.
+    pub fn try_append_telemetry_event(
+        &self,
+        intent: &str,
+        payload: &[u8],
+    ) -> Result<(), AuditError> {
+        let redacted = self.redaction.redact(payload);
+        let mut inner = self.inner.lock();
+        let frame_id = Self::next_frame_id(&mut inner.next_frame_id_counter);
+        let changed = inner
+            .conn
+            .prepare_cached(FRAME_ROW_INSERT_SQL)
+            .and_then(|mut statement| {
+                statement.execute(rusqlite::params![
+                    &frame_id[..],
+                    wall_clock_now_ns() as i64,
+                    0_i64,
+                    "",
+                    "",
+                    inner.boot_nonce as i64,
+                    Option::<&[u8]>::None,
+                    FrameKind::TelemetryEvent as i64,
+                    intent,
+                    Option::<&str>::None,
+                    &redacted[..],
+                    FrameOrigin::Kernel as i64,
+                ])
+            })
+            .map_err(AuditError::SqliteWriteFatal)?;
+        if changed != 1 {
+            return Err(AuditError::SqliteWriteFatal(
+                rusqlite::Error::QueryReturnedNoRows,
+            ));
+        }
+        inner.last_frame_id = frame_id;
+        Ok(())
+    }
+
     /// Backward-compatible wrapper — delegates to [`Self::insert_frame_event_with_sender`]
     /// with empty sender/recipient IDs. Used by callers that do not need
     /// retraction authority tracking.
@@ -2882,10 +2921,23 @@ impl TransparencyLogAdapter {
         conn: &Connection,
         filter: FrameFilter,
     ) -> Result<Vec<TransparencyLogEntry>, AuditError> {
+        Self::query_frames_with_payload(conn, filter, "payload_redacted")
+    }
+
+    /// `query_frames_on` with the payload column replaced by `payload_column` (an SQL
+    /// expression yielding a blob), so a caller that never decodes some payloads can avoid
+    /// reading them.
+    fn query_frames_with_payload(
+        conn: &Connection,
+        filter: FrameFilter,
+        payload_column: &str,
+    ) -> Result<Vec<TransparencyLogEntry>, AuditError> {
         let (sql, params) = Self::frame_query(
             filter,
-            "t.rowid, frame_id, timestamp_ns, spirit_pid, from_spirit_id, to_spirit_id,
-             boot_nonce, capability_token, kind, intent, correlation_id, payload_redacted, origin",
+            &format!(
+                "t.rowid, frame_id, timestamp_ns, spirit_pid, from_spirit_id, to_spirit_id,
+             boot_nonce, capability_token, kind, intent, correlation_id, {payload_column}, origin"
+            ),
         );
 
         let mut stmt = conn.prepare(&sql).map_err(AuditError::SqliteRead)?;

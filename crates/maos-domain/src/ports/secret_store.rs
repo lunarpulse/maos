@@ -20,6 +20,8 @@ pub enum SecretKey {
     /// Story 23-1 — the OAuth client secret MAOS presents at the authorization
     /// server that protects one MCP server (client-credentials grant).
     McpClientSecret(McpServer),
+    /// Bearer for the operator-configured OTLP trace collector only.
+    OtlpBearer,
 }
 
 /// The eight MCP servers with a `MAOS_MCP_<SERVER>_URI` row (closed, like
@@ -108,7 +110,7 @@ impl McpServer {
 }
 
 impl SecretKey {
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
         Self::AnthropicApiKey,
         Self::OpenAiApiKey,
         Self::GeminiApiKey,
@@ -130,6 +132,7 @@ impl SecretKey {
         Self::McpClientSecret(McpServer::Github),
         Self::McpClientSecret(McpServer::CitationGraph),
         Self::KmsBearer,
+        Self::OtlpBearer,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -141,6 +144,7 @@ impl SecretKey {
             Self::McpBearer(server) => server.bearer_names().0,
             Self::McpClientSecret(server) => server.client_secret_names().0,
             Self::KmsBearer => "kms-bearer",
+            Self::OtlpBearer => "otlp-bearer",
         }
     }
 
@@ -153,6 +157,7 @@ impl SecretKey {
             Self::McpBearer(server) => server.bearer_names().1,
             Self::McpClientSecret(server) => server.client_secret_names().1,
             Self::KmsBearer => "MAOS_KMS_BEARER",
+            Self::OtlpBearer => "MAOS_OTLP_BEARER",
         }
     }
 }

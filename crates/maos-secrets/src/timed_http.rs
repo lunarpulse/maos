@@ -650,6 +650,9 @@ fn read_capped(
             Ok(0) => break,
             Ok(read) => len += read,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            // A non-2xx answer keeps the bytes read so far: its status survives
+            // and the caller classifies by status, never as a decode error.
+            Err(_) if truncate => break,
             Err(error) => return Err(read_failed(&error)),
         }
     }

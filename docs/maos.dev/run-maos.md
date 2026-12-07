@@ -132,6 +132,14 @@ ids, rather than silently selecting another provider. Existing registration orde
 is preserved, with Gemini and Kimi between OpenAI and Ollama, only with their keys.
 Explicit replay registers all five ids without credentials or network traffic.
 
+### OpenTelemetry traces
+
+Set `MAOS_OTLP_ENDPOINT` to a trusted OTLP collector base URL to enable traces.
+Use HTTPS, or HTTP on a literal loopback IP. Set `MAOS_OTLP_ALLOW_PRIVATE=1`
+only for a private collector. Supply optional `MAOS_OTLP_BEARER` through the
+SecretStore (`otlp-bearer`). Unset the endpoint to disable all OTLP export;
+standard `OTEL_*` variables are not read.
+
 ### Per-Spirit provider selection and endpoint pins
 
 A Spirit can select a registered provider it declares in `provider.complete`:

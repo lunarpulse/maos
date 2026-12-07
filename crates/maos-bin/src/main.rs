@@ -30,6 +30,8 @@
 mod env_contract;
 #[cfg(feature = "network")]
 mod migration_plan;
+#[cfg(feature = "network")]
+mod otel_wiring;
 /// Story 15-3 (AC4, F6, F13) — the single verb table. Included by the
 /// BINARY (not `lib.rs`): the table and `verbs::dispatch` are the dispatch
 /// path of both `main()`s below, and `tests/verb_table_15_3.rs` compiles the
@@ -1993,6 +1995,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             std::process::exit(1);
         }
     };
+    let otlp_endpoint = if host_boot.is_some()
+        || std::env::var("MAOS_ONE_SHOT").as_deref() == Ok("cohort-a2a-daemon")
+    {
+        otel_wiring::Endpoint::from_env().unwrap_or_else(|error| {
+            eprintln!("maos: {error}");
+            std::process::exit(78);
+        })
+    } else {
+        None
+    };
+    #[cfg(not(feature = "online-adapters"))]
+    let _ = otlp_endpoint;
+
     // Story 16-1 (D-16-1-D) — THE STORE LOCK SET, taken BEFORE any store is
     // opened: boot opens the TL further down, writes the tenant binding after
     // that and the Lifecycle Journal later still, so acquiring at the bind or
@@ -2384,6 +2399,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Story 22-6 (ADR-072, D-22-6-08 A) — bound the audit store by policy: one check at boot,
     // then one every 60 s. Rotation seals a prefix below every registered floor; with no audit
     // key it is refused with a typed line and the log keeps growing.
+    #[cfg(feature = "online-adapters")]
+    let otlp_floor = otlp_endpoint
+        .as_ref()
+        .map(|_| maos_bin::audit_rotation::register_floor_for(&transparency_log, 0));
     let _audit_rotation = maos_bin::audit_rotation::spawn_rotation_task(
         Arc::clone(&transparency_log),
         tokio_util::sync::CancellationToken::new(),
@@ -3991,6 +4010,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     }
+
+    #[cfg(feature = "online-adapters")]
+    let _otlp = otlp_endpoint.map(|endpoint| {
+        otel_wiring::install(
+            endpoint,
+            secret_store.as_ref(),
+            &iac,
+            Arc::clone(&transparency_log),
+            &audit_db_path,
+            Arc::clone(&pid_by_spirit_id),
+            otlp_floor.expect("configured OTLP floor"),
+            cancel.child_token(),
+        )
+        .unwrap_or_else(|error| {
+            eprintln!("maos: {error}");
+            std::process::exit(78);
+        })
+    });
 
     let mut providers_map: std::collections::BTreeMap<String, Arc<dyn maos_providers::Provider>> =
         std::collections::BTreeMap::new();

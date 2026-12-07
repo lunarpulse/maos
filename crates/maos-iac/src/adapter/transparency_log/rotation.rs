@@ -418,6 +418,29 @@ impl TransparencyLogAdapter {
                     Some(filter.cursor_insertion_id.map_or(rowid, |c| c.max(rowid)));
             }
         }
+        if filter.order_by_insertion && !filter.descending {
+            if let Some(limit) = filter.limit {
+                let mut page = Vec::new();
+                for segment in &segments {
+                    if page.len() == limit {
+                        return Ok(page);
+                    }
+                    if filter
+                        .cursor_insertion_id
+                        .is_some_and(|cursor| segment.last_rowid <= cursor)
+                    {
+                        continue;
+                    }
+                    filter.limit = Some(limit - page.len());
+                    page.append(&mut run(&self.open_segment(segment)?, filter.clone())?);
+                }
+                if page.len() < limit {
+                    filter.limit = Some(limit - page.len());
+                    page.append(&mut run(conn, filter)?);
+                }
+                return Ok(page);
+            }
+        }
         let mut parts: Vec<Vec<T>> = Vec::with_capacity(segments.len() + 1);
         for segment in &segments {
             if filter
@@ -454,6 +477,61 @@ impl TransparencyLogAdapter {
             merged.truncate(limit);
         }
         Ok(merged)
+    }
+
+    /// [`TransparencyLogAdapter::query_frames`] for a reader that never decodes the payload of
+    /// an inference call (kind 9) or an MCP invocation (kind 18): those two kinds come back
+    /// with an empty `payload_redacted` (SQLite never reads the blob), every other kind and
+    /// column is identical to `query_frames`, in the same order with the same insertion ids.
+    ///
+    /// The ordered page (`order_by_insertion`, ascending, a `limit`, no `cursor_frame_id`) takes
+    /// the connection lock only to read the segment registry and the live rows, together, so the
+    /// snapshot is consistent with a rotation; the sealed-segment files (immutable, read-only
+    /// connections of their own) are read after the lock is released. Any other filter shape
+    /// falls back to the whole merge under the lock.
+    pub fn query_frames_unpayloaded(
+        &self,
+        filter: FrameFilter,
+    ) -> Result<Vec<TransparencyLogEntry>, AuditError> {
+        let column = format!(
+            "CASE WHEN kind IN ({}, {}) THEN X'' ELSE payload_redacted END",
+            FrameKind::InferenceCall as i64,
+            FrameKind::McpInvocation as i64
+        );
+        let run =
+            |conn: &Connection, f: FrameFilter| Self::query_frames_with_payload(conn, f, &column);
+        let ordered_page =
+            filter.order_by_insertion && !filter.descending && filter.cursor_frame_id.is_none();
+        let Some(limit) = filter.limit.filter(|_| ordered_page) else {
+            let inner = self.inner.lock();
+            return self.merge_sources(&inner.conn, filter, run, |entry| {
+                (entry.timestamp_ns, entry.frame_id)
+            });
+        };
+        let (segments, live) = {
+            let inner = self.inner.lock();
+            let segments = self.live_segments_on(&inner.conn)?;
+            let live = run(&inner.conn, filter.clone())?;
+            (segments, live)
+        };
+        let mut filter = filter;
+        let mut page = Vec::new();
+        for segment in &segments {
+            if page.len() == limit {
+                return Ok(page);
+            }
+            if filter
+                .cursor_insertion_id
+                .is_some_and(|cursor| segment.last_rowid <= cursor)
+            {
+                continue;
+            }
+            filter.limit = Some(limit - page.len());
+            page.append(&mut run(&self.open_segment(segment)?, filter.clone())?);
+        }
+        let room = limit - page.len();
+        page.extend(live.into_iter().take(room));
+        Ok(page)
     }
 
     fn rowid_of(
@@ -1388,4 +1466,78 @@ fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut file = std::fs::File::create(path)?;
     file.write_all(bytes)?;
     file.sync_all()
+}
+
+#[cfg(test)]
+mod unpayloaded_read_tests {
+    use super::*;
+
+    #[derive(Debug)]
+    struct StubSealer;
+
+    impl SegmentSealer for StubSealer {
+        fn seal(&self, _request: &SegmentSealRequest) -> Result<SealedSegment, String> {
+            Ok(SealedSegment {
+                manifest: b"{}".to_vec(),
+                manifest_sha256: "0".repeat(64),
+            })
+        }
+    }
+
+    /// The projector read returns the same insertion ids, frame ids, kinds and intents in the
+    /// same order as `query_frames` over a sealed segment plus the live table, never carries a
+    /// payload byte for kinds 9 and 18, and leaves every other kind's payload untouched.
+    #[test]
+    fn unpayloaded_read_matches_full_read_and_drops_only_kind_9_and_18_payloads() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let log = TransparencyLogAdapter::open(&dir.path().join("tl.sqlite"), 1).expect("open");
+        log.install_segment_sealer(std::sync::Arc::new(StubSealer))
+            .expect("sealer");
+        let rows = [
+            (FrameKind::InferenceCall, "inference.call"),
+            (FrameKind::McpInvocation, "mcp.invoke"),
+            (FrameKind::CostAttribution, "cost.attribution"),
+            (FrameKind::InferenceCall, "inference.call"),
+            (FrameKind::McpInvocation, "mcp.invoke"),
+            (FrameKind::CostAttribution, "cost.attribution"),
+        ];
+        for (kind, intent) in rows {
+            log.insert_kernel_event_returning_id(7, kind, None, intent, br#"{"note":"hello"}"#);
+        }
+        match log.rotate_through(3, i64::MAX).expect("rotate") {
+            RotationOutcome::Sealed(segment) => assert_eq!(segment.last_rowid, 3),
+            other => panic!("expected a sealed segment, got {other:?}"),
+        }
+        assert_eq!(log.segment_registry().expect("registry").len(), 1);
+
+        let mut saw_payload_kind = false;
+        for cursor in 0..=6_i64 {
+            for limit in [1_usize, 2, 3, 10] {
+                let filter = FrameFilter {
+                    order_by_insertion: true,
+                    cursor_insertion_id: Some(cursor),
+                    limit: Some(limit),
+                    ..FrameFilter::default()
+                };
+                let full = log.query_frames(filter.clone()).expect("full read");
+                let slim = log.query_frames_unpayloaded(filter).expect("slim read");
+                assert_eq!(full.len(), slim.len(), "cursor {cursor} limit {limit}");
+                for (f, s) in full.iter().zip(&slim) {
+                    assert_eq!(f.insertion_id, s.insertion_id);
+                    assert_eq!(f.frame_id, s.frame_id);
+                    assert_eq!(f.kind, s.kind);
+                    assert_eq!(f.intent, s.intent);
+                    assert_eq!(f.timestamp_ns, s.timestamp_ns);
+                    if matches!(s.kind, FrameKind::InferenceCall | FrameKind::McpInvocation) {
+                        assert!(!f.payload_redacted.is_empty(), "full read carries it");
+                        assert!(s.payload_redacted.is_empty(), "slim read carries none");
+                    } else {
+                        saw_payload_kind = true;
+                        assert_eq!(f.payload_redacted, s.payload_redacted);
+                    }
+                }
+            }
+        }
+        assert!(saw_payload_kind, "kind 29 payloads must still be read");
+    }
 }

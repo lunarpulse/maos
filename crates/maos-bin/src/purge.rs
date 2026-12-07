@@ -11,6 +11,28 @@
 
 use std::path::{Path, PathBuf};
 
+use maos_domain::ports::SecretKey;
+
+/// Reserved namespace for a durable OTLP checkpoint beside a Transparency Log.
+pub const OTEL_CURSOR_PREFIX: &str = "otel-cursor.v1.";
+
+/// Return the one OTLP checkpoint path for this database. A database in the
+/// reserved checkpoint namespace is rejected rather than opened as a cursor.
+pub fn otel_cursor_path(database: &Path) -> Option<PathBuf> {
+    let name = database.file_name()?;
+    if name
+        .as_encoded_bytes()
+        .starts_with(OTEL_CURSOR_PREFIX.as_bytes())
+    {
+        return None;
+    }
+    let mut tag = 0xcbf2_9ce4_8422_2325_u64;
+    for byte in b"maos.otel-db.v1\0".iter().chain(name.as_encoded_bytes()) {
+        tag = (tag ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    Some(database.with_file_name(format!("{OTEL_CURSOR_PREFIX}{tag:016x}")))
+}
+
 #[path = "purge_runtime.rs"]
 mod runtime_residue;
 
@@ -331,11 +353,30 @@ fn audit_sidecar_roots(database: &Path) -> Vec<MaosRoot> {
             WrittenBy::Maos,
         );
     }
+    let otel_checkpoint = otel_cursor_path(database);
     if let (Some(stem), Ok(entries)) = (database.file_stem(), std::fs::read_dir(dir)) {
         let stem = stem.to_string_lossy();
         for entry in entries.flatten() {
             let name = entry.file_name();
             let name = name.to_string_lossy();
+            if let Some(checkpoint) = &otel_checkpoint {
+                let suffix = checkpoint
+                    .file_name()
+                    .and_then(|base| name.strip_prefix(base.to_str()?));
+                if suffix.is_some_and(|suffix| {
+                    suffix.is_empty()
+                        || suffix.starts_with(".tmp-")
+                        || suffix.starts_with(".corrupt-")
+                }) {
+                    push(
+                        &mut roots,
+                        "OTLP export residue",
+                        entry.path(),
+                        RootKind::File,
+                        WrittenBy::Maos,
+                    );
+                }
+            }
             if name.starts_with(stem.as_ref())
                 && name.contains(".siem-snapshot-")
                 && name.ends_with(".sqlite")
@@ -385,7 +426,7 @@ fn sibling_team_logs(keep_log: bool, audit_path: &Path) -> Vec<PathBuf> {
 /// Every MAOS-owned credential, from the closed `SecretKey::ALL` (Story 18-8
 /// AC2: the eight MCP bearers ride the same list; Story 23-8: the KMS bearer;
 /// Story 23-1: the eight MCP OAuth client secrets).
-fn known_secret_keys() -> [(maos_domain::ports::SecretKey, &'static str); 21] {
+fn known_secret_keys() -> [(SecretKey, &'static str); SecretKey::ALL.len()] {
     maos_domain::ports::SecretKey::ALL.map(|key| {
         let label = match key {
             maos_domain::ports::SecretKey::AnthropicApiKey => "Anthropic API credential",
@@ -393,6 +434,7 @@ fn known_secret_keys() -> [(maos_domain::ports::SecretKey, &'static str); 21] {
             maos_domain::ports::SecretKey::GeminiApiKey => "Gemini API credential",
             maos_domain::ports::SecretKey::KimiApiKey => "Kimi API credential",
             maos_domain::ports::SecretKey::KmsBearer => "KMS bearer credential",
+            SecretKey::OtlpBearer => "OTLP bearer credential",
             maos_domain::ports::SecretKey::McpBearer(_)
             | maos_domain::ports::SecretKey::McpClientSecret(_) => key.as_str(),
         };
