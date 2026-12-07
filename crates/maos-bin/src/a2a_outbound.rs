@@ -230,7 +230,9 @@ const POLICY_CODES: [OutboundRefusal; 9] = [
 fn policy_code(error: &IoError) -> Option<&'static str> {
     let text = match error {
         IoError::InvalidUrl(text) | IoError::Transport(text) => text.as_str(),
-        IoError::Decode(_) | IoError::Timeout => return None,
+        IoError::Decode(_) => return None,
+        // Story 23-1: a deadline is a plain transport failure, never a policy refusal.
+        IoError::Timeout => return None,
     };
     if let Some(code) = POLICY_CODES
         .iter()
@@ -728,6 +730,13 @@ impl A2aOutboundPort for A2aOutbound {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Integration with 23-1 (`IoError::Timeout`): a deadline is a transport failure, never a
+    /// policy refusal.
+    #[test]
+    fn a_deadline_is_a_transport_failure_not_a_policy_refusal() {
+        assert_eq!(policy_code(&IoError::Timeout), None);
+    }
 
     #[test]
     fn origin_parses_defaults_and_refuses_userinfo() {

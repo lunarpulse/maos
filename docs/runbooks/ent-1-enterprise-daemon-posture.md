@@ -128,6 +128,28 @@ exposed Spirit, half of its queue (16 of 32, derived); a `peer_queued` above 16 
 boot. Peers together never take the other half of a Spirit's queue, so they never refuse the
 operator door's own `ask`.
 
+### A2A — optional external task listener
+
+The Host file's `[host.a2a]` table enables a second TLS socket. Start with one
+directable Spirit alias and one peer granted only the required intents. Pin a
+client certificate fingerprint or configure the peer's bearer issuer and
+subject; a door bearer is not valid on this socket. Distribute
+`a2a/card-signing-key.pub.jwk` from the MAOS data root out of band. Do not
+distribute the `.p8` key. See [ADR-073](../adr/ADR-073-a2a-v1-http-listener.md)
+and [Host configuration](../adr/ADR-071-host-configuration-file.md).
+
+To send outbound only, configure `[[host.a2a.outbound]]` entries in `[host.a2a]` and nothing
+else: the Host then opens no listener. Every effective listener audience (the configured
+`audience`, else the interface URL of each exposed alias) must differ from
+`MAOS_SSO_AUDIENCE`; an outbound `bearer_file` must be a regular file (no symlink), mode
+`0600`, at most 4,096 bytes; the Host refuses to boot otherwise. The listener has no per-source
+connection bound, so put a firewall or proxy in front of an exposed port. Authentication
+failures are counters and a rate-limited stderr line, never log rows; a denial of an admitted
+peer is one rupture row. A2A tasks are capped at 8 queued per peer, 128 per Host and, per
+exposed Spirit, half of its queue (16 of 32, derived); a `peer_queued` above 16 is refused at
+boot. Peers together never take the other half of a Spirit's queue, so they never refuse the
+operator door's own `ask`.
+
 ---
 
 ## 3. The daemon attach pattern
