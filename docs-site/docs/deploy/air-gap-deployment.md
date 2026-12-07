@@ -1,61 +1,54 @@
 ---
 title: Air-Gap Deployment
 sidebar_position: 2
-description: Deploy MAOS in network-isolated environments with compile-time network surface removal.
+description: Deploy the shipped MAOS build in a network namespace with no route out, and the enterprise controls that work there.
 ---
 
 # Air-Gap Deployment
 
-An **air-gap deployment** runs the MAOS Host binary with all network surface compiled out at build time (`--features air-gap`). The resulting binary contains zero networking code — no HTTP clients, no TCP listeners, no DNS resolvers.
+An **air-gap deployment** runs the **shipped default build** of the MAOS Host inside a host-enforced network namespace with no external interface. The namespace, not a feature flag, is the security boundary. The default build still contains networking code (HTTP clients, TCP listeners, DNS resolvers); there is no claim of "zero networking code".
 
 > Canonical runbook: `docs/runbooks/ag-1-air-gap-deployment.md`
+
+`--no-default-features --features air-gap` is a **compile-shape control only**. It is not a release artifact and not a bootable offline runtime: its `run` refuses with `BuildShapeUnsupported` (exit 2).
 
 ## Prerequisites
 
 | Item | Detail |
 |------|--------|
-| Rust toolchain | stable >= 1.88 |
-| Build flags | `--no-default-features --features air-gap` |
-| CI gate | `xtask check-air-gap` passes on the produced binary |
-| Host access | No outbound network required |
+| Binary | The signed release `maos`, transferred from a connected staging host and verified before installation |
+| Host | Linux with a network namespace that has no external interface |
+| Inference | `MAOS_INFERENCE_MODE=replay` or an in-enclave Ollama; a remote provider cannot work offline |
+| Time | An in-enclave time source (identity assertions are checked with zero leeway) |
 
-## Build procedure
-
-```bash
-# 1. Build the air-gap binary
-cargo build -p maos-bin --release --no-default-features --features air-gap
-
-# 2. Verify no network symbols leaked
-cargo xtask check-air-gap \
-  --binary target/release/maos \
-  --dirty-fixture target/debug/dirty-network-fixture
-
-# 3. (Optional) Run the netns corroborating harness (requires root/CAP_SYS_ADMIN)
-sudo bash tests/air-gap-netns-corroborate.sh target/release/maos
-```
-
-## Host-level network enforcement
-
-Even with compile-time network surface removal, defense-in-depth mandates host-level enforcement.
-
-### Option A: Network namespace isolation
+## Deployment procedure
 
 ```bash
 # Run the daemon inside a network namespace with no interfaces
-unshare --net -- ./target/release/maos init
+sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups ./maos init
 ```
 
-### Option B: Firewall rules (iptables / nftables)
+Use firewall rules (iptables / nftables) or SELinux / AppArmor as additional layers, never as a replacement for the namespace.
 
-```bash
-# Block all outbound traffic from the maos user
-iptables -A OUTPUT -m owner --uid-owner maos -j DROP
-iptables -A INPUT  -m owner --uid-owner maos -j DROP
-```
+## Behavioral witness
 
-### Option C: SELinux / AppArmor
+The blocking discipline job `air-gap-netns-witness` runs `tests/air-gap-netns-corroborate.sh` against the signed default binary. It traces a `maos shell` replay session and a `MAOS_ONE_SHOT=hello-spirit` run with the enterprise posture set from local material, and counts `AF_INET`/`AF_INET6` connection attempts (loopback included) inside the namespace. The count must be zero and a TCP canary must be seen.
 
-Confine the `maos` binary to a profile that denies `network` access class.
+## Enterprise posture in the enclave
+
+Static-key SSO, the local-key at-rest seal and the SIEM file sink need no outbound connection:
+
+| Control | Enclave form |
+|---------|--------------|
+| SSO | `MAOS_SSO_JWKS` (static key set), `MAOS_SSO_ISSUERS`, `MAOS_SSO_AUDIENCE`, `MAOS_SSO_ASSERTION` |
+| At-rest seal | `MAOS_KMS_MASTER_KEY` (a local key) |
+| SIEM | `MAOS_SIEM_FILE` |
+
+Online forms (`MAOS_SSO_DISCOVERY_ISSUER`, `MAOS_KMS_ENDPOINT`) need a route, and the `https` forms a public CA. A host name in an enterprise endpoint variable (`MAOS_KMS_ENDPOINT`, `MAOS_SSO_DISCOVERY_ISSUER`) makes the Host attempt DNS. Private-CA `https` is not supported. Rotate a static key by publishing the old and the new key in one `MAOS_SSO_JWKS`, restarting the Host, and retiring the old key later.
+
+Every boot that reaches the composition root prints `maos: online adapters compiled: <list|none>; configured: <list|none>`, and `maos --version` prints a `features:` line. An operator may build the profile without `online-adapters` (`cargo build --locked --release -p maos-bin --no-default-features --features network,wasm-host`); it is tested in CI, not a release artifact, and not namespace-witnessed. In that profile `MAOS_KMS_ENDPOINT` refuses the boot (exit 78, `kms_endpoint_unsupported_build`) and `MAOS_SSO_DISCOVERY_ISSUER` configures SSO down (`sso_discovery_needs_online_adapters`).
+
+See the runbook section "Enterprise posture in the enclave" for the full table of controls.
 
 ## Spirit import (offline)
 
@@ -79,32 +72,22 @@ The import verifies:
 
 ## Capability-token guidance
 
-In air-gap mode:
-
-- `Scope::NetworkOutbound` tokens are **never issued** (no network surface exists)
-- `Scope::RegistryPoll` tokens are **never issued** (no registry client)
-- Local-only scopes (`Scope::MemoryRead`, `Scope::FileRead`, etc.) work normally
-- Spirit scheduling, journaling, and audit continue unchanged
+The default build does not stop issuing networking scopes merely because the host is isolated. The real scopes are `NetHttps`, `ProviderInfer`, `FsRead`, `FsWrite`, `MemRead`, `MemWrite` and `McpCall`; there are no `NetworkOutbound` or `RegistryPoll` scopes. Declare only the capabilities a Spirit needs, and omit `net.https` and remote MCP transports for offline Spirits. A token is authorization, not a promise that the network exists.
 
 ## Transparency Log
 
-The Transparency Log (SQLite) operates identically in air-gap mode. All frame emissions, governance events, and audit proofs are recorded locally. The log can be extracted via `maos audit query` for external review.
+The Transparency Log (SQLite) records session, lifecycle and governance entries in `$MAOS_HOME/audit/transparency.sqlite`. The log can be extracted via `maos audit query` for external review.
 
 ## Limitations
 
-> **Honest-risk disclosure (R8-AG):** The air-gap build removes the network *surface* at compile time. It does NOT guarantee that a compromised Spirit (or a malicious dependency pulled at build time) cannot attempt I/O through non-network channels (e.g., filesystem, IPC, signals). The air-gap feature is a **layer** in a defense-in-depth strategy, not a standalone security boundary.
+> **Honest-risk disclosure:** Namespace isolation blocks external communication, not filesystem or IPC abuse. Keep capability checks and sandbox policy in force. The witness covers two workloads, not every configuration, and says nothing about `maos serve`, the operator door or a loopback sidecar.
 
 1. **No live registry sync** — Spirits must be imported offline
-2. **No remote inference** — LLM providers are unreachable; Spirits requiring inference receive `ProviderError::Unconfigured`
-3. **No MCP over HTTP** — MCP servers must use stdio transport or be unavailable
-4. **No A2A cross-host** — TCP/mTLS transport is compiled out; only in-process loopback (if compiled) is available
+2. **No remote inference** — LLM providers are unreachable
+3. **No MCP servers outside the enclave** — use stdio transport or in-enclave servers
+4. **No A2A to hosts outside the enclave** — cohort mTLS reaches in-enclave peers only
 5. **No mobile push** — Halt notifications cannot reach mobile devices
 
 ## CI verification
 
-The `xtask check-air-gap` gate (R-AG1) runs in CI and:
-
-1. Builds the air-gap binary
-2. Scans symbol table with `nm --demangle` for network-related symbols
-3. Fails if any are found
-4. Validates a dirty fixture (a binary that DOES link `TcpStream::connect`) is correctly rejected — proving the gate is not vacuous
+`xtask check-air-gap` (R-AG1) is advisory: it scans the compile-shape binary's symbols and validates that a dirty fixture is rejected. The behavioral boundary is the namespace witness above.

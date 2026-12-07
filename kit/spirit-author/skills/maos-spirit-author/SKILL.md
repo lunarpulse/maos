@@ -16,7 +16,7 @@ source. A component has no inference import: it cannot call a model, the network
 ## Inputs
 
 - `NAME`: the Spirit's name, lowercase letters, digits and hyphens (not `hello-spirit` or `butler`).
-- `TAG`: `v$(maos --version | awk '{print $2}')`. `KIT`: the directory that holds this skill's `AGENTS.md`.
+- `TAG`: `v$(maos --version | awk 'NR==1 {print $2}')`. `KIT`: the directory that holds this skill's `AGENTS.md`.
 
 ## Steps
 

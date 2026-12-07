@@ -2280,6 +2280,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // in an `Arc` so the at-rest seal hook (loom-lite) and the SIEM forwarder
     // (spawned consumer) share one runtime. Stays OUT of `api.rs` — a
     // composition-root concern, not a kernel-core adapter (L1 / F8).
+    // Story 23-6 (D-23-6-09 A) — which online adapters this binary has and which are configured.
+    // Printed before the KMS selection so a boot that refuses the configuration still shows it.
+    eprintln!(
+        "{}",
+        maos_bin::enterprise_identity::online_adapters_line_from_env()
+    );
     // Story 23-8 — the KMS is selected once, before the secret store and the
     // enterprise runtime, and both receive the same adapter (D-23-8-08 A). An
     // invalid KMS configuration is a boot refusal; it used to latch

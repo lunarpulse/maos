@@ -13,7 +13,7 @@ MAOS supports multiple deployment topologies from single-host development to air
 | Guide | Description |
 |-------|-------------|
 | [Deployment Topology](./topology) | Single-host, multi-host (A2A), air-gapped, and contained Workers (T3) |
-| [Air-Gap Deployment](./air-gap-deployment) | Network-isolated deployment with compile-time network removal |
+| [Air-Gap Deployment](./air-gap-deployment) | Network-isolated deployment: the shipped build inside a network namespace, with the enterprise controls that work there |
 | [Backup & Restore Drill](./restore-drill) | Transparency Log backup, restore, and Merkle verification |
 | [Release Signing](./release-signing) | Ed25519 release artifact signing and verification |
 

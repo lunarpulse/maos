@@ -21,7 +21,7 @@ function in `src/index.ts`.
 Set `TAG` to the release tag and `NAME` to the Spirit's name before you start:
 
 ```sh
-TAG="v$(maos --version | awk '{print $2}')"      # e.g. v1.1.0
+TAG="v$(maos --version | awk 'NR==1 {print $2}')"      # e.g. v1.1.0
 KIT=/path/to/kit/spirit-author                  # the directory that holds this file
 NAME=my-domain-spirit                            # lowercase letters, digits and hyphens, 1-128 chars
 ```

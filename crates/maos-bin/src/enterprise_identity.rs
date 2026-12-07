@@ -1723,6 +1723,46 @@ pub fn configure_kms_from_env() -> Result<Option<ConfiguredKms>, KmsBootRefusal>
     )
 }
 
+/// Story 23-6 (D-23-6-09 A) — each online adapter the umbrella `online-adapters` gates, with the one
+/// variable that points it at a network endpoint. Each later adapter story adds its row here.
+const ONLINE_ADAPTERS: &[(&str, &str)] = &[
+    ("kms-endpoint", "MAOS_KMS_ENDPOINT"),
+    ("oidc-discovery", "MAOS_SSO_DISCOVERY_ISSUER"),
+];
+
+/// The posture line printed by every boot that reaches the composition root (including one that then refuses its configuration): which online adapters this binary has, and
+/// which of their variables are set (present, whatever the value: a value is never read here).
+/// `is_set` answers for one variable name; the boot passes the process environment.
+#[must_use]
+pub fn online_adapters_line(is_set: impl Fn(&str) -> bool) -> String {
+    fn list(names: Vec<&str>) -> String {
+        if names.is_empty() {
+            "none".to_owned()
+        } else {
+            names.join(", ")
+        }
+    }
+    let compiled = if cfg!(feature = "online-adapters") {
+        list(ONLINE_ADAPTERS.iter().map(|(name, _)| *name).collect())
+    } else {
+        list(Vec::new())
+    };
+    let configured = list(
+        ONLINE_ADAPTERS
+            .iter()
+            .filter(|(_, variable)| is_set(variable))
+            .map(|(name, _)| *name)
+            .collect(),
+    );
+    format!("maos: online adapters compiled: {compiled}; configured: {configured}")
+}
+
+/// [`online_adapters_line`] over the process environment.
+#[must_use]
+pub fn online_adapters_line_from_env() -> String {
+    online_adapters_line(|name| std::env::var_os(name).is_some())
+}
+
 fn local_kms(raw: &str) -> Result<ConfiguredKms, KmsBootRefusal> {
     let bytes = hex::decode(raw.trim()).map_err(|_| KmsBootRefusal::MasterKeyInvalid)?;
     let kms =

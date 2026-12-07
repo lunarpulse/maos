@@ -333,7 +333,32 @@ pub fn print_help(out: &mut dyn std::io::Write) {
     }
 }
 
-/// Render the version line (F5): `maos <version>` on stdout.
+/// The cargo features of this binary that shape its posture, in a fixed order; empty in the
+/// compile-shape build (`--no-default-features`).
+#[must_use]
+pub fn compiled_features() -> Vec<&'static str> {
+    let mut features = Vec::new();
+    if cfg!(feature = "network") {
+        features.push("network");
+    }
+    if cfg!(feature = "online-adapters") {
+        features.push("online-adapters");
+    }
+    if cfg!(feature = "wasm-host") {
+        features.push("wasm-host");
+    }
+    features
+}
+
+/// Render the version text (F5, Story 23-6 D-23-6-09 A): `maos <version>`, then
+/// `features: <comma list>` (`features: none` in the compile-shape build) on stdout.
 pub fn print_version(out: &mut dyn std::io::Write) {
+    let features = compiled_features();
+    let features = if features.is_empty() {
+        "none".to_owned()
+    } else {
+        features.join(",")
+    };
     let _ = writeln!(out, "maos {}", env!("CARGO_PKG_VERSION"));
+    let _ = writeln!(out, "features: {features}");
 }
