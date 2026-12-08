@@ -12,7 +12,7 @@ risk: high
 # Multi-Operator Control Plane (W9)
 
 ## Description
-Third Enterprise-Fit lane epic. A named operator and a policy decision on every door command; one inbox; approvals that wait for a human; budgets; automatic containment. Created by correct-course 2026-11-13 (SCP 2026-11-13, operator-approved). 6 stories keep their original keys; the archived tracker is the status authority and records all of them as backlog.
+Third Enterprise-Fit lane epic. A named operator and a policy decision on every door command; one inbox; approvals that wait for a human; budgets; automatic containment. Created by correct-course 2026-11-13 (SCP 2026-11-13, operator-approved). Six stories keep their original keys; the archived tracker is frozen history.
 
 ## Outcome
 Every mutating door command names an operator and passes an operator-policy decision; pending decisions surface in one inbox; approvals hold for a human; budgets and containment act as policy.
@@ -106,6 +106,8 @@ The 2026-11-30 remeasurements in the leaves are historical: the bearer, loopback
 - 24.4: [policy-driven containment plan](tickets/story-policy-driven-containment-plan.md) — 5 D-rows.
 - 24.5: [per-Spirit PDP subjects plan](tickets/story-per-spirit-pdp-subjects-plan.md) — 3 D-rows.
 - 24.6: [budgets as policy plan](tickets/story-budgets-as-policy-plan.md) — 6 D-rows.
+
+**Current story status:** 24.1, 24.2, 24.3, 24.4, 24.5 and 24.6 are `built`. The epic is not done or accepted; acceptance and any story `done` require a human decision with this qualifier: **Done under 2026-12-06 local-evidence ruling (extending the 2026-11-21 ruling), not new hosted or paid evidence; candidate unmerged; v1.1.0 tag, release approval, hosted/macOS legs and exact-landing-revision review deferred.**
 
 ### Decisions to surface in story creation
 

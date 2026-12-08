@@ -3,7 +3,7 @@ title: 'Policy-driven containment'
 type: feature
 ticket: 4
 created: '2026-12-07'
-status: in-progress
+status: built
 baseline_revision: '0f2c72a625ec743b12c127aa5f90b59099487408'
 route: full
 route_source: auto
@@ -89,6 +89,8 @@ A **non-Claude** reviewer traces source→trusted signal→bounded authorization
 - One build coordinator; green baseline first, one reached plant at a time, restore by hash, then rerun the affected witness and integrated exit. Record behavioral red vs timeout, green or structural-only; no hosted/paid/release or exact-landing approval implied by a local pass.
 
 ## Implementation Notes
+
+**Integrated verification:** Integrated candidate = merge of lane 1 (24.2/24.3/24.6) and lane 2 (24.4/24.5/25.1) at `7a8a7830` on `bmad/e24-integration`; `cargo check --workspace --all-targets` clean; `operator_plane_24` 95 passed; full `cargo test -p maos-bin --no-fail-fast` red only on pre-existing `spawned_scope_17_3c` (7 failed) and `wasm_skill_authoring_20_8` (1 failed: `signed::installed_signed_manifest_journals_verified_publisher_and_rejects_tamper`); `-p maos-a2a-core` red only on pre-existing `manifest_refusal_wire_23_7::denial_releases_the_shared_gate_before_the_slow_rejected_journal_append`; control, skill, cohort, a2a-tcp, iac, cli suites green; gates check-ticket-tree/env-contract/test-cost/dependency-closure/kernel-baseline/kloc-check/service-boundary pass; kernel 22,918 tokei (alarm 23,000, ceiling 24,000; 82 headroom); hosted CI not run (deferred to release); `done` needs a human with the qualifier text in the epic file.
 
 Built 2026-12-08 on the 24.5 lane. Local evidence only; no push, merge or hosted CI.
 

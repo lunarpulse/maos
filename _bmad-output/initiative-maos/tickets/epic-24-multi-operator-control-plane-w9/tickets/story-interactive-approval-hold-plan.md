@@ -3,7 +3,7 @@ title: 'Interactive approval hold'
 type: feature
 ticket: 3
 created: '2026-12-07'
-status: ready-for-dev
+status: built
 baseline_revision: '0f2c72a625ec743b12c127aa5f90b59099487408'
 route: full
 route_source: auto
@@ -104,6 +104,8 @@ Implementation owner: use a green baseline on the combined tree, run `cargo test
 At landing run `check-kernel-baseline --json` and `kloc-check --json`, compare integrated before/after tokei, re-pin exact formatted kernel with `scripts/repin.py --apply --story 24-3`, verify both gates and record the **HISTORY row** (before → after, delta, reason, story) in the same landing commit message, the current pin history convention (`scripts/repin.py:4-21`). If the measured kernel delta would cross 23,000, stop the story and return to the operator for a new ruling; the alarm is not raised. Recheck affected production/stripped binary size against the integrated 48,836,277-byte limit at landing; this is not the separate 23.5 listener spike or hosted proof. No new release claim.
 
 ## Implementation Notes
+
+**Integrated verification:** Integrated candidate = merge of lane 1 (24.2/24.3/24.6) and lane 2 (24.4/24.5/25.1) at `7a8a7830` on `bmad/e24-integration`; `cargo check --workspace --all-targets` clean; `operator_plane_24` 95 passed; full `cargo test -p maos-bin --no-fail-fast` red only on pre-existing `spawned_scope_17_3c` (7 failed) and `wasm_skill_authoring_20_8` (1 failed: `signed::installed_signed_manifest_journals_verified_publisher_and_rejects_tamper`); `-p maos-a2a-core` red only on pre-existing `manifest_refusal_wire_23_7::denial_releases_the_shared_gate_before_the_slow_rejected_journal_append`; control, skill, cohort, a2a-tcp, iac, cli suites green; gates check-ticket-tree/env-contract/test-cost/dependency-closure/kernel-baseline/kloc-check/service-boundary pass; kernel 22,918 tokei (alarm 23,000, ceiling 24,000; 82 headroom); hosted CI not run (deferred to release); `done` needs a human with the qualifier text in the epic file.
 
 Built and verified locally only; no hosted CI, no independent review yet, no release claim. Supersedes the planning-only note.
 

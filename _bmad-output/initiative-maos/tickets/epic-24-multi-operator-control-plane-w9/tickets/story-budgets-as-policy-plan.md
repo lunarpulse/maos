@@ -3,7 +3,7 @@ title: 'Budgets as policy'
 type: feature
 ticket: 6
 created: '2026-12-07'
-status: in-progress
+status: built
 baseline_revision: '0f2c72a625ec743b12c127aa5f90b59099487408'
 route: full
 route_source: auto
@@ -84,6 +84,8 @@ A **non-Claude** reviewer checks exact landing code: independently derive the in
 At landing, one coordinator runs the focused pricing/reconcile, deny-publication and override transaction tests and `cargo test -p maos-bin --test operator_plane_24` with temporary storage, controlled clock, local provider, real door and CLI, no paid credentials. Pin predecessor revisions; establish green, plant one production site at a time, show reached branch and intended failing assertion, restore by hash and rerun. Record green/timeout/structural controls separately. Recheck affected table rosters and source scans on integration; record exact-revision review and stripped binary measurement separately from hosted/release evidence. No new gate.
 
 ## Implementation Notes
+
+**Integrated verification:** Integrated candidate = merge of lane 1 (24.2/24.3/24.6) and lane 2 (24.4/24.5/25.1) at `7a8a7830` on `bmad/e24-integration`; `cargo check --workspace --all-targets` clean; `operator_plane_24` 95 passed; full `cargo test -p maos-bin --no-fail-fast` red only on pre-existing `spawned_scope_17_3c` (7 failed) and `wasm_skill_authoring_20_8` (1 failed: `signed::installed_signed_manifest_journals_verified_publisher_and_rejects_tamper`); `-p maos-a2a-core` red only on pre-existing `manifest_refusal_wire_23_7::denial_releases_the_shared_gate_before_the_slow_rejected_journal_append`; control, skill, cohort, a2a-tcp, iac, cli suites green; gates check-ticket-tree/env-contract/test-cost/dependency-closure/kernel-baseline/kloc-check/service-boundary pass; kernel 22,918 tokei (alarm 23,000, ceiling 24,000; 82 headroom); hosted CI not run (deferred to release); `done` needs a human with the qualifier text in the epic file.
 
 [INFERENCE] Kernel delta **0 tokei**: the existing router accepts a map of provider trait objects. Construct guarded drivers outside kernel; do not change the router loop, frame writer, token verifier, halt resolver or `PolicyTable`. Compose the source union and budget-halt namespace at the daemon boundary. Integrated kernel forecast 22,868 → 22,868; 132 below alarm, 1,132 below ceiling (not an allocation against 24.3). Nonkernel production forecast ~0.6–1.0 kLoC: policy/pricing + reconciliation 0.18–0.30, per-attempt admission/reservation/recovery 0.22–0.38, shared deny publisher/door/approval/CLI 0.20–0.32; tests additional. Estimates from reading the seams, no prototype. If any billable path evades this boundary, refuse that profile rather than claim the bound. Landing measures `check-kernel-baseline` and `kloc-check --json`; if a pin changes use `scripts/repin.py` and record the HISTORY row in the same commit.
 

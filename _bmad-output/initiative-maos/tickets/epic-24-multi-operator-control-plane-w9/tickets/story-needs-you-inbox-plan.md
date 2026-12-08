@@ -3,7 +3,7 @@ title: 'The needs-you inbox'
 type: feature
 ticket: 2
 created: '2026-12-07'
-status: in-progress
+status: built
 baseline_revision: '0f2c72a625ec743b12c127aa5f90b59099487408'
 route: full
 route_source: auto
@@ -85,6 +85,8 @@ A non-Claude reviewer checks the actual landing diff and real daemon/CLI path: i
 Implementation-time only: use one build owner, isolated temp state, local identity and producer fixtures, controlled ticks and bounded rendezvous; no paid or hosted dependency. Run the narrow unit/adapter/bin witnesses and the one shared `operator_plane_24` exit. Start each plant from a green baseline, reach the production branch, require the named assertion to fail, restore by hash and rerun green. Record a timeout, unrelated failure or structural inspection separately; none proves a plant. Revalidate affected consumers on the combined revision. No run, measurement, independent review, release or landing approval is claimed by this plan.
 
 ## Implementation Notes
+
+**Integrated verification:** Integrated candidate = merge of lane 1 (24.2/24.3/24.6) and lane 2 (24.4/24.5/25.1) at `7a8a7830` on `bmad/e24-integration`; `cargo check --workspace --all-targets` clean; `operator_plane_24` 95 passed; full `cargo test -p maos-bin --no-fail-fast` red only on pre-existing `spawned_scope_17_3c` (7 failed) and `wasm_skill_authoring_20_8` (1 failed: `signed::installed_signed_manifest_journals_verified_publisher_and_rejects_tamper`); `-p maos-a2a-core` red only on pre-existing `manifest_refusal_wire_23_7::denial_releases_the_shared_gate_before_the_slow_rejected_journal_append`; control, skill, cohort, a2a-tcp, iac, cli suites green; gates check-ticket-tree/env-contract/test-cost/dependency-closure/kernel-baseline/kloc-check/service-boundary pass; kernel 22,918 tokei (alarm 23,000, ceiling 24,000; 82 headroom); hosted CI not run (deferred to release); `done` needs a human with the qualifier text in the epic file.
 
 **Forecast [INFERENCE], not measured implementation:** kernel **+0 tokei**: pending IDs/state/metadata and existing door-held registry suffice. No Spirit ABI, capability, audit schema or scheduler changes. From 22,868 this story projects 22,868 (132 to alarm, 1,132 to 24,000); does not allocate another story’s headroom. Production Rust forecast: `maos-control` +0.08–0.15 kloc (typed projection/route); `maos-bin` +0.12–0.24 (five read projections and reconciliation); `maos-cli` +0.08–0.16 (parse, render, poll), total +0.28–0.55 kloc, excluding tests and 24.1/24.3/24.6 producer work. Derived by reading the route/owner/CLI paths above; no prototype. Reforecast if producer placement changes. No kernel line decision requested.
 
