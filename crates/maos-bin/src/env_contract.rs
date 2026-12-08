@@ -912,6 +912,11 @@ pub const MAOS_ENV_REGISTRY: &[EnvVar] = &[
         stability: EnvStability::UserFacing,
     },
     EnvVar {
+        name: "MAOS_CONTAINMENT_POLICY_FILE",
+        purpose: "Operator-controlled TOML file of policy-driven containment rules (Observer source, kind, subject, minimum confidence and one pause, unload, posture or revoke action) plus the drift watches the compiled-in Observer installs; unset disables containment and installs no watches, set but unreadable or invalid refuses the boot (Story 24.4)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
         name: "MAOS_REGISTRY_YANK_CURSOR_PATH",
         purpose: "Override the durable registry yank-cursor file; maos purge enumerates the same path so the cursor is not orphaned (Story 16-4)",
         stability: EnvStability::UserFacing,
@@ -984,6 +989,16 @@ pub const MAOS_ENV_REGISTRY: &[EnvVar] = &[
     EnvVar {
         name: "MAOS_AUDIT_KEY",
         purpose: "Path of the audit signing key, below an explicit argument and above the default location",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_VERIFY_ASSETS",
+        purpose: "Story 25.1 — directory of the installed `maos verify` assets (pinned escape corpus, I9 scan record, confined probe); default <exe dir>/../share/maos/verify; a missing directory SKIPs the legs that need it",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_VERIFY_AUDIT_BUNDLE",
+        purpose: "Story 25.1 — the local audit export `maos verify` checks against the local exporter identity; default <MAOS_HOME>/audit-export/audit-bundle.json; a missing export SKIPs the leg",
         stability: EnvStability::UserFacing,
     },
     EnvVar {

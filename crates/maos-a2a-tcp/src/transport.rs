@@ -1134,7 +1134,9 @@ impl TcpA2ATransport {
             }
         };
         let tcp = match connected {
-            Err(e) => return Err(TcpTransportError::Io(format!("connect {addr}: {e}")).into()),
+            Err(e) => {
+                return Err(TcpTransportError::ConnectFailed(format!("connect {addr}: {e}")).into())
+            }
             Ok(s) => s,
         };
         let server_name = ServerName::IpAddress(addr.ip().into());

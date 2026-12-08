@@ -53,8 +53,9 @@ pub use audit::{
 };
 pub use control::{CohortManifestControl, CONTROL_EVENT_TYPE};
 pub use digest::{
-    journal_rupture_frame, CohortDigestDistributor, CohortRuptureLogSink, DigestReadControl,
-    DigestSummary, ReplyServiceReport, DIGEST_DAILY_SCOPE, DIGEST_READ_EVENT_TYPE,
+    journal_rupture_frame, CohortDigestDistributor, CohortRuptureLogSink, DelegatedOperator,
+    DigestDelegation, DigestReadControl, DigestSummary, ReplyServiceReport,
+    DELEGATION_MAX_LIFETIME_SECS, DIGEST_DAILY_SCOPE, DIGEST_READ_EVENT_TYPE,
     PEER_IDENTITY_REFUSAL_INTENT,
 };
 pub use distribution::CohortDistributor;

@@ -2361,7 +2361,22 @@ impl A2ARouterCore {
         // `install_intake_sink`, and it is why this line dropped every cross-host
         // delegation frame in production while ACKing `delivered: true` (G1).
         // A configured-but-dead consumer must NEVER be reported as delivered.
-        if self.push_to_intake_sink(frame).await.is_err() {
+        // Story 24.5 — a `cohort:digest-read` frame is consumed ONLY by the digest handler: its
+        // request carries the sending Host's delegation (operator identity and attributes),
+        // which must never reach the ordinary worker intake and its journal.
+        let digest_class = self.digest_read_port.classify(&frame);
+        // An uncorrelated digest reply (one this host is not awaiting from this peer) passed
+        // ordinary consent but nothing consumes it: it is discarded here, so it must NEVER be
+        // acknowledged as delivered.
+        if matches!(digest_class, DigestFrameClass::Reply { .. }) {
+            return A2AJsonRpcResponse::nack(
+                request.id,
+                CODE_INTENT_DENIED,
+                "cohort:digest-read reply is not correlated with an outstanding request — frame NOT delivered",
+            );
+        }
+        let is_digest_frame = !matches!(digest_class, DigestFrameClass::NotDigest);
+        if !is_digest_frame && self.push_to_intake_sink(frame).await.is_err() {
             return A2AJsonRpcResponse::nack(
                 request.id,
                 CODE_INTERNAL,
@@ -2772,6 +2787,7 @@ pub fn map_a2a_error_to_iac_bus(err: A2AError, peer: &str) -> IacBusError {
         A2AError::TransportFailed(detail)
         | A2AError::DeserializationFailed(detail)
         | A2AError::Io(detail)
+        | A2AError::ConnectFailed(detail)
         | A2AError::HandshakeFailed {
             message: detail, ..
         } => IacBusError::CrossHostTransportFailure {

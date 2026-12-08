@@ -553,6 +553,14 @@ pub enum OperatorCommand {
         expected_version: u64,
         intent: String,
     },
+    /// Story 24.5 — the operator asks the Host to request the consented daily collective
+    /// digest from `target` for the admitted Spirit `spirit`. The Host attests that Spirit and
+    /// the verified operator to the target; no assertion or bearer travels. Completes with
+    /// `{target, spirit, request_id}`.
+    CollectiveDigestRead {
+        target: String,
+        spirit: String,
+    },
 }
 
 impl OperatorCommand {
@@ -576,7 +584,10 @@ impl OperatorCommand {
             | Self::OrchestratorRecall { spirit_id }
             | Self::QuarantineRelease { spirit_id }
             | Self::OptionPick { spirit_id, .. }
-            | Self::Ask { spirit_id, .. } => Some(spirit_id),
+            | Self::Ask { spirit_id, .. }
+            // Story 24.5 — the attestation is taken under the named Spirit's command lock, so an
+            // unload or reload cannot interleave between the liveness check and the attestation.
+            | Self::CollectiveDigestRead { spirit: spirit_id, .. } => Some(spirit_id),
             // `Load` is `None` BY CONSTRUCTION, not by omission: the id it
             // will create lives inside a file the daemon has not opened yet,
             // so no port-level key exists at enqueue time. The handler takes
@@ -636,6 +647,8 @@ impl OperatorCommand {
             // prefix does not fit inside a 10 s route.
             // Story 23-5 — a card fetch and one `SendMessage`, each bounded by the transport.
             | Self::A2aSend { .. }
+            // Story 24.5 — one outbound dial to the target Host.
+            | Self::CollectiveDigestRead { .. }
             | Self::AuditRotate => LONG_ROUTE_BUDGET,
             // Story 19-7 — explicit, never inherited from `_`: a re-pin
             // decision is a store lookup, one Approval Decision Log row and a
@@ -1810,6 +1823,17 @@ fn route<S: SandboxReportSource>(routes: &Routes<'_, S>, request: &mut Incoming<
             }
             match body_json(request) {
                 Ok(body) => a2a_send(routes, &body),
+                Err(response) => response,
+            }
+        }
+        // Story 24.5 — the operator's governed collective digest read. Body: exactly
+        // `{"target": <host id>, "spirit": <spirit id>}`.
+        ["v1", "collective", "digest-read"] => {
+            if let Err(response) = post_guard(method, request) {
+                return response;
+            }
+            match body_json(request) {
+                Ok(body) => collective_digest_read(routes, &body),
                 Err(response) => response,
             }
         }
@@ -3162,6 +3186,40 @@ fn a2a_send<S: SandboxReportSource>(routes: &Routes<'_, S>, body: &serde_json::V
             peer,
             text: text.to_owned(),
         },
+    )
+}
+
+/// Story 24.5 — `POST /v1/collective/digest-read` with exactly
+/// `{"target": <id>, "spirit": <id>}`; unknown fields are refused.
+fn collective_digest_read<S: SandboxReportSource>(
+    routes: &Routes<'_, S>,
+    body: &serde_json::Value,
+) -> Response {
+    let Some(fields) = body.as_object() else {
+        return Response::error(400, "bad_request", "body must be a JSON object");
+    };
+    if fields
+        .keys()
+        .any(|key| !matches!(key.as_str(), "target" | "spirit"))
+    {
+        return Response::error(400, "bad_request", "unknown field");
+    }
+    let id = |field: &str| -> Result<String, Response> {
+        let value = required_str(body, field)?;
+        validate_id(&value)?;
+        Ok(value)
+    };
+    let target = match id("target") {
+        Ok(target) => target,
+        Err(response) => return response,
+    };
+    let spirit = match id("spirit") {
+        Ok(spirit) => spirit,
+        Err(response) => return response,
+    };
+    submit(
+        routes,
+        OperatorCommand::CollectiveDigestRead { target, spirit },
     )
 }
 

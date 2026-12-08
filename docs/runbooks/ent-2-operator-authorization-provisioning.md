@@ -46,10 +46,10 @@ bytes long.
 `halt.resolve`, `orchestrator.enqueue`, `orchestrator.recall`, `butler.option_pick`, `task.ask`,
 `token.revoke`, `revocations.import`, `memory.forget`, `legal_hold.release`, `collective.erase`,
 `audit.rotate`, `skill.approve`, `skill.reject`, `governance_schema.admit`, `repin.approve`,
-`repin.reject`, `a2a.send`, `approval.approve`, `approval.deny`, `budget.raise`,
-`budget.override`.
+`repin.reject`, `a2a.send`, `collective.digest_read` (target `peer:<host id>`), `approval.approve`,
+`approval.deny`, `budget.raise`, `budget.override`.
 
-`approval.approve`, `budget.raise` and `budget.override` are **human-only**: even an explicit
+`approval.approve`, `collective.digest_read`, `budget.raise` and `budget.override` are **human-only**: even an explicit
 permit does not authorize the shared bearer or a policy rule for them; only a verified SSO
 identity can take them.
 

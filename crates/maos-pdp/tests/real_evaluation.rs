@@ -14,6 +14,7 @@ fn req(pid: u32, key: &str) -> PolicyDecisionRequest {
         spirit_pid: pid,
         capability_key: key.to_string(),
         principal_attributes: None,
+        collective: None,
     }
 }
 

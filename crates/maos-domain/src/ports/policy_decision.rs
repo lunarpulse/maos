@@ -27,6 +27,7 @@
 //! operator policy and materializes the verdicts.
 
 use crate::invariants::i1::Scope;
+use std::collections::BTreeMap;
 
 /// Stable enterprise-PDP action key for a capability scope.
 ///
@@ -110,6 +111,160 @@ pub struct PolicyDecisionRequest {
     /// Unused in 11.4a (`None`); populated by the SSO→capability-token
     /// issuance slice. Kept additive so 11.4c is non-breaking.
     pub principal_attributes: Option<HashMap<String, String>>,
+    /// Story 24.5 — the remote origin and verified operator of one governed collective
+    /// issuance. `None` for every other caller: the subject stays the local PID and the
+    /// context stays empty.
+    pub collective: Option<CollectiveDecision>,
+}
+
+/// Why a [`CollectiveDecision`] could not be built. Carries no caller-supplied text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum CollectiveDecisionError {
+    #[error("collective subject component is empty or oversized")]
+    MalformedSubject,
+    #[error("operator attribute name is empty, oversized or outside the policy grammar")]
+    MalformedAttributeName,
+    #[error("operator attribute collides with a reserved identity key")]
+    ReservedAttribute,
+    #[error("operator attribute value is oversized")]
+    OversizedAttributeValue,
+    #[error("too many operator attributes")]
+    TooManyAttributes,
+}
+
+/// Identity keys of the policy-visible operator record, supplied by the verifier. An attribute
+/// may never use one of these names.
+pub const OPERATOR_RESERVED_KEYS: [&str; 2] = ["issuer", "subject"];
+
+/// Bounds shared by the sender, the wire decoder and the policy projection.
+pub const COLLECTIVE_MAX_COMPONENT_LEN: usize = 256;
+pub const COLLECTIVE_MAX_ATTRIBUTES: usize = 16;
+pub const COLLECTIVE_MAX_ATTRIBUTE_NAME_LEN: usize = 64;
+
+/// The attested origin of a collective read: the sending Host, that Host's boot/admission
+/// incarnation and the originating Spirit. Distinct origins are distinct policy subjects even
+/// when their Spirit ids or PIDs coincide.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CollectiveSubject {
+    issuer_host: String,
+    incarnation: String,
+    spirit: String,
+}
+
+impl CollectiveSubject {
+    /// # Errors
+    /// [`CollectiveDecisionError::MalformedSubject`] for an empty or oversized component.
+    pub fn new(
+        issuer_host: &str,
+        incarnation: &str,
+        spirit: &str,
+    ) -> Result<Self, CollectiveDecisionError> {
+        if [issuer_host, incarnation, spirit]
+            .iter()
+            .any(|part| part.is_empty() || part.len() > COLLECTIVE_MAX_COMPONENT_LEN)
+        {
+            return Err(CollectiveDecisionError::MalformedSubject);
+        }
+        Ok(Self {
+            issuer_host: issuer_host.to_owned(),
+            incarnation: incarnation.to_owned(),
+            spirit: spirit.to_owned(),
+        })
+    }
+
+    #[must_use]
+    pub fn issuer_host(&self) -> &str {
+        &self.issuer_host
+    }
+
+    #[must_use]
+    pub fn incarnation(&self) -> &str {
+        &self.incarnation
+    }
+
+    #[must_use]
+    pub fn spirit(&self) -> &str {
+        &self.spirit
+    }
+
+    /// The unambiguous Cedar `Spirit` entity id: the host and incarnation are length-prefixed,
+    /// so no two distinct subjects share an id, and the id never equals a bare local PID.
+    #[must_use]
+    pub fn entity_id(&self) -> String {
+        format!(
+            "collective:{}:{}:{}:{}:{}",
+            self.issuer_host.len(),
+            self.issuer_host,
+            self.incarnation.len(),
+            self.incarnation,
+            self.spirit
+        )
+    }
+}
+
+/// The governed collective issuance's second and third policy inputs: who originated it and
+/// which verified operator it was issued for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CollectiveDecision {
+    subject: CollectiveSubject,
+    operator: BTreeMap<String, String>,
+}
+
+impl CollectiveDecision {
+    /// `operator_issuer`/`operator_subject` become the canonical `issuer`/`subject` keys of
+    /// the operator record; `attributes` are the expressly policy-visible verified attributes.
+    ///
+    /// # Errors
+    /// A typed [`CollectiveDecisionError`] for an empty identity, a reserved or malformed
+    /// attribute name, an oversized value or too many attributes.
+    pub fn new(
+        subject: CollectiveSubject,
+        operator_issuer: &str,
+        operator_subject: &str,
+        attributes: &BTreeMap<String, String>,
+    ) -> Result<Self, CollectiveDecisionError> {
+        if [operator_issuer, operator_subject]
+            .iter()
+            .any(|part| part.is_empty() || part.len() > COLLECTIVE_MAX_COMPONENT_LEN)
+        {
+            return Err(CollectiveDecisionError::MalformedSubject);
+        }
+        if attributes.len() > COLLECTIVE_MAX_ATTRIBUTES {
+            return Err(CollectiveDecisionError::TooManyAttributes);
+        }
+        let mut operator = BTreeMap::new();
+        for (name, value) in attributes {
+            let well_formed = !name.is_empty()
+                && name.len() <= COLLECTIVE_MAX_ATTRIBUTE_NAME_LEN
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'));
+            if !well_formed {
+                return Err(CollectiveDecisionError::MalformedAttributeName);
+            }
+            if OPERATOR_RESERVED_KEYS.contains(&name.as_str()) {
+                return Err(CollectiveDecisionError::ReservedAttribute);
+            }
+            if value.len() > COLLECTIVE_MAX_COMPONENT_LEN {
+                return Err(CollectiveDecisionError::OversizedAttributeValue);
+            }
+            operator.insert(name.clone(), value.clone());
+        }
+        operator.insert("issuer".to_owned(), operator_issuer.to_owned());
+        operator.insert("subject".to_owned(), operator_subject.to_owned());
+        Ok(Self { subject, operator })
+    }
+
+    #[must_use]
+    pub fn subject(&self) -> &CollectiveSubject {
+        &self.subject
+    }
+
+    /// The operator record exactly as policy sees it (`context.operator`).
+    #[must_use]
+    pub fn operator(&self) -> &BTreeMap<String, String> {
+        &self.operator
+    }
 }
 
 /// The PDP's authorization verdict for a single request.

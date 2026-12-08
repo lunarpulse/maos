@@ -1114,9 +1114,8 @@ fn construct_observer(
     spirit_id: &str,
     sink: Arc<dyn ::observer::ActivitySink>,
 ) -> ::observer::Observer {
-    ::observer::Observer::default()
-        .with_id(spirit_id)
-        .with_activity_sink(sink)
+    // Story 24.4 — the same construction installs the configured containment watches.
+    maos_bin::policy_containment::build_observer(spirit_id, sink)
 }
 
 /// Composition-root handles the class constructors need.
@@ -1696,6 +1695,7 @@ fn main() {
             verbs::VerbName::Audit => air_gap_audit(&argv[1..]),
             verbs::VerbName::Install => air_gap_install(&argv[1..]),
             verbs::VerbName::Purge => run_purge(&argv[1..]),
+            verbs::VerbName::Verify => std::process::exit(maos_bin::verify::run_main(&argv[1..])),
             verbs::VerbName::Shell
             | verbs::VerbName::Traceback
             | verbs::VerbName::Eval
@@ -2132,6 +2132,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 run_purge(&argv[1..]);
                 return Ok(());
             }
+            // Story 25.1 — answered before any store, crypto provider or daemon exists.
+            verbs::VerbName::Verify => std::process::exit(maos_bin::verify::run_main(&argv[1..])),
             verbs::VerbName::Shell => {
                 plain_flag = argv.iter().skip(1).any(|a| a == "--plain");
                 shell_mode = true;
@@ -3446,6 +3448,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Arc::clone(&transparency_log),
     ));
     eprintln!("maos: telemetry hook pump wired (Story 17-4)");
+    // Story 24.4 — operator-installed containment rules. Absent: disabled (no watches, no
+    // intake); present but invalid: refuse the boot rather than run half-enabled.
+    let containment_config = match maos_bin::policy_containment::ContainmentConfig::from_env() {
+        Ok(config) => config.map(Arc::new),
+        Err(error) => {
+            eprintln!("maos: {error}");
+            std::process::exit(78);
+        }
+    };
+    maos_bin::policy_containment::install_config(containment_config.clone());
+    let containment_intake = containment_config.as_ref().map(|_| {
+        let intake = maos_bin::policy_containment::ContainmentIntake::system();
+        hook_pump.set_containment(Arc::clone(&intake));
+        intake
+    });
 
     // ⚠ Story 14-2a — THE OPERATOR HTTP SURFACE MOVED HERE, AND IT HAD TO.
     //
@@ -4073,6 +4090,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 eprintln!("maos serve: {error}");
                 std::process::exit(78);
             }
+        }
+        // Story 24.4 — the reconciler submits matched rules through THIS door as `policy:<rule>`.
+        if let (Some(config), Some(intake)) =
+            (containment_config.as_ref(), containment_intake.as_ref())
+        {
+            intake.set_incarnations(&door);
+            let containment = maos_bin::policy_containment::Containment::new(
+                Arc::clone(config),
+                Arc::clone(&door),
+                Arc::clone(intake),
+                Arc::new(maos_bin::policy_containment::NoOwnershipProof),
+            );
+            drop(containment.spawn(tokio_util::sync::CancellationToken::new()));
         }
         operator_door_port = Some(door);
         if let Some(config) = operator_http_config {
@@ -10476,6 +10506,7 @@ description = "smoke test spirit successor"
                 // Story 19-7 — the door's set-once re-pin control; this root
                 // is the only one that installs a pin store into it.
                 operator_door_port.as_ref().map(|door| door.repin_control()),
+                operator_door_port.clone(),
                 #[cfg(unix)]
                 cohort_supervision.egress_handle().cloned(),
             )
@@ -13625,6 +13656,8 @@ struct EnterpriseDaemonGovernance {
     spirit_pid: u32,
     /// Wakes the SIEM export consumer (Story 23-4, D-23-4-09 A).
     siem_wake: Arc<tokio::sync::Notify>,
+    /// Story 24.5 — verifies the sending Host's delegation at this Host's own clock.
+    delegation_verifier: maos_bin::collective_governance::DelegationVerifier,
 }
 
 #[cfg(feature = "network")]
@@ -13640,24 +13673,44 @@ impl EnterpriseDaemonGovernance {
     ///
     /// Fails CLOSED at every stage — the caller turns an `Err` into a NACK, so
     /// an ungovernable collective read is refused, never silently served.
-    fn govern_collective_read(&self, requester: &str, request_id: &str) -> Result<(), String> {
-        // Inside the cohort admission guard: the SSO step never waits on key discovery (an
-        // unknown key id or a stale key set is refused and nudges the refresher, Story 23-2).
-        let token = issue_enterprise_governed_capability_no_wait(
+    fn govern_collective_read(
+        &self,
+        request: &maos_bin::governed_digest_read::CollectiveReadRequest<'_>,
+    ) -> Result<(), String> {
+        let (requester, request_id) = (request.requester, request.request_id);
+        // Inside the cohort admission guard: the delegation is verified at this Host's clock,
+        // then the SSO step never waits on key discovery (an unknown key id or a stale key set
+        // is refused and nudges the refresher, Story 23-2). Policy sees the attested Spirit
+        // and operator; the mint stays with the local control Spirit (Story 24.5).
+        let (token, decision) = maos_bin::collective_governance::admit_and_mint(
+            &self.delegation_verifier,
             self.capability.as_ref(),
             self.enterprise_runtime.as_deref(),
             self.enterprise_pdp_runtime.as_ref(),
             self.spirit_pid,
-            Scope::LoomRead,
+            requester,
+            request_id,
+            request.delegation,
             DAEMON_GOVERNED_READ_TTL_SECS,
-            [0u8; 32],
-            IntentClass::Standard,
         )?;
+        let origin = decision.subject();
+        let operator = decision.operator();
         let record = serde_json::json!({
             "control_spirit": self.control_spirit,
             "spirit_pid": self.spirit_pid,
             "requester": requester,
             "request_id": request_id,
+            // The PDP subject is the attested remote origin, distinct from the local mint
+            // owner above. Identity only: no operator attribute, validity or credential.
+            "origin": {
+                "issuer_host": origin.issuer_host(),
+                "incarnation": origin.incarnation(),
+                "spirit": origin.spirit(),
+            },
+            "operator": {
+                "issuer": operator.get("issuer"),
+                "subject": operator.get("subject"),
+            },
             "capability_key": maos_domain::ports::policy_decision::scope_action_key(&Scope::LoomRead),
             "token_id": hex::encode(token.token_id.0),
         })
@@ -13706,8 +13759,11 @@ impl EnterpriseDaemonGovernance {
 /// non-waiting SSO verification, Story 23-2) and may publish the reply obligation.
 #[cfg(feature = "network")]
 impl maos_bin::governed_digest_read::CollectiveReadGovernor for EnterpriseDaemonGovernance {
-    fn govern(&self, requester: &str, request_id: &str) -> Result<(), String> {
-        self.govern_collective_read(requester, request_id)
+    fn govern(
+        &self,
+        request: &maos_bin::governed_digest_read::CollectiveReadRequest<'_>,
+    ) -> Result<(), String> {
+        self.govern_collective_read(request)
     }
 }
 
@@ -13815,6 +13871,11 @@ fn build_enterprise_daemon_governance(
     let Some(bootstrap) = bootstrap else {
         return Ok(None);
     };
+    // Story 24.5 — exact replays of attested requests are judged at the same trusted clock,
+    // governed or not: without it the spent table never prunes and refuses after its capacity.
+    bootstrap
+        .state
+        .set_replay_clock(maos_bin::collective_digest_producer::system_clock());
     if !configured {
         eprintln!(
             "maos: cohort-a2a-daemon collective reads are UNGOVERNED — set \
@@ -13852,6 +13913,7 @@ fn build_enterprise_daemon_governance(
         at_rest.is_configured(),
         enterprise_runtime.is_some_and(|runtime| runtime.siem_configured()),
     );
+    // (Story 24.5: the replay clock is installed above, before the governed/ungoverned split.)
     Ok(Some(Arc::new(EnterpriseDaemonGovernance {
         capability: Arc::clone(capability),
         enterprise_runtime: enterprise_runtime.cloned(),
@@ -13861,6 +13923,10 @@ fn build_enterprise_daemon_governance(
         control_spirit,
         spirit_pid: DAEMON_CONTROL_SPIRIT_PID,
         siem_wake: Arc::new(tokio::sync::Notify::new()),
+        delegation_verifier: maos_bin::collective_governance::DelegationVerifier::new(
+            bootstrap.local_host.as_str(),
+            maos_bin::collective_digest_producer::system_clock(),
+        ),
     })))
 }
 
@@ -14028,6 +14094,9 @@ async fn run_cohort_a2a_daemon(
     crypto: Arc<dyn maos_domain::ports::CryptoProvider>,
     // Story 19-7 — `None` only when this root built no door port.
     repin_control: Option<Arc<maos_bin::repin_door::RepinControl>>,
+    // Story 24.5 — the door that serves the operator's collective digest read; `None` only
+    // when this root built no door port.
+    operator_door: Option<Arc<maos_bin::operator_door::OperatorDoor>>,
     #[cfg(unix)] egress: Option<maos_bin::egress::EgressHandle>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use maos_a2a_core::router::A2ATransport as _;
@@ -14152,6 +14221,7 @@ async fn run_cohort_a2a_daemon(
     // handle the operator read surface already holds (`:2661`), so both
     // consumers observe the same set-once control.
     let rotation_state = Arc::clone(&bootstrap.state);
+    let producer_host = bootstrap.local_host.clone();
     let mut runtime = build_cohort_a2a_daemon_runtime(
         Arc::clone(&transparency_log),
         boot_nonce,
@@ -14162,6 +14232,18 @@ async fn run_cohort_a2a_daemon(
         intake_sink,
     )
     .await?;
+    // Story 24.5 (D-24-5-01 A) — the Host-owned producer of a delegated collective digest
+    // read: the door authenticates the operator and the live Spirit, this Host attests both.
+    if let Some(door) = operator_door.as_ref() {
+        door.set_collective_digest(Arc::new(
+            maos_bin::collective_digest_producer::CollectiveDigestProducer::new(
+                Arc::clone(&runtime.digest_distributor),
+                &producer_host,
+                boot_nonce,
+                maos_bin::collective_digest_producer::system_clock(),
+            ),
+        ));
+    }
     // ── Story 14-2a / AC1.1+AC1.2 — THE PRODUCTION ROTATION TRIGGER ─────────
     //
     // This is the story's deliverable, and it is exactly here for measured
@@ -14366,6 +14448,9 @@ struct CohortDaemonRuntime {
     /// stamped `from`. Retained (not rebuilt) so the crossing emitter uses the
     /// SAME identity the manifest distributor does.
     from: maos_domain::frame::FrameAddress,
+    /// Story 24.5 — the digest distributor the daemon dials with; the operator door's
+    /// collective producer rides this same distributor.
+    digest_distributor: std::sync::Arc<maos_cohort::CohortDigestDistributor>,
     cancel: tokio_util::sync::CancellationToken,
     service: Option<tokio::task::JoinHandle<Result<(), maos_cohort::CohortError>>>,
     /// R3 — the durable daemon's failure-isolated service, built before boot
@@ -14733,6 +14818,7 @@ async fn build_cohort_a2a_daemon_runtime(
         router,
         from.clone(),
     ));
+    let digest_distributor_handle = std::sync::Arc::clone(&digest_distributor);
     let cancel = tokio_util::sync::CancellationToken::new();
     if let Some(digest_writer) = digest_writer {
         // R3 durable daemon: the service is CONSTRUCTED here but started by the
@@ -14762,6 +14848,7 @@ async fn build_cohort_a2a_daemon_runtime(
             transport,
             digest_port,
             from,
+            digest_distributor: digest_distributor_handle,
             cancel,
             service: None,
             durable: Some(daemon),
@@ -14826,6 +14913,7 @@ async fn build_cohort_a2a_daemon_runtime(
         transport,
         digest_port,
         from,
+        digest_distributor: digest_distributor_handle,
         cancel,
         service: Some(service),
         durable: None,
@@ -18626,10 +18714,29 @@ mod story_13_5a_enterprise_daemon_seam {
 
     /// One inbound `cohort:digest-read` REQUEST frame, byte-shaped exactly as
     /// `CohortDigestDistributor::request_read` puts it on the wire.
+    /// The same frame carrying the sending Host's delegation (Story 24.5).
+    fn delegated_digest_request_frame(
+        request_id: &str,
+        delegation: maos_cohort::DigestDelegation,
+    ) -> maos_domain::frame::IacFrame {
+        let mut frame = digest_request_frame(request_id);
+        frame.payload = maos_domain::frame::FramePayload::TelemetryEvent(
+            DigestReadControl::Request {
+                request_id: request_id.to_string(),
+                scope: maos_cohort::DIGEST_DAILY_SCOPE.to_string(),
+                delegation: Some(delegation),
+            }
+            .telemetry_payload()
+            .expect("delegated digest request payload"),
+        );
+        frame
+    }
+
     fn digest_request_frame(request_id: &str) -> maos_domain::frame::IacFrame {
         let payload = DigestReadControl::Request {
             request_id: request_id.to_string(),
             scope: maos_cohort::DIGEST_DAILY_SCOPE.to_string(),
+            delegation: None,
         }
         .telemetry_payload()
         .expect("digest request payload");
@@ -18917,7 +19024,7 @@ mod story_13_5a_enterprise_daemon_seam {
             .map_err(|error| format!("client transport bind failed: {error}"))?,
         );
         let router: Arc<dyn maos_a2a_core::router::A2APeerRouter> = client_transport.clone();
-        let distributor = CohortDigestDistributor::new(
+        let distributor = Arc::new(CohortDigestDistributor::new(
             Arc::clone(&state),
             router,
             maos_domain::frame::FrameAddress {
@@ -18925,15 +19032,44 @@ mod story_13_5a_enterprise_daemon_seam {
                 host_id: Some(HostId(REQUESTER.to_string())),
                 role: None,
             },
-        );
+        ));
         if matches!(wiring, TestWiring::FullHeldSiem) {
             // R3-5: the exporter is PARKED in the collector's handshake (the collector has its
             // ClientHello and holds the gate) BEFORE the governed request is issued.
             await_held_handshake(fixture).await?;
         }
         let target = HostId("host-a".to_string());
-        let request = distributor
-            .request_read(&target, maos_cohort::DIGEST_DAILY_SCOPE)
+        // Story 24.5 — the governed receiver admits only a delegated read: the production
+        // producer attests the requester's admitted Spirit and a verified operator.
+        let producer = maos_bin::collective_digest_producer::CollectiveDigestProducer::new(
+            Arc::clone(&distributor),
+            &HostId(REQUESTER.to_string()),
+            CLIENT_BOOT_NONCE,
+            maos_bin::collective_digest_producer::system_clock(),
+        );
+        let operator = maos_domain::ports::OperatorPrincipal::human_sso(
+            &maos_domain::ports::AuthenticatedPrincipal {
+                subject: "alice".into(),
+                issuer: "https://idp.example".into(),
+                audience: "maos-door".into(),
+                attributes: Default::default(),
+                validity: Some(
+                    maos_domain::ports::VerifiedOperatorValidity::from_verified_claims(
+                        "https://idp.example",
+                        "maos-door",
+                        "alice",
+                        None,
+                        None,
+                        maos_domain::ports::UtcNumericDate::from_secs(4_000_000_000).expect("date"),
+                    )
+                    .expect("validity"),
+                ),
+            },
+            &[],
+        )
+        .expect("operator");
+        let request = producer
+            .issue("researcher", 4242, "host-a", &operator)
             .await;
         let request_id = match request {
             Ok(request_id) => request_id,
@@ -18943,8 +19079,8 @@ mod story_13_5a_enterprise_daemon_seam {
                 daemon
                     .shutdown()
                     .await
-                    .map_err(|shutdown| format!("{error}; shutdown failed: {shutdown}"))?;
-                return Err(error.to_string());
+                    .map_err(|shutdown| format!("{error:?}; shutdown failed: {shutdown}"))?;
+                return Err(format!("{error:?}"));
             }
         };
 
@@ -19308,12 +19444,12 @@ mod story_13_5a_enterprise_daemon_seam {
     /// H4 — a PDP rule that denies only the daemon control pid must refuse the
     /// daemon read while allowing the same action for another pid.
     #[tokio::test]
-    async fn story_13_5a_pdp_subject_binding_uses_the_daemon_issuance_pid() {
+    async fn story_13_5a_pdp_subject_binding_uses_the_attested_collective_subject() {
         let _guard = env_lock();
 
         #[derive(Default)]
         struct PidRecordingPdp {
-            seen: Mutex<Vec<(u32, String)>>,
+            seen: Mutex<Vec<(u32, String, Option<String>)>>,
         }
 
         impl PolicyDecisionPort for PidRecordingPdp {
@@ -19329,8 +19465,18 @@ mod story_13_5a_enterprise_daemon_seam {
                 Ok(requests
                     .iter()
                     .map(|request| {
-                        seen.push((request.spirit_pid, request.capability_key.clone()));
-                        if request.spirit_pid == DAEMON_CONTROL_SPIRIT_PID {
+                        let origin = request
+                            .collective
+                            .as_ref()
+                            .map(|collective| collective.subject().spirit().to_owned());
+                        seen.push((
+                            request.spirit_pid,
+                            request.capability_key.clone(),
+                            origin.clone(),
+                        ));
+                        // Story 24.5: the policy subject of a collective read is the attested
+                        // originating Spirit, not the daemon's control pid.
+                        if origin.as_deref() == Some("denied-spirit") {
                             PolicyVerdict::Deny
                         } else {
                             PolicyVerdict::Allow
@@ -19375,12 +19521,13 @@ mod story_13_5a_enterprise_daemon_seam {
                 spirit_pid: DAEMON_CONTROL_SPIRIT_PID + 1,
                 capability_key: "loom.read".to_string(),
                 principal_attributes: None,
+                collective: None,
             }])
             .expect("other-subject PDP evaluation");
         assert_eq!(
             other_subject,
             vec![PolicyVerdict::Allow],
-            "the rule must deny only the daemon control pid"
+            "the rule must deny only the attested denied Spirit"
         );
         let journal = maos_kernel_core::journal::JournalAdapter::open(
             &fixture.home.join("journal").join("lifecycle.ndjson"),
@@ -19417,15 +19564,53 @@ mod story_13_5a_enterprise_daemon_seam {
         )
         .await
         .expect("cohort daemon runtime");
-        let request_id = "host-b:story-13-5a-pid";
-        let refusal = daemon
+        // Story 24.5: a read without the sending Host's attestation is refused under the
+        // governed posture before the PDP is consulted.
+        let unbound_id = "host-b:story-13-5a-unbound";
+        let unbound = daemon
             .digest_port
             .note_admitted_request(
                 &HostId(REQUESTER.to_string()),
-                request_id,
-                &digest_request_frame(request_id),
+                unbound_id,
+                &digest_request_frame(unbound_id),
             )
-            .expect_err("daemon-pid subject deny must refuse the collective read");
+            .expect_err("an unattested read must be refused");
+        assert!(
+            unbound.contains("delegation_missing"),
+            "refusal must name the missing delegation; got: {unbound}"
+        );
+        assert!(recorder.seen.lock().expect("pdp recorder").len() == 1);
+        // The attested read for the denied Spirit reaches the PDP as the collective subject
+        // while the local mint owner stays the daemon control pid.
+        let request_id = "host-b:story-13-5a-pid";
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_secs();
+        let delegated = delegated_digest_request_frame(
+            request_id,
+            maos_cohort::DigestDelegation {
+                issuer_host: REQUESTER.to_string(),
+                incarnation: "boot:1".to_string(),
+                spirit: "denied-spirit".to_string(),
+                audience_host: "host-a".to_string(),
+                operation: maos_a2a_core::COHORT_INTENT_DIGEST_READ.to_string(),
+                scope: maos_cohort::DIGEST_DAILY_SCOPE.to_string(),
+                request_id: request_id.to_string(),
+                issued_at: now,
+                not_before: None,
+                expires_at: now + 30,
+                operator: maos_cohort::DelegatedOperator {
+                    issuer: "https://idp.example".to_string(),
+                    subject: "alice".to_string(),
+                    attributes: Default::default(),
+                },
+            },
+        );
+        let refusal = daemon
+            .digest_port
+            .note_admitted_request(&HostId(REQUESTER.to_string()), request_id, &delegated)
+            .expect_err("a denied origin's collective read must be refused");
         assert!(
             refusal.contains("enterprise PDP denied capability issuance"),
             "subject-specific refusal must come from the PDP; got: {refusal}"
@@ -19439,10 +19624,14 @@ mod story_13_5a_enterprise_daemon_seam {
         assert_eq!(
             seen,
             vec![
-                (DAEMON_CONTROL_SPIRIT_PID + 1, "loom.read".to_string()),
-                (DAEMON_CONTROL_SPIRIT_PID, "loom.read".to_string()),
+                (DAEMON_CONTROL_SPIRIT_PID + 1, "loom.read".to_string(), None),
+                (
+                    DAEMON_CONTROL_SPIRIT_PID,
+                    "loom.read".to_string(),
+                    Some("denied-spirit".to_string())
+                ),
             ],
-            "PDP must allow another pid and deny the daemon control pid for the same action"
+            "the PDP decides for the attested Spirit while the mint owner stays the control pid"
         );
     }
 }

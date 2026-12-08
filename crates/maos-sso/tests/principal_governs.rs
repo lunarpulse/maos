@@ -95,6 +95,7 @@ fn governed_principal_attributes_populate_policy_decision_request() {
         spirit_pid: 4242,
         capability_key: "fs.read".to_string(),
         principal_attributes: Some(governed.principal_attributes.clone()),
+        collective: None,
     };
     assert!(
         request.principal_attributes.is_some(),

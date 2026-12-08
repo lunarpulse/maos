@@ -261,3 +261,65 @@ async fn a_full_intake_channel_also_leaves_the_reply_retryable() {
     }
     assert_eq!(port.recorded.lock().len(), 1);
 }
+
+/// A reply this host is NOT awaiting (the port reports it uncorrelated) that passes ordinary
+/// consent must be NACKed, never acknowledged `delivered: true` while nothing consumed it.
+///
+/// **Plant (one site):** `crates/maos-a2a-core/src/router.rs`, `handle_intake_inner`, the anchor
+/// `        if matches!(digest_class, DigestFrameClass::Reply { .. }) {` → `if false {`: the
+/// discarded reply is ACKed and this test turns red.
+#[tokio::test]
+async fn an_uncorrelated_digest_reply_is_nacked_never_acknowledged() {
+    struct Unauthorized;
+    impl DigestReadPort for Unauthorized {
+        fn classify(&self, _frame: &IacFrame) -> DigestFrameClass {
+            DigestFrameClass::Reply {
+                request_id: REQUEST_ID.to_string(),
+            }
+        }
+
+        fn note_admitted_request_guarded(
+            &self,
+            _requester: &HostId,
+            _request_id: &str,
+            _frame: &IacFrame,
+            _before_commit: &mut dyn FnMut() -> Result<(), String>,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn authorize_reply_send(&self, _peer: &HostId, _request_id: &str) -> bool {
+            false
+        }
+
+        fn observe_reply_guarded(
+            &self,
+            _peer: &HostId,
+            _frame: &IacFrame,
+            _before_commit: &mut dyn FnMut() -> Result<(), String>,
+        ) -> Result<DigestReplyObservation, String> {
+            Ok(DigestReplyObservation::Unauthorized)
+        }
+    }
+    let cfg = peer_cfg();
+    let tofu = Arc::new(InMemoryTofuPinStore::new());
+    tofu.pin_first_contact(
+        &PeerId::new(PEER),
+        &cfg.cert_fingerprint,
+        &cfg.cert_fingerprint,
+        1,
+    )
+    .await
+    .expect("pin");
+    let core = A2ARouterCore::new(vec![cfg], tofu).with_digest_read_port(Arc::new(Unauthorized));
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<IacFrame>(64);
+    core.install_intake_sink(tx).await;
+    match core.handle_intake(request()).await {
+        A2AJsonRpcResponse::Nack(_) => {}
+        A2AJsonRpcResponse::Ack(a) => panic!(
+            "an uncorrelated reply must never be acknowledged (delivered={})",
+            a.result.delivered
+        ),
+    }
+    assert!(rx.try_recv().is_err(), "nothing reaches the intake sink");
+}

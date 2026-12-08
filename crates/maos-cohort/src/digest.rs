@@ -20,6 +20,7 @@
 //! oracle + dedup live on [`crate::state::CohortManifestState`] (the
 //! `DigestReadPort` impl).
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -60,12 +61,145 @@ fn validate_control(control: &DigestReadControl) -> Result<(), CohortError> {
     if !valid_request_id(control.request_id()) {
         return Err(CohortError::EControlEnvelopeInvalid);
     }
-    if let DigestReadControl::Request { scope, .. } = control {
+    if let DigestReadControl::Request {
+        scope, delegation, ..
+    } = control
+    {
         if scope != DIGEST_DAILY_SCOPE || scope.len() > MAX_DIGEST_SCOPE_LEN {
             return Err(CohortError::EControlEnvelopeInvalid);
         }
+        if let Some(delegation) = delegation {
+            delegation.validate_shape()?;
+        }
     }
     Ok(())
+}
+
+/// Whether a failed outbound send left the receiver's decision unknown. Three transport phases:
+/// a DEFINITE refusal (a decoded receiver verdict) or a send that never left (local refusal,
+/// TCP connect failure, handshake/pin failure) proves non-admission and cancels the
+/// correlation; every other failure (write, read, timeout, uncorrelated response) is possibly
+/// sent without a correlated verdict and keeps the correlation; an ACK is success.
+fn admission_unknown(error: &maos_a2a_core::A2AError) -> bool {
+    use maos_a2a_core::A2AError;
+    !matches!(
+        error,
+        A2AError::PeerInternalFailure { .. }
+            | A2AError::PeerIntakeTimeout { .. }
+            | A2AError::IntentDenied { .. }
+            | A2AError::IntentDeniedAtPeer { .. }
+            | A2AError::ConsentExpired { .. }
+            | A2AError::PeerIdentityMismatch { .. }
+            | A2AError::ConsentGranterMismatch { .. }
+            | A2AError::ConsentUnclassified { .. }
+            | A2AError::ConsentUnclassifiedAtPeer { .. }
+            | A2AError::ManifestRefusedAtPeer { .. }
+            | A2AError::CohortTeamIdentityRefused { .. }
+            | A2AError::CrossTeamCrossingRefused { .. }
+            | A2AError::CrossingSourceTeamUnbound { .. }
+            | A2AError::CohortConsentDenied { .. }
+            | A2AError::CohortAdmissionRefused { .. }
+            | A2AError::PinMismatch(_)
+            | A2AError::PinInvalidated { .. }
+            | A2AError::ConfigInvalid(_)
+            | A2AError::HandshakeFailed { .. }
+            | A2AError::ConnectFailed(_)
+    )
+}
+
+/// Story 24.5 — the verified operator a sending Host attests for one digest read: the
+/// operator's own issuer and subject plus the expressly policy-visible verified attributes. It
+/// carries no assertion, no bearer and no validity beyond the delegation's own window.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DelegatedOperator {
+    pub issuer: String,
+    pub subject: String,
+    #[serde(default)]
+    pub attributes: BTreeMap<String, String>,
+}
+
+/// Story 24.5 (D-24-5-01 A) — the sending Host's attestation that ONE named Spirit it admitted
+/// asked for ONE digest read on behalf of ONE verified operator. It rides inside the request
+/// frame (the authenticated, pinned transmission) and is never a reusable bearer: it names the
+/// receiving Host, the operation, the scope and the request id, and it expires at an exclusive
+/// deadline the sender clamped to the operator assertion's own expiry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DigestDelegation {
+    /// The attesting Host; the receiver requires it to equal the authenticated sender.
+    pub issuer_host: String,
+    /// The sender's boot/admission incarnation of the Spirit (opaque to the receiver).
+    pub incarnation: String,
+    /// The originating Spirit the sender admitted.
+    pub spirit: String,
+    /// The exact receiving Host this delegation is addressed to.
+    pub audience_host: String,
+    /// The operation (`cohort:digest-read`).
+    pub operation: String,
+    pub scope: String,
+    pub request_id: String,
+    /// Unix seconds of the sender's attestation.
+    pub issued_at: u64,
+    /// Unix seconds before which the operator's assertion was not valid, when it said so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_before: Option<u64>,
+    /// Exclusive deadline, unix seconds.
+    pub expires_at: u64,
+    pub operator: DelegatedOperator,
+}
+
+const MAX_DELEGATION_FIELD_LEN: usize = 256;
+const MAX_DELEGATION_ATTRIBUTES: usize = 16;
+const MAX_DELEGATION_ATTRIBUTE_NAME_LEN: usize = 64;
+
+impl DigestDelegation {
+    /// Bounded, non-empty fields only. Semantics (audience, window, identity) belong to the
+    /// receiving Host's verifier, which holds the trusted clock.
+    fn validate_shape(&self) -> Result<(), CohortError> {
+        let fields = [
+            &self.issuer_host,
+            &self.incarnation,
+            &self.spirit,
+            &self.audience_host,
+            &self.operation,
+            &self.scope,
+            &self.request_id,
+            &self.operator.issuer,
+            &self.operator.subject,
+        ];
+        if fields
+            .iter()
+            .any(|field| field.is_empty() || field.len() > MAX_DELEGATION_FIELD_LEN)
+            || self.operator.attributes.len() > MAX_DELEGATION_ATTRIBUTES
+            || self.operator.attributes.iter().any(|(name, value)| {
+                name.is_empty()
+                    || name.len() > MAX_DELEGATION_ATTRIBUTE_NAME_LEN
+                    || value.len() > MAX_DELEGATION_FIELD_LEN
+            })
+        {
+            return Err(CohortError::EControlEnvelopeInvalid);
+        }
+        Ok(())
+    }
+}
+
+/// The longest a delegation lives, seconds: the sender clamps to it and every receiver-side
+/// time check (the governed verifier and the replay judgment) enforces it.
+pub const DELEGATION_MAX_LIFETIME_SECS: u64 = 60;
+
+impl DigestDelegation {
+    /// The delegation's FULL time-window predicate at the trusted instant `now`: a bounded
+    /// positive lifetime, `issued_at <= now`, `not_before <= now` where present, and
+    /// `now < expires_at`. Replay judgment holds every attested replay to this window.
+    #[must_use]
+    pub fn window_valid_at(&self, now: u64) -> bool {
+        self.expires_at > self.issued_at
+            && self.expires_at - self.issued_at <= DELEGATION_MAX_LIFETIME_SECS
+            && self.issued_at <= now
+            && self.not_before.is_none_or(|not_before| not_before <= now)
+            && now < self.expires_at
+    }
 }
 
 /// A member's self-reported daily activity — the typed summary a target chooses
@@ -92,7 +226,15 @@ pub struct DigestSummary {
 pub enum DigestReadControl {
     /// Reader → target: "send me your digest for `scope`". `request_id` is the
     /// stable correlation + replay-dedup key (mirrors 12.3 `halt_id`).
-    Request { request_id: String, scope: String },
+    ///
+    /// `delegation` (Story 24.5) is the sending Host's attestation of the originating Spirit
+    /// and verified operator; absent on an unattested read.
+    Request {
+        request_id: String,
+        scope: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delegation: Option<DigestDelegation>,
+    },
     /// Target → reader: the correlated reply, tagged with the request's id.
     Reply {
         request_id: String,
@@ -200,6 +342,28 @@ impl CohortDigestDistributor {
     /// A NACK or transport failure rolls the capability back; only an ACK leaves
     /// it live for the single correlated reply.
     pub async fn request_read(&self, target: &HostId, scope: &str) -> Result<String, CohortError> {
+        self.request_read_with(target, scope, |_| Ok(None)).await
+    }
+
+    /// [`Self::request_read`] carrying the sending Host's delegation (Story 24.5): `delegate`
+    /// receives the freshly minted request id and builds the attestation bound to it. A build
+    /// failure ships nothing and leaves no correlation capability.
+    pub async fn request_read_delegated(
+        &self,
+        target: &HostId,
+        scope: &str,
+        delegate: impl FnOnce(&str) -> Result<DigestDelegation, CohortError>,
+    ) -> Result<String, CohortError> {
+        self.request_read_with(target, scope, |request_id| delegate(request_id).map(Some))
+            .await
+    }
+
+    async fn request_read_with(
+        &self,
+        target: &HostId,
+        scope: &str,
+        delegate: impl FnOnce(&str) -> Result<Option<DigestDelegation>, CohortError>,
+    ) -> Result<String, CohortError> {
         if scope != DIGEST_DAILY_SCOPE {
             return Err(CohortError::EControlEnvelopeInvalid);
         }
@@ -214,24 +378,36 @@ impl CohortDigestDistributor {
             .as_ref()
             .map_or("local", |host| host.as_str());
         let request_id = format!("{host}:{minted_at_ns:032x}:{sequence:016x}");
+        let delegation = delegate(&request_id)?;
         self.state
             .note_digest_request_sent(target, &request_id, scope)?;
         let control = DigestReadControl::Request {
             request_id: request_id.clone(),
             scope: scope.to_string(),
+            delegation,
         };
-        let result = async {
-            let payload = control.telemetry_payload()?;
-            let frame = self.frame_for(target, payload);
-            self.router
-                .route_outbound(frame, target)
-                .await
-                .map_err(|error| CohortError::EDistributionFailed(error.to_string()))
-        }
-        .await;
+        let payload = control.telemetry_payload();
+        let result = match payload {
+            Ok(payload) => {
+                let frame = self.frame_for(target, payload);
+                self.router.route_outbound(frame, target).await
+            }
+            Err(error) => {
+                self.state.cancel_digest_request(target, &request_id)?;
+                return Err(error);
+            }
+        };
         if let Err(error) = result {
+            // Only a failure that PROVES non-admission (a decoded refusal from the receiver, or a
+            // refusal before the frame left) releases the correlation. A write, read or timeout
+            // failure after the send decoded no verdict: the receiver may have committed, so the
+            // correlation stays (bounded) for the possible reply and the caller is told the
+            // outcome is unknown, with the id.
+            if admission_unknown(&error) {
+                return Err(CohortError::EDigestAdmissionUnknown(request_id));
+            }
             self.state.cancel_digest_request(target, &request_id)?;
-            return Err(error);
+            return Err(CohortError::EDistributionFailed(error.to_string()));
         }
         Ok(request_id)
     }

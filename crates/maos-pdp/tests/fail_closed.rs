@@ -29,6 +29,7 @@ fn no_policy_loaded_evaluate_is_unreachable() {
         spirit_pid: 1,
         capability_key: "FsRead".into(),
         principal_attributes: None,
+        collective: None,
     };
     let err = adapter.evaluate(&[req]).unwrap_err();
     assert!(
@@ -69,6 +70,7 @@ fn evaluate_never_returns_silent_allow_on_error() {
         spirit_pid: 1,
         capability_key: "FsRead".into(),
         principal_attributes: None,
+        collective: None,
     }];
     let result = adapter.evaluate(&reqs);
     assert!(

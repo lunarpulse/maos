@@ -55,12 +55,13 @@ fn expected_argv(name: verbs::VerbName) -> &'static str {
         verbs::VerbName::Eval => "eval",
         verbs::VerbName::Workflow => "workflow",
         verbs::VerbName::Serve => "serve",
+        verbs::VerbName::Verify => "verify",
     }
 }
 
 /// Every variant, spelled out — kept in sync with [`expected_argv`] (the
 /// compiler enforces both against the enum).
-const ALL_NAMES: [verbs::VerbName; 11] = [
+const ALL_NAMES: [verbs::VerbName; 12] = [
     verbs::VerbName::Init,
     verbs::VerbName::Run,
     verbs::VerbName::Shell,
@@ -72,6 +73,7 @@ const ALL_NAMES: [verbs::VerbName; 11] = [
     verbs::VerbName::Eval,
     verbs::VerbName::Workflow,
     verbs::VerbName::Serve,
+    verbs::VerbName::Verify,
 ];
 
 fn maos() -> Command {
@@ -140,7 +142,7 @@ fn table_is_non_empty_and_exactly_the_expected_surface() {
         !verbs::VERBS.is_empty(),
         "the verb table must not be empty — a vacuous green is the failure mode"
     );
-    assert_eq!(verbs::VERBS.len(), 11, "exact expected verb count");
+    assert_eq!(verbs::VERBS.len(), 12, "exact expected verb count");
     for name in ALL_NAMES {
         let rows: Vec<&verbs::Verb> = verbs::VERBS
             .iter()
@@ -166,7 +168,7 @@ fn table_is_non_empty_and_exactly_the_expected_surface() {
     // either compilation of this test.
     assert_eq!(
         verbs_of_build(verbs::Build::AirGap),
-        vec!["audit", "backup", "init", "install", "purge", "run"],
+        vec!["audit", "backup", "init", "install", "purge", "run", "verify"],
         "air-gap build surface"
     );
     assert_eq!(
@@ -180,6 +182,7 @@ fn table_is_non_empty_and_exactly_the_expected_surface() {
             "serve",
             "shell",
             "traceback",
+            "verify",
             "workflow"
         ],
         "network build surface"

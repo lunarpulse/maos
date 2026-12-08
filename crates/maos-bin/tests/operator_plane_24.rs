@@ -2446,3 +2446,9 @@ mod budgets_24_6;
 
 #[path = "operator_plane_24/needs_you_24_2.rs"]
 mod needs_you_24_2;
+
+#[path = "operator_plane_24/per_spirit_pdp_24_5.rs"]
+mod per_spirit_pdp_24_5;
+
+#[path = "operator_plane_24/policy_containment_24_4.rs"]
+mod policy_containment_24_4;

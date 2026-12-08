@@ -84,6 +84,7 @@ fn request_frame(from: &str, request_id: &str) -> IacFrame {
     let control = DigestReadControl::Request {
         request_id: request_id.into(),
         scope: "daily".into(),
+        delegation: None,
     };
     IacFrame {
         frame_id: [3; 16],

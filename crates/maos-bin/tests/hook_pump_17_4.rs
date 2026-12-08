@@ -2666,3 +2666,59 @@ async fn declaration_storage_failure_stops_before_pid_issuance() {
     )
     .await;
 }
+
+/// Story 24.4 — the pump tells the containment intake of each write the moment it RECEIVES it
+/// (before any hook), so an anomaly the live Observer derives from that write is attributed to
+/// the incarnation read at receipt. Without the pump's receipt the same anomaly is unattributed.
+///
+/// **Plant (one site):** `hook_pump.rs`, `Shared::deliver`, the anchor
+/// `            intake.note_emission(event);` removed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_pump_attributes_a_scalar_to_the_incarnation_it_was_received_for() {
+    use maos_bin::policy_containment::{
+        ContainmentIntake, Incarnation, IncarnationSource, SystemMono,
+    };
+    struct Fixed;
+    impl IncarnationSource for Fixed {
+        fn current(&self, spirit_id: &str) -> Option<Incarnation> {
+            (spirit_id == "emitter").then_some(Incarnation {
+                pid: EMITTER_PID,
+                boot_nonce: NONCE,
+                generation: 1,
+            })
+        }
+    }
+    let world = World::new();
+    let source = Arc::new(Fixed);
+    let intake = ContainmentIntake::new(Arc::new(SystemMono::new()));
+    intake.set_incarnations(&source);
+    world.pump.set_containment(Arc::clone(&intake));
+    let observer = Observer::watching(
+        observer::PrincipalScope::all(),
+        vec![observer::WatchThreshold::new(
+            "belief_variance",
+            0.7,
+            observer::DriftDirection::Above,
+            0.2,
+        )
+        .unwrap()],
+    )
+    .with_id("observer")
+    .with_activity_sink(world.pump.activity_sink());
+    world
+        .admit(
+            OBSERVER_MANIFEST,
+            make_spirit_obj(observer),
+            StartPolicy::StartNow,
+        )
+        .await
+        .unwrap();
+    // In the watch band [0.5, 0.7): one early warning.
+    world.emit(0.69).await;
+    let stats = intake.stats();
+    assert_eq!(
+        (stats.accepted, stats.unattributed),
+        (1, 0),
+        "attributed at the pump's receipt: {stats:?}"
+    );
+}

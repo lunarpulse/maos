@@ -149,6 +149,7 @@ fn roster_name(command: &OperatorCommand) -> &'static str {
         OperatorCommand::A2aSend { .. } => "a2a_send",
         OperatorCommand::ApprovalDecision { .. } => "approval_decision",
         OperatorCommand::BudgetOverride { .. } => "budget_override",
+        OperatorCommand::CollectiveDigestRead { .. } => "collective_digest_read",
     }
 }
 
@@ -402,6 +403,15 @@ fn expected_table() -> Vec<(OperatorCommand, &'static str, &'static str, &'stati
             "budget.override",
             "budget:s1",
         ),
+        (
+            OperatorCommand::CollectiveDigestRead {
+                target: s("host-a"),
+                spirit: s("s1"),
+            },
+            "collective_digest_read",
+            "collective.digest_read",
+            "peer:host-a",
+        ),
     ]
 }
 
@@ -416,8 +426,8 @@ fn every_command_maps_to_its_canonical_action_and_target_without_state() {
         assert_eq!(got_target.key(), target, "{variant}");
         assert!(got_action.accepts(&got_target), "{variant}");
     }
-    // Every variant of the enum appears in the table (26 variants).
-    assert_eq!(seen_variants.len(), 26);
+    // Every variant of the enum appears in the table (27 variants).
+    assert_eq!(seen_variants.len(), 27);
 }
 
 // ── malformed / nested targets are refused before any state-bearing probe or policy call ──
@@ -785,6 +795,7 @@ fn human_only_actions_are_exactly_approve_and_budget_raise_override() {
         HUMAN_ONLY_ACTIONS,
         [
             OperatorAction::Approve,
+            OperatorAction::CollectiveDigestRead,
             OperatorAction::BudgetRaise,
             OperatorAction::BudgetOverride
         ]
@@ -794,6 +805,7 @@ fn human_only_actions_are_exactly_approve_and_budget_raise_override() {
 fn human_only_target(action: OperatorAction) -> OperatorTarget {
     match action {
         OperatorAction::Approve => OperatorTarget::approval("ap-1").unwrap(),
+        OperatorAction::CollectiveDigestRead => OperatorTarget::peer("host-a").unwrap(),
         _ => OperatorTarget::budget("s1").unwrap(),
     }
 }
@@ -994,4 +1006,19 @@ fn issuer_qualified_actors_with_one_subject_do_not_share_replays() {
     let p2 = permit_for(&auth, &engine, &two, &command);
     index.record(&p1, &one, "k1", "task-1".into());
     assert_eq!(index.lookup(&p2, &two, "k1"), ReplayLookup::Fresh);
+}
+
+/// B1 — the collective digest read serializes on its named Spirit's command lock, so an unload
+/// or reload cannot interleave between the liveness check and the attestation.
+///
+/// **Plant (one site):** `crates/maos-control/src/lib.rs`, `spirit_key`, the
+/// `Self::CollectiveDigestRead { spirit: spirit_id, .. } => Some(spirit_id)` arm moved back to
+/// `None`.
+#[test]
+fn collective_digest_read_serializes_on_its_spirit() {
+    let command = OperatorCommand::CollectiveDigestRead {
+        target: "host-a".into(),
+        spirit: "s1".into(),
+    };
+    assert_eq!(command.spirit_key(), Some("s1"));
 }

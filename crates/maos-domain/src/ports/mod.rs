@@ -87,7 +87,8 @@ pub use operator_principal::{
     TrustedRuleLoader, UtcNumericDate, VerifiedOperatorValidity, SINGLE_BEARER_IDENTITY,
 }; // NEW — Story 24.1
 pub use policy_decision::{
-    scope_action_key, PolicyDecisionError, PolicyDecisionPort, PolicyDecisionRequest, PolicyVerdict,
+    scope_action_key, CollectiveDecision, CollectiveDecisionError, CollectiveSubject,
+    PolicyDecisionError, PolicyDecisionPort, PolicyDecisionRequest, PolicyVerdict,
 }; // NEW — Story 11.4a
 pub use registry::{
     PublishReceipt, RegistryError, SearchQuery, SearchResultItem, SearchResults, SignedArtifact,

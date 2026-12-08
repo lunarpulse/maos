@@ -52,6 +52,14 @@ pub mod cassette_replay;
 /// `main.rs`, so the runtime gate leg can drive the production types.
 #[cfg(feature = "network")]
 pub mod cert_rotation;
+/// Story 24.5 — the Host-owned producer of a delegated collective digest read.
+#[cfg(feature = "network")]
+pub mod collective_digest_producer;
+/// Story 24.5 — the receiver's delegation check and governed collective issuance.
+#[cfg(feature = "network")]
+pub mod collective_governance;
+/// Story 24.5 — the operator door's seam to the producer (ungated, cohort-free).
+pub mod collective_read_port;
 #[cfg(feature = "network")]
 pub mod cross_team_consent;
 #[cfg(feature = "network")]
@@ -138,6 +146,8 @@ pub mod operator_wiring;
 /// pending-halt check and the per-section distillate at the Worker's pid.
 #[cfg(feature = "network")]
 pub mod orchestrator_root;
+/// Story 24.4 — policy-driven containment: rules, trusted observation intake, reconciler.
+pub mod policy_containment;
 /// Story 16-4 — authoritative MAOS footprint and offline purge implementation.
 pub mod purge;
 /// FR13 — the durable quarantine hold store and the fences it applies (not isolation).
@@ -178,6 +188,12 @@ pub mod spirit_session;
 pub mod supervision;
 #[cfg(feature = "network")]
 pub mod tenant_map;
+/// Story 25.1 — `maos verify`: the signed account of what this installation checked.
+pub mod verify;
+/// Story 25.1 — the installed escape-corpus and I9-record assets behind `maos verify`.
+pub mod verify_corpus;
+/// Story 25.1 — the I1–I14 observation producers behind `maos verify`.
+pub mod verify_exercises;
 /// The Worker-CLI **adapter** seam (J1 Tier-2 bridge). In the library, not
 /// `main.rs`, so `crates/maos-bin/tests/` can execute it — an in-`src` test
 /// module is budget-charged and CI-invisible. j1-crosshost-2a AC1.1 relocated

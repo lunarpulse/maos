@@ -212,7 +212,10 @@ async fn t_2c_window_a_unreachable_peer_does_not_wait_on_the_os_backstop() {
     assert!(
         matches!(
             err,
-            A2AError::PartitionTimeout { .. } | A2AError::Io(_) | A2AError::TransportFailed(_)
+            A2AError::PartitionTimeout { .. }
+                | A2AError::Io(_)
+                | A2AError::ConnectFailed(_)
+                | A2AError::TransportFailed(_)
         ),
         "unexpected class for an unreachable peer: {err:?}"
     );
@@ -427,7 +430,10 @@ async fn t_2c_window_c_reverse_leg_partition_is_bounded_and_typed() {
     assert!(
         matches!(
             err,
-            A2AError::PartitionTimeout { .. } | A2AError::Io(_) | A2AError::TransportFailed(_)
+            A2AError::PartitionTimeout { .. }
+                | A2AError::Io(_)
+                | A2AError::ConnectFailed(_)
+                | A2AError::TransportFailed(_)
         ),
         "the reverse leg's partition must be a wire-side class: {err:?}"
     );

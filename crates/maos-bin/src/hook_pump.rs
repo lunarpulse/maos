@@ -240,6 +240,10 @@ struct Shared {
     /// Hooks that outran their wall and still run: the wall ends their accounting, never their
     /// execution (dropping a dispatch would detach its blocking hook), so shutdown joins them.
     parked: Mutex<tokio::task::JoinSet<()>>,
+    /// Story 24.4 — the containment intake: told of every scalar write the moment the pump
+    /// receives it, BEFORE any hook runs, so the subject's incarnation is attributed at receipt
+    /// and not whenever a later hook happens to emit. Set once; absent without containment.
+    containment: std::sync::OnceLock<Arc<crate::policy_containment::ContainmentIntake>>,
 }
 
 fn same_object(weak: &Weak<dyn AnySpiritObj>, live: &Arc<dyn AnySpiritObj>) -> bool {
@@ -561,6 +565,9 @@ impl Shared {
     /// accounted as the budget overrun it is, so a slow subscriber stalls neither the others
     /// nor the events behind this one.
     async fn deliver(self: &Arc<Self>, event: &ScalarTapEvent) {
+        if let Some(intake) = self.containment.get() {
+            intake.note_emission(event);
+        }
         let pids: Vec<u32> = self.registry().keys().copied().collect();
         if pids.is_empty() {
             return;
@@ -694,6 +701,7 @@ impl HookPump {
             stopped: AtomicBool::new(false),
             redistill_results: Mutex::default(),
             parked: Mutex::default(),
+            containment: std::sync::OnceLock::new(),
         });
         let (flush_tx, flush_rx) = mpsc::unbounded_channel();
         let cancel = CancellationToken::new();
@@ -712,9 +720,19 @@ impl HookPump {
         }
     }
 
-    /// The sink every compiled-in Observer is constructed with.
+    /// Story 24.4 — install the containment intake. Call before any [`Self::activity_sink`].
+    pub fn set_containment(&self, intake: Arc<crate::policy_containment::ContainmentIntake>) {
+        let _ = self.shared.containment.set(intake);
+    }
+
+    /// The sink every compiled-in Observer is constructed with. With containment configured it
+    /// forks each typed anomaly into the containment intake before the lossy rendering.
     pub fn activity_sink(&self) -> Arc<dyn ActivitySink> {
-        self.writer.sink()
+        let sink = self.writer.sink();
+        match self.shared.containment.get() {
+            Some(intake) => intake.tap(sink),
+            None => sink,
+        }
     }
 
     pub fn redistill_sink(&self) -> researcher::RedistillSink {

@@ -120,6 +120,7 @@ pub fn reconcile_org_denies(
             spirit_pid: 0,
             capability_key: scope_deny_key(s),
             principal_attributes: None,
+            collective: None,
         })
         .collect();
     let cardinality = requests.len();
@@ -175,6 +176,7 @@ pub fn reconcile_subject_denies(
                 spirit_pid: *pid,
                 capability_key: key,
                 principal_attributes: None,
+                collective: None,
             });
         }
     }

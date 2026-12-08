@@ -40,17 +40,27 @@
 use std::sync::Arc;
 
 use maos_a2a_core::{DigestFrameClass, DigestReadPort, DigestReplyObservation};
+use maos_cohort::{DigestDelegation, DigestReadControl};
 use maos_domain::frame::IacFrame;
 use maos_spirit_abi::identity::HostId;
+
+/// One new collective read as the governance chain sees it (Story 24.5): the authenticated
+/// requesting Host, the request id and the sending Host's delegation, if the frame carried one.
+pub struct CollectiveReadRequest<'a> {
+    pub requester: &'a str,
+    pub request_id: &'a str,
+    pub delegation: Option<&'a DigestDelegation>,
+}
 
 /// The governance chain for one new collective read.
 pub trait CollectiveReadGovernor: Send + Sync {
     /// The irreversible chain for one new request. Runs inside the inner state's admission
-    /// guard and MUST NOT wait on the network.
+    /// guard and MUST NOT wait on the network. A request without a delegation is the
+    /// governor's to refuse: there is no unattested fallback.
     ///
     /// # Errors
     /// Any refusal; the request is NACKed and no admission state is published.
-    fn govern(&self, requester: &str, request_id: &str) -> Result<(), String>;
+    fn govern(&self, request: &CollectiveReadRequest<'_>) -> Result<(), String>;
 }
 
 /// [`DigestReadPort`] that runs a [`CollectiveReadGovernor`] before every new admission.
@@ -81,7 +91,17 @@ impl<G: CollectiveReadGovernor> DigestReadPort for GovernedDigestReadPort<G> {
         self.inner
             .note_admitted_request_guarded(requester, request_id, frame, &mut || {
                 before_commit()?;
-                self.governor.govern(requester.as_str(), request_id)
+                // The inner state parsed this frame as a request before running the guard.
+                let Ok(DigestReadControl::Request { delegation, .. }) =
+                    DigestReadControl::from_frame(frame)
+                else {
+                    return Err("admitted digest frame is not a request".into());
+                };
+                self.governor.govern(&CollectiveReadRequest {
+                    requester: requester.as_str(),
+                    request_id,
+                    delegation: delegation.as_ref(),
+                })
             })
     }
 

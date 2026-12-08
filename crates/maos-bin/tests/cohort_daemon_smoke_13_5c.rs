@@ -932,8 +932,11 @@ fn composition_root_does_not_seed_manifest_scopes() {
     // Story 20-13 — 38 → 39: `crypto_provider.rs` joins the scanned roster.
     // Story 20-9 — 39 → 40: `spawned_lifecycle.rs` joins it.
     // Story 20-9 (round 4) — 40 → 41: `invocation.rs` joins it.
+    // Story 24.4 — 66 → 67: `policy_containment.rs` joins it.
+    // Story 24.5 — 63 → 66: `collective_digest_producer.rs`, `collective_governance.rs` and
+    // `collective_read_port.rs` join it.
     // Ring the doorbell, do not widen the wall.
-    const SCANNED_SOURCE_FILES: [(&str, &str); 68] = [
+    const SCANNED_SOURCE_FILES: [(&str, &str); 75] = [
         ("main.rs", include_str!("../src/main.rs")),
         ("workflow.rs", include_str!("../src/workflow.rs")),
         ("invocation.rs", include_str!("../src/invocation.rs")),
@@ -1048,6 +1051,36 @@ fn composition_root_does_not_seed_manifest_scopes() {
         // door reaches the daemon's kernel objects through typed commands and
         // must never seed the manifest-derived policy table.
         ("operator_door.rs", include_str!("../src/operator_door.rs")),
+        // Story 25.1 — `maos verify`: observation exercises, corpus legs and the signed
+        // report. Listed so the negative covers them: they check and attest and must never
+        // seed the manifest-derived policy table.
+        ("verify.rs", include_str!("../src/verify.rs")),
+        ("verify_corpus.rs", include_str!("../src/verify_corpus.rs")),
+        (
+            "verify_exercises.rs",
+            include_str!("../src/verify_exercises.rs"),
+        ),
+        // Story 24.5 — the collective digest producer, the receiver's delegation check and
+        // the door seam. Listed so the negative covers them: they attest and verify a read
+        // and must never seed the manifest-derived policy table.
+        (
+            "collective_digest_producer.rs",
+            include_str!("../src/collective_digest_producer.rs"),
+        ),
+        (
+            "collective_governance.rs",
+            include_str!("../src/collective_governance.rs"),
+        ),
+        (
+            "collective_read_port.rs",
+            include_str!("../src/collective_read_port.rs"),
+        ),
+        // Story 24.4 — containment rules, intake and reconciler: they submit door commands
+        // and must never seed the manifest-derived policy table.
+        (
+            "policy_containment.rs",
+            include_str!("../src/policy_containment.rs"),
+        ),
         ("shell_host.rs", include_str!("../src/shell_host.rs")),
         (
             "installed_spirits.rs",
@@ -1201,6 +1234,12 @@ fn composition_root_does_not_seed_manifest_scopes() {
     for (file_name, source) in SCANNED_SOURCE_FILES {
         if file_name == "enterprise_pdp_runtime.rs" {
             // Whitelisted: read-only roster derivation in `known_spirit_pids` plus test helpers.
+            continue;
+        }
+        if file_name == "verify_exercises.rs" {
+            // Whitelisted (Story 25.1): `maos verify` builds throwaway in-memory policy tables
+            // inside its isolated exercise state (I1/I9/I14 observations); they are never the
+            // daemon's table and never reach a daemon.
             continue;
         }
         assert_eq!(
