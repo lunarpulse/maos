@@ -177,6 +177,7 @@ fn spawn_drain(
 }
 
 struct Harness {
+    policy: Arc<cap_policy::PolicyTable>,
     adapter: Arc<CapabilityRegistryAdapter>,
     clock: Arc<ManualClock>,
     crypto: Arc<GatedCrypto>,
@@ -209,6 +210,7 @@ impl Harness {
             );
         }
         policy.update(inner);
+        let policy = Arc::new(policy);
         let clock = Arc::new(ManualClock::default());
         let crypto = Arc::new(GatedCrypto::default());
         let (audit, receiver) = cap_audit::channel();
@@ -216,7 +218,7 @@ impl Harness {
             crypto.clone(),
             cap_tokens::Ed25519SigningKey::new([0x17; 32]),
             0x17_09,
-            Arc::new(policy),
+            policy.clone(),
             audit,
             CapQuotaTracker::with_clock(quota, clock.clone()),
             Arc::new(WorkingMemoryStore::new()),
@@ -225,6 +227,7 @@ impl Harness {
         let drain = Arc::new(Drain::default());
         let drain_thread = Some(spawn_drain(receiver, drain.clone()));
         Self {
+            policy,
             adapter,
             clock,
             crypto,
@@ -856,6 +859,8 @@ struct ScriptedGate {
     /// Pause this pid while answering `approved` (slow admission).
     pause_on_ask: Mutex<Option<(Arc<CapabilityRegistryAdapter>, u32)>>,
     classes: Mutex<Vec<String>>,
+    /// Runs inside `consume`, after the grant is spent (the spend may block in production).
+    on_spend: Mutex<Option<Box<dyn Fn() + Send>>>,
 }
 
 impl maos_domain::approval_hold::ApprovalGate for ScriptedGate {
@@ -870,6 +875,9 @@ impl maos_domain::approval_hold::ApprovalGate for ScriptedGate {
 
     fn consume(&self, _request: &maos_domain::approval_hold::ApprovalRequest<'_>) -> bool {
         self.spent.fetch_add(1, Ordering::SeqCst);
+        if let Some(act) = self.on_spend.lock().as_ref() {
+            act();
+        }
         self.spendable.swap(false, Ordering::SeqCst)
     }
 }
@@ -959,4 +967,54 @@ fn an_approval_gate_decides_require_approval_and_a_failed_spend_refunds_the_quot
     h3.finish("24.3 gate a");
     h2.finish("24.3 gate b");
     h.finish("24.3 gate c");
+}
+
+#[test]
+fn a_pause_or_a_new_deny_during_the_spend_refuses_refunds_and_never_restores_the_grant() {
+    let quota = IssuanceQuota {
+        budget_per_window: 1,
+        window: DEFAULT_ISSUANCE_QUOTA.window,
+    };
+    for pause in [true, false] {
+        let mut h = Harness::new(quota);
+        let gate = Arc::new(ScriptedGate::default());
+        gate.approved.store(true, Ordering::SeqCst);
+        gate.spendable.store(true, Ordering::SeqCst);
+        let (adapter, policy) = (h.adapter.clone(), h.policy.clone());
+        *gate.on_spend.lock() = Some(Box::new(move || {
+            if pause {
+                adapter.set_paused(P, true);
+            } else {
+                policy.mutate(|inner| {
+                    inner
+                        .operator_policy
+                        .per_spirit_capability_deny
+                        .entry(P)
+                        .or_default()
+                        .insert("distillate.write".into());
+                });
+            }
+        }));
+        assert!(h.adapter.install_approval_gate(gate.clone()));
+        let expected = if pause {
+            CapError::Revoked
+        } else {
+            CapError::PolicyDenied
+        };
+        assert_eq!(
+            h.try_issue(P, Scope::DistillateWrite).map(|_| ()),
+            Err(expected)
+        );
+        assert_eq!(gate.spent.load(Ordering::SeqCst), 1);
+        assert!(
+            !gate.spendable.load(Ordering::SeqCst),
+            "the spent grant is never restored"
+        );
+        if !pause {
+            h.try_issue(Q, fs_read())
+                .expect("the refused issuance was refunded");
+        }
+        *gate.on_spend.lock() = None;
+        h.finish("24.3 spend recheck");
+    }
 }

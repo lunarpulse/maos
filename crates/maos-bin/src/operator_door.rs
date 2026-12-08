@@ -3996,30 +3996,40 @@ impl OperatorCommandPort for OperatorDoor {
     ) -> Option<Result<Vec<maos_control::PendingApprovalRow>, String>> {
         let hold = self.0.approval_hold.get()?;
         let admission = self.0.admission.get()?;
+        // `Err` when policy cannot be consulted: an undecidable row is never listed.
         let can = |id: &str, approve: bool| {
             let command = OperatorCommand::ApprovalDecision {
                 approval_id: id.to_owned(),
                 approve,
                 intent: "list".into(),
             };
-            matches!(
-                admission.authorize(principal, &command),
-                Admission::Permit { .. }
-            )
+            match admission.authorize(principal, &command) {
+                Admission::Permit { .. } => Ok(true),
+                Admission::Deny { .. } => Ok(false),
+                Admission::Unavailable | Admission::Malformed(_) => Err(()),
+            }
         };
-        Some(
-            hold.pending()
-                .map(|rows| {
-                    rows.into_iter()
-                        .map(|approval| maos_control::PendingApprovalRow {
-                            can_approve: can(&approval.id, true),
-                            can_deny: can(&approval.id, false),
+        let listed = hold
+            .pending()
+            .map_err(|error| error.to_string())
+            .and_then(|rows| {
+                let mut out = Vec::new();
+                for approval in rows {
+                    let (can_approve, can_deny) =
+                        (can(&approval.id, true), can(&approval.id, false));
+                    match (can_approve, can_deny) {
+                        (Ok(a), Ok(d)) if a || d => out.push(maos_control::PendingApprovalRow {
+                            can_approve: a,
+                            can_deny: d,
                             approval,
-                        })
-                        .collect()
-                })
-                .map_err(|error| error.to_string()),
-        )
+                        }),
+                        (Ok(_), Ok(_)) => {}
+                        _ => return Err("operator policy cannot be consulted".to_owned()),
+                    }
+                }
+                Ok(out)
+            });
+        Some(listed)
     }
 
     fn spirit_status(&self, spirit_id: &str) -> Option<maos_control::SpiritStatusRow> {

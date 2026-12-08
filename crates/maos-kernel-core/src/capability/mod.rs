@@ -277,7 +277,15 @@ impl CapabilityRegistryAdapter {
                 approval_class: label,
             };
             let fenced = self.is_paused(spirit_pid);
-            if fenced || !self.approval.get().is_some_and(|g| g.consume(&request)) {
+            let spent = !fenced && self.approval.get().is_some_and(|g| g.consume(&request));
+            // The spend may have blocked: lifecycle and policy are re-read AFTER it, and a
+            // spent grant is never restored.
+            let fenced = fenced || self.is_paused(spirit_pid);
+            let denied = matches!(
+                self.policy.evaluate(spirit_pid, &cap, &intent),
+                cap_policy::decision::PolicyDecision::Deny
+            );
+            if fenced || denied || !spent {
                 self.quota.refund(charge);
                 return Err(if fenced {
                     CapError::Revoked

@@ -351,3 +351,52 @@ fn unknown_ids_are_not_found_and_a_restart_voids_every_live_generation() {
         "the request needs a brand-new decision"
     );
 }
+
+/// The deadline is read only after the write transaction is held: a spend that waited for the
+/// write lock across the deadline is expired, however early the call began.
+#[test]
+fn a_spend_that_waits_for_the_write_lock_is_judged_at_the_clock_after_the_wait() {
+    let s = Arc::new(store());
+    s.observe(BINDING);
+    let id = s.only_pending().id;
+    s.decide(&id, ApprovalVerdict::Approve).unwrap();
+    s.clock.set(WINDOW_NS - 1);
+    let blocker = Connection::open(&s.path).unwrap();
+    blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let spender = {
+        let s = s.clone();
+        std::thread::spawn(move || s.log.hold_consume(&s.authority, BINDING).unwrap())
+    };
+    // Give a (wrong) pre-lock sampler the chance to read the clock first.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    s.clock.set(WINDOW_NS);
+    blocker.execute_batch("ROLLBACK").unwrap();
+    assert!(
+        !spender.join().unwrap(),
+        "equality after the wait is expired"
+    );
+    assert_eq!(hold_state(&s.path, &id), "approved", "nothing was spent");
+}
+
+#[test]
+fn a_credential_bearing_rationale_is_stored_redacted() {
+    let s = store();
+    s.observe(BINDING);
+    let id = s.only_pending().id;
+    let token = format!("ghp_{}", "a1B2c3D4e5".repeat(4));
+    s.log
+        .hold_decide(
+            &s.authority,
+            &id,
+            ApprovalVerdict::Approve,
+            "operator:sso:1:i:alice",
+            &format!("per ticket, token {token} is rotated"),
+        )
+        .unwrap();
+    let stored = &s.rows()[0].1;
+    assert!(
+        !stored.contains(&token) && !stored.contains("ghp_"),
+        "{stored}"
+    );
+    assert!(stored.contains("REDACTED"), "{stored}");
+}

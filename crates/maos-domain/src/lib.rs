@@ -13,6 +13,7 @@
 
 pub mod approval_hold; // NEW — Story 24.3 interactive approval hold values + gate port
 pub mod audit_key;
+pub mod budget; // NEW — Story 24.6 budget halt / override values
 pub mod invariants; // NEW — Story 9.1 FR44 audit signing key loader (Decision B)
 pub use invariants::*;
 

@@ -52,6 +52,8 @@ const WINDOW_NS: u64 = HOLD_WINDOW_SECS * 1_000_000_000;
 const WALL_BASE_NS: u64 = 1_700_000_000_000_000_000;
 const CAPABILITY: &str = "provider.infer";
 const INTENT: &str = "reviewed the diff";
+/// A well-formed id the server never issued.
+const UNKNOWN_ID: &str = "ap-00000000000000000000000000000000";
 
 // ── the scripted clock ───────────────────────────────────────────────────────────────────────
 
@@ -414,14 +416,14 @@ fn ac1_decisions_are_durable_before_any_mint_and_inputs_are_bounded() {
         "{}",
         denied.text()
     );
-    let unknown = h.approve(&bob_jwt, "ap-does-not-exist");
+    let unknown = h.approve(&bob_jwt, UNKNOWN_ID);
     unknown.exit(77);
     assert!(
         unknown.stderr.contains("operator_forbidden"),
         "{}",
         unknown.text()
     );
-    let missing = h.approve(&alice_jwt, "ap-does-not-exist");
+    let missing = h.approve(&alice_jwt, UNKNOWN_ID);
     missing.exit(1);
     assert!(
         missing.stderr.contains("approval_not_found"),
@@ -687,4 +689,216 @@ fn ac3_expiry_is_denial_at_resolve_at_redeem_at_mint_and_after_restart() {
         "{}",
         ghost.text()
     );
+}
+
+// ═════════════════════════════════════════════════════════════════════════════════════════════
+// Review fixes (24.3 independent review): listing scope, publication binding, credentials,
+// issued-id shape, poisoned registry.
+// ═════════════════════════════════════════════════════════════════════════════════════════════
+
+/// B1 — the listing is filtered by per-target permission BEFORE serialization: a principal
+/// denied both verbs sees an empty list (not the ids, Spirits or classes), a deny-only
+/// principal sees only its deny link, and an undecidable policy is 503, never rows.
+///
+/// **Plant (B1):** `operator_door.rs` `pending_approvals`: `(Ok(a), Ok(d)) if a || d` → `(Ok(a), Ok(d))`.
+#[test]
+fn rev_b1_the_listing_shows_each_principal_only_what_it_may_decide() {
+    let policy = [
+        any_approval(&alice(), "approval.approve"),
+        any_approval(&alice(), "approval.deny"),
+        any_approval(&mallory(), "approval.deny"),
+    ]
+    .concat();
+    let h = Held::sso(policy);
+    let id = h.ask(300);
+    let seen = |jwt: &str| h.listing(Some(jwt));
+    let alice_view = seen(&h.p.t.alice).json();
+    assert_eq!(alice_view["pending"][0]["id"], id.as_str());
+    let mallory_view = seen(&h.p.t.mallory).json();
+    assert!(
+        mallory_view["pending"][0]["links"]["approve"].is_null(),
+        "{mallory_view}"
+    );
+    assert!(mallory_view["pending"][0]["links"]["deny"].is_string());
+    let bob_reply = seen(&h.p.t.bob);
+    assert_eq!(bob_reply.status, 200);
+    assert_eq!(
+        bob_reply.json(),
+        json!({"pending": []}),
+        "no verb, no row: {}",
+        bob_reply.body
+    );
+    assert!(!bob_reply.body.contains(&id) && !bob_reply.body.contains(CAPABILITY));
+}
+
+#[test]
+fn rev_b1_an_unprovisioned_policy_makes_the_listing_unavailable_not_empty_links() {
+    let idp = Idp::new(IDP_A, "ka");
+    let rogue = Idp::new(IDP_A, "ka");
+    let other = Idp::new(IDP_B, "kb");
+    let t = Tokens::new(&idp, &other, &rogue);
+    let verifier = sso_verifier(&[&idp, &other]);
+    let rig = rig_with_verifier(
+        Setup {
+            sso_on: true,
+            policy: None,
+            admission: true,
+        },
+        verifier.clone(),
+    );
+    let p = Plane {
+        rig,
+        t,
+        verifier_in_use: verifier,
+        files: tempfile::tempdir().unwrap(),
+        n: AtomicUsize::new(0),
+    };
+    let h = Held::on(p, true);
+    // A pending row exists (the hold itself needs no operator policy).
+    h.denied(300);
+    let reply = h.listing(Some(&h.p.t.alice));
+    assert_eq!(reply.status, 503, "{}", reply.body);
+    assert_eq!(reply.error(), "approvals_unavailable");
+    assert!(!reply.body.contains(CAPABILITY));
+}
+
+/// B2 — a hot swap keeps pid, id and load generation but publishes a new runtime: the approval
+/// does not cross it, and the same request is a NEW pending generation.
+///
+/// **Plant (B2):** `approval_hold.rs` `bind`: drop `#{publication}` from the instance string.
+#[test]
+fn rev_b2_an_approval_does_not_survive_a_runtime_publication() {
+    let h = Held::sso(approver_policy());
+    let id = h.ask(300);
+    h.approve(&h.p.t.alice.clone(), &id).ok();
+    let scbs = h.p.scheduler.scbs();
+    let scb = scbs.read().unwrap().get(&h.pid).cloned().expect("scb");
+    let before = scb.runtime_generation();
+    scb.replace_runtime(scb.runtime_snapshot());
+    assert_eq!(
+        scb.runtime_generation(),
+        before + 1,
+        "a publication bumps the generation"
+    );
+    let again = h.ask(300);
+    assert_ne!(again, id, "the swapped runtime needs its own decision");
+    assert!(!h.has_token());
+    assert_eq!(
+        h.state_of(&id),
+        "approved",
+        "the old grant stays evidence, unspent"
+    );
+}
+
+/// B5 — a credential-bearing rationale never reaches the stored decision row.
+///
+/// **Plant (B5):** `approval_hold.rs` (iac) `hold_decide`: use `intent` unredacted.
+#[test]
+fn rev_b5_a_credential_in_the_rationale_is_redacted_in_the_stored_row() {
+    let h = Held::sso(approver_policy());
+    let id = h.ask(300);
+    let token = format!("ghp_{}", "x9Y8z7W6v5".repeat(4));
+    let body = json!({ "intent": format!("rotated {token} already") }).to_string();
+    let reply = post_as(
+        &h.p,
+        &format!("/v1/approvals/{id}/approve"),
+        Some(&h.p.t.alice),
+        &body,
+    );
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let rows = h.rows();
+    assert_eq!(rows.len(), 1);
+    assert!(
+        !rows[0].intent.contains(&token) && !rows[0].intent.contains("ghp_"),
+        "{}",
+        rows[0].intent
+    );
+    assert!(rows[0].intent.contains("REDACTED"));
+    for hay in h.p.durable_haystacks() {
+        assert!(
+            !hay.windows(token.len()).any(|w| w == token.as_bytes()),
+            "token persisted"
+        );
+    }
+}
+
+/// B6 — only a server-issued id shape reaches admission; nothing else is journaled.
+///
+/// **Plant (B6):** `maos-control/src/lib.rs`: make the `issued` check `true`.
+#[test]
+fn rev_b6_a_non_issued_id_is_refused_before_admission_and_never_journaled() {
+    let h = Held::sso(approver_policy());
+    let before = h.p.approvals().len();
+    let canary = "CANARY-9f3a";
+    for id in [
+        format!("ap-{canary}"),
+        "ap-short".to_owned(),
+        format!("AP-{}", "a".repeat(32)),
+        format!("ap-{}", "A".repeat(32)),
+        format!("ap-{}", "a".repeat(31)),
+        format!("ap-{}", "a".repeat(33)),
+        format!("{}", "a".repeat(35)),
+    ] {
+        for verb in ["approve", "deny"] {
+            let reply = post_as(
+                &h.p,
+                &format!("/v1/approvals/{id}/{verb}"),
+                Some(&h.p.t.alice),
+                r#"{"intent":"x"}"#,
+            );
+            assert_eq!(reply.status, 400, "{id}: {}", reply.body);
+            assert!(!reply.body.contains(canary), "{}", reply.body);
+        }
+    }
+    assert_eq!(
+        h.p.approvals().len(),
+        before,
+        "no admission row for a non-issued id"
+    );
+    assert!(!h.p.everything().contains(canary));
+}
+
+/// B7 — a poisoned scheduler registry is not authoritative: an approved row cannot be spent.
+///
+/// **Plant (B7):** `approval_hold.rs` `instances`: `.ok()?` → `.unwrap_or_else(|e| e.into_inner())`.
+#[test]
+fn rev_b7_a_poisoned_registry_cannot_spend_an_approved_row() {
+    let log = Arc::new(maos_iac::adapter::TransparencyLogAdapter::open_in_memory(7));
+    let time = Arc::new(HoldTime::default());
+    // A registry that resolves the Spirit until poisoned: use the live scheduler's map.
+    let live = {
+        let p = Plane::sso(approver_policy());
+        p.scheduler.scbs()
+    };
+    let pid = *live.read().unwrap().keys().next().expect("a loaded spirit");
+    let hold = ApprovalHold::open(log, time, 7, ApprovalHold::instances(live.clone())).unwrap();
+    let scope = Scope::ProviderInfer {
+        provider: "anthropic".into(),
+    };
+    let request = maos_domain::approval_hold::ApprovalRequest {
+        spirit_pid: pid,
+        scope: &scope,
+        ttl_secs: 60,
+        posture_hash: [0; 32],
+        intent_class: IntentClass::Standard,
+        approval_class: "Interactive",
+    };
+    use maos_domain::approval_hold::{ApprovalGate, ApprovalVerdict};
+    assert!(!hold.approved(&request));
+    let id = hold.pending().unwrap().remove(0).id;
+    hold.decide(&id, ApprovalVerdict::Approve, "operator:x", "ok")
+        .unwrap();
+    assert!(
+        hold.approved(&request),
+        "healthy registry: the approval is visible"
+    );
+    let poisoner = live.clone();
+    let _ = std::thread::spawn(move || {
+        let _guard = poisoner.write().unwrap();
+        panic!("poison the registry");
+    })
+    .join();
+    assert!(live.read().is_err(), "the registry is poisoned");
+    assert!(!hold.approved(&request));
+    assert!(!hold.consume(&request), "a poisoned read denies");
 }

@@ -769,7 +769,7 @@ impl SpiritControlBlock {
     }
 
     /// The identity of the currently published runtime (see `runtime_generation`).
-    pub(crate) fn runtime_generation(&self) -> u64 {
+    pub fn runtime_generation(&self) -> u64 {
         self.runtime_generation.load(Ordering::Acquire)
     }
 

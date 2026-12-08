@@ -17,8 +17,8 @@ use maos_domain::approval_hold::{
 use maos_iac::adapter::{AuditError, HoldAuthority, HoldObservation, TransparencyLogAdapter};
 use maos_kernel_core::scheduler::control_block::SpiritControlBlock;
 
-/// `(spirit id, load generation)` of the live Spirit at a pid; `None` for an unknown pid.
-type InstanceOf = Box<dyn Fn(u32) -> Option<(String, u64)> + Send + Sync>;
+/// `(spirit id, load generation, runtime publication generation)` of the live Spirit at a pid; `None` for an unknown pid.
+type InstanceOf = Box<dyn Fn(u32) -> Option<(String, u64, u64)> + Send + Sync>;
 
 /// The production clock: a process-anchored monotonic reading (boot-bound by construction: it
 /// restarts with the process) and the wall clock for display.
@@ -71,18 +71,24 @@ impl ApprovalHold {
     #[must_use]
     pub fn instances(scbs: Arc<RwLock<BTreeMap<u32, Arc<SpiritControlBlock>>>>) -> InstanceOf {
         Box::new(move |pid| {
-            scbs.read()
-                .unwrap_or_else(|error| error.into_inner())
-                .get(&pid)
-                .map(|scb| (scb.spirit_id.clone(), scb.boot_nonce))
+            // A poisoned registry is not authoritative: deny, never `into_inner()`.
+            scbs.read().ok()?.get(&pid).map(|scb| {
+                (
+                    scb.spirit_id.clone(),
+                    scb.boot_nonce,
+                    scb.runtime_generation(),
+                )
+            })
         })
     }
 
     /// The exact-request binding and the safe target label, or `None` for a pid with no live
     /// Spirit (fail closed).
     fn bind(&self, request: &ApprovalRequest<'_>) -> Option<(String, String)> {
-        let (spirit_id, generation) = (self.instance_of)(request.spirit_pid)?;
-        let instance = format!("{spirit_id}@{generation}");
+        let (spirit_id, generation, publication) = (self.instance_of)(request.spirit_pid)?;
+        // A hot swap keeps pid, id and load generation but replaces the executing object and
+        // bumps the publication generation: the grant must not cross it.
+        let instance = format!("{spirit_id}@{generation}#{publication}");
         Some((request.binding(&instance), format!("spirit:{spirit_id}")))
     }
 

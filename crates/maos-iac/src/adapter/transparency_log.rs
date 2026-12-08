@@ -59,6 +59,7 @@ pub use rotation::{
     SEGMENT_RESEALED_INTENT,
 };
 mod approval_hold;
+mod budget_ledger;
 pub use approval_hold::{HoldAuthority, HoldObservation};
 mod rotation_evidence;
 pub use rotation_evidence::{

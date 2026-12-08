@@ -1722,10 +1722,14 @@ fn route<S: SandboxReportSource>(routes: &Routes<'_, S>, request: &mut Incoming<
         // its id validated before the method guard like every id route).
         ["v1", "approvals"] => get_only(method, || pending_approvals(routes)),
         ["v1", "approvals", id, verb @ ("approve" | "deny")] => {
-            let id = match validate_id(id) {
-                Ok(id) => id,
-                Err(response) => return response,
-            };
+            // Only a server-issued id (`ap-` + 32 lowercase hex) reaches admission, so no
+            // caller text is ever journaled as a target.
+            let issued = id.strip_prefix("ap-").is_some_and(|hex| {
+                hex.len() == 32 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            });
+            if !issued {
+                return Response::error(400, "bad_request", "not an issued approval id");
+            }
             if let Err(response) = post_guard(method, request) {
                 return response;
             }

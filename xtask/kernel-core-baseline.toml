@@ -1,12 +1,12 @@
 # Exact kernel pin: src_lines (physical, formatted), per-file digests and set_hash of crates/maos-kernel-core/src.
 # Regenerate with `xtask check-kernel-baseline --emit-pin` and `scripts/repin.py`; history is `git log -p`, not prose here.
-src_lines = 29309
+src_lines = 29317
 
 
 
 [kernel_src]
 root = "crates/maos-kernel-core/src"
-set_hash = "d8631dc26da25ff7ae5b370a3eb9331ce798114af35e77c5feeb87f4330ebb41"
+set_hash = "9acbd1e7bbd75f797db498b25bfeb3ddd35b1eadd03fdbc6ab80dd8069cdc9c7"
 
 [kernel_src.files]
 "api.rs" = "0bdfa5badb52e28d00022a5c61842679874e17054c9639c726817006a889b49f"
@@ -15,7 +15,7 @@ set_hash = "d8631dc26da25ff7ae5b370a3eb9331ce798114af35e77c5feeb87f4330ebb41"
 "capability/cap_audit/writer_task.rs" = "ae9cdf683e272c954afcfe34d607d38221c4edc6b8f01e1e1c1f37517bf05b35"
 "capability/cap_policy/decision.rs" = "439ba4f4618bab63715df6404457918d8eeaffdfaf4e08a44fdfc73b2b0287f7"
 "capability/cap_policy/mod.rs" = "4d81fb0e6979122f313e80bbfbff3c4eadf2fd754b2df345c0eeeb7bc666a2aa"
-"capability/mod.rs" = "d0e41e7d8789d493f51e07c538c31f6d3a27269f7fc5c2709cfc8db51d2a3f95"
+"capability/mod.rs" = "53d446cccbf50d844e6be0adc3f2aa3212b98b0650818fe06dcf588e9b410062"
 "capability/working_memory/mod.rs" = "151f1ea71b3b05e575b4771736a65aaaba0503e3a33a20d949d8e5382829892a"
 "capability/working_memory/orchestrator.rs" = "55ace0fe28607c77e45b040f18f5b07b40f817c9c251e1d1a6a885cb001ed665"
 "capability/working_memory/policy_runtime.rs" = "199858803e69787c8f981c18f4fa22201c8ad0f47d18638623606462e2e374b5"
@@ -62,7 +62,7 @@ set_hash = "d8631dc26da25ff7ae5b370a3eb9331ce798114af35e77c5feeb87f4330ebb41"
 "revocation/poller.rs" = "c72e1cb7e7ef6fd7aa094fa5ef41c20cbdb9cbb046c636fc779d047bf8260371"
 "revocation/rules.rs" = "2fc7a7dd7690e55596ebd6ddd8e51b35dbc7c733479023f931ea1a931016b8c1"
 "revocation/version_match.rs" = "b225bac84b6e2529cab18b4dadbc271f0c0ff487eaca4f11e23a49ea0ccf5046"
-"scheduler/control_block.rs" = "28a9385247b639666a200dbdb323ff72596fa26171a68de69c18457eddee343e"
+"scheduler/control_block.rs" = "05b37919fe50abbe2f1aa4a39e058c0337560e7d7f343398c8bf502e7de5c6df"
 "scheduler/hook_dispatch.rs" = "7f1fd5ddbc3bde099361a0ae1b0d257b49bdf85e05a862e2fbddd4425fcfb077"
 "scheduler/idle_watchdog.rs" = "18fe167eef883d1bb3c771b65fbd4677717932d4be0f8177c0ddaebb01ef62fc"
 "scheduler/kernel_ctx.rs" = "4fb780685c375ddf4115da9d9712dbafea52d8b2c4bd7b15a77059907127f807"

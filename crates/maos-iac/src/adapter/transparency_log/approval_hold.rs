@@ -128,9 +128,10 @@ impl TransparencyLogAdapter {
         approval_class: &str,
     ) -> Result<HoldObservation, AuditError> {
         let inner = self.inner.lock();
-        let now = authority.clock.mono_ns();
         let boot = authority.boot_id as i64;
         let result = in_transaction(&inner.conn, || {
+            // Sampled only once this transaction holds the write lock.
+            let now = authority.clock.mono_ns();
             let live: Option<(String, String, i64, i64)> = inner
                 .conn
                 .query_row(
@@ -199,19 +200,25 @@ impl TransparencyLogAdapter {
         binding: &str,
     ) -> Result<bool, AuditError> {
         let inner = self.inner.lock();
-        let spent = inner
-            .conn
-            .execute(
-                "UPDATE approval_hold SET state = 'consumed'
-                 WHERE binding = ?1 AND state = 'approved' AND boot_id = ?2
-                   AND deadline_mono_ns > ?3",
-                rusqlite::params![
-                    binding,
-                    authority.boot_id as i64,
-                    authority.clock.mono_ns() as i64
-                ],
-            )
-            .map_err(store_error)?;
+        // Write authority first, the clock second: a wait for the lock must not let a stale
+        // reading authorize a spend after the deadline.
+        let spent = in_transaction(&inner.conn, || {
+            let now = authority.clock.mono_ns();
+            inner
+                .conn
+                .execute(
+                    "UPDATE approval_hold SET state = 'consumed'
+                     WHERE binding = ?1 AND state = 'approved' AND boot_id = ?2
+                       AND deadline_mono_ns > ?3",
+                    rusqlite::params![binding, authority.boot_id as i64, now as i64],
+                )
+                .map_err(store_error)
+        })
+        .map_err(|error| match error {
+            TxError::Body(error) => error,
+            TxError::Begin(error) => store_error(error),
+            TxError::Commit => AuditError::Serialization("approval hold commit failed".into()),
+        })?;
         Ok(spent == 1)
     }
 
@@ -231,8 +238,12 @@ impl TransparencyLogAdapter {
         intent: &str,
     ) -> Result<DecisionReceipt, HoldRefusal> {
         let inner = self.inner.lock();
-        let now = authority.clock.mono_ns();
+        // A credential-bearing rationale is stored redacted, never verbatim.
+        let intent =
+            String::from_utf8_lossy(&self.redaction.redact(intent.as_bytes())).into_owned();
         let result = in_transaction(&inner.conn, || {
+            // Sampled only once this transaction holds the write lock.
+            let now = authority.clock.mono_ns();
             let (target, capability, class, state, row_boot, deadline): (
                 String,
                 String,
@@ -291,7 +302,7 @@ impl TransparencyLogAdapter {
                     actor: actor.to_owned(),
                     target: target.clone(),
                     capability: capability.clone(),
-                    intent: intent.to_owned(),
+                    intent: intent.clone(),
                     decision: verdict == ApprovalVerdict::Approve,
                     reasoning: Some(format!("approval {id}: {} ({class})", verdict.as_str())),
                 },
