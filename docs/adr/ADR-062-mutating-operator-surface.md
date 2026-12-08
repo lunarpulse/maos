@@ -393,3 +393,28 @@ exclusion above remains unchanged.
   header and `MAOS_OPERATOR_ASSERTION_FILE`, and the ordered upgrade from an installed 23.x are in
   [ENT-2](../runbooks/ent-2-operator-authorization-provisioning.md). The debug-only trust-directory
   seam is a test device, not an operator feature, and the runbook says so.
+
+## Amendment — Story 24.5
+
+- **A governed collective digest read is a door command.** `POST /v1/collective/digest-read`
+  with exactly `{target, spirit}` is `OperatorAction::CollectiveDigestRead`
+  (`collective.digest_read`, target `peer:<host>`). It is human-only like the approval verbs: a
+  shared bearer or policy rule is refused under an explicit permit. After 24.1 admission and a
+  durable decision row, the door requires the named Spirit to be live, Running and not
+  quarantined, then hands the verified `OperatorPrincipal` and the Spirit to the Host-owned
+  producer. A host without the producer answers `collective_digest_unconfigured`; the verb is
+  never a fixture path.
+- **The sending Host attests (D-24-5-01 A).** The producer, never the caller, builds the
+  delegation (issuer Host, boot/admission incarnation and Spirit, the operator's issuer, subject
+  and policy-visible attributes, audience Host, `cohort:digest-read`, scope, request id,
+  `issued_at`, and an exclusive deadline at most 60 s later and never past the operator
+  assertion's `expires_at`) and ships it inside the request frame. No assertion or bearer is
+  transmitted.
+- **The receiving Host verifies before anything irreversible.** Under the cohort admission guard
+  and at its own clock it refuses a missing, misaddressed, stale, future or over-long
+  delegation before the policy evaluator and the mint; a replay of an admitted request id that
+  changes the delegation is refused and never rides the first grant. A request without a
+  delegation is refused under the governed posture (no fallback to the control principal).
+- **Subject and context (D-24-5-02/03 A).** Cedar evaluates a namespaced `Spirit` entity built
+  from typed components and `context.origin` / `context.operator`; the kernel mint stays with
+  the local control Spirit. Local callers keep the PID entity and an empty context.

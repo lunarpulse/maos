@@ -3,7 +3,7 @@ title: 'Per-Spirit PDP subjects'
 type: feature
 ticket: 5
 created: '2026-12-07'
-status: ready-for-dev
+status: in-progress
 baseline_revision: '0f2c72a625ec743b12c127aa5f90b59099487408'
 route: full
 route_source: auto
@@ -87,10 +87,28 @@ Planned, not run. One build coordinator; start green, plant one site at a time, 
 
 ## Implementation Notes
 
-Not implemented. The ruled authority is the provisioned, pinned sending Host; implementation must establish the source of authority on **both** ends, not merely choose a Cedar constructor. No proof yet that an existing production read carries the 24.1 principal. Date and scope any residuals at review; do not mark the known runbook limit closed at refinement.
+Built 2026-12-08 on the 24.1 commit. Local evidence only; no push, merge or hosted CI.
+
+**Producer ruling (orchestrator, within D-24-5-01 A).** At the 24.1 commit no production code issued a digest read (the only non-test caller of `CohortDigestDistributor::request_read`, `crates/maos-cohort/src/digest.rs`, was `DigestSpirit::request_consented_summary`, itself uncalled; the daemon's `digest_distributor` only serviced replies; the door had no collective action). The accepted seam is a door command: `POST /v1/collective/digest-read {target, spirit}` = `OperatorCommand::CollectiveDigestRead`, `OperatorAction::CollectiveDigestRead` (`collective.digest_read`, target `peer:<host>`), human-only (a shared bearer or policy rule is refused under an explicit permit; added to `HUMAN_ONLY_ACTIONS`, now 4). The door requires the named Spirit to be live, Running and not quarantined, then calls the Host-owned `CollectiveDigestProducer`. A Spirit-originated request seam stays out of scope.
+
+**Slices.**
+- S1 provenance/admission: `maos-cohort` `DigestDelegation`/`DelegatedOperator` ride inside `DigestReadControl::Request.delegation` (bounded shapes validated at decode); `CohortDigestDistributor::request_read_delegated` mints the id, builds the attestation bound to it and ships it; `CohortManifestState` stores the admitted delegation and refuses a replay of an admitted id that changes it (exact replay stays the idempotent no-op that skips the guard). `GovernedDigestReadPort` now passes a `CollectiveReadRequest {requester, request_id, delegation}` to `CollectiveReadGovernor::govern`. New `collective_digest_producer.rs` (sender: validity via 24.1 `verify_delegated_validity`, deadline = `capped_delegation_deadline(validity, now+60)`, incarnation `<boot nonce hex>:<spirit pid>`), `collective_governance.rs` (receiver `DelegationVerifier` + `admit_and_mint`: audience, issuer == authenticated sender, operation, scope, request id, `issued_at <= now < expires_at`, lifetime <= 60 s, unknown clock refused, all before Cedar and mint), `collective_read_port.rs` (ungated door seam).
+- S2 subject/policy: `maos-domain` `CollectiveSubject`/`CollectiveDecision` (+ typed errors) carried as `PolicyDecisionRequest.collective: Option<..>`; `maos-pdp` adapter builds `Spirit::"collective:<host-len>:<host>:<incarnation-len>:<incarnation>:<spirit>"` and `context.{origin,operator}` from typed Cedar values (no policy text; `serde_json` not added); local requests keep the PID entity and empty context; reconciliation untouched.
+- S3 composition: `EnterprisePdpRuntime::evaluate_collective_issuance`, `issue_enterprise_governed_collective_capability_no_wait` (policy subject = collective, mint owner stays the control PID), `EnterpriseDaemonGovernance` verifies and records origin + operator identity (no attributes, validity or credential) in the governed row, `run_cohort_a2a_daemon` installs the producer on the door. Runbook ENT-1 sections 5, 6 and new 8, ENT-2 action list, ADR-062 24.5 amendment updated; the ENT-1 limitation describes only the governed path proven.
+
+**Decisions taken.** (1) Operator axis in production is the verifier's identity keys (`context.operator.issuer/subject`): the root provisions no attribute allowlist (`OperatorAdmission::from_policy_file` passes an empty one), so attributes reach policy only where a root composes one; tests cover both. (2) `SingleBearer` is never delegated (refused at the door, and the receiver has no trust provisioning for it). (3) Clock check is strict (`issued_at <= receiver now`); hosts need roughly synchronized clocks. (4) An unattested read under the governed posture is refused with a fixed `delegation_missing` code; the ungoverned posture is unchanged. (5) Existing governed-read tests that sent unattested reads (in-tree `story_13_5a_*`, `crypto_real_boot_20_13`) now send a delegation; `story_13_5a_pdp_subject_binding_uses_the_daemon_issuance_pid` became `..._uses_the_attested_collective_subject`; the 13_5a seam scan and the 13.5d source roster (63 -> 66) follow the moved code.
+
+**Tests.** `operator_plane_24` module `per_spirit_pdp_24_5` (15 tests incl. the real-door, real-mTLS two-Spirit/two-operator journey, the receiver matrix, the expiry boundary, replays/races, failure boundaries, no-reflection, wiring scan); `maos-control` authz tables extended.
+
+**Plants (all red, hash-restored).** P1 control subject at the Cedar call (adapter.rs); P2 `Context::empty()` (adapter.rs); P3 bypass PDP deny at issuance (worker_spawn.rs); P4 omit the assertion-expiry clamp (producer); P5 skip the audience check; P6 changed-binding replay rides the first grant (state.rs); P7 not human-only (operator_authz.rs); P8 trust a claimed issuer Host. Anchors are named in the test doc comments.
+
+**Measurements.** Kernel unchanged: `kloc-check` maos-kernel-core 22868 (alarm 23000, ceiling 24000).
+
+**Residuals.** The production door provisions no operator attribute allowlist; a Spirit cannot originate a read (Spirit ABI unchanged); strict clock comparison across Hosts; no hosted, release or macOS evidence; a PID-0 or control-PID Cedar rule does not match a collective read and must be migrated (documented in ENT-1 section 8); an audit failure after the guard happens after the local mint (documented, tested, not claimed otherwise). Shared files edited additively for the merge with 24.3: `operator_authz.rs`, `maos-control/src/lib.rs`, `operator_door.rs`, `main.rs`, `operator_plane_24.rs` (one `mod` line), `cohort_daemon_smoke_13_5c.rs` roster count.
 
 ## Plan Change Log
 
 - 2026-12-07 — Drafted one-AC plan; re-measured citations and traced the Host-only admission seam. Three decisions were submitted to the operator.
 - 2026-12-07 — Review amendment: D-24-5-01 consumes D-24-1-02's typed validity and separate `SingleBearer` contract. Defined delegation audience and expiry at receipt; added the expiry-boundary witness to AC1, not a second AC.
 - 2026-12-07 — D-rows ruled (recommendations; D-24-3-01 behind ports, alarm not raised); status ready-for-dev
+- 2026-12-08 — Producer ruled (door command `CollectiveDigestRead`); built locally; status in-progress for the orchestrator to advance.

@@ -271,9 +271,31 @@ async fn real_cohort_daemon_shares_provider_across_crl_token_and_seal() {
         host_id: Some(HostId("host-a".into())),
         role: None,
     });
+    // Story 24.5 — the governed daemon admits only a read the sending Host attests.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
     let control = DigestReadControl::Request {
         request_id: "crypto-real-boot".into(),
         scope: "daily".into(),
+        delegation: Some(maos_cohort::DigestDelegation {
+            issuer_host: "host-b".into(),
+            incarnation: "boot:1".into(),
+            spirit: "cohort-digest".into(),
+            audience_host: "host-a".into(),
+            operation: COHORT_INTENT_DIGEST_READ.into(),
+            scope: "daily".into(),
+            request_id: "crypto-real-boot".into(),
+            issued_at: now,
+            not_before: None,
+            expires_at: now + 30,
+            operator: maos_cohort::DelegatedOperator {
+                issuer: "https://idp.example".into(),
+                subject: "alice".into(),
+                attributes: Default::default(),
+            },
+        }),
     };
     let frame = IacFrame {
         frame_id: [1; 16],

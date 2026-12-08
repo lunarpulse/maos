@@ -111,9 +111,16 @@ fn story_13_5a_cohort_daemon_dispatch_threads_the_enterprise_runtime() {
         "the governed mint wrapper must remain the one that owns that call site"
     );
     let seam = block_from(find("fn govern_collective_read("));
+    // Story 24.5 — the verification, policy and mint steps moved behind the library's
+    // `admit_and_mint`, which the seam must call and which owns the non-waiting governed mint.
+    const COLLECTIVE_GOVERNANCE: &str = include_str!("../src/collective_governance.rs");
+    assert!(
+        COLLECTIVE_GOVERNANCE.contains("issue_enterprise_governed_collective_capability_no_wait(")
+            && COLLECTIVE_GOVERNANCE.contains("Scope::LoomRead"),
+        "the delegated issuance must run the non-waiting governed mint for loom.read"
+    );
     for required in [
-        "issue_enterprise_governed_capability_no_wait(",
-        "Scope::LoomRead",
+        "maos_bin::collective_governance::admit_and_mint(",
         "self.at_rest.seal(",
         "siem_wake.notify_one()",
     ] {

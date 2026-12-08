@@ -147,6 +147,7 @@ fn roster_name(command: &OperatorCommand) -> &'static str {
         OperatorCommand::Load { .. } => "load",
         OperatorCommand::RepinDecision { .. } => "repin_decision",
         OperatorCommand::A2aSend { .. } => "a2a_send",
+        OperatorCommand::CollectiveDigestRead { .. } => "collective_digest_read",
     }
 }
 
@@ -368,6 +369,15 @@ fn expected_table() -> Vec<(OperatorCommand, &'static str, &'static str, &'stati
             "a2a.send",
             "peer:peer-a",
         ),
+        (
+            OperatorCommand::CollectiveDigestRead {
+                target: s("host-a"),
+                spirit: s("s1"),
+            },
+            "collective_digest_read",
+            "collective.digest_read",
+            "peer:host-a",
+        ),
     ]
 }
 
@@ -382,8 +392,8 @@ fn every_command_maps_to_its_canonical_action_and_target_without_state() {
         assert_eq!(got_target.key(), target, "{variant}");
         assert!(got_action.accepts(&got_target), "{variant}");
     }
-    // Every variant of the enum appears in the table (24 variants).
-    assert_eq!(seen_variants.len(), 24);
+    // Every variant of the enum appears in the table (25 variants).
+    assert_eq!(seen_variants.len(), 25);
 }
 
 // ── malformed / nested targets are refused before any state-bearing probe or policy call ──
@@ -751,6 +761,7 @@ fn human_only_actions_are_exactly_approve_and_budget_raise_override() {
         HUMAN_ONLY_ACTIONS,
         [
             OperatorAction::Approve,
+            OperatorAction::CollectiveDigestRead,
             OperatorAction::BudgetRaise,
             OperatorAction::BudgetOverride
         ]
@@ -760,6 +771,7 @@ fn human_only_actions_are_exactly_approve_and_budget_raise_override() {
 fn human_only_target(action: OperatorAction) -> OperatorTarget {
     match action {
         OperatorAction::Approve => OperatorTarget::approval("ap-1").unwrap(),
+        OperatorAction::CollectiveDigestRead => OperatorTarget::peer("host-a").unwrap(),
         _ => OperatorTarget::budget("s1").unwrap(),
     }
 }

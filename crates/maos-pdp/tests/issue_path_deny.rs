@@ -83,6 +83,7 @@ fn cedar_forbid_materializes_to_kernel_deny_through_evaluate() {
         spirit_pid: pid,
         capability_key: key.clone(),
         principal_attributes: None,
+        collective: None,
     };
     let verdicts = adapter.evaluate(&[request]).unwrap();
     assert_eq!(verdicts, vec![PolicyVerdict::Deny]);
@@ -129,6 +130,7 @@ fn no_forbid_policy_yields_allow_contrast() {
         spirit_pid: pid,
         capability_key: key.clone(),
         principal_attributes: None,
+        collective: None,
     };
     let verdicts = adapter.evaluate(&[request]).unwrap();
     assert_eq!(verdicts, vec![PolicyVerdict::Allow]);
@@ -173,6 +175,7 @@ fn cedar_deny_key_matches_kernel_stable_action_keying() {
                 spirit_pid: 1,
                 capability_key: key.clone(),
                 principal_attributes: None,
+                collective: None,
             }])
             .unwrap();
         assert_eq!(verdicts, vec![PolicyVerdict::Deny]);

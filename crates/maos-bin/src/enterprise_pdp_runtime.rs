@@ -4,7 +4,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use maos_domain::ports::{
-    PolicyDecisionError, PolicyDecisionPort, PolicyDecisionRequest, PolicyVerdict,
+    CollectiveDecision, PolicyDecisionError, PolicyDecisionPort, PolicyDecisionRequest,
+    PolicyVerdict,
 };
 use maos_kernel_core::capability::cap_policy::PolicyTable;
 use maos_pdp::{FailClosedOutcome, FailClosedPosture, FailClosedReconciler};
@@ -166,6 +167,34 @@ impl EnterprisePdpRuntime {
         capability_key: &str,
         principal_attributes: Option<HashMap<String, String>>,
     ) -> Result<PolicyVerdict, PolicyDecisionError> {
+        self.evaluate_one(spirit_pid, capability_key, principal_attributes, None)
+    }
+
+    /// Story 24.5 — [`Self::evaluate_issuance`] for a governed collective read: the Cedar
+    /// subject is the attested remote origin and the context carries the verified operator.
+    /// `spirit_pid` stays the LOCAL mint owner (it is not the policy subject here).
+    pub fn evaluate_collective_issuance(
+        &self,
+        spirit_pid: u32,
+        capability_key: &str,
+        principal_attributes: Option<HashMap<String, String>>,
+        collective: CollectiveDecision,
+    ) -> Result<PolicyVerdict, PolicyDecisionError> {
+        self.evaluate_one(
+            spirit_pid,
+            capability_key,
+            principal_attributes,
+            Some(collective),
+        )
+    }
+
+    fn evaluate_one(
+        &self,
+        spirit_pid: u32,
+        capability_key: &str,
+        principal_attributes: Option<HashMap<String, String>>,
+        collective: Option<CollectiveDecision>,
+    ) -> Result<PolicyVerdict, PolicyDecisionError> {
         if !self.adapter.is_healthy() {
             return Err(PolicyDecisionError::Unreachable {
                 reason: "enterprise PDP configured but unhealthy at issuance".to_string(),
@@ -175,6 +204,7 @@ impl EnterprisePdpRuntime {
             spirit_pid,
             capability_key: capability_key.to_string(),
             principal_attributes,
+            collective,
         };
         let mut verdicts = self.adapter.evaluate(&[request])?;
         if verdicts.len() != 1 {

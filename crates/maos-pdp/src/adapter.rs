@@ -28,9 +28,13 @@
 //! asserts the deny test goes RED — proving the deny is engine-derived, not a
 //! constant.
 
+use std::str::FromStr;
 use std::sync::RwLock;
 
-use cedar_policy::{Authorizer, Context, Decision, Entities, EntityUid, PolicySet, Request};
+use cedar_policy::{
+    Authorizer, Context, Decision, Entities, EntityId, EntityTypeName, EntityUid, PolicySet,
+    Request, RestrictedExpression,
+};
 use maos_domain::ports::{
     PolicyDecisionError, PolicyDecisionPort, PolicyDecisionRequest, PolicyVerdict,
 };
@@ -67,24 +71,66 @@ impl CedarPolicyAdapter {
 
     /// Build a schemaless Cedar `Request` for one PDP request.
     ///
-    /// - principal: `Spirit::"<pid>"` (the authorization subject in 11.4a).
+    /// - principal: `Spirit::"<pid>"` (the local authorization subject), or, for a governed
+    ///   collective issuance (Story 24.5), the namespaced
+    ///   `Spirit::"collective:<host-len>:<host>:<incarnation-len>:<incarnation>:<spirit>"`
+    ///   built from typed components (never from policy text).
     /// - action: `Action::"<capability_key>"` (the kernel's stable enterprise
     ///   PDP action key — identical keying to `per_capability_deny`).
     /// - resource: a fixed placeholder (the PDP layer is capability-scoped,
     ///   not resource-scoped, in 11.4a).
-    /// - context: empty (the optional `principal_attributes`, F7, are for
-    ///   11.4c's SSO layer and are not modeled into Cedar yet).
+    /// - context: empty, except for a collective issuance: `{origin: {issuer_host, spirit,
+    ///   incarnation}, operator: {issuer, subject, <verified attributes>}}`, every value a
+    ///   literal string.
     fn build_cedar_request(req: &PolicyDecisionRequest) -> Result<Request, PolicyDecisionError> {
-        let principal: EntityUid = format!("Spirit::\"{}\"", req.spirit_pid)
-            .parse()
-            .map_err(|e| PolicyDecisionError::Transport(format!("principal uid parse: {e}")))?;
+        let principal: EntityUid = match &req.collective {
+            Some(collective) => EntityUid::from_type_name_and_id(
+                EntityTypeName::from_str("Spirit")
+                    .map_err(|e| PolicyDecisionError::Transport(format!("principal type: {e}")))?,
+                EntityId::new(collective.subject().entity_id()),
+            ),
+            None => format!("Spirit::\"{}\"", req.spirit_pid)
+                .parse()
+                .map_err(|e| PolicyDecisionError::Transport(format!("principal uid parse: {e}")))?,
+        };
         let action: EntityUid = format!("Action::\"{}\"", req.capability_key)
             .parse()
             .map_err(|e| PolicyDecisionError::Transport(format!("action uid parse: {e}")))?;
         let resource: EntityUid = "Resource::\"spirit\""
             .parse()
             .map_err(|e| PolicyDecisionError::Transport(format!("resource uid parse: {e}")))?;
-        Request::new(principal, action, resource, Context::empty(), None)
+        let context = match &req.collective {
+            Some(collective) => {
+                let subject = collective.subject();
+                let record = |pairs: Vec<(String, String)>| {
+                    RestrictedExpression::new_record(
+                        pairs
+                            .into_iter()
+                            .map(|(key, value)| (key, RestrictedExpression::new_string(value))),
+                    )
+                    .map_err(|e| PolicyDecisionError::Transport(format!("cedar record: {e}")))
+                };
+                let origin = record(vec![
+                    ("issuer_host".to_owned(), subject.issuer_host().to_owned()),
+                    ("spirit".to_owned(), subject.spirit().to_owned()),
+                    ("incarnation".to_owned(), subject.incarnation().to_owned()),
+                ])?;
+                let operator = record(
+                    collective
+                        .operator()
+                        .iter()
+                        .map(|(key, value)| (key.clone(), value.clone()))
+                        .collect(),
+                )?;
+                Context::from_pairs([
+                    ("origin".to_owned(), origin),
+                    ("operator".to_owned(), operator),
+                ])
+                .map_err(|e| PolicyDecisionError::Transport(format!("cedar context build: {e}")))?
+            }
+            None => Context::empty(),
+        };
+        Request::new(principal, action, resource, context, None)
             .map_err(|e| PolicyDecisionError::Transport(format!("cedar request build: {e}")))
     }
 

@@ -233,6 +233,7 @@ fn digest_request_frame(from_host: &str, to_host: &str, request_id: &str, seq: u
     let control = DigestReadControl::Request {
         request_id: request_id.into(),
         scope: "daily".into(),
+        delegation: None,
     };
     let payload: TelemetryEventPayload = control.telemetry_payload().expect("payload");
     let mut frame_id = [0u8; 16];

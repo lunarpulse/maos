@@ -27,7 +27,9 @@ use std::time::{Duration, Instant};
 use ed25519_dalek::SigningKey;
 use maos_a2a_core::{DigestReadPort, COHORT_INTENT_DIGEST_READ};
 use maos_bin::enterprise_identity::{EnterpriseConfig, EnterpriseRuntime};
-use maos_bin::governed_digest_read::{CollectiveReadGovernor, GovernedDigestReadPort};
+use maos_bin::governed_digest_read::{
+    CollectiveReadGovernor, CollectiveReadRequest, GovernedDigestReadPort,
+};
 use maos_bin::worker_spawn::issue_enterprise_governed_capability_no_wait;
 use maos_cohort::{
     CohortAuditEvent, CohortAuditSink, CohortAuthority, CohortError, CohortManifest,
@@ -141,6 +143,7 @@ fn request_frame(request_id: &str) -> IacFrame {
     let control = DigestReadControl::Request {
         request_id: request_id.into(),
         scope: "daily".into(),
+        delegation: None,
     };
     IacFrame {
         frame_id: [1; 16],
@@ -273,7 +276,7 @@ struct MintGovernor {
 }
 
 impl CollectiveReadGovernor for MintGovernor {
-    fn govern(&self, _requester: &str, _request_id: &str) -> Result<(), String> {
+    fn govern(&self, _request: &CollectiveReadRequest<'_>) -> Result<(), String> {
         issue_enterprise_governed_capability_no_wait(
             &self.registry,
             Some(&self.runtime),

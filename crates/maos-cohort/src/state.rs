@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use crate::audit::{validate_apply_plan, CohortApplyAuditSink, CohortAuditEvent, CohortAuditSink};
 use crate::consent::{accept_admits, send_context, OutboundConsentContext};
 use crate::control::CohortManifestControl;
-use crate::digest::{DigestReadControl, DigestSummary, DIGEST_DAILY_SCOPE};
+use crate::digest::{DigestDelegation, DigestReadControl, DigestSummary, DIGEST_DAILY_SCOPE};
 use crate::error::{CohortError, CohortManifestForkReason};
 use crate::halt_receipt::{AbsenceKind, HaltReceiptControl};
 use crate::manifest::CohortManifest;
@@ -75,6 +75,9 @@ struct CachedManifest {
 struct DigestGrant {
     scope: String,
     manifest_version: u64,
+    /// Story 24.5 — the delegation the admitted request carried; a replay must repeat it
+    /// exactly.
+    delegation: Option<DigestDelegation>,
 }
 
 const MAX_PENDING_DIGEST_READS: usize = 256;
@@ -1343,6 +1346,7 @@ impl CohortManifestState {
             DigestGrant {
                 scope: scope.to_string(),
                 manifest_version: version,
+                delegation: None,
             },
         );
         Ok(())
@@ -1445,6 +1449,7 @@ impl DigestReadPort for CohortManifestState {
         let DigestReadControl::Request {
             request_id: parsed_id,
             scope,
+            delegation,
         } = DigestReadControl::from_frame(frame).map_err(|error| error.to_string())?
         else {
             return Err("admitted digest frame is not a request".into());
@@ -1463,8 +1468,15 @@ impl DigestReadPort for CohortManifestState {
             .admitted_digest_reads
             .lock()
             .map_err(|_| CohortError::EStatePoisoned.to_string())?;
-        if admitted.contains_key(&key) {
-            return Ok(());
+        if let Some(existing) = admitted.get(&key) {
+            // An exact replay is the idempotent no-op it always was and never re-runs the
+            // guard; a replay that changes the attested origin or operator is refused, so a
+            // changed binding cannot ride the first grant.
+            return if existing.delegation == delegation {
+                Ok(())
+            } else {
+                Err("digest request id replayed with a different delegation".into())
+            };
         }
         let mut queue = self
             .pending_digest_replies
@@ -1489,6 +1501,7 @@ impl DigestReadPort for CohortManifestState {
             DigestGrant {
                 scope: scope.clone(),
                 manifest_version: version,
+                delegation,
             },
         );
         queue.push((key.0, key.1, scope));
@@ -3986,6 +3999,7 @@ mod tests {
             DigestReadControl::Request {
                 request_id: "host-b:0001".into(),
                 scope: DIGEST_DAILY_SCOPE.into(),
+                delegation: None,
             },
         );
 
@@ -4020,6 +4034,7 @@ mod tests {
             DigestReadControl::Request {
                 request_id: first_id.into(),
                 scope: DIGEST_DAILY_SCOPE.into(),
+                delegation: None,
             },
         );
         let mut guard_calls = 0usize;
@@ -4058,6 +4073,7 @@ mod tests {
                 DigestReadControl::Request {
                     request_id: request_id.clone(),
                     scope: DIGEST_DAILY_SCOPE.into(),
+                    delegation: None,
                 },
             );
             DigestReadPort::note_admitted_request(&state, &requester, &request_id, &frame)
@@ -4070,6 +4086,7 @@ mod tests {
             DigestReadControl::Request {
                 request_id: overflow_id.into(),
                 scope: DIGEST_DAILY_SCOPE.into(),
+                delegation: None,
             },
         );
         let mut overflow_guard_calls = 0usize;

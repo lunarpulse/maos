@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use crate::{enterprise_identity, enterprise_pdp_runtime, worker_cli};
 use maos_domain::invariants::i1::{CapabilityToken, IntentClass, Scope};
-use maos_domain::ports::{scope_action_key, PolicyVerdict};
+use maos_domain::ports::{scope_action_key, CollectiveDecision, PolicyVerdict};
 use maos_kernel_core::api::CapabilityRegistryAdapter;
 use maos_kernel_core::iac::transparency_log::{FrameFilter, FrameKind};
 
@@ -436,6 +436,7 @@ pub fn issue_enterprise_governed_capability(
         posture_hash,
         intent_class,
         IdentityWait::Bounded,
+        None,
     )
 }
 
@@ -465,6 +466,39 @@ pub fn issue_enterprise_governed_capability_no_wait(
         posture_hash,
         intent_class,
         IdentityWait::Never,
+        None,
+    )
+}
+
+/// Story 24.5 — [`issue_enterprise_governed_capability_no_wait`] for a governed collective
+/// read. `spirit_pid` is the LOCAL mint owner (assertion lookup, kernel mediation, identity
+/// persistence: the daemon's control Spirit, unchanged); `collective` is the attested remote
+/// origin and verified operator the Cedar request is evaluated for. The two are never merged:
+/// the policy subject is the namespaced collective entity, the grant holder stays local.
+#[cfg(feature = "network")]
+#[allow(clippy::too_many_arguments)]
+pub fn issue_enterprise_governed_collective_capability_no_wait(
+    capability: &CapabilityRegistryAdapter,
+    enterprise_runtime: Option<&enterprise_identity::EnterpriseRuntime>,
+    enterprise_pdp_runtime: Option<&enterprise_pdp_runtime::EnterprisePdpRuntime>,
+    spirit_pid: u32,
+    collective: &CollectiveDecision,
+    scope: Scope,
+    ttl_secs: u32,
+    posture_hash: [u8; 32],
+    intent_class: IntentClass,
+) -> Result<CapabilityToken, GovernedMintError> {
+    issue_governed_capability(
+        capability,
+        enterprise_runtime,
+        enterprise_pdp_runtime,
+        spirit_pid,
+        scope,
+        ttl_secs,
+        posture_hash,
+        intent_class,
+        IdentityWait::Never,
+        Some(collective),
     )
 }
 
@@ -480,6 +514,7 @@ fn issue_governed_capability(
     posture_hash: [u8; 32],
     intent_class: IntentClass,
     wait: IdentityWait,
+    collective: Option<&CollectiveDecision>,
 ) -> Result<CapabilityToken, GovernedMintError> {
     let capability_key = scope_action_key(&scope).to_string();
     let verified = match enterprise_runtime {
@@ -505,13 +540,18 @@ fn issue_governed_capability(
     };
     if let Some(pdp) = enterprise_pdp_runtime {
         let principal_attributes = principal.as_ref().map(principal_attributes_for_pdp);
-        match pdp
-            .evaluate_issuance(spirit_pid, &capability_key, principal_attributes)
-            .map_err(|e| {
-                GovernedMintError::PdpDenied(format!(
-                    "enterprise PDP issuance evaluation failed: {e}"
-                ))
-            })? {
+        let verdict = match collective {
+            Some(collective) => pdp.evaluate_collective_issuance(
+                spirit_pid,
+                &capability_key,
+                principal_attributes,
+                collective.clone(),
+            ),
+            None => pdp.evaluate_issuance(spirit_pid, &capability_key, principal_attributes),
+        };
+        match verdict.map_err(|e| {
+            GovernedMintError::PdpDenied(format!("enterprise PDP issuance evaluation failed: {e}"))
+        })? {
             PolicyVerdict::Allow => {}
             PolicyVerdict::Deny => {
                 return Err(GovernedMintError::PdpDenied(format!(

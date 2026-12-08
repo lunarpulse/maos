@@ -679,6 +679,9 @@ struct DoorInner {
     directed_tasks: Mutex<Option<Arc<crate::directed_task::DirectedTasks>>>,
     /// Story 23-5 (D-23-5-25 A) — the outbound A2A peers; set once by the composition root.
     a2a_outbound: Mutex<Option<Arc<dyn A2aOutboundPort>>>,
+    /// Story 24.5 — the Host's collective digest producer; set once by the cohort daemon root.
+    collective_digest:
+        Mutex<Option<Arc<dyn crate::collective_read_port::CollectiveDigestReadPort>>>,
     /// Story 24.1 — the set-once operator admission (credentials, policy, replay). Unset, every
     /// request is refused `operator_unavailable`: the door fails closed.
     admission: std::sync::OnceLock<Arc<crate::operator_wiring::OperatorAdmission>>,
@@ -868,6 +871,7 @@ impl OperatorDoor {
             audit_store_path: std::sync::OnceLock::new(),
             directed_tasks: Mutex::default(),
             a2a_outbound: Mutex::default(),
+            collective_digest: Mutex::default(),
             admission: std::sync::OnceLock::new(),
             probe: Mutex::default(),
             observed: Mutex::default(),
@@ -1256,6 +1260,10 @@ impl DoorInner {
                     .await
             }
             OperatorCommand::A2aSend { peer, text } => self.a2a_send_command(peer, text).await,
+            OperatorCommand::CollectiveDigestRead { target, spirit } => {
+                self.collective_digest_read_command(&target, &spirit, &ctx.principal)
+                    .await
+            }
             #[cfg(feature = "network")]
             OperatorCommand::Load { manifest } => self.load_command(&manifest, pread, actor).await,
             // Air-gap build: the load verb needs the provenance gate, and the
@@ -3087,6 +3095,34 @@ impl DoorInner {
         }
     }
 
+    /// Story 24.5 — `POST /v1/collective/digest-read`: the named Spirit must be live, Running
+    /// and not quarantined; the Host's producer then attests it and the authenticated operator
+    /// to `target`. Every refusal is typed and ships nothing.
+    async fn collective_digest_read_command(
+        &self,
+        target: &str,
+        spirit_id: &str,
+        operator: &OperatorPrincipal,
+    ) -> OperatorOutcome {
+        let Some(port) = installed(&self.collective_digest) else {
+            return OperatorOutcome::NotFound {
+                code: "collective_digest_unconfigured".into(),
+                detail: "this Host serves no collective digest reads".into(),
+            };
+        };
+        let Some(pid) = self.scheduler.resolve_pid(spirit_id) else {
+            return Self::spirit_not_loaded(spirit_id);
+        };
+        use maos_kernel_core::scheduler::control_block::ScbLifecycleState as Scb;
+        if self.capability.is_quarantined(pid) || self.scb_state(spirit_id) != Some(Scb::Running) {
+            return Self::conflict(
+                "spirit_not_running",
+                format!("spirit '{spirit_id}' is not a running admitted Spirit"),
+            );
+        }
+        port.request(spirit_id, pid, target, operator).await
+    }
+
     /// Story 22-4 (D-22-4-05 A) — `POST /v1/spirits/{id}/ask`: accept one task for a running,
     /// directable Spirit into its bounded queue and return its id. Every refusal is typed and
     /// mints nothing; the answer is read later through `GET /v1/tasks/{id}`.
@@ -4192,6 +4228,19 @@ impl OperatorDoor {
             .unwrap_or_else(|error| error.into_inner()) = Some(port);
     }
 
+    /// Story 24.5 — install the Host's collective digest producer. Uninstalled, the verb is a
+    /// typed `collective_digest_unconfigured`.
+    pub fn set_collective_digest(
+        &self,
+        port: Arc<dyn crate::collective_read_port::CollectiveDigestReadPort>,
+    ) {
+        *self
+            .0
+            .collective_digest
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(port);
+    }
+
     /// Story 23-5 — the sink that journals one `telemetry.event` row per outbound card fetch:
     /// intent `a2a.card.<peer>:<verdict>`, receipt `{peer, kid, verdict}`. Peer names and
     /// verdict codes are operator-configured or fixed; no card byte is journaled.
@@ -4248,6 +4297,7 @@ fn command_verb(command: &OperatorCommand) -> &'static str {
         // `operator.a2a-repin.<operation_id>:<outcome>`.
         OperatorCommand::RepinDecision { .. } => "a2a-repin",
         OperatorCommand::A2aSend { .. } => "a2a-send",
+        OperatorCommand::CollectiveDigestRead { .. } => "collective-digest-read",
         // ⚠ Not cosmetic. This is the machine label written into the
         // completion TL row's intent as
         // `operator.{verb}.{operation_id}:{outcome}` — it is what the audit

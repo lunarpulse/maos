@@ -45,6 +45,14 @@ pub mod cassette_replay;
 /// `main.rs`, so the runtime gate leg can drive the production types.
 #[cfg(feature = "network")]
 pub mod cert_rotation;
+/// Story 24.5 — the Host-owned producer of a delegated collective digest read.
+#[cfg(feature = "network")]
+pub mod collective_digest_producer;
+/// Story 24.5 — the receiver's delegation check and governed collective issuance.
+#[cfg(feature = "network")]
+pub mod collective_governance;
+/// Story 24.5 — the operator door's seam to the producer (ungated, cohort-free).
+pub mod collective_read_port;
 #[cfg(feature = "network")]
 pub mod cross_team_consent;
 #[cfg(feature = "network")]

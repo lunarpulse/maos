@@ -432,6 +432,9 @@ pub enum OperatorAction {
     RepinApprove,
     RepinReject,
     A2aSend,
+    /// 24.5 — a governed collective digest read for a named admitted Spirit on the operator's
+    /// behalf. Human-only: the delegated operator identity must be a verified person.
+    CollectiveDigestRead,
     /// 24.3 — a human's approval decision. Human-only.
     Approve,
     /// 24.6 — raise a budget. Human-only.
@@ -442,8 +445,9 @@ pub enum OperatorAction {
 
 /// Actions only an [`OperatorActorKind::HumanSso`] actor may take, even under an explicit
 /// policy permit: a shared credential cannot name the deciding person (D-24-1-02 A).
-pub const HUMAN_ONLY_ACTIONS: [OperatorAction; 3] = [
+pub const HUMAN_ONLY_ACTIONS: [OperatorAction; 4] = [
     OperatorAction::Approve,
+    OperatorAction::CollectiveDigestRead,
     OperatorAction::BudgetRaise,
     OperatorAction::BudgetOverride,
 ];
@@ -480,6 +484,7 @@ impl OperatorAction {
             Self::RepinApprove => ("repin.approve", "peer"),
             Self::RepinReject => ("repin.reject", "peer"),
             Self::A2aSend => ("a2a.send", "peer"),
+            Self::CollectiveDigestRead => ("collective.digest_read", "peer"),
             Self::Approve => ("approval.approve", "approval"),
             Self::BudgetRaise => ("budget.raise", "budget"),
             Self::BudgetOverride => ("budget.override", "budget"),
@@ -611,6 +616,12 @@ impl OperatorCommand {
             Self::A2aSend { peer, .. } => {
                 Ok((OperatorAction::A2aSend, OperatorTarget::peer(peer)?))
             }
+            // The target is the REMOTE Host asked; the originating Spirit rides the command and
+            // is checked against the live Spirits by the producer, not by policy.
+            Self::CollectiveDigestRead { target, .. } => Ok((
+                OperatorAction::CollectiveDigestRead,
+                OperatorTarget::peer(target)?,
+            )),
         }
     }
 }
@@ -892,7 +903,7 @@ impl<T: Clone> Default for ReplayIndex<T> {
 impl OperatorAction {
     /// Every action, in declaration order. `ordinal` is an exhaustive match, so adding a
     /// variant fails to compile until it is numbered, and `ALL` is then checked against it.
-    pub(crate) const ALL: [Self; 31] = [
+    pub(crate) const ALL: [Self; 32] = [
         Self::SpiritStart,
         Self::SpiritPause,
         Self::SpiritResume,
@@ -921,6 +932,7 @@ impl OperatorAction {
         Self::RepinApprove,
         Self::RepinReject,
         Self::A2aSend,
+        Self::CollectiveDigestRead,
         Self::Approve,
         Self::BudgetRaise,
         Self::BudgetOverride,
@@ -956,9 +968,10 @@ impl OperatorAction {
             Self::RepinApprove => 25,
             Self::RepinReject => 26,
             Self::A2aSend => 27,
-            Self::Approve => 28,
-            Self::BudgetRaise => 29,
-            Self::BudgetOverride => 30,
+            Self::CollectiveDigestRead => 28,
+            Self::Approve => 29,
+            Self::BudgetRaise => 30,
+            Self::BudgetOverride => 31,
         }
     }
 }
@@ -987,6 +1000,7 @@ mod tests {
             let ruled = matches!(
                 action,
                 OperatorAction::Approve
+                    | OperatorAction::CollectiveDigestRead
                     | OperatorAction::BudgetRaise
                     | OperatorAction::BudgetOverride
             );
