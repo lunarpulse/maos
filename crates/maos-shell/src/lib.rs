@@ -281,9 +281,12 @@ pub trait ShellHost: Send + Sync {
     /// The scheduler-assigned pid of the loaded hello-spirit.
     fn spirit_pid(&self) -> u32;
 
-    /// Route an installed name to its guest; `None` means unknown. `Ok` is the
-    /// guest's genuine answer, `Err` the already-formatted typed refusal/failure.
-    fn dispatch_installed(&self, _name: &str, _message: &str) -> Option<Result<String, String>> {
+    /// Route an installed name to its guest; `None` means unknown. The reply is the
+    /// guest's genuine answer, the caller's admission refusal, or a formatted failure.
+    ///
+    /// [`InstalledReply::Refused`] is the caller's own admission refusal: the turn never ran
+    /// and the shell goes on. [`InstalledReply::Failed`] ends the shell.
+    fn dispatch_installed(&self, _name: &str, _message: &str) -> Option<InstalledReply> {
         None
     }
 
@@ -329,6 +332,17 @@ pub trait ShellHost: Send + Sync {
     /// `halt_not_pending`, …), which the REPL prints without un-pending —
     /// the winner still renders on the next tick.
     fn resolve_with_context(&self, halt_id: &str, text: &str) -> Result<(), ResolveRefusal>;
+}
+
+/// One routed installed-Spirit turn's result, as [`ShellHost::dispatch_installed`] reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InstalledReply {
+    /// The Spirit's own answer.
+    Answer(String),
+    /// Admission refused the caller before any turn ran; the REPL renders the line and goes on.
+    Refused(ResolveRefusal),
+    /// The turn failed; the formatted diagnostic is the shell's exit error.
+    Failed(String),
 }
 
 /// A typed refusal from the door, as [`ShellHost::resolve_with_context`]
@@ -547,15 +561,19 @@ fn handle_line(
     }
     if spirit_name != "hello-spirit" {
         match host.dispatch_installed(spirit_name, msg) {
-            Some(Ok(answer)) => {
+            Some(InstalledReply::Answer(answer)) => {
                 let line = format!("{spirit_name}: {}", escape_guest_text(&answer));
                 print_line(output, color_choice, &line)?;
+                return Ok(());
+            }
+            Some(InstalledReply::Refused(refusal)) => {
+                writeln!(output, "maos: ask refused: {refusal}")?;
                 return Ok(());
             }
             // The typed error is already formatted; it is NOT printed here. The returned
             // error is the single diagnostic (main's result), and `run_shell` adds
             // `maos: shell exiting` and the existing deferred teardown / non-zero exit.
-            Some(Err(typed)) => return Err(typed.into()),
+            Some(InstalledReply::Failed(typed)) => return Err(typed.into()),
             None => {}
         }
         print_line(

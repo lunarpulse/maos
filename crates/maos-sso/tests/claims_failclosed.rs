@@ -75,14 +75,15 @@ fn untrusted_issuer_token_is_rejected() {
 
 /// AC1 - an assertion whose `kid` is not present in the JWKS MUST fail closed.
 /// There is no key to verify against; the verifier must NOT fall open (e.g.
-/// try-without-kid or accept-all). JwksUnavailable = "no key available for this
-/// assertion's kid" (the offline static-JWKS analogue of JWKS-fetch-failure).
+/// try-without-kid or accept-all). At a static verifier that holds the key set
+/// the unknown `kid` is an INVALID credential (`SignatureInvalid`), not a key-source
+/// outage (Story 24.1 r2: an operator must see 401, not 503).
 #[test]
 fn unknown_kid_fails_closed() {
     let result = verifier().verify(fixtures::TOKEN_UNKNOWN_KID);
     assert_eq!(
         result.map_err(|e| e as IdentityError),
-        Err(IdentityError::JwksUnavailable),
+        Err(IdentityError::SignatureInvalid),
         "an assertion whose kid is not in the JWKS MUST fail closed (no key)"
     );
 }

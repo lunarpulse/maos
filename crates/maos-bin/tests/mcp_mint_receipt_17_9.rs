@@ -149,6 +149,7 @@ impl IdentityAssertionPort for AcceptSso {
             issuer: "test-idp".into(),
             audience: "maos".into(),
             attributes: Default::default(),
+            validity: None,
         })
     }
     fn is_healthy(&self) -> bool {

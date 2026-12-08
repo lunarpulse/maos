@@ -200,6 +200,22 @@ pub trait HaltJournal: Send + Sync + 'static {
         halt_id: &HaltId,
         resolution: &Resolution,
     ) -> Result<(), HaltJournalError>;
+
+    /// Story 24.1 — journal a resolution decided by an authenticated operator: `actor` is the
+    /// tagged actor key and `operation_id` the join key of the admitted command, both recorded
+    /// in the row. The default writes the unattributed row (a journal that cannot carry the
+    /// operation id never claims an attribution it did not record).
+    fn journal_halt_resolution_attributed(
+        &self,
+        actor: &str,
+        operation_id: &str,
+        spirit_id: &str,
+        halt_id: &HaltId,
+        resolution: &Resolution,
+    ) -> Result<(), HaltJournalError> {
+        let _ = (actor, operation_id);
+        self.journal_halt_resolution("director", spirit_id, halt_id, resolution)
+    }
 }
 
 #[derive(Debug, thiserror::Error)]

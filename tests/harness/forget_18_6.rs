@@ -34,7 +34,12 @@ pub fn command(binary: &Path, home: &Path) -> Command {
         .env("XDG_DATA_HOME", home.join("xdg"))
         .env("MAOS_MEMORY_ROOT", home.join("memory"))
         .env("MAOS_SECRETS_BACKEND", "env")
-        .env("MAOS_NOTIFY_DISABLE", "1");
+        .env("MAOS_NOTIFY_DISABLE", "1")
+        // Story 24.1: the explicitly provisioned operator policy these daemon fixtures run under.
+        .env(
+            "MAOS_OPERATOR_POLICY_FILE",
+            root().join("crates/maos-bin/tests/fixtures/operator-permit-all.cedar"),
+        );
     c
 }
 pub fn checked(mut c: Command) -> Output {

@@ -45,6 +45,7 @@ pub mod key_management; // NEW — Story 11.4c KeyManagementPort per ADR-051 / N
 pub mod log_recall; // NEW — Story 4.4 LogRecallPort per AC1
 pub mod mcp; // NEW — Story 5.5c McpClientPort + domain types
 pub mod memory;
+pub mod operator_principal; // Story 24.1 OperatorPrincipal + verifier-owned validity + audit projection
 pub mod policy_decision; // NEW — Story 11.4a PolicyDecisionPort per ADR-050 / NFR-Sec-17
 pub mod registry; // NEW — Story 5.5d SpiritRegistryClient port + domain types
 pub mod scheduler;
@@ -79,6 +80,12 @@ pub use key_management::{KeyManagementPort, KmsError}; // NEW — Story 11.4c
 pub use log_recall::{CrossWallLogReadPort, LogRecallPort}; // Story 4.4 / 13.6d
 pub use mcp::{McpAttribution, McpClientPort, McpError, McpRequest, McpResponse, McpTransportId}; // NEW — Story 5.5c
 pub use memory::MemoryManagerPort;
+pub use operator_principal::{
+    capped_delegation_deadline, verify_delegated_validity, ActorProjection, BearerAdmission,
+    DecisionStage, DelegatedValidityError, DelegationBinding, OperatorActorKind,
+    OperatorDecisionRecord, OperatorPrincipal, OperatorPrincipalError, RuleAdmission,
+    TrustedRuleLoader, UtcNumericDate, VerifiedOperatorValidity, SINGLE_BEARER_IDENTITY,
+}; // NEW — Story 24.1
 pub use policy_decision::{
     scope_action_key, PolicyDecisionError, PolicyDecisionPort, PolicyDecisionRequest, PolicyVerdict,
 }; // NEW — Story 11.4a

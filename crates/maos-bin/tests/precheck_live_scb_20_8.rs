@@ -18,7 +18,8 @@ mod shell_world;
 
 use async_trait::async_trait;
 use maos_bin::operator_door::{BinPrivateOps, UpgradeFailure, UpgradeVetting};
-use maos_control::{submit_and_wait, OperatorCommand, OperatorOutcome, SubmitOutcome};
+use maos_control::{OperatorCommand, OperatorOutcome, SubmitOutcome};
+use shell_world::submit_and_wait;
 use shell_world::{kernel_world, regression_door_with_ops, scheduler_with_bundle};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

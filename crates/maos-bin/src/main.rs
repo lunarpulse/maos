@@ -118,6 +118,255 @@ fn resolved_transparency_log_path() -> std::path::PathBuf {
     path
 }
 
+/// The effect a direct one-shot is admitted for, parsed from its request environment.
+#[cfg(feature = "network")]
+enum DirectEffect {
+    Release {
+        principal: String,
+    },
+    Erase {
+        spirit_pid: u32,
+        namespace: maos_domain::memory::MemoryNamespace,
+        key: String,
+    },
+}
+
+/// A direct one-shot's effect and canonical request, parsed (purely) from the launching
+/// environment before any state is consulted.
+#[cfg(feature = "network")]
+struct DirectPlan {
+    effect: DirectEffect,
+    request: maos_bin::operator_oneshot::OneShotRequest,
+}
+
+/// A direct one-shot that is admitted and has its decision row durable: the Transparency Log the
+/// row went to (the boot reuses it), the actor and join key, the canonical request and the effect.
+#[cfg(feature = "network")]
+struct DirectAdmission {
+    log: Arc<maos_kernel_core::iac::TransparencyLogAdapter>,
+    admitted: maos_bin::operator_oneshot::Admitted,
+    request: maos_bin::operator_oneshot::OneShotRequest,
+    effect: DirectEffect,
+    /// The tenant binding the boot still has to write (tenant preflight `NeedsWrite`).
+    pending_tenant_binding: Option<maos_domain::team::TeamId>,
+}
+
+/// Story 24.1 (R2) — the ONE execution-mode resolution for the two governed direct one-shots:
+/// `Ok(None)` for every other (or no) mode. The request is parsed from the environment into its
+/// typed shape; a missing, unparsable or unsupported argument, or a target the policy language
+/// cannot name, is the typed `operator_target_malformed` refusal that never echoes a value. Pure:
+/// it reads no store, so it runs before the lock set, admission or any boot step.
+#[cfg(feature = "network")]
+fn parse_direct_one_shot(
+    mode: &str,
+) -> Result<Option<DirectPlan>, maos_bin::operator_oneshot::Refusal> {
+    use maos_bin::operator_oneshot::{malformed_target, OneShotRequest};
+    let plan = match mode {
+        "legal-hold-release" => {
+            let principal = std::env::var("MAOS_LEGAL_HOLD_PRINCIPAL")
+                .map_err(|_| malformed_target())?
+                .trim()
+                .to_owned();
+            if principal.is_empty() {
+                return Err(malformed_target());
+            }
+            DirectPlan {
+                effect: DirectEffect::Release {
+                    principal: principal.clone(),
+                },
+                request: OneShotRequest::LegalHoldRelease { principal },
+            }
+        }
+        "collective-erase" => {
+            let spirit_pid = std::env::var("MAOS_COLLECTIVE_ERASE_PID")
+                .map_err(|_| malformed_target())?
+                .parse::<u32>()
+                .map_err(|_| malformed_target())?;
+            let (namespace, namespace_name) = match std::env::var("MAOS_COLLECTIVE_ERASE_NAMESPACE")
+                .as_deref()
+                .unwrap_or("default")
+            {
+                "default" => (maos_domain::memory::MemoryNamespace::Default, "default"),
+                "coordination" => (
+                    maos_domain::memory::MemoryNamespace::Coordination,
+                    "coordination",
+                ),
+                "forgotten" => (maos_domain::memory::MemoryNamespace::Forgotten, "forgotten"),
+                // `principal` is partitioned out of collective storage; anything else is
+                // unsupported. Neither is echoed.
+                _ => return Err(malformed_target()),
+            };
+            let key = std::env::var("MAOS_COLLECTIVE_ERASE_KEY").map_err(|_| malformed_target())?;
+            // The store's `home_team` is exactly this validated variable when the backend is
+            // configured, so the tenant needs no store to be known.
+            let tenant = std::env::var("MAOS_LOOM_HOME_TEAM").unwrap_or_default();
+            DirectPlan {
+                effect: DirectEffect::Erase {
+                    spirit_pid,
+                    namespace,
+                    key: key.clone(),
+                },
+                request: OneShotRequest::CollectiveErase {
+                    tenant,
+                    pid: spirit_pid,
+                    namespace: namespace_name.to_owned(),
+                    key,
+                },
+            }
+        }
+        _ => return Ok(None),
+    };
+    plan.request.validate()?;
+    Ok(Some(plan))
+}
+
+/// The tenant-binding preflight (Story 13.5g Phase A): `Ok(Some(team))` when the artifact needs
+/// its binding written once the log is open. Read-only; refuses a foreign-bound artifact before
+/// the first append. A non-canonical home team is left for the composition root to hard-fail on.
+#[cfg(feature = "network")]
+fn tenant_phase_a(
+    audit_db_path: &std::path::Path,
+) -> Result<Option<maos_domain::team::TeamId>, String> {
+    if std::env::var_os("MAOS_LOOM_POSTGRES").is_none() {
+        return Ok(None);
+    }
+    let Some(env_team) = std::env::var("MAOS_LOOM_HOME_TEAM")
+        .ok()
+        .filter(|team| !team.trim().is_empty())
+        .and_then(|team| maos_domain::team::TeamId::new(&team).ok())
+    else {
+        return Ok(None);
+    };
+    match maos_bin::tenant_map::phase_a_preflight(audit_db_path, &env_team) {
+        Ok(maos_audit::TenantBindingPhaseADecision::Proceed) => Ok(None),
+        Ok(maos_audit::TenantBindingPhaseADecision::NeedsWrite) => Ok(Some(env_team)),
+        Ok(maos_audit::TenantBindingPhaseADecision::Refuse(refusal)) => Err(format!(
+            "maos: tenant Transparency Log refused before open (Phase A): {refusal}"
+        )),
+        Err(error) => Err(format!(
+            "maos: tenant Transparency Log Phase A read failed: {error}"
+        )),
+    }
+}
+
+/// What stopped the decision row from becoming durable, when it was not the log itself.
+#[cfg(feature = "network")]
+enum EarlyFault {
+    Refusal(maos_bin::operator_oneshot::Refusal),
+    Tenant(String),
+}
+
+/// Story 24.1 (D-24-1-06 A, AC4; R1/R2) — admit `legal-hold-release` / `collective-erase` BEFORE
+/// any stateful boot: before the tenant-binding write, ambient enterprise configuration, the
+/// capability registry, `LoomLiteStore::new` and `init_schema`. It runs on the held lock-set
+/// handles of the stores involved: the effect's authority (the Host-global hold database for a
+/// release, the Transparency Log shard for an erase) is resolved against the installed registry
+/// by handle AND artifact name (an erase also by its PostgreSQL backend), the caller is
+/// authenticated and authorized, and the decision is made durable; a refusal exits here with its
+/// typed code. Nothing is created and no state-dependent diagnostic is produced until the
+/// caller is authenticated: the tenant preflight and the log open (verified against the held
+/// handles, see `open_verified_log`) both run inside the journal callback, which admission
+/// reaches only after authentication.
+#[cfg(feature = "network")]
+fn admit_direct_one_shot(
+    plan: DirectPlan,
+    store_locks: &maos_bin::operator_door::StoreLockSet,
+    audit_db_path: &std::path::Path,
+    memory_db_path: &std::path::Path,
+    boot_nonce: u64,
+) -> Result<DirectAdmission, Box<dyn std::error::Error>> {
+    use maos_bin::operator_oneshot::{admit_installed, open_verified_log, store_unidentifiable};
+    let DirectPlan { effect, request } = plan;
+    let held = |db: &std::path::Path| {
+        let dir = match db.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent,
+            _ => std::path::Path::new("."),
+        };
+        store_locks.held_dir(dir)
+    };
+    let (Some(audit_dir), Some(global_dir)) = (held(audit_db_path), held(memory_db_path)) else {
+        store_unidentifiable().emit_and_exit()
+    };
+    let (authority_dir, authority_db) = match effect {
+        DirectEffect::Release { .. } => (global_dir, memory_db_path),
+        DirectEffect::Erase { .. } => (audit_dir, audit_db_path),
+    };
+    let Some(database) = authority_db.file_name() else {
+        store_unidentifiable().emit_and_exit()
+    };
+    let backend_uri = match effect {
+        DirectEffect::Erase { .. } => {
+            std::env::var_os("MAOS_LOOM_POSTGRES").map(|value| value.to_string_lossy().into_owned())
+        }
+        DirectEffect::Release { .. } => None,
+    };
+    let log: std::cell::RefCell<Option<Arc<maos_kernel_core::iac::TransparencyLogAdapter>>> =
+        std::cell::RefCell::new(None);
+    let early: std::cell::RefCell<Option<EarlyFault>> = std::cell::RefCell::new(None);
+    let pending_binding: std::cell::RefCell<Option<maos_domain::team::TeamId>> =
+        std::cell::RefCell::new(None);
+    let admitted = {
+        let journal = |row: maos_domain::invariants::i4::ApprovalDecision| -> Result<(), String> {
+            let mut slot = log.borrow_mut();
+            if slot.is_none() {
+                match tenant_phase_a(audit_db_path) {
+                    Ok(pending) => *pending_binding.borrow_mut() = pending,
+                    Err(message) => {
+                        *early.borrow_mut() = Some(EarlyFault::Tenant(message));
+                        return Err("tenant preflight refused".to_owned());
+                    }
+                }
+                match open_verified_log(
+                    audit_dir,
+                    audit_db_path,
+                    global_dir,
+                    memory_db_path,
+                    boot_nonce,
+                    &|| {},
+                ) {
+                    Ok(opened) => *slot = Some(Arc::new(opened)),
+                    Err(refusal) => {
+                        let reason = refusal.code().to_owned();
+                        *early.borrow_mut() = Some(EarlyFault::Refusal(refusal));
+                        return Err(reason);
+                    }
+                }
+            }
+            match slot.as_ref() {
+                Some(log) => log
+                    .insert_approval_decision(row)
+                    .map_err(|error| error.to_string()),
+                None => Err("transparency log unavailable".to_owned()),
+            }
+        };
+        match admit_installed(
+            authority_dir,
+            database,
+            backend_uri.as_deref(),
+            &request,
+            boot_nonce,
+            &journal,
+        ) {
+            Ok(admitted) => admitted,
+            Err(refusal) => match early.take() {
+                Some(EarlyFault::Refusal(fault)) => fault.emit_and_exit(),
+                Some(EarlyFault::Tenant(message)) => return Err(message.into()),
+                None => refusal.emit_and_exit(),
+            },
+        }
+    };
+    let log = log
+        .into_inner()
+        .ok_or("admitted without a durable decision row")?;
+    Ok(DirectAdmission {
+        log,
+        admitted,
+        request,
+        effect,
+        pending_tenant_binding: pending_binding.into_inner(),
+    })
+}
+
 /// Story 16-1 (D-16-1-W(4)) — the vetted-target upgrade precondition, with
 /// the attestation and vetter keyring as PARAMETERS. The daemon's environment
 /// must never be consulted per request: one daemon serves many targets, and
@@ -2009,6 +2258,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // governance-admit) hold `LOCK_EX` and write NOTHING unless they acquire
     // the whole set. The handles are CLOEXEC, so spawned children (Workers,
     // CLI-wrapper subprocesses) never inherit a lock.
+    // Story 24.1 (R2) — resolve ONE execution mode first. A governed direct one-shot combined
+    // with `maos run` / a Host file is an incompatible invocation, refused with its typed code
+    // BEFORE any decision row, lock, directory or boot step; its request arguments are parsed
+    // into typed malformed-target refusals (no value is echoed) before any state is consulted.
+    let one_shot_mode = std::env::var("MAOS_ONE_SHOT").ok();
+    if matches!(
+        one_shot_mode.as_deref(),
+        Some("legal-hold-release" | "collective-erase")
+    ) && run_args.is_some()
+    {
+        maos_bin::operator_oneshot::invocation_incompatible().emit_and_exit();
+    }
+    let direct_plan = match one_shot_mode.as_deref().map(parse_direct_one_shot) {
+        Some(Ok(plan)) => plan,
+        Some(Err(refusal)) => refusal.emit_and_exit(),
+        None => None,
+    };
+    let governed_direct = direct_plan.is_some();
     let offline_durable_child = matches!(
         std::env::var("MAOS_ONE_SHOT").as_deref(),
         Ok("forget" | "uninstall" | "legal-hold-release" | "governance-admit")
@@ -2022,7 +2289,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             maos_bin::operator_door::StoreLockRole::RootShared
         };
-        match maos_bin::operator_door::acquire_store_lock_set(&audit_db_for_locks, role) {
+        let acquired = if governed_direct {
+            maos_bin::operator_door::acquire_existing_store_lock_set(&audit_db_for_locks, role)
+        } else {
+            maos_bin::operator_door::acquire_store_lock_set(&audit_db_for_locks, role)
+        };
+        match acquired {
             Ok(locks) => {
                 if offline_durable_child {
                     // The CHILD prints it, never maosctl (D-16-1-D) — the
@@ -2074,52 +2346,63 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // shard selected by the tenancy-active composition root.
     let memory_db_path = maos_audit::default_transparency_log_path();
     let audit_db_path = resolved_transparency_log_path();
-    for (label, path) in [("memory", &memory_db_path), ("audit", &audit_db_path)] {
-        if let Some(parent) = path.parent() {
-            if let Err(error) = std::fs::create_dir_all(parent) {
-                return Err(format!(
-                    "maos: failed to create {label} DB parent {}: {error}",
-                    parent.display()
-                )
-                .into());
-            }
-        }
-    }
-
-    // Story 13.5g — PHASE A: in-artifact tenant binding preflight. Runs only in
-    // tenant mode (MAOS_LOOM_POSTGRES set + a canonical MAOS_LOOM_HOME_TEAM),
-    // strictly before the Transparency Log is opened, so a foreign-bound
-    // artifact is refused BEFORE the first append (closes D-4). Read-only: a
-    // refused boot never mutates the other team's artifact. A non-canonical home
-    // team is left for the composition-root match arm below to hard-fail on.
-    let tenant_env_team: Option<maos_domain::team::TeamId> =
-        if std::env::var_os("MAOS_LOOM_POSTGRES").is_some() {
-            std::env::var("MAOS_LOOM_HOME_TEAM")
-                .ok()
-                .filter(|team| !team.trim().is_empty())
-                .and_then(|team| maos_domain::team::TeamId::new(&team).ok())
-        } else {
-            None
-        };
+    // A direct one-shot creates nothing and consults no tenant state before it is admitted:
+    // its store directories already exist (the non-creating lock set only locks what is there)
+    // and its tenant preflight runs inside admission, after authentication.
     let mut pending_tenant_binding_write: Option<maos_domain::team::TeamId> = None;
-    if let Some(env_team) = tenant_env_team.as_ref() {
-        match maos_bin::tenant_map::phase_a_preflight(&audit_db_path, env_team) {
-            Ok(maos_audit::TenantBindingPhaseADecision::Proceed) => {}
-            Ok(maos_audit::TenantBindingPhaseADecision::NeedsWrite) => {
-                pending_tenant_binding_write = Some(env_team.clone());
-            }
-            Ok(maos_audit::TenantBindingPhaseADecision::Refuse(refusal)) => {
-                return Err(format!(
-                    "maos: tenant Transparency Log refused before open (Phase A): {refusal}"
-                )
-                .into());
-            }
-            Err(error) => {
-                return Err(
-                    format!("maos: tenant Transparency Log Phase A read failed: {error}").into(),
-                );
+    if !governed_direct {
+        for (label, path) in [("memory", &memory_db_path), ("audit", &audit_db_path)] {
+            if let Some(parent) = path.parent() {
+                if let Err(error) = std::fs::create_dir_all(parent) {
+                    return Err(format!(
+                        "maos: failed to create {label} DB parent {}: {error}",
+                        parent.display()
+                    )
+                    .into());
+                }
             }
         }
+
+        // Story 13.5g — PHASE A: in-artifact tenant binding preflight. Runs only in
+        // tenant mode (MAOS_LOOM_POSTGRES set + a canonical MAOS_LOOM_HOME_TEAM),
+        // strictly before the Transparency Log is opened, so a foreign-bound
+        // artifact is refused BEFORE the first append (closes D-4). Read-only: a
+        // refused boot never mutates the other team's artifact. A non-canonical home
+        // team is left for the composition-root match arm below to hard-fail on.
+        pending_tenant_binding_write = tenant_phase_a(&audit_db_path)?;
+    }
+    let boot_nonce: u64 = match cfg!(debug_assertions)
+        .then(|| std::env::var("MAOS_TEST_BOOT_NONCE").ok())
+        .flatten()
+    {
+        Some(value) => value
+            .parse::<u64>()
+            .map_err(|_| "MAOS_TEST_BOOT_NONCE must be a u64")?,
+        None => {
+            let mut buf = [0u8; 8];
+            getrandom::fill(&mut buf).expect("failed to generate boot nonce");
+            // Mask the high bit: SQLite stores boot_nonce as signed i64.
+            u64::from_ne_bytes(buf) & 0x7FFF_FFFF_FFFF_FFFF
+        }
+    };
+
+    // Story 24.1 (D-24-1-06 A, AC4; R1/R2) — the two direct one-shots are admitted HERE: after the
+    // store lock set (which created nothing), before the tenant preflight and binding write, the
+    // memory stores, the enterprise configuration, the capability registry and every backend
+    // (`LoomLiteStore::new`, `init_schema`). A refused child exits inside the call with its typed
+    // code; an admitted one carries its decision row, actor and Transparency Log into the arms.
+    let mut direct_admission = match direct_plan {
+        Some(plan) => Some(admit_direct_one_shot(
+            plan,
+            &store_locks,
+            &audit_db_path,
+            &memory_db_path,
+            boot_nonce,
+        )?),
+        None => None,
+    };
+    if let Some(direct) = direct_admission.as_ref() {
+        pending_tenant_binding_write = direct.pending_tenant_binding.clone();
     }
 
     let memory_root = maos_audit::default_memory_root();
@@ -2185,20 +2468,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     policy.set_operator_posture_ceiling(operator_posture_ceiling);
     let (audit_tx, audit_rx) = maos_kernel_core::capability::cap_audit::channel();
     let quota = maos_kernel_core::capability::cap_quota::CapQuotaTracker::new();
-    let boot_nonce: u64 = match cfg!(debug_assertions)
-        .then(|| std::env::var("MAOS_TEST_BOOT_NONCE").ok())
-        .flatten()
-    {
-        Some(value) => value
-            .parse::<u64>()
-            .map_err(|_| "MAOS_TEST_BOOT_NONCE must be a u64")?,
-        None => {
-            let mut buf = [0u8; 8];
-            getrandom::fill(&mut buf).expect("failed to generate boot nonce");
-            // Mask the high bit: SQLite stores boot_nonce as signed i64.
-            u64::from_ne_bytes(buf) & 0x7FFF_FFFF_FFFF_FFFF
-        }
-    };
     let working_memory = Arc::new(maos_kernel_core::capability::WorkingMemoryStore::new());
     let capability = Arc::new(CapabilityRegistryAdapter::new(
         Arc::clone(&crypto),
@@ -2377,20 +2646,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Transparency Log — shared across services within this one-team process.
     // Host-wide memory/index state remains on `memory_db_path`; the audit
     // adapter receives the team shard selected above.
-    let transparency_log = Arc::new(
-        maos_kernel_core::iac::TransparencyLogAdapter::open_with_global_legal_holds(
-            &audit_db_path,
-            &memory_db_path,
-            boot_nonce,
-        )
-        .map_err(|error| {
-            format!(
-                "failed to open audit DB at {} with Host-global legal holds {}: {error}",
-                audit_db_path.display(),
-                memory_db_path.display()
+    // A direct one-shot was admitted before this point and already holds the opened log its
+    // decision row went to: reuse that one handle rather than open the artifact twice.
+    let transparency_log = match direct_admission.as_ref() {
+        Some(direct) => Arc::clone(&direct.log),
+        None => Arc::new(
+            maos_kernel_core::iac::TransparencyLogAdapter::open_with_global_legal_holds(
+                &audit_db_path,
+                &memory_db_path,
+                boot_nonce,
             )
-        })?,
-    );
+            .map_err(|error| {
+                format!(
+                    "failed to open audit DB at {} with Host-global legal holds {}: {error}",
+                    audit_db_path.display(),
+                    memory_db_path.display()
+                )
+            })?,
+        ),
+    };
     eprintln!(
         "maos: Transparency Log opened on-disk at {}",
         audit_db_path.display()
@@ -3717,6 +3991,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         door.set_forget_pump(&hook_pump);
         door.set_quarantine(Arc::clone(&quarantine));
         door.set_audit_store_path(audit_db_path.clone());
+        // Story 24.1 — credentials, provisioned operator policy and replay index; without it
+        // the door answers every request `operator_unavailable`.
+        if let Err(error) = maos_bin::operator_wiring::install(&door, enterprise_runtime.as_ref()) {
+            eprintln!("maos: {error}");
+            std::process::exit(78);
+        }
         #[cfg(feature = "online-adapters")]
         if let Some(config) = host_boot.as_ref().and_then(|(host, _)| host.a2a()) {
             if let Err(error) = config.wire_outbound(&door) {
@@ -5052,7 +5332,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Arc::clone(&memory),
                 door_port,
             )
-            .with_installed(Arc::clone(&installed_spirits), Arc::clone(&iac))
+            .with_installed(
+                Arc::clone(&installed_spirits)
+                    as Arc<dyn maos_bin::installed_spirits::InstalledTurns>,
+                Arc::clone(&iac),
+            )
+            .with_operator_admission(
+                operator_door_port
+                    .as_ref()
+                    .and_then(|door| door.operator_admission()),
+            )
             .with_session_principal(session_principal.clone());
             // D-16-2-B I/O seam: production passes a fresh `BufReader` over
             // stdin (NOT `stdin().lock()` — a MutexGuard is not `Send` and
@@ -7907,170 +8196,263 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Err(format!("unknown MAOS_ONE_SHOT mode: {requested_mode}").into());
         };
         if mode == "legal-hold-release" {
-            let principal = std::env::var("MAOS_LEGAL_HOLD_PRINCIPAL")
-                .map_err(|_| "MAOS_LEGAL_HOLD_PRINCIPAL is required")?;
-            if principal.trim().is_empty() {
-                return Err("MAOS_LEGAL_HOLD_PRINCIPAL must not be empty".into());
+            // Story 24.1 (D-24-1-06 A, AC4; R1) — already ADMITTED before any stateful boot
+            // (`admit_direct_one_shot`): installer-pinned trust for the Host-global hold store,
+            // caller credentials, operator policy and the durable decision row.
+            let direct = direct_admission
+                .take()
+                .ok_or("legal-hold-release was not admitted before boot")?;
+            let DirectEffect::Release { principal } = &direct.effect else {
+                return Err("legal-hold-release was admitted for another effect".into());
+            };
+            let released = match transparency_log.release_legal_hold(principal) {
+                Ok(released) => released,
+                Err(error) => {
+                    // The operation failed; its attributed completion says so, and a completion
+                    // that cannot be made durable keeps the operation id in the typed
+                    // incomplete-evidence answer. The original error stays the child's answer
+                    // when the completion is durable.
+                    if let Err(refusal) = maos_bin::operator_oneshot::record_completion(
+                        &transparency_log,
+                        &direct.admitted,
+                        &direct.request,
+                        0,
+                        "failed",
+                    ) {
+                        refusal.emit_receipt_missing_and_exit(
+                            &direct.admitted.correlation,
+                            serde_json::json!({
+                                "principal_id": principal,
+                                "released": false,
+                                "outcome": "failed",
+                                "operation_id": direct.admitted.correlation,
+                            }),
+                        );
+                    }
+                    return Err(format!("legal-hold release failed: {error}").into());
+                }
+            };
+            let receipt = serde_json::json!({
+                "principal_id": principal,
+                "released": released,
+                "auto_erased": false,
+                "operation_id": direct.admitted.correlation,
+            });
+            // The release HAPPENED: a completion row that cannot be made durable is a typed
+            // failure distinct from every pre-effect refusal, never a silent success.
+            if let Err(refusal) = maos_bin::operator_oneshot::record_completion(
+                &transparency_log,
+                &direct.admitted,
+                &direct.request,
+                0,
+                if released { "released" } else { "not_held" },
+            ) {
+                refusal.emit_receipt_missing_and_exit(&direct.admitted.correlation, receipt);
             }
-            let released = transparency_log
-                .release_legal_hold(principal.trim())
-                .map_err(|error| format!("legal-hold release failed: {error}"))?;
-            println!(
-                "{}",
-                serde_json::json!({
-                    "principal_id": principal.trim(),
-                    "released": released,
-                    "auto_erased": false
-                })
-            );
+            println!("{receipt}");
             return Ok(());
         }
         if mode == "collective-erase" {
-            let port = collective_port
-                .as_ref()
-                .cloned()
-                .ok_or("collective erase requires MAOS_LOOM_POSTGRES")?;
-            let store = collective_store
-                .as_ref()
-                .ok_or("collective erase requires a configured Loom-lite store")?;
-            let spirit_pid = std::env::var("MAOS_COLLECTIVE_ERASE_PID")
-                .map_err(|_| "MAOS_COLLECTIVE_ERASE_PID is required")?
-                .parse::<u32>()
-                .map_err(|_| "MAOS_COLLECTIVE_ERASE_PID must be a u32")?;
-            let tenant_map = tenant_spirit_map
-                .as_ref()
-                .ok_or("collective erase requires a verified cohort tenant-map source")?;
-            let bootstrap = cohort_daemon
-                .as_ref()
-                .ok_or("collective erase requires MAOS_COHORT_DAEMON_CONFIG")?;
-            maos_loom_lite::tenant::TenantMapPort::register_spirit(
-                tenant_map.as_ref(),
+            // Story 24.1 (D-24-1-06 A, AC4; R1) — already ADMITTED before any stateful boot
+            // (`admit_direct_one_shot`): installer-pinned trust, caller credentials, operator
+            // policy, durable decision row. Operator allow is necessary, not sufficient: every
+            // guard below still runs.
+            let direct = direct_admission
+                .take()
+                .ok_or("collective-erase was not admitted before boot")?;
+            let DirectEffect::Erase {
                 spirit_pid,
-                bootstrap.control_spirit.clone(),
-            );
-            let namespace = match std::env::var("MAOS_COLLECTIVE_ERASE_NAMESPACE")
-                .as_deref()
-                .unwrap_or("default")
-            {
-                "default" => maos_domain::memory::MemoryNamespace::Default,
-                "coordination" => maos_domain::memory::MemoryNamespace::Coordination,
-                "forgotten" => maos_domain::memory::MemoryNamespace::Forgotten,
-                "principal" => {
-                    return Err(
-                        "principal namespace is partitioned out of collective storage".into(),
-                    );
-                }
-                other => {
-                    return Err(
-                        format!("unsupported MAOS_COLLECTIVE_ERASE_NAMESPACE '{other}'").into(),
-                    );
-                }
+                namespace,
+                key,
+            } = direct.effect
+            else {
+                return Err("collective-erase was admitted for another effect".into());
             };
-            let key = std::env::var("MAOS_COLLECTIVE_ERASE_KEY")
-                .map_err(|_| "MAOS_COLLECTIVE_ERASE_KEY is required")?;
-            // A crossed row tells us which origin-team daemon must reconcile.
-            // Resolve this signed provenance before the local erase removes it;
-            // native rows deliberately have no remote side to contact.
-            let origin_team = store
-                .crossed_row_origin(spirit_pid, &namespace, &key)
-                .await
-                .map_err(|error| format!("collective erase origin lookup failed: {error}"))?;
-            let audit_namespace = format!("{namespace:?}");
-            let audit_key = key.clone();
-            let (receipt, reconciliation) = match origin_team {
-                Some(origin) => {
-                    #[cfg(feature = "network")]
-                    {
-                        // Remote erase is tombstone-dominant and idempotent. Dispatch
-                        // it before local deletion: if the remote ACK path fails,
-                        // retry still discovers this crossed physical row and can
-                        // safely resend before deleting it locally.
-                        let bootstrap = cohort_daemon.ok_or(
+            let admitted = &direct.admitted;
+            let effect_stage = std::cell::Cell::new("none");
+            let effect_result: Result<(serde_json::Value, bool), Box<dyn std::error::Error>> =
+                async {
+                    let port = collective_port
+                        .as_ref()
+                        .cloned()
+                        .ok_or("collective erase requires MAOS_LOOM_POSTGRES")?;
+                    let store = collective_store
+                        .as_ref()
+                        .ok_or("collective erase requires a configured Loom-lite store")?;
+                    let tenant_map = tenant_spirit_map
+                        .as_ref()
+                        .ok_or("collective erase requires a verified cohort tenant-map source")?;
+                    let bootstrap = cohort_daemon
+                        .as_ref()
+                        .ok_or("collective erase requires MAOS_COHORT_DAEMON_CONFIG")?;
+                    maos_loom_lite::tenant::TenantMapPort::register_spirit(
+                        tenant_map.as_ref(),
+                        spirit_pid,
+                        bootstrap.control_spirit.clone(),
+                    );
+                    // A crossed row tells us which origin-team daemon must reconcile.
+                    // Resolve this signed provenance before the local erase removes it;
+                    // native rows deliberately have no remote side to contact.
+                    let origin_team = store
+                        .crossed_row_origin(spirit_pid, &namespace, &key)
+                        .await
+                        .map_err(|error| {
+                            format!("collective erase origin lookup failed: {error}")
+                        })?;
+                    let audit_namespace = format!("{namespace:?}");
+                    let audit_key = key.clone();
+                    let (receipt, reconciliation) = match origin_team {
+                        Some(origin) => {
+                            #[cfg(feature = "network")]
+                            {
+                                // Remote erase is tombstone-dominant and idempotent. Dispatch
+                                // it before local deletion: if the remote ACK path fails,
+                                // retry still discovers this crossed physical row and can
+                                // safely resend before deleting it locally.
+                                let bootstrap = cohort_daemon.ok_or(
                             "collective erase of a crossed row requires MAOS_COHORT_DAEMON_CONFIG",
                         )?;
-                        let locator_digest = maos_bin::cross_team_crossing::erase_locator_digest(
-                            origin.source_team.as_str(),
-                            &store.config().home_team,
-                            spirit_pid,
-                            match &namespace {
-                                maos_domain::memory::MemoryNamespace::Default => "default",
-                                maos_domain::memory::MemoryNamespace::Coordination => {
-                                    "coordination"
-                                }
-                                maos_domain::memory::MemoryNamespace::Forgotten => "forgotten",
-                                maos_domain::memory::MemoryNamespace::Principal { .. } => {
-                                    unreachable!()
-                                }
-                            },
-                            &audit_key,
-                        );
-                        let reconciliation = emit_collective_erase_reconciliation(
-                            Arc::clone(&transparency_log),
-                            boot_nonce,
-                            bootstrap,
-                            origin.clone(),
-                            locator_digest,
-                            spirit_pid,
-                            &namespace,
-                            audit_key.clone(),
-                        )
-                        .await?;
-                        let receipt = store
-                            .erase_crossed_row(
-                                spirit_pid,
-                                &namespace,
-                                &key,
-                                &origin.source_team,
-                                origin.source_ts,
-                                &origin.source_region,
-                            )
+                                let locator_digest =
+                                    maos_bin::cross_team_crossing::erase_locator_digest(
+                                        origin.source_team.as_str(),
+                                        &store.config().home_team,
+                                        spirit_pid,
+                                        match &namespace {
+                                            maos_domain::memory::MemoryNamespace::Default => {
+                                                "default"
+                                            }
+                                            maos_domain::memory::MemoryNamespace::Coordination => {
+                                                "coordination"
+                                            }
+                                            maos_domain::memory::MemoryNamespace::Forgotten => {
+                                                "forgotten"
+                                            }
+                                            maos_domain::memory::MemoryNamespace::Principal {
+                                                ..
+                                            } => {
+                                                unreachable!()
+                                            }
+                                        },
+                                        &audit_key,
+                                    );
+                                let reconciliation = emit_collective_erase_reconciliation(
+                                    Arc::clone(&transparency_log),
+                                    boot_nonce,
+                                    bootstrap,
+                                    origin.clone(),
+                                    locator_digest,
+                                    spirit_pid,
+                                    &namespace,
+                                    audit_key.clone(),
+                                )
+                                .await?;
+                                effect_stage.set("remote_reconciled");
+                                let receipt = store
+                                    .erase_crossed_row(
+                                        spirit_pid,
+                                        &namespace,
+                                        &key,
+                                        &origin.source_team,
+                                        origin.source_ts,
+                                        &origin.source_region,
+                                    )
+                                    .await
+                                    .map_err(|error| {
+                                        format!("collective crossed-row erase failed: {error}")
+                                    })?;
+                                effect_stage.set("local_erased");
+                                (receipt, reconciliation)
+                            }
+                            #[cfg(not(feature = "network"))]
+                            {
+                                return Err(
+                                    "collective erase reconciliation requires the network feature"
+                                        .into(),
+                                );
+                            }
+                        }
+                        None => {
+                            let erase_namespace = namespace.clone();
+                            let receipt = tokio::task::spawn_blocking(move || {
+                                port.erase(spirit_pid, &erase_namespace, &key)
+                            })
                             .await
-                            .map_err(|error| {
-                                format!("collective crossed-row erase failed: {error}")
-                            })?;
-                        (receipt, reconciliation)
+                            .map_err(|error| format!("collective erase worker failed: {error}"))?
+                            .map_err(|error| format!("collective erase failed: {error}"))?;
+                            effect_stage.set("local_erased");
+                            (receipt, serde_json::json!({ "status": "not_crossed" }))
+                        }
+                    };
+                    let audit_payload = serde_json::json!({
+                        "spirit_pid": spirit_pid,
+                        "namespace": audit_namespace,
+                        "key": audit_key,
+                        "receipt": &receipt,
+                        "reconciliation": reconciliation,
+                        "operation_id": admitted.correlation,
+                        "operator_actor": admitted.principal.key(),
+                    });
+                    // The erase is done: a failed audit append is the typed incomplete-evidence
+                    // outcome (no frame id, `audit_durable = false`), never an unwind.
+                    let audit_frame_id = maos_bin::operator_oneshot::record_erase_audit(
+                        &transparency_log,
+                        spirit_pid,
+                        audit_payload.to_string().as_bytes(),
+                    );
+                    Ok((
+                        serde_json::json!({
+                            "receipt": receipt,
+                            "reconciliation": audit_payload["reconciliation"],
+                            "audit_frame_id": audit_frame_id.as_ref().ok().map(hex::encode),
+                            "operation_id": admitted.correlation,
+                        }),
+                        audit_frame_id.is_ok(),
+                    ))
+                }
+                .await;
+            match effect_result {
+                Ok((body, audit_durable)) => {
+                    // The erase HAPPENED: a completion row (or the required erase audit frame)
+                    // that cannot be made durable is a typed failure distinct from every
+                    // pre-effect refusal, answered with the operation id and the effect result.
+                    let completion = maos_bin::operator_oneshot::record_completion(
+                        &transparency_log,
+                        &direct.admitted,
+                        &direct.request,
+                        spirit_pid,
+                        "erased",
+                    );
+                    if let Err(refusal) = completion {
+                        refusal.emit_receipt_missing_and_exit(&direct.admitted.correlation, body);
                     }
-                    #[cfg(not(feature = "network"))]
-                    {
-                        return Err(
-                            "collective erase reconciliation requires the network feature".into(),
+                    if !audit_durable {
+                        maos_bin::operator_oneshot::receipt_missing()
+                            .emit_receipt_missing_and_exit(&direct.admitted.correlation, body);
+                    }
+                    println!("{body}");
+                    return Ok(());
+                }
+                Err(error) => {
+                    // A known PARTIAL effect (the remote origin reconciled, the local erase did
+                    // not complete) is `partial`; nothing having happened is `failed`. Either
+                    // way a completion that cannot be made durable keeps the operation id.
+                    let state = effect_stage.get();
+                    let outcome = if state == "none" { "failed" } else { "partial" };
+                    if let Err(refusal) = maos_bin::operator_oneshot::record_completion(
+                        &transparency_log,
+                        &direct.admitted,
+                        &direct.request,
+                        spirit_pid,
+                        outcome,
+                    ) {
+                        refusal.emit_receipt_missing_and_exit(
+                            &direct.admitted.correlation,
+                            serde_json::json!({ "outcome": outcome, "effect_state": state }),
                         );
                     }
+                    return Err(error);
                 }
-                None => {
-                    let erase_namespace = namespace.clone();
-                    let receipt = tokio::task::spawn_blocking(move || {
-                        port.erase(spirit_pid, &erase_namespace, &key)
-                    })
-                    .await
-                    .map_err(|error| format!("collective erase worker failed: {error}"))?
-                    .map_err(|error| format!("collective erase failed: {error}"))?;
-                    (receipt, serde_json::json!({ "status": "not_crossed" }))
-                }
-            };
-            let audit_payload = serde_json::json!({
-                "spirit_pid": spirit_pid,
-                "namespace": audit_namespace,
-                "key": audit_key,
-                "receipt": &receipt,
-                "reconciliation": reconciliation,
-            });
-            let audit_frame_id = transparency_log.insert_kernel_event_returning_id(
-                spirit_pid,
-                maos_iac::adapter::transparency_log::FrameKind::Decision,
-                None,
-                "collective.operator.erase",
-                audit_payload.to_string().as_bytes(),
-            );
-            println!(
-                "{}",
-                serde_json::json!({
-                    "receipt": receipt,
-                    "reconciliation": audit_payload["reconciliation"],
-                    "audit_frame_id": hex::encode(audit_frame_id),
-                })
-            );
-            return Ok(());
+            }
         }
 
         // Story 16-1 (AC6) — the shared lifecycle arm is REDUCED to
@@ -17620,6 +18002,7 @@ mod story_13_5a_enterprise_daemon_seam {
                 issuer: "https://idp.maos.example".to_string(),
                 audience: "maos-cohort-daemon".to_string(),
                 attributes,
+                validity: None,
             })
         }
 

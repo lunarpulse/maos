@@ -145,7 +145,14 @@ fn maos_command(root: &Path) -> Command {
         .env("MAOS_ERASURE_PROOFS_DIR", root.join("proofs"))
         .env("MAOS_CRL_PATH", root.join("crl"))
         .env("MAOS_REGISTRY_YANK_CURSOR_PATH", root.join("yank.json"))
-        .env("MAOS_NOTIFY_DISABLE", "1");
+        .env("MAOS_NOTIFY_DISABLE", "1")
+        .env(
+            "MAOS_OPERATOR_POLICY_FILE",
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/operator-permit-all.cedar"
+            ),
+        );
     command
 }
 
@@ -1002,6 +1009,13 @@ fn override_audit_db_without_maos_home_is_the_resolved_log_keep_log_retains_it()
         .env("MAOS_MEMORY_ROOT", &memory)
         .env("MAOS_CRL_PATH", root.join("crl"))
         .env("MAOS_NOTIFY_DISABLE", "1")
+        .env(
+            "MAOS_OPERATOR_POLICY_FILE",
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/operator-permit-all.cedar"
+            ),
+        )
         .args(["purge", "--keep-log", "--yes", "--receipt"])
         .arg(&receipt)
         .output()
@@ -1729,6 +1743,13 @@ fn purge_dry_run_refuses_the_legacy_tmp_fallback_when_home_is_unset() {
         .env("XDG_CONFIG_HOME", root.join("xdg-config"))
         .env("MAOS_CRL_PATH", root.join("crl"))
         .env("MAOS_NOTIFY_DISABLE", "1")
+        .env(
+            "MAOS_OPERATOR_POLICY_FILE",
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/operator-permit-all.cedar"
+            ),
+        )
         .arg("purge")
         .output()
         .expect("run home-unset dry run");
@@ -2109,6 +2130,13 @@ fn composition_root_selects_the_secret_backend_before_providers_boot() {
         .env("XDG_CONFIG_HOME", root.join("xdg-config-encrypted"))
         .env("MAOS_SECRETS_BACKEND", "encrypted-file")
         .env("MAOS_NOTIFY_DISABLE", "1")
+        .env(
+            "MAOS_OPERATOR_POLICY_FILE",
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/operator-permit-all.cedar"
+            ),
+        )
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -2139,6 +2167,13 @@ fn composition_root_selects_the_secret_backend_before_providers_boot() {
         .env("MAOS_SECRETS_BACKEND", "env")
         .env("MAOS_ANTHROPIC_API_KEY", "sk-ant-composition-root-probe")
         .env("MAOS_NOTIFY_DISABLE", "1")
+        .env(
+            "MAOS_OPERATOR_POLICY_FILE",
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/operator-permit-all.cedar"
+            ),
+        )
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -2318,5 +2353,12 @@ fn apply_default_home_environment(command: &mut Command, root: &Path) {
         .env("XDG_DATA_HOME", root.join("xdg-data"))
         .env("XDG_CONFIG_HOME", root.join("xdg-config"))
         .env("MAOS_CRL_PATH", root.join("crl"))
-        .env("MAOS_NOTIFY_DISABLE", "1");
+        .env("MAOS_NOTIFY_DISABLE", "1")
+        .env(
+            "MAOS_OPERATOR_POLICY_FILE",
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/operator-permit-all.cedar"
+            ),
+        );
 }

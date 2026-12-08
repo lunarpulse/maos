@@ -3,6 +3,30 @@ use crate::admission::{AdmissionDeps, AdmissionRefusal};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
+/// What the shell host needs of the installed Spirits: one admitted shell turn.
+pub trait InstalledTurns: Send + Sync {
+    /// See [`InstalledSpirits::dispatch`].
+    fn dispatch(
+        &self,
+        name: &str,
+        message: &str,
+        iac: &maos_iac::adapter::IacBusAdapter,
+        assertion: Option<&maos_control::Assertion>,
+    ) -> Option<Result<String, String>>;
+}
+
+impl InstalledTurns for InstalledSpirits {
+    fn dispatch(
+        &self,
+        name: &str,
+        message: &str,
+        iac: &maos_iac::adapter::IacBusAdapter,
+        assertion: Option<&maos_control::Assertion>,
+    ) -> Option<Result<String, String>> {
+        Self::dispatch(self, name, message, iac, assertion)
+    }
+}
+
 #[derive(Default)]
 pub struct InstalledSpirits {
     refusals: BTreeMap<String, AdmissionRefusal>,
@@ -205,11 +229,15 @@ impl InstalledSpirits {
     }
     /// `None` alone means the name was neither loaded nor refused at this boot. A dispatched
     /// turn returns the Spirit's own answer, or the typed reason it produced none.
+    ///
+    /// `assertion` is the verified assertion of the operator whose shell turn this is: it rides
+    /// with the turn exactly as the door's ask carries its header assertion.
     pub fn dispatch(
         &self,
         name: &str,
         message: &str,
         iac: &maos_iac::adapter::IacBusAdapter,
+        assertion: Option<&maos_control::Assertion>,
     ) -> Option<Result<String, String>> {
         if let Some(refusal) = self.refusals.get(name) {
             return Some(Err(format!(
@@ -223,13 +251,13 @@ impl InstalledSpirits {
         #[cfg(feature = "wasm-host")]
         {
             Some(match self.ports.get(name) {
-                Some(port) => Self::ask(port, name, message, iac),
+                Some(port) => Self::ask(port, name, message, iac, assertion),
                 None => Err(format!("maos: spirit '{name}' has no shell turn port")),
             })
         }
         #[cfg(not(feature = "wasm-host"))]
         {
-            let _ = (message, iac);
+            let _ = (message, iac, assertion);
             Some(Err(format!(
                 "maos: spirit '{name}' refused at boot: {}",
                 AdmissionRefusal::WasmEngineOff.code()
@@ -245,6 +273,7 @@ impl InstalledSpirits {
         name: &str,
         message: &str,
         iac: &maos_iac::adapter::IacBusAdapter,
+        assertion: Option<&maos_control::Assertion>,
     ) -> Result<String, String> {
         let runtime = tokio::runtime::Handle::current();
         tokio::task::block_in_place(|| {
@@ -257,7 +286,7 @@ impl InstalledSpirits {
                 crate::spirit_session::TurnAuthor::Human,
                 iac,
                 &runtime,
-                None,
+                assertion,
             )
         })
         .map_err(|failure| match failure {

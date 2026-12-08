@@ -310,6 +310,23 @@ pub(super) fn regression_door_with_crypto(
     crypto: Arc<dyn maos_domain::ports::CryptoProvider>,
     anchor: Option<Vec<u8>>,
 ) -> Arc<OperatorDoor> {
+    let door =
+        unprovisioned_door_with_crypto(world, scheduler, rt, boot_nonce, ops, crypto, anchor);
+    install_permit_all(&door);
+    door
+}
+
+/// The door with NO operator admission installed: it answers every request
+/// `operator_unavailable`. The Story 24.1 vectors install their own admission.
+pub(super) fn unprovisioned_door_with_crypto(
+    world: &KernelWorld,
+    scheduler: &Arc<SpiritSchedulerAdapter>,
+    rt: tokio::runtime::Handle,
+    boot_nonce: u64,
+    ops: Arc<dyn BinPrivateOps>,
+    crypto: Arc<dyn maos_domain::ports::CryptoProvider>,
+    anchor: Option<Vec<u8>>,
+) -> Arc<OperatorDoor> {
     let mailbox = Arc::new(Mailbox::new(Arc::new(IacRtMetrics::new())));
     let iac = Arc::new(IacBusAdapter::new(
         Arc::clone(&mailbox),
@@ -362,4 +379,37 @@ pub(super) fn regression_door_with_crypto(
         SuccessorManifestSlot::default(),
     ));
     door
+}
+
+/// Story 24.1 — the configuration the pre-24.1 door fixtures run under: SSO explicitly off and an
+/// explicitly provisioned operator policy that permits every request, so a bearer-only call
+/// keeps working. A fixture that exercises a refusal installs its own policy instead.
+pub(super) fn install_permit_all(door: &OperatorDoor) {
+    let policy = Arc::new(maos_pdp::OperatorPolicy::new());
+    policy
+        .load_policy("permit(principal, action, resource);")
+        .expect("permit-all operator policy loads");
+    door.set_operator_admission(Arc::new(
+        maos_bin::operator_wiring::OperatorAdmission::new(
+            Arc::new(maos_bin::operator_wiring::SsoOff),
+            policy,
+            Vec::new(),
+        )
+        .expect("operator admission composes"),
+    ));
+}
+
+/// The shared-bearer principal of the SSO-off fixtures.
+pub(super) fn bearer() -> maos_domain::ports::OperatorPrincipal {
+    maos_domain::ports::OperatorPrincipal::single_bearer(
+        maos_domain::ports::BearerAdmission::after_constant_time_match(),
+    )
+}
+
+/// `maos_control::submit_and_wait` as the shared bearer (the fixtures' only caller identity).
+pub(super) fn submit_and_wait(
+    port: &dyn maos_control::OperatorCommandPort,
+    command: maos_control::OperatorCommand,
+) -> maos_control::SubmitOutcome {
+    maos_control::submit_and_wait(port, &bearer(), command)
 }

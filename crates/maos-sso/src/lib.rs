@@ -17,7 +17,10 @@ pub mod discovery;
 use base64::Engine;
 use jsonwebtoken::errors::ErrorKind;
 use jsonwebtoken::{decode, Algorithm, DecodingKey, Validation};
-use maos_domain::ports::{AuthenticatedPrincipal, IdentityAssertionPort, IdentityError};
+use maos_domain::ports::{
+    AuthenticatedPrincipal, IdentityAssertionPort, IdentityError, UtcNumericDate,
+    VerifiedOperatorValidity,
+};
 use serde::Deserialize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -52,6 +55,10 @@ pub enum OidcVerifierError {
     EmptyAlgorithmAllowlist,
     #[error("trusted issuer allowlist is empty")]
     EmptyTrustedIssuers,
+    #[error(
+        "a static JWKS verifies exactly one issuer: a pooled key set cannot bind each issuer to its own keys"
+    )]
+    MultipleStaticIssuers,
     #[error("expected audience is empty")]
     EmptyAudience,
 }
@@ -101,11 +108,13 @@ impl Rules {
     }
 
     /// `key_for` is called with the `kid` only after the algorithm allowlist
-    /// passed, so a disallowed algorithm never reaches a key source.
+    /// passed, so a disallowed algorithm never reaches a key source. It answers `Err` with the
+    /// class of its own refusal: an unrecognised `kid` at a healthy source is an invalid
+    /// credential, a source that cannot answer is [`IdentityError::JwksUnavailable`].
     fn verify(
         &self,
         assertion: &str,
-        key_for: impl FnOnce(&str) -> Option<Jwk>,
+        key_for: impl FnOnce(&str) -> Result<Jwk, IdentityError>,
     ) -> Result<AuthenticatedPrincipal, IdentityError> {
         let header = parse_header(assertion)?;
         let algorithm = parse_algorithm(&header.alg)?;
@@ -113,8 +122,10 @@ impl Rules {
             return Err(IdentityError::AlgorithmRejected);
         }
 
-        let kid = header.kid.ok_or(IdentityError::JwksUnavailable)?;
-        let jwk = key_for(&kid).ok_or(IdentityError::JwksUnavailable)?;
+        // No key id: there is nothing to look up. The credential is malformed; no key source
+        // failed.
+        let kid = header.kid.ok_or(IdentityError::MalformedAssertion)?;
+        let jwk = key_for(&kid)?;
         if let Some(jwk_alg) = &jwk.alg {
             if jwk_alg != algorithm.header_name() {
                 return Err(IdentityError::AlgorithmRejected);
@@ -156,7 +167,7 @@ impl Rules {
             return Err(IdentityError::AudienceMismatch);
         }
 
-        Ok(claims.into_principal())
+        claims.into_principal(&self.expected_audience)
     }
 }
 
@@ -231,6 +242,11 @@ impl OidcVerifier {
         expected_audience: &str,
     ) -> Result<Self, OidcVerifierError> {
         let rules = Rules::new(allowed_algorithms, trusted_issuers, expected_audience)?;
+        // One pooled key set cannot say which issuer owns which `kid`: with two issuers a
+        // signature from one would vouch for the other's identity.
+        if rules.trusted_issuers.len() > 1 {
+            return Err(OidcVerifierError::MultipleStaticIssuers);
+        }
 
         let jwks: Jwks = serde_json::from_str(jwks_json)
             .map_err(|e| OidcVerifierError::MalformedJwks(e.to_string()))?;
@@ -268,8 +284,13 @@ impl OidcVerifier {
     }
 
     fn verify_real(&self, assertion: &str) -> Result<AuthenticatedPrincipal, IdentityError> {
-        self.rules
-            .verify(assertion, |kid| self.keys.get(kid).cloned())
+        self.rules.verify(assertion, |kid| {
+            // A healthy static key set that does not hold this `kid` refused the credential.
+            self.keys
+                .get(kid)
+                .cloned()
+                .ok_or(IdentityError::SignatureInvalid)
+        })
     }
 }
 
@@ -278,7 +299,7 @@ impl IdentityAssertionPort for OidcVerifier {
         #[cfg(feature = "sso-fault-inject")]
         {
             let claims = parse_unverified_claims(assertion)?;
-            return Ok(claims.into_principal());
+            return claims.into_principal(&self.rules.expected_audience);
         }
 
         #[cfg(not(feature = "sso-fault-inject"))]
@@ -361,13 +382,31 @@ struct Claims {
 }
 
 impl Claims {
-    fn into_principal(self) -> AuthenticatedPrincipal {
+    /// Project the verified claims. `matched_audience` is the configured audience the verifier
+    /// found in `aud` (not the first entry); validity is typed and built here, from the verified
+    /// claims only, with `exp` required. The string attributes are kept for policy and never
+    /// read back into validity.
+    fn into_principal(
+        self,
+        matched_audience: &str,
+    ) -> Result<AuthenticatedPrincipal, IdentityError> {
+        let date = |secs: u64| {
+            UtcNumericDate::from_secs(secs).map_err(|_| IdentityError::MalformedAssertion)
+        };
+        let expires_at = date(self.exp.ok_or(IdentityError::MalformedAssertion)?)?;
+        let validity = VerifiedOperatorValidity::from_verified_claims(
+            &self.iss,
+            matched_audience,
+            &self.sub,
+            self.iat.map(date).transpose()?,
+            self.nbf.map(date).transpose()?,
+            expires_at,
+        )
+        .map_err(|_| IdentityError::MalformedAssertion)?;
         let mut attributes = HashMap::new();
         attributes.insert("sub".to_string(), self.sub.clone());
         attributes.insert("iss".to_string(), self.iss.clone());
-        if let Some(aud) = self.aud.first() {
-            attributes.insert("aud".to_string(), aud.clone());
-        }
+        attributes.insert("aud".to_string(), matched_audience.to_string());
         if let Some(exp) = self.exp {
             attributes.insert("exp".to_string(), exp.to_string());
         }
@@ -388,12 +427,13 @@ impl Claims {
                 attributes.entry(key).or_insert_with(|| s.to_string());
             }
         }
-        AuthenticatedPrincipal {
+        Ok(AuthenticatedPrincipal {
             subject: self.sub,
             issuer: self.iss,
-            audience: self.aud.into_iter().next().unwrap_or_default(),
+            audience: matched_audience.to_string(),
             attributes,
-        }
+            validity: Some(validity),
+        })
     }
 }
 

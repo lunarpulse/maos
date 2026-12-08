@@ -61,6 +61,31 @@ impl Default for StoreConfig {
     }
 }
 
+/// The backend a connection string names: the first host, its port and the database. It
+/// mirrors exactly what [`LoomLiteStore::new`] connects to (first host, first port, `dbname`
+/// else the user), so an installer-pinned identity cannot differ from the server dialled.
+/// Parsing opens no connection.
+///
+/// # Errors
+/// [`StoreError::Schema`] (with no connection-string text) when the string does not parse or
+/// names no host or no database.
+pub fn backend_identity(connection_string: &str) -> Result<(String, u16, String), StoreError> {
+    let unidentifiable = || StoreError::Schema("backend identity is not determinable".to_owned());
+    let parsed: tokio_postgres::Config = connection_string.parse().map_err(|_| unidentifiable())?;
+    let host = match parsed.get_hosts().first().ok_or_else(unidentifiable)? {
+        tokio_postgres::config::Host::Tcp(host) => host.to_ascii_lowercase(),
+        #[cfg(unix)]
+        tokio_postgres::config::Host::Unix(path) => path.to_string_lossy().into_owned(),
+    };
+    let port = parsed.get_ports().first().copied().unwrap_or(5432);
+    let database = parsed
+        .get_dbname()
+        .or_else(|| parsed.get_user())
+        .ok_or_else(unidentifiable)?
+        .to_owned();
+    Ok((host, port, database))
+}
+
 /// Explicit source provenance for verified replication writes.
 #[derive(Debug, Clone, Copy)]
 pub struct WriteSource<'a> {

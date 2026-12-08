@@ -3,7 +3,7 @@ title: 'Operator principal and door authorization'
 type: feature
 ticket: 1
 created: '2026-12-07'
-status: ready-for-dev
+status: built
 baseline_revision: '0f2c72a625ec743b12c127aa5f90b59099487408'
 route: full
 route_source: auto
@@ -13,6 +13,17 @@ review_source: ''
 lenses_ran: []
 review_loop_iteration: 0
 context: []
+followup_review_recommended: true
+deferred:
+  - 'Offline registry pins artifact name and device/inode, not content; replacement inside the installer-protected store is outside D-24-1-06.'
+  - 'HaltJournal::journal_halt_resolution_attributed defaults to a downgrade for non-attributing journals, failing closed at resume.'
+  - 'MAOS_TEST_ONLY_OPERATOR_TRUST_DIR is a debug-only trust-directory seam under cfg(debug_assertions).'
+  - 'Daemon policy comes from MAOS_OPERATOR_POLICY_FILE; when unset every command returns 503 operator_unavailable.'
+  - 'The exit witness checks maosctl mtime freshness, not build provenance.'
+  - 'Discovery-verifier unknown kid remains JwksUnavailable.'
+  - 'Full --no-default-features and air-gap builds and backed Postgres journeys were not run.'
+  - 'Stripped-binary size and exact-landing-revision measurements are deferred to landing under the 2026-12-06 ruling.'
+  - 'RELEASE-HOLDS v2.2 row 2 remains unchanged pending backed journeys.'
 ---
 
 # 24.1 — Operator principal and door authorization
@@ -123,6 +134,17 @@ Landing owner runs `cargo test -p maos-bin --test operator_plane_24`, affected d
 ## Implementation Notes
 
 Planning evidence only. D-rows are ruled; Epic 23 dispatch prerequisite remains outstanding. No executable, migration, hold closure, review result or runtime measurement is claimed. The completion row's current best-effort append and the collective erase's backed positive are explicit landing risks, not proof of durable success.
+
+## Implementation Notes (built)
+
+Built and verified locally only; no hosted CI. This section supersedes the planning-only status of the preceding note, not the outstanding release or landing obligations.
+
+- S1–S5 landed: principal contract in `maos-domain`, `OperatorPolicy` in `maos-pdp`, `OperatorAuthorizer` in `maos-control`, door admission, CLI assertion header `X-Maos-Operator-Assertion` and `MAOS_OPERATOR_ASSERTION_FILE`, shell authentication, and offline one-shots with an installer-owned trust registry. Exit: `cargo test -p maos-bin --test operator_plane_24`, 20 tests.
+- Independent non-Claude review: r1 REJECT (10 HIGH, 8 MED), fixed; r2 REJECT (7 HIGH, 8 MED, 2 LOW): HIGH 1, 3, 4, 5, 6, 7 and MED 8, 11, 12, 13, 14, 15 fixed with regression tests. LOW 17 fixed in `docs/runbooks/ent-2-operator-authorization-provisioning.md` and the ADR-062 amendment. Under operator decision 5 of 2026-11-23 (two correction rounds, then recorded residuals), no third blocking round was run; a delta review of r2 fixes is recommended and non-blocking.
+- Mutation plants: round 1, 46 red / 2 green; both tightened and re-proven red. Round 2, 25 plants, 24 red / 1 green; witness strengthened and re-proven red. Round 3, 23 plants, 22 red / 1 green; F7 witness replaced with a real `TaskLog` query failure and re-proven red.
+- Kernel `maos-kernel-core` unchanged at 22,868 (alarm 23,000; ceiling 24,000). Local passes: `check-kernel-baseline`, `check-service-boundary`, `check-dependency-closure`, `check-test-cost`, `check-env-contract`, `check-ticket-tree`. The env contract registers `MAOS_OPERATOR_ASSERTION_FILE` as user-facing and `MAOS_TEST_ONLY_OPERATOR_TRUST_DIR` as harness-only. Known pre-existing local failures unchanged: `spawned_scope_17_3c`, `wasm_skill_authoring_20_8`.
+
+**Accepted residuals:** The frontmatter records the offline store content-pinning boundary, non-attributing journal downgrade, debug-only trust seam, required daemon policy configuration, mtime-only exit freshness, unknown-key verifier result, unrun feature builds and backed journeys, landing measurements, and the pending RELEASE-HOLDS row.
 
 ## Plan Change Log
 

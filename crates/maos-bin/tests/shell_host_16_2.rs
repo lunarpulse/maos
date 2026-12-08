@@ -81,6 +81,7 @@ struct NoDoor;
 impl maos_control::OperatorCommandPort for NoDoor {
     fn submit(
         &self,
+        _admitted: maos_control::AdmittedCommand,
         _command: maos_control::OperatorCommand,
         _deadline: std::time::Duration,
     ) -> maos_control::OperatorSubmission {
@@ -664,11 +665,21 @@ impl maos_domain::ports::inference::InferencePort for FailingInference {
 fn repl_clarification_resolves_with_no_control_json() {
     let world = tempfile::TempDir::new().unwrap();
     let empty_home = tempfile::TempDir::new().unwrap(); // NO maos init — no control.json
+                                                        // Story 24.1: the clarification is authorized as the shell's own actor, so the policy the
+                                                        // daemon is provisioned with must permit exactly that rule to resolve a halt.
+    let policy = empty_home.path().join("operator.cedar");
+    std::fs::write(
+        &policy,
+        "permit(principal == Operator::Actor::\"operator:policy:shell\", \
+         action == Operator::Action::\"halt.resolve\", resource);\n",
+    )
+    .unwrap();
     let env_home = world.path().join("nope"); // HOME points somewhere empty
 
     let mut child = Command::new(maos_bin())
         .arg("shell")
         .env("HOME", env_home)
+        .env("MAOS_OPERATOR_POLICY_FILE", &policy)
         .env("MAOS_HOME", empty_home.path().join(".maos"))
         .env("XDG_DATA_HOME", empty_home.path().join("xdg"))
         .env("MAOS_INFERENCE_MODE", "replay")
@@ -735,7 +746,8 @@ fn repl_clarification_resolves_with_no_control_json() {
 
 use std::sync::Barrier;
 
-use maos_control::{submit_and_wait, OperatorCommand, OperatorOutcome, SubmitOutcome};
+use maos_control::{OperatorCommand, OperatorOutcome, SubmitOutcome};
+use shell_world::submit_and_wait;
 
 /// §A6 review obligation (d) — resolve the SAME halt id from BOTH surfaces at
 /// once ⇒ exactly one `approval_decision_log` row and one typed 409. At review
@@ -778,7 +790,8 @@ fn both_surfaces_resolving_one_halt_journal_one_approval_and_type_the_loser_409(
         Arc::clone(&world.halt_registry),
         Arc::clone(&world.memory),
         Arc::clone(&door) as Arc<dyn maos_control::OperatorCommandPort>,
-    );
+    )
+    .with_operator_admission(door.operator_admission());
     let halt_id = host
         .raise_ambiguity_halt(AMBIGUITY_TAG, "both surfaces race")
         .expect("raise_ambiguity_halt");
@@ -883,7 +896,22 @@ fn both_surfaces_resolving_one_halt_journal_one_approval_and_type_the_loser_409(
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .expect("the single approval row readable");
-    assert_eq!(actor, "director", "the door's maosctl-visible actor");
+    // The row names the AUTHENTICATED actor of whichever surface won the CAS: the shared
+    // bearer through the door, the installed rule `shell` through the REPL — never `director`.
+    let winners = [
+        maos_domain::ports::OperatorPrincipal::single_bearer(
+            maos_domain::ports::BearerAdmission::after_constant_time_match(),
+        )
+        .key(),
+        maos_domain::ports::ActorProjection::PolicyRule {
+            rule_id: "shell".into(),
+        }
+        .key(),
+    ];
+    assert!(
+        winners.contains(&actor),
+        "the winning surface's authenticated actor, got {actor:?}"
+    );
     assert_eq!(intent, "provided_context", "the winner's resolution kind");
 
     // (2) TWO kind-4 completion rows — one per STARTED command (Trap 4: the

@@ -80,6 +80,13 @@ impl Root {
             .env("MAOS_HOME", home)
             .env("XDG_DATA_HOME", scratch.join("xdg"))
             .env("MAOS_NOTIFY_DISABLE", "1")
+            .env(
+                "MAOS_OPERATOR_POLICY_FILE",
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/operator-permit-all.cedar"
+                ),
+            )
             .env("MAOS_IDLE_FAST", "1")
             .current_dir(workspace_root());
         for name in CLEARED {

@@ -529,20 +529,7 @@ pub async fn hold_for_resolution(
                     _ => return false,
                 };
                 // Resolver publication precedes this durable door approval.
-                let prefix = format!("halt={}: {intent}", id.as_str());
-                approvals.iter().any(|row| {
-                    row.decision
-                        && row.actor == "director"
-                        && row.target == crate::delegation::FROM_SPIRIT
-                        && row.capability == "halt.resolve"
-                        && row.intent == intent
-                        && row.reasoning.as_deref().is_some_and(|text| {
-                            text == prefix
-                                || text
-                                    .strip_prefix(&prefix)
-                                    .is_some_and(|rest| rest.starts_with(": "))
-                        })
-                })
+                has_attributed_resolution(&approvals, id, intent)
             })
         {
             // Close the interval with a second log snapshot: a halt may have
@@ -601,6 +588,64 @@ pub async fn hold_for_resolution(
         })
     );
     Some(goal)
+}
+
+/// Story 24.1 — whether the Approval Decision Log holds the authenticated resolution of `id`.
+///
+/// Two rows, joined on one operation id: the door's resolution row (`halt.resolve`, intent
+/// `intent`, a tagged operator actor — never a legacy or literal `director` actor — and a
+/// reasoning of `halt=<id>: <intent>[: ...]: operation=<op>`), and the policy-admission row of
+/// that same operation, permitting that same actor `halt.resolve`. A resolution nobody was
+/// admitted to make, or one that names no operation, is not evidence to resume on.
+pub fn has_attributed_resolution(
+    approvals: &[ApprovalDecision],
+    id: &HaltId,
+    intent: &str,
+) -> bool {
+    has_attributed_resolution_of(approvals, id, intent, crate::delegation::FROM_SPIRIT)
+}
+
+/// [`has_attributed_resolution`] for a halt of the Spirit `spirit_id` (the row's target).
+pub fn has_attributed_resolution_of(
+    approvals: &[ApprovalDecision],
+    id: &HaltId,
+    intent: &str,
+    spirit_id: &str,
+) -> bool {
+    use maos_domain::ports::{ActorProjection, DecisionStage, OperatorDecisionRecord};
+    let prefix = format!("halt={}: {intent}", id.as_str());
+    approvals.iter().any(|row| {
+        let actor = row.actor_projection();
+        if actor == ActorProjection::Legacy
+            || !(row.decision
+                && row.target == spirit_id
+                && row.capability == "halt.resolve"
+                && row.intent == intent)
+        {
+            return false;
+        }
+        let Some((head, operation)) = row
+            .reasoning
+            .as_deref()
+            .and_then(|text| text.rsplit_once(": operation="))
+        else {
+            return false;
+        };
+        let head_matches = head == prefix
+            || head
+                .strip_prefix(&prefix)
+                .is_some_and(|rest| rest.starts_with(": "));
+        head_matches
+            && approvals.iter().any(|decision| {
+                OperatorDecisionRecord::from_approval_decision(decision).is_some_and(|record| {
+                    record.allowed
+                        && record.stage == DecisionStage::PolicyAdmission
+                        && record.action == "halt.resolve"
+                        && record.join_key == operation
+                        && record.actor == actor
+                })
+            })
+    })
 }
 
 fn halt_ids_at_pid(tl: &TransparencyLogAdapter, pid: u32, boot_nonce: u64) -> Option<Vec<HaltId>> {

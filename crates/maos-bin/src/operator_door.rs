@@ -30,7 +30,7 @@
 //!   the future exits leaving the state at `QUEUED` — the server's CAS then
 //!   wins and answers `spirit_busy` with no id, and the command never runs.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
@@ -38,8 +38,12 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use maos_control::{
-    OperatorCommand, OperatorCommandPort, OperatorOutcome, OperatorSubmission,
-    UpgradePolicyRequest, COMMAND_QUEUED, COMMAND_STARTED,
+    Admission, AdmissionRefusal, AdmittedCommand, AuthnFailure, CommandAdmission, OperatorCommand,
+    OperatorCommandPort, OperatorOutcome, OperatorSubmission, SubmitOutcome, UpgradePolicyRequest,
+    COMMAND_QUEUED, COMMAND_STARTED,
+};
+use maos_domain::ports::{
+    BearerAdmission, DecisionStage, OperatorDecisionRecord, OperatorPrincipal,
 };
 
 /// Story 22-5 (D-22-5-03 A) — the form each admitted pid runs as: a non-durable map written by
@@ -675,6 +679,19 @@ struct DoorInner {
     directed_tasks: Mutex<Option<Arc<crate::directed_task::DirectedTasks>>>,
     /// Story 23-5 (D-23-5-25 A) — the outbound A2A peers; set once by the composition root.
     a2a_outbound: Mutex<Option<Arc<dyn A2aOutboundPort>>>,
+    /// Story 24.1 — the set-once operator admission (credentials, policy, replay). Unset, every
+    /// request is refused `operator_unavailable`: the door fails closed.
+    admission: std::sync::OnceLock<Arc<crate::operator_wiring::OperatorAdmission>>,
+    /// Story 24.1 — the diagnostic seam of the four admission/receipt boundaries (no production
+    /// root installs one).
+    probe: Mutex<Option<Arc<dyn DoorProbe>>>,
+    /// Story 24.1 — the typed outcome the server-side boundary reached for each admitted
+    /// operation, newest last, bounded to [`OBSERVED_OUTCOMES`].
+    observed: Mutex<VecDeque<(String, SubmitOutcome)>>,
+    /// Story 24.1 — operation ids of keyed asks whose completion receipt is still being written:
+    /// a retry that meets one is not a missing receipt. Bounded by the commands in flight; an
+    /// entry leaves with its command, panic included.
+    ask_receipts_pending: Mutex<std::collections::HashSet<String>>,
 }
 
 /// Longest the writability probe waits for the audit store's write lock. Well under the
@@ -709,9 +726,81 @@ fn audit_store_accepts_write_lock(path: &std::path::Path) -> bool {
         .is_ok()
 }
 
-/// `maosctl`-visible director identity on every approval-log row (FR42 keeps
-/// the `"director"` actor label the one-shot arms wrote).
-const DIRECTOR: &str = "director";
+/// How many server-side outcomes [`OperatorDoor::observed_outcomes`] keeps.
+const OBSERVED_OUTCOMES: usize = 1024;
+
+/// Diagnostic seam at the four boundaries Story 24.1 makes load-bearing. No production root
+/// installs one; every method defaults to "proceed".
+pub trait DoorProbe: Send + Sync + 'static {
+    /// Immediately before the mandatory admission decision row is appended, on the request
+    /// thread. `Err` makes that append fail: nothing is written and nothing is submitted.
+    fn decision_append(&self, _record: &OperatorDecisionRecord) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// In the worker, with the per-Spirit lock held and BEFORE the `QUEUED → STARTED` CAS.
+    fn before_start(&self, _operation_id: &str) {}
+
+    /// In the worker, immediately AFTER the CAS won and before the handler runs.
+    fn after_start(&self, _operation_id: &str) {}
+
+    /// Immediately before the completion row is appended, after the effect. `Err` makes that
+    /// append fail.
+    fn completion_append(&self, _operation_id: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// Marks an operation's keyed ask as still writing its completion receipt; leaves on drop.
+struct PendingAskReceipt<'a> {
+    pending: &'a Mutex<std::collections::HashSet<String>>,
+    operation_id: String,
+}
+
+impl<'a> PendingAskReceipt<'a> {
+    fn enter(pending: &'a Mutex<std::collections::HashSet<String>>, operation_id: &str) -> Self {
+        pending
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(operation_id.to_owned());
+        Self {
+            pending,
+            operation_id: operation_id.to_owned(),
+        }
+    }
+}
+
+impl Drop for PendingAskReceipt<'_> {
+    fn drop(&mut self) {
+        self.pending
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&self.operation_id);
+    }
+}
+
+/// The correlation of an outbound `a2a-send` completion row that returned `task_id` for `peer`:
+/// the durable `(peer, task id) → admitted actor` binding a later poll consults.
+fn a2a_owner_key(peer: &str, task_id: &str) -> String {
+    use sha2::{Digest as _, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(b"maos.operator.a2a.owner.v1");
+    for part in [peer, task_id] {
+        hash.update((part.len() as u64).to_le_bytes());
+        hash.update(part.as_bytes());
+    }
+    format!("operator.a2a.owner:{:x}", hash.finalize())
+}
+
+/// The immutable identity of one admitted command, carried from admission through the queue and
+/// the handler to its receipt. Built once from the admission; never re-derived from the request.
+struct CommandCtx {
+    principal: OperatorPrincipal,
+    /// The principal's tagged key: the `actor` column of every row this command writes.
+    actor: String,
+    /// The admission's correlation: the join key of this command's decision row and receipt.
+    operation_id: String,
+}
 
 /// The `maos_control::OperatorCommandPort` over the daemon's live kernel.
 ///
@@ -779,6 +868,10 @@ impl OperatorDoor {
             audit_store_path: std::sync::OnceLock::new(),
             directed_tasks: Mutex::default(),
             a2a_outbound: Mutex::default(),
+            admission: std::sync::OnceLock::new(),
+            probe: Mutex::default(),
+            observed: Mutex::default(),
+            ask_receipts_pending: Mutex::default(),
         }))
     }
 
@@ -795,6 +888,44 @@ impl OperatorDoor {
             .directed_tasks
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = Some(tasks);
+    }
+
+    /// Story 24.1 — install the daemon's operator admission (set once). Without it the door
+    /// answers every request `operator_unavailable`.
+    pub fn set_operator_admission(
+        &self,
+        admission: Arc<crate::operator_wiring::OperatorAdmission>,
+    ) {
+        let _ = self.0.admission.set(admission);
+    }
+
+    /// Story 24.1 — the installed operator admission, for the daemon's own surfaces (the shell
+    /// authenticates its caller through it). `None` until installed.
+    pub fn operator_admission(&self) -> Option<Arc<crate::operator_wiring::OperatorAdmission>> {
+        self.0.admission.get().map(Arc::clone)
+    }
+
+    /// Story 24.1 — install the diagnostic probe.
+    pub fn set_probe(&self, probe: Arc<dyn DoorProbe>) {
+        *self
+            .0
+            .probe
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(probe);
+    }
+
+    /// Story 24.1 — the server-side outcomes recorded at the submit-and-withdraw boundary, as
+    /// `(operation_id, outcome)`, oldest first (bounded). A withdrawn queued command appears as
+    /// `SpiritBusy`, a started one that outlived its budget as `HandlerStillRunning`, whether or
+    /// not the client was still connected.
+    pub fn observed_outcomes(&self) -> Vec<(String, SubmitOutcome)> {
+        self.0
+            .observed
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .iter()
+            .cloned()
+            .collect()
     }
 
     pub fn set_forget_pump(&self, pump: &Arc<crate::hook_pump::HookPump>) {
@@ -894,10 +1025,11 @@ impl DoorInner {
             .unwrap_or(Some(Err("worker_freeze_failed")))
     }
 
-    /// One director Approval-Decision row; a failed write is 500
-    /// `approval_log_failed`.
+    /// One Approval-Decision row attributed to the authenticated `actor` (its tagged key); a
+    /// failed write is 500 `approval_log_failed`.
     fn approval_row(
         &self,
+        actor: &str,
         target: &str,
         capability: &str,
         intent: &str,
@@ -905,7 +1037,7 @@ impl DoorInner {
     ) -> Result<(), OperatorOutcome> {
         self.transparency_log
             .insert_approval_decision(maos_domain::invariants::i4::ApprovalDecision {
-                actor: DIRECTOR.into(),
+                actor: actor.into(),
                 target: target.into(),
                 capability: capability.into(),
                 intent: intent.into(),
@@ -957,13 +1089,16 @@ impl DoorInner {
         &self,
         command: OperatorCommand,
         pread: Option<Arc<String>>,
+        ctx: &CommandCtx,
     ) -> OperatorOutcome {
+        let actor = ctx.actor.as_str();
         match command {
             OperatorCommand::Start { spirit_id } => {
                 self.lifecycle_command(
                     "start",
                     maos_domain::invariants::i10::LifecycleEvent::Start,
                     &spirit_id,
+                    actor,
                 )
                 .await
             }
@@ -972,6 +1107,7 @@ impl DoorInner {
                     "pause",
                     maos_domain::invariants::i10::LifecycleEvent::Pause,
                     &spirit_id,
+                    actor,
                 )
                 .await
             }
@@ -980,6 +1116,7 @@ impl DoorInner {
                     "resume",
                     maos_domain::invariants::i10::LifecycleEvent::Resume,
                     &spirit_id,
+                    actor,
                 )
                 .await
             }
@@ -988,14 +1125,15 @@ impl DoorInner {
                     "unload",
                     maos_domain::invariants::i10::LifecycleEvent::Unload,
                     &spirit_id,
+                    actor,
                 )
                 .await
             }
             OperatorCommand::QuarantineRelease { spirit_id } => {
-                self.quarantine_release_command(&spirit_id).await
+                self.quarantine_release_command(&spirit_id, actor).await
             }
             OperatorCommand::Posture { spirit_id, posture } => {
-                self.posture_command(&spirit_id, &posture).await
+                self.posture_command(&spirit_id, &posture, actor).await
             }
             OperatorCommand::Upgrade {
                 spirit_id,
@@ -1033,20 +1171,30 @@ impl DoorInner {
                 resolution,
                 rationale,
             } => {
-                self.resolve_halt_command(&spirit_id, &halt_id, &resolution, rationale.as_deref())
-                    .await
+                self.resolve_halt_command(
+                    &spirit_id,
+                    &halt_id,
+                    &resolution,
+                    rationale.as_deref(),
+                    ctx,
+                )
+                .await
             }
             OperatorCommand::OrchestratorEnqueue { spirit_id, text } => {
-                self.orchestrator_enqueue_command(&spirit_id, &text).await
+                self.orchestrator_enqueue_command(&spirit_id, &text, actor)
+                    .await
             }
             OperatorCommand::OrchestratorRecall { spirit_id } => {
-                self.orchestrator_recall_command(&spirit_id).await
+                self.orchestrator_recall_command(&spirit_id, actor).await
             }
             OperatorCommand::OptionPick {
                 spirit_id,
                 pick,
                 work_mode,
-            } => self.option_pick_command(&spirit_id, pick, &work_mode).await,
+            } => {
+                self.option_pick_command(&spirit_id, pick, &work_mode, actor)
+                    .await
+            }
             OperatorCommand::Ask {
                 spirit_id,
                 text,
@@ -1058,10 +1206,14 @@ impl DoorInner {
                     &text,
                     idempotency_key.as_deref(),
                     assertion.as_ref(),
+                    &ctx.principal,
+                    &ctx.operation_id,
                 )
                 .await
             }
-            OperatorCommand::RevokeToken { token_id } => self.revoke_token_command(&token_id).await,
+            OperatorCommand::RevokeToken { token_id } => {
+                self.revoke_token_command(&token_id, actor).await
+            }
             OperatorCommand::ImportRevocations { crl } => {
                 self.import_revocations_command(&crl).await
             }
@@ -1077,24 +1229,26 @@ impl DoorInner {
             OperatorCommand::AdmitGovernanceSchema { schema } => {
                 self.admit_governance_schema_command(schema).await
             }
+            // The wire's caller-chosen `actor` is never consulted: the row actor is the
+            // authenticated principal (Story 24.1, D-24-1-01).
             OperatorCommand::SkillDecision {
                 entry,
                 approve,
-                actor,
+                actor: _,
             } => skill_operation(
                 &self.transparency_log,
                 Some(&entry),
-                Some((approve, &actor)),
+                Some((approve, actor)),
                 &[],
             ),
             OperatorCommand::RepinDecision {
                 peer,
                 boot_nonce,
                 approve,
-                actor,
+                actor: _,
             } => {
                 self.repin
-                    .decide(&peer, boot_nonce, approve, &actor, |row| {
+                    .decide(&peer, boot_nonce, approve, actor, |row| {
                         self.transparency_log
                             .insert_approval_decision(row)
                             .map_err(|error| error.to_string())
@@ -1103,7 +1257,7 @@ impl DoorInner {
             }
             OperatorCommand::A2aSend { peer, text } => self.a2a_send_command(peer, text).await,
             #[cfg(feature = "network")]
-            OperatorCommand::Load { manifest } => self.load_command(&manifest, pread).await,
+            OperatorCommand::Load { manifest } => self.load_command(&manifest, pread, actor).await,
             // Air-gap build: the load verb needs the provenance gate, and the
             // gate needs maos-registry. Refuse LOUDLY rather than admit a
             // Spirit with one fewer check than the operator was promised.
@@ -1130,6 +1284,7 @@ impl DoorInner {
         verb: &str,
         event: maos_domain::invariants::i10::LifecycleEvent,
         spirit_id: &str,
+        actor: &str,
     ) -> OperatorOutcome {
         use maos_domain::lifecycle::LifecycleError;
         use maos_kernel_core::scheduler::control_block::ScbLifecycleState as Scb;
@@ -1250,7 +1405,7 @@ impl DoorInner {
         }
         if let Err(error) = maos_orchestrator_buffer::journal_director_lifecycle_action(
             &self.transparency_log,
-            DIRECTOR,
+            actor,
             spirit_id,
             verb,
         ) {
@@ -1298,7 +1453,12 @@ impl DoorInner {
     /// the whole of `admit_spirit` between them) cannot be raced through this
     /// door.
     #[cfg(feature = "network")]
-    async fn load_command(&self, manifest: &str, pread: Option<Arc<String>>) -> OperatorOutcome {
+    async fn load_command(
+        &self,
+        manifest: &str,
+        pread: Option<Arc<String>>,
+        actor: &str,
+    ) -> OperatorOutcome {
         use crate::admission::AdmissionRefusal;
 
         let path = Path::new(manifest);
@@ -1363,7 +1523,7 @@ impl DoorInner {
         }
         if let Err(error) = maos_orchestrator_buffer::journal_director_lifecycle_action(
             &self.transparency_log,
-            DIRECTOR,
+            actor,
             &admitted.spirit_id,
             "load",
         ) {
@@ -1381,7 +1541,12 @@ impl DoorInner {
     /// `PolicyTable` snapshot `evaluate_with_posture` reads — never a journal
     /// row and never a manifest re-parse (the HEAD arm re-admitted pid 0 from
     /// a CWD-relative manifest, which touched nothing the daemon runs).
-    async fn posture_command(&self, spirit_id: &str, posture: &str) -> OperatorOutcome {
+    async fn posture_command(
+        &self,
+        spirit_id: &str,
+        posture: &str,
+        actor: &str,
+    ) -> OperatorOutcome {
         let Some(pid) = self.scheduler.resolve_pid(spirit_id) else {
             return Self::spirit_not_loaded(spirit_id);
         };
@@ -1391,12 +1556,12 @@ impl DoorInner {
             "autonomous-with-halt" => {
                 maos_kernel_core::security::manifest::Posture::AutonomousWithHalt
             }
-            other => {
+            // Fixed text: the decoded request value is never echoed.
+            _ => {
                 return OperatorOutcome::Invalid {
                     code: "unknown_posture".into(),
-                    detail: format!(
-                    "unknown posture '{other}' — expected cautious|assistive|autonomous-with-halt"
-                ),
+                    detail: "unknown posture — expected cautious|assistive|autonomous-with-halt"
+                        .into(),
                 }
             }
         };
@@ -1417,7 +1582,7 @@ impl DoorInner {
             }) => OperatorOutcome::Conflict {
                 code: "above_posture_ceiling".into(),
                 detail: format!(
-                    "spirit '{spirit_id}' ceiling is {allowed:?}; '{posture}' exceeds it"
+                    "spirit '{spirit_id}' ceiling is {allowed:?}; the requested posture exceeds it"
                 ),
             },
             Err(error) => OperatorOutcome::Conflict {
@@ -1440,7 +1605,7 @@ impl DoorInner {
                 }
                 if let Err(error) = maos_kernel_core::security::posture::journal_posture_shift(
                     &self.transparency_log,
-                    DIRECTOR,
+                    actor,
                     spirit_id,
                     previous.unwrap_or(maos_kernel_core::security::manifest::Posture::Assistive),
                     new_posture,
@@ -1482,21 +1647,19 @@ impl DoorInner {
         let target_path = PathBuf::from(target_manifest);
         let target = match std::fs::read(&target_path) {
             Ok(bytes) => bytes,
-            Err(error) => {
+            Err(_) => {
                 return OperatorOutcome::Invalid {
                     code: "target_manifest_unreadable".into(),
-                    detail: format!(
-                        "read upgrade target manifest {}: {error}",
-                        target_path.display()
-                    ),
-                }
+                    // Fixed text: neither the caller's path nor the I/O error is echoed.
+                    detail: "the upgrade target manifest could not be read".into(),
+                };
             }
         };
         let root = match std::str::from_utf8(&target)
-            .map_err(|error| format!("upgrade target manifest is not UTF-8: {error}"))
+            .map_err(|_| "upgrade target manifest is not UTF-8".to_string())
             .and_then(|text| {
                 toml::from_str::<toml::Table>(text)
-                    .map_err(|error| format!("parse upgrade target TOML: {error}"))
+                    .map_err(|_| "upgrade target manifest is not valid TOML".to_string())
             }) {
             Ok(root) => root,
             Err(detail) => return Self::target_unparseable(detail),
@@ -1520,7 +1683,7 @@ impl DoorInner {
             return OperatorOutcome::Invalid {
                 code: "target_manifest_mismatch".into(),
                 detail: format!(
-                    "upgrade target manifest names '{target_name}', expected '{spirit_id}'"
+                    "upgrade target manifest names a different Spirit than '{spirit_id}'"
                 ),
             };
         }
@@ -1543,10 +1706,10 @@ impl DoorInner {
         // Forward-only comparison uses SemVer, including prerelease ordering.
         let target_semver = match semver::Version::parse(&target_version) {
             Ok(version) => version,
-            Err(error) => {
+            Err(_) => {
                 return OperatorOutcome::Invalid {
                     code: "target_version_invalid".into(),
-                    detail: format!("successor version {target_version:?} is not SemVer: {error}"),
+                    detail: "the successor version is not SemVer".into(),
                 }
             }
         };
@@ -2215,6 +2378,7 @@ impl DoorInner {
         halt_id: &str,
         resolution: &str,
         rationale: Option<&str>,
+        ctx: &CommandCtx,
     ) -> OperatorOutcome {
         use maos_director_surface::halt_ui::{HaltFlow, HaltUiError};
         use maos_domain::halt::ResolveError;
@@ -2226,7 +2390,7 @@ impl DoorInner {
         let Ok(halt_id) = maos_domain::halt::HaltId::new(halt_id.to_string()) else {
             return OperatorOutcome::Invalid {
                 code: "invalid_halt_id".into(),
-                detail: format!("'{halt_id}' is not a valid halt id"),
+                detail: "the halt id is not valid".into(),
             };
         };
         if let Some(pending) = self.halt_registry.lookup_pending_metadata(&halt_id) {
@@ -2265,13 +2429,13 @@ impl DoorInner {
                 };
                 maos_domain::halt::Resolution::authorized_override(policy_ref)
             }
-            other => {
+            // Fixed text: the decoded request value is never echoed.
+            _ => {
                 return OperatorOutcome::Invalid {
                     code: "unknown_resolution".into(),
-                    detail: format!(
-                        "unknown halt resolution '{other}' — expected \
-                         provided_context|accepted_halt|authorized_override"
-                    ),
+                    detail: "unknown halt resolution — expected \
+                             provided_context|accepted_halt|authorized_override"
+                        .into(),
                 }
             }
         };
@@ -2300,20 +2464,27 @@ impl DoorInner {
             Arc::clone(&self.notification_dispatcher),
             Arc::clone(&self.transparency_log) as Arc<dyn maos_domain::halt::HaltJournal>,
         );
-        let resolution_result =
-            halt_flow.submit_resolution(halt_id.clone(), resolution.clone(), spirit_id);
+        // The resolution row names the authenticated actor and this command's operation id, never
+        // the literal `director`: the resume gate reads that row as the decision's evidence.
+        let resolution_result = halt_flow.submit_resolution_attributed(
+            halt_id.clone(),
+            resolution.clone(),
+            spirit_id,
+            &ctx.actor,
+            &ctx.operation_id,
+        );
         if matches!(&resolution_result, Err(HaltUiError::Audit(_))) {
             self.halt_registry
                 .rollback_resolution(&halt_id, rollback_metadata);
         }
         match resolution_result {
-            Err(HaltUiError::Resolver(ResolveError::UnknownHalt(error))) => {
-                Self::not_found("halt_not_pending", error)
+            Err(HaltUiError::Resolver(ResolveError::UnknownHalt(_))) => {
+                Self::not_found("halt_not_pending", "no pending halt has that id".into())
             }
-            Err(HaltUiError::Resolver(ResolveError::AlreadyResolved(error))) => {
+            Err(HaltUiError::Resolver(ResolveError::AlreadyResolved(_))) => {
                 OperatorOutcome::Conflict {
                     code: "halt_already_resolved".into(),
-                    detail: error,
+                    detail: "that halt is already resolved".into(),
                 }
             }
             Err(HaltUiError::Resolver(ResolveError::InvalidResolution(error))) => {
@@ -2348,7 +2519,12 @@ impl DoorInner {
     /// (I2/FR42): the row carrying the text lands BEFORE the instruction can
     /// reach a safe point, so a failed row enqueues nothing; a refused
     /// enqueue after it writes a `queue-refused` row naming the id.
-    async fn orchestrator_enqueue_command(&self, spirit_id: &str, text: &str) -> OperatorOutcome {
+    async fn orchestrator_enqueue_command(
+        &self,
+        spirit_id: &str,
+        text: &str,
+        actor: &str,
+    ) -> OperatorOutcome {
         use maos_spirit_abi::identity::SpiritId;
 
         let Some(_pid) = self.scheduler.resolve_pid(spirit_id) else {
@@ -2374,7 +2550,7 @@ impl DoorInner {
         };
         if let Err(error) = maos_orchestrator_buffer::journal_orchestrator_queue(
             &self.transparency_log,
-            DIRECTOR,
+            actor,
             spirit_id,
             &instruction,
         ) {
@@ -2389,9 +2565,13 @@ impl DoorInner {
         let id = instruction.id.0;
         if let Err(error) = buffer.enqueue(instruction) {
             let reasoning = format!("id={id}: {error}");
-            if let Err(outcome) =
-                self.approval_row(spirit_id, "orchestrator.queue", "queue-refused", reasoning)
-            {
+            if let Err(outcome) = self.approval_row(
+                actor,
+                spirit_id,
+                "orchestrator.queue",
+                "queue-refused",
+                reasoning,
+            ) {
                 eprintln!("maos: orchestrator queue '{spirit_id}' id={id}: {outcome:?}");
             }
             return OperatorOutcome::Conflict {
@@ -2411,7 +2591,7 @@ impl DoorInner {
     /// instruction. Log before act: the intent row precedes the drain, then
     /// one row per recalled instruction. A failed per-instruction row is a
     /// 500 naming the recalled set; nothing is re-enqueued.
-    async fn orchestrator_recall_command(&self, spirit_id: &str) -> OperatorOutcome {
+    async fn orchestrator_recall_command(&self, spirit_id: &str, actor: &str) -> OperatorOutcome {
         use maos_spirit_abi::identity::SpiritId;
 
         if self.scheduler.resolve_pid(spirit_id).is_none() {
@@ -2422,7 +2602,7 @@ impl DoorInner {
             .get_or_create(&SpiritId::from(spirit_id));
         let pending = format!("pending={}", buffer.pending_count());
         let row = |intent: &str, reasoning: String| {
-            self.approval_row(spirit_id, "orchestrator.recall", intent, reasoning)
+            self.approval_row(actor, spirit_id, "orchestrator.recall", intent, reasoning)
         };
         if let Err(outcome) = row("recall-requested", pending) {
             return outcome;
@@ -2460,6 +2640,7 @@ impl DoorInner {
         spirit_id: &str,
         pick: usize,
         work_mode: &str,
+        actor: &str,
     ) -> OperatorOutcome {
         let Some(pid) = self.scheduler.resolve_pid(spirit_id) else {
             return Self::spirit_not_loaded(spirit_id);
@@ -2480,7 +2661,7 @@ impl DoorInner {
         };
         let reasoning = format!("pick={pick} work_mode={work_mode} principal={principal}");
         if let Err(outcome) =
-            self.approval_row(spirit_id, "butler.pick", "pick-requested", reasoning)
+            self.approval_row(actor, spirit_id, "butler.pick", "pick-requested", reasoning)
         {
             return outcome;
         }
@@ -2493,15 +2674,15 @@ impl DoorInner {
     /// already-revoked token with `RevokeReason::Operator` is
     /// `Err(CapError::Revoked)` with NO second audit event — mapped to
     /// `Conflict{code:"revoked"}`.
-    async fn revoke_token_command(&self, token_id: &str) -> OperatorOutcome {
+    async fn revoke_token_command(&self, token_id: &str, actor: &str) -> OperatorOutcome {
         use maos_domain::ports::CapabilityRegistryPort;
 
         let token_bytes = match parse_token_id_hex(token_id) {
             Ok(bytes) => bytes,
-            Err(error) => {
+            Err(_) => {
                 return OperatorOutcome::Invalid {
                     code: "invalid_token_id".into(),
-                    detail: format!("invalid token_id '{token_id}': {error}"),
+                    detail: "token_id must be 32 lowercase hexadecimal characters".into(),
                 }
             }
         };
@@ -2524,7 +2705,7 @@ impl DoorInner {
             Ok(()) => {
                 let journaled = maos_orchestrator_buffer::journal_token_revocation(
                     &self.transparency_log,
-                    DIRECTOR,
+                    actor,
                     token_id,
                     None,
                 );
@@ -2915,6 +3096,8 @@ impl DoorInner {
         text: &str,
         idempotency_key: Option<&str>,
         assertion: Option<&maos_control::Assertion>,
+        actor: &OperatorPrincipal,
+        operation_id: &str,
     ) -> OperatorOutcome {
         let Some(pid) = self.scheduler.resolve_pid(spirit_id) else {
             return Self::spirit_not_loaded(spirit_id);
@@ -2969,17 +3152,26 @@ impl DoorInner {
             return Self::not_directable(spirit_id, form);
         }
         let accepted = {
-            let (tasks, spirit_id, text, key, assertion) = (
+            let (tasks, spirit_id, text, key, assertion, actor, operation_id) = (
                 Arc::clone(&tasks),
                 spirit_id.to_owned(),
                 text.to_owned(),
                 idempotency_key.map(str::to_owned),
                 assertion.cloned(),
+                actor.clone(),
+                operation_id.to_owned(),
             );
             // The accept row and the key lookup read and write the Transparency Log; a carried
             // assertion is verified here too, which may wait on the identity provider.
             match tokio::task::spawn_blocking(move || {
-                tasks.accept(&spirit_id, &text, key.as_deref(), assertion.as_ref())
+                tasks.accept_admitted(
+                    &actor,
+                    &spirit_id,
+                    &text,
+                    key.as_deref(),
+                    assertion.as_ref(),
+                    &operation_id,
+                )
             })
             .await
             {
@@ -2993,11 +3185,19 @@ impl DoorInner {
             }
         };
         match accepted {
+            Ok(accepted) if accepted.replayed => self.replayed_ask(
+                actor,
+                spirit_id,
+                idempotency_key,
+                &accepted.task_id,
+                accepted.state,
+                accepted.earlier.as_ref(),
+            ),
             Ok(accepted) => OperatorOutcome::Completed(serde_json::json!({
                 "task_id": accepted.task_id,
                 "spirit_id": spirit_id,
                 "state": accepted.state.as_str(),
-                "replayed": accepted.replayed,
+                "replayed": false,
             })),
             Err(crate::directed_task::AcceptError::NotDirectable) => {
                 Self::not_directable(spirit_id, "no task pump serves it")
@@ -3019,6 +3219,8 @@ impl DoorInner {
                 code: "sso_assertion_invalid".into(),
                 detail: "the carried assertion was refused; nothing was queued".into(),
             },
+            Err(crate::directed_task::AcceptError::KeyPending) => Self::ask_in_progress(),
+            Err(crate::directed_task::AcceptError::KeyUnreadable) => Self::ask_key_unreadable(),
         }
     }
 
@@ -3047,7 +3249,7 @@ impl DoorInner {
     /// FR13 (D-LRQC-03 A) — door-only release: refused while an applied CRL still matches the
     /// identity; journals the approval row, then clears the fences and the durable holds. A
     /// director pause is not lifted.
-    async fn quarantine_release_command(&self, spirit_id: &str) -> OperatorOutcome {
+    async fn quarantine_release_command(&self, spirit_id: &str, actor: &str) -> OperatorOutcome {
         let Some(gate) = installed(&self.quarantine) else {
             return OperatorOutcome::Failed {
                 code: "quarantine_unavailable".into(),
@@ -3096,10 +3298,11 @@ impl DoorInner {
             };
         }
         if let Err(outcome) = self.approval_row(
+            actor,
             spirit_id,
             "quarantine-release",
             "release",
-            format!("director released the FR13 quarantine of '{spirit_id}'"),
+            format!("operator released the FR13 quarantine of '{spirit_id}'"),
         ) {
             return outcome;
         }
@@ -3135,6 +3338,263 @@ impl DoorInner {
             .map(|class| class.version.clone())
     }
 
+    /// Run `hook` on a blocking thread when a [`DoorProbe`] is installed (a probe may park it).
+    async fn probe_hook(&self, hook: impl FnOnce(&dyn DoorProbe) + Send + 'static) {
+        if let Some(probe) = installed(&self.probe) {
+            let _ = tokio::task::spawn_blocking(move || hook(probe.as_ref())).await;
+        }
+    }
+
+    /// Append one admission decision row (Cedar admission, attributed to `principal`), joined on
+    /// `join`. Required BEFORE any effect: an `Err` means nothing may be submitted.
+    fn write_decision(
+        &self,
+        principal: &OperatorPrincipal,
+        action: maos_control::OperatorAction,
+        target: &maos_control::OperatorTarget,
+        join: &str,
+        allowed: bool,
+    ) -> Result<(), String> {
+        let record = OperatorDecisionRecord::new(
+            principal,
+            action.key(),
+            &crate::operator_wiring::durable_target(target),
+            &format!("operator.{}", action.key()),
+            DecisionStage::PolicyAdmission,
+            allowed,
+            join,
+        )
+        .map_err(|error| error.to_string())?;
+        if let Some(probe) = installed(&self.probe) {
+            probe.decision_append(&record)?;
+        }
+        self.transparency_log
+            .insert_approval_decision(record.to_approval_decision())
+            .map_err(|error| error.to_string())
+    }
+
+    /// Whether the completion row of an outbound `a2a-send` that returned `task_id` for `peer`
+    /// names `actor_key` as its admitted actor. A failed read is "not the owner" (a refusal),
+    /// never a grant.
+    fn a2a_task_owned_by(&self, peer: &str, task_id: &str, actor_key: &str) -> bool {
+        use maos_kernel_core::iac::transparency_log::{FrameFilter, FrameKind};
+        let Ok(rows) = self.transparency_log.query_frames(FrameFilter {
+            correlation_id: Some(a2a_owner_key(peer, task_id)),
+            kind: Some(FrameKind::TelemetryEvent),
+            order_by_insertion: true,
+            ..Default::default()
+        }) else {
+            return false;
+        };
+        rows.into_iter()
+            .find(|row| {
+                row.origin == maos_domain::invariants::i3::FrameOrigin::Kernel
+                    && row.intent.starts_with("operator.a2a-send.")
+            })
+            .and_then(|row| serde_json::from_slice::<serde_json::Value>(&row.payload_redacted).ok())
+            .is_some_and(|row| row["verb"] == "a2a-send" && row["actor"] == actor_key)
+    }
+
+    /// The answer to a keyed ask this actor already accepted, built from the audit trail: the
+    /// original task and operation and the task's state. An earlier accept whose completion
+    /// receipt never became durable is NEVER answered as a success: while its command is still
+    /// appending the receipt the answer is pending (the append may yet fail), and once the
+    /// append has failed it is the same incomplete-receipt failure the first call got, naming
+    /// the original operation id.
+    fn replayed_ask(
+        &self,
+        actor: &OperatorPrincipal,
+        spirit_id: &str,
+        key: Option<&str>,
+        task_id: &str,
+        state: crate::directed_task::TaskState,
+        earlier: Option<&crate::directed_task::KeyReceipt>,
+    ) -> OperatorOutcome {
+        let operation_id = earlier.and_then(|receipt| receipt.operation_id.clone());
+        if let (Some(receipt), Some(operation_id)) = (earlier, &operation_id) {
+            if !receipt.receipt_complete {
+                let writing = self
+                    .ask_receipts_pending
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .contains(operation_id);
+                if writing {
+                    return Self::conflict(
+                        "ask_receipt_pending",
+                        format!(
+                            "operation {operation_id} accepted this ask and is still writing its \
+                             receipt; retry"
+                        ),
+                    );
+                }
+                // Nothing is writing any more, so the trail is final: the append may have
+                // succeeded after `earlier` was read.
+                let complete = key
+                    .zip(installed(&self.directed_tasks))
+                    .and_then(|(key, tasks)| tasks.replay_of(actor, spirit_id, key).ok().flatten())
+                    .is_some_and(|(receipt, _)| receipt.receipt_complete);
+                if !complete {
+                    return OperatorOutcome::ReceiptMissing {
+                        operation_id: operation_id.clone(),
+                        handler_outcome: "completed".to_owned(),
+                    };
+                }
+            }
+        }
+        OperatorOutcome::Completed(serde_json::json!({
+            "task_id": task_id,
+            "spirit_id": spirit_id,
+            "state": state.as_str(),
+            "replayed": true,
+            "operation_id": operation_id,
+        }))
+    }
+
+    /// [`Self::replayed_ask`] for the earlier accept of `(principal, spirit_id, key)`, if any.
+    /// An accept still being journaled, or an unreadable trail, is a typed non-success: never a
+    /// replay and never "no earlier accept".
+    fn ask_replay(
+        &self,
+        principal: &OperatorPrincipal,
+        spirit_id: &str,
+        key: &str,
+    ) -> Option<OperatorOutcome> {
+        let tasks = installed(&self.directed_tasks)?;
+        match tasks.replay_of(principal, spirit_id, key) {
+            Ok(Some((receipt, state))) => Some(self.replayed_ask(
+                principal,
+                spirit_id,
+                Some(key),
+                &receipt.task_id,
+                state,
+                Some(&receipt),
+            )),
+            Ok(None) => None,
+            Err(crate::directed_task::ReplayError::Pending) => Some(Self::ask_in_progress()),
+            Err(crate::directed_task::ReplayError::Unreadable) => Some(Self::ask_key_unreadable()),
+        }
+    }
+
+    fn ask_in_progress() -> OperatorOutcome {
+        Self::conflict(
+            "ask_in_progress",
+            "an earlier ask under this key is still being accepted; retry",
+        )
+    }
+
+    fn ask_key_unreadable() -> OperatorOutcome {
+        OperatorOutcome::Failed {
+            code: "task_log_unreadable".into(),
+            detail: "the audit trail could not be read, so whether this ask was accepted before \
+                     is unknown; nothing was queued"
+                .into(),
+        }
+    }
+
+    /// Story 24.1 (D-24-1-03/04/05, D-24-1-07) — authorize `command` for `principal` BEFORE any
+    /// lookup or state probe, and make the decision durable BEFORE anything is submitted.
+    ///
+    /// - `Permit`: the decision row is appended (a failure is `AuditFailed`, nothing submitted);
+    ///   an idempotent ask the same actor already ran is answered from its original result;
+    /// - `Deny`: the denial row is appended, then the typed 403 (a failure is `AuditFailed`);
+    /// - no policy / engine failure: `Unavailable`; an underivable target: `Malformed`.
+    ///
+    /// Nothing here reads the scheduler, the Butler lane or any registry, so a refusal reveals
+    /// neither existence nor lane state.
+    fn admit(&self, principal: &OperatorPrincipal, command: &OperatorCommand) -> CommandAdmission {
+        let Some(admission) = self.admission.get() else {
+            return CommandAdmission::Refused(AdmissionRefusal::Unavailable);
+        };
+        let decision = admission.authorize(principal, command);
+        match &decision {
+            Admission::Permit {
+                action,
+                target,
+                correlation,
+            } => {
+                if self
+                    .write_decision(principal, *action, target, correlation, true)
+                    .is_err()
+                {
+                    return CommandAdmission::Refused(AdmissionRefusal::AuditFailed {
+                        operation_id: correlation.clone(),
+                    });
+                }
+                if let OperatorCommand::Ask {
+                    spirit_id,
+                    idempotency_key: Some(key),
+                    ..
+                } = command
+                {
+                    // The audit trail is the authority of a replay (never a daemon-lifetime
+                    // cache): the earlier accept's task and operation, and whether its receipt
+                    // is durable.
+                    if let Some(outcome) = self.ask_replay(principal, spirit_id, key) {
+                        return CommandAdmission::Replayed(outcome);
+                    }
+                }
+
+                match AdmittedCommand::new(principal.clone(), decision.clone()) {
+                    Some(admitted) => CommandAdmission::Admitted(admitted),
+                    None => CommandAdmission::Refused(AdmissionRefusal::Unavailable),
+                }
+            }
+            Admission::Deny {
+                reason,
+                action,
+                target,
+            } => {
+                let journal_id = admission.denial_id();
+                match self.write_decision(principal, *action, target, &journal_id, false) {
+                    Ok(()) => CommandAdmission::Refused(AdmissionRefusal::Forbidden {
+                        code: reason.code(),
+                    }),
+                    Err(_) => CommandAdmission::Refused(AdmissionRefusal::AuditFailed {
+                        operation_id: journal_id,
+                    }),
+                }
+            }
+            Admission::Unavailable => CommandAdmission::Refused(AdmissionRefusal::Unavailable),
+            Admission::Malformed(_) => CommandAdmission::Refused(AdmissionRefusal::Malformed),
+        }
+    }
+
+    /// Append the completion row of a started command: the receipt the operator is owed. `Err`
+    /// is the typed incomplete-receipt failure, never a retry.
+    async fn append_completion(
+        &self,
+        operation_id: &str,
+        spirit_pid: u32,
+        correlation: Option<String>,
+        intent: &str,
+        bytes: &[u8],
+    ) -> Result<(), String> {
+        if let Some(probe) = installed(&self.probe) {
+            let id = operation_id.to_owned();
+            tokio::task::spawn_blocking(move || probe.completion_append(&id))
+                .await
+                .map_err(|error| error.to_string())??;
+        }
+        let kind = maos_kernel_core::iac::transparency_log::FrameKind::TelemetryEvent;
+        let origin = maos_domain::invariants::i3::FrameOrigin::Kernel;
+        // The Transparency Log's row writer is the kernel's I2 writer: on a write failure it
+        // PANICS (log-before-deliver) rather than returning. That is exactly the "receipt is not
+        // durable" condition here, so it is converted to the typed error at this boundary; the
+        // panic would otherwise kill the command task and leave the client an untyped `internal`.
+        let appended =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match correlation {
+                Some(key) => self.transparency_log.insert_frame_event_with_correlation(
+                    kind, spirit_pid, None, &key, intent, bytes, origin,
+                ),
+                None => self
+                    .transparency_log
+                    .insert_frame_event(kind, spirit_pid, None, intent, bytes, origin),
+            }));
+        appended
+            .map(|_| ())
+            .map_err(|_| "transparency log write failed".to_owned())
+    }
+
     /// The ONE body of a submitted command: wait for the Spirit's lock inside
     /// the route budget, CAS to STARTED, run, write the completion row,
     /// deliver the outcome.
@@ -3145,6 +3605,7 @@ impl DoorInner {
         deadline: Duration,
         state: Arc<AtomicU8>,
         completion_tx: std::sync::mpsc::Sender<OperatorOutcome>,
+        admitted: AdmittedCommand,
     ) {
         let withdrawal_deadline = tokio::time::Instant::now() + deadline;
         // A command which finds its Spirit lock held has not started. Leave
@@ -3197,6 +3658,9 @@ impl DoorInner {
             },
             None => None,
         };
+        let before = operation_id.clone();
+        self.probe_hook(move |probe| probe.before_start(&before))
+            .await;
         // Exactly one of the port (here) and the server (at budget expiry)
         // wins this CAS. Losing means the server withdrew BEFORE the command
         // committed — the command must never run, so exit silently.
@@ -3211,6 +3675,9 @@ impl DoorInner {
         {
             return;
         }
+        let started = operation_id.clone();
+        self.probe_hook(move |probe| probe.after_start(&started))
+            .await;
         let verb = command_verb(&command);
         let spirit_id = command
             .spirit_key()
@@ -3218,6 +3685,13 @@ impl DoorInner {
             .or_else(|| lock_key.clone())
             .unwrap_or_default();
         let spirit_pid = self.scheduler.resolve_pid(&spirit_id).unwrap_or(0);
+        // The actor is the one admission authenticated and authorized; it rides with the command
+        // to its rows and receipt and is never re-derived from the request.
+        let ctx = CommandCtx {
+            principal: admitted.principal().clone(),
+            actor: admitted.principal().key(),
+            operation_id: operation_id.clone(),
+        };
         let replay_key = match &command {
             OperatorCommand::ForgetMemory { principal, reason } => {
                 Some(Self::forget_replay_key(principal, reason.as_deref()))
@@ -3226,10 +3700,27 @@ impl DoorInner {
                 spirit_id,
                 idempotency_key: Some(key),
                 ..
-            } => Some(crate::directed_task::ask_replay_key(spirit_id, key)),
+            } => Some(crate::directed_task::ask_replay_key(
+                &ctx.actor, spirit_id, key,
+            )),
             _ => None,
         };
-        let mut outcome = self.dispatch(command, pread).await;
+        let a2a_send_peer = match &command {
+            OperatorCommand::A2aSend { peer, .. } => Some(peer.clone()),
+            _ => None,
+        };
+        // From before the key row is journaled until the completion row is appended (or fails).
+        let receipt_pending = match &command {
+            OperatorCommand::Ask {
+                idempotency_key: Some(_),
+                ..
+            } => Some(PendingAskReceipt::enter(
+                &self.ask_receipts_pending,
+                &operation_id,
+            )),
+            _ => None,
+        };
+        let mut outcome = self.dispatch(command, pread, &ctx).await;
         // ONE completion TL row per started mutating command, `intent`
         // carrying the `operation_id` so
         // `maosctl audit query --intent-contains <id>` finds it. Written
@@ -3251,6 +3742,8 @@ impl DoorInner {
             | OperatorOutcome::Conflict { code, .. }
             | OperatorOutcome::Invalid { code, .. }
             | OperatorOutcome::Failed { code, .. } => code.clone(),
+            // A handler never produces this; the receipt step below does.
+            OperatorOutcome::ReceiptMissing { .. } => "operator_audit_failed".to_string(),
         };
         let ask_receipt = match (&outcome, verb) {
             (OperatorOutcome::Completed(report), "ask") => Some((
@@ -3262,6 +3755,15 @@ impl DoorInner {
         let mut completed_report = None;
         let mut replayed_operation_id = None;
         let correlation = match (replay_key, &mut outcome) {
+            // Story 24.1 (R2 F9) — the outbound task's owner is the completion row of its send,
+            // found again by `(peer, task id)`: it survives a restart and any number of later
+            // sends, and a poll by another operator finds nothing.
+            (None, OperatorOutcome::Completed(report)) if a2a_send_peer.is_some() => {
+                match (a2a_send_peer.as_deref(), report["task_id"].as_str()) {
+                    (Some(peer), Some(task_id)) => Some(a2a_owner_key(peer, task_id)),
+                    _ => None,
+                }
+            }
             (Some(key), OperatorOutcome::Completed(report))
                 if report["outcome"] == "erased" && report["frame_sweep_status"] == "complete" =>
             {
@@ -3295,6 +3797,11 @@ impl DoorInner {
             verb: &'a str,
             spirit_id: &'a str,
             outcome: &'a str,
+            /// Story 24.1 — the immutable admitted actor (tagged issuer+subject / local id), the
+            /// canonical action and target. Never an assertion, bearer or claim bag.
+            actor: &'a str,
+            action: &'a str,
+            target: &'a str,
             #[serde(skip_serializing_if = "Option::is_none")]
             completed_report: Option<&'a [u8]>,
             #[serde(skip_serializing_if = "Option::is_none")]
@@ -3305,12 +3812,17 @@ impl DoorInner {
             #[serde(skip_serializing_if = "Option::is_none")]
             replayed: Option<bool>,
         }
+        let action_key = admitted.action().key();
+        let target_key = crate::operator_wiring::durable_target(admitted.target());
         // Stream the byte slice; do not allocate a JSON Value for every byte.
         let bytes = match serde_json::to_vec(&CompletionReceipt {
             operation_id: &operation_id,
             verb,
             spirit_id: &spirit_id,
             outcome: &outcome_label,
+            actor: &ctx.actor,
+            action: action_key,
+            target: &target_key,
             completed_report: completed_report.as_deref(),
             replayed_operation_id,
             task_id: ask_receipt.as_ref().and_then(|(id, _)| id.as_deref()),
@@ -3319,25 +3831,22 @@ impl DoorInner {
             Ok(bytes) => bytes,
             Err(error) => panic!("MAOS I2 operator completion serialization failed: {error}"),
         };
-        if let Some(key) = correlation {
-            let _ = self.transparency_log.insert_frame_event_with_correlation(
-                maos_kernel_core::iac::transparency_log::FrameKind::TelemetryEvent,
-                spirit_pid,
-                None,
-                &key,
-                &intent,
-                &bytes,
-                maos_domain::invariants::i3::FrameOrigin::Kernel,
-            );
-        } else {
-            let _ = self.transparency_log.insert_frame_event(
-                maos_kernel_core::iac::transparency_log::FrameKind::TelemetryEvent,
-                spirit_pid,
-                None,
-                &intent,
-                &bytes,
-                maos_domain::invariants::i3::FrameOrigin::Kernel,
-            );
+        // Story 24.1 (D-24-1-05 A) — the receipt is REQUIRED. Its failure is no longer
+        // discarded: the effect already happened and the admission row stands, so the answer is
+        // the typed incomplete-receipt failure carrying this very operation id — never a
+        // success, never a rollback, never a retry.
+        let appended = self
+            .append_completion(&operation_id, spirit_pid, correlation, &intent, &bytes)
+            .await;
+        // A same-actor retry replays from the audit trail (the key row journaled at acceptance
+        // and this completion row), so nothing is cached for it here.
+        drop(receipt_pending);
+        if let Err(error) = appended {
+            eprintln!("maos: operator completion receipt {operation_id} is not durable: {error}");
+            outcome = OperatorOutcome::ReceiptMissing {
+                operation_id: operation_id.clone(),
+                handler_outcome: outcome_label,
+            };
         }
         // A receiver that already timed out may be gone; the rows are
         // written either way.
@@ -3347,12 +3856,30 @@ impl DoorInner {
 
 #[async_trait]
 impl OperatorCommandPort for OperatorDoor {
-    fn submit(&self, command: OperatorCommand, deadline: Duration) -> OperatorSubmission {
-        // 96 bits from the OS CSPRNG, hex — the id is only a lookup key, but
-        // guessing one must not let an operator forge another's trail.
-        let mut bytes = [0u8; 12];
-        getrandom::fill(&mut bytes).expect("operation_id entropy unavailable");
-        let operation_id = format!("op-{}", hex::encode(bytes));
+    fn authenticate(
+        &self,
+        bearer: BearerAdmission,
+        assertion: Option<&maos_control::Assertion>,
+    ) -> Result<OperatorPrincipal, AuthnFailure> {
+        match self.0.admission.get() {
+            Some(admission) => admission.authenticate(bearer, assertion),
+            None => Err(AuthnFailure::Unavailable),
+        }
+    }
+
+    fn admit(&self, principal: &OperatorPrincipal, command: &OperatorCommand) -> CommandAdmission {
+        self.0.admit(principal, command)
+    }
+
+    fn submit(
+        &self,
+        admitted: AdmittedCommand,
+        command: OperatorCommand,
+        deadline: Duration,
+    ) -> OperatorSubmission {
+        // The admission's correlation IS the operation id: the decision row, the completion row
+        // and the reply all join on it, and it is unique across restarts (boot-unique prefix).
+        let operation_id = admitted.correlation().to_owned();
         let state = Arc::new(AtomicU8::new(COMMAND_QUEUED));
         let (completion_tx, completion_rx) = std::sync::mpsc::channel();
         let door = Arc::clone(&self.0);
@@ -3367,6 +3894,7 @@ impl OperatorCommandPort for OperatorDoor {
                 deadline,
                 submitted_state,
                 completion_tx,
+                admitted,
             )
             .await;
         });
@@ -3380,6 +3908,18 @@ impl OperatorCommandPort for OperatorDoor {
             state,
             completion: completion_rx,
         }
+    }
+
+    fn finished(&self, operation_id: &str, outcome: &SubmitOutcome) {
+        let mut observed = self
+            .0
+            .observed
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if observed.len() >= OBSERVED_OUTCOMES {
+            observed.pop_front();
+        }
+        observed.push_back((operation_id.to_owned(), outcome.clone()));
     }
 
     fn spirit_status(&self, spirit_id: &str) -> Option<maos_control::SpiritStatusRow> {
@@ -3470,14 +4010,33 @@ impl OperatorCommandPort for OperatorDoor {
         self.0.repin.peer_pins()
     }
 
-    fn task_status(&self, task_id: &str) -> Option<maos_control::TaskStatusRow> {
+    /// Only the operator that accepted the task reads it; another operator's task, a peer's task,
+    /// an unattributed legacy task and an unknown id are the same `None`.
+    fn task_status(
+        &self,
+        principal: &OperatorPrincipal,
+        task_id: &str,
+    ) -> Option<maos_control::TaskStatusRow> {
+        let actor_key = principal.key();
         installed(&self.0.directed_tasks)?
             .get(task_id)
+            .filter(|record| {
+                record.origin == crate::directed_task::ORIGIN_DOOR && record.actor == actor_key
+            })
             .map(|record| record.to_row())
     }
 
     /// Story 23-5 — poll runs on the connection's own thread; the transport bounds it.
-    fn a2a_poll(&self, peer: &str, task_id: &str) -> Option<OperatorOutcome> {
+    fn a2a_poll(
+        &self,
+        principal: &OperatorPrincipal,
+        peer: &str,
+        task_id: &str,
+    ) -> Option<OperatorOutcome> {
+        let actor_key = principal.key();
+        if !self.0.a2a_task_owned_by(peer, task_id, &actor_key) {
+            return None;
+        }
         Some(installed(&self.0.a2a_outbound)?.poll(peer, task_id))
     }
 
@@ -3726,7 +4285,13 @@ pub fn skill_operation(
     };
     let result = (|| -> Result<serde_json::Value, SkillDecisionError> {
         let store = maos_skill::LocalFsSkillQueueStore::new()?;
-        store.migrate_legacy(|row| log.insert_approval_decision(row).map_err(|e| e.to_string()))?;
+        // The one-time legacy migration writes an approval row and moves the queue: it runs
+        // only under a decision (admitted through the policy), never for a read.
+        if decision.is_some() {
+            store.migrate_legacy(|row| {
+                log.insert_approval_decision(row).map_err(|e| e.to_string())
+            })?;
+        }
         let roots = if roots.is_empty() {
             maos_skill::default_search_path()
         } else {
@@ -3871,6 +4436,29 @@ impl StoreLockSet {
     pub fn locked_paths(&self) -> Vec<PathBuf> {
         self.entries.iter().map(|(path, _)| path.clone()).collect()
     }
+
+    /// The lock set's OWN open handle for the store directory `dir` names, matched by the
+    /// `(device, inode)` the handle itself reports (never by comparing path text). `None` when
+    /// `dir` is not a directory this set holds: the directory was replaced or is not a store
+    /// the process locked, so a caller must refuse rather than reopen a pathname.
+    #[cfg(unix)]
+    pub fn held_dir(&self, dir: &Path) -> Option<&std::fs::File> {
+        use std::os::unix::fs::MetadataExt;
+        let wanted = std::fs::metadata(dir).ok()?;
+        if !wanted.is_dir() {
+            return None;
+        }
+        self.entries.iter().map(|(_, file)| file).find(|file| {
+            file.metadata()
+                .is_ok_and(|held| held.dev() == wanted.dev() && held.ino() == wanted.ino())
+        })
+    }
+
+    /// Non-unix twin: the set cannot be acquired there, so no handle is ever held.
+    #[cfg(not(unix))]
+    pub fn held_dir(&self, _dir: &Path) -> Option<&std::fs::File> {
+        None
+    }
 }
 
 #[cfg(unix)]
@@ -3898,9 +4486,27 @@ pub fn acquire_store_lock_set(
     audit_db_path: &Path,
     role: StoreLockRole,
 ) -> Result<StoreLockSet, StoreLockError> {
+    acquire_store_lock_set_with(audit_db_path, role, true)
+}
+
+/// [`acquire_store_lock_set`] that creates NOTHING: a store directory that does not exist is
+/// skipped rather than made. For the direct one-shot children, which authenticate before they
+/// change the filesystem.
+pub fn acquire_existing_store_lock_set(
+    audit_db_path: &Path,
+    role: StoreLockRole,
+) -> Result<StoreLockSet, StoreLockError> {
+    acquire_store_lock_set_with(audit_db_path, role, false)
+}
+
+fn acquire_store_lock_set_with(
+    audit_db_path: &Path,
+    role: StoreLockRole,
+    create_missing: bool,
+) -> Result<StoreLockSet, StoreLockError> {
     #[cfg(not(unix))]
     {
-        let _ = (audit_db_path, role);
+        let _ = (audit_db_path, role, create_missing);
         return Err(StoreLockError::LockUnavailable {
             path: PathBuf::from("/"),
             source: std::io::Error::other("store locking requires a unix platform"),
@@ -3960,6 +4566,12 @@ pub fn acquire_store_lock_set(
                     .unwrap_or_else(|| PathBuf::from(".")),
                 _ => candidate,
             };
+            // A non-creating acquisition (the direct one-shot children, which must not change
+            // the filesystem before the operator is admitted) locks what exists and skips the
+            // rest: a store directory that does not exist cannot be a registered authority.
+            if !create_missing && !target.is_dir() {
+                continue;
+            }
             if let Err(error) = std::fs::DirBuilder::new()
                 .recursive(true)
                 .mode(0o700)

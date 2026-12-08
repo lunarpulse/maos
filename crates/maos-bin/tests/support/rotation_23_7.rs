@@ -377,6 +377,13 @@ pub fn boot(name: &str, dir: &Path, config: &Path, nonce: u64) -> Result<Daemon,
         .env("MAOS_COHORT_DAEMON_CONFIG", config)
         .env("MAOS_OPERATOR_BEARER_TOKEN", OPERATOR_TOKEN)
         .env("MAOS_OPERATOR_HTTP_BIND", "127.0.0.1:0")
+        .env(
+            "MAOS_OPERATOR_POLICY_FILE",
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/operator-permit-all.cedar"
+            ),
+        )
         .env("MAOS_TEST_BOOT_NONCE", nonce.to_string())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())

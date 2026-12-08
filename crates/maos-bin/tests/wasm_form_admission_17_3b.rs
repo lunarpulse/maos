@@ -167,6 +167,13 @@ fn run_component_manifest(manifest: &Path, label: &str) {
         .env("MAOS_INFERENCE_MODE", "replay")
         .env("MAOS_REPLAY_CASSETTE", BUTLER_CASSETTE)
         .env("MAOS_NOTIFY_DISABLE", "1")
+        .env(
+            "MAOS_OPERATOR_POLICY_FILE",
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/operator-permit-all.cedar"
+            ),
+        )
         .current_dir(workspace_root())
         .output()
         .expect("run maos component manifest");
@@ -221,6 +228,13 @@ impl DaemonRoot {
             .env("MAOS_INFERENCE_MODE", "replay")
             .env("MAOS_REPLAY_CASSETTE", BUTLER_CASSETTE)
             .env("MAOS_NOTIFY_DISABLE", "1")
+            .env(
+                "MAOS_OPERATOR_POLICY_FILE",
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/operator-permit-all.cedar"
+                ),
+            )
             .current_dir(workspace_root())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

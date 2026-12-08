@@ -172,6 +172,13 @@ fn scrubbed_command(world: &Path) -> Command {
         .env("XDG_DATA_HOME", world.join("xdg-data"))
         .env("XDG_CONFIG_HOME", world.join("xdg-config"))
         .env("MAOS_NOTIFY_DISABLE", "1")
+        .env(
+            "MAOS_OPERATOR_POLICY_FILE",
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/operator-permit-all.cedar"
+            ),
+        )
         .env("MAOS_OLLAMA_URL", "skip")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

@@ -50,6 +50,8 @@ use tokio_postgres::NoTls;
 // only verifies. Shared signer, no new crate and no new dependency.
 #[path = "../../../tests/harness/evidence_record.rs"]
 mod evidence_record;
+#[path = "support/operator_trust_fixture_24_1.rs"]
+mod operator_trust_fixture_24_1;
 
 const SHARE_ENV_KEYS: [&str; 7] = [
     "MAOS_CROSS_TEAM_SHARE_PEER",
@@ -2688,7 +2690,22 @@ async fn reza_three_team_three_region_production_journey() {
             boot_nonce: JOURNEY_NONCE_A,
         }],
     );
-    let erase = journey_cli(&home, &conn_b, "team-b")
+    // Story 24.1 (D-24-1-06 A) — installer trust for team-b's actual store: the shared bearer
+    // may erase exactly this collective row, nothing else.
+    let erase_trust = operator_trust_fixture_24_1::InstalledTrust::install(
+        fixture.path(),
+        team_b_tl.parent().expect("team-b store dir"),
+        "installed-door-bearer-13-6b",
+        &operator_trust_fixture_24_1::permit_single_bearer(
+            "collective.erase",
+            &format!("collective:(team-b,7,default,{key_ab})"),
+        ),
+    );
+    // The installer pins the backend this erase is allowed to reach (host, port, database).
+    erase_trust.pin_backend_of(&conn_b);
+    let mut erase_command = journey_cli(&home, &conn_b, "team-b");
+    erase_trust.apply_installed(&mut erase_command);
+    let erase = erase_command
         .env("MAOS_COHORT_DAEMON_CONFIG", &erase_config_b)
         .env("MAOS_TEST_BOOT_NONCE", JOURNEY_NONCE_B.to_string())
         .env("MAOS_ONE_SHOT", "collective-erase")

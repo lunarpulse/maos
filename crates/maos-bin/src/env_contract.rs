@@ -907,6 +907,11 @@ pub const MAOS_ENV_REGISTRY: &[EnvVar] = &[
         stability: EnvStability::UserFacing,
     },
     EnvVar {
+        name: "MAOS_OPERATOR_POLICY_FILE",
+        purpose: "Cedar policy file the operator door authorizes every command against (separate Operator namespace, never the Spirit PDP policy); unset leaves the door refusing every command with 503 operator_unavailable, set but unreadable or invalid refuses the boot (Story 24.1)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
         name: "MAOS_REGISTRY_YANK_CURSOR_PATH",
         purpose: "Override the durable registry yank-cursor file; maos purge enumerates the same path so the cursor is not orphaned (Story 16-4)",
         stability: EnvStability::UserFacing,
@@ -945,6 +950,16 @@ pub const MAOS_ENV_REGISTRY: &[EnvVar] = &[
         name: "MAOS_OPERATOR_HTTP_ENDPOINT",
         purpose: "maosctl endpoint override for the loopback operator door; valid only together with MAOS_OPERATOR_BEARER_TOKEN (Story 16-1)",
         stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_OPERATOR_ASSERTION_FILE",
+        purpose: "maosctl: protected file holding the operator's identity assertion (a compact JWT), read for every door request and sent as the X-Maos-Operator-Assertion header; never argv (Story 24.1)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_TEST_ONLY_OPERATOR_TRUST_DIR",
+        purpose: "Debug/test builds only: trust directory the governed one-shot children read instead of /etc/maos/trust; the item does not exist in a release build (Story 24.1)",
+        stability: EnvStability::HarnessOnly,
     },
     EnvVar {
         name: "MAOS_MEMORY_ROOT",

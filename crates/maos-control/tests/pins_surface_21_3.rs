@@ -34,7 +34,28 @@ impl SandboxReportSource for NoSandbox {
 struct PinsPort(Option<PeerPinStatus>);
 
 impl OperatorCommandPort for PinsPort {
-    fn submit(&self, _command: OperatorCommand, _deadline: Duration) -> OperatorSubmission {
+    fn authenticate(
+        &self,
+        bearer: maos_domain::ports::BearerAdmission,
+        _assertion: Option<&maos_control::Assertion>,
+    ) -> Result<maos_domain::ports::OperatorPrincipal, maos_control::AuthnFailure> {
+        Ok(maos_domain::ports::OperatorPrincipal::single_bearer(bearer))
+    }
+
+    fn admit(
+        &self,
+        principal: &maos_domain::ports::OperatorPrincipal,
+        command: &OperatorCommand,
+    ) -> maos_control::CommandAdmission {
+        fixture_admit(principal, command)
+    }
+
+    fn submit(
+        &self,
+        _admitted: maos_control::AdmittedCommand,
+        _command: OperatorCommand,
+        _deadline: Duration,
+    ) -> OperatorSubmission {
         let (sender, completion) = std::sync::mpsc::channel();
         sender
             .send(OperatorOutcome::NotFound {
@@ -248,4 +269,31 @@ fn a_degraded_store_is_503_pins_unhealthy() {
     let body = json_of(&response);
     assert_eq!(body["error"], "pins_unhealthy");
     assert_eq!(body["detail"], "the last pin-file write failed");
+}
+
+/// Story 24.1 — the SSO-off, permit-all admission these route fixtures run under: they exercise
+/// routing and framing, not authorization (that is `operator_door_24_1.rs`). The correlation is
+/// the fixed fixture operation id.
+fn fixture_admit(
+    principal: &maos_domain::ports::OperatorPrincipal,
+    command: &OperatorCommand,
+) -> maos_control::CommandAdmission {
+    match command.operator_request() {
+        Ok((action, target)) => {
+            let permit = maos_control::Admission::Permit {
+                action,
+                target,
+                correlation: "op-fixture".to_owned(),
+            };
+            match maos_control::AdmittedCommand::new(principal.clone(), permit) {
+                Some(admitted) => maos_control::CommandAdmission::Admitted(admitted),
+                None => maos_control::CommandAdmission::Refused(
+                    maos_control::AdmissionRefusal::Unavailable,
+                ),
+            }
+        }
+        Err(_) => {
+            maos_control::CommandAdmission::Refused(maos_control::AdmissionRefusal::Malformed)
+        }
+    }
 }

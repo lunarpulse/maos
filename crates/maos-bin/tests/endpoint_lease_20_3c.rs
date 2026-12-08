@@ -40,6 +40,13 @@ fn command(base: &Path, args: &[&str]) -> Command {
         .env("MAOS_ERASURE_PROOFS_DIR", base.join("proofs"))
         .env("MAOS_REGISTRY_YANK_CURSOR_PATH", base.join("yank.json"))
         .env("MAOS_NOTIFY_DISABLE", "1")
+        .env(
+            "MAOS_OPERATOR_POLICY_FILE",
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/operator-permit-all.cedar"
+            ),
+        )
         .current_dir(workspace_root());
     command
 }

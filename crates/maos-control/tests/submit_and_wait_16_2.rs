@@ -22,7 +22,28 @@ struct RiggedPort {
 }
 
 impl OperatorCommandPort for RiggedPort {
-    fn submit(&self, _command: OperatorCommand, _deadline: Duration) -> OperatorSubmission {
+    fn authenticate(
+        &self,
+        bearer: maos_domain::ports::BearerAdmission,
+        _assertion: Option<&maos_control::Assertion>,
+    ) -> Result<maos_domain::ports::OperatorPrincipal, maos_control::AuthnFailure> {
+        Ok(maos_domain::ports::OperatorPrincipal::single_bearer(bearer))
+    }
+
+    fn admit(
+        &self,
+        principal: &maos_domain::ports::OperatorPrincipal,
+        command: &OperatorCommand,
+    ) -> maos_control::CommandAdmission {
+        fixture_admit(principal, command)
+    }
+
+    fn submit(
+        &self,
+        _admitted: maos_control::AdmittedCommand,
+        _command: OperatorCommand,
+        _deadline: Duration,
+    ) -> OperatorSubmission {
         let (tx, rx) = std::sync::mpsc::channel();
         if let Some(outcome) = self.deliver.clone() {
             tx.send(outcome).expect("send outcome");
@@ -87,7 +108,7 @@ fn completed_arrives_unchanged() {
         )),
         drop_receiver: false,
     };
-    let outcome = submit_and_wait(&port, pause_command());
+    let outcome = submit_and_wait(&port, &principal(), pause_command());
     assert_eq!(
         outcome,
         SubmitOutcome::Completed(OperatorOutcome::Completed(
@@ -105,7 +126,7 @@ fn disconnected_is_internal() {
         deliver: None,
         drop_receiver: true,
     };
-    let outcome = submit_and_wait(&port, pause_command());
+    let outcome = submit_and_wait(&port, &principal(), pause_command());
     assert_eq!(outcome, SubmitOutcome::Internal);
 }
 
@@ -119,7 +140,12 @@ fn queued_at_deadline_is_spirit_busy() {
         drop_receiver: false,
     };
     let started = std::time::Instant::now();
-    let outcome = submit_and_wait_with_deadline(&port, pause_command(), Duration::from_millis(50));
+    let outcome = submit_and_wait_with_deadline(
+        &port,
+        &principal(),
+        pause_command(),
+        Duration::from_millis(50),
+    );
     assert_eq!(outcome, SubmitOutcome::SpiritBusy);
     assert!(
         started.elapsed() >= Duration::from_millis(40),
@@ -136,11 +162,50 @@ fn started_at_deadline_is_handler_still_running_with_the_ports_id() {
         deliver: None,
         drop_receiver: false,
     };
-    let outcome = submit_and_wait_with_deadline(&port, pause_command(), Duration::from_millis(50));
+    let outcome = submit_and_wait_with_deadline(
+        &port,
+        &principal(),
+        pause_command(),
+        Duration::from_millis(50),
+    );
     assert_eq!(
         outcome,
         SubmitOutcome::HandlerStillRunning {
             operation_id: "op-rigged-0001".to_string()
         }
     );
+}
+
+/// Story 24.1 — the SSO-off, permit-all admission these route fixtures run under: they exercise
+/// routing and framing, not authorization (that is `operator_door_24_1.rs`). The correlation is
+/// the fixed fixture operation id.
+fn fixture_admit(
+    principal: &maos_domain::ports::OperatorPrincipal,
+    command: &OperatorCommand,
+) -> maos_control::CommandAdmission {
+    match command.operator_request() {
+        Ok((action, target)) => {
+            let permit = maos_control::Admission::Permit {
+                action,
+                target,
+                correlation: "op-fixture".to_owned(),
+            };
+            match maos_control::AdmittedCommand::new(principal.clone(), permit) {
+                Some(admitted) => maos_control::CommandAdmission::Admitted(admitted),
+                None => maos_control::CommandAdmission::Refused(
+                    maos_control::AdmissionRefusal::Unavailable,
+                ),
+            }
+        }
+        Err(_) => {
+            maos_control::CommandAdmission::Refused(maos_control::AdmissionRefusal::Malformed)
+        }
+    }
+}
+
+/// The shared-bearer principal these port-level vectors submit as.
+fn principal() -> maos_domain::ports::OperatorPrincipal {
+    maos_domain::ports::OperatorPrincipal::single_bearer(
+        maos_domain::ports::BearerAdmission::after_constant_time_match(),
+    )
 }

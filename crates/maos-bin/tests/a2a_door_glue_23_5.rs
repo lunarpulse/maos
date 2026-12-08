@@ -515,11 +515,13 @@ fn a_card_signed_by_an_unpinned_key_is_refused_with_a_verdict_row_and_no_send_me
         "{completions:?}"
     );
 
-    // The poll path refuses the same card the same way: a second verdict, still no RPC.
+    // A poll names a task THIS operator's send created. The refused send created none, so the
+    // poll is the same typed not-found as an absent task: no card fetch, no verdict, no RPC.
     let (status, body) = rig.poll("partner", "t-9");
-    assert_eq!(status, 409, "{body}");
-    assert_eq!(body["error"], "a2a_card_key_unknown");
-    assert_eq!(rig.rows_with("a2a.card.").len(), 2);
+    assert_eq!(status, 404, "{body}");
+    assert_eq!(body["error"], "not_found");
+    assert_eq!(rig.rows_with("a2a.card.").len(), 1);
+    assert_eq!(peer.card_fetches(), 1);
     assert!(peer.rpc_methods().is_empty());
     assert_never_journaled(&rig, PEER_BEARER);
 }
@@ -578,9 +580,10 @@ fn an_unconfigured_peer_and_an_invalid_text_are_typed_and_send_nothing() {
     assert_eq!(status, 400, "{body}");
     assert_eq!(body["error"], "a2a_text_invalid");
 
+    // The poll route refuses a peer/task this operator never sent before any card fetch.
     let (status, body) = rig.poll("stranger", "t-9");
     assert_eq!(status, 404, "{body}");
-    assert_eq!(body["error"], "a2a_peer_not_configured");
+    assert_eq!(body["error"], "not_found");
 
     assert!(peer.seen().is_empty());
     assert!(
@@ -618,11 +621,6 @@ fn a_failing_journal_refuses_the_send_and_posts_nothing() {
     );
     assert!(rig.rows_with("a2a.card.").is_empty());
 
-    let (status, body) = rig.poll("partner", "t-9");
-    assert_eq!(status, 409, "{body}");
-    assert_eq!(body["error"], "a2a_card_verdict_not_recorded");
-    assert!(peer.rpc_methods().is_empty(), "no GetTask either");
-
     // The door still says what happened: the completion row carries the refusal code.
     let completions = rig.rows_with("operator.a2a-send.");
     assert_eq!(completions.len(), 1, "{completions:?}");
@@ -630,6 +628,19 @@ fn a_failing_journal_refuses_the_send_and_posts_nothing() {
         completions[0].0.ends_with(":a2a_card_verdict_not_recorded"),
         "{completions:?}"
     );
+
+    // The poll path fails closed the same way for a task this operator really sent: a second
+    // rig sends while the journal works, then the journal breaks.
+    let peer = Peer::start(&pinned);
+    let rig = Rig::new(Some((&pinned, &peer.card_url())));
+    let (status, body) = rig.send(r#"{"peer":"partner","text":"hello"}"#);
+    assert_eq!(status, 200, "{body}");
+    let task_id = body["task_id"].as_str().expect("task_id").to_owned();
+    rig.break_card_journal();
+    let (status, body) = rig.poll("partner", &task_id);
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["error"], "a2a_card_verdict_not_recorded");
+    assert_eq!(peer.rpc_methods(), ["SendMessage"], "no GetTask either");
 }
 
 /// The production sink itself: `true` only when the row is durable.

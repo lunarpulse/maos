@@ -93,6 +93,30 @@ impl<R: HaltResolver> HaltFlow<R> {
         Ok(())
     }
 
+    /// Story 24.1 — [`Self::submit_resolution`] for a resolution an authenticated operator
+    /// decided through the operator door: the approval row names `actor` (the tagged actor key)
+    /// and `operation_id` (the admitted command's join key) instead of the literal `director`.
+    /// Same fail-closed order: validate, resolve, then journal.
+    pub fn submit_resolution_attributed(
+        &self,
+        halt_id: HaltId,
+        resolution: Resolution,
+        spirit_id: &str,
+        actor: &str,
+        operation_id: &str,
+    ) -> Result<(), HaltUiError> {
+        resolution.validate()?;
+        self.resolver.resolve(&halt_id, resolution.clone())?;
+        self.journal.journal_halt_resolution_attributed(
+            actor,
+            operation_id,
+            spirit_id,
+            &halt_id,
+            &resolution,
+        )?;
+        Ok(())
+    }
+
     /// Pure state-machine step. Given the current `FlowState` and a
     /// tap event, return the next `FlowState`. Total function — every
     /// input pair has a defined output. The three-tap budget is
@@ -162,6 +186,89 @@ mod tests {
                 .push((halt_id.as_str().to_owned(), resolution.clone()));
             Ok(())
         }
+    }
+
+    /// Records the actor and operation id of every attributed write (Story 24.1).
+    #[derive(Default)]
+    struct AttributingJournal {
+        writes: StdMutex<Vec<(String, String, String)>>,
+        unattributed: StdMutex<usize>,
+    }
+
+    impl HaltJournal for AttributingJournal {
+        fn journal_halt_resolution(
+            &self,
+            _actor: &str,
+            _spirit_id: &str,
+            _halt_id: &HaltId,
+            _resolution: &Resolution,
+        ) -> Result<(), HaltJournalError> {
+            *self.unattributed.lock().unwrap() += 1;
+            Ok(())
+        }
+
+        fn journal_halt_resolution_attributed(
+            &self,
+            actor: &str,
+            operation_id: &str,
+            spirit_id: &str,
+            _halt_id: &HaltId,
+            _resolution: &Resolution,
+        ) -> Result<(), HaltJournalError> {
+            self.writes.lock().unwrap().push((
+                actor.to_owned(),
+                operation_id.to_owned(),
+                spirit_id.to_owned(),
+            ));
+            Ok(())
+        }
+    }
+
+    /// Story 24.1 review R1 — the door's resolution is journaled under the authenticated actor
+    /// and the admitted operation, never the literal `director`; an invalid or rejected
+    /// resolution journals nothing, attributed or not.
+    #[test]
+    fn submit_resolution_attributed_journals_the_actor_and_operation_fail_closed() {
+        let journal = Arc::new(AttributingJournal::default());
+        let flow = HaltFlow::new(
+            Arc::new(TestResolver::new()),
+            Arc::new(NotificationDispatcher::new()),
+            journal.clone(),
+        );
+        let hid = HaltId::new("halt-attributed").unwrap();
+        flow.submit_resolution_attributed(
+            hid,
+            Resolution::AcceptedHalt,
+            "hello-spirit",
+            "operator:sso:21:https://idp.example:alice",
+            "op-0001",
+        )
+        .expect("resolves and journals");
+        assert_eq!(
+            *journal.writes.lock().unwrap(),
+            vec![(
+                "operator:sso:21:https://idp.example:alice".to_owned(),
+                "op-0001".to_owned(),
+                "hello-spirit".to_owned()
+            )]
+        );
+        assert_eq!(*journal.unattributed.lock().unwrap(), 0);
+
+        let rejected = HaltFlow::new(
+            Arc::new(FailingResolver),
+            Arc::new(NotificationDispatcher::new()),
+            journal.clone(),
+        );
+        assert!(rejected
+            .submit_resolution_attributed(
+                HaltId::new("halt-unknown").unwrap(),
+                Resolution::AcceptedHalt,
+                "hello-spirit",
+                "operator:single-bearer",
+                "op-0002",
+            )
+            .is_err());
+        assert_eq!(journal.writes.lock().unwrap().len(), 1, "fail-closed");
     }
 
     /// A simple in-process `HaltResolver` that captures calls for unit tests.

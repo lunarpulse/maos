@@ -27,6 +27,8 @@
 //! assert!(decision.decision);
 //! ```
 
+use crate::ports::operator_principal::ActorProjection;
+
 /// I4 marker type — Every approval captures intent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InvariantI4;
@@ -46,6 +48,17 @@ pub struct ApprovalDecision {
     pub decision: bool,
     /// Optional human-readable reasoning.
     pub reasoning: Option<String>,
+}
+
+impl ApprovalDecision {
+    /// Who the row's `actor` column says decided, read strictly (Story 24.1). A row written
+    /// before operator attribution, or whose actor text is not a tagged operator key, is
+    /// [`ActorProjection::Legacy`]: unattributed, never given an invented identity. The row
+    /// shape is unchanged.
+    #[must_use]
+    pub fn actor_projection(&self) -> ActorProjection {
+        ActorProjection::from_actor_column(&self.actor)
+    }
 }
 
 /// I4 observation: the approvals that were granted (by target) and the Approval Decision Log.

@@ -73,6 +73,10 @@ struct Host {
     native: bool,
     /// Extra environment for `maos serve` only (Story 23-2: the SSO configuration).
     serve_env: Vec<(&'static str, String)>,
+    /// Story 24-1: with SSO on, the door credential every `maosctl` call carries by default (the
+    /// Host's own principal) as `MAOS_OPERATOR_ASSERTION_FILE`. A call naming its own
+    /// `--assertion-file` carries that one instead (the two never both reach the CLI).
+    door_assertion: Option<String>,
 }
 
 impl Host {
@@ -136,6 +140,7 @@ impl Host {
             child: None,
             native,
             serve_env: Vec::new(),
+            door_assertion: None,
         }
     }
 
@@ -143,6 +148,13 @@ impl Host {
         let mut command = self.scratch.command(program);
         command
             .env("MAOS_NOTIFY_DISABLE", "1")
+            .env(
+                "MAOS_OPERATOR_POLICY_FILE",
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/operator-permit-all.cedar"
+                ),
+            )
             .env("MAOS_REGISTRY_URI", "")
             .env("MAOS_REGISTRY_YANK_POLL_INTERVAL_S", "300")
             .env("MAOS_YANK_POLICY", "warn")
@@ -193,10 +205,13 @@ impl Host {
     }
 
     fn ctl(&self, args: &[&str]) -> Output {
-        self.command(&sibling("maosctl"))
-            .args(args)
-            .output()
-            .unwrap()
+        let mut command = self.command(&sibling("maosctl"));
+        if let Some(file) = &self.door_assertion {
+            if !args.contains(&"--assertion-file") {
+                command.env("MAOS_OPERATOR_ASSERTION_FILE", file);
+            }
+        }
+        command.args(args).output().unwrap()
     }
 
     fn agents(&self) -> Vec<String> {
@@ -331,7 +346,25 @@ impl Host {
     }
 
     fn show(&self, id: &str) -> (Option<i32>, String, serde_json::Value) {
-        let out = self.ctl(&["task", "show", id]);
+        self.show_as(id, None)
+    }
+
+    /// `maosctl task show` as the actor of the assertion file `as_actor` (a task is readable
+    /// only by the operator that accepted it, Story 24-1), or as the Host's own principal.
+    fn show_as(
+        &self,
+        id: &str,
+        as_actor: Option<&str>,
+    ) -> (Option<i32>, String, serde_json::Value) {
+        let out = match as_actor {
+            Some(file) => self
+                .command(&sibling("maosctl"))
+                .env("MAOS_OPERATOR_ASSERTION_FILE", file)
+                .args(["task", "show", id])
+                .output()
+                .unwrap(),
+            None => self.ctl(&["task", "show", id]),
+        };
         let printed = String::from_utf8_lossy(&out.stdout).trim().to_owned();
         let json = serde_json::from_str(&printed).unwrap_or(serde_json::Value::Null);
         (out.status.code(), printed, json)
@@ -339,9 +372,13 @@ impl Host {
 
     /// The first `task show` of `id` whose state is not queued/running.
     fn finished(&self, id: &str) -> (String, serde_json::Value) {
+        self.finished_as(id, None)
+    }
+
+    fn finished_as(&self, id: &str, as_actor: Option<&str>) -> (String, serde_json::Value) {
         let until = Instant::now() + WAIT;
         loop {
-            let (code, printed, json) = self.show(id);
+            let (code, printed, json) = self.show_as(id, as_actor);
             if code == Some(0) && !matches!(json["state"].as_str(), Some("queued" | "running")) {
                 return (printed, json);
             }
@@ -583,13 +620,21 @@ fn a_key_survives_a_restart() {
     let again = host.ask(&["once", "--key", "retry.1"]);
     assert_eq!(again, first, "the key outlives a SIGKILL");
     assert_eq!(host.task_assigns(&first), 1, "still one TaskAssign row");
-    // The retried ask was a replay and said so in its receipt.
+    // The retried ask was answered from the durable acceptance record (`task.key.<op>:accepted`,
+    // the audit trail is the authority, not a daemon-lifetime cache): before AND after the
+    // restart it is an admission-time replay that writes no second completion row and no second
+    // key row.
     let replay_rows = host.count(
         "SELECT COUNT(*) FROM transparency_log WHERE intent LIKE 'operator.ask.%:completed' \
          AND CAST(payload_redacted AS TEXT) LIKE '%\"replayed\":true%'",
         [],
     );
-    assert_eq!(replay_rows, 2, "the retries before and after the restart");
+    assert_eq!(replay_rows, 0, "a replay is not a second accepted ask");
+    let key_rows = host.count(
+        "SELECT COUNT(*) FROM transparency_log WHERE intent LIKE 'task.key.%:accepted'",
+        [],
+    );
+    assert_eq!(key_rows, 1, "one durable key row for the one keyed task");
     // A different Spirit-scoped key is a new task.
     assert_ne!(host.ask(&["once", "--key", "retry.2"]), first);
     host.stop("-TERM");
@@ -681,6 +726,7 @@ impl Host {
             ("MAOS_SSO_AUDIENCE", sso::AUD.to_owned()),
             ("MAOS_SSO_ASSERTION", sso::TOKEN_ENV.to_owned()),
         ];
+        self.door_assertion = Some(self.assertion_file("door-host.jwt", sso::TOKEN_ENV));
         self
     }
 
@@ -979,7 +1025,9 @@ fn an_ask_without_an_assertion_uses_the_environment() {
 }
 
 /// AC3 refusal: an assertion that does not verify, or that a Host without SSO cannot verify, is
-/// refused typed at accept and nothing is queued.
+/// refused and nothing is queued. Story 24-1 moved the verdict to the door: the assertion is the
+/// request's credential (`X-Maos-Operator-Assertion`), so a refused one is a 401 before any
+/// admission, task or `operator.ask` receipt exists, and the refusal echoes none of it.
 #[test]
 fn an_invalid_assertion_is_refused_before_anything_is_queued() {
     for configured in [true, false] {
@@ -995,21 +1043,22 @@ fn an_invalid_assertion_is_refused_before_anything_is_queued() {
         };
         let file = host.assertion_file("refused.jwt", token);
         let out = host.ctl(&["ask", ID, "refuse me", "--assertion-file", &file]);
-        assert_eq!(out.status.code(), Some(1), "{}", text(&out));
-        assert!(
-            text(&out).contains("sso_assertion_invalid"),
-            "{}",
-            text(&out)
-        );
-        assert!(!text(&out).contains(token.split('.').nth(2).unwrap()));
+        assert_eq!(out.status.code(), Some(77), "{}", text(&out));
+        assert!(text(&out).contains("HTTP 401"), "{}", text(&out));
+        for part in token.split('.').skip(1) {
+            assert!(
+                !text(&out).contains(part),
+                "the refusal echoes the assertion"
+            );
+        }
         assert_eq!(host.accepted_rows(), 0, "nothing was queued");
         assert_eq!(
             host.count(
                 "SELECT COUNT(*) FROM transparency_log WHERE intent LIKE ?1",
-                ["operator.ask.%:sso_assertion_invalid"],
+                ["operator.ask.%"],
             ),
-            1,
-            "the receipt names the typed refusal"
+            0,
+            "a refused credential reaches no ask handler and writes no ask receipt"
         );
         // The Host is unharmed: an ask without an assertion still completes.
         host.ask_completed(&["still serving"]);
@@ -1032,7 +1081,7 @@ fn an_asks_assertion_appears_in_no_row_reply_or_error() {
     let words = "inbound";
 
     let with = host.ask(&[words, "--assertion-file", &file]);
-    let (shown_with, _) = host.finished(&with);
+    let (shown_with, _) = host.finished_as(&with, Some(&file));
     let without = host.ask(&[words]);
     let (shown_without, _) = host.finished(&without);
 
@@ -1102,8 +1151,8 @@ fn an_asks_assertion_appears_in_no_row_reply_or_error() {
     host.stop("-TERM");
 }
 
-/// AC3 replay: an idempotent replay with a different assertion returns the first task and does
-/// not re-bind it. The first task is still QUEUED (the Spirit is held by an earlier task of the
+/// AC3 replay (actor-scoped since 24-1): an idempotent replay by the same asker returns the first
+/// task; another asker presenting the key gets a task of his own and does not re-bind it. The first task is still QUEUED (the Spirit is held by an earlier task of the
 /// environment's principal) when the replay arrives, which is the state in which a replay could
 /// re-bind a task that has not started: it must not, and the earlier task's turn must not run
 /// under either asker.
@@ -1130,35 +1179,65 @@ fn a_replay_with_a_different_assertion_returns_the_first_task() {
     let before = host.identities().len();
 
     let first = host.ask(&["once", "--key", "replay-23-2", "--assertion-file", &alice]);
-    assert_eq!(host.show(&first).2["state"], "queued", "behind the holder");
-    let second = host.ask(&["once", "--key", "replay-23-2", "--assertion-file", &bob]);
-    assert_eq!(first, second, "the replay returns the first task");
     assert_eq!(
-        host.show(&first).2["state"],
+        host.show_as(&first, Some(&alice)).2["state"],
         "queued",
-        "the replay arrived while the first task had not started"
+        "behind the holder"
+    );
+    // Story 24-1 (D-24-1-07 A): the replay is actor-scoped. Bob presenting alice's key is a
+    // different actor: he is never handed alice's task, and his ask does not re-bind it.
+    let second = host.ask(&["once", "--key", "replay-23-2", "--assertion-file", &bob]);
+    assert_ne!(
+        first, second,
+        "another actor's retry is never answered with alice's task"
+    );
+    // Alice's own retry, with the first task still queued, is the replay: the first task.
+    let again = host.ask(&["once", "--key", "replay-23-2", "--assertion-file", &alice]);
+    assert_eq!(
+        first, again,
+        "the same actor's replay returns the first task"
+    );
+    assert_eq!(
+        host.show_as(&first, Some(&alice)).2["state"],
+        "queued",
+        "the replays arrived while the first task had not started"
     );
 
     Host::signal_pids(&runners, "-CONT");
     assert_eq!(host.finished(&holder).1["state"], "completed");
-    assert_eq!(host.finished(&first).1["state"], "completed");
+    assert_eq!(
+        host.finished_as(&first, Some(&alice)).1["state"],
+        "completed"
+    );
+    assert_eq!(
+        host.finished_as(&second, Some(&bob)).1["state"],
+        "completed"
+    );
     let rows = host.identities();
     let turns = &rows[before..];
     assert!(!turns.is_empty(), "the turns minted");
-    // The holder's turn precedes the first task's; neither bleeds into the other, and bob
-    // never bound the task.
+    // The holder's turn precedes alice's, and alice's precedes bob's; no turn runs under the
+    // wrong asker and nobody's rows are interleaved with another's.
     let subjects: Vec<&str> = turns.iter().map(|(_, s, _)| s.as_str()).collect();
-    let switch = subjects
+    let alice_at = subjects
         .iter()
         .position(|s| *s == sso::SUB_ALICE)
         .expect("alice's task minted under alice");
+    let bob_at = subjects
+        .iter()
+        .position(|s| *s == sso::SUB_BOB)
+        .expect("bob's own task minted under bob");
     assert!(
-        subjects[..switch].iter().all(|s| *s == sso::SUB_ENV) && switch > 0,
-        "the holder minted as the environment first: {subjects:?}"
+        alice_at > 0 && alice_at < bob_at,
+        "the holder, then alice, then bob: {subjects:?}"
     );
     assert!(
-        subjects[switch..].iter().all(|s| *s == sso::SUB_ALICE),
-        "bob never bound the task and alice's rows are not interleaved: {subjects:?}"
+        subjects[..alice_at].iter().all(|s| *s == sso::SUB_ENV)
+            && subjects[alice_at..bob_at]
+                .iter()
+                .all(|s| *s == sso::SUB_ALICE)
+            && subjects[bob_at..].iter().all(|s| *s == sso::SUB_BOB),
+        "each task minted under its own asker only: {subjects:?}"
     );
     host.stop("-TERM");
 }

@@ -425,6 +425,13 @@ fn a_serving_root_mints_per_pass_and_binds_a_door_loaded_researcher() {
         .env("MAOS_REPLAY_STRICT", "1")
         .env("MAOS_REPLAY_CASSETTE", &cassette)
         .env("MAOS_NOTIFY_DISABLE", "1")
+        .env(
+            "MAOS_OPERATOR_POLICY_FILE",
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/operator-permit-all.cedar"
+            ),
+        )
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -483,6 +490,13 @@ fn a_legacy_cassette_root_binds_a_door_loaded_researcher() {
         .env("MAOS_REPLAY_STRICT", "1")
         .env("MAOS_REPLAY_CASSETTE", workspace_root().join(CASSETTE))
         .env("MAOS_NOTIFY_DISABLE", "1")
+        .env(
+            "MAOS_OPERATOR_POLICY_FILE",
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/operator-permit-all.cedar"
+            ),
+        )
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()

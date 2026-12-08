@@ -58,6 +58,13 @@ impl Fixture {
             .env("MAOS_HOME", self.dir.path().join("home"))
             .env("MAOS_AUDIT_KEY", self.dir.path().join("audit-signing.key"))
             .env("MAOS_NOTIFY_DISABLE", "1")
+            .env(
+                "MAOS_OPERATOR_POLICY_FILE",
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/operator-permit-all.cedar"
+                ),
+            )
             .env_remove("MAOS_REGION_HOME")
             .env("MAOS_ONE_SHOT", "uninstall")
             .env("MAOS_SPIRIT_ID", "hello-spirit");

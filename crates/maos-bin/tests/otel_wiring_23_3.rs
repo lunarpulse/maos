@@ -56,6 +56,13 @@ impl Host {
         let mut command = self.scratch.command(program);
         command
             .env("MAOS_NOTIFY_DISABLE", "1")
+            .env(
+                "MAOS_OPERATOR_POLICY_FILE",
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/operator-permit-all.cedar"
+                ),
+            )
             .env("MAOS_REGISTRY_URI", "")
             .env("MAOS_REGISTRY_YANK_POLL_INTERVAL_S", "300")
             .env("MAOS_YANK_POLICY", "warn")

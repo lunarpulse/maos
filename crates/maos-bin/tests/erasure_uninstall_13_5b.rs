@@ -14,6 +14,10 @@ use maos_kernel_core::memory::{
 };
 use tempfile::TempDir;
 
+// Story 24.1 — the release one-shot admits an operator against installer trust (debug-build seam).
+#[path = "support/operator_trust_fixture_24_1.rs"]
+mod operator_trust_fixture_24_1;
+
 const PRINCIPAL: &str = "held-uninstall@example.org";
 
 struct Fixture {
@@ -66,6 +70,13 @@ impl Fixture {
             .env("MAOS_MEMORY_ROOT", &self.memory_root)
             .env("MAOS_AUDIT_KEY", &self.key_path)
             .env("MAOS_NOTIFY_DISABLE", "1")
+            .env(
+                "MAOS_OPERATOR_POLICY_FILE",
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/operator-permit-all.cedar"
+                ),
+            )
             .env("MAOS_ONE_SHOT", "uninstall")
             .env("MAOS_SPIRIT_ID", "hello-spirit");
         command
@@ -1010,12 +1021,23 @@ fn collective_erase_has_one_operator_route_and_zero_spirit_reach() {
         "collective erase must have exactly one composition-root call site, \
          whatever the port binding is named"
     );
+    // The audit-side intent is written by ONE fallible writer (`record_erase_audit`, in the
+    // operator-admission module), called from exactly one composition-root site.
     assert_eq!(
-        composition_root
+        include_str!("../src/operator_oneshot.rs")
             .matches("\"collective.operator.erase\"")
             .count(),
         1,
         "collective erase must append exactly one audit-side intent"
+    );
+    assert_eq!(
+        composition_root.matches("record_erase_audit(").count(),
+        1,
+        "the audit-side intent must be written from exactly one composition-root site"
+    );
+    assert!(
+        !composition_root.contains("\"collective.operator.erase\""),
+        "the composition root must not write the intent itself"
     );
     assert!(
         composition_root.contains("tokio::task::spawn_blocking(move ||"),
@@ -1074,8 +1096,20 @@ fn legal_hold_list_and_release_are_operable_without_auto_erasure() {
         .expect("list legal holds read-only");
     assert_eq!(holds.len(), 1, "the seeded hold must be visible: {holds:?}");
     assert_eq!(holds[0].principal_id, PRINCIPAL);
-    let release = fixture
-        .command()
+    // Story 24.1 (D-24-1-06 A) — the operator is admitted against the installed trust for THIS
+    // store: the shared bearer may release exactly this principal's hold.
+    let trust = operator_trust_fixture_24_1::InstalledTrust::install(
+        fixture._dir.path(),
+        fixture.audit_db().parent().expect("audit parent"),
+        "installed-door-bearer-13-5b",
+        &operator_trust_fixture_24_1::permit_single_bearer(
+            "legal_hold.release",
+            "legal_hold:held-uninstall%40example.org",
+        ),
+    );
+    let mut release_command = fixture.command();
+    trust.apply_installed(&mut release_command);
+    let release = release_command
         .env("MAOS_ONE_SHOT", "legal-hold-release")
         .env("MAOS_LEGAL_HOLD_PRINCIPAL", PRINCIPAL)
         .output()

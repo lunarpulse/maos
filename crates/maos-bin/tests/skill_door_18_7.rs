@@ -232,3 +232,37 @@ fn root_liveness_set_creates_and_locks_an_initially_missing_home() {
         },
     );
 }
+
+/// Listing the queue is a read: it must not consume the legacy queue, write a `host` approval
+/// row or create the live queue. The one-time migration belongs to a decision.
+#[test]
+fn a_skills_read_leaves_a_legacy_queue_and_the_journal_untouched() {
+    isolated(
+        "a_skills_read_leaves_a_legacy_queue_and_the_journal_untouched",
+        |root| {
+            let log = TransparencyLogAdapter::open(&root.join("tl.db"), 0).unwrap();
+            let legacy = root.join("home/.local/share/maos/skills/queue.json");
+            let mut queue = SkillAdmissionQueue::new();
+            enqueue(&mut queue, "legacy");
+            LocalFsSkillQueueStore::at_path(legacy.clone())
+                .save(queue.entries())
+                .unwrap();
+            assert!(legacy.exists());
+
+            let listed = skill_operation(&log, None, None, &[]);
+            assert!(
+                matches!(listed, OperatorOutcome::Completed(_)),
+                "{listed:?}"
+            );
+            assert!(legacy.exists(), "a read consumed the legacy queue");
+            assert!(
+                !root.join("maos/skills/queue.json").exists(),
+                "a read created the live queue"
+            );
+            assert!(
+                log.query_approvals(None).unwrap().is_empty(),
+                "a read wrote an approval row"
+            );
+        },
+    );
+}

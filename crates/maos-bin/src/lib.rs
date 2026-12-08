@@ -116,6 +116,17 @@ pub mod native_task;
 /// port — a binary-crate `mod` would force its proofs inline, which kloc
 /// charges and CI cannot run.
 pub mod operator_door;
+/// Story 24.1 (D-24-1-06 A, AC4) — operator admission for the two direct one-shots: installed trust,
+/// caller credentials, policy, durable decision row, all before the first effect.
+pub mod operator_oneshot;
+/// Story 24.1 (D-24-1-06 A) — the installer-owned trust record for the direct one-shots, resolved
+/// against the ACTUAL opened store; no environment or CLI fallback.
+#[cfg(all(feature = "network", unix))]
+pub mod operator_trust;
+/// Story 24.1 (S3b) — the daemon's operator admission: credential check, provisioned Cedar
+/// policy, boot-unique correlation prefix and the actor-scoped replay index, composed once and
+/// installed on the door.
+pub mod operator_wiring;
 /// Story 19-1 — the Orchestrator's one construction, the `--epic` load, the
 /// pending-halt check and the per-section distillate at the Worker's pid.
 #[cfg(feature = "network")]

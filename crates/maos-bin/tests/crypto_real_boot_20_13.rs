@@ -148,6 +148,13 @@ async fn real_cohort_daemon_shares_provider_across_crl_token_and_seal() {
             .env("XDG_CONFIG_HOME", dir.path().join("config"))
             .env("MAOS_MEMORY_ROOT", dir.path().join("memory"))
             .env("MAOS_NOTIFY_DISABLE", "1")
+            .env(
+                "MAOS_OPERATOR_POLICY_FILE",
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/operator-permit-all.cedar"
+                ),
+            )
             .env("MAOS_OLLAMA_URL", "skip")
             .env("MAOS_CRL_TRUST_ANCHOR_PUB_HEX", hex::encode(crl_public));
     };

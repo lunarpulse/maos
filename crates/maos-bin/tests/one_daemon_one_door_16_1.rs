@@ -135,6 +135,13 @@ fn maos_run(scratch: &Path, home: &Path, manifest: &str, archives: &Path) -> Com
         .env("MAOS_INFERENCE_MODE", "replay")
         .env("MAOS_REPLAY_CASSETTE", BUTLER_CASSETTE)
         .env("MAOS_NOTIFY_DISABLE", "1")
+        .env(
+            "MAOS_OPERATOR_POLICY_FILE",
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/operator-permit-all.cedar"
+            ),
+        )
         .current_dir(workspace_root());
     command
 }
@@ -738,6 +745,13 @@ fn d2_a_topology_error_after_a_spirit_ran_still_runs_the_final_scan() {
             .env("MAOS_HOME", &home)
             .env("XDG_DATA_HOME", scratch.path().join("xdg"))
             .env("MAOS_NOTIFY_DISABLE", "1")
+            .env(
+                "MAOS_OPERATOR_POLICY_FILE",
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/operator-permit-all.cedar"
+                ),
+            )
             .current_dir(workspace_root());
     };
     let mut init = Command::new(maos());
@@ -2889,6 +2903,13 @@ fn ac2_a_second_root_on_the_same_endpoint_refuses_to_boot() {
         .env("MAOS_INFERENCE_MODE", "replay")
         .env("MAOS_REPLAY_CASSETTE", BUTLER_CASSETTE)
         .env("MAOS_NOTIFY_DISABLE", "1")
+        .env(
+            "MAOS_OPERATOR_POLICY_FILE",
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/operator-permit-all.cedar"
+            ),
+        )
         .current_dir(workspace_root())
         .output()
         .expect("spawn the second root");
@@ -2930,6 +2951,13 @@ fn ac2_a_one_shot_child_does_not_bind_the_door() {
         .env("MAOS_OPERATOR_BEARER_TOKEN", &control.token)
         .env("MAOS_ONE_SHOT", "smoke-epic-4")
         .env("MAOS_NOTIFY_DISABLE", "1")
+        .env(
+            "MAOS_OPERATOR_POLICY_FILE",
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/operator-permit-all.cedar"
+            ),
+        )
         .current_dir(workspace_root())
         .output()
         .expect("spawn the one-shot child");

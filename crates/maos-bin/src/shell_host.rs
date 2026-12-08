@@ -17,7 +17,8 @@
 use std::sync::Arc;
 
 use maos_control::{
-    submit_and_wait, OperatorCommand, OperatorCommandPort, OperatorOutcome, SubmitOutcome,
+    submit_and_wait, AdmissionRefusal, Assertion, AuthnFailure, CommandAdmission, OperatorCommand,
+    OperatorCommandPort, OperatorOutcome, SubmitOutcome,
 };
 use maos_domain::frame::EpistemicHaltPayload;
 use maos_domain::halt::{HaltId, HaltState};
@@ -57,6 +58,22 @@ impl<P: std::borrow::Borrow<maos_kernel_core::inference::InferencePortAdapter>> 
 pub const AMBIGUITY_TAG: &str = "task.acceptance_criterion.ambiguous";
 const AMBIGUITY_POLICY_ID: &str = "hello-spirit.ambiguity";
 const AMBIGUITY_DERIVED_FROM: &str = "shell.directive";
+/// The Spirit whose halts this shell raises and resolves.
+const SHELL_SPIRIT: &str = "hello-spirit";
+
+/// The shell caller's credential: `Ok(None)` when none is supplied, `Err` when one is supplied
+/// but unreadable or malformed (never a downgrade to "none").
+type CredentialSource = Arc<dyn Fn() -> Result<Option<Assertion>, ()> + Send + Sync>;
+
+/// The production credential channel: the protected assertion file named by
+/// `MAOS_OPERATOR_ASSERTION_FILE`, the same channel `maosctl` reads for the same operator.
+fn credential_from_environment() -> Result<Option<Assertion>, ()> {
+    match maos_cli::door_client::resolve_assertion(None) {
+        Ok(Some(assertion)) => Assertion::parse(assertion.expose()).map(Some).ok_or(()),
+        Ok(None) => Ok(None),
+        Err(_) => Err(()),
+    }
+}
 
 /// D-16-2-B — the shell's kernel-side port.
 pub struct ShellHost {
@@ -71,11 +88,17 @@ pub struct ShellHost {
     /// The SAME operator door `maosctl halt resolve` reaches (D-16-2-C):
     /// one mechanism, two surfaces.
     door: Arc<dyn OperatorCommandPort>,
+    /// Story 24.1 — the daemon's operator admission: the shell authenticates its caller through
+    /// it before every operator command. Unset, the shell refuses (it never invents a caller).
+    operator: Option<Arc<crate::operator_wiring::OperatorAdmission>>,
+    /// Story 24.1 — where the shell's caller credential comes from (read per command, so a
+    /// rotated credential file is honoured and an expired one is refused).
+    credential: CredentialSource,
     /// Story 20-14 — the boot's session principal, bound to every turn's task.
     session_principal: Option<String>,
     #[cfg(feature = "network")]
     installed: Option<(
-        Arc<crate::installed_spirits::InstalledSpirits>,
+        Arc<dyn crate::installed_spirits::InstalledTurns>,
         Arc<maos_iac::adapter::IacBusAdapter>,
     )>,
 }
@@ -102,6 +125,8 @@ impl ShellHost {
             halt_registry,
             memory,
             door,
+            operator: None,
+            credential: Arc::new(credential_from_environment),
             session_principal: None,
             #[cfg(feature = "network")]
             installed: None,
@@ -111,11 +136,75 @@ impl ShellHost {
     #[cfg(feature = "network")]
     pub fn with_installed(
         mut self,
-        installed: Arc<crate::installed_spirits::InstalledSpirits>,
+        installed: Arc<dyn crate::installed_spirits::InstalledTurns>,
         iac: Arc<maos_iac::adapter::IacBusAdapter>,
     ) -> Self {
         self.installed = Some((installed, iac));
         self
+    }
+
+    /// Story 24.1 — authenticate the shell's caller through the daemon's operator admission.
+    pub fn with_operator_admission(
+        mut self,
+        operator: Option<Arc<crate::operator_wiring::OperatorAdmission>>,
+    ) -> Self {
+        self.operator = operator;
+        self
+    }
+
+    /// Story 24.1 — replace the caller-credential channel (tests).
+    pub fn with_credential_source(
+        mut self,
+        credential: impl Fn() -> Result<Option<Assertion>, ()> + Send + Sync + 'static,
+    ) -> Self {
+        self.credential = Arc::new(credential);
+        self
+    }
+
+    /// The verified principal of the shell's caller, or the typed refusal. Credentials are read
+    /// and verified for EVERY command: a configured SSO host with no credential is refused, and
+    /// an unverifiable one is never replaced by a rule identity.
+    fn caller(&self) -> Result<maos_domain::ports::OperatorPrincipal, maos_shell::ResolveRefusal> {
+        self.caller_with_assertion().map(|(principal, _)| principal)
+    }
+
+    /// [`Self::caller`] with the credential that verified it (`None` for the installed rule
+    /// `shell` where SSO is off), read once so the identity and the carried assertion agree.
+    fn caller_with_assertion(
+        &self,
+    ) -> Result<
+        (maos_domain::ports::OperatorPrincipal, Option<Assertion>),
+        maos_shell::ResolveRefusal,
+    > {
+        let refuse = |code: &str, detail: &str| maos_shell::ResolveRefusal {
+            code: code.to_owned(),
+            detail: detail.to_owned(),
+        };
+        let Some(operator) = &self.operator else {
+            return Err(refuse(
+                "operator_unavailable",
+                "operator admission is not installed; nothing was changed",
+            ));
+        };
+        let assertion = (self.credential)().map_err(|()| {
+            refuse(
+                "operator_unauthenticated",
+                "the operator credential could not be read; nothing was changed",
+            )
+        })?;
+        let principal = operator
+            .authenticate_shell(assertion.as_ref())
+            .map_err(|failure| match failure {
+                AuthnFailure::Invalid => refuse(
+                    "operator_unauthenticated",
+                    "the shell caller is not authenticated; nothing was changed",
+                ),
+                AuthnFailure::Unavailable => refuse(
+                    "operator_unavailable",
+                    "the operator verifier cannot be consulted; nothing was changed",
+                ),
+            })?;
+        Ok((principal, assertion))
     }
 
     /// Story 20-14 — bind the boot's session principal (FR64).
@@ -174,9 +263,44 @@ pub fn parse_session_principal(raw: Option<std::ffi::OsString>) -> Result<Option
 
 impl maos_shell::ShellHost for ShellHost {
     #[cfg(feature = "network")]
-    fn dispatch_installed(&self, name: &str, message: &str) -> Option<Result<String, String>> {
+    fn dispatch_installed(&self, name: &str, message: &str) -> Option<maos_shell::InstalledReply> {
+        use maos_shell::InstalledReply;
         let (installed, iac) = self.installed.as_ref()?;
-        installed.dispatch(name, message, iac)
+        // The SAME admission as the door's ask route: authenticate the caller, authorize
+        // `task.ask` on THIS Spirit, journal the decision. A refusal runs no turn. The verified
+        // assertion then rides with the turn, as the HTTP ask carries its header assertion.
+        let (principal, assertion) = match self.caller_with_assertion() {
+            Ok(caller) => caller,
+            Err(refusal) => return Some(InstalledReply::Refused(refusal)),
+        };
+        let ask = OperatorCommand::Ask {
+            spirit_id: name.to_owned(),
+            text: message.to_owned(),
+            idempotency_key: None,
+            assertion: assertion.clone(),
+        };
+        match self.door.admit(&principal, &ask) {
+            CommandAdmission::Admitted(_) => {}
+            CommandAdmission::Refused(refusal) => {
+                return Some(InstalledReply::Refused(refusal_to_resolve(
+                    refusal,
+                    "ask this spirit",
+                )))
+            }
+            // An unkeyed ask has no replay: anything else is not an admission.
+            CommandAdmission::Replayed(_) => {
+                return Some(InstalledReply::Refused(refusal_to_resolve(
+                    AdmissionRefusal::Unavailable,
+                    "ask this spirit",
+                )))
+            }
+        }
+        installed
+            .dispatch(name, message, iac, assertion.as_ref())
+            .map(|result| match result {
+                Ok(answer) => InstalledReply::Answer(answer),
+                Err(typed) => InstalledReply::Failed(typed),
+            })
     }
     fn spirit_pid(&self) -> u32 {
         self.spirit_pid
@@ -240,7 +364,30 @@ impl maos_shell::ShellHost for ShellHost {
 
     fn halt_state(&self, halt_id: &str) -> Option<HaltState> {
         let id = HaltId::new(halt_id.to_string()).ok()?;
-        self.halt_registry.lookup_state(&id)
+        let state = self.halt_registry.lookup_state(&id)?;
+        // The resolver publishes the terminal state BEFORE the door writes its approval row, and
+        // a failed write rolls the registry back. A resolution is only observable here once that
+        // row is durable, as the orchestrator gates its own resume: until then the halt is still
+        // pending, so the shell can neither resume on it nor be left resumed by a rollback.
+        let intent = match state {
+            HaltState::PendingResolution => return Some(state),
+            HaltState::Resumed => "provided_context",
+            HaltState::Overridden => "authorized_override",
+            HaltState::Terminated => "accepted_halt",
+        };
+        match self.transparency_log.query_approvals(None) {
+            Ok(approvals)
+                if crate::orchestrator_root::has_attributed_resolution_of(
+                    &approvals,
+                    &id,
+                    intent,
+                    SHELL_SPIRIT,
+                ) =>
+            {
+                Some(state)
+            }
+            _ => Some(HaltState::PendingResolution),
+        }
     }
 
     fn take_context(&self, halt_id: &str) -> Option<String> {
@@ -265,12 +412,16 @@ impl maos_shell::ShellHost for ShellHost {
         // same approval-log row, same completion TL row. ONE submit-and-
         // withdraw implementation (§15 R4) — neither surface copies the CAS.
         let command = OperatorCommand::ResolveHalt {
-            spirit_id: "hello-spirit".into(),
+            spirit_id: SHELL_SPIRIT.into(),
             halt_id: halt_id.to_string(),
             resolution: "provided_context".into(),
             rationale: Some(text.to_string()),
         };
-        match submit_and_wait(self.door.as_ref(), command) {
+        // D-24-1-04 A — the shell goes through the SAME admission as the door route: the REPL's
+        // clarification is authorized (and its decision journaled) as the shell's AUTHENTICATED
+        // caller: the verified operator, or the installed rule `shell` only where SSO is off.
+        let principal = self.caller()?;
+        match submit_and_wait(self.door.as_ref(), &principal, command) {
             SubmitOutcome::Completed(OperatorOutcome::Completed(_)) => Ok(()),
             // `HandlerStillRunning` means the port already CASed to STARTED:
             // the command WILL run and write its row, so the REPL's tick
@@ -296,12 +447,63 @@ impl maos_shell::ShellHost for ShellHost {
             | SubmitOutcome::Completed(OperatorOutcome::Failed { code, detail }) => {
                 Err(maos_shell::ResolveRefusal { code, detail })
             }
+            // The handler's own outcome is known: say it, and claim "applied" only for a handler
+            // that completed. A clarification the handler refused is never reported as applied.
+            SubmitOutcome::Completed(OperatorOutcome::ReceiptMissing {
+                operation_id,
+                handler_outcome,
+            }) => Err(maos_shell::ResolveRefusal {
+                code: "operator_audit_failed".into(),
+                detail: if handler_outcome == "completed" {
+                    format!(
+                        "the clarification was applied but its receipt is not durable \
+                         (operation {operation_id}); it was not retried"
+                    )
+                } else {
+                    format!(
+                        "the clarification did not complete (it ended as {handler_outcome}) and \
+                         its receipt is not durable (operation {operation_id}); it was not retried"
+                    )
+                },
+            }),
+            SubmitOutcome::Refused(refusal) => Err(refusal_to_resolve(refusal, "resolve a halt")),
             SubmitOutcome::Internal => Err(maos_shell::ResolveRefusal {
                 code: "internal".into(),
                 detail: "the operator-door handler closed without delivering an outcome".into(),
             }),
         }
     }
+}
+
+/// The REPL's typed refusal for an admission refusal. Fixed words: nothing about the target.
+fn refusal_to_resolve(refusal: AdmissionRefusal, what: &str) -> maos_shell::ResolveRefusal {
+    let (code, detail) = match refusal {
+        AdmissionRefusal::Forbidden { code } => (
+            code.to_owned(),
+            format!("this actor is not permitted to {what}; nothing was changed"),
+        ),
+        AdmissionRefusal::Unavailable => (
+            "operator_unavailable".to_owned(),
+            "operator policy is not provisioned or cannot be consulted; nothing was changed"
+                .to_owned(),
+        ),
+        AdmissionRefusal::Malformed => (
+            "operator_target_malformed".to_owned(),
+            "the request names no valid target; nothing was changed".to_owned(),
+        ),
+        AdmissionRefusal::AuditFailed { operation_id } => (
+            "operator_audit_failed".to_owned(),
+            format!(
+                "the decision could not be made durable (operation {operation_id}); \
+                 nothing was changed"
+            ),
+        ),
+        AdmissionRefusal::KeyReuse => (
+            "idempotency_key_reused".to_owned(),
+            "the idempotency key names a different request; nothing was changed".to_owned(),
+        ),
+    };
+    maos_shell::ResolveRefusal { code, detail }
 }
 
 /// Story 16-2 / §15 R6 (D-16-2-D) — the shell session's closing act.

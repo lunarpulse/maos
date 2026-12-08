@@ -35,7 +35,14 @@ fn scene(home: &Path, cassette: &Path, clock: &str) -> Command {
         .env("MAOS_INFERENCE_MODE", "replay")
         .env("MAOS_REPLAY_STRICT", "1")
         .env("MAOS_REPLAY_CASSETTE", cassette)
-        .env("MAOS_NOTIFY_DISABLE", "1");
+        .env("MAOS_NOTIFY_DISABLE", "1")
+        .env(
+            "MAOS_OPERATOR_POLICY_FILE",
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/operator-permit-all.cedar"
+            ),
+        );
     cmd
 }
 fn events(bytes: &[u8]) -> Vec<serde_json::Value> {

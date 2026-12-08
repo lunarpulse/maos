@@ -2835,7 +2835,9 @@ impl TransparencyLogAdapter {
     /// Journal a caller-classified kernel frame and return its frame id under
     /// the same lock acquisition. The caller supplies both the semantic kind
     /// and complete 32-byte capability token; this path never invents either.
-    /// Panics on write failure per the I2 binding, like `insert_frame_event`.
+    /// Panics on write failure per the I2 binding, like `insert_frame_event`;
+    /// a caller that must survive a failed append (a required post-effect
+    /// receipt) uses [`Self::try_insert_kernel_event_returning_id`].
     pub fn insert_kernel_event_returning_id(
         &self,
         spirit_pid: u32,
@@ -2844,34 +2846,14 @@ impl TransparencyLogAdapter {
         intent: &str,
         payload: &[u8],
     ) -> [u8; 16] {
-        let redacted = self.redaction.redact(payload);
-        let mut inner = self.inner.lock();
-        let frame_id = Self::next_frame_id(&mut inner.next_frame_id_counter);
-        let timestamp_ns = wall_clock_now_ns();
-        let result = inner.conn.execute(
-            "INSERT INTO transparency_log
-                (frame_id, timestamp_ns, spirit_pid, from_spirit_id, to_spirit_id, boot_nonce, capability_token,
-                 kind, intent, payload_redacted, origin)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-            rusqlite::params![
-                &frame_id[..],
-                timestamp_ns as i64,
-                spirit_pid as i64,
-                "",
-                "",
-                inner.boot_nonce as i64,
-                capability_token.as_ref().map(|token| &token[..]),
-                kind as i64,
-                intent,
-                &redacted[..],
-                FrameOrigin::Kernel as i64,
-            ],
-        );
-        match result {
-            Ok(_) => {
-                inner.last_frame_id = frame_id;
-                frame_id
-            }
+        match self.try_insert_kernel_event_returning_id(
+            spirit_pid,
+            kind,
+            capability_token,
+            intent,
+            payload,
+        ) {
+            Ok(frame_id) => frame_id,
             Err(e) => {
                 panic!(
                     "MAOS I2 binding (Story 9.2 P7): transparency-log write failed for \
@@ -2879,6 +2861,50 @@ impl TransparencyLogAdapter {
                 );
             }
         }
+    }
+
+    /// [`Self::insert_kernel_event_returning_id`] that reports a failed append as an error
+    /// instead of panicking, for callers whose effect already happened and which must answer
+    /// with a typed incomplete-evidence result.
+    ///
+    /// # Errors
+    /// [`AuditError::SqliteWriteFatal`] when the row could not be inserted.
+    pub fn try_insert_kernel_event_returning_id(
+        &self,
+        spirit_pid: u32,
+        kind: FrameKind,
+        capability_token: Option<[u8; 32]>,
+        intent: &str,
+        payload: &[u8],
+    ) -> Result<[u8; 16], AuditError> {
+        let redacted = self.redaction.redact(payload);
+        let mut inner = self.inner.lock();
+        let frame_id = Self::next_frame_id(&mut inner.next_frame_id_counter);
+        let timestamp_ns = wall_clock_now_ns();
+        inner
+            .conn
+            .execute(
+                "INSERT INTO transparency_log
+                (frame_id, timestamp_ns, spirit_pid, from_spirit_id, to_spirit_id, boot_nonce, capability_token,
+                 kind, intent, payload_redacted, origin)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                rusqlite::params![
+                    &frame_id[..],
+                    timestamp_ns as i64,
+                    spirit_pid as i64,
+                    "",
+                    "",
+                    inner.boot_nonce as i64,
+                    capability_token.as_ref().map(|token| &token[..]),
+                    kind as i64,
+                    intent,
+                    &redacted[..],
+                    FrameOrigin::Kernel as i64,
+                ],
+            )
+            .map_err(AuditError::SqliteWriteFatal)?;
+        inner.last_frame_id = frame_id;
+        Ok(frame_id)
     }
 
     /// Insert an approval decision row into the Approval Decision Log table.
@@ -3714,6 +3740,47 @@ fn wall_clock_now_ns() -> u64 {
 
 // Story 6.5 — HaltJournal trait impl moved from maos-kernel-core to maos-iac
 // per orphan rules (TransparencyLogAdapter is now defined in maos-iac).
+impl TransparencyLogAdapter {
+    /// The approval row of one halt resolution. `operation_id` is the admitted command's join
+    /// key; it follows the reasoning as `: operation=<id>` so the row stays a prefix match of
+    /// `halt=<id>: <intent>`.
+    fn journal_halt_row(
+        &self,
+        actor: &str,
+        operation_id: Option<&str>,
+        spirit_id: &str,
+        halt_id: &maos_domain::halt::HaltId,
+        resolution: &maos_domain::halt::Resolution,
+    ) -> Result<(), maos_domain::halt::HaltJournalError> {
+        let mut reasoning = match resolution {
+            maos_domain::halt::Resolution::ProvidedContext { text } => {
+                format!("halt={}: provided_context: {text}", halt_id.as_str())
+            }
+            maos_domain::halt::Resolution::AcceptedHalt => {
+                format!("halt={}: accepted_halt", halt_id.as_str())
+            }
+            maos_domain::halt::Resolution::AuthorizedOverride {
+                operator_policy_ref,
+            } => format!(
+                "halt={}: authorized_override: operator_policy_ref={operator_policy_ref}",
+                halt_id.as_str()
+            ),
+        };
+        if let Some(operation_id) = operation_id {
+            reasoning.push_str(&format!(": operation={operation_id}"));
+        }
+        self.insert_approval_decision(ApprovalDecision {
+            actor: actor.into(),
+            target: spirit_id.into(),
+            capability: "halt.resolve".into(),
+            intent: resolution.kind_label().into(),
+            decision: true,
+            reasoning: Some(reasoning),
+        })
+        .map_err(|e| maos_domain::halt::HaltJournalError::WriteFailed(e.to_string()))
+    }
+}
+
 impl maos_domain::halt::HaltJournal for TransparencyLogAdapter {
     fn journal_halt_resolution(
         &self,
@@ -3722,30 +3789,18 @@ impl maos_domain::halt::HaltJournal for TransparencyLogAdapter {
         halt_id: &maos_domain::halt::HaltId,
         resolution: &maos_domain::halt::Resolution,
     ) -> Result<(), maos_domain::halt::HaltJournalError> {
-        let reasoning = match resolution {
-            maos_domain::halt::Resolution::ProvidedContext { text } => Some(format!(
-                "halt={}: provided_context: {text}",
-                halt_id.as_str()
-            )),
-            maos_domain::halt::Resolution::AcceptedHalt => {
-                Some(format!("halt={}: accepted_halt", halt_id.as_str()))
-            }
-            maos_domain::halt::Resolution::AuthorizedOverride {
-                operator_policy_ref,
-            } => Some(format!(
-                "halt={}: authorized_override: operator_policy_ref={operator_policy_ref}",
-                halt_id.as_str()
-            )),
-        };
-        self.insert_approval_decision(ApprovalDecision {
-            actor: actor.into(),
-            target: spirit_id.into(),
-            capability: "halt.resolve".into(),
-            intent: resolution.kind_label().into(),
-            decision: true,
-            reasoning,
-        })
-        .map_err(|e| maos_domain::halt::HaltJournalError::WriteFailed(e.to_string()))
+        self.journal_halt_row(actor, None, spirit_id, halt_id, resolution)
+    }
+
+    fn journal_halt_resolution_attributed(
+        &self,
+        actor: &str,
+        operation_id: &str,
+        spirit_id: &str,
+        halt_id: &maos_domain::halt::HaltId,
+        resolution: &maos_domain::halt::Resolution,
+    ) -> Result<(), maos_domain::halt::HaltJournalError> {
+        self.journal_halt_row(actor, Some(operation_id), spirit_id, halt_id, resolution)
     }
 }
 

@@ -1421,6 +1421,13 @@ fn boot(root: &Path, name: &str, vars: &[(&str, &str)]) -> Output {
         .env("XDG_CONFIG_HOME", root.join(format!("xdg-config-{name}")))
         .env("MAOS_SECRETS_BACKEND", "env")
         .env("MAOS_NOTIFY_DISABLE", "1")
+        .env(
+            "MAOS_OPERATOR_POLICY_FILE",
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/operator-permit-all.cedar"
+            ),
+        )
         .env("MAOS_OLLAMA_URL", "skip")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

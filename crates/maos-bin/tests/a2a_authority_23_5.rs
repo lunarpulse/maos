@@ -14,8 +14,7 @@ use maos_a2a_core::ConsentRefusalKind;
 use maos_bin::a2a_authority::{A2aAuthority, AuthorityRefusal, CancelOutcome};
 use maos_bin::directed_task::{
     AcceptError, DirectedTasks, PeerTask, RunFailure, SpiritRunState, TaskHalt, TaskHost,
-    TaskLimits, TaskRecord, TaskRunner, TaskState, ACTOR_DIRECTOR, INTENT_A2A_SEND, ORIGIN_A2A,
-    ORIGIN_DOOR,
+    TaskLimits, TaskRecord, TaskRunner, TaskState, INTENT_A2A_SEND, ORIGIN_A2A, ORIGIN_DOOR,
 };
 use maos_bin::host_config::HostConfig;
 use maos_domain::frame::IacFrame;
@@ -442,10 +441,13 @@ async fn a_peer_reads_only_its_own_tasks() {
         .unwrap();
     let door = w
         .tasks
-        .accept("canary-spirit-id", "door", None, None)
+        .accept(&operator_actor(), "canary-spirit-id", "door", None, None)
         .unwrap();
     assert_eq!(w.tasks.get(&door.task_id).unwrap().origin, ORIGIN_DOOR);
-    assert_eq!(w.tasks.get(&door.task_id).unwrap().actor, ACTOR_DIRECTOR);
+    assert_eq!(
+        w.tasks.get(&door.task_id).unwrap().actor,
+        operator_actor().key()
+    );
 
     let acme_read = w
         .authority
@@ -606,9 +608,11 @@ async fn the_a2a_quotas_leave_the_door_its_room() {
     );
     // The operator's door still accepts into the same Spirit and the other one.
     w.tasks
-        .accept("canary-spirit-id", "door", None, None)
+        .accept(&operator_actor(), "canary-spirit-id", "door", None, None)
         .unwrap();
-    w.tasks.accept("other-spirit", "door", None, None).unwrap();
+    w.tasks
+        .accept(&operator_actor(), "other-spirit", "door", None, None)
+        .unwrap();
     w.gate.release();
 }
 
@@ -658,7 +662,7 @@ async fn a_queue_of_one_admits_no_peer_task_and_keeps_its_slot_for_the_door() {
         }
     );
     w.tasks
-        .accept("canary-spirit-id", "door", None, None)
+        .accept(&operator_actor(), "canary-spirit-id", "door", None, None)
         .unwrap();
     w.gate.release();
 }
@@ -706,7 +710,7 @@ async fn peers_filling_the_a2a_room_under_the_default_limits_never_refuse_the_do
     // The other half of the queue is the operator's: sixteen door tasks all succeed.
     for n in 0..room {
         w.tasks
-            .accept("canary-spirit-id", "door", None, None)
+            .accept(&operator_actor(), "canary-spirit-id", "door", None, None)
             .unwrap_or_else(|error| panic!("door task {n} refused: {error:?}"));
     }
     w.gate.release();
@@ -739,7 +743,7 @@ async fn one_peer_at_its_default_cap_cannot_fill_the_a2a_room() {
         }
     );
     w.tasks
-        .accept("canary-spirit-id", "door", None, None)
+        .accept(&operator_actor(), "canary-spirit-id", "door", None, None)
         .unwrap();
     w.gate.release();
 }
@@ -905,4 +909,13 @@ async fn a_peer_never_receives_the_runners_raw_answer_when_no_reply_row_exists()
     let record = w.tasks.get(&accepted.task_id).unwrap();
     assert_eq!(record.reason.as_deref(), Some("reply_unavailable"));
     assert_eq!(record.result, None, "the raw answer never reaches a peer");
+}
+
+/// The authenticated operator a door-submitted task is accepted for (Story 24.1): the shared
+/// bearer's principal, which these fixtures use wherever they previously had the `director`
+/// default.
+fn operator_actor() -> maos_domain::ports::OperatorPrincipal {
+    maos_domain::ports::OperatorPrincipal::single_bearer(
+        maos_domain::ports::BearerAdmission::after_constant_time_match(),
+    )
 }

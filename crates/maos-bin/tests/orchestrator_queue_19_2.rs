@@ -152,6 +152,13 @@ impl Root {
             .args(args)
             .env("NO_COLOR", "1")
             .env("MAOS_NOTIFY_DISABLE", "1")
+            .env(
+                "MAOS_OPERATOR_POLICY_FILE",
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/operator-permit-all.cedar"
+                ),
+            )
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         for (key, value) in env {
@@ -381,7 +388,15 @@ impl Root {
     fn approvals_for(&self, capability: &str) -> Vec<Approval> {
         self.approvals()
             .into_iter()
-            .filter(|row| row.capability == capability)
+            .filter(|row| {
+                row.capability == capability
+                    // Story 24.1: the admission decision rows share the action key; the rows
+                    // this helper reads are the handlers' own.
+                    && !row
+                        .reasoning
+                        .as_deref()
+                        .is_some_and(|text| text.starts_with("operator-decision/v1 "))
+            })
             .collect()
     }
 
@@ -742,9 +757,17 @@ fn a_recalled_instruction_never_reaches_a_worker_and_is_journaled_before_removal
     assert_eq!(
         shape,
         vec![
-            ("director", "recall-requested", Some("pending=1")),
-            ("director", "recall", Some(removed.as_str())),
-            ("director", "recall-requested", Some("pending=0")),
+            (
+                "operator:single-bearer",
+                "recall-requested",
+                Some("pending=1")
+            ),
+            ("operator:single-bearer", "recall", Some(removed.as_str())),
+            (
+                "operator:single-bearer",
+                "recall-requested",
+                Some("pending=0")
+            ),
         ],
         "intent row before the drain, then one row per recalled instruction (D-19-2-06 A)"
     );
@@ -917,7 +940,7 @@ fn a_pick_on_a_principal_bound_serving_butler_runs_the_declared_action() {
     assert_eq!(intents.len(), 1, "{intents:?}");
     assert_eq!(
         (intents[0].actor.as_str(), intents[0].target.as_str()),
-        ("director", "butler")
+        ("operator:single-bearer", "butler")
     );
     assert_eq!(intents[0].intent, "pick-requested");
     assert_eq!(

@@ -34,6 +34,13 @@ fn ctl(base: &Path, args: &[&str]) -> Output {
         .env("MAOS_ARCHIVE_DIR", base.join("archives"))
         .env("MAOS_CRL_PATH", base.join("crl"))
         .env("MAOS_NOTIFY_DISABLE", "1")
+        .env(
+            "MAOS_OPERATOR_POLICY_FILE",
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/operator-permit-all.cedar"
+            ),
+        )
         .env("MAOS_BIN_PATH", maos())
         .output()
         .expect("run maosctl")

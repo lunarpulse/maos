@@ -134,6 +134,13 @@ fn j4_earned_consent_rupture_typed_oracle() {
             .env("XDG_DATA_HOME", audit.path().join("xdg"))
             .env("MAOS_HOME", audit.path())
             .env("MAOS_NOTIFY_DISABLE", "1")
+            .env(
+                "MAOS_OPERATOR_POLICY_FILE",
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../maos-bin/tests/fixtures/operator-permit-all.cedar"
+                ),
+            )
             .env_remove("MAOS_INFERENCE_MODE")
             .current_dir(workspace_root());
         command

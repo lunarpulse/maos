@@ -309,6 +309,19 @@ impl RevokeRoot {
             Arc::new(RevokeOnlyOps),
             SuccessorManifestSlot::default(),
         ));
+        // Story 24.1: SSO explicitly off, explicitly provisioned permit-all operator policy.
+        let operator_policy = Arc::new(maos_pdp::OperatorPolicy::new());
+        operator_policy
+            .load_policy("permit(principal, action, resource);")
+            .expect("permit-all operator policy loads");
+        door.set_operator_admission(Arc::new(
+            maos_bin::operator_wiring::OperatorAdmission::new(
+                Arc::new(maos_bin::operator_wiring::SsoOff),
+                operator_policy,
+                Vec::new(),
+            )
+            .expect("operator admission composes"),
+        ));
         supervisor.install_door_hooks(&door);
         let token = maos_domain::operator_door::mint_token_hex();
         let server = maos_control::OperatorHttpServer::bind_with_commands(

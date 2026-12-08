@@ -772,6 +772,13 @@ fn a_door_reload_mid_scene_binds_the_new_pid_and_restores_the_same_identity() {
         .env("MAOS_REPLAY_STRICT", "1")
         .env("MAOS_REPLAY_CASSETTE", CASSETTE)
         .env("MAOS_NOTIFY_DISABLE", "1")
+        .env(
+            "MAOS_OPERATOR_POLICY_FILE",
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/operator-permit-all.cedar"
+            ),
+        )
         .env("MAOS_SCENE_HOLD_FILE", &hold)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

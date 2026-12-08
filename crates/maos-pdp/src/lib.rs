@@ -37,9 +37,11 @@ compile_error!(
      appear in release builds (Story 11.4a ship-blocker)."
 );
 pub mod adapter;
+pub mod operator_policy;
 pub mod reconcile;
 
 pub use adapter::CedarPolicyAdapter;
+pub use operator_policy::{OperatorPolicy, OperatorPolicyQuery, OperatorVerdict};
 pub use reconcile::{
     all_governed_deny_keys, reconcile_org_denies, reconcile_subject_denies,
     representative_governed_scopes, scope_deny_key, FailClosedOutcome, FailClosedPosture,

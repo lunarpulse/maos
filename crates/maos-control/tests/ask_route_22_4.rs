@@ -31,10 +31,33 @@ struct AskPort {
     submitted: Mutex<Vec<OperatorCommand>>,
     outcome: OperatorOutcome,
     task: Option<TaskStatusRow>,
+    /// The principal key every task read arrived with.
+    task_readers: Mutex<Vec<String>>,
 }
 
 impl OperatorCommandPort for AskPort {
-    fn submit(&self, command: OperatorCommand, _deadline: Duration) -> OperatorSubmission {
+    fn authenticate(
+        &self,
+        bearer: maos_domain::ports::BearerAdmission,
+        _assertion: Option<&maos_control::Assertion>,
+    ) -> Result<maos_domain::ports::OperatorPrincipal, maos_control::AuthnFailure> {
+        Ok(maos_domain::ports::OperatorPrincipal::single_bearer(bearer))
+    }
+
+    fn admit(
+        &self,
+        principal: &maos_domain::ports::OperatorPrincipal,
+        command: &OperatorCommand,
+    ) -> maos_control::CommandAdmission {
+        fixture_admit(principal, command)
+    }
+
+    fn submit(
+        &self,
+        _admitted: maos_control::AdmittedCommand,
+        command: OperatorCommand,
+        _deadline: Duration,
+    ) -> OperatorSubmission {
         self.submitted.lock().unwrap().push(command);
         let (sender, completion) = std::sync::mpsc::channel();
         sender.send(self.outcome.clone()).unwrap();
@@ -77,7 +100,12 @@ impl OperatorCommandPort for AskPort {
         }
     }
 
-    fn task_status(&self, task_id: &str) -> Option<TaskStatusRow> {
+    fn task_status(
+        &self,
+        principal: &maos_domain::ports::OperatorPrincipal,
+        task_id: &str,
+    ) -> Option<TaskStatusRow> {
+        self.task_readers.lock().unwrap().push(principal.key());
         self.task.clone().filter(|row| row.task_id == task_id)
     }
 }
@@ -99,6 +127,7 @@ fn serve(
         submitted: Mutex::new(Vec::new()),
         outcome,
         task,
+        task_readers: Mutex::new(Vec::new()),
     });
     let server = OperatorHttpServer::bind_with_commands(
         OperatorHttpConfig::loopback(TOKEN.into()),
@@ -269,7 +298,16 @@ fn ask_carries_an_assertion_that_debug_never_prints() {
     const CANARY: &str = "canary-header.canary-claims.canary-signature";
     let (server, port) = serve(accepted(), None);
     let body = format!(r#"{{"text":"x","assertion":"{CANARY}"}}"#);
-    let response = request(&server, "POST", "/v1/spirits/probe/ask", Some(TOKEN), &body);
+    // Story 24.1: the body's assertion must be the very one the request authenticated with.
+    let response = exchange(
+        &server,
+        &format!(
+            "POST /v1/spirits/probe/ask HTTP/1.1\r\nAuthorization: Bearer {TOKEN}\r\n\
+             X-Maos-Operator-Assertion: {CANARY}\r\nContent-Type: application/json\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        ),
+    );
     assert_eq!(status_of(&response), 200, "{response}");
     let submitted = port.submitted.lock().unwrap();
     assert_eq!(submitted.len(), 1);
@@ -494,4 +532,160 @@ fn a_door_without_a_command_port_answers_404_for_both_routes() {
         "",
     );
     assert_eq!(status_of(&response), 404, "{response}");
+}
+
+/// Story 24.1 — the SSO-off, permit-all admission these route fixtures run under: they exercise
+/// routing and framing, not authorization (that is `operator_door_24_1.rs`). The correlation is
+/// the fixed fixture operation id.
+fn fixture_admit(
+    principal: &maos_domain::ports::OperatorPrincipal,
+    command: &OperatorCommand,
+) -> maos_control::CommandAdmission {
+    match command.operator_request() {
+        Ok((action, target)) => {
+            let permit = maos_control::Admission::Permit {
+                action,
+                target,
+                correlation: "op-fixture".to_owned(),
+            };
+            match maos_control::AdmittedCommand::new(principal.clone(), permit) {
+                Some(admitted) => maos_control::CommandAdmission::Admitted(admitted),
+                None => maos_control::CommandAdmission::Refused(
+                    maos_control::AdmissionRefusal::Unavailable,
+                ),
+            }
+        }
+        Err(_) => {
+            maos_control::CommandAdmission::Refused(maos_control::AdmissionRefusal::Malformed)
+        }
+    }
+}
+
+/// The task read is made AS the authenticated principal: the port is handed it, so ownership is
+/// decidable there (a read of another operator's task is the port's 404, never a bare lookup).
+#[test]
+fn a_task_read_carries_the_authenticated_principal_to_the_port() {
+    let (server, port) = serve(accepted(), Some(row("completed")));
+    let response = request(
+        &server,
+        "GET",
+        &format!("/v1/tasks/{TASK_ID}"),
+        Some(TOKEN),
+        "",
+    );
+    assert_eq!(status_of(&response), 200, "{response}");
+    let expected = maos_domain::ports::OperatorPrincipal::single_bearer(
+        maos_domain::ports::BearerAdmission::after_constant_time_match(),
+    )
+    .key();
+    assert_eq!(*port.task_readers.lock().unwrap(), vec![expected]);
+}
+
+/// A header-only ask carries the header's assertion; the body copy only has to agree.
+#[test]
+fn a_header_only_ask_carries_the_authenticated_header_assertion() {
+    const HEADER: &str = "header-head.header-claims.header-signature";
+    let (server, port) = serve(accepted(), None);
+    let body = r#"{"text":"x"}"#;
+    let response = exchange(
+        &server,
+        &format!(
+            "POST /v1/spirits/probe/ask HTTP/1.1\r\nAuthorization: Bearer {TOKEN}\r\n\
+             X-Maos-Operator-Assertion: {HEADER}\r\nContent-Type: application/json\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        ),
+    );
+    assert_eq!(status_of(&response), 200, "{response}");
+    let submitted = port.submitted.lock().unwrap();
+    let OperatorCommand::Ask { assertion, .. } = &submitted[0] else {
+        panic!("not an ask");
+    };
+    assert_eq!(
+        assertion.as_ref().map(maos_control::Assertion::expose),
+        Some(HEADER),
+        "the verified header, not nothing, is what the command carries"
+    );
+}
+
+/// A rejected request field is never echoed: the unknown upgrade policy is a fixed message.
+#[test]
+fn an_unknown_upgrade_policy_is_refused_without_echoing_the_value() {
+    let (server, port) = serve(accepted(), None);
+    let canary = "sk-credential-canary-8d41";
+    let body = format!(r#"{{"target_manifest":"m.toml","policy":"{canary}"}}"#);
+    let response = request(
+        &server,
+        "POST",
+        "/v1/spirits/probe/upgrade",
+        Some(TOKEN),
+        &body,
+    );
+    assert_eq!(status_of(&response), 400, "{response}");
+    assert!(!response.contains(canary), "{response}");
+    assert!(port.submitted.lock().unwrap().is_empty());
+    // The escaped spelling decodes to the same canary and is not echoed either.
+    let escaped = body.replace("sk-cred", "sk\\u002dcred");
+    let response = request(
+        &server,
+        "POST",
+        "/v1/spirits/probe/upgrade",
+        Some(TOKEN),
+        &escaped,
+    );
+    assert_eq!(status_of(&response), 400, "{response}");
+    assert!(!response.contains("credential-canary"), "{response}");
+}
+
+/// Framing ambiguity and malformed field names are refused in the HEAD, for a GET as for a POST.
+#[test]
+fn an_ambiguous_head_is_refused_before_route_dispatch_for_every_method() {
+    let (server, port) = serve(accepted(), Some(row("completed")));
+    let path = format!("/v1/tasks/{TASK_ID}");
+    let cases: &[(&str, &str)] = &[
+        (
+            "duplicate length",
+            "Content-Length: 0\r\nContent-Length: 0\r\n",
+        ),
+        (
+            "conflicting length",
+            "Content-Length: 0\r\ncontent-length: 5\r\n",
+        ),
+        (
+            "length beside chunked",
+            "Content-Length: 0\r\nTransfer-Encoding: chunked\r\n",
+        ),
+        ("non-numeric length", "Content-Length: 0x10\r\n"),
+        ("signed length", "Content-Length: +5\r\n"),
+        ("folded continuation", "X-Folded: a\r\n  b: c\r\n"),
+        ("space before colon", "X-Name : value\r\n"),
+        ("whitespace-prefixed field", "\tX-Tab: value\r\n"),
+    ];
+    for (label, extra) in cases {
+        let response = exchange(
+            &server,
+            &format!(
+                "GET {path} HTTP/1.1\r\nAuthorization: Bearer {TOKEN}\r\n{extra}\
+                 Connection: close\r\n\r\n"
+            ),
+        );
+        assert_eq!(status_of(&response), 400, "{label}: {response}");
+    }
+    // A credential field with leading whitespace is not a credential.
+    let response = exchange(
+        &server,
+        &format!(
+            "GET {path} HTTP/1.1\r\n Authorization: Bearer {TOKEN}\r\nConnection: close\r\n\r\n"
+        ),
+    );
+    assert_ne!(status_of(&response), 200, "{response}");
+    assert!(port.task_readers.lock().unwrap().is_empty());
+    // The well-formed twin still works.
+    let response = exchange(
+        &server,
+        &format!(
+            "GET {path} HTTP/1.1\r\nAuthorization: Bearer {TOKEN}\r\nConnection: close\r\n\r\n"
+        ),
+    );
+    assert_eq!(status_of(&response), 200, "{response}");
 }

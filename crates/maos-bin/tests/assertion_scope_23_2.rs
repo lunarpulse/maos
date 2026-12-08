@@ -222,9 +222,13 @@ fn an_invalid_assertion_is_refused_before_anything_is_queued() {
         (None, "no verifier"),
     ] {
         let world = world(910_010, valid, false);
-        let refused = world
-            .tasks
-            .accept("probe", "do it", None, Some(&assertion(CANARY)));
+        let refused = world.tasks.accept(
+            &operator_actor(),
+            "probe",
+            "do it",
+            None,
+            Some(&assertion(CANARY)),
+        );
         assert_eq!(refused, Err(AcceptError::AssertionInvalid), "{label}");
         assert!(world.journal.rows.lock().unwrap().is_empty(), "{label}");
         let counts = world.tasks.counts();
@@ -244,10 +248,19 @@ fn a_valid_assertion_governs_its_own_turn_only() {
     let world = world(pid, Some(vec![CANARY]), false);
     let with = world
         .tasks
-        .accept("probe", "first", None, Some(&assertion(CANARY)))
+        .accept(
+            &operator_actor(),
+            "probe",
+            "first",
+            None,
+            Some(&assertion(CANARY)),
+        )
         .unwrap();
     finished(&world.tasks, &with.task_id);
-    let without = world.tasks.accept("probe", "second", None, None).unwrap();
+    let without = world
+        .tasks
+        .accept(&operator_actor(), "probe", "second", None, None)
+        .unwrap();
     finished(&world.tasks, &without.task_id);
 
     let seen = world.turn.seen.lock().unwrap().clone();
@@ -284,7 +297,13 @@ fn a_panicking_turn_releases_the_scope() {
     let world = world(pid, Some(vec![CANARY]), true);
     let accepted = world
         .tasks
-        .accept("probe", "boom", None, Some(&assertion(CANARY)))
+        .accept(
+            &operator_actor(),
+            "probe",
+            "boom",
+            None,
+            Some(&assertion(CANARY)),
+        )
         .unwrap();
     let record = finished(&world.tasks, &accepted.task_id);
     assert_eq!(record.state, TaskState::Failed);
@@ -297,7 +316,13 @@ fn the_assertion_appears_in_no_record_row_or_debug() {
     let world = world(910_040, Some(vec![CANARY]), false);
     let accepted = world
         .tasks
-        .accept("probe", "do it", Some("k-1"), Some(&assertion(CANARY)))
+        .accept(
+            &operator_actor(),
+            "probe",
+            "do it",
+            Some("k-1"),
+            Some(&assertion(CANARY)),
+        )
         .unwrap();
     let record = finished(&world.tasks, &accepted.task_id);
     assert_eq!(record.state, TaskState::Completed);
@@ -316,11 +341,23 @@ fn a_replay_with_a_different_assertion_does_not_rebind_the_task() {
     let world = world(910_050, Some(vec![CANARY, OTHER]), false);
     let first = world
         .tasks
-        .accept("probe", "once", Some("key-1"), Some(&assertion(CANARY)))
+        .accept(
+            &operator_actor(),
+            "probe",
+            "once",
+            Some("key-1"),
+            Some(&assertion(CANARY)),
+        )
         .unwrap();
     let replay = world
         .tasks
-        .accept("probe", "once", Some("key-1"), Some(&assertion(OTHER)))
+        .accept(
+            &operator_actor(),
+            "probe",
+            "once",
+            Some("key-1"),
+            Some(&assertion(OTHER)),
+        )
         .unwrap();
     assert!(replay.replayed);
     assert_eq!(replay.task_id, first.task_id);
@@ -332,6 +369,7 @@ fn a_replay_with_a_different_assertion_does_not_rebind_the_task() {
     // A replay whose assertion is invalid is still refused, never answered.
     assert_eq!(
         world.tasks.accept(
+            &operator_actor(),
             "probe",
             "once",
             Some("key-1"),
@@ -339,4 +377,13 @@ fn a_replay_with_a_different_assertion_does_not_rebind_the_task() {
         ),
         Err(AcceptError::AssertionInvalid)
     );
+}
+
+/// The authenticated operator a door-submitted task is accepted for (Story 24.1): the shared
+/// bearer's principal, which these fixtures use wherever they previously had the `director`
+/// default.
+fn operator_actor() -> maos_domain::ports::OperatorPrincipal {
+    maos_domain::ports::OperatorPrincipal::single_bearer(
+        maos_domain::ports::BearerAdmission::after_constant_time_match(),
+    )
 }

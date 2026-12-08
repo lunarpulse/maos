@@ -20,6 +20,7 @@ fn server_with_response(response: Vec<u8>) -> (DoorConfig, std::thread::JoinHand
         DoorConfig {
             endpoint,
             token: "fixture-token".to_owned(),
+            assertion: None,
         },
         worker,
     )

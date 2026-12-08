@@ -104,6 +104,13 @@ impl Daemon {
             .env("MAOS_HOME", &self.home)
             .env("XDG_DATA_HOME", self.scratch.path().join("xdg"))
             .env("MAOS_NOTIFY_DISABLE", "1")
+            .env(
+                "MAOS_OPERATOR_POLICY_FILE",
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/operator-permit-all.cedar"
+                ),
+            )
             .current_dir(workspace_root());
         for (key, value) in &self.env {
             command.env(key, value);

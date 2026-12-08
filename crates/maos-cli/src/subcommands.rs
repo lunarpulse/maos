@@ -167,7 +167,18 @@ fn door_verb_mapped(
     request: impl FnOnce(&DoorConfig) -> Result<door_client::Response, DoorError>,
     map: impl FnOnce(door_client::Response) -> ExitCode,
 ) -> ExitCode {
-    match door_client::resolve_door() {
+    door_verb_mapped_with(verb, None, request, map)
+}
+
+/// [`door_verb_mapped`] with the verb's own already-resolved assertion (ask's, so the header
+/// and the body-carried assertion are one input).
+fn door_verb_mapped_with(
+    verb: &str,
+    assertion: Option<&door_client::OperatorAssertion>,
+    request: impl FnOnce(&DoorConfig) -> Result<door_client::Response, DoorError>,
+    map: impl FnOnce(door_client::Response) -> ExitCode,
+) -> ExitCode {
+    match door_client::resolve_door_with(assertion) {
         Ok(config) => match request(&config) {
             Ok(response) => map(response),
             Err(DoorError::ConnectRefused) => {
@@ -378,69 +389,6 @@ fn dispatch_status() -> ExitCode {
     )
 }
 
-/// Story 23-2 (D-23-2-09 A) — the longest assertion file `--assertion-file` reads.
-const MAX_ASSERTION_FILE_BYTES: u64 = 16 * 1024;
-
-/// Read one compact JWT from `path`: a regular file, at most [`MAX_ASSERTION_FILE_BYTES`],
-/// surrounding whitespace trimmed, the compact-JWT alphabet only. The file is OPENED first
-/// (non-blocking where the platform has it, so a FIFO swapped in at the path cannot park the
-/// CLI in `open`), and every check (regular file, size cap, permissions) is made on the OPENED
-/// descriptor, never on the path, so a swap between a check and the open cannot be read. A
-/// symlink is followed (a mounted secret is usually one); what it resolves to must pass the
-/// same checks. No error text carries the file's content, and the content is never printed.
-fn read_assertion_file(path: &std::path::Path) -> Result<String, String> {
-    use std::io::Read;
-    let unreadable =
-        |error: std::io::Error| format!("cannot read the assertion file: {}", error.kind());
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32);
-    }
-    let file = options.open(path).map_err(unreadable)?;
-    let meta = file.metadata().map_err(unreadable)?;
-    if !meta.is_file() {
-        return Err("the assertion file is not a regular file".to_owned());
-    }
-    if meta.len() > MAX_ASSERTION_FILE_BYTES {
-        return Err(format!(
-            "the assertion file is larger than {MAX_ASSERTION_FILE_BYTES} bytes"
-        ));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if meta.permissions().mode() & 0o077 != 0 {
-            eprintln!("maosctl: ask — warning: the assertion file is readable by group or others");
-        }
-    }
-    let mut bytes = Vec::new();
-    file.take(MAX_ASSERTION_FILE_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(unreadable)?;
-    if bytes.len() as u64 > MAX_ASSERTION_FILE_BYTES {
-        return Err(format!(
-            "the assertion file is larger than {MAX_ASSERTION_FILE_BYTES} bytes"
-        ));
-    }
-    let text =
-        String::from_utf8(bytes).map_err(|_| "the assertion file is not UTF-8 text".to_owned())?;
-    let text = text.trim();
-    let compact_jwt = !text.is_empty()
-        && text
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'));
-    if !compact_jwt {
-        return Err(
-            "the assertion file must hold one compact JWT (A-Z a-z 0-9 . _ -) and nothing else"
-                .to_owned(),
-        );
-    }
-    Ok(text.to_owned())
-}
-
 /// Story 22-4 (AC1, AC4) — `maosctl ask <spirit> "<text>" [--wait[=SECS]] [--key K]`.
 ///
 /// The door answers at once with a task id (200) or a typed refusal; none of the refusals
@@ -456,14 +404,28 @@ fn dispatch_ask(args: &AskArgs) -> ExitCode {
             return code;
         }
     }
-    let assertion = match args.assertion_file.as_deref().map(read_assertion_file) {
-        Some(Ok(assertion)) => Some(door_client::CarriedAssertion(assertion)),
+    // ONE input: the file named by `--assertion-file` and/or `MAOS_OPERATOR_ASSERTION_FILE`
+    // (different files with different content are refused). The same value goes in the
+    // `X-Maos-Operator-Assertion` header of every request and in the body's carried assertion.
+    let flag = match args
+        .assertion_file
+        .as_deref()
+        .map(door_client::load_assertion)
+    {
+        Some(Ok(assertion)) => Some(assertion),
         Some(Err(reason)) => {
             eprintln!("maosctl: {verb} — {reason}");
             return ExitCode::from(2);
         }
         None => None,
     };
+    let resolved = match door_client::resolve_assertion(flag.as_ref()) {
+        Ok(resolved) => resolved,
+        Err(error) => return door_client::map_error(verb, error),
+    };
+    let assertion = resolved
+        .as_ref()
+        .map(|assertion| door_client::CarriedAssertion(assertion.expose().to_owned()));
     let body = match serde_json::to_vec(&door_client::AskRequest {
         text: args.text.clone(),
         idempotency_key: args.key.clone(),
@@ -477,8 +439,9 @@ fn dispatch_ask(args: &AskArgs) -> ExitCode {
     };
     let spirit = args.spirit.as_str();
     let wait = args.wait;
-    door_verb_mapped(
+    door_verb_mapped_with(
         verb,
+        resolved.as_ref(),
         |config| {
             let accepted = door_client::exchange(
                 config,
@@ -5888,6 +5851,7 @@ mod tests {
     use super::*;
     use crate::accessibility::ColorChoice;
     use crate::cli::{Cli, ForgetArgs, InstallArgs, RunArgs, Subcommand};
+    use crate::door_client::read_assertion_file;
     use clap::Parser;
 
     const CANARY_JWT: &str = "canary-head.canary-claims.canary-sig";

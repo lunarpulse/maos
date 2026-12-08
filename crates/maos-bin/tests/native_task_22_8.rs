@@ -254,6 +254,7 @@ fn mira_answers_a_directed_task_and_its_reply_row_is_journaled() {
     // diagnosis, the memory count and the (unrouted) advisory verdict.
     let accepted = tasks
         .accept(
+            &operator_actor(),
             "mira",
             "payments-api is throwing errors since the deploy",
             None,
@@ -284,7 +285,9 @@ fn mira_answers_a_directed_task_and_its_reply_row_is_journaled() {
     assert_eq!(again.result, record.result);
 
     // The second diagnosis of the subject counts the first (her own pid-bound memory).
-    let second = tasks.accept("mira", KNOWN, None, None).unwrap();
+    let second = tasks
+        .accept(&operator_actor(), "mira", KNOWN, None, None)
+        .unwrap();
     let second = finished(&tasks, &second.task_id);
     let answer: serde_json::Value =
         serde_json::from_str(second.result.as_deref().unwrap()).unwrap();
@@ -443,7 +446,9 @@ fn a_low_confidence_task_ends_halted() {
     let kernel = Kernel::new();
     let tasks = kernel.tasks();
     tasks.register("mira", Arc::new(kernel.mira_runner(None)));
-    let accepted = tasks.accept("mira", SEVERE_UNKNOWN, None, None).unwrap();
+    let accepted = tasks
+        .accept(&operator_actor(), "mira", SEVERE_UNKNOWN, None, None)
+        .unwrap();
     let record = finished(&tasks, &accepted.task_id);
     assert_eq!(record.state, TaskState::Halted, "{record:?}");
     let halt = record.halt.expect("the task names its halt");
@@ -469,9 +474,13 @@ fn the_registry_exists_without_installed_members() {
     assert!(!tasks.is_directable("mira"));
     tasks.register("mira", Arc::new(kernel.mira_runner(None)));
     assert!(tasks.is_directable("mira"));
-    let accepted = tasks.accept("mira", KNOWN, Some("idem-1"), None).unwrap();
+    let accepted = tasks
+        .accept(&operator_actor(), "mira", KNOWN, Some("idem-1"), None)
+        .unwrap();
     assert!(!accepted.replayed);
-    let replayed = tasks.accept("mira", KNOWN, Some("idem-1"), None).unwrap();
+    let replayed = tasks
+        .accept(&operator_actor(), "mira", KNOWN, Some("idem-1"), None)
+        .unwrap();
     assert!(
         replayed.replayed,
         "22-4's idempotency key applies unchanged"
@@ -486,7 +495,13 @@ fn a_task_that_is_not_a_signal_ends_failed_with_a_typed_reason() {
     let tasks = kernel.tasks();
     tasks.register("mira", Arc::new(kernel.mira_runner(None)));
     let accepted = tasks
-        .accept("mira", "the database is slow", None, None)
+        .accept(
+            &operator_actor(),
+            "mira",
+            "the database is slow",
+            None,
+            None,
+        )
         .unwrap();
     let record = finished(&tasks, &accepted.task_id);
     assert_eq!(record.state, TaskState::Failed);
@@ -500,7 +515,7 @@ fn nash_stays_not_directable() {
     tasks.register("mira", Arc::new(kernel.mira_runner(None)));
     assert!(!tasks.is_directable("nash"));
     assert_eq!(
-        tasks.accept("nash", "architect something", None, None),
+        tasks.accept(&operator_actor(), "nash", "architect something", None, None),
         Err(AcceptError::NotDirectable)
     );
 }
@@ -529,6 +544,13 @@ fn the_default_cast_boots_keyless_in_deterministic_mode() {
             .env("MAOS_HOME", &home)
             .env("XDG_DATA_HOME", dir.join("xdg"))
             .env("MAOS_NOTIFY_DISABLE", "1")
+            .env(
+                "MAOS_OPERATOR_POLICY_FILE",
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/operator-permit-all.cedar"
+                ),
+            )
             .env_remove("MAOS_INFERENCE_MODE")
             .env_remove("MAOS_REPLAY_CASSETTE")
             .env_remove("MAOS_ANTHROPIC_API_KEY")
@@ -740,4 +762,13 @@ fn overlapping_mira_turns_are_serialised_and_never_share_a_scope() {
         !maos_bin::assertion_supply::is_scoped(SCOPE_PID),
         "no scope outlives its turns"
     );
+}
+
+/// The authenticated operator a door-submitted task is accepted for (Story 24.1): the shared
+/// bearer's principal, which these fixtures use wherever they previously had the `director`
+/// default.
+fn operator_actor() -> maos_domain::ports::OperatorPrincipal {
+    maos_domain::ports::OperatorPrincipal::single_bearer(
+        maos_domain::ports::BearerAdmission::after_constant_time_match(),
+    )
 }

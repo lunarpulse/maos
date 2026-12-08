@@ -116,6 +116,13 @@ fn absent_home_never_reads_working_directory_config() {
         .env("MAOS_SECRETS_BACKEND", "env")
         .env("MAOS_NOTIFY_DISABLE", "1")
         .env(
+            "MAOS_OPERATOR_POLICY_FILE",
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/operator-permit-all.cedar"
+            ),
+        )
+        .env(
             "MAOS_JOURNAL_PATH",
             data.path().join("journal/lifecycle.ndjson"),
         )
@@ -243,6 +250,13 @@ fn recording_provider_observes_boot_token_signing() {
             .env("XDG_CONFIG_HOME", home.path().join("config"))
             .env("MAOS_MEMORY_ROOT", home.path().join("memory"))
             .env("MAOS_NOTIFY_DISABLE", "1")
+            .env(
+                "MAOS_OPERATOR_POLICY_FILE",
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/operator-permit-all.cedar"
+                ),
+            )
             .stdin(std::process::Stdio::null())
             .output()
             .unwrap()
@@ -263,6 +277,13 @@ fn recording_provider_observes_boot_token_signing() {
         .env("XDG_CONFIG_HOME", home.path().join("config"))
         .env("MAOS_MEMORY_ROOT", home.path().join("memory"))
         .env("MAOS_NOTIFY_DISABLE", "1")
+        .env(
+            "MAOS_OPERATOR_POLICY_FILE",
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/operator-permit-all.cedar"
+            ),
+        )
         .env("MAOS_ONE_SHOT", "hello-spirit")
         .env("MAOS_OLLAMA_URL", "skip")
         .stdin(std::process::Stdio::null())
@@ -373,6 +394,13 @@ fn installed_claims_compare_actual_crypto_and_endpoint() {
             .env("XDG_CONFIG_HOME", home.path().join("config"))
             .env("MAOS_MEMORY_ROOT", home.path().join("memory"))
             .env("MAOS_NOTIFY_DISABLE", "1")
+            .env(
+                "MAOS_OPERATOR_POLICY_FILE",
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/operator-permit-all.cedar"
+                ),
+            )
             .stdin(std::process::Stdio::null())
             .output()
             .unwrap()
@@ -434,6 +462,13 @@ fn selected_provider_is_journaled_once_per_boot() {
             .env("XDG_CONFIG_HOME", home.path().join("config"))
             .env("MAOS_MEMORY_ROOT", home.path().join("memory"))
             .env("MAOS_NOTIFY_DISABLE", "1")
+            .env(
+                "MAOS_OPERATOR_POLICY_FILE",
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/operator-permit-all.cedar"
+                ),
+            )
             .stdin(std::process::Stdio::null())
             .output()
             .unwrap()
@@ -552,6 +587,13 @@ fn selection_journal_failure_stops_real_boot() {
         .env("XDG_CONFIG_HOME", home.path().join("config"))
         .env("MAOS_MEMORY_ROOT", home.path().join("memory"))
         .env("MAOS_NOTIFY_DISABLE", "1")
+        .env(
+            "MAOS_OPERATOR_POLICY_FILE",
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/operator-permit-all.cedar"
+            ),
+        )
         .stdin(std::process::Stdio::null())
         .output()
         .unwrap();
@@ -611,7 +653,14 @@ fn recording_provider_observes_crl_import_over_door() {
             .env("XDG_CONFIG_HOME", scratch.path().join("config"))
             .env("MAOS_MEMORY_ROOT", scratch.path().join("memory"))
             .env("MAOS_CRL_TRUST_ANCHOR_PUB_HEX", hex::encode(public))
-            .env("MAOS_NOTIFY_DISABLE", "1");
+            .env("MAOS_NOTIFY_DISABLE", "1")
+            .env(
+                "MAOS_OPERATOR_POLICY_FILE",
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/operator-permit-all.cedar"
+                ),
+            );
         cmd
     };
     assert!(command(&bin)

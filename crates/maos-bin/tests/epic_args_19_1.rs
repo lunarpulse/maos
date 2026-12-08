@@ -72,7 +72,14 @@ fn run_once(home: &Scratch, args: &[&str], env: &[(&str, OsString)]) -> Output {
         .env("XDG_DATA_HOME", &home.0)
         .env("MAOS_SECRETS_BACKEND", "env")
         .env("MAOS_OLLAMA_URL", "skip")
-        .env("MAOS_NOTIFY_DISABLE", "1");
+        .env("MAOS_NOTIFY_DISABLE", "1")
+        .env(
+            "MAOS_OPERATOR_POLICY_FILE",
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/operator-permit-all.cedar"
+            ),
+        );
     for (key, value) in env {
         command.env(key, value);
     }

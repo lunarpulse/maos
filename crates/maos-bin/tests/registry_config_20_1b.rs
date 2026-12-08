@@ -11,6 +11,13 @@ fn shell(config: &str, uri: Option<&str>) -> std::process::Output {
         .env_remove("MAOS_REGISTRY_URI")
         .env("MAOS_OLLAMA_URL", "skip")
         .env("MAOS_NOTIFY_DISABLE", "1")
+        .env(
+            "MAOS_OPERATOR_POLICY_FILE",
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/operator-permit-all.cedar"
+            ),
+        )
         .stdin(std::process::Stdio::null());
     if let Some(uri) = uri {
         command.env("MAOS_REGISTRY_URI", uri);

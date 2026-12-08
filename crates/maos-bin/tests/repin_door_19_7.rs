@@ -93,6 +93,7 @@ fn code_of(outcome: &OperatorOutcome) -> (&'static str, &str) {
         OperatorOutcome::Conflict { code, .. } => ("conflict", code),
         OperatorOutcome::Invalid { code, .. } => ("invalid", code),
         OperatorOutcome::Failed { code, .. } => ("failed", code),
+        OperatorOutcome::ReceiptMissing { .. } => ("receipt_missing", ""),
     }
 }
 

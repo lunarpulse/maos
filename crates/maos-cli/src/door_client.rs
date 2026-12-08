@@ -32,6 +32,21 @@ use std::time::{Duration, Instant};
 pub const ENV_ENDPOINT: &str = "MAOS_OPERATOR_HTTP_ENDPOINT";
 /// Bearer override; valid only together with [`ENV_ENDPOINT`].
 pub const ENV_TOKEN: &str = "MAOS_OPERATOR_BEARER_TOKEN";
+/// Optional protected file holding the operator's identity assertion (a compact JWT). Read
+/// for EVERY door request and sent as the [`ASSERTION_HEADER`]; the value never enters argv.
+pub const ENV_ASSERTION_FILE: &str = "MAOS_OPERATOR_ASSERTION_FILE";
+/// The single request header carrying the operator's identity assertion, next to the bearer.
+pub const ASSERTION_HEADER: &str = "X-Maos-Operator-Assertion";
+/// The response header in which the daemon names the authenticated operator.
+pub const OPERATOR_HEADER: &str = "X-Maos-Operator";
+
+/// The longest assertion file the reader accepts.
+const MAX_ASSERTION_FILE_BYTES: u64 = 16 * 1024;
+/// The longest assertion sent in a header: the door caps the whole header section at 16 KiB, so
+/// a header-borne assertion leaves room for the bearer and framing headers.
+const MAX_ASSERTION_HEADER_BYTES: usize = 12 * 1024;
+/// The longest operator label printed from a reply.
+const MAX_OPERATOR_LABEL_BYTES: usize = 256;
 
 /// Route budget the server grants a default command (D-16-1-E).
 pub const DEFAULT_ROUTE_BUDGET: Duration = Duration::from_secs(10);
@@ -45,6 +60,140 @@ const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 pub struct DoorConfig {
     pub endpoint: SocketAddr,
     pub token: String,
+    /// The operator's identity assertion, sent on every request when present.
+    pub assertion: Option<OperatorAssertion>,
+}
+
+/// The operator's identity assertion: one bounded compact JWT. A credential — `Debug` prints
+/// `<redacted>`, there is no `Display`, and the only reader is the explicit [`Self::expose`].
+#[derive(Clone, PartialEq, Eq)]
+pub struct OperatorAssertion(String);
+
+impl OperatorAssertion {
+    /// One token in the compact-JWT alphabet (`A-Z a-z 0-9 . _ -`), no CR/LF or whitespace, at
+    /// most [`MAX_ASSERTION_HEADER_BYTES`]. The error never carries the input.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let compact_jwt = !text.is_empty()
+            && text
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'));
+        if !compact_jwt {
+            return Err(
+                "the assertion must be one compact JWT (A-Z a-z 0-9 . _ -) and nothing else"
+                    .to_owned(),
+            );
+        }
+        if text.len() > MAX_ASSERTION_HEADER_BYTES {
+            return Err(format!(
+                "the assertion is longer than {MAX_ASSERTION_HEADER_BYTES} bytes"
+            ));
+        }
+        Ok(Self(text.to_owned()))
+    }
+
+    /// The assertion text. Hand it to the request writer and nowhere else.
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for OperatorAssertion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+
+/// Read one compact JWT from `path`: a regular file, at most [`MAX_ASSERTION_FILE_BYTES`],
+/// not readable by group or others, surrounding whitespace trimmed, the compact-JWT alphabet
+/// only. The file is OPENED first (non-blocking where the platform has it, so a FIFO swapped in
+/// at the path cannot park the CLI in `open`), and every check (regular file, size cap,
+/// permissions) is made on the OPENED descriptor, never on the path, so a swap between a check
+/// and the open cannot be read. A symlink is followed (a mounted secret is usually one); what it
+/// resolves to must pass the same checks. No error text carries the file's content, and the
+/// content is never printed.
+pub fn read_assertion_file(path: &std::path::Path) -> Result<String, String> {
+    let unreadable =
+        |error: std::io::Error| format!("cannot read the assertion file: {}", error.kind());
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32);
+    }
+    let file = options.open(path).map_err(unreadable)?;
+    let meta = file.metadata().map_err(unreadable)?;
+    if !meta.is_file() {
+        return Err("the assertion file is not a regular file".to_owned());
+    }
+    if meta.len() > MAX_ASSERTION_FILE_BYTES {
+        return Err(format!(
+            "the assertion file is larger than {MAX_ASSERTION_FILE_BYTES} bytes"
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o077 != 0 {
+            return Err(
+                "the assertion file is readable by group or others; restrict it with chmod 600"
+                    .to_owned(),
+            );
+        }
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_ASSERTION_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(unreadable)?;
+    if bytes.len() as u64 > MAX_ASSERTION_FILE_BYTES {
+        return Err(format!(
+            "the assertion file is larger than {MAX_ASSERTION_FILE_BYTES} bytes"
+        ));
+    }
+    let text =
+        String::from_utf8(bytes).map_err(|_| "the assertion file is not UTF-8 text".to_owned())?;
+    let text = text.trim();
+    if text.is_empty()
+        || !text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+    {
+        return Err(
+            "the assertion file must hold one compact JWT (A-Z a-z 0-9 . _ -) and nothing else"
+                .to_owned(),
+        );
+    }
+    Ok(text.to_owned())
+}
+
+/// Read `path` into a header-sized [`OperatorAssertion`].
+pub fn load_assertion(path: &std::path::Path) -> Result<OperatorAssertion, String> {
+    OperatorAssertion::parse(&read_assertion_file(path)?)
+}
+
+/// The one assertion for this process from its sources: the explicit `--assertion-file`
+/// (`flag`, already loaded) and [`ENV_ASSERTION_FILE`]. Both set and different is an ambiguity
+/// and is refused rather than resolved by a precedence rule; both set and identical is one
+/// input.
+pub fn resolve_assertion(
+    flag: Option<&OperatorAssertion>,
+) -> Result<Option<OperatorAssertion>, DoorError> {
+    let from_env =
+        match std::env::var_os(ENV_ASSERTION_FILE) {
+            None => None,
+            Some(value) if value.is_empty() => None,
+            Some(value) => Some(load_assertion(std::path::Path::new(&value)).map_err(
+                |reason| DoorError::Config(format!("maos: {ENV_ASSERTION_FILE}: {reason}")),
+            )?),
+        };
+    match (flag, from_env) {
+        (Some(flag), Some(env)) if *flag != env => Err(DoorError::Config(format!(
+            "maos: --assertion-file and {ENV_ASSERTION_FILE} name different assertions — \
+             set only one"
+        ))),
+        (Some(flag), _) => Ok(Some(flag.clone())),
+        (None, env) => Ok(env),
+    }
 }
 
 /// Every way reaching the door can fail BEFORE a status comes back.
@@ -73,6 +222,9 @@ pub enum DoorError {
 pub struct Response {
     pub status: u16,
     pub body: Vec<u8>,
+    /// The operator label the daemon reported in [`OPERATOR_HEADER`] (printable ASCII, bounded);
+    /// `None` when absent, repeated, malformed, or when it would echo a credential.
+    pub operator: Option<String>,
 }
 
 impl Response {
@@ -105,6 +257,8 @@ impl Response {
             ));
         }
         let mut content_length = None;
+        let mut operator: Option<String> = None;
+        let mut operator_seen = 0_usize;
         for line in lines {
             let (name, value) = line
                 .split_once(':')
@@ -113,6 +267,14 @@ impl Response {
                 return Err(DoorError::Unresponsive(
                     "chunked response framing is unsupported".to_owned(),
                 ));
+            }
+            if name.eq_ignore_ascii_case(OPERATOR_HEADER) {
+                operator_seen += 1;
+                let value = value.trim();
+                operator = (!value.is_empty()
+                    && value.len() <= MAX_OPERATOR_LABEL_BYTES
+                    && value.bytes().all(|byte| (0x20..=0x7e).contains(&byte)))
+                .then(|| value.to_owned());
             }
             if name.eq_ignore_ascii_case("content-length") {
                 if content_length.is_some() {
@@ -125,6 +287,9 @@ impl Response {
                         DoorError::Unresponsive("invalid Content-Length".to_owned())
                     })?);
             }
+        }
+        if operator_seen > 1 {
+            operator = None;
         }
         let declared = content_length
             .ok_or_else(|| DoorError::Unresponsive("missing Content-Length".to_owned()))?;
@@ -140,6 +305,7 @@ impl Response {
         Ok(Response {
             status,
             body: body.to_vec(),
+            operator,
         })
     }
 
@@ -168,8 +334,21 @@ impl Response {
     }
 }
 
-/// Discover the door: env pair (both-or-neither) → `control.json`.
+/// Discover the door: env pair (both-or-neither) → `control.json`, plus the operator assertion
+/// from [`ENV_ASSERTION_FILE`].
 pub fn resolve_door() -> Result<DoorConfig, DoorError> {
+    resolve_door_with(None)
+}
+
+/// [`resolve_door`] with an explicit, already-loaded `--assertion-file` assertion; a different
+/// one in [`ENV_ASSERTION_FILE`] is refused.
+pub fn resolve_door_with(flag: Option<&OperatorAssertion>) -> Result<DoorConfig, DoorError> {
+    let mut config = resolve_endpoint()?;
+    config.assertion = resolve_assertion(flag)?;
+    Ok(config)
+}
+
+fn resolve_endpoint() -> Result<DoorConfig, DoorError> {
     let read_override = |name: &str| -> Result<Option<String>, DoorError> {
         match std::env::var_os(name) {
             None => Ok(None),
@@ -189,6 +368,7 @@ pub fn resolve_door() -> Result<DoorConfig, DoorError> {
             Ok(DoorConfig {
                 endpoint: address,
                 token,
+                assertion: None,
             })
         }
         (Some(_), None) | (None, Some(_)) => Err(DoorError::Config(format!(
@@ -224,6 +404,7 @@ fn from_control_file() -> Result<DoorConfig, DoorError> {
     Ok(DoorConfig {
         endpoint,
         token: control.token,
+        assertion: None,
     })
 }
 
@@ -274,9 +455,13 @@ pub fn exchange(
             }
         })?;
     let mut request = format!(
-        "{method} {path} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {}\r\nConnection: close\r\n",
+        "{method} {path} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {}\r\n",
         config.endpoint, config.token,
     );
+    if let Some(assertion) = &config.assertion {
+        request.push_str(&format!("{ASSERTION_HEADER}: {}\r\n", assertion.expose()));
+    }
+    request.push_str("Connection: close\r\n");
     match body {
         Some((content_type, bytes)) => {
             request.push_str(&format!(
@@ -322,7 +507,23 @@ pub fn exchange(
         }
         raw.extend_from_slice(&chunk[..read]);
     }
-    Response::parse(&raw)
+    let mut response = Response::parse(&raw)?;
+    // A label that would echo a credential is never shown.
+    if let Some(label) = &response.operator {
+        let echoes = |secret: &str| !secret.is_empty() && label.contains(secret);
+        if echoes(&config.token)
+            || config
+                .assertion
+                .as_ref()
+                .is_some_and(|a| echoes(a.expose()))
+        {
+            response.operator = None;
+        }
+    }
+    if response.status == 200 {
+        print_operator_label(&response);
+    }
+    Ok(response)
 }
 
 /// The momentary liveness probe behind door-class verbs' connect-refused
@@ -385,9 +586,32 @@ pub fn map_response(verb: &str, response: Response) -> ExitCode {
         401 => {
             eprintln!(
                 "maosctl: {verb} — the operator bearer was rejected (HTTP 401); the token in \
-                 the environment or control.json does not match this daemon"
+                 the environment or control.json does not match this daemon, or, with SSO \
+                 enabled, the identity assertion was missing, expired or not accepted"
             );
             ExitCode::from(77)
+        }
+        403 if response.error_parts().0 == "operator_forbidden" => {
+            eprintln!(
+                "maosctl: {verb} — operator_forbidden (HTTP 403): this operator is not permitted \
+                 to perform this action; nothing was started"
+            );
+            ExitCode::from(77)
+        }
+        500 if is_operator_code(&response.error_parts().0) => {
+            let correlation = response
+                .body_json()
+                .get("operation_id")
+                .and_then(serde_json::Value::as_str)
+                .filter(|id| validate_id(id).is_ok())
+                .map(|id| format!("; operation_id {id}"))
+                .unwrap_or_default();
+            eprintln!(
+                "maosctl: {verb} — operator audit failure (HTTP 500): the operator decision or \
+                 its receipt could not be made durable{correlation}; the action may or may not \
+                 have taken effect — do not assume a retry is safe"
+            );
+            ExitCode::from(74)
         }
         503 => map_retryable_503(verb, &response.body),
         status => {
@@ -432,6 +656,13 @@ fn map_retryable_503(verb: &str, body: &[u8]) -> ExitCode {
             eprintln!(
                 "maosctl: {verb} — spirit_busy: another command on this spirit holds the \
                  per-spirit serialization lock; nothing was started; retry"
+            );
+        }
+        code if is_operator_code(code) => {
+            eprintln!(
+                "maosctl: {verb} — operator authorization is unavailable (HTTP 503): the \
+                 identity verifier or the operator policy cannot be consulted; nothing was \
+                 started; retry once the daemon's identity and policy configuration is healthy"
             );
         }
         _ => {
@@ -525,6 +756,25 @@ pub fn print_body(body: &[u8]) {
     let mut out = std::io::stdout();
     let _ = out.write_all(body);
     let _ = out.write_all(b"\n");
+}
+
+/// Typed operator-authorization codes (`operator_*`, other than the 403 `operator_forbidden`
+/// handled by its own arm) the door uses for unavailable verifier/policy (503) and audit
+/// failure (500).
+fn is_operator_code(code: &str) -> bool {
+    code.starts_with("operator_") && code != "operator_forbidden"
+}
+
+/// Print the operator the daemon reported, once per process, on stderr (stdout stays the
+/// verb's own output): `operator: <label>`. A shared-bearer install prints exactly
+/// `operator: single-bearer`; the CLI never invents a name.
+fn print_operator_label(response: &Response) {
+    static PRINTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if let Some(label) = &response.operator {
+        if !PRINTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            eprintln!("operator: {label}");
+        }
+    }
 }
 
 /// Story 23-2 (D-23-2-09 A) — the assertion in an ask body. A credential: `Debug` prints

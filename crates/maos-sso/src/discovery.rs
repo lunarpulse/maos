@@ -978,7 +978,7 @@ impl IdentityAssertionPort for DiscoveringVerifier {
         #[cfg(feature = "sso-fault-inject")]
         {
             let claims = crate::parse_unverified_claims(assertion)?;
-            return Ok(claims.into_principal());
+            return claims.into_principal(&self.shared.rules.expected_audience);
         }
 
         #[cfg(not(feature = "sso-fault-inject"))]
@@ -1119,13 +1119,14 @@ impl DiscoveringVerifier {
                 self.shared.key_for(kid)
             } else {
                 self.shared.cached_key(kid)
-            }?;
+            }
+            .ok_or(IdentityError::JwksUnavailable)?;
             proof = Some(
                 self.shared
                     .proofs
                     .issue(kid, found.key_set, found.expires_at),
             );
-            Some(found.jwk)
+            Ok(found.jwk)
         })?;
         // `Rules::verify` succeeds only after the lookup returned a key.
         proof

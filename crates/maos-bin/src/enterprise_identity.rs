@@ -520,6 +520,69 @@ impl EnterpriseRuntime {
         self.verify_principal(spirit_pid, assertion, wait)
     }
 
+    /// Story 24.1 — verify an operator request's assertion and build its [`OperatorPrincipal`]
+    /// from the verifier's result alone (never from a deserialized actor claim). `Ok(None)`
+    /// only when SSO is explicitly `Disabled` (the caller then decides whether the single
+    /// shared bearer applies); configured-but-down SSO and every verification failure are
+    /// refusals, never a downgrade. A verifier result without verifier-owned validity is
+    /// refused. `allowed_attributes` selects the policy-visible claims; an empty list still
+    /// yields full validity. Denial text carries no identity and no assertion bytes.
+    ///
+    /// # Errors
+    /// [`EnterpriseFailure::SsoIssuanceDenied`] for every refusal.
+    pub fn verify_operator_principal(
+        &self,
+        assertion: &str,
+        allowed_attributes: &[&str],
+        wait: bool,
+    ) -> Result<Option<maos_domain::ports::OperatorPrincipal>, EnterpriseFailure> {
+        let Some((verified, _freshness)) = self.verify_principal(0, assertion, wait)? else {
+            return Ok(None);
+        };
+        maos_domain::ports::OperatorPrincipal::human_sso(&verified, allowed_attributes)
+            .map(Some)
+            .map_err(|_| EnterpriseFailure::SsoIssuanceDenied {
+                spirit_pid: 0,
+                reason: "operator assertion carries no verified validity".to_string(),
+            })
+    }
+
+    /// Story 24.1 — [`Self::verify_operator_principal`] with a TYPED verdict, always waiting for
+    /// the key set. A verifier that cannot be consulted (configured-down SSO, no verifier, an
+    /// unhealthy key set, key material that is unavailable or a clock that cannot be read) is
+    /// [`OperatorVerifyFailure::Unavailable`]; every other refusal of the assertion is
+    /// [`OperatorVerifyFailure::Invalid`]. The class comes from the verifier's own error
+    /// variants, never from the wording of a message.
+    ///
+    /// # Errors
+    /// [`OperatorVerifyFailure`] for every refusal.
+    pub fn verify_operator_assertion(
+        &self,
+        assertion: &str,
+        allowed_attributes: &[&str],
+    ) -> Result<Option<maos_domain::ports::OperatorPrincipal>, OperatorVerifyFailure> {
+        use maos_domain::ports::identity_assertion::IdentityError;
+        let port = match self.config.sso {
+            SubsystemState::Disabled => return Ok(None),
+            SubsystemState::ConfiguredDown => return Err(OperatorVerifyFailure::Unavailable),
+            SubsystemState::Available => match &self.identity_port {
+                Some(port) if port.is_healthy() => port,
+                _ => return Err(OperatorVerifyFailure::Unavailable),
+            },
+        };
+        let (verified, _freshness) =
+            port.verify_with_freshness(assertion, true)
+                .map_err(|error| match error {
+                    IdentityError::JwksUnavailable | IdentityError::ClockUnavailable => {
+                        OperatorVerifyFailure::Unavailable
+                    }
+                    _ => OperatorVerifyFailure::Invalid,
+                })?;
+        maos_domain::ports::OperatorPrincipal::human_sso(&verified, allowed_attributes)
+            .map(Some)
+            .map_err(|_| OperatorVerifyFailure::Invalid)
+    }
+
     /// Story 23-2 (round 5) — the issuance-point recheck: the key a verification used must still
     /// be published and unexpired. Never waits and holds no discovery lock afterwards; a key set
     /// that expired, or a `kid` retired or replaced since, is a denial with the same generic
@@ -859,6 +922,16 @@ pub fn install_assertion_check(
 
 fn refusing_seal() -> AtRestSeal {
     Arc::new(|_: &[u8]| Err("MAOS_KMS_* configured but KMS is unavailable".to_string()))
+}
+
+/// Why an operator's assertion produced no principal ([`EnterpriseRuntime::verify_operator_assertion`]).
+/// Carries no identity and no assertion bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OperatorVerifyFailure {
+    /// The assertion was refused: signature, algorithm, issuer, audience, expiry, malformed.
+    Invalid,
+    /// The verifier could not be consulted (down, unhealthy, key material or clock missing).
+    Unavailable,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -3009,6 +3082,195 @@ mod discovery_denial_tests {
                 "the typed reason never surfaced: {reason}"
             );
             std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+#[cfg(test)]
+mod operator_principal_24_1_tests {
+    //! Story 24.1 (S1) — the operator principal is built from the verifier's RESULT only, SSO
+    //! `Disabled` is the single case that yields no principal, and nothing downgrades.
+    use super::*;
+    use maos_domain::ports::{
+        IdentityError, OperatorActorKind, UtcNumericDate, VerifiedOperatorValidity,
+    };
+
+    struct Port {
+        with_validity: bool,
+        accept: bool,
+    }
+
+    impl IdentityAssertionPort for Port {
+        fn verify(&self, _assertion: &str) -> Result<AuthenticatedPrincipal, IdentityError> {
+            if !self.accept {
+                return Err(IdentityError::SignatureInvalid);
+            }
+            let validity = self.with_validity.then(|| {
+                VerifiedOperatorValidity::from_verified_claims(
+                    "https://idp.example",
+                    "maos-door",
+                    "alice",
+                    None,
+                    None,
+                    UtcNumericDate::from_secs(4_000_000_000).unwrap(),
+                )
+                .unwrap()
+            });
+            Ok(AuthenticatedPrincipal {
+                subject: "alice".to_string(),
+                issuer: "https://idp.example".to_string(),
+                audience: "maos-door".to_string(),
+                attributes: std::collections::HashMap::from([(
+                    "role".to_string(),
+                    "ops".to_string(),
+                )]),
+                validity,
+            })
+        }
+
+        fn is_healthy(&self) -> bool {
+            true
+        }
+    }
+
+    fn runtime(sso: SubsystemState, port: Option<Port>) -> EnterpriseRuntime {
+        let mut config = EnterpriseConfig::empty();
+        config.sso = sso;
+        EnterpriseRuntime::from_ports(
+            config,
+            port.map(|p| Arc::new(p) as Arc<dyn IdentityAssertionPort>),
+            None,
+            None,
+            None,
+            None,
+            None,
+            7,
+        )
+    }
+
+    #[test]
+    fn configured_down_sso_never_downgrades() {
+        let rt = runtime(SubsystemState::ConfiguredDown, None);
+        assert!(rt.verify_operator_principal("a.b.c", &[], true).is_err());
+    }
+
+    #[test]
+    fn invalid_assertion_is_refused_not_none() {
+        let rt = runtime(
+            SubsystemState::Available,
+            Some(Port {
+                with_validity: true,
+                accept: false,
+            }),
+        );
+        assert!(rt.verify_operator_principal("a.b.c", &[], true).is_err());
+        assert!(rt.verify_operator_principal("a.b.c", &[], false).is_err());
+    }
+
+    #[test]
+    fn verifier_result_without_validity_is_refused() {
+        let rt = runtime(
+            SubsystemState::Available,
+            Some(Port {
+                with_validity: false,
+                accept: true,
+            }),
+        );
+        assert!(matches!(
+            rt.verify_operator_principal("a.b.c", &["role"], true),
+            Err(EnterpriseFailure::SsoIssuanceDenied { .. })
+        ));
+    }
+
+    #[test]
+    fn disabled_sso_yields_no_principal() {
+        let rt = runtime(SubsystemState::Disabled, None);
+        assert_eq!(rt.verify_operator_principal("a.b.c", &[], true), Ok(None));
+    }
+
+    #[test]
+    fn verified_assertion_yields_tagged_human_with_full_validity_even_with_empty_allowlist() {
+        let rt = runtime(
+            SubsystemState::Available,
+            Some(Port {
+                with_validity: true,
+                accept: true,
+            }),
+        );
+        let principal = rt
+            .verify_operator_principal("a.b.c", &[], true)
+            .expect("verified")
+            .expect("principal");
+        assert_eq!(principal.kind(), OperatorActorKind::HumanSso);
+        assert!(principal.attributes().unwrap().is_empty());
+        assert_eq!(principal.validity().unwrap().audience(), "maos-door");
+        assert_eq!(
+            principal.validity().unwrap().expires_at().secs(),
+            4_000_000_000
+        );
+        assert_eq!(principal.key(), "operator:sso:19:https://idp.example:alice");
+    }
+}
+
+#[cfg(test)]
+mod issuer_key_binding_24_1_tests {
+    //! Story 24.1 (R1) — one static `MAOS_SSO_JWKS` pools every key, so it cannot say which
+    //! issuer owns which `kid`: a multi-issuer static configuration is refused.
+    use super::*;
+
+    const JWKS: &str = "{\"keys\":[{\"kty\":\"EC\",\"crv\":\"P-256\",\"alg\":\"ES256\",\"use\":\"sig\",\"kid\":\"k\",\"x\":\"OSKeJYTcqnaZipMtwVxmdcVqu8dODY9X27QTr7OxOsU\",\"y\":\"vBKwFBmCMOOIbEvXEVk5oQOrc4tfb6XWpEuElmziM5A\"}]}";
+
+    fn env(issuers: &str) -> SsoEnv {
+        SsoEnv {
+            jwks: Some(JWKS.to_owned()),
+            issuers: Some(issuers.to_owned()),
+            audience: Some("aud".to_owned()),
+            algs: Some("ES256".to_owned()),
+            ..SsoEnv::default()
+        }
+    }
+
+    fn build(issuers: &str) -> Result<Arc<dyn IdentityAssertionPort>, SsoDownReason> {
+        build_sso_identity(&env(issuers), &|| {
+            Err(SsoDownReason::DiscoveryUnsupportedBuild)
+        })
+    }
+
+    /// **Plant (one site):** `crates/maos-sso/src/lib.rs`, in `from_static_jwks`, the anchor
+    /// `        if rules.trusted_issuers.len() > 1 {` → `if false {`. Red: this test.
+    #[test]
+    fn a_static_key_set_with_two_issuers_is_refused_and_one_issuer_still_builds() {
+        let refused = build("https://idp-a.example,https://idp-b.example");
+        assert!(
+            matches!(&refused, Err(SsoDownReason::StaticVerifier(why)) if why.contains("exactly one issuer")),
+            "{:?}",
+            refused.err()
+        );
+        assert!(build("https://idp-a.example").is_ok());
+        assert!(build("https://idp-a.example, https://idp-a.example").is_ok());
+    }
+
+    /// Story 24.1 R2 finding 12 - through the runtime's typed verdict: a `kid`-less or
+    /// unknown-`kid` JWT at a healthy static verifier is `Invalid` (401); only key material the
+    /// verifier cannot use is `Unavailable` (503). The signature is junk: the key lookup is first.
+    ///
+    /// **Plant (one site):** `crates/maos-sso/src/lib.rs`, `verify_real`, anchor
+    /// `                    .ok_or(IdentityError::SignatureInvalid)` → `.ok_or(IdentityError::JwksUnavailable)`.
+    /// Red: this test (and `maos-sso` `kid_class_24_1_r2`).
+    #[test]
+    fn a_missing_or_unknown_kid_is_invalid_and_only_unusable_key_material_is_unavailable() {
+        const NO_KID: &str = "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJodHRwczovL2lkcC1hLmV4YW1wbGUiLCJhdWQiOiJhdWQiLCJzdWIiOiJhbGljZSIsImV4cCI6OTk5OTk5OTk5OX0.c2ln";
+        const UNKNOWN_KID: &str = "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6Im5vLXN1Y2gta2V5In0.eyJpc3MiOiJodHRwczovL2lkcC5leGFtcGxlIiwiYXVkIjoiYXVkIiwic3ViIjoiYWxpY2UiLCJleHAiOjk5OTk5OTk5OTl9.c2ln";
+        let port = build("https://idp.example").expect("healthy static verifier");
+        let mut config = EnterpriseConfig::empty();
+        config.sso = SubsystemState::Available;
+        let rt = EnterpriseRuntime::from_ports(config, Some(port), None, None, None, None, None, 7);
+        for token in [NO_KID, UNKNOWN_KID] {
+            assert_eq!(
+                rt.verify_operator_assertion(token, &[]),
+                Err(OperatorVerifyFailure::Invalid),
+                "{token}"
+            );
         }
     }
 }

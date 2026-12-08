@@ -222,6 +222,13 @@ fn the_serving_root_renders_at_start_mints_per_pass_and_survives_a_refused_pass(
         .env("MAOS_INFERENCE_MODE", "replay")
         .env("MAOS_REPLAY_CASSETTE", &cassette_path)
         .env("MAOS_NOTIFY_DISABLE", "1")
+        .env(
+            "MAOS_OPERATOR_POLICY_FILE",
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/operator-permit-all.cedar"
+            ),
+        )
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()

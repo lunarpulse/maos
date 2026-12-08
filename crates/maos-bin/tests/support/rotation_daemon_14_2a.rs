@@ -225,6 +225,13 @@ pub fn boot_daemon(fixture: &Fixture) -> Result<(Child, u16, u16, String), Strin
         .env("MAOS_COHORT_DAEMON_CONFIG", &fixture.config_path)
         .env("MAOS_OPERATOR_BEARER_TOKEN", OPERATOR_TOKEN)
         .env("MAOS_OPERATOR_HTTP_BIND", "127.0.0.1:0")
+        .env(
+            "MAOS_OPERATOR_POLICY_FILE",
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/operator-permit-all.cedar"
+            ),
+        )
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = cmd.spawn().expect("spawn maos daemon");

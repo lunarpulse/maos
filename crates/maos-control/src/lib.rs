@@ -13,8 +13,16 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use maos_domain::ports::{BearerAdmission, OperatorPrincipal};
 use maos_domain::sandbox::SandboxInspectReport;
 use ring::constant_time;
+
+mod operator_authz;
+pub use operator_authz::{
+    Admission, Component, DenyReason, HostResource, OperatorAction, OperatorAuthorizer,
+    OperatorPolicyEngine, OperatorTarget, PolicyOutcome, ReplayIndex, ReplayLookup, TargetError,
+    TargetFault, HUMAN_ONLY_ACTIONS,
+};
 
 /// The live read seam implemented by the scheduler.
 pub trait SandboxReportSource: Send + Sync + 'static {
@@ -312,6 +320,15 @@ pub const SPIRIT_BUSY_BODY: &[u8] = br#"{"error":"spirit_busy"}"#;
 pub const INTERNAL_BODY: &[u8] = br#"{"error":"internal"}"#;
 const NOT_FOUND_BODY: &[u8] = br#"{"error":"not_found"}"#;
 const UNAUTHORIZED_BODY: &[u8] = br#"{"error":"unauthorized"}"#;
+
+/// The request header carrying the caller's identity assertion. At most one per request: a
+/// repeat (identical or not) is refused before dispatch.
+pub const ASSERTION_HEADER: &str = "X-Maos-Operator-Assertion";
+/// The reply header naming the authenticated operator (`OperatorPrincipal::display`).
+pub const OPERATOR_HEADER: &str = "X-Maos-Operator";
+/// The longest operator label echoed in [`OPERATOR_HEADER`]; a longer or non-printable one is
+/// omitted rather than truncated or escaped.
+const MAX_OPERATOR_LABEL_BYTES: usize = 256;
 
 /// Which upgrade policy the operator asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -630,6 +647,14 @@ pub enum OperatorOutcome {
     Invalid { code: String, detail: String },
     /// 500 — the handler ran and failed.
     Failed { code: String, detail: String },
+    /// 500 `operator_audit_failed` — the command ran (or was attempted) but its required
+    /// completion receipt could not be made durable. Never a success: the effect may have
+    /// happened, the receipt is missing, and nothing is retried. `operation_id` joins the
+    /// admission decision row; `handler_outcome` is the typed outcome the handler produced.
+    ReceiptMissing {
+        operation_id: String,
+        handler_outcome: String,
+    },
 }
 
 /// The handle a [`OperatorCommandPort::submit`] hands back.
@@ -646,6 +671,102 @@ pub struct OperatorSubmission {
     pub state: Arc<AtomicU8>,
     /// Delivered exactly once, by the task that ran the command.
     pub completion: mpsc::Receiver<OperatorOutcome>,
+}
+
+/// Why a request's credentials were refused. Carries no identity and no credential bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthnFailure {
+    /// 401 — absent, duplicated, malformed, unverifiable or expired credentials.
+    Invalid,
+    /// 503 — the verifier cannot be consulted (configured-down SSO, nothing provisioned).
+    Unavailable,
+}
+
+/// A command the port has authorized and whose admission decision is durable. Only a
+/// `Permit` can be wrapped, so a submitter cannot hold one for a denied request. The actor,
+/// canonical action/target and correlation travel with the command from here to its receipt
+/// and are never re-derived from the request.
+#[derive(Debug, Clone)]
+pub struct AdmittedCommand {
+    principal: OperatorPrincipal,
+    admission: Admission,
+}
+
+impl AdmittedCommand {
+    /// `None` unless `admission` is a [`Admission::Permit`].
+    #[must_use]
+    pub fn new(principal: OperatorPrincipal, admission: Admission) -> Option<Self> {
+        matches!(admission, Admission::Permit { .. }).then_some(Self {
+            principal,
+            admission,
+        })
+    }
+
+    #[must_use]
+    pub fn principal(&self) -> &OperatorPrincipal {
+        &self.principal
+    }
+
+    /// The `Permit` this command was admitted under (replay lookups need a fresh one).
+    #[must_use]
+    pub fn admission(&self) -> &Admission {
+        &self.admission
+    }
+
+    #[must_use]
+    pub fn action(&self) -> OperatorAction {
+        match &self.admission {
+            Admission::Permit { action, .. } | Admission::Deny { action, .. } => *action,
+            Admission::Unavailable | Admission::Malformed(_) => {
+                unreachable!("an AdmittedCommand is only built from a Permit")
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn target(&self) -> &OperatorTarget {
+        match &self.admission {
+            Admission::Permit { target, .. } | Admission::Deny { target, .. } => target,
+            Admission::Unavailable | Admission::Malformed(_) => {
+                unreachable!("an AdmittedCommand is only built from a Permit")
+            }
+        }
+    }
+
+    /// The operation id / join key shared by the decision row, the completion row and the reply.
+    #[must_use]
+    pub fn correlation(&self) -> &str {
+        match &self.admission {
+            Admission::Permit { correlation, .. } => correlation,
+            _ => unreachable!("an AdmittedCommand is only built from a Permit"),
+        }
+    }
+}
+
+/// Why admission refused a command before anything was submitted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AdmissionRefusal {
+    /// 403 — policy or eligibility denied; the denial row is durable. `code` is
+    /// `operator_forbidden` or `operator_human_only`; the body carries nothing else.
+    Forbidden { code: &'static str },
+    /// 503 `operator_unavailable` — no valid policy, or the engine could not evaluate.
+    Unavailable,
+    /// 400 `operator_target_malformed` — refused before any state-bearing probe.
+    Malformed,
+    /// 500 `operator_audit_failed` — the mandatory decision row could not be written, so
+    /// nothing was submitted. `operation_id` is the attempted operation/journal id.
+    AuditFailed { operation_id: String },
+    /// 409 `idempotency_key_reused` — this actor used the key for a different action/target.
+    KeyReuse,
+}
+
+/// The port's verdict on one command.
+#[derive(Debug, Clone)]
+pub enum CommandAdmission {
+    Admitted(AdmittedCommand),
+    /// Same-actor idempotent replay: the original result, nothing re-run.
+    Replayed(OperatorOutcome),
+    Refused(AdmissionRefusal),
 }
 
 /// One Spirit's live control block, as an operator reads it.
@@ -765,13 +886,46 @@ pub struct RevocationRow {
 /// shape: `None` means "no such object", never an empty value that could be
 /// mistaken for one.
 pub trait OperatorCommandPort: Send + Sync + 'static {
-    /// Hand a command to the daemon. Returns as soon as the command is
-    /// QUEUED — never blocks for the transition.
+    /// Authenticate one request (EVERY request, reads included). Called only after the shared
+    /// bearer matched in constant time (`bearer` is that witness); `assertion` is the one
+    /// `X-Maos-Operator-Assertion` header, already framed and alphabet-checked. The default
+    /// fails closed.
+    fn authenticate(
+        &self,
+        _bearer: BearerAdmission,
+        _assertion: Option<&Assertion>,
+    ) -> Result<OperatorPrincipal, AuthnFailure> {
+        Err(AuthnFailure::Unavailable)
+    }
+
+    /// Authorize `command` for `principal` and make the decision durable BEFORE anything is
+    /// submitted. The default fails closed.
+    fn admit(
+        &self,
+        _principal: &OperatorPrincipal,
+        _command: &OperatorCommand,
+    ) -> CommandAdmission {
+        CommandAdmission::Refused(AdmissionRefusal::Unavailable)
+    }
+
+    /// Hand an ADMITTED command to the daemon. Returns as soon as the command is
+    /// QUEUED — never blocks for the transition. The submission's `operation_id` is the
+    /// admission's correlation.
     ///
     /// `deadline` is the route budget, passed so the port can answer
     /// `spirit_busy` itself just before the server gives up rather than
     /// leaving the server to guess.
-    fn submit(&self, command: OperatorCommand, deadline: Duration) -> OperatorSubmission;
+    fn submit(
+        &self,
+        admitted: AdmittedCommand,
+        command: OperatorCommand,
+        deadline: Duration,
+    ) -> OperatorSubmission;
+
+    /// The typed outcome the server-side boundary reached for `operation_id` (completed,
+    /// withdrawn `SpiritBusy`, still-running, internal). Observation only: it changes nothing
+    /// and is called once per admitted submission, whether or not the client is still there.
+    fn finished(&self, _operation_id: &str, _outcome: &SubmitOutcome) {}
 
     fn spirit_status(&self, spirit_id: &str) -> Option<SpiritStatusRow>;
 
@@ -801,14 +955,24 @@ pub trait OperatorCommandPort: Send + Sync + 'static {
 
     /// Story 22-4 (D-22-4-05 A) — one directed task by id. `None` when this process holds no
     /// such task (or serves no tasks): the route then answers 404 `task_not_found`.
-    fn task_status(&self, _task_id: &str) -> Option<TaskStatusRow> {
+    ///
+    /// The authenticated `principal` reads only a task it owns; a task of another operator is
+    /// the same `None` as an absent one.
+    fn task_status(&self, _principal: &OperatorPrincipal, _task_id: &str) -> Option<TaskStatusRow> {
         None
     }
 
     /// Story 23-5 (D-23-5-25 A) — poll one task a prior `A2aSend` created: the card is fetched
     /// and verified again (one verdict per fetch), then `GetTask` goes to the peer. `None` when
     /// this process configures no outbound peers: the route then answers 404.
-    fn a2a_poll(&self, _peer: &str, _task_id: &str) -> Option<OperatorOutcome> {
+    ///
+    /// Only the operator that sent the task polls it; any other `principal` gets `None`.
+    fn a2a_poll(
+        &self,
+        _principal: &OperatorPrincipal,
+        _peer: &str,
+        _task_id: &str,
+    ) -> Option<OperatorOutcome> {
         None
     }
 
@@ -846,6 +1010,9 @@ struct Routes<'a, S: SandboxReportSource> {
     convergence: Option<&'a dyn CohortConvergenceSource>,
     self_identity: Option<&'a dyn CohortSelfIdentitySource>,
     commands: Option<&'a dyn OperatorCommandPort>,
+    /// The authenticated principal of THIS request; `None` only before authentication ran or
+    /// when no command port is installed.
+    principal: Option<&'a OperatorPrincipal>,
 }
 
 impl OperatorHttpServer {
@@ -918,6 +1085,7 @@ impl OperatorHttpServer {
                                     convergence: convergence.as_deref(),
                                     self_identity: self_identity.as_deref(),
                                     commands: commands.as_deref(),
+                                    principal: None,
                                 };
                                 let _ = serve_connection(stream, &routes, token.as_bytes(), true);
                                 continue;
@@ -936,6 +1104,7 @@ impl OperatorHttpServer {
                                     convergence: convergence.as_deref(),
                                     self_identity: self_identity.as_deref(),
                                     commands: commands.as_deref(),
+                                    principal: None,
                                 };
                                 let _ = serve_connection(stream, &routes, token.as_bytes(), false);
                                 in_flight_worker.fetch_sub(1, Ordering::AcqRel);
@@ -1004,6 +1173,8 @@ impl Drop for OperatorHttpServer {
 struct Response {
     status: u16,
     body: Vec<u8>,
+    /// The authenticated operator's label, echoed in [`OPERATOR_HEADER`].
+    operator: Option<String>,
 }
 
 impl Response {
@@ -1011,6 +1182,7 @@ impl Response {
         Self {
             status,
             body: body.into(),
+            operator: None,
         }
     }
 
@@ -1027,6 +1199,30 @@ impl Response {
             serde_json::json!({ "error": code, "detail": detail }),
         )
     }
+
+    /// A typed refusal with a fixed body: the code and nothing else.
+    fn code_only(status: u16, code: &str) -> Self {
+        Self::value(status, serde_json::json!({ "error": code }))
+    }
+}
+
+impl AdmissionRefusal {
+    fn into_response(self) -> Response {
+        match self {
+            Self::Forbidden { code } => Response::code_only(403, code),
+            Self::Unavailable => Response::code_only(503, "operator_unavailable"),
+            Self::Malformed => Response::code_only(400, "operator_target_malformed"),
+            Self::AuditFailed { operation_id } => Response::value(
+                500,
+                serde_json::json!({
+                    "error": "operator_audit_failed",
+                    "operation_id": operation_id,
+                    "effect": "none",
+                }),
+            ),
+            Self::KeyReuse => Response::code_only(409, "idempotency_key_reused"),
+        }
+    }
 }
 
 impl OperatorOutcome {
@@ -1042,6 +1238,19 @@ impl OperatorOutcome {
                 Response::error(502, &code, &detail)
             }
             Self::Failed { code, detail } => Response::error(500, &code, &detail),
+            Self::ReceiptMissing {
+                operation_id,
+                handler_outcome,
+            } => Response::value(
+                500,
+                serde_json::json!({
+                    "error": "operator_audit_failed",
+                    "operation_id": operation_id,
+                    "effect": "attempted",
+                    "receipt": "missing",
+                    "handler_outcome": handler_outcome,
+                }),
+            ),
         }
     }
 }
@@ -1056,6 +1265,8 @@ struct Incoming<'a> {
     method: String,
     path: String,
     headers: Vec<(String, String)>,
+    /// The verified request's `X-Maos-Operator-Assertion`, when it carried one.
+    assertion: Option<Assertion>,
     stream: &'a mut TcpStream,
     deadline: Instant,
     /// Bytes already read past the header terminator.
@@ -1144,6 +1355,19 @@ impl Incoming<'_> {
     }
 }
 
+/// The authenticated head of one request.
+struct Head {
+    method: String,
+    path: String,
+    headers: Vec<(String, String)>,
+    /// Bytes already read past the header terminator.
+    buffered: Vec<u8>,
+    /// The single `X-Maos-Operator-Assertion` value, unparsed.
+    assertion: Option<String>,
+    /// Witness of the constant-time bearer match.
+    bearer: BearerAdmission,
+}
+
 fn serve_connection<S: SandboxReportSource>(
     mut stream: TcpStream,
     routes: &Routes<'_, S>,
@@ -1152,41 +1376,92 @@ fn serve_connection<S: SandboxReportSource>(
 ) -> Result<(), std::io::Error> {
     let deadline = Instant::now() + REQUEST_READ_DEADLINE;
     let response = match read_head(&mut stream, deadline, expected_token) {
-        Ok((method, path, headers, buffered)) if overloaded => {
-            let _ = (method, path, headers, buffered);
-            Response::new(503, BUSY_BODY)
-        }
-        Ok((method, path, headers, buffered)) => {
-            let mut request = Incoming {
-                method,
-                path,
-                headers,
-                stream: &mut stream,
-                deadline,
-                buffered,
-                body: None,
-            };
-            // A handler panic must cost one request, not the pool worker and
-            // not the daemon.
-            std::panic::catch_unwind(AssertUnwindSafe(|| route(routes, &mut request)))
-                .unwrap_or_else(|_| Response::new(500, INTERNAL_BODY))
-        }
+        Ok(_head) if overloaded => Response::new(503, BUSY_BODY),
+        Ok(head) => match authenticate(routes, &head) {
+            Err(response) => response,
+            Ok((principal, assertion)) => {
+                let scoped = Routes {
+                    source: routes.source,
+                    rotation: routes.rotation,
+                    convergence: routes.convergence,
+                    self_identity: routes.self_identity,
+                    commands: routes.commands,
+                    principal: principal.as_ref(),
+                };
+                let mut request = Incoming {
+                    method: head.method,
+                    path: head.path,
+                    headers: head.headers,
+                    assertion,
+                    stream: &mut stream,
+                    deadline,
+                    buffered: head.buffered,
+                    body: None,
+                };
+                // A handler panic must cost one request, not the pool worker and
+                // not the daemon.
+                let mut response =
+                    std::panic::catch_unwind(AssertUnwindSafe(|| route(&scoped, &mut request)))
+                        .unwrap_or_else(|_| Response::new(500, INTERNAL_BODY));
+                response.operator = principal.as_ref().and_then(operator_label);
+                response
+            }
+        },
         Err(response) => response,
     };
-    respond_and_close(&mut stream, response.status, &response.body)
+    respond_and_close(&mut stream, &response)
 }
 
-/// Read the header section and authenticate.
+/// Authenticate EVERY request (reads included) before any route is looked at. With a command
+/// port installed the port decides; with none, an assertion header has nothing to verify it
+/// and is refused rather than ignored.
+fn authenticate<S: SandboxReportSource>(
+    routes: &Routes<'_, S>,
+    head: &Head,
+) -> Result<(Option<OperatorPrincipal>, Option<Assertion>), Response> {
+    let assertion = match head.assertion.as_deref() {
+        None => None,
+        Some(raw) => match Assertion::parse(raw) {
+            Some(assertion) => Some(assertion),
+            None => return Err(Response::new(401, UNAUTHORIZED_BODY)),
+        },
+    };
+    let Some(port) = routes.commands else {
+        return if assertion.is_some() {
+            Err(Response::new(401, UNAUTHORIZED_BODY))
+        } else {
+            Ok((None, None))
+        };
+    };
+    match port.authenticate(head.bearer, assertion.as_ref()) {
+        Ok(principal) => Ok((Some(principal), assertion)),
+        Err(AuthnFailure::Invalid) => Err(Response::new(401, UNAUTHORIZED_BODY)),
+        Err(AuthnFailure::Unavailable) => Err(Response::code_only(503, "operator_unavailable")),
+    }
+}
+
+/// The label echoed in [`OPERATOR_HEADER`]: printable ASCII only and bounded, else omitted
+/// (a header value must never carry CR/LF or control bytes from a verified claim).
+fn operator_label(principal: &OperatorPrincipal) -> Option<String> {
+    let label = principal.display();
+    let printable = !label.is_empty()
+        && label.len() <= MAX_OPERATOR_LABEL_BYTES
+        && label.bytes().all(|byte| (0x20..=0x7e).contains(&byte));
+    printable.then_some(label)
+}
+
+/// Read the header section and authenticate the bearer.
 ///
 /// Authentication happens here, BEFORE the method or the path is looked at and
 /// before any body byte is read, so an anonymous request learns nothing about
-/// which routes exist.
-#[allow(clippy::type_complexity)]
+/// which routes exist. Exactly ONE `Authorization` header and at most ONE
+/// `X-Maos-Operator-Assertion` header are admitted, compared case-insensitively: a repeat is
+/// refused whether or not its copies agree, so no framing trick can pick which copy is read.
 fn read_head(
     stream: &mut TcpStream,
     deadline: Instant,
     expected_token: &[u8],
-) -> Result<(String, String, Vec<(String, String)>, Vec<u8>), Response> {
+) -> Result<Head, Response> {
     let mut buffer = Vec::with_capacity(2048);
     let head_end = loop {
         if buffer.len() > MAX_HEADER_BYTES {
@@ -1237,8 +1512,11 @@ fn read_head(
     let mut malformed_header = false;
     let headers: Vec<(String, String)> = lines
         .filter_map(|line| match line.split_once(':') {
-            Some((key, value)) if !key.trim().is_empty() => {
-                Some((key.trim().to_owned(), value.trim().to_owned()))
+            // A field name is an RFC 9110 token, exactly as sent: a folded continuation, a
+            // whitespace-prefixed or whitespace-suffixed name is malformed, never trimmed into
+            // a header some other parser would read differently.
+            Some((key, value)) if is_field_token(key) => {
+                Some((key.to_owned(), value.trim().to_owned()))
             }
             _ => {
                 malformed_header = true;
@@ -1247,24 +1525,85 @@ fn read_head(
         })
         .collect();
 
-    let authorized = headers
+    let mut authorizations = headers
         .iter()
-        .filter(|(key, _)| key.eq_ignore_ascii_case("authorization"))
-        .filter_map(|(_, value)| value.strip_prefix("Bearer "))
-        .any(|presented| {
-            constant_time::verify_slices_are_equal(expected_token, presented.as_bytes()).is_ok()
-        });
-    if !authorized {
+        .filter(|(key, _)| key.eq_ignore_ascii_case("authorization"));
+    let bearer = match (authorizations.next(), authorizations.next()) {
+        (Some((_, value)), None) => value
+            .strip_prefix("Bearer ")
+            .filter(|presented| {
+                constant_time::verify_slices_are_equal(expected_token, presented.as_bytes()).is_ok()
+            })
+            .map(|_| BearerAdmission::after_constant_time_match()),
+        _ => None,
+    };
+    let Some(bearer) = bearer else {
+        return Err(Response::new(401, UNAUTHORIZED_BODY));
+    };
+    let mut assertions = headers
+        .iter()
+        .filter(|(key, _)| key.eq_ignore_ascii_case(ASSERTION_HEADER))
+        .map(|(_, value)| value);
+    let assertion = assertions.next().cloned();
+    if assertions.next().is_some() {
         return Err(Response::new(401, UNAUTHORIZED_BODY));
     }
-    if !request_line_valid || malformed_header {
+    // Framing ambiguity is a property of the HEAD, whatever the method: a duplicate or non-numeric
+    // `Content-Length`, or ANY `Transfer-Encoding` (the door implements no transfer coding, so
+    // alone it is as unsupported as beside `Content-Length`), is refused here, so a GET that never
+    // reads a body cannot carry it past the parser.
+    let framing_headers = |name: &'static str| {
+        headers
+            .iter()
+            .filter(move |(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    };
+    let lengths: Vec<&str> = framing_headers("content-length").collect();
+    let ambiguous_framing = lengths.len() > 1
+        || lengths
+            .iter()
+            .any(|value| value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()))
+        || framing_headers("transfer-encoding").next().is_some();
+    if !request_line_valid || malformed_header || ambiguous_framing {
         return Err(Response::error(
             400,
             "bad_request",
             "malformed request head",
         ));
     }
-    Ok((method, path, headers, buffer[head_end + 4..].to_vec()))
+    Ok(Head {
+        method,
+        path,
+        headers,
+        buffered: buffer[head_end + 4..].to_vec(),
+        assertion,
+        bearer,
+    })
+}
+
+/// An RFC 9110 `token`: the only characters a header field name may contain.
+fn is_field_token(name: &str) -> bool {
+    !name.is_empty()
+        && name.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric()
+                || matches!(
+                    byte,
+                    b'!' | b'#'
+                        | b'$'
+                        | b'%'
+                        | b'&'
+                        | b'\''
+                        | b'*'
+                        | b'+'
+                        | b'-'
+                        | b'.'
+                        | b'^'
+                        | b'_'
+                        | b'`'
+                        | b'|'
+                        | b'~'
+                )
+        })
 }
 
 fn find_head_end(buffer: &[u8]) -> Option<usize> {
@@ -1380,7 +1719,8 @@ fn route<S: SandboxReportSource>(routes: &Routes<'_, S>, request: &mut Incoming<
             get_only(method, || {
                 match routes
                     .commands
-                    .and_then(|port| port.a2a_poll(peer, task_id))
+                    .zip(routes.principal)
+                    .and_then(|(port, principal)| port.a2a_poll(principal, peer, task_id))
                 {
                     Some(outcome) => outcome.into_response(),
                     None => Response::new(404, NOT_FOUND_BODY),
@@ -1408,7 +1748,11 @@ fn route<S: SandboxReportSource>(routes: &Routes<'_, S>, request: &mut Incoming<
                 Err(response) => return response,
             };
             get_only(method, || {
-                match routes.commands.and_then(|port| port.task_status(id)) {
+                match routes
+                    .commands
+                    .zip(routes.principal)
+                    .and_then(|(port, principal)| port.task_status(principal, id))
+                {
                     Some(row) => task_status_response(row),
                     None => Response::error(404, "task_not_found", "no such task"),
                 }
@@ -1811,13 +2155,8 @@ fn spirit_command<S: SandboxReportSource>(
                 None | Some("hot-swap") => UpgradePolicyRequest::HotSwap,
                 Some("cold-swap") => UpgradePolicyRequest::ColdSwap,
                 Some("migrator") => UpgradePolicyRequest::Migrator,
-                Some(other) => {
-                    return Response::error(
-                        400,
-                        "bad_request",
-                        &format!("unknown upgrade policy {other:?}"),
-                    )
-                }
+                // Fixed text: the rejected value is caller-supplied and may be a credential.
+                Some(_) => return Response::error(400, "bad_request", "unknown upgrade policy"),
             };
             let attestation = match optional_str(&body, "attestation") {
                 Ok(value) => value,
@@ -1880,11 +2219,18 @@ fn spirit_command<S: SandboxReportSource>(
                 },
                 Some(_) => return malformed_assertion(),
             };
+            // One input, no second identity: a body assertion must be byte-for-byte the one
+            // the request authenticated with (header), else refused before anything queues.
+            if assertion.is_some() && assertion != request.assertion {
+                return Response::code_only(400, "operator_assertion_mismatch");
+            }
+            // The CARRIED assertion is the authenticated header's, never the body copy: a
+            // header-only ask mints under the verified identity, not the daemon's ambient one.
             OperatorCommand::Ask {
                 spirit_id,
                 text: text.to_owned(),
                 idempotency_key,
-                assertion,
+                assertion: request.assertion.clone(),
             }
         }
         "hot-swap-precheck" => {
@@ -1906,13 +2252,15 @@ fn spirit_command<S: SandboxReportSource>(
     submit(routes, command)
 }
 
-/// Submit a command and wait for it inside the route budget.
+/// Submit a command as the request's authenticated principal and wait for it inside the
+/// route budget.
 fn submit<S: SandboxReportSource>(routes: &Routes<'_, S>, command: OperatorCommand) -> Response {
-    let Some(port) = routes.commands else {
+    let (Some(port), Some(principal)) = (routes.commands, routes.principal) else {
         return Response::new(404, NOT_FOUND_BODY);
     };
-    match submit_and_wait(port, command) {
+    match submit_and_wait(port, principal, command) {
         SubmitOutcome::Completed(outcome) => outcome.into_response(),
+        SubmitOutcome::Refused(refusal) => refusal.into_response(),
         SubmitOutcome::Internal => Response::new(500, INTERNAL_BODY),
         SubmitOutcome::SpiritBusy => Response::new(503, SPIRIT_BUSY_BODY),
         SubmitOutcome::HandlerStillRunning { operation_id } => Response::value(
@@ -1935,6 +2283,8 @@ fn submit<S: SandboxReportSource>(routes: &Routes<'_, S>, command: OperatorComma
 pub enum SubmitOutcome {
     /// The handler ran and delivered an outcome.
     Completed(OperatorOutcome),
+    /// Admission refused the command (403/503/400/500/409): nothing was submitted.
+    Refused(AdmissionRefusal),
     /// The completion channel closed without delivering — the handler died.
     Internal,
     /// The budget expired and the withdraw CAS WON: the command never ran.
@@ -1947,15 +2297,19 @@ pub enum SubmitOutcome {
 
 /// Story 16-2 / §15 R4 — THE one submit-and-withdraw implementation.
 ///
-/// `port.submit`, wait on the completion channel for the command's route
-/// budget, and on timeout perform the `Queued → Withdrawn` CAS that decides
-/// `SpiritBusy` vs `HandlerStillRunning`. The server's route handler and the
-/// shell's in-process resolution both call THIS; before this extraction each
-/// would have had to copy the CAS, and a copied CAS is how "withdrew" and
+/// `port.admit` (authorize + durable decision), `port.submit`, wait on the completion channel
+/// for the command's route budget, and on timeout perform the `Queued → Withdrawn` CAS that
+/// decides `SpiritBusy` vs `HandlerStillRunning`. The server's route handler and the shell's
+/// in-process resolution both call THIS, with the principal each authenticated; before this
+/// extraction each would have had to copy the CAS, and a copied CAS is how "withdrew" and
 /// "still running" start meaning different things on different surfaces.
-pub fn submit_and_wait(port: &dyn OperatorCommandPort, command: OperatorCommand) -> SubmitOutcome {
+pub fn submit_and_wait(
+    port: &dyn OperatorCommandPort,
+    principal: &OperatorPrincipal,
+    command: OperatorCommand,
+) -> SubmitOutcome {
     let budget = command.route_budget();
-    submit_and_wait_with_deadline(port, command, budget)
+    submit_and_wait_with_deadline(port, principal, command, budget)
 }
 
 /// The same protocol with a caller-chosen deadline — the seam the
@@ -1963,11 +2317,17 @@ pub fn submit_and_wait(port: &dyn OperatorCommandPort, command: OperatorCommand)
 /// milliseconds instead of the 10 s route budget.
 pub fn submit_and_wait_with_deadline(
     port: &dyn OperatorCommandPort,
+    principal: &OperatorPrincipal,
     command: OperatorCommand,
     budget: Duration,
 ) -> SubmitOutcome {
-    let submission = port.submit(command, budget);
-    match submission.completion.recv_timeout(budget) {
+    let admitted = match port.admit(principal, &command) {
+        CommandAdmission::Admitted(admitted) => admitted,
+        CommandAdmission::Replayed(outcome) => return SubmitOutcome::Completed(outcome),
+        CommandAdmission::Refused(refusal) => return SubmitOutcome::Refused(refusal),
+    };
+    let submission = port.submit(admitted, command, budget);
+    let outcome = match submission.completion.recv_timeout(budget) {
         Ok(outcome) => SubmitOutcome::Completed(outcome),
         Err(mpsc::RecvTimeoutError::Disconnected) => SubmitOutcome::Internal,
         Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -1989,11 +2349,13 @@ pub fn submit_and_wait_with_deadline(
                 SubmitOutcome::SpiritBusy
             } else {
                 SubmitOutcome::HandlerStillRunning {
-                    operation_id: submission.operation_id,
+                    operation_id: submission.operation_id.clone(),
                 }
             }
         }
-    }
+    };
+    port.finished(&submission.operation_id, &outcome);
+    outcome
 }
 
 /// Story 16-1 / D-16-1-G — a read route answers 405 to every other method,
@@ -2088,8 +2450,9 @@ fn body_json(request: &mut Incoming<'_>) -> Result<serde_json::Value, Response> 
     if body.is_empty() {
         return Ok(serde_json::json!({}));
     }
+    // Fixed text: a serde_json error quotes the offending value and field names back.
     serde_json::from_slice(body)
-        .map_err(|error| Response::error(400, "bad_request", &error.to_string()))
+        .map_err(|_| Response::error(400, "bad_request", "the request body is not valid JSON"))
 }
 
 fn required_str(body: &serde_json::Value, key: &str) -> Result<String, Response> {
@@ -2397,11 +2760,11 @@ fn repin_decision<S: SandboxReportSource>(
     let Some(fields) = body.as_object() else {
         return Response::error(400, "bad_request", "body must be a JSON object");
     };
-    if let Some(unknown) = fields
+    if fields
         .keys()
-        .find(|key| !matches!(key.as_str(), "approve" | "boot_nonce" | "actor"))
+        .any(|key| !matches!(key.as_str(), "approve" | "boot_nonce" | "actor"))
     {
-        return Response::error(400, "bad_request", &format!("unknown field `{unknown}`"));
+        return Response::error(400, "bad_request", "unknown field");
     }
     let Some(approve) = fields.get("approve").and_then(serde_json::Value::as_bool) else {
         return Response::error(400, "bad_request", "field `approve` must be boolean");
@@ -2439,11 +2802,11 @@ fn a2a_send<S: SandboxReportSource>(routes: &Routes<'_, S>, body: &serde_json::V
     let Some(fields) = body.as_object() else {
         return Response::error(400, "bad_request", "body must be a JSON object");
     };
-    if let Some(unknown) = fields
+    if fields
         .keys()
-        .find(|key| !matches!(key.as_str(), "peer" | "text"))
+        .any(|key| !matches!(key.as_str(), "peer" | "text"))
     {
-        return Response::error(400, "bad_request", &format!("unknown field `{unknown}`"));
+        return Response::error(400, "bad_request", "unknown field");
     }
     let peer = match required_str(body, "peer") {
         Ok(peer) => match validate_id(&peer) {
@@ -2469,6 +2832,7 @@ fn respond(
     status: u16,
     content_type: &str,
     body: &[u8],
+    operator: Option<&str>,
 ) -> Result<(), std::io::Error> {
     // ⚠ Every status this server can emit has its phrase here. Before Story
     // 16-1 the table held 200/401/404/503 and everything else rendered as
@@ -2478,6 +2842,7 @@ fn respond(
         200 => "OK",
         400 => "Bad Request",
         401 => "Unauthorized",
+        403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
         408 => "Request Timeout",
@@ -2488,9 +2853,12 @@ fn respond(
         503 => "Service Unavailable",
         _ => "Internal Server Error",
     };
+    let operator_line = operator
+        .map(|label| format!("{OPERATOR_HEADER}: {label}\r\n"))
+        .unwrap_or_default();
     write!(
         stream,
-        "HTTP/1.1 {status} {phrase}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} {phrase}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n{operator_line}Connection: close\r\n\r\n",
         body.len()
     )?;
     stream.write_all(body)
@@ -2507,12 +2875,14 @@ fn respond(
 /// answer most at risk of being lost — the operator would see a closed
 /// connection instead of the reason. Measured: the 17th concurrent request
 /// intermittently read zero bytes before this drain existed.
-fn respond_and_close(
-    stream: &mut TcpStream,
-    status: u16,
-    body: &[u8],
-) -> Result<(), std::io::Error> {
-    let written = respond(stream, status, "application/json", body);
+fn respond_and_close(stream: &mut TcpStream, response: &Response) -> Result<(), std::io::Error> {
+    let written = respond(
+        stream,
+        response.status,
+        "application/json",
+        &response.body,
+        response.operator.as_deref(),
+    );
     let _ = stream.flush();
     let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
     let mut sink = [0_u8; 4096];

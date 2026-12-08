@@ -933,7 +933,7 @@ fn composition_root_does_not_seed_manifest_scopes() {
     // Story 20-9 — 39 → 40: `spawned_lifecycle.rs` joins it.
     // Story 20-9 (round 4) — 40 → 41: `invocation.rs` joins it.
     // Ring the doorbell, do not widen the wall.
-    const SCANNED_SOURCE_FILES: [(&str, &str); 60] = [
+    const SCANNED_SOURCE_FILES: [(&str, &str); 63] = [
         ("main.rs", include_str!("../src/main.rs")),
         ("workflow.rs", include_str!("../src/workflow.rs")),
         ("invocation.rs", include_str!("../src/invocation.rs")),
@@ -1155,6 +1155,20 @@ fn composition_root_does_not_seed_manifest_scopes() {
         ("halt_carry.rs", include_str!("../src/halt_carry.rs")),
         // Story 23-6 — the air-gap lane table. It never seeds the manifest-derived policy table.
         ("butler_lanes.rs", include_str!("../src/butler_lanes.rs")),
+        // Story 24-1 — the operator principal: trust roots, one-shot replay guard and the
+        // daemon wiring. None seeds the manifest-derived policy table.
+        (
+            "operator_trust.rs",
+            include_str!("../src/operator_trust.rs"),
+        ),
+        (
+            "operator_oneshot.rs",
+            include_str!("../src/operator_oneshot.rs"),
+        ),
+        (
+            "operator_wiring.rs",
+            include_str!("../src/operator_wiring.rs"),
+        ),
     ];
     let source_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let source_file_count = std::fs::read_dir(&source_dir)

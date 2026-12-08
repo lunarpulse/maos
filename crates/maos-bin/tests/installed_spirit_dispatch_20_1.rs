@@ -63,6 +63,13 @@ fn installed_component_dispatch_reports_typed_boot_refusal() {
             root().join("crates/maos-journey-test/cassettes/j-butler/on-idle-halt.json"),
         )
         .env("MAOS_NOTIFY_DISABLE", "1")
+        .env(
+            "MAOS_OPERATOR_POLICY_FILE",
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/operator-permit-all.cedar"
+            ),
+        )
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -179,6 +186,13 @@ fn boot_rechecks_manifest_component_publisher_and_claim() {
                 root().join("crates/maos-journey-test/cassettes/j-butler/on-idle-halt.json"),
             )
             .env("MAOS_NOTIFY_DISABLE", "1")
+            .env(
+                "MAOS_OPERATOR_POLICY_FILE",
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/operator-permit-all.cedar"
+                ),
+            )
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())

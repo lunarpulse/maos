@@ -22,31 +22,34 @@ use maos_control::Assertion;
 
 /// `origin` of a task handed over the operator door (23-5 adds its own origin).
 pub const ORIGIN_DOOR: &str = "door";
-/// `actor` of a door task until 24-1 replaces it with the operator principal.
-pub const ACTOR_DIRECTOR: &str = "director";
+/// `actor` a task row reads back with when it was accepted before operator attribution
+/// existed (Story 24.1): unattributed, never an invented identity. A task accepted now carries
+/// its authenticated principal's tagged key.
+pub const ACTOR_LEGACY: &str = "legacy-unattributed";
 /// `origin` of a task an authenticated A2A peer submitted (Story 23-5, D-23-5-05 A).
 pub const ORIGIN_A2A: &str = "a2a";
 /// The intent a peer task is consented under, and its frame's intent lineage (D-23-5-11 A).
 pub const INTENT_A2A_SEND: &str = "a2a-task:send";
 
-/// Who submits a task: the operator's door, or an authenticated peer (by operator name).
+/// Who submits a task: the operator's door (by the authenticated principal's tagged key), or an
+/// authenticated peer (by operator name).
 #[derive(Clone, Copy)]
 enum Submitter<'a> {
-    Door,
+    Door(&'a str),
     Peer(&'a str),
 }
 
 impl<'a> Submitter<'a> {
     fn origin(self) -> &'static str {
         match self {
-            Self::Door => ORIGIN_DOOR,
+            Self::Door(_) => ORIGIN_DOOR,
             Self::Peer(_) => ORIGIN_A2A,
         }
     }
 
     fn actor(self) -> &'a str {
         match self {
-            Self::Door => ACTOR_DIRECTOR,
+            Self::Door(actor) => actor,
             Self::Peer(peer) => peer,
         }
     }
@@ -283,21 +286,61 @@ pub trait TaskHost: Send + Sync {
     fn halt_since(&self, spirit_id: &str, since_ns: u64) -> Option<TaskHalt>;
     /// The task an earlier boot accepted under this idempotency key hash.
     fn find_key(&self, key_hash: &str) -> Option<String>;
+    /// What the audit trail holds under this idempotency key hash: the task, the operation that
+    /// accepted it and whether that operation's completion receipt is durable. `Ok(None)` is
+    /// reserved for a SUCCESSFUL read that found nothing; a read that failed is `Err`, never
+    /// "not found" (a first request would otherwise enqueue a second task). The default knows
+    /// only [`Self::find_key`] (a legacy row: no operation id, receipt present).
+    fn find_key_receipt(&self, key_hash: &str) -> Result<Option<KeyReceipt>, String> {
+        Ok(self.find_key(key_hash).map(|task_id| KeyReceipt {
+            task_id,
+            operation_id: None,
+            receipt_complete: true,
+        }))
+    }
+    /// Journal the idempotency-key row of an accepted door task: the key hash, the task and the
+    /// operation that accepted it. Written with the accept row and before the task can be
+    /// delivered, so a restart (or an ask whose completion receipt failed) still finds the
+    /// task under its key. The default journals nothing.
+    fn write_key(
+        &self,
+        key_hash: &str,
+        task_id: &str,
+        spirit_id: &str,
+        operation_id: &str,
+    ) -> Result<(), String> {
+        let _ = (key_hash, task_id, spirit_id, operation_id);
+        Ok(())
+    }
     /// A finished (or interrupted) task rebuilt from the audit trail.
     fn read_back(&self, task_id: &str) -> Option<TaskRecord>;
 }
 
-/// The door-side idempotency key: `operator.ask.replay:<sha256(spirit, key)>`. The door writes
-/// it as the completion row's correlation (as the forget replay does).
-pub fn ask_replay_key(spirit_id: &str, key: &str) -> String {
+/// The door-side idempotency key: `operator.ask.replay:<sha256(actor, spirit, key)>`. The
+/// actor's tagged key is part of the hash, so another operator presenting the same key never
+/// meets this actor's task or receipt. The door writes it as the completion row's correlation
+/// (as the forget replay does).
+pub fn ask_replay_key(actor_key: &str, spirit_id: &str, key: &str) -> String {
     use sha2::{Digest as _, Sha256};
     let mut hash = Sha256::new();
-    hash.update(b"maos.operator.ask.v1");
-    hash.update((spirit_id.len() as u64).to_le_bytes());
-    hash.update(spirit_id.as_bytes());
-    hash.update((key.len() as u64).to_le_bytes());
-    hash.update(key.as_bytes());
+    hash.update(b"maos.operator.ask.v2");
+    for part in [actor_key, spirit_id, key] {
+        hash.update((part.len() as u64).to_le_bytes());
+        hash.update(part.as_bytes());
+    }
     format!("operator.ask.replay:{:x}", hash.finalize())
+}
+
+/// What an earlier accept left under an idempotency key (the durable authority of a replay).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyReceipt {
+    pub task_id: String,
+    /// The operation that accepted the task; `None` for a row written before operations were
+    /// recorded with the key.
+    pub operation_id: Option<String>,
+    /// Whether that operation's completion receipt is durable. `false` is an ask the daemon
+    /// accepted whose receipt was never written: accepted-with-missing-receipt, never a success.
+    pub receipt_complete: bool,
 }
 
 /// A task handed to the queue.
@@ -307,6 +350,8 @@ pub struct Accepted {
     /// The key matched an earlier task: nothing was enqueued.
     pub replayed: bool,
     pub state: TaskState,
+    /// On a replay, the earlier accept's operation id and receipt status.
+    pub earlier: Option<KeyReceipt>,
 }
 
 /// Why `accept` refused. None of these minted a task id.
@@ -323,6 +368,22 @@ pub enum AcceptError {
     /// A carried assertion failed verification (or this Host has nothing to verify it with);
     /// nothing was queued. Carries nothing.
     AssertionInvalid,
+    /// An earlier ask under this key is still journaling its accept (bounded wait elapsed);
+    /// nothing was queued. Retry.
+    KeyPending,
+    /// The audit trail could not be read, so whether this key was accepted before is unknown;
+    /// nothing was queued.
+    KeyUnreadable,
+}
+
+/// Why [`DirectedTasks::replay_of`] has no answer yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReplayError {
+    /// The first ask under the key is still journaling its accept: it may yet succeed or roll
+    /// back, so nothing is replayed.
+    Pending,
+    /// The audit trail could not be read: the key's state is unknown.
+    Unreadable,
 }
 
 struct Live {
@@ -555,12 +616,89 @@ impl DirectedTasks {
     /// the async workers.
     pub fn accept(
         &self,
+        actor: &maos_domain::ports::OperatorPrincipal,
         spirit_id: &str,
         text: &str,
         key: Option<&str>,
         assertion: Option<&Assertion>,
     ) -> Result<Accepted, AcceptError> {
-        self.accept_as(Submitter::Door, spirit_id, text, key, assertion)
+        let actor_key = actor.key();
+        self.accept_as(
+            Submitter::Door(&actor_key),
+            spirit_id,
+            text,
+            key,
+            assertion,
+            None,
+        )
+    }
+
+    /// [`Self::accept`] for a command the operator door admitted: the accept journals the key
+    /// row `(key hash, task, operation_id)` before the task can be delivered, so an ask whose
+    /// completion receipt later fails (or whose daemon restarts) is found under its key with the
+    /// operation that accepted it.
+    pub fn accept_admitted(
+        &self,
+        actor: &maos_domain::ports::OperatorPrincipal,
+        spirit_id: &str,
+        text: &str,
+        key: Option<&str>,
+        assertion: Option<&Assertion>,
+        operation_id: &str,
+    ) -> Result<Accepted, AcceptError> {
+        let actor_key = actor.key();
+        self.accept_as(
+            Submitter::Door(&actor_key),
+            spirit_id,
+            text,
+            key,
+            assertion,
+            Some(operation_id),
+        )
+    }
+
+    /// The earlier accept of `(actor, spirit, key)`, if any: the audit trail is the authority,
+    /// the live registry answers only for a task accepted (journaled) but not yet found there.
+    /// A task whose accept is still being journaled is [`ReplayError::Pending`], never a replay:
+    /// its write may yet fail and roll the task back. An unreadable trail is
+    /// [`ReplayError::Unreadable`]; `Ok(None)` only follows a successful read. Read-only.
+    pub fn replay_of(
+        &self,
+        actor: &maos_domain::ports::OperatorPrincipal,
+        spirit_id: &str,
+        key: &str,
+    ) -> Result<Option<(KeyReceipt, TaskState)>, ReplayError> {
+        let hash = ask_replay_key(&actor.key(), spirit_id, key);
+        let live = {
+            let inner = self.lock();
+            inner.keys.get(&hash).and_then(|id| {
+                inner
+                    .tasks
+                    .get(id)
+                    .map(|live| (id.clone(), live.record.state, live.accepted))
+            })
+        };
+        if live.as_ref().is_some_and(|(_, _, accepted)| !accepted) {
+            return Err(ReplayError::Pending);
+        }
+        let journaled = self
+            .host
+            .find_key_receipt(&hash)
+            .map_err(|_| ReplayError::Unreadable)?;
+        let Some(receipt) = journaled.or_else(|| {
+            live.as_ref().map(|(task_id, _, _)| KeyReceipt {
+                task_id: task_id.clone(),
+                operation_id: None,
+                receipt_complete: true,
+            })
+        }) else {
+            return Ok(None);
+        };
+        let state = live
+            .map(|(_, state, _)| state)
+            .or_else(|| self.host.read_back(&receipt.task_id).map(|r| r.state))
+            .unwrap_or(TaskState::Interrupted);
+        Ok(Some((receipt, state)))
     }
 
     /// Story 23-5 — accept one task for an authenticated A2A peer. The task carries origin
@@ -577,7 +715,14 @@ impl DirectedTasks {
         text: &str,
         message_key: Option<&str>,
     ) -> Result<Accepted, AcceptError> {
-        self.accept_as(Submitter::Peer(peer), spirit_id, text, message_key, None)
+        self.accept_as(
+            Submitter::Peer(peer),
+            spirit_id,
+            text,
+            message_key,
+            None,
+            None,
+        )
     }
 
     fn accept_as(
@@ -587,6 +732,7 @@ impl DirectedTasks {
         text: &str,
         key: Option<&str>,
         assertion: Option<&Assertion>,
+        operation_id: Option<&str>,
     ) -> Result<Accepted, AcceptError> {
         if let Some(assertion) = assertion {
             let check = self
@@ -599,31 +745,42 @@ impl DirectedTasks {
             }
         }
         let key_hash = key.map(|key| match who {
-            Submitter::Door => ask_replay_key(spirit_id, key),
+            Submitter::Door(actor) => ask_replay_key(actor, spirit_id, key),
             Submitter::Peer(peer) => peer_message_key(peer, spirit_id, key),
         });
         // An earlier boot's task under this key: the audit trail, then the live registry. A
         // peer's `messageId` is deduplicated in memory only (D-23-5-18 A): no journal key row.
-        let journaled = key_hash
+        // An unreadable trail is unknown state: refuse, never treat it as a first request.
+        let journaled = match key_hash
             .as_deref()
-            .filter(|_| matches!(who, Submitter::Door))
-            .and_then(|hash| self.host.find_key(hash));
+            .filter(|_| matches!(who, Submitter::Door(_)))
+        {
+            Some(hash) => self
+                .host
+                .find_key_receipt(hash)
+                .map_err(|_| AcceptError::KeyUnreadable)?,
+            None => None,
+        };
         let (task_id, record) = {
             let mut inner = self.lock();
             if let Some(hash) = &key_hash {
                 let deadline = std::time::Instant::now() + self.key_wait();
-                while matches!(who, Submitter::Peer(_))
-                    && inner
-                        .keys
-                        .get(hash)
-                        .and_then(|id| inner.tasks.get(id))
-                        .is_some_and(|live| !live.accepted)
+                // A first ask still journaling its accept is neither a replay nor a fresh key:
+                // wait (bounded) for it to land or roll back.
+                while inner
+                    .keys
+                    .get(hash)
+                    .and_then(|id| inner.tasks.get(id))
+                    .is_some_and(|live| !live.accepted)
                 {
                     let now = std::time::Instant::now();
                     if now >= deadline {
-                        return Err(AcceptError::QueueFull {
-                            scope: "a2a_message_key",
-                            limit: 1,
+                        return Err(match who {
+                            Submitter::Peer(_) => AcceptError::QueueFull {
+                                scope: "a2a_message_key",
+                                limit: 1,
+                            },
+                            Submitter::Door(_) => AcceptError::KeyPending,
                         });
                     }
                     inner = self
@@ -632,17 +789,30 @@ impl DirectedTasks {
                         .unwrap_or_else(|error| error.into_inner())
                         .0;
                 }
-                let known = inner.keys.get(hash).cloned().or(journaled.clone());
+                let known = inner
+                    .keys
+                    .get(hash)
+                    .cloned()
+                    .or(journaled.as_ref().map(|receipt| receipt.task_id.clone()));
                 if let Some(task_id) = known {
                     let state = inner.tasks.get(&task_id).map(|live| live.record.state);
                     drop(inner);
                     let state = state
                         .or_else(|| self.host.read_back(&task_id).map(|r| r.state))
                         .unwrap_or(TaskState::Interrupted);
+                    let earlier = match journaled.filter(|receipt| receipt.task_id == task_id) {
+                        Some(receipt) => Some(receipt),
+                        None if matches!(who, Submitter::Door(_)) => self
+                            .host
+                            .find_key_receipt(hash)
+                            .map_err(|_| AcceptError::KeyUnreadable)?,
+                        None => None,
+                    };
                     return Ok(Accepted {
                         task_id,
                         replayed: true,
                         state,
+                        earlier,
                     });
                 }
             }
@@ -654,7 +824,7 @@ impl DirectedTasks {
             // Story 23-5 (D-23-5-22 A): the `a2a` origin's own occupancy, so an admitted peer
             // can never fill the room the operator's door needs. Queued and running count.
             let a2a_active = match who {
-                Submitter::Door => (0, 0, 0),
+                Submitter::Door(_) => (0, 0, 0),
                 Submitter::Peer(peer) => inner
                     .tasks
                     .values()
@@ -753,6 +923,16 @@ impl DirectedTasks {
             drop(rollback);
             return Err(AcceptError::Log(error));
         }
+        // The key row follows the accept row and precedes delivery: a task nobody can find under
+        // its key is never queued.
+        if let (Some(hash), Some(operation_id), Submitter::Door(_)) =
+            (key_hash.as_deref(), operation_id, who)
+        {
+            if let Err(error) = self.host.write_key(hash, &task_id, spirit_id, operation_id) {
+                drop(rollback);
+                return Err(AcceptError::Log(error));
+            }
+        }
         rollback.armed = false;
         drop(rollback);
         let mut inner = self.lock();
@@ -769,6 +949,7 @@ impl DirectedTasks {
             task_id,
             replayed: false,
             state: TaskState::Queued,
+            earlier: None,
         })
     }
 
@@ -1166,7 +1347,17 @@ impl TaskLog {
         &self,
         filter: maos_kernel_core::iac::transparency_log::FrameFilter,
     ) -> Vec<maos_kernel_core::iac::transparency_log::TransparencyLogEntry> {
-        self.log.query_frames(filter).unwrap_or_default()
+        self.try_rows(filter).unwrap_or_default()
+    }
+
+    /// [`Self::rows`] that keeps a failed read distinct from an empty result.
+    fn try_rows(
+        &self,
+        filter: maos_kernel_core::iac::transparency_log::FrameFilter,
+    ) -> Result<Vec<maos_kernel_core::iac::transparency_log::TransparencyLogEntry>, String> {
+        self.log
+            .query_frames(filter)
+            .map_err(|error| error.to_string())
     }
 
     /// The reply row of `task_id`: its journaled answer and the row's timestamp.
@@ -1235,6 +1426,81 @@ impl TaskLog {
         receipt["task_id"].as_str().map(str::to_owned)
     }
 
+    /// The key row of an accepted door task, correlated by the key hash: `task.key.<op>:accepted`
+    /// carrying the task and the operation (not an `operator.*` row: a command still owns
+    /// exactly one `operator.<verb>.<op>` completion row). The completion row of the same operation
+    /// (`operator.ask.<op>:completed`) is what makes the receipt durable.
+    pub fn write_key(
+        &self,
+        key_hash: &str,
+        task_id: &str,
+        spirit_id: &str,
+        operation_id: &str,
+        pid: u32,
+    ) -> Result<(), String> {
+        // The Transparency Log's row writer panics rather than returning on a write failure (I2);
+        // the accept's rollback guard undoes the provisional task when that unwinds.
+        let _witness = self.log.insert_frame_event_with_correlation(
+            maos_kernel_core::iac::transparency_log::FrameKind::TelemetryEvent,
+            pid,
+            None,
+            key_hash,
+            &format!("task.key.{operation_id}:accepted"),
+            serde_json::json!({
+                "operation_id": operation_id,
+                "task_id": task_id,
+                "spirit_id": spirit_id,
+            })
+            .to_string()
+            .as_bytes(),
+            maos_domain::invariants::i3::FrameOrigin::Kernel,
+        );
+        Ok(())
+    }
+
+    /// The earliest door row under `key_hash` ([`ask_replay_key`]) names the task and, when it
+    /// has one, the accepting operation; the receipt is complete when that operation's
+    /// `:completed` row exists (a row from before the key row existed is itself the completion).
+    pub fn find_key_receipt(&self, key_hash: &str) -> Result<Option<KeyReceipt>, String> {
+        use maos_kernel_core::iac::transparency_log::{FrameFilter, FrameKind};
+        let rows: Vec<_> = self
+            .try_rows(FrameFilter {
+                correlation_id: Some(key_hash.to_owned()),
+                kind: Some(FrameKind::TelemetryEvent),
+                order_by_insertion: true,
+                ..Default::default()
+            })?
+            .into_iter()
+            .filter(|row| {
+                row.origin == maos_domain::invariants::i3::FrameOrigin::Kernel
+                    && (row.intent.starts_with("operator.ask.")
+                        || row.intent.starts_with("task.key."))
+            })
+            .collect();
+        let Some(first) = rows.first() else {
+            return Ok(None);
+        };
+        let body: serde_json::Value = serde_json::from_slice(&first.payload_redacted)
+            .map_err(|_| "unparseable key row".to_owned())?;
+        let task_id = body["task_id"]
+            .as_str()
+            .ok_or_else(|| "key row names no task".to_owned())?
+            .to_owned();
+        let operation_id = body["operation_id"].as_str().map(str::to_owned);
+        let receipt_complete = match &operation_id {
+            Some(operation) => {
+                let completed = format!("operator.ask.{operation}:completed");
+                rows.iter().any(|row| row.intent == completed)
+            }
+            None => true,
+        };
+        Ok(Some(KeyReceipt {
+            task_id,
+            operation_id,
+            receipt_complete,
+        }))
+    }
+
     /// A task rebuilt from its rows: the terminal row, else the reply row, else the kernel's
     /// orphan row, else `interrupted` (accepted, never finished, never re-run).
     pub fn read_back(&self, task_id: &str) -> Option<TaskRecord> {
@@ -1257,7 +1523,7 @@ impl TaskLog {
                 .to_owned(),
             actor: accepted["actor"]
                 .as_str()
-                .unwrap_or(ACTOR_DIRECTOR)
+                .unwrap_or(ACTOR_LEGACY)
                 .to_owned(),
             state: TaskState::Interrupted,
             result: None,
@@ -1376,6 +1642,26 @@ impl TaskHost for KernelTaskHost {
 
     fn find_key(&self, key_hash: &str) -> Option<String> {
         self.log.find_key(key_hash)
+    }
+
+    fn find_key_receipt(&self, key_hash: &str) -> Result<Option<KeyReceipt>, String> {
+        self.log.find_key_receipt(key_hash)
+    }
+
+    fn write_key(
+        &self,
+        key_hash: &str,
+        task_id: &str,
+        spirit_id: &str,
+        operation_id: &str,
+    ) -> Result<(), String> {
+        self.log.write_key(
+            key_hash,
+            task_id,
+            spirit_id,
+            operation_id,
+            self.pid(spirit_id),
+        )
     }
 
     fn read_back(&self, task_id: &str) -> Option<TaskRecord> {

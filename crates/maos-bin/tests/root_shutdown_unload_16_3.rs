@@ -875,6 +875,13 @@ impl RunRoot {
             .env("MAOS_HOME", &home)
             .env("XDG_DATA_HOME", scratch.join("xdg"))
             .env("MAOS_NOTIFY_DISABLE", "1")
+            .env(
+                "MAOS_OPERATOR_POLICY_FILE",
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/operator-permit-all.cedar"
+                ),
+            )
             .env("PATH", child_process_path())
             .current_dir(workspace_root())
             .stdout(Stdio::piped())

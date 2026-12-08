@@ -924,10 +924,39 @@ mod races {
             self.approve(receipt, &Resolution::provided_context(text).unwrap());
         }
 
+        /// The door's two rows for one authenticated resolution: the admission decision, then
+        /// the resolution row naming the same actor and operation id.
         fn approve(&self, receipt: &HaltReceipt, resolution: &Resolution) {
             use maos_domain::halt::HaltJournal;
+            use maos_domain::ports::{
+                BearerAdmission, DecisionStage, OperatorDecisionRecord, OperatorPrincipal,
+            };
+            let principal =
+                OperatorPrincipal::single_bearer(BearerAdmission::after_constant_time_match());
+            let operation = format!("op-test-{}", receipt.halt_id.as_str());
             self.tl
-                .journal_halt_resolution("director", "orchestrator", &receipt.halt_id, resolution)
+                .insert_approval_decision(
+                    OperatorDecisionRecord::new(
+                        &principal,
+                        "halt.resolve",
+                        "halt:orchestrator",
+                        "operator.halt.resolve",
+                        DecisionStage::PolicyAdmission,
+                        true,
+                        &operation,
+                    )
+                    .unwrap()
+                    .to_approval_decision(),
+                )
+                .unwrap();
+            self.tl
+                .journal_halt_resolution_attributed(
+                    &principal.key(),
+                    &operation,
+                    "orchestrator",
+                    &receipt.halt_id,
+                    resolution,
+                )
                 .unwrap();
         }
 
@@ -1301,6 +1330,89 @@ mod races {
                 .is_none(),
             "missing approval reaches deadline"
         );
+    }
+
+    /// Story 24.1 review R1 — resume evidence is the AUTHENTICATED resolution: the door's
+    /// resolution row naming a tagged actor and an operation id, joined to that operation's
+    /// permitted admission row. A resolver publication followed by a row the old way (the
+    /// literal `director`), by a row with no operation, or by an attributed row no admission
+    /// permitted, reaches the bound and never resumes.
+    #[tokio::test(start_paused = true)]
+    async fn only_an_authenticated_attributed_resolution_is_resume_evidence() {
+        use maos_domain::halt::HaltJournal;
+        use maos_domain::ports::{BearerAdmission, OperatorPrincipal};
+        let f = Fixture::new();
+        let shutdown = CancellationToken::new();
+        let answer = Resolution::provided_context("committed answer").unwrap();
+        let principal =
+            OperatorPrincipal::single_bearer(BearerAdmission::after_constant_time_match());
+
+        // Literal `director`, no operation id.
+        let legacy = f.halt(19, "legacy-director-row");
+        f.resolver.resolve(&legacy.halt_id, answer.clone()).unwrap();
+        f.tl.journal_halt_resolution("director", "orchestrator", &legacy.halt_id, &answer)
+            .unwrap();
+        assert!(f.hold(19, &f.stop(19, &legacy), &shutdown).await.is_none());
+
+        // A tagged actor and an operation id, but no admission row ever permitted it.
+        let unadmitted = f.halt(19, "attributed-without-admission");
+        f.resolver
+            .resolve(&unadmitted.halt_id, answer.clone())
+            .unwrap();
+        f.tl.journal_halt_resolution_attributed(
+            &principal.key(),
+            "op-never-admitted",
+            "orchestrator",
+            &unadmitted.halt_id,
+            &answer,
+        )
+        .unwrap();
+        assert!(f
+            .hold(19, &f.stop(19, &unadmitted), &shutdown)
+            .await
+            .is_none());
+
+        // Same actor and action, but the admission row is for a DIFFERENT operation than the
+        // resolution row names: the join fails and nothing resumes.
+        {
+            use maos_domain::ports::{DecisionStage, OperatorDecisionRecord};
+            let crossed = f.halt(19, "attributed-operation-mismatch");
+            f.resolver
+                .resolve(&crossed.halt_id, answer.clone())
+                .unwrap();
+            f.tl.insert_approval_decision(
+                OperatorDecisionRecord::new(
+                    &principal,
+                    "halt.resolve",
+                    "halt:orchestrator",
+                    "operator.halt.resolve",
+                    DecisionStage::PolicyAdmission,
+                    true,
+                    "op-admitted-y",
+                )
+                .unwrap()
+                .to_approval_decision(),
+            )
+            .unwrap();
+            f.tl.journal_halt_resolution_attributed(
+                &principal.key(),
+                "op-resolved-x",
+                "orchestrator",
+                &crossed.halt_id,
+                &answer,
+            )
+            .unwrap();
+            assert!(f.hold(19, &f.stop(19, &crossed), &shutdown).await.is_none());
+        }
+
+        // Both rows, one operation: resumes.
+        let admitted = f.halt(19, "attributed-and-admitted");
+        f.resolver
+            .resolve(&admitted.halt_id, answer.clone())
+            .unwrap();
+        f.approve(&admitted, &answer);
+        let goal = f.hold(19, &f.stop(19, &admitted), &shutdown).await;
+        assert!(goal.is_some_and(|goal| goal.contains("committed answer")));
     }
 
     #[tokio::test(start_paused = true)]

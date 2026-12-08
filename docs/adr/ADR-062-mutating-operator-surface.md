@@ -314,3 +314,82 @@ The door verbs need only `[[host.a2a.outbound]]` entries: an outbound-only `[hos
 runs them with no listener (ADR-071). A `bearer_file` for an outbound peer is a regular file, not
 a symlink, without group or other mode bits, at most 4,096 bytes. A configured listener
 `audience` must differ from the door's SSO audience.
+
+## Amendment — Story 24.1
+
+Status: **proposed with the 24.1 implementation**. Decisions D-24-1-01 through
+D-24-1-07 were ruled A on 2026-12-07; this amendment records their intended
+effect, not a claim that the implementation has landed. The certificate-identity
+exclusion above remains unchanged.
+
+- **Credentials (D-24-1-01 A).** Keep the loopback door and its constant-time
+  bearer check. With SSO enabled, every verb and GET also carries one bounded
+  assertion header, populated from a protected CLI assertion file and verified
+  at admission; retain the existing per-mint rechecks. Refuse duplicate or
+  conflicting credential headers, malformed assertions and body/header
+  substitution; bound header and file sizes and reject CR/LF. A request body
+  cannot supply its actor. For ask, derive the carried assertion from the same
+  input and refuse ambiguity. Explicitly disabled SSO permits a valid bearer
+  without an assertion; reject an unexpected assertion. Configured but
+  unavailable SSO never falls back to bearer-only mode.
+- **Actor and human decisions (D-24-1-02 A).** The immutable request actor is
+  tagged: verified SSO issuer and subject, the shared local identity
+  `single-bearer`, or an internal `policy:<rule>` actor constructed by the
+  trusted rule loader, never by a request. Tags prevent a subject from
+  impersonating a policy actor. SSO validity comes from verified claims, with
+  the matched audience and checked time bounds, not body claims or policy
+  attributes. Carry actor, action, target, intent and correlation through
+  admission and completion; audit projections exclude credentials and full
+  claim bags, and historical rows remain unattributed rather than acquiring
+  invented identities. `single-bearer` identifies one shared credential, not
+  a person. Even an explicit Cedar permit cannot authorize `SingleBearer` for
+  Story 24.3 approve or Story 24.6 budget raise/override: journal the typed
+  denial and make no approval grant or budget change. Other local verbs remain
+  eligible under their own policies.
+- **Provisioning (D-24-1-03 A).** Cedar uses a separate, explicitly provisioned
+  operator action/resource namespace; do not broaden the Spirit policy or
+  bypass the operator check. No matching permit means deny; missing or invalid
+  policy configuration means unavailable. An unprovisioned installation cannot
+  mutate until configured.
+- **Target and precedence (D-24-1-04 and D-24-1-07 A).** Map every command
+  exhaustively to its canonical action and typed resource, with normalized,
+  delimiter-safe component encoding; never authorize a raw route prefix or a
+  generic Spirit key in place of the actual target. Distinguish, for example,
+  `halt:(spirit,id)`, `hold:principal`, `collective:(tenant,pid,namespace,key)`,
+  host audit and peer re-pin. Derive the target without a state-bearing lookup,
+  authorize it, then submit; an unauthorized pick must not reveal Butler or
+  lane state. Direct shell submission uses the same admission boundary as the
+  door. Actor-scoped task idempotency re-authorizes retries: a same-actor
+  replay refers to the original result, without cross-actor receipts or a
+  second effect. Operator allow is necessary but not sufficient: existing
+  placement and team guards still apply, as does the Butler's separate
+  boot-bound authority.
+- **Audit and responses (D-24-1-05 A).** Make the admission decision durable
+  before submission or effect, including a denial before returning 403
+  `operator_forbidden`. A required audit write failure is a typed 500, not a
+  success or a supposedly journaled denial. If a required completion receipt
+  fails after an effect, report incomplete evidence/outcome with correlation;
+  do not claim rollback or automatically retry. Unauthenticated requests
+  return 401; an unavailable verifier or policy returns 503. Once authorized,
+  preserve existing 404 `butler_not_found`, 409 `principal_unbound` and the
+  existing `pick_*` codes and their pre- versus post-consumption meanings.
+- **Offline one-shots (D-24-1-06 A).** `legal-hold-release` and
+  `collective-erase` enforce the same operator admission and downstream guards
+  before effects, including when launched directly. Resolve the actual opened
+  store against a protected installer-owned registry and bind it to an
+  installer-provisioned trust record: expected bearer verifier, SSO mode,
+  issuer/audience, keys or discovery, algorithm policy and Cedar policy.
+  Registry, policy and key sources must not be writable or replaceable by the
+  bearer holder. Reject missing, mismatched or caller-overridden trust before
+  effects; credentials come from the caller, but expected trust never falls
+  back to environment or CLI settings. If this separation cannot be
+  established, refuse offline operation.
+- **Provisioning and upgrade runbook.** How to provision `MAOS_OPERATOR_POLICY_FILE` (a
+  least-privilege Cedar example over `Operator::Actor`, `Operator::Action` and
+  `Operator::Resource`), what an unprovisioned daemon does (every command is 503
+  `operator_unavailable`), the single-issuer restriction for a static JWKS, the offline trust
+  registry (`/etc/maos/trust/registry.json`: root ownership, modes, device and inode pins, bearer
+  hash, policy and key files, and the backend identity pin for erase), the client assertion
+  header and `MAOS_OPERATOR_ASSERTION_FILE`, and the ordered upgrade from an installed 23.x are in
+  [ENT-2](../runbooks/ent-2-operator-authorization-provisioning.md). The debug-only trust-directory
+  seam is a test device, not an operator feature, and the runbook says so.

@@ -29,6 +29,13 @@ fn recording_provider_observes_worker_t3_lock() {
             .env("XDG_DATA_HOME", home.join("data"))
             .env("MAOS_MEMORY_ROOT", home.join("memory"))
             .env("MAOS_NOTIFY_DISABLE", "1")
+            .env(
+                "MAOS_OPERATOR_POLICY_FILE",
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/operator-permit-all.cedar"
+                ),
+            )
             .envs(std::env::vars().filter(|(key, _)| {
                 key.starts_with("MAOS_T3_")
                     || matches!(key.as_str(), "XDG_RUNTIME_DIR" | "DBUS_SESSION_BUS_ADDRESS")

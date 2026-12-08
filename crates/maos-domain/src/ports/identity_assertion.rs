@@ -7,6 +7,8 @@
 
 use std::collections::HashMap;
 
+use super::operator_principal::VerifiedOperatorValidity;
+
 /// Principal produced only after an identity assertion has been cryptographically
 /// verified and its issuer/audience/time claims have passed fail-closed checks.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -15,6 +17,11 @@ pub struct AuthenticatedPrincipal {
     pub issuer: String,
     pub audience: String,
     pub attributes: HashMap<String, String>,
+    /// Verifier-owned typed validity (Story 24.1): `Some` only when the verifier projected
+    /// `iss`/matched audience/`sub`/`iat`/`nbf`/`exp` from claims it verified. Never derived from
+    /// `attributes`; a port that cannot prove it (a fake, a legacy adapter) leaves `None`, and
+    /// operator admission refuses such a principal.
+    pub validity: Option<VerifiedOperatorValidity>,
 }
 
 /// Story 23-2 (round 5) — what a verification relied on, so the issuance point can ask whether
@@ -183,6 +190,7 @@ mod tests {
             issuer: "https://idp.maos.example".to_string(),
             audience: "maos-deploy-alpha".to_string(),
             attributes,
+            validity: None,
         };
         assert_eq!(
             principal.attributes.get("email").map(String::as_str),

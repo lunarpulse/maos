@@ -207,6 +207,13 @@ impl WorkerRoot {
             .arg(&manifest)
             .arg("--once")
             .env("MAOS_NOTIFY_DISABLE", "1")
+            .env(
+                "MAOS_OPERATOR_POLICY_FILE",
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/operator-permit-all.cedar"
+                ),
+            )
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
