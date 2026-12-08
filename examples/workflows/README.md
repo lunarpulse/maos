@@ -279,6 +279,10 @@ against the manifest, and re-derives the extractor fields from the receipt
 digests. The run owner, not this offline scorer, binds the prompt digest to
 the catalog and plan that produced the report.
 
+The scorer accepts only the fixed `invoice-finding@1` output-schema failure
+strings (reported as `invalid evidence artifact`), never free text or an
+input-schema failure. Counters must be JSON integers; rates stay numeric.
+
 The scorer emits separate counts for decision, exact match, sufficient
 evidence, and correct decisions with sufficient evidence. Divide those
 counts and abstentions by `scheduled`, false-ready by `hold_cases`, and

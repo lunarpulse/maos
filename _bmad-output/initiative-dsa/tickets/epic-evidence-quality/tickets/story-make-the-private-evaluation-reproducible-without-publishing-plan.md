@@ -74,6 +74,10 @@ Command: `python3 examples/workflows/score_invoice_evidence.py --cases CASES --r
 - Acceptance lens: the rebound-rubric and mismatch rejections now actually exercise their named cases; impossible calls are negative fixtures; a valid second alternative is scored; assertions cover stratum totals; documentation names public strata, rate denominators, and latency units.
 - Epic verification lens: fixed reused or noncanonical run IDs and reports that omit a required counted inference attempt. Tests now isolate ID/group collisions, assert each case's completed/abstained flags, require fixed refusal text, and include a settled call beyond the deadline.
 
+### 2026-12-08 — Scorer review
+
+- Exact pinned artifact errors are normalized; fractional counters are refused. All 29 focused tests passed, and offline reproof reproduced all four saved scores byte for byte and matched all eight canonical plan revisions.
+
 ## Verification
 
 - `python3 -m unittest discover -s scripts/tests -p test_score_invoice_evidence.py` from the epic worktree.

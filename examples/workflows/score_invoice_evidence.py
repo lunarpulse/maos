@@ -36,8 +36,10 @@ Input validation. The whole bundle is checked before anything is printed:
     digest, and its route (`documented` <=> boolean true <=> the ready outcome)
     must agree with the observed outcome. A missing-order run must finish
     `request_order` (baseline) or `hold_for_procurement` (candidate).
-  * An abstained run must carry a fixed report error label (or the raw citation
-    error, reported as `invalid citation`). It stays in every denominator, earns
+  * An abstained run must carry a fixed report error label, a fixed
+    `invoice-finding@1` output-schema error (reported as `invalid evidence
+    artifact`), or the raw citation error (reported as `invalid citation`). It
+    stays in every denominator, earns
     no credit and is counted by reason. Counters must satisfy 2*N <= the report
     cap, completed <= calls <= N per plan, zero calls imply zero tokens/latency,
     and max <= total <= max*calls otherwise.
@@ -70,6 +72,12 @@ IDENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,95}")
 GROUPS = ("scope", "status", "time", "distractor")
 TERMINAL = {"baseline": "request_order", "candidate": "hold_for_procurement"}
 CITATION = "citation must be a nonblank substring of the input source"
+ARTIFACT = "invalid evidence artifact"
+ARTIFACT_ERRORS = {FINDING + ": expected an object", FINDING + ": field set mismatch",
+                   FINDING + ": missing purchase_order_present", FINDING + ": missing quote",
+                   FINDING + ".purchase_order_present: expected bounded Bool",
+                   FINDING + ".quote: expected bounded String",
+                   FINDING + ": artifact exceeds size limit"}
 WS = frozenset("\t\n\v\f\r \x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007"
                "\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000")
 KEYS = ("scheduled", "completed", "decision", "exact", "sufficient", "joint",
@@ -214,8 +222,10 @@ def parse_detail(case, plan, detail):
         keys(detail, "passed error")
         need(detail["passed"] is False and isinstance(detail["error"], str)
              and (detail["error"] in ERRORS or detail["error"] == CITATION
-                  or STATUS.fullmatch(detail["error"])))
-        return ("invalid citation" if detail["error"] == CITATION else detail["error"]), None
+                  or detail["error"] in ARTIFACT_ERRORS or STATUS.fullmatch(detail["error"])))
+        error = detail["error"]
+        return ("invalid citation" if error == CITATION
+                else ARTIFACT if error in ARTIFACT_ERRORS else error), None
     keys(detail, "passed decision observed_outcome path run_id evidence artifact_checks")
     need(isinstance(detail["run_id"], str) and ULID.fullmatch(detail["run_id"]))
     path = detail["path"]
@@ -276,8 +286,8 @@ def metrics(rows):
     return out
 
 
-def same(actual, expected):
-    need(type(actual) is not bool and actual == expected)
+def same(actual, expected, count=False):
+    need(type(actual) is not bool and actual == expected and (not count or type(actual) is int))
 
 
 def score(cases, rubric, report, files):
@@ -322,7 +332,7 @@ def score(cases, rubric, report, files):
             for key, value in (("runs", 1), ("ran", row["completed"]), ("passed", passed),
                                ("decision_passed", row["decision"]),
                                ("evidence_passed", row["exact"])):
-                same(side[key], int(value))
+                same(side[key], int(value), True)
             rows[plan].append(row)
     plans = keys(report["plans"], "baseline candidate")
     result = {}
@@ -341,7 +351,7 @@ def score(cases, rubric, report, files):
                 ("evidence_runs", n), ("evidence_passed", exact), ("evidence_rate", exact / n),
                 ("decision_without_evidence",
                  sum(r["decision"] and not r["exact"] for r in plan_rows))):
-            same(summary[key], value)
+            same(summary[key], value, not key.endswith("_rate"))
         for key in STATS:
             integer(summary[key])
         calls, total_ms, max_ms = (summary[k] for k in ("calls", "latency_ms_total", "latency_ms_max"))

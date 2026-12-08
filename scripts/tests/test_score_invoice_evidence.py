@@ -418,6 +418,30 @@ class ScoreVectorTests(ScorerTestCase):
         for flag in FLAGS:
             self.assertIs(entry[flag], False)
 
+    def test_pinned_finding_schema_topology_errors_are_invalid_evidence_artifact_abstentions(self):
+        for error in (
+            "invoice-finding@1: field set mismatch",
+            "invoice-finding@1.quote: expected bounded String",
+        ):
+            with self.subTest(error):
+                self.setUp()
+                report = copy.deepcopy(self.report)
+                report["cases"][4]["candidate"]["details"][0]["error"] = error
+                self.publish(report_obj=report)
+                result = self.run_cli("--case-scores")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn(error, result.stdout + result.stderr)
+                out = json.loads(result.stdout)
+                self.assertEqual(
+                    out["plans"]["candidate"]["abstention_reasons"],
+                    {"invalid evidence artifact": 1},
+                )
+                self.assertEqual(out["plans"]["candidate"]["completed"], 5)
+                entry = out["case_scores"]["candidate"][4]
+                self.assertIs(entry["abstained"], True)
+                for flag in FLAGS:
+                    self.assertIs(entry[flag], False)
+
     def test_timeout_and_hook_abstentions_and_late_call_latency_stay_included(self):
         answers = copy.deepcopy(ANSWERS)
         answers["candidate"][1] = "inference timeout"
@@ -687,6 +711,89 @@ class FailClosedTests(ScorerTestCase):
         for label, mutate in cases.items():
             with self.subTest(label):
                 self.tamper(label, mutate)
+
+    def test_spoofed_output_schema_text_in_abstention_error_is_refused(self):
+        secret = PRIVATE_TEXT[0]
+        spoofs = {
+            "other schema field set": "invoice-evidence@1: field set mismatch",
+            "other revision field set": "invoice-finding@2: field set mismatch",
+            "excerpt schema field set": "invoice-excerpt@1: field set mismatch",
+            "other field bounded error": "invoice-finding@1.reason: expected bounded String",
+            "other type bounded error": "invoice-finding@1.quote: expected bounded Bool",
+            "appended free text": "invoice-finding@1: field set mismatch " + secret,
+            "prefixed free text": secret + " invoice-finding@1: field set mismatch",
+            "trailing newline": "invoice-finding@1: field set mismatch\n",
+            "missing field with free text": "invoice-finding@1: missing " + secret,
+            "arbitrary schema text": secret + "@1: field set mismatch",
+        }
+        for label, error in spoofs.items():
+            with self.subTest(label):
+                def mutate(report, error=error):
+                    report["cases"][4]["candidate"]["details"][0]["error"] = error
+                self.tamper(label, mutate)
+
+    def publish_raw_report(self, text):
+        """Write report text verbatim and bind it in a freshly hashed manifest."""
+        self.publish()
+        data = text.encode("utf-8")
+        self.report_path.write_bytes(data)
+        manifest = copy.deepcopy(self.manifest)
+        manifest["report_sha256"] = sha(data)
+        self.manifest_path.write_bytes(dump(manifest))
+
+    def test_float_or_bool_run_counters_refused_with_freshly_hashed_manifest(self):
+        def side(key, value, plan="baseline"):
+            def mutate(report):
+                report["cases"][0][plan][key] = value
+            return mutate
+
+        def summary(key, value, plan="baseline"):
+            def mutate(report):
+                report["plans"][plan][key] = value
+            return mutate
+
+        cases = {
+            "side runs float": side("runs", 1.0),
+            "side ran float": side("ran", 1.0),
+            "side passed float": side("passed", 1.0),
+            "side decision_passed float": side("decision_passed", 0.0),
+            "side evidence_passed float": side("evidence_passed", 1.0),
+            "side runs bool": side("runs", True),
+            "side ran bool": side("ran", True),
+            "summary runs float": summary("runs", 6.0),
+            "summary ran float": summary("ran", 6.0),
+            "summary passed float": summary("passed", float(self.report["plans"]["baseline"]["passed"])),
+            "summary abstained float": summary("abstained", 0.0),
+            "summary failed float": summary("failed", float(self.report["plans"]["baseline"]["failed"])),
+            "summary evidence_runs float": summary("evidence_runs", 6.0),
+            "summary calls float": summary("calls", 6.0),
+            "summary input_tokens float": summary("input_tokens", 600.0),
+            "summary runs bool": summary("runs", True, "candidate"),
+            "summary abstained bool": summary("abstained", False),
+        }
+        for label, mutate in cases.items():
+            with self.subTest(label):
+                self.tamper(label, mutate)
+
+    def test_rounded_fractional_run_counters_refused_with_freshly_hashed_manifest(self):
+        self.publish()
+        text = dump(self.report).decode("utf-8")
+        replacements = {
+            "side runs": ('"runs": 1,', '"runs": 1.0000000000000001,'),
+            "side ran": ('"ran": 1,', '"ran": 0.9999999999999999,'),
+            "side passed": ('"passed": 1,', '"passed": 1.00000000000000001,'),
+            "summary runs": ('"runs": 6,', '"runs": 5.9999999999999999,'),
+            "summary ran": ('"ran": 6,', '"ran": 6.0000000000000001,'),
+            "summary calls": ('"calls": 6,', '"calls": 6.00000000000000001,'),
+            "exponent form": ('"runs": 6,', '"runs": 6e0,'),
+        }
+        for label, (old, new) in replacements.items():
+            with self.subTest(label):
+                self.assertIn(old, text)
+                mutated = text.replace(old, new, 1)
+                self.assertNotEqual(mutated, text)
+                self.publish_raw_report(mutated)
+                self.assert_rejected(label)
 
     def test_incomplete_or_mismatched_run_shape(self):
         def drop_case(report):
