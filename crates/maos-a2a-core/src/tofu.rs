@@ -728,6 +728,13 @@ impl InMemoryTofuPinStore {
         (!self.is_degraded()).then(|| self.records_with(None))
     }
 
+    /// Story 24.2 — the pending requests, or `None` while a pin-file write is degraded or
+    /// uncertain; health and rows are read together under `window_lock`.
+    pub fn healthy_pending_repins(&self) -> Option<Vec<RepinRequest>> {
+        let _guard = self.lock_window();
+        (!self.is_degraded() && !self.write_uncertain()).then(|| self.pending_repins())
+    }
+
     /// Story 21-3 / D-21-3-04 A — a narrowing transition could not be
     /// persisted; stays set until a later write succeeds.
     pub fn is_degraded(&self) -> bool {

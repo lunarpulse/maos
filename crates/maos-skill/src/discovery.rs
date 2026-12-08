@@ -78,17 +78,69 @@ pub fn discover_skills(roots: &[PathBuf]) -> Vec<DiscoveredSkill> {
 /// (`dir/SKILL.md` with YAML frontmatter) via the `anthropic_adapter`.
 /// Flat `*.md` files continue to be parsed as `maos.skill.v1` (TOML frontmatter).
 pub fn discover_skills_detailed(roots: &[PathBuf]) -> DiscoveryOutcome {
+    scan(roots, true).0
+}
+
+/// A read failure during discovery (as opposed to a malformed file, which is skipped by design).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiscoveryFault {
+    /// A search root exists but could not be listed (an ABSENT root is not a fault).
+    UnreadableRoot,
+    /// A directory entry could not be read.
+    UnreadableEntry,
+    /// A skill file could not be read.
+    UnreadableFile,
+}
+
+/// The quiet projection of one discovery pass: no logging (a path or a parser excerpt never
+/// leaves this function), malformed files only COUNTED, read failures reported as codes.
+#[derive(Debug, Default)]
+pub struct QuietDiscovery {
+    pub discovered: Vec<DiscoveredSkill>,
+    /// Files skipped because they were malformed (never a failure of the pass).
+    pub malformed: usize,
+    /// Every read failure; non-empty means the pass is NOT a faithful listing.
+    pub faults: Vec<DiscoveryFault>,
+}
+
+/// [`discover_skills_detailed`] for a status read: same candidates and parsing, but silent and
+/// with read failures surfaced instead of discarded.
+pub fn discover_skills_quiet(roots: &[PathBuf]) -> QuietDiscovery {
+    let (outcome, faults) = scan(roots, false);
+    QuietDiscovery {
+        discovered: outcome.discovered,
+        malformed: outcome.skipped.len()
+            - faults
+                .iter()
+                .filter(|f| **f == DiscoveryFault::UnreadableFile)
+                .count(),
+        faults,
+    }
+}
+
+fn scan(roots: &[PathBuf], log: bool) -> (DiscoveryOutcome, Vec<DiscoveryFault>) {
     let mut outcome = DiscoveryOutcome::default();
+    let mut faults: Vec<DiscoveryFault> = Vec::new();
 
     // Collect candidate `*.md` paths deterministically (sorted) across all roots.
     let mut dir_bundles: Vec<PathBuf> = Vec::new();
     let mut candidates: Vec<PathBuf> = Vec::new();
     for root in roots {
-        let Ok(entries) = std::fs::read_dir(root) else {
-            // Missing root is not an error — operators need not create all three.
-            continue;
+        let entries = match std::fs::read_dir(root) {
+            Ok(entries) => entries,
+            Err(e) => {
+                // Missing root is not an error — operators need not create all three.
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    faults.push(DiscoveryFault::UnreadableRoot);
+                }
+                continue;
+            }
         };
-        for entry in entries.flatten() {
+        for entry in entries {
+            let Ok(entry) = entry else {
+                faults.push(DiscoveryFault::UnreadableEntry);
+                continue;
+            };
             let path = entry.path();
             if path.extension().and_then(|e| e.to_str()) == Some("md") && path.is_file() {
                 candidates.push(path);
@@ -110,7 +162,10 @@ pub fn discover_skills_detailed(roots: &[PathBuf]) -> DiscoveryOutcome {
         let src = match std::fs::read_to_string(&path) {
             Ok(s) => s,
             Err(e) => {
-                tracing::warn!(path = %path.display(), error = %e, "skill discovery: unreadable bundle SKILL.md skipped");
+                faults.push(DiscoveryFault::UnreadableFile);
+                if log {
+                    tracing::warn!(path = %path.display(), error = %e, "skill discovery: unreadable bundle SKILL.md skipped");
+                }
                 outcome
                     .skipped
                     .push((path, ESkillSchema::TomlParse(format!("io: {e}"))));
@@ -120,7 +175,9 @@ pub fn discover_skills_detailed(roots: &[PathBuf]) -> DiscoveryOutcome {
         // Try Anthropic adapter (YAML frontmatter) first.
         match crate::anthropic_adapter::parse_anthropic_skill(&src) {
             Ok(skill) => {
-                tracing::info!(path = %path.display(), id = %skill.manifest.id, "skill discovery: Anthropic-format bundle discovered");
+                if log {
+                    tracing::info!(path = %path.display(), id = %skill.manifest.id, "skill discovery: Anthropic-format bundle discovered");
+                }
                 outcome.discovered.push(DiscoveredSkill {
                     skill,
                     source_path: path,
@@ -136,7 +193,9 @@ pub fn discover_skills_detailed(roots: &[PathBuf]) -> DiscoveryOutcome {
                         state: SkillAdmissionState::Pending,
                     }),
                     Err(reason) => {
-                        tracing::warn!(path = %path.display(), reason = %reason, "skill discovery: malformed bundle SKILL.md skipped");
+                        if log {
+                            tracing::warn!(path = %path.display(), reason = %reason, "skill discovery: malformed bundle SKILL.md skipped");
+                        }
                         outcome.skipped.push((path, reason));
                     }
                 }
@@ -148,7 +207,10 @@ pub fn discover_skills_detailed(roots: &[PathBuf]) -> DiscoveryOutcome {
         let src = match std::fs::read_to_string(&path) {
             Ok(s) => s,
             Err(e) => {
-                tracing::warn!(path = %path.display(), error = %e, "skill discovery: unreadable file skipped");
+                faults.push(DiscoveryFault::UnreadableFile);
+                if log {
+                    tracing::warn!(path = %path.display(), error = %e, "skill discovery: unreadable file skipped");
+                }
                 outcome
                     .skipped
                     .push((path, ESkillSchema::TomlParse(format!("io: {e}"))));
@@ -162,11 +224,13 @@ pub fn discover_skills_detailed(roots: &[PathBuf]) -> DiscoveryOutcome {
                 state: SkillAdmissionState::Pending,
             }),
             Err(reason) => {
-                tracing::warn!(path = %path.display(), reason = %reason, "skill discovery: malformed skill skipped");
+                if log {
+                    tracing::warn!(path = %path.display(), reason = %reason, "skill discovery: malformed skill skipped");
+                }
                 outcome.skipped.push((path, reason));
             }
         }
     }
 
-    outcome
+    (outcome, faults)
 }

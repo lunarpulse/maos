@@ -22,6 +22,9 @@
 //!   Red: `ac1_each_operator_sees_only_…`.
 //! * **P5 (AC1)** `inbox_door.rs`, the budget row: `vec![(verb("override", …), command)]` gains a
 //!   generic `resolve` candidate. Red: `ac1_each_operator_sees_only_…`.
+//! * **P7/P8** (round 1; `maos-cli/tests/inbox_watch_24_2.rs`) `inbox.rs`: `source_state` always
+//!   true / `refusal_diagnostic` appends the daemon `detail`.
+//! * **P9/P10/P11** (round 1) see the `round1_*` tests below.
 //! * **P6 (AC2)** `maos-cli/src/inbox.rs`, `dispatch`: the watch poll replays the first response
 //!   instead of fetching. Red: `ac2_watch_…`.
 
@@ -734,6 +737,213 @@ fn ac1_a_missing_or_unreadable_source_is_unavailable_never_an_empty_list() {
         rows.iter().all(|r| r.0 != "skill") && rows.iter().any(|r| r.0 == "halt"),
         "{rows:?}"
     );
+}
+
+// ═════════════════════════════════════════════════════════════════════════════════════════════
+// Round 1 — source-health faithfulness (discovery, legacy queue, re-pin store)
+// ═════════════════════════════════════════════════════════════════════════════════════════════
+
+/// A skills rig whose discovery roots and legacy queue file are hermetic: `(rig, root_a, root_b,
+/// legacy)`; `root_a` exists, `root_b` is absent until a test makes it something.
+fn scan_rig() -> (
+    Rig24,
+    std::path::PathBuf,
+    std::path::PathBuf,
+    std::path::PathBuf,
+) {
+    let h = Rig24::new(
+        Plane::sso(full(&bob())),
+        Attach {
+            skills: true,
+            ..Attach::default()
+        },
+    );
+    let base = h.p.files.path().to_path_buf();
+    let (a, b, legacy) = (
+        base.join("scan-a"),
+        base.join("scan-b"),
+        base.join("legacy-queue.json"),
+    );
+    std::fs::create_dir_all(&a).unwrap();
+    h.p.door
+        .set_skill_scan(vec![a.clone(), b.clone()], legacy.clone());
+    (h, a, b, legacy)
+}
+
+fn skill_rows(reply: &Reply) -> usize {
+    Rig24::rows(reply).iter().filter(|r| r.0 == "skill").count()
+}
+
+/// Round 1 (3)+(4) — a failed discovery is `unavailable:discovery_failed`, never `skill=ok`
+/// with zero rows: an unreadable search root and an unreadable skill file both fail it, an
+/// ABSENT root does not, and a merely MALFORMED skill is skipped by design.
+///
+/// **Plant P9:** `inbox_door.rs`: `if !discovered.faults.is_empty() {` → `if false {`.
+#[test]
+fn round1_a_failed_skill_discovery_is_unavailable_never_ok_with_zero_rows() {
+    let (h, a, b, _) = scan_rig();
+    let jwt = h.p.t.bob.clone();
+    std::fs::write(a.join("broken.md"), "---\nid = 'x'\n---\n").unwrap();
+    let healthy = h.get(&jwt);
+    assert_eq!(Rig24::sources(&healthy)["skill"], "ok");
+    assert_eq!(
+        skill_rows(&healthy),
+        2,
+        "the absent root and the malformed file are not faults"
+    );
+
+    // The second root exists but cannot be listed (a regular file).
+    std::fs::write(&b, b"not a directory").unwrap();
+    let blocked = h.get(&jwt);
+    assert_eq!(
+        Rig24::sources(&blocked)["skill"],
+        "unavailable:discovery_failed"
+    );
+    assert_eq!(skill_rows(&blocked), 0);
+    std::fs::remove_file(&b).unwrap();
+
+    // A skill file that cannot be read (not UTF-8).
+    std::fs::create_dir_all(&b).unwrap();
+    std::fs::write(b.join("unreadable.md"), [0xff, 0xfe, 0x00]).unwrap();
+    let unreadable = h.get(&jwt);
+    assert_eq!(
+        Rig24::sources(&unreadable)["skill"],
+        "unavailable:discovery_failed"
+    );
+    assert_eq!(skill_rows(&unreadable), 0);
+    std::fs::remove_dir_all(&b).unwrap();
+    assert_eq!(Rig24::sources(&h.get(&jwt))["skill"], "ok");
+}
+
+/// Round 1 (5) — a legacy-only queue (the old shared file waiting; the decision path would
+/// migrate it) is `unavailable:migration_required` on read; reading moves nothing, journals
+/// nothing.
+///
+/// **Plant P10:** `inbox_door.rs`: `if legacy_waiting.map_err(|_| "unreadable")? {` → `if false {`.
+#[test]
+fn round1_a_legacy_queue_waiting_for_migration_is_unavailable_and_untouched() {
+    let (h, _, _, legacy) = scan_rig();
+    let jwt = h.p.t.bob.clone();
+    assert_eq!(Rig24::sources(&h.get(&jwt))["skill"], "ok");
+    std::fs::write(
+        &legacy,
+        b"{\"schema_version\":\"maos.skill-queue.v1\",\"pending\":[]}",
+    )
+    .unwrap();
+    let (legacy_before, queue_before, approvals_before) = (
+        std::fs::read(&legacy).unwrap(),
+        std::fs::read(&h.queue).unwrap(),
+        h.p.approvals().len(),
+    );
+    let waiting = h.get(&jwt);
+    assert_eq!(
+        Rig24::sources(&waiting)["skill"],
+        "unavailable:migration_required"
+    );
+    assert_eq!(skill_rows(&waiting), 0);
+    assert_eq!(
+        std::fs::read(&legacy).unwrap(),
+        legacy_before,
+        "the legacy queue is not moved"
+    );
+    assert_eq!(std::fs::read(&h.queue).unwrap(), queue_before);
+    assert_eq!(
+        h.p.approvals().len(),
+        approvals_before,
+        "nothing is journaled on read"
+    );
+}
+
+/// A scripted pin-file port: writes succeed until `fail` is set.
+#[derive(Default)]
+struct FlakyPins {
+    fail: std::sync::atomic::AtomicBool,
+}
+
+impl maos_a2a_core::tofu::PinPersistence for FlakyPins {
+    fn load(&self) -> Vec<maos_a2a_core::tofu::PinRecord> {
+        Vec::new()
+    }
+    fn store(&self, _: &[maos_a2a_core::tofu::PinRecord]) -> Result<(), String> {
+        if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
+            Err("disk full".into())
+        } else {
+            Ok(())
+        }
+    }
+    fn fence(&self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// Round 1 (6) — after a failed pin-file write the re-pin source is `unavailable:degraded` and
+/// lists no rows (the in-memory list is ahead of the durable file); a later successful write
+/// restores it.
+///
+/// **Plant P11:** `maos-a2a-core/src/tofu.rs`, `healthy_pending_repins`: the guard
+/// `(!self.is_degraded() && !self.write_uncertain()).then(|| self.pending_repins())` →
+/// `Some(self.pending_repins())`.
+#[test]
+fn round1_a_degraded_repin_store_is_unavailable_not_its_in_memory_rows() {
+    let h = Rig24::new(Plane::sso(full(&bob())), Attach::default());
+    let jwt = h.p.t.bob.clone();
+    let port = Arc::new(FlakyPins::default());
+    let store = Arc::new(InMemoryTofuPinStore::new().with_persistence(port.clone()));
+    assert!(h.p.door.repin_control().install(Arc::clone(&store)));
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let pin = |name: &str, nonce: u64| {
+        let seed = name.bytes().last().unwrap_or(0);
+        let distinct = PeerCertFingerprint::from_cert_der(&[seed; 8]);
+        rt.block_on(async {
+            store
+                .pin_first_contact(&PeerId::new(name), &distinct, &distinct, nonce)
+                .await
+                .expect("pin");
+        })
+    };
+    let restart = |name: &str, nonce: u64| {
+        rt.block_on(async {
+            store
+                .invalidate_if_boot_nonce_differs(&PeerId::new(name), nonce)
+                .await
+                .expect("restart");
+        })
+    };
+    pin("peer-a", 1);
+    restart("peer-a", 2);
+    let healthy = h.get(&jwt);
+    assert_eq!(Rig24::sources(&healthy)["repin"], "ok");
+    assert_eq!(
+        Rig24::rows(&healthy)
+            .iter()
+            .filter(|r| r.0 == "repin")
+            .count(),
+        1
+    );
+
+    pin("peer-b", 1);
+    port.fail.store(true, std::sync::atomic::Ordering::SeqCst);
+    restart("peer-b", 2);
+    assert!(
+        store.is_degraded(),
+        "the failed narrowing write degrades the store"
+    );
+    assert_eq!(
+        store.pending_repins().len(),
+        2,
+        "the in-memory list is ahead of the file"
+    );
+    let degraded = h.get(&jwt);
+    assert_eq!(Rig24::sources(&degraded)["repin"], "unavailable:degraded");
+    assert!(Rig24::rows(&degraded).iter().all(|r| r.0 != "repin"));
+
+    port.fail.store(false, std::sync::atomic::Ordering::SeqCst);
+    pin("peer-c", 1);
+    let recovered = h.get(&jwt);
+    assert_eq!(Rig24::sources(&recovered)["repin"], "ok");
 }
 
 // ═════════════════════════════════════════════════════════════════════════════════════════════

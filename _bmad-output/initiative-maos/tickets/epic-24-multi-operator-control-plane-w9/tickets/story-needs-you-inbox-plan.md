@@ -97,8 +97,11 @@ Tests: `operator_plane_24` module `needs_you_24_2.rs` (4 tests on the REAL produ
 
 Residuals: the aggregate read has no separate policy action (24.1's vocabulary has no read verb; reads are authenticated, and filtering is per verb and target); the advertised skill, halt and re-pin decision paths are not applied in the exit (their producers have their own witnesses; only approval and budget are applied); the cohort re-pin store is attached in the exit through the door's own `RepinControl`, not a cohort daemon composition.
 
+Round 1 (review rejection fixes, local evidence): the CLI validates the exact per-class schema (closed verb/arg/selector-key sets, identifier-safe values, decimal numbers, closed source-state codes) and treats an invalid snapshot as exit 75 with a fixed diagnostic; non-200 and unresponsive-door diagnostics are fixed text plus the numeric status; the skill source reports `unavailable:discovery_failed` (unreadable root/entry/file; absent root and malformed files are not faults) via a silent `discover_skills_quiet` projection and `unavailable:migration_required` for a waiting legacy queue (read-only, `legacy_pending`); the re-pin source reads health and rows under one store lock (`unavailable:degraded`). Test-only door hook `set_skill_scan`. Residuals unchanged: aggregate read has no independent policy action (authenticates plus per-verb/target filtering); the exit applies approval and budget decisions only, with the re-pin store attached directly, not via cohort startup.
+
 ## Plan Change Log
 
 - 2026-12-07 — Drafted against the pinned integration revision. Re-measured both superseded halt anchors, distinguished history from live state, and retained two original criteria. The four initial D-rows were presented for operator decision.
 - 2026-12-07 — Added visibility decision D-24-2-05, the two-operator AC1 witness and the budget-only hint boundary with 24.6; AC1–AC2 unchanged.
 - 2026-12-07 — D-rows ruled (recommendations; D-24-3-01 behind ports, alarm not raised); status ready-for-dev
+- 2026-12-08 — Round 1 after independent rejection: schema-strict CLI render, fixed non-200/transport diagnostics, discovery/legacy-queue/degraded re-pin source health; residuals recorded, scope unchanged.

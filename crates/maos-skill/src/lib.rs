@@ -41,8 +41,8 @@ pub mod store;
 pub use admission::{SkillAdmissionQueue, SkillAdmissionState, SkillEntryPath, SubmissionContext};
 pub use anthropic_adapter::parse_anthropic_skill;
 pub use discovery::{
-    default_search_path, discover_skills, discover_skills_detailed, DiscoveredSkill,
-    DiscoveryOutcome,
+    default_search_path, discover_skills, discover_skills_detailed, discover_skills_quiet,
+    DiscoveredSkill, DiscoveryFault, DiscoveryOutcome, QuietDiscovery,
 };
 pub use errors::{ESkillProposal, ESkillQueue, ESkillSchema};
 pub use proposal::{build_proposal, SkillRevisionProposal};

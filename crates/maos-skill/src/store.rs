@@ -146,6 +146,20 @@ impl LocalFsSkillQueueStore {
         Self { queue_path: path }
     }
 
+    /// Whether a legacy queue is waiting to be migrated (what [`Self::migrate_legacy`] would act
+    /// on). Read-only: nothing is moved, locked or journaled.
+    pub fn legacy_pending(&self) -> Result<bool, ESkillStore> {
+        let Some(home) = std::env::var_os("HOME").filter(|home| !home.is_empty()) else {
+            return Ok(false);
+        };
+        self.legacy_pending_at(&PathBuf::from(home).join(".local/share/maos/skills/queue.json"))
+    }
+
+    /// [`Self::legacy_pending`] for a named legacy file.
+    pub fn legacy_pending_at(&self, legacy: &Path) -> Result<bool, ESkillStore> {
+        Ok(legacy != self.queue_path && legacy.try_exists()?)
+    }
+
     /// Called under the canonical home lock, before reading the live queue.
     /// The old shared location is consumed once, never used as a live store.
     pub fn migrate_legacy(

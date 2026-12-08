@@ -683,6 +683,9 @@ struct DoorInner {
     budget: std::sync::OnceLock<Arc<crate::budget_control::BudgetControl>>,
     /// Story 24.2 — where the inbox reads the skill queue; unset, the canonical MAOS home.
     skill_queue_path: std::sync::OnceLock<PathBuf>,
+    /// Story 24.2 — where the inbox discovers skills and looks for a legacy queue (search roots,
+    /// legacy queue file); unset, the conventional search path and the old data-home queue.
+    skill_scan: std::sync::OnceLock<(Vec<PathBuf>, PathBuf)>,
     /// Story 23-5 (D-23-5-25 A) — the outbound A2A peers; set once by the composition root.
     a2a_outbound: Mutex<Option<Arc<dyn A2aOutboundPort>>>,
     /// Story 24.1 — the set-once operator admission (credentials, policy, replay). Unset, every
@@ -876,6 +879,7 @@ impl OperatorDoor {
             approval_hold: std::sync::OnceLock::new(),
             budget: std::sync::OnceLock::new(),
             skill_queue_path: std::sync::OnceLock::new(),
+            skill_scan: std::sync::OnceLock::new(),
             a2a_outbound: Mutex::default(),
             admission: std::sync::OnceLock::new(),
             probe: Mutex::default(),
@@ -902,6 +906,12 @@ impl OperatorDoor {
     /// Story 24.2 — name the skill queue file the inbox reads (set once; default: the MAOS home).
     pub fn set_skill_queue_path(&self, path: PathBuf) {
         let _ = self.0.skill_queue_path.set(path);
+    }
+
+    /// Story 24.2 — name the skill search roots and the legacy queue file the inbox inspects
+    /// (set once; default: the conventional search path and the old shared data-home queue).
+    pub fn set_skill_scan(&self, roots: Vec<PathBuf>, legacy_queue: PathBuf) {
+        let _ = self.0.skill_scan.set((roots, legacy_queue));
     }
 
     /// Story 24.6 — install the budget controller (set once).

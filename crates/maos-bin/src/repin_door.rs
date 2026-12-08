@@ -123,8 +123,18 @@ impl RepinControl {
     /// installed in this process (the route answers 404).
     pub fn pending(&self) -> Option<Vec<RepinRequestRow>> {
         let pins = self.pins.get()?;
-        let mut rows: Vec<RepinRequestRow> = pins
-            .pending_repins()
+        Some(Self::rows(pins.pending_repins()))
+    }
+
+    /// Story 24.2 — the needs-you read: `None` when no store is installed, `Some(Err(()))` while
+    /// the store's pin-file write is degraded or uncertain (health and rows read under one lock).
+    pub fn pending_healthy(&self) -> Option<Result<Vec<RepinRequestRow>, ()>> {
+        let pins = self.pins.get()?;
+        Some(pins.healthy_pending_repins().map(Self::rows).ok_or(()))
+    }
+
+    fn rows(requests: Vec<maos_a2a_core::tofu::RepinRequest>) -> Vec<RepinRequestRow> {
+        let mut rows: Vec<RepinRequestRow> = requests
             .into_iter()
             .map(|request| RepinRequestRow {
                 peer: request.peer.as_str().to_owned(),
@@ -137,7 +147,7 @@ impl RepinControl {
             })
             .collect();
         rows.sort_by(|left, right| left.peer.cmp(&right.peer));
-        Some(rows)
+        rows
     }
 
     /// One operator decision: record the verdict on the pending request

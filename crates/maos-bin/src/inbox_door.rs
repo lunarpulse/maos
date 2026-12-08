@@ -110,26 +110,40 @@ impl DoorInner {
         sources.push(("halt", halt_state));
 
         // skill — the reconciled queue, read-only (no migration, no journaling on read).
-        let skills = (|| -> Result<Vec<String>, ()> {
+        let skills = (|| -> Result<Vec<String>, &'static str> {
             use maos_skill::SkillQueueStore;
             let serialization = skill_serialization();
-            let _guard = serialization.lock().map_err(|_| ())?;
+            let _guard = serialization.lock().map_err(|_| "unreadable")?;
             let store = match self.skill_queue_path.get() {
                 Some(path) => maos_skill::LocalFsSkillQueueStore::at_path(path.clone()),
-                None => maos_skill::LocalFsSkillQueueStore::new().map_err(|_| ())?,
+                None => maos_skill::LocalFsSkillQueueStore::new().map_err(|_| "unreadable")?,
             };
-            let discovered =
-                maos_skill::discover_skills_detailed(&maos_skill::default_search_path());
+            // The decision path migrates a legacy queue; a read never does, so it must say so.
+            let legacy_waiting = match self.skill_scan.get() {
+                Some((_, legacy)) => store.legacy_pending_at(legacy),
+                None => store.legacy_pending(),
+            };
+            if legacy_waiting.map_err(|_| "unreadable")? {
+                return Err("migration_required");
+            }
+            let roots = match self.skill_scan.get() {
+                Some((roots, _)) => roots.clone(),
+                None => maos_skill::default_search_path(),
+            };
+            let discovered = maos_skill::discover_skills_quiet(&roots);
+            if !discovered.faults.is_empty() {
+                return Err("discovery_failed");
+            }
             let approvals = self
                 .transparency_log
                 .query_approvals(None)
-                .map_err(|_| ())?;
+                .map_err(|_| "unreadable")?;
             let queue = maos_cli::subcommands::skill_entries(
                 &discovered.discovered,
-                store.load().map_err(|_| ())?,
+                store.load().map_err(|_| "unreadable")?,
                 &approvals,
             )
-            .map_err(|_| ())?;
+            .map_err(|_| "unreadable")?;
             Ok(queue
                 .entries()
                 .iter()
@@ -159,12 +173,12 @@ impl DoorInner {
                 }
                 sources.push(("skill", InboxSource::Available));
             }
-            Err(()) => sources.push(("skill", InboxSource::Unavailable("unreadable"))),
+            Err(code) => sources.push(("skill", InboxSource::Unavailable(code))),
         }
 
         // repin — an installed store (possibly empty) is available; none installed is not.
-        match self.repin.pending() {
-            Some(rows) => {
+        match self.repin.pending_healthy() {
+            Some(Ok(rows)) => {
                 for row in rows.into_iter().filter(|r| !r.expired) {
                     let candidates = [true, false]
                         .map(|approve| {
@@ -192,6 +206,7 @@ impl DoorInner {
                 }
                 sources.push(("repin", InboxSource::Available));
             }
+            Some(Err(())) => sources.push(("repin", InboxSource::Unavailable("degraded"))),
             None => sources.push(("repin", InboxSource::Unavailable("not_installed"))),
         }
 
