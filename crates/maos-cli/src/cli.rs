@@ -115,6 +115,14 @@ pub enum Subcommand {
     /// and is not undone. Journaled to the Approval Decision Log with director
     /// identity (FR42).
     RevokeToken(RevokeTokenArgs),
+    /// Story 24.3 (FR72) — approve a pending capability approval: the Spirit MAY RETRY its
+    /// request, once, inside the approval window. It performs nothing on the Spirit's behalf and
+    /// mints nothing. Needs a verified human identity (SSO); a shared bearer is refused. The
+    /// decider is always the authenticated operator, never a flag.
+    Approve(ApprovalDecisionArgs),
+    /// Story 24.3 (FR72) — deny a pending capability approval; nothing is granted and the
+    /// Spirit's retry stays refused until the window ends.
+    Deny(ApprovalDecisionArgs),
     /// Spirit lifecycle operations (upgrade, hot-swap precheck, etc.).
     /// Story 5.2 ships `hot-swap-precheck`; Story 5.4 ships `upgrade`.
     Spirit(SpiritArgs),
@@ -1015,6 +1023,17 @@ pub struct ResumeArgs {
 pub struct QuarantineReleaseArgs {
     /// Spirit ID to release.
     pub spirit: String,
+}
+
+/// Story 24.3 — one decision on a pending approval.
+#[derive(clap::Args, Debug)]
+pub struct ApprovalDecisionArgs {
+    /// The pending approval's opaque id, as `GET /v1/approvals` lists it.
+    pub id: String,
+    /// Why (1..=256 printable bytes). Recorded with the decision; it is your rationale, not a
+    /// statement about what the Spirit meant.
+    #[arg(long, value_name = "WHY")]
+    pub intent: String,
 }
 
 /// Story 3.4 — revoke a capability token.

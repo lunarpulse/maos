@@ -2437,3 +2437,6 @@ fn ac4_caller_selected_trust_is_refused_on_both_children_and_indirection_changes
 //   24.5 — Spirit subject / delegated receiver    (reuse the receiver-freshness fixtures)
 //   24.6 — budget raise / override
 // ═════════════════════════════════════════════════════════════════════════════════════════════
+
+#[path = "operator_plane_24/approval_hold_24_3.rs"]
+mod approval_hold_24_3;

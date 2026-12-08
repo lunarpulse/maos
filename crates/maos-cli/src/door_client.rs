@@ -598,6 +598,14 @@ pub fn map_response(verb: &str, response: Response) -> ExitCode {
             );
             ExitCode::from(77)
         }
+        403 if response.error_parts().0 == "operator_human_only" => {
+            eprintln!(
+                "maosctl: {verb} — operator_human_only (HTTP 403): this action needs a verified \
+                 human identity (SSO); a shared bearer or policy rule cannot take it; nothing \
+                 was decided"
+            );
+            ExitCode::from(77)
+        }
         500 if is_operator_code(&response.error_parts().0) => {
             let correlation = response
                 .body_json()

@@ -11,6 +11,7 @@
 //! - No `tokio`, `reqwest`, `sqlx`, `async-std`, `smol`, or `futures`.
 //! - Only `serde` (derive) and `thiserror` are declared as dependencies.
 
+pub mod approval_hold; // NEW — Story 24.3 interactive approval hold values + gate port
 pub mod audit_key;
 pub mod invariants; // NEW — Story 9.1 FR44 audit signing key loader (Decision B)
 pub use invariants::*;

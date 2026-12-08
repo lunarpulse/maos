@@ -533,6 +533,14 @@ pub enum OperatorCommand {
         peer: String,
         text: String,
     },
+    /// Story 24.3 (FR72) — a human's verdict on one pending approval generation. It decides
+    /// whether the Spirit may RETRY; it mints nothing. `intent` is the decider's rationale
+    /// (bounded, printable); the decider is the authenticated principal, never a field here.
+    ApprovalDecision {
+        approval_id: String,
+        approve: bool,
+        intent: String,
+    },
 }
 
 impl OperatorCommand {
@@ -578,6 +586,8 @@ impl OperatorCommand {
             | Self::RepinDecision { .. }
             // Story 23-5 — a peer send serializes on no Spirit.
             | Self::A2aSend { .. }
+            // Story 24.3 — a decision serializes on the store's own transaction, not a Spirit.
+            | Self::ApprovalDecision { .. }
             | Self::Load { .. } => None,
         }
     }
@@ -617,7 +627,9 @@ impl OperatorCommand {
             // decision is a store lookup, one Approval Decision Log row and a
             // non-blocking consent read. Story 19-2's recall is a buffer drain
             // and its Approval Decision Log rows.
-            Self::RepinDecision { .. } | Self::OrchestratorRecall { .. } => DEFAULT_ROUTE_BUDGET,
+            Self::RepinDecision { .. }
+            | Self::OrchestratorRecall { .. }
+            | Self::ApprovalDecision { .. } => DEFAULT_ROUTE_BUDGET,
             // Story 22-4 (AC2) — explicit, never inherited from `_`: an ask is a state check,
             // one accept row and a queue push; the turn itself runs after the 200.
             Self::Ask { .. } => DEFAULT_ROUTE_BUDGET,
@@ -943,6 +955,17 @@ pub trait OperatorCommandPort: Send + Sync + 'static {
     /// `cohort-a2a-daemon` root installs one): the route then answers 404,
     /// never an empty list that would read as "no restart detected".
     fn pending_repins(&self) -> Option<Vec<RepinRequestRow>> {
+        None
+    }
+
+    /// Story 24.3 — the live pending approvals `principal` may see, each with what that
+    /// principal may do to it. `None` when this process holds no approval hold (404, never an
+    /// empty list); `Some(Err(_))` when the store cannot be read (503), distinct from an empty
+    /// `Ok`.
+    fn pending_approvals(
+        &self,
+        _principal: &OperatorPrincipal,
+    ) -> Option<Result<Vec<PendingApprovalRow>, String>> {
         None
     }
 
@@ -1695,6 +1718,22 @@ fn route<S: SandboxReportSource>(routes: &Routes<'_, S>, request: &mut Incoming<
         // (405 to every other method); the decision is POST-only, its peer
         // segment validated before the method guard like every id route.
         ["v1", "a2a", "repins"] => get_only(method, || pending_repins(routes)),
+        // Story 24.3 — the pending-approval projection (a read) and the decision (POST-only,
+        // its id validated before the method guard like every id route).
+        ["v1", "approvals"] => get_only(method, || pending_approvals(routes)),
+        ["v1", "approvals", id, verb @ ("approve" | "deny")] => {
+            let id = match validate_id(id) {
+                Ok(id) => id,
+                Err(response) => return response,
+            };
+            if let Err(response) = post_guard(method, request) {
+                return response;
+            }
+            match request.body() {
+                Ok(raw) => approval_decision(routes, id, *verb == "approve", raw),
+                Err(response) => response,
+            }
+        }
         ["v1", "a2a", "pins"] => get_only(method, || peer_pins(routes)),
         // Story 23-5 (D-23-5-25 A) — the operator's outbound send; the peer is a configured
         // NAME, never a URL. Body: exactly `{"peer": <id>, "text": <string>}`.
@@ -2636,6 +2675,125 @@ fn self_identity<S: SandboxReportSource>(routes: &Routes<'_, S>) -> Response {
                 "artifact_receipt_clock_secs": identity.artifact_receipt_clock_secs,
             }
         }),
+    )
+}
+
+/// One live pending approval and what the asking principal may do to it (Story 24.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingApprovalRow {
+    pub approval: maos_domain::approval_hold::PendingApproval,
+    pub can_approve: bool,
+    pub can_deny: bool,
+}
+
+/// Story 24.3 — `GET /v1/approvals`: `{"pending":[…]}`; an empty array means "none pending", a
+/// 503 means "cannot tell", no hold installed is a 404. A link appears only when this principal
+/// is authorized for that verb.
+fn pending_approvals<S: SandboxReportSource>(routes: &Routes<'_, S>) -> Response {
+    let Some(listing) = routes
+        .commands
+        .zip(routes.principal)
+        .and_then(|(port, principal)| port.pending_approvals(principal))
+    else {
+        return Response::new(404, NOT_FOUND_BODY);
+    };
+    let rows = match listing {
+        Ok(rows) => rows,
+        Err(_) => {
+            return Response::error(
+                503,
+                "approvals_unavailable",
+                "the approval store cannot be read",
+            )
+        }
+    };
+    let rows: Vec<serde_json::Value> = rows
+        .into_iter()
+        .map(|row| {
+            let id = &row.approval.id;
+            let mut links = serde_json::Map::new();
+            if row.can_approve {
+                links.insert(
+                    "approve".into(),
+                    format!("/v1/approvals/{id}/approve").into(),
+                );
+            }
+            if row.can_deny {
+                links.insert("deny".into(), format!("/v1/approvals/{id}/deny").into());
+            }
+            serde_json::json!({
+                "id": id,
+                "target": row.approval.target,
+                "capability": row.approval.capability,
+                "approval_class": row.approval.approval_class,
+                "expires_at": row.approval.expires_at_secs,
+                "links": links,
+            })
+        })
+        .collect();
+    Response::value(200, serde_json::json!({ "pending": rows }))
+}
+
+/// Whether the flat JSON object `raw` (already parsed to exactly one key) wrote that key more
+/// than once: a top-level comma outside every string.
+fn has_repeated_keys(raw: &[u8]) -> bool {
+    let (mut in_string, mut escaped, mut depth) = (false, false, 0usize);
+    for &byte in raw {
+        match (in_string, escaped, byte) {
+            (true, true, _) => escaped = false,
+            (true, false, b'\\') => escaped = true,
+            (true, false, b'"') => in_string = false,
+            (true, false, _) => {}
+            (false, _, b'"') => in_string = true,
+            (false, _, b'{' | b'[') => depth += 1,
+            (false, _, b'}' | b']') => depth = depth.saturating_sub(1),
+            (false, _, b',') if depth == 1 => return true,
+            (false, _, _) => {}
+        }
+    }
+    false
+}
+
+/// Story 24.3 — `POST /v1/approvals/<id>/approve|deny` with exactly `{"intent":"<why>"}`. Any
+/// other field (an `actor` above all) is refused before admission; the intent is bounded and
+/// printable, and is never echoed back.
+fn approval_decision<S: SandboxReportSource>(
+    routes: &Routes<'_, S>,
+    approval_id: &str,
+    approve: bool,
+    raw: &[u8],
+) -> Response {
+    // Fixed text: a serde_json error quotes the offending value back.
+    let Ok(body) = serde_json::from_slice::<serde_json::Value>(raw) else {
+        return Response::error(400, "bad_request", "the request body is not valid JSON");
+    };
+    let Some(fields) = body.as_object() else {
+        return Response::error(400, "bad_request", "body must be a JSON object");
+    };
+    // serde_json keeps the last of two equal keys; a decision never accepts one.
+    if fields.keys().any(|key| key != "intent") || has_repeated_keys(raw) {
+        return Response::error(400, "bad_request", "unknown or repeated field");
+    }
+    let Some(intent) = fields.get("intent").and_then(serde_json::Value::as_str) else {
+        return Response::error(400, "bad_request", "field `intent` must be a string");
+    };
+    if intent.trim().is_empty()
+        || intent.len() > maos_domain::approval_hold::MAX_DECISION_INTENT_BYTES
+        || intent.chars().any(char::is_control)
+    {
+        return Response::error(
+            400,
+            "bad_request",
+            "field `intent` is empty, oversize or not printable",
+        );
+    }
+    submit(
+        routes,
+        OperatorCommand::ApprovalDecision {
+            approval_id: approval_id.to_owned(),
+            approve,
+            intent: intent.to_owned(),
+        },
     )
 }
 

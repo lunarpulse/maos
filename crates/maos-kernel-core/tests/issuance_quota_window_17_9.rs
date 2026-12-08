@@ -841,3 +841,122 @@ impl Harness {
             .wait_while(&mut state, |state| state.barriers < target);
     }
 }
+
+// ── 24.3 ────────────────────────────────────────────────────────────────────
+
+/// Story 24.3 — a scripted approval gate behind the issuer port (D-24-3-01): the kernel asks
+/// `approved` at the `RequireApproval` arm and `consume` only after every refusal and the quota
+/// charge, and never mints on a bare "pending".
+#[derive(Default)]
+struct ScriptedGate {
+    approved: AtomicBool,
+    spendable: AtomicBool,
+    asked: AtomicU64,
+    spent: AtomicU64,
+    /// Pause this pid while answering `approved` (slow admission).
+    pause_on_ask: Mutex<Option<(Arc<CapabilityRegistryAdapter>, u32)>>,
+    classes: Mutex<Vec<String>>,
+}
+
+impl maos_domain::approval_hold::ApprovalGate for ScriptedGate {
+    fn approved(&self, request: &maos_domain::approval_hold::ApprovalRequest<'_>) -> bool {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        self.classes.lock().push(request.approval_class.to_owned());
+        if let Some((adapter, pid)) = self.pause_on_ask.lock().as_ref() {
+            adapter.set_paused(*pid, true);
+        }
+        self.approved.load(Ordering::SeqCst)
+    }
+
+    fn consume(&self, _request: &maos_domain::approval_hold::ApprovalRequest<'_>) -> bool {
+        self.spent.fetch_add(1, Ordering::SeqCst);
+        self.spendable.swap(false, Ordering::SeqCst)
+    }
+}
+
+#[test]
+fn an_approval_gate_decides_require_approval_and_a_failed_spend_refunds_the_quota() {
+    let quota = IssuanceQuota {
+        budget_per_window: 1,
+        window: DEFAULT_ISSUANCE_QUOTA.window,
+    };
+    let mut h = Harness::new(quota);
+    let gate = Arc::new(ScriptedGate::default());
+    let distillate = || Scope::DistillateWrite;
+
+    // Unbound issuer: the existing refusal.
+    assert_eq!(
+        h.try_issue(P, distillate()).map(|_| ()),
+        Err(CapError::PolicyDenied)
+    );
+    assert!(h.adapter.install_approval_gate(gate.clone()));
+    assert!(
+        !h.adapter.install_approval_gate(gate.clone()),
+        "the gate binds once"
+    );
+
+    // Pending / denied: the guest sees the ordinary refusal, nothing is spent or charged.
+    assert_eq!(
+        h.try_issue(P, distillate()).map(|_| ()),
+        Err(CapError::PolicyDenied)
+    );
+    assert_eq!(gate.asked.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        gate.spent.load(Ordering::SeqCst),
+        0,
+        "no spend without approval"
+    );
+    assert_eq!(gate.classes.lock().as_slice(), ["Interactive"]);
+
+    // Approved but the grant was spent by a racing retry: refused, and the charge is refunded.
+    gate.approved.store(true, Ordering::SeqCst);
+    assert_eq!(
+        h.try_issue(P, distillate()).map(|_| ()),
+        Err(CapError::PolicyDenied)
+    );
+    assert_eq!(gate.spent.load(Ordering::SeqCst), 1);
+    h.try_issue(P, fs_read())
+        .expect("a refused spend leaves the pid's capacity intact");
+    h.sync();
+
+    // Pause during a slow admission: fenced before the spend, grant untouched.
+    let mut h2 = Harness::new(DEFAULT_ISSUANCE_QUOTA);
+    let slow = Arc::new(ScriptedGate::default());
+    slow.approved.store(true, Ordering::SeqCst);
+    slow.spendable.store(true, Ordering::SeqCst);
+    *slow.pause_on_ask.lock() = Some((h2.adapter.clone(), P));
+    assert!(h2.adapter.install_approval_gate(slow.clone()));
+    assert_eq!(
+        h2.try_issue(P, distillate()).map(|_| ()),
+        Err(CapError::Revoked)
+    );
+    assert_eq!(
+        slow.spent.load(Ordering::SeqCst),
+        0,
+        "the fence precedes the spend"
+    );
+    assert!(
+        slow.spendable.load(Ordering::SeqCst),
+        "the grant was not burned"
+    );
+    // Break the adapter -> gate -> adapter cycle so the audit drain can end.
+    *slow.pause_on_ask.lock() = None;
+
+    // Approved and spendable: exactly one mint, spent once, then no second mint on one grant.
+    let mut h3 = Harness::new(DEFAULT_ISSUANCE_QUOTA);
+    let ok = Arc::new(ScriptedGate::default());
+    ok.approved.store(true, Ordering::SeqCst);
+    ok.spendable.store(true, Ordering::SeqCst);
+    assert!(h3.adapter.install_approval_gate(ok.clone()));
+    h3.try_issue(P, distillate())
+        .expect("an approved, spendable request mints");
+    assert_eq!(ok.spent.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        h3.try_issue(P, distillate()).map(|_| ()),
+        Err(CapError::PolicyDenied),
+        "one approval, one mint"
+    );
+    h3.finish("24.3 gate a");
+    h2.finish("24.3 gate b");
+    h.finish("24.3 gate c");
+}

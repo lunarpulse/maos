@@ -20,6 +20,8 @@ pub mod a2a_view;
 /// than a re-implementation of them.
 #[cfg(feature = "network")]
 pub mod admission;
+/// Story 24.3 (FR72) — the interactive approval hold behind the kernel's approval gate.
+pub mod approval_hold;
 /// Story 23-2 (D-23-2-04 A) — the `SupplyAssertion` seam: per-pid turn scope, then the environment.
 pub mod assertion_supply;
 /// Story 22-6 (ADR-072) — audit-store rotation on the Host: the cut-floor registry, the 60 s

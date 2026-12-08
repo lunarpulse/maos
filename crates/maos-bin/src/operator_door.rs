@@ -677,6 +677,8 @@ struct DoorInner {
     audit_store_path: std::sync::OnceLock<std::path::PathBuf>,
     /// Story 22-4 — the Host's directed tasks; set once by the composition root.
     directed_tasks: Mutex<Option<Arc<crate::directed_task::DirectedTasks>>>,
+    /// Story 24.3 — the interactive approval hold; unset, a decision is `approval_hold_unavailable`.
+    approval_hold: std::sync::OnceLock<Arc<crate::approval_hold::ApprovalHold>>,
     /// Story 23-5 (D-23-5-25 A) — the outbound A2A peers; set once by the composition root.
     a2a_outbound: Mutex<Option<Arc<dyn A2aOutboundPort>>>,
     /// Story 24.1 — the set-once operator admission (credentials, policy, replay). Unset, every
@@ -867,6 +869,7 @@ impl OperatorDoor {
             quarantine: Mutex::default(),
             audit_store_path: std::sync::OnceLock::new(),
             directed_tasks: Mutex::default(),
+            approval_hold: std::sync::OnceLock::new(),
             a2a_outbound: Mutex::default(),
             admission: std::sync::OnceLock::new(),
             probe: Mutex::default(),
@@ -888,6 +891,12 @@ impl OperatorDoor {
             .directed_tasks
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = Some(tasks);
+    }
+
+    /// Story 24.3 — install the interactive approval hold (set once). The same hold must be
+    /// bound to the capability issuer as its approval gate; the door only resolves generations.
+    pub fn set_approval_hold(&self, hold: Arc<crate::approval_hold::ApprovalHold>) {
+        let _ = self.0.approval_hold.set(hold);
     }
 
     /// Story 24.1 — install the daemon's operator admission (set once). Without it the door
@@ -1048,6 +1057,60 @@ impl DoorInner {
                 code: "approval_log_failed".into(),
                 detail: error.to_string(),
             })
+    }
+
+    /// Story 24.3 — resolve one pending approval generation as the authenticated `actor`. The
+    /// store commits the state change and the Approval Decision Log row in ONE transaction;
+    /// nothing here mints, and no outcome is ever "replay the action".
+    fn approval_decision_command(
+        &self,
+        approval_id: &str,
+        approve: bool,
+        intent: &str,
+        actor: &str,
+    ) -> OperatorOutcome {
+        use maos_domain::approval_hold::{ApprovalVerdict, HoldRefusal};
+        let Some(hold) = self.approval_hold.get() else {
+            return OperatorOutcome::Failed {
+                code: "approval_hold_unavailable".into(),
+                detail: "this daemon holds no approval hold".into(),
+            };
+        };
+        let verdict = if approve {
+            ApprovalVerdict::Approve
+        } else {
+            ApprovalVerdict::Deny
+        };
+        match tokio::task::block_in_place(|| hold.decide(approval_id, verdict, actor, intent)) {
+            Ok(receipt) => OperatorOutcome::Completed(serde_json::json!({
+                "approval_id": receipt.id,
+                "verdict": receipt.verdict.as_str(),
+                "target": receipt.target,
+                "capability": receipt.capability,
+            })),
+            Err(HoldRefusal::NotFound) => Self::not_found(
+                "approval_not_found",
+                "no live pending approval has this id".into(),
+            ),
+            Err(HoldRefusal::Expired) => Self::conflict(
+                "approval_expired",
+                "the approval window closed; nothing was granted",
+            ),
+            Err(HoldRefusal::Resolved(state)) => Self::conflict(
+                "approval_already_resolved",
+                format!("the approval is already {state}"),
+            ),
+            Err(HoldRefusal::Storage) => OperatorOutcome::Failed {
+                code: "approval_log_failed".into(),
+                detail: "the decision was not recorded; no grant exists".into(),
+            },
+            Err(HoldRefusal::Uncertain) => OperatorOutcome::Failed {
+                code: "approval_uncertain".into(),
+                detail:
+                    "the commit outcome is unknown; read the pending list before deciding again"
+                        .into(),
+            },
+        }
     }
 
     fn not_found(code: &str, detail: String) -> OperatorOutcome {
@@ -1256,6 +1319,11 @@ impl DoorInner {
                     .await
             }
             OperatorCommand::A2aSend { peer, text } => self.a2a_send_command(peer, text).await,
+            OperatorCommand::ApprovalDecision {
+                approval_id,
+                approve,
+                intent,
+            } => self.approval_decision_command(&approval_id, approve, &intent, actor),
             #[cfg(feature = "network")]
             OperatorCommand::Load { manifest } => self.load_command(&manifest, pread, actor).await,
             // Air-gap build: the load verb needs the provenance gate, and the
@@ -3922,6 +3990,38 @@ impl OperatorCommandPort for OperatorDoor {
         observed.push_back((operation_id.to_owned(), outcome.clone()));
     }
 
+    fn pending_approvals(
+        &self,
+        principal: &OperatorPrincipal,
+    ) -> Option<Result<Vec<maos_control::PendingApprovalRow>, String>> {
+        let hold = self.0.approval_hold.get()?;
+        let admission = self.0.admission.get()?;
+        let can = |id: &str, approve: bool| {
+            let command = OperatorCommand::ApprovalDecision {
+                approval_id: id.to_owned(),
+                approve,
+                intent: "list".into(),
+            };
+            matches!(
+                admission.authorize(principal, &command),
+                Admission::Permit { .. }
+            )
+        };
+        Some(
+            hold.pending()
+                .map(|rows| {
+                    rows.into_iter()
+                        .map(|approval| maos_control::PendingApprovalRow {
+                            can_approve: can(&approval.id, true),
+                            can_deny: can(&approval.id, false),
+                            approval,
+                        })
+                        .collect()
+                })
+                .map_err(|error| error.to_string()),
+        )
+    }
+
     fn spirit_status(&self, spirit_id: &str) -> Option<maos_control::SpiritStatusRow> {
         let pid = self.0.scheduler.resolve_pid(spirit_id)?;
         let scbs = self.0.scheduler.scbs();
@@ -4248,6 +4348,7 @@ fn command_verb(command: &OperatorCommand) -> &'static str {
         // `operator.a2a-repin.<operation_id>:<outcome>`.
         OperatorCommand::RepinDecision { .. } => "a2a-repin",
         OperatorCommand::A2aSend { .. } => "a2a-send",
+        OperatorCommand::ApprovalDecision { .. } => "approval-decision",
         // ⚠ Not cosmetic. This is the machine label written into the
         // completion TL row's intent as
         // `operator.{verb}.{operation_id}:{outcome}` — it is what the audit

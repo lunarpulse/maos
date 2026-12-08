@@ -933,7 +933,7 @@ fn composition_root_does_not_seed_manifest_scopes() {
     // Story 20-9 — 39 → 40: `spawned_lifecycle.rs` joins it.
     // Story 20-9 (round 4) — 40 → 41: `invocation.rs` joins it.
     // Ring the doorbell, do not widen the wall.
-    const SCANNED_SOURCE_FILES: [(&str, &str); 63] = [
+    const SCANNED_SOURCE_FILES: [(&str, &str); 64] = [
         ("main.rs", include_str!("../src/main.rs")),
         ("workflow.rs", include_str!("../src/workflow.rs")),
         ("invocation.rs", include_str!("../src/invocation.rs")),
@@ -955,6 +955,8 @@ fn composition_root_does_not_seed_manifest_scopes() {
         // seed or consume `manifest_scopes` — that table is `admit_spirit`'s
         // to write — and this negative is what says so.
         ("admission.rs", include_str!("../src/admission.rs")),
+        // Story 24.3 — the approval hold resolves instances from live control blocks only.
+        ("approval_hold.rs", include_str!("../src/approval_hold.rs")),
         ("tenant_map.rs", include_str!("../src/tenant_map.rs")),
         (
             "cross_team_consent.rs",

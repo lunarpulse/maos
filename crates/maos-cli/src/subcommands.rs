@@ -15,14 +15,16 @@ use std::collections::HashMap;
 
 use crate::accessibility::ColorChoice;
 use crate::cli::{
-    A2aArgs, A2aOp, AgentsArgs, AgentsOp, AskArgs, AuditFormat, AuditQuery, BackupArgs, BackupOp,
-    ForgetArgs, GovernanceArgs, GovernanceOp, HaltArgs, HaltOp, ImportArgs, InstallArgs,
-    LegalHoldArgs, LegalHoldOp, LoadArgs, MigrateArgs, MigrateOp, OrchestratorArgs, OrchestratorOp,
-    PauseArgs, PostureArgs, PostureChoice, RepinArgs, RepinOp, ResolutionKindChoice, ResumeArgs,
-    RevocationsArgs, RevocationsOp, RevokeTokenArgs, RunArgs, SkillsArgs, SkillsOp, SpiritArgs,
-    SpiritOp, Subcommand, TaskArgs, TaskOp, UninstallArgs, UpgradePolicyArg,
+    A2aArgs, A2aOp, AgentsArgs, AgentsOp, ApprovalDecisionArgs, AskArgs, AuditFormat, AuditQuery,
+    BackupArgs, BackupOp, ForgetArgs, GovernanceArgs, GovernanceOp, HaltArgs, HaltOp, ImportArgs,
+    InstallArgs, LegalHoldArgs, LegalHoldOp, LoadArgs, MigrateArgs, MigrateOp, OrchestratorArgs,
+    OrchestratorOp, PauseArgs, PostureArgs, PostureChoice, RepinArgs, RepinOp,
+    ResolutionKindChoice, ResumeArgs, RevocationsArgs, RevocationsOp, RevokeTokenArgs, RunArgs,
+    SkillsArgs, SkillsOp, SpiritArgs, SpiritOp, Subcommand, TaskArgs, TaskOp, UninstallArgs,
+    UpgradePolicyArg,
 };
 use crate::door_client::{self, DoorConfig, DoorError, DEFAULT_ROUTE_BUDGET, LONG_ROUTE_BUDGET};
+use maos_domain::approval_hold::MAX_DECISION_INTENT_BYTES;
 
 const MAX_DOOR_BODY_BYTES: usize = 64 * 1024;
 
@@ -45,6 +47,8 @@ pub fn dispatch(cmd: &Subcommand, color: ColorChoice) -> ExitCode {
         Subcommand::Resume(args) => dispatch_resume(args, color),
         Subcommand::QuarantineRelease(args) => dispatch_quarantine_release(args, color),
         Subcommand::RevokeToken(args) => dispatch_revoke_token(args, color),
+        Subcommand::Approve(args) => dispatch_approval_decision("approve", args),
+        Subcommand::Deny(args) => dispatch_approval_decision("deny", args),
         Subcommand::Spirit(args) => dispatch_spirit(args, color),
         Subcommand::Revocations(args) => dispatch_revocations(args, color),
         Subcommand::Import(args) => dispatch_import(args, color),
@@ -2697,6 +2701,31 @@ fn orchestrator_status(spirit: &str) -> ExitCode {
         }
         Err(error) => door_client::map_error("orchestrator status", error),
     }
+}
+
+/// Story 24.3 — `maosctl approve|deny <id> --intent <why>`: the decider is the operator the door
+/// authenticates from the credentials; the body carries only the rationale.
+fn dispatch_approval_decision(verb: &str, args: &ApprovalDecisionArgs) -> ExitCode {
+    if let Some(code) = checked_id(verb, &args.id) {
+        return code;
+    }
+    if args.intent.trim().is_empty()
+        || args.intent.len() > MAX_DECISION_INTENT_BYTES
+        || args.intent.chars().any(char::is_control)
+    {
+        eprintln!("maosctl: {verb} — --intent must be 1..=256 printable bytes");
+        return ExitCode::from(2);
+    }
+    let body = serde_json::json!({ "intent": args.intent }).to_string();
+    door_verb(verb, |config| {
+        door_client::exchange(
+            config,
+            "POST",
+            &format!("/v1/approvals/{}/{verb}", args.id),
+            Some(("application/json", body.as_bytes())),
+            DEFAULT_ROUTE_BUDGET,
+        )
+    })
 }
 
 fn dispatch_revoke_token(args: &RevokeTokenArgs, _color: ColorChoice) -> ExitCode {

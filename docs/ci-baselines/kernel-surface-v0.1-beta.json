@@ -585,7 +585,7 @@
     {
       "kind": "struct",
       "path": "maos_kernel_core::capability::CapabilityRegistryAdapter",
-      "signature_hash": "6e32a6420eaa910da8a4593d8e423f8a85eaf9d17c0a9b1292f44c6e342c3197"
+      "signature_hash": "30bdfb69882512001e5eb587a5d8202e161157d2d8a5945a6a4ceb5bfd6569dd"
     },
     {
       "kind": "struct",

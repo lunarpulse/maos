@@ -1,12 +1,12 @@
 # Exact kernel pin: src_lines (physical, formatted), per-file digests and set_hash of crates/maos-kernel-core/src.
 # Regenerate with `xtask check-kernel-baseline --emit-pin` and `scripts/repin.py`; history is `git log -p`, not prose here.
-src_lines = 29266
+src_lines = 29309
 
 
 
 [kernel_src]
 root = "crates/maos-kernel-core/src"
-set_hash = "bf4f90c819874bec11e10f48b8330c90b64cf8ee7c64085abdfdb77267e6ee74"
+set_hash = "d8631dc26da25ff7ae5b370a3eb9331ce798114af35e77c5feeb87f4330ebb41"
 
 [kernel_src.files]
 "api.rs" = "0bdfa5badb52e28d00022a5c61842679874e17054c9639c726817006a889b49f"
@@ -15,7 +15,7 @@ set_hash = "bf4f90c819874bec11e10f48b8330c90b64cf8ee7c64085abdfdb77267e6ee74"
 "capability/cap_audit/writer_task.rs" = "ae9cdf683e272c954afcfe34d607d38221c4edc6b8f01e1e1c1f37517bf05b35"
 "capability/cap_policy/decision.rs" = "439ba4f4618bab63715df6404457918d8eeaffdfaf4e08a44fdfc73b2b0287f7"
 "capability/cap_policy/mod.rs" = "4d81fb0e6979122f313e80bbfbff3c4eadf2fd754b2df345c0eeeb7bc666a2aa"
-"capability/mod.rs" = "c7298f1dd2d875492ddb88850427b75993e2e64e38609cdd04efa1e160202adc"
+"capability/mod.rs" = "d0e41e7d8789d493f51e07c538c31f6d3a27269f7fc5c2709cfc8db51d2a3f95"
 "capability/working_memory/mod.rs" = "151f1ea71b3b05e575b4771736a65aaaba0503e3a33a20d949d8e5382829892a"
 "capability/working_memory/orchestrator.rs" = "55ace0fe28607c77e45b040f18f5b07b40f817c9c251e1d1a6a885cb001ed665"
 "capability/working_memory/policy_runtime.rs" = "199858803e69787c8f981c18f4fa22201c8ad0f47d18638623606462e2e374b5"

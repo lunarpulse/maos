@@ -3991,6 +3991,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         door.set_forget_pump(&hook_pump);
         door.set_quarantine(Arc::clone(&quarantine));
         door.set_audit_store_path(audit_db_path.clone());
+        // Story 24.3 — the interactive approval hold: one store, bound to the issuer as its gate
+        // and to the door as its resolver. Without it a `RequireApproval` scope stays a denial.
+        match maos_bin::approval_hold::ApprovalHold::open(
+            Arc::clone(&transparency_log),
+            Arc::new(maos_bin::approval_hold::SystemHoldClock),
+            boot_nonce,
+            maos_bin::approval_hold::ApprovalHold::instances(scheduler.scbs()),
+        ) {
+            Ok(hold) => {
+                capability.install_approval_gate(Arc::clone(&hold) as _);
+                door.set_approval_hold(hold);
+            }
+            Err(error) => {
+                eprintln!("maos: approval hold unavailable ({error}); approvals stay denials")
+            }
+        }
         // Story 24.1 — credentials, provisioned operator policy and replay index; without it
         // the door answers every request `operator_unavailable`.
         if let Err(error) = maos_bin::operator_wiring::install(&door, enterprise_runtime.as_ref()) {

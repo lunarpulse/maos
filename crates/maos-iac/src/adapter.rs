@@ -42,8 +42,9 @@ pub use redaction::{CorpusBackedRedactionPolicy, RedactionPolicy};
 use transparency_log::capability_token_column;
 pub use transparency_log::{
     consent_order_key, reconcile_correlated_frames, AuditError, FrameFilter, FrameKind,
-    FrameRecipient, FrameRowWrite, ParticipantAccess, ParticipantScope, RecipientResolver,
-    TeamTransparencyLogEntry, TransparencyLogAdapter, TransparencyLogEntry,
+    FrameRecipient, FrameRowWrite, HoldAuthority, HoldObservation, ParticipantAccess,
+    ParticipantScope, RecipientResolver, TeamTransparencyLogEntry, TransparencyLogAdapter,
+    TransparencyLogEntry,
 };
 
 /// FR13 (KQ2) — the pids whose own sends are refused. Shared by reference with

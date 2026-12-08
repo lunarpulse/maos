@@ -147,6 +147,7 @@ fn roster_name(command: &OperatorCommand) -> &'static str {
         OperatorCommand::Load { .. } => "load",
         OperatorCommand::RepinDecision { .. } => "repin_decision",
         OperatorCommand::A2aSend { .. } => "a2a_send",
+        OperatorCommand::ApprovalDecision { .. } => "approval_decision",
     }
 }
 
@@ -368,6 +369,26 @@ fn expected_table() -> Vec<(OperatorCommand, &'static str, &'static str, &'stati
             "a2a.send",
             "peer:peer-a",
         ),
+        (
+            OperatorCommand::ApprovalDecision {
+                approval_id: s("ap-1"),
+                approve: true,
+                intent: s("why"),
+            },
+            "approval_decision",
+            "approval.approve",
+            "approval:ap-1",
+        ),
+        (
+            OperatorCommand::ApprovalDecision {
+                approval_id: s("ap-1"),
+                approve: false,
+                intent: s("why"),
+            },
+            "approval_decision",
+            "approval.deny",
+            "approval:ap-1",
+        ),
     ]
 }
 
@@ -382,8 +403,8 @@ fn every_command_maps_to_its_canonical_action_and_target_without_state() {
         assert_eq!(got_target.key(), target, "{variant}");
         assert!(got_action.accepts(&got_target), "{variant}");
     }
-    // Every variant of the enum appears in the table (24 variants).
-    assert_eq!(seen_variants.len(), 24);
+    // Every variant of the enum appears in the table (25 variants).
+    assert_eq!(seen_variants.len(), 25);
 }
 
 // ── malformed / nested targets are refused before any state-bearing probe or policy call ──

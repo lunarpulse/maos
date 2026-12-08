@@ -58,6 +58,8 @@ pub use rotation::{
     SegmentSealRequest, SegmentSealer, KEEP_FLOOR_DAYS, SEGMENTS_DIR_NAME, SEGMENT_EXPIRED_INTENT,
     SEGMENT_RESEALED_INTENT,
 };
+mod approval_hold;
+pub use approval_hold::{HoldAuthority, HoldObservation};
 mod rotation_evidence;
 pub use rotation_evidence::{
     ApplyAuditError, ApplyAuditRecord, ApplyAuditWrite, ApplyCompletion, ApplyOccurrenceKey,
@@ -2920,6 +2922,15 @@ impl TransparencyLogAdapter {
     /// Every producer writes through here, so a row missing its actor, target,
     /// capability or intent is refused rather than journaled (I4).
     pub fn insert_approval_decision(&self, decision: ApprovalDecision) -> Result<(), AuditError> {
+        Self::insert_approval_row(&self.inner.lock().conn, &decision)
+    }
+
+    /// The validated insert, on a connection the caller already holds: the approval hold's
+    /// decision transaction (Story 24.3) writes this row inside its own transaction.
+    fn insert_approval_row(
+        conn: &Connection,
+        decision: &ApprovalDecision,
+    ) -> Result<(), AuditError> {
         let fields = [
             &decision.actor,
             &decision.target,
@@ -2931,25 +2942,22 @@ impl TransparencyLogAdapter {
                 "approval row missing actor, target, capability or intent".into(),
             ));
         }
-        let inner = self.inner.lock();
         let timestamp_ns = wall_clock_now_ns();
-        inner
-            .conn
-            .execute(
-                "INSERT INTO approval_decision_log
+        conn.execute(
+            "INSERT INTO approval_decision_log
                     (timestamp_ns, actor, target, capability, intent, decision, reasoning)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                rusqlite::params![
-                    timestamp_ns as i64,
-                    decision.actor,
-                    decision.target,
-                    decision.capability,
-                    decision.intent,
-                    decision.decision as i64,
-                    decision.reasoning,
-                ],
-            )
-            .map_err(AuditError::SqliteWriteFatal)?;
+            rusqlite::params![
+                timestamp_ns as i64,
+                decision.actor,
+                decision.target,
+                decision.capability,
+                decision.intent,
+                decision.decision as i64,
+                decision.reasoning,
+            ],
+        )
+        .map_err(AuditError::SqliteWriteFatal)?;
         Ok(())
     }
 

@@ -43,6 +43,7 @@ pub use working_memory::{SetScalarError, WorkingMemorySlot};
 
 use std::sync::Arc;
 
+use maos_domain::approval_hold::{ApprovalGate, ApprovalRequest};
 use maos_domain::invariants::i1::{CapabilityToken, IntentClass, Scope, TokenId};
 use maos_domain::invariants::i9::SandboxTier;
 use maos_domain::ports::capability::CapError;
@@ -138,6 +139,8 @@ pub struct CapabilityRegistryAdapter {
     /// FR13 (20-1) — pids a revocation or yank policy quarantined: fenced like a
     /// pause, but a director resume does not lift it; only unload ends it.
     quarantined: std::sync::RwLock<std::collections::BTreeSet<u32>>,
+    /// Story 24.3 — the host's approval hold, bound once; unbound, `RequireApproval` stays a denial.
+    approval: std::sync::OnceLock<Arc<dyn ApprovalGate>>,
 }
 
 impl std::fmt::Debug for CapabilityRegistryAdapter {
@@ -181,7 +184,13 @@ impl CapabilityRegistryAdapter {
             context: Arc::default(),
             paused: std::sync::RwLock::default(),
             quarantined: std::sync::RwLock::default(),
+            approval: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Story 24.3 (D-24-3-01) — bind the host's approval gate, once. `false`: one is already bound.
+    pub fn install_approval_gate(&self, gate: Arc<dyn ApprovalGate>) -> bool {
+        self.approval.set(gate).is_ok()
     }
 
     /// Story 18-5 — the context ledger the root binds pid-fixed reporters to.
@@ -213,13 +222,26 @@ impl CapabilityRegistryAdapter {
             scope: scope.clone(),
         };
         let decision = self.policy.evaluate(spirit_pid, &cap, &intent);
+        let mut held = None;
         match decision {
             cap_policy::decision::PolicyDecision::Allow => {}
             cap_policy::decision::PolicyDecision::Deny => {
                 return Err(CapError::PolicyDenied);
             }
-            cap_policy::decision::PolicyDecision::RequireApproval { .. } => {
-                return Err(CapError::PolicyDenied);
+            cap_policy::decision::PolicyDecision::RequireApproval { class } => {
+                let label = format!("{class:?}");
+                let request = ApprovalRequest {
+                    spirit_pid,
+                    scope: &scope,
+                    ttl_secs,
+                    posture_hash,
+                    intent_class,
+                    approval_class: &label,
+                };
+                if !self.approval.get().is_some_and(|g| g.approved(&request)) {
+                    return Err(CapError::PolicyDenied);
+                }
+                held = Some(label);
             }
         }
 
@@ -243,6 +265,27 @@ impl CapabilityRegistryAdapter {
                 });
             }
         };
+
+        // 3b. Story 24.3 — spend an approval only now, past every refusal, still fenced.
+        if let Some(label) = &held {
+            let request = ApprovalRequest {
+                spirit_pid,
+                scope: &scope,
+                ttl_secs,
+                posture_hash,
+                intent_class,
+                approval_class: label,
+            };
+            let fenced = self.is_paused(spirit_pid);
+            if fenced || !self.approval.get().is_some_and(|g| g.consume(&request)) {
+                self.quota.refund(charge);
+                return Err(if fenced {
+                    CapError::Revoked
+                } else {
+                    CapError::PolicyDenied
+                });
+            }
+        }
 
         // 4. Refund failed issuance; commit only successfully issued tokens.
         let token = match self

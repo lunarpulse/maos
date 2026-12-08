@@ -365,6 +365,13 @@ impl OperatorCommandPort for Counting {
     ) -> Option<OperatorOutcome> {
         self.door.a2a_poll(principal, peer, task_id)
     }
+
+    fn pending_approvals(
+        &self,
+        principal: &OperatorPrincipal,
+    ) -> Option<Result<Vec<maos_control::PendingApprovalRow>, String>> {
+        self.door.pending_approvals(principal)
+    }
 }
 
 pub(crate) struct NoSandbox;
@@ -389,6 +396,8 @@ pub(crate) struct Rig {
     pub(crate) ops: Arc<Ops>,
     pub(crate) verifier: Arc<Scripted>,
     pub(crate) world: shell_world::KernelWorld,
+    /// The scheduler the door drives (Story 24.3: the approval hold resolves instances from it).
+    pub(crate) scheduler: Arc<maos_kernel_core::scheduler::SpiritSchedulerAdapter>,
     pub(crate) rt: tokio::runtime::Runtime,
     pub(crate) _policy_dir: tempfile::TempDir,
     /// The composition's own admission, for the replay index the door records into.
@@ -496,6 +505,7 @@ fn rig_with(setup: Setup, injected: Option<Arc<dyn OperatorVerifier>>) -> Rig {
         verifier,
         admission: installed,
         world,
+        scheduler,
         rt,
         _policy_dir: policy_dir,
     }

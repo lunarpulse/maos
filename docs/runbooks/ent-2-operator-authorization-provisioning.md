@@ -46,11 +46,31 @@ bytes long.
 `halt.resolve`, `orchestrator.enqueue`, `orchestrator.recall`, `butler.option_pick`, `task.ask`,
 `token.revoke`, `revocations.import`, `memory.forget`, `legal_hold.release`, `collective.erase`,
 `audit.rotate`, `skill.approve`, `skill.reject`, `governance_schema.admit`, `repin.approve`,
-`repin.reject`, `a2a.send`, `approval.approve`, `budget.raise`, `budget.override`.
+`repin.reject`, `a2a.send`, `approval.approve`, `approval.deny`, `budget.raise`,
+`budget.override`.
 
 `approval.approve`, `budget.raise` and `budget.override` are **human-only**: even an explicit
 permit does not authorize the shared bearer or a policy rule for them; only a verified SSO
 identity can take them.
+
+### Interactive approval of a mediated capability (`approval.approve` / `approval.deny`)
+
+When operator policy marks a capability `per_capability_approval`, a Spirit's first request is
+refused exactly as before and the daemon records ONE pending approval for that exact request
+(Spirit instance, scope, TTL, posture, intent class, approval class) with a fixed five-minute
+deadline. List it with `GET /v1/approvals` (the links shown are the ones your identity may use),
+then decide with `maosctl approve <id> --intent "<why>"` or `maosctl deny <id> --intent "<why>"`.
+An approval authorizes one RETRY of that exact request, once, before the deadline (equality
+counts as expired); it performs nothing for the Spirit and does not survive a daemon restart.
+The deciding actor is always your verified identity. Permit by kind, for example:
+
+```cedar
+permit(
+  principal == Operator::Actor::"operator:sso:23:https://idp.example.com:alice",
+  action == Operator::Action::"approval.approve",
+  resource
+) when { context.resource_kind == "approval" };
+```
 
 ### A minimal least-privilege policy
 

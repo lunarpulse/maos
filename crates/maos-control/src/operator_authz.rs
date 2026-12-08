@@ -434,6 +434,8 @@ pub enum OperatorAction {
     A2aSend,
     /// 24.3 — a human's approval decision. Human-only.
     Approve,
+    /// 24.3 — a denial of a pending approval. Not human-only: a denial grants nothing.
+    ApprovalDeny,
     /// 24.6 — raise a budget. Human-only.
     BudgetRaise,
     /// 24.6 — override a budget. Human-only.
@@ -481,6 +483,7 @@ impl OperatorAction {
             Self::RepinReject => ("repin.reject", "peer"),
             Self::A2aSend => ("a2a.send", "peer"),
             Self::Approve => ("approval.approve", "approval"),
+            Self::ApprovalDeny => ("approval.deny", "approval"),
             Self::BudgetRaise => ("budget.raise", "budget"),
             Self::BudgetOverride => ("budget.override", "budget"),
         }
@@ -610,6 +613,18 @@ impl OperatorCommand {
             }
             Self::A2aSend { peer, .. } => {
                 Ok((OperatorAction::A2aSend, OperatorTarget::peer(peer)?))
+            }
+            Self::ApprovalDecision {
+                approval_id,
+                approve,
+                ..
+            } => {
+                let action = if *approve {
+                    OperatorAction::Approve
+                } else {
+                    OperatorAction::ApprovalDeny
+                };
+                Ok((action, OperatorTarget::approval(approval_id)?))
             }
         }
     }
@@ -892,7 +907,7 @@ impl<T: Clone> Default for ReplayIndex<T> {
 impl OperatorAction {
     /// Every action, in declaration order. `ordinal` is an exhaustive match, so adding a
     /// variant fails to compile until it is numbered, and `ALL` is then checked against it.
-    pub(crate) const ALL: [Self; 31] = [
+    pub(crate) const ALL: [Self; 32] = [
         Self::SpiritStart,
         Self::SpiritPause,
         Self::SpiritResume,
@@ -922,6 +937,7 @@ impl OperatorAction {
         Self::RepinReject,
         Self::A2aSend,
         Self::Approve,
+        Self::ApprovalDeny,
         Self::BudgetRaise,
         Self::BudgetOverride,
     ];
@@ -957,8 +973,9 @@ impl OperatorAction {
             Self::RepinReject => 26,
             Self::A2aSend => 27,
             Self::Approve => 28,
-            Self::BudgetRaise => 29,
-            Self::BudgetOverride => 30,
+            Self::ApprovalDeny => 29,
+            Self::BudgetRaise => 30,
+            Self::BudgetOverride => 31,
         }
     }
 }
