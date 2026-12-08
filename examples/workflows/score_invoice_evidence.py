@@ -64,7 +64,7 @@ STEPS = (("extract", "invoice-evidence-extractor", "invoice-excerpt@1"),
          ("review", "invoice-evidence-reviewer", FINDING))
 ERRORS = {"provider transport error", "inference timeout", "provider response malformed",
           "rate limited", "incomplete response", "malformed evidence JSON",
-          "unknown outcome", "hook did not complete"}
+          "unknown outcome", "hook did not complete", "hook deadline exceeded"}
 STATUS = re.compile(r"provider rejected \(status [0-9]{1,3}\)")
 HEX = re.compile(r"[0-9a-f]{64}")
 ULID = re.compile(r"[0-7][0-9A-HJKMNP-TV-Z]{25}")
@@ -355,7 +355,8 @@ def score(cases, rubric, report, files):
         for key in STATS:
             integer(summary[key])
         calls, total_ms, max_ms = (summary[k] for k in ("calls", "latency_ms_total", "latency_ms_max"))
-        counted = ran + sum(r["reason"] not in (None, "hook did not complete") for r in plan_rows)
+        counted = ran + sum(r["reason"] not in (None, "hook did not complete",
+                                                "hook deadline exceeded") for r in plan_rows)
         need(2 * n <= report["max_inference_calls"] and counted <= calls <= n)
         if calls:
             need(max_ms <= total_ms <= max_ms * calls)

@@ -241,7 +241,7 @@ or model text. The report also records evaluation metadata such as case IDs
 and scoring details. It uses only these fixed error labels: `provider rejected (status N)`,
 `provider transport error`, `inference timeout`, `provider response malformed`,
 `rate limited`, `incomplete response`, `malformed evidence JSON`, `unknown outcome`,
-and `hook did not complete`. The evaluation event records only revisions,
+`hook deadline exceeded`, and `hook did not complete`. The evaluation event records only revisions,
 the case hash, repeat count, calls, and tokens.
 
 Every real call still goes through the standard kernel inference audit path.

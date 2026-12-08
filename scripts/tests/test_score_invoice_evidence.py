@@ -471,6 +471,28 @@ class ScoreVectorTests(ScorerTestCase):
             for flag in FLAGS:
                 self.assertIs(entry[flag], False)
 
+    def test_hook_deadline_exceeded_is_distinct_abstention_without_guaranteed_call(self):
+        answers = copy.deepcopy(ANSWERS)
+        answers["candidate"][1] = "inference timeout"
+        answers["candidate"][3] = "hook deadline exceeded"
+        answers["candidate"][5] = "hook did not complete"
+        stats = copy.deepcopy(STATS)
+        stats["candidate"].update(calls=4, latency_ms_total=36000, latency_ms_max=31000)
+        self.report = build_report(sha(self.cases_bytes), answers, stats)
+        self.publish()
+        out = self.score("--case-scores")
+        cand = out["plans"]["candidate"]
+        self.assertEqual(
+            cand["abstention_reasons"],
+            {"inference timeout": 1, "hook deadline exceeded": 1, BAD_JSON: 1,
+             "hook did not complete": 1},
+        )
+        self.assertEqual(cand["calls"], 4)
+        entry = out["case_scores"]["candidate"][3]
+        self.assertIs(entry["abstained"], True)
+        for flag in FLAGS:
+            self.assertIs(entry[flag], False)
+
     def test_actual_call_stats_are_propagated(self):
         self.publish()
         out = self.score()["plans"]
