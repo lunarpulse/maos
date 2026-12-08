@@ -75,6 +75,24 @@ fn validate_control(control: &DigestReadControl) -> Result<(), CohortError> {
     Ok(())
 }
 
+/// Whether a failed outbound send left the receiver's decision unknown: no decoded verdict
+/// proves non-admission (I/O, timeout and uncorrelated-response failures after the send).
+fn admission_unknown(error: &maos_a2a_core::A2AError) -> bool {
+    use maos_a2a_core::A2AError;
+    !matches!(
+        error,
+        A2AError::PeerInternalFailure { .. }
+            | A2AError::PeerIntakeTimeout { .. }
+            | A2AError::IntentDenied { .. }
+            | A2AError::CohortConsentDenied { .. }
+            | A2AError::CohortAdmissionRefused { .. }
+            | A2AError::PinMismatch(_)
+            | A2AError::PinInvalidated { .. }
+            | A2AError::ConfigInvalid(_)
+            | A2AError::HandshakeFailed { .. }
+    )
+}
+
 /// Story 24.5 — the verified operator a sending Host attests for one digest read: the
 /// operator's own issuer and subject plus the expressly policy-visible verified attributes. It
 /// carries no assertion, no bearer and no validity beyond the delegation's own window.
@@ -336,18 +354,28 @@ impl CohortDigestDistributor {
             scope: scope.to_string(),
             delegation,
         };
-        let result = async {
-            let payload = control.telemetry_payload()?;
-            let frame = self.frame_for(target, payload);
-            self.router
-                .route_outbound(frame, target)
-                .await
-                .map_err(|error| CohortError::EDistributionFailed(error.to_string()))
-        }
-        .await;
+        let payload = control.telemetry_payload();
+        let result = match payload {
+            Ok(payload) => {
+                let frame = self.frame_for(target, payload);
+                self.router.route_outbound(frame, target).await
+            }
+            Err(error) => {
+                self.state.cancel_digest_request(target, &request_id)?;
+                return Err(error);
+            }
+        };
         if let Err(error) = result {
+            // Only a failure that PROVES non-admission (a decoded refusal from the receiver, or a
+            // refusal before the frame left) releases the correlation. A write, read or timeout
+            // failure after the send decoded no verdict: the receiver may have committed, so the
+            // correlation stays (bounded) for the possible reply and the caller is told the
+            // outcome is unknown, with the id.
+            if admission_unknown(&error) {
+                return Err(CohortError::EDigestAdmissionUnknown(request_id));
+            }
             self.state.cancel_digest_request(target, &request_id)?;
-            return Err(error);
+            return Err(CohortError::EDistributionFailed(error.to_string()));
         }
         Ok(request_id)
     }

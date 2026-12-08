@@ -663,6 +663,9 @@ pub struct HookPump {
     cancel: CancellationToken,
     task: Mutex<Option<JoinHandle<()>>>,
     writer: ActivityWriter,
+    /// Story 24.4 — the containment intake every Observer's typed anomaly is forked into before
+    /// rendering; set once at boot, absent when containment is not configured.
+    containment: std::sync::OnceLock<Arc<crate::policy_containment::ContainmentIntake>>,
 }
 
 impl HookPump {
@@ -709,12 +712,23 @@ impl HookPump {
             cancel,
             task: Mutex::new(Some(task)),
             writer,
+            containment: std::sync::OnceLock::new(),
         }
     }
 
-    /// The sink every compiled-in Observer is constructed with.
+    /// Story 24.4 — install the containment intake. Call before any [`Self::activity_sink`].
+    pub fn set_containment(&self, intake: Arc<crate::policy_containment::ContainmentIntake>) {
+        let _ = self.containment.set(intake);
+    }
+
+    /// The sink every compiled-in Observer is constructed with. With containment configured it
+    /// forks each typed anomaly into the containment intake before the lossy rendering.
     pub fn activity_sink(&self) -> Arc<dyn ActivitySink> {
-        self.writer.sink()
+        let sink = self.writer.sink();
+        match self.containment.get() {
+            Some(intake) => intake.tap(sink),
+            None => sink,
+        }
     }
 
     pub fn redistill_sink(&self) -> researcher::RedistillSink {

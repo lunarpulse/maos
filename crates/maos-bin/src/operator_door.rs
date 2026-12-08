@@ -682,6 +682,9 @@ struct DoorInner {
     /// Story 24.5 — the Host's collective digest producer; set once by the cohort daemon root.
     collective_digest:
         Mutex<Option<Arc<dyn crate::collective_read_port::CollectiveDigestReadPort>>>,
+    /// Story 24.4 — operation id -> `(spirit, pid, boot nonce)` a policy command was admitted for;
+    /// checked under the Spirit's lock at execution.
+    policy_bindings: Mutex<HashMap<String, (String, u32, u64)>>,
     /// Story 24.1 — the set-once operator admission (credentials, policy, replay). Unset, every
     /// request is refused `operator_unavailable`: the door fails closed.
     admission: std::sync::OnceLock<Arc<crate::operator_wiring::OperatorAdmission>>,
@@ -872,6 +875,7 @@ impl OperatorDoor {
             directed_tasks: Mutex::default(),
             a2a_outbound: Mutex::default(),
             collective_digest: Mutex::default(),
+            policy_bindings: Mutex::default(),
             admission: std::sync::OnceLock::new(),
             probe: Mutex::default(),
             observed: Mutex::default(),
@@ -3095,6 +3099,29 @@ impl DoorInner {
         }
     }
 
+    /// Story 24.4 — the refusal for a policy-bound command whose target is no longer the
+    /// incarnation it was admitted for. Consumes the binding either way.
+    fn policy_binding_refusal(&self, operation_id: &str) -> Option<OperatorOutcome> {
+        let (spirit, pid, boot) = self
+            .policy_bindings
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(operation_id)?;
+        let live = self.scheduler.resolve_pid(&spirit).and_then(|live_pid| {
+            let scbs = self.scheduler.scbs();
+            let guard = scbs.read().unwrap_or_else(|error| error.into_inner());
+            guard.get(&live_pid).map(|scb| (live_pid, scb.boot_nonce))
+        });
+        if live == Some((pid, boot)) {
+            None
+        } else {
+            Some(Self::conflict(
+                "policy_target_replaced",
+                "the Spirit is no longer the incarnation this policy command was admitted for",
+            ))
+        }
+    }
+
     /// Story 24.5 — `POST /v1/collective/digest-read`: the named Spirit must be live, Running
     /// and not quarantined; the Host's producer then attests it and the authenticated operator
     /// to `target`. Every refusal is typed and ships nothing.
@@ -3114,7 +3141,14 @@ impl DoorInner {
             return Self::spirit_not_loaded(spirit_id);
         };
         use maos_kernel_core::scheduler::control_block::ScbLifecycleState as Scb;
-        if self.capability.is_quarantined(pid) || self.scb_state(spirit_id) != Some(Scb::Running) {
+        // Resolved ONCE: the same PID's control block and quarantine state decide, and the
+        // command runs under the Spirit's lock, so no replacement can interleave.
+        let running = {
+            let scbs = self.scheduler.scbs();
+            let guard = scbs.read().unwrap_or_else(|error| error.into_inner());
+            guard.get(&pid).map(|scb| scb.current_state()) == Some(Scb::Running)
+        };
+        if self.capability.is_quarantined(pid) || !running {
             return Self::conflict(
                 "spirit_not_running",
                 format!("spirit '{spirit_id}' is not a running admitted Spirit"),
@@ -3756,7 +3790,10 @@ impl DoorInner {
             )),
             _ => None,
         };
-        let mut outcome = self.dispatch(command, pread, &ctx).await;
+        let mut outcome = match self.policy_binding_refusal(&operation_id) {
+            Some(refusal) => refusal,
+            None => self.dispatch(command, pread, &ctx).await,
+        };
         // ONE completion TL row per started mutating command, `intent`
         // carrying the `operation_id` so
         // `maosctl audit query --intent-contains <id>` finds it. Written
@@ -4226,6 +4263,26 @@ impl OperatorDoor {
             .a2a_outbound
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = Some(port);
+    }
+
+    /// Story 24.4 — bind an ADMITTED policy command to the incarnation its signal was observed
+    /// for. At execution (under the Spirit's lock) a changed PID or boot nonce refuses the
+    /// command as `policy_target_replaced`; nothing runs against a successor.
+    pub fn bind_policy_incarnation(
+        &self,
+        operation_id: &str,
+        spirit_id: &str,
+        pid: u32,
+        boot_nonce: u64,
+    ) {
+        self.0
+            .policy_bindings
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(
+                operation_id.to_owned(),
+                (spirit_id.to_owned(), pid, boot_nonce),
+            );
     }
 
     /// Story 24.5 — install the Host's collective digest producer. Uninstalled, the verb is a

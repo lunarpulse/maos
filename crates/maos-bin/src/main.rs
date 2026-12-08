@@ -1114,9 +1114,8 @@ fn construct_observer(
     spirit_id: &str,
     sink: Arc<dyn ::observer::ActivitySink>,
 ) -> ::observer::Observer {
-    ::observer::Observer::default()
-        .with_id(spirit_id)
-        .with_activity_sink(sink)
+    // Story 24.4 — the same construction installs the configured containment watches.
+    maos_bin::policy_containment::build_observer(spirit_id, sink)
 }
 
 /// Composition-root handles the class constructors need.
@@ -3421,6 +3420,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Arc::clone(&transparency_log),
     ));
     eprintln!("maos: telemetry hook pump wired (Story 17-4)");
+    // Story 24.4 — operator-installed containment rules. Absent: disabled (no watches, no
+    // intake); present but invalid: refuse the boot rather than run half-enabled.
+    let containment_config = match maos_bin::policy_containment::ContainmentConfig::from_env() {
+        Ok(config) => config.map(Arc::new),
+        Err(error) => {
+            eprintln!("maos: {error}");
+            std::process::exit(78);
+        }
+    };
+    maos_bin::policy_containment::install_config(containment_config.clone());
+    let containment_intake = containment_config.as_ref().map(|_| {
+        let intake = maos_bin::policy_containment::ContainmentIntake::new(Arc::new(
+            maos_bin::policy_containment::SystemMono::new(),
+        ));
+        hook_pump.set_containment(Arc::clone(&intake));
+        intake
+    });
 
     // ⚠ Story 14-2a — THE OPERATOR HTTP SURFACE MOVED HERE, AND IT HAD TO.
     //
@@ -4003,6 +4019,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 eprintln!("maos serve: {error}");
                 std::process::exit(78);
             }
+        }
+        // Story 24.4 — the reconciler submits matched rules through THIS door as `policy:<rule>`.
+        if let (Some(config), Some(intake)) =
+            (containment_config.as_ref(), containment_intake.as_ref())
+        {
+            intake.set_incarnations(
+                Arc::clone(&door) as Arc<dyn maos_bin::policy_containment::IncarnationSource>
+            );
+            let containment = maos_bin::policy_containment::Containment::new(
+                Arc::clone(config),
+                Arc::clone(&door),
+                Arc::clone(intake),
+                Arc::new(maos_bin::policy_containment::SystemMono::new()),
+                Arc::new(maos_bin::policy_containment::NoOwnershipProof),
+            );
+            drop(containment.spawn(tokio_util::sync::CancellationToken::new()));
         }
         operator_door_port = Some(door);
         if let Some(config) = operator_http_config {
@@ -13803,6 +13835,10 @@ fn build_enterprise_daemon_governance(
         at_rest.is_configured(),
         enterprise_runtime.is_some_and(|runtime| runtime.siem_configured()),
     );
+    // Story 24.5 — exact replays of attested requests are judged at the same trusted clock.
+    bootstrap
+        .state
+        .set_replay_clock(maos_bin::collective_digest_producer::system_clock());
     Ok(Some(Arc::new(EnterpriseDaemonGovernance {
         capability: Arc::clone(capability),
         enterprise_runtime: enterprise_runtime.cloned(),

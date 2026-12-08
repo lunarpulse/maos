@@ -932,10 +932,11 @@ fn composition_root_does_not_seed_manifest_scopes() {
     // Story 20-13 — 38 → 39: `crypto_provider.rs` joins the scanned roster.
     // Story 20-9 — 39 → 40: `spawned_lifecycle.rs` joins it.
     // Story 20-9 (round 4) — 40 → 41: `invocation.rs` joins it.
+    // Story 24.4 — 66 → 67: `policy_containment.rs` joins it.
     // Story 24.5 — 63 → 66: `collective_digest_producer.rs`, `collective_governance.rs` and
     // `collective_read_port.rs` join it.
     // Ring the doorbell, do not widen the wall.
-    const SCANNED_SOURCE_FILES: [(&str, &str); 66] = [
+    const SCANNED_SOURCE_FILES: [(&str, &str); 67] = [
         ("main.rs", include_str!("../src/main.rs")),
         ("workflow.rs", include_str!("../src/workflow.rs")),
         ("invocation.rs", include_str!("../src/invocation.rs")),
@@ -1053,6 +1054,12 @@ fn composition_root_does_not_seed_manifest_scopes() {
         (
             "collective_read_port.rs",
             include_str!("../src/collective_read_port.rs"),
+        ),
+        // Story 24.4 — containment rules, intake and reconciler: they submit door commands
+        // and must never seed the manifest-derived policy table.
+        (
+            "policy_containment.rs",
+            include_str!("../src/policy_containment.rs"),
         ),
         ("shell_host.rs", include_str!("../src/shell_host.rs")),
         (

@@ -358,6 +358,13 @@ pub enum CohortError {
     #[error("cohort manifest distribution failed: {0}")]
     EDistributionFailed(String),
 
+    /// Story 24.5 — the request frame was sent but no decoded receiver verdict came back (a
+    /// write, read or timeout failure after the send): whether the target admitted it is
+    /// UNKNOWN. The correlation is kept for the possible reply; the carried id names the
+    /// request. Retrying blind would ask again.
+    #[error("digest request {0} was sent but its admission is unknown")]
+    EDigestAdmissionUnknown(String),
+
     /// Story 23.7 R3 — manifest admission is closed in this phase.
     #[error("cohort manifest admission is closed in phase {phase}")]
     EManifestPhase { phase: &'static str },

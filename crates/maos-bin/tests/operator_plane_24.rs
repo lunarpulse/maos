@@ -2440,3 +2440,6 @@ fn ac4_caller_selected_trust_is_refused_on_both_children_and_indirection_changes
 
 #[path = "operator_plane_24/per_spirit_pdp_24_5.rs"]
 mod per_spirit_pdp_24_5;
+
+#[path = "operator_plane_24/policy_containment_24_4.rs"]
+mod policy_containment_24_4;

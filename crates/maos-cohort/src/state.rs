@@ -81,6 +81,8 @@ struct DigestGrant {
 }
 
 const MAX_PENDING_DIGEST_READS: usize = 256;
+/// Bound of the spent attested-request record.
+const MAX_SPENT_DIGEST_REQUESTS: usize = 4096;
 
 fn schema_is_downgrade(current_schema: u64, candidate_schema: u64) -> bool {
     candidate_schema < current_schema
@@ -190,6 +192,13 @@ pub struct CohortManifestState {
     admitted_digest_reads: Mutex<HashMap<(String, String), DigestGrant>>,
     /// Target-side bounded reply obligations.
     pending_digest_replies: Mutex<Vec<(String, String, String)>>,
+    /// Story 24.5 — spent attested digest request ids: the delegation each admitted request
+    /// carried, kept through its replay window (until the delegation's own deadline) SEPARATELY
+    /// from reply-send authority, so completing or abandoning a reply never lets a replay of a
+    /// still-current request govern, mint and queue again.
+    spent_digest_requests: Mutex<HashMap<(String, String), DigestDelegation>>,
+    /// Unix-seconds clock for replay freshness; unset (ungoverned posture) skips the check.
+    replay_clock: Mutex<Option<Arc<dyn Fn() -> Option<u64> + Send + Sync>>>,
     /// Reader-side immutable summaries keyed by `(member, request_id)`.
     received_digest_summaries: Mutex<HashMap<(String, String), DigestSummary>>,
     /// Story 14-2b / AC1 — per-peer last-declared manifest version, keyed by
@@ -304,6 +313,8 @@ impl CohortManifestState {
             outstanding_digest_reads: Mutex::new(HashMap::new()),
             admitted_digest_reads: Mutex::new(HashMap::new()),
             pending_digest_replies: Mutex::new(Vec::new()),
+            spent_digest_requests: Mutex::new(HashMap::new()),
+            replay_clock: Mutex::new(None),
             received_digest_summaries: Mutex::new(HashMap::new()),
             peer_convergence: Mutex::new(BTreeMap::new()),
             cert_rotation: std::sync::OnceLock::new(),
@@ -1364,6 +1375,14 @@ impl CohortManifestState {
         Ok(())
     }
 
+    /// Story 24.5 — the trusted unix-seconds clock exact replays of attested requests are
+    /// judged against. Unset, the replay check is skipped (the ungoverned posture).
+    pub fn set_replay_clock(&self, clock: Arc<dyn Fn() -> Option<u64> + Send + Sync>) {
+        if let Ok(mut slot) = self.replay_clock.lock() {
+            *slot = Some(clock);
+        }
+    }
+
     pub fn complete_admitted_digest_reply(
         &self,
         peer: &HostId,
@@ -1468,10 +1487,33 @@ impl DigestReadPort for CohortManifestState {
             .admitted_digest_reads
             .lock()
             .map_err(|_| CohortError::EStatePoisoned.to_string())?;
+        // Story 24.5 — an exact replay of an attested request is judged against the SPENT
+        // record, which outlives the reply grant: it never re-runs the guard (no second mint, no
+        // second reply), a replay that changes the attestation is refused, and an exact replay
+        // at or after the attestation's deadline is refused rather than acknowledged.
+        let now = self
+            .replay_clock
+            .lock()
+            .map_err(|_| CohortError::EStatePoisoned.to_string())?
+            .as_ref()
+            .map(|clock| clock());
+        let mut spent = self
+            .spent_digest_requests
+            .lock()
+            .map_err(|_| CohortError::EStatePoisoned.to_string())?;
+        if let Some(recorded) = spent.get(&key) {
+            if Some(recorded) != delegation.as_ref() {
+                return Err("digest request id replayed with a different delegation".into());
+            }
+            return match now {
+                Some(Some(now)) if now < recorded.expires_at => Ok(()),
+                Some(_) => Err("digest request replay is expired or the clock is unknown".into()),
+                None => Ok(()),
+            };
+        }
         if let Some(existing) = admitted.get(&key) {
-            // An exact replay is the idempotent no-op it always was and never re-runs the
-            // guard; a replay that changes the attested origin or operator is refused, so a
-            // changed binding cannot ride the first grant.
+            // An unattested exact replay stays the idempotent no-op it always was; a replay
+            // that changes the attested origin or operator is refused.
             return if existing.delegation == delegation {
                 Ok(())
             } else {
@@ -1488,6 +1530,17 @@ impl DigestReadPort for CohortManifestState {
             )
             .to_string());
         }
+        if delegation.is_some() && spent.len() >= MAX_SPENT_DIGEST_REQUESTS {
+            if let Some(Some(now)) = now {
+                spent.retain(|_, recorded| now < recorded.expires_at);
+            }
+            if spent.len() >= MAX_SPENT_DIGEST_REQUESTS {
+                return Err(CohortError::EDigestCapacityExceeded(
+                    "target has too many unexpired attested digest requests".into(),
+                )
+                .to_string());
+            }
+        }
         before_commit()?;
         self.audit
             .append(&CohortAuditEvent::DigestReadRequested {
@@ -1496,6 +1549,9 @@ impl DigestReadPort for CohortManifestState {
                 scope: scope.clone(),
             })
             .map_err(|error| error.to_string())?;
+        if let Some(attested) = delegation.as_ref() {
+            spent.insert(key.clone(), attested.clone());
+        }
         admitted.insert(
             key.clone(),
             DigestGrant {

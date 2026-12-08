@@ -159,6 +159,15 @@ impl CedarPolicyAdapter {
             let resp = self
                 .authorizer
                 .is_authorized(&cedar_req, policies, &entities);
+            // Story 24.5 — Cedar skips a policy that errors (e.g. a `forbid` reading an operator
+            // attribute that is absent) and still answers from the rest, so an erroring forbid
+            // beside a matching permit would be a silent Allow. A collective evaluation that
+            // was not fully evaluated is refused, never accepted.
+            if req.collective.is_some() && resp.diagnostics().errors().next().is_some() {
+                return Err(PolicyDecisionError::Transport(
+                    "collective policy evaluation reported an error; refusing".into(),
+                ));
+            }
             let verdict = match resp.decision() {
                 Decision::Allow => PolicyVerdict::Allow,
                 Decision::Deny => PolicyVerdict::Deny,

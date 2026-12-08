@@ -322,6 +322,7 @@ impl Receiver {
             _audit: keep,
         });
         let state = cohort_state(HOST_A, manifest, audit);
+        state.set_replay_clock(clock_of(&now));
         let port: Arc<dyn DigestReadPort> = Arc::new(GovernedDigestReadPort::new(
             state.clone(),
             Arc::clone(&governor),
@@ -368,7 +369,10 @@ impl A2APeerRouter for Loopback {
             maos_a2a_core::DigestFrameClass::Request { request_id } => self
                 .port
                 .note_admitted_request(&self.sender, &request_id, &frame)
-                .map_err(A2AError::TransportFailed),
+                .map_err(|message| A2AError::PeerInternalFailure {
+                    peer: HOST_A.into(),
+                    message,
+                }),
             // An invalid digest envelope is never ordinary traffic.
             maos_a2a_core::DigestFrameClass::Invalid => {
                 Err(A2AError::TransportFailed("invalid digest envelope".into()))
@@ -1547,6 +1551,9 @@ fn ac1_two_spirits_and_two_operators_through_the_door_and_a_real_network() {
         Arc::new(InMemoryCohortAuditSink::default()),
         &manifest,
     );
+    // The production worker intake is INSTALLED: a digest request (which carries the operator
+    // delegation) must never be delivered to it, allowed or denied.
+    let (intake_tx, mut intake_rx) = tokio::sync::mpsc::channel::<IacFrame>(16);
     let (port_a, port_b) = (free_port(), free_port());
     let state_b = cohort_state(
         HOST_B,
@@ -1574,7 +1581,7 @@ fn ac1_two_spirits_and_two_operators_through_the_door_and_a_real_network() {
                 Some(Arc::clone(&receiver.port)),
                 None,
                 None,
-                None,
+                Some(intake_tx),
                 None,
                 maos_a2a_tcp::TransportOptions::default(),
             )
@@ -1735,6 +1742,10 @@ fn ac1_two_spirits_and_two_operators_through_the_door_and_a_real_network() {
         "no reply for a denied request"
     );
     assert!(!receiver.state.digest_replies_pending());
+    assert!(
+        intake_rx.try_recv().is_err(),
+        "no digest request frame reached the ordinary worker intake"
+    );
 
     // The door journaled each admission decision with the verified operator, and the permitted
     // requests' completion receipts; the denied-by-receiver requests completed as failures.
@@ -1808,5 +1819,212 @@ fn ac1_the_composition_root_wires_the_production_producer_and_governor() {
     assert!(
         main.contains("CollectiveDigestProducer::new("),
         "the installed producer is the production type"
+    );
+}
+
+/// A `forbid` that errors on an absent operator attribute, beside a matching `permit`, must not
+/// yield Allow: Cedar skips the erroring policy, so the evaluation was not complete and the
+/// collective request is refused (an error), never minted. A well-formed forbid still denies.
+///
+/// **Plant (one site):** `crates/maos-pdp/src/adapter.rs`, `evaluate_real`, the anchor
+/// `            if req.collective.is_some() && resp.diagnostics().errors().next().is_some() {` →
+/// `if false {`: the erroring forbid yields Allow and this test turns red.
+#[test]
+fn ac1_an_erroring_forbid_beside_a_matching_permit_is_refused_not_allowed() {
+    let policy = format!(
+        "{}forbid(principal, action == Action::\"{READ_PERMIT_KEY}\", resource) \
+         when {{ context.operator.clearance == \"revoked\" }};\n",
+        permit_for("s1", S1_PID, DEPT_FINANCE)
+    );
+    let adapter = CedarPolicyAdapter::with_policy(&policy).expect("policy");
+    // The operator has no `clearance` attribute: the forbid errors; the permit matches.
+    let result = adapter.evaluate(&[request_for(
+        Some(decision(
+            "s1",
+            S1_PID,
+            IDP_A,
+            "alice",
+            &[("dept", "finance")],
+        )),
+        MINT_PID,
+    )]);
+    assert!(
+        matches!(result, Err(PolicyDecisionError::Transport(_))),
+        "an incompletely evaluated collective policy must refuse, got {result:?}"
+    );
+    // With the attribute present the forbid evaluates cleanly and decides.
+    let revoked = adapter
+        .evaluate(&[request_for(
+            Some(decision(
+                "s1",
+                S1_PID,
+                IDP_A,
+                "alice",
+                &[("dept", "finance"), ("clearance", "revoked")],
+            )),
+            MINT_PID,
+        )])
+        .expect("evaluates");
+    assert_eq!(revoked[0], PolicyVerdict::Deny);
+    let fine = adapter
+        .evaluate(&[request_for(
+            Some(decision(
+                "s1",
+                S1_PID,
+                IDP_A,
+                "alice",
+                &[("dept", "finance"), ("clearance", "ok")],
+            )),
+            MINT_PID,
+        )])
+        .expect("evaluates");
+    assert_eq!(fine[0], PolicyVerdict::Allow);
+}
+
+/// B3 — an exact replay of an attested request is judged for freshness before it is
+/// acknowledged, and once the reply is completed (or abandoned) a replay of the still-current
+/// request never governs, mints or queues again.
+///
+/// **Plant (one site):** `crates/maos-cohort/src/state.rs`, `note_admitted_request_guarded`, the
+/// anchor `        if let Some(recorded) = spent.get(&key) {` → `if false {` (the spent record is
+/// ignored): the expired replay is acknowledged and the completed replay re-mints.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ac1_exact_replays_are_fresh_only_and_never_remint_after_the_reply_completes() {
+    let receiver = Receiver::new(&permit_for("s1", S1_PID, DEPT_FINANCE), T0);
+    let sender = Sender::new(&receiver, T0);
+    let o1 = alice_in(OPERATOR_EXP);
+    let requester = HostId(HOST_B.into());
+    let id = sender
+        .producer
+        .issue("s1", S1_PID, HOST_A, &o1)
+        .await
+        .unwrap();
+    let frame = sender.frames().remove(0);
+    let DigestReadControl::Request {
+        delegation: Some(delegation),
+        ..
+    } = DigestReadControl::from_frame(&frame).unwrap()
+    else {
+        unreachable!()
+    };
+
+    // The reply is served (grant consumed): the spent record keeps the replay window.
+    assert_eq!(
+        receiver.state.drain_pending_digest_replies().unwrap().len(),
+        1
+    );
+    receiver
+        .state
+        .complete_admitted_digest_reply(&requester, &id)
+        .unwrap();
+    assert!(!receiver.owes_reply(&id));
+    let before = (receiver.minted(), receiver.evaluations());
+    receiver
+        .port
+        .note_admitted_request(&requester, &id, &frame)
+        .expect("a fresh exact replay is the idempotent no-op");
+    assert_eq!(
+        (receiver.minted(), receiver.evaluations()),
+        before,
+        "never remint"
+    );
+    assert!(
+        !receiver.state.digest_replies_pending(),
+        "no second reply is queued"
+    );
+    assert!(!receiver.owes_reply(&id), "no new reply authority");
+
+    // An exact replay at or after the attestation's deadline is refused, not acknowledged.
+    receiver.now.store(delegation.expires_at, Ordering::SeqCst);
+    assert!(
+        receiver
+            .port
+            .note_admitted_request(&requester, &id, &frame)
+            .is_err(),
+        "an expired replay must not be acknowledged"
+    );
+    // ... also while the grant is still pending (a second, unserved request).
+    receiver.now.store(T0, Ordering::SeqCst);
+    sender.now.store(T0, Ordering::SeqCst);
+    let pending = sender
+        .producer
+        .issue("s1", S1_PID, HOST_A, &o1)
+        .await
+        .unwrap();
+    let pending_frame = sender.frames().pop().unwrap();
+    assert!(receiver.owes_reply(&pending));
+    receiver
+        .now
+        .store(delegation.expires_at + 5, Ordering::SeqCst);
+    assert!(receiver
+        .port
+        .note_admitted_request(&requester, &pending, &pending_frame)
+        .is_err());
+    assert_eq!(receiver.minted(), 2);
+}
+
+/// B5 — a failure AFTER the send that decoded no verdict leaves the admission UNKNOWN: the
+/// request id is preserved and reported, the target did commit, and nothing claims a definite
+/// non-admission; a definite refusal still is one.
+///
+/// **Plant (one site):** `crates/maos-cohort/src/digest.rs`, `request_read_with`, the anchor
+/// `            if admission_unknown(&error) {` → `if false {`: the failure is reported as a
+/// definite non-admission without the id and this test turns red.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ac1_a_post_send_failure_is_an_unknown_admission_with_the_request_id() {
+    struct LostAck(Arc<Loopback>);
+    #[async_trait]
+    impl A2APeerRouter for LostAck {
+        async fn route_outbound(&self, frame: IacFrame, peer: &HostId) -> Result<(), A2AError> {
+            // The receiver commits; the ACK never arrives.
+            self.0.route_outbound(frame, peer).await?;
+            Err(A2AError::Io("connection reset before the ACK".into()))
+        }
+
+        async fn handle_intake(&self, request: A2AJsonRpcRequest) -> A2AJsonRpcResponse {
+            self.0.handle_intake(request).await
+        }
+    }
+    let receiver = Receiver::new(&permit_for("s1", S1_PID, DEPT_FINANCE), T0);
+    let sender = Sender::new(&receiver, T0);
+    let lossy = Arc::new(CohortDigestDistributor::new(
+        cohort_state(
+            HOST_B,
+            &offline_manifest(),
+            Arc::new(InMemoryCohortAuditSink::default()),
+        ),
+        Arc::new(LostAck(Arc::clone(&sender.router))) as Arc<dyn A2APeerRouter>,
+        maos_domain::frame::FrameAddress {
+            spirit_id: maos_spirit_abi::identity::SpiritId::from("control"),
+            host_id: Some(HostId(HOST_B.into())),
+            role: None,
+        },
+    ));
+    let producer =
+        CollectiveDigestProducer::new(lossy, &HostId(HOST_B.into()), BOOT_B, clock_of(&sender.now));
+    let o1 = alice_in(OPERATOR_EXP);
+    let result = producer.issue("s1", S1_PID, HOST_A, &o1).await;
+    let Err(ProducerRefusal::AdmissionUnknown(id)) = result else {
+        panic!("a post-send failure must be an unknown admission, got {result:?}");
+    };
+    assert!(
+        receiver.owes_reply(&id),
+        "the target did commit the request the id names"
+    );
+    use maos_bin::collective_read_port::CollectiveDigestReadPort as _;
+    let outcome = producer.request("s1", S1_PID, HOST_A, &o1).await;
+    let maos_control::OperatorOutcome::Failed { code, detail } = outcome else {
+        panic!("typed failure expected")
+    };
+    assert_eq!(code, "collective_read_admission_unknown");
+    assert!(
+        detail.contains("request ") && detail.contains("unknown"),
+        "{detail}"
+    );
+    // A definite refusal (a decoded receiver NACK) is still a non-admission.
+    let denied = sender.producer.issue("s2", S2_PID, HOST_A, &o1).await;
+    assert!(
+        matches!(denied, Err(ProducerRefusal::Distribution(_))),
+        "{denied:?}"
     );
 }

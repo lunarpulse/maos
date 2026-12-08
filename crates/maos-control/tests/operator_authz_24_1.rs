@@ -973,3 +973,18 @@ fn issuer_qualified_actors_with_one_subject_do_not_share_replays() {
     index.record(&p1, &one, "k1", "task-1".into());
     assert_eq!(index.lookup(&p2, &two, "k1"), ReplayLookup::Fresh);
 }
+
+/// B1 — the collective digest read serializes on its named Spirit's command lock, so an unload
+/// or reload cannot interleave between the liveness check and the attestation.
+///
+/// **Plant (one site):** `crates/maos-control/src/lib.rs`, `spirit_key`, the
+/// `Self::CollectiveDigestRead { spirit: spirit_id, .. } => Some(spirit_id)` arm moved back to
+/// `None`.
+#[test]
+fn collective_digest_read_serializes_on_its_spirit() {
+    let command = OperatorCommand::CollectiveDigestRead {
+        target: "host-a".into(),
+        spirit: "s1".into(),
+    };
+    assert_eq!(command.spirit_key(), Some("s1"));
+}

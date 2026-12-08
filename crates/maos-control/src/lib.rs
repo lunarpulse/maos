@@ -564,7 +564,10 @@ impl OperatorCommand {
             | Self::OrchestratorRecall { spirit_id }
             | Self::QuarantineRelease { spirit_id }
             | Self::OptionPick { spirit_id, .. }
-            | Self::Ask { spirit_id, .. } => Some(spirit_id),
+            | Self::Ask { spirit_id, .. }
+            // Story 24.5 — the attestation is taken under the named Spirit's command lock, so an
+            // unload or reload cannot interleave between the liveness check and the attestation.
+            | Self::CollectiveDigestRead { spirit: spirit_id, .. } => Some(spirit_id),
             // `Load` is `None` BY CONSTRUCTION, not by omission: the id it
             // will create lives inside a file the daemon has not opened yet,
             // so no port-level key exists at enqueue time. The handler takes
@@ -586,8 +589,6 @@ impl OperatorCommand {
             | Self::RepinDecision { .. }
             // Story 23-5 — a peer send serializes on no Spirit.
             | Self::A2aSend { .. }
-            // Story 24.5 — the read names an admitted Spirit but mutates none of them.
-            | Self::CollectiveDigestRead { .. }
             | Self::Load { .. } => None,
         }
     }

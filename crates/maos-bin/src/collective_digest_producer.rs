@@ -54,8 +54,12 @@ pub enum ProducerRefusal {
     ClockUnavailable,
     /// The spirit/target ids or the operator attributes do not fit the delegation contract.
     Unrepresentable,
-    /// The distributor refused or the dial failed; nothing was admitted by the target.
+    /// The distributor refused or the target answered a refusal; the target did NOT admit it.
     Distribution(String),
+    /// The request was sent but no verdict was decoded (a failure after the send): whether the
+    /// target admitted it is unknown. Carries the request id; the correlation is kept for a
+    /// possible reply and a blind retry would ask again.
+    AdmissionUnknown(String),
 }
 
 impl ProducerRefusal {
@@ -67,6 +71,7 @@ impl ProducerRefusal {
             Self::ClockUnavailable => "clock_unavailable",
             Self::Unrepresentable => "delegation_unrepresentable",
             Self::Distribution(_) => "collective_read_not_delivered",
+            Self::AdmissionUnknown(_) => "collective_read_admission_unknown",
         }
     }
 }
@@ -178,7 +183,12 @@ impl CollectiveDigestProducer {
                 },
             )
             .await
-            .map_err(|error: CohortError| ProducerRefusal::Distribution(error.to_string()))
+            .map_err(|error: CohortError| match error {
+                CohortError::EDigestAdmissionUnknown(request_id) => {
+                    ProducerRefusal::AdmissionUnknown(request_id)
+                }
+                other => ProducerRefusal::Distribution(other.to_string()),
+            })
     }
 }
 
@@ -197,24 +207,24 @@ impl CollectiveDigestReadPort for CollectiveDigestProducer {
                     "spirit": spirit_id,
                     "request_id": request_id,
                 })),
-                Err(refusal) => {
-                    let detail = match &refusal {
-                        ProducerRefusal::Distribution(_) => {
-                            "the target did not admit the request".to_owned()
-                        }
-                        other => other.code().to_owned(),
-                    };
-                    match refusal {
-                        ProducerRefusal::Distribution(_) => OperatorOutcome::Failed {
-                            code: refusal.code().into(),
-                            detail,
-                        },
-                        _ => OperatorOutcome::Conflict {
-                            code: refusal.code().into(),
-                            detail,
-                        },
-                    }
-                }
+                Err(ProducerRefusal::AdmissionUnknown(request_id)) => OperatorOutcome::Failed {
+                    code: ProducerRefusal::AdmissionUnknown(String::new())
+                        .code()
+                        .into(),
+                    detail: format!(
+                        "request {request_id} was sent for spirit '{spirit_id}' but no verdict \
+                         was received: whether the target admitted it is unknown; do not retry \
+                         blindly"
+                    ),
+                },
+                Err(refusal @ ProducerRefusal::Distribution(_)) => OperatorOutcome::Failed {
+                    code: refusal.code().into(),
+                    detail: "the target did not admit the request".to_owned(),
+                },
+                Err(refusal) => OperatorOutcome::Conflict {
+                    code: refusal.code().into(),
+                    detail: refusal.code().to_owned(),
+                },
             }
         })
     }

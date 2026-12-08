@@ -2361,7 +2361,14 @@ impl A2ARouterCore {
         // `install_intake_sink`, and it is why this line dropped every cross-host
         // delegation frame in production while ACKing `delivered: true` (G1).
         // A configured-but-dead consumer must NEVER be reported as delivered.
-        if self.push_to_intake_sink(frame).await.is_err() {
+        // Story 24.5 — a `cohort:digest-read` frame is consumed ONLY by the digest handler: its
+        // request carries the sending Host's delegation (operator identity and attributes),
+        // which must never reach the ordinary worker intake and its journal.
+        let is_digest_frame = !matches!(
+            self.digest_read_port.classify(&frame),
+            DigestFrameClass::NotDigest
+        );
+        if !is_digest_frame && self.push_to_intake_sink(frame).await.is_err() {
             return A2AJsonRpcResponse::nack(
                 request.id,
                 CODE_INTERNAL,

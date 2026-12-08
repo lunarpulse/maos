@@ -139,6 +139,8 @@ pub mod operator_wiring;
 /// pending-halt check and the per-section distillate at the Worker's pid.
 #[cfg(feature = "network")]
 pub mod orchestrator_root;
+/// Story 24.4 — policy-driven containment: rules, trusted observation intake, reconciler.
+pub mod policy_containment;
 /// Story 16-4 — authoritative MAOS footprint and offline purge implementation.
 pub mod purge;
 /// FR13 — the durable quarantine hold store and the fences it applies (not isolation).
