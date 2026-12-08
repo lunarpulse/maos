@@ -541,6 +541,16 @@ pub enum OperatorCommand {
         approve: bool,
         intent: String,
     },
+    /// Story 24.6 (FR73) — raise one Spirit's budget for the window of a pending budget halt.
+    /// `expected_version` is the limit's version the caller read; the decider is the
+    /// authenticated principal, never a field here.
+    BudgetOverride {
+        spirit_id: String,
+        halt_id: String,
+        new_limit_micro_usd: u64,
+        expected_version: u64,
+        intent: String,
+    },
 }
 
 impl OperatorCommand {
@@ -588,6 +598,8 @@ impl OperatorCommand {
             | Self::A2aSend { .. }
             // Story 24.3 — a decision serializes on the store's own transaction, not a Spirit.
             | Self::ApprovalDecision { .. }
+            // Story 24.6 — serialized by the ledger's own transaction (version compare-and-set).
+            | Self::BudgetOverride { .. }
             | Self::Load { .. } => None,
         }
     }
@@ -629,7 +641,8 @@ impl OperatorCommand {
             // and its Approval Decision Log rows.
             Self::RepinDecision { .. }
             | Self::OrchestratorRecall { .. }
-            | Self::ApprovalDecision { .. } => DEFAULT_ROUTE_BUDGET,
+            | Self::ApprovalDecision { .. }
+            | Self::BudgetOverride { .. } => DEFAULT_ROUTE_BUDGET,
             // Story 22-4 (AC2) — explicit, never inherited from `_`: an ask is a state check,
             // one accept row and a queue push; the turn itself runs after the 200.
             Self::Ask { .. } => DEFAULT_ROUTE_BUDGET,
@@ -966,6 +979,15 @@ pub trait OperatorCommandPort: Send + Sync + 'static {
         &self,
         _principal: &OperatorPrincipal,
     ) -> Option<Result<Vec<PendingApprovalRow>, String>> {
+        None
+    }
+
+    /// Story 24.6 — the pending budget halts `principal` may override (24.2's budget rows).
+    /// `None`: no budgets here (404); `Some(Err(_))`: unreadable or undecidable (503).
+    fn pending_budget_halts(
+        &self,
+        _principal: &OperatorPrincipal,
+    ) -> Option<Result<Vec<maos_domain::budget::BudgetHaltRow>, String>> {
         None
     }
 
@@ -1721,6 +1743,21 @@ fn route<S: SandboxReportSource>(routes: &Routes<'_, S>, request: &mut Incoming<
         // Story 24.3 — the pending-approval projection (a read) and the decision (POST-only,
         // its id validated before the method guard like every id route).
         ["v1", "approvals"] => get_only(method, || pending_approvals(routes)),
+        // Story 24.6 — budget halts (a read) and the override (POST-only).
+        ["v1", "budgets"] => get_only(method, || pending_budget_halts(routes)),
+        ["v1", "budgets", spirit, "override"] => {
+            let spirit = match validate_id(spirit) {
+                Ok(id) => id,
+                Err(response) => return response,
+            };
+            if let Err(response) = post_guard(method, request) {
+                return response;
+            }
+            match request.body() {
+                Ok(raw) => budget_override(routes, spirit, raw),
+                Err(response) => response,
+            }
+        }
         ["v1", "approvals", id, verb @ ("approve" | "deny")] => {
             // Only a server-issued id (`ap-` + 32 lowercase hex) reaches admission, so no
             // caller text is ever journaled as a target.
@@ -2682,6 +2719,113 @@ fn self_identity<S: SandboxReportSource>(routes: &Routes<'_, S>) -> Response {
     )
 }
 
+/// Story 24.6 — `GET /v1/budgets`: `{"pending":[…]}` of budget halts the principal may override;
+/// a halt is its own id namespace and its only verb is the override link.
+fn pending_budget_halts<S: SandboxReportSource>(routes: &Routes<'_, S>) -> Response {
+    let Some(listing) = routes
+        .commands
+        .zip(routes.principal)
+        .and_then(|(port, principal)| port.pending_budget_halts(principal))
+    else {
+        return Response::new(404, NOT_FOUND_BODY);
+    };
+    let Ok(rows) = listing else {
+        return Response::error(
+            503,
+            "budgets_unavailable",
+            "the budget ledger cannot be read",
+        );
+    };
+    let rows: Vec<serde_json::Value> = rows
+        .into_iter()
+        .map(|row| {
+            serde_json::json!({
+                "halt_id": row.halt_id,
+                "target": format!("budget:{}", row.spirit_id),
+                "spirit_id": row.spirit_id,
+                "window": row.window,
+                "state": "pending",
+                "limit_micro_usd": row.limit_micro_usd,
+                "spend_micro_usd": row.spend_micro_usd,
+                "version": row.version,
+                "deny_published": row.deny_published,
+                "links": { "override": format!("/v1/budgets/{}/override", row.spirit_id) },
+            })
+        })
+        .collect();
+    Response::value(200, serde_json::json!({ "pending": rows }))
+}
+
+/// Story 24.6 — `POST /v1/budgets/<spirit>/override` with exactly
+/// `{"halt_id","new_limit_micro_usd","expected_version","intent"}`: an actor, a repeated key or
+/// any other field is refused before admission.
+fn budget_override<S: SandboxReportSource>(
+    routes: &Routes<'_, S>,
+    spirit_id: &str,
+    raw: &[u8],
+) -> Response {
+    let Ok(body) = serde_json::from_slice::<serde_json::Value>(raw) else {
+        return Response::error(400, "bad_request", "the request body is not valid JSON");
+    };
+    let Some(fields) = body.as_object() else {
+        return Response::error(400, "bad_request", "body must be a JSON object");
+    };
+    if fields.len() != 4
+        || fields.keys().any(|key| {
+            !matches!(
+                key.as_str(),
+                "halt_id" | "new_limit_micro_usd" | "expected_version" | "intent"
+            )
+        })
+        || has_repeated_keys_n(raw, 4)
+    {
+        return Response::error(400, "bad_request", "unknown, missing or repeated field");
+    }
+    let halt_id = fields.get("halt_id").and_then(serde_json::Value::as_str);
+    let issued = halt_id.is_some_and(|id| {
+        id.strip_prefix(maos_domain::budget::BUDGET_HALT_PREFIX)
+            .is_some_and(|hex| {
+                hex.len() == 32 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            })
+    });
+    let limit = fields
+        .get("new_limit_micro_usd")
+        .and_then(serde_json::Value::as_u64);
+    let version = fields
+        .get("expected_version")
+        .and_then(serde_json::Value::as_u64);
+    let intent = fields.get("intent").and_then(serde_json::Value::as_str);
+    let (Some(halt_id), true, Some(limit), Some(version), Some(intent)) =
+        (halt_id, issued, limit, version, intent)
+    else {
+        return Response::error(
+            400,
+            "bad_request",
+            "a field is missing, mistyped or not an issued id",
+        );
+    };
+    if intent.trim().is_empty()
+        || intent.len() > maos_domain::approval_hold::MAX_DECISION_INTENT_BYTES
+        || intent.chars().any(char::is_control)
+    {
+        return Response::error(
+            400,
+            "bad_request",
+            "field `intent` is empty, oversize or not printable",
+        );
+    }
+    submit(
+        routes,
+        OperatorCommand::BudgetOverride {
+            spirit_id: spirit_id.to_owned(),
+            halt_id: halt_id.to_owned(),
+            new_limit_micro_usd: limit,
+            expected_version: version,
+            intent: intent.to_owned(),
+        },
+    )
+}
+
 /// One live pending approval and what the asking principal may do to it (Story 24.3).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingApprovalRow {
@@ -2741,7 +2885,13 @@ fn pending_approvals<S: SandboxReportSource>(routes: &Routes<'_, S>) -> Response
 /// Whether the flat JSON object `raw` (already parsed to exactly one key) wrote that key more
 /// than once: a top-level comma outside every string.
 fn has_repeated_keys(raw: &[u8]) -> bool {
-    let (mut in_string, mut escaped, mut depth) = (false, false, 0usize);
+    has_repeated_keys_n(raw, 1)
+}
+
+/// [`has_repeated_keys`] for an object parsed to exactly `keys` keys: more top-level commas than
+/// `keys - 1` means a key was written twice.
+fn has_repeated_keys_n(raw: &[u8], keys: usize) -> bool {
+    let (mut in_string, mut escaped, mut depth, mut commas) = (false, false, 0usize, 0usize);
     for &byte in raw {
         match (in_string, escaped, byte) {
             (true, true, _) => escaped = false,
@@ -2751,11 +2901,11 @@ fn has_repeated_keys(raw: &[u8]) -> bool {
             (false, _, b'"') => in_string = true,
             (false, _, b'{' | b'[') => depth += 1,
             (false, _, b'}' | b']') => depth = depth.saturating_sub(1),
-            (false, _, b',') if depth == 1 => return true,
+            (false, _, b',') if depth == 1 => commas += 1,
             (false, _, _) => {}
         }
     }
-    false
+    commas >= keys
 }
 
 /// Story 24.3 — `POST /v1/approvals/<id>/approve|deny` with exactly `{"intent":"<why>"}`. Any

@@ -281,14 +281,23 @@ impl CapabilityRegistryAdapter {
             // The spend may have blocked: lifecycle and policy are re-read AFTER it, and a
             // spent grant is never restored.
             let fenced = fenced || self.is_paused(spirit_pid);
-            let denied = matches!(
-                self.policy.evaluate(spirit_pid, &cap, &intent),
-                cap_policy::decision::PolicyDecision::Deny
-            );
-            if fenced || denied || !spent {
+            // Only what was spent may still stand: `Allow`, or the SAME approval class.
+            let standing = match self.policy.evaluate(spirit_pid, &cap, &intent) {
+                cap_policy::decision::PolicyDecision::Allow => true,
+                cap_policy::decision::PolicyDecision::RequireApproval { class } => {
+                    format!("{class:?}") == *label
+                }
+                cap_policy::decision::PolicyDecision::Deny => false,
+            };
+            let exhausted = !self.context.admits(spirit_pid, &scope);
+            if fenced || !standing || exhausted || !spent {
                 self.quota.refund(charge);
                 return Err(if fenced {
                     CapError::Revoked
+                } else if exhausted && standing && spent {
+                    CapError::ContextExhausted {
+                        spirit_id: spirit_pid,
+                    }
                 } else {
                     CapError::PolicyDenied
                 });
@@ -459,10 +468,10 @@ impl CapabilityRegistryAdapter {
 
     /// Whether `spirit_pid` is quarantined (FR13).
     pub fn is_quarantined(&self, spirit_pid: u32) -> bool {
+        // A poisoned fence is not authoritative: fenced.
         self.quarantined
             .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .contains(&spirit_pid)
+            .map_or(true, |set| set.contains(&spirit_pid))
     }
 
     /// Hot-swap preflight (D-21-PF-14): the successor's declared scopes must be
@@ -500,8 +509,7 @@ impl CapabilityRegistryAdapter {
     pub fn is_director_paused(&self, spirit_pid: u32) -> bool {
         self.paused
             .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .contains(&spirit_pid)
+            .map_or(true, |set| set.contains(&spirit_pid))
     }
 }
 

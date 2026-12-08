@@ -122,9 +122,22 @@ pub struct EnterprisePdpRuntime {
     refresh_interval: Duration,
     started_at: Instant,
     last_posture: Option<FailClosedPosture>,
+    /// Story 24.6 — when budgets are configured, the shared publisher composes this source with
+    /// the budget source instead of replacing the whole per-Spirit map.
+    deny_publisher: Option<Arc<crate::budget_deny::DenyPublisher>>,
 }
 
 impl EnterprisePdpRuntime {
+    /// Story 24.6 — publish through the shared deny publisher.
+    #[must_use]
+    pub fn with_deny_publisher(
+        mut self,
+        publisher: Arc<crate::budget_deny::DenyPublisher>,
+    ) -> Self {
+        self.deny_publisher = Some(publisher);
+        self
+    }
+
     pub fn new(
         adapter: Arc<dyn PolicyDecisionPort>,
         policy: Arc<PolicyTable>,
@@ -139,6 +152,7 @@ impl EnterprisePdpRuntime {
             refresh_interval,
             started_at: Instant::now(),
             last_posture: None,
+            deny_publisher: None,
         })
     }
 
@@ -151,7 +165,18 @@ impl EnterprisePdpRuntime {
         let outcome =
             self.reconciler
                 .reconcile_with_subjects_at(&*self.adapter, &known_spirits, now_nanos);
-        apply_fail_closed_outcome(&self.policy, &outcome);
+        match &self.deny_publisher {
+            Some(publisher) => {
+                let mut global: HashSet<String> = outcome.deny_keys.iter().cloned().collect();
+                global.extend(outcome.subject_denies.global.iter().cloned());
+                publisher.set_pdp(
+                    &self.policy,
+                    global,
+                    outcome.subject_denies.per_spirit.clone(),
+                );
+            }
+            None => apply_fail_closed_outcome(&self.policy, &outcome),
+        }
         self.log_posture_transition(outcome.posture, known_spirits.len(), &outcome);
         outcome.posture
     }

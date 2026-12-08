@@ -626,6 +626,10 @@ impl OperatorCommand {
                 };
                 Ok((action, OperatorTarget::approval(approval_id)?))
             }
+            Self::BudgetOverride { spirit_id, .. } => Ok((
+                OperatorAction::BudgetOverride,
+                OperatorTarget::budget(spirit_id)?,
+            )),
         }
     }
 }

@@ -308,6 +308,13 @@ pub fn install(
 pub fn durable_target(target: &OperatorTarget) -> String {
     match target.kind() {
         "memory" | "legal_hold" => format!("{}:redacted", target.kind()),
+        // An approval id in a denial/receipt is caller-chosen until the store vouches for it:
+        // only a fixed-length fingerprint is persisted (the hold's own row names the real id).
+        "approval" => {
+            use sha2::{Digest as _, Sha256};
+            let digest = Sha256::digest(target.id().as_bytes());
+            format!("approval:fp-{}", hex::encode(&digest[..8]))
+        }
         _ => target.key(),
     }
 }

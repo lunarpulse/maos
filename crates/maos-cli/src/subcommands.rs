@@ -16,9 +16,9 @@ use std::collections::HashMap;
 use crate::accessibility::ColorChoice;
 use crate::cli::{
     A2aArgs, A2aOp, AgentsArgs, AgentsOp, ApprovalDecisionArgs, AskArgs, AuditFormat, AuditQuery,
-    BackupArgs, BackupOp, ForgetArgs, GovernanceArgs, GovernanceOp, HaltArgs, HaltOp, ImportArgs,
-    InstallArgs, LegalHoldArgs, LegalHoldOp, LoadArgs, MigrateArgs, MigrateOp, OrchestratorArgs,
-    OrchestratorOp, PauseArgs, PostureArgs, PostureChoice, RepinArgs, RepinOp,
+    BackupArgs, BackupOp, BudgetArgs, BudgetOp, ForgetArgs, GovernanceArgs, GovernanceOp, HaltArgs,
+    HaltOp, ImportArgs, InstallArgs, LegalHoldArgs, LegalHoldOp, LoadArgs, MigrateArgs, MigrateOp,
+    OrchestratorArgs, OrchestratorOp, PauseArgs, PostureArgs, PostureChoice, RepinArgs, RepinOp,
     ResolutionKindChoice, ResumeArgs, RevocationsArgs, RevocationsOp, RevokeTokenArgs, RunArgs,
     SkillsArgs, SkillsOp, SpiritArgs, SpiritOp, Subcommand, TaskArgs, TaskOp, UninstallArgs,
     UpgradePolicyArg,
@@ -48,6 +48,7 @@ pub fn dispatch(cmd: &Subcommand, color: ColorChoice) -> ExitCode {
         Subcommand::QuarantineRelease(args) => dispatch_quarantine_release(args, color),
         Subcommand::RevokeToken(args) => dispatch_revoke_token(args, color),
         Subcommand::Approve(args) => dispatch_approval_decision("approve", args),
+        Subcommand::Budget(args) => dispatch_budget(args),
         Subcommand::Deny(args) => dispatch_approval_decision("deny", args),
         Subcommand::Spirit(args) => dispatch_spirit(args, color),
         Subcommand::Revocations(args) => dispatch_revocations(args, color),
@@ -2701,6 +2702,45 @@ fn orchestrator_status(spirit: &str) -> ExitCode {
         }
         Err(error) => door_client::map_error("orchestrator status", error),
     }
+}
+
+/// Story 24.6 — `maosctl budget override <spirit> --halt <id> --limit N --expected-version V
+/// --intent <why>`: the decider is the authenticated operator; the body carries no actor.
+fn dispatch_budget(args: &BudgetArgs) -> ExitCode {
+    let BudgetOp::Override {
+        spirit,
+        halt,
+        limit,
+        expected_version,
+        intent,
+    } = &args.op;
+    let verb = "budget override";
+    if let Some(code) = checked_id(verb, spirit).or_else(|| checked_id(verb, halt)) {
+        return code;
+    }
+    if intent.trim().is_empty()
+        || intent.len() > MAX_DECISION_INTENT_BYTES
+        || intent.chars().any(char::is_control)
+    {
+        eprintln!("maosctl: {verb} — --intent must be 1..=256 printable bytes");
+        return ExitCode::from(2);
+    }
+    let body = serde_json::json!({
+        "halt_id": halt,
+        "new_limit_micro_usd": limit,
+        "expected_version": expected_version,
+        "intent": intent,
+    })
+    .to_string();
+    door_verb(verb, |config| {
+        door_client::exchange(
+            config,
+            "POST",
+            &format!("/v1/budgets/{spirit}/override"),
+            Some(("application/json", body.as_bytes())),
+            DEFAULT_ROUTE_BUDGET,
+        )
+    })
 }
 
 /// Story 24.3 — `maosctl approve|deny <id> --intent <why>`: the decider is the operator the door

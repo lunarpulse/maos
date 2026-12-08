@@ -754,6 +754,10 @@ fn rev_b1_an_unprovisioned_policy_makes_the_listing_unavailable_not_empty_links(
         n: AtomicUsize::new(0),
     };
     let h = Held::on(p, true);
+    // Empty store: the same fixed 503 as with pending rows (availability is independent of count).
+    let empty = h.listing(Some(&h.p.t.alice));
+    assert_eq!(empty.status, 503, "{}", empty.body);
+    assert_eq!(empty.error(), "approvals_unavailable");
     // A pending row exists (the hold itself needs no operator policy).
     h.denied(300);
     let reply = h.listing(Some(&h.p.t.alice));
@@ -901,4 +905,28 @@ fn rev_b7_a_poisoned_registry_cannot_spend_an_approved_row() {
     assert!(live.read().is_err(), "the registry is poisoned");
     assert!(!hold.approved(&request));
     assert!(!hold.consume(&request), "a poisoned read denies");
+}
+
+/// (d) A well-shaped id the store never issued is persisted only as a fixed-length fingerprint in
+/// denial evidence and receipts.
+///
+/// **Plant (d):** `operator_wiring.rs` `durable_target`: delete the `"approval" =>` arm.
+#[test]
+fn rev_d_an_unissued_id_is_fingerprinted_in_denial_evidence() {
+    let h = Held::sso(approver_policy());
+    let ghost = format!("ap-{}", "c".repeat(32));
+    let run = h.p.ctl(
+        Some(&h.p.t.bob.clone()),
+        &["approve", &ghost, "--intent", INTENT],
+    );
+    run.exit(77);
+    let rows = h.p.approvals();
+    assert!(
+        rows.iter().any(|r| r.target.starts_with("approval:fp-")),
+        "{rows:?}"
+    );
+    assert!(
+        !h.p.everything().contains(&ghost),
+        "the raw unissued id was persisted"
+    );
 }

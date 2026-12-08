@@ -367,6 +367,11 @@ impl TransparencyLogAdapter {
         intent: &str,
     ) -> Result<BudgetOverrideReceipt, BudgetRefusal> {
         let inner = self.inner.lock();
+        // A credential-bearing rationale is stored redacted, never verbatim.
+        let intent = String::from_utf8_lossy(&super::super::redaction::redact_free_text(
+            intent.as_bytes(),
+        ))
+        .into_owned();
         let result = transact(&inner.conn, || {
             let (window, state): (String, String) = inner
                 .conn
@@ -420,7 +425,7 @@ impl TransparencyLogAdapter {
                     actor: actor.to_owned(),
                     target: format!("budget:{spirit_id}"),
                     capability: "budget.override".to_owned(),
-                    intent: intent.to_owned(),
+                    intent: intent.clone(),
                     decision: true,
                     reasoning: Some(format!(
                         "budget halt {halt}: window {window} limit {old_limit} -> {new_limit_micro} \

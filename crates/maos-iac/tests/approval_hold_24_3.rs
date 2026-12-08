@@ -400,3 +400,23 @@ fn a_credential_bearing_rationale_is_stored_redacted() {
     );
     assert!(stored.contains("REDACTED"), "{stored}");
 }
+
+/// A printable rationale that mimics a digest payload cannot smuggle a 32-hex secret through the
+/// `clause_sources` carve-out: free text is redacted without it.
+#[test]
+fn a_rationale_cannot_use_the_clause_sources_carve_out_to_keep_a_hex_secret() {
+    let s = store();
+    s.observe(BINDING);
+    let id = s.only_pending().id;
+    let secret = "0123456789abcdef0123456789abcdef";
+    s.log
+        .hold_decide(
+            &s.authority,
+            &id,
+            ApprovalVerdict::Approve,
+            "operator:sso:1:i:alice",
+            &format!("{{\"clause_sources\":[\"{secret}\"]}}"),
+        )
+        .unwrap();
+    assert!(!s.rows()[0].1.contains(secret), "{}", s.rows()[0].1);
+}

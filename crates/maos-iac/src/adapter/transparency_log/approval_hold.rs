@@ -239,8 +239,10 @@ impl TransparencyLogAdapter {
     ) -> Result<DecisionReceipt, HoldRefusal> {
         let inner = self.inner.lock();
         // A credential-bearing rationale is stored redacted, never verbatim.
-        let intent =
-            String::from_utf8_lossy(&self.redaction.redact(intent.as_bytes())).into_owned();
+        let intent = String::from_utf8_lossy(&super::super::redaction::redact_free_text(
+            intent.as_bytes(),
+        ))
+        .into_owned();
         let result = in_transaction(&inner.conn, || {
             // Sampled only once this transaction holds the write lock.
             let now = authority.clock.mono_ns();

@@ -117,3 +117,52 @@ close that debt.
 ## Sign-off required
 
 sec-redteam on **F8 (principal semantics)** and **F9 (cost oracle)**. **Recorded 2026-06-14: F8 = SIGNED OFF under the observability-not-invoice posture** (SR-1, SR-2, SR-4, SR-5 satisfied by scope; **SR-3 is the one Critical blocking gate** dev must clear). F9 oracle design signed off (R5/R6/§7).
+
+## Amendment — Story 24.6: budgets as policy and the overshoot bound
+
+**Scope.** Enforcement is of PRICED inference attempts routed through `MultiProviderRouter`
+drivers of a budgeted Spirit, not of tokens, CLI report rows or invoices. Worker CLI egress and
+every other path that does not pass a registered driver are excluded: the bound makes no claim
+about them. A daemon with `MAOS_BUDGET_POLICY_FILE` wraps EVERY registered driver
+(`guard_providers`); an unguarded driver would be a billable path outside the bound.
+
+**Units.** Money is integer micro-USD. A price is micro-USD per 1,000 tokens, so spend is a
+weighted numerator `Σ(tokens × price)` compared with `1,000 × limit` without intermediate
+rounding. A budget breaches on strict `spend > limit`; equality is not a breach. The window is the
+UTC calendar month `[start, end)` of the wall clock; a limit applies per configured Spirit id and
+window (not per boot/PID), with an immutable price book per policy file; a new window starts at
+zero with no carryover and closes any pending halt of an earlier window.
+
+**Covered attempts and timing origin.** Each actual `Provider::complete` attempt (a fallback
+list that repeats the primary id is several attempts) is admitted by the guard BEFORE the driver
+is reached and durably reserved at its worst-case liability: prompt bytes (a token carries at
+least one byte) × input price + `max_tokens` × output price, which must be ≤ `M`. The timing
+origin of an epoch is the last SUCCESSFUL reconciliation tick. Admission closes `Δ` after it even
+if the reconciler stalls; a tick renews the epoch only if the subject is within its limit with
+no pending halt.
+
+**Unknown expenditure.** A successful attempt settles at the priced actual usage of its
+response. A failed, cancelled or crashed attempt is not a refund: its reservation stays charged
+as unknown spend and is never released by elapsed time. A restarted controller admits nothing
+until its first successful tick and re-derives its restrictive state (pending halts and their
+denies) from the ledger before serving.
+
+**Derivation.** Let the last settled tick find `spend ≤ limit`. Admissions after it are at most
+`K` per epoch, and at most `C` attempts are in flight at once; every attempt is charged at most
+`M` (settlement above the reservation can only come from a provider ignoring `max_tokens`, which
+the reservation cannot cover and which this amendment does not claim to). Hence the excess over
+the limit before admission shuts is at most `(C + K) × M`; with attempts already outstanding at
+the tick counted in its spend at their reservation, the tested sequence is `K × M ≤ (C + K) × M`.
+No new paid attempt starts later than `Δ` after the last successful tick, whatever the
+reconciler does; attempts already in flight may settle later. Hermetic values: `Δ = 1 s`,
+`K = 2`, `C = 1`, `M = 1,000` micro-USD (excess ≤ 3,000 micro-USD); production values are explicit
+policy values. No claim bounds invoice variance or provider-side billing.
+
+**Override and restart.** An override raises the absolute limit of ONE subject and window for the
+halt it names, with the version it read; the new limit, the version step, the halt's resolution
+and the Approval Decision Log row (verified actor, intent, subject, old and new limits, versions)
+commit in one transaction, and headroom exists only after that commit. A budget halt lives in
+its own `bh-` id namespace and is resolvable only by the budget verb (human-only: a shared
+bearer is refused). A coincident PDP deny on the same key survives the budget's release (the
+deny sets are composed from per-source state, not swapped wholesale); restart restores the
+decision, never a second increment.

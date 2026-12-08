@@ -154,6 +154,12 @@ fn contains_rule(bytes: &[u8], prefix: &[u8]) -> bool {
     (0..bytes.len()).any(|index| prefix_matches_at(bytes, index, prefix))
 }
 
+/// Credential redaction with NO `clause_sources` carve-out: for free text (an operator's
+/// rationale), where a 32-hex run is a possible secret, never a trusted frame reference.
+pub fn redact_free_text(bytes: &[u8]) -> Cow<'_, [u8]> {
+    redact_unscoped(bytes)
+}
+
 fn redact_unscoped<'a>(bytes: &'a [u8]) -> Cow<'a, [u8]> {
     let has_match = RULES.iter().any(|rule| contains_rule(bytes, rule.prefix));
     if !has_match && !contains_hex_token(bytes) {

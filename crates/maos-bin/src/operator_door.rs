@@ -679,6 +679,8 @@ struct DoorInner {
     directed_tasks: Mutex<Option<Arc<crate::directed_task::DirectedTasks>>>,
     /// Story 24.3 — the interactive approval hold; unset, a decision is `approval_hold_unavailable`.
     approval_hold: std::sync::OnceLock<Arc<crate::approval_hold::ApprovalHold>>,
+    /// Story 24.6 — the budget controller; unset, an override is `budget_unavailable`.
+    budget: std::sync::OnceLock<Arc<crate::budget_control::BudgetControl>>,
     /// Story 23-5 (D-23-5-25 A) — the outbound A2A peers; set once by the composition root.
     a2a_outbound: Mutex<Option<Arc<dyn A2aOutboundPort>>>,
     /// Story 24.1 — the set-once operator admission (credentials, policy, replay). Unset, every
@@ -870,6 +872,7 @@ impl OperatorDoor {
             audit_store_path: std::sync::OnceLock::new(),
             directed_tasks: Mutex::default(),
             approval_hold: std::sync::OnceLock::new(),
+            budget: std::sync::OnceLock::new(),
             a2a_outbound: Mutex::default(),
             admission: std::sync::OnceLock::new(),
             probe: Mutex::default(),
@@ -891,6 +894,11 @@ impl OperatorDoor {
             .directed_tasks
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = Some(tasks);
+    }
+
+    /// Story 24.6 — install the budget controller (set once).
+    pub fn set_budget_control(&self, control: Arc<crate::budget_control::BudgetControl>) {
+        let _ = self.0.budget.set(control);
     }
 
     /// Story 24.3 — install the interactive approval hold (set once). The same hold must be
@@ -1113,6 +1121,71 @@ impl DoorInner {
         }
     }
 
+    /// Story 24.6 — raise a budget for the window of a pending budget halt as `actor`. The
+    /// controller commits the limit, the resolution and the approval row in ONE transaction;
+    /// nothing is released before it, and no outcome is ever "retry blindly".
+    fn budget_override_command(
+        &self,
+        spirit_id: &str,
+        halt_id: &str,
+        new_limit: u64,
+        expected_version: u64,
+        intent: &str,
+        actor: &str,
+    ) -> OperatorOutcome {
+        use maos_domain::budget::BudgetRefusal;
+        let Some(control) = self.budget.get() else {
+            return OperatorOutcome::Failed {
+                code: "budget_unavailable".into(),
+                detail: "this daemon enforces no budgets".into(),
+            };
+        };
+        match tokio::task::block_in_place(|| {
+            control.override_limit(
+                actor,
+                spirit_id,
+                halt_id,
+                new_limit,
+                expected_version,
+                intent,
+            )
+        }) {
+            Ok(receipt) => OperatorOutcome::Completed(serde_json::json!({
+                "halt_id": receipt.halt_id,
+                "spirit_id": receipt.spirit_id,
+                "old_limit_micro_usd": receipt.old_limit_micro_usd,
+                "new_limit_micro_usd": receipt.new_limit_micro_usd,
+                "version": receipt.version,
+            })),
+            Err(BudgetRefusal::NotFound) => Self::not_found(
+                "budget_halt_not_found",
+                "no pending budget halt has this id".into(),
+            ),
+            Err(BudgetRefusal::Resolved) => Self::conflict(
+                "budget_halt_resolved",
+                "the budget halt is already resolved",
+            ),
+            Err(BudgetRefusal::StaleVersion) => Self::conflict(
+                "budget_version_stale",
+                "the limit changed; read the halt again before deciding",
+            ),
+            Err(BudgetRefusal::NotARaise) => OperatorOutcome::Invalid {
+                code: "budget_not_a_raise".into(),
+                detail: "the new limit must be above the current one".into(),
+            },
+            Err(BudgetRefusal::Storage) => OperatorOutcome::Failed {
+                code: "approval_log_failed".into(),
+                detail: "the override was not recorded; the limit is unchanged".into(),
+            },
+            Err(BudgetRefusal::Uncertain) => OperatorOutcome::Failed {
+                code: "budget_uncertain".into(),
+                detail:
+                    "the commit outcome is unknown; read the budget halts before deciding again"
+                        .into(),
+            },
+        }
+    }
+
     fn not_found(code: &str, detail: String) -> OperatorOutcome {
         OperatorOutcome::NotFound {
             code: code.to_string(),
@@ -1324,6 +1397,20 @@ impl DoorInner {
                 approve,
                 intent,
             } => self.approval_decision_command(&approval_id, approve, &intent, actor),
+            OperatorCommand::BudgetOverride {
+                spirit_id,
+                halt_id,
+                new_limit_micro_usd,
+                expected_version,
+                intent,
+            } => self.budget_override_command(
+                &spirit_id,
+                &halt_id,
+                new_limit_micro_usd,
+                expected_version,
+                &intent,
+                actor,
+            ),
             #[cfg(feature = "network")]
             OperatorCommand::Load { manifest } => self.load_command(&manifest, pread, actor).await,
             // Air-gap build: the load verb needs the provenance gate, and the
@@ -4009,6 +4096,11 @@ impl OperatorCommandPort for OperatorDoor {
                 Admission::Unavailable | Admission::Malformed(_) => Err(()),
             }
         };
+        // Policy availability is decided FIRST and independently of the row count, so an empty
+        // store and a populated one answer an unusable policy identically.
+        if can("ap-00000000000000000000000000000000", true).is_err() {
+            return Some(Err("operator policy cannot be consulted".to_owned()));
+        }
         let listed = hold
             .pending()
             .map_err(|error| error.to_string())
@@ -4030,6 +4122,49 @@ impl OperatorCommandPort for OperatorDoor {
                 Ok(out)
             });
         Some(listed)
+    }
+
+    fn pending_budget_halts(
+        &self,
+        principal: &OperatorPrincipal,
+    ) -> Option<Result<Vec<maos_domain::budget::BudgetHaltRow>, String>> {
+        let control = self.0.budget.get()?;
+        let admission = self.0.admission.get()?;
+        let can = |spirit: &str| {
+            let command = OperatorCommand::BudgetOverride {
+                spirit_id: spirit.to_owned(),
+                halt_id: "bh-00000000000000000000000000000000".into(),
+                new_limit_micro_usd: 1,
+                expected_version: 1,
+                intent: "list".into(),
+            };
+            match admission.authorize(principal, &command) {
+                Admission::Permit { .. } => Ok(true),
+                Admission::Deny { .. } => Ok(false),
+                Admission::Unavailable | Admission::Malformed(_) => Err(()),
+            }
+        };
+        // Availability first, independent of the row count; then only rows this principal may
+        // override are listed.
+        if can("probe").is_err() {
+            return Some(Err("operator policy cannot be consulted".to_owned()));
+        }
+        Some(
+            control
+                .pending()
+                .map_err(|e| e.to_string())
+                .and_then(|rows| {
+                    let mut out = Vec::new();
+                    for row in rows {
+                        match can(&row.spirit_id) {
+                            Ok(true) => out.push(row),
+                            Ok(false) => {}
+                            Err(()) => return Err("operator policy cannot be consulted".to_owned()),
+                        }
+                    }
+                    Ok(out)
+                }),
+        )
     }
 
     fn spirit_status(&self, spirit_id: &str) -> Option<maos_control::SpiritStatusRow> {
@@ -4359,6 +4494,7 @@ fn command_verb(command: &OperatorCommand) -> &'static str {
         OperatorCommand::RepinDecision { .. } => "a2a-repin",
         OperatorCommand::A2aSend { .. } => "a2a-send",
         OperatorCommand::ApprovalDecision { .. } => "approval-decision",
+        OperatorCommand::BudgetOverride { .. } => "budget-override",
         // ⚠ Not cosmetic. This is the machine label written into the
         // completion TL row's intent as
         // `operator.{verb}.{operation_id}:{outcome}` — it is what the audit

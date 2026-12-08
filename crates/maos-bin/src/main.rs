@@ -2503,6 +2503,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // `PolicyTable::update()`; the PDP is NEVER on the token-verify hot path
     // (ADR-030). When absent, deny layers stay empty and kernel behavior is
     // byte-identical to pre-11.4a (AC1).
+    // Story 24.6 — budgets: the validated policy (invalid refuses the boot) and the one deny
+    // publisher the PDP reconciler and the budget controller share.
+    let budget_policy = maos_bin::budget_policy::BudgetPolicy::from_env()?.map(Arc::new);
+    let deny_publisher = Arc::new(maos_bin::budget_deny::DenyPublisher::default());
     let enterprise_pdp_runtime: Option<enterprise_pdp_runtime::EnterprisePdpRuntime> =
         match enterprise_pdp_runtime::load_policy_text_from_env()? {
             Some(policy_text) => {
@@ -2522,6 +2526,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     refresh_interval,
                     staleness_ttl,
                 )?;
+                let mut runtime = if budget_policy.is_some() {
+                    runtime.with_deny_publisher(Arc::clone(&deny_publisher))
+                } else {
+                    runtime
+                };
                 let initial_posture = runtime.refresh_once();
                 eprintln!(
                     "maos: enterprise PDP (Cedar) configured — initial posture {:?}, refresh={}ms, ttl={}ms",
@@ -2669,6 +2678,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "maos: Transparency Log opened on-disk at {}",
         audit_db_path.display()
     );
+    // Story 24.6 (FR73) — the budget controller over the ledger in this log. Every driver is
+    // wrapped below; the scheduler is bound once it exists.
+    let budget_control = match &budget_policy {
+        Some(budget) => Some(
+            maos_bin::budget_control::BudgetControl::open(
+                Arc::clone(budget),
+                Arc::clone(&transparency_log),
+                Arc::new(maos_bin::approval_hold::SystemHoldClock),
+                boot_nonce,
+                Arc::clone(&policy),
+                Arc::clone(&deny_publisher),
+            )
+            .map_err(|error| format!("maos: budget ledger unavailable: {error}"))?,
+        ),
+        None => None,
+    };
 
     // Story 13.5g — write the in-artifact tenant_binding row for a fresh or
     // legacy-migrated artifact (Phase A NeedsWrite), now that the TL is open.
@@ -3991,6 +4016,35 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         door.set_forget_pump(&hook_pump);
         door.set_quarantine(Arc::clone(&quarantine));
         door.set_audit_store_path(audit_db_path.clone());
+        // Story 24.6 — bind the budget controller to the live scheduler, restore pending halts'
+        // denies, and reconcile every half Δ (a failed tick renews nothing: admission closes at Δ).
+        if let (Some(control), Some(budget)) = (&budget_control, &budget_policy) {
+            let (scbs, sched) = (scheduler.scbs(), Arc::clone(&scheduler));
+            control.set_resolver(maos_bin::budget_control::Resolver {
+                instance_of: Box::new(move |pid| {
+                    scbs.read()
+                        .ok()?
+                        .get(&pid)
+                        .map(|scb| (scb.spirit_id.clone(), scb.boot_nonce))
+                }),
+                pid_of: Box::new(move |spirit| sched.resolve_pid(spirit)),
+            });
+            door.set_budget_control(Arc::clone(control));
+            let (control, period) = (
+                Arc::clone(control),
+                std::time::Duration::from_nanos((budget.delta_ns / 2).max(1_000_000)),
+            );
+            tokio::spawn(async move {
+                loop {
+                    let tick = Arc::clone(&control);
+                    match tokio::task::spawn_blocking(move || tick.tick()).await {
+                        Ok(Ok(())) => {}
+                        _ => eprintln!("maos: budget reconcile tick failed; admission closes at Δ"),
+                    }
+                    tokio::time::sleep(period).await;
+                }
+            });
+        }
         // Story 24.3 — the interactive approval hold: one store, bound to the issuer as its gate
         // and to the door as its resolver. Without it a `RequireApproval` scope stays a denial.
         match maos_bin::approval_hold::ApprovalHold::open(
@@ -4671,6 +4725,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .set(configured_providers)
         .map_err(|_| "provider catalog already initialized")?;
 
+    // Story 24.6 — EVERY driver sits behind the budget gate (an unguarded driver would be a
+    // billable path outside the bound).
+    if let Some(control) = &budget_control {
+        maos_bin::budget_control::guard_providers(&mut providers_map, control);
+    }
     let router = Arc::new(
         maos_kernel_core::inference::router::MultiProviderRouter::new(providers_map, default_id),
     );

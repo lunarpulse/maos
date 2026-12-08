@@ -1010,11 +1010,83 @@ fn a_pause_or_a_new_deny_during_the_spend_refuses_refunds_and_never_restores_the
             !gate.spendable.load(Ordering::SeqCst),
             "the spent grant is never restored"
         );
-        if !pause {
-            h.try_issue(Q, fs_read())
-                .expect("the refused issuance was refunded");
-        }
+        // The refused issuance was refunded: the SAME pid still has its one slot this window
+        // (a pause is lifted first; the denied case keeps the new deny off `fs.read`).
+        h.adapter.set_paused(P, false);
+        h.try_issue(P, fs_read())
+            .expect("the refused issuance was refunded");
         *gate.on_spend.lock() = None;
         h.finish("24.3 spend recheck");
+    }
+}
+
+#[test]
+fn a_class_change_or_context_exhaustion_during_the_spend_refuses_and_refunds() {
+    use maos_kernel_core::capability::cap_policy::decision::ApprovalClass;
+    let quota = IssuanceQuota {
+        budget_per_window: 1,
+        window: DEFAULT_ISSUANCE_QUOTA.window,
+    };
+    for class_change in [true, false] {
+        let mut h = Harness::new(quota);
+        let gate = Arc::new(ScriptedGate::default());
+        gate.approved.store(true, Ordering::SeqCst);
+        gate.spendable.store(true, Ordering::SeqCst);
+        let (adapter, policy) = (h.adapter.clone(), h.policy.clone());
+        // `fs.read` is approval-gated by operator policy (the distillate scope's class is fixed).
+        let scope = if class_change {
+            fs_read()
+        } else {
+            Scope::DistillateWrite
+        };
+        policy.mutate(|inner| {
+            inner
+                .operator_policy
+                .per_capability_approval
+                .insert("fs.read".into(), ApprovalClass::Interactive);
+        });
+        *gate.on_spend.lock() = Some(Box::new(move || {
+            if class_change {
+                policy.mutate(|inner| {
+                    inner
+                        .operator_policy
+                        .per_capability_approval
+                        .insert("fs.read".into(), ApprovalClass::Mutating);
+                });
+            } else {
+                adapter.context_budget().report(
+                    P,
+                    maos_kernel_core::capability::context_budget::ContextWindow {
+                        size: 10,
+                        pressure_permille: 800,
+                        limit_permille: 900,
+                    },
+                    11,
+                );
+            }
+        }));
+        assert!(h.adapter.install_approval_gate(gate.clone()));
+        let expected = if class_change {
+            CapError::PolicyDenied
+        } else {
+            CapError::ContextExhausted { spirit_id: P }
+        };
+        assert_eq!(h.try_issue(P, scope).map(|_| ()), Err(expected));
+        assert_eq!(gate.spent.load(Ordering::SeqCst), 1);
+        assert!(
+            !gate.spendable.load(Ordering::SeqCst),
+            "the spend is never restored"
+        );
+        h.adapter.context_budget().remove(P);
+        h.policy.mutate(|inner| {
+            inner
+                .operator_policy
+                .per_capability_approval
+                .remove("fs.read");
+        });
+        h.try_issue(P, fs_read())
+            .expect("the refused issuance was refunded once");
+        *gate.on_spend.lock() = None;
+        h.finish("24.3 class/context recheck");
     }
 }

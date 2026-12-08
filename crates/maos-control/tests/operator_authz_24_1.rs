@@ -148,6 +148,7 @@ fn roster_name(command: &OperatorCommand) -> &'static str {
         OperatorCommand::RepinDecision { .. } => "repin_decision",
         OperatorCommand::A2aSend { .. } => "a2a_send",
         OperatorCommand::ApprovalDecision { .. } => "approval_decision",
+        OperatorCommand::BudgetOverride { .. } => "budget_override",
     }
 }
 
@@ -389,6 +390,18 @@ fn expected_table() -> Vec<(OperatorCommand, &'static str, &'static str, &'stati
             "approval.deny",
             "approval:ap-1",
         ),
+        (
+            OperatorCommand::BudgetOverride {
+                spirit_id: s("s1"),
+                halt_id: s("bh-0"),
+                new_limit_micro_usd: 5,
+                expected_version: 1,
+                intent: s("why"),
+            },
+            "budget_override",
+            "budget.override",
+            "budget:s1",
+        ),
     ]
 }
 
@@ -403,8 +416,8 @@ fn every_command_maps_to_its_canonical_action_and_target_without_state() {
         assert_eq!(got_target.key(), target, "{variant}");
         assert!(got_action.accepts(&got_target), "{variant}");
     }
-    // Every variant of the enum appears in the table (25 variants).
-    assert_eq!(seen_variants.len(), 25);
+    // Every variant of the enum appears in the table (26 variants).
+    assert_eq!(seen_variants.len(), 26);
 }
 
 // ── malformed / nested targets are refused before any state-bearing probe or policy call ──

@@ -3,7 +3,7 @@ title: 'Budgets as policy'
 type: feature
 ticket: 6
 created: '2026-12-07'
-status: ready-for-dev
+status: in-progress
 baseline_revision: '0f2c72a625ec743b12c127aa5f90b59099487408'
 route: full
 route_source: auto
@@ -86,6 +86,17 @@ At landing, one coordinator runs the focused pricing/reconcile, deny-publication
 ## Implementation Notes
 
 [INFERENCE] Kernel delta **0 tokei**: the existing router accepts a map of provider trait objects. Construct guarded drivers outside kernel; do not change the router loop, frame writer, token verifier, halt resolver or `PolicyTable`. Compose the source union and budget-halt namespace at the daemon boundary. Integrated kernel forecast 22,868 → 22,868; 132 below alarm, 1,132 below ceiling (not an allocation against 24.3). Nonkernel production forecast ~0.6–1.0 kLoC: policy/pricing + reconciliation 0.18–0.30, per-attempt admission/reservation/recovery 0.22–0.38, shared deny publisher/door/approval/CLI 0.20–0.32; tests additional. Estimates from reading the seams, no prototype. If any billable path evades this boundary, refuse that profile rather than claim the bound. Landing measures `check-kernel-baseline` and `kloc-check --json`; if a pin changes use `scripts/repin.py` and record the HISTORY row in the same commit.
+
+
+### Built (local evidence only)
+
+No kernel lines were needed (kernel tokei unchanged by this story; the 24.3 fixes account for the current 22,918). Design as built: `budget_policy.rs` (strict JSON policy, integer pricing, UTC month), `budget_deny.rs` (one owner of the policy table's deny sets; PDP and budget are SOURCES; every publication recomputes the union under one lock and swaps it with `PolicyTable::mutate`), `budget_control.rs` (`BudgetControl`: per-attempt admission with epoch `(Δ,K,C,M)`, durable reservation before the driver, settlement, tick, pending halts, override; `GuardedProvider` + `guard_providers` wrap every driver in the router map), `maos-iac` `budget_ledger.rs` (tables `budget_limit`, `budget_attempt`, `budget_episode`, created by `budget_init`; the override is one transaction: limit version step + halt resolution + Approval Decision Log row), `maos-domain/budget.rs` (values), `OperatorCommand::BudgetOverride`, `POST /v1/budgets/<spirit>/override`, `GET /v1/budgets`, `maosctl budget override`, `MAOS_BUDGET_POLICY_FILE`, composition in `main.rs` (invalid policy refuses the boot; tick every Δ/2; deny follows the live pid). ADR-046 amended (units, covered attempts, timing origin, unknown spend, override/restart, Worker exclusion, derivation).
+
+Decisions taken: the ledger of durable per-attempt reservations (settled from the response's own usage) is the authoritative spend; the kernel cost frames are not re-summed because a frame cannot be linked unambiguously to a reservation (D-24-6-2 A: a reservation that cannot be linked stays charged). One verb: `budget.override` (human-only per D-24-1-02); `budget.raise` stays reserved. Unbudgeted Spirits pass the guard unmetered; a pid the scheduler cannot name is refused.
+
+Tests: `operator_plane_24` module `budgets_24_6.rs` (4 tests + shared-bearer), `budget_pricing_24_6.rs` (3). Plants (one batch, baseline green, restored by hash, post-restore green): P1 omit budget membership from the published union, P2 bypass the held-token halt admission, P3 bypass the per-attempt epoch check, P4 remove the admission-count check, P5 release the deny before the durable approval, P6 `>`→`>=` at the breach, P7 refund a failed attempt, P8 drop the version compare-and-set — all eight red at the intended assertion (P5: the issuer admits a fresh mint after a failed approval write; P3/P4: the driver is reached).
+
+Residuals: no real billed-provider proof; kernel cost frames are not cross-checked against the ledger; the per-Spirit window rollover mid-attempt charges the window of admission; the generation of a hot-swapped Spirit is not part of the budget subject (the subject is the stable Spirit id by design).
 
 ## Plan Change Log
 

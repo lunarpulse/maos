@@ -372,6 +372,13 @@ impl OperatorCommandPort for Counting {
     ) -> Option<Result<Vec<maos_control::PendingApprovalRow>, String>> {
         self.door.pending_approvals(principal)
     }
+
+    fn pending_budget_halts(
+        &self,
+        principal: &OperatorPrincipal,
+    ) -> Option<Result<Vec<maos_domain::budget::BudgetHaltRow>, String>> {
+        self.door.pending_budget_halts(principal)
+    }
 }
 
 pub(crate) struct NoSandbox;

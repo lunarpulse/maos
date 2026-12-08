@@ -120,6 +120,9 @@ pub enum Subcommand {
     /// mints nothing. Needs a verified human identity (SSO); a shared bearer is refused. The
     /// decider is always the authenticated operator, never a flag.
     Approve(ApprovalDecisionArgs),
+    /// Story 24.6 (FR73) — budgets: raise a Spirit's limit for the window of a pending budget
+    /// halt. Needs a verified human identity (SSO); a shared bearer is refused.
+    Budget(BudgetArgs),
     /// Story 24.3 (FR72) — deny a pending capability approval; nothing is granted and the
     /// Spirit's retry stays refused until the window ends.
     Deny(ApprovalDecisionArgs),
@@ -1023,6 +1026,36 @@ pub struct ResumeArgs {
 pub struct QuarantineReleaseArgs {
     /// Spirit ID to release.
     pub spirit: String,
+}
+
+/// Story 24.6 — budget subcommands.
+#[derive(clap::Args, Debug)]
+pub struct BudgetArgs {
+    #[command(subcommand)]
+    pub op: BudgetOp,
+}
+
+#[derive(clap::Subcommand, Debug)]
+pub enum BudgetOp {
+    /// Raise the absolute monthly limit for the window of a pending budget halt (no carryover).
+    /// The decider is your authenticated identity; the new limit takes effect only after the
+    /// approval row is durable.
+    Override {
+        /// The Spirit under the budget halt.
+        spirit: String,
+        /// The budget halt id (`bh-…`), as `GET /v1/budgets` lists it.
+        #[arg(long, value_name = "ID")]
+        halt: String,
+        /// The new limit in whole micro-USD; must exceed the current limit.
+        #[arg(long, value_name = "MICRO_USD")]
+        limit: u64,
+        /// The limit version you read; a stale version is refused.
+        #[arg(long, value_name = "N")]
+        expected_version: u64,
+        /// Why (1..=256 printable bytes), recorded with the decision.
+        #[arg(long, value_name = "WHY")]
+        intent: String,
+    },
 }
 
 /// Story 24.3 — one decision on a pending approval.

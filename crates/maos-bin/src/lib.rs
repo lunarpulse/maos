@@ -30,6 +30,11 @@ pub mod audit_rotation;
 /// Story 23-2 — the production bounded `ResolveHost` (one worker, bounded queue, deadline,
 /// capped answers) shared by every caller that resolves a name the outbound policy vets.
 pub mod bounded_resolver;
+/// Story 24.6 — the ledger-reconciling controller and the guarded provider.
+pub mod budget_control;
+/// Story 24.6 (FR73) — budget policy and the source-composing deny publisher.
+pub mod budget_deny;
+pub mod budget_policy;
 /// Story 23-9 — Butler MCP execution: the per-server lanes, the per-call scoped clients, the
 /// live Butler MCP port and the Director's write chain (`door_pick`). In the library so
 /// `crates/maos-bin/tests/` drives the production types.

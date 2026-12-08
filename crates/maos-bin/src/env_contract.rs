@@ -952,6 +952,11 @@ pub const MAOS_ENV_REGISTRY: &[EnvVar] = &[
         stability: EnvStability::UserFacing,
     },
     EnvVar {
+        name: "MAOS_BUDGET_POLICY_FILE",
+        purpose: "daemon: JSON file declaring per-Spirit monthly inference budgets, the pinned price book and the admission bound (Story 24.6); unset means no budgets, invalid refuses the boot",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
         name: "MAOS_OPERATOR_ASSERTION_FILE",
         purpose: "maosctl: protected file holding the operator's identity assertion (a compact JWT), read for every door request and sent as the X-Maos-Operator-Assertion header; never argv (Story 24.1)",
         stability: EnvStability::UserFacing,
