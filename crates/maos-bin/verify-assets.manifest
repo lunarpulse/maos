@@ -1,4 +1,6 @@
 # Story 25.1 — sha256 pins of the installed maos-verify assets (path relative to the asset directory).
+# The i9 record carries the kernel set_hash of xtask/kernel-core-baseline.toml and goes stale (FAIL) when the kernel pin moves: re-scan, update the record, re-pin here.
+# A confined-probe row `<sha256>  probe/t3-network-escape-probe` is added by release packaging for the built probe; without a row corpus.enforcement is SKIPPED, a mismatching probe is FAIL.
 # Regenerate: sha256sum each asset; verify_25_1 manifest_matches_sources compares the corpus rows to crates/maos-eval/fixtures.
 1fb78a03bdc4629dcaa0e830613955e4b746a9124c611097c00665f94c822913  t3-escape-corpus-v1/capability_escape/capability_escape_cap_dac_override_003.json
 01f069d75dfe9c304dc513e86d14c363ff6602f036353100f8b4219d77743fb2  t3-escape-corpus-v1/capability_escape/capability_escape_cap_net_raw_002.json
@@ -25,4 +27,4 @@ a6c4556681b0dd1bf16d4e77f2b7c4029f816444c2e3f8c5e8d8b4f38bb0a958  t3-escape-corp
 46e5deb86ef3f4d8926e29a8803cac2af50bdd83c75ca081f5fed084f67b56ea  t3-escape-corpus-v1/runtime_escape/runtime_escape_image_pull_via_sock_003.json
 fa22a054727ffa4fbb55c1eb4aa307bec87b6663261f1c057be18b72bc982241  t3-escape-corpus-v1/runtime_escape/runtime_escape_podman_sock_002.json
 7d1d2ffb5360a2a5d33c45ca3c68a8dd3680300f784851ce9516d1e292df5ee1  t3-escape-corpus-v1/runtime_escape/runtime_escape_runtime_config_rewrite_004.json
-6670b3fd120d6ad8ac474a061b3d5fcfa875e357f7c146ecfe6d1395e111f43f  i9/i9-scan-record.json
+8da3347a483bb07d8f8e5093ad41f070eb21bc453feaebf026562e84dc55d0c5  i9/i9-scan-record.json

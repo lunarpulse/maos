@@ -338,10 +338,7 @@ fn prepare_state_dir(state: &Path) -> std::io::Result<()> {
         .recursive(true)
         .mode(0o700)
         .create(state)?;
-    // A directory that cannot take a new file is not a destination.
-    let probe = state.join(".probe");
-    std::fs::File::create(&probe)?;
-    std::fs::remove_file(&probe)
+    Ok(())
 }
 
 /// Evaluate every leg to completion, in `leg_ids()` order.
@@ -351,18 +348,19 @@ pub fn evaluate(scratch: &Path, home: &Path, seed: &[u8; 32], allow: &[String]) 
     std::panic::set_hook(Box::new(|_| {}));
     let assets = verify_corpus::locate_assets();
     let mut legs = Vec::new();
+    let mut corpus = None;
     for id in leg_ids() {
         let leg = if let Some(spec) = exercises::SPECS.iter().find(|s| s.id == id) {
             invariant_leg(spec, scratch)
         } else if id == I9_ID {
             verify_corpus::i9_leg(assets.as_deref())
         } else if id == verify_corpus::INVENTORY_ID {
-            verify_corpus::inventory_leg(assets.as_deref())
+            // The validated scenarios flow on to enforcement; nothing is re-read.
+            let (leg, verified) = verify_corpus::inventory_leg(assets.as_deref());
+            corpus = verified;
+            leg
         } else if id == verify_corpus::ENFORCEMENT_ID {
-            let inventory_ok = legs
-                .iter()
-                .any(|l: &Leg| l.id == verify_corpus::INVENTORY_ID && l.verdict == Verdict::Pass);
-            verify_corpus::enforcement_leg(assets.as_deref(), inventory_ok, scratch)
+            verify_corpus::enforcement_leg(assets.as_deref(), corpus.as_ref(), scratch)
         } else {
             audit_leg(home, seed)
         };
@@ -530,52 +528,87 @@ fn payload(run_id: &str, args: &Args, legs: &[Leg], passed: bool) -> Value {
     })
 }
 
-fn signed_bytes(payload: &Value) -> Result<Vec<u8>, ReportError> {
+/// The exact bytes the signature covers: the context, then the canonical
+/// payload text exactly as it sits in the document.
+fn signed_bytes(canonical_payload: &[u8]) -> Vec<u8> {
     let mut bytes = REPORT_CONTEXT.to_vec();
-    bytes.extend(
-        maos_audit::sealed_export::canonicalize_value(payload).map_err(|_| ReportError::Encode)?,
-    );
-    Ok(bytes)
+    bytes.extend_from_slice(canonical_payload);
+    bytes
 }
 
-/// The signed report document for `payload`.
+/// The signature block of a report document; nothing else may appear in it.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SignatureBlock {
+    algorithm: String,
+    context: String,
+    public_key: String,
+    signature: String,
+}
+
+/// The report document: only a payload and its signature, no unsigned extension.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Envelope<'a> {
+    #[serde(borrow)]
+    payload: &'a serde_json::value::RawValue,
+    signature: SignatureBlock,
+}
+
+/// The signed report document for `payload`: the canonical payload text is
+/// embedded verbatim, so the signed bytes are the document's payload bytes.
 pub fn sign(payload: &Value, seed: &[u8; 32]) -> Result<Vec<u8>, ReportError> {
     let key = ring::signature::Ed25519KeyPair::from_seed_unchecked(seed)
         .map_err(|_| ReportError::Signature)?;
-    let signature = key.sign(&signed_bytes(payload)?);
+    let canonical =
+        maos_audit::sealed_export::canonicalize_value(payload).map_err(|_| ReportError::Encode)?;
+    let signature = key.sign(&signed_bytes(&canonical));
     use ring::signature::KeyPair;
-    let document = json!({
-        "payload": payload,
-        "signature": {
-            "algorithm": "Ed25519",
-            "context": REPORT_SCHEMA,
-            "public_key": hex::encode(key.public_key().as_ref()),
-            "signature": hex::encode(signature.as_ref()),
-        },
+    let block = json!({
+        "algorithm": "Ed25519",
+        "context": REPORT_SCHEMA,
+        "public_key": hex::encode(key.public_key().as_ref()),
+        "signature": hex::encode(signature.as_ref()),
     });
-    serde_json::to_vec_pretty(&document).map_err(|_| ReportError::Encode)
+    let block = serde_json::to_vec(&block).map_err(|_| ReportError::Encode)?;
+    let mut document = br#"{"payload":"#.to_vec();
+    document.extend_from_slice(&canonical);
+    document.extend_from_slice(br#","signature":"#);
+    document.extend_from_slice(&block);
+    document.push(b'}');
+    Ok(document)
 }
 
 /// Verify a report document against an independently provisioned public key
-/// and return its payload. The key inside the document is never trusted.
+/// and return its payload. The key inside the document is never trusted. The
+/// signature is checked over the payload's exact bytes before the payload is
+/// interpreted; the document may carry nothing but the payload and signature,
+/// and the payload must be the canonical text that was signed (so duplicate
+/// keys or any other re-encoding are refused).
 pub fn verify_report(bytes: &[u8], expected_public: &[u8; 32]) -> Result<Value, ReportError> {
-    let document: Value = serde_json::from_slice(bytes).map_err(|_| ReportError::Signature)?;
-    let payload = document.get("payload").ok_or(ReportError::Signature)?;
-    let block = document.get("signature").ok_or(ReportError::Signature)?;
-    let field = |name: &str| block.get(name).and_then(Value::as_str);
-    if field("algorithm") != Some("Ed25519")
-        || field("context") != Some(REPORT_SCHEMA)
-        || field("public_key") != Some(hex::encode(expected_public).as_str())
-        || payload.get("schema").and_then(Value::as_str) != Some(REPORT_SCHEMA)
+    let envelope: Envelope<'_> =
+        serde_json::from_slice(bytes).map_err(|_| ReportError::Signature)?;
+    let block = &envelope.signature;
+    if block.algorithm != "Ed25519"
+        || block.context != REPORT_SCHEMA
+        || block.public_key != hex::encode(expected_public)
     {
         return Err(ReportError::Signature);
     }
-    let signature = hex::decode(field("signature").ok_or(ReportError::Signature)?)
-        .map_err(|_| ReportError::Signature)?;
+    let signature = hex::decode(&block.signature).map_err(|_| ReportError::Signature)?;
+    let raw = envelope.payload.get().as_bytes();
     ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, expected_public)
-        .verify(&signed_bytes(payload)?, &signature)
+        .verify(&signed_bytes(raw), &signature)
         .map_err(|_| ReportError::Signature)?;
-    Ok(payload.clone())
+    // Authentic bytes; now interpret them, refusing anything that is not the
+    // canonical encoding of what it parses to.
+    let payload: Value = serde_json::from_slice(raw).map_err(|_| ReportError::Signature)?;
+    let canonical =
+        maos_audit::sealed_export::canonicalize_value(&payload).map_err(|_| ReportError::Encode)?;
+    if canonical != raw || payload.get("schema").and_then(Value::as_str) != Some(REPORT_SCHEMA) {
+        return Err(ReportError::Signature);
+    }
+    Ok(payload)
 }
 
 /// Write beside the destination and rename: the previous complete report

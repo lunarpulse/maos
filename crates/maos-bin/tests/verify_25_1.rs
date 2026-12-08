@@ -669,3 +669,125 @@ fn offline_artifact() {
         "the verifier attempted remote I/O"
     );
 }
+
+/// The report verifier authenticates the payload's exact bytes first and
+/// accepts nothing but a payload and its signature in the signed encoding.
+#[test]
+fn report_authentication_is_over_exact_bytes() {
+    let mut seed = [0u8; 32];
+    getrandom::fill(&mut seed).unwrap();
+    let public = maos_audit::sealed_export::derive_pubkey(&seed);
+    let payload = json!({"schema": "maos.verify-report.v1", "result": "pass", "legs": []});
+    let signed = String::from_utf8(sign(&payload, &seed).unwrap()).unwrap();
+    assert_eq!(
+        verify_report(signed.as_bytes(), &public).unwrap(),
+        payload,
+        "control: the signed document verifies"
+    );
+    let canonical =
+        String::from_utf8(maos_audit::sealed_export::canonicalize_value(&payload).unwrap())
+            .unwrap();
+    assert!(
+        signed.contains(&canonical),
+        "the canonical text is embedded verbatim"
+    );
+
+    // The same value in another encoding is not the signed text: a duplicate
+    // key that collapses to the signed value, and whitespace re-encoding.
+    let duplicate = signed.replace(r#""result":"pass""#, r#""result":"fail","result":"pass""#);
+    assert_ne!(duplicate, signed);
+    assert!(
+        verify_report(duplicate.as_bytes(), &public).is_err(),
+        "duplicate key"
+    );
+    let spaced = signed.replace(&canonical, &serde_json::to_string_pretty(&payload).unwrap());
+    assert_ne!(spaced, signed);
+    assert!(
+        verify_report(spaced.as_bytes(), &public).is_err(),
+        "re-encoded payload"
+    );
+
+    // Authentic but not canonical: a signer that signed text with a duplicate
+    // key is still refused, so the payload read is the one canonical reading.
+    use ring::signature::KeyPair;
+    let key = ring::signature::Ed25519KeyPair::from_seed_unchecked(&seed).unwrap();
+    let raw = r#"{"result":"fail","result":"pass","schema":"maos.verify-report.v1"}"#;
+    let mut message = b"maos.verify-report.v1\0".to_vec();
+    message.extend_from_slice(raw.as_bytes());
+    let document = format!(
+        r#"{{"payload":{raw},"signature":{{"algorithm":"Ed25519","context":"maos.verify-report.v1","public_key":"{}","signature":"{}"}}}}"#,
+        hex::encode(key.public_key().as_ref()),
+        hex::encode(key.sign(&message).as_ref())
+    );
+    assert!(
+        verify_report(document.as_bytes(), &public).is_err(),
+        "an authentic duplicate-key payload"
+    );
+
+    // Nothing outside the signed payload may ride along in the document.
+    let mut document: Value = serde_json::from_str(&signed).unwrap();
+    document["unsigned"] = json!({"result": "pass"});
+    assert!(
+        verify_report(&serde_json::to_vec(&document).unwrap(), &public).is_err(),
+        "unsigned envelope extension"
+    );
+    let mut document: Value = serde_json::from_str(&signed).unwrap();
+    document["signature"]["note"] = json!("x");
+    assert!(
+        verify_report(&serde_json::to_vec(&document).unwrap(), &public).is_err(),
+        "signature block extension"
+    );
+}
+
+/// A lock that is present but does not verify is a FAIL no allowance covers,
+/// not an environment gap that `--allow-skip` could clear.
+#[test]
+fn unverifiable_image_lock_is_not_skippable() {
+    use maos_domain::sandbox::{ImageAttestationId, T3ImageAttestation, T3ImageEntry};
+    let install = Install::new("lock");
+    let anchor = [9u8; 32];
+    let entry = T3ImageEntry::new("registry.example/maos/t3", [1u8; 32], "witness", true).unwrap();
+    let lock = vec![T3ImageAttestation::new(
+        ImageAttestationId([2u8; 32]),
+        1,
+        1,
+        vec![entry],
+        [7u8; 64],
+        anchor,
+    )
+    .unwrap()];
+    let path = install.root.join("t3-image.lock");
+    std::fs::write(&path, serde_json::to_vec(&lock).unwrap()).unwrap();
+    let mut command = install.command(&["--offline", "--allow-skip", "corpus.enforcement"]);
+    command
+        .env("MAOS_T3_RUNTIME", "podman")
+        .env("MAOS_T3_IMAGE_TRUST_ANCHOR_PUB_HEX", hex::encode(anchor))
+        .env("MAOS_T3_IMAGE_LOCK_PATH", &path);
+    let output = command.output().unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let run = Run {
+        code: output.status.code().unwrap(),
+        stdout,
+        stderr: String::new(),
+    };
+    assert_eq!(run.verdict("corpus.enforcement"), "FAIL", "{}", run.stdout);
+    assert_eq!(run.code, 1, "{}", run.stdout);
+    assert_eq!(install.report()["result"], "fail");
+}
+
+/// The report directory is never probed by truncating a pre-existing name.
+#[test]
+fn report_directory_is_not_probed_through_existing_names() {
+    let install = Install::new("probe");
+    let state = install.home().join("verify");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let victim = install.root.join("victim.txt");
+    std::fs::write(&victim, "keep me").unwrap();
+    std::os::unix::fs::symlink(&victim, state.join(".probe")).unwrap();
+    let mut args = vec!["--offline"];
+    args.extend(allow_enforcement());
+    let run = install.run(&args);
+    assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
+    assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me");
+}

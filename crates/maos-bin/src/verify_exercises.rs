@@ -23,6 +23,7 @@ use maos_domain::invariants::Violation;
 pub struct Unavailable(pub String);
 
 /// What a producer measured and how the unchanged predicate judged it.
+#[derive(Debug)]
 pub struct Measured {
     pub judged: Result<(), Violation>,
     /// Counts only (no payloads, no paths): what the observation contained.
@@ -182,6 +183,20 @@ fn vacuous(what: &str) -> Unavailable {
     Unavailable(format!("no evidence: {what}"))
 }
 
+/// A recorded violation is a verdict and wins over evidence sufficiency: only a
+/// run that violated nothing may be "insufficient" (SKIPPED).
+fn decide(
+    judged: Result<(), Violation>,
+    evidence: String,
+    sufficient: bool,
+    needs: &str,
+) -> Produced {
+    if judged.is_ok() && !sufficient {
+        return Err(vacuous(needs));
+    }
+    Ok(Measured { judged, evidence })
+}
+
 fn current_thread() -> Result<tokio::runtime::Runtime, Unavailable> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -323,13 +338,56 @@ fn i1(_: &Path) -> Produced {
             judged = result;
         }
     }
-    if allowed == 0 || refused == 0 || forged_refused == 0 {
-        return Err(vacuous("needs allowed, refused and forged attempts"));
-    }
-    Ok(Measured {
+    decide(
         judged,
-        evidence: format!("{allowed} allowed, {refused} refused, {forged_refused} forged refused"),
+        format!("{allowed} allowed, {refused} refused, {forged_refused} forged refused"),
+        allowed > 0 && refused > 0 && forged_refused > 0,
+        "needs allowed, refused and forged attempts",
+    )
+}
+
+/// A halt run-up is evidence only when the threshold crossing produced a
+/// confirmed halt; the telemetry counts alone never stand in for one.
+fn record_run_up(
+    confirmed: bool,
+    written: u32,
+    observed: u32,
+) -> Option<maos_domain::invariants::i7::Halt> {
+    confirmed.then_some(maos_domain::invariants::i7::Halt { written, observed })
+}
+
+fn i7_judged(
+    unhalted: usize,
+    deliveries: Vec<maos_domain::invariants::i7::Delivery>,
+    halts: Vec<maos_domain::invariants::i7::Halt>,
+) -> Result<(), Violation> {
+    if unhalted > 0 {
+        return Err(Violation {
+            invariant: "I7",
+            rule: "a threshold crossing produced no confirmed halt",
+        });
+    }
+    maos_domain::invariants::i7::check(&maos_domain::invariants::i7::Observation {
+        deliveries,
+        halts,
     })
+}
+
+/// A measured disagreement between the standalone precheck, the gate and the
+/// expected typed verdict is a violation, not a missing observation.
+fn i14_judged(
+    disagreement: Option<&'static str>,
+    swaps: Vec<maos_domain::invariants::i14::Swap>,
+) -> Result<(), Violation> {
+    match disagreement {
+        Some(rule) => Err(Violation {
+            invariant: "I14",
+            rule,
+        }),
+        None => maos_domain::invariants::i14::check(&maos_domain::invariants::i14::Observation {
+            swaps,
+        }),
+    }
 }
 
 // ─── I2 / I3 (the bus) ─────────────────────────────────────────────────────
@@ -1014,7 +1072,7 @@ fn i6(base: &Path) -> Produced {
 // ─── I7 ────────────────────────────────────────────────────────────────────
 
 fn i7(base: &Path) -> Produced {
-    use maos_domain::invariants::i7::{check, Delivery, Halt, Observation, TelemetryTopic};
+    use maos_domain::invariants::i7::{Delivery, TelemetryTopic};
     use maos_domain::ports::TelemetryStreamPort;
     use maos_kernel_core::capability::working_memory::policy_runtime::{
         evaluate_after_set_scalar, PolicyEvaluationOutcome,
@@ -1067,6 +1125,7 @@ fn i7(base: &Path) -> Produced {
         })
         .collect();
     let mut halts = Vec::new();
+    let mut unhalted = 0usize;
     for run in 0..3usize {
         let steps = run * 3;
         let telemetry = Arc::new(TelemetryStreamAdapter::default());
@@ -1087,6 +1146,7 @@ fn i7(base: &Path) -> Produced {
             JournalAdapter::open(&dir.join(format!("journal-{run}.sqlite"))).step("journal")?;
         let halt_registry = HaltRegistry::new();
         let mut written = 0;
+        let mut confirmed = false;
         for value in (0..steps).map(|n| n as f64 / 100.0).chain([0.85]) {
             adapter
                 .set_scalar(1, "spirit-1", "uncertainty", value, "frame")
@@ -1106,6 +1166,7 @@ fn i7(base: &Path) -> Produced {
             if let Some(PolicyEvaluationOutcome::Halt(payload)) = outcome {
                 invoke_halt(&tl, &journal, &halt_registry, payload, 1, "spirit-1", 0x17)
                     .step("halt")?;
+                confirmed = true;
                 break;
             }
         }
@@ -1113,15 +1174,24 @@ fn i7(base: &Path) -> Produced {
         while tap.try_recv().is_ok() {
             observed += 1;
         }
-        halts.push(Halt { written, observed });
+        match record_run_up(confirmed, written, observed) {
+            Some(halt) => halts.push(halt),
+            None => unhalted += 1,
+        }
     }
-    if !deliveries.iter().any(|d| d.subscribed && d.delivered) {
-        return Err(vacuous("no subscribed topic delivered"));
-    }
-    Ok(Measured {
-        evidence: format!("{} topics, {} halt run-ups", deliveries.len(), halts.len()),
-        judged: check(&Observation { deliveries, halts }),
-    })
+    let evidence = format!(
+        "{} topics, {} halt run-ups, {unhalted} unconfirmed",
+        deliveries.len(),
+        halts.len()
+    );
+    let sufficient = deliveries.iter().any(|d| d.subscribed && d.delivered);
+    let judged = i7_judged(unhalted, deliveries, halts);
+    decide(
+        judged,
+        evidence,
+        sufficient,
+        "no subscribed topic delivered",
+    )
 }
 
 // ─── I8 ────────────────────────────────────────────────────────────────────
@@ -1739,7 +1809,7 @@ fn i14(base: &Path) -> Produced {
     use maos_domain::frame::EpistemicHaltPayload;
     use maos_domain::halt::{HaltId, HaltState};
     use maos_domain::hot_swap::HotSwapError;
-    use maos_domain::invariants::i14::{check, Observation, Swap};
+    use maos_domain::invariants::i14::Swap;
     use maos_kernel_core::halt::PendingHaltMetadata;
     use maos_kernel_core::hot_swap::{HotSwapPrecheck, PrecheckOutcome};
     use maos_kernel_core::lifecycle::{UpgradeError, UpgradeOutcome, UpgradePolicy};
@@ -1756,6 +1826,7 @@ fn i14(base: &Path) -> Produced {
     let runtime = multi_thread()?;
     let mut next = rng(0xA1A1);
     let mut swaps = Vec::new();
+    let mut disagreement: Option<&'static str> = None;
     for n in 0..6usize {
         let compat = VARIANTS[n % VARIANTS.len()];
         let halts = 1 + (next() % 3) as usize;
@@ -1819,9 +1890,8 @@ fn i14(base: &Path) -> Produced {
             } else {
                 PrecheckOutcome::HaltContinuityViolation
             };
-            if precheck.verdict != expected {
-                return Err(vacuous("the standalone precheck disagreed with the gate"));
-            }
+            let mut gate_disagreement = (precheck.verdict != expected)
+                .then_some("the standalone precheck disagreed with the swap gate");
             let outcome = harness
                 .orchestrator
                 .upgrade("witness", &successor, UpgradePolicy::HotSwap)
@@ -1830,30 +1900,79 @@ fn i14(base: &Path) -> Produced {
                 Ok(report) if compatible && report.outcome == UpgradeOutcome::Completed => {}
                 Err(UpgradeError::HotSwap(HotSwapError::HaltContinuityViolation(_)))
                     if !compatible => {}
-                _ => return Err(vacuous("the swap outcome was not the typed verdict")),
+                _ => {
+                    gate_disagreement = gate_disagreement
+                        .or(Some("the swap outcome was not the typed halt-continuity verdict"));
+                }
             }
             let kept = pending.iter().all(|(id, metadata)| {
                 harness.halt_registry.lookup_state(id) == Some(HaltState::PendingResolution)
                     && harness.halt_registry.lookup_pending_metadata(id).as_ref() == Some(metadata)
             });
-            Ok::<_, Unavailable>(Swap {
-                halts_before: halts as u32,
-                halts_after: harness.halt_registry.pending_halt_ids().len() as u32,
-                resolution_state_kept: kept,
-                receipted_drains: 0,
-                accepted: matches!(outcome, Ok(report) if report.outcome == UpgradeOutcome::Completed),
-                predecessor_version: PREDECESSOR_VERSION,
-                successor_version: compat,
-            })
+            Ok::<_, Unavailable>((
+                Swap {
+                    halts_before: halts as u32,
+                    halts_after: harness.halt_registry.pending_halt_ids().len() as u32,
+                    resolution_state_kept: kept,
+                    receipted_drains: 0,
+                    accepted: matches!(outcome, Ok(report) if report.outcome == UpgradeOutcome::Completed),
+                    predecessor_version: PREDECESSOR_VERSION,
+                    successor_version: compat,
+                },
+                gate_disagreement,
+            ))
         })?;
+        let (swap, gate_disagreement) = swap;
+        disagreement = disagreement.or(gate_disagreement);
         swaps.push(swap);
     }
     let accepted = swaps.iter().filter(|s| s.accepted).count();
-    if accepted == 0 || accepted == swaps.len() {
-        return Err(vacuous("needs accepted and refused swaps"));
+    let evidence = format!("{} swaps, {accepted} accepted", swaps.len());
+    let sufficient = accepted > 0 && accepted < swaps.len();
+    let judged = i14_judged(disagreement, swaps);
+    decide(
+        judged,
+        evidence,
+        sufficient,
+        "needs accepted and refused swaps",
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const VIOLATION: Violation = Violation {
+        invariant: "I1",
+        rule: "a recorded violation",
+    };
+
+    #[test]
+    fn a_recorded_violation_is_a_verdict_even_when_evidence_is_thin() {
+        let measured = decide(Err(VIOLATION), "counts".into(), false, "needs more")
+            .expect("a violation is measured, not unavailable");
+        assert_eq!(measured.judged, Err(VIOLATION));
     }
-    Ok(Measured {
-        evidence: format!("{} swaps, {accepted} accepted", swaps.len()),
-        judged: check(&Observation { swaps }),
-    })
+
+    #[test]
+    fn a_halt_needs_a_confirmed_crossing_and_a_disagreement_is_a_violation() {
+        assert!(record_run_up(false, 4, 4).is_none());
+        assert!(record_run_up(true, 4, 4).is_some());
+        let unconfirmed = i7_judged(1, vec![], vec![]).unwrap_err();
+        assert_eq!(unconfirmed.invariant, "I7");
+        assert!(i7_judged(0, vec![], vec![]).is_ok());
+        let disagreed = i14_judged(Some("precheck disagreed"), vec![]).unwrap_err();
+        assert_eq!(disagreed.invariant, "I14");
+        assert!(i14_judged(None, vec![]).is_ok());
+    }
+
+    #[test]
+    fn thin_evidence_without_a_violation_is_unavailable_and_sufficient_evidence_judges() {
+        let unavailable = decide(Ok(()), "counts".into(), false, "needs more").unwrap_err();
+        assert!(unavailable.0.contains("needs more"));
+        assert!(decide(Ok(()), "counts".into(), true, "needs more")
+            .unwrap()
+            .judged
+            .is_ok());
+    }
 }
