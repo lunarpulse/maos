@@ -15,6 +15,7 @@ pub mod audit_rotation;
 pub mod backup;
 pub mod cli;
 pub mod door_client;
+pub mod inbox;
 pub mod subcommands;
 use clap::Parser;
 

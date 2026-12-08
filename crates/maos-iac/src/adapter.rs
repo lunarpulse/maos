@@ -44,7 +44,7 @@ pub use transparency_log::{
     consent_order_key, reconcile_correlated_frames, AuditError, FrameFilter, FrameKind,
     FrameRecipient, FrameRowWrite, HoldAuthority, HoldObservation, ParticipantAccess,
     ParticipantScope, RecipientResolver, TeamTransparencyLogEntry, TransparencyLogAdapter,
-    TransparencyLogEntry,
+    TransparencyLogEntry, WindowOpen,
 };
 
 /// FR13 (KQ2) — the pids whose own sends are refused. Shared by reference with

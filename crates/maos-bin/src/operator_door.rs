@@ -681,6 +681,8 @@ struct DoorInner {
     approval_hold: std::sync::OnceLock<Arc<crate::approval_hold::ApprovalHold>>,
     /// Story 24.6 — the budget controller; unset, an override is `budget_unavailable`.
     budget: std::sync::OnceLock<Arc<crate::budget_control::BudgetControl>>,
+    /// Story 24.2 — where the inbox reads the skill queue; unset, the canonical MAOS home.
+    skill_queue_path: std::sync::OnceLock<PathBuf>,
     /// Story 23-5 (D-23-5-25 A) — the outbound A2A peers; set once by the composition root.
     a2a_outbound: Mutex<Option<Arc<dyn A2aOutboundPort>>>,
     /// Story 24.1 — the set-once operator admission (credentials, policy, replay). Unset, every
@@ -873,6 +875,7 @@ impl OperatorDoor {
             directed_tasks: Mutex::default(),
             approval_hold: std::sync::OnceLock::new(),
             budget: std::sync::OnceLock::new(),
+            skill_queue_path: std::sync::OnceLock::new(),
             a2a_outbound: Mutex::default(),
             admission: std::sync::OnceLock::new(),
             probe: Mutex::default(),
@@ -894,6 +897,11 @@ impl OperatorDoor {
             .directed_tasks
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = Some(tasks);
+    }
+
+    /// Story 24.2 — name the skill queue file the inbox reads (set once; default: the MAOS home).
+    pub fn set_skill_queue_path(&self, path: PathBuf) {
+        let _ = self.0.skill_queue_path.set(path);
     }
 
     /// Story 24.6 — install the budget controller (set once).
@@ -1015,6 +1023,9 @@ impl OperatorDoor {
         Arc::clone(&self.0.repin)
     }
 }
+
+#[path = "inbox_door.rs"]
+mod inbox_door;
 
 impl DoorInner {
     fn spirit_lock(&self, spirit_id: &str) -> Arc<tokio::sync::Mutex<()>> {
@@ -1150,12 +1161,20 @@ impl DoorInner {
                 intent,
             )
         }) {
-            Ok(receipt) => OperatorOutcome::Completed(serde_json::json!({
-                "halt_id": receipt.halt_id,
-                "spirit_id": receipt.spirit_id,
-                "old_limit_micro_usd": receipt.old_limit_micro_usd,
-                "new_limit_micro_usd": receipt.new_limit_micro_usd,
-                "version": receipt.version,
+            Ok(outcome) if !outcome.enforced => OperatorOutcome::Failed {
+                code: "budget_enforcement_pending".into(),
+                detail: format!(
+                    "the override IS committed (limit version {}); the subject stays denied \
+                     until a reconciliation re-evaluates it; do not repeat the override",
+                    outcome.receipt.version
+                ),
+            },
+            Ok(outcome) => OperatorOutcome::Completed(serde_json::json!({
+                "halt_id": outcome.receipt.halt_id,
+                "spirit_id": outcome.receipt.spirit_id,
+                "old_limit_micro_usd": outcome.receipt.old_limit_micro_usd,
+                "new_limit_micro_usd": outcome.receipt.new_limit_micro_usd,
+                "version": outcome.receipt.version,
             })),
             Err(BudgetRefusal::NotFound) => Self::not_found(
                 "budget_halt_not_found",
@@ -4122,6 +4141,13 @@ impl OperatorCommandPort for OperatorDoor {
                 Ok(out)
             });
         Some(listed)
+    }
+
+    fn inbox(
+        &self,
+        principal: &OperatorPrincipal,
+    ) -> Option<Result<maos_control::InboxSnapshot, ()>> {
+        Some(self.0.inbox_for(principal))
     }
 
     fn pending_budget_halts(

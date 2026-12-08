@@ -17,6 +17,8 @@ use maos_domain::ports::{BearerAdmission, OperatorPrincipal};
 use maos_domain::sandbox::SandboxInspectReport;
 use ring::constant_time;
 
+mod inbox;
+pub use inbox::{InboxItem, InboxSnapshot, InboxSource, InboxVerb, CLASSES as INBOX_CLASSES};
 mod operator_authz;
 pub use operator_authz::{
     Admission, Component, DenyReason, HostResource, OperatorAction, OperatorAuthorizer,
@@ -982,6 +984,13 @@ pub trait OperatorCommandPort: Send + Sync + 'static {
         None
     }
 
+    /// Story 24.2 — the decisions `principal` may take, from every producer's read-only
+    /// projection. `None`: this process serves no inbox (404). `Some(Err(()))`: the operator
+    /// policy cannot be consulted (fixed 503, nothing disclosed).
+    fn inbox(&self, _principal: &OperatorPrincipal) -> Option<Result<InboxSnapshot, ()>> {
+        None
+    }
+
     /// Story 24.6 — the pending budget halts `principal` may override (24.2's budget rows).
     /// `None`: no budgets here (404); `Some(Err(_))`: unreadable or undecidable (503).
     fn pending_budget_halts(
@@ -1742,6 +1751,23 @@ fn route<S: SandboxReportSource>(routes: &Routes<'_, S>, request: &mut Incoming<
         ["v1", "a2a", "repins"] => get_only(method, || pending_repins(routes)),
         // Story 24.3 — the pending-approval projection (a read) and the decision (POST-only,
         // its id validated before the method guard like every id route).
+        // Story 24.2 — the needs-you inbox: read-only, authenticated per request, filtered per
+        // principal at the door.
+        ["v1", "inbox"] => get_only(method, || {
+            match routes
+                .commands
+                .zip(routes.principal)
+                .and_then(|(port, principal)| port.inbox(principal))
+            {
+                None => Response::new(404, NOT_FOUND_BODY),
+                Some(Err(())) => Response::error(
+                    503,
+                    "inbox_unavailable",
+                    "the operator policy cannot be consulted",
+                ),
+                Some(Ok(snapshot)) => Response::value(200, snapshot.to_json()),
+            }
+        }),
         ["v1", "approvals"] => get_only(method, || pending_approvals(routes)),
         // Story 24.6 — budget halts (a read) and the override (POST-only).
         ["v1", "budgets"] => get_only(method, || pending_budget_halts(routes)),

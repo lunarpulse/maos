@@ -48,6 +48,7 @@ pub fn dispatch(cmd: &Subcommand, color: ColorChoice) -> ExitCode {
         Subcommand::QuarantineRelease(args) => dispatch_quarantine_release(args, color),
         Subcommand::RevokeToken(args) => dispatch_revoke_token(args, color),
         Subcommand::Approve(args) => dispatch_approval_decision("approve", args),
+        Subcommand::Inbox(args) => crate::inbox::dispatch(args.watch),
         Subcommand::Budget(args) => dispatch_budget(args),
         Subcommand::Deny(args) => dispatch_approval_decision("deny", args),
         Subcommand::Spirit(args) => dispatch_spirit(args, color),

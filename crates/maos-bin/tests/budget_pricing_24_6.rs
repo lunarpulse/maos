@@ -7,7 +7,7 @@ fn base() -> serde_json::Value {
     serde_json::json!({
         "version": 1, "delta_ms": 1000, "max_admissions": 2, "max_outstanding": 1,
         "max_attempt_micro_usd": 1000,
-        "prices": [{"provider":"local","model":"m","in_micro_per_1k":7,"out_micro_per_1k":13,"default":true}],
+        "prices": [{"provider":"local","model":"m","in_micro_per_1k":7,"out_micro_per_1k":13,"max_input_tokens":1000,"default":true}],
         "budgets": [{"spirit":"s1","limit_micro_usd":100}],
     })
 }
@@ -41,6 +41,14 @@ fn a_valid_policy_parses_and_every_malformed_one_is_refused() {
     rejects(|v| v["max_admissions"] = 0.into());
     rejects(|v| v["prices"][0]["in_micro_per_1k"] = (-1).into());
     rejects(|v| v["prices"][0]["out_micro_per_1k"] = 100_000_001u64.into());
+    rejects(|v| v["prices"][0]["max_input_tokens"] = 0.into());
+    rejects(|v| v["prices"][0]["max_input_tokens"] = 100_000_001u64.into());
+    rejects(|v| {
+        v["prices"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("max_input_tokens");
+    });
     rejects(|v| v["budgets"][0]["limit_micro_usd"] = 0.into());
     rejects(|v| v["budgets"][0]["spirit"] = "a/b".into());
     rejects(|v| v["surprise"] = 1.into());
@@ -63,6 +71,7 @@ fn spend_is_a_weighted_numerator_with_no_intermediate_rounding() {
     let price = Price {
         in_per_1k: 7,
         out_per_1k: 13,
+        max_input_tokens: 1000,
     };
     let oracle = |i: u64, o: u64| i as u128 * 7 + o as u128 * 13;
     for (i, o) in [(0, 0), (1, 1), (999, 1), (1000, 1000), (123_456, 7)] {

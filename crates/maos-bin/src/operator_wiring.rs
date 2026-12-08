@@ -315,6 +315,14 @@ pub fn durable_target(target: &OperatorTarget) -> String {
             let digest = Sha256::digest(target.id().as_bytes());
             format!("approval:fp-{}", hex::encode(&digest[..8]))
         }
+        // A budget subject in an admission or completion row is caller-chosen until the
+        // ledger vouches for it: only the fingerprint is persisted (the ledger-vouched decision
+        // row alone carries the canonical subject).
+        "budget" => {
+            use sha2::{Digest as _, Sha256};
+            let digest = Sha256::digest(target.id().as_bytes());
+            format!("budget:fp-{}", hex::encode(&digest[..8]))
+        }
         _ => target.key(),
     }
 }

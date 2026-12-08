@@ -3,7 +3,7 @@ title: 'The needs-you inbox'
 type: feature
 ticket: 2
 created: '2026-12-07'
-status: ready-for-dev
+status: in-progress
 baseline_revision: '0f2c72a625ec743b12c127aa5f90b59099487408'
 route: full
 route_source: auto
@@ -87,6 +87,15 @@ Implementation-time only: use one build owner, isolated temp state, local identi
 ## Implementation Notes
 
 **Forecast [INFERENCE], not measured implementation:** kernel **+0 tokei**: pending IDs/state/metadata and existing door-held registry suffice. No Spirit ABI, capability, audit schema or scheduler changes. From 22,868 this story projects 22,868 (132 to alarm, 1,132 to 24,000); does not allocate another story’s headroom. Production Rust forecast: `maos-control` +0.08–0.15 kloc (typed projection/route); `maos-bin` +0.12–0.24 (five read projections and reconciliation); `maos-cli` +0.08–0.16 (parse, render, poll), total +0.28–0.55 kloc, excluding tests and 24.1/24.3/24.6 producer work. Derived by reading the route/owner/CLI paths above; no prototype. Reforecast if producer placement changes. No kernel line decision requested.
+
+
+### Built (local evidence only)
+
+Kernel +0 (tokei 22,918 as before). `maos-control/src/inbox.rs` (typed contract: class, ordered selector, verbs with required-argument names, per-source state; wire `{"complete","count","sources","items"}`) and `GET /v1/inbox` (GET-only, authenticated per request, 404 no inbox / fixed 503 `inbox_unavailable`). `maos-bin/src/inbox_door.rs` (child of `operator_door`, writes nothing): five producers read through their own read-only projections: halt (kernel `HaltRegistry` pending ids + metadata; a `bh-` budget id is never a halt row; missing owner metadata makes the class `unavailable:incomplete_ownership`), skill (the reconciled queue read-only: no migration, no journaling; `set_skill_queue_path` names the file in tests, default the MAOS home), repin (`RepinControl::pending`; not installed is `unavailable`, an installed empty store is `ok`; expired requests omitted), approval (24.3 `ApprovalHold::pending`, verbs `approve(intent)`/`deny(intent)`), budget (24.6 pending halts, the ONLY verb `override(limit,expected_version,intent)`). D-24-2-05: the policy's availability is probed FIRST, independent of row count; each candidate verb is authorized for the verified principal (per target); a row with no permitted verb is omitted and counts are of visible rows; any undecidable policy is the same fixed 503 for the whole snapshot. `maosctl inbox [--watch]` (`maos-cli/src/inbox.rs`): strict snapshot validation (unknown class, wrong count, missing source, inconsistent `complete` are errors, never an empty success), selectors rendered as data with control characters defanged, exit 75 for an incomplete snapshot; `--watch` re-polls one second after each completed attempt via `watch_loop`, ends on a refused read (auth code, no rows) and on interrupt.
+
+Tests: `operator_plane_24` module `needs_you_24_2.rs` (4 tests on the REAL producers: five-class exact set with the budget twin in the generic registry, advertised approval and budget paths applied and gone on the next read, reads change no state; two operators with disjoint grants and the 503 for empty and populated; missing/unreadable source vs empty; watch with changed rows, a failed then recovered source, cancel with no further request and no write, and a refused read), `maos-cli/tests/inbox_watch_24_2.rs` (3: renderer strictness, defanging, controlled-tick loop). Plants (one batch, baseline green, restored by hash): P1 omit the budget source rows, P2 a missing re-pin store as healthy, P3 skill selector by skill id not entry id, P4 bypass the per-target filter, P5 append a generic `resolve` to the budget row's candidates, P6 replay the first response in the watch loop; all six red at the intended assertion.
+
+Residuals: the aggregate read has no separate policy action (24.1's vocabulary has no read verb; reads are authenticated, and filtering is per verb and target); the advertised skill, halt and re-pin decision paths are not applied in the exit (their producers have their own witnesses; only approval and budget are applied); the cohort re-pin store is attached in the exit through the door's own `RepinControl`, not a cohort daemon composition.
 
 ## Plan Change Log
 

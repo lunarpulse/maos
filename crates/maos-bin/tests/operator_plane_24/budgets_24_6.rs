@@ -27,6 +27,15 @@
 //!   → `.budget_settle(&attempt.id, actual.or(Some(0)))`. Red: `ac3_…` (unknown spend refunded).
 //! * **P8 (AC2)** `budget_ledger.rs`, `budget_override`: `if version as u64 != expected_version {`
 //!   → `if false {`. Red: `ac2_…` (same-version race advances twice).
+//! * **R1–R12 (review round 1; each red at the same-numbered `rN_…` test)** R1 `admit`: `if req.spirit_pid != pid {`
+//!   → `if false {`; R2 `admit`: `.numerator(price.max_input_tokens, …` → `.numerator(req.prompt.len() as u64, …`;
+//!   R3 `complete`: `pinned.options.model_id = Some(attempt.model.clone());` → `= req.options.model_id.clone();`;
+//!   R4 `tick`: take the core out of the lock for the reconcile; R5 `before_dispatch`: `if open {` → `if true {`;
+//!   R6 `budget_open_window`: `if latest.as_deref()…> window {` → `if false {`; R7 `publish_locked`:
+//!   `budget_pending()?` → swallow the error; R8 `override_limit`: `newly_fenced = core.fenced.insert(..)` → `true`;
+//!   R9 `from_var`: the empty-value refusal → `Ok(None)`, and the protected reader → `std::fs::read`;
+//!   R10 `budget_open_window`: `if pinned == book {` → `if true {`; R11 `durable_target`: the `"budget"` arm
+//!   renamed away; R12 `budget_override`: the reference → the verbatim intent.
 
 use super::*;
 
@@ -55,19 +64,39 @@ const HALT_PREFIX: &str = "bh-";
 // ── scripted clock and provider ──────────────────────────────────────────────────────────────
 
 #[derive(Default)]
-struct BClock(AtomicU64);
+struct BClock {
+    now: AtomicU64,
+    /// `(reads, to)`: the `reads`-th monotonic read from now on observes the clock at `to`.
+    jump: StdMutex<Option<(u32, u64)>>,
+    /// Runs once, on the next monotonic read (outside every clock lock).
+    hook: StdMutex<Option<Box<dyn FnOnce() + Send>>>,
+}
 
 impl BClock {
     fn set(&self, ns: u64) {
-        self.0.store(ns, Ordering::SeqCst);
+        self.now.store(ns, Ordering::SeqCst);
     }
     fn now(&self) -> u64 {
-        self.0.load(Ordering::SeqCst)
+        self.now.load(Ordering::SeqCst)
     }
 }
 
 impl HoldClock for BClock {
     fn mono_ns(&self) -> u64 {
+        let hook = self.hook.lock().unwrap().take();
+        if let Some(hook) = hook {
+            hook();
+        }
+        let mut jump = self.jump.lock().unwrap();
+        if let Some((reads, to)) = *jump {
+            if reads <= 1 {
+                *jump = None;
+                self.set(to);
+            } else {
+                *jump = Some((reads - 1, to));
+            }
+        }
+        drop(jump);
         self.now()
     }
     fn wall_ns(&self) -> u64 {
@@ -85,6 +114,8 @@ struct Local {
     clock: Arc<BClock>,
     calls: AtomicUsize,
     stamps: StdMutex<Vec<u64>>,
+    /// The model each driver invocation was called with.
+    models: StdMutex<Vec<Option<String>>>,
     script: StdMutex<VecDeque<Behave>>,
     on_enter: StdMutex<Option<Box<dyn Fn() + Send + Sync>>>,
 }
@@ -99,8 +130,12 @@ impl Local {
 }
 
 impl Provider for Local {
-    fn complete(&self, _req: &InferenceRequest) -> Result<InferenceResponse, ProviderError> {
+    fn complete(&self, req: &InferenceRequest) -> Result<InferenceResponse, ProviderError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        self.models
+            .lock()
+            .unwrap()
+            .push(req.options.model_id.clone());
         self.stamps.lock().unwrap().push(self.clock.now());
         if let Some(hook) = self.on_enter.lock().unwrap().as_ref() {
             hook();
@@ -140,7 +175,7 @@ fn policy_json(limit: u64, k: u32, c: u32, m: u64, in_price: u64, out_price: u64
         "version": 1, "delta_ms": 1000, "max_admissions": k, "max_outstanding": c,
         "max_attempt_micro_usd": m,
         "prices": [{"provider":"local","model":"m","in_micro_per_1k":in_price,
-                    "out_micro_per_1k":out_price,"default":true}],
+                    "out_micro_per_1k":out_price,"max_input_tokens":1000,"default":true}],
         "budgets": [{"spirit": SPIRIT, "limit_micro_usd": limit}],
     })
     .to_string()
@@ -190,6 +225,7 @@ impl Bud {
             clock: time.clone(),
             calls: AtomicUsize::new(0),
             stamps: StdMutex::default(),
+            models: StdMutex::default(),
             script: StdMutex::default(),
             on_enter: StdMutex::default(),
         });
@@ -250,12 +286,21 @@ impl Bud {
         max_tokens: u32,
         fallbacks: &[&str],
     ) -> Result<InferenceResponse, InferenceError> {
+        self.call_with("hello", max_tokens, fallbacks)
+    }
+
+    fn call_with(
+        &self,
+        prompt: &str,
+        max_tokens: u32,
+        fallbacks: &[&str],
+    ) -> Result<InferenceResponse, InferenceError> {
         let mut options = InferenceOptions::default();
         options.max_tokens = max_tokens;
         self.port.complete(InferenceRequest::new(
             self.pid,
             self.token.clone(),
-            "hello".into(),
+            prompt.into(),
             options,
             Some("local".into()),
             fallbacks.iter().map(|id| (*id).to_owned()).collect(),
@@ -350,6 +395,17 @@ fn any_resource(who: &OperatorPrincipal, action: &str, kind: &str) -> String {
         "permit(principal == Operator::Actor::\"{}\", action == Operator::Action::\"{action}\", \
          resource) when {{ context.resource_kind == \"{kind}\" }};\n",
         who.key()
+    )
+}
+
+/// The independent oracle of the persisted rationale reference (never the text itself).
+fn rationale_ref(text: &str) -> String {
+    use sha2::{Digest as _, Sha256};
+    let digest = Sha256::digest(text.as_bytes());
+    format!(
+        "rationale:sha256-{} len={}",
+        hex::encode(&digest[..8]),
+        text.len()
     )
 }
 
@@ -655,7 +711,8 @@ fn ac2_only_the_authorized_budget_verb_raises_the_limit_after_a_durable_approval
     let rows = h.approvals();
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(rows[0].actor, alice().key());
-    assert_eq!(rows[0].intent, "raise for the launch");
+    assert_eq!(rows[0].intent, rationale_ref("raise for the launch"));
+    assert!(!rows[0].intent.contains("launch"), "{}", rows[0].intent);
     assert_eq!(rows[0].target, format!("budget:{SPIRIT}"));
     assert!(rows[0].decision);
     let why = rows[0].reasoning.as_deref().unwrap();
@@ -865,22 +922,33 @@ fn ac3_the_overshoot_bound_holds_per_attempt() {
     assert_eq!(h2.local.count(), before);
 
     // (7) A reservation whose process died stays charged; a restarted controller is closed
-    // until its first successful tick.
-    let ghost = h2.ctl.admit("local", &{
-        let mut options = InferenceOptions::default();
-        options.max_tokens = 10;
-        let mut request = InferenceRequest::new(
-            h2.pid,
-            h2.token.clone(),
-            "x".into(),
-            options,
-            Some("local".into()),
-            vec![],
-        );
-        request.spirit_pid = h2.pid;
-        request
-    });
-    drop(ghost); // admitted-or-refused, never settled: the "crash"
+    // until its first successful tick. The reservation MUST succeed (a refused admission is
+    // not a crash witness): a fresh rig with headroom and an open epoch.
+    let h2 = Bud::new(
+        Plane::sso(override_permit(&alice())),
+        &policy_json(10_000, 2, 1, 1000, 0, 1000),
+    );
+    h2.ctl.tick().unwrap();
+    let ghost = h2
+        .ctl
+        .admit("local", &probe_request(&h2))
+        .expect("the admission succeeds")
+        .expect("the Spirit is metered");
+    let ghost_id = ghost.id().to_owned();
+    drop(ghost); // reserved, never settled: the "crash"
+    let ghost_num = 10 * 1000; // max_tokens 10 × 1,000 micro-USD per 1k output, free input
+    let reserved: (String, String, i64) =
+        h2.p.db()
+            .query_row(
+                "SELECT attempt_id, state, reserved_num FROM budget_attempt",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+    assert_eq!(
+        reserved,
+        (ghost_id.clone(), "reserved".to_owned(), ghost_num)
+    );
     let restarted = BudgetControl::open(
         h2.policy.clone(),
         Arc::clone(&h2.p.world.transparency_log),
@@ -891,16 +959,7 @@ fn ac3_the_overshoot_bound_holds_per_attempt() {
     )
     .unwrap();
     Bud::bind(&restarted, &h2.p);
-    let mut options = InferenceOptions::default();
-    options.max_tokens = 10;
-    let probe = InferenceRequest::new(
-        h2.pid,
-        h2.token.clone(),
-        "x".into(),
-        options,
-        Some("local".into()),
-        vec![],
-    );
+    let probe = probe_request(&h2);
     match restarted.admit("local", &probe) {
         Err(ProviderError::ProviderRejected { status: 503, body }) => {
             assert_eq!(body, "budget_epoch_closed")
@@ -910,4 +969,463 @@ fn ac3_the_overshoot_bound_holds_per_attempt() {
             other.map(|a| a.is_some())
         ),
     }
+    // The reservation survived the reopen with its id and charged amount.
+    let after: (String, String, i64) =
+        h2.p.db()
+            .query_row(
+                "SELECT attempt_id, state, reserved_num FROM budget_attempt",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+    assert_eq!(after, (ghost_id, "reserved".to_owned(), ghost_num));
+    assert_eq!(
+        h2.p.world
+            .transparency_log
+            .budget_spend(SPIRIT, "2023-11")
+            .unwrap(),
+        u128::from(ghost_num as u64),
+        "the dead process's reservation is still charged after the reopen"
+    );
+}
+
+fn probe_request(h: &Bud) -> InferenceRequest {
+    let mut options = InferenceOptions::default();
+    options.max_tokens = 10;
+    InferenceRequest::new(
+        h.pid,
+        h.token.clone(),
+        "x".into(),
+        options,
+        Some("local".into()),
+        vec![],
+    )
+}
+
+// ═════════════════════════════════════════════════════════════════════════════════════════════
+// Review round 1 — one witness per blocking finding (plants: see the module doc, R1–R12)
+// ═════════════════════════════════════════════════════════════════════════════════════════════
+
+fn code_of<T>(result: Result<T, ProviderError>) -> String {
+    match result {
+        Err(ProviderError::ProviderRejected { status: 503, body }) => body,
+        Err(other) => format!("{other:?}"),
+        Ok(_) => "admitted".to_owned(),
+    }
+}
+
+/// R1 — the subject is the VERIFIED token's pid: a request naming another live pid (here one the
+/// scheduler maps to an UNBUDGETED Spirit, and one mapped to another budgeted Spirit) is refused
+/// before the unmetered branch, never reaching the driver, and charges nothing.
+#[test]
+fn r1_a_request_pid_other_than_the_verified_tokens_is_refused() {
+    let h = Bud::new(
+        Plane::sso(override_permit(&alice())),
+        &policy_json(1000, 2, 2, 1000, 100, 300),
+    );
+    let (real, other_budgeted, unbudgeted) = (h.pid, h.pid + 1, h.pid + 2);
+    let policy = Arc::new(
+        BudgetPolicy::parse(
+            &json!({
+                "version": 1, "delta_ms": 1000, "max_admissions": 2, "max_outstanding": 2,
+                "max_attempt_micro_usd": 1000,
+                "prices": [{"provider":"local","model":"m","in_micro_per_1k":100,
+                            "out_micro_per_1k":300,"max_input_tokens":1000,"default":true}],
+                "budgets": [{"spirit": SPIRIT, "limit_micro_usd": 1000},
+                            {"spirit": "second-budgeted", "limit_micro_usd": 1000}],
+            })
+            .to_string(),
+        )
+        .unwrap(),
+    );
+    let ctl = BudgetControl::open(
+        policy,
+        Arc::clone(&h.p.world.transparency_log),
+        h.time.clone(),
+        BOOT + 1,
+        Arc::clone(&h.p.world.policy),
+        Arc::new(DenyPublisher::default()),
+    )
+    .unwrap();
+    ctl.set_resolver(Resolver {
+        instance_of: Box::new(move |pid| {
+            if pid == real {
+                Some((SPIRIT.to_owned(), 1))
+            } else if pid == other_budgeted {
+                Some(("second-budgeted".to_owned(), 1))
+            } else if pid == unbudgeted {
+                Some(("unbudgeted".to_owned(), 1))
+            } else {
+                None
+            }
+        }),
+        pid_of: Box::new(|_| None),
+    });
+    ctl.tick().unwrap();
+    for pid in [other_budgeted, unbudgeted] {
+        let mut request = probe_request(&h);
+        request.spirit_pid = pid;
+        assert_eq!(
+            code_of(ctl.admit("local", &request)),
+            "budget_subject_mismatch",
+            "pid {pid}"
+        );
+    }
+    assert!(h.attempts().is_empty(), "nothing was charged to anyone");
+    assert!(
+        ctl.admit("local", &probe_request(&h)).unwrap().is_some(),
+        "the matching pid is metered"
+    );
+}
+
+/// R2 — the reservation is the ENFORCED ceiling, not the prompt's length: a 5-byte prompt on a
+/// model with a 1,000-token input ceiling reserves the ceiling; a failed attempt stays charged
+/// at it (not at 5 bytes' worth) and an oversize prompt is refused before the driver.
+#[test]
+fn r2_the_reservation_covers_the_input_ceiling_not_the_prompt_length() {
+    let h = Bud::new(
+        Plane::sso(override_permit(&alice())),
+        &policy_json(100_000, 4, 4, 1000, 100, 0),
+    );
+    h.ctl.tick().unwrap();
+    h.local.script(&[Behave::Err503, Behave::Ok(1000, 0)]);
+    h.call_with("hello", 10, &[]).unwrap_err();
+    // 1,000-token ceiling × 100 micro-USD/1k = 100,000 numerator (a 5-byte bound would be 500).
+    assert_eq!(h.attempts(), vec![("unknown".to_owned(), 100_000, None)]);
+    h.call_with("hello", 10, &[]).unwrap();
+    assert_eq!(
+        h.attempts()[1],
+        ("settled".to_owned(), 100_000, Some(100_000))
+    );
+    let before = h.local.count();
+    h.refused_with(h.call_with(&"x".repeat(1001), 10, &[]), "budget_liability");
+    assert_eq!(
+        h.local.count(),
+        before,
+        "an oversize prompt never reaches the driver"
+    );
+}
+
+/// R3 — the driver is called with the model the attempt was PRICED as: a request without a model
+/// reaches the driver pinned to the policy default.
+#[test]
+fn r3_the_driver_receives_the_model_the_attempt_was_priced_as() {
+    let h = Bud::new(
+        Plane::sso(override_permit(&alice())),
+        &policy_json(100_000, 4, 4, 1000, 100, 300),
+    );
+    h.ctl.tick().unwrap();
+    h.call(10, &[]).unwrap();
+    assert_eq!(
+        h.local.models.lock().unwrap().as_slice(),
+        [Some("m".to_owned())],
+        "priced as `m`, called as `m`"
+    );
+}
+
+/// R4 — admission is serialized with the tick: a request issued while a tick is mid-flight (the
+/// tick's first clock read, which runs after its ordering point) cannot complete until the tick
+/// ends.
+#[test]
+fn r4_admission_waits_for_a_tick_in_flight() {
+    let h = Bud::new(
+        Plane::sso(override_permit(&alice())),
+        &policy_json(100_000, 4, 4, 1000, 100, 300),
+    );
+    h.ctl.tick().unwrap();
+    let (port, token, pid) = (Arc::clone(&h.port), h.token.clone(), h.pid);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let finished_during_tick = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = Arc::clone(&finished_during_tick);
+    *h.time.hook.lock().unwrap() = Some(Box::new(move || {
+        let worker = std::thread::spawn(move || {
+            let mut options = InferenceOptions::default();
+            options.max_tokens = 10;
+            let result = port.complete(InferenceRequest::new(
+                pid,
+                token,
+                "hello".into(),
+                options,
+                Some("local".into()),
+                vec![],
+            ));
+            tx.send(()).ok();
+            result.is_ok()
+        });
+        flag.store(
+            rx.recv_timeout(std::time::Duration::from_millis(400))
+                .is_ok(),
+            Ordering::SeqCst,
+        );
+        // The worker is joined by the test thread after the tick (it is in `worker`).
+        WORKER.lock().unwrap().replace(worker);
+    }));
+    h.ctl.tick().unwrap();
+    assert!(
+        !finished_during_tick.load(Ordering::SeqCst),
+        "a request completed while a tick was in flight"
+    );
+    let worker = WORKER.lock().unwrap().take().expect("hook ran");
+    assert!(
+        worker.join().unwrap(),
+        "the request completes after the tick"
+    );
+}
+
+static WORKER: StdMutex<Option<std::thread::JoinHandle<bool>>> = StdMutex::new(None);
+
+/// R5 — expiry is rechecked immediately before the driver: the epoch expires after the durable
+/// reservation (the second monotonic read), the driver is not reached, and the attempt is a
+/// typed "not dispatched" row that charges nothing (not an unknown paid attempt).
+#[test]
+fn r5_expiry_between_reservation_and_dispatch_is_a_not_dispatched_row() {
+    let h = Bud::new(
+        Plane::sso(override_permit(&alice())),
+        &policy_json(100_000, 4, 4, 1000, 100, 300),
+    );
+    h.ctl.tick().unwrap();
+    *h.time.jump.lock().unwrap() = Some((2, h.time.now() + DELTA_NS));
+    h.refused_with(h.call(10, &[]), "budget_epoch_closed");
+    assert_eq!(h.local.count(), 0, "the driver was not reached");
+    assert_eq!(
+        h.attempts(),
+        vec![("not_dispatched".to_owned(), 103_000, Some(0))]
+    );
+    assert_eq!(
+        h.p.world
+            .transparency_log
+            .budget_spend(SPIRIT, "2023-11")
+            .unwrap(),
+        0,
+        "nothing was dispatched, nothing is charged"
+    );
+}
+
+const DAY_NS: u64 = 86_400_000_000_000;
+
+/// R6 — time going backwards across a month is refused at the tick and at admission, and a
+/// pending halt of the NEWER window is never closed by the older clock.
+#[test]
+fn r6_a_backward_month_is_refused_and_never_closes_the_newer_window() {
+    let h = Bud::new(
+        Plane::sso(override_permit(&alice())),
+        &policy_json(1000, 2, 2, 1000, 100, 300),
+    );
+    h.time.set(40 * DAY_NS); // 2023-12
+    let halt = h.breach();
+    assert!(halt.starts_with(HALT_PREFIX));
+    h.time.set(0); // 2023-11 again: a regression
+    assert!(h.ctl.tick().is_err(), "the regressed tick is refused");
+    assert_eq!(
+        h.ctl.pending().unwrap().len(),
+        1,
+        "the newer halt stays pending"
+    );
+    let before = h.local.count();
+    h.refused_with(h.call(10, &[]), "budget_window_regressed");
+    assert_eq!(h.local.count(), before);
+    assert!(Bud::mint(&h.p, h.pid).is_err(), "the deny stays");
+}
+
+/// R7 — a tick whose deny publication cannot be completed (the pending set is unreadable) fails
+/// and renews nothing; it is never reported as a successful tick.
+#[test]
+fn r7_an_unpublishable_tick_fails_and_renews_nothing() {
+    let h = Bud::new(
+        Plane::sso(override_permit(&alice())),
+        &policy_json(100_000, 4, 4, 1000, 100, 300),
+    );
+    h.p.db()
+        .execute_batch(
+            "INSERT INTO budget_limit (subject, window, limit_micro, version) \
+             VALUES ('ghost', '2023-11', 'x', 1); \
+             INSERT INTO budget_episode (halt_id, subject, window, state, limit_micro, spend_num, \
+                                         published, created_ns) \
+             VALUES ('bh-corrupt', 'ghost', '2023-11', 'pending', 1, 1, 0, 1);",
+        )
+        .unwrap();
+    assert!(h.ctl.tick().is_err(), "the failed publication is reported");
+    h.refused_with(h.call(10, &[]), "budget_epoch_closed");
+}
+
+/// R8 — an override whose re-evaluation cannot be completed stays FENCED: the approval is
+/// reported committed with enforcement pending (not an ordinary completion), the deny is not
+/// published away and admission stays refused until a reconciliation succeeds.
+#[test]
+fn r8_a_committed_override_stays_fenced_until_reevaluation_succeeds() {
+    let h = Bud::new(
+        Plane::sso(override_permit(&alice())),
+        &policy_json(1000, 2, 2, 1000, 100, 300),
+    );
+    let halt = h.breach();
+    h.p.db()
+        .execute(
+            "INSERT INTO budget_attempt (attempt_id, subject, window, pid, boot_id, reserved_num, \
+                                         state) VALUES ('at-corrupt', ?1, '2023-11', 1, 1, 'x', 'reserved')",
+            [SPIRIT],
+        )
+        .unwrap();
+    let run = h.p.ctl(
+        Some(&h.p.t.alice),
+        &[
+            "budget",
+            "override",
+            SPIRIT,
+            "--halt",
+            &halt,
+            "--limit",
+            "100000",
+            "--expected-version",
+            "1",
+            "--intent",
+            "raise",
+        ],
+    );
+    run.exit(1);
+    assert!(
+        run.stderr.contains("budget_enforcement_pending"),
+        "{}",
+        run.text()
+    );
+    assert_eq!(h.limit_row(), (100_000, 2), "the approval IS committed");
+    assert!(h.ctl.pending().unwrap().is_empty());
+    assert!(
+        Bud::mint(&h.p, h.pid).is_err(),
+        "the deny was not published away"
+    );
+    let before = h.local.count();
+    h.refused_with(h.call(10, &[]), "budget_halted");
+    assert_eq!(h.local.count(), before);
+    // Repair the read; the next reconciliation releases the fence.
+    h.p.db()
+        .execute(
+            "DELETE FROM budget_attempt WHERE attempt_id = 'at-corrupt'",
+            [],
+        )
+        .unwrap();
+    h.ctl.tick().unwrap();
+    assert!(Bud::mint(&h.p, h.pid).is_ok());
+    h.call(10, &[])
+        .expect("headroom after the successful reconciliation");
+}
+
+/// R9a — a present-but-EMPTY policy variable is a boot refusal; only an unset one disables.
+#[test]
+fn r9_an_empty_policy_variable_is_refused_and_unset_is_disabled() {
+    assert!(BudgetPolicy::from_var(None).unwrap().is_none());
+    assert!(BudgetPolicy::from_var(Some("".into())).is_err());
+}
+
+/// R9b — the policy file is read through the protected reader: a group-writable file and a
+/// symlink are refused; a protected file loads.
+#[test]
+fn r9_the_policy_file_must_be_protected() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let file = dir.path().join("budget.json");
+    std::fs::write(&file, policy_json(1000, 2, 2, 1000, 100, 300)).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(BudgetPolicy::from_var(Some(file.clone().into()))
+        .unwrap()
+        .is_some());
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o660)).unwrap();
+    assert!(
+        BudgetPolicy::from_var(Some(file.clone().into())).is_err(),
+        "group-writable"
+    );
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let link = dir.path().join("link.json");
+    symlink(&file, &link).unwrap();
+    assert!(
+        BudgetPolicy::from_var(Some(link.into())).is_err(),
+        "symlink"
+    );
+}
+
+/// R10 — the price book is pinned with the durable window: a controller over the same ledger
+/// with a different book refuses at the tick and at admission for that window.
+#[test]
+fn r10_a_changed_price_book_cannot_reprice_the_active_window() {
+    let h = Bud::new(
+        Plane::sso(override_permit(&alice())),
+        &policy_json(100_000, 4, 4, 1000, 100, 300),
+    );
+    h.ctl.tick().unwrap();
+    let repriced = Arc::new(BudgetPolicy::parse(&policy_json(100_000, 4, 4, 1000, 1, 1)).unwrap());
+    let ctl = BudgetControl::open(
+        repriced,
+        Arc::clone(&h.p.world.transparency_log),
+        h.time.clone(),
+        BOOT + 1,
+        Arc::clone(&h.p.world.policy),
+        Arc::new(DenyPublisher::default()),
+    )
+    .unwrap();
+    Bud::bind(&ctl, &h.p);
+    assert!(ctl.tick().is_err(), "the repriced tick is refused");
+    assert_eq!(
+        code_of(ctl.admit("local", &probe_request(&h))),
+        "budget_price_book"
+    );
+    h.call(10, &[]).expect("the pinned book still admits");
+}
+
+/// R11 — admission and completion rows carry a fingerprint of an unverified budget subject; the
+/// subject text appears only in the ledger-vouched decision row.
+#[test]
+fn r11_unverified_budget_targets_are_fingerprinted() {
+    let h = Bud::new(
+        Plane::sso(override_permit(&alice())),
+        &policy_json(1000, 2, 2, 1000, 100, 300),
+    );
+    let subject = "attacker.chosen-subject";
+    let denied = h.p.ctl(
+        Some(&h.p.t.bob),
+        &[
+            "budget",
+            "override",
+            subject,
+            "--halt",
+            "bh-00000000000000000000000000000000",
+            "--limit",
+            "5",
+            "--expected-version",
+            "1",
+            "--intent",
+            "x",
+        ],
+    );
+    denied.exit(77);
+    let rows: Vec<_> =
+        h.p.decisions()
+            .into_iter()
+            .filter(|r| r.action == "budget.override")
+            .collect();
+    assert!(!rows.is_empty());
+    for row in &rows {
+        assert!(row.target.starts_with("budget:fp-"), "{}", row.target);
+    }
+    assert!(
+        !h.p.everything().contains(subject),
+        "the subject text was persisted"
+    );
+}
+
+/// R12 — the operator's rationale is never persisted: an opaque short token in it appears in no
+/// row; the approval row carries only the digest/length reference.
+#[test]
+fn r12_the_rationale_is_persisted_as_a_reference_only() {
+    let h = Bud::new(
+        Plane::sso(override_permit(&alice())),
+        &policy_json(1000, 2, 2, 1000, 100, 300),
+    );
+    let halt = h.breach();
+    let secret = "opaqueBearerValue0123456789";
+    h.ctl
+        .override_limit("operator:test", SPIRIT, &halt, 5000, 1, secret)
+        .unwrap();
+    let rows = h.approvals();
+    assert_eq!(rows[0].intent, rationale_ref(secret));
+    assert!(!h.p.everything().contains(secret));
 }

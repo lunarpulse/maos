@@ -15,6 +15,8 @@ pub const POLICY_FILE_ENV: &str = "MAOS_BUDGET_POLICY_FILE";
 
 const MAX_PRICE: u64 = 100_000_000;
 const MAX_LIMIT: u64 = 1_000_000_000_000;
+const MAX_INPUT_TOKENS: u64 = 100_000_000;
+const MAX_POLICY_BYTES: u64 = 256 * 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -35,6 +37,7 @@ struct RawPrice {
     model: String,
     in_micro_per_1k: u64,
     out_micro_per_1k: u64,
+    max_input_tokens: u64,
     #[serde(default)]
     default: bool,
 }
@@ -51,6 +54,10 @@ struct RawBudget {
 pub struct Price {
     pub in_per_1k: u64,
     pub out_per_1k: u64,
+    /// Ceiling of input tokens one attempt of this model may be billed for. Every attempt is
+    /// RESERVED at this ceiling (not at the prompt length, which does not bound what a provider
+    /// reports) and a prompt longer than it (a token is at least one byte) is refused.
+    pub max_input_tokens: u64,
 }
 
 impl Price {
@@ -122,9 +129,13 @@ impl BudgetPolicy {
             if price.in_micro_per_1k > MAX_PRICE || price.out_micro_per_1k > MAX_PRICE {
                 return Err("budget policy price is out of range".into());
             }
+            if !(1..=MAX_INPUT_TOKENS).contains(&price.max_input_tokens) {
+                return Err("budget policy max_input_tokens is out of range".into());
+            }
             let value = Price {
                 in_per_1k: price.in_micro_per_1k,
                 out_per_1k: price.out_micro_per_1k,
+                max_input_tokens: price.max_input_tokens,
             };
             if prices
                 .insert((price.provider.clone(), price.model.clone()), value)
@@ -158,17 +169,63 @@ impl BudgetPolicy {
         })
     }
 
-    /// The policy named by `MAOS_BUDGET_POLICY_FILE`, or `None` when unset.
+    /// The policy named by `MAOS_BUDGET_POLICY_FILE`: `None` only when the variable is UNSET. A
+    /// present-but-empty value is a refusal (a blanked variable never silently disables budgets).
+    /// The file is read through the protected installer-file reader (trusted owner and ancestors,
+    /// safe modes, no symlink substitution; a debug build also trusts the invoking uid).
     ///
     /// # Errors
-    /// An unreadable or invalid file: the boot must be refused.
+    /// An empty, unreadable, unprotected or invalid file: the boot must be refused.
     pub fn from_env() -> Result<Option<Self>, String> {
-        let Some(path) = std::env::var_os(POLICY_FILE_ENV).filter(|p| !p.is_empty()) else {
+        Self::from_var(std::env::var_os(POLICY_FILE_ENV))
+    }
+
+    /// [`Self::from_env`] over an explicit variable value (`None` = unset).
+    ///
+    /// # Errors
+    /// As [`Self::from_env`].
+    pub fn from_var(value: Option<std::ffi::OsString>) -> Result<Option<Self>, String> {
+        let Some(path) = value else {
             return Ok(None);
         };
-        let text = std::fs::read_to_string(&path)
-            .map_err(|_| format!("{POLICY_FILE_ENV}: the budget policy file is unreadable"))?;
+        if path.is_empty() {
+            return Err(format!("{POLICY_FILE_ENV}: is set but empty"));
+        }
+        let bytes = crate::operator_trust::read_installer_file(
+            std::path::Path::new(&path),
+            MAX_POLICY_BYTES,
+        )
+        .map_err(|why| match why {
+            Some(_) => format!("{POLICY_FILE_ENV}: the budget policy file is not protected"),
+            None => format!("{POLICY_FILE_ENV}: the budget policy file is unreadable"),
+        })?;
+        let text = String::from_utf8(bytes)
+            .map_err(|_| format!("{POLICY_FILE_ENV}: the budget policy file is not UTF-8"))?;
         Self::parse(&text).map(Some)
+    }
+
+    /// Canonical identity of the price book (every price, every default, in key order): pinned
+    /// with each durable window so a changed book can never re-price a window's recorded spend.
+    #[must_use]
+    pub fn price_book_id(&self) -> String {
+        use sha2::{Digest as _, Sha256};
+        let mut hasher = Sha256::new();
+        for ((provider, model), price) in &self.prices {
+            let default = self.defaults.get(provider).is_some_and(|d| d == model);
+            hasher.update(
+                format!(
+                    "{}:{provider}|{}:{model}|{}|{}|{}|{}\n",
+                    provider.len(),
+                    model.len(),
+                    price.in_per_1k,
+                    price.out_per_1k,
+                    price.max_input_tokens,
+                    u8::from(default)
+                )
+                .as_bytes(),
+            );
+        }
+        hex::encode(hasher.finalize())
     }
 
     /// The pinned price of `(provider, model)`.

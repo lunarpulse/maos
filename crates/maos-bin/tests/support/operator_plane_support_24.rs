@@ -296,6 +296,8 @@ impl DoorProbe for Probe {
 pub(crate) struct Counting {
     pub(crate) door: Arc<OperatorDoor>,
     pub(crate) submits: AtomicUsize,
+    /// Story 24.2 — authenticated inbox reads that reached the port.
+    pub(crate) inbox_reads: AtomicUsize,
 }
 
 impl OperatorCommandPort for Counting {
@@ -378,6 +380,14 @@ impl OperatorCommandPort for Counting {
         principal: &OperatorPrincipal,
     ) -> Option<Result<Vec<maos_domain::budget::BudgetHaltRow>, String>> {
         self.door.pending_budget_halts(principal)
+    }
+
+    fn inbox(
+        &self,
+        principal: &OperatorPrincipal,
+    ) -> Option<Result<maos_control::InboxSnapshot, ()>> {
+        self.inbox_reads.fetch_add(1, Ordering::SeqCst);
+        self.door.inbox(principal)
     }
 }
 
@@ -493,6 +503,7 @@ fn rig_with(setup: Setup, injected: Option<Arc<dyn OperatorVerifier>>) -> Rig {
     let port = Arc::new(Counting {
         door: Arc::clone(&door),
         submits: AtomicUsize::new(0),
+        inbox_reads: AtomicUsize::new(0),
     });
     let server = OperatorHttpServer::bind_with_commands(
         OperatorHttpConfig::loopback(TOKEN.into()),

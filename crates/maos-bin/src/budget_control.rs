@@ -16,6 +16,14 @@
 //! `C` attempts already in flight plus `K` newly admitted ones can still charge before admission
 //! shuts, each at most `M`: excess ≤ `(C + K) × M`. Admission closes `Δ` after the last
 //! successful tick even if the reconciler stalls.
+//!
+//! One per-controller lock orders everything that decides or changes a subject's budget state:
+//! the window/price-book check, the halt check, the reservation, the spend snapshot, the epoch
+//! transition and the deny publication. An attempt is reserved at the model's ENFORCED ceiling
+//! (`max_input_tokens` of the price, the request's own `max_tokens`), never at a figure the
+//! provider can exceed by reporting more; the forwarded request is pinned to the model it was
+//! priced as; expiry is rechecked after the reservation, immediately before the
+//! driver, and an attempt refused there is recorded as NOT dispatched.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -23,7 +31,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use maos_domain::approval_hold::HoldClock;
 use maos_domain::budget::{BudgetHaltRow, BudgetOverrideReceipt, BudgetRefusal};
 use maos_domain::ports::inference::{InferenceRequest, InferenceResponse};
-use maos_iac::adapter::{AuditError, TransparencyLogAdapter};
+use maos_iac::adapter::{AuditError, TransparencyLogAdapter, WindowOpen};
 use maos_kernel_core::capability::cap_policy::PolicyTable;
 use maos_providers::{Provider, ProviderError};
 
@@ -45,23 +53,51 @@ struct Epoch {
     outstanding: u32,
 }
 
+/// Everything the one controller lock orders.
+#[derive(Default)]
+struct Core {
+    epochs: HashMap<String, Epoch>,
+    /// Subjects whose deny stays until a reconciliation has SUCCEEDED (an override's
+    /// re-evaluation, a failed spend read): fenced even without a pending halt.
+    fenced: BTreeSet<String>,
+}
+
 /// One admitted, durably reserved attempt.
 pub struct Attempt {
     id: String,
     spirit: String,
     price: Price,
+    model: String,
+}
+
+impl Attempt {
+    /// The durable attempt id of the reservation.
+    #[must_use]
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+}
+
+/// The outcome of a committed override.
+#[derive(Debug)]
+pub struct OverrideOutcome {
+    pub receipt: BudgetOverrideReceipt,
+    /// `false`: the approval IS committed but the re-evaluation against the new limit has not
+    /// succeeded yet; the subject stays denied until a reconciliation tick does.
+    pub enforced: bool,
 }
 
 /// The budget controller of one daemon boot.
 pub struct BudgetControl {
     policy: Arc<BudgetPolicy>,
+    book: String,
     log: Arc<TransparencyLogAdapter>,
     clock: Arc<dyn HoldClock>,
     boot_id: u64,
     table: Arc<PolicyTable>,
     deny: Arc<DenyPublisher>,
     resolver: OnceLock<Resolver>,
-    epochs: Mutex<HashMap<String, Epoch>>,
+    core: Mutex<Core>,
 }
 
 fn refused(code: &str) -> ProviderError {
@@ -99,6 +135,7 @@ impl BudgetControl {
     ) -> Result<Arc<Self>, AuditError> {
         log.budget_init()?;
         Ok(Arc::new(Self {
+            book: policy.price_book_id(),
             policy,
             log,
             clock,
@@ -106,15 +143,20 @@ impl BudgetControl {
             table,
             deny,
             resolver: OnceLock::new(),
-            epochs: Mutex::default(),
+            core: Mutex::default(),
         }))
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Core> {
+        self.core.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Bind the live scheduler once and republish every pending halt's deny (rebuild the
     /// restrictive state before serving).
     pub fn set_resolver(&self, resolver: Resolver) {
+        let core = self.lock();
         if self.resolver.set(resolver).is_ok() {
-            self.publish_denies();
+            let _ = self.publish_locked(&core);
         }
     }
 
@@ -122,8 +164,19 @@ impl BudgetControl {
         window_of(self.clock.wall_ns())
     }
 
+    /// Accept the current window under the pinned price book (under the controller lock).
+    fn open_window(&self, window: &str) -> Result<(), &'static str> {
+        match self.log.budget_open_window(window, &self.book) {
+            Ok(WindowOpen::Open) => Ok(()),
+            Ok(WindowOpen::Regressed) => Err("budget_window_regressed"),
+            Ok(WindowOpen::BookMismatch) => Err("budget_price_book"),
+            Err(_) => Err("budget_unavailable"),
+        }
+    }
+
     /// Admit one provider attempt of `req` through `provider_id`, or refuse it. `Ok(None)`: the
-    /// Spirit has no budget and the attempt is not metered.
+    /// verified Spirit has no budget and the attempt is not metered. The caller MUST then call
+    /// [`Self::before_dispatch`] and forward the request pinned to [`Attempt::model`].
     ///
     /// # Errors
     /// A retriable `503` refusal carrying a stable code; the driver must not be called.
@@ -135,16 +188,20 @@ impl BudgetControl {
         let Some(resolver) = self.resolver.get() else {
             return Err(refused("budget_unavailable"));
         };
-        let Some((spirit, _generation)) = (resolver.instance_of)(req.spirit_pid) else {
+        // The port verifies the token and its provider scope, not that the request's pid is the
+        // token's: the subject is the VERIFIED token's, and a request naming another pid is
+        // refused before any unmetered branch.
+        let pid = req.capability_token.spirit_pid;
+        if req.spirit_pid != pid {
+            return Err(refused("budget_subject_mismatch"));
+        }
+        let Some((spirit, _generation)) = (resolver.instance_of)(pid) else {
             return Err(refused("budget_unavailable"));
         };
         let Some(&initial) = self.policy.budgets.get(&spirit) else {
             return Ok(None);
         };
-        let window = self.window();
-        if self.log.budget_halted(&spirit, &window).unwrap_or(true) {
-            return Err(refused("budget_halted"));
-        }
+        // The effective model is resolved once and the forwarded request is pinned to it.
         let model = req
             .options
             .model_id
@@ -155,13 +212,23 @@ impl BudgetControl {
             .policy
             .price(provider_id, &model)
             .ok_or_else(|| refused("budget_unpriced"))?;
-        // A token carries at least one byte: the prompt's byte length bounds its input tokens.
+        // Worst case: the model's enforced input ceiling plus every output token the request
+        // allows. A token is at least one byte, so a longer prompt exceeds the ceiling.
+        if req.prompt.len() as u64 > price.max_input_tokens {
+            return Err(refused("budget_liability"));
+        }
         let liability = price
-            .numerator(req.prompt.len() as u64, u64::from(req.options.max_tokens))
+            .numerator(price.max_input_tokens, u64::from(req.options.max_tokens))
             .filter(|num| *num <= self.policy.max_attempt_num)
             .ok_or_else(|| refused("budget_liability"))?;
-        let mut epochs = self.epochs.lock().unwrap_or_else(|e| e.into_inner());
-        let epoch = epochs.entry(spirit.clone()).or_default();
+        let mut core = self.lock();
+        let window = self.window();
+        self.open_window(&window).map_err(refused)?;
+        if core.fenced.contains(&spirit) || self.log.budget_halted(&spirit, &window).unwrap_or(true)
+        {
+            return Err(refused("budget_halted"));
+        }
+        let epoch = core.epochs.entry(spirit.clone()).or_default();
         let now = self.clock.mono_ns();
         match epoch.start {
             Some(start) if now.saturating_sub(start) < self.policy.delta_ns => {}
@@ -178,28 +245,43 @@ impl BudgetControl {
             .map_err(|_| refused("budget_unavailable"))?;
         let id = attempt_id()?;
         self.log
-            .budget_reserve(
-                &id,
-                &spirit,
-                &window,
-                req.spirit_pid,
-                self.boot_id,
-                liability,
-            )
+            .budget_reserve(&id, &spirit, &window, pid, self.boot_id, liability)
             .map_err(|_| refused("budget_unavailable"))?;
         epoch.admitted += 1;
         epoch.outstanding += 1;
-        Ok(Some(Attempt { id, spirit, price }))
+        Ok(Some(Attempt {
+            id,
+            spirit,
+            price,
+            model,
+        }))
+    }
+
+    /// The last gate, immediately before the driver: the epoch must still be open (the clock may
+    /// have crossed Δ since the reservation was written). A refusal records the attempt as NOT
+    /// dispatched (released), never as unknown paid spend.
+    ///
+    /// # Errors
+    /// A retriable `503` refusal; the driver must not be called.
+    pub fn before_dispatch(&self, attempt: &Attempt) -> Result<(), ProviderError> {
+        let mut core = self.lock();
+        let now = self.clock.mono_ns();
+        let epoch = core.epochs.entry(attempt.spirit.clone()).or_default();
+        let open = epoch
+            .start
+            .is_some_and(|start| now.saturating_sub(start) < self.policy.delta_ns);
+        if open {
+            return Ok(());
+        }
+        epoch.outstanding = epoch.outstanding.saturating_sub(1);
+        // An unwritable release leaves the reservation charged (never an unmetered attempt).
+        let _ = self.log.budget_not_dispatched(&attempt.id);
+        Err(refused("budget_epoch_closed"))
     }
 
     /// Settle an attempt after the driver returned.
     pub fn settle(&self, attempt: Attempt, result: &Result<InferenceResponse, ProviderError>) {
-        if let Some(epoch) = self
-            .epochs
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get_mut(&attempt.spirit)
-        {
+        if let Some(epoch) = self.lock().epochs.get_mut(&attempt.spirit) {
             epoch.outstanding = epoch.outstanding.saturating_sub(1);
         }
         let actual = result.as_ref().ok().and_then(|resp| {
@@ -214,16 +296,45 @@ impl BudgetControl {
 
     /// One reconciliation tick: sum the ledger, open at most one halt per breach episode, publish
     /// the deny union, and renew the epoch of every subject that is within budget with no
-    /// pending halt. A failed tick renews nothing (admission closes at Δ).
+    /// pending halt. A failed tick renews nothing for the failing subject (admission closes at
+    /// Δ) and a failed publication renews nothing at all.
     ///
     /// # Errors
-    /// The ledger could not be read or written; no epoch was renewed for the failing subject.
+    /// The ledger could not be read or written, the window regressed or its price book changed,
+    /// or the deny could not be published.
     pub fn tick(&self) -> Result<(), AuditError> {
+        let mut core = self.lock();
+        let subjects: Vec<(&String, u64)> =
+            self.policy.budgets.iter().map(|(s, &l)| (s, l)).collect();
+        self.reconcile_locked(&mut core, &subjects)
+    }
+
+    /// Reconcile `subjects` under the controller lock: window and book, per-subject spend and
+    /// episode, the deny publication, THEN fence release and epoch renewal.
+    fn reconcile_locked(
+        &self,
+        core: &mut Core,
+        subjects: &[(&String, u64)],
+    ) -> Result<(), AuditError> {
         let window = self.window();
         let now = self.clock.mono_ns();
+        match self.log.budget_open_window(&window, &self.book)? {
+            WindowOpen::Open => {}
+            WindowOpen::Regressed => {
+                return Err(AuditError::Serialization(
+                    "budget window regressed: refused".into(),
+                ))
+            }
+            WindowOpen::BookMismatch => {
+                return Err(AuditError::Serialization(
+                    "budget price book differs from the window's pinned book".into(),
+                ))
+            }
+        }
         let mut failure = None;
-        for (spirit, &initial) in &self.policy.budgets {
-            let step = (|| -> Result<(), AuditError> {
+        let mut settled: Vec<(&String, bool)> = Vec::new();
+        for &(spirit, initial) in subjects {
+            let step = (|| -> Result<bool, AuditError> {
                 let (limit, _) = self.log.budget_limit(spirit, &window, initial)?;
                 self.log.budget_close_other_windows(spirit, &window)?;
                 let spend = self.log.budget_spend(spirit, &window)?;
@@ -235,30 +346,55 @@ impl BudgetControl {
                         u64::try_from(spend).unwrap_or(u64::MAX),
                         self.clock.wall_ns(),
                     )?;
-                } else if !self.log.budget_halted(spirit, &window)? {
-                    let mut epochs = self.epochs.lock().unwrap_or_else(|e| e.into_inner());
-                    let epoch = epochs.entry(spirit.clone()).or_default();
-                    epoch.start = Some(now);
-                    epoch.admitted = 0;
+                    Ok(false)
+                } else {
+                    Ok(!self.log.budget_halted(spirit, &window)?)
                 }
-                Ok(())
             })();
-            if let Err(error) = step {
-                failure.get_or_insert(error);
+            match step {
+                Ok(renew) => settled.push((spirit, renew)),
+                Err(error) => {
+                    failure.get_or_insert(error);
+                }
             }
         }
-        self.publish_denies();
+        // The fences of the reconciled subjects are released IN the publication: if the deny
+        // cannot be published they are restored, the failure is reported and nothing is renewed.
+        let released: Vec<String> = settled
+            .iter()
+            .filter(|(spirit, _)| core.fenced.remove(spirit.as_str()))
+            .map(|(spirit, _)| (*spirit).clone())
+            .collect();
+        if let Err(error) = self.publish_locked(core) {
+            core.fenced.extend(released);
+            return Err(failure.unwrap_or(error));
+        }
+        for (spirit, renew) in settled {
+            if renew {
+                let epoch = core.epochs.entry(spirit.clone()).or_default();
+                epoch.start = Some(now);
+                epoch.admitted = 0;
+            }
+        }
         failure.map_or(Ok(()), Err)
     }
 
-    /// Publish the budget source: the live pid of every Spirit under a pending halt.
-    fn publish_denies(&self) {
-        let (Some(resolver), Ok(pending)) = (self.resolver.get(), self.log.budget_pending()) else {
-            return;
+    /// Publish the budget source: the live pid of every Spirit under a pending halt or fence.
+    /// The ledger read and the table update happen under the controller lock (the caller's
+    /// guard), so two publications can never land out of order. An unreadable ledger leaves the
+    /// published deny untouched and is reported, never published as an empty set.
+    fn publish_locked(&self, core: &Core) -> Result<(), AuditError> {
+        let Some(resolver) = self.resolver.get() else {
+            return Ok(());
         };
+        let pending = self.log.budget_pending()?;
         let mut pids = BTreeSet::new();
-        for row in &pending {
-            if let Some(pid) = (resolver.pid_of)(&row.spirit_id) {
+        for spirit in pending
+            .iter()
+            .map(|row| row.spirit_id.as_str())
+            .chain(core.fenced.iter().map(String::as_str))
+        {
+            if let Some(pid) = (resolver.pid_of)(spirit) {
                 pids.insert(pid);
             }
         }
@@ -268,6 +404,7 @@ impl BudgetControl {
                 let _ = self.log.budget_mark_published(&row.halt_id);
             }
         }
+        Ok(())
     }
 
     /// Pending budget halts (empty is `Ok(vec![])`; unreadable is `Err`).
@@ -279,10 +416,13 @@ impl BudgetControl {
     }
 
     /// Raise one subject's limit for the halt's window, as `actor`. The commit (limit, version,
-    /// resolution, approval row) is ONE transaction; headroom exists only after it.
+    /// resolution, approval row) is ONE transaction. The subject is FENCED before the commit and
+    /// stays fenced until the re-evaluation against the new limit has succeeded: headroom exists
+    /// only after both. A committed override whose re-evaluation failed reports
+    /// `enforced == false` (approval committed, enforcement pending).
     ///
     /// # Errors
-    /// [`BudgetRefusal`]; the limit, the deny and the ledger are unchanged on every one.
+    /// [`BudgetRefusal`]; the limit, the deny and the ledger are unchanged on every definite one.
     pub fn override_limit(
         &self,
         actor: &str,
@@ -291,18 +431,37 @@ impl BudgetControl {
         new_limit_micro_usd: u64,
         expected_version: u64,
         intent: &str,
-    ) -> Result<BudgetOverrideReceipt, BudgetRefusal> {
-        let receipt = self.log.budget_override(
+    ) -> Result<OverrideOutcome, BudgetRefusal> {
+        let mut core = self.lock();
+        let newly_fenced = core.fenced.insert(spirit_id.to_owned());
+        let receipt = match self.log.budget_override(
             actor,
             spirit_id,
             halt_id,
             new_limit_micro_usd,
             expected_version,
             intent,
-        )?;
-        // Re-evaluate against the new limit: release the deny only if the spend is within it.
-        let _ = self.tick();
-        Ok(receipt)
+        ) {
+            Ok(receipt) => receipt,
+            Err(refusal) => {
+                // A definite refusal changed nothing; an uncertain commit keeps the fence until
+                // a reconciliation has re-read the truth.
+                if newly_fenced && refusal != BudgetRefusal::Uncertain {
+                    core.fenced.remove(spirit_id);
+                }
+                return Err(refusal);
+            }
+        };
+        let enforced = match self.policy.budgets.get_key_value(spirit_id) {
+            Some((spirit, &initial)) => self
+                .reconcile_locked(&mut core, &[(spirit, initial)])
+                .is_ok(),
+            None => {
+                core.fenced.remove(spirit_id);
+                self.publish_locked(&core).is_ok()
+            }
+        };
+        Ok(OverrideOutcome { receipt, enforced })
     }
 }
 
@@ -315,11 +474,15 @@ pub struct GuardedProvider {
 
 impl Provider for GuardedProvider {
     fn complete(&self, req: &InferenceRequest) -> Result<InferenceResponse, ProviderError> {
-        let attempt = self.control.admit(&self.id, req)?;
-        let result = self.inner.complete(req);
-        if let Some(attempt) = attempt {
-            self.control.settle(attempt, &result);
-        }
+        let Some(attempt) = self.control.admit(&self.id, req)? else {
+            return self.inner.complete(req);
+        };
+        self.control.before_dispatch(&attempt)?;
+        // The driver is called with the model the attempt was priced as.
+        let mut pinned = req.clone();
+        pinned.options.model_id = Some(attempt.model.clone());
+        let result = self.inner.complete(&pinned);
+        self.control.settle(attempt, &result);
         result
     }
 

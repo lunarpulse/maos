@@ -933,7 +933,7 @@ fn composition_root_does_not_seed_manifest_scopes() {
     // Story 20-9 — 39 → 40: `spawned_lifecycle.rs` joins it.
     // Story 20-9 (round 4) — 40 → 41: `invocation.rs` joins it.
     // Ring the doorbell, do not widen the wall.
-    const SCANNED_SOURCE_FILES: [(&str, &str); 67] = [
+    const SCANNED_SOURCE_FILES: [(&str, &str); 68] = [
         ("main.rs", include_str!("../src/main.rs")),
         ("workflow.rs", include_str!("../src/workflow.rs")),
         ("invocation.rs", include_str!("../src/invocation.rs")),
@@ -955,6 +955,8 @@ fn composition_root_does_not_seed_manifest_scopes() {
         // seed or consume `manifest_scopes` — that table is `admit_spirit`'s
         // to write — and this negative is what says so.
         ("admission.rs", include_str!("../src/admission.rs")),
+        // Story 24.2 — the inbox projection reads producers through their own read-only views.
+        ("inbox_door.rs", include_str!("../src/inbox_door.rs")),
         // Story 24.6 — the budget modules resolve Spirits through the live scheduler only.
         (
             "budget_control.rs",

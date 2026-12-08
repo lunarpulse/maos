@@ -61,6 +61,7 @@ pub use rotation::{
 mod approval_hold;
 mod budget_ledger;
 pub use approval_hold::{HoldAuthority, HoldObservation};
+pub use budget_ledger::WindowOpen;
 mod rotation_evidence;
 pub use rotation_evidence::{
     ApplyAuditError, ApplyAuditRecord, ApplyAuditWrite, ApplyCompletion, ApplyOccurrenceKey,

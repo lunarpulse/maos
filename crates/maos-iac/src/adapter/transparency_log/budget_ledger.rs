@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS budget_attempt (
     boot_id      INTEGER NOT NULL,
     reserved_num INTEGER NOT NULL,
     settled_num  INTEGER,
-    state        TEXT    NOT NULL CHECK (state IN ('reserved','settled','unknown'))
+    state        TEXT    NOT NULL CHECK (state IN ('reserved','settled','unknown','not_dispatched'))
 );
 CREATE INDEX IF NOT EXISTS idx_budget_attempt_window ON budget_attempt(subject, window);
 CREATE TABLE IF NOT EXISTS budget_episode (
@@ -36,6 +36,10 @@ CREATE TABLE IF NOT EXISTS budget_episode (
     spend_num    INTEGER NOT NULL,
     published    INTEGER NOT NULL DEFAULT 0,
     created_ns   INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS budget_window (
+    window       TEXT    NOT NULL PRIMARY KEY,
+    book         TEXT    NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_budget_episode_pending
     ON budget_episode(subject, window) WHERE state = 'pending';";
@@ -52,6 +56,17 @@ fn halt_id() -> Result<String, AuditError> {
         .map_err(|_| AuditError::Serialization("no randomness for a budget halt id".into()))?;
     let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
     Ok(format!("{}{hex}", maos_domain::budget::BUDGET_HALT_PREFIX))
+}
+
+/// The outcome of opening a budget window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowOpen {
+    /// The window is the latest accepted one and its price book is the pinned one.
+    Open,
+    /// A newer window was already accepted: time went backwards, nothing may be admitted or closed.
+    Regressed,
+    /// The window was opened under a different price book: its recorded spend cannot be re-priced.
+    BookMismatch,
 }
 
 /// Why a transaction body failed: its own refusal, or the engine.
@@ -120,6 +135,63 @@ impl TransparencyLogAdapter {
                 |row| Ok((row.get::<_, i64>(0)? as u64, row.get::<_, i64>(1)? as u64)),
             )
             .map_err(AuditError::SqliteRead)
+    }
+
+    /// Accept `window` as the current one under price book `book`: the latest accepted window is
+    /// persisted (a backward month is refused, never closed over) and the book is pinned when
+    /// the window is first opened and compared on every later call.
+    ///
+    /// # Errors
+    /// [`AuditError`] when the ledger cannot be read or written.
+    pub fn budget_open_window(&self, window: &str, book: &str) -> Result<WindowOpen, AuditError> {
+        let inner = self.inner.lock();
+        let latest: Option<String> = inner
+            .conn
+            .query_row("SELECT MAX(window) FROM budget_window", [], |row| {
+                row.get(0)
+            })
+            .map_err(AuditError::SqliteRead)?;
+        if latest.as_deref().is_some_and(|latest| latest > window) {
+            return Ok(WindowOpen::Regressed);
+        }
+        inner
+            .conn
+            .execute(
+                "INSERT OR IGNORE INTO budget_window (window, book) VALUES (?1, ?2)",
+                [window, book],
+            )
+            .map_err(store_error)?;
+        let pinned: String = inner
+            .conn
+            .query_row(
+                "SELECT book FROM budget_window WHERE window = ?1",
+                [window],
+                |row| row.get(0),
+            )
+            .map_err(AuditError::SqliteRead)?;
+        Ok(if pinned == book {
+            WindowOpen::Open
+        } else {
+            WindowOpen::BookMismatch
+        })
+    }
+
+    /// Record that a reserved attempt was provably NOT forwarded (the dispatch gate refused it
+    /// after the reservation): it is released, unlike an unknown outcome.
+    ///
+    /// # Errors
+    /// [`AuditError`] when the update fails: the reservation simply stays charged.
+    pub fn budget_not_dispatched(&self, attempt_id: &str) -> Result<(), AuditError> {
+        self.inner
+            .lock()
+            .conn
+            .execute(
+                "UPDATE budget_attempt SET state = 'not_dispatched', settled_num = 0
+                 WHERE attempt_id = ?1 AND state = 'reserved'",
+                [attempt_id],
+            )
+            .map(drop)
+            .map_err(store_error)
     }
 
     /// Durably reserve one attempt BEFORE it is forwarded.
@@ -210,7 +282,7 @@ impl TransparencyLogAdapter {
         for row in rows {
             let (state, reserved, settled) = row.map_err(AuditError::SqliteRead)?;
             let part = match (state.as_str(), settled) {
-                ("settled", Some(actual)) => actual,
+                ("settled" | "not_dispatched", Some(actual)) => actual,
                 _ => reserved,
             };
             total = total.saturating_add(u128::try_from(part).unwrap_or(u128::MAX));
@@ -298,7 +370,7 @@ impl TransparencyLogAdapter {
             .map_err(store_error)
     }
 
-    /// Close pending episodes of windows other than `window` (no carryover).
+    /// Close pending episodes of windows OLDER than `window` (no carryover; never a newer one).
     ///
     /// # Errors
     /// [`AuditError`] when the update fails.
@@ -312,7 +384,7 @@ impl TransparencyLogAdapter {
             .conn
             .execute(
                 "UPDATE budget_episode SET state = 'closed'
-                 WHERE subject = ?1 AND window != ?2 AND state = 'pending'",
+                 WHERE subject = ?1 AND window < ?2 AND state = 'pending'",
                 [subject, window],
             )
             .map(drop)
@@ -367,11 +439,17 @@ impl TransparencyLogAdapter {
         intent: &str,
     ) -> Result<BudgetOverrideReceipt, BudgetRefusal> {
         let inner = self.inner.lock();
-        // A credential-bearing rationale is stored redacted, never verbatim.
-        let intent = String::from_utf8_lossy(&super::super::redaction::redact_free_text(
-            intent.as_bytes(),
-        ))
-        .into_owned();
+        // The rationale is operator free text: it is never persisted. The row carries a
+        // non-reversible reference (digest prefix and length) that still ties the decision to
+        // the text the operator holds, with no pattern-matching redactor between text and disk.
+        let intent = {
+            let digest = ring::digest::digest(&ring::digest::SHA256, intent.as_bytes());
+            let prefix: String = digest.as_ref()[..8]
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            format!("rationale:sha256-{prefix} len={}", intent.len())
+        };
         let result = transact(&inner.conn, || {
             let (window, state): (String, String) = inner
                 .conn

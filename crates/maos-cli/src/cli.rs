@@ -120,6 +120,12 @@ pub enum Subcommand {
     /// mints nothing. Needs a verified human identity (SSO); a shared bearer is refused. The
     /// decider is always the authenticated operator, never a flag.
     Approve(ApprovalDecisionArgs),
+    /// Story 24.2 (FR71) — the needs-you inbox: every pending decision you may take, with its
+    /// producer selector and decision verb (halt, skill, a2a re-pin, approval, budget). Read-only.
+    /// With `--watch`, repeats the same authenticated read one second after each completed
+    /// attempt until interrupted or refused. Exit 75: a source was unavailable (rows from the
+    /// others are shown).
+    Inbox(InboxArgs),
     /// Story 24.6 (FR73) — budgets: raise a Spirit's limit for the window of a pending budget
     /// halt. Needs a verified human identity (SSO); a shared bearer is refused.
     Budget(BudgetArgs),
@@ -1026,6 +1032,14 @@ pub struct ResumeArgs {
 pub struct QuarantineReleaseArgs {
     /// Spirit ID to release.
     pub spirit: String,
+}
+
+/// Story 24.2 — `maosctl inbox`.
+#[derive(clap::Args, Debug)]
+pub struct InboxArgs {
+    /// Keep polling: a fresh authenticated snapshot one second after each completed attempt.
+    #[arg(long)]
+    pub watch: bool,
 }
 
 /// Story 24.6 — budget subcommands.
