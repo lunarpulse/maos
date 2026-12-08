@@ -384,7 +384,7 @@ impl OperatorTrust {
             return Err(TrustRefusal::CallerOverridden(name));
         }
         let owner = Owner { installer_uid };
-        let raw = read_protected(&trust_dir.join(REGISTRY_FILE), owner)
+        let raw = read_protected(&trust_dir.join(REGISTRY_FILE), owner, MAX_SOURCE_BYTES)
             .map_err(|fault| fault.refusal(SourceKind::Registry, TrustRefusal::RegistryMissing))?;
         let registry: RegistryFile =
             serde_json::from_slice(&raw).map_err(|_| TrustRefusal::Parse(SourceKind::Registry))?;
@@ -419,7 +419,7 @@ impl OperatorTrust {
         let bearer_sha256 = parse_sha256(&entry.bearer_sha256)?;
         let source = |name: &str, kind: SourceKind| -> Result<Vec<u8>, TrustRefusal> {
             let path = sibling(trust_dir, name).map_err(|u| TrustRefusal::Unprotected(kind, u))?;
-            read_protected(&path, owner)
+            read_protected(&path, owner, MAX_SOURCE_BYTES)
                 .map_err(|fault| fault.refusal(kind, TrustRefusal::SourceMissing(kind)))
         };
         let text =
@@ -635,7 +635,7 @@ fn check_ancestors(file: &Path, owner: Owner) -> Result<(), Fault> {
     Ok(())
 }
 
-fn check_file(meta: &Metadata, owner: Owner) -> Result<(), Fault> {
+fn check_file(meta: &Metadata, owner: Owner, limit: u64) -> Result<(), Fault> {
     if !meta.is_file() {
         return Err(Fault::Unprotected(Unprotection::NotRegularFile));
     }
@@ -648,7 +648,7 @@ fn check_file(meta: &Metadata, owner: Owner) -> Result<(), Fault> {
     if meta.nlink() != 1 {
         return Err(Fault::Unprotected(Unprotection::HardLinked));
     }
-    if meta.len() > MAX_SOURCE_BYTES {
+    if meta.len() > limit {
         return Err(Fault::Unprotected(Unprotection::TooLarge));
     }
     Ok(())
@@ -656,7 +656,7 @@ fn check_file(meta: &Metadata, owner: Owner) -> Result<(), Fault> {
 
 /// Load one protected source: ancestor walk, `O_NOFOLLOW` open, checks on the opened descriptor,
 /// identity against the walk, bounded read from that one descriptor.
-fn read_protected(path: &Path, owner: Owner) -> Result<Vec<u8>, Fault> {
+fn read_protected(path: &Path, owner: Owner, limit: u64) -> Result<Vec<u8>, Fault> {
     check_ancestors(path, owner)?;
     let walked = std::fs::symlink_metadata(path).map_err(|e| fault_of(&e))?;
     if walked.file_type().is_symlink() {
@@ -669,19 +669,54 @@ fn read_protected(path: &Path, owner: Owner) -> Result<Vec<u8>, Fault> {
         .open(path)
         .map_err(|e| fault_of(&e))?;
     let opened = file.metadata().map_err(|_| Fault::Io)?;
-    check_file(&opened, owner)?;
+    check_file(&opened, owner, limit)?;
     if (opened.dev(), opened.ino()) != (walked.dev(), walked.ino()) {
         return Err(Fault::Unprotected(Unprotection::Replaced));
     }
     let mut bytes = Vec::new();
     (&mut file)
-        .take(MAX_SOURCE_BYTES + 1)
+        .take(limit + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| Fault::Io)?;
-    if bytes.len() as u64 > MAX_SOURCE_BYTES {
+    if bytes.len() as u64 > limit {
         return Err(Fault::Unprotected(Unprotection::TooLarge));
     }
     Ok(bytes)
+}
+
+/// Story 24.4 — one installer-owned source OUTSIDE the trust registry (the containment rules
+/// file): the same protection as every registry source (trusted owner and ancestors, safe modes,
+/// no symlink substitution, a bounded read from the one verified descriptor). The trusted owner
+/// is root; in a debug build only, also the invoking uid (the same affordance
+/// [`OperatorTrust::resolve`] gives the test trust directory, absent from a release binary).
+///
+/// # Errors
+/// The typed [`Unprotection`], or `None` inside `Err` for a missing or unreadable file.
+pub(crate) fn read_installer_file(
+    path: &Path,
+    limit: u64,
+) -> Result<Vec<u8>, Option<Unprotection>> {
+    read_protected(
+        path,
+        Owner {
+            installer_uid: installer_uid(),
+        },
+        limit,
+    )
+    .map_err(|fault| match fault {
+        Fault::Unprotected(why) => Some(why),
+        Fault::Missing | Fault::Io => None,
+    })
+}
+
+#[cfg(debug_assertions)]
+fn installer_uid() -> u32 {
+    std::fs::metadata("/proc/self").map_or(0, |meta| meta.uid())
+}
+
+#[cfg(not(debug_assertions))]
+fn installer_uid() -> u32 {
+    0
 }
 
 #[cfg(test)]

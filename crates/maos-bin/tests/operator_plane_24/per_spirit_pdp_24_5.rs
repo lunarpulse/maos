@@ -2028,3 +2028,157 @@ async fn ac1_a_post_send_failure_is_an_unknown_admission_with_the_request_id() {
         "{denied:?}"
     );
 }
+
+/// F3 — a definite refusal (a decoded receiver verdict, here the `-32001` intent denial that
+/// `interpret_response` types as `IntentDeniedAtPeer`) and a connect failure (no byte left this
+/// Host) both prove non-admission: the sender cancels the correlation, so a LATER matching reply
+/// is not accepted through the consent exemption and no outstanding entry leaks.
+///
+/// **Plant (one site):** `crates/maos-cohort/src/digest.rs`, `admission_unknown`, the anchor
+/// `            | A2AError::IntentDeniedAtPeer { .. }` → deleted: the decoded refusal is classed
+/// unknown, the correlation is kept and this test turns red.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ac1_a_definite_refusal_or_connect_failure_cancels_the_correlation() {
+    struct Refusing {
+        error: fn() -> A2AError,
+        ids: Mutex<Vec<String>>,
+    }
+    #[async_trait]
+    impl A2APeerRouter for Refusing {
+        async fn route_outbound(&self, frame: IacFrame, _peer: &HostId) -> Result<(), A2AError> {
+            if let DigestReadControl::Request { request_id, .. } =
+                DigestReadControl::from_frame(&frame).unwrap()
+            {
+                self.ids.lock().unwrap().push(request_id);
+            }
+            Err((self.error)())
+        }
+
+        async fn handle_intake(&self, _request: A2AJsonRpcRequest) -> A2AJsonRpcResponse {
+            unreachable!("never receives intake")
+        }
+    }
+    let errors: [fn() -> A2AError; 2] = [
+        || A2AError::IntentDeniedAtPeer {
+            peer: HOST_A.into(),
+            message: "denied".into(),
+        },
+        || A2AError::ConnectFailed("connect 127.0.0.1:1: connection refused".into()),
+    ];
+    for error in errors {
+        let state = cohort_state(
+            HOST_B,
+            &offline_manifest(),
+            Arc::new(InMemoryCohortAuditSink::default()),
+        );
+        let router = Arc::new(Refusing {
+            error,
+            ids: Mutex::new(Vec::new()),
+        });
+        let distributor = Arc::new(CohortDigestDistributor::new(
+            state.clone(),
+            Arc::clone(&router) as Arc<dyn A2APeerRouter>,
+            maos_domain::frame::FrameAddress {
+                spirit_id: maos_spirit_abi::identity::SpiritId::from("control"),
+                host_id: Some(HostId(HOST_B.into())),
+                role: None,
+            },
+        ));
+        let now = Arc::new(AtomicU64::new(T0));
+        let producer = CollectiveDigestProducer::new(
+            distributor,
+            &HostId(HOST_B.into()),
+            BOOT_B,
+            clock_of(&now),
+        );
+        let result = producer
+            .issue("s1", S1_PID, HOST_A, &alice_in(OPERATOR_EXP))
+            .await;
+        assert!(
+            matches!(result, Err(ProducerRefusal::Distribution(_))),
+            "a definite non-admission is a distribution refusal, not unknown: {result:?}"
+        );
+        let id = router.ids.lock().unwrap()[0].clone();
+        let reply = maos_domain::frame::IacFrame {
+            frame_id: [0x24; 16],
+            timestamp_ns: 0,
+            logical_clock: 1,
+            from: maos_domain::frame::FrameAddress {
+                spirit_id: maos_spirit_abi::identity::SpiritId::from("control"),
+                host_id: Some(HostId(HOST_A.into())),
+                role: None,
+            },
+            to: std::iter::once(maos_domain::frame::FrameAddress {
+                spirit_id: maos_spirit_abi::identity::SpiritId::from("control"),
+                host_id: Some(HostId(HOST_B.into())),
+                role: None,
+            })
+            .collect(),
+            kind: maos_spirit_abi::identity::FrameKind::TelemetryEvent,
+            intent: maos_domain::invariants::i1::IntentClass::Readonly,
+            payload: FramePayload::TelemetryEvent(
+                DigestReadControl::Reply {
+                    request_id: id,
+                    summary: maos_cohort::DigestSummary::default(),
+                }
+                .telemetry_payload()
+                .unwrap(),
+            ),
+            auto_marker: maos_domain::invariants::i3::FrameOrigin::SpiritAuto,
+            consent_envelope: Some(
+                maos_domain::frame::ConsentEnvelope::with_fine_grained_intent(
+                    maos_domain::frame::FrameAddress {
+                        spirit_id: maos_spirit_abi::identity::SpiritId::from("control"),
+                        host_id: Some(HostId(HOST_A.into())),
+                        role: None,
+                    },
+                    maos_domain::invariants::i8::A2AIntent::new(COHORT_INTENT_DIGEST_READ),
+                ),
+            ),
+            intent_lineage: maos_domain::invariants::i13::IntentLineage::default(),
+        };
+        let observed = state
+            .observe_reply_guarded(&HostId(HOST_A.into()), &reply, &mut || Ok(()))
+            .unwrap();
+        assert!(
+            matches!(
+                observed,
+                maos_a2a_core::DigestReplyObservation::Unauthorized
+            ),
+            "the cancelled correlation must not accept a later matching reply"
+        );
+    }
+}
+
+/// F2 — every attested replay is held to the FULL delegation window, not only the upper
+/// deadline: a backward clock step (replay seen before `issued_at`) is refused.
+///
+/// **Plant (one site):** `crates/maos-cohort/src/state.rs`, `note_admitted_request_guarded`, the
+/// anchor `                Some(Some(now)) if recorded.window_valid_at(now) => Ok(()),` →
+/// `Some(Some(now)) if now < recorded.expires_at => Ok(()),`: only the deadline is checked and
+/// this test turns red.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ac1_a_replay_is_refused_outside_the_full_window_after_a_backward_clock_step() {
+    let receiver = Receiver::new(&permit_for("s1", S1_PID, DEPT_FINANCE), T0);
+    let sender = Sender::new(&receiver, T0);
+    let requester = HostId(HOST_B.into());
+    let id = sender
+        .producer
+        .issue("s1", S1_PID, HOST_A, &alice_in(OPERATOR_EXP))
+        .await
+        .unwrap();
+    let frame = sender.frames().remove(0);
+    receiver
+        .port
+        .note_admitted_request(&requester, &id, &frame)
+        .expect("an in-window replay is the idempotent no-op");
+    // The trusted clock steps back before the attestation was issued.
+    receiver.now.store(T0 - 30, Ordering::SeqCst);
+    assert!(
+        receiver
+            .port
+            .note_admitted_request(&requester, &id, &frame)
+            .is_err(),
+        "a replay before issued_at must not be acknowledged"
+    );
+}

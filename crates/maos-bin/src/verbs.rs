@@ -67,6 +67,7 @@ pub enum VerbName {
     Eval,
     Workflow,
     Serve,
+    Verify,
 }
 
 /// One row of the verb table.
@@ -153,6 +154,12 @@ pub const VERBS: &[Verb] = &[
         argv: "serve",
         builds: &[Build::Network],
         summary: "Serve a standing Host from a configuration file (serve --config <host.toml>)",
+    },
+    Verb {
+        name: VerbName::Verify,
+        argv: "verify",
+        builds: &[Build::AirGap, Build::Network],
+        summary: "Check this installation and write a signed report (verify --offline)",
     },
 ];
 

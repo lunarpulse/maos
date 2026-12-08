@@ -75,8 +75,11 @@ fn validate_control(control: &DigestReadControl) -> Result<(), CohortError> {
     Ok(())
 }
 
-/// Whether a failed outbound send left the receiver's decision unknown: no decoded verdict
-/// proves non-admission (I/O, timeout and uncorrelated-response failures after the send).
+/// Whether a failed outbound send left the receiver's decision unknown. Three transport phases:
+/// a DEFINITE refusal (a decoded receiver verdict) or a send that never left (local refusal,
+/// TCP connect failure, handshake/pin failure) proves non-admission and cancels the
+/// correlation; every other failure (write, read, timeout, uncorrelated response) is possibly
+/// sent without a correlated verdict and keeps the correlation; an ACK is success.
 fn admission_unknown(error: &maos_a2a_core::A2AError) -> bool {
     use maos_a2a_core::A2AError;
     !matches!(
@@ -84,12 +87,23 @@ fn admission_unknown(error: &maos_a2a_core::A2AError) -> bool {
         A2AError::PeerInternalFailure { .. }
             | A2AError::PeerIntakeTimeout { .. }
             | A2AError::IntentDenied { .. }
+            | A2AError::IntentDeniedAtPeer { .. }
+            | A2AError::ConsentExpired { .. }
+            | A2AError::PeerIdentityMismatch { .. }
+            | A2AError::ConsentGranterMismatch { .. }
+            | A2AError::ConsentUnclassified { .. }
+            | A2AError::ConsentUnclassifiedAtPeer { .. }
+            | A2AError::ManifestRefusedAtPeer { .. }
+            | A2AError::CohortTeamIdentityRefused { .. }
+            | A2AError::CrossTeamCrossingRefused { .. }
+            | A2AError::CrossingSourceTeamUnbound { .. }
             | A2AError::CohortConsentDenied { .. }
             | A2AError::CohortAdmissionRefused { .. }
             | A2AError::PinMismatch(_)
             | A2AError::PinInvalidated { .. }
             | A2AError::ConfigInvalid(_)
             | A2AError::HandshakeFailed { .. }
+            | A2AError::ConnectFailed(_)
     )
 }
 
@@ -167,6 +181,24 @@ impl DigestDelegation {
             return Err(CohortError::EControlEnvelopeInvalid);
         }
         Ok(())
+    }
+}
+
+/// The longest a delegation lives, seconds: the sender clamps to it and every receiver-side
+/// time check (the governed verifier and the replay judgment) enforces it.
+pub const DELEGATION_MAX_LIFETIME_SECS: u64 = 60;
+
+impl DigestDelegation {
+    /// The delegation's FULL time-window predicate at the trusted instant `now`: a bounded
+    /// positive lifetime, `issued_at <= now`, `not_before <= now` where present, and
+    /// `now < expires_at`. Replay judgment holds every attested replay to this window.
+    #[must_use]
+    pub fn window_valid_at(&self, now: u64) -> bool {
+        self.expires_at > self.issued_at
+            && self.expires_at - self.issued_at <= DELEGATION_MAX_LIFETIME_SECS
+            && self.issued_at <= now
+            && self.not_before.is_none_or(|not_before| not_before <= now)
+            && now < self.expires_at
     }
 }
 

@@ -1,0 +1,8 @@
+{
+  "scans": [
+    { "subject": "crates/maos-kernel-core (real kernel): persistent state outside the sanctioned holders, unregistered exemptions", "planted": 0, "reported": 0 },
+    { "subject": "xtask/tests/fixtures/clean-i9 (clean control)", "planted": 0, "reported": 0 },
+    { "subject": "xtask/tests/fixtures/violation-i9 (planted persistent HashMap field)", "planted": 1, "reported": 1 },
+    { "subject": "xtask/tests/fixtures/exempt-undocumented (planted undocumented exemption)", "planted": 1, "reported": 1 }
+  ]
+}

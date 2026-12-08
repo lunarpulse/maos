@@ -35,7 +35,9 @@ pub enum TcpTransportError {
     PartitionTimeout { phase: String, secs: u64 },
     /// An inbound frame exceeded the codec cap (AC-T8).
     FrameTooLarge(String),
-    /// Socket / IO error (connection refused, reset, EOF mid-frame).
+    /// The TCP connect itself failed (e.g. connection refused): no byte of any frame was sent.
+    ConnectFailed(String),
+    /// Socket / IO error after the connection existed (reset, EOF mid-frame).
     Io(String),
     /// Operator config / provisioning error (bad PEM, missing peer endpoint).
     Config(String),
@@ -114,6 +116,7 @@ impl TcpTransportError {
             TcpTransportError::FrameTooLarge(m) => {
                 A2AError::TransportFailed(format!("frame too large: {m}"))
             }
+            TcpTransportError::ConnectFailed(m) => A2AError::ConnectFailed(m.clone()),
             TcpTransportError::Io(m) => A2AError::Io(m.clone()),
             TcpTransportError::Config(m) => A2AError::ConfigInvalid(m.clone()),
             TcpTransportError::Protocol(m) => A2AError::TransportFailed(m.clone()),
@@ -167,6 +170,7 @@ impl fmt::Display for TcpTransportError {
                 write!(f, "partition timeout after {secs}s: {phase}")
             }
             TcpTransportError::FrameTooLarge(m) => write!(f, "frame too large: {m}"),
+            TcpTransportError::ConnectFailed(m) => write!(f, "connect failed: {m}"),
             TcpTransportError::Io(m) => write!(f, "io error: {m}"),
             TcpTransportError::Config(m) => write!(f, "config error: {m}"),
             TcpTransportError::Protocol(m) => write!(f, "protocol error: {m}"),

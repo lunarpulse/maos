@@ -35,9 +35,9 @@ use std::time::Duration;
 use maos_bin::operator_door::{BinPrivateOps, DoorProbe, OperatorDoor};
 use maos_bin::operator_wiring::OperatorAdmission;
 use maos_bin::policy_containment::{
-    observer_with, Action, Containment, ContainmentConfig, ContainmentIntake, Incarnation,
-    IncarnationSource, MonoClock, NoOwnershipProof, Observation, OutcomeKind, SystemMono,
-    TokenOwnership, INTAKE_CAPACITY,
+    observer_with, Action, ConfigError, Containment, ContainmentConfig, ContainmentIntake,
+    Incarnation, IncarnationSource, MonoClock, NoOwnershipProof, Observation, OutcomeKind,
+    SystemMono, TokenOwnership, INTAKE_CAPACITY,
 };
 use maos_control::{OperatorCommandPort, OperatorHttpConfig, OperatorHttpServer};
 use maos_domain::ports::{ActorProjection, TrustedRuleLoader};
@@ -66,17 +66,26 @@ fn rule_principal(rule: &str) -> OperatorPrincipal {
 }
 
 #[derive(Default)]
-struct Manual(AtomicU64);
+struct Manual {
+    ms: AtomicU64,
+    reads: AtomicU64,
+}
 
 impl Manual {
     fn set_ms(&self, ms: u64) {
-        self.0.store(ms, Ordering::SeqCst);
+        self.ms.store(ms, Ordering::SeqCst);
+    }
+
+    /// How many times the production code has read this clock.
+    fn reads(&self) -> u64 {
+        self.reads.load(Ordering::SeqCst)
     }
 }
 
 impl MonoClock for Manual {
     fn now(&self) -> Duration {
-        Duration::from_millis(self.0.load(Ordering::SeqCst))
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        Duration::from_millis(self.ms.load(Ordering::SeqCst))
     }
 }
 
@@ -122,6 +131,7 @@ impl TokenOwnership for Ownership {
 /// `REVOKE` (and one owned by `CONTROL`).
 struct World {
     rig: Rig,
+    scheduler: Arc<maos_kernel_core::scheduler::SpiritSchedulerAdapter>,
     pids: HashMap<&'static str, u32>,
     token: String,
     control_token: String,
@@ -265,6 +275,7 @@ fn world(policy: impl Fn(&HashMap<&'static str, u32>, &str) -> String) -> World 
     };
     World {
         rig,
+        scheduler,
         pids,
         token,
         control_token,
@@ -360,7 +371,7 @@ fn chain(
 ) -> Chain {
     let config = Arc::new(ContainmentConfig::parse(text).expect("the configuration is valid"));
     let intake = ContainmentIntake::new(Arc::clone(&clock));
-    intake.set_incarnations(Arc::clone(&w.rig.door) as Arc<dyn IncarnationSource>);
+    intake.set_incarnations(&w.rig.door);
     let sink = Arc::new(Recorded::default());
     let tapped = intake.tap(Arc::clone(&sink) as Arc<dyn ActivitySink>);
     let observer = observer_with("observer", tapped, Some(&config));
@@ -368,7 +379,6 @@ fn chain(
         config,
         Arc::clone(&w.rig.door),
         Arc::clone(&intake),
-        clock,
         ownership,
     );
     Chain {
@@ -379,16 +389,19 @@ fn chain(
     }
 }
 
-/// Feed one in-band scalar for `subject` through the Observer's LIVE hook.
-fn drift(observer: &observer::Observer, subject: &str, value: f64, seq: u64) {
-    let event = maos_domain::invariants::i7::ScalarTapEvent {
+fn scalar(subject: &str, value: f64, seq: u64) -> maos_domain::invariants::i7::ScalarTapEvent {
+    maos_domain::invariants::i7::ScalarTapEvent {
         seq,
         spirit_id: subject.to_owned(),
         tag: TAG.to_owned(),
         value,
         timestamp: 1,
-    };
-    let bytes = serde_json::to_vec(&event).expect("event");
+    }
+}
+
+/// Feed one in-band scalar for `subject` through the Observer's LIVE hook.
+fn drift(observer: &observer::Observer, subject: &str, value: f64, seq: u64) {
+    let bytes = serde_json::to_vec(&scalar(subject, value, seq)).expect("event");
     let mut ctx = Ctx::for_rust_inproc_hook(CapabilityHandle(0), MailboxHandle(0));
     observer.on_telemetry_event(
         &mut ctx,
@@ -397,6 +410,13 @@ fn drift(observer: &observer::Observer, subject: &str, value: f64, seq: u64) {
             event_len: bytes.len(),
         },
     );
+}
+
+/// What the hook pump does for one write: the Host RECEIVES the scalar first (and fixes the
+/// subject's incarnation there), then the Observer's hook runs.
+fn signal(c: &Chain, subject: &str, value: f64, seq: u64) {
+    c.intake.note_emission(&scalar(subject, value, seq));
+    drift(&c.observer, subject, value, seq);
 }
 
 fn lifecycle(w: &World, name: &str) -> Option<String> {
@@ -434,7 +454,7 @@ fn ac1_four_rule_verbs_act_as_policy_actors_on_real_targets_and_only_those() {
         .into_iter()
         .enumerate()
     {
-        drift(&c.observer, name, DRIFT, seq as u64 + 1);
+        signal(&c, name, DRIFT, seq as u64 + 1);
     }
     // The Observer reported all five through its ordinary sink, and the intake took five.
     assert_eq!(c.sink.anomalies(), 5);
@@ -560,7 +580,7 @@ fn ac2_no_rule_and_non_matching_rules_submit_nothing() {
         ("other kind", other_kind),
     ] {
         let c = chain(&w, &text, clock.clone(), Arc::new(NoOwnershipProof));
-        drift(&c.observer, PAUSE, DRIFT, 1);
+        signal(&c, PAUSE, DRIFT, 1);
         // The Observer still reports the same event on its own surface.
         assert_eq!(c.sink.anomalies(), 1, "{label}");
         assert_eq!(c.sink.scalars(), 1, "{label}");
@@ -618,7 +638,7 @@ fn ac3_a_drift_rule_pauses_the_spirit_within_one_interval() {
         "Running before input"
     );
     let emitted = clock.now();
-    drift(&c.observer, PAUSE, DRIFT, 1);
+    signal(&c, PAUSE, DRIFT, 1);
     assert_eq!(c.sink.anomalies(), 1, "the Observer produced the anomaly");
     let outcomes = w.rig.rt.block_on(c.containment.service_once());
     let landed = clock.now();
@@ -656,6 +676,7 @@ fn rule_confidence_is_an_inclusive_minimum() {
         incarnation: Incarnation {
             pid: 1,
             boot_nonce: 1,
+            generation: 1,
         },
         sequence: 1,
         received_at: Duration::ZERO,
@@ -764,16 +785,13 @@ fn stale_signals_and_duplicate_deliveries_act_at_most_once() {
         clock.clone(),
         Arc::new(NoOwnershipProof),
     );
-    let inc = spirit_state(&w.rig, PAUSE).expect("loaded");
+    let inc = w.rig.door.current(PAUSE).expect("loaded");
     let observation = |sequence: u64, received_ms: u64| Observation {
         source: "observer".into(),
         kind: AnomalyKind::DriftEarlyWarning,
         subject: PAUSE.into(),
         confidence: 0.9,
-        incarnation: Incarnation {
-            pid: inc.pid,
-            boot_nonce: inc.boot_nonce.parse().unwrap(),
-        },
+        incarnation: inc,
         sequence,
         received_at: Duration::from_millis(received_ms),
     };
@@ -819,8 +837,8 @@ fn stale_signals_and_duplicate_deliveries_act_at_most_once() {
 /// admitted command whose binding no longer holds at execution (under the Spirit's lock). An
 /// upward posture and an unowned token are refused; the production default proves no ownership.
 ///
-/// **Plants (one site each):** `OperatorDoor::policy_binding_refusal`, the comparison
-/// `if live == Some((pid, boot)) {` forced true (the replaced target is paused); and
+/// **Plants (one site each):** `DoorInner::policy_binding_gate`, the comparison
+/// `refusal: (live != Some((binding.pid, …))).then(` made `(false).then(` (the replaced target is paused); and
 /// `Containment::handle`, the ownership test `!self.ownership.proves(` made false (an unproven
 /// token is revoked).
 #[test]
@@ -840,7 +858,15 @@ fn replaced_targets_upward_postures_and_unowned_tokens_are_refused() {
         kind: AnomalyKind::DriftEarlyWarning,
         subject: subject.into(),
         confidence: 0.9,
-        incarnation: Incarnation { pid, boot_nonce },
+        incarnation: Incarnation {
+            pid,
+            boot_nonce,
+            generation: w
+                .rig
+                .door
+                .current(subject)
+                .map_or(0, |live| live.generation),
+        },
         sequence,
         received_at: Duration::ZERO,
     };
@@ -869,9 +895,13 @@ fn replaced_targets_upward_postures_and_unowned_tokens_are_refused() {
         panic!("the rule is permitted to pause")
     };
     let operation = admitted.correlation().to_owned();
-    w.rig
-        .door
-        .bind_policy_incarnation(&operation, PAUSE, live.pid + 1000, boot);
+    let generation = w.rig.door.current(PAUSE).expect("loaded").generation;
+    w.rig.door.bind_policy_incarnation(
+        &operation,
+        PAUSE,
+        (live.pid + 1000, boot, generation),
+        false,
+    );
     let submission = w.rig.door.submit(admitted, command, Duration::from_secs(5));
     let outcome = submission
         .completion
@@ -951,24 +981,39 @@ fn intake_overflow_and_unattributable_subjects_are_counted_not_hidden() {
         let sink = Arc::new(Recorded::default());
         (intake.tap(sink.clone() as Arc<dyn ActivitySink>), sink)
     };
-    let extra = 5;
-    for _ in 0..(INTAKE_CAPACITY + extra) {
+    // One Observer report: the scalar, then the anomaly derived from it. `noted` says whether
+    // the pump received that scalar first (so its incarnation was attributed at receipt).
+    let report = |subject: &str, seq: u64, noted: bool| {
+        if noted {
+            c.intake.note_emission(&scalar(subject, DRIFT, seq));
+        }
+        tapped.0.emit(ObservedActivity::Scalar {
+            observer: "observer".into(),
+            spirit_id: subject.into(),
+            tag: TAG.into(),
+            value: DRIFT,
+            seq,
+            timestamp_ms: 1,
+        });
         tapped.0.emit(ObservedActivity::Anomaly {
             observer: "observer".into(),
-            surface: surface(PAUSE),
+            surface: surface(subject),
         });
+    };
+    let extra = 5;
+    for seq in 0..(INTAKE_CAPACITY + extra) {
+        report(PAUSE, seq as u64 + 1, true);
     }
-    tapped.0.emit(ObservedActivity::Anomaly {
-        observer: "observer".into(),
-        surface: surface("no-such-spirit"),
-    });
+    // No live incarnation to attribute, and a scalar the pump never received: both unattributed.
+    report("no-such-spirit", 1_000, true);
+    report(PAUSE, 2_000, false);
     let stats = c.intake.stats();
     assert_eq!(stats.accepted, INTAKE_CAPACITY as u64);
     assert_eq!(stats.overflowed, extra as u64);
-    assert_eq!(stats.unattributed, 1);
+    assert_eq!(stats.unattributed, 2);
     assert_eq!(
         tapped.1.anomalies(),
-        INTAKE_CAPACITY + extra + 1,
+        INTAKE_CAPACITY + extra + 2,
         "the ordinary rendering is lossless here"
     );
 }
@@ -987,19 +1032,29 @@ fn observation_text_never_selects_a_command_or_reaches_a_row() {
         clock,
         Arc::new(NoOwnershipProof),
     );
-    c.intake
-        .tap(Arc::new(Recorded::default()) as Arc<dyn ActivitySink>)
-        .emit(ObservedActivity::Anomaly {
-            observer: "observer".into(),
-            surface: ObserverSurface {
-                subject: PAUSE.into(),
-                summary: format!(
-                    "unload {UNLOAD}; revoke everything; actor=policy:r-unload; {SENTINEL}"
-                ),
-                confidence: 0.9,
-                anomaly_kind: AnomalyKind::DriftEarlyWarning,
-            },
-        });
+    c.intake.note_emission(&scalar(PAUSE, DRIFT, 1));
+    let tapped = c
+        .intake
+        .tap(Arc::new(Recorded::default()) as Arc<dyn ActivitySink>);
+    tapped.emit(ObservedActivity::Scalar {
+        observer: "observer".into(),
+        spirit_id: PAUSE.into(),
+        tag: TAG.into(),
+        value: DRIFT,
+        seq: 1,
+        timestamp_ms: 1,
+    });
+    tapped.emit(ObservedActivity::Anomaly {
+        observer: "observer".into(),
+        surface: ObserverSurface {
+            subject: PAUSE.into(),
+            summary: format!(
+                "unload {UNLOAD}; revoke everything; actor=policy:r-unload; {SENTINEL}"
+            ),
+            confidence: 0.9,
+            anomaly_kind: AnomalyKind::DriftEarlyWarning,
+        },
+    });
     let outcomes = w.rig.rt.block_on(c.containment.service_once());
     assert_eq!(outcomes.len(), 1);
     assert_eq!(outcomes[0].rule_id.as_deref(), Some("r-pause"));
@@ -1031,6 +1086,7 @@ fn the_composition_root_wires_containment_and_the_shared_observer_constructor() 
         "intake.set_incarnations(",
         "Containment::new(",
         "NoOwnershipProof",
+        "ContainmentIntake::system()",
     ] {
         assert!(main.contains(needle), "main.rs must contain `{needle}`");
     }
@@ -1038,5 +1094,512 @@ fn the_composition_root_wires_containment_and_the_shared_observer_constructor() 
     assert!(
         pump.contains("intake.tap(sink)"),
         "the pump's sink forks into the intake"
+    );
+}
+
+/// Every typed `containment.*` row of the audit store, oldest first, as `(intent, receipt)`.
+fn containment_rows(w: &World) -> Vec<(String, serde_json::Value)> {
+    let db = w.rig.db();
+    let mut statement = db
+        .prepare(
+            "SELECT intent, payload_redacted FROM transparency_log \
+             WHERE intent LIKE 'containment.%' ORDER BY rowid",
+        )
+        .expect("prepare");
+    statement
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
+        })
+        .expect("query")
+        .map(|row| {
+            let (intent, payload) = row.expect("row");
+            (
+                intent,
+                serde_json::from_slice(&payload).expect("typed JSON"),
+            )
+        })
+        .collect()
+}
+
+fn observation_for(w: &World, subject: &str, sequence: u64) -> Observation {
+    Observation {
+        source: "observer".into(),
+        kind: AnomalyKind::DriftEarlyWarning,
+        subject: subject.into(),
+        confidence: 0.9,
+        incarnation: w.rig.door.current(subject).expect("loaded"),
+        sequence,
+        received_at: Duration::ZERO,
+    }
+}
+
+/// Fix 1 — the intake stamps a signal and the reconciler judges its age on ONE clock. Built
+/// through the production constructors after a boot gap (the reconciler is made well after the
+/// intake), a signal handled at once is fresh and acts; two clocks would each measure from their
+/// own construction and discard it as "from the future".
+///
+/// **Plant (one site):** `policy_containment.rs`, `Containment::new`, the anchor
+/// `            clock: intake.clock(),` → `            clock: Arc::new(SystemMono::new()),`.
+#[test]
+fn one_clock_stamps_and_judges_a_signal_through_the_production_constructors() {
+    let w = world(containment_policy);
+    let config = Arc::new(ContainmentConfig::parse(&config_text(&w.token, 1_000)).expect("valid"));
+    let intake = ContainmentIntake::system();
+    intake.set_incarnations(&w.rig.door);
+    let stamp = intake.clock();
+    while stamp.now() < Duration::from_millis(40) {
+        std::thread::yield_now();
+    }
+    let containment = Containment::new(
+        Arc::clone(&config),
+        Arc::clone(&w.rig.door),
+        Arc::clone(&intake),
+        Arc::new(NoOwnershipProof),
+    );
+    let observer = observer_with(
+        "observer",
+        intake.tap(Arc::new(Recorded::default()) as Arc<dyn ActivitySink>),
+        Some(&config),
+    );
+    intake.note_emission(&scalar(PAUSE, DRIFT, 1));
+    drift(&observer, PAUSE, DRIFT, 1);
+    let outcomes = w.rig.rt.block_on(containment.service_once());
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].kind, OutcomeKind::Completed, "{outcomes:?}");
+    assert_eq!(lifecycle(&w, PAUSE).as_deref(), Some("Paused"));
+}
+
+/// Fix 2 — attribution is fixed when the pump RECEIVES the scalar. A scalar received for one
+/// incarnation whose anomaly is emitted after the Spirit was unloaded and reloaded is never
+/// attributed to the successor (it would otherwise carry the successor's PID and a fresh time);
+/// a scalar the pump never received is unattributed too. Nothing is submitted and the successor
+/// keeps running.
+///
+/// **Plant (one site):** `policy_containment.rs`, `ContainmentIntake::accept`, the anchor
+/// `        if self.current(&surface.subject) != Some(emission.incarnation) {` → `if false {`: the
+/// stale-incarnation observation is accepted into the queue (the counters turn this test red).
+#[test]
+fn an_anomaly_after_the_subject_was_replaced_is_not_attributed_to_the_successor() {
+    let w = world(containment_policy);
+    let c = chain(
+        &w,
+        &config_text(&w.token, 1_000),
+        Arc::new(Manual::default()),
+        Arc::new(NoOwnershipProof),
+    );
+    let predecessor = w.rig.door.current(PAUSE).expect("loaded");
+    // The pump received the write while the predecessor ran.
+    c.intake.note_emission(&scalar(PAUSE, DRIFT, 1));
+    // The predecessor is unloaded and a successor takes the same name before the hook emits.
+    w.rig.rt.block_on(async {
+        w.scheduler.unload(predecessor.pid).await.expect("unload");
+        let pid = w
+            .scheduler
+            .load(
+                PAUSE,
+                Default::default(),
+                maos_spirit_hello::HelloSpirit,
+                BOOT,
+            )
+            .await
+            .expect("reload under the same name");
+        w.scheduler.start(pid).await.expect("start the successor");
+    });
+    let successor = w.rig.door.current(PAUSE).expect("the successor is loaded");
+    assert_ne!(successor.pid, predecessor.pid, "a different incarnation");
+    drift(&c.observer, PAUSE, DRIFT, 1);
+    // No receipt for this one at all (a different subject: the Observer warns once per episode).
+    drift(&c.observer, CONTROL, DRIFT, 2);
+    let stats = c.intake.stats();
+    assert_eq!((stats.accepted, stats.unattributed), (0, 2), "{stats:?}");
+    assert!(w.rig.rt.block_on(c.containment.service_once()).is_empty());
+    assert_eq!(c.containment.stats().submitted, 0);
+    assert_eq!(lifecycle(&w, PAUSE).as_deref(), Some("Running"));
+    assert!(w.rig.decisions().is_empty(), "no command was admitted");
+}
+
+/// Fix 3 — a hot swap publishes a successor into the same control block, keeping PID and boot
+/// nonce. The runtime publication is part of the incarnation: the reconciler refuses a signal
+/// attributed before the swap, and the door refuses an ADMITTED command bound before it, under
+/// the Spirit's lock; nothing runs against the successor.
+///
+/// **Plant (one site):** `operator_door.rs`, `DoorInner::policy_binding_gate`, the anchor
+/// `            refusal: (live != Some((binding.pid, binding.boot_nonce, binding.generation))).then(`
+/// → compare `live.map(|live| (live.0, live.1)) != Some((binding.pid, binding.boot_nonce))`.
+#[test]
+fn a_hot_swap_that_keeps_pid_and_boot_nonce_is_a_different_incarnation() {
+    let w = world(containment_policy);
+    let c = chain(
+        &w,
+        &config_text(&w.token, 1_000),
+        Arc::new(Manual::default()),
+        Arc::new(NoOwnershipProof),
+    );
+    let before = w.rig.door.current(PAUSE).expect("loaded");
+    let principal = rule_principal("r-pause");
+    let command = maos_control::OperatorCommand::Pause {
+        spirit_id: PAUSE.into(),
+    };
+    let maos_control::CommandAdmission::Admitted(admitted) = w.rig.door.admit(&principal, &command)
+    else {
+        panic!("the rule is permitted to pause")
+    };
+    w.rig.door.bind_policy_incarnation(
+        admitted.correlation(),
+        PAUSE,
+        (before.pid, before.boot_nonce, before.generation),
+        false,
+    );
+    // The hot swap: same control block, a different published runtime object.
+    let scb = w
+        .scheduler
+        .scbs()
+        .read()
+        .unwrap()
+        .get(&before.pid)
+        .cloned()
+        .expect("the control block");
+    let mut runtime = scb.runtime_snapshot();
+    runtime.spirit_obj =
+        maos_kernel_core::scheduler::make_spirit_obj(maos_spirit_hello::HelloSpirit);
+    scb.replace_runtime(runtime);
+    let after = w.rig.door.current(PAUSE).expect("still loaded");
+    assert_eq!(
+        (after.pid, after.boot_nonce),
+        (before.pid, before.boot_nonce),
+        "the swap kept the PID and the boot nonce"
+    );
+    assert_ne!(
+        after.generation, before.generation,
+        "but not the publication"
+    );
+    let submission = w.rig.door.submit(admitted, command, Duration::from_secs(5));
+    let outcome = submission
+        .completion
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the command finishes");
+    let maos_control::OperatorOutcome::Conflict { code, .. } = outcome else {
+        panic!("a swapped target must be refused, got {outcome:?}")
+    };
+    assert_eq!(code, "policy_target_replaced");
+    assert_eq!(lifecycle(&w, PAUSE).as_deref(), Some("Running"));
+    // The reconciler refuses a signal attributed to the predecessor publication too.
+    let stale = Observation {
+        incarnation: before,
+        ..observation_for(&w, PAUSE, 7)
+    };
+    let outcome = w.rig.rt.block_on(c.containment.handle(stale));
+    assert_eq!(outcome.kind, OutcomeKind::Refused("incarnation_changed"));
+    assert_eq!(c.containment.stats().submitted, 0);
+}
+
+/// Fix 4 — non-escalation is enforced against the posture the Spirit has when the command runs.
+/// The rule observed `Assistive` and selects `assistive`; a human lowers the Spirit to `Cautious`
+/// before the command takes its lock; the policy command must not raise it back. An UNBOUND
+/// command (ordinary posture semantics) may still raise.
+///
+/// **Plant (one site):** `operator_door.rs`, `posture_command`, the anchor
+/// `        if no_upward_posture && !previous.is_some_and(|current| new_posture <= current) {` →
+/// `if false {`.
+#[test]
+fn a_policy_posture_command_never_raises_the_posture_a_human_lowered() {
+    let w = world(containment_policy);
+    let text =
+        config_text(&w.token, 1_000).replace("posture = \"cautious\"", "posture = \"assistive\"");
+    let c = chain(
+        &w,
+        &text,
+        Arc::new(Manual::default()),
+        Arc::new(NoOwnershipProof),
+    );
+    assert_eq!(spirit_state(&w.rig, POSTURE).unwrap().posture, "Assistive");
+    let observation = observation_for(&w, POSTURE, 3);
+    w.rig.probe.before_start.arm();
+    let containment = Arc::clone(&c.containment);
+    let running = w
+        .rig
+        .rt
+        .spawn(async move { containment.handle(observation).await });
+    w.rig.probe.before_start.wait_entered();
+    // A human lowers the posture while the command holds the lock, before it starts.
+    w.rig
+        .world
+        .policy
+        .shift_posture(w.pids[POSTURE], Posture::Cautious)
+        .expect("a human lowers the posture");
+    w.rig.probe.before_start.release();
+    let outcome = w.rig.rt.block_on(running).expect("the reconciler finishes");
+    assert_eq!(
+        outcome.kind,
+        OutcomeKind::Failed("posture_upward".into()),
+        "{outcome:?}"
+    );
+    assert_eq!(spirit_state(&w.rig, POSTURE).unwrap().posture, "Cautious");
+
+    // Ordinary semantics: the same actor's UNBOUND posture command raises as before.
+    let principal = rule_principal("r-posture");
+    let command = maos_control::OperatorCommand::Posture {
+        spirit_id: POSTURE.into(),
+        posture: "assistive".into(),
+    };
+    let maos_control::CommandAdmission::Admitted(admitted) = w.rig.door.admit(&principal, &command)
+    else {
+        panic!("the rule is permitted to shift the posture")
+    };
+    let submission = w.rig.door.submit(admitted, command, Duration::from_secs(5));
+    let outcome = submission
+        .completion
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the command finishes");
+    assert!(
+        matches!(outcome, maos_control::OperatorOutcome::Completed(_)),
+        "{outcome:?}"
+    );
+    assert_eq!(spirit_state(&w.rig, POSTURE).unwrap().posture, "Assistive");
+}
+
+/// Fix 5 — a rule may not take a principal name the Host mints itself: `shell` is the
+/// interactive shell's `policy:shell`.
+///
+/// **Plant (one site):** `policy_containment.rs`, `ContainmentConfig::parse`, the anchor
+/// `            if RESERVED_RULE_IDS.contains(&rule.id.as_str()) {` → `if false {`.
+#[test]
+fn a_rule_may_not_take_a_reserved_principal_name() {
+    let rule = |id: &str| {
+        format!(
+            "[[rule]]\nid = \"{id}\"\nsource = \"observer\"\nkind = \"drift-early-warning\"\nsubject = \"s\"\nmin_confidence = 0.5\naction = \"pause\"\n"
+        )
+    };
+    assert!(ContainmentConfig::parse(&rule("r-ok")).is_ok());
+    for reserved in [maos_bin::operator_wiring::SHELL_RULE, "single-bearer"] {
+        assert_eq!(
+            ContainmentConfig::parse(&rule(reserved)),
+            Err(ConfigError::ReservedRuleId(reserved.into())),
+            "{reserved}"
+        );
+    }
+}
+
+/// Fix 6 — the rules file is read through the installer-trust protected reader: a symlink,
+/// a file others can write, a hard-linked or oversized file, a directory, and a file under a
+/// group/world-writable directory are each refused as unprotected; a missing file is unreadable.
+///
+/// **Plant (one site):** `policy_containment.rs`, `ContainmentConfig::load`, the anchor
+/// `        let read = crate::operator_trust::read_installer_file(path, MAX_FILE_BYTES);` →
+/// `let read = std::fs::read(path).map_err(|_| None);`.
+#[test]
+fn the_rules_file_must_be_a_protected_regular_file() {
+    let dir = tempfile::tempdir().expect("dir");
+    let valid = format!(
+        "[[rule]]\nid = \"a\"\nsource = \"observer\"\nkind = \"drift-early-warning\"\nsubject = \"s\"\nmin_confidence = 0.5\naction = \"pause\"\n"
+    );
+    let file = |name: &str, mode: u32| {
+        let path = dir.path().join(name);
+        fs::write(&path, &valid).expect("write");
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode)).expect("mode");
+        path
+    };
+    let good = file("good.toml", 0o600);
+    assert_eq!(
+        ContainmentConfig::load(&good)
+            .expect("protected")
+            .rules
+            .len(),
+        1
+    );
+    assert!(ContainmentConfig::load(&file("world-readable.toml", 0o644)).is_ok());
+    let unprotected = |path: &Path, why: &str| {
+        assert_eq!(
+            ContainmentConfig::load(path),
+            Err(ConfigError::Unprotected),
+            "{why}"
+        );
+    };
+    unprotected(&file("writable.toml", 0o666), "world-writable file");
+    unprotected(&file("group.toml", 0o664), "group-writable file");
+    let link = dir.path().join("link.toml");
+    std::os::unix::fs::symlink(&good, &link).expect("symlink");
+    unprotected(&link, "symlink substitution");
+    let hard = dir.path().join("hard.toml");
+    fs::hard_link(&good, &hard).expect("hard link");
+    unprotected(&hard, "hard-linked file");
+    fs::remove_file(&hard).expect("unlink");
+    let big = dir.path().join("big.toml");
+    fs::write(&big, vec![b'#'; 70 * 1024]).expect("write");
+    fs::set_permissions(&big, fs::Permissions::from_mode(0o600)).expect("mode");
+    unprotected(&big, "oversized file");
+    unprotected(dir.path(), "a directory");
+    let open = dir.path().join("open");
+    fs::create_dir(&open).expect("dir");
+    fs::set_permissions(&open, fs::Permissions::from_mode(0o777)).expect("mode");
+    let nested = open.join("rules.toml");
+    fs::write(&nested, &valid).expect("write");
+    fs::set_permissions(&nested, fs::Permissions::from_mode(0o600)).expect("mode");
+    unprotected(&nested, "a file under a world-writable directory");
+    assert_eq!(
+        ContainmentConfig::load(&dir.path().join("absent.toml")),
+        Err(ConfigError::Unreadable)
+    );
+}
+
+/// Fix 7 — one absolute deadline from the observation. A command still queued when it expires is
+/// WITHDRAWN (it never runs, the outcome carries no operation id); a command that completes after
+/// the deadline is `DeadlineMissed`, never `Completed`, and keeps its operation id.
+///
+/// **Plants (one site each):** `Containment::handle`, the withdraw word `COMMAND_WITHDRAWN,` →
+/// `COMMAND_QUEUED,` (the queued command still runs once released); and the guard
+/// `Ok(Ok(OperatorOutcome::Completed(_))) if timely => {` → `if true => {` (the late completion
+/// is counted `Completed`).
+#[test]
+fn one_absolute_deadline_withdraws_queued_work_and_never_counts_a_late_stop() {
+    // Queued at expiry: parked before its start, the 300 ms deadline passes.
+    let w = world(containment_policy);
+    let c = chain(
+        &w,
+        &config_text(&w.token, 300),
+        Arc::new(Manual::default()),
+        Arc::new(NoOwnershipProof),
+    );
+    w.rig.probe.before_start.arm();
+    let observation = observation_for(&w, PAUSE, 1);
+    let containment = Arc::clone(&c.containment);
+    let running = w
+        .rig
+        .rt
+        .spawn(async move { containment.handle(observation).await });
+    w.rig.probe.before_start.wait_entered();
+    let outcome = w.rig.rt.block_on(running).expect("the reconciler finishes");
+    assert_eq!(outcome.kind, OutcomeKind::DeadlineMissed, "{outcome:?}");
+    assert_eq!(outcome.operation_id, None, "a withdrawn command has no id");
+    assert_eq!(c.containment.stats().withdrawn, 1);
+    w.rig.probe.before_start.release();
+    w.rig.drain();
+    assert_eq!(
+        lifecycle(&w, PAUSE).as_deref(),
+        Some("Running"),
+        "the withdrawn command never ran"
+    );
+    assert!(w.rig.completions().is_empty(), "no completion row");
+
+    // Late: the stop lands, but only after the deadline.
+    let w = world(containment_policy);
+    let clock = Arc::new(Manual::default());
+    let c = chain(
+        &w,
+        &config_text(&w.token, 1_000),
+        clock.clone(),
+        Arc::new(NoOwnershipProof),
+    );
+    w.rig.probe.completion.arm();
+    let observation = observation_for(&w, PAUSE, 1);
+    let containment = Arc::clone(&c.containment);
+    let running = w
+        .rig
+        .rt
+        .spawn(async move { containment.handle(observation).await });
+    // The effect has landed and its receipt is about to be written; the waiter has read the
+    // clock for its own deadline (stale check, budget, wait).
+    w.rig.probe.completion.wait_entered();
+    while clock.reads() < 3 {
+        std::thread::yield_now();
+    }
+    clock.set_ms(5_000);
+    w.rig.probe.completion.release();
+    let outcome = w.rig.rt.block_on(running).expect("the reconciler finishes");
+    assert_eq!(outcome.kind, OutcomeKind::DeadlineMissed, "{outcome:?}");
+    assert!(outcome.operation_id.is_some(), "started work keeps its id");
+    assert_eq!(c.containment.stats().completed, 0);
+    assert_eq!(
+        lifecycle(&w, PAUSE).as_deref(),
+        Some("Paused"),
+        "the effect did land, late"
+    );
+}
+
+/// Fix 8 — losses and outcomes are operator-visible as typed audit rows: an unproven revoke is a
+/// `containment.outcome:ownership_unproven` row naming the rule and the subject, and the intake's
+/// overflow and unattributed counters are a `containment.intake_loss` row. No prose appears.
+///
+/// **Plant (one site):** `Containment::service_once`, the anchor `        self.journal_losses();`
+/// removed (the loss row is never written).
+#[test]
+fn intake_losses_and_reconciliation_outcomes_are_journaled_as_typed_rows() {
+    let w = world(containment_policy);
+    let c = chain(
+        &w,
+        &config_text(&w.token, 1_000),
+        Arc::new(Manual::default()),
+        Arc::new(NoOwnershipProof),
+    );
+    signal(&c, REVOKE, DRIFT, 1);
+    // CONTROL has no rule: its flood costs no submission, only intake losses. The Observer warns
+    // once per episode, so the flood is typed activity fed to the tap, as the Observer emits it.
+    let extra = 3;
+    let tapped = c
+        .intake
+        .tap(Arc::new(Recorded::default()) as Arc<dyn ActivitySink>);
+    for seq in 0..(INTAKE_CAPACITY + extra) {
+        let seq = 100 + seq as u64;
+        c.intake.note_emission(&scalar(CONTROL, DRIFT, seq));
+        tapped.emit(ObservedActivity::Scalar {
+            observer: "observer".into(),
+            spirit_id: CONTROL.into(),
+            tag: TAG.into(),
+            value: DRIFT,
+            seq,
+            timestamp_ms: 1,
+        });
+        tapped.emit(ObservedActivity::Anomaly {
+            observer: "observer".into(),
+            surface: ObserverSurface {
+                subject: CONTROL.into(),
+                summary: "x".into(),
+                confidence: 0.9,
+                anomaly_kind: AnomalyKind::DriftEarlyWarning,
+            },
+        });
+    }
+    drift(&c.observer, CONTROL, DRIFT, 9_999); // never received by the pump: unattributed
+    let outcomes = w.rig.rt.block_on(c.containment.service_once());
+    let unproven: Vec<_> = outcomes
+        .iter()
+        .filter(|o| o.kind == OutcomeKind::Refused("ownership_unproven"))
+        .collect();
+    assert_eq!(unproven.len(), 1, "{outcomes:?}");
+    let rows = containment_rows(&w);
+    let outcome_row = rows
+        .iter()
+        .find(|(intent, _)| intent == "containment.outcome:ownership_unproven")
+        .expect("the unproven revoke is a typed row");
+    assert_eq!(outcome_row.1["rule_id"], "r-revoke");
+    assert_eq!(outcome_row.1["subject"], REVOKE);
+    let loss = rows
+        .iter()
+        .find(|(intent, _)| intent == "containment.intake_loss")
+        .expect("the intake losses are a typed row");
+    assert_eq!(loss.1["overflowed"], extra as u64 + 1, "{loss:?}");
+    assert_eq!(loss.1["unattributed"], 1);
+    assert!(
+        !rows.iter().any(|(intent, _)| intent.contains("no_match")),
+        "an unmatched signal is not an event"
+    );
+}
+
+/// Fix 9 — two watches for one tag are refused at boot: the Observer finds a watch by tag and
+/// would use only the first.
+///
+/// **Plant (one site):** `policy_containment.rs`, `ContainmentConfig::parse`, the anchor
+/// `            if !tags.insert(watch.tag.clone()) {` → `if false && !tags.insert(watch.tag.clone()) {`.
+#[test]
+fn two_watches_on_one_tag_are_refused() {
+    let watch = |threshold: f64| {
+        format!(
+            "[[watch]]\ntag = \"{TAG}\"\nthreshold = {threshold}\ndirection = \"above\"\nwarn_margin = 0.2\n"
+        )
+    };
+    assert!(ContainmentConfig::parse(&watch(0.7)).is_ok());
+    assert_eq!(
+        ContainmentConfig::parse(&format!("{}{}", watch(0.7), watch(0.9))),
+        Err(ConfigError::DuplicateWatch)
     );
 }

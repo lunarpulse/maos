@@ -682,9 +682,22 @@ struct DoorInner {
     /// Story 24.5 — the Host's collective digest producer; set once by the cohort daemon root.
     collective_digest:
         Mutex<Option<Arc<dyn crate::collective_read_port::CollectiveDigestReadPort>>>,
-    /// Story 24.4 — operation id -> `(spirit, pid, boot nonce)` a policy command was admitted for;
-    /// checked under the Spirit's lock at execution.
-    policy_bindings: Mutex<HashMap<String, (String, u32, u64)>>,
+    /// Story 24.4 — operation id -> the incarnation (PID, boot nonce, runtime publication) a
+    /// policy command was admitted for; checked under the Spirit's lock at execution.
+    policy_bindings: Mutex<HashMap<String, PolicyBinding>>,
+    /// Story 24.4 — the runtime publication each `(pid, boot nonce)` was last seen with: the
+    /// weak handle keeps the object's address from being reused while the identity is held, and
+    /// a fresh number is issued whenever a different object is published (a hot swap).
+    publications: Mutex<
+        HashMap<
+            (u32, u64),
+            (
+                std::sync::Weak<dyn maos_kernel_core::scheduler::control_block::AnySpiritObj>,
+                u64,
+            ),
+        >,
+    >,
+    publication_counter: std::sync::atomic::AtomicU64,
     /// Story 24.1 — the set-once operator admission (credentials, policy, replay). Unset, every
     /// request is refused `operator_unavailable`: the door fails closed.
     admission: std::sync::OnceLock<Arc<crate::operator_wiring::OperatorAdmission>>,
@@ -798,6 +811,21 @@ fn a2a_owner_key(peer: &str, task_id: &str) -> String {
     format!("operator.a2a.owner:{:x}", hash.finalize())
 }
 
+/// Story 24.4 — the incarnation a policy command was admitted for.
+struct PolicyBinding {
+    spirit_id: String,
+    pid: u32,
+    boot_nonce: u64,
+    generation: u64,
+    no_upward_posture: bool,
+}
+
+/// What the door decided about a policy-bound command under the Spirit's lock.
+struct PolicyGate {
+    refusal: Option<OperatorOutcome>,
+    no_upward_posture: bool,
+}
+
 /// The immutable identity of one admitted command, carried from admission through the queue and
 /// the handler to its receipt. Built once from the admission; never re-derived from the request.
 struct CommandCtx {
@@ -806,6 +834,9 @@ struct CommandCtx {
     actor: String,
     /// The admission's correlation: the join key of this command's decision row and receipt.
     operation_id: String,
+    /// Story 24.4 — set only for a policy command bound at admission: a posture command must not
+    /// raise the Spirit's posture above the one it has when the command runs.
+    no_upward_posture: bool,
 }
 
 /// The `maos_control::OperatorCommandPort` over the daemon's live kernel.
@@ -876,6 +907,8 @@ impl OperatorDoor {
             a2a_outbound: Mutex::default(),
             collective_digest: Mutex::default(),
             policy_bindings: Mutex::default(),
+            publications: Mutex::default(),
+            publication_counter: std::sync::atomic::AtomicU64::new(0),
             admission: std::sync::OnceLock::new(),
             probe: Mutex::default(),
             observed: Mutex::default(),
@@ -1141,7 +1174,8 @@ impl DoorInner {
                 self.quarantine_release_command(&spirit_id, actor).await
             }
             OperatorCommand::Posture { spirit_id, posture } => {
-                self.posture_command(&spirit_id, &posture, actor).await
+                self.posture_command(&spirit_id, &posture, actor, ctx.no_upward_posture)
+                    .await
             }
             OperatorCommand::Upgrade {
                 spirit_id,
@@ -1558,6 +1592,7 @@ impl DoorInner {
         spirit_id: &str,
         posture: &str,
         actor: &str,
+        no_upward_posture: bool,
     ) -> OperatorOutcome {
         let Some(pid) = self.scheduler.resolve_pid(spirit_id) else {
             return Self::spirit_not_loaded(spirit_id);
@@ -1584,6 +1619,17 @@ impl DoorInner {
             .spirit_postures
             .get(&pid)
             .map(|state| state.current);
+        if no_upward_posture && !previous.is_some_and(|current| new_posture <= current) {
+            // Story 24.4 — a containment command may only hold or lower the posture the Spirit
+            // has NOW (read under the Spirit's lock, immediately before the shift): a human who
+            // lowered it after the rule observed it is not overridden upward. An unreadable
+            // posture proves nothing, so it refuses too.
+            return OperatorOutcome::Conflict {
+                code: "posture_upward".into(),
+                detail: "a policy command may not raise the Spirit's posture; nothing changed"
+                    .into(),
+            };
+        }
         match self.policy.shift_posture(pid, new_posture) {
             Err(maos_kernel_core::security::posture::PostureError::UnknownSpirit(_)) => {
                 Self::spirit_not_loaded(spirit_id)
@@ -3099,26 +3145,66 @@ impl DoorInner {
         }
     }
 
-    /// Story 24.4 — the refusal for a policy-bound command whose target is no longer the
-    /// incarnation it was admitted for. Consumes the binding either way.
-    fn policy_binding_refusal(&self, operation_id: &str) -> Option<OperatorOutcome> {
-        let (spirit, pid, boot) = self
+    /// Story 24.4 — the Spirit's live incarnation: PID, boot nonce and the publication of its
+    /// runtime object. A hot swap keeps the first two and changes the third.
+    fn live_incarnation(&self, spirit_id: &str) -> Option<(u32, u64, u64)> {
+        let pid = self.scheduler.resolve_pid(spirit_id)?;
+        let (boot, object) = {
+            let scbs = self.scheduler.scbs();
+            let guard = scbs.read().unwrap_or_else(|error| error.into_inner());
+            let scb = guard.get(&pid)?;
+            (scb.boot_nonce, scb.runtime_snapshot().spirit_obj)
+        };
+        let mut table = self
+            .publications
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let held = Arc::downgrade(&object);
+        if let Some((known, generation)) = table.get(&(pid, boot)) {
+            if std::ptr::addr_eq(
+                std::sync::Weak::as_ptr(known),
+                std::sync::Weak::as_ptr(&held),
+            ) {
+                return Some((pid, boot, *generation));
+            }
+        }
+        if table.len() >= 256 {
+            table.retain(|_, (known, _)| known.strong_count() > 0);
+        }
+        let generation = self
+            .publication_counter
+            .fetch_add(1, Ordering::Relaxed)
+            .saturating_add(1);
+        table.insert((pid, boot), (held, generation));
+        Some((pid, boot, generation))
+    }
+
+    /// Story 24.4 — consume the binding of a policy command and decide, under the Spirit's lock,
+    /// whether its target is still the incarnation it was admitted for (PID, boot nonce AND the
+    /// runtime publication, so a hot swap that keeps the first two is refused too).
+    fn policy_binding_gate(&self, operation_id: &str) -> PolicyGate {
+        let Some(binding) = self
             .policy_bindings
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .remove(operation_id)?;
-        let live = self.scheduler.resolve_pid(&spirit).and_then(|live_pid| {
-            let scbs = self.scheduler.scbs();
-            let guard = scbs.read().unwrap_or_else(|error| error.into_inner());
-            guard.get(&live_pid).map(|scb| (live_pid, scb.boot_nonce))
-        });
-        if live == Some((pid, boot)) {
-            None
-        } else {
-            Some(Self::conflict(
-                "policy_target_replaced",
-                "the Spirit is no longer the incarnation this policy command was admitted for",
-            ))
+            .remove(operation_id)
+        else {
+            return PolicyGate {
+                refusal: None,
+                no_upward_posture: false,
+            };
+        };
+        let live = self.live_incarnation(&binding.spirit_id);
+        PolicyGate {
+            refusal: (live != Some((binding.pid, binding.boot_nonce, binding.generation))).then(
+                || {
+                    Self::conflict(
+                        "policy_target_replaced",
+                        "the Spirit is no longer the incarnation this policy command was admitted for",
+                    )
+                },
+            ),
+            no_upward_posture: binding.no_upward_posture,
         }
     }
 
@@ -3757,10 +3843,12 @@ impl DoorInner {
         let spirit_pid = self.scheduler.resolve_pid(&spirit_id).unwrap_or(0);
         // The actor is the one admission authenticated and authorized; it rides with the command
         // to its rows and receipt and is never re-derived from the request.
+        let policy_gate = self.policy_binding_gate(&operation_id);
         let ctx = CommandCtx {
             principal: admitted.principal().clone(),
             actor: admitted.principal().key(),
             operation_id: operation_id.clone(),
+            no_upward_posture: policy_gate.no_upward_posture,
         };
         let replay_key = match &command {
             OperatorCommand::ForgetMemory { principal, reason } => {
@@ -3790,7 +3878,7 @@ impl DoorInner {
             )),
             _ => None,
         };
-        let mut outcome = match self.policy_binding_refusal(&operation_id) {
+        let mut outcome = match policy_gate.refusal {
             Some(refusal) => refusal,
             None => self.dispatch(command, pread, &ctx).await,
         };
@@ -4265,15 +4353,17 @@ impl OperatorDoor {
             .unwrap_or_else(|error| error.into_inner()) = Some(port);
     }
 
-    /// Story 24.4 — bind an ADMITTED policy command to the incarnation its signal was observed
-    /// for. At execution (under the Spirit's lock) a changed PID or boot nonce refuses the
-    /// command as `policy_target_replaced`; nothing runs against a successor.
+    /// Story 24.4 — bind an ADMITTED policy command to the incarnation its signal was attributed
+    /// to. At execution (under the Spirit's lock) a changed PID, boot nonce or runtime
+    /// publication refuses the command as `policy_target_replaced`; nothing runs against a
+    /// successor. `no_upward_posture` additionally forbids a posture command from raising the
+    /// posture the Spirit has when it runs.
     pub fn bind_policy_incarnation(
         &self,
         operation_id: &str,
         spirit_id: &str,
-        pid: u32,
-        boot_nonce: u64,
+        incarnation: (u32, u64, u64),
+        no_upward_posture: bool,
     ) {
         self.0
             .policy_bindings
@@ -4281,8 +4371,53 @@ impl OperatorDoor {
             .unwrap_or_else(|error| error.into_inner())
             .insert(
                 operation_id.to_owned(),
-                (spirit_id.to_owned(), pid, boot_nonce),
+                PolicyBinding {
+                    spirit_id: spirit_id.to_owned(),
+                    pid: incarnation.0,
+                    boot_nonce: incarnation.1,
+                    generation: incarnation.2,
+                    no_upward_posture,
+                },
             );
+    }
+
+    /// Story 24.4 — drop the binding of a command withdrawn while still queued: it never ran, so
+    /// nothing else would consume it.
+    pub fn release_policy_binding(&self, operation_id: &str) {
+        self.0
+            .policy_bindings
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(operation_id);
+    }
+
+    /// Story 24.4 — the Spirit's live `(pid, boot nonce, runtime publication)`.
+    #[must_use]
+    pub fn live_incarnation(&self, spirit_id: &str) -> Option<(u32, u64, u64)> {
+        self.0.live_incarnation(spirit_id)
+    }
+
+    /// Story 24.4 — one typed containment row (`telemetry.event`, kernel origin) at the
+    /// subject's PID: the intent names the outcome code and the receipt is typed JSON of ids and
+    /// counters only. `Err` is a write failure; the caller keeps the outcome in its ledger.
+    ///
+    /// # Errors
+    /// The Transparency Log write failed.
+    pub fn journal_containment(
+        &self,
+        spirit_pid: u32,
+        intent: &str,
+        receipt: &[u8],
+    ) -> Result<(), String> {
+        let kind = maos_kernel_core::iac::transparency_log::FrameKind::TelemetryEvent;
+        let origin = maos_domain::invariants::i3::FrameOrigin::Kernel;
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.0
+                .transparency_log
+                .insert_frame_event(kind, spirit_pid, None, intent, receipt, origin)
+        }))
+        .map(|_| ())
+        .map_err(|_| "transparency log write failed".to_owned())
     }
 
     /// Story 24.5 — install the Host's collective digest producer. Uninstalled, the verb is a

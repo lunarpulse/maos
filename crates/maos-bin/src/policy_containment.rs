@@ -3,42 +3,56 @@
 //! confidence, action and target. The Observer reports; the Host enforces.
 //!
 //! * **Rules (D-24-4-02 A)** come from one operator-controlled TOML file named by
-//!   [`CONFIG_ENV`], loaded at boot. Absent config disables containment (and installs no
-//!   watches); a configured but unreadable or invalid file is a boot refusal. Rule ids are
-//!   unique and bounded, matching is exact on `(source, kind, subject)` with a finite inclusive
-//!   minimum confidence, and each rule carries exactly one typed action. Two rules with the same
-//!   `(source, kind, subject)` are an ambiguous overlap and are refused.
-//! * **Intake (D-24-4-03 A)**: [`ContainmentIntake::tap`] wraps the root's Observer activity sink.
-//!   Typed `Anomaly` activity is forked into a bounded queue BEFORE the lossy rendering, with the
-//!   Host's own source (the compiled-in Observer's id), the subject's current incarnation (PID and
-//!   boot nonce from the live control block), a sequence and a monotonic receipt time attached
-//!   here. Nothing is parsed from prose; overflow and unattributable subjects are counted as
-//!   degraded, never as "no match".
+//!   [`CONFIG_ENV`], loaded at boot through the same protected-file reader the installer trust
+//!   registry uses (trusted owner and ancestors, safe modes, no symlink substitution, a bounded
+//!   read from the verified descriptor). Absent config disables containment (and installs no
+//!   watches); a configured but unreadable, unprotected or invalid file is a boot refusal. Rule
+//!   ids are unique, bounded and never a reserved principal name (the interactive shell's
+//!   `shell`), matching is exact on `(source, kind, subject)` with a finite inclusive minimum
+//!   confidence, and each rule carries exactly one typed action. Two rules with the same
+//!   `(source, kind, subject)` are an ambiguous overlap and are refused; so are two watches on
+//!   one tag (the Observer would use only the first).
+//! * **Intake (D-24-4-03 A)**: the hook pump tells [`ContainmentIntake::note_emission`] of every
+//!   scalar write when it RECEIVES it, before any hook runs: the subject's incarnation (PID, boot
+//!   nonce, runtime publication) and the monotonic receipt time are fixed there. [`ContainmentIntake::tap`]
+//!   wraps the root's Observer activity sink; a typed `Anomaly` is forked into a bounded queue
+//!   BEFORE the lossy rendering, joined by the scalar's emission sequence to that receipt. An
+//!   anomaly whose original attribution cannot be proven (no receipt, or the subject is no longer
+//!   that incarnation) is counted as unattributed and never acted on. Nothing is parsed from prose.
 //! * **Authority (D-24-4-01 A)**: a matched rule is submitted through the door's ordinary
 //!   admission as the Host-minted `policy:<rule>` principal. The incarnation the signal was
-//!   observed for is bound to the operation and re-checked by the door under the Spirit's lock
-//!   at execution.
+//!   attributed to is bound to the operation and re-checked by the door under the Spirit's lock
+//!   at execution; a posture rule additionally may never raise the posture the Spirit has then.
 //! * **Interval (D-24-4-04 A)**: an observation older than the interval (or from the future) is
-//!   stale and acts on nothing; an admitted command must land by `received_at + interval`, else
-//!   the outcome is the visible `DeadlineMissed`, never a green stop.
+//!   stale and acts on nothing; an admitted command must land by `received_at + interval` (one
+//!   absolute deadline on the Host's monotonic clock). A command still queued at that moment is
+//!   withdrawn; a started or late one is the visible `DeadlineMissed`, never a green stop.
 //! * **Duplicates (D-24-4-05 A)**: one claim per `(rule generation, source, sequence, target
 //!   boot, target pid)`, taken before submission; a duplicate never submits. The durable
 //!   pre-effect evidence is the door's own admission decision row; the terminal result is the
 //!   completion receipt. No automatic replay.
+//! * **Visibility (D-24-4-06)**: every reconciliation outcome except "no rule matched" and every
+//!   change of the intake's loss counters is journaled as a typed `containment.*` row in the
+//!   Transparency Log (ids, codes and counters only; no prose from a Spirit).
 
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
-use maos_control::{CommandAdmission, OperatorCommand, OperatorCommandPort, OperatorOutcome};
-use maos_domain::ports::{OperatorPrincipal, TrustedRuleLoader};
+use maos_control::{
+    CommandAdmission, OperatorCommand, OperatorCommandPort, OperatorOutcome, COMMAND_QUEUED,
+    COMMAND_WITHDRAWN,
+};
+use maos_domain::invariants::i7::ScalarTapEvent;
+use maos_domain::ports::{OperatorPrincipal, TrustedRuleLoader, SINGLE_BEARER_IDENTITY};
 use observer::{ActivitySink, AnomalyKind, DriftDirection, ObservedActivity, WatchThreshold};
 use serde::Deserialize;
 
 use crate::operator_door::OperatorDoor;
+use crate::operator_wiring::SHELL_RULE;
 
 /// The operator-controlled containment configuration file (read once at boot).
 pub const CONFIG_ENV: &str = "MAOS_CONTAINMENT_POLICY_FILE";
@@ -51,6 +65,13 @@ const MAX_FILE_BYTES: u64 = 64 * 1024;
 /// Bound of the observation intake queue.
 pub const INTAKE_CAPACITY: usize = 64;
 const LEDGER_CAPACITY: usize = 256;
+/// Receipts kept between a scalar's receipt by the pump and its anomaly (a hook runs within one
+/// delivery); older ones are forgotten and their anomaly is then unattributed.
+const EMISSION_CAPACITY: usize = 256;
+const SCALAR_MEMORY: usize = 1_024;
+/// Principal names the Host mints itself; a rule may not take one (`policy:shell` is the
+/// interactive shell's identity, `single-bearer` the shared bearer's).
+const RESERVED_RULE_IDS: &[&str] = &[SHELL_RULE, SINGLE_BEARER_IDENTITY];
 
 // ── configuration ──────────────────────────────────────────────────────────────────────────────
 
@@ -164,6 +185,8 @@ pub struct WatchSpec {
 pub enum ConfigError {
     #[error("containment config is unreadable or too large")]
     Unreadable,
+    #[error("containment config is not protected from the bearer holder (owner, mode, ancestors, link or replacement)")]
+    Unprotected,
     #[error("containment config is not valid TOML for the containment schema")]
     Malformed,
     #[error("containment interval must be 1..={MAX_INTERVAL_MS} ms")]
@@ -172,6 +195,8 @@ pub enum ConfigError {
     TooMany,
     #[error("rule id is empty, oversized or outside [A-Za-z0-9._-]")]
     BadRuleId,
+    #[error("rule id {0} is a reserved principal name")]
+    ReservedRuleId(String),
     #[error("duplicate rule id")]
     DuplicateRuleId,
     #[error("rule {0}: source or subject is empty or oversized")]
@@ -186,6 +211,8 @@ pub enum ConfigError {
     Overlap(String, String),
     #[error("watch is malformed")]
     BadWatch,
+    #[error("two watches name the same tag; the Observer would use only the first")]
+    DuplicateWatch,
 }
 
 /// The loaded, validated containment configuration.
@@ -235,6 +262,7 @@ impl ContainmentConfig {
             return Err(ConfigError::TooMany);
         }
         let mut watches = Vec::new();
+        let mut tags = HashSet::new();
         for watch in raw.watch {
             let direction = match watch.direction.as_str() {
                 "above" => DriftDirection::Above,
@@ -243,6 +271,10 @@ impl ContainmentConfig {
             };
             if !selector_ok(&watch.tag) {
                 return Err(ConfigError::BadWatch);
+            }
+            // The Observer finds a watch by tag and uses the first: a second one is dead config.
+            if !tags.insert(watch.tag.clone()) {
+                return Err(ConfigError::DuplicateWatch);
             }
             // The Observer constructor is the arbiter of finiteness.
             WatchThreshold::new(
@@ -265,6 +297,9 @@ impl ContainmentConfig {
         for rule in raw.rule {
             if !is_id(&rule.id) {
                 return Err(ConfigError::BadRuleId);
+            }
+            if RESERVED_RULE_IDS.contains(&rule.id.as_str()) {
+                return Err(ConfigError::ReservedRuleId(rule.id));
             }
             if !ids.insert(rule.id.clone()) {
                 return Err(ConfigError::DuplicateRuleId);
@@ -332,16 +367,20 @@ impl ContainmentConfig {
         })
     }
 
-    /// Load the file at `path` (bounded, regular, UTF-8).
+    /// Load the file at `path` (bounded, regular, UTF-8) through the installer-trust protected
+    /// reader: trusted owner and ancestors, safe modes, no symlink substitution, and the bytes
+    /// read from the one verified descriptor. In a debug build the invoking uid is a trusted
+    /// owner too (the affordance the installer trust tests use); a release build trusts root only.
     ///
     /// # Errors
-    /// [`ConfigError::Unreadable`] or the parse error.
+    /// [`ConfigError::Unreadable`], [`ConfigError::Unprotected`] or the parse error.
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
-        let meta = std::fs::metadata(path).map_err(|_| ConfigError::Unreadable)?;
-        if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
-            return Err(ConfigError::Unreadable);
-        }
-        let text = std::fs::read_to_string(path).map_err(|_| ConfigError::Unreadable)?;
+        let read = crate::operator_trust::read_installer_file(path, MAX_FILE_BYTES);
+        let bytes = read.map_err(|why| match why {
+            Some(_) => ConfigError::Unprotected,
+            None => ConfigError::Unreadable,
+        })?;
+        let text = String::from_utf8(bytes).map_err(|_| ConfigError::Unreadable)?;
         Self::parse(&text)
     }
 
@@ -425,11 +464,13 @@ pub fn observer_with(
 
 // ── observations ───────────────────────────────────────────────────────────────────────────────
 
-/// The live incarnation of a Spirit: kernel PID plus control-block boot nonce.
+/// The live incarnation of a Spirit: kernel PID, control-block boot nonce and the publication of
+/// its runtime object (a hot swap keeps the first two and changes the third).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Incarnation {
     pub pid: u32,
     pub boot_nonce: u64,
+    pub generation: u64,
 }
 
 /// Where the Host reads a Spirit's CURRENT incarnation.
@@ -439,10 +480,11 @@ pub trait IncarnationSource: Send + Sync + 'static {
 
 impl IncarnationSource for OperatorDoor {
     fn current(&self, spirit_id: &str) -> Option<Incarnation> {
-        let row = self.spirit_status(spirit_id)?;
+        let (pid, boot_nonce, generation) = self.live_incarnation(spirit_id)?;
         Some(Incarnation {
-            pid: row.pid,
-            boot_nonce: row.boot_nonce.parse().ok()?,
+            pid,
+            boot_nonce,
+            generation,
         })
     }
 }
@@ -474,7 +516,7 @@ impl MonoClock for SystemMono {
     }
 }
 
-/// One typed Observer signal with the trusted metadata the Host attached at delivery.
+/// One typed Observer signal with the trusted metadata the Host attached at receipt.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Observation {
     /// The compiled-in Observer's own id (Host-constructed, not payload text).
@@ -482,11 +524,11 @@ pub struct Observation {
     pub kind: AnomalyKind,
     pub subject: String,
     pub confidence: f32,
-    /// The subject's incarnation when the signal arrived.
+    /// The subject's incarnation when the pump received the scalar behind this signal.
     pub incarnation: Incarnation,
-    /// Host-assigned, strictly increasing within a boot.
+    /// The scalar's emission sequence (unique within a root, strictly increasing).
     pub sequence: u64,
-    /// Monotonic receipt time.
+    /// Monotonic time at which the pump received the scalar.
     pub received_at: Duration,
 }
 
@@ -496,17 +538,34 @@ pub struct IntakeStats {
     pub accepted: u64,
     /// The bounded queue was full or closed.
     pub overflowed: u64,
-    /// The subject had no live incarnation to bind (or no source was installed).
+    /// The signal's original attribution could not be proven: no receipt of its scalar, a
+    /// subject with no live incarnation, or a subject that is no longer the incarnation the
+    /// scalar was received for (or no source was installed).
     pub unattributed: u64,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Emission {
+    incarnation: Incarnation,
+    received_at: Duration,
+}
+
+#[derive(Default)]
+struct Emissions {
+    order: VecDeque<(String, u64)>,
+    noted: HashMap<(String, u64), Emission>,
 }
 
 /// The bounded Host intake of typed observations.
 pub struct ContainmentIntake {
     tx: SyncSender<Observation>,
     rx: Mutex<Receiver<Observation>>,
-    sequence: AtomicU64,
     clock: Arc<dyn MonoClock>,
-    incarnations: OnceLock<Arc<dyn IncarnationSource>>,
+    incarnations: OnceLock<Weak<dyn IncarnationSource>>,
+    emissions: Mutex<Emissions>,
+    /// `(observer, subject)` -> the emission sequence of the scalar that observer last reported
+    /// for that subject (the Observer emits a scalar, then its anomaly, in one hook).
+    last_scalar: Mutex<HashMap<(String, String), u64>>,
     accepted: AtomicU64,
     overflowed: AtomicU64,
     unattributed: AtomicU64,
@@ -520,9 +579,10 @@ impl ContainmentIntake {
         Arc::new(Self {
             tx,
             rx: Mutex::new(rx),
-            sequence: AtomicU64::new(1),
             clock,
             incarnations: OnceLock::new(),
+            emissions: Mutex::default(),
+            last_scalar: Mutex::default(),
             accepted: AtomicU64::new(0),
             overflowed: AtomicU64::new(0),
             unattributed: AtomicU64::new(0),
@@ -530,9 +590,59 @@ impl ContainmentIntake {
         })
     }
 
-    /// Bind where incarnations are read (the door). Set once.
-    pub fn set_incarnations(&self, source: Arc<dyn IncarnationSource>) {
-        let _ = self.incarnations.set(source);
+    /// The production intake over the system monotonic clock. [`Containment`] reads its time from
+    /// the intake it serves, so the clock that stamps a signal and the clock that judges its age
+    /// are one clock by construction.
+    #[must_use]
+    pub fn system() -> Arc<Self> {
+        Self::new(Arc::new(SystemMono::new()))
+    }
+
+    /// The clock this intake stamps receipts with.
+    #[must_use]
+    pub fn clock(&self) -> Arc<dyn MonoClock> {
+        Arc::clone(&self.clock)
+    }
+
+    /// Bind where incarnations are read (the door), held WEAKLY so the intake never keeps the
+    /// door alive. Set once.
+    pub fn set_incarnations<S: IncarnationSource>(&self, source: &Arc<S>) {
+        let concrete: Weak<S> = Arc::downgrade(source);
+        let weak: Weak<dyn IncarnationSource> = concrete;
+        let _ = self.incarnations.set(weak);
+    }
+
+    fn current(&self, spirit_id: &str) -> Option<Incarnation> {
+        self.incarnations
+            .get()
+            .and_then(Weak::upgrade)
+            .and_then(|source| source.current(spirit_id))
+    }
+
+    /// The pump has just RECEIVED this scalar write, before any hook ran: fix its subject's
+    /// incarnation and the monotonic receipt time now. A later anomaly derived from this scalar
+    /// carries these, never whatever the subject is by the time a hook emits it.
+    pub fn note_emission(&self, event: &ScalarTapEvent) {
+        let Some(incarnation) = self.current(&event.spirit_id) else {
+            return;
+        };
+        let emission = Emission {
+            incarnation,
+            received_at: self.clock.now(),
+        };
+        let mut emissions = self
+            .emissions
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let key = (event.spirit_id.clone(), event.seq);
+        if emissions.noted.insert(key.clone(), emission).is_none() {
+            emissions.order.push_back(key);
+        }
+        while emissions.order.len() > EMISSION_CAPACITY {
+            if let Some(oldest) = emissions.order.pop_front() {
+                emissions.noted.remove(&oldest);
+            }
+        }
     }
 
     /// Wrap `inner`: every `Anomaly` is forked here first, then rendered by `inner` unchanged.
@@ -544,23 +654,54 @@ impl ContainmentIntake {
         })
     }
 
+    fn note_scalar(&self, observer: &str, subject: &str, sequence: u64) {
+        let mut last = self
+            .last_scalar
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if last.len() >= SCALAR_MEMORY {
+            last.clear();
+        }
+        last.insert((observer.to_owned(), subject.to_owned()), sequence);
+    }
+
+    fn lose_unattributed(&self) {
+        self.unattributed.fetch_add(1, Ordering::Relaxed);
+        self.wake.notify_one();
+    }
+
     fn accept(&self, source: &str, surface: &observer::ObserverSurface) {
-        let Some(incarnation) = self
-            .incarnations
-            .get()
-            .and_then(|source_of| source_of.current(&surface.subject))
-        else {
-            self.unattributed.fetch_add(1, Ordering::Relaxed);
+        let sequence = self
+            .last_scalar
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&(source.to_owned(), surface.subject.clone()));
+        let emission = sequence.and_then(|sequence| {
+            self.emissions
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .noted
+                .get(&(surface.subject.clone(), sequence))
+                .copied()
+                .map(|emission| (sequence, emission))
+        });
+        let Some((sequence, emission)) = emission else {
+            self.lose_unattributed();
             return;
         };
+        // The subject must still be the incarnation the scalar was received for.
+        if self.current(&surface.subject) != Some(emission.incarnation) {
+            self.lose_unattributed();
+            return;
+        }
         let observation = Observation {
             source: source.to_owned(),
             kind: surface.anomaly_kind,
             subject: surface.subject.clone(),
             confidence: surface.confidence,
-            incarnation,
-            sequence: self.sequence.fetch_add(1, Ordering::Relaxed),
-            received_at: self.clock.now(),
+            incarnation: emission.incarnation,
+            sequence,
+            received_at: emission.received_at,
         };
         match self.tx.try_send(observation) {
             Ok(()) => {
@@ -569,6 +710,7 @@ impl ContainmentIntake {
             }
             Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {
                 self.overflowed.fetch_add(1, Ordering::Relaxed);
+                self.wake.notify_one();
             }
         }
     }
@@ -601,8 +743,17 @@ impl std::fmt::Debug for TapSink {
 
 impl ActivitySink for TapSink {
     fn emit(&self, activity: ObservedActivity) {
-        if let ObservedActivity::Anomaly { observer, surface } = &activity {
-            self.intake.accept(observer, surface);
+        match &activity {
+            ObservedActivity::Scalar {
+                observer,
+                spirit_id,
+                seq,
+                ..
+            } => self.intake.note_scalar(observer, spirit_id, *seq),
+            ObservedActivity::Anomaly { observer, surface } => {
+                self.intake.accept(observer, surface);
+            }
+            ObservedActivity::Consolidated { .. } => {}
         }
         self.inner.emit(activity);
     }
@@ -639,12 +790,31 @@ pub enum OutcomeKind {
     Refused(&'static str),
     /// The door's admission refused it (typed code); nothing ran.
     Denied(String),
-    /// Admitted and submitted but not finished by the deadline: degraded, never a stop.
+    /// Not finished by the deadline: a still-queued command was withdrawn (it never runs and
+    /// carries no operation id); a started or late one keeps its operation id. Degraded, never
+    /// a stop.
     DeadlineMissed,
-    /// Admitted, ran and completed.
+    /// Admitted, ran and completed by the deadline.
     Completed,
     /// Admitted and ran; the door answered a typed failure.
     Failed(String),
+}
+
+impl OutcomeKind {
+    /// The fixed code of this outcome and, where the door or the command gave one, its typed
+    /// detail code. Never free text.
+    fn code(&self) -> (&str, Option<&str>) {
+        match self {
+            Self::NoMatch => ("no_match", None),
+            Self::Stale => ("stale", None),
+            Self::Duplicate => ("duplicate", None),
+            Self::Refused(reason) => (*reason, None),
+            Self::Denied(code) => ("denied", Some(code.as_str())),
+            Self::DeadlineMissed => ("deadline_missed", None),
+            Self::Completed => ("completed", None),
+            Self::Failed(code) => ("failed", Some(code.as_str())),
+        }
+    }
 }
 
 /// One ledger row.
@@ -654,7 +824,8 @@ pub struct Outcome {
     pub subject: String,
     pub sequence: u64,
     pub kind: OutcomeKind,
-    /// The door's operation id when a command was admitted.
+    /// The door's operation id when a command was admitted and still exists (a withdrawn
+    /// command has none).
     pub operation_id: Option<String>,
 }
 
@@ -663,6 +834,8 @@ pub struct Outcome {
 pub struct ReconcileStats {
     pub submitted: u64,
     pub completed: u64,
+    /// Submitted commands withdrawn while still queued at the deadline.
+    pub withdrawn: u64,
 }
 
 type ClaimKey = (u64, String, u64, u64, u32);
@@ -676,29 +849,35 @@ pub struct Containment {
     ownership: Arc<dyn TokenOwnership>,
     claims: Mutex<HashSet<ClaimKey>>,
     ledger: Mutex<VecDeque<Outcome>>,
+    /// The loss counters last journaled.
+    reported: Mutex<IntakeStats>,
     submitted: AtomicU64,
     completed: AtomicU64,
+    withdrawn: AtomicU64,
 }
 
 impl Containment {
+    /// The reconciler of `intake`, on the intake's own clock (one clock stamps a signal and
+    /// judges its age).
     #[must_use]
     pub fn new(
         config: Arc<ContainmentConfig>,
         door: Arc<OperatorDoor>,
         intake: Arc<ContainmentIntake>,
-        clock: Arc<dyn MonoClock>,
         ownership: Arc<dyn TokenOwnership>,
     ) -> Arc<Self> {
         Arc::new(Self {
             config,
             door,
+            clock: intake.clock(),
             intake,
-            clock,
             ownership,
             claims: Mutex::new(HashSet::new()),
             ledger: Mutex::new(VecDeque::new()),
+            reported: Mutex::new(IntakeStats::default()),
             submitted: AtomicU64::new(0),
             completed: AtomicU64::new(0),
+            withdrawn: AtomicU64::new(0),
         })
     }
 
@@ -707,6 +886,7 @@ impl Containment {
         ReconcileStats {
             submitted: self.submitted.load(Ordering::Relaxed),
             completed: self.completed.load(Ordering::Relaxed),
+            withdrawn: self.withdrawn.load(Ordering::Relaxed),
         }
     }
 
@@ -733,12 +913,63 @@ impl Containment {
         outcome
     }
 
-    /// Drain the intake and handle every observation, in arrival order.
+    /// Journal one outcome as a typed row at the subject's PID. "No rule matched" is not an
+    /// event; a failed write leaves the in-memory ledger as the only record (and says so).
+    fn journal(&self, outcome: &Outcome, pid: u32) {
+        let (code, detail) = outcome.kind.code();
+        if outcome.kind == OutcomeKind::NoMatch {
+            return;
+        }
+        let receipt = serde_json::json!({
+            "rule_id": outcome.rule_id,
+            "subject": outcome.subject,
+            "sequence": outcome.sequence,
+            "outcome": code,
+            "detail": detail,
+            "operation_id": outcome.operation_id,
+        });
+        if let Err(error) = self.door.journal_containment(
+            pid,
+            &format!("containment.outcome:{code}"),
+            receipt.to_string().as_bytes(),
+        ) {
+            eprintln!("maos: containment outcome row not journaled: {error}");
+        }
+    }
+
+    /// Journal the intake's loss counters when they moved since the last row.
+    fn journal_losses(&self) {
+        let now = self.intake.stats();
+        let mut reported = self
+            .reported
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if now.overflowed == reported.overflowed && now.unattributed == reported.unattributed {
+            return;
+        }
+        let receipt = serde_json::json!({
+            "accepted": now.accepted,
+            "overflowed": now.overflowed,
+            "unattributed": now.unattributed,
+        });
+        match self.door.journal_containment(
+            0,
+            "containment.intake_loss",
+            receipt.to_string().as_bytes(),
+        ) {
+            Ok(()) => *reported = now,
+            Err(error) => eprintln!("maos: containment intake-loss row not journaled: {error}"),
+        }
+    }
+
+    /// Drain the intake and handle every observation, in arrival order; then journal any change
+    /// in the intake's loss counters.
     pub async fn service_once(&self) -> Vec<Outcome> {
         let mut outcomes = Vec::new();
         for observation in self.intake.drain() {
             outcomes.push(self.handle(observation).await);
         }
+        self.journal_losses();
         outcomes
     }
 
@@ -761,13 +992,15 @@ impl Containment {
     /// Handle ONE observation (what [`Self::service_once`] does per queued observation).
     pub async fn handle(&self, observation: Observation) -> Outcome {
         let done = |rule: Option<&Rule>, kind: OutcomeKind, operation_id: Option<String>| {
-            self.record(Outcome {
+            let outcome = self.record(Outcome {
                 rule_id: rule.map(|rule| rule.id.clone()),
                 subject: observation.subject.clone(),
                 sequence: observation.sequence,
                 kind,
                 operation_id,
-            })
+            });
+            self.journal(&outcome, observation.incarnation.pid);
+            outcome
         };
         let now = self.clock.now();
         // A signal from the future carries an invalid time; one older than the interval cannot
@@ -793,7 +1026,7 @@ impl Containment {
         {
             return done(Some(rule), OutcomeKind::Duplicate, None);
         }
-        // The target must still be the incarnation the signal was observed for.
+        // The target must still be the incarnation the signal was attributed to.
         if self.door.current(&observation.subject) != Some(observation.incarnation) {
             return done(
                 Some(rule),
@@ -809,6 +1042,8 @@ impl Containment {
                 spirit_id: observation.subject.clone(),
             },
             Action::Posture(to) => {
+                // An early refusal only: the door enforces non-escalation against the posture the
+                // Spirit has when the command actually runs.
                 let current = self
                     .door
                     .spirit_status(&observation.subject)
@@ -864,22 +1099,36 @@ impl Containment {
         self.door.bind_policy_incarnation(
             &operation_id,
             &observation.subject,
-            observation.incarnation.pid,
-            observation.incarnation.boot_nonce,
+            (
+                observation.incarnation.pid,
+                observation.incarnation.boot_nonce,
+                observation.incarnation.generation,
+            ),
+            matches!(rule.action, Action::Posture(_)),
         );
+        // ONE absolute deadline on the Host's monotonic clock, fixed by the observation.
         let deadline = observation.received_at + self.config.interval;
         let budget = deadline.saturating_sub(self.clock.now());
         self.submitted.fetch_add(1, Ordering::Relaxed);
         let submission = self
             .door
             .submit(admitted, command, budget.max(Duration::from_millis(1)));
-        let completion = submission.completion;
-        let wait = tokio::task::spawn_blocking(move || completion.recv_timeout(budget));
-        let kind = match wait.await {
-            Ok(Ok(OperatorOutcome::Completed(_))) => {
+        let (state, completion) = (submission.state, submission.completion);
+        let wait_clock = Arc::clone(&self.clock);
+        let waited = tokio::task::spawn_blocking(move || {
+            // The wait is measured from the deadline, not from whenever this worker starts.
+            completion.recv_timeout(deadline.saturating_sub(wait_clock.now()))
+        })
+        .await;
+        let timely = self.clock.now() <= deadline;
+        let mut withdrawn = false;
+        let kind = match waited {
+            Ok(Ok(OperatorOutcome::Completed(_))) if timely => {
                 self.completed.fetch_add(1, Ordering::Relaxed);
                 OutcomeKind::Completed
             }
+            // It completed, but not by the deadline: the effect landed late, never a green stop.
+            Ok(Ok(OperatorOutcome::Completed(_))) => OutcomeKind::DeadlineMissed,
             Ok(Ok(OperatorOutcome::NotFound { code, .. }))
             | Ok(Ok(OperatorOutcome::Conflict { code, .. }))
             | Ok(Ok(OperatorOutcome::Invalid { code, .. }))
@@ -887,10 +1136,25 @@ impl Containment {
             Ok(Ok(OperatorOutcome::ReceiptMissing { .. })) => {
                 OutcomeKind::Failed("operator_audit_failed".into())
             }
-            // Timed out or the sender is gone: the effect may still land; never a stop claim,
-            // never a retry.
-            Ok(Err(_)) | Err(_) => OutcomeKind::DeadlineMissed,
+            // Timed out or the sender is gone. The shared word decides: winning the withdraw
+            // means the command was still queued and now never runs; losing means it started
+            // and its effect may still land (never a stop claim, never a retry).
+            Ok(Err(_)) | Err(_) => {
+                withdrawn = state
+                    .compare_exchange(
+                        COMMAND_QUEUED,
+                        COMMAND_WITHDRAWN,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    )
+                    .is_ok();
+                if withdrawn {
+                    self.withdrawn.fetch_add(1, Ordering::Relaxed);
+                    self.door.release_policy_binding(&operation_id);
+                }
+                OutcomeKind::DeadlineMissed
+            }
         };
-        done(Some(rule), kind, Some(operation_id))
+        done(Some(rule), kind, (!withdrawn).then_some(operation_id))
     }
 }

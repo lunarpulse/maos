@@ -27,7 +27,7 @@ use maos_spirit_abi::identity::HostId;
 use crate::collective_read_port::CollectiveDigestReadPort;
 
 /// The longest a delegation lives (the existing governed read lifetime).
-pub const DELEGATION_MAX_LIFETIME_SECS: u64 = 60;
+pub const DELEGATION_MAX_LIFETIME_SECS: u64 = maos_cohort::DELEGATION_MAX_LIFETIME_SECS;
 
 /// Seconds since the Unix epoch from a trusted clock; `None` when the clock is unknown, which
 /// every consumer treats as a refusal.

@@ -230,6 +230,12 @@ pub enum A2AError {
     #[error("a2a transport failure: {0}")]
     TransportFailed(String),
 
+    /// The outbound dial's TCP connect failed (e.g. connection refused): the connection was
+    /// never established, so no byte of the frame left this Host and the peer cannot have
+    /// admitted it. Distinct from [`Self::Io`], which also covers failures after the send.
+    #[error("a2a connect failed before any byte was sent: {0}")]
+    ConnectFailed(String),
+
     /// A response whose JSON-RPC `id` is not the outbound request's id was
     /// offered to the request-aware interpreter. It is neither an ACK nor a
     /// typed refusal of THIS request: no delivery and no typed fact is

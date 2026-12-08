@@ -1695,6 +1695,7 @@ fn main() {
             verbs::VerbName::Audit => air_gap_audit(&argv[1..]),
             verbs::VerbName::Install => air_gap_install(&argv[1..]),
             verbs::VerbName::Purge => run_purge(&argv[1..]),
+            verbs::VerbName::Verify => std::process::exit(maos_bin::verify::run_main(&argv[1..])),
             verbs::VerbName::Shell
             | verbs::VerbName::Traceback
             | verbs::VerbName::Eval
@@ -2131,6 +2132,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 run_purge(&argv[1..]);
                 return Ok(());
             }
+            // Story 25.1 — answered before any store, crypto provider or daemon exists.
+            verbs::VerbName::Verify => std::process::exit(maos_bin::verify::run_main(&argv[1..])),
             verbs::VerbName::Shell => {
                 plain_flag = argv.iter().skip(1).any(|a| a == "--plain");
                 shell_mode = true;
@@ -3431,9 +3434,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     maos_bin::policy_containment::install_config(containment_config.clone());
     let containment_intake = containment_config.as_ref().map(|_| {
-        let intake = maos_bin::policy_containment::ContainmentIntake::new(Arc::new(
-            maos_bin::policy_containment::SystemMono::new(),
-        ));
+        let intake = maos_bin::policy_containment::ContainmentIntake::system();
         hook_pump.set_containment(Arc::clone(&intake));
         intake
     });
@@ -4024,14 +4025,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         if let (Some(config), Some(intake)) =
             (containment_config.as_ref(), containment_intake.as_ref())
         {
-            intake.set_incarnations(
-                Arc::clone(&door) as Arc<dyn maos_bin::policy_containment::IncarnationSource>
-            );
+            intake.set_incarnations(&door);
             let containment = maos_bin::policy_containment::Containment::new(
                 Arc::clone(config),
                 Arc::clone(&door),
                 Arc::clone(intake),
-                Arc::new(maos_bin::policy_containment::SystemMono::new()),
                 Arc::new(maos_bin::policy_containment::NoOwnershipProof),
             );
             drop(containment.spawn(tokio_util::sync::CancellationToken::new()));
@@ -13798,6 +13796,11 @@ fn build_enterprise_daemon_governance(
     let Some(bootstrap) = bootstrap else {
         return Ok(None);
     };
+    // Story 24.5 — exact replays of attested requests are judged at the same trusted clock,
+    // governed or not: without it the spent table never prunes and refuses after its capacity.
+    bootstrap
+        .state
+        .set_replay_clock(maos_bin::collective_digest_producer::system_clock());
     if !configured {
         eprintln!(
             "maos: cohort-a2a-daemon collective reads are UNGOVERNED — set \
@@ -13835,10 +13838,7 @@ fn build_enterprise_daemon_governance(
         at_rest.is_configured(),
         enterprise_runtime.is_some_and(|runtime| runtime.siem_configured()),
     );
-    // Story 24.5 — exact replays of attested requests are judged at the same trusted clock.
-    bootstrap
-        .state
-        .set_replay_clock(maos_bin::collective_digest_producer::system_clock());
+    // (Story 24.5: the replay clock is installed above, before the governed/ungoverned split.)
     Ok(Some(Arc::new(EnterpriseDaemonGovernance {
         capability: Arc::clone(capability),
         enterprise_runtime: enterprise_runtime.cloned(),

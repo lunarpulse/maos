@@ -1506,18 +1506,27 @@ impl DigestReadPort for CohortManifestState {
                 return Err("digest request id replayed with a different delegation".into());
             }
             return match now {
-                Some(Some(now)) if now < recorded.expires_at => Ok(()),
-                Some(_) => Err("digest request replay is expired or the clock is unknown".into()),
+                Some(Some(now)) if recorded.window_valid_at(now) => Ok(()),
+                Some(_) => Err(
+                    "digest request replay is outside its window or the clock is unknown".into(),
+                ),
                 None => Ok(()),
             };
         }
         if let Some(existing) = admitted.get(&key) {
             // An unattested exact replay stays the idempotent no-op it always was; a replay
-            // that changes the attested origin or operator is refused.
-            return if existing.delegation == delegation {
-                Ok(())
-            } else {
-                Err("digest request id replayed with a different delegation".into())
+            // that changes the attested origin or operator is refused, and an attested replay
+            // (including one answered from the pending grant after its spent record was
+            // pruned) is held to the same full window as the first admission.
+            if existing.delegation != delegation {
+                return Err("digest request id replayed with a different delegation".into());
+            }
+            return match (&delegation, now) {
+                (Some(attested), Some(Some(now))) if !attested.window_valid_at(now) => {
+                    Err("digest request replay is outside its window".into())
+                }
+                (Some(_), Some(None)) => Err("digest request replay clock is unknown".into()),
+                _ => Ok(()),
             };
         }
         let mut queue = self

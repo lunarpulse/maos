@@ -987,6 +987,16 @@ pub const MAOS_ENV_REGISTRY: &[EnvVar] = &[
         stability: EnvStability::UserFacing,
     },
     EnvVar {
+        name: "MAOS_VERIFY_ASSETS",
+        purpose: "Story 25.1 — directory of the installed `maos verify` assets (pinned escape corpus, I9 scan record, confined probe); default <exe dir>/../share/maos/verify; a missing directory SKIPs the legs that need it",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_VERIFY_AUDIT_BUNDLE",
+        purpose: "Story 25.1 — the local audit export `maos verify` checks against the local exporter identity; default <MAOS_HOME>/audit-export/audit-bundle.json; a missing export SKIPs the leg",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
         name: "MAOS_AUDIT_ROTATE_BYTES",
         purpose: "Live Transparency Log size in bytes at which the Host seals its oldest rows into a signed segment (default 268435456; the Host file's audit_rotate_bytes key; Story 22-6)",
         stability: EnvStability::UserFacing,

@@ -181,6 +181,12 @@ pub mod spirit_session;
 pub mod supervision;
 #[cfg(feature = "network")]
 pub mod tenant_map;
+/// Story 25.1 — `maos verify`: the signed account of what this installation checked.
+pub mod verify;
+/// Story 25.1 — the installed escape-corpus and I9-record assets behind `maos verify`.
+pub mod verify_corpus;
+/// Story 25.1 — the I1–I14 observation producers behind `maos verify`.
+pub mod verify_exercises;
 /// The Worker-CLI **adapter** seam (J1 Tier-2 bridge). In the library, not
 /// `main.rs`, so `crates/maos-bin/tests/` can execute it — an in-`src` test
 /// module is budget-charged and CI-invisible. j1-crosshost-2a AC1.1 relocated

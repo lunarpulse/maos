@@ -132,7 +132,9 @@ pub enum HaltPresence {
 pub fn classify_probe_result(result: &Result<(), A2AError>) -> HaltPresence {
     match result {
         Ok(()) => HaltPresence::Present,
-        Err(A2AError::Io(_)) => HaltPresence::Absent(AbsenceKind::MemberLoss),
+        Err(A2AError::Io(_) | A2AError::ConnectFailed(_)) => {
+            HaltPresence::Absent(AbsenceKind::MemberLoss)
+        }
         Err(A2AError::TransportFailed(message)) if message.starts_with("timeout:") => {
             HaltPresence::Absent(AbsenceKind::ConnectivityLoss)
         }
