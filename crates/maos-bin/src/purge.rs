@@ -1906,6 +1906,13 @@ fn remove_quota_workspaces_in(
         return outcome;
     };
     let root_dev = device_of(&root_metadata);
+    // Every directory opened below the root must be on the ROOT's mount, not
+    // merely its parent's: a bind at `slots/` or a slot gives parent and child
+    // the same foreign mount ID.
+    let Ok(root_mount) = mount_id_of(root) else {
+        keep_quota_entry(&mut outcome, left_files, root.to_path_buf());
+        return outcome;
+    };
     match std::fs::read_dir(root) {
         Err(_) => keep_quota_entry(&mut outcome, left_files, root.to_path_buf()),
         Ok(entries) => {
@@ -1920,7 +1927,14 @@ fn remove_quota_workspaces_in(
                 }
                 let path = entry.path();
                 if recognized.contains(&path) {
-                    remove_quota_workspace(&path, &root_metadata, skip, left_files, &mut outcome);
+                    remove_quota_workspace(
+                        &path,
+                        &root_metadata,
+                        root_mount,
+                        skip,
+                        left_files,
+                        &mut outcome,
+                    );
                 } else {
                     keep_quota_entry(&mut outcome, left_files, path);
                 }
@@ -1928,6 +1942,10 @@ fn remove_quota_workspaces_in(
         }
     }
     let slots_dir = root.join(SLOTS_DIR);
+    if !on_root_mount(&slots_dir, root_mount) {
+        keep_quota_entry(&mut outcome, left_files, slots_dir);
+        return outcome;
+    }
     let Ok(entries) = std::fs::read_dir(&slots_dir) else {
         keep_quota_entry(&mut outcome, left_files, slots_dir);
         return outcome;
@@ -1945,6 +1963,7 @@ fn remove_quota_workspaces_in(
         if !listed
             || held_slots.contains(&slot)
             || !std::fs::symlink_metadata(&slot).is_ok_and(|m| m.is_dir())
+            || !on_root_mount(&slot, root_mount)
         {
             keep_quota_entry(&mut outcome, left_files, slot);
             continue;
@@ -1969,7 +1988,14 @@ fn remove_quota_workspaces_in(
             };
             let path = child.path();
             if recognized.contains(&path) {
-                remove_quota_workspace(&path, &slot_metadata, skip, left_files, &mut outcome);
+                remove_quota_workspace(
+                    &path,
+                    &slot_metadata,
+                    root_mount,
+                    skip,
+                    left_files,
+                    &mut outcome,
+                );
             } else {
                 keep_quota_entry(&mut outcome, left_files, path);
             }
@@ -1984,6 +2010,7 @@ fn remove_quota_workspaces_in(
 fn remove_quota_workspace(
     workspace: &Path,
     parent: &std::fs::Metadata,
+    root_mount: u64,
     skip: &[PathBuf],
     left_files: &mut Vec<PathBuf>,
     outcome: &mut QuotaOutcome,
@@ -2000,13 +2027,11 @@ fn remove_quota_workspace(
     // A workspace that is, or lies under, an already-skipped path (a nested
     // protected or unverified quota root) is never walked: refuse before any
     // unlink. A skipped path strictly below it is the descendant case, handled
-    // by the selective walk below. A workspace on another device or another
-    // MOUNT of the same device (a bind mount) is never entered.
+    // by the selective walk below. A workspace on another device or on any
+    // MOUNT but the ROOT's (a bind mount of the same device) is never entered.
     if !metadata.is_dir()
         || !same_device(parent, &metadata)
-        || workspace
-            .parent()
-            .is_none_or(|parent_path| crosses_mount(parent_path, workspace))
+        || !on_root_mount(workspace, root_mount)
         || skip.iter().any(|kept| workspace.starts_with(kept))
     {
         keep_quota_entry(outcome, left_files, workspace.to_path_buf());
@@ -2079,6 +2104,11 @@ fn mount_id_at(
 #[cfg(not(target_os = "linux"))]
 fn mount_id_of(_path: &Path) -> std::io::Result<u64> {
     Ok(0)
+}
+
+/// `path` is provably on the quota ROOT's mount (an unreadable mount ID is not).
+fn on_root_mount(path: &Path, root_mount: u64) -> bool {
+    matches!(mount_id_of(path), Ok(id) if id == root_mount)
 }
 
 /// `child` is not provably on `parent`'s mount: another mount, or an unreadable
@@ -2208,9 +2238,28 @@ fn workspace_removal_command(path: &Path) -> String {
     format!("podman unshare rm -rf --one-file-system {}", path.display())
 }
 
-/// `podman unshare rm -rf --one-file-system <path>` with a hard deadline: a
-/// wedged runtime must not stall purge after the receipt is written. `false`
-/// on a missing runtime, a failed removal or the deadline.
+/// Run INSIDE podman's user namespace, so the mount table it checks is the
+/// one `rm` runs in (a bind visible only there is not in the daemon's table,
+/// and `--one-file-system` stops only at other devices). Refuses (exit 3) when
+/// the resolved path or anything below it is a mount point in that table, and
+/// when the table is unreadable (exit 4); only then removes. `$2` overrides
+/// the table for the host-independent witness.
+pub(crate) const NAMESPACE_GUARDED_REMOVE: &str = r#"set -u
+p=$(realpath -e -- "$1") || exit 2
+case $p in *'
+'*) exit 2;; esac
+m=${2:-/proc/self/mountinfo}
+[ -r "$m" ] || exit 4
+e=$(printf '%s' "$p" | sed -e 's/\\/\\134/g' -e 's/ /\\040/g' -e 's/	/\\011/g')
+while IFS=' ' read -r _ _ _ _ mp _; do
+  case $mp in "$e"|"$e"/*) exit 3;; esac
+done <"$m"
+exec rm -rf --one-file-system -- "$p"
+"#;
+
+/// `podman unshare` running [`NAMESPACE_GUARDED_REMOVE`] with a hard deadline:
+/// a wedged runtime must not stall purge after the receipt is written. `false`
+/// on a missing runtime, a refusal, a failed removal or the deadline.
 fn podman_unshare_remove(path: &Path) -> bool {
     let Some(path) = path.to_str() else {
         return false;
@@ -2219,7 +2268,10 @@ fn podman_unshare_remove(path: &Path) -> bool {
         return false;
     }
     matches!(
-        runtime_residue::podman(&["unshare", "rm", "-rf", "--one-file-system", path], 120),
+        runtime_residue::podman(
+            &["unshare", "sh", "-c", NAMESPACE_GUARDED_REMOVE, "maos-purge", path],
+            120
+        ),
         maos_kernel_core::security::sandbox::t3::spawn::Invocation::Exited { status, .. } if status.success()
     )
 }
@@ -2441,7 +2493,9 @@ fn remove_directory_contents_on(
                     }
                 })?;
             if stat.st_dev != root_device || entry_mount != root_mount {
-                collect_leaf_files(&child, left_files);
+                // Another device or mount: report the mount point, never
+                // enumerate (or enter) the foreign tree.
+                left_files.push(child);
                 continue;
             }
             let child_directory = rustix::fs::openat(
@@ -2569,7 +2623,26 @@ fn remove_tree_selective(
     }
 }
 
+/// Leaf files under `path`. A directory on another device or mount is NEVER
+/// entered: only its mount-point path is recorded (names inside a foreign
+/// tree must not reach purge output).
 fn collect_leaf_files(path: &Path, files: &mut Vec<PathBuf>) {
+    collect_leaf_files_bounded(path, files, &|parent, child| {
+        let (Ok(a), Ok(b)) = (
+            std::fs::symlink_metadata(parent),
+            std::fs::symlink_metadata(child),
+        ) else {
+            return true;
+        };
+        !same_device(&a, &b) || crosses_mount(parent, child)
+    });
+}
+
+fn collect_leaf_files_bounded(
+    path: &Path,
+    files: &mut Vec<PathBuf>,
+    crosses: &dyn Fn(&Path, &Path) -> bool,
+) {
     let Ok(metadata) = std::fs::symlink_metadata(path) else {
         return;
     };
@@ -2581,7 +2654,14 @@ fn collect_leaf_files(path: &Path, files: &mut Vec<PathBuf>) {
         return;
     };
     for entry in entries.flatten() {
-        collect_leaf_files(&entry.path(), files);
+        let child = entry.path();
+        let is_directory =
+            std::fs::symlink_metadata(&child).is_ok_and(|child_metadata| child_metadata.is_dir());
+        if is_directory && crosses(path, &child) {
+            files.push(child);
+            continue;
+        }
+        collect_leaf_files_bounded(&child, files, crosses);
     }
 }
 
@@ -2903,7 +2983,8 @@ mod round1_tests {
         std::fs::set_permissions(slot.path(), std::fs::Permissions::from_mode(0)).unwrap();
         let mut left = Vec::new();
         let mut result = outcome();
-        remove_quota_workspace(&workspace, &parent, &[], &mut left, &mut result);
+        let root_mount = mount_id_of(slot.path()).unwrap();
+        remove_quota_workspace(&workspace, &parent, root_mount, &[], &mut left, &mut result);
         let absent = confirmed_absent(&workspace);
         std::fs::set_permissions(slot.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         assert!(!absent, "an unreadable path is not proven absent");
@@ -2913,7 +2994,7 @@ mod round1_tests {
         std::fs::remove_dir(&workspace).unwrap();
         assert!(confirmed_absent(&workspace));
         let mut gone = outcome();
-        remove_quota_workspace(&workspace, &parent, &[], &mut left, &mut gone);
+        remove_quota_workspace(&workspace, &parent, root_mount, &[], &mut left, &mut gone);
         assert!(gone.residue.is_empty() && gone.kept.is_empty());
     }
 
@@ -2976,5 +3057,24 @@ mod round1_tests {
         if !crate::worker_workspace::mount_point_strictly_under(&table, &canonical) {
             assert!(!tree_holds_mount(plain.path()));
         }
+    }
+
+    /// PLANT: `collect_leaf_files_bounded` drops the `crosses` branch (descends
+    /// into the foreign tree). Red: a name inside the mount reaches the output.
+    #[test]
+    fn a_mount_crossing_is_recorded_by_its_mount_point_and_never_enumerated() {
+        let tree = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tree.path().join("foreign")).unwrap();
+        std::fs::write(tree.path().join("foreign/secret-name"), b"x").unwrap();
+        std::fs::write(tree.path().join("plain"), b"x").unwrap();
+        let mut files = Vec::new();
+        collect_leaf_files_bounded(tree.path(), &mut files, &|_, child| {
+            child.file_name().is_some_and(|name| name == "foreign")
+        });
+        files.sort();
+        assert_eq!(
+            files,
+            vec![tree.path().join("foreign"), tree.path().join("plain")]
+        );
     }
 }

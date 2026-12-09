@@ -56,6 +56,38 @@ struct Mount {
     #[serde(rename = "Source", default)]
     source: String,
 }
+/// The workspace path (spelled under the configured `root`) whose canonical
+/// spelling, or configured spelling, is the mount `source`. A symlinked
+/// ancestor of the root must not hide the Worker's slot from purge: the
+/// launch path is canonical while the retained paths are configured.
+fn attribute_source(
+    source: &Path,
+    expected: &str,
+    root: &Path,
+    canonical_root: &Path,
+    retained: &[PathBuf],
+) -> Option<PathBuf> {
+    let spelled = |path: &Path| -> Vec<PathBuf> {
+        let mut spellings = vec![path.to_path_buf()];
+        if let Ok(relative) = path.strip_prefix(root) {
+            spellings.push(canonical_root.join(relative));
+        }
+        spellings
+    };
+    let matches = |path: &Path| {
+        spelled(path)
+            .iter()
+            .any(|candidate| same_absolute_path(source, candidate))
+    };
+    let flat = root.join(expected);
+    if matches(&flat) {
+        return Some(flat);
+    }
+    retained
+        .iter()
+        .find(|path| path.file_name() == Some(std::ffi::OsStr::new(expected)) && matches(path))
+        .cloned()
+}
 fn same_absolute_path(left: &Path, right: &Path) -> bool {
     let safe =
         |p: &Path| p.is_absolute() && !p.components().any(|c| matches!(c, Component::ParentDir));
@@ -99,7 +131,10 @@ impl Inventory {
                             root.display()
                         ))
                     })?;
-                workspace_roots.push((root, retained));
+                // Podman is handed the canonical source (Story 26.4); a symlinked
+                // ancestor of the configured root must still attribute the container.
+                let canonical = std::fs::canonicalize(root).unwrap_or_else(|_| root.clone());
+                workspace_roots.push((root, canonical, retained));
             }
             // Filter one label: runtime versions differ in multi-label filter semantics.
             // Both labels are checked again below; a label-less name is never authority.
@@ -150,19 +185,12 @@ impl Inventory {
                     .filter(|m| m.destination == "/workspace")
                     .find_map(|m| {
                         let source = Path::new(&m.source);
-                        workspace_roots.iter().find_map(|(root, retained)| {
-                            let flat = root.join(&expected);
-                            if same_absolute_path(source, &flat) {
-                                return Some((*root, flat));
-                            }
-                            retained
-                                .iter()
-                                .find(|path| {
-                                    path.file_name() == Some(std::ffi::OsStr::new(&expected))
-                                        && same_absolute_path(source, path)
-                                })
-                                .map(|path| (*root, path.clone()))
-                        })
+                        workspace_roots
+                            .iter()
+                            .find_map(|(root, canonical, retained)| {
+                                attribute_source(source, &expected, root, canonical, retained)
+                                    .map(|path| (*root, path))
+                            })
                     });
                 let owned = !spirit.is_empty()
                     && !nonce.is_empty()
@@ -655,6 +683,31 @@ fn reclaim_custody(custody: &Custody) -> bool {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+    /// PLANT: `attribute_source` drops the canonical spelling (only the
+    /// configured spelling matches). Red: with a symlinked ancestor Podman's
+    /// canonical source is not attributed and purge would empty the live slot.
+    #[test]
+    fn a_canonical_mount_source_attributes_through_a_symlinked_root_ancestor() {
+        let real = tempfile::tempdir().expect("real");
+        let link_parent = tempfile::tempdir().expect("links");
+        let link = link_parent.path().join("via");
+        std::os::unix::fs::symlink(real.path(), &link).expect("symlink");
+        let root = link.join("workspaces");
+        let canonical_root = real.path().join("workspaces");
+        let expected = "maos-s-n";
+        let configured = root.join("slots/s1").join(expected);
+        let canonical = canonical_root.join("slots/s1").join(expected);
+        let retained = vec![configured.clone()];
+        assert_eq!(
+            attribute_source(&canonical, expected, &root, &canonical_root, &retained),
+            Some(configured.clone())
+        );
+        let other = canonical_root.join("slots/s1/maos-other");
+        assert_eq!(
+            attribute_source(&other, expected, &root, &canonical_root, &retained),
+            None
+        );
+    }
     /// PLANT: drop the `held_slots.push` in `Inventory::remove`. Red: a slot
     /// whose container is not confirmed removed is reported free to purge.
     #[test]

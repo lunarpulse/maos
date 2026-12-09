@@ -3292,6 +3292,24 @@ impl TransparencyLogAdapter {
             .map_err(AuditError::SqliteWriteFatal)
     }
 
+    /// Delete the `Dispatched` evidence row `frame_id`, if present: the router refused the
+    /// send before the wire. Only a `dispatched` row is ever removed.
+    pub fn retract_delegation_dispatch_evidence(
+        &self,
+        frame_id: [u8; 16],
+    ) -> Result<(), AuditError> {
+        let inner = self.inner.lock();
+        inner
+            .conn
+            .execute(
+                "DELETE FROM transparency_log_delegation_recovery \
+                 WHERE frame_id = ?1 AND role = 'dispatched'",
+                rusqlite::params![&frame_id[..]],
+            )
+            .map(|_| ())
+            .map_err(AuditError::SqliteWriteFatal)
+    }
+
     /// One page of recovery rows whose association role label is `role`
     /// (`outgoing`, `ingress`, `owed`, `settled`, `recorded`, `outcome`), in
     /// insertion order, strictly after `cursor` (the last `insertion_id` seen).

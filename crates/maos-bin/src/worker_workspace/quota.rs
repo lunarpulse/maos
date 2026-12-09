@@ -519,6 +519,10 @@ pub fn create_capped_in(
     let canonical = std::fs::canonicalize(root)
         .map_err(|error| format!("Worker workspace: resolve {}: {error}", root.display()))?;
     verify_stable_ancestors(&canonical)?;
+    // Every later operation (inventory, slot lock, child creation, chmod,
+    // rollback) names the verified canonical root, never the original
+    // pathname an ancestor swap could redirect.
+    let root = canonical.as_path();
     let mountinfo = std::fs::read_to_string("/proc/self/mountinfo")
         .map_err(|error| format!("Worker workspace: read /proc/self/mountinfo: {error}"))?;
     mount_enforces_project_quota(&mountinfo, &canonical)?;

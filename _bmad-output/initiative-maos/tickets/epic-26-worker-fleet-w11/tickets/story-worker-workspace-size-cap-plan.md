@@ -99,6 +99,7 @@ E1, E2a, E2b, E3, E4, E5, E6, E7 and E9 each went red on its intended test in th
 - Commissioning authority is the approved option below, not per-spawn quota administration. The non-privileged daemon cannot read hard limits directly; `statvfs` alone cannot independently distinguish hard and soft limits.
 - **Operator decision — option 1 approved:** At commissioning, the operator independently verifies XFS byte and inode hard limits and confirms both soft limits are zero before publishing the root-owned inventory. No live quota changes are permitted while the pool is in service. To change them, take the pool out of service, drain Workers, make the changes, re-verify the limits, and republish the inventory before reopening. This grants the daemon no quota privilege or live read-only authority and permits no uncapped fallback.
 - 2026-12-09 (review round 1, different-family review REJECTED): eight blocking findings fixed in code, provisioner and action (see "Review round 1" below); `status` stays `in-review`. Residuals recorded, not fixed.
+- 2026-12-09 (review round 2, delta review): seven findings fixed (see "Review round 2" below); `status` stays `in-review`. Residuals recorded, not fixed.
 
 ## Review Triage Log
 
@@ -261,3 +262,18 @@ A different-family review rejected the story. Each finding has a host-independen
 
 **Residuals (recorded, not fixed).** The quota witnesses skip on a host without the signed-T3/XFS-quota substrate, so the allocation peak and the exhausted-quota verdict persistence/attribution are not independently established. D-26.4-03 E8 red and restored-green receipts remain outstanding. Hold 20 stays open. A PR that adds or changes the provisioner is provisioned by the base's version until a maintainer passes a reviewed `trusted-ref`. The path handed to Podman is the canonical one under non-replaceable ancestors; no fd-bound mount source exists in the T3 launch contract.
 
+
+
+## Review round 2 (2026-12-09)
+
+| # | Finding | Fix | Witness (red plant) |
+|---|---|---|---|
+| 1 | A full SHA proves identity, not approval; PR jobs ran candidate Python before the root script was exported | The action provisions the pools FIRST, from an isolated repository fetched by SHA under `RUNNER_TEMP`; on `pull_request`/`pull_request_target` the revision is always the base commit and `trusted-ref` is ignored (warning); the candidate substrate script runs after. The action file itself is still loaded by `uses: ./` on PR events: a workflow that must resist a hostile PR references it from a protected ref | not unit-testable here |
+| 2 | The raw XFS image was created 0644 | Created under `umask 077` and verified mode 0600 on the open descriptor | `bash -n` only |
+| 3 | Ancestor check covered the canonical root but later operations used the original pathname | `create_capped_in` rebinds `root` to the verified canonical root for inventory, slot, child, chmod and rollback | not unit-testable here |
+| 4 | Podman got the canonical source while purge compared lexically under the configured root | `attribute_source` matches either spelling and reports the configured-root path, so slot retention keys agree | `a_canonical_mount_source_attributes_through_a_symlinked_root_ancestor` |
+| 5 | Mount-ID check began at the workspace parent | Every opened directory (`slots/`, slot, workspace) must carry the ROOT's mount ID (`on_root_mount`) | needs a bind mount; not unit-testable here |
+| 6 | A mount crossing was enumerated by `collect_leaf_files` | Only the mount-point path is recorded; never descended | `a_mount_crossing_is_recorded_by_its_mount_point_and_never_enumerated` |
+| 7 | The `podman unshare rm` fallback checked only the daemon's mount table | The removal runs a guard script inside the unshare namespace that refuses (exit 3/4) on any mount at or below the path in THAT namespace's table before `rm` | `the_namespace_removal_refuses_a_mount_in_its_own_table` |
+
+**Residuals (recorded, not fixed).** The quota witnesses skip on a host without the signed-T3/XFS-quota substrate, so the allocation peak and the exhausted-quota verdict persistence/attribution are not independently established. D-26.4-03 E8 red and restored-green receipts remain outstanding. Hold 20 stays open. The guard in finding 7 is check-then-remove inside one namespace, not an in-kernel mount-ID boundary during deletion.

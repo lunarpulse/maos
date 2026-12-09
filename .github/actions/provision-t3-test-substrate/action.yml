@@ -16,31 +16,31 @@ description: |
   and Podman gain no permission) and exports MAOS_TEST_QUOTA_POOLS (pool base)
   and MAOS_TEST_QUOTA_BASE (same-filesystem auditor scratch) via GITHUB_ENV.
 
-  The privileged provisioner is NEVER run from the candidate checkout: a pull
-  request could rewrite it and execute that under sudo. It is exported with
-  `git show` from a pinned trusted revision into a root-owned directory outside
-  the workspace and run from there. The revision is the input `trusted-ref`
-  (a full commit SHA) when given; otherwise the PR's base commit for
-  pull_request events, and the pushed commit (github.sha) for every other
-  event. A PR that adds or changes the script is therefore provisioned by the
-  base's version until a maintainer passes a reviewed `trusted-ref`.
+  The privileged provisioner is NEVER taken from the candidate checkout and
+  runs BEFORE any candidate code (the substrate script below is candidate
+  Python): a pull request could rewrite the provisioner and execute that under
+  sudo. It is fetched by full commit SHA into a fresh, isolated repository
+  under RUNNER_TEMP (never the workspace), exported into a root-owned directory
+  outside the workspace and run from there. A full SHA proves identity, not
+  approval, so the revision is never PR-controlled: for pull_request and
+  pull_request_target events it is ALWAYS the PR's base commit and the input
+  `trusted-ref` is ignored; for every other event the input (a full commit SHA,
+  set by a maintainer-controlled workflow or dispatch) is honored, defaulting
+  to the pushed commit (github.sha). A PR that adds or changes the script is
+  provisioned by the base's version. This file itself is loaded by `uses: ./`
+  from the candidate checkout on PR events, so a workflow that must resist a
+  hostile PR references this action from a protected ref instead of `./`.
 
 inputs:
   trusted-ref:
-    description: Full commit SHA to take scripts/provision_t3_workspace_pools.sh from (default derived from the event, see above).
+    description: Full commit SHA to take scripts/provision_t3_workspace_pools.sh from. Ignored on pull_request events (always the base commit); default github.sha otherwise.
     required: false
     default: ''
 
 runs:
   using: composite
   steps:
-    - name: Provision signed immutable T3 test substrate
-      shell: bash
-      run: |
-        set -euo pipefail
-        command -v podman || { sudo apt-get update && sudo apt-get install -y podman; }
-        python3 scripts/provision_t3_tests.py "$RUNNER_TEMP/maos-t3-tests"
-    - name: Provision per-job XFS project-quota pools
+    - name: Provision per-job XFS project-quota pools (trusted provisioner, before candidate code)
       shell: bash
       env:
         TRUSTED_REF_INPUT: ${{ inputs.trusted-ref }}
@@ -53,24 +53,31 @@ runs:
           sudo apt-get update
           sudo apt-get install -y xfsprogs e2fsprogs
         fi
-        trusted_sha=${TRUSTED_REF_INPUT:-}
-        if [[ -z $trusted_sha ]]; then
-          if [[ $EVENT_NAME == pull_request || $EVENT_NAME == pull_request_target ]]; then
-            trusted_sha=$PR_BASE_SHA
-          else
-            trusted_sha=$GITHUB_SHA
-          fi
+        if [[ $EVENT_NAME == pull_request || $EVENT_NAME == pull_request_target ]]; then
+          [[ -z ${TRUSTED_REF_INPUT:-} ]] || echo "::warning::trusted-ref is ignored on pull request events; using the base commit"
+          trusted_sha=$PR_BASE_SHA
+        else
+          trusted_sha=${TRUSTED_REF_INPUT:-$GITHUB_SHA}
         fi
         [[ $trusted_sha =~ ^[0-9a-f]{40}$ ]] || { echo "trusted revision is not a full commit SHA" >&2; exit 1; }
-        git cat-file -e "$trusted_sha^{commit}" 2>/dev/null ||
-          git fetch --no-tags --depth=1 origin "$trusted_sha"
-        git cat-file -e "$trusted_sha:scripts/provision_t3_workspace_pools.sh" ||
+        # An isolated repository: no candidate config, hooks or objects. Only
+        # the runner-written remote URL and checkout token header are reused.
+        trusted_repo=$(mktemp -d "$RUNNER_TEMP/maos-trusted-repo.XXXXXXXX")
+        git -C "$trusted_repo" init -q
+        remote=$(git -C "$GITHUB_WORKSPACE" config --local --get remote.origin.url)
+        header=$(git -C "$GITHUB_WORKSPACE" config --local --get-all "http.${GITHUB_SERVER_URL}/.extraheader" || true)
+        git -C "$trusted_repo" ${header:+-c "http.${GITHUB_SERVER_URL}/.extraheader=$header"} \
+          fetch --no-tags --depth=1 "$remote" "$trusted_sha"
+        [[ $(git -C "$trusted_repo" rev-parse FETCH_HEAD) == "$trusted_sha" ]] ||
+          { echo "fetched revision is not $trusted_sha" >&2; exit 1; }
+        git -C "$trusted_repo" cat-file -e "$trusted_sha:scripts/provision_t3_workspace_pools.sh" ||
           { echo "trusted revision $trusted_sha has no scripts/provision_t3_workspace_pools.sh" >&2; exit 1; }
         trusted_dir=/opt/maos-t3-trusted-provisioner
         sudo -n rm -rf --one-file-system -- "$trusted_dir"
         sudo -n install -d -o root -g root -m 0755 -- "$trusted_dir"
-        git show "$trusted_sha:scripts/provision_t3_workspace_pools.sh" |
+        git -C "$trusted_repo" show "$trusted_sha:scripts/provision_t3_workspace_pools.sh" |
           sudo -n install -o root -g root -m 0755 /dev/stdin "$trusted_dir/provision_t3_workspace_pools.sh"
+        rm -rf -- "$trusted_repo"
         # Only a brand-new image created by this step is ever formatted; every
         # job gets a fresh directory under a root-owned work root.
         env_lines=$(sudo -n "$trusted_dir/provision_t3_workspace_pools.sh" ci-image \
@@ -79,3 +86,9 @@ runs:
         grep -qx 'MAOS_TEST_QUOTA_BASE=/.*' <<<"$env_lines"
         [[ $(wc -l <<<"$env_lines") == 2 ]]
         cat <<<"$env_lines" >> "$GITHUB_ENV"
+    - name: Provision signed immutable T3 test substrate
+      shell: bash
+      run: |
+        set -euo pipefail
+        command -v podman || { sudo apt-get update && sudo apt-get install -y podman; }
+        python3 scripts/provision_t3_tests.py "$RUNNER_TEMP/maos-t3-tests"

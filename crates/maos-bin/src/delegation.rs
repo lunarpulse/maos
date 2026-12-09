@@ -1361,20 +1361,32 @@ const RESERVED_ID_BITS: u8 = 0xF8;
 /// Longest Spirit id accepted from a peer as a J1 origin.
 const MAX_ORIGIN_SPIRIT_ID_LEN: usize = 64;
 
-/// Whether a peer-supplied sender names an authorized J1 origin: the Orchestrator
-/// role and a well-formed Spirit id (`[a-z0-9][a-z0-9.-]*`, bounded). The host
-/// pseudo-senders (`__kernel`, `@...`), the installed Worker itself and any free
-/// text are refused, so no unknown identity is persisted as an origin or later
-/// addressed.
+/// The J1 emitter configured for an authenticated origin host. Every host in this topology
+/// emits delegations as the one Orchestrator Spirit [`FROM_SPIRIT`] (the id the composition
+/// root constructs the emitter with); TLS authenticates the HOST, never the Spirit, so the
+/// Spirit a peer may speak as is this configured identity and nothing it merely asserts.
+fn configured_j1_emitter(_origin_host: &str) -> &'static str {
+    FROM_SPIRIT
+}
+
+/// Whether a peer-supplied sender names an authorized J1 origin: the Orchestrator role and
+/// the J1 emitter configured for the authenticated origin host, which must also be a
+/// well-formed Spirit id (`[a-z0-9][a-z0-9.-]*`, bounded). The host pseudo-senders
+/// (`__kernel`, `@...`), the installed Worker itself, any other well-formed id and any free
+/// text are refused, so no unknown identity is persisted as an origin or later addressed.
 fn authorized_j1_origin(from: &maos_domain::frame::FrameAddress) -> bool {
-    is_origin_identity(from.spirit_id.as_str(), from.role)
+    from.host_id
+        .as_ref()
+        .is_some_and(|host| is_origin_identity(host.as_str(), from.spirit_id.as_str(), from.role))
 }
 
 fn is_origin_identity(
+    origin_host: &str,
     spirit_id: &str,
     role: Option<maos_spirit_abi::identity::SpiritRole>,
 ) -> bool {
     role == Some(maos_spirit_abi::identity::SpiritRole::Orchestrator)
+        && spirit_id == configured_j1_emitter(origin_host)
         && spirit_id.len() <= MAX_ORIGIN_SPIRIT_ID_LEN
         && spirit_id != RECIPIENT_SPIRIT
         && spirit_id
@@ -1731,7 +1743,11 @@ pub fn reconcile_inbound_orphans(
                         && route.dest_host == local_host.as_str()
                         && row.to_spirit_id == RECIPIENT_SPIRIT =>
                 {
-                    if !is_origin_identity(&route.origin_spirit, route.origin_role) {
+                    if !is_origin_identity(
+                        &route.origin_host,
+                        &route.origin_spirit,
+                        route.origin_role,
+                    ) {
                         report.unresolved(id, "ingress origin is not an authorized J1 origin");
                         continue;
                     }
@@ -2795,6 +2811,12 @@ mod tests {
             frame.from.spirit_id = maos_spirit_abi::identity::SpiritId::from("a".repeat(65))
         })
         .await;
+        // Well-formed id AND self-asserted Orchestrator role, but not the J1 emitter configured
+        // for the authenticated host: TLS binds the host, never the Spirit.
+        inbound_refusal_journals_nothing(|frame| {
+            frame.from.spirit_id = maos_spirit_abi::identity::SpiritId::from("rogue-orchestrator")
+        })
+        .await;
         inbound_refusal_journals_nothing(|frame| frame.from.role = Some(SpiritRole::Worker)).await;
         inbound_refusal_journals_nothing(|frame| frame.from.role = None).await;
         inbound_refusal_journals_nothing(|frame| {
@@ -2821,7 +2843,7 @@ mod tests {
         .await
         .expect("install leg");
         let mut frame = j1_assignment(15);
-        frame.from.spirit_id = maos_spirit_abi::identity::SpiritId::from("Evil text (peer)");
+        frame.from.spirit_id = maos_spirit_abi::identity::SpiritId::from("rogue-orchestrator");
         iac7.deliver_delegation_ingress(frame)
             .await
             .expect("the adapter alone persists whatever route it is given");
@@ -2872,9 +2894,12 @@ mod tests {
             let iac = Arc::new(IacBusAdapter::new(Arc::new(mailbox), log));
             let frame = j1_assignment(seq);
             let id = frame.frame_id;
-            iac.deliver_delegation_emit(frame, 0, None)
-                .await
-                .expect("emit");
+            let emitted = iac.deliver_delegation_emit(frame, 0, None).await;
+            assert_eq!(
+                emitted.is_err(),
+                refused,
+                "a consent-refused emit is a typed refusal, not a send: {emitted:?}"
+            );
             let port = DelegationOrphanReceiver::new(&iac, HostId(FROM_HOST.to_string()));
             let notice = orphan_notice_frame(id, &route());
             let verdict = port.record(&HostId(TO_HOST.to_string()), &notice);

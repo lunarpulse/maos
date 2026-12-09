@@ -186,6 +186,23 @@ fn hex_decode(text: &str) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
+/// Whether a cross-host routing error is a LOCAL refusal raised before any byte reached
+/// the wire (send policy, consent classification, cohort verdict, configuration). Peer
+/// answers, timeouts and transport failures are excluded: those may follow a real send.
+fn refused_before_send(error: &maos_domain::iac_bus_types::IacBusError) -> bool {
+    use maos_domain::iac_bus_types::IacBusError as E;
+    matches!(
+        error,
+        E::CrossHostIntentDenied { .. }
+            | E::CrossHostConsentUnclassified { .. }
+            | E::CrossHostCohortConsentDenied { .. }
+            | E::CrossHostCohortTeamIdentityRefused { .. }
+            | E::CrossHostCrossingSourceTeamUnbound { .. }
+            | E::CrossHostCrossTeamCrossingRefused { .. }
+            | E::CrossHostConfigInvalid { .. }
+    )
+}
+
 impl DelegationRoute {
     /// Derive the route of a cross-host `TaskAssign` frame: exactly one
     /// recipient, and both the sender and the recipient carry a host.
@@ -1082,6 +1099,20 @@ impl IacBusAdapter {
             .is_some_and(|addr| frame.to.len() == 1 && prepared.accepts_sole_destination(addr));
         let ingress_refused =
             matches!(&delegation, Some((_, DelegationRowRole::Ingress))) && !sole_accepted;
+        let outgoing_refused =
+            matches!(&delegation, Some((_, DelegationRowRole::Outgoing))) && !sole_accepted;
+        let frame_dest_host = frame
+            .to
+            .first()
+            .and_then(|addr| addr.host_id.as_ref())
+            .map(|host| host.as_str().to_string())
+            .unwrap_or_default();
+        let frame_consent_intent = frame
+            .consent_envelope
+            .as_ref()
+            .and_then(|envelope| envelope.intent_class.as_ref())
+            .map(|intent| intent.as_str().to_string())
+            .unwrap_or_default();
         // Receipt eligibility is separate from the audit intent: only an outgoing assignment
         // whose sole destination local consent ACCEPTED, with a transport installed to carry
         // it, earns the durable dispatch evidence below.
@@ -1153,16 +1184,46 @@ impl IacBusAdapter {
             if let Some(route) = &dispatch_route {
                 self.journal_delegation_dispatch(&frame, route)?;
             }
-            match reply_delivery {
-                Some(reply) => {
-                    self.mailbox
-                        .deliver_prepared_shell_reply(frame, prepared, reply)
-                        .await?;
+            let delivered = match reply_delivery {
+                Some(reply) => self
+                    .mailbox
+                    .deliver_prepared_shell_reply(frame.clone(), prepared, reply)
+                    .await
+                    .map(|_| ()),
+                None => self
+                    .mailbox
+                    .deliver_prepared(frame.clone(), prepared)
+                    .await
+                    .map(|_| ()),
+            };
+            if let Err(error) = delivered {
+                // The router refused on its own policy (send allowlist, consent, cohort
+                // verdict) before anything reached the wire: the write-ahead evidence
+                // describes a send that never happened, so a peer must not be able to
+                // obtain an orphan receipt for it. Retract it; the typed refusal is
+                // returned unchanged. A failed retraction is reported with the refusal.
+                if dispatch_route.is_some() && refused_before_send(&error) {
+                    if let Err(retract) = self.retract_delegation_dispatch(&frame) {
+                        return Err(
+                            maos_domain::iac_bus_types::IacBusError::SerializationFailed(format!(
+                                "{error}; {retract}"
+                            )),
+                        );
+                    }
                 }
-                None => {
-                    self.mailbox.deliver_prepared(frame, prepared).await?;
-                }
+                return Err(error);
             }
+        }
+        if outgoing_refused && write == transparency_log::FrameRowWrite::Written {
+            // The audit row and rupture stay, but no send occurred: a typed refusal, never
+            // an `Ok` a caller could report as a cross-host send.
+            return Err(
+                maos_domain::iac_bus_types::IacBusError::CrossHostIntentDenied {
+                    peer: frame_dest_host,
+                    intent: frame_consent_intent,
+                    direction: maos_domain::iac_bus_types::CrossHostIntentDirection::Send,
+                },
+            );
         }
         if ingress_refused && write == transparency_log::FrameRowWrite::Written {
             return Err(
@@ -1323,6 +1384,20 @@ impl IacBusAdapter {
             .map_err(|e| {
                 maos_domain::iac_bus_types::IacBusError::SerializationFailed(format!(
                     "delegation dispatch evidence: {e}"
+                ))
+            })
+    }
+
+    /// Retract the `Dispatched` evidence of an assignment the router refused before send.
+    fn retract_delegation_dispatch(
+        &self,
+        frame: &maos_domain::frame::IacFrame,
+    ) -> Result<(), maos_domain::iac_bus_types::IacBusError> {
+        self.transparency_log
+            .retract_delegation_dispatch_evidence(dispatched_frame_id(frame.frame_id))
+            .map_err(|e| {
+                maos_domain::iac_bus_types::IacBusError::SerializationFailed(format!(
+                    "delegation dispatch evidence retraction: {e}"
                 ))
             })
     }
@@ -2072,6 +2147,59 @@ mod decision_audit_tests {
         (IacBusAdapter::new(Arc::new(mailbox), log.clone()), log)
     }
 
+    struct FailingRouter(fn() -> maos_domain::iac_bus_types::IacBusError);
+    #[async_trait::async_trait]
+    impl maos_domain::ports::a2a::A2ARouter for FailingRouter {
+        async fn route_outbound(
+            &self,
+            _frame: IacFrame,
+            _peer: &maos_spirit_abi::identity::HostId,
+        ) -> Result<(), maos_domain::iac_bus_types::IacBusError> {
+            Err((self.0)())
+        }
+    }
+
+    /// PLANT: skip the retraction. The router's own send policy refused before the wire, so
+    /// the write-ahead `Dispatched` evidence describes a send that never happened and would
+    /// let an allowed peer obtain an orphan receipt. An error that may follow a real send
+    /// (transport failure) keeps the evidence.
+    #[tokio::test]
+    async fn a_router_refusal_before_send_retracts_the_dispatch_evidence() {
+        use maos_domain::iac_bus_types::{CrossHostIntentDirection, IacBusError};
+        let evidence = |log: &TransparencyLogAdapter| {
+            log.query_delegation_recovery_by_id(dispatched_frame_id([0x31; 16]))
+                .unwrap()
+        };
+        let cases: [(fn() -> IacBusError, bool); 2] = [
+            (
+                || IacBusError::CrossHostIntentDenied {
+                    peer: "host-b".into(),
+                    intent: "task.assign".into(),
+                    direction: CrossHostIntentDirection::Send,
+                },
+                false,
+            ),
+            (
+                || IacBusError::CrossHostTransportFailure {
+                    peer: "host-b".into(),
+                    detail: "reset".into(),
+                },
+                true,
+            ),
+        ];
+        for (error, kept) in cases {
+            let log = Arc::new(TransparencyLogAdapter::open_in_memory(0));
+            let mailbox = Mailbox::new(Arc::new(IacRtMetrics::new()))
+                .with_a2a_router(Arc::new(FailingRouter(error)));
+            let adapter = IacBusAdapter::new(Arc::new(mailbox), log.clone());
+            let result = adapter
+                .deliver_delegation_emit(j1_assign(FrameOrigin::HumanAuthored), 0, None)
+                .await;
+            assert!(result.is_err(), "the router refusal is surfaced");
+            assert_eq!(evidence(&log).is_some(), kept);
+        }
+    }
+
     /// Receipt eligibility is the `Dispatched` evidence, not the audit intent: a sole
     /// destination refused by local consent makes no send and earns no evidence, though the
     /// `Outgoing` audit row stays; an admitted send with a transport earns exactly one.
@@ -2097,10 +2225,21 @@ mod decision_audit_tests {
         // Local consent refuses the sole destination: no send, no evidence.
         let router = Arc::new(CountingRouter(Default::default()));
         let (adapter, log) = outgoing_fixture(Some(Arc::new(RefuseAll)), Some(router.clone()));
-        adapter
+        let refused = adapter
             .deliver_delegation_emit(j1_assign(FrameOrigin::HumanAuthored), 0, None)
-            .await
-            .unwrap();
+            .await;
+        assert!(
+            matches!(
+                refused,
+                Err(
+                    maos_domain::iac_bus_types::IacBusError::CrossHostIntentDenied {
+                        direction: maos_domain::iac_bus_types::CrossHostIntentDirection::Send,
+                        ..
+                    }
+                )
+            ),
+            "a consent-refused outgoing assignment is a typed refusal, never Ok: {refused:?}"
+        );
         assert_eq!(
             router.0.load(Ordering::SeqCst),
             0,

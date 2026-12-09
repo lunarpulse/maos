@@ -414,9 +414,12 @@ ci-image)
     # The image is created O_EXCL (noclobber) under root-only ancestors; its
     # device:inode is recorded at creation and verified against the loop
     # device's backing inode before anything is formatted.
-    ( set -C; : >"$job/image.xfs" ) || die "image.xfs already exists"
+    # 0600 from the creation call (umask 077 in the subshell), never widened:
+    # the raw image holds every Worker byte and the job directory is 0755.
+    ( umask 077; set -C; : >"$job/image.xfs" ) || die "image.xfs already exists"
     exec 9<>"$job/image.xfs" || die "cannot open the new image"
     [[ -f /proc/self/fd/9 && ! -L $job/image.xfs ]] || die "image.xfs is not a new regular file"
+    [[ $(stat -L -c '%a' -- /proc/self/fd/9) == 600 ]] || die "image.xfs is not mode 0600"
     image_id=$(stat -L -c '%d:%i' -- /proc/self/fd/9)
     [[ $(stat -c '%d:%i' -- "$job/image.xfs") == "$image_id" ]] || die "image.xfs changed identity after creation"
     truncate -s "${image_mib}M" -- /proc/self/fd/9

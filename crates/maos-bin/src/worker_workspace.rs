@@ -501,3 +501,43 @@ pub fn effect_json(effect: &Result<WorkspaceEffect, WalkError>) -> serde_json::V
         Err(error) => serde_json::json!({ "refused": error.to_string() }),
     }
 }
+
+/// The purge fallback's in-namespace guard script, driven with a fake mount
+/// table (the real namespace needs rootless Podman). Lives here because purge
+/// sources may not spawn processes.
+#[cfg(all(test, unix))]
+mod purge_guard_tests {
+    use crate::purge::NAMESPACE_GUARDED_REMOVE;
+    use std::path::Path;
+
+    fn guarded_remove(target: &Path, table: &str) -> (i32, bool) {
+        let table_file = target.parent().unwrap().join("mountinfo.fake");
+        std::fs::write(&table_file, table).unwrap();
+        let status = std::process::Command::new("sh")
+            .args(["-c", NAMESPACE_GUARDED_REMOVE, "maos-purge"])
+            .arg(target)
+            .arg(&table_file)
+            .status()
+            .unwrap();
+        (status.code().unwrap_or(-1), target.exists())
+    }
+
+    /// PLANT: delete the `while ... done` mount scan from
+    /// `NAMESPACE_GUARDED_REMOVE`. Red: a tree with a mount below it (in the
+    /// namespace doing the removal) is emptied.
+    #[test]
+    fn the_namespace_removal_refuses_a_mount_in_its_own_table() {
+        let scratch = tempfile::tempdir().unwrap();
+        let target = scratch.path().join("space ws");
+        std::fs::create_dir_all(target.join("inner")).unwrap();
+        std::fs::write(target.join("inner/file"), b"x").unwrap();
+        let canonical = std::fs::canonicalize(&target).unwrap();
+        let escaped = canonical.display().to_string().replace(' ', "\\040");
+        let unrelated = "30 1 8:1 / /other rw - ext4 /dev/sda1 rw\n";
+        let below = format!("{unrelated}31 30 8:1 /x {escaped}/inner rw - ext4 /dev/sda1 rw\n");
+        assert_eq!(guarded_remove(&target, &below), (3, true));
+        let itself = format!("{unrelated}31 30 8:1 /x {escaped} rw - ext4 /dev/sda1 rw\n");
+        assert_eq!(guarded_remove(&target, &itself), (3, true));
+        assert_eq!(guarded_remove(&target, unrelated), (0, false));
+    }
+}

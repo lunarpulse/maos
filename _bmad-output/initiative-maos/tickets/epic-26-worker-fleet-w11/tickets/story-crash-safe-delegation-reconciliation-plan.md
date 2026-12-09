@@ -67,6 +67,7 @@ Observed at `baseline_revision` (Rust paths below relative to `crates/`):
 - Resumed on operator request after successful offline BMad render from the persistent local Jinja2/MarkupSafe wheelhouse. Implement D-26-2-01 A only; no automatic replay, new blanket permissions or kernel changes.
 - 2026-12-10 (reconciliation with the Epic 24/25 line): the standing "as recommended" ruling re-states D-26-2-01 A (authenticated `task.orphaned` to the original sender, no re-dispatch), identical to the 2026-11-30 ruling above, so nothing changes. Boundary carried from Epic 24.5: spent request IDs are lost on receiver restart, so an authenticated pinned sender may resubmit within its lifetime; this story reconciles an already admitted J1 frame and does not restore spent IDs. Cites re-measured against the integrated tree: live `RELEASE-HOLDS.md` row 10 `:90`, row 20 `:100`. Kernel (integrated, `kloc-check`): 22,919 tokei, 81 below the 23,000 alarm; forecast and measured +0, and the merge adds no kernel change.
 - 2026-12-09 (correction round 1, after the different-family full review rejected the merge): five blocking findings fixed with host-independent in-process witnesses; D-26-2-01 A, the 24.5 digest delegation window/replay semantics and the 23.7 boot-admission behaviour are unchanged. See "Correction round 1" below. `status` stays `in-review`.
+- 2026-12-09 (correction round 2, the last permitted round): three delta-review findings fixed with host-independent witnesses (dispatch evidence retracted on a pre-send router refusal; a local-consent-refused outgoing assignment is a typed refusal, never `SentCrossHost`; the J1 origin must be the configured emitter for the authenticated host); survivors are recorded residuals. See "Correction round 2" below. `status` stays `in-review`.
 
 ## Review Triage Log
 
@@ -89,6 +90,16 @@ Five blocking findings from the post-merge review, each fixed with an in-process
 5. **One wire refusal**: every recorder refusal (missing, unbound, wrong-peer, wrong-recipient) returns the same NACK; the typed reason is logged locally. Witness: `orphan_recorder_refusals_are_indistinguishable_on_the_wire`.
 
 Residuals recorded, not fixed: the signed-T3 live crash witnesses (zero-launch pre-spawn cut; one-launch, no-relaunch post-spawn cut) skip on this host, so they are not runtime evidence here; the 24.5 receiver-restart replay limit (spent request ids lost on restart) is unchanged. Hold 10 remains open.
+
+### Correction round 2 (2026-12-09)
+
+Three delta-review findings, each witnessed in-process and observed red with the fix removed (one mutation at a time from green, hashes restored, rebuilt unmutated):
+
+1. **Dispatch evidence vs. the router's send policy.** The write-ahead `Dispatched` row is still written before the transport send (a crash after the wire write must find it), but when the router refuses with a local pre-send error (send allowlist, consent classification, cohort verdict/team, configuration) the adapter retracts that row and returns the typed refusal unchanged, so a peer allowed to send notices gets no orphan receipt for an assignment the outbound router denied. Errors that can follow a real send (transport failure, timeout, peer answers) keep the evidence. Witness: `a_router_refusal_before_send_retracts_the_dispatch_evidence`.
+2. **Consent refusal is not a send.** A sole destination refused by local consent keeps its audit row and rupture but now returns `CrossHostIntentDenied { direction: Send }` instead of `Written`, so `DelegationLeg::delegate` can no longer report `SentCrossHost`. Witnesses: `outgoing_dispatch_evidence_requires_local_admission_and_a_transport`, `an_orphan_receipt_needs_dispatch_evidence_not_the_outgoing_row`.
+3. **Authorized origin.** TLS binds the host, not the Spirit, so a well-formed id with a self-asserted Orchestrator role is no longer enough: the origin Spirit must equal the J1 emitter configured for the authenticated origin host (`FROM_SPIRIT`), at intake and again in the boot scan. Witnesses: `j1_inbound_from_an_unauthorized_origin_is_refused_before_journaling`, `a_persisted_unauthorized_origin_is_unresolved_not_owed_an_orphan`.
+
+Residuals recorded, not fixed: the signed-T3 live crash witnesses skip on this host; the retraction is a synchronous in-process step, so a crash between a pre-send refusal and its retraction leaves the evidence of an unsent assignment (the same window as a crash before the wire write); the configured emitter is the single fixed Orchestrator identity, not a per-host table.
 
 ## Verification
 
