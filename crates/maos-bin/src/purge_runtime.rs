@@ -64,6 +64,9 @@ fn same_absolute_path(left: &Path, right: &Path) -> bool {
 struct Container {
     cid: String,
     name: String,
+    /// `(slot directory, workspaces root)` when the attributed workspace sits in a
+    /// quota slot: its flock is what a live Worker holds, so removal needs it.
+    slot: Option<(PathBuf, PathBuf)>,
 }
 #[cfg(target_os = "linux")]
 struct Custody {
@@ -83,6 +86,21 @@ impl Inventory {
     pub(super) fn collect(planned: &[PlannedRoot]) -> Result<Self, PurgeError> {
         let mut inventory = Self::default();
         if super::podman_storage_exists() {
+            let mut workspace_roots = Vec::new();
+            for plan in planned
+                .iter()
+                .filter(|p| p.root.kind == RootKind::WorkerWorkspaces)
+            {
+                let root = &plan.root.path;
+                let retained =
+                    crate::worker_workspace::retained_workspace_paths(root).map_err(|error| {
+                        PurgeError::Configuration(format!(
+                            "cannot enumerate retained Worker workspaces under {}: {error}",
+                            root.display()
+                        ))
+                    })?;
+                workspace_roots.push((root, retained));
+            }
             // Filter one label: runtime versions differ in multi-label filter semantics.
             // Both labels are checked again below; a label-less name is never authority.
             let candidates = text(&[
@@ -126,6 +144,26 @@ impl Inventory {
                 };
                 let name = item.name.strip_prefix('/').unwrap_or(&item.name);
                 let expected = format!("maos-{spirit}-{nonce}");
+                let attribution = item
+                    .mounts
+                    .iter()
+                    .filter(|m| m.destination == "/workspace")
+                    .find_map(|m| {
+                        let source = Path::new(&m.source);
+                        workspace_roots.iter().find_map(|(root, retained)| {
+                            let flat = root.join(&expected);
+                            if same_absolute_path(source, &flat) {
+                                return Some((*root, flat));
+                            }
+                            retained
+                                .iter()
+                                .find(|path| {
+                                    path.file_name() == Some(std::ffi::OsStr::new(&expected))
+                                        && same_absolute_path(source, path)
+                                })
+                                .map(|path| (*root, path.clone()))
+                        })
+                    });
                 let owned = !spirit.is_empty()
                     && !nonce.is_empty()
                     && name == expected
@@ -135,20 +173,18 @@ impl Inventory {
                         .filter(|m| m.destination == "/workspace")
                         .count()
                         == 1
-                    && item.mounts.iter().any(|m| {
-                        m.destination == "/workspace"
-                            && planned.iter().any(|p| {
-                                p.root.kind == RootKind::WorkerWorkspaces
-                                    && same_absolute_path(
-                                        Path::new(&m.source),
-                                        &p.root.path.join(&expected),
-                                    )
-                            })
-                    });
+                    && attribution.is_some();
                 if owned {
+                    let slot = attribution.and_then(|(root, path)| {
+                        let slot = path.parent()?;
+                        (slot.parent()
+                            == Some(root.join(crate::worker_workspace::SLOTS_DIR).as_path()))
+                        .then(|| (slot.to_path_buf(), root.clone()))
+                    });
                     inventory.containers.push(Container {
                         cid: candidate.to_owned(),
                         name: name.to_owned(),
+                        slot,
                     });
                 } else {
                     println!("maos purge: MAOS-labelled containers not attributable to this MAOS home: {candidate}; run `podman rm --force {candidate}`");
@@ -223,9 +259,21 @@ impl Inventory {
     ) -> Result<(), PurgeError> {
         let mut index = 0;
         for c in &self.containers {
-            let disposition = match remove_container(&c.cid) {
-                None => "removed".into(),
-                Some(residue) => format!("left ({})", residue_name(residue)),
+            let disposition = match &c.slot {
+                None => removal_disposition(&c.cid),
+                Some((slot, root)) => {
+                    // A Worker holds its slot's flock for its whole run, whatever
+                    // audit home started it: without the lock the container is
+                    // not ours to kill, and the slot is retained untouched.
+                    let locked = std::fs::symlink_metadata(root).and_then(|root_metadata| {
+                        crate::worker_workspace::lock_slot(slot, super::device_of(&root_metadata))
+                    });
+                    match locked {
+                        Ok(Some(_lock)) => removal_disposition(&c.cid),
+                        Ok(None) => "left (slot busy; retained)".into(),
+                        Err(_) => "left (slot unverifiable; retained)".into(),
+                    }
+                }
             };
             println!(
                 "maos purge: {disposition}: container {} ({})",
@@ -264,6 +312,12 @@ impl Inventory {
             }
         }
         Ok(())
+    }
+}
+fn removal_disposition(cid: &str) -> String {
+    match remove_container(cid) {
+        None => "removed".into(),
+        Some(residue) => format!("left ({})", residue_name(residue)),
     }
 }
 fn residue_name(residue: ContainerResidue) -> &'static str {

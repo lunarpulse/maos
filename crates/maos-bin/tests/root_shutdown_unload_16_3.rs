@@ -839,7 +839,13 @@ impl RunRoot {
     /// `maos run <manifest> [--once]` on a scratch home. Every root gets its
     /// own `HOME`/`MAOS_HOME`/`XDG_DATA_HOME` (D-16-1-Q): 16-1's decoy door
     /// otherwise holds this runner's real `control.json` endpoint.
-    fn spawn(label: &str, manifest: &Path, once: bool, extra_env: &[(&str, &str)]) -> Self {
+    fn spawn(
+        label: &str,
+        manifest: &Path,
+        once: bool,
+        extra_env: &[(&str, &str)],
+        launches_worker: bool,
+    ) -> Self {
         let scratch = std::env::temp_dir().join(format!(
             "maos-root-shutdown-16-3-{label}-{}-{}",
             std::process::id(),
@@ -897,6 +903,11 @@ impl RunRoot {
                 command.env(key, value);
             }
         }
+        // Only roots that launch a signed T3 Worker claim a quota pool; the
+        // butler and architect/reviewer topologies never do.
+        if launches_worker {
+            t3_substrate::configure_workspace(&mut command, &scratch);
+        }
         for (key, value) in extra_env {
             command.env(key, value);
         }
@@ -935,7 +946,13 @@ impl RunRoot {
             ("MAOS_REPLAY_CASSETTE", BUTLER_CASSETTE),
         ];
         env.extend_from_slice(extra_env);
-        Self::spawn(label, &workspace_root().join(BUTLER_MANIFEST), false, &env)
+        Self::spawn(
+            label,
+            &workspace_root().join(BUTLER_MANIFEST),
+            false,
+            &env,
+            false,
+        )
     }
 
     fn butler_once(label: &str, extra_env: &[(&str, &str)]) -> Self {
@@ -944,7 +961,13 @@ impl RunRoot {
             ("MAOS_REPLAY_CASSETTE", BUTLER_CASSETTE),
         ];
         env.extend_from_slice(extra_env);
-        Self::spawn(label, &workspace_root().join(BUTLER_MANIFEST), true, &env)
+        Self::spawn(
+            label,
+            &workspace_root().join(BUTLER_MANIFEST),
+            true,
+            &env,
+            false,
+        )
     }
 
     fn pid(&self) -> u32 {
@@ -1378,7 +1401,7 @@ fn ac4_v3_topology_once_unloads_every_loaded_spirit() {
         "v3-unload-topology",
         &[class_manifest("architect"), class_manifest("reviewer")],
     );
-    let mut root = RunRoot::spawn("v3", &topology, true, &[("MAOS_OLLAMA_URL", "skip")]);
+    let mut root = RunRoot::spawn("v3", &topology, true, &[("MAOS_OLLAMA_URL", "skip")], false);
     root.wait_for_stderr(ARMED_MARKER, STARTUP_TIMEOUT);
     let (status, elapsed) = root.wait_exit(Duration::from_secs(90));
     let stderr = root.stderr();
@@ -1438,7 +1461,7 @@ fn ac4_v3b_sigterm_mid_topology_unloads_what_loaded_and_nacks_the_worker() {
             class_manifest("reviewer"),
         ],
     );
-    let mut root = RunRoot::spawn("v3b", &topology, true, &[("MAOS_OLLAMA_URL", "skip")]);
+    let mut root = RunRoot::spawn("v3b", &topology, true, &[("MAOS_OLLAMA_URL", "skip")], true);
     root.wait_for_stderr(ARMED_MARKER, STARTUP_TIMEOUT);
 
     // The root publishes the container CID in cli_wrapper_loaded; inspect it
@@ -1531,7 +1554,7 @@ fn ac4_v4_sigterm_during_standalone_worker_leaves_no_orphan() {
     }
     let scratch = scratch_dir("v4");
     let worker = write_worker_manifest(&scratch, "hang");
-    let mut root = RunRoot::spawn("v4", &worker, true, &[]);
+    let mut root = RunRoot::spawn("v4", &worker, true, &[], true);
     root.wait_for_stderr(ARMED_MARKER, STARTUP_TIMEOUT);
 
     let worker = wait_for_fixture_child(&root, "hang", STARTUP_TIMEOUT);
@@ -1584,7 +1607,7 @@ fn ac3_operator_door_unload_stops_a_live_worker_once() {
     }
     let scratch = scratch_dir("ac3-door-unload");
     let worker = write_worker_manifest(&scratch, "hang");
-    let mut root = RunRoot::spawn("ac3-door-unload", &worker, true, &[]);
+    let mut root = RunRoot::spawn("ac3-door-unload", &worker, true, &[], true);
     root.wait_for_stderr(ARMED_MARKER, STARTUP_TIMEOUT);
 
     let worker = wait_for_fixture_child(&root, "hang", STARTUP_TIMEOUT);
@@ -1644,7 +1667,7 @@ fn ac4_v4b_grandchild_is_stopped_with_its_worker_container() {
     }
     let scratch = scratch_dir("v4b");
     let worker_manifest = write_worker_manifest(&scratch, "hang-with-grandchild");
-    let mut root = RunRoot::spawn("v4b", &worker_manifest, true, &[]);
+    let mut root = RunRoot::spawn("v4b", &worker_manifest, true, &[], true);
     root.wait_for_stderr(ARMED_MARKER, STARTUP_TIMEOUT);
 
     let worker = wait_for_fixture_child(&root, "hang-with-grandchild", STARTUP_TIMEOUT);
@@ -2007,6 +2030,7 @@ mod cohort {
     fn write_daemon_config(
         fixture: &Fixture,
         host: &str,
+        local_host: &str,
         cert: &Path,
         private_key: &Path,
         peer_id: &str,
@@ -2026,7 +2050,7 @@ mod cohort {
         let peer_fingerprint = fingerprint_toml(peer_fingerprint);
         let config = format!(
             "manifest_path = '{manifest}'\nauthority_keys = ['{authority}']\n\
-             local_host = '{host}'\ncontrol_spirit = 'orchestrator'\n{worker_manifest}\n\
+             local_host = '{local_host}'\ncontrol_spirit = 'orchestrator'\n{worker_manifest}\n\
              [[peers]]\npeer_id = '{peer_id}'\nendpoint = '{peer_endpoint}'\n\
              cert_fingerprint = {peer_fingerprint}\nsend_allowlist = ['{intent}']\n\
              accept_allowlist = ['{intent}']\n\n[tcp]\nlisten_addr = '127.0.0.1:0'\n\
@@ -2048,6 +2072,7 @@ mod cohort {
         write_daemon_config(
             fixture,
             "host-a",
+            delegation::FROM_HOST,
             &fixture.a_cert,
             &fixture.a_key,
             delegation::TO_HOST,
@@ -2062,6 +2087,7 @@ mod cohort {
         write_daemon_config(
             fixture,
             "host-b",
+            delegation::TO_HOST,
             &fixture.b_cert,
             &fixture.b_key,
             delegation::FROM_HOST,
@@ -2072,7 +2098,13 @@ mod cohort {
         )
     }
 
-    fn daemon_command(config: &Path, audit_db: &Path, boot_nonce: u64) -> Command {
+    /// Cohort daemon command for arms that never launch a Worker: no quota
+    /// pool is claimed, so the local no-Worker arm consumes none.
+    fn daemon_command_without_worker(
+        config: &Path,
+        audit_db: &Path,
+        boot_nonce: u64,
+    ) -> (Command, PathBuf) {
         let home = doorless_home::fresh_home();
         let mut command = Command::new(maos());
         command
@@ -2088,6 +2120,15 @@ mod cohort {
             .env("PATH", child_process_path())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        (command, home)
+    }
+
+    /// Cohort daemon command for arms whose signed T3 Worker is spawned by
+    /// the daemon: the quota pool reserved for this daemon's private runtime
+    /// home is attached to the daemon, which its Worker inherits.
+    fn daemon_command(config: &Path, audit_db: &Path, boot_nonce: u64) -> Command {
+        let (mut command, home) = daemon_command_without_worker(config, audit_db, boot_nonce);
+        t3_substrate::configure_workspace(&mut command, &home);
         command
     }
 
@@ -2206,6 +2247,7 @@ mod cohort {
         let config = write_daemon_config(
             &fixture,
             "host-b",
+            delegation::TO_HOST,
             &fixture.b_cert,
             &fixture.b_key,
             delegation::FROM_HOST,
@@ -2214,8 +2256,9 @@ mod cohort {
             "tls://127.0.0.1:1",
             false,
         );
-        let (mut daemon, _, _, stderr_text) =
-            boot_until_listening(daemon_command(&config, &fixture.host_b_log, NONCE_B));
+        let (mut daemon, _, _, stderr_text) = boot_until_listening(
+            daemon_command_without_worker(&config, &fixture.host_b_log, NONCE_B).0,
+        );
         daemon_sigterm(daemon.0.id());
         let (status, elapsed) = daemon_exit(&mut daemon, Duration::from_secs(20), &stderr_text);
         let stderr = stderr_text

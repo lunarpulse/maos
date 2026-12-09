@@ -373,6 +373,9 @@ def _environment(mode):
         "MAOS_T3_RUNTIME", "MAOS_T3_IMAGE_LOCK_PATH",
         "MAOS_T3_IMAGE_TRUST_ANCHOR_PUB_HEX", "XDG_RUNTIME_DIR",
         "DBUS_SESSION_BUS_ADDRESS",
+        # Private quota pools (per fixture home, never a shared global root)
+        # must be visible to the in-unit harness exactly as outside it.
+        "MAOS_TEST_QUOTA_POOLS", "MAOS_TEST_QUOTA_BASE",
     ))
     values = {key: os.environ[key] for key in names if key in os.environ}
     values["MAOS_17_2_CGROUP_MODE"] = mode

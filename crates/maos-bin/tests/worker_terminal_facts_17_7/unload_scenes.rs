@@ -10,6 +10,8 @@ use maos_kernel_core::iac::FrameKind;
 use maos_kernel_core::scheduler::scheduler_loop::SpiritSchedulerAdapter;
 use maos_kernel_core::telemetry::iac_rt::IacRtMetrics;
 
+const CHILD_MARKER_ENV: &str = "MAOS_S5_CHILD_SCENE";
+const CHILD_SCRATCH_ENV: &str = "MAOS_S5_CHILD_SCRATCH";
 const BOOT_NONCE: u64 = 0x17_07_51;
 type Row = (u32, String, serde_json::Value, FrameKind);
 
@@ -199,16 +201,18 @@ async fn exercise_unload(
     if !super::scene(scene_name) {
         return;
     }
-    let dir = scratch();
-    let runtime_home = dir.join("runtime-home");
-    std::fs::create_dir_all(&runtime_home).expect("create isolated runtime home");
-    let runtime_home = super::t3_substrate::isolated_runtime_home(&runtime_home).to_path_buf();
-    let home = std::env::var_os("HOME");
-    let maos_home = std::env::var_os("MAOS_HOME");
-    let xdg_home = std::env::var_os("XDG_DATA_HOME");
-    std::env::set_var("HOME", &runtime_home);
-    std::env::set_var("MAOS_HOME", &runtime_home);
-    std::env::set_var("XDG_DATA_HOME", &runtime_home);
+    let dir = PathBuf::from(
+        std::env::var_os(CHILD_SCRATCH_ENV).expect("the S5 parent names this child's scratch"),
+    );
+    for key in [
+        "MAOS_WORKER_WORKSPACES_ROOT",
+        "MAOS_WORKER_WORKSPACE_LIMIT_BYTES",
+    ] {
+        assert!(
+            std::env::var_os(key).is_some_and(|value| !value.is_empty()),
+            "the S5 Worker launch must see its validated quota ({key}) from the parent command"
+        );
+    }
     let world = World::new(&dir);
     let supervisor = world.supervisor(SupervisorSeams {
         on_unload_fault: Some(fault),
@@ -216,16 +220,6 @@ async fn exercise_unload(
         ..Default::default()
     });
     let manifest = t3_manifest(&dir);
-    let target = PathBuf::from(env!("CARGO_BIN_EXE_maos"))
-        .parent()
-        .expect("test binary parent")
-        .to_path_buf();
-    let old_path = std::env::var_os("PATH");
-    let mut paths = vec![target];
-    if let Some(path) = old_path.as_ref() {
-        paths.extend(std::env::split_paths(path));
-    }
-    std::env::set_var("PATH", std::env::join_paths(paths).expect("join test PATH"));
     let run = maos_bin::worker_spawn::RunArgs {
         manifest_path: dir.join("worker.toml").display().to_string(),
         live: false,
@@ -385,26 +379,6 @@ async fn exercise_unload(
         run_result.is_ok(),
         "real run_cli_wrapper_manifest should finalize: {run_result:?}"
     );
-    if let Some(path) = old_path {
-        std::env::set_var("PATH", path);
-    } else {
-        std::env::remove_var("PATH");
-    }
-    if let Some(value) = home {
-        std::env::set_var("HOME", value);
-    } else {
-        std::env::remove_var("HOME");
-    }
-    if let Some(value) = maos_home {
-        std::env::set_var("MAOS_HOME", value);
-    } else {
-        std::env::remove_var("MAOS_HOME");
-    }
-    if let Some(value) = xdg_home {
-        std::env::set_var("XDG_DATA_HOME", value);
-    } else {
-        std::env::remove_var("XDG_DATA_HOME");
-    }
 
     let rows = world.rows();
     let at_pid: Vec<_> = rows
@@ -694,14 +668,84 @@ fn run_scene(fault: OnUnloadFault, cap: Option<u32>, expected_budget_row: bool, 
     }
 }
 
+/// Run the same named scene in a single-test process with a private HOME,
+/// quota pool and PATH. `CHILD_MARKER_ENV` prevents another fork in that child.
+fn run_isolated_scene(
+    test_name: &str,
+    fault: OnUnloadFault,
+    cap: Option<u32>,
+    expected_budget_row: bool,
+    scene_name: &str,
+) {
+    if std::env::var_os(CHILD_MARKER_ENV).is_some() {
+        run_scene(fault, cap, expected_budget_row, scene_name);
+        return;
+    }
+    if !super::scene(scene_name) {
+        return;
+    }
+    let dir = scratch();
+    let runtime_home = dir.join("runtime-home");
+    std::fs::create_dir_all(&runtime_home).expect("create isolated runtime home");
+    let target = PathBuf::from(env!("CARGO_BIN_EXE_maos"))
+        .parent()
+        .expect("test binary parent")
+        .to_path_buf();
+    let mut paths = vec![target];
+    if let Some(path) = std::env::var_os("PATH") {
+        paths.extend(std::env::split_paths(&path));
+    }
+    let child_test = format!(
+        "{}::{test_name}",
+        module_path!()
+            .split_once("::")
+            .expect("module path below the test crate")
+            .1
+    );
+    let mut command =
+        std::process::Command::new(std::env::current_exe().expect("this test binary"));
+    command
+        .args([
+            child_test.as_str(),
+            "--exact",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(CHILD_MARKER_ENV, "1")
+        .env(CHILD_SCRATCH_ENV, &dir)
+        .env("PATH", std::env::join_paths(paths).expect("join test PATH"));
+    super::t3_substrate::configure_workspace(&mut command, &runtime_home);
+    let runtime_home = super::t3_substrate::isolated_runtime_home(&runtime_home);
+    command
+        .env("HOME", runtime_home)
+        .env("MAOS_HOME", runtime_home)
+        .env("XDG_DATA_HOME", runtime_home);
+    let output = command.output().expect("run the S5 child scene");
+    let _ = std::fs::remove_dir_all(&dir);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success() && stdout.contains("test result: ok. 1 passed"),
+        "S5 child scene {scene_name} failed ({}):\n--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}",
+        output.status
+    );
+}
+
 #[test]
 fn s5_on_unload_panic_before_stop_keeps_planned_container_ownership() {
-    run_scene(OnUnloadFault::Panic, None, false, "S5 on_unload panic");
+    run_isolated_scene(
+        "s5_on_unload_panic_before_stop_keeps_planned_container_ownership",
+        OnUnloadFault::Panic,
+        None,
+        false,
+        "S5 on_unload panic",
+    );
 }
 
 #[test]
 fn s5_on_unload_over_budget_keeps_planned_container_ownership() {
-    run_scene(
+    run_isolated_scene(
+        "s5_on_unload_over_budget_keeps_planned_container_ownership",
         OnUnloadFault::Sleep(Duration::from_secs(3)),
         Some(1),
         true,

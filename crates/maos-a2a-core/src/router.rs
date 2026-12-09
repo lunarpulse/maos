@@ -30,11 +30,12 @@ use crate::error::{A2AError, IntentDirection, UnclassifiedReason};
 use crate::identity::{PeerCertFingerprint, PeerId};
 use crate::tofu::TofuPinStore;
 use crate::transport::json_rpc::{
-    A2AJsonRpcRequest, A2AJsonRpcResponse, AckBody, CODE_CONSENT_EXPIRED,
-    CODE_CONSENT_GRANTER_MISMATCH, CODE_CONSENT_UNCLASSIFIED, CODE_CROSSING_SOURCE_TEAM_UNBOUND,
-    CODE_CROSS_TEAM_CROSSING_REFUSED, CODE_FRAME_TOO_LARGE, CODE_INTENT_DENIED, CODE_INTERNAL,
-    CODE_PEER_IDENTITY_MISMATCH, CODE_PIN_MISMATCH_NOT_PINNED, CODE_SPIRIT_RESTART_DETECTED,
-    CODE_TEAM_IDENTITY_MISMATCH, CODE_TIMEOUT,
+    derive_orphan_receipt_id, is_j1_orphan_notice, A2AJsonRpcRequest, A2AJsonRpcResponse, AckBody,
+    CODE_CONSENT_EXPIRED, CODE_CONSENT_GRANTER_MISMATCH, CODE_CONSENT_UNCLASSIFIED,
+    CODE_CROSSING_SOURCE_TEAM_UNBOUND, CODE_CROSS_TEAM_CROSSING_REFUSED, CODE_FRAME_TOO_LARGE,
+    CODE_INTENT_DENIED, CODE_INTERNAL, CODE_INVALID_REQUEST, CODE_PEER_IDENTITY_MISMATCH,
+    CODE_PIN_MISMATCH_NOT_PINNED, CODE_SPIRIT_RESTART_DETECTED, CODE_TEAM_IDENTITY_MISMATCH,
+    CODE_TIMEOUT, METHOD_J1_ORPHAN,
 };
 use crate::transport::logical_clock::LamportClock;
 use async_trait::async_trait;
@@ -157,6 +158,18 @@ pub trait A2ATransport: A2APeerRouter {
     fn local_addr(&self) -> Option<SocketAddr> {
         None
     }
+}
+
+/// 26.2 — the receiving Host's durable recorder for a J1 orphan notice.
+///
+/// Called only after the router's full authenticated admission chain, with the
+/// TLS-verified peer. `Ok(id)` means the notice matched exactly one persisted
+/// outgoing assignment and a deduplicated record with exactly that id is
+/// durable; the router replies with the dedicated receipt only if `id` equals
+/// the id derived from the notice. Any `Err` becomes a NACK.
+pub trait DelegationOrphanPort: Send + Sync {
+    /// Returns the exact persisted record id (written, or exact duplicate).
+    fn record(&self, verified_peer: &HostId, frame: &IacFrame) -> Result<[u8; 16], String>;
 }
 
 /// Story 8.8 / AC2 — the result of the single shared consent-classification seam
@@ -308,6 +321,8 @@ pub struct A2ARouterCore {
     /// `(peer_id, entry, direction)` tuple is warned once per router lifetime
     /// to prevent DoS amplification on repeated denials (review finding).
     warned_entries: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    /// 26.2 — set-once receiver for the J1 orphan notice (distinct method).
+    delegation_orphan_port: std::sync::OnceLock<Arc<dyn DelegationOrphanPort>>,
 }
 
 impl A2ARouterCore {
@@ -348,6 +363,7 @@ impl A2ARouterCore {
             digest_read_port: Arc::new(LegacyDigestReadPort),
             crossing_port: Arc::new(LegacyCrossTeamCrossingPort),
             warned_entries: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+            delegation_orphan_port: std::sync::OnceLock::new(),
         })
     }
 
@@ -362,6 +378,11 @@ impl A2ARouterCore {
     pub fn with_pinned_consent_clock(mut self, now_ns: u64) -> Self {
         self.consent_now_ns = Some(now_ns);
         self
+    }
+    /// Install the J1 orphan receiver port (set-once). Until installed, every
+    /// orphan notice is NACKed, never ACKed.
+    pub fn install_delegation_orphan_port(&self, port: Arc<dyn DelegationOrphanPort>) -> bool {
+        self.delegation_orphan_port.set(port).is_ok()
     }
 
     /// Inject the single verified cohort-manifest currentness authority.
@@ -1392,10 +1413,16 @@ impl A2ARouterCore {
         }
 
         // (4) Build JSON-RPC request.
+        // 26.2 — ONLY the exact J1 orphan notice selects its distinct versioned
+        // method; an older receiver answers it method-not-found and never ACKs.
+        let method = if is_j1_orphan_notice(&frame) {
+            METHOD_J1_ORPHAN
+        } else {
+            "iac.deliver"
+        };
         let id = self.alloc_id();
         let frame_id = frame.frame_id;
-        let mut request =
-            A2AJsonRpcRequest::new("iac.deliver", frame, id).with_boot_nonce(boot_nonce);
+        let mut request = A2AJsonRpcRequest::new(method, frame, id).with_boot_nonce(boot_nonce);
         if let Some((acting_role, manifest_version)) = cohort_context {
             request = request
                 .with_cohort_acting_role(acting_role)
@@ -1421,6 +1448,11 @@ impl A2ARouterCore {
         response: A2AJsonRpcResponse,
     ) -> Result<(), A2AError> {
         match response {
+            A2AJsonRpcResponse::Ack(ack) if ack.orphan_receipt.is_some() => {
+                Err(A2AError::TransportFailed(
+                    "an orphan receipt is valid only for the J1 orphan method".into(),
+                ))
+            }
             A2AJsonRpcResponse::Ack(_) => Ok(()),
             A2AJsonRpcResponse::Nack(n) => match n.error.code {
                 CODE_INTENT_DENIED => Err(A2AError::IntentDeniedAtPeer {
@@ -1857,6 +1889,29 @@ impl A2ARouterCore {
         self.interpret_response(peer, response)
     }
 
+    /// Interpret the reply to a [`METHOD_J1_ORPHAN`] request. Success requires
+    /// the dedicated versioned receipt for exactly this request; a generic ACK,
+    /// a missing or wrong receipt, or a mismatched correlation is an `Err` so
+    /// the caller's obligation stays pending. NACKs map as for any send.
+    pub fn interpret_orphan_response(
+        &self,
+        peer: &HostId,
+        request: &A2AJsonRpcRequest,
+        response: A2AJsonRpcResponse,
+    ) -> Result<(), A2AError> {
+        match &response {
+            A2AJsonRpcResponse::Nack(_) => self.interpret_response(peer, response),
+            A2AJsonRpcResponse::Ack(_) => response
+                .verify_orphan_receipt(request)
+                .map(|_| ())
+                .map_err(|reason| {
+                    A2AError::TransportFailed(format!(
+                        "invalid response to J1 durable orphan request: {reason}"
+                    ))
+                }),
+        }
+    }
+
     /// Receiver-side intake — TOFU verify, restart detection, accept-allowlist,
     /// consent-expiry, Lamport advance, then the (test) intake sink. Returns the
     /// JSON-RPC ACK/NACK. Transport-independent: the loopback router calls this
@@ -1934,6 +1989,14 @@ impl A2ARouterCore {
         }
 
         let frame = &request.params;
+        let orphan_method = request.method == METHOD_J1_ORPHAN;
+        if orphan_method && (!ctx.remote || request.boot_nonce == 0 || frame.from.role.is_some()) {
+            return A2AJsonRpcResponse::nack(
+                request.id,
+                CODE_INVALID_REQUEST,
+                "J1 orphan notices require a verified peer, nonzero boot nonce, and kernel sender",
+            );
+        }
 
         // Identify the peer by HostId from frame.from.host_id.
         let peer_host = match &frame.from.host_id {
@@ -2049,6 +2112,32 @@ impl A2ARouterCore {
         // rejected regardless of whether the intent is allowlisted.
         if let Err(refusal) = self.consent_form(frame, peer_cfg.peer_id.as_str()) {
             return refusal.into_response(request.id);
+        }
+        // 26.2 — the orphan notice and its distinct method must agree exactly, and
+        // the notice is only ever served on the TLS-verified path under a
+        // non-reserved, non-crossing, non-digest intent, so no earlier special
+        // dispatch below can ACK it.
+        if orphan_method != is_j1_orphan_notice(frame) {
+            return A2AJsonRpcResponse::nack(
+                request.id,
+                CODE_INVALID_REQUEST,
+                "the J1 orphan notice is valid only on its own versioned method, and that \
+                 method only carries the exact notice shape",
+            );
+        }
+        if orphan_method {
+            let key = Self::consent_match_key(frame);
+            if Self::is_reserved_cohort_intent(&key)
+                || key.eq_ignore_ascii_case(COHORT_INTENT_DIGEST_READ)
+                || key.eq_ignore_ascii_case(COHORT_INTENT_COLLECTIVE_SHARE)
+                || key.eq_ignore_ascii_case(CROSS_TEAM_COLLECTIVE_ERASE_INTENT)
+            {
+                return A2AJsonRpcResponse::nack(
+                    request.id,
+                    CODE_INVALID_REQUEST,
+                    "the J1 orphan notice requires the TLS-verified path and a delegation intent",
+                );
+            }
         }
         if Self::consent_match_key(frame).eq_ignore_ascii_case(COHORT_INTENT_DIGEST_READ)
             && matches!(
@@ -2260,6 +2349,53 @@ impl A2ARouterCore {
                     );
                 }
             }
+        }
+        // 26.2 — the J1 orphan notice, handled ONLY here: after TLS-verified peer
+        // binding, TOFU, boot nonce, consent granter/expiry, classification, the
+        // accept-allowlist and the cohort verdict have all passed. It is never
+        // pushed to the intake sink, and it is ACKed only after the installed
+        // port durably persisted a deduplicated record matched against the
+        // persisted outgoing assignment. No port / any refusal => NACK (the
+        // sender keeps its obligation pending).
+        if orphan_method {
+            let Some(port) = self.delegation_orphan_port.get() else {
+                return A2AJsonRpcResponse::nack(
+                    request.id,
+                    CODE_INTERNAL,
+                    "no J1 orphan receiver installed — notice NOT recorded",
+                );
+            };
+            let verified_peer = HostId(peer_cfg.peer_id.as_str().to_string());
+            // The record id this notice must produce; a notice whose id is not a
+            // derived orphan id is refused BEFORE the recorder is called.
+            let Some(expected_receipt) = derive_orphan_receipt_id(frame.frame_id) else {
+                return A2AJsonRpcResponse::nack(
+                    request.id,
+                    CODE_INVALID_REQUEST,
+                    "J1 orphan notice id is not a derived orphan notice id",
+                );
+            };
+            return match port.record(&verified_peer, frame) {
+                Ok(receipt) if receipt == expected_receipt => A2AJsonRpcResponse::orphan_ack(
+                    request.id,
+                    AckBody {
+                        delivered: true,
+                        receiver_logical_clock: self.clock.recv_advance(frame.logical_clock),
+                    },
+                    frame.frame_id,
+                    receipt,
+                ),
+                Ok(_) => A2AJsonRpcResponse::nack(
+                    request.id,
+                    CODE_INTERNAL,
+                    "J1 orphan recorder returned a receipt that is not the derived record id",
+                ),
+                Err(reason) => A2AJsonRpcResponse::nack(
+                    request.id,
+                    CODE_INTERNAL,
+                    format!("J1 orphan notice NOT recorded: {reason}"),
+                ),
+            };
         }
         if cohort_intent.eq_ignore_ascii_case(RESERVED_INTENT_REISSUE) {
             let verified_peer = HostId(peer_cfg.peer_id.as_str().to_string());
@@ -3445,5 +3581,188 @@ mod tests {
                 reason: UnclassifiedReason::Absent,
             }
         ));
+    }
+
+    struct RecordingOrphanPort {
+        calls: std::sync::atomic::AtomicUsize,
+        reply: std::sync::Mutex<Result<[u8; 16], String>>,
+    }
+
+    impl RecordingOrphanPort {
+        fn new(reply: Result<[u8; 16], String>) -> Arc<Self> {
+            Arc::new(Self {
+                calls: std::sync::atomic::AtomicUsize::new(0),
+                reply: std::sync::Mutex::new(reply),
+            })
+        }
+
+        fn calls(&self) -> usize {
+            self.calls.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    impl DelegationOrphanPort for RecordingOrphanPort {
+        fn record(&self, _verified_peer: &HostId, _frame: &IacFrame) -> Result<[u8; 16], String> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.reply.lock().expect("reply lock").clone()
+        }
+    }
+
+    fn orphan_notice_id() -> [u8; 16] {
+        let mut id = [5u8; 16];
+        id[7] = 0x42;
+        id
+    }
+
+    fn orphan_receipt_id() -> [u8; 16] {
+        let mut id = orphan_notice_id();
+        id[7] = 0x12;
+        id
+    }
+
+    fn orphan_request(notice_id: [u8; 16]) -> A2AJsonRpcRequest {
+        let mut frame = make_frame(Some("loopback"));
+        frame.frame_id = notice_id;
+        frame.from.spirit_id = SpiritId::from(crate::transport::json_rpc::J1_ORPHAN_KERNEL_SENDER);
+        frame.to = smallvec![FrameAddress {
+            spirit_id: SpiritId::from("origin"),
+            host_id: Some(HostId("receiver".to_string())),
+            role: None,
+        }];
+        frame.kind = FrameKind::TaskComplete;
+        frame.payload = FramePayload::TaskComplete(maos_domain::frame::TaskCompletePayload {
+            result: crate::transport::json_rpc::J1_ORPHAN_RESULT.to_string(),
+        });
+        frame.auto_marker = FrameOrigin::Kernel;
+        let envelope = frame.consent_envelope.as_mut().expect("fixture envelope");
+        envelope.granter = frame.from.clone();
+        envelope.intent_class = Some(A2AIntent::new(crate::transport::json_rpc::J1_ORPHAN_INTENT));
+        assert!(is_j1_orphan_notice(&frame));
+        A2AJsonRpcRequest::new(METHOD_J1_ORPHAN, frame, 31).with_boot_nonce(1)
+    }
+
+    async fn orphan_core(port: Arc<RecordingOrphanPort>) -> A2ARouterCore {
+        let intent = A2AIntent::new(crate::transport::json_rpc::J1_ORPHAN_INTENT);
+        let core = pinned_core(ConsentAllowlists {
+            send_allowlist: vec![intent.clone()],
+            accept_allowlist: vec![intent],
+        })
+        .await;
+        assert!(core.install_delegation_orphan_port(port));
+        core
+    }
+
+    async fn verified_orphan(
+        core: &A2ARouterCore,
+        request: A2AJsonRpcRequest,
+    ) -> A2AJsonRpcResponse {
+        let fingerprint = PeerCertFingerprint::from_cert_der(b"x");
+        core.handle_intake_verified(request, &PeerId::new("loopback"), Some(&fingerprint))
+            .await
+            .0
+    }
+
+    #[tokio::test]
+    async fn orphan_notice_is_acked_only_with_the_request_derived_receipt() {
+        let port = RecordingOrphanPort::new(Ok(orphan_receipt_id()));
+        let core = orphan_core(port.clone()).await;
+        let request = orphan_request(orphan_notice_id());
+        // Positive control: the verified path records once and returns the receipt.
+        let response = verified_orphan(&core, request.clone()).await;
+        assert_eq!(port.calls(), 1);
+        assert_eq!(
+            response.verify_orphan_receipt(&request),
+            Ok(orphan_receipt_id())
+        );
+        let peer = HostId("loopback".to_string());
+        core.interpret_orphan_response(&peer, &request, response.clone())
+            .expect("a matching receipt is success");
+        // The same receipt is never accepted by an ordinary send.
+        assert!(core.interpret_response(&peer, response).is_err());
+        // A generic ACK (older peer) or a wrong receipt leaves the caller Err.
+        let generic = A2AJsonRpcResponse::ack(
+            request.id,
+            AckBody {
+                delivered: true,
+                receiver_logical_clock: 1,
+            },
+        );
+        assert!(core
+            .interpret_orphan_response(&peer, &request, generic)
+            .is_err());
+        let mut other = orphan_receipt_id();
+        other[1] ^= 1;
+        let wrong = A2AJsonRpcResponse::orphan_ack(
+            request.id,
+            AckBody {
+                delivered: true,
+                receiver_logical_clock: 1,
+            },
+            orphan_notice_id(),
+            other,
+        );
+        assert!(core
+            .interpret_orphan_response(&peer, &request, wrong)
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn orphan_recorder_is_never_called_for_unverified_or_malformed_notices() {
+        let port = RecordingOrphanPort::new(Ok(orphan_receipt_id()));
+        let core = orphan_core(port.clone()).await;
+        // Unverified intake path.
+        let unverified = core.handle_intake(orphan_request(orphan_notice_id())).await;
+        assert!(matches!(unverified, A2AJsonRpcResponse::Nack(_)));
+        // Verified, but the notice id is not a derived orphan id.
+        let mut plain_id = orphan_notice_id();
+        plain_id[7] = 0x02;
+        let malformed = verified_orphan(&core, orphan_request(plain_id)).await;
+        assert!(matches!(malformed, A2AJsonRpcResponse::Nack(_)));
+        // Verified, wrong peer identity.
+        let fingerprint = PeerCertFingerprint::from_cert_der(b"x");
+        let (spoofed, _) = core
+            .handle_intake_verified(
+                orphan_request(orphan_notice_id()),
+                &PeerId::new("someone-else"),
+                Some(&fingerprint),
+            )
+            .await;
+        assert!(matches!(spoofed, A2AJsonRpcResponse::Nack(_)));
+        assert_eq!(port.calls(), 0, "the recorder ran for an unadmitted notice");
+    }
+
+    #[tokio::test]
+    async fn orphan_notice_is_nacked_when_the_recorder_returns_a_wrong_id_or_fails() {
+        let mut wrong = orphan_receipt_id();
+        wrong[0] ^= 1;
+        let port = RecordingOrphanPort::new(Ok(wrong));
+        let core = orphan_core(port.clone()).await;
+        let request = orphan_request(orphan_notice_id());
+        let response = verified_orphan(&core, request.clone()).await;
+        assert!(matches!(response, A2AJsonRpcResponse::Nack(_)));
+        assert_eq!(port.calls(), 1);
+
+        let failing = RecordingOrphanPort::new(Err("disk".into()));
+        let core = orphan_core(failing).await;
+        let response = verified_orphan(&core, request.clone()).await;
+        assert!(matches!(response, A2AJsonRpcResponse::Nack(_)));
+        assert!(response.verify_orphan_receipt(&request).is_err());
+    }
+
+    #[tokio::test]
+    async fn ordinary_ack_with_an_orphan_receipt_is_refused_on_ordinary_sends() {
+        let core = pinned_core(ConsentAllowlists::default()).await;
+        let response = A2AJsonRpcResponse::orphan_ack(
+            1,
+            AckBody {
+                delivered: true,
+                receiver_logical_clock: 1,
+            },
+            orphan_notice_id(),
+            orphan_receipt_id(),
+        );
+        assert!(core
+            .interpret_response(&HostId("loopback".to_string()), response)
+            .is_err());
     }
 }

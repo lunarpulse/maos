@@ -22,7 +22,7 @@ use futures_util::{FutureExt, SinkExt, StreamExt};
 use maos_a2a_core::identity::{PeerCertFingerprint, PeerId};
 use maos_a2a_core::router::{A2APeerRouter, A2ARouterCore, A2ATransport};
 use maos_a2a_core::transport::json_rpc::CODE_INTERNAL;
-use maos_a2a_core::transport::json_rpc::{CODE_FRAME_TOO_LARGE, CODE_TIMEOUT};
+use maos_a2a_core::transport::json_rpc::{CODE_FRAME_TOO_LARGE, CODE_TIMEOUT, METHOD_J1_ORPHAN};
 use maos_a2a_core::{
     A2AError, A2AJsonRpcRequest, A2AJsonRpcResponse, A2APeerConfig, CohortManifestGate,
     ConsentRuptureSink, DigestReadPort, HaltReceiptObserver, HandshakeRetryPolicy,
@@ -1370,9 +1370,7 @@ impl TcpA2ATransport {
             {
                 Ok(response) => {
                     return DialOutcome {
-                        result: self
-                            .core
-                            .interpret_response_for_request(peer, &request, response),
+                        result: interpret_dialed_response(&self.core, peer, &request, response),
                         response_decoded: true,
                         generation: Some(selected),
                     }
@@ -2591,5 +2589,125 @@ impl maos_domain::ports::a2a::A2ARouter for TcpA2ATransport {
                 peer.as_str(),
             )),
         }
+    }
+}
+
+/// Interpret one decoded reply exactly as the TCP success branch does. The
+/// orphan method (26.2) succeeds only on the dedicated versioned receipt for
+/// exactly this request; an ordinary send refuses any orphan receipt.
+fn interpret_dialed_response(
+    core: &A2ARouterCore,
+    peer: &HostId,
+    request: &A2AJsonRpcRequest,
+    response: A2AJsonRpcResponse,
+) -> Result<(), A2AError> {
+    if request.method == METHOD_J1_ORPHAN {
+        core.interpret_orphan_response(peer, request, response)
+    } else {
+        core.interpret_response_for_request(peer, request, response)
+    }
+}
+
+#[cfg(test)]
+mod dispatch_tests {
+    use super::*;
+    use maos_a2a_core::transport::json_rpc::{
+        J1_ORPHAN_INTENT, J1_ORPHAN_KERNEL_SENDER, J1_ORPHAN_RESULT, METHOD_IAC_DELIVER,
+    };
+    use maos_a2a_core::AckBody;
+    use maos_domain::frame::{
+        ConsentEnvelope, ConsentRecall, FrameAddress, FramePayload, TaskCompletePayload,
+    };
+    use maos_domain::invariants::i1::IntentClass;
+    use maos_domain::invariants::i13::IntentLineage;
+    use maos_domain::invariants::i3::FrameOrigin;
+    use maos_domain::invariants::i8::A2AIntent;
+    use maos_spirit_abi::identity::{FrameKind, SpiritId};
+    use smallvec::smallvec;
+
+    fn notice_id() -> [u8; 16] {
+        let mut id = [5u8; 16];
+        id[7] = 0x42;
+        id
+    }
+
+    fn receipt_id() -> [u8; 16] {
+        let mut id = notice_id();
+        id[7] = 0x12;
+        id
+    }
+
+    fn orphan_request() -> A2AJsonRpcRequest {
+        let from = FrameAddress {
+            spirit_id: SpiritId::from(J1_ORPHAN_KERNEL_SENDER),
+            host_id: Some(HostId("sender".to_string())),
+            role: None,
+        };
+        let frame = IacFrame {
+            frame_id: notice_id(),
+            timestamp_ns: 0,
+            logical_clock: 0,
+            from: from.clone(),
+            to: smallvec![FrameAddress {
+                spirit_id: SpiritId::from("origin"),
+                host_id: Some(HostId("receiver".to_string())),
+                role: None,
+            }],
+            kind: FrameKind::TaskComplete,
+            intent: IntentClass::Standard,
+            payload: FramePayload::TaskComplete(TaskCompletePayload {
+                result: J1_ORPHAN_RESULT.to_string(),
+            }),
+            auto_marker: FrameOrigin::Kernel,
+            consent_envelope: Some(ConsentEnvelope {
+                consent_id: [0u8; 16],
+                granter: from,
+                timestamp_ns: 0,
+                intent_class: Some(A2AIntent::new(J1_ORPHAN_INTENT)),
+                valid_until_ns: None,
+                recall: ConsentRecall::Full,
+            }),
+            intent_lineage: IntentLineage::default(),
+        };
+        A2AJsonRpcRequest::new(METHOD_J1_ORPHAN, frame, 31).with_boot_nonce(1)
+    }
+
+    fn body() -> AckBody {
+        AckBody {
+            delivered: true,
+            receiver_logical_clock: 1,
+        }
+    }
+
+    fn core() -> A2ARouterCore {
+        A2ARouterCore::new(Vec::new(), Arc::new(InMemoryTofuPinStore::new()))
+    }
+
+    #[test]
+    fn orphan_dispatch_accepts_only_the_exact_receipt() {
+        let core = core();
+        let peer = HostId("receiver".to_string());
+        let request = orphan_request();
+
+        let exact = A2AJsonRpcResponse::orphan_ack(request.id, body(), notice_id(), receipt_id());
+        interpret_dialed_response(&core, &peer, &request, exact.clone())
+            .expect("exact orphan receipt is success");
+        // The same receipt is refused by the ordinary dispatch.
+        let mut ordinary = request.clone();
+        ordinary.method = METHOD_IAC_DELIVER.to_string();
+        assert!(interpret_dialed_response(&core, &peer, &ordinary, exact).is_err());
+
+        // A generic ACK is an error on the orphan method.
+        let generic = A2AJsonRpcResponse::ack(request.id, body());
+        assert!(interpret_dialed_response(&core, &peer, &request, generic.clone()).is_err());
+        // ...but ordinary dispatch accepts it.
+        interpret_dialed_response(&core, &peer, &ordinary, generic)
+            .expect("generic ACK is ordinary success");
+
+        // A wrong receipt is an error.
+        let mut other = receipt_id();
+        other[1] ^= 1;
+        let wrong = A2AJsonRpcResponse::orphan_ack(request.id, body(), notice_id(), other);
+        assert!(interpret_dialed_response(&core, &peer, &request, wrong).is_err());
     }
 }

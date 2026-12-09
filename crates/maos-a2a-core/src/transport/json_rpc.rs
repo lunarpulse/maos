@@ -23,6 +23,62 @@ pub const JSONRPC_VERSION: &str = "2.0";
 /// The only RPC method at v0.5.
 pub const METHOD_IAC_DELIVER: &str = "iac.deliver";
 
+/// The distinct, versioned method of the J1 orphan notification (26.2). An
+/// older receiver's `validate` accepts only [`METHOD_IAC_DELIVER`], so it answers
+/// this method with `-32601` and never ACKs: the sender's obligation stays
+/// pending. A new receiver ACKs it only after durable persistence by its
+/// installed orphan port, and refuses the notice shape on `iac.deliver`.
+pub const METHOD_J1_ORPHAN: &str = "iac.j1Orphan.v1";
+
+/// `TaskComplete` result of a J1 orphan notice.
+pub const J1_ORPHAN_RESULT: &str = "orphaned";
+
+/// `frame.from.spirit_id` of a kernel-authored J1 orphan notice.
+pub const J1_ORPHAN_KERNEL_SENDER: &str = "__kernel";
+
+/// The exact delegation consent intent (`orchestrator::DELEGATION_CONSENT_INTENT`,
+/// `spirits/orchestrator/src/lib.rs`) the J1 orphan notice rides on. Mirrored
+/// here because this crate cannot depend on a Spirit crate; the notice carries
+/// no new grant, and any other intent keeps the ordinary method.
+pub const J1_ORPHAN_INTENT: &str = "development-task:write-workspace";
+
+/// Version of the dedicated durable-receipt reply to [`METHOD_J1_ORPHAN`].
+pub const J1_ORPHAN_RECEIPT_VERSION: u8 = 1;
+
+/// The receipt id a durable record of the notice `notice_frame_id` must carry:
+/// the notice id's byte 7 must have high nibble exactly `0x40`, replaced by
+/// `0x10`. `None` for any other id.
+pub fn derive_orphan_receipt_id(notice_frame_id: [u8; 16]) -> Option<[u8; 16]> {
+    if notice_frame_id[7] & 0xF0 != 0x40 {
+        return None;
+    }
+    let mut out = notice_frame_id;
+    out[7] = (out[7] & 0x0F) | 0x10;
+    Some(out)
+}
+
+/// Whether `frame` has EXACTLY the shape of a J1 orphan notice: a
+/// kernel-authored `TaskComplete{"orphaned"}` from `__kernel@<host>` to one
+/// addressed Spirit on one host, carrying a consent envelope with exactly the
+/// J1 delegation intent. Selects the distinct method on send and is refused on
+/// the ordinary method at receive.
+pub fn is_j1_orphan_notice(frame: &IacFrame) -> bool {
+    use maos_domain::frame::FramePayload;
+    frame.kind == maos_spirit_abi::identity::FrameKind::TaskComplete
+        && frame.auto_marker == maos_domain::invariants::i3::FrameOrigin::Kernel
+        && frame.from.spirit_id.as_str() == J1_ORPHAN_KERNEL_SENDER
+        && frame.from.host_id.is_some()
+        && frame.to.len() == 1
+        && frame.to[0].host_id.is_some()
+        && frame
+            .consent_envelope
+            .as_ref()
+            .and_then(|envelope| envelope.intent_class.as_ref())
+            .map(|intent| intent.as_str())
+            == Some(J1_ORPHAN_INTENT)
+        && matches!(&frame.payload, FramePayload::TaskComplete(p) if p.result == J1_ORPHAN_RESULT)
+}
+
 /// Error code constants.
 pub const CODE_PARSE_ERROR: i32 = -32700;
 pub const CODE_INVALID_REQUEST: i32 = -32600;
@@ -132,6 +188,22 @@ pub struct AckResponse {
     pub jsonrpc: String,
     pub result: AckBody,
     pub id: u64,
+    /// Versioned durable-record receipt. Present ONLY on the reply to
+    /// [`METHOD_J1_ORPHAN`]; absent on every ordinary ACK (and omitted from its
+    /// wire form), so an ACK from a peer that predates it can never satisfy an
+    /// orphan send.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orphan_receipt: Option<OrphanReceipt>,
+}
+
+/// The dedicated reply body of a durably recorded J1 orphan notice.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrphanReceipt {
+    pub version: u8,
+    /// `frame_id` of the notice this receipt answers (request correlation).
+    pub notice_frame_id: [u8; 16],
+    /// The exact persisted record id.
+    pub receipt_id: [u8; 16],
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -248,10 +320,13 @@ impl A2AJsonRpcRequest {
                 data: None,
             });
         }
-        if self.method != METHOD_IAC_DELIVER {
+        if self.method != METHOD_IAC_DELIVER && self.method != METHOD_J1_ORPHAN {
             return Err(NackError {
                 code: CODE_METHOD_NOT_FOUND,
-                message: format!("method must be {METHOD_IAC_DELIVER}; got {}", self.method),
+                message: format!(
+                    "method must be {METHOD_IAC_DELIVER} or {METHOD_J1_ORPHAN}; got {}",
+                    self.method
+                ),
                 data: None,
             });
         }
@@ -265,7 +340,57 @@ impl A2AJsonRpcResponse {
             jsonrpc: JSONRPC_VERSION.to_string(),
             result: body,
             id,
+            orphan_receipt: None,
         })
+    }
+
+    /// The dedicated success reply to a durably recorded J1 orphan notice.
+    pub fn orphan_ack(
+        id: u64,
+        body: AckBody,
+        notice_frame_id: [u8; 16],
+        receipt_id: [u8; 16],
+    ) -> Self {
+        A2AJsonRpcResponse::Ack(AckResponse {
+            jsonrpc: JSONRPC_VERSION.to_string(),
+            result: body,
+            id,
+            orphan_receipt: Some(OrphanReceipt {
+                version: J1_ORPHAN_RECEIPT_VERSION,
+                notice_frame_id,
+                receipt_id,
+            }),
+        })
+    }
+
+    /// Accept an orphan success ONLY when it answers `request` exactly: the
+    /// request is an orphan notice, ids correlate, the ACK is a delivered
+    /// v1 receipt for this notice, and the receipt equals the id derived from
+    /// the request. Returns the verified receipt id.
+    pub fn verify_orphan_receipt(&self, request: &A2AJsonRpcRequest) -> Result<[u8; 16], String> {
+        if request.method != METHOD_J1_ORPHAN || !is_j1_orphan_notice(&request.params) {
+            return Err("request is not a J1 orphan notice".into());
+        }
+        let A2AJsonRpcResponse::Ack(ack) = self else {
+            return Err("response is not an ACK".into());
+        };
+        if ack.jsonrpc != JSONRPC_VERSION || ack.id != request.id || !ack.result.delivered {
+            return Err("ACK does not correlate with the orphan request".into());
+        }
+        let receipt = ack
+            .orphan_receipt
+            .as_ref()
+            .ok_or("ACK carries no orphan receipt")?;
+        if receipt.version != J1_ORPHAN_RECEIPT_VERSION {
+            return Err("unsupported orphan receipt version".into());
+        }
+        let notice_id = request.params.frame_id;
+        let expected = derive_orphan_receipt_id(notice_id)
+            .ok_or("notice id is not a derived orphan notice id")?;
+        if receipt.notice_frame_id != notice_id || receipt.receipt_id != expected {
+            return Err("orphan receipt does not match the request-derived record id".into());
+        }
+        Ok(expected)
     }
 
     pub fn nack(id: u64, code: i32, message: impl Into<String>) -> Self {
@@ -417,5 +542,111 @@ mod tests {
         let nack = A2AJsonRpcResponse::nack(0, CODE_PARSE_ERROR, "bad json");
         let json = serde_json::to_string(&nack).expect("serialize");
         assert!(json.contains("-32700"));
+    }
+
+    fn notice_frame(intent: &str, frame_id: [u8; 16]) -> IacFrame {
+        use maos_domain::frame::{ConsentEnvelope, ConsentRecall, TaskCompletePayload};
+        use maos_domain::invariants::i8::A2AIntent;
+        use maos_spirit_abi::identity::HostId;
+        let address = |spirit: &str, host: &str| FrameAddress {
+            spirit_id: SpiritId::from(spirit),
+            host_id: Some(HostId(host.to_string())),
+            role: None,
+        };
+        let mut frame = make_frame();
+        frame.frame_id = frame_id;
+        frame.from = address(J1_ORPHAN_KERNEL_SENDER, "host-b");
+        frame.to = smallvec![address("origin", "host-a")];
+        frame.kind = FrameKind::TaskComplete;
+        frame.payload = FramePayload::TaskComplete(TaskCompletePayload {
+            result: J1_ORPHAN_RESULT.to_string(),
+        });
+        frame.auto_marker = FrameOrigin::Kernel;
+        frame.consent_envelope = Some(ConsentEnvelope {
+            consent_id: [0u8; 16],
+            granter: address(J1_ORPHAN_KERNEL_SENDER, "host-b"),
+            timestamp_ns: 0,
+            intent_class: Some(A2AIntent::new(intent)),
+            valid_until_ns: None,
+            recall: ConsentRecall::Full,
+        });
+        frame
+    }
+
+    fn notice_id() -> [u8; 16] {
+        let mut id = [3u8; 16];
+        id[7] = 0x4A;
+        id
+    }
+
+    fn receipt_id() -> [u8; 16] {
+        let mut id = notice_id();
+        id[7] = 0x1A;
+        id
+    }
+
+    fn body() -> AckBody {
+        AckBody {
+            delivered: true,
+            receiver_logical_clock: 1,
+        }
+    }
+
+    #[test]
+    fn notice_selection_is_scoped_to_the_exact_delegation_intent() {
+        assert!(is_j1_orphan_notice(&notice_frame(
+            J1_ORPHAN_INTENT,
+            notice_id()
+        )));
+        assert!(!is_j1_orphan_notice(&notice_frame(
+            "development-task:destroy-workspace",
+            notice_id()
+        )));
+    }
+
+    #[test]
+    fn orphan_receipt_is_accepted_only_when_it_is_the_request_derived_id() {
+        let request = A2AJsonRpcRequest::new(
+            METHOD_J1_ORPHAN,
+            notice_frame(J1_ORPHAN_INTENT, notice_id()),
+            9,
+        );
+        // Positive control.
+        let good = A2AJsonRpcResponse::orphan_ack(9, body(), notice_id(), receipt_id());
+        assert_eq!(good.verify_orphan_receipt(&request), Ok(receipt_id()));
+        let wire = serde_json::to_string(&good).expect("serialize");
+        let back: A2AJsonRpcResponse = serde_json::from_str(&wire).expect("deserialize");
+        assert_eq!(back.verify_orphan_receipt(&request), Ok(receipt_id()));
+
+        // Missing receipt (generic ACK, as an older peer would send).
+        let generic = A2AJsonRpcResponse::ack(9, body());
+        assert!(generic.verify_orphan_receipt(&request).is_err());
+        // Wrong receipt id, wrong correlation, wrong version, wrong notice id.
+        let mut other = receipt_id();
+        other[0] ^= 1;
+        let wrong = A2AJsonRpcResponse::orphan_ack(9, body(), notice_id(), other);
+        assert!(wrong.verify_orphan_receipt(&request).is_err());
+        let wrong_id = A2AJsonRpcResponse::orphan_ack(10, body(), notice_id(), receipt_id());
+        assert!(wrong_id.verify_orphan_receipt(&request).is_err());
+        let wrong_notice = A2AJsonRpcResponse::orphan_ack(9, body(), [0u8; 16], receipt_id());
+        assert!(wrong_notice.verify_orphan_receipt(&request).is_err());
+        let mut versioned = A2AJsonRpcResponse::orphan_ack(9, body(), notice_id(), receipt_id());
+        if let A2AJsonRpcResponse::Ack(a) = &mut versioned {
+            a.orphan_receipt.as_mut().expect("receipt").version = 2;
+        }
+        assert!(versioned.verify_orphan_receipt(&request).is_err());
+        // An ordinary request never verifies an orphan receipt.
+        let ordinary = A2AJsonRpcRequest::new(METHOD_IAC_DELIVER, make_frame(), 9);
+        assert!(good.verify_orphan_receipt(&ordinary).is_err());
+    }
+
+    #[test]
+    fn receipt_derivation_requires_the_exact_notice_nibble() {
+        assert_eq!(derive_orphan_receipt_id(notice_id()), Some(receipt_id()));
+        for high in [0x00u8, 0x10, 0x50, 0xC0, 0x60] {
+            let mut id = notice_id();
+            id[7] = high | 0x0A;
+            assert_eq!(derive_orphan_receipt_id(id), None);
+        }
     }
 }

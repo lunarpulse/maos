@@ -52,6 +52,10 @@
 //! resolved in the same boot (D-19-4-05 A): a halt still pending at exit is not
 //! resumed by a later boot, and this runner never claims it is.
 
+// Shared signed-T3 fixture harness: per-home private quota pool assignment.
+#[path = "../../tests/harness/t3_substrate.rs"]
+mod t3_substrate;
+
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -640,7 +644,8 @@ fn run_scene(bins: &Bins, home: &Path) -> Result<SceneObservation, String> {
     )?;
 
     let started = Instant::now();
-    let mut child = Command::new(&bins.maos)
+    let mut daemon = Command::new(&bins.maos);
+    daemon
         .args(["run", TOPOLOGY, "--epic", EPIC, "--once"])
         .env("MAOS_HOME", home)
         .env("XDG_DATA_HOME", home)
@@ -648,12 +653,16 @@ fn run_scene(bins: &Bins, home: &Path) -> Result<SceneObservation, String> {
         .env(HALT_HOLD_ENV, HALT_HOLD_SECS)
         // A fixture take must never be able to spawn a paid agent.
         .env_remove("MAOS_LIVE_AGENT")
-        // Keep the fixture Worker's workspace inside the temporary home, where
-        // `remove_worker_workspaces(home)` reaches it.
+        // Never inherit an operator-global workspaces root or its limit: the
+        // shared harness below assigns this fixture home its own private quota
+        // pool as the exact root and sets the limit explicitly.
         .env_remove("MAOS_WORKER_WORKSPACES_ROOT")
+        .env_remove("MAOS_WORKER_WORKSPACE_LIMIT_BYTES")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    t3_substrate::configure_workspace(&mut daemon, home);
+    let mut child = daemon
         .spawn()
         .map_err(|e| format!("demo-j1: cannot run the daemon: {e}"))?;
     let (Some(stdout), Some(mut stderr)) = (child.stdout.take(), child.stderr.take()) else {
@@ -1606,6 +1615,10 @@ fn live_codex_take(
     // serving loop (`maos-bin/src/main.rs:5232`) while `.output()` waits for the
     // child to exit — so a SUCCESSFUL paid take would hang forever and never
     // reach capture, sealing, or verification.
+    // An operator-supplied MAOS_WORKER_WORKSPACES_ROOT (and its limit) is
+    // inherited unchanged: a capped root is the operator's, and this runner
+    // neither strips nor cleans it. Unset, the workspace stays inside the
+    // ephemeral home, where cleanup and the home-relative report expect it.
     let out = Command::new(&bins.maos)
         .arg("run")
         .arg(topology.canonicalize().unwrap_or(topology.clone()))
@@ -1613,9 +1626,6 @@ fn live_codex_take(
         .arg("--once")
         .env("MAOS_HOME", home)
         .env("XDG_DATA_HOME", home)
-        // Keep the workspace inside the ephemeral home, where cleanup and the
-        // home-relative report below expect it.
-        .env_remove("MAOS_WORKER_WORKSPACES_ROOT")
         .env("MAOS_LIVE_AGENT", "1")
         .output()
         .map_err(|e| format!("cannot run the live daemon: {e}"))?;

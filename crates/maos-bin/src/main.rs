@@ -12093,26 +12093,31 @@ impl RetainedUninstallStore {
             Self::WorkerWorkspaces => {
                 let root = maos_bin::worker_workspace::resolve_workspaces_root()?;
                 let prefix = format!("maos-{spirit_id}-");
-                let mut count = 0;
-                if root.exists() {
-                    for entry in std::fs::read_dir(root)? {
-                        let entry = entry?;
-                        if entry.file_type()?.is_dir()
-                            && entry
-                                .file_name()
-                                .to_str()
-                                .and_then(|name| name.strip_prefix(&prefix))
-                                .is_some_and(|nonce| nonce.parse::<u64>().is_ok())
-                        {
-                            count += 1;
-                        }
+                match maos_bin::worker_workspace::retained_workspace_paths_complete(&root) {
+                    Ok(paths) => (
+                        "worker_workspaces",
+                        paths
+                            .into_iter()
+                            .filter(|path| {
+                                path.file_name()
+                                    .and_then(|name| name.to_str())
+                                    .and_then(|name| name.strip_prefix(&prefix))
+                                    .is_some_and(|nonce| nonce.parse::<u64>().is_ok())
+                            })
+                            .count(),
+                        "Worker output workspaces retained under the 19-3 work-product contract",
+                    ),
+                    Err(error) => {
+                        return Ok(ErasureCategory {
+                            name: "worker_workspaces".into(),
+                            status: CategoryStatus::CoverageGap {
+                                reason: format!(
+                                    "Worker workspace retention unobservable (unreadable or incomplete evidence): {error}"
+                                ),
+                            },
+                        })
                     }
                 }
-                (
-                    "worker_workspaces",
-                    count,
-                    "Worker output workspaces retained under the 19-3 work-product contract",
-                )
             }
         };
         Ok(ErasureCategory {
@@ -14017,6 +14022,7 @@ fn host_b_worker_context(
         .into());
     }
     Ok(Some(maos_bin::delegation::HostBWorkerContext {
+        local_host: bootstrap.local_host.clone(),
         manifest_root,
         // §A6 review P16 (D1): the receiving path fails closed on governance.
         remote_requested: true,
@@ -14104,6 +14110,22 @@ async fn run_cohort_a2a_daemon(
     // its absence here means MAOS_COHORT_DAEMON_CONFIG was unset — the pre-13.5c
     // typed error, preserved.
     let mut bootstrap = bootstrap.ok_or("MAOS_COHORT_DAEMON_CONFIG must name the daemon TOML")?;
+    let originator = maos_bin::delegation::FROM_SPIRIT;
+    maos_bin::delegation::visit_originator_orphan_receipts(
+        &iac,
+        &bootstrap.local_host,
+        originator,
+        |assignment_id| {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "event": "j1_orphan_inbox",
+                    "frame_id": hex::encode(assignment_id),
+                    "originator": originator,
+                })
+            );
+        },
+    )?;
     // Story 21-3 — only this root opens the durable pin file (one writer per file).
     // One file per local host identity: several daemons may share a `MAOS_HOME` (the
     // multi-team scene), but each pin file keeps its single writer. Hex keeps the config
@@ -14215,6 +14237,35 @@ async fn run_cohort_a2a_daemon(
         None => None,
     };
     let intake_sink = host_b.as_ref().map(|(tx, _, _)| tx.clone());
+    // ── 26.2 — HOST B's BOOT RECONCILIATION, before the listener exists ──────
+    //
+    // `build_cohort_a2a_daemon_runtime` below binds the TCP listener, so every
+    // fallible durable scan runs HERE: an unscannable evidence log fails the boot
+    // while no peer can connect and no intake sink is live, rather than after
+    // the daemon is already accepting frames. Accepted assignments from earlier
+    // boots that have no genuine Worker outcome become durable orphan obligations
+    // (no re-execution, no success claim); the retry future built below delivers
+    // them over the authenticated transport once the transport exists and settles
+    // each one only against the origin's persisted receipt. `host_b` needs no
+    // listener for this: a context-less host still reports its pending rows.
+    let report = maos_bin::delegation::reconcile_inbound_orphans(
+        &iac,
+        &bootstrap.local_host,
+        host_b.is_some(),
+    )?;
+    if host_b.is_some() || !report.pending.is_empty() {
+        println!(
+            "{}",
+            serde_json::json!({
+                "event": "host_b_orphan_reconcile",
+                "newly_owed": report.newly_owed,
+                "pending": report.pending.len(),
+                "settled": report.settled,
+                "real_outcomes": report.real_outcomes,
+                "unresolved": report.unresolved,
+            })
+        );
+    }
     // Story 14-2a / AC1.2 — the rotation control's trust planes are captured
     // BEFORE `bootstrap` is moved into the builder, and installed AFTER it
     // returns. Cloning the `Arc` here is not a convenience: this is the ONE
@@ -14222,6 +14273,7 @@ async fn run_cohort_a2a_daemon(
     // consumers observe the same set-once control.
     let rotation_state = Arc::clone(&bootstrap.state);
     let producer_host = bootstrap.local_host.clone();
+    let orphan_local_host = bootstrap.local_host.clone();
     let mut runtime = build_cohort_a2a_daemon_runtime(
         Arc::clone(&transparency_log),
         boot_nonce,
@@ -14304,6 +14356,36 @@ async fn run_cohort_a2a_daemon(
             return Err("cohort daemon: the re-pin admission gate was already installed".into());
         }
     }
+    // ── 26.2 — HOST A's durable orphan receiver ──────────────────────────────
+    //
+    // `maos run --once` exits after routing, so the originator's receiver is this
+    // daemon when it returns. Until the port is installed the router NACKs every
+    // orphan notice (never ACKs), so a notice arriving in that window simply stays
+    // pending at host B. The port persists a deduplicated record matched against
+    // the persisted outgoing assignment before the router ACKs.
+    if !runtime
+        .transport
+        .core()
+        .install_delegation_orphan_port(Arc::new(
+            maos_bin::delegation::DelegationOrphanReceiver::new(&iac, orphan_local_host),
+        ))
+    {
+        return Err("cohort daemon: the J1 orphan receiver was already installed".into());
+    }
+    let peer_router: Arc<dyn maos_a2a_core::router::A2APeerRouter> = runtime.transport.clone();
+    let orphan_cancel = runtime.cancel.child_token();
+    let orphan_retry = async {
+        maos_bin::delegation::serve_orphan_retry(
+            peer_router,
+            Arc::clone(&iac),
+            report.pending,
+            orphan_cancel,
+        )
+        .await;
+        // Keep custody of this future in the root: a journal panic must not
+        // silently stop recovery in an otherwise healthy-looking daemon.
+        std::future::pending::<()>().await;
+    };
     // ── Story 23.7 (R3) — BOOT ADMISSION ────────────────────────────────────
     //
     // Everything the router can reach is installed and CLOSED by now: the
@@ -14407,6 +14489,7 @@ async fn run_cohort_a2a_daemon(
         _ = shutdown_unix_term() => {
             eprintln!("maos: cohort-a2a-daemon received SIGTERM; shutting down");
         }
+        _ = orphan_retry => unreachable!("a completed orphan inbox keeps the daemon running"),
     }
     // Ruled order for this root, because its Worker drain lives inside this fn
     // while its door lives in `main`: stop intake → stop Workers → await the

@@ -137,8 +137,9 @@ MAOS Host의 **릴리스된 기본 빌드**가 외부 인터페이스가 없는 
 - `rust-inproc` Spirits는 데몬 프로세스(`T0`)에서 실행되고 capability tokens로 중재되며, 프로세스 격리는 없습니다.
 - Linux에서 WASM-component Spirits는 seccomp allow-list, Landlock, 위임된 cgroup v2 subtree가 적용된 `T2` runner 프로세스에서 실행됩니다.
 - 각 Worker는 Linux 전용 `T3` rootless container에서 실행됩니다. 컨테이너는 `--network=none`, 읽기 전용 파일시스템을 사용하고 호스트 홈을 마운트하지 않으며, `/proxy/egress.sock`의 데몬 proxy socket을 통해서만 egress합니다.
-- 각 Worker 실행은 자신만의 workspace `<workspaces root>/<container_name>/`를 받으며, 이는 `/workspace`(`rw,U`)에 작업 디렉터리로 마운트됩니다. podman은 이를 컨테이너에 매핑된 subuid로 chown합니다. workspaces root는 `MAOS_WORKER_WORKSPACES_ROOT`가 설정되어 있으면 그 값(절대 경로)이고, 아니면 `<MAOS_HOME>/workspaces`입니다. workspace는 Worker의 유일한 영구 쓰기 가능 경로이며, 읽기 전용 컨테이너 root에서도 임시 tmpfs mount(`/tmp`, `/run`, `/var/tmp`, `/dev/shm`)는 쓰기 가능하지만 컨테이너와 함께 사라집니다. workspace는 Worker 종료 후에도 유지되며(`podman unshare rm -rf <workspace>`로 제거), MAOS는 실제 `codex` 또는 `claude` Worker가 effect를 만들었는지 판단하기 위해 이를 diff합니다. [CLI-wrapper Spirit cookbook](/cookbook/cli-wrapper-spirit)을 참고하세요.
-- Worker workspace에는 크기 quota가 없습니다. 폭주하는 Worker는 workspaces root가 있는 파일시스템을 가득 채울 수 있으며, 기본값에서는 그 파일시스템에 `MAOS_HOME`과 Transparency Log도 있습니다. `MAOS_WORKER_WORKSPACES_ROOT`를 별도 파일시스템에 두세요. 각 Worker 실행 후 그 파일시스템의 여유 공간이 1 GiB 미만이면 MAOS는 stderr에 경고를 출력하며, 이 경고는 실행을 멈추지 않습니다.
+- 각 Worker 실행은 `<workspaces root>/slots/<slot>/<container_name>/`에 새 workspace를 받으며 `/workspace`(`rw,U`)에 작업 디렉터리로 마운트됩니다. podman은 이를 컨테이너에 매핑된 subuid로 chown합니다. `MAOS_WORKER_WORKSPACES_ROOT`가 비어 있지 않으면 절대 경로여야 하며, 그렇지 않으면 `<MAOS_HOME>/workspaces`가 기본값입니다. 기본 경로도 사전 구성된 경우에만 사용할 수 있습니다. workspace는 Worker의 유일한 영구 쓰기 경로이며 쓰기 가능한 임시 tmpfs는 컨테이너와 함께 사라집니다. workspace는 종료 후에도 유지되어 비울 때까지 slot을 점유하며 MAOS는 Worker effect를 판단하기 위해 이를 diff합니다. [CLI-wrapper Spirit cookbook](/cookbook/cli-wrapper-spirit)을 참고하세요.
+- daemon 소유의 symlink가 아닌 `0700` root를 enforced `prjquota`가 적용된 XFS에 구성합니다. daemon 소유 slot마다 0이 아닌 project ID와 `PROJINHERIT`를 미리 지정하고 byte 및 inode hard limit을 설정하며 soft limit은 모두 0으로 둡니다. 실제 hard limit을 권한 있는 방식으로 읽어 root 소유 `<root>/quota-inventory`를 게시합니다. 파일은 MAOS에 읽기 전용이고 group 및 other에 쓰기 권한이 없어야 합니다. 첫 줄은 `maos-worker-workspace-quota v1`, 각 slot 줄은 `slot <name> project=<nonzero-u32> bytes=<hard-bytes> inodes=<hard-inodes>`이며 byte 값은 파일시스템 block 크기의 배수입니다. `MAOS_WORKER_WORKSPACE_LIMIT_BYTES`에 선택한 slot의 hard byte limit과 같은 양의 10진수 byte 값을 명시합니다. 필수 조건이 없거나 일치하지 않으면 실행을 거부하며 무제한 fallback은 없습니다.
+- pool 사용 중에는 limit, 할당 또는 inventory를 변경하지 마세요. 변경 전에 pool을 drain하고 재사용 전에 실제 limit을 다시 확인하여 inventory를 재게시합니다. headroom은 admission 시점의 샘플이며 전체 예약이 아닙니다. 유지된 workspace는 slot과 quota를 계속 사용합니다. 별도로 구성된 파일시스템으로 Worker 출력을 audit 저장소와 분리할 수 있습니다.
 
 WASM log recall은 T2에 디스크립터, 소켓, 시스템 호출을 추가하지 않습니다. 요청과 응답은 runner의 기존 ADR-032 stdin/stdout 채널을 사용합니다. 데몬은 허용된 호출마다 capability를 발급하고 모든 호출과 거부를 감사 로그에 기록합니다. 새로운 배포 조건이나 T2 allow-list 변경은 없습니다.
 
@@ -150,12 +151,13 @@ WASM log recall은 T2에 디스크립터, 소켓, 시스템 호출을 추가하�
 - T3에는 MAOS 전용 seccomp 또는 AppArmor 프로필이 없습니다.
 - T3는 Linux 전용이며, 다른 플랫폼에서는 실행이 거부됩니다.
 
-**설정:** 운영자 소유 host grant와 서명된 image lock을 구성하고, rootless podman으로 lock의 digest를 사용해 이미지를 가져온 다음 Worker를 실행합니다. manifest와 grant 예제는 [CLI-wrapper Spirit cookbook](/cookbook/cli-wrapper-spirit)에 있습니다. CI 검증은 Ubuntu 24.04 및 26.04 x64 image의 rootless podman을 사용하며(T3는 x64 전용), native T2 runtime 증명은 arm image도 포함합니다.
+**설정:** 위 quota pool을 구성하고 운영자 소유 host grant와 서명된 image lock을 설정한 뒤, rootless podman으로 lock의 digest를 사용해 이미지를 가져와 Worker를 실행합니다. manifest와 grant 예제는 [CLI-wrapper Spirit cookbook](/cookbook/cli-wrapper-spirit)에 있습니다. CI 검증은 Ubuntu 24.04 및 26.04 x64 image의 rootless podman을 사용하며(T3는 x64 전용), native T2 runtime 증명은 arm image도 포함합니다.
 
 ```bash
 export MAOS_T3_IMAGE_LOCK_PATH="/path/to/operator-signed-image-lock.toml"
 export MAOS_T3_IMAGE_TRUST_ANCHOR_PUB_HEX="ED25519_PUBLIC_KEY_HEX"
 export MAOS_HOST_GRANTS="/path/to/host-grants.toml"
+export MAOS_WORKER_WORKSPACE_LIMIT_BYTES="1048576" # 구성된 slot의 hard byte limit과 일치해야 합니다.
 
 # Replace with the image reference and digest from the signed image lock.
 podman pull "IMAGE@sha256:DIGEST"

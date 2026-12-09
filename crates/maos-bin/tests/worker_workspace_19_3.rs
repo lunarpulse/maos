@@ -29,6 +29,9 @@ use maos_bin::worker_workspace::{
 };
 
 #[cfg(target_os = "linux")]
+#[path = "../../../tests/harness/ci.rs"]
+mod ci;
+#[cfg(target_os = "linux")]
 #[path = "../../../tests/harness/layout.rs"]
 mod layout;
 #[cfg(target_os = "linux")]
@@ -44,8 +47,36 @@ const WORKSPACE_ROOTS: [&str; 2] = ["workspaces", "configured-workspaces"];
 /// `podman unshare` first — the documented operator cleanup.
 struct Tmp(PathBuf);
 
+/// `(owning Tmp, directory)` pairs a T3 run left behind: Worker workspaces in
+/// quota slots and the uncapped reference directory.
+#[cfg(target_os = "linux")]
+static RETAINED: std::sync::Mutex<Vec<(PathBuf, PathBuf)>> = std::sync::Mutex::new(Vec::new());
+
 impl Drop for Tmp {
     fn drop(&mut self) {
+        #[cfg(target_os = "linux")]
+        {
+            let owned: Vec<PathBuf> = {
+                let mut retained = RETAINED.lock().unwrap_or_else(|e| e.into_inner());
+                let (mine, rest): (Vec<_>, Vec<_>) =
+                    retained.drain(..).partition(|(owner, _)| *owner == self.0);
+                *retained = rest;
+                mine.into_iter().map(|(_, dir)| dir).collect()
+            };
+            for dir in owned {
+                if !dir.exists() {
+                    continue;
+                }
+                // Worker-written files are owned by the mapped subuid.
+                let status = std::process::Command::new("podman")
+                    .args(["unshare", "rm", "-rf"])
+                    .arg(&dir)
+                    .status();
+                if !matches!(status, Ok(status) if status.success()) {
+                    eprintln!("CLEANUP-FAIL: podman unshare rm -rf {}", dir.display());
+                }
+            }
+        }
         for name in WORKSPACE_ROOTS {
             let workspaces = self.0.join(name);
             if !workspaces.exists() || std::env::var("MAOS_T3_RUNTIME").as_deref() != Ok("podman") {
@@ -551,7 +582,277 @@ mod t3_runs {
     use std::path::{Path, PathBuf};
     use std::process::{Command, Output};
 
-    use super::{t3_substrate, tmp, WORKSPACES_ROOT_ENV, WORKSPACE_ROOTS};
+    use super::{ci, t3_substrate, Tmp, RETAINED, WORKSPACES_ROOT_ENV, WORKSPACE_ROOTS};
+
+    /// The quota fixture the parent provisions (D-26.4-01 A).
+    const QUOTA_BASE_ENV: &str = "MAOS_TEST_QUOTA_BASE";
+    const LIMIT_ENV: &str = "MAOS_WORKER_WORKSPACE_LIMIT_BYTES";
+    const LIMIT: u64 = 1_048_576;
+    const BLOCK: u64 = 4096;
+    /// One bounded request: the limit plus one allocation block, issued once
+    /// with a final fsync. Retain the C-locale kernel error for the witness.
+    const BOUNDED_REQUEST: &str =
+        "LC_ALL=C dd if=/dev/zero of=big.bin bs=4096 count=257 conv=fsync status=none";
+    const REQUEST_BYTES: u64 = LIMIT + BLOCK;
+
+    struct Quota {
+        root: PathBuf,
+    }
+
+    fn inventory_slots(root: &Path) -> Vec<String> {
+        std::fs::read_to_string(root.join("quota-inventory"))
+            .expect("read the quota inventory")
+            .lines()
+            .filter(|line| line.starts_with("slot "))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// Marks an env override as "remove it" (the pool default must not leak in).
+    const UNSET_ENV: &str = "<unset>";
+
+    /// Child directories of every slot of `root`: the occupied slots' contents.
+    fn occupied_slots(root: &Path) -> Vec<PathBuf> {
+        let mut children: Vec<PathBuf> = std::fs::read_dir(root.join("slots"))
+            .expect("list slots")
+            .flat_map(|slot| {
+                std::fs::read_dir(slot.expect("slot entry").path())
+                    .expect("list slot")
+                    .map(|child| child.expect("slot child").path())
+            })
+            .collect();
+        children.sort();
+        children
+    }
+
+    /// A T3 test over the provisioned quota fixture. Local absence is a named
+    /// skip; a declared-capable runner without the fixture fails. The returned
+    /// `Tmp` (home, audit, topology) lives under the quota base on the same
+    /// filesystem as the pool's slots but outside every slot. `Quota::root` is
+    /// the one pool claimed exclusively for this test's home (never shared with
+    /// a simultaneous test or process); claims are not released here.
+    fn require_quota(subject: &str, tag: &str) -> Option<(Tmp, Quota)> {
+        if !t3_substrate::require_t3(subject) {
+            return None;
+        }
+        let Some(base) = std::env::var_os(QUOTA_BASE_ENV).filter(|value| !value.is_empty()) else {
+            let missing = format!(
+                "T3 {subject}: XFS quota fixture not provisioned ({QUOTA_BASE_ENV} is required)"
+            );
+            if ci::skip_unless(&missing, false) {
+                return None;
+            }
+            panic!("declared-capable {missing}");
+        };
+        let base = PathBuf::from(base);
+        assert!(base.is_absolute(), "fixture paths are absolute");
+        // Keep room for the Worker egress Unix socket below MAOS_HOME even
+        // when the CI runner's mounted scratch path is long.
+        let path = tempfile::Builder::new()
+            .prefix("w")
+            .tempdir_in(&base)
+            .unwrap_or_else(|err| panic!("create {tag} home: {err}"))
+            .keep();
+        let home = Tmp(path);
+        let root = t3_substrate::workspace_pool(&home.0)
+            .expect("declared T3 reserves a quota pool for the fixture home");
+        assert!(root.is_absolute(), "fixture paths are absolute");
+        assert!(
+            inventory_slots(&root).len() >= 4,
+            "the fixture provisions at least four slots"
+        );
+        use std::os::unix::fs::MetadataExt as _;
+        assert_eq!(
+            std::fs::metadata(&base).expect("stat quota base").dev(),
+            std::fs::metadata(&root).expect("stat quota root").dev(),
+            "home/audit and the slots share the fixture filesystem"
+        );
+        assert!(
+            !home.0.starts_with(root.join("slots")),
+            "home and audit sit outside every project slot"
+        );
+        Some((home, Quota { root }))
+    }
+
+    /// Remember a directory the run leaves (removed by `Tmp::drop`).
+    fn retain_for_cleanup(owner: &Path, dir: PathBuf) {
+        RETAINED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((owner.to_path_buf(), dir));
+    }
+
+    /// What [`PeakSampler`] observed about the workspaces under a pool.
+    #[derive(Debug, Default)]
+    struct PeakReport {
+        samples: u64,
+        /// Workspace samples taken while the stop flag was still down, i.e.
+        /// while the Worker run was in progress.
+        samples_before_stop: u64,
+        workspaces_seen: usize,
+        /// Highest project-scoped `statvfs` usage (bytes); scope check only.
+        scoped_used_peak: u64,
+        /// Smallest and largest project-scoped `statvfs` total over all samples.
+        total_min: u64,
+        total_max: u64,
+        /// Highest sum of `st_blocks * 512` over the workspace's non-directory
+        /// entries in one sample: the allocation gauge the quota does not clip.
+        file_bytes_peak: u64,
+    }
+
+    /// Sum of `st_blocks * 512` over the non-directory entries below `dir`
+    /// (symlinks are not followed; unreadable entries are skipped).
+    fn allocated_bytes(dir: &Path) -> u64 {
+        use std::os::unix::fs::MetadataExt as _;
+        let mut total = 0u64;
+        let mut pending = vec![dir.to_path_buf()];
+        while let Some(next) = pending.pop() {
+            let Ok(entries) = std::fs::read_dir(&next) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
+                    continue;
+                };
+                if meta.is_dir() {
+                    pending.push(entry.path());
+                } else {
+                    total = total.saturating_add(meta.blocks() * 512);
+                }
+            }
+        }
+        total
+    }
+
+    /// Samples every workspace under `<root>/slots/*/` on a background
+    /// thread, with no mutation: the project-scoped `statvfs` totals (scope)
+    /// and the allocated bytes of the workspace's files (allocation). The
+    /// last pass is taken after `finish` raises the stop flag, so it always
+    /// reflects the post-run state. `Drop` raises the flag too, so the thread
+    /// ends even if the owner panics.
+    struct PeakSampler {
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        handle: Option<std::thread::JoinHandle<PeakReport>>,
+    }
+
+    impl PeakSampler {
+        fn start(root: PathBuf) -> Self {
+            use std::sync::atomic::Ordering;
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let flag = std::sync::Arc::clone(&stop);
+            let handle = std::thread::spawn(move || {
+                let mut report = PeakReport {
+                    total_min: u64::MAX,
+                    ..PeakReport::default()
+                };
+                let mut seen = std::collections::BTreeSet::new();
+                loop {
+                    // Read the flag before sampling: the pass that follows a
+                    // raised flag is the post-run one, then the loop ends.
+                    let stopping = flag.load(Ordering::Acquire);
+                    let Ok(slots) = std::fs::read_dir(root.join("slots")) else {
+                        break;
+                    };
+                    for slot in slots.flatten() {
+                        let Ok(children) = std::fs::read_dir(slot.path()) else {
+                            continue;
+                        };
+                        for child in children.flatten() {
+                            let path = child.path();
+                            let Ok(stat) = rustix::fs::statvfs(&path) else {
+                                continue;
+                            };
+                            let total = stat.f_blocks * stat.f_frsize;
+                            let used = stat.f_blocks.saturating_sub(stat.f_bfree) * stat.f_frsize;
+                            report.scoped_used_peak = report.scoped_used_peak.max(used);
+                            report.total_min = report.total_min.min(total);
+                            report.total_max = report.total_max.max(total);
+                            report.file_bytes_peak =
+                                report.file_bytes_peak.max(allocated_bytes(&path));
+                            report.samples += 1;
+                            if !stopping {
+                                report.samples_before_stop += 1;
+                            }
+                            seen.insert(path);
+                        }
+                    }
+                    if stopping {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                report.workspaces_seen = seen.len();
+                if report.samples == 0 {
+                    report.total_min = 0;
+                }
+                report
+            });
+            PeakSampler {
+                stop,
+                handle: Some(handle),
+            }
+        }
+
+        fn finish(mut self) -> PeakReport {
+            self.stop.store(true, std::sync::atomic::Ordering::Release);
+            self.handle
+                .take()
+                .expect("sampler thread")
+                .join()
+                .expect("the sampler thread did not panic")
+        }
+    }
+
+    impl Drop for PeakSampler {
+        fn drop(&mut self) {
+            self.stop.store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+
+    /// True only when the mount holding `path` is positively declared (per
+    /// `/proc/self/mountinfo`) as not enforcing project quota: any non-XFS
+    /// type, or XFS without `prjquota`/`pquota` or with `pqnoenforce`. An
+    /// unknown mount is not a candidate.
+    fn declared_without_project_quota(mountinfo: &str, path: &Path) -> bool {
+        // Decode the escaped backslash last so literal "\040" in a name is
+        // not interpreted as a space on a second substitution.
+        let unescape = |field: &str| {
+            field
+                .replace("\\040", " ")
+                .replace("\\011", "\t")
+                .replace("\\012", "\n")
+                .replace("\\134", "\\")
+        };
+        let mut best: Option<(usize, &str, &str)> = None;
+        for line in mountinfo.lines() {
+            let Some((left, right)) = line.split_once(" - ") else {
+                continue;
+            };
+            let Some(point) = left.split(' ').nth(4) else {
+                continue;
+            };
+            let point = unescape(point);
+            if !path.starts_with(&point) {
+                continue;
+            }
+            let depth = Path::new(&point).components().count();
+            if best.map_or(true, |(d, ..)| depth >= d) {
+                let mut fields = right.split(' ');
+                let fs_type = fields.next().unwrap_or("");
+                let options = fields.nth(1).unwrap_or("");
+                best = Some((depth, fs_type, options));
+            }
+        }
+        let Some((_, fs_type, options)) = best else {
+            return false;
+        };
+        if fs_type != "xfs" {
+            return !fs_type.is_empty();
+        }
+        let options: Vec<&str> = options.split(',').collect();
+        options.contains(&"pqnoenforce")
+            || !options.iter().any(|o| matches!(*o, "prjquota" | "pquota"))
+    }
 
     const CLAUDE_ARGV: &str =
         r#"["--print", "--output-format", "json", "--bare", "--permission-mode", "acceptEdits"]"#;
@@ -622,8 +923,70 @@ mod t3_runs {
         topology
     }
 
-    /// `maos run <args> --once` on a fresh data home, clean environment.
+    /// The signed default image's reference as the Worker argv pins it
+    /// (`<repository>@sha256:<digest>`), after the lock verifies.
+    fn signed_image_ref() -> String {
+        use maos_domain::{invariants::i9::SandboxTier, sandbox::ContainerRuntimeKind};
+        use maos_kernel_core::security::sandbox::{
+            t3::{
+                argv::build_runtime_argv, image_lock::load_and_verify_lock,
+                image_verify::read_trust_anchor_pub, runtime_detect::ContainerRuntime,
+            },
+            SandboxSpec,
+        };
+        let anchor = read_trust_anchor_pub().expect("trust anchor");
+        // One verified snapshot supplies the image; the parse-only lock is
+        // never consulted. The argv builder is pure, so these reserved inert
+        // inputs are only formatted into the vector and never executed.
+        let image = load_and_verify_lock(
+            &anchor,
+            &maos_kernel_core::security::crypto::RingCryptoProvider,
+        )
+        .expect("the signed image lock verifies")
+        .default_entry()
+        .expect("verified default image entry");
+        let runtime = ContainerRuntime {
+            kind: ContainerRuntimeKind::Podman,
+            path: PathBuf::from("/nonexistent/maos-inert-runtime"),
+            version: String::new(),
+        };
+        let spec = SandboxSpec::new_for_test(SandboxTier::T3);
+        let argv = build_runtime_argv(
+            &runtime,
+            &image,
+            &spec,
+            Path::new("/nonexistent/maos-inert-spirit"),
+            &[],
+            "inert-image-ref",
+            0,
+            "inert-image-ref",
+            Path::new("/nonexistent/maos-inert-state"),
+            None,
+            None,
+            &[],
+        )
+        .expect("build inert argv from the verified default");
+        let delimiter = argv
+            .iter()
+            .position(|arg| arg == "--")
+            .expect("argv delimiter");
+        argv[delimiter - 1].clone()
+    }
+
+    /// `maos run <args> --once` on a fresh data home, clean environment. The
+    /// workspace pool is the one claimed for `root`.
     fn run_maos(root: &Path, args: &[&str], env: &[(&str, &std::ffi::OsStr)]) -> Output {
+        run_maos_in(root, root, args, env)
+    }
+
+    /// As [`run_maos`], with the workspace pool claimed for `pool_home`, so a
+    /// second data home can reuse its test's one pool.
+    fn run_maos_in(
+        root: &Path,
+        pool_home: &Path,
+        args: &[&str],
+        env: &[(&str, &std::ffi::OsStr)],
+    ) -> Output {
         let mut paths = vec![root.join("bin"), profile_dir()];
         if let Some(existing) = std::env::var_os("PATH") {
             paths.extend(std::env::split_paths(&existing));
@@ -649,19 +1012,42 @@ mod t3_runs {
             .env("XDG_DATA_HOME", root)
             .env("MAOS_HOME", root)
             .env("PATH", std::env::join_paths(paths).expect("valid PATH"));
+        t3_substrate::configure_workspace(&mut command, pool_home);
+        // Explicit overrides (refusal tests) come after the pool defaults.
         for (key, value) in env {
-            command.env(key, value);
+            if *value == std::ffi::OsStr::new(UNSET_ENV) {
+                command.env_remove(key);
+            } else {
+                command.env(key, value);
+            }
         }
-        command
+        let output = command
             .current_dir(workspace_root())
             .output()
-            .expect("execute maos")
+            .expect("execute maos");
+        for event in events(&output, "cli_wrapper_loaded") {
+            if let Some(workspace) = event["workspace"].as_str() {
+                retain_for_cleanup(root, PathBuf::from(workspace));
+            }
+        }
+        output
     }
 
     fn run_live(root: &Path, image: &str, author: &str, topology: &Path) -> Output {
+        run_live_in(root, root, image, author, topology)
+    }
+
+    fn run_live_in(
+        root: &Path,
+        pool_home: &Path,
+        image: &str,
+        author: &str,
+        topology: &Path,
+    ) -> Output {
         let grants = write_grant(root, image, author);
-        run_maos(
+        run_maos_in(
             root,
+            pool_home,
             &[topology.to_str().expect("utf-8 topology path")],
             &[
                 ("MAOS_HOST_GRANTS", grants.as_os_str()),
@@ -679,8 +1065,9 @@ mod t3_runs {
     }
 
     /// The one Worker's workspace: named by `cli_wrapper_loaded`, the same path
-    /// on `worker_completion`, an existing directory directly under `parent`.
-    fn the_workspace(parent: &Path, output: &Output) -> (PathBuf, serde_json::Value) {
+    /// on `worker_completion`, an existing directory directly under a slot of
+    /// the quota `root`.
+    fn the_workspace(root: &Path, output: &Output) -> (PathBuf, serde_json::Value) {
         let loaded = events(output, "cli_wrapper_loaded");
         let completion = events(output, "worker_completion");
         assert_eq!(
@@ -694,7 +1081,10 @@ mod t3_runs {
             .expect("cli_wrapper_loaded.workspace");
         assert_eq!(completion[0]["workspace"].as_str(), Some(path));
         let workspace = PathBuf::from(path);
-        assert_eq!(workspace.parent(), Some(parent));
+        assert_eq!(
+            workspace.parent().and_then(Path::parent),
+            Some(root.join("slots").as_path())
+        );
         assert!(workspace.is_dir(), "the workspace is retained after exit");
         (workspace, completion[0].clone())
     }
@@ -732,10 +1122,10 @@ mod t3_runs {
     /// `completed: true` and signable.
     #[test]
     fn claude_claiming_a_write_over_an_untouched_workspace_fails_the_run() {
-        if !t3_substrate::require_t3("workspace no-effect claude Worker") {
+        let Some((t, q)) = require_quota("workspace no-effect claude Worker", "claude-noeffect")
+        else {
             return;
-        }
-        let t = tmp("claude-noeffect");
+        };
         plant_fake_cli(&t.0, "claude", CLAUDE_WROTE_IT);
         let topology = write_topology(&t.0, "claude", CLAUDE_ARGV, "Anthropic");
         let out = run_live(&t.0, "claude", "Anthropic", &topology);
@@ -748,7 +1138,7 @@ mod t3_runs {
             stderr.contains("did not complete") && stderr.contains("no_effect_evidence"),
             "stderr names the typed refusal.\nstderr:\n{stderr}"
         );
-        let (_, completion) = the_workspace(&t.0.join("workspaces"), &out);
+        let (_, completion) = the_workspace(&q.root, &out);
         assert_eq!(completion["completed"], false);
         assert_eq!(completion["completion"], "not_completed:no_effect_evidence");
         let none = serde_json::json!({ "created": 0, "modified": 0, "removed": 0 });
@@ -763,10 +1153,9 @@ mod t3_runs {
     /// in the reported workspace.
     #[test]
     fn claude_that_writes_into_its_workspace_completes() {
-        if !t3_substrate::require_t3("workspace effect claude Worker") {
+        let Some((t, q)) = require_quota("workspace effect claude Worker", "claude-effect") else {
             return;
-        }
-        let t = tmp("claude-effect");
+        };
         plant_fake_cli(
             &t.0,
             "claude",
@@ -779,7 +1168,7 @@ mod t3_runs {
             out.status.success(),
             "a claude run that wrote its file completes.\nstderr:\n{stderr}"
         );
-        let (workspace, completion) = the_workspace(&t.0.join("workspaces"), &out);
+        let (workspace, completion) = the_workspace(&q.root, &out);
         assert_eq!(completion["completed"], true);
         let one = serde_json::json!({ "created": 1, "modified": 0, "removed": 0 });
         assert_eq!(completion["workspace_effect"], one);
@@ -794,10 +1183,10 @@ mod t3_runs {
     /// sufficient. An applied change that left `/workspace` untouched refuses.
     #[test]
     fn codex_file_change_without_a_workspace_diff_fails_the_run() {
-        if !t3_substrate::require_t3("workspace no-effect codex Worker") {
+        let Some((t, q)) = require_quota("workspace no-effect codex Worker", "codex-noeffect")
+        else {
             return;
-        }
-        let t = tmp("codex-noeffect");
+        };
         plant_fake_cli(
             &t.0,
             "codex",
@@ -817,7 +1206,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0
             stderr.contains("did not complete") && stderr.contains("no_effect_evidence"),
             "stderr names the typed refusal.\nstderr:\n{stderr}"
         );
-        let (_, completion) = the_workspace(&t.0.join("workspaces"), &out);
+        let (_, completion) = the_workspace(&q.root, &out);
         assert_eq!(completion["completed"], false);
     }
 
@@ -829,10 +1218,9 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0
     /// liveness probe → marker present.
     #[test]
     fn admission_never_executes_the_real_cli_on_the_host() {
-        if !t3_substrate::require_t3("host-probe marker claude Worker") {
+        let Some((t, _q)) = require_quota("host-probe marker claude Worker", "host-marker") else {
             return;
-        }
-        let t = tmp("host-marker");
+        };
         let marker = t.0.join("host-execution-marker");
         plant_fake_cli(
             &t.0,
@@ -859,17 +1247,18 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0
         );
     }
 
-    /// Ruling r19_3_disk — `MAOS_WORKER_WORKSPACES_ROOT` moves the workspaces
-    /// root (e.g. off the audit store's filesystem): the Worker's workspace and
-    /// its output land under it, the root is created `0700`, and nothing is
-    /// created under `<MAOS home>/workspaces`.
+    /// D-26.4-01 A (supersedes ruling r19_3_disk for T3): the Worker's
+    /// workspace and output land in a slot of the explicitly configured quota
+    /// root, the root stays `0700`, and nothing is created under
+    /// `<MAOS home>/workspaces`.
     #[test]
     fn a_configured_workspaces_root_holds_the_workspace() {
-        if !t3_substrate::require_t3("configured workspaces root claude Worker") {
+        let Some((t, q)) = require_quota(
+            "configured workspaces root claude Worker",
+            "configured-root",
+        ) else {
             return;
-        }
-        let t = tmp("configured-root");
-        let configured = t.0.join(WORKSPACE_ROOTS[1]);
+        };
         plant_fake_cli(
             &t.0,
             "claude",
@@ -883,7 +1272,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0
             &[
                 ("MAOS_HOST_GRANTS", grants.as_os_str()),
                 ("MAOS_LIVE_AGENT", std::ffi::OsStr::new("1")),
-                (WORKSPACES_ROOT_ENV, configured.as_os_str()),
+                (WORKSPACES_ROOT_ENV, q.root.as_os_str()),
             ],
         );
         let stderr = String::from_utf8_lossy(&out.stderr);
@@ -891,14 +1280,14 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0
             out.status.success(),
             "a run under a configured root completes.\nstderr:\n{stderr}"
         );
-        let (workspace, completion) = the_workspace(&configured, &out);
+        let (workspace, completion) = the_workspace(&q.root, &out);
         assert_eq!(completion["completed"], true);
         assert!(
             workspace.join("h.txt").exists(),
             "h.txt is in {workspace:?}"
         );
         use std::os::unix::fs::PermissionsExt as _;
-        let root_mode = std::fs::symlink_metadata(&configured)
+        let root_mode = std::fs::symlink_metadata(&q.root)
             .expect("stat the configured root")
             .permissions()
             .mode();
@@ -909,15 +1298,473 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0
         );
     }
 
+    /// 26.4 AC1 (row 20) — a Worker whose single bounded request (limit + one
+    /// 4 KiB block, one `dd` with fsync) crosses the 1 MiB project hard limit
+    /// is refused the excess; the partial output is retained, the allocation
+    /// scoped to the workspace stays within the limit, and the audit store
+    /// (same filesystem, outside every project) still yields a fresh verdict.
+    /// The same request against an uncapped private reference directory (the
+    /// signed image, direct Podman, no MAOS) is fully accepted. Admission
+    /// refuses a missing, unverified or mismatched quota before any bridge
+    /// launches, and a small write under a distinct slot completes.
+    #[test]
+    fn workspace_hard_limit_preserves_audit() {
+        use std::os::unix::fs::MetadataExt as _;
+        let Some((t, q)) = require_quota("workspace hard limit", "hard-limit") else {
+            return;
+        };
+        let runtime = std::env::var("MAOS_T3_RUNTIME").expect("MAOS_T3_RUNTIME");
+        if ci::skip_unless(
+            "T3 workspace hard limit: uncapped reference needs podman",
+            runtime == "podman",
+        ) {
+            return;
+        }
+        assert_eq!(
+            runtime, "podman",
+            "the uncapped reference uses signed-image Podman"
+        );
+
+        // Red reference: the same request, uncapped, private directory on the
+        // fixture filesystem outside every slot. Podman is called directly.
+        let reference = t.0.join("reference");
+        std::fs::create_dir(&reference).expect("mkdir reference");
+        retain_for_cleanup(&t.0, reference.clone());
+        let mut podman = Command::new("podman");
+        podman.env_clear();
+        for key in ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "PATH"] {
+            if let Some(value) = std::env::var_os(key) {
+                podman.env(key, value);
+            }
+        }
+        let reference_out = podman
+            .env("HOME", t3_substrate::isolated_runtime_home(&t.0))
+            .args([
+                "run",
+                "--rm",
+                "--network=none",
+                "--http-proxy=false",
+                "--read-only",
+                "--cap-drop=ALL",
+                "--security-opt=no-new-privileges",
+                "--user=65534:65534",
+                "--pids-limit=64",
+                "--memory=256m",
+            ])
+            .arg(format!("--volume={}:/workspace:rw,U", reference.display()))
+            .arg("--workdir=/workspace")
+            .arg(signed_image_ref())
+            .args(["/bin/sh", "-c", BOUNDED_REQUEST])
+            .output()
+            .expect("run the uncapped reference");
+        assert!(
+            reference_out.status.success(),
+            "the uncapped reference accepts the bounded request.\nstderr:\n{}",
+            String::from_utf8_lossy(&reference_out.stderr)
+        );
+        let reference_meta =
+            std::fs::metadata(reference.join("big.bin")).expect("reference output");
+        assert_eq!(
+            reference_meta.len(),
+            REQUEST_BYTES,
+            "red: uncapped accepts all"
+        );
+
+        // Capped run through MAOS: the same one request.
+        plant_fake_cli(
+            &t.0,
+            "claude",
+            &format!(
+                "if diagnostic=$({BOUNDED_REQUEST} 2>&1); then\n{CLAUDE_WROTE_IT}\nelse\n\
+                 case \"$diagnostic\" in\n\
+                 *'Disk quota exceeded'*) errno=EDQUOT ;;\n\
+                 *'No space left on device'*) errno=ENOSPC ;;\n\
+                 *) printf '%s\\n' \"$diagnostic\" >&2; errno=unexpected ;;\n\
+                 esac\n\
+                 printf '{{\"type\":\"result\",\"subtype\":\"error_during_execution\",\"is_error\":true,\"num_turns\":1,\"result\":\"bounded write refused\",\"permission_denials\":[],\"storage_errno\":\"%s\"}}\\n' \"$errno\"\nfi"
+            ),
+        );
+        let topology = write_topology(&t.0, "claude", CLAUDE_ARGV, "Anthropic");
+        let sampler = PeakSampler::start(q.root.clone());
+        let out = run_live(&t.0, "claude", "Anthropic", &topology);
+        let peak = sampler.finish();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let (workspace, completion) = the_workspace(&q.root, &out);
+        let capped = std::fs::metadata(workspace.join("big.bin"))
+            .unwrap_or_else(|e| panic!("partial output is retained: {e}\nstderr:\n{stderr}"));
+        let allocated = capped.blocks() * 512;
+        let scoped = rustix::fs::statvfs(&workspace).expect("statvfs the workspace");
+        let unscoped = rustix::fs::statvfs(&q.root).expect("statvfs the root");
+        assert_eq!(scoped.f_frsize, BLOCK, "4 KiB blocks");
+        let scoped_total = scoped.f_blocks * scoped.f_frsize;
+        let scoped_used = (scoped.f_blocks - scoped.f_bfree) * scoped.f_frsize;
+        eprintln!(
+            "26.4 witness: request={REQUEST_BYTES} accepted={} allocated={allocated} \
+             scoped_used={scoped_used} scoped_total={scoped_total} reference={} \
+             workspace={}",
+            capped.len(),
+            reference_meta.len(),
+            workspace.display()
+        );
+        assert_eq!(
+            scoped_total, LIMIT,
+            "statvfs of the workspace is the project limit"
+        );
+        assert!(
+            scoped_total < unscoped.f_blocks * unscoped.f_frsize,
+            "the scoped total is below the filesystem's"
+        );
+        assert!(capped.len() > 0, "the partial output is preserved");
+        assert!(
+            capped.len() <= LIMIT,
+            "accepted bytes within the limit: {}",
+            capped.len()
+        );
+        assert!(capped.len() < REQUEST_BYTES, "the excess was refused");
+        assert!(
+            allocated <= LIMIT,
+            "allocated bytes within the limit: {allocated}"
+        );
+        assert!(
+            capped.len() < reference_meta.len() && allocated < reference_meta.blocks() * 512,
+            "capped acceptance and allocation are below the uncapped reference"
+        );
+        assert!(
+            scoped_used <= LIMIT && scoped_used >= allocated,
+            "scoped usage {scoped_used} covers the file's {allocated} allocated bytes"
+        );
+
+        // PEAK (26.4 plan, section 1): the sampler ran from before the Worker
+        // launched until after it exited and read two things. (a) The
+        // project-scoped `statvfs` total of the workspace: a SCOPE check only
+        // (it cannot exceed itself, so it says nothing about allocation). (b)
+        // The sum of `st_blocks * 512` over the workspace's files, which is
+        // not clipped by the quota: a workspace that is not under the project
+        // limit (planted unprojected directory, enforcement bypass) lets the
+        // request through and this high-water reaches REQUEST_BYTES > LIMIT.
+        // `[UNVERIFIED]` whether XFS `st_blocks` includes delayed-allocation
+        // blocks of a write that is still in flight; if it does not, the
+        // high-water is only the post-flush allocation. It is a sampled lower
+        // bound either way; the hard bound remains the filesystem's.
+        eprintln!(
+            "26.4 peak: samples={} before_stop={} workspaces={} file_blocks_peak={} \
+             scoped_used_peak={} final_allocated={allocated} limit={LIMIT} \
+             request={REQUEST_BYTES}",
+            peak.samples,
+            peak.samples_before_stop,
+            peak.workspaces_seen,
+            peak.file_bytes_peak,
+            peak.scoped_used_peak
+        );
+        assert!(
+            peak.samples_before_stop > 0 && peak.workspaces_seen == 1,
+            "the sampler observed exactly this run's workspace while the Worker could still \
+             write: {peak:?}"
+        );
+        assert!(
+            peak.total_min == LIMIT && peak.total_max == LIMIT,
+            "every sample was project-scoped: {peak:?}"
+        );
+        assert!(
+            peak.file_bytes_peak <= LIMIT && peak.file_bytes_peak >= allocated,
+            "sampled allocation high-water {} stays within the {LIMIT}-byte limit and covers the \
+             final {allocated}",
+            peak.file_bytes_peak
+        );
+
+        // The verdict is read fresh from the audit DB on the same filesystem.
+        let audit = std::fs::metadata(t.0.join("audit").join("transparency.sqlite"))
+            .expect("audit DB exists");
+        assert_eq!(
+            audit.dev(),
+            std::fs::metadata(&workspace).expect("stat workspace").dev()
+        );
+        let journal = rusqlite::Connection::open_with_flags(
+            t.0.join("audit/transparency.sqlite"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .expect("read back quota refusal");
+        let mut output_rows = journal
+            .prepare("SELECT payload_redacted FROM transparency_log WHERE intent='cli.subprocess.output'")
+            .expect("prepare journaled Worker output query");
+        let errno = output_rows
+            .query_map([], |row| row.get::<_, Vec<u8>>(0))
+            .expect("query journaled Worker output")
+            .find_map(|row| {
+                let outer = serde_json::from_slice::<serde_json::Value>(
+                    &row.expect("read journaled output row"),
+                )
+                .ok()?;
+                let line =
+                    serde_json::from_str::<serde_json::Value>(outer["line"].as_str()?).ok()?;
+                line["storage_errno"].as_str().map(str::to_owned)
+            })
+            .expect("read back the Worker's storage failure");
+        assert!(
+            matches!(errno.as_str(), "EDQUOT" | "ENOSPC")
+                && unscoped.f_bavail * unscoped.f_frsize > REQUEST_BYTES,
+            "required the quota failure on a filesystem with global headroom; errno={errno}; stderr:\n{stderr}"
+        );
+        eprintln!("26.4 quota-specific refusal: {errno}");
+        assert!(
+            !out.status.success(),
+            "quota refusal cannot count as completion"
+        );
+        assert_eq!(completion["completion"], "not_completed:turn_failed");
+        let verdict = verdict_row(&t.0, &out);
+        assert_eq!(verdict["verdict"], completion["completion"]);
+        assert_eq!(verdict["workspace"], completion["workspace"]);
+        assert_eq!(verdict["workspace_effect"], completion["workspace_effect"]);
+        assert_eq!(
+            completion["workspace_effect"],
+            serde_json::json!({ "created": 1, "modified": 0, "removed": 0 }),
+            "the retained partial file is the one created entry"
+        );
+
+        // Admission refuses before any bridge: missing root, unverified root
+        // (no inventory), and a limit that matches no slot.
+        let grants = write_grant(&t.0, "claude", "Anthropic");
+        let unverified = t.0.join("unverified-root");
+        {
+            use std::os::unix::fs::DirBuilderExt as _;
+            let mut builder = std::fs::DirBuilder::new();
+            builder.mode(0o700);
+            builder.create(&unverified).expect("mkdir unverified root");
+            builder
+                .create(unverified.join("slots"))
+                .expect("mkdir unverified slots");
+        }
+        let occupied_before = occupied_slots(&q.root);
+        let missing = t.0.join("missing-root");
+        let mismatch = std::ffi::OsString::from("524288");
+        for (what, leaf, root, limit) in [
+            ("missing", "m", missing.as_os_str(), None),
+            ("unverified", "u", unverified.as_os_str(), None),
+            (
+                "limit-mismatch",
+                "l",
+                q.root.as_os_str(),
+                Some(mismatch.as_os_str()),
+            ),
+        ] {
+            // A prior TaskComplete in the same audit home would independently
+            // trigger the FR21 guard. Short leaves fit the Worker egress
+            // Unix socket on a nested CI runner scratch directory.
+            let refusal_home = t.0.join(leaf);
+            std::fs::create_dir(&refusal_home).expect("create fresh refusal audit home");
+            let mut env = vec![
+                ("MAOS_HOST_GRANTS", grants.as_os_str()),
+                ("MAOS_LIVE_AGENT", std::ffi::OsStr::new("1")),
+                (WORKSPACES_ROOT_ENV, root),
+                ("MAOS_HOME", refusal_home.as_os_str()),
+            ];
+            if let Some(limit) = limit {
+                env.push((LIMIT_ENV, limit));
+            }
+            let refused = run_maos(
+                &t.0,
+                &[topology.to_str().expect("utf-8 topology path")],
+                &env,
+            );
+            let why = String::from_utf8_lossy(&refused.stderr);
+            assert!(
+                !refused.status.success(),
+                "{what}: admission refuses.\nstderr:\n{why}"
+            );
+            assert!(
+                why.contains("Worker workspace"),
+                "{what}: stderr names the failing prerequisite.\nstderr:\n{why}"
+            );
+            assert!(
+                events(&refused, "cli_wrapper_loaded").is_empty()
+                    && events(&refused, "worker_completion").is_empty(),
+                "{what}: no Worker bridge launched"
+            );
+        }
+        assert!(!missing.exists(), "the refusal created no root");
+        assert_eq!(
+            std::fs::read_dir(&unverified)
+                .expect("list unverified root")
+                .count(),
+            1,
+            "the refusal left no new directory"
+        );
+
+        // Same refusal patterns, clean private homes, benign limit unless the
+        // limit is the subject: a root on a filesystem without enforced XFS
+        // project quota, and a missing or invalid explicit limit against the
+        // provisioned pool. Each launches no Worker and creates nothing.
+        let benign = std::ffi::OsString::from(LIMIT.to_string());
+        let refuse = |what: &str,
+                      leaf: &str,
+                      root: &std::ffi::OsStr,
+                      limit: &std::ffi::OsStr,
+                      diagnostic: &[&str]| {
+            let refusal_home = t.0.join(leaf);
+            std::fs::create_dir(&refusal_home).expect("create fresh refusal audit home");
+            let refused = run_maos(
+                &t.0,
+                &[topology.to_str().expect("utf-8 topology path")],
+                &[
+                    ("MAOS_HOST_GRANTS", grants.as_os_str()),
+                    ("MAOS_LIVE_AGENT", std::ffi::OsStr::new("1")),
+                    (WORKSPACES_ROOT_ENV, root),
+                    ("MAOS_HOME", refusal_home.as_os_str()),
+                    (LIMIT_ENV, limit),
+                ],
+            );
+            let why = String::from_utf8_lossy(&refused.stderr);
+            assert!(
+                !refused.status.success(),
+                "{what}: admission refuses.\nstderr:\n{why}"
+            );
+            assert!(
+                why.contains("Worker workspace") && diagnostic.iter().any(|d| why.contains(d)),
+                "{what}: stderr names the failing prerequisite {diagnostic:?}.\nstderr:\n{why}"
+            );
+            assert!(
+                events(&refused, "cli_wrapper_loaded").is_empty()
+                    && events(&refused, "worker_completion").is_empty(),
+                "{what}: no Worker bridge launched"
+            );
+        };
+
+        // Unsupported substrate: a private 0700 root on a mount whose declared
+        // type/options (mountinfo) cannot enforce project quota. A different
+        // st_dev alone is not enough: it could itself be a quota-enforcing XFS.
+        let mountinfo =
+            std::fs::read_to_string("/proc/self/mountinfo").expect("read /proc/self/mountinfo");
+        let substrate_base = [std::env::temp_dir(), PathBuf::from("/dev/shm")]
+            .into_iter()
+            .filter_map(|dir| std::fs::canonicalize(dir).ok())
+            .find(|dir| declared_without_project_quota(&mountinfo, dir));
+        match substrate_base {
+            Some(base) => {
+                use std::os::unix::fs::DirBuilderExt as _;
+                let nanos = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .expect("clock after epoch")
+                    .as_nanos();
+                let scratch = Tmp(base.join(format!(
+                    "maos-19-3-substrate-{nanos}-{}",
+                    std::process::id()
+                )));
+                let mut builder = std::fs::DirBuilder::new();
+                builder.mode(0o700);
+                builder
+                    .create(&scratch.0)
+                    .expect("mkdir unsupported-substrate root");
+                refuse(
+                    "unsupported-substrate",
+                    "x",
+                    scratch.0.as_os_str(),
+                    benign.as_os_str(),
+                    &["filesystem", "does not enforce project quota"],
+                );
+                assert_eq!(
+                    std::fs::read_dir(&scratch.0)
+                        .expect("list unsupported-substrate root")
+                        .count(),
+                    0,
+                    "the substrate refusal created nothing under the root"
+                );
+            }
+            None => {
+                let missing =
+                    "T3 workspace hard limit: no scratch mount declared without enforced project quota";
+                if !ci::skip_unless(missing, false) {
+                    panic!("declared-capable {missing}");
+                }
+            }
+        }
+
+        // Missing or invalid explicit limit against the provisioned pool.
+        use std::os::unix::ffi::OsStringExt as _;
+        let invalid: [(&str, std::ffi::OsString); 7] = [
+            ("limit-unset", std::ffi::OsString::from(UNSET_ENV)),
+            ("limit-empty", std::ffi::OsString::new()),
+            ("limit-zero", std::ffi::OsString::from("0")),
+            ("limit-signed", std::ffi::OsString::from("+1048576")),
+            ("limit-suffix", std::ffi::OsString::from("1MiB")),
+            (
+                "limit-overflow",
+                std::ffi::OsString::from("99999999999999999999999"),
+            ),
+            ("limit-non-utf8", std::ffi::OsString::from_vec(vec![0xff])),
+        ];
+        for (index, (what, limit)) in invalid.iter().enumerate() {
+            refuse(
+                what,
+                &format!("n{index}"),
+                q.root.as_os_str(),
+                limit.as_os_str(),
+                &[LIMIT_ENV],
+            );
+        }
+        assert_eq!(
+            occupied_slots(&q.root),
+            occupied_before,
+            "no failed preparation consumed a slot"
+        );
+
+        // A distinct slot of the same pool is independently bounded and
+        // usable: a small write completes under a distinct home while the
+        // first slot stays retained.
+        let second_home = Tmp(t.0.join("s"));
+        plant_fake_cli(
+            &second_home.0,
+            "claude",
+            &format!(
+                "dd if=/dev/zero of=small.bin bs=4096 count=4 conv=fsync 2>/dev/null\n\
+                 {CLAUDE_WROTE_IT}"
+            ),
+        );
+        let second_topology = write_topology(&second_home.0, "claude", CLAUDE_ARGV, "Anthropic");
+        let second = run_live_in(
+            &second_home.0,
+            &t.0,
+            "claude",
+            "Anthropic",
+            &second_topology,
+        );
+        let second_stderr = String::from_utf8_lossy(&second.stderr);
+        assert!(
+            second.status.success(),
+            "a small write completes.\nstderr:\n{second_stderr}"
+        );
+        let (second_workspace, second_completion) = the_workspace(&q.root, &second);
+        assert_ne!(
+            second_workspace.parent(),
+            workspace.parent(),
+            "a distinct slot"
+        );
+        assert_eq!(
+            std::fs::metadata(second_workspace.join("small.bin"))
+                .expect("small output")
+                .len(),
+            4 * BLOCK
+        );
+        assert_eq!(second_completion["completed"], true);
+        assert_eq!(
+            verdict_row(&second_home.0, &second)["verdict"],
+            second_completion["completion"]
+        );
+        let occupied_after_control = occupied_slots(&q.root);
+        assert_eq!(
+            occupied_after_control.len(),
+            occupied_before.len() + 1,
+            "only the admitted control consumed a slot: {occupied_before:?} -> {occupied_after_control:?}"
+        );
+    }
+
     /// AC3.2 — over one epic run, three distinct, existing workspaces, each
     /// named before its Worker's output and none shared; the fixture's effect
     /// is reported and not gated (D-19-3-04 A).
     #[test]
     fn each_epic_worker_gets_its_own_workspace() {
-        if !t3_substrate::require_t3("epic three-workspace dispatch") {
+        let Some((t, q)) = require_quota("epic three-workspace dispatch", "epic") else {
             return;
-        }
-        let t = tmp("epic");
+        };
         let out = run_maos(
             &t.0,
             &[
@@ -943,7 +1790,10 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0
         let none = serde_json::json!({ "created": 0, "modified": 0, "removed": 0 });
         for (path, completion) in loaded.iter().zip(&completions) {
             let workspace = Path::new(path);
-            assert_eq!(workspace.parent(), Some(t.0.join("workspaces").as_path()));
+            assert_eq!(
+                workspace.parent().and_then(Path::parent),
+                Some(q.root.join("slots").as_path())
+            );
             assert!(workspace.is_dir(), "{path} exists after the run");
             assert_eq!(completion["workspace"].as_str(), Some(path.as_str()));
             assert_eq!(completion["completed"], true);

@@ -74,6 +74,7 @@ fn exercise(worker: bool) {
         .env("MAOS_SCHEDULE_FAST", "1")
         .env("MAOS_AUDIT_KEY", &key);
     if worker {
+        t3::configure_workspace(&mut run, home);
         run.env("HOME", t3::isolated_runtime_home(home))
             .envs(std::env::vars().filter(|(key, _)| {
                 key.starts_with("MAOS_T3_")
@@ -199,6 +200,19 @@ fn exercise(worker: bool) {
             std::thread::sleep(Duration::from_millis(40));
         }
     }
+    // Worker only: an unlisted directory under the valid quota `slots/` must be reported as a
+    // coverage gap and never removed. The fixture is bounded, scoped, and removed below.
+    let unlisted = worker.then(|| {
+        let slot = t3::workspace_pool(home)
+            .expect("declared T3 pool")
+            .join("slots")
+            .join(format!("unlisted-20-11-{}", std::process::id()));
+        let workspace = slot.join(format!("maos-{id}-1"));
+        std::fs::create_dir_all(&workspace).expect("unlisted slot fixture");
+        let sentinel = workspace.join("sentinel");
+        std::fs::write(&sentinel, b"unlisted").expect("unlisted sentinel");
+        (slot, sentinel)
+    });
     let output = h::ctl(&ctl, home, &["uninstall", &id]);
     assert!(
         output.status.success(),
@@ -220,6 +234,16 @@ fn exercise(worker: bool) {
             .map(|c| c.status.clone())
             .unwrap_or_else(|| panic!("missing {name}"))
     };
+    if let Some((slot, sentinel)) = unlisted {
+        let retained = sentinel.is_file();
+        std::fs::remove_dir_all(&slot).expect("remove unlisted slot fixture");
+        assert!(retained, "unlisted quota slot sentinel was removed");
+        let gap = status("worker_workspaces");
+        assert!(
+            matches!(&gap, maos_audit::erasure::proof::CategoryStatus::CoverageGap { reason } if reason.contains("unlisted quota slot")),
+            "{gap:?}"
+        );
+    }
     // AC3: the halts come from the log, so a live Spirit with none is a
     // queried VerifiedEmpty, never a gap.
     assert!(

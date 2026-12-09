@@ -41,6 +41,38 @@ SENTINELS = {
     'CODEX_API_KEY': 'PUBLIC_CODEX_SENTINEL_17_1',
     'ANTHROPIC_API_KEY': 'PUBLIC_CLAUDE_SENTINEL_17_1',
 }
+
+
+def reserve_pool(scratch):
+    """Reserve one ordinary quota pool for this fixture home, or fail.
+
+    The signed T3 substrate always runs under the job's quota inventory
+    MAOS_TEST_QUOTA_POOLS. A pool is taken by creating `claims/<pool>` with
+    O_CREAT|O_EXCL, so concurrent fixtures never share one; the claim is left
+    for job teardown, because a Worker's files stay subuid-owned in the pool
+    until then. Only ordinary numeric pool names are eligible (the reserved
+    `dense` pool is never taken). The returned root is the existing
+    `<base>/pools/<pool>` directory itself; nothing is created under it.
+    """
+    base = os.environ.get('MAOS_TEST_QUOTA_POOLS')
+    if not base:
+        raise Failure('MAOS_TEST_QUOTA_POOLS is unset: the signed T3 fixture has no quota pool inventory')
+    pools = Path(base) / 'pools'
+    claims = Path(base) / 'claims'
+    claims.mkdir(parents=True, exist_ok=True)
+    names = sorted((entry.name for entry in pools.iterdir() if entry.is_dir() and entry.name.isdecimal()),
+                   key=int)
+    for pool in names:
+        try:
+            descriptor = os.open(claims / pool, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            continue
+        with os.fdopen(descriptor, 'w') as claim:
+            claim.write(f'{os.getpid()} {Path(scratch).name}\n')
+        return claims / pool, pools / pool
+    raise Failure(f'no unclaimed ordinary quota pool under {pools}')
+
+
 KERNEL_ORIGIN = 3
 
 
@@ -171,6 +203,11 @@ def main():
                               'signing_key_id = "MAOS 17-1 Echo"\npermitted_tier = "T3"\n'
                               'permitted_egress_destinations = ["127.0.0.1:18081"]\n')
             environment = dict(os.environ, MAOS_HOME=str(home), MAOS_HOST_GRANTS=str(grants), **SENTINELS)
+            environment.pop('MAOS_WORKER_WORKSPACES_ROOT', None)
+            environment.pop('MAOS_WORKER_WORKSPACE_LIMIT_BYTES', None)
+            _claim, root = reserve_pool(scratch)
+            environment['MAOS_WORKER_WORKSPACES_ROOT'] = str(root)
+            environment['MAOS_WORKER_WORKSPACE_LIMIT_BYTES'] = '1048576'
             # The operator door's bearer file exists on the host; the Worker's
             # open of the same path must still fail inside the container.
             run([maos, 'init'], environment, log, 60)

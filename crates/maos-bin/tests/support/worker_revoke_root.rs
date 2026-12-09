@@ -464,6 +464,18 @@ impl Drop for RevokeRoot {
 }
 
 pub(super) fn revoke_once(home: PathBuf, tag: &str) -> Duration {
+    // The parent (`base` + `t3_substrate::configure_workspace`) gives this
+    // process-isolated child its per-home quota pool; never run the real
+    // bridge on an unbounded default workspace root.
+    let root = std::env::var_os("MAOS_WORKER_WORKSPACES_ROOT").map(PathBuf::from);
+    assert!(
+        root.as_ref().is_some_and(|root| root.is_absolute()),
+        "{tag}: the revoke child must run on its home's absolute quota pool: {root:?}"
+    );
+    assert!(
+        std::env::var_os("MAOS_WORKER_WORKSPACE_LIMIT_BYTES").is_some_and(|v| !v.is_empty()),
+        "{tag}: the revoke child must carry the workspace quota limit"
+    );
     let mut root = RevokeRoot::new(home);
     root.launch();
     let worker_pid = root.root.heartbeats()[0].2;

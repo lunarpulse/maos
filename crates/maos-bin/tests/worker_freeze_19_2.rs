@@ -202,7 +202,8 @@ impl WorkerRoot {
              [author]\nname = \"MAOS Project\"\n",
         )
         .expect("write the Worker manifest");
-        let mut child = base(&maos, &home)
+        let mut command = base(&maos, &home);
+        command
             .arg("run")
             .arg(&manifest)
             .arg("--once")
@@ -215,9 +216,9 @@ impl WorkerRoot {
                 ),
             )
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("spawn maos run");
+            .stderr(Stdio::piped());
+        t3_substrate::configure_workspace(&mut command, &home);
+        let mut child = command.spawn().expect("spawn maos run");
         let stdout = Arc::new(Mutex::new(Vec::new()));
         let pipe = child.stdout.take().expect("stdout piped");
         let sink = Arc::clone(&stdout);
@@ -537,7 +538,8 @@ fn revoke_once(tag: &str, deadline: Instant) -> Duration {
     t3_substrate::isolated_runtime_home(home.path());
     let remaining = deadline.saturating_duration_since(Instant::now());
     assert!(!remaining.is_zero(), "{tag}: revoke lanes exceeded 55 s");
-    let output = base(Path::new("timeout"), home.path())
+    let mut command = base(Path::new("timeout"), home.path());
+    command
         .arg(format!("{}s", remaining.as_secs_f64()))
         .arg(std::env::current_exe().expect("test executable"))
         .args([
@@ -546,9 +548,9 @@ fn revoke_once(tag: &str, deadline: Instant) -> Duration {
             "--nocapture",
             "--test-threads=1",
         ])
-        .env(REVOKE_CHILD, tag)
-        .output()
-        .expect("run token-bearing revoke child");
+        .env(REVOKE_CHILD, tag);
+    t3_substrate::configure_workspace(&mut command, home.path());
+    let output = command.output().expect("run token-bearing revoke child");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         output.status.success(),

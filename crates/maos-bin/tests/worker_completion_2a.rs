@@ -874,6 +874,7 @@ mod planted_refusal {
         let mut command = Command::new(env!("CARGO_BIN_EXE_maos"));
         command.env_clear();
         add_t3_environment(&mut command);
+        t3_substrate::configure_workspace(&mut command, root);
         command
             .args(["run", manifest.to_str().unwrap(), "--once"])
             // F14 — refuse ambient auth based on a clean, fixture-owned home.
@@ -1133,6 +1134,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0
         let mut command = Command::new(env!("CARGO_BIN_EXE_maos"));
         command.env_clear();
         add_t3_environment(&mut command);
+        t3_substrate::configure_workspace(&mut command, &t.0);
         let out = command
             .args(["run", topology.to_str().unwrap(), "--once"])
             .env_remove("HOME")
@@ -1188,6 +1190,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0
         let mut command = Command::new(env!("CARGO_BIN_EXE_maos"));
         command.env_clear();
         add_t3_environment(&mut command);
+        t3_substrate::configure_workspace(&mut command, &t.0);
         let out = command
             .args(["run", "spirits/worker/manifest.toml", "--once"])
             .env("HOME", t3_substrate::isolated_runtime_home(&t.0))

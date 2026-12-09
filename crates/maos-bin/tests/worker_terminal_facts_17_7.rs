@@ -83,7 +83,8 @@ fn real_worker_run(mode: Option<&str>, oom: bool) -> TerminalRun {
     .expect("write T3 worker manifest");
     let root = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
     let paths = layout::path_with_profile();
-    let output = Command::new("timeout")
+    let mut command = Command::new("timeout");
+    command
         .arg("120s")
         .arg(env!("CARGO_BIN_EXE_maos"))
         .arg("run")
@@ -98,9 +99,9 @@ fn real_worker_run(mode: Option<&str>, oom: bool) -> TerminalRun {
         .envs(std::env::vars().filter(|(key, _)| {
             key.starts_with("MAOS_T3_")
                 || matches!(key.as_str(), "XDG_RUNTIME_DIR" | "DBUS_SESSION_BUS_ADDRESS")
-        }))
-        .output()
-        .expect("run real T3 worker root");
+        }));
+    t3_substrate::configure_workspace(&mut command, &home);
+    let output = command.output().expect("run real T3 worker root");
     let database = home.join("audit/transparency.sqlite");
     let log =
         TransparencyLogAdapter::open(&database, 0x17_07).expect("open worker transparency log");
@@ -218,7 +219,8 @@ fn kill_payload_worker() -> (TerminalRun, Duration) {
     .expect("write hanging worker manifest");
     let root_dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
     let paths = layout::path_with_profile();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_maos"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_maos"));
+    command
         .arg("run")
         .arg(&manifest)
         .arg("--once")
@@ -231,7 +233,9 @@ fn kill_payload_worker() -> (TerminalRun, Duration) {
         .env("PATH", paths)
         .envs(std::env::vars().filter(|(key, _)| key.starts_with("MAOS_T3_")))
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    t3_substrate::configure_workspace(&mut command, &home);
+    let mut child = command
         .spawn()
         .expect("spawn root for external SIGKILL scene");
     let stdout = std::sync::Arc::new(std::sync::Mutex::new(String::new()));

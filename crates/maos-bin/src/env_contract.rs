@@ -387,6 +387,11 @@ pub const MAOS_ENV_REGISTRY: &[EnvVar] = &[
         stability: EnvStability::HarnessOnly,
     },
     EnvVar {
+        name: "MAOS_TEST_J1_CUT_AFTER_WRITTEN",
+        purpose: "Debug-build-only: when exactly `1`, host B prints `j1_test_after_written` with the assignment `frame_id` after the inbound J1 assignment is durably written and before any Worker launch, then parks for a bounded 120 s (a timeout refuses the assignment rather than starting the Worker) so a test can crash the daemon at that point; release builds never read it",
+        stability: EnvStability::HarnessOnly,
+    },
+    EnvVar {
         name: "MAOS_ARCHIVE_DIR",
         purpose: "Test-only: the FR11 spirit-archive root (default `$XDG_DATA_HOME/maos/spirit-archives`); read by maos-audit's default_archive_dir, so a vector keeps the operator's archive untouched",
         stability: EnvStability::HarnessOnly,
@@ -878,7 +883,12 @@ pub const MAOS_ENV_REGISTRY: &[EnvVar] = &[
     },
     EnvVar {
         name: "MAOS_WORKER_WORKSPACES_ROOT",
-        purpose: "Absolute path of the directory holding each T3 Worker run's retained /workspace (<root>/<container_name>/); unset or empty ⇒ <MAOS home>/workspaces; relative ⇒ refused; created 0700 if missing and refused unless a non-symlink 0700 directory owned by the daemon user. Workspaces have no quota, so put it off the audit store's filesystem; a stderr warning fires after a run when under 1 GiB is free; maos purge removes it (via podman unshare when needed) (Story 19-3, ruling r19_3_disk)",
+        purpose: "Absolute path of the host-provisioned quota root of T3 Worker workspaces; unset or empty ⇒ <MAOS home>/workspaces; relative ⇒ refused; must be a non-symlink 0700 directory of the daemon user on an XFS mount with enforced prjquota holding a root-owned read-only quota-inventory and slots/<slot>/ directories (preset project ID + PROJINHERIT); each run's retained /workspace is <root>/slots/<slot>/<container_name>/; maos purge empties slots (via podman unshare when needed) but keeps inventory and slot directories (Story 19-3; Story 26.4 D-26.4-01 A)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_WORKER_WORKSPACE_LIMIT_BYTES",
+        purpose: "Required positive decimal byte limit of each T3 Worker workspace; must equal the hard byte limit of a free quota slot in the workspaces root's inventory; absent, empty, zero or invalid ⇒ the Worker spawn is refused before launch, there is no uncapped fallback (Story 26.4, D-26.4-01 A)",
         stability: EnvStability::UserFacing,
     },
     EnvVar {

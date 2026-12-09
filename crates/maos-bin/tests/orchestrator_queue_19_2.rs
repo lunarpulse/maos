@@ -146,6 +146,7 @@ impl Root {
         let mut command = base(&maos(), &home);
         if t3 {
             add_t3_environment(&mut command);
+            t3_substrate::configure_workspace(&mut command, &home);
         }
         command
             .arg("run")

@@ -132,6 +132,13 @@ impl PreparedDelivery {
     pub fn recipients(&self) -> &[FrameRecipient] {
         &self.recipients
     }
+
+    /// Whether this one prepared consent decision accepted exactly `addr` and
+    /// nothing else (no rejection). The accepted list, not the resolved
+    /// incarnations, is the authority: an unloaded addressee is still accepted.
+    pub fn accepts_sole_destination(&self, addr: &FrameAddress) -> bool {
+        self.rejected.is_empty() && matches!(self.accepted.as_slice(), [only] if only == addr)
+    }
 }
 
 /// The one local destination the scoped shell reply route can address.

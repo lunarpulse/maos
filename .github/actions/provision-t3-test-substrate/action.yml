@@ -11,6 +11,11 @@ description: |
   storage.conf beside the lock lets isolated test homes reuse only the
   provisioned image store.
 
+  Story 26.4 — also commissions a dedicated per-job XFS project-quota image
+  under RUNNER_TEMP (root only at this step, inside the disposable runner; MAOS
+  and Podman gain no permission) and exports MAOS_TEST_QUOTA_POOLS (pool base)
+  and MAOS_TEST_QUOTA_BASE (same-filesystem auditor scratch) via GITHUB_ENV.
+
 runs:
   using: composite
   steps:
@@ -20,3 +25,20 @@ runs:
         set -euo pipefail
         command -v podman || { sudo apt-get update && sudo apt-get install -y podman; }
         python3 scripts/provision_t3_tests.py "$RUNNER_TEMP/maos-t3-tests"
+    - name: Provision per-job XFS project-quota pools
+      shell: bash
+      run: |
+        set -euo pipefail
+        if ! command -v mkfs.xfs >/dev/null || ! command -v xfs_quota >/dev/null ||
+           ! command -v lsattr >/dev/null; then
+          sudo apt-get update
+          sudo apt-get install -y xfsprogs e2fsprogs
+        fi
+        # Only a brand-new image created by this step is ever formatted; an
+        # existing path makes the script fail closed (no wipe, no reuse).
+        env_lines=$(sudo -n scripts/provision_t3_workspace_pools.sh ci-image \
+          --runner-temp "$RUNNER_TEMP" --test-user "$(id -un)" --pools 128)
+        grep -qx 'MAOS_TEST_QUOTA_POOLS=/.*' <<<"$env_lines"
+        grep -qx 'MAOS_TEST_QUOTA_BASE=/.*' <<<"$env_lines"
+        [[ $(wc -l <<<"$env_lines") == 2 ]]
+        cat <<<"$env_lines" >> "$GITHUB_ENV"

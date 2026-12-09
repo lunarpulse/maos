@@ -1553,6 +1553,7 @@ impl RootRun {
             .env("PATH", paths)
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
+        t3_substrate::configure_workspace(&mut command, &self.dir.join("home"));
         for key in [
             "MAOS_T3_RUNTIME",
             "MAOS_T3_IMAGE_LOCK_PATH",

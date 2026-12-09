@@ -156,6 +156,7 @@ impl EpicRun {
         for (key, value) in env {
             command.env(key, value);
         }
+        t3_substrate::configure_workspace(&mut command, home);
         let mut child = command
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

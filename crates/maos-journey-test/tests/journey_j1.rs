@@ -95,6 +95,7 @@ fn j1_founder_loop_topology_run_once() {
     }
     let home = tempfile::TempDir::new().unwrap();
     let mut command = production_command();
+    t3_substrate::configure_workspace(&mut command, home.path());
     let output = command
         .args(["run", "spirits/topologies/j1-founder-loop.toml", "--once"])
         .env("HOME", t3_substrate::isolated_runtime_home(home.path()))
@@ -351,6 +352,7 @@ fn j1_resume_continuity_ref_identity_oracle() {
 
     let root = workspace_root();
     let mut command = production_command();
+    t3_substrate::configure_workspace(&mut command, &home);
     command
         .args(["run", EPIC_TOPOLOGY, "--epic", FOUNDER_LOOP_EPIC, "--once"])
         .env("HOME", t3_substrate::isolated_runtime_home(&home))
@@ -568,6 +570,7 @@ fn j1_clear_judgement_twin_completes_without_halt_or_resume() {
     );
     let root = workspace_root();
     let mut command = production_command();
+    t3_substrate::configure_workspace(&mut command, &home);
     command
         .args(["run", EPIC_TOPOLOGY, "--epic", FOUNDER_LOOP_EPIC, "--once"])
         .env("HOME", t3_substrate::isolated_runtime_home(&home))

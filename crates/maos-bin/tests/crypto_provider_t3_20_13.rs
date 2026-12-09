@@ -40,6 +40,7 @@ fn recording_provider_observes_worker_t3_lock() {
                 key.starts_with("MAOS_T3_")
                     || matches!(key.as_str(), "XDG_RUNTIME_DIR" | "DBUS_SESSION_BUS_ADDRESS")
             }));
+        t3_substrate::configure_workspace(&mut cmd, home);
         cmd
     };
     assert!(command()
