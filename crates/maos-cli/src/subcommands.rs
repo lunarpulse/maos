@@ -5461,6 +5461,8 @@ struct CostReportRow {
     model: String,
     tokens_in: i64,
     tokens_out: i64,
+    /// Attempts whose usage was unreadable: counted here, never as zero tokens above.
+    usage_unknown: u32,
     cost_micro: u64,
 }
 /// FR64 cost-reconcile report.
@@ -5527,18 +5529,18 @@ fn build_cost_report(
     pricing: &maos_domain::cost::ProviderPricingConfig,
     names: &maos_audit::SpiritNames,
 ) -> CostReport {
-    use maos_domain::cost::{AttributionSource, CostDimension, CostFrameBody, PrincipalRef};
+    use maos_domain::cost::{AttributionSource, CostDimension, PrincipalRef, UsageFrame};
     use std::collections::BTreeMap;
 
     // Task, principal, source, Spirit name, pid, provider, model.
     type Key = (String, String, &'static str, String, u32, String, String);
-    // Accumulator: (tokens_in, tokens_out)
-    let mut groups: BTreeMap<Key, (i64, i64)> = BTreeMap::new();
+    // Accumulator: (tokens_in, tokens_out, attempts with unknown usage)
+    let mut groups: BTreeMap<Key, (i64, i64, u32)> = BTreeMap::new();
     let mut warnings: Vec<String> = Vec::new();
     let mut per_spirit_cost: BTreeMap<(u64, u32), (u128, u128)> = BTreeMap::new();
 
     for entry in entries {
-        let frame: CostFrameBody = match serde_json::from_str(&entry.payload) {
+        let usage_frame: UsageFrame = match serde_json::from_str(&entry.payload) {
             Ok(p) => p,
             Err(e) => {
                 warnings.push(format!(
@@ -5548,6 +5550,8 @@ fn build_cost_report(
                 continue;
             }
         };
+        let unknown_usage = usage_frame.usage_unknown.is_some();
+        let frame = usage_frame.body;
         let payload = frame.payload;
         if entry.spirit_pid != payload.spirit_pid
             || frame.task_ref.as_ref().is_some_and(|task| task.len() > 256)
@@ -5584,7 +5588,11 @@ fn build_cost_report(
         let totals = per_spirit_cost
             .entry((entry.boot_nonce, payload.spirit_pid))
             .or_insert((0, 0));
-        if let Some(price) = pricing.lookup(&payload.provider, &payload.model) {
+        // An unknown attempt prices nothing: its tokens are not zero, they are not known.
+        let price = pricing
+            .lookup(&payload.provider, &payload.model)
+            .filter(|_| !unknown_usage);
+        if let Some(price) = price {
             let cost = (tokens_in as u128)
                 .saturating_mul(price.input_price_micro_per_1k as u128)
                 .saturating_add(
@@ -5630,18 +5638,22 @@ fn build_cost_report(
             payload.provider.clone(),
             payload.model.clone(),
         );
-        let acc = groups.entry(key).or_insert((0, 0));
-        acc.0 = acc.0.saturating_add(tokens_in);
-        acc.1 = acc.1.saturating_add(tokens_out);
+        let acc = groups.entry(key).or_insert((0, 0, 0));
+        if unknown_usage {
+            acc.2 = acc.2.saturating_add(1);
+        } else {
+            acc.0 = acc.0.saturating_add(tokens_in);
+            acc.1 = acc.1.saturating_add(tokens_out);
+        }
     }
 
     // First pass: compute full-precision cost per group and the authoritative
     // total.  R5 requires exactly one division by 1000 at the window boundary.
-    let mut row_precisions: Vec<(Key, (i64, i64), u128)> = Vec::with_capacity(groups.len());
+    let mut row_precisions: Vec<(Key, (i64, i64, u32), u128)> = Vec::with_capacity(groups.len());
     let mut total_cost_u128: u128 = 0;
     let mut attributed_cost_u128: u128 = 0;
 
-    for (key, (tokens_in, tokens_out)) in &groups {
+    for (key, (tokens_in, tokens_out, unknown)) in &groups {
         let (input_price, output_price) = match pricing.lookup(&key.5, &key.6) {
             Some(entry) => (
                 entry.input_price_micro_per_1k,
@@ -5664,7 +5676,7 @@ fn build_cost_report(
         if key.1 != "host-unallocated" {
             attributed_cost_u128 = attributed_cost_u128.saturating_add(cost_u128);
         }
-        row_precisions.push((key.clone(), (*tokens_in, *tokens_out), cost_u128));
+        row_precisions.push((key.clone(), (*tokens_in, *tokens_out, *unknown), cost_u128));
     }
 
     let total_cost_micro = u64::try_from(total_cost_u128 / 1000).unwrap_or(u64::MAX);
@@ -5687,7 +5699,8 @@ fn build_cost_report(
     // eliminates per-row rounding drift.
     let mut rows = Vec::with_capacity(row_precisions.len());
     let mut assigned_total: u64 = 0;
-    for (i, (key, (tokens_in, tokens_out), cost_u128)) in row_precisions.iter().enumerate() {
+    for (i, (key, (tokens_in, tokens_out, unknown), cost_u128)) in row_precisions.iter().enumerate()
+    {
         let cost_micro = if total_cost_u128 == 0 {
             0
         } else if i == row_precisions.len() - 1 {
@@ -5709,6 +5722,7 @@ fn build_cost_report(
             model: key.6.clone(),
             tokens_in: *tokens_in,
             tokens_out: *tokens_out,
+            usage_unknown: *unknown,
             cost_micro,
         });
     }
@@ -5726,7 +5740,7 @@ fn build_cost_report(
         attributed_cost_micro,
         attributable_fraction,
         per_spirit_attributable_fraction,
-        note: "Worker CLI spend through the egress proxy is not included in cost frames.",
+        note: "Worker CLI egress usage is metered per Worker from the provider reply; usage_unknown counts attempts whose usage was unreadable and is not in token or cost totals.",
         warnings,
     }
 }
@@ -5774,7 +5788,7 @@ fn format_cost_report_plain(report: &CostReport) -> String {
     for row in &report.rows {
         let _ = writeln!(
             out,
-            "  task={} {} ({}) {} pid={:<5} {:12}/{:24} in={:<10} out={:<10} cost={} µ$",
+            "  task={} {} ({}) {} pid={:<5} {:12}/{:24} in={:<10} out={:<10} unknown={} cost={} µ$",
             cost_terminal_field(&row.task),
             cost_terminal_field(&row.principal),
             cost_terminal_field(&row.attribution_source),
@@ -5784,6 +5798,7 @@ fn format_cost_report_plain(report: &CostReport) -> String {
             cost_terminal_field(&row.model),
             row.tokens_in,
             row.tokens_out,
+            row.usage_unknown,
             row.cost_micro,
         );
     }

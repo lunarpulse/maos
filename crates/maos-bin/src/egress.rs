@@ -1,5 +1,6 @@
 //! Daemon custody and root ownership of per-Worker egress listeners.
 
+use crate::egress_usage::WorkerMeter;
 use maos_domain::{host_grant::EgressDestination, invariants::i3::FrameOrigin};
 use maos_egress::{
     Allowlist, BearerTable, Credential, Limits, ProxyConfig, ProxyGuard, Refusal, RefusalSink,
@@ -125,6 +126,7 @@ impl EgressHandle {
         granted: &[EgressDestination],
         credential: Credential,
         ttl: Duration,
+        task_ref: Option<String>,
     ) -> io::Result<WorkerEgress> {
         let mut state = self.0.state.lock();
         if state.closed || self.0.cancel.is_cancelled() {
@@ -146,6 +148,12 @@ impl EgressHandle {
                 table: Arc::clone(&self.0.table),
                 credential,
                 sink: self.0.sink.clone(),
+                // Bound to this Worker's PID and task here; the reply never selects an actor.
+                usage: Some(Arc::new(WorkerMeter::new(
+                    Arc::clone(&self.0.sink.0),
+                    pid,
+                    task_ref,
+                ))),
                 limits: Limits::default(),
             },
         ) {

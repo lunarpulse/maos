@@ -1,0 +1,319 @@
+#![cfg(all(unix, feature = "daemon"))]
+
+//! Story 26.3 — the proxy's metering boundary: one observer per dispatched inference attempt, finished
+//! exactly once on every exit path, never for a request refused before dispatch. The sink here is a
+//! recorder; the daemon's real sink and rows are witnessed in `maos-bin`'s `egress_usage_26_3`.
+
+use maos_domain::host_grant::EgressDestination;
+use maos_egress::{
+    Allowlist, Attempt, BearerTable, Credential, Limits, ProxyConfig, ProxyGuard, Refusal,
+    RefusalSink, StreamEnd, UsageObserver, UsageSink,
+};
+use parking_lot::Mutex;
+use std::{
+    fs,
+    io::{self, Read, Write},
+    net::{TcpListener, TcpStream},
+    os::unix::{fs::PermissionsExt, net::UnixStream},
+    sync::Arc,
+    thread::{self, JoinHandle},
+    time::Duration,
+};
+
+struct Quiet;
+impl RefusalSink for Quiet {
+    fn confirm(&self, _: &Refusal<'_>) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct Recorder {
+    begun: Mutex<Vec<(String, String)>>,
+    finished: Mutex<Vec<(StreamEnd, Vec<u8>)>>,
+    fail_finish: bool,
+}
+struct Watch {
+    seen: Vec<u8>,
+    recorder: Arc<Recorder>,
+}
+struct Meter(Arc<Recorder>);
+impl UsageSink for Meter {
+    fn begin(&self, attempt: &Attempt<'_>) -> Option<Box<dyn UsageObserver>> {
+        let recorder = &self.0;
+        recorder
+            .begun
+            .lock()
+            .push((attempt.method.to_owned(), attempt.route.to_owned()));
+        (attempt.method == "POST" && attempt.route == "/v1/messages").then(|| {
+            Box::new(Watch {
+                seen: Vec::new(),
+                recorder: Arc::clone(recorder),
+            }) as Box<dyn UsageObserver>
+        })
+    }
+}
+impl UsageObserver for Watch {
+    fn chunk(&mut self, bytes: &[u8]) {
+        self.seen.extend_from_slice(bytes);
+    }
+    fn finish(self: Box<Self>, end: StreamEnd) -> io::Result<()> {
+        self.recorder.finished.lock().push((end, self.seen));
+        if self.recorder.fail_finish {
+            return Err(io::Error::other("SYNTHETIC-REPLY-CONTENT"));
+        }
+        Ok(())
+    }
+}
+
+struct Rig {
+    _dir: tempfile::TempDir,
+    proxy: ProxyGuard,
+    bearer: String,
+    authority: String,
+    upstream: JoinHandle<()>,
+    recorder: Arc<Recorder>,
+}
+
+/// A proxy to a loopback upstream that reads one request and then runs `serve`.
+fn rig(fail_finish: bool, serve: impl FnOnce(TcpStream) + Send + 'static) -> Rig {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let authority = listener.local_addr().unwrap().to_string();
+    let upstream = thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            let mut byte = [0];
+            socket.read_exact(&mut byte).unwrap();
+            head.push(byte[0]);
+        }
+        let text = String::from_utf8(head).unwrap().to_ascii_lowercase();
+        let length: usize = text
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length: "))
+            .map_or(0, |value| value.trim().parse().unwrap());
+        socket.read_exact(&mut vec![0; length]).unwrap();
+        serve(socket);
+    });
+    let dir = tempfile::tempdir().unwrap();
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let allowed: EgressDestination = authority.clone().try_into().unwrap();
+    let policy = Arc::new(Allowlist::intersect(
+        std::slice::from_ref(&allowed),
+        std::slice::from_ref(&allowed),
+    ));
+    let table = Arc::new(BearerTable::default());
+    let bearer = table
+        .mint(26, "worker", policy, Duration::from_secs(60))
+        .unwrap();
+    let recorder = Arc::new(Recorder {
+        fail_finish,
+        ..Recorder::default()
+    });
+    let proxy = ProxyGuard::bind(
+        dir.path(),
+        ProxyConfig {
+            spirit_pid: 26,
+            spirit_id: "worker".into(),
+            table,
+            credential: Credential::None,
+            sink: Arc::new(Quiet),
+            usage: Some(Arc::new(Meter(Arc::clone(&recorder)))),
+            limits: Limits::default(),
+        },
+    )
+    .unwrap();
+    Rig {
+        _dir: dir,
+        proxy,
+        bearer,
+        authority,
+        upstream,
+        recorder,
+    }
+}
+
+impl Rig {
+    fn connect(&self, method: &str, route: &str) -> UnixStream {
+        let mut socket = UnixStream::connect(self.proxy.socket_path()).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        write!(
+            socket,
+            "{method} /{}{route} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {}\r\nContent-Length: 2\r\n\r\n{{}}",
+            self.authority, self.bearer
+        )
+        .unwrap();
+        socket
+    }
+
+    fn call(&self, method: &str, route: &str) -> Vec<u8> {
+        let mut out = Vec::new();
+        let _ = self.connect(method, route).read_to_end(&mut out);
+        out
+    }
+
+    fn settle(mut self) -> (Vec<(StreamEnd, Vec<u8>)>, io::Result<()>) {
+        self.upstream.join().unwrap();
+        // Let the connection thread run to its end before the proxy stops.
+        thread::sleep(Duration::from_millis(150));
+        let stopped = self.proxy.stop_and_join();
+        let finished = std::mem::take(&mut *self.recorder.finished.lock());
+        (finished, stopped)
+    }
+}
+
+fn reply(socket: &mut TcpStream, head_extra: &str, declared: usize, body: &[u8]) {
+    write!(
+        socket,
+        "HTTP/1.1 200 OK\r\nContent-Length: {declared}\r\nConnection: close\r\n{head_extra}\r\n"
+    )
+    .unwrap();
+    socket.write_all(body).unwrap();
+    socket.flush().unwrap();
+}
+
+#[test]
+fn a_complete_reply_is_observed_whole_and_finished_once() {
+    let rig = rig(false, |mut socket| reply(&mut socket, "", 6, b"abcdef"));
+    let response = rig.call("POST", "/v1/messages?key=SECRET-QUERY");
+    assert!(response.ends_with(b"abcdef"));
+    assert_eq!(
+        rig.recorder.begun.lock().clone(),
+        [("POST".to_owned(), "/v1/messages".to_owned())],
+        "the observer sees the route without its query"
+    );
+    let (finished, stopped) = rig.settle();
+    assert_eq!(finished, [(StreamEnd::Complete, b"abcdef".to_vec())]);
+    stopped.unwrap();
+}
+
+#[test]
+fn a_request_the_sink_declines_is_never_observed() {
+    let rig = rig(false, |mut socket| reply(&mut socket, "", 2, b"{}"));
+    rig.call("GET", "/v1/messages");
+    let (finished, _) = rig.settle();
+    assert!(finished.is_empty());
+}
+
+#[test]
+fn an_upstream_failure_status_is_one_not_delivered_outcome() {
+    let rig = rig(false, |mut socket| {
+        socket
+            .write_all(b"HTTP/1.1 500 Oops\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .unwrap();
+    });
+    let response = rig.call("POST", "/v1/messages");
+    assert!(response.starts_with(b"HTTP/1.1 500"));
+    let (finished, _) = rig.settle();
+    assert_eq!(finished, [(StreamEnd::NotDelivered, Vec::new())]);
+}
+
+#[test]
+fn a_truncated_reply_is_one_interrupted_outcome_with_the_bytes_seen() {
+    let rig = rig(false, |mut socket| {
+        reply(&mut socket, "", 100, b"0123456789")
+    });
+    rig.call("POST", "/v1/messages");
+    let (finished, _) = rig.settle();
+    assert_eq!(finished, [(StreamEnd::Interrupted, b"0123456789".to_vec())]);
+}
+
+#[test]
+fn a_worker_that_leaves_mid_reply_is_one_client_gone_outcome() {
+    let rig = rig(false, |mut socket| {
+        reply(&mut socket, "", 40_000, &[b'x'; 10]);
+        thread::sleep(Duration::from_millis(300));
+        // The proxy forwards this to a closed Worker socket.
+        let _ = socket.write_all(&[b'y'; 30_000]);
+        let _ = socket.flush();
+        thread::sleep(Duration::from_millis(100));
+    });
+    let mut socket = rig.connect("POST", "/v1/messages");
+    let mut first = [0u8; 8];
+    socket.read_exact(&mut first).unwrap();
+    drop(socket);
+    let (finished, _) = rig.settle();
+    assert_eq!(finished.len(), 1, "{finished:?}");
+    assert_eq!(finished[0].0, StreamEnd::ClientGone);
+}
+
+#[test]
+fn an_encoded_reply_is_forwarded_but_never_read() {
+    let rig = rig(false, |mut socket| {
+        reply(
+            &mut socket,
+            "Content-Encoding: gzip\r\n",
+            4,
+            &[0x1f, 0x8b, 8, 0],
+        );
+    });
+    let response = rig.call("POST", "/v1/messages");
+    assert!(response.ends_with(&[0x1f, 0x8b, 8, 0]));
+    let (finished, _) = rig.settle();
+    assert_eq!(finished, [(StreamEnd::Encoded, Vec::new())]);
+}
+
+#[test]
+fn a_stopped_proxy_finishes_the_attempt_once_as_interrupted() {
+    let rig = rig(false, |mut socket| {
+        reply(&mut socket, "", 100, b"abc");
+        // Hold the reply open until the proxy stops and shuts this connection.
+        let _ = socket.read(&mut [0u8; 1]);
+    });
+    let mut socket = rig.connect("POST", "/v1/messages");
+    let mut first = [0u8; 8];
+    socket.read_exact(&mut first).unwrap();
+    thread::sleep(Duration::from_millis(100));
+    let mut rig = rig;
+    rig.proxy.stop_and_join().unwrap();
+    rig.upstream.join().unwrap();
+    assert_eq!(rig.recorder.finished.lock().len(), 1);
+    assert_eq!(rig.recorder.finished.lock()[0].0, StreamEnd::Interrupted);
+}
+
+#[test]
+fn an_unconfirmed_outcome_is_typed_failure_without_reply_content() {
+    let rig = rig(true, |mut socket| reply(&mut socket, "", 2, b"{}"));
+    rig.call("POST", "/v1/messages");
+    let (finished, stopped) = rig.settle();
+    assert_eq!(
+        finished.len(),
+        1,
+        "the paid call is not retried to repair accounting"
+    );
+    let error = stopped.unwrap_err().to_string();
+    assert_eq!(error, "egress usage journal confirmation failed");
+    assert!(!error.contains("SYNTHETIC-REPLY-CONTENT"));
+}
+
+#[test]
+fn a_refusal_before_dispatch_starts_no_observer() {
+    let rig = rig(false, |mut socket| reply(&mut socket, "", 2, b"{}"));
+    let mut socket = UnixStream::connect(rig.proxy.socket_path()).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(
+        socket,
+        "POST /other.example:443/v1/messages HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {}\r\nContent-Length: 2\r\n\r\n{{}}",
+        rig.bearer
+    )
+    .unwrap();
+    let mut out = Vec::new();
+    let _ = socket.read_to_end(&mut out);
+    assert!(out.starts_with(b"HTTP/1.1 403"));
+    assert!(rig.recorder.begun.lock().is_empty());
+    // Serve the parked upstream so the rig can join.
+    let mut unblock = TcpStream::connect(&rig.authority).unwrap();
+    unblock
+        .write_all(b"POST / HTTP/1.1\r\nContent-Length: 0\r\n\r\n")
+        .unwrap();
+    let mut proxy = rig.proxy;
+    proxy.stop_and_join().unwrap();
+    rig.upstream.join().unwrap();
+}

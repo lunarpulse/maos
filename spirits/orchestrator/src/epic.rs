@@ -141,23 +141,52 @@ pub fn split_epic(markdown: &str, host_entries: usize) -> Result<Vec<EpicSection
     // (byte offset, 1-based line, unindented heading line) of every
     // section-opening heading from the first level-3 heading on.
     let mut openers: Vec<(usize, usize, &str, bool)> = Vec::new();
-    let mut fence: Option<(u8, usize)> = None;
+    // An open fence: marker, run length and the content offset of the list item it opened in
+    // (0 at top level); and the open list item's content offset. Everything inside a list item
+    // or a fence is example text: it can never open, declare or count as a section.
+    let mut fence: Option<(u8, usize, usize)> = None;
+    let mut list: Option<usize> = None;
     let mut offset = 0;
     for (index, raw) in markdown.split_inclusive('\n').enumerate() {
         let start = offset;
         offset += raw.len();
         let line = raw.trim_end_matches(['\n', '\r']);
-        if let Some((marker, run)) = fence_run(line) {
-            match fence {
-                None => fence = Some((marker, run)),
-                Some((open, len)) if open == marker && run >= len && is_closing(line, run) => {
-                    fence = None
+        let indent = line.len() - line.trim_start_matches(' ').len();
+        let blank = line.trim().is_empty();
+        if let Some((open, len, base)) = fence {
+            if base > 0 && !blank && indent < base {
+                // The list item ended, and the fence with it.
+                fence = None;
+                list = None;
+            } else {
+                let inner = &line[indent.min(base)..];
+                if let Some((marker, run)) = fence_run(inner) {
+                    if open == marker && run >= len && is_closing(inner, run) {
+                        fence = None;
+                    }
                 }
-                Some(_) => {}
+                continue;
+            }
+        }
+        if !blank && list.is_some_and(|width| indent < width) {
+            list = None;
+        }
+        if let Some(width) = list {
+            let inner = &line[indent.min(width)..];
+            if let Some((marker, run)) = fence_run(inner) {
+                fence = Some((marker, run, width));
             }
             continue;
         }
-        if fence.is_some() {
+        if let Some((marker, run)) = fence_run(line) {
+            fence = Some((marker, run, 0));
+            continue;
+        }
+        if let Some(width) = list_item_width(line) {
+            list = Some(width);
+            if let Some((marker, run)) = fence_run(line.get(width..).unwrap_or("")) {
+                fence = Some((marker, run, width));
+            }
             continue;
         }
         let Some(line) = unindent(line) else { continue };
@@ -253,6 +282,49 @@ fn fence_run(line: &str) -> Option<(u8, usize)> {
     }
     let run = trimmed.bytes().take_while(|b| *b == marker).count();
     (run >= 3).then_some((marker, run))
+}
+
+/// The content offset of a Markdown list item opened by `line` (bullet or
+/// ordered marker after 0-3 spaces, then a space), else `None`. A thematic
+/// break (`- - -`) is not an item.
+fn list_item_width(line: &str) -> Option<usize> {
+    let indent = line.len() - line.trim_start_matches(' ').len();
+    if indent > 3 {
+        return None;
+    }
+    let rest = &line[indent..];
+    let bytes = rest.as_bytes();
+    let marker = match bytes.first()? {
+        b'-' | b'*' | b'+' => 1,
+        b'0'..=b'9' => {
+            let digits = bytes.iter().take_while(|b| b.is_ascii_digit()).count();
+            if digits > 9 || !matches!(bytes.get(digits), Some(b'.' | b')')) {
+                return None;
+            }
+            digits + 1
+        }
+        _ => return None,
+    };
+    let after = &rest[marker..];
+    if !after.is_empty() && !after.starts_with([' ', '\t']) {
+        return None;
+    }
+    let stripped: String = rest.chars().filter(|c| !c.is_whitespace()).collect();
+    if stripped.len() >= 3
+        && stripped
+            .chars()
+            .all(|c| c == stripped.chars().next().unwrap_or(' '))
+        && matches!(&stripped[..1], "-" | "*")
+    {
+        return None;
+    }
+    let spaces = after.len() - after.trim_start_matches(' ').len();
+    let gap = if after.trim().is_empty() || spaces > 4 {
+        1
+    } else {
+        spaces.max(1)
+    };
+    Some(indent + marker + gap)
 }
 
 /// A closing fence carries nothing after its marker run but whitespace.

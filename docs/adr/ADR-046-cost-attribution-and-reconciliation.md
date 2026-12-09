@@ -166,3 +166,36 @@ its own `bh-` id namespace and is resolvable only by the budget verb (human-only
 bearer is refused). A coincident PDP deny on the same key survives the budget's release (the
 deny sets are composed from per-source state, not swapped wholesale); restart restores the
 decision, never a second increment.
+
+## Amendment — Story 26.3: Worker egress usage metering
+
+**Observation point.** Each Worker's egress proxy (created by the daemon with the Worker's PID
+and task id bound) may observe the reply stream it already forwards to that Worker, with a
+bounded, format-aware reader (D-26-3-01 A, ruled 2026-12-10). Only attempts whose request was fully
+sent upstream and whose route is an inference route (`/v1/messages`, `/v1/chat/completions`,
+`/v1/responses`) are metered; refusals before dispatch, health checks and other routes are not.
+The reader retains two counts, a charset-checked model id and flags; never headers, URLs, bodies
+or credentials, and buffers at most 4 MiB of one JSON document or SSE line. There is no second
+TLS interception layer and no extra provider request. Forwarding is unchanged.
+
+**Actor and row.** The sink is bound at proxy creation: the PID (envelope and payload) and the
+task id come from the daemon, never from the reply. The Worker's principal is not bound there, so
+it is written `Unattributed`/`Unknown` (reported `host-unallocated`), not the orchestrator. One
+`CostAttribution` frame (`intent` `cost:worker-egress`) is confirmed per attempt on every exit
+path; an unconfirmed write is typed failure evidence on the proxy and is never retried against the
+provider. Metering writes no budget-ledger row and does not reconcile frames against the 24.6
+ledger.
+
+**Unknown semantics.** Usage is the provider's validated input and output token counts (27.2's
+`usage_count`; latest cumulative value wins, so a restated final SSE event is not billed twice;
+reasoning tokens are already inside the output count). If both counts are not read, the frame
+carries no dimensions and a closed `usage_unknown` reason (`missing`, `invalid`, `oversize`,
+`unsupported`, `interrupted`, `client_gone`, `not_delivered`). The reader counts these attempts in
+`usage_unknown`, apart from known zero, an unknown principal confidence, a decode warning and an
+absent row, and prices nothing for them. Frames without the marker read as before.
+
+**Limits.** This is observability, not an invoice or enforcement: the 24.6 bound `(C + K) × M`
+still covers guarded, priced driver attempts only and assumes the provider honors its output
+ceiling; a failed or crashed attempt is not a refund. A provider failure status is recorded as
+`not_delivered` (unknown, not asserted unbilled); a request that fails while being sent is not
+metered. Anthropic cache-token dimensions are not read (27.2 semantics).

@@ -78,6 +78,8 @@ pub mod delegation;
 pub mod directed_task;
 #[cfg(all(feature = "network", unix))]
 pub mod egress;
+#[cfg(all(feature = "network", unix))]
+pub mod egress_usage;
 #[cfg(feature = "network")]
 pub mod enterprise_identity;
 /// Story 11.4a — the enterprise PDP (Cedar) reconciler. Under the library, not

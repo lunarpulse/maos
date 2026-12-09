@@ -769,8 +769,12 @@ The kernel composition root lives in `crates/maos-bin`. Operational surfaces —
 `maosctl audit cost-reconcile --month YYYY-MM --format ndjson --pricing xtask/provider-pricing.toml`
 groups Inference Port token usage by task, principal, attribution source, Spirit,
 provider and model. Plain output is also available. The report is observability,
-not an invoice. Worker CLI spend through the egress proxy is not included in
-cost frames.
+not an invoice. Provider usage returned to a Worker through its egress proxy is
+recorded per Worker (by PID and task) as raw token counts, priced at read time. When a
+reply's usage cannot be read (missing, invalid, compressed, too large, interrupted or
+refused by the provider) the row shows a `usage_unknown` count instead of tokens: that
+spend is unknown, not zero, and is not in the totals. The report does not enforce a
+budget on Worker CLI egress.
 
 `session_principal` means an operator-bound boot session principal, not an
 authenticated end user; `write_target_proxy` is a pid-keyed, lifetime-cumulative

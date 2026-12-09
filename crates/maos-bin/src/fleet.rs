@@ -123,12 +123,99 @@ pub struct Done {
     pub result: Result<crate::worker_spawn::WorkerRun, String>,
 }
 
-/// What the dispatch loop does next: admit a ready section, handle a finished
+/// A Worker's end as the dispatch loop sees it: its handed-back run, or the pool thread
+/// that panicked (known only by the section it was spawned for).
+pub enum Joined {
+    Done(Done),
+    Panicked(usize),
+}
+
+impl Joined {
+    /// The section index this join settles.
+    #[must_use]
+    pub fn index(&self) -> usize {
+        match self {
+            Self::Done(done) => done.index,
+            Self::Panicked(index) => *index,
+        }
+    }
+}
+
+/// The blocking-pool Workers of the fleet, each tracked by task id so a panicked one is
+/// attributed to its section rather than lost as an anonymous `JoinError`.
+#[derive(Default)]
+pub struct Joins {
+    set: tokio::task::JoinSet<Done>,
+    sections: std::collections::HashMap<tokio::task::Id, usize>,
+}
+
+impl Joins {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Run `work` for section `index` on the blocking pool.
+    pub fn spawn_blocking(&mut self, index: usize, work: impl FnOnce() -> Done + Send + 'static) {
+        let handle = self.set.spawn_blocking(work);
+        self.sections.insert(handle.id(), index);
+    }
+
+    fn attribute(
+        &mut self,
+        joined: Result<(tokio::task::Id, Done), tokio::task::JoinError>,
+    ) -> Joined {
+        match joined {
+            Ok((_, done)) => Joined::Done(done),
+            Err(error) => Joined::Panicked(
+                self.sections
+                    .remove(&error.id())
+                    .expect("every spawned Worker task is tracked by id"),
+            ),
+        }
+    }
+
+    /// A Worker that has already finished, if any (never waits).
+    pub fn try_next(&mut self) -> Option<Joined> {
+        let joined = self.set.try_join_next_with_id()?;
+        Some(self.attribute(joined))
+    }
+
+    /// The next Worker to finish; `None` when none is running.
+    pub async fn next(&mut self) -> Option<Joined> {
+        let joined = self.set.join_next_with_id().await?;
+        Some(self.attribute(joined))
+    }
+}
+
+/// What the dispatch loop does next: admit a ready section, settle a finished
 /// Worker, or end the block (nothing ready, nothing running).
 pub enum Step {
     Admit(usize),
-    Done(Done),
+    Joined(Joined),
     End,
+}
+
+/// The loop's choice: a finished Worker (or failure) is settled BEFORE any admission, so a
+/// queued failure stops the fleet before another section can reach a Worker. `None` = nothing
+/// finished and nothing admissible: the caller waits for the next join.
+#[must_use]
+pub fn next_step(state: &Fleet, finished: Option<Joined>) -> Option<Step> {
+    match finished {
+        Some(joined) => Some(Step::Joined(joined)),
+        None => state.next_ready().map(Step::Admit),
+    }
+}
+
+/// The bounded code the fleet's stdout event carries for a Worker's end: the completion
+/// label, or `worker_error` for a run that errored. The error text (which can quote manifest
+/// input) never reaches the event.
+#[must_use]
+pub fn result_code(result: &Result<crate::worker_spawn::WorkerRun, String>) -> String {
+    match result {
+        Ok(run) => run.completion.label().to_string(),
+        Err(_) => "worker_error".to_string(),
+    }
 }
 
 /// `--parallel` above 1 overlaps the host-bearing Workers as one block, so

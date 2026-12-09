@@ -63,6 +63,8 @@ pub struct ProxyConfig {
     pub table: Arc<BearerTable>,
     pub credential: Credential,
     pub sink: Arc<dyn RefusalSink>,
+    /// The Worker-bound usage meter. `None` leaves the proxy unmetered; the daemon always binds one.
+    pub usage: Option<Arc<dyn UsageSink>>,
     pub limits: Limits,
 }
 
@@ -76,6 +78,71 @@ pub struct Refusal<'a> {
 /// The composition root must supply a durable, acknowledged write here.
 pub trait RefusalSink: Send + Sync {
     fn confirm(&self, refusal: &Refusal<'_>) -> io::Result<()>;
+}
+
+/// How a metered exchange ended, as the proxy saw it. No variant carries response content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamEnd {
+    /// The reply body was forwarded to its end.
+    Complete,
+    /// The reply stream failed or the proxy stopped after dispatch.
+    Interrupted,
+    /// The Worker closed its side before the reply ended.
+    ClientGone,
+    /// The reply carries a `Content-Encoding`; its bytes were forwarded, never read.
+    Encoded,
+    /// The provider answered with a failure status or no reply head arrived.
+    NotDelivered,
+}
+
+/// One dispatched request, as the daemon (not the Worker) describes it. `route` is the upstream
+/// path without its query, for classification only.
+pub struct Attempt<'a> {
+    pub destination: &'a EgressDestination,
+    pub method: &'a str,
+    pub route: &'a str,
+}
+
+/// The per-Worker usage meter. It is created with the Worker's identity bound, so neither the
+/// request nor the reply can choose whom an outcome is charged to.
+pub trait UsageSink: Send + Sync {
+    /// `Some` only for a provider inference attempt; any other request is not metered.
+    fn begin(&self, attempt: &Attempt<'_>) -> Option<Box<dyn UsageObserver>>;
+}
+
+/// Observes one attempt's forwarded reply bytes and is finished exactly once.
+pub trait UsageObserver: Send {
+    fn chunk(&mut self, bytes: &[u8]);
+    /// Confirm the outcome durably. An `Err` is never formatted: it may hold reply content.
+    fn finish(self: Box<Self>, end: StreamEnd) -> io::Result<()>;
+}
+
+/// Guarantees one outcome per dispatched attempt on every exit path, including early returns.
+struct Metered<'a> {
+    observer: Option<Box<dyn UsageObserver>>,
+    shared: &'a Shared,
+}
+
+impl Metered<'_> {
+    fn chunk(&mut self, bytes: &[u8]) {
+        if let Some(observer) = &mut self.observer {
+            observer.chunk(bytes);
+        }
+    }
+
+    fn finish(&mut self, end: StreamEnd) {
+        if let Some(observer) = self.observer.take() {
+            if observer.finish(end).is_err() {
+                self.shared.fail("egress usage journal confirmation failed");
+            }
+        }
+    }
+}
+
+impl Drop for Metered<'_> {
+    fn drop(&mut self) {
+        self.finish(StreamEnd::Interrupted);
+    }
 }
 
 struct Active {
@@ -822,6 +889,10 @@ fn handle_connection(
             return;
         }
     };
+    let mut metered = Metered {
+        observer: None,
+        shared,
+    };
     let response = Connection::connect(
         &head.destination.host,
         scheme == "https",
@@ -831,6 +902,14 @@ fn handle_connection(
     )
     .and_then(|mut connection| {
         connection.send(&outgoing, &body)?;
+        // The request is on the wire: from here the provider may bill it.
+        metered.observer = config.usage.as_ref().and_then(|usage| {
+            usage.begin(&Attempt {
+                destination: &head.destination,
+                method: head.method,
+                route: head.path.split('?').next().unwrap_or(head.path),
+            })
+        });
         connection.response(head.method, &config.limits)
     });
     let mut response = match response {
@@ -841,6 +920,7 @@ fn handle_connection(
             } else {
                 "upstream-transport-failed"
             };
+            metered.finish(StreamEnd::NotDelivered);
             refuse(socket, config, shared, destination, reason, 502);
             return;
         }
@@ -857,12 +937,14 @@ fn handle_connection(
         } else {
             "upstream-request-refused"
         };
+        metered.finish(StreamEnd::NotDelivered);
         refuse(socket, config, shared, destination, reason, client_status);
         return;
     }
     let response_head = match success_head(&response, &config.limits) {
         Ok(value) => value,
         Err(_) => {
+            metered.finish(StreamEnd::NotDelivered);
             refuse(
                 socket,
                 config,
@@ -874,22 +956,38 @@ fn handle_connection(
             return;
         }
     };
-    if shared.stop.load(Ordering::Acquire) || socket.write_all(&response_head).is_err() {
+    if shared.stop.load(Ordering::Acquire) {
+        return;
+    }
+    if socket.write_all(&response_head).is_err() {
+        metered.finish(StreamEnd::ClientGone);
         return;
     }
     if head.method == "HEAD" || status == 204 || status == 205 {
+        metered.finish(StreamEnd::Complete);
         return;
+    }
+    if response.headers.iter().any(|(name, value)| {
+        name == "content-encoding" && !value.trim().eq_ignore_ascii_case("identity")
+    }) {
+        metered.finish(StreamEnd::Encoded);
     }
     loop {
         if shared.stop.load(Ordering::Acquire) {
             return;
         }
         match response.read(&mut buffer) {
-            Ok(0) => return,
+            Ok(0) => {
+                metered.finish(StreamEnd::Complete);
+                return;
+            }
             Ok(count) => {
-                if shared.stop.load(Ordering::Acquire)
-                    || socket.write_all(&buffer[..count]).is_err()
-                {
+                if shared.stop.load(Ordering::Acquire) {
+                    return;
+                }
+                metered.chunk(&buffer[..count]);
+                if socket.write_all(&buffer[..count]).is_err() {
+                    metered.finish(StreamEnd::ClientGone);
                     return;
                 }
             }
@@ -897,6 +995,7 @@ fn handle_connection(
                 if shared.stop.load(Ordering::Acquire) {
                     return;
                 }
+                metered.finish(StreamEnd::Interrupted);
                 // Success headers are already on the wire; only close, never append a
                 // fake HTTP error to SSE. Still confirm the refusal before returning.
                 if config

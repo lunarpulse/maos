@@ -349,10 +349,8 @@ fn walk(body: &[u8]) -> Option<Seen> {
     Some(seen)
 }
 
-pub(crate) fn usage_count(
-    usage: Option<&serde_json::Value>,
-    key: &str,
-) -> Result<u32, ProviderError> {
+/// A provider-reported token count: a non-negative integer that fits `u32`, else refused.
+pub fn usage_count(usage: Option<&serde_json::Value>, key: &str) -> Result<u32, ProviderError> {
     let count = usage
         .and_then(|u| u.get(key))
         .and_then(|v| v.as_u64())

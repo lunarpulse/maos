@@ -86,3 +86,22 @@ Build-time commands from the repository root: `cargo build -p maos-bin -p maos-c
 
 **Evidence.** `cargo check --workspace --all-targets` exit 0. Green: `fleet_26_1` 5, `fleet_overlap_26_1` 2, `epic_args_19_1` 19, `epic_dispatch_19_1` 12, `operator_plane_24` 95, `cohort_daemon_smoke_13_5c` 9 (+1 ignored), `nfr_perf_8_real_spawn_fanout_20_7`, `-p orchestrator` all; `journey_fleet` 5 pass (4 by local T3 skip). Seven xtask gates PASS; `maos-kernel-core` 22,919 (pin 29,326 unchanged); `maos-bin` 64,804 → 65,214 (+410, over the +180–350 forecast, ungated); `maos-journey-test` production 2,050 unchanged. Formatter run; the full `-p maos-bin` suite was not run (per assignment).
 
+
+## Round 1 (review correction)
+
+A different-family review rejected the first build; every finding is fixed with a witness that is red without it.
+
+- **Container fences.** `split_epic` now tracks list items and the fences opened inside them: example text in a list item (fenced or plain) or a block quote can never open, declare or count as a section. Witness `container_nested_example_text_never_opens_or_declares_a_section`.
+- **Settle before admit.** `fleet::next_step` settles a finished Worker or failure before any admission, so a queued failure stops the fleet before another section reaches a Worker (`a_finished_failure_settles_before_another_admission`).
+- **Panic attribution.** `fleet::Joins` maps task id to section; a panicked pool thread is released as that section's typed failure naming its ordinal (`a_panicked_worker_is_attributed_to_its_section_and_frees_its_slot`).
+- **No discarded sibling.** A later load error stops admissions, but each Worker still running joins through the same terminal handler (distillate and delegation completion preserved) instead of being dropped.
+- **Denial refusal.** A fleet admission passes the refuse mode of the governed mint: an explicit PDP denial or a missing required SSO assertion refuses before spawn (`GovernedMintError::refuses_spawn`; `overlap_respects_actor` asserts the denied subprocess never starts).
+- **Bounded output.** The fleet stdout event carries a failure code (`worker_error`) and task id, never error text (`the_event_code_never_carries_error_text`); the invalid `--parallel` refusal states the range without echoing the value.
+
+Plants (one per fix, run in one batch from green, hash-restored): epic container tracking, settle order, panic attribution, denial refusal, event code, `--parallel` echo — all RED, restored, rebuilt unmutated.
+
+**Residuals.** No live N>1 Worker evidence on this host (no signed-T3 substrate). The error-path drain in `main.rs` shares the settle handler with the loop and is verified by compilation and the pure witnesses above, not by a live run.
+
+## Change Log
+
+- 2026-12-09 — Round 1 corrections after review rejection: container-aware epic fences, settle-before-admit, panic attribution, drain through the terminal handler, fleet denial refusal, bounded event code, no `--parallel` echo.

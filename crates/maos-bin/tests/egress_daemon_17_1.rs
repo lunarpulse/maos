@@ -31,6 +31,7 @@ async fn a_proxy_refusal_is_a_confirmed_kernel_sandbox_block_before_reply() {
             &[],
             Credential::None,
             Duration::from_secs(60),
+            None,
         )
         .unwrap();
     let mut socket = UnixStream::connect(lease.socket_path()).unwrap();
@@ -116,6 +117,7 @@ async fn root_shutdown_joins_an_active_proxy_even_while_its_binding_finishes() {
             std::slice::from_ref(&allowed),
             Credential::Bearer("synthetic-private-daemon-key".into()),
             Duration::from_secs(60),
+            None,
         )
         .unwrap();
     let path = lease.socket_path().to_owned();
@@ -180,6 +182,7 @@ async fn roots_sharing_one_home_bind_distinct_worker_sockets() {
                     &[],
                     Credential::None,
                     Duration::from_secs(60),
+                    None,
                 )
                 .expect("each root's first Worker binds its own socket")
         })
@@ -278,6 +281,7 @@ async fn hosted_length_home_keeps_egress_socket_below_sun_path_limit() {
             &[],
             Credential::None,
             Duration::from_secs(60),
+            None,
         )
         .unwrap_or_else(|error| panic!("hosted-length egress socket must bind: {error}"));
     let path = lease.socket_path();

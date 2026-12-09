@@ -1,0 +1,586 @@
+#![cfg(all(unix, feature = "network"))]
+#![forbid(unsafe_code)]
+
+//! Story 26.3 (AC1, R3/FR73) — Worker egress usage metering through the production wiring: the real
+//! `EgressHandle`, per-Worker proxies, daemon credential injection and Transparency Log, a hermetic
+//! loopback provider, and the real `maosctl audit cost-reconcile` reader. No Worker CLI, paid
+//! provider or substrate is needed, so these run everywhere; the live-Worker leg is a residual.
+//!
+//! Plants (NOT applied here — one batch against a green baseline, restore by hash):
+//! * **P1 (AC1)** `egress_usage.rs`, `Reader::finish`: skip `record` when the outcome is `Ok(_)`.
+//!   Red: `two_workers_are_each_charged_their_own_reply_once`.
+//! * **P2 (actor)** `egress.rs`, `spawn`: `pid,` → `pid.wrapping_add(1),` in `WorkerMeter::new`.
+//!   Red: `two_workers_are_each_charged_their_own_reply_once`.
+//! * **P3 (unknown)** `egress_usage.rs`, `Reader::finish`: `.ok_or(UsageUnknownReason::Missing)` →
+//!   `.or(Some((0, 0))).ok_or(UsageUnknownReason::Missing)`. Red: `unreadable_usage_is_a_visible_unknown`.
+//! * **P4 (duplicate)** `egress_usage.rs`, `Reader::finish`: record the outcome twice. Red: the same
+//!   cardinality assertions.
+//! * **P5 (credential)** `egress_usage.rs`, `WorkerMeter::record`: `model: model.to_owned(),` →
+//!   `model: format!("{model}SYNTHETIC-VENDOR-KEY"),`. Red: `no_credential_or_reply_text_reaches_a_row`.
+//! * **P6 (double bill)** `egress_usage.rs`, `Reader::absorb`: `Ok(count) => self.output = Some(count)`
+//!   → `self.output = Some(self.output.unwrap_or(0) + count)`. Red: `two_workers_are_each_charged_their_own_reply_once`.
+//! * **P7 (non-inference)** `egress_usage.rs`, `WorkerMeter::begin`: drop the route check. Red:
+//!   `unreadable_usage_is_a_visible_unknown` (count-tokens and health rows appear).
+//! * **P8 (interrupted)** `maos-egress` `proxy.rs`, the stream-error arm: `StreamEnd::Interrupted` →
+//!   `StreamEnd::Complete`. Red: `unreadable_usage_is_a_visible_unknown`.
+
+use maos_bin::egress::EgressHandle;
+use maos_domain::cost::{UsageFrame, UsageUnknownReason};
+use maos_egress::Credential;
+use maos_kernel_core::iac::transparency_log::{FrameFilter, FrameKind, TransparencyLogAdapter};
+use std::{
+    io::{Read, Write},
+    net::TcpListener,
+    os::unix::net::UnixStream,
+    path::PathBuf,
+    process::Command,
+    sync::Arc,
+    thread::{self, JoinHandle},
+    time::Duration,
+};
+use tokio_util::sync::CancellationToken;
+
+const VENDOR_KEY: &str = "SYNTHETIC-VENDOR-KEY";
+const REPLY_TEXT: &str = "CANARY-REPLY-TEXT";
+const OTHER_HOST: &str = "other.example:443";
+
+fn root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// One scripted reply: status line text, extra head lines, body fragments, and bytes promised but
+/// never sent (a reply cut short).
+struct Reply {
+    status: &'static str,
+    head: &'static str,
+    fragments: Vec<Vec<u8>>,
+    shortfall: usize,
+}
+
+impl Reply {
+    fn ok(body: &str, fragment: usize) -> Self {
+        Self {
+            status: "200 OK",
+            head: "",
+            fragments: body
+                .as_bytes()
+                .chunks(fragment)
+                .map(<[u8]>::to_vec)
+                .collect(),
+            shortfall: 0,
+        }
+    }
+}
+
+/// A loopback provider that serves `replies` to consecutive requests, asserts each carries the
+/// daemon's credential (never the Worker's bearer) and returns how many requests it served.
+fn provider(replies: Vec<Reply>, bearer: Option<String>) -> (String, JoinHandle<usize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let authority = listener.local_addr().unwrap().to_string();
+    let served = thread::spawn(move || {
+        let mut served = 0;
+        for reply in replies {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                socket.read_exact(&mut byte).unwrap();
+                head.push(byte[0]);
+            }
+            let text = String::from_utf8(head).unwrap();
+            assert!(
+                text.contains(&format!("Bearer {VENDOR_KEY}")),
+                "daemon credential injected"
+            );
+            if let Some(bearer) = &bearer {
+                assert!(
+                    !text.contains(bearer.as_str()),
+                    "the Worker bearer never reaches the provider"
+                );
+            }
+            let length: usize = text
+                .to_ascii_lowercase()
+                .lines()
+                .find_map(|line| {
+                    line.strip_prefix("content-length: ")
+                        .map(|v| v.trim().parse().unwrap())
+                })
+                .unwrap_or(0);
+            socket.read_exact(&mut vec![0; length]).unwrap();
+            let total: usize =
+                reply.fragments.iter().map(Vec::len).sum::<usize>() + reply.shortfall;
+            write!(
+                socket,
+                "HTTP/1.1 {}\r\nContent-Length: {total}\r\nConnection: close\r\n{}\r\n",
+                reply.status, reply.head
+            )
+            .unwrap();
+            for fragment in &reply.fragments {
+                socket.write_all(fragment).unwrap();
+                socket.flush().unwrap();
+                thread::sleep(Duration::from_millis(2));
+            }
+            served += 1;
+        }
+        served
+    });
+    (authority, served)
+}
+
+struct World {
+    home: tempfile::TempDir,
+    log: Arc<TransparencyLogAdapter>,
+    handle: EgressHandle,
+    cancel: CancellationToken,
+    task: tokio::task::JoinHandle<std::io::Result<()>>,
+}
+
+impl World {
+    fn start() -> Self {
+        let home = tempfile::tempdir().unwrap();
+        let db = home.path().join("xdg/maos/audit/transparency.sqlite");
+        std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+        let log = Arc::new(TransparencyLogAdapter::open(&db, 0x26_3).unwrap());
+        let cancel = CancellationToken::new();
+        let (handle, task) =
+            EgressHandle::start(home.path().join("run"), Arc::clone(&log), cancel.clone()).unwrap();
+        Self {
+            home,
+            log,
+            handle,
+            cancel,
+            task,
+        }
+    }
+
+    /// One Worker, one POST (or `method`) to `route` on `authority`; returns what the Worker read.
+    fn attempt(&self, pid: u32, authority: &str, method: &str, route: &str) -> Vec<u8> {
+        let allowed = authority.to_owned().try_into().unwrap();
+        let mut lease = self
+            .handle
+            .spawn(
+                pid,
+                &format!("worker-{pid}"),
+                std::slice::from_ref(&allowed),
+                std::slice::from_ref(&allowed),
+                Credential::Bearer(VENDOR_KEY.into()),
+                Duration::from_secs(60),
+                Some(format!("topology:{pid}")),
+            )
+            .unwrap();
+        let out = self.call(&lease, authority, method, route);
+        lease.finish(true).unwrap();
+        out
+    }
+
+    fn call(
+        &self,
+        lease: &maos_bin::egress::WorkerEgress,
+        authority: &str,
+        method: &str,
+        route: &str,
+    ) -> Vec<u8> {
+        let mut socket = UnixStream::connect(lease.socket_path()).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        write!(
+            socket,
+            "{method} /{authority}{route} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {}\r\nContent-Length: 2\r\n\r\n{{}}",
+            lease.bearer()
+        )
+        .unwrap();
+        let mut out = Vec::new();
+        let _ = socket.read_to_end(&mut out);
+        out
+    }
+
+    fn cost_frames(&self, pid: u32) -> Vec<UsageFrame> {
+        self.log
+            .query_frames(FrameFilter {
+                spirit_pid: Some(pid),
+                kind: Some(FrameKind::CostAttribution),
+                ..Default::default()
+            })
+            .unwrap()
+            .iter()
+            .map(|row| {
+                assert_eq!(row.spirit_pid, pid, "the envelope names the Worker");
+                let frame: UsageFrame = serde_json::from_slice(&row.payload_redacted).unwrap();
+                assert_eq!(
+                    frame.body.payload.spirit_pid, pid,
+                    "the payload names the same Worker"
+                );
+                frame
+            })
+            .collect()
+    }
+
+    fn all_payloads(&self) -> Vec<Vec<u8>> {
+        self.log
+            .query_frames(FrameFilter::default())
+            .unwrap()
+            .into_iter()
+            .map(|row| row.payload_redacted)
+            .collect()
+    }
+
+    fn report(&self) -> (serde_json::Value, String) {
+        let maosctl = PathBuf::from(env!("CARGO_BIN_EXE_maos")).with_file_name("maosctl");
+        assert!(
+            maosctl.is_file(),
+            "build maosctl first: {}",
+            maosctl.display()
+        );
+        let output = Command::new(maosctl)
+            .args(["audit", "cost-reconcile", "--month"])
+            .arg(this_month())
+            .args(["--format", "ndjson", "--pricing"])
+            .arg(root().join("xtask/provider-pricing.toml"))
+            .current_dir(root())
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", self.home.path())
+            .env("XDG_DATA_HOME", self.home.path().join("xdg"))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let text = String::from_utf8(output.stdout).unwrap();
+        (
+            serde_json::from_str(text.lines().next().unwrap()).unwrap(),
+            text,
+        )
+    }
+
+    async fn stop(self) {
+        self.cancel.cancel();
+        self.task.await.unwrap().unwrap();
+    }
+}
+
+fn this_month() -> String {
+    let days = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        / 86_400;
+    let z = days as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}")
+}
+
+fn row<'a>(report: &'a serde_json::Value, pid: u32) -> &'a serde_json::Value {
+    let rows: Vec<_> = report["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["spirit_pid"] == pid)
+        .collect();
+    assert_eq!(rows.len(), 1, "one report row for pid {pid}: {report}");
+    rows[0]
+}
+
+fn unknown_of(frames: &[UsageFrame]) -> Vec<Option<UsageUnknownReason>> {
+    frames.iter().map(|frame| frame.usage_unknown).collect()
+}
+
+const ANTHROPIC_SSE: &str = concat!(
+    "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m\",\"model\":\"claude-test-1\",\"usage\":{\"input_tokens\":11,\"output_tokens\":1}}}\n\n",
+    "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"text\":\"CANARY-REPLY-TEXT\"}}\n\n",
+    "event: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":29}}\n\n",
+    "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+);
+const RESPONSES_SSE: &str = concat!(
+    "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"model\":\"gpt-test\",\"usage\":null}}\n\n",
+    "data: {\"type\":\"response.output_text.delta\",\"delta\":\"CANARY-REPLY-TEXT\"}\n\n",
+    "data: {\"type\":\"response.completed\",\"response\":{\"model\":\"gpt-test\",\"usage\":{\"input_tokens\":400,\"output_tokens\":130,\"output_tokens_details\":{\"reasoning_tokens\":60}}}}\n\n",
+);
+const CHAT_ZERO: &str =
+    "{\"model\":\"sk-not-a-model\",\"usage\":{\"prompt_tokens\":0,\"completion_tokens\":0}}";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_workers_are_each_charged_their_own_reply_once() {
+    let world = World::start();
+    let baseline = world.all_payloads().len();
+    // Distinct counts and fragment sizes that split JSON tokens and SSE lines mid-way.
+    let (a, a_served) = provider(vec![Reply::ok(ANTHROPIC_SSE, 7)], None);
+    let (b, b_served) = provider(vec![Reply::ok(RESPONSES_SSE, 13)], None);
+    let (c, c_served) = provider(vec![Reply::ok(CHAT_ZERO, 5)], None);
+    let read_a = world.attempt(41, &a, "POST", "/v1/messages");
+    let read_b = world.attempt(42, &b, "POST", "/v1/responses");
+    let read_c = world.attempt(43, &c, "POST", "/v1/chat/completions");
+    // Forwarding is intact: each Worker reads its own full reply.
+    assert!(String::from_utf8_lossy(&read_a).ends_with(ANTHROPIC_SSE));
+    assert!(String::from_utf8_lossy(&read_b).ends_with(RESPONSES_SSE));
+    assert!(String::from_utf8_lossy(&read_c).ends_with(CHAT_ZERO));
+    assert_eq!(
+        (
+            a_served.join().unwrap(),
+            b_served.join().unwrap(),
+            c_served.join().unwrap()
+        ),
+        (1, 1, 1)
+    );
+
+    let expected = [
+        (41, 11, 29, "claude-test-1"),
+        (42, 400, 130, "gpt-test"),
+        (43, 0, 0, ""),
+    ];
+    for (pid, input, output, model) in expected {
+        let frames = world.cost_frames(pid);
+        assert_eq!(frames.len(), 1, "exactly one outcome for pid {pid}");
+        let frame = &frames[0];
+        assert_eq!(
+            frame.usage_unknown, None,
+            "readable usage is not marked unknown"
+        );
+        let dims = &frame.body.payload.dimensions;
+        assert_eq!(
+            (
+                dims[&maos_domain::cost::CostDimension::TokensIn],
+                dims[&maos_domain::cost::CostDimension::TokensOut]
+            ),
+            (input, output),
+            "pid {pid}"
+        );
+        assert_eq!(frame.body.payload.model, model, "pid {pid}");
+        assert_eq!(
+            frame.body.task_ref.as_deref(),
+            Some(format!("topology:{pid}").as_str())
+        );
+    }
+    // Nothing else was journaled by metering: no ledger or budget row, no second charge.
+    assert_eq!(world.all_payloads().len(), baseline + 3);
+
+    let (report, _) = world.report();
+    for (pid, input, output, _) in expected {
+        let row = row(&report, pid);
+        assert_eq!(
+            (row["tokens_in"].as_i64(), row["tokens_out"].as_i64()),
+            (Some(input), Some(output))
+        );
+        assert_eq!(
+            row["usage_unknown"], 0,
+            "a known zero (pid 43) is not unknown"
+        );
+        assert_eq!(
+            row["principal"], "host-unallocated",
+            "no principal is invented for a Worker"
+        );
+        assert_eq!(row["task"], format!("topology:{pid}"));
+    }
+    assert!(
+        report["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|w| w.as_str().unwrap().starts_with("unpriced")),
+        "{report}"
+    );
+    world.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unreadable_usage_is_a_visible_unknown_never_zero_or_missing() {
+    let world = World::start();
+    let mut big = String::from("{\"pad\":\"");
+    big.push_str(&"a".repeat(maos_bin::egress_usage::MAX_BUFFERED + 1024));
+    big.push_str("\"}");
+    let cases: Vec<(u32, Reply, UsageUnknownReason)> = vec![
+        (
+            51,
+            Reply::ok(&format!("{{\"content\":\"{REPLY_TEXT}\"}}"), 9),
+            UsageUnknownReason::Missing,
+        ),
+        (
+            52,
+            Reply::ok("{\"usage\":{\"input_tokens\":-3,\"output_tokens\":5}}", 9),
+            UsageUnknownReason::Invalid,
+        ),
+        (
+            53,
+            Reply {
+                shortfall: 500,
+                ..Reply::ok("{\"usage\":{\"input_tokens\":1,", 9)
+            },
+            UsageUnknownReason::Interrupted,
+        ),
+        (
+            54,
+            Reply {
+                head: "Content-Encoding: gzip\r\n",
+                ..Reply::ok("\u{1}\u{2}\u{3}", 3)
+            },
+            UsageUnknownReason::Unsupported,
+        ),
+        (
+            55,
+            Reply {
+                status: "500 Internal Server Error",
+                ..Reply::ok("", 1)
+            },
+            UsageUnknownReason::NotDelivered,
+        ),
+        (56, Reply::ok(&big, 65_536), UsageUnknownReason::Oversize),
+        (
+            57,
+            Reply::ok(
+                "{\"usage\":{\"input_tokens\":4294967296,\"output_tokens\":5}}",
+                9,
+            ),
+            UsageUnknownReason::Invalid,
+        ),
+    ];
+    for (pid, reply, reason) in cases {
+        let (authority, served) = provider(vec![reply], None);
+        let _ = world.attempt(pid, &authority, "POST", "/v1/messages");
+        assert_eq!(
+            served.join().unwrap(),
+            1,
+            "one provider request for pid {pid}, none to repair accounting"
+        );
+        let frames = world.cost_frames(pid);
+        assert_eq!(unknown_of(&frames), [Some(reason)], "pid {pid}");
+        assert!(
+            frames[0].body.payload.dimensions.is_empty(),
+            "no invented spend for pid {pid}"
+        );
+    }
+    // Not metered: a refusal before dispatch, a health GET and a non-inference POST.
+    let (authority, served) = provider(vec![Reply::ok("{}", 2), Reply::ok("{}", 2)], None);
+    let allowed = authority.clone().try_into().unwrap();
+    let mut lease = world
+        .handle
+        .spawn(
+            58,
+            "worker-58",
+            std::slice::from_ref(&allowed),
+            std::slice::from_ref(&allowed),
+            Credential::Bearer(VENDOR_KEY.into()),
+            Duration::from_secs(60),
+            None,
+        )
+        .unwrap();
+    assert!(world
+        .call(&lease, OTHER_HOST, "POST", "/v1/messages")
+        .starts_with(b"HTTP/1.1 403"));
+    world.call(&lease, &authority, "GET", "/v1/models");
+    world.call(&lease, &authority, "POST", "/v1/messages/count_tokens");
+    assert_eq!(served.join().unwrap(), 2);
+    lease.finish(true).unwrap();
+    assert!(
+        world.cost_frames(58).is_empty(),
+        "no charge, known or unknown, for unmetered requests"
+    );
+    assert_eq!(
+        world
+            .log
+            .query_frames(FrameFilter {
+                spirit_pid: Some(58),
+                kind: Some(FrameKind::SandboxBlock),
+                ..Default::default()
+            })
+            .unwrap()
+            .len(),
+        1,
+        "the refusal is journaled as before"
+    );
+
+    let (report, _) = world.report();
+    for pid in 51..=57u32 {
+        let row = row(&report, pid);
+        assert_eq!(
+            row["usage_unknown"], 1,
+            "pid {pid} is visibly unknown, not dropped"
+        );
+        assert_eq!(
+            (
+                row["tokens_in"].as_i64(),
+                row["tokens_out"].as_i64(),
+                row["cost_micro"].as_u64()
+            ),
+            (Some(0), Some(0), Some(0))
+        );
+    }
+    assert!(
+        report["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|w| w.as_str().unwrap().starts_with("unpriced")),
+        "{report}"
+    );
+    world.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_credential_or_reply_text_reaches_a_row() {
+    let world = World::start();
+    let mut bearers = Vec::new();
+    for (pid, reply, route) in [
+        (
+            61u32,
+            Reply::ok(ANTHROPIC_SSE, 11),
+            "/v1/messages?key=SYNTHETIC-QUERY-KEY",
+        ),
+        (62, Reply::ok(CHAT_ZERO, 11), "/v1/chat/completions"),
+        (
+            63,
+            Reply::ok(&format!("{{\"content\":\"{REPLY_TEXT}\"}}"), 11),
+            "/v1/messages",
+        ),
+    ] {
+        let (authority, served) = provider(vec![reply], None);
+        let allowed = authority.clone().try_into().unwrap();
+        let mut lease = world
+            .handle
+            .spawn(
+                pid,
+                &format!("worker-{pid}"),
+                std::slice::from_ref(&allowed),
+                std::slice::from_ref(&allowed),
+                Credential::Bearer(VENDOR_KEY.into()),
+                Duration::from_secs(60),
+                None,
+            )
+            .unwrap();
+        bearers.push(lease.bearer().to_owned());
+        world.call(&lease, &authority, "POST", route);
+        served.join().unwrap();
+        lease.finish(true).unwrap();
+    }
+    let (_, report_text) = world.report();
+    let mut haystacks = world.all_payloads();
+    haystacks.push(report_text.into_bytes());
+    let mut sentinels = vec![
+        VENDOR_KEY.to_owned(),
+        REPLY_TEXT.to_owned(),
+        "sk-not-a-model".to_owned(),
+        "SYNTHETIC-QUERY-KEY".to_owned(),
+    ];
+    sentinels.extend(bearers);
+    for haystack in &haystacks {
+        let text = String::from_utf8_lossy(haystack);
+        for sentinel in &sentinels {
+            assert!(
+                !text.contains(sentinel.as_str()),
+                "{sentinel} reached a row or the report"
+            );
+        }
+    }
+    world.stop().await;
+}

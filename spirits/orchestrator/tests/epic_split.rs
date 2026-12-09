@@ -383,3 +383,26 @@ fn marker_is_not_recognised_from_prose_a_fence_a_gap_or_indented_code() {
     );
     assert_eq!(sections[1].predecessor(), Some(1));
 }
+
+/// Story 26.1 round 1 — example text nested in a list item (fenced or plain) or a block quote
+/// never declares, opens or counts as a section.
+#[test]
+fn container_nested_example_text_never_opens_or_declares_a_section() {
+    let epic = format!(
+        "### Story 1: a\nbody\n\n- example:\n  ```md\n  ### Story 9: fake\n  {INDEPENDENT_MARKER}\n  ```\n\
+         1. ordered\n   ~~~\n   ### Story 8: fake\n   ~~~\n- plain item\n  ### Story 7: fake\n  \
+         {INDEPENDENT_MARKER}\n\n> ### Story 6: quoted\n> {INDEPENDENT_MARKER}\n\n\
+         ### Story 2: b\n{INDEPENDENT_MARKER}\nlast\n"
+    );
+    let sections = split_epic(&epic, 2).expect("only the two real headings open sections");
+    assert_eq!(sections.len(), 2);
+    assert!(
+        !sections[0].independent,
+        "a list-nested marker declared independence"
+    );
+    assert!(sections[1].independent);
+    assert!(sections[0].text.contains("Story 9: fake"));
+    // The list item and its fence end where the content dedents: the next heading is real.
+    let epic = "### Story 1: a\n- ```text\n  x\n  ```\n### Story 2: b\n";
+    assert_eq!(split_epic(epic, 2).expect("splits").len(), 2);
+}

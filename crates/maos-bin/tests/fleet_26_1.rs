@@ -7,6 +7,13 @@
 //! `journey_fleet`; here no Worker exists, so every vector runs everywhere.
 //!
 //! Plants (one site each; NOT applied here — run against a green baseline, restore by hash):
+//! * **P7 (failure before admission)** `fleet.rs`, `next_step`: swap the arms so
+//!   `None => state.next_ready()…` is tried first. Red: `a_finished_failure_settles_before_another_admission`.
+//! * **P8 (panic attribution)** `fleet.rs`, `Joins::attribute`: `.remove(&error.id())` →
+//!   `.remove(&error.id()).or(Some(0))`-style loss of the id map, e.g. `Joined::Panicked(0)`.
+//!   Red: `a_panicked_worker_is_attributed_to_its_section_and_frees_its_slot`.
+//! * **P10 (event code)** `fleet.rs`, `result_code`: `Err(_) => "worker_error".to_string()` →
+//!   `Err(error) => format!("error: {error}")`. Red: `the_event_code_never_carries_error_text`.
 //! * **P1 (AC1)** `fleet.rs`, `next_ready`: `self.running >= self.slots` → `self.running >= 1`.
 //!   Red: `bounded_by_slots_and_serial_at_one`.
 //! * **P2 (AC2)** `fleet.rs`, `next_ready`: `.find(|&index| {` → `.skip(1).find(|&index| {`.
@@ -16,7 +23,9 @@
 //! * **P4 (fail closed)** `fleet.rs`, `required_prior`: the `None => Err(format!(` arm →
 //!   `None => return Ok(None),`. Red: `a_failed_predecessor_never_releases_its_dependent`.
 
-use maos_bin::fleet::{required_prior, validate_layout, Fleet};
+use maos_bin::fleet::{
+    next_step, required_prior, result_code, validate_layout, Done, Fleet, Joined, Joins, Step,
+};
 use orchestrator::{split_epic, EpicSection, INDEPENDENT_MARKER};
 
 /// An epic of `shape.len()` sections; `true` declares section k independent.
@@ -172,4 +181,52 @@ fn parallel_overlaps_one_contiguous_worker_block_only() {
     assert!(validate_layout(4, [false, true, true, false]).is_ok());
     let error = validate_layout(2, [true, false, true]).unwrap_err();
     assert!(error.contains("hostless entry"), "{error}");
+}
+
+#[test]
+fn a_finished_failure_settles_before_another_admission() {
+    let sections = epic(&[true, true, true]);
+    let mut fleet = Fleet::new(2, &sections);
+    fleet.admit(0);
+    // A slot is free and section 1 is ready, but Worker 0 already finished: settle it first.
+    assert!(fleet.next_ready().is_some());
+    let done = Done {
+        index: 0,
+        result: Err("boom".into()),
+    };
+    match next_step(&fleet, Some(Joined::Done(done))) {
+        Some(Step::Joined(joined)) => assert_eq!(joined.index(), 0),
+        _ => panic!("a finished Worker must settle before any admission"),
+    }
+    fleet.fail(0);
+    assert!(
+        next_step(&fleet, None).is_none(),
+        "after the failure settles nothing further is admitted"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_panicked_worker_is_attributed_to_its_section_and_frees_its_slot() {
+    let sections = epic(&[true, true, true]);
+    let mut fleet = Fleet::new(3, &sections);
+    let mut joins = Joins::new();
+    for index in 0..3 {
+        fleet.admit(index);
+    }
+    joins.spawn_blocking(2, || panic!("worker thread died"));
+    let joined = joins.next().await.expect("the panic is surfaced, not lost");
+    assert!(matches!(joined, Joined::Panicked(2)), "ordinal 3 is named");
+    fleet.fail(joined.index());
+    assert_eq!(
+        fleet.running(),
+        2,
+        "the panicked section's slot is released"
+    );
+    assert!(joins.next().await.is_none());
+}
+
+#[test]
+fn the_event_code_never_carries_error_text() {
+    let code = result_code(&Err("sandbox.tier = 'sk-secret-value' is invalid".into()));
+    assert_eq!(code, "worker_error");
 }

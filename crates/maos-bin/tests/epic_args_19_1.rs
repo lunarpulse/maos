@@ -207,6 +207,14 @@ fn parallel_flag_is_a_positive_bounded_count_beside_epic() {
         let error = with(bad).expect_err(&format!("{bad:?} is refused"));
         assert!(error.contains("--parallel"), "{bad:?}: {error}");
     }
+    // A mistyped credential is never echoed back in the refusal.
+    for secret in ["sk-live-SECRET", "99999999999999999999"] {
+        let error = with(&["--parallel", secret]).expect_err("refused");
+        assert!(
+            !error.contains(secret),
+            "the supplied value leaked: {error}"
+        );
+    }
     let error = parse(&[
         "run",
         "spirits/topologies/j1-founder-loop.toml",

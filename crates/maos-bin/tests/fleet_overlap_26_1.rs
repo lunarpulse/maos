@@ -18,6 +18,9 @@
 //!   on its owner's ledger rows and never on a sibling's.
 //!
 //! Plants (one site each; NOT applied here — run against a green baseline, restore by hash):
+//! * **P9 (denial)** `worker_spawn.rs`, `GovernedMintError::refuses_spawn`:
+//!   `Self::SsoAssertionMissing(_) | Self::PdpDenied(_) => refuse_governance_denial,` → `=> false,`.
+//!   Red: `overlap_respects_actor` (the denied subprocess would start).
 //! * **P5 (authority)** `worker_spawn.rs`, `issue_governed_capability`:
 //!   `None => pdp.evaluate_issuance(spirit_pid,` → `None => pdp.evaluate_issuance(1,`.
 //!   Red: `overlap_respects_actor` (the PDP is asked about another subject's pid).
@@ -176,6 +179,31 @@ fn overlap_respects_actor() {
         matches!(denied, Err(GovernedMintError::PdpDenied(_))),
         "the denied subject is refused, not issued under its sibling's context: {denied:?}"
     );
+    // The fleet admission's mode (`true`): the denied subject's spawn is REFUSED before any
+    // subprocess starts, the permitted one is not; with the local fallback (`false`) the same
+    // denial would proceed tokenless.
+    let denial = denied.as_ref().err();
+    let started: Vec<u32> = [
+        (PERMITTED, false),
+        (
+            DENIED,
+            denial.is_some_and(|error| error.refuses_spawn(true)),
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, refused)| !refused)
+    .map(|(pid, _)| pid)
+    .collect();
+    assert_eq!(
+        started,
+        vec![PERMITTED],
+        "the denied subprocess never starts"
+    );
+    assert!(
+        !GovernedMintError::PdpDenied(String::new()).refuses_spawn(false),
+        "the local fallback is the posture a fleet admission must not take"
+    );
+    assert!(GovernedMintError::SsoAssertionMissing(String::new()).refuses_spawn(true));
     let mut seen = pdp.seen.lock().unwrap().clone();
     seen.sort();
     assert_eq!(

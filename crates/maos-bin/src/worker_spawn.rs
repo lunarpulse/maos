@@ -125,8 +125,7 @@ pub fn parse_run_args<I: IntoIterator<Item = String>>(args: I) -> Result<Option<
                     .filter(|count| (1..=MAX_PARALLEL).contains(count))
                     .ok_or_else(|| {
                         format!(
-                            "maos run: --parallel takes a whole number from 1 to {MAX_PARALLEL}, \
-                             not '{value}'"
+                            "maos run: --parallel takes a whole number from 1 to {MAX_PARALLEL}"
                         )
                     })?;
                 if parallel.replace(count).is_some() {
@@ -414,6 +413,22 @@ pub enum GovernedMintError {
     ContextExhausted,
     /// Other mediation or identity-persistence failure.
     Mediation(String),
+}
+
+#[cfg(feature = "network")]
+impl GovernedMintError {
+    /// Whether this mint outcome refuses the spawn rather than proceeding under host-grant
+    /// authority. A spent quota or context always refuses; an explicit PDP denial or a missing
+    /// required SSO assertion refuses when `refuse_governance_denial` (a `--parallel` fleet
+    /// admission or a remote-requested spawn); the kernel's own non-grant outcomes proceed.
+    #[must_use]
+    pub fn refuses_spawn(&self, refuse_governance_denial: bool) -> bool {
+        match self {
+            Self::QuotaExhausted | Self::ContextExhausted => true,
+            Self::SsoAssertionMissing(_) | Self::PdpDenied(_) => refuse_governance_denial,
+            Self::KernelPolicyDenied | Self::Mediation(_) => false,
+        }
+    }
 }
 
 #[cfg(feature = "network")]
@@ -755,7 +770,7 @@ pub fn run_cli_wrapper_manifest(
     enterprise_runtime: Option<Arc<enterprise_identity::EnterpriseRuntime>>,
     enterprise_pdp_runtime: Option<&enterprise_pdp_runtime::EnterprisePdpRuntime>,
     delegated_task: Option<&str>,
-    remote_requested: bool,
+    refuse_governance_denial: bool,
     supervision: &dyn crate::supervision::WorkerSupervision,
     task: crate::supervision::WorkerTask,
     crypto: &dyn maos_domain::ports::CryptoProvider,
@@ -1134,6 +1149,7 @@ pub fn run_cli_wrapper_manifest(
                     &permitted_egress,
                     credential,
                     ttl,
+                    Some(task.record_ids(&worker_spirit_id).0),
                 )
                 .map_err(|error| format!("maos run: Worker egress: {error}"))?;
             egress_socket = Some(lease.socket_path().to_owned());
@@ -1199,12 +1215,13 @@ pub fn run_cli_wrapper_manifest(
                     .into());
                 }
                 GovernedMintError::SsoAssertionMissing(_) | GovernedMintError::PdpDenied(_)
-                    if remote_requested =>
+                    if e.refuses_spawn(refuse_governance_denial) =>
                 {
                     return Err(format!(
                         "host B REFUSES the remote-requested spawn: governance denial ({e}). \
-                         On the receiving path a PDP/SSO denial is a refusal, never a \
-                         downgrade to host-grant authority (§A6 review D1)"
+                         On the receiving path and in a `--parallel` fleet admission a PDP/SSO \
+                         denial is a refusal, never a downgrade to host-grant authority (§A6 \
+                         review D1; Story 26.1)"
                     )
                     .into());
                 }

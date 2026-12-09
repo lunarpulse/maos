@@ -5881,7 +5881,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             // `return Err`, with its error text unchanged.
             // Story 26.1 — Workers of the `--parallel` block still on the blocking pool; joined
             // below before any teardown, whether the load succeeded, failed or was interrupted.
-            let mut fleet_joins = tokio::task::JoinSet::new();
+            let mut fleet_joins = maos_bin::fleet::Joins::new();
             let topology_load: Result<(), Box<dyn std::error::Error>> = async {
                 // Story 19-1 (D-19-1-04 A) — the LOADED Orchestrator emits every
                 // delegation frame. The `orchestrator` entry's instance is built
@@ -5939,6 +5939,101 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let mut fleet_entries = Vec::new();
                 let mut fleet_done = false;
                 let mut fleet_failure: Option<String> = None;
+                // Story 26.1 round 1 — settling one finished fleet Worker (a panic included):
+                // its distillate and delegation completion on success, its slot released and
+                // a typed failure recorded otherwise. ONE body for the dispatch loop and for
+                // the drain after an error, so a sibling's result is never discarded.
+                macro_rules! settle_fleet_join {
+                    ($joined:expr, $state:expr) => {
+                        async {
+                            let joined: maos_bin::fleet::Joined = $joined;
+                            let index = joined.index();
+                            let sections = epic.as_ref().ok_or("maos run: fleet without --epic")?;
+                            let section = &sections[index];
+                            let failure = match joined {
+                                maos_bin::fleet::Joined::Panicked(_) => Some(format!(
+                                    "maos run: section {} Worker thread panicked (worker_panic)",
+                                    section.ordinal
+                                )),
+                                maos_bin::fleet::Joined::Done(done) => match done.result {
+                                    Err(message) => Some(format!(
+                                        "maos run: section {} Worker did not run: {message}",
+                                        section.ordinal
+                                    )),
+                                    Ok(worker_run) if !worker_run.completion.is_completed() => {
+                                        Some(format!(
+                                            "maos run: section {} Worker did not complete ({}); \
+                                             dispatch stopped, its dependents are not dispatched",
+                                            section.ordinal,
+                                            worker_run.completion.label()
+                                        ))
+                                    }
+                                    Ok(worker_run) => {
+                                        // The completed Worker is distilled AT ITS OWN PID and
+                                        // its ref is stored under ITS ordinal; only then does
+                                        // its slot free and its dependents become ready.
+                                        match maos_bin::orchestrator_root::write_section_distillate(
+                                            &*distillate_writer,
+                                            &transparency_log,
+                                            section,
+                                            &worker_run,
+                                        ) {
+                                            Err(error) => Some(error),
+                                            Ok(prior) => {
+                                                println!(
+                                                    "{}",
+                                                    serde_json::json!({
+                                                        "event": "distillate_written",
+                                                        "section": section.ordinal,
+                                                        "digest_frame_id": hex::encode(prior.digest_frame_id),
+                                                        "producer_pid": worker_run.spirit_pid,
+                                                        "distillation_depth": prior.distillation_depth,
+                                                    })
+                                                );
+                                                epic_priors[index] = Some(prior);
+                                                let emitter = delegation_emitter
+                                                    .as_ref()
+                                                    .map(|(emitter, _)| emitter)
+                                                    .ok_or("maos run: a delegated Worker completed with no emitter")?;
+                                                let drained = delegation_leg
+                                                    .journal_completion(
+                                                        &iac,
+                                                        delegation_seq,
+                                                        boot_nonce,
+                                                        worker_run.spirit_pid,
+                                                    )
+                                                    .await?;
+                                                emitter.complete_delegation();
+                                                delegation_seq += 1;
+                                                println!(
+                                                    "{}",
+                                                    serde_json::json!({
+                                                        "event": "delegation_completed",
+                                                        "section": section.ordinal,
+                                                        "result": worker_run.completion.label(),
+                                                        "orchestrator_frames_drained": drained,
+                                                        "orchestrator_safe_point": emitter.is_safe_point(),
+                                                    })
+                                                );
+                                                None
+                                            }
+                                        }
+                                    }
+                                },
+                            };
+                            match failure {
+                                None => $state.commit(index),
+                                Some(message) => {
+                                    $state.fail(index);
+                                    fleet_failure.get_or_insert(message);
+                                }
+                            }
+                            Ok::<(), Box<dyn std::error::Error>>(())
+                        }
+                        .await
+                    };
+                }
+                let dispatched: Result<(), Box<dyn std::error::Error>> = async {
                 let mut epic_halted = false;
                 // Story 19-6 (D-19-6-04 A) — a crashed section's entry, re-run
                 // ONCE on a fresh Worker before the next entry (`epic_next` and
@@ -5980,17 +6075,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             state.stop();
                         }
                         let step = loop {
-                            if let Some(index) = state.next_ready() {
-                                break maos_bin::fleet::Step::Admit(index);
+                            // A finished Worker (or panic) settles BEFORE any admission.
+                            if let Some(step) =
+                                maos_bin::fleet::next_step(state, fleet_joins.try_next())
+                            {
+                                break step;
                             }
-                            match fleet_joins.join_next().await {
-                                Some(Ok(done)) => break maos_bin::fleet::Step::Done(done),
-                                Some(Err(error)) => {
-                                    fleet_failure.get_or_insert(format!(
-                                        "maos run: a fleet Worker thread failed: {error}"
-                                    ));
-                                    state.stop();
-                                }
+                            match fleet_joins.next().await {
+                                Some(joined) => break maos_bin::fleet::Step::Joined(joined),
                                 None => break maos_bin::fleet::Step::End,
                             }
                         };
@@ -6002,81 +6094,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     .and_then(Option::take)
                                     .ok_or("maos run: a fleet section was admitted twice")?
                             }
-                            maos_bin::fleet::Step::Done(done) => {
-                                let sections = epic.as_ref().ok_or("maos run: fleet without --epic")?;
-                                let section = &sections[done.index];
-                                let failure = match done.result {
-                                    Err(message) => Some(format!(
-                                        "maos run: section {} Worker did not run: {message}",
-                                        section.ordinal
-                                    )),
-                                    Ok(worker_run) if !worker_run.completion.is_completed() => {
-                                        Some(format!(
-                                            "maos run: section {} Worker did not complete ({}); \
-                                             dispatch stopped, its dependents are not dispatched",
-                                            section.ordinal,
-                                            worker_run.completion.label()
-                                        ))
-                                    }
-                                    Ok(worker_run) => {
-                                        // The completed Worker is distilled AT ITS OWN PID and
-                                        // its ref is stored under ITS ordinal; only then does
-                                        // its slot free and its dependents become ready.
-                                        match maos_bin::orchestrator_root::write_section_distillate(
-                                            &*distillate_writer,
-                                            &transparency_log,
-                                            section,
-                                            &worker_run,
-                                        ) {
-                                            Err(error) => Some(error),
-                                            Ok(prior) => {
-                                                println!(
-                                                    "{}",
-                                                    serde_json::json!({
-                                                        "event": "distillate_written",
-                                                        "section": section.ordinal,
-                                                        "digest_frame_id": hex::encode(prior.digest_frame_id),
-                                                        "producer_pid": worker_run.spirit_pid,
-                                                        "distillation_depth": prior.distillation_depth,
-                                                    })
-                                                );
-                                                epic_priors[done.index] = Some(prior);
-                                                let emitter = delegation_emitter
-                                                    .as_ref()
-                                                    .map(|(emitter, _)| emitter)
-                                                    .ok_or("maos run: a delegated Worker completed with no emitter")?;
-                                                let drained = delegation_leg
-                                                    .journal_completion(
-                                                        &iac,
-                                                        delegation_seq,
-                                                        boot_nonce,
-                                                        worker_run.spirit_pid,
-                                                    )
-                                                    .await?;
-                                                emitter.complete_delegation();
-                                                delegation_seq += 1;
-                                                println!(
-                                                    "{}",
-                                                    serde_json::json!({
-                                                        "event": "delegation_completed",
-                                                        "section": section.ordinal,
-                                                        "result": worker_run.completion.label(),
-                                                        "orchestrator_frames_drained": drained,
-                                                        "orchestrator_safe_point": emitter.is_safe_point(),
-                                                    })
-                                                );
-                                                None
-                                            }
-                                        }
-                                    }
-                                };
-                                match failure {
-                                    None => state.commit(done.index),
-                                    Some(message) => {
-                                        state.fail(done.index);
-                                        fleet_failure.get_or_insert(message);
-                                    }
-                                }
+                            maos_bin::fleet::Step::Joined(joined) => {
+                                settle_fleet_join!(joined, state)?;
                                 continue 'entries;
                             }
                             maos_bin::fleet::Step::End => {
@@ -6680,7 +6699,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 .as_ref()
                                 .and_then(|root| root.egress_handle())
                                 .cloned();
-                            fleet_joins.spawn_blocking(move || {
+                            fleet_joins.spawn_blocking(index, move || {
                                 let section = index + 1;
                                 println!(
                                     "{}",
@@ -6700,7 +6719,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     enterprise_runtime,
                                     enterprise_pdp_runtime.as_ref(),
                                     Some(goal.as_str()),
-                                    false,
+                                    // A fleet admission REFUSES an explicit PDP denial or a
+                                    // missing required SSO assertion before spawn: no tokenless
+                                    // host-grant fallback for a fanned-out Worker.
+                                    true,
                                     supervision.as_ref(),
                                     maos_bin::supervision::WorkerTask::Delegation { frame_id },
                                     crypto.as_ref(),
@@ -6715,10 +6737,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                         "section": section,
                                         "task_id": task_id,
                                         "spirit_pid": result.as_ref().ok().map(|run| run.spirit_pid),
-                                        "result": match &result {
-                                            Ok(run) => run.completion.label().to_string(),
-                                            Err(error) => format!("error: {error}"),
-                                        },
+                                        "result": maos_bin::fleet::result_code(&result),
                                     })
                                 );
                                 maos_bin::fleet::Done { index, result }
@@ -7244,9 +7263,32 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
                 Ok(())
+                }
+                .await;
+                // Story 26.1 round 1 — an error (or interruption) stops admissions, but every
+                // Worker still running joins through the SAME terminal handler: its
+                // distillate and delegation completion are preserved, never discarded.
+                let mut dispatched = dispatched;
+                if let Some(state) = fleet.as_mut() {
+                    while let Some(joined) = fleet_joins.next().await {
+                        state.stop();
+                        if let Err(error) = settle_fleet_join!(joined, state) {
+                            if dispatched.is_ok() {
+                                dispatched = Err(error);
+                            }
+                        }
+                    }
+                }
+                if let Some(message) = fleet_failure.take() {
+                    if dispatched.is_err() || root_shutdown.is_cancelled() {
+                        eprintln!("maos run: fleet Worker did not finish cleanly: {message}");
+                    } else {
+                        dispatched = Err(message.into());
+                    }
+                }
+                dispatched
             }
             .await;
-            while fleet_joins.join_next().await.is_some() {}
             if run.once || topology_load.is_err() {
                 let mut fired_pids: Vec<u32> = Vec::with_capacity(loaded_pids.len());
                 let passes = if topology_load.is_ok() {
