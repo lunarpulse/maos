@@ -345,3 +345,28 @@ async fn a_second_delegation_leg_cannot_replace_the_installed_router() {
         "the refusal must name the set-once property; got: {err}"
     );
 }
+
+/// Story 26.1 round 2 — a completion whose frame id is already journaled is NOT reported as
+/// delivered: a reused sequence must fail loudly, never read as a closed delegation.
+#[tokio::test]
+async fn a_duplicate_completion_frame_id_is_an_error_not_a_success() {
+    let mut h = harness().await;
+    h.leg
+        .delegate(
+            &h.iac,
+            delegation_frame(&h.emitter, 1, TEST_RUN_NONCE, "work"),
+            EMITTER_PID,
+        )
+        .await
+        .unwrap();
+    h.leg
+        .journal_completion(&h.iac, 2, TEST_RUN_NONCE, WORKER_PID)
+        .await
+        .expect("the first completion is written");
+    let error = h
+        .leg
+        .journal_completion(&h.iac, 2, TEST_RUN_NONCE, WORKER_PID)
+        .await
+        .expect_err("the same frame id twice is a duplicate, not a completion");
+    assert!(error.contains("already journaled"), "{error}");
+}

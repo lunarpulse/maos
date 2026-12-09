@@ -158,9 +158,16 @@ struct Shared {
 }
 
 impl Shared {
+    /// Records the first typed cause and latches it into the dispatch gate at once: a proxy that
+    /// failed to confirm an outcome never dispatches another request, so a Worker cannot spend
+    /// past a journal it cannot write. Nothing retries the provider.
     fn fail(&self, reason: &'static str) {
-        let mut active = self.active.lock();
-        active.failure.get_or_insert(reason);
+        {
+            let mut active = self.active.lock();
+            active.failure.get_or_insert(reason);
+            self.stop.store(true, Ordering::Release);
+        }
+        self.close_connections();
     }
 
     fn register_upstream(&self, id: u64, socket: &TcpStream) -> io::Result<()> {

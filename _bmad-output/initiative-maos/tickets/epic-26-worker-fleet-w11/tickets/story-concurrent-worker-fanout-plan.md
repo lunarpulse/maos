@@ -102,6 +102,19 @@ Plants (one per fix, run in one batch from green, hash-restored): epic container
 
 **Residuals.** No live N>1 Worker evidence on this host (no signed-T3 substrate). The error-path drain in `main.rs` shares the settle handler with the loop and is verified by compilation and the pure witnesses above, not by a live run.
 
+## Round 2 (review correction)
+
+- **Top-level blocks only.** `split_epic` recognises headings and declarations only from top-level Markdown blocks: a zero-indent heading outside any fence, HTML block/comment or container, a declaration only at zero indent directly under a zero-indent heading. A fence a list item or block quote might own is opaque until its closing fence (inferred indentation never reopens it); an indented heading under an open list/quote is body text; ambiguity fails closed (unmarked = sequential). Witnesses: `paragraph_interrupt_ordered_list_fence_hides_a_fake_declaration`, `block_quote_html_comment_table_and_setext_never_declare`.
+- **Refuse mode covers every mint error.** `GovernedMintError::refuses_spawn(true)` now refuses `Mediation` (including identity-persistence failure after minting); only the absent kernel policy grant proceeds (`overlap_respects_actor`).
+- **Completion sequence.** The delegation sequence is reserved before delivery, and `journal_completion` requires `Written`: a `Duplicate` row is an error (`a_duplicate_completion_frame_id_is_an_error_not_a_success`).
+- **Settlement errors fail the section.** Every settlement error (distillate, completion journal, missing emitter) now goes through `fail(index)`; the macro no longer returns early.
+- **Every failure retained, code only.** `fleet::Failures` keeps each failed section with a bounded code (`worker_panic`, `worker_error`, non-completion label, `distillate_failed`, `completion_journal_failed`) even after dispatch already failed; each panic emits `fleet_worker_finished`; stderr and the returned error render section ordinal + code only, never Worker text (`settlement_carries_only_a_bounded_code`, `every_failed_section_is_retained_not_only_the_first`).
+
+Plants (one batch from green, one mutation at a time, hash-restored, rebuilt unmutated): epic `recognised`, epic opaque fence, `refuses_spawn` Mediation, `Duplicate` accepted, first-failure-only, error-text code — all RED.
+
+**Residuals.** No live N>1 Worker evidence on this host (no signed-T3 substrate). Sequence reservation and the settlement-through-`fail` routing live in the `main.rs` macro and are verified by compilation and the pure witnesses, not a live run.
+
 ## Change Log
 
 - 2026-12-09 — Round 1 corrections after review rejection: container-aware epic fences, settle-before-admit, panic attribution, drain through the terminal handler, fleet denial refusal, bounded event code, no `--parallel` echo.
+- 2026-12-09 — Round 2 corrections: top-level-only epic headings and declarations, refusal on every governed-mint error, reserved completion sequence requiring `Written`, settlement errors through `fail`, every failure retained as a bounded code.

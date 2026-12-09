@@ -15,7 +15,10 @@ use std::{
     io::{self, Read, Write},
     net::{TcpListener, TcpStream},
     os::unix::{fs::PermissionsExt, net::UnixStream},
-    sync::Arc,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
     thread::{self, JoinHandle},
     time::Duration,
 };
@@ -73,10 +76,23 @@ struct Rig {
     authority: String,
     upstream: JoinHandle<()>,
     recorder: Arc<Recorder>,
+    /// Connections the upstream accepted after serving its one request.
+    late: Arc<AtomicUsize>,
 }
 
 /// A proxy to a loopback upstream that reads one request and then runs `serve`.
 fn rig(fail_finish: bool, serve: impl FnOnce(TcpStream) + Send + 'static) -> Rig {
+    rig_with(fail_finish, false, serve)
+}
+
+/// As [`rig`]; `linger` keeps the upstream listening afterwards and counts who connects.
+fn rig_with(
+    fail_finish: bool,
+    linger: bool,
+    serve: impl FnOnce(TcpStream) + Send + 'static,
+) -> Rig {
+    let late = Arc::new(AtomicUsize::new(0));
+    let late_count = Arc::clone(&late);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let authority = listener.local_addr().unwrap().to_string();
     let upstream = thread::spawn(move || {
@@ -97,6 +113,15 @@ fn rig(fail_finish: bool, serve: impl FnOnce(TcpStream) + Send + 'static) -> Rig
             .map_or(0, |value| value.trim().parse().unwrap());
         socket.read_exact(&mut vec![0; length]).unwrap();
         serve(socket);
+        if linger {
+            listener.set_nonblocking(true).unwrap();
+            for _ in 0..60 {
+                if listener.accept().is_ok() {
+                    late_count.fetch_add(1, Ordering::SeqCst);
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
     });
     let dir = tempfile::tempdir().unwrap();
     fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
@@ -133,6 +158,7 @@ fn rig(fail_finish: bool, serve: impl FnOnce(TcpStream) + Send + 'static) -> Rig
         authority,
         upstream,
         recorder,
+        late,
     }
 }
 
@@ -316,4 +342,42 @@ fn a_refusal_before_dispatch_starts_no_observer() {
     let mut proxy = rig.proxy;
     proxy.stop_and_join().unwrap();
     rig.upstream.join().unwrap();
+}
+
+#[test]
+fn a_journal_failure_stops_the_same_worker_dispatching_again() {
+    let rig = rig_with(true, true, |mut socket| reply(&mut socket, "", 2, b"{}"));
+    rig.call("POST", "/v1/messages");
+    // The same Worker, same bearer, tries again right after the unconfirmed outcome.
+    if let Ok(mut socket) = UnixStream::connect(rig.proxy.socket_path()) {
+        let _ = write!(
+            socket,
+            "POST /{}/v1/messages HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {}\r\nContent-Length: 2\r\n\r\n{{}}",
+            rig.authority, rig.bearer
+        );
+        let mut out = Vec::new();
+        let _ = socket.read_to_end(&mut out);
+        assert!(
+            !out.starts_with(b"HTTP/1.1 200"),
+            "no second reply is served"
+        );
+    }
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        rig.recorder.begun.lock().len(),
+        1,
+        "no second paid request is dispatched"
+    );
+    assert_eq!(
+        rig.late.load(Ordering::SeqCst),
+        0,
+        "the provider never saw a second request"
+    );
+    let (finished, stopped) = rig.settle();
+    assert_eq!(finished.len(), 1);
+    assert_eq!(
+        stopped.unwrap_err().to_string(),
+        "egress usage journal confirmation failed",
+        "the typed cause is kept"
+    );
 }

@@ -172,10 +172,15 @@ decision, never a second increment.
 **Observation point.** Each Worker's egress proxy (created by the daemon with the Worker's PID
 and task id bound) may observe the reply stream it already forwards to that Worker, with a
 bounded, format-aware reader (D-26-3-01 A, ruled 2026-12-10). Only attempts whose request was fully
-sent upstream and whose route is an inference route (`/v1/messages`, `/v1/chat/completions`,
-`/v1/responses`) are metered; refusals before dispatch, health checks and other routes are not.
-The reader retains two counts, a charset-checked model id and flags; never headers, URLs, bodies
-or credentials, and buffers at most 4 MiB of one JSON document or SSE line. There is no second
+sent upstream to a daemon-configured provider endpoint (the public Anthropic and OpenAI hosts by
+default) on a route that provider serves for inference (`/v1/messages` for Anthropic;
+`/v1/chat/completions` and `/v1/responses` for OpenAI) are metered; refusals before dispatch,
+health checks, other routes and granted hosts that merely answer on an inference path are not.
+The reader retains two counts and flags; never headers, URLs, bodies, credentials or the reply's
+`model` text (a row's provider is the configured endpoint's family and its model is the fixed
+`unavailable`, so an operator prices Worker spend under that model until a daemon-configured model
+is bound to the Worker). It buffers at most 4 MiB of one JSON document, SSE line or leading
+whitespace, and reads only the route's designated fields without building the rest of the reply. There is no second
 TLS interception layer and no extra provider request. Forwarding is unchanged.
 
 **Actor and row.** The sink is bound at proxy creation: the PID (envelope and payload) and the
@@ -186,9 +191,15 @@ path; an unconfirmed write is typed failure evidence on the proxy and is never r
 provider. Metering writes no budget-ledger row and does not reconcile frames against the 24.6
 ledger.
 
-**Unknown semantics.** Usage is the provider's validated input and output token counts (27.2's
-`usage_count`; latest cumulative value wins, so a restated final SSE event is not billed twice;
-reasoning tokens are already inside the output count). If both counts are not read, the frame
+**Unknown semantics.** Usage is the provider's validated input and output token counts (a
+non-negative integer within `u32`; latest cumulative value wins, so a restated final SSE event is
+not billed twice; reasoning tokens are already inside the output count). Both counts must come
+from one usage object under the route's own keys (`input_tokens`/`output_tokens`, or
+`prompt_tokens`/`completion_tokens` on chat completions); only Anthropic's split across
+`message_start` (input) and `message_delta` (output) is allowed. A stream counts only with the
+route's completion evidence (Anthropic `message_delta` and `message_stop`, chat `[DONE]`,
+Responses `response.completed`); a provider error event is `invalid`, and a stream that ends
+without that evidence is `missing`. If both counts are not read, the frame
 carries no dimensions and a closed `usage_unknown` reason (`missing`, `invalid`, `oversize`,
 `unsupported`, `interrupted`, `client_gone`, `not_delivered`). The reader counts these attempts in
 `usage_unknown`, apart from known zero, an unknown principal confidence, a decode warning and an

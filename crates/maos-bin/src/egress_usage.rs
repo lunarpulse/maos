@@ -1,45 +1,107 @@
 //! Worker egress usage metering (Story 26.3, ADR-046 26.3 amendment).
 //!
-//! One [`WorkerMeter`] is created with each Worker's proxy and carries that Worker's PID and
-//! task binding; the reply can only supply token counts. Each dispatched inference attempt
-//! produces exactly one cost frame: the validated usage, or a typed unknown. Retained state is
-//! two counts, a charset-checked model id and flags, never reply text.
+//! One [`WorkerMeter`] is created with each Worker's proxy and carries that Worker's PID, task
+//! binding and the daemon's provider endpoints; the reply can only supply token counts. Each
+//! dispatched inference attempt to a configured provider endpoint produces exactly one cost frame:
+//! the validated usage, or a typed unknown. Retained state is two counts and flags, never reply
+//! text: the provider and model of a row are daemon constants, never read from the reply.
 
 use maos_domain::{
     cost::{
         AttributionConfidence, AttributionSource, CostAttributionPayload, CostDimension,
-        CostFrameBody, PrincipalRef, UsageFrame, UsageUnknownReason, CREDENTIAL_PREFIXES,
+        CostFrameBody, PrincipalRef, UsageFrame, UsageUnknownReason,
     },
+    host_grant::EgressDestination,
     invariants::i3::FrameOrigin,
 };
 use maos_egress::{Attempt, StreamEnd, UsageObserver, UsageSink};
 use maos_kernel_core::iac::transparency_log::{FrameKind, TransparencyLogAdapter};
-use serde_json::Value;
-use std::{collections::BTreeMap, io, sync::Arc};
+use serde::{de, Deserialize, Deserializer};
+use serde_json::Number;
+use std::{collections::BTreeMap, fmt, io, sync::Arc};
 
-/// The bound on one buffered JSON document or SSE line. A larger reply is unknown, not partial.
+/// The bound on one buffered JSON document, one SSE line, or the whitespace before either. A
+/// larger reply is unknown, not partial.
 pub const MAX_BUFFERED: usize = 4 * 1024 * 1024;
 
-/// Routes whose successful replies carry provider usage (Anthropic Messages, OpenAI chat and
-/// Responses). Anything else, such as token counting, is not an inference attempt.
-const INFERENCE_ROUTES: [&str; 3] = ["/v1/messages", "/v1/chat/completions", "/v1/responses"];
+/// The model of every metered row. The reply's own `model` text is provider-controlled and is
+/// never persisted; no daemon-configured model is bound to a Worker's proxy.
+pub const UNAVAILABLE_MODEL: &str = "unavailable";
+
+/// A provider API family a configured endpoint speaks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderKind {
+    /// Anthropic Messages: `/v1/messages`.
+    Anthropic,
+    /// OpenAI: `/v1/chat/completions` and `/v1/responses`.
+    OpenAi,
+}
+
+/// The inference route a request addresses, which fixes the schema its usage is read in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Route {
+    Messages,
+    Chat,
+    Responses,
+}
+
+impl ProviderKind {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Anthropic => "anthropic",
+            Self::OpenAi => "openai",
+        }
+    }
+
+    /// The route only if this provider serves it for inference; token counting and the rest are
+    /// not inference attempts.
+    fn route(self, path: &str) -> Option<Route> {
+        match (self, path) {
+            (Self::Anthropic, "/v1/messages") => Some(Route::Messages),
+            (Self::OpenAi, "/v1/chat/completions") => Some(Route::Chat),
+            (Self::OpenAi, "/v1/responses") => Some(Route::Responses),
+            _ => None,
+        }
+    }
+}
+
+/// The public endpoints a daemon meters unless told otherwise.
+pub fn default_providers() -> Vec<(EgressDestination, ProviderKind)> {
+    [
+        ("api.anthropic.com:443", ProviderKind::Anthropic),
+        ("api.openai.com:443", ProviderKind::OpenAi),
+    ]
+    .into_iter()
+    .filter_map(|(authority, kind)| Some((authority.to_owned().try_into().ok()?, kind)))
+    .collect()
+}
 
 /// A Worker's usage meter, bound at proxy creation. Holds no mutable state of its own.
 pub struct WorkerMeter {
     log: Arc<TransparencyLogAdapter>,
     pid: u32,
     task_ref: Option<String>,
+    providers: Vec<(EgressDestination, ProviderKind)>,
 }
 
 impl WorkerMeter {
-    pub fn new(log: Arc<TransparencyLogAdapter>, pid: u32, task_ref: Option<String>) -> Self {
-        Self { log, pid, task_ref }
+    pub fn new(
+        log: Arc<TransparencyLogAdapter>,
+        pid: u32,
+        task_ref: Option<String>,
+        providers: Vec<(EgressDestination, ProviderKind)>,
+    ) -> Self {
+        Self {
+            log,
+            pid,
+            task_ref,
+            providers,
+        }
     }
 
     fn record(
         &self,
         provider: &str,
-        model: &str,
         outcome: Result<(u32, u32), UsageUnknownReason>,
     ) -> io::Result<()> {
         let mut dimensions = BTreeMap::new();
@@ -61,7 +123,7 @@ impl WorkerMeter {
                         .as_nanos() as u64,
                     spirit_pid: self.pid,
                     provider: provider.to_owned(),
-                    model: model.to_owned(),
+                    model: UNAVAILABLE_MODEL.to_owned(),
                     // The Worker's principal is not bound at proxy creation: unavailable, never
                     // the orchestrator's.
                     principal: PrincipalRef::Unattributed,
@@ -91,33 +153,42 @@ impl WorkerMeter {
 
 impl UsageSink for WorkerMeter {
     fn begin(&self, attempt: &Attempt<'_>) -> Option<Box<dyn UsageObserver>> {
-        if attempt.method != "POST" || !INFERENCE_ROUTES.contains(&attempt.route) {
+        if attempt.method != "POST" {
             return None;
         }
-        let provider = match attempt.destination.host.as_str() {
-            "api.anthropic.com" => "anthropic",
-            "api.openai.com" => "openai",
-            other => other,
-        };
+        // Only the daemon's provider endpoints, and only the routes that provider serves: a
+        // granted destination that merely answers on an inference path is not provider spend.
+        let kind = self.providers.iter().find_map(|(destination, kind)| {
+            (destination == attempt.destination).then_some(*kind)
+        })?;
+        let route = kind.route(attempt.route)?;
         Some(Box::new(Reader {
             meter: WorkerMeter {
                 log: Arc::clone(&self.log),
                 pid: self.pid,
                 task_ref: self.task_ref.clone(),
+                providers: Vec::new(),
             },
-            provider: provider.to_owned(),
+            provider: kind.name(),
+            route,
             mode: Mode::Undecided,
             buffer: Vec::new(),
+            skipped: 0,
             input: None,
             output: None,
-            model: String::new(),
+            counted: false,
+            started: false,
+            delta: false,
+            stopped: false,
+            done: false,
+            completed: false,
             invalid: false,
             oversize: false,
         }))
     }
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 enum Mode {
     Undecided,
     /// One JSON document (a non-streaming reply).
@@ -129,58 +200,180 @@ enum Mode {
 
 struct Reader {
     meter: WorkerMeter,
-    provider: String,
+    provider: &'static str,
+    route: Route,
     mode: Mode,
     buffer: Vec<u8>,
+    /// Whitespace dropped before the first value; it counts toward the size limit.
+    skipped: usize,
     input: Option<u32>,
     output: Option<u32>,
-    model: String,
+    /// Both counts of the route's schema arrived together in one usage object.
+    counted: bool,
+    /// Anthropic stream evidence: `message_start` input, `message_delta` output, `message_stop`.
+    started: bool,
+    delta: bool,
+    stopped: bool,
+    /// OpenAI chat stream terminator, and the Responses `response.completed` event.
+    done: bool,
+    completed: bool,
     invalid: bool,
     oversize: bool,
 }
 
-/// `(key, is_input)` for the count names the supported providers use.
-const COUNTS: [(&str, bool); 4] = [
-    ("input_tokens", true),
-    ("prompt_tokens", true),
-    ("output_tokens", false),
-    ("completion_tokens", false),
-];
+/// The event or object `type`, reduced to the values the readers act on. A longer string is never
+/// retained.
+#[derive(Default, Clone, Copy, PartialEq)]
+enum Kind {
+    #[default]
+    Other,
+    MessageStart,
+    MessageDelta,
+    MessageStop,
+    ResponseCompleted,
+    /// A provider error or a response that did not complete.
+    Failure,
+}
+
+impl<'de> Deserialize<'de> for Kind {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl de::Visitor<'_> for Visitor {
+            type Value = Kind;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a type string")
+            }
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<Kind, E> {
+                Ok(match value {
+                    "message_start" => Kind::MessageStart,
+                    "message_delta" => Kind::MessageDelta,
+                    "message_stop" => Kind::MessageStop,
+                    "response.completed" => Kind::ResponseCompleted,
+                    "error" | "response.failed" | "response.incomplete" => Kind::Failure,
+                    _ => Kind::Other,
+                })
+            }
+        }
+        deserializer.deserialize_str(Visitor)
+    }
+}
+
+/// The only keys read: every other field of the reply is skipped by the parser without being
+/// built, so a reply's size cannot grow the parse state (and serde_json bounds nesting depth).
+#[derive(Deserialize)]
+struct Usage {
+    input_tokens: Option<Number>,
+    output_tokens: Option<Number>,
+    prompt_tokens: Option<Number>,
+    completion_tokens: Option<Number>,
+}
+
+#[derive(Deserialize)]
+struct Inner {
+    usage: Option<Usage>,
+}
+
+#[derive(Deserialize)]
+struct Doc {
+    #[serde(default, rename = "type")]
+    kind: Kind,
+    usage: Option<Usage>,
+    message: Option<Inner>,
+    response: Option<Inner>,
+}
+
+/// A count that is a non-negative integer within `u32`, or `Err` for any other present value.
+fn count(value: &Option<Number>) -> Result<Option<u32>, ()> {
+    match value {
+        None => Ok(None),
+        Some(number) => number
+            .as_u64()
+            .and_then(|count| u32::try_from(count).ok())
+            .map(Some)
+            .ok_or(()),
+    }
+}
+
+impl Usage {
+    /// `(input, output)` under the route's own key names; the other family's keys are not read.
+    fn pair(&self, route: Route) -> Result<(Option<u32>, Option<u32>), ()> {
+        let (input, output) = match route {
+            Route::Chat => (&self.prompt_tokens, &self.completion_tokens),
+            Route::Messages | Route::Responses => (&self.input_tokens, &self.output_tokens),
+        };
+        Ok((count(input)?, count(output)?))
+    }
+}
 
 impl Reader {
-    /// Latest value wins: Anthropic's stream restates cumulative counts, so the final event is
-    /// the figure, never an addition.
-    fn absorb(&mut self, value: &Value) {
-        let nested = |key: &str| value.get(key).filter(|inner| inner.is_object());
-        for scope in [Some(value), nested("message"), nested("response")]
-            .into_iter()
-            .flatten()
-        {
-            if let Some(model) = scope.get("model").and_then(Value::as_str) {
-                if plain_model(model) {
-                    self.model = model.to_owned();
-                }
+    /// Both counts of one usage object, or nothing: a count never completes another object's.
+    fn whole(&mut self, usage: &Usage) {
+        match usage.pair(self.route) {
+            Ok((Some(input), Some(output))) => {
+                self.input = Some(input);
+                self.output = Some(output);
+                self.counted = true;
             }
-            let Some(usage) = scope.get("usage").filter(|usage| usage.is_object()) else {
-                continue;
-            };
-            for (key, is_input) in COUNTS {
-                if usage.get(key).is_none_or(Value::is_null) {
-                    continue;
-                }
-                match maos_providers::provider::usage_count(Some(usage), key) {
-                    Ok(count) if is_input => self.input = Some(count),
-                    Ok(count) => self.output = Some(count),
-                    Err(_) => self.invalid = true,
-                }
-            }
+            Ok(_) => {}
+            Err(()) => self.invalid = true,
         }
     }
 
-    fn parse(&mut self, bytes: &[u8]) {
-        match serde_json::from_slice::<Value>(bytes) {
-            Ok(value) => self.absorb(&value),
-            Err(_) => self.invalid = true,
+    fn parse(&mut self, bytes: &[u8], sse: bool) {
+        let doc = match serde_json::from_slice::<Doc>(bytes) {
+            Ok(doc) if doc.kind != Kind::Failure => doc,
+            _ => {
+                self.invalid = true;
+                return;
+            }
+        };
+        if !sse {
+            if let Some(usage) = &doc.usage {
+                self.whole(usage);
+            }
+            return;
+        }
+        match (self.route, doc.kind) {
+            // Anthropic restates cumulative counts across events: the latest wins, never a sum.
+            (Route::Messages, Kind::MessageStart) => {
+                if let Some(usage) = doc.message.and_then(|message| message.usage) {
+                    match usage.pair(self.route) {
+                        Ok((input, output)) => {
+                            self.started = input.is_some();
+                            self.input = input.or(self.input);
+                            self.output = output.or(self.output);
+                        }
+                        Err(()) => self.invalid = true,
+                    }
+                }
+            }
+            (Route::Messages, Kind::MessageDelta) => {
+                if let Some(usage) = &doc.usage {
+                    match usage.pair(self.route) {
+                        Ok((input, output)) => {
+                            self.input = input.or(self.input);
+                            if let Some(output) = output {
+                                self.output = Some(output);
+                                self.delta = true;
+                            }
+                        }
+                        Err(()) => self.invalid = true,
+                    }
+                }
+            }
+            (Route::Messages, Kind::MessageStop) => self.stopped = true,
+            (Route::Chat, _) => {
+                if let Some(usage) = &doc.usage {
+                    self.whole(usage);
+                }
+            }
+            (Route::Responses, Kind::ResponseCompleted) => {
+                if let Some(usage) = doc.response.and_then(|response| response.usage) {
+                    self.whole(&usage);
+                    self.completed = true;
+                }
+            }
+            _ => {}
         }
     }
 
@@ -189,29 +382,53 @@ impl Reader {
         let line = line.strip_suffix(b"\r").unwrap_or(&line);
         if let Some(data) = line.strip_prefix(b"data:") {
             let data = data.strip_prefix(b" ").unwrap_or(data);
-            if data != b"[DONE]" {
-                self.parse(data);
+            if data == b"[DONE]" {
+                self.done = true;
+            } else {
+                self.parse(data, true);
             }
+        }
+    }
+
+    fn too_big(&mut self) {
+        self.oversize = true;
+        self.mode = Mode::Unsupported;
+        self.buffer = Vec::new();
+    }
+
+    /// Whether the reply carries the route's own completion evidence.
+    fn complete(&self) -> bool {
+        match (self.mode, self.route) {
+            (Mode::Json, _) => self.counted,
+            (Mode::Sse, Route::Messages) => {
+                self.started
+                    && self.delta
+                    && self.stopped
+                    && self.input.is_some()
+                    && self.output.is_some()
+            }
+            (Mode::Sse, Route::Chat) => self.done && self.counted,
+            (Mode::Sse, Route::Responses) => self.completed && self.counted,
+            _ => false,
         }
     }
 }
 
-/// A model id the row may carry: short, plain characters, no credential-shaped prefix.
-fn plain_model(model: &str) -> bool {
-    !model.is_empty()
-        && model.len() <= 64
-        && model
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b':'))
-        && !CREDENTIAL_PREFIXES
-            .split(' ')
-            .any(|prefix| model.contains(prefix))
-}
-
 impl UsageObserver for Reader {
     fn chunk(&mut self, bytes: &[u8]) {
+        let mut bytes = bytes;
         if self.mode == Mode::Undecided {
-            let Some(first) = bytes.iter().find(|b| !b.is_ascii_whitespace()) else {
+            let lead = bytes
+                .iter()
+                .position(|b| !b.is_ascii_whitespace())
+                .unwrap_or(bytes.len());
+            self.skipped = self.skipped.saturating_add(lead);
+            if self.skipped > MAX_BUFFERED {
+                self.too_big();
+                return;
+            }
+            bytes = &bytes[lead..];
+            let Some(first) = bytes.first() else {
                 return;
             };
             self.mode = match first {
@@ -222,10 +439,8 @@ impl UsageObserver for Reader {
         }
         match self.mode {
             Mode::Json => {
-                if self.buffer.len() + bytes.len() > MAX_BUFFERED {
-                    self.oversize = true;
-                    self.mode = Mode::Unsupported;
-                    self.buffer = Vec::new();
+                if self.skipped + self.buffer.len() + bytes.len() > MAX_BUFFERED {
+                    self.too_big();
                 } else {
                     self.buffer.extend_from_slice(bytes);
                 }
@@ -235,9 +450,7 @@ impl UsageObserver for Reader {
                     if byte == b'\n' {
                         self.sse_line();
                     } else if self.buffer.len() >= MAX_BUFFERED {
-                        self.oversize = true;
-                        self.mode = Mode::Unsupported;
-                        self.buffer = Vec::new();
+                        self.too_big();
                         return;
                     } else {
                         self.buffer.push(byte);
@@ -258,7 +471,7 @@ impl UsageObserver for Reader {
                 match self.mode {
                     Mode::Json => {
                         let document = std::mem::take(&mut self.buffer);
-                        self.parse(&document);
+                        self.parse(&document, false);
                     }
                     Mode::Sse if !self.buffer.is_empty() => self.sse_line(),
                     _ => {}
@@ -269,13 +482,15 @@ impl UsageObserver for Reader {
                     Err(UsageUnknownReason::Unsupported)
                 } else if self.invalid {
                     Err(UsageUnknownReason::Invalid)
+                } else if let (true, Some(input), Some(output)) =
+                    (self.complete(), self.input, self.output)
+                {
+                    Ok((input, output))
                 } else {
-                    self.input
-                        .zip(self.output)
-                        .ok_or(UsageUnknownReason::Missing)
+                    Err(UsageUnknownReason::Missing)
                 }
             }
         };
-        self.meter.record(&self.provider, &self.model, outcome)
+        self.meter.record(self.provider, outcome)
     }
 }

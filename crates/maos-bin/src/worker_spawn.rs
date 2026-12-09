@@ -420,13 +420,17 @@ impl GovernedMintError {
     /// Whether this mint outcome refuses the spawn rather than proceeding under host-grant
     /// authority. A spent quota or context always refuses; an explicit PDP denial or a missing
     /// required SSO assertion refuses when `refuse_governance_denial` (a `--parallel` fleet
-    /// admission or a remote-requested spawn); the kernel's own non-grant outcomes proceed.
+    /// admission or a remote-requested spawn), and so does any unknown mediation or identity
+    /// persistence failure (the Worker would otherwise run under the host grant with no
+    /// verified-identity row); only the absent kernel `proc.exec` policy grant proceeds.
     #[must_use]
     pub fn refuses_spawn(&self, refuse_governance_denial: bool) -> bool {
         match self {
             Self::QuotaExhausted | Self::ContextExhausted => true,
-            Self::SsoAssertionMissing(_) | Self::PdpDenied(_) => refuse_governance_denial,
-            Self::KernelPolicyDenied | Self::Mediation(_) => false,
+            Self::SsoAssertionMissing(_) | Self::PdpDenied(_) | Self::Mediation(_) => {
+                refuse_governance_denial
+            }
+            Self::KernelPolicyDenied => false,
         }
     }
 }
@@ -1214,14 +1218,16 @@ pub fn run_cli_wrapper_manifest(
                     )
                     .into());
                 }
-                GovernedMintError::SsoAssertionMissing(_) | GovernedMintError::PdpDenied(_)
+                GovernedMintError::SsoAssertionMissing(_)
+                | GovernedMintError::PdpDenied(_)
+                | GovernedMintError::Mediation(_)
                     if e.refuses_spawn(refuse_governance_denial) =>
                 {
                     return Err(format!(
-                        "host B REFUSES the remote-requested spawn: governance denial ({e}). \
-                         On the receiving path and in a `--parallel` fleet admission a PDP/SSO \
-                         denial is a refusal, never a downgrade to host-grant authority (§A6 \
-                         review D1; Story 26.1)"
+                        "host B REFUSES the remote-requested spawn: governance denial or \
+                         mediation/identity failure ({e}). On the receiving path and in a \
+                         `--parallel` fleet admission this is a refusal, never a downgrade to \
+                         host-grant authority (§A6 review D1; Story 26.1)"
                     )
                     .into());
                 }

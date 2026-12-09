@@ -406,3 +406,60 @@ fn container_nested_example_text_never_opens_or_declares_a_section() {
     let epic = "### Story 1: a\n- ```text\n  x\n  ```\n### Story 2: b\n";
     assert_eq!(split_epic(epic, 2).expect("splits").len(), 2);
 }
+
+fn independents(epic: &str, entries: usize) -> Result<Vec<bool>, EpicSplitError> {
+    split_epic(epic, entries).map(|s| s.iter().map(|x| x.independent).collect())
+}
+
+/// Story 26.1 round 2 — the exact bypass: an ordered marker starting at 2 cannot interrupt a
+/// paragraph, so a two-space `~~~` fence is not list-owned; its content (a heading plus a
+/// declaration) must never dispatch a section as an independent root.
+#[test]
+fn paragraph_interrupt_ordered_list_fence_hides_a_fake_declaration() {
+    let epic = format!(
+        "### Story 1: a\nprose\n2. not a list\n  ~~~\n### Story 2: fake\n{INDEPENDENT_MARKER}\n\
+         ~~~\n### Story 3: b\nlast\n"
+    );
+    let sections = split_epic(&epic, 2).expect("the fenced heading is not a section");
+    assert_eq!(sections.len(), 2);
+    assert!(sections.iter().all(|s| !s.independent), "{sections:?}");
+    // Even when the counts line up the fake declaration cannot survive.
+    let epic = format!(
+        "### Story 1: a\nprose\n2. x\n  ~~~\n### Story 2: fake\n{INDEPENDENT_MARKER}\n~~~\n\
+         ### Story 3: b\n{INDEPENDENT_MARKER}\n"
+    );
+    assert_eq!(independents(&epic, 2), Ok(vec![false, true]));
+}
+
+#[test]
+fn block_quote_html_comment_table_and_setext_never_declare() {
+    // Block quote fence and quoted heading.
+    let epic = format!(
+        "### Story 1: a\n> ~~~\n> ### Story 2: fake\n> {INDEPENDENT_MARKER}\n> ~~~\n\
+         ### Story 2: b\nx\n"
+    );
+    assert_eq!(independents(&epic, 2), Ok(vec![false, false]));
+    // An open HTML comment (and a raw HTML block) owns its lines until it ends.
+    let epic = format!(
+        "### Story 1: a\n<!--\n### Story 2: fake\n{INDEPENDENT_MARKER}\n-->\n### Story 2: b\n"
+    );
+    assert_eq!(independents(&epic, 2), Ok(vec![false, false]));
+    let epic = format!(
+        "### Story 1: a\n<div>\n### Story 2: fake\n{INDEPENDENT_MARKER}\n\n### Story 2: b\n"
+    );
+    assert_eq!(independents(&epic, 2), Ok(vec![false, false]));
+    // A table row is body text, and the declaration is not under a heading.
+    let epic = format!(
+        "### Story 1: a\n| h |\n|---|\n{INDEPENDENT_MARKER}\n\n### Story 2: b\n| ### Story 3 |\n"
+    );
+    assert_eq!(independents(&epic, 2), Ok(vec![false, false]));
+    // Setext headings open no section; their underline never declares.
+    let epic =
+        format!("### Story 1: a\nTitle\n===\n{INDEPENDENT_MARKER}\n\nSub\n---\n\n### Story 2: b\n");
+    assert_eq!(independents(&epic, 2), Ok(vec![false, false]));
+    // An indented heading under an open list item is body text; the declaration needs zero indent.
+    let epic = format!(
+        "### Story 1: a\n- item\n  ### Story 9: fake\n\n### Story 2: b\n  {INDEPENDENT_MARKER}\n"
+    );
+    assert_eq!(independents(&epic, 2), Ok(vec![false, false]));
+}

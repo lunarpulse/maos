@@ -204,6 +204,13 @@ fn overlap_respects_actor() {
         "the local fallback is the posture a fleet admission must not take"
     );
     assert!(GovernedMintError::SsoAssertionMissing(String::new()).refuses_spawn(true));
+    // Round 2: an identity-persistence / mediation failure after minting refuses in refuse mode
+    // (no host-grant launch without the identity row); only the absent policy grant proceeds.
+    assert!(
+        GovernedMintError::Mediation("identity.asserted persist failed".into()).refuses_spawn(true)
+    );
+    assert!(!GovernedMintError::Mediation(String::new()).refuses_spawn(false));
+    assert!(!GovernedMintError::KernelPolicyDenied.refuses_spawn(true));
     let mut seen = pdp.seen.lock().unwrap().clone();
     seen.sort();
     assert_eq!(

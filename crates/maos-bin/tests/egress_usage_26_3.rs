@@ -6,25 +6,25 @@
 //! loopback provider, and the real `maosctl audit cost-reconcile` reader. No Worker CLI, paid
 //! provider or substrate is needed, so these run everywhere; the live-Worker leg is a residual.
 //!
-//! Plants (NOT applied here — one batch against a green baseline, restore by hash):
-//! * **P1 (AC1)** `egress_usage.rs`, `Reader::finish`: skip `record` when the outcome is `Ok(_)`.
-//!   Red: `two_workers_are_each_charged_their_own_reply_once`.
-//! * **P2 (actor)** `egress.rs`, `spawn`: `pid,` → `pid.wrapping_add(1),` in `WorkerMeter::new`.
-//!   Red: `two_workers_are_each_charged_their_own_reply_once`.
-//! * **P3 (unknown)** `egress_usage.rs`, `Reader::finish`: `.ok_or(UsageUnknownReason::Missing)` →
-//!   `.or(Some((0, 0))).ok_or(UsageUnknownReason::Missing)`. Red: `unreadable_usage_is_a_visible_unknown`.
-//! * **P4 (duplicate)** `egress_usage.rs`, `Reader::finish`: record the outcome twice. Red: the same
-//!   cardinality assertions.
-//! * **P5 (credential)** `egress_usage.rs`, `WorkerMeter::record`: `model: model.to_owned(),` →
-//!   `model: format!("{model}SYNTHETIC-VENDOR-KEY"),`. Red: `no_credential_or_reply_text_reaches_a_row`.
-//! * **P6 (double bill)** `egress_usage.rs`, `Reader::absorb`: `Ok(count) => self.output = Some(count)`
-//!   → `self.output = Some(self.output.unwrap_or(0) + count)`. Red: `two_workers_are_each_charged_their_own_reply_once`.
-//! * **P7 (non-inference)** `egress_usage.rs`, `WorkerMeter::begin`: drop the route check. Red:
-//!   `unreadable_usage_is_a_visible_unknown` (count-tokens and health rows appear).
-//! * **P8 (interrupted)** `maos-egress` `proxy.rs`, the stream-error arm: `StreamEnd::Interrupted` →
-//!   `StreamEnd::Complete`. Red: `unreadable_usage_is_a_visible_unknown`.
+//! Round-1 plants (NOT applied here — one batch against a green baseline, restore by hash):
+//! * **P1 (model)** `egress_usage.rs`, `WorkerMeter::record`: `UNAVAILABLE_MODEL.to_owned()` → a
+//!   reply-style model literal. Red: `two_workers_are_each_charged_their_own_reply_once`.
+//! * **P2 (completion)** `Reader::complete`, Anthropic arm: drop the `delta`/`stopped` evidence.
+//!   Red: `incomplete_or_cross_schema_usage_never_becomes_known`.
+//! * **P3 (schema)** `Usage::pair`: chat reads `input_tokens`/`output_tokens`. Red: the same two.
+//! * **P4 (latch)** `maos-egress` `proxy.rs`, `Shared::fail`: drop the `stop` store. Red:
+//!   `a_journal_failure_stops_the_same_worker_dispatching_again` (`maos-egress/tests/usage_26_3.rs`).
+//! * **P5 (residue)** `maos-cli` `build_cost_report`: remainder to the last row. Red:
+//!   `cost_report_rounding_residue_never_lands_on_an_unknown_only_group`.
+//! * **P6 (parse)** `Reader::parse`: also build a `serde_json::Value`. Red: `egress_usage_parse_26_3`.
+//! * **P7 (padding)** `Reader::chunk`: stop counting leading whitespace. Red: the case-78 padding
+//!   in `incomplete_or_cross_schema_usage_never_becomes_known`.
+//! * **P8 (endpoint)** `WorkerMeter::begin`: take the first configured kind, not the destination's.
+//!   Red: `only_a_configured_provider_endpoint_and_its_routes_are_metered`.
+//! * **P9 (leak)** `maos-cli` `build_cost_report`: quote the decode error. Red:
+//!   `cost_report_malformed_frame_warning_never_quotes_the_frame`.
 
-use maos_bin::egress::EgressHandle;
+use maos_bin::{egress::EgressHandle, egress_usage::ProviderKind};
 use maos_domain::cost::{UsageFrame, UsageUnknownReason};
 use maos_egress::Credential;
 use maos_kernel_core::iac::transparency_log::{FrameFilter, FrameKind, TransparencyLogAdapter};
@@ -156,8 +156,23 @@ impl World {
         }
     }
 
-    /// One Worker, one POST (or `method`) to `route` on `authority`; returns what the Worker read.
+    /// Configure `authority` as a provider endpoint, the way the daemon's configuration does.
+    fn bind(&self, authority: &str, kind: ProviderKind) {
+        self.handle
+            .bind_provider(authority.to_owned().try_into().unwrap(), kind);
+    }
+
+    /// One Worker, one POST (or `method`) to `route` on `authority`, a provider endpoint of the
+    /// kind that serves `route`; returns what the Worker read.
     fn attempt(&self, pid: u32, authority: &str, method: &str, route: &str) -> Vec<u8> {
+        self.bind(
+            authority,
+            if route.starts_with("/v1/messages") {
+                ProviderKind::Anthropic
+            } else {
+                ProviderKind::OpenAi
+            },
+        );
         let allowed = authority.to_owned().try_into().unwrap();
         let mut lease = self
             .handle
@@ -336,9 +351,9 @@ async fn two_workers_are_each_charged_their_own_reply_once() {
     );
 
     let expected = [
-        (41, 11, 29, "claude-test-1"),
-        (42, 400, 130, "gpt-test"),
-        (43, 0, 0, ""),
+        (41, 11, 29, "unavailable"),
+        (42, 400, 130, "unavailable"),
+        (43, 0, 0, "unavailable"),
     ];
     for (pid, input, output, model) in expected {
         let frames = world.cost_frames(pid);
@@ -357,6 +372,7 @@ async fn two_workers_are_each_charged_their_own_reply_once() {
             (input, output),
             "pid {pid}"
         );
+        // The reply's own model text (claude-test-1, gpt-test) is provider-controlled: never kept.
         assert_eq!(frame.body.payload.model, model, "pid {pid}");
         assert_eq!(
             frame.body.task_ref.as_deref(),
@@ -462,6 +478,7 @@ async fn unreadable_usage_is_a_visible_unknown_never_zero_or_missing() {
     }
     // Not metered: a refusal before dispatch, a health GET and a non-inference POST.
     let (authority, served) = provider(vec![Reply::ok("{}", 2), Reply::ok("{}", 2)], None);
+    world.bind(&authority, ProviderKind::Anthropic);
     let allowed = authority.clone().try_into().unwrap();
     let mut lease = world
         .handle
@@ -545,6 +562,14 @@ async fn no_credential_or_reply_text_reaches_a_row() {
         ),
     ] {
         let (authority, served) = provider(vec![reply], None);
+        world.bind(
+            &authority,
+            if route.starts_with("/v1/messages") {
+                ProviderKind::Anthropic
+            } else {
+                ProviderKind::OpenAi
+            },
+        );
         let allowed = authority.clone().try_into().unwrap();
         let mut lease = world
             .handle
@@ -581,6 +606,120 @@ async fn no_credential_or_reply_text_reaches_a_row() {
                 "{sentinel} reached a row or the report"
             );
         }
+    }
+    world.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn incomplete_or_cross_schema_usage_never_becomes_known() {
+    let world = World::start();
+    let start = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":11,\"output_tokens\":1}}}\n\n";
+    let delta = "event: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":29}}\n\n";
+    let mut padded = " ".repeat(maos_bin::egress_usage::MAX_BUFFERED + 16);
+    padded.push_str("{\"usage\":{\"input_tokens\":1,\"output_tokens\":2}}");
+    let cases: Vec<(u32, &str, String, UsageUnknownReason)> = vec![
+        // A clean EOF straight after message_start carries provisional counts, not a final one.
+        (
+            71,
+            "/v1/messages",
+            start.to_owned(),
+            UsageUnknownReason::Missing,
+        ),
+        (
+            72,
+            "/v1/messages",
+            format!("{start}{delta}"),
+            UsageUnknownReason::Missing,
+        ),
+        (
+            73,
+            "/v1/messages",
+            format!("{start}event: error\ndata: {{\"type\":\"error\"}}\n\n{delta}event: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n"),
+            UsageUnknownReason::Invalid,
+        ),
+        // Counts from two scopes of a chat reply do not complete each other.
+        (
+            74,
+            "/v1/chat/completions",
+            "{\"usage\":{\"prompt_tokens\":5},\"response\":{\"usage\":{\"output_tokens\":7}}}"
+                .to_owned(),
+            UsageUnknownReason::Missing,
+        ),
+        // The other family's key names are not this route's schema.
+        (
+            75,
+            "/v1/chat/completions",
+            "{\"usage\":{\"input_tokens\":5,\"output_tokens\":7}}".to_owned(),
+            UsageUnknownReason::Missing,
+        ),
+        (
+            76,
+            "/v1/responses",
+            "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"usage\":null}}\n\n"
+                .to_owned(),
+            UsageUnknownReason::Missing,
+        ),
+        // A chat stream is complete only at its terminator.
+        (
+            77,
+            "/v1/chat/completions",
+            "data: {\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":7}}\n\n".to_owned(),
+            UsageUnknownReason::Missing,
+        ),
+        // Padding past the cap is oversize however the reply is fragmented.
+        (
+            78,
+            "/v1/messages",
+            padded,
+            UsageUnknownReason::Oversize,
+        ),
+    ];
+    for (pid, route, body, reason) in cases {
+        let (authority, served) = provider(vec![Reply::ok(&body, 65_536)], None);
+        let _ = world.attempt(pid, &authority, "POST", route);
+        assert_eq!(served.join().unwrap(), 1, "pid {pid}");
+        let frames = world.cost_frames(pid);
+        assert_eq!(unknown_of(&frames), [Some(reason)], "pid {pid}");
+        assert!(frames[0].body.payload.dimensions.is_empty(), "pid {pid}");
+    }
+    world.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_a_configured_provider_endpoint_and_its_routes_are_metered() {
+    let world = World::start();
+    let body = "{\"usage\":{\"input_tokens\":3,\"output_tokens\":4}}";
+    // (pid, kind the daemon configured for the host, route requested)
+    let cases = [
+        (81u32, None, "/v1/messages"),
+        (82, Some(ProviderKind::OpenAi), "/v1/messages"),
+        (83, Some(ProviderKind::Anthropic), "/v1/chat/completions"),
+    ];
+    for (pid, kind, route) in cases {
+        let (authority, served) = provider(vec![Reply::ok(body, 64)], None);
+        if let Some(kind) = kind {
+            world.bind(&authority, kind);
+        }
+        let allowed = authority.clone().try_into().unwrap();
+        let mut lease = world
+            .handle
+            .spawn(
+                pid,
+                "worker",
+                std::slice::from_ref(&allowed),
+                std::slice::from_ref(&allowed),
+                Credential::Bearer(VENDOR_KEY.into()),
+                Duration::from_secs(60),
+                None,
+            )
+            .unwrap();
+        world.call(&lease, &authority, "POST", route);
+        assert_eq!(served.join().unwrap(), 1);
+        lease.finish(true).unwrap();
+        assert!(
+            world.cost_frames(pid).is_empty(),
+            "pid {pid}: not a provider endpoint serving this route"
+        );
     }
     world.stop().await;
 }

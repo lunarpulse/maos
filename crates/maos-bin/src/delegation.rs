@@ -571,6 +571,9 @@ impl DelegationLeg {
     /// is why most rows in the signed Tier-2 bundle rendered `unknown`.
     /// `FrameKind::TaskComplete` is a real frame kind, so it renders for free.
     ///
+    /// `seq` must be reserved (never reused) by the caller before this call: a
+    /// `Duplicate` journal row is an error, not a success.
+    ///
     /// Returns the number of frames the Orchestrator actually drained, so the
     /// caller can prove the loop closed rather than assume it. Only a confirmed
     /// completion can be emitted: the payload is fixed to `"completed"` rather
@@ -587,9 +590,19 @@ impl DelegationLeg {
         frame_id[0..8].copy_from_slice(&seq.to_le_bytes());
         frame_id[8..16].copy_from_slice(&run_nonce.to_le_bytes());
         let frame = completion_frame(frame_id, seq, "completed".to_string());
-        iac.deliver_typed(frame, worker_pid, None)
+        match iac
+            .deliver_typed(frame, worker_pid, None)
             .await
-            .map_err(|e| format!("completion journal failed: {e}"))?;
+            .map_err(|e| format!("completion journal failed: {e}"))?
+            .into_inner()
+        {
+            FrameRowWrite::Written => {}
+            // A row already holds this frame id: nothing was delivered now, so the completion
+            // is not reported (a reused id must never read as a closed delegation).
+            FrameRowWrite::Duplicate => {
+                return Err("completion journal failed: frame id already journaled".into());
+            }
+        }
         let mut drained = 0usize;
         while let Ok(Some(_)) = self.orchestrator.try_recv() {
             drained += 1;

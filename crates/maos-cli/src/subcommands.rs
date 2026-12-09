@@ -5542,9 +5542,10 @@ fn build_cost_report(
     for entry in entries {
         let usage_frame: UsageFrame = match serde_json::from_str(&entry.payload) {
             Ok(p) => p,
-            Err(e) => {
+            Err(_) => {
+                // A fixed reason: the decode error can quote the frame's own text.
                 warnings.push(format!(
-                    "skipping malformed cost payload for frame {}: {e}",
+                    "skipping malformed cost payload for frame {}: malformed frame",
                     entry.frame_id_hex
                 ));
                 continue;
@@ -5699,11 +5700,14 @@ fn build_cost_report(
     // eliminates per-row rounding drift.
     let mut rows = Vec::with_capacity(row_precisions.len());
     let mut assigned_total: u64 = 0;
+    // The rounding residue goes to the last group that has a known positive cost, never to an
+    // unknown-only or unpriced one.
+    let residue_row = row_precisions.iter().rposition(|(_, _, cost)| *cost > 0);
     for (i, (key, (tokens_in, tokens_out, unknown), cost_u128)) in row_precisions.iter().enumerate()
     {
         let cost_micro = if total_cost_u128 == 0 {
             0
-        } else if i == row_precisions.len() - 1 {
+        } else if Some(i) == residue_row {
             // Last row absorbs the residual so the column foots exactly.
             total_cost_micro.saturating_sub(assigned_total)
         } else {
@@ -6996,6 +7000,122 @@ mod tests {
         assert!(serde_json::to_string(&report)
             .unwrap()
             .contains(report.note));
+    }
+
+    fn usage_entry(
+        frame_id: u128,
+        task: &str,
+        tokens_in: Option<i64>,
+        unknown: Option<maos_domain::cost::UsageUnknownReason>,
+    ) -> maos_audit::AuditEntry {
+        use maos_domain::cost::{
+            AttributionConfidence, AttributionSource, CostAttributionPayload, CostDimension,
+            CostFrameBody, PrincipalRef, UsageFrame,
+        };
+        let mut dimensions = std::collections::BTreeMap::new();
+        if let Some(tokens) = tokens_in {
+            dimensions.insert(CostDimension::TokensIn, tokens);
+        }
+        maos_audit::AuditEntry {
+            frame_id_hex: format!("{frame_id:032x}"),
+            timestamp_ns: 1,
+            spirit_pid: 7,
+            boot_nonce: 1,
+            capability_token_hex: None,
+            kind: "cost.attribution".into(),
+            intent: "cost:worker-egress".into(),
+            payload: serde_json::to_string(&UsageFrame {
+                body: CostFrameBody {
+                    payload: CostAttributionPayload {
+                        schema_version: 2,
+                        timestamp_ns: 1,
+                        spirit_pid: 7,
+                        provider: "p".into(),
+                        model: "m".into(),
+                        principal: PrincipalRef::Unattributed,
+                        attribution_source: AttributionSource::WriteTargetProxy,
+                        attribution_confidence: AttributionConfidence::Unknown,
+                        dimensions,
+                    },
+                    task_ref: Some(task.into()),
+                },
+                usage_unknown: unknown,
+            })
+            .unwrap(),
+            redaction: None,
+        }
+    }
+
+    #[test]
+    fn cost_report_rounding_residue_never_lands_on_an_unknown_only_group() {
+        // Three known groups of 1400 (total 4200 -> 4 µ$, each floor 1, residue 1) and, sorting
+        // after them, a group with only an unknown attempt.
+        let entries = [
+            usage_entry(1, "a", Some(1), None),
+            usage_entry(2, "b", Some(1), None),
+            usage_entry(3, "c", Some(1), None),
+            usage_entry(
+                4,
+                "z-unknown",
+                None,
+                Some(maos_domain::cost::UsageUnknownReason::Missing),
+            ),
+        ];
+        let pricing = maos_domain::cost::ProviderPricingConfig::new(vec![
+            maos_domain::cost::ProviderPricingEntry {
+                provider: "p".into(),
+                model: "m".into(),
+                input_price_micro_per_1k: 1400,
+                output_price_micro_per_1k: 0,
+            },
+        ]);
+        let report = build_cost_report("2026-06", &entries, &pricing, &Default::default());
+        let cost = |task: &str| {
+            report
+                .rows
+                .iter()
+                .find(|row| row.task == task)
+                .unwrap()
+                .cost_micro
+        };
+        assert_eq!(report.total_cost_micro, 4);
+        assert_eq!(
+            cost("z-unknown"),
+            0,
+            "an unknown-only group is never charged"
+        );
+        assert_eq!(
+            report.rows.iter().map(|row| row.cost_micro).sum::<u64>(),
+            4,
+            "the column still foots"
+        );
+    }
+
+    #[test]
+    fn cost_report_malformed_frame_warning_never_quotes_the_frame() {
+        let mut entry = usage_entry(
+            9,
+            "t",
+            None,
+            Some(maos_domain::cost::UsageUnknownReason::Missing),
+        );
+        entry.payload = entry
+            .payload
+            .replace("\"missing\"", "\"SYNTHETIC-LEAK-CANARY\"");
+        assert!(entry.payload.contains("SYNTHETIC-LEAK-CANARY"));
+        let report = build_cost_report(
+            "2026-06",
+            &[entry],
+            &maos_domain::cost::ProviderPricingConfig::new(vec![]),
+            &Default::default(),
+        );
+        assert_eq!(
+            report.warnings,
+            [format!(
+                "skipping malformed cost payload for frame {:032x}: malformed frame",
+                9
+            )]
+        );
     }
 
     // ── Story 9.4: install --from-local verification tests ──────────

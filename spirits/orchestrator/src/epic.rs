@@ -40,7 +40,11 @@
 //! Heading recognition follows CommonMark ATX: a leading U+FEFF on the first
 //! line is dropped (never part of any section's text), and a heading may be
 //! indented 0–3 spaces — four or more (or a tab) is indented code, i.e. body
-//! text. Setext headings (a line underlined with `===` / `---`) are NOT
+//! text. Story 26.1 round 2: headings and declarations come ONLY from top-level
+//! blocks. An indented heading under an open list item or block quote, and every
+//! line inside a fence, HTML block or comment that a container might own, is body
+//! text; the declaration is recognised only at zero indent under a zero-indent
+//! heading. Whatever is ambiguous fails closed: unmarked means sequential. Setext headings (a line underlined with `===` / `---`) are NOT
 //! recognised: their text line is section body, so an epic must head every
 //! section with an ATX `### Story` line.
 
@@ -141,11 +145,22 @@ pub fn split_epic(markdown: &str, host_entries: usize) -> Result<Vec<EpicSection
     // (byte offset, 1-based line, unindented heading line) of every
     // section-opening heading from the first level-3 heading on.
     let mut openers: Vec<(usize, usize, &str, bool)> = Vec::new();
-    // An open fence: marker, run length and the content offset of the list item it opened in
-    // (0 at top level); and the open list item's content offset. Everything inside a list item
-    // or a fence is example text: it can never open, declare or count as a section.
-    let mut fence: Option<(u8, usize, usize)> = None;
-    let mut list: Option<usize> = None;
+    // Story 26.1 round 2 — a heading or declaration is recognised only from a top-level Markdown
+    // block. Anything a container (list item, block quote) or a raw block (fence, HTML block or
+    // comment) could own is example text, and an ambiguous container reading fails closed:
+    // a fence the line could belong to a container is opaque until its closing fence (never
+    // reopened by inferred indentation), an indented heading under an open list/quote is body
+    // text, and only a ZERO-indent line directly under a ZERO-indent heading declares.
+    //
+    // Open fence: marker, run length and whether it is a plain zero-indent top-level fence.
+    let mut fence: Option<(u8, usize, bool)> = None;
+    // Open HTML block: `true` for a comment (ends at `-->`), `false` for a raw block (blank line).
+    let mut html: Option<bool> = None;
+    // A list item or block quote may still own the following indented lines.
+    let mut container = false;
+    let mut prev_blank = false;
+    // The 1-based line a declaration must sit on (directly under a zero-indent heading).
+    let mut declarable: Option<usize> = None;
     let mut offset = 0;
     for (index, raw) in markdown.split_inclusive('\n').enumerate() {
         let start = offset;
@@ -153,55 +168,83 @@ pub fn split_epic(markdown: &str, host_entries: usize) -> Result<Vec<EpicSection
         let line = raw.trim_end_matches(['\n', '\r']);
         let indent = line.len() - line.trim_start_matches(' ').len();
         let blank = line.trim().is_empty();
-        if let Some((open, len, base)) = fence {
-            if base > 0 && !blank && indent < base {
-                // The list item ended, and the fence with it.
-                fence = None;
-                list = None;
+        if let Some((open, len, top)) = fence {
+            let inner = if top {
+                line
             } else {
-                let inner = &line[indent.min(base)..];
-                if let Some((marker, run)) = fence_run(inner) {
-                    if open == marker && run >= len && is_closing(inner, run) {
-                        fence = None;
+                line.trim_start_matches([' ', '>'])
+            };
+            if let Some((marker, run)) = fence_run(inner) {
+                if open == marker && run >= len && is_closing(inner, run) {
+                    fence = None;
+                }
+            }
+            continue;
+        }
+        if let Some(comment) = html {
+            if (comment && line.contains("-->")) || (!comment && blank) {
+                html = None;
+            }
+            continue;
+        }
+        if blank {
+            prev_blank = true;
+            continue;
+        }
+        let was_blank = std::mem::replace(&mut prev_blank, false);
+        let zero = indent == 0;
+        let unindented = unindent(line);
+        let quote = unindented.is_some_and(|l| l.starts_with('>'));
+        let item = list_item_width(line).is_some();
+        let heading = unindented.and_then(atx_level);
+        let top_fence = zero && fence_run(line).is_some();
+        if zero && (heading.is_some() || top_fence || (!quote && !item && was_blank)) {
+            container = false;
+        }
+        if quote || item {
+            container = true;
+        }
+        if let Some((marker, run)) = fence_run(line) {
+            fence = Some((marker, run, zero));
+            continue;
+        }
+        if quote || item {
+            if let Some((marker, run)) = container_fence(line) {
+                fence = Some((marker, run, false));
+            }
+            continue;
+        }
+        let Some(text) = unindented else { continue };
+        let recognised = zero || !container;
+        match heading {
+            Some(3) if recognised => openers.push((start, index + 1, text, false)),
+            Some(1 | 2) if recognised && !openers.is_empty() => {
+                openers.push((start, index + 1, text, false));
+            }
+            _ => {
+                if declarable == Some(index + 1) && zero && line.trim_end() == INDEPENDENT_MARKER {
+                    if let Some(opener) = openers.last_mut() {
+                        opener.3 = true;
+                    }
+                    declarable = None;
+                    continue;
+                }
+                if heading.is_none() {
+                    if let Some(rest) = text.strip_prefix("<!--") {
+                        if !rest.contains("-->") {
+                            html = Some(true);
+                        }
+                    } else if text.starts_with('<')
+                        && text[1..]
+                            .starts_with(|c: char| c.is_ascii_alphabetic() || "/!?".contains(c))
+                    {
+                        html = Some(false);
                     }
                 }
                 continue;
             }
         }
-        if !blank && list.is_some_and(|width| indent < width) {
-            list = None;
-        }
-        if let Some(width) = list {
-            let inner = &line[indent.min(width)..];
-            if let Some((marker, run)) = fence_run(inner) {
-                fence = Some((marker, run, width));
-            }
-            continue;
-        }
-        if let Some((marker, run)) = fence_run(line) {
-            fence = Some((marker, run, 0));
-            continue;
-        }
-        if let Some(width) = list_item_width(line) {
-            list = Some(width);
-            if let Some((marker, run)) = fence_run(line.get(width..).unwrap_or("")) {
-                fence = Some((marker, run, width));
-            }
-            continue;
-        }
-        let Some(line) = unindent(line) else { continue };
-        match atx_level(line) {
-            Some(3) => openers.push((start, index + 1, line, false)),
-            Some(1 | 2) if !openers.is_empty() => openers.push((start, index + 1, line, false)),
-            _ => {
-                // The declaration site: the line right under a section heading.
-                if let Some(opener) = openers.last_mut() {
-                    if opener.1 + 1 == index + 1 && line.trim_end() == INDEPENDENT_MARKER {
-                        opener.3 = true;
-                    }
-                }
-            }
-        }
+        declarable = zero.then_some(index + 2);
     }
     if openers.is_empty() {
         return Err(EpicSplitError::NoStorySections);
@@ -282,6 +325,21 @@ fn fence_run(line: &str) -> Option<(u8, usize)> {
     }
     let run = trimmed.bytes().take_while(|b| *b == marker).count();
     (run >= 3).then_some((marker, run))
+}
+
+/// The fence a block-quote or list-item line opens in its own content (`> ~~~`, `- ```md`),
+/// peeling any nesting of both.
+fn container_fence(mut line: &str) -> Option<(u8, usize)> {
+    loop {
+        let trimmed = line.trim_start_matches(' ');
+        if let Some(rest) = trimmed.strip_prefix('>') {
+            line = rest;
+        } else if let Some(width) = list_item_width(line) {
+            line = line.get(width..).unwrap_or("");
+        } else {
+            return fence_run(line);
+        }
+    }
 }
 
 /// The content offset of a Markdown list item opened by `line` (bullet or

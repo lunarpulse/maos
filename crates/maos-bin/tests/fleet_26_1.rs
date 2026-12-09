@@ -14,6 +14,10 @@
 //!   Red: `a_panicked_worker_is_attributed_to_its_section_and_frees_its_slot`.
 //! * **P10 (event code)** `fleet.rs`, `result_code`: `Err(_) => "worker_error".to_string()` →
 //!   `Err(error) => format!("error: {error}")`. Red: `the_event_code_never_carries_error_text`.
+//! * **R2-a (settle code)** `fleet.rs`, `settle_outcome`: `Err(_) => Err("worker_error")` →
+//!   `Err(e) => Err(Box::leak(e.into_boxed_str()))`. Red: `settlement_carries_only_a_bounded_code`.
+//! * **R2-b (every failure)** `fleet.rs`, `Failures::record`: guard with `if self.0.is_empty()`.
+//!   Red: `every_failed_section_is_retained_not_only_the_first`.
 //! * **P1 (AC1)** `fleet.rs`, `next_ready`: `self.running >= self.slots` → `self.running >= 1`.
 //!   Red: `bounded_by_slots_and_serial_at_one`.
 //! * **P2 (AC2)** `fleet.rs`, `next_ready`: `.find(|&index| {` → `.skip(1).find(|&index| {`.
@@ -24,7 +28,8 @@
 //!   `None => return Ok(None),`. Red: `a_failed_predecessor_never_releases_its_dependent`.
 
 use maos_bin::fleet::{
-    next_step, required_prior, result_code, validate_layout, Done, Fleet, Joined, Joins, Step,
+    next_step, required_prior, result_code, settle_outcome, validate_layout, Done, Failures, Fleet,
+    Joined, Joins, Step,
 };
 use orchestrator::{split_epic, EpicSection, INDEPENDENT_MARKER};
 
@@ -229,4 +234,38 @@ async fn a_panicked_worker_is_attributed_to_its_section_and_frees_its_slot() {
 fn the_event_code_never_carries_error_text() {
     let code = result_code(&Err("sandbox.tier = 'sk-secret-value' is invalid".into()));
     assert_eq!(code, "worker_error");
+}
+
+/// Round 2 — a Worker's error text (manifest-controlled) never survives settlement: only the
+/// bounded code and the section ordinal can be rendered.
+#[test]
+fn settlement_carries_only_a_bounded_code() {
+    let secret = "cli command 'curl sk-secret-value' rejected";
+    let (index, outcome) = settle_outcome(Joined::Done(Done {
+        index: 4,
+        result: Err(secret.into()),
+    }));
+    assert_eq!((index, outcome.err()), (4, Some("worker_error")));
+    let (index, outcome) = settle_outcome(Joined::Panicked(2));
+    assert_eq!((index, outcome.err()), (2, Some("worker_panic")));
+    let mut failures = Failures::default();
+    failures.record(5, "worker_error");
+    let rendered = failures.error();
+    assert!(!rendered.contains("secret"), "{rendered}");
+    assert!(rendered.contains("section 5 (worker_error)"), "{rendered}");
+}
+
+/// Round 2 — a later sibling failure (a panic after an earlier error) is retained with its
+/// own section and code, not dropped behind the first.
+#[test]
+fn every_failed_section_is_retained_not_only_the_first() {
+    let mut failures = Failures::default();
+    failures.record(1, "completion_journal_failed");
+    failures.record(3, "worker_panic");
+    let rendered = failures.render();
+    assert!(
+        rendered.contains("section 1 (completion_journal_failed)"),
+        "{rendered}"
+    );
+    assert!(rendered.contains("section 3 (worker_panic)"), "{rendered}");
 }

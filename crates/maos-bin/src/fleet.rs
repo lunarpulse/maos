@@ -207,6 +207,66 @@ pub fn next_step(state: &Fleet, finished: Option<Joined>) -> Option<Step> {
     }
 }
 
+/// One fleet section's failure, carried as a bounded CODE: the Worker's own error text can
+/// quote manifest-controlled input (a rejected CLI command), so it never reaches a rendered
+/// line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Failure {
+    /// 1-based section ordinal.
+    pub section: usize,
+    pub code: &'static str,
+}
+
+/// Every failed section of the block in settlement order, kept even after a dispatch error
+/// already stopped the fleet (at most one entry per section).
+#[derive(Debug, Default)]
+pub struct Failures(Vec<Failure>);
+
+impl Failures {
+    pub fn record(&mut self, section: usize, code: &'static str) {
+        self.0.push(Failure { section, code });
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// `section N (code)` for every failure, `; `-separated: ordinals and codes only.
+    #[must_use]
+    pub fn render(&self) -> String {
+        self.0
+            .iter()
+            .map(|f| format!("section {} ({})", f.section, f.code))
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+
+    /// The first failure ends the run with this typed error naming every failed section.
+    #[must_use]
+    pub fn error(&self) -> String {
+        format!("maos run: fleet Worker failed: {}", self.render())
+    }
+}
+
+/// A finished Worker reduced to what settlement needs: its run, or the bounded failure code
+/// (`worker_panic`, `worker_error`, or the non-completion label). The error text is dropped.
+pub fn settle_outcome(
+    joined: Joined,
+) -> (usize, Result<crate::worker_spawn::WorkerRun, &'static str>) {
+    match joined {
+        Joined::Panicked(index) => (index, Err("worker_panic")),
+        Joined::Done(done) => (
+            done.index,
+            match done.result {
+                Err(_) => Err("worker_error"),
+                Ok(run) if !run.completion.is_completed() => Err(run.completion.label()),
+                Ok(run) => Ok(run),
+            },
+        ),
+    }
+}
+
 /// The bounded code the fleet's stdout event carries for a Worker's end: the completion
 /// label, or `worker_error` for a run that errored. The error text (which can quote manifest
 /// input) never reaches the event.
