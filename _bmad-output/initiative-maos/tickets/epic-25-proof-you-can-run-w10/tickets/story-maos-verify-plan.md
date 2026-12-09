@@ -3,7 +3,7 @@ title: 'maos verify'
 type: feature
 ticket: 1
 created: '2026-12-08'
-status: ready-for-dev
+status: built
 baseline_revision: '49addb732179e54ca212a0aa3e26bd6c9175c631'
 route: full
 route_source: auto
@@ -79,6 +79,8 @@ Follow `docs/testing/proof-contract.md:28–35,95–109` and Epic 24 build polic
 **Risks / deferred:** A packaged predicate can be callable without a usable producer; missing evidence must never pass. A method withdrawal is not a blanket allowance for unexecuted cases. Hermetic exit remains owed until a full provisioned run without skip allowances succeeds. Keep the control map, ledger promotion, remote attestation, provider availability, release/tag and E24 formal closure outside this story.
 
 ## Implementation Notes
+
+**Integrated verification:** Candidate branch `bmad/e24-integration` at `8101ab1624` (plus docs commit that follows); `cargo check --workspace --all-targets` clean; full `cargo test -p maos-bin --no-fail-fast` after fixture rebuild red only on known pre-existing `spawned_scope_17_3c` (7 failed) and `wasm_skill_authoring_20_8` (1 failed); `-p maos-kernel-core` all green; `verify_25_1` 9 passed, 1 ignored; `control_map_25` 1 passed; T3 argv tests pass; gates check-ticket-tree/env-contract/test-cost/dependency-closure/kernel-baseline/kloc-check/service-boundary pass; kernel 22,919 tokei (alarm 23,000, ceiling 24,000; 81 headroom). Hosted CI not run, deferred to release. No-skip `maos verify --offline` exit not demonstrated on this host: provisioned confined T3 substrate needed (residual). `done` requires a human and the qualifier text in the epic file / Epic 24 closure style.
 
 **Built (lane-2 worktree, branch `bmad/e24-lane2`, uncommitted at time of writing).**
 - `crates/maos-bin/src/verify.rs`: `maos verify [--offline] [--allow-skip <leg-id>]…` — one leg inventory (`leg_ids()`: `invariant.i1`..`i14`, `corpus.inventory`, `corpus.enforcement`, `audit.bundle`), evaluated to completion, printed once and signed with the host audit signer under a distinct verify-report context; atomic publish in the state directory and re-verification from disk before success is printed. Exact-ID skip allowance only; FAIL, bad signer, bad bundle key and unwritable destination are never allowed.
