@@ -18,9 +18,9 @@ Every MAOS kernel publishes three version numbers that together form the **ABI S
 
 | Leg | Current Value | What It Tracks |
 |---|---|---|
-| `kernel_version` | `1.0.0` | Semantic version of the kernel binary (from `Cargo.toml`) |
+| `kernel_version` | `1.1.0` | Semantic version of the kernel binary (from `Cargo.toml`) |
 | `abi_version` | `1` | Wire-format version of the Spirit ABI (`ComplianceClaim` envelope, vtable layout) |
-| `manifest_schema_version` | `8` (ratified) | Schema version of the Spirit manifest TOML format |
+| `manifest_schema_version` | `9` (ratified) | Schema version of the Spirit manifest TOML format |
 
 These constants live in `maos-spirit-abi/src/lib.rs` and are the single source of truth consumed by admission checks and CI gates.
 
@@ -49,7 +49,7 @@ ignored with a warning. See the [schema 8 contract](../manifest/v8).
 
 Schemas 1–8 remain supported for manifests that declare no `[consent]` table. A
 `[consent]` table below schema 9 is refused rather than ignored with a warning. See
-the [schema 9 contract](../manifest/v9) (proposed, Story 22-9).
+the [schema 9 contract](../manifest/v9) (ratified, Story 22-9; recorded in `BREAKING.md`).
 
 ## ABI Version vs. Manifest Schema Version
 
@@ -112,7 +112,7 @@ The `check-breaking-md` CI gate fails when an entry is missing its migration pat
 ### `xtask/abi-ratifications.toml`
 
 Each manifest schema version bump is recorded as a `[[ratification]]` entry, providing an audit trail of when and why the version was bumped.
-`21-9-manifest-schema-8` remains proposed and requires human ratification.
+`21-9-manifest-schema-8` and `22-9-manifest-schema-9` are both ratified in that file.
 
 ## Deprecation Timeline
 
