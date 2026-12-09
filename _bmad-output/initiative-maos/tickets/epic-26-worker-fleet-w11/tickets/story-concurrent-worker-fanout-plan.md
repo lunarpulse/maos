@@ -3,7 +3,7 @@ title: 'Concurrent Worker fan-out'
 type: feature
 ticket: 1
 created: '2026-12-10'
-status: in-review
+status: done
 baseline_revision: '8233ef9d5647ccb2a9fb25ecbce6c74b166c1deb'
 route: full
 route_source: auto
@@ -64,6 +64,10 @@ Build-time commands from the repository root: `cargo build -p maos-bin -p maos-c
 - **Kernel forecast +0:** 22,919 → 22,919 tokei, 81 lines below 23,000 alarm (24,000 ceiling); distinct physical pin 29,326. Do not prototype or widen kernel scope. At landing run the existing `xtask check-kernel-baseline --json` and `xtask kloc-check --json` and record measured deltas. With a clean kernel pin, no repin is due. If the landing base moved, remeasure; any actual pin change is repinned with `scripts/repin.py`, bound to a fresh 25.1 I9 scan/manifest, with the old→new HISTORY row in that same commit. Do not spend the headroom on this story.
 
 ## Implementation Notes
+
+**Closure (2026-12-10):** Epic 26 stories 26.1-26.4 are done by operator standing delegation after a lenient subagent risk check (26.1 DONE-WITH-RISK, 26.2 DONE-WITH-RISK, 26.3 initially NOT-OK on two points then fixed/recorded: unlisted provider routes now write a typed `route_unmetered` unknown row; crash-before-observer-finish accepted as residual with revisit trigger write-ahead attempt journal story; 26.4 DONE-WITH-RISK), at the level of local candidate implementation and recorded local evidence; residuals in the retrospective register are accepted for carry-forward. Live Worker overlap (26.1), crash cuts (26.2), egress live legs (26.3) and quota witnesses (26.4) were NOT demonstrated: this host has no signed-T3/XFS substrate and they skip; RELEASE-HOLDS rows 10 (26.2) and 20 (26.4) stay OPEN. The epic hermetic exit `cargo test -p maos-journey-test --test journey_fleet` passes with live legs skipping (hermetic witnesses green). Done under 2026-12-06 local-evidence ruling (extending the 2026-11-21 ruling), not new hosted or paid evidence; candidate unmerged; v1.1.0 tag, release approval, hosted/macOS legs and exact-landing-revision review deferred.
+
+Integrated verification is recorded in the [Epic 26 retrospective](../epic-26-worker-fleet-w11-retrospective.md#epic-summary-and-evidence-inventory).
 
 **What and where (D-26-1-01 A, no kernel edit).**
 

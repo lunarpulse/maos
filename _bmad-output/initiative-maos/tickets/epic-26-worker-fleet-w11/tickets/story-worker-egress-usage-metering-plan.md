@@ -3,7 +3,7 @@ title: 'Worker egress usage metering'
 type: feature
 ticket: 3
 created: '2026-12-09'
-status: in-review
+status: done
 baseline_revision: '8233ef9d5647ccb2a9fb25ecbce6c74b166c1deb'
 route: full
 route_source: auto
@@ -35,6 +35,10 @@ For each provider inference attempt dispatched by an authenticated Worker throug
 4. **AC1 (R3/FR73), shared exit.** Run two authenticated fixture Workers against a hermetic provider through the production egress wiring, with distinct counts and fragmented responses. Independently specify expected input/output (including an inclusive billed total) and inspect durable frames **and** the reader output: exactly one outcome per attempt at its own PID, no cross-Worker charge, no second charge in the ledger. With true zero, missing/invalid usage and an interrupted response after dispatch, distinguish known zero from visibly unknown without inventing spend or dropping a row. Include a pre-dispatch refusal with no charge. No paid provider or production credentials.
 
 ## Implementation Notes
+
+**Closure (2026-12-10):** Epic 26 stories 26.1-26.4 are done by operator standing delegation after a lenient subagent risk check (26.1 DONE-WITH-RISK, 26.2 DONE-WITH-RISK, 26.3 initially NOT-OK on two points then fixed/recorded: unlisted provider routes now write a typed `route_unmetered` unknown row; crash-before-observer-finish accepted as residual with revisit trigger write-ahead attempt journal story; 26.4 DONE-WITH-RISK), at the level of local candidate implementation and recorded local evidence; residuals in the retrospective register are accepted for carry-forward. Live Worker overlap (26.1), crash cuts (26.2), egress live legs (26.3) and quota witnesses (26.4) were NOT demonstrated: this host has no signed-T3/XFS substrate and they skip; RELEASE-HOLDS rows 10 (26.2) and 20 (26.4) stay OPEN. The epic hermetic exit `cargo test -p maos-journey-test --test journey_fleet` passes with live legs skipping (hermetic witnesses green). Done under 2026-12-06 local-evidence ruling (extending the 2026-11-21 ruling), not new hosted or paid evidence; candidate unmerged; v1.1.0 tag, release approval, hosted/macOS legs and exact-landing-revision review deferred.
+
+Integrated verification is recorded in the [Epic 26 retrospective](../epic-26-worker-fleet-w11-retrospective.md#epic-summary-and-evidence-inventory).
 
 **Measured at `8233ef9d56` (old → current):**
 
@@ -74,6 +78,11 @@ For each provider inference attempt dispatched by an authenticated Worker throug
 - **Fixed (each with a witness red without the fix; 7 plants, one batch, restored by hash):** (1) Anthropic's OpenAI-compatible `/v1/chat/completions` is metered as `Route::Chat` with provider `anthropic` (no paid unmetered path); (2) the Anthropic stream is an ordered state machine (start, deltas, stop; a start's output is a placeholder), one usage object and one completion per chat/Responses reply, and contradictory evidence is typed `invalid`; (3) the reader evaluates the SSE `event:` name with its data: an `error` event is sticky `invalid`, a recognized name that disagrees with its data is `invalid`; (4) `Shared::fail` latches and shuts every registered connection under one lock, `admit` checks the latch under the same lock, and the observer is armed before the write, so a mid-send failure is one `not_delivered` outcome (no deterministic witness exists for the sub-microsecond admission window itself; the arming order is the witnessed part); (5) a positive-token row with no bound model is written `unpriced` (no numeric cost) and `cost-reconcile` reports `unpriced` per row with costs stated as priced-only.
 - **Residuals (recorded, not fixed):** live Claude/Codex Worker legs unverified (no signed-T3 substrate on this host); Anthropic cache-token counts are not read; worker spend is unpriced until a model is bound per Worker. (Round 1's "mid-send failures are not metered" is closed by finding 4.)
 
+## Round-3 correction (lenient risk check)
+
+- **Fixed (witness red without the fix; 1 plant S1, mutate, red, restore by hash, rebuild unmutated):** a paid inference route on a bound provider endpoint outside the exact route list (e.g. `POST /v1/completions` on the default OpenAI host) was forwarded with no observer and no row. It now yields one `usage_unknown` row with the closed reason `route_unmetered`, attributed to the Worker, with no dimensions and no price, so cost-reconcile counts it unknown. `/v1/messages/count_tokens`, non-POST requests and non-provider endpoints keep their behaviour (no row).
+- **Residual (not fixed):** a daemon crash after upstream acceptance but before the observer finishes leaves the paid attempt with neither a usage frame nor typed unknown evidence (no write-ahead attempt record; the journal-failure latch cannot cover process death). Accepted; revisit trigger: "write-ahead attempt journal story".
+
 ## Verification
 
 - Epic's sole hermetic exit: `cargo test -p maos-journey-test --test journey_fleet` after 26.1 creates it. Retain the independent expected counts, both PIDs and sanitized results, not provider bodies. Targeted S2 regression: `cargo test -p maos-providers --test usage_s2`.
@@ -85,3 +94,4 @@ For each provider inference attempt dispatched by an authenticated Worker throug
 
 - 2026-12-10 — Correction round 1: nine review findings fixed with witnesses (model never persisted, route-specific completion evidence, single-schema counts, failure latched into the dispatch gate, residue only to priced groups, bounded typed parse, padding counted, configured-endpoint binding, fixed malformed-frame warning); residuals recorded; status stays `in-review`.
 - 2026-12-09 — Correction round 2: five review findings fixed with witnesses (Anthropic chat route metered, ordered route-specific completion, SSE event names, dispatch admission and arm-before-write, explicit unpriced rows); residuals recorded; status stays `in-review`.
+- 2026-12-09 — Correction round 3 (operator-lenient, beyond the two-round cap): a POST to a daemon-bound provider endpoint on a route outside the metered list (and not `/v1/messages/count_tokens`) now writes a typed `usage_unknown` row `route_unmetered` for the Worker (PID + task), no numeric cost, never priced; residual recorded; status stays `in-review`.

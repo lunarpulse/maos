@@ -1812,3 +1812,10 @@ Product findings of the branch-run hosted proof (`20-9-spawned-form-lifecycle-ho
 ## Deferred from: Epic 25 closure (2026-12-10)
 
 - **Epic 25 no-skip exit - Owner: runtime and verification owners.** Status: open; accepted residual under operator delegation. Evidence: [Epic 25 retrospective](../initiative-maos/tickets/epic-25-proof-you-can-run-w10/epic-25-proof-you-can-run-w10-retrospective.md#residual-register), [25.1](../initiative-maos/tickets/epic-25-proof-you-can-run-w10/tickets/story-maos-verify-plan.md). Trigger: provisioned confined T3 host available. Next: run and verify as in the register.
+
+## Deferred from: Epic 26 closure (2026-12-10)
+
+- **Epic 26 live signed-T3/XFS witnesses — Owner: `26.1` (runtime and verification owners).** Status: open; accepted residual, also covering `26.2`, `26.3` and `26.4`. Trigger: provisioned signed-T3 host available. Next: run `journey_fleet` live legs, `two_host_delegation_2b` crash cuts, egress live legs and quota witnesses; satisfy the proof contracts and close RELEASE-HOLDS rows 10 and 20.
+- **26.3 write-ahead attempt journal — Owner: `26.3`.** Status: open; a crash before observer finish can leave an attempt without a usage or unknown row. Trigger: write-ahead attempt journal story scheduled. Next: journal attempts before dispatch and witness crash recovery.
+- **26.3 per-Worker model binding for pricing — Owner: `26.3`.** Status: open; Worker egress spend is unpriced until a model is bound per Worker. Trigger: trusted per-Worker model binding available. Next: bind model identity and verify pricing.
+- **26.4 protected-ref provisioning action — Owner: `26.4`.** Status: open. Trigger: a workflow must resist hostile pull requests. Next: reference the provisioning action from a protected ref.

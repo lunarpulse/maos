@@ -7,6 +7,7 @@ sources: ["_bmad-output/initiative-maos/archive-v6/planning-artifacts/epics/epic
 companions: []
 after: []
 risk: high
+status: done
 ---
 
 # Worker Fleet (W11)
@@ -48,6 +49,8 @@ Closes: NFR-Perf-8, FR73 (Worker metering). Re-owned: RELEASE-HOLDS row 10 → 2
 
 ## Notes
 - Refinement remeasured cites at `8233ef9d56`: live delegation hold `RELEASE-HOLDS.md:90` (archive `:91`); live Worker workspace hold `RELEASE-HOLDS.md:100` (archive `:101`); Worker CLI spend `_bmad-output/implementation-artifacts/deferred-work.md:1519` (archive `:1543`).
+- **Closure (2026-12-10):** Epic 26 stories 26.1-26.4 are done by operator standing delegation after a lenient subagent risk check (26.1 DONE-WITH-RISK, 26.2 DONE-WITH-RISK, 26.3 initially NOT-OK on two points then fixed/recorded: unlisted provider routes now write a typed `route_unmetered` unknown row; crash-before-observer-finish accepted as residual with revisit trigger write-ahead attempt journal story; 26.4 DONE-WITH-RISK), at the level of local candidate implementation and recorded local evidence; residuals in the [retrospective register](epic-26-worker-fleet-w11-retrospective.md#residual-register) are accepted for carry-forward. Live Worker overlap (26.1), crash cuts (26.2), egress live legs (26.3) and quota witnesses (26.4) were NOT demonstrated: this host has no signed-T3/XFS substrate and they skip; RELEASE-HOLDS rows 10 (26.2) and 20 (26.4) stay OPEN. The epic hermetic exit `cargo test -p maos-journey-test --test journey_fleet` passes with live legs skipping (hermetic witnesses green). Done under 2026-12-06 local-evidence ruling (extending the 2026-11-21 ruling), not new hosted or paid evidence; candidate unmerged; v1.1.0 tag, release approval, hosted/macOS legs and exact-landing-revision review deferred.
+- **Integrated verification:** See the [integrated evidence](epic-26-worker-fleet-w11-retrospective.md#epic-summary-and-evidence-inventory) for candidate `bmad/e26-integration`, clean workspace check, seven passing xtask gates, unchanged kernel measurement, baseline test failures and the absence of hosted CI.
 - Decision (operator 2026-11-30): 26.2 and 26.4 (RELEASE-HOLDS rows 10 and 20) are pulled forward into the next bundled release and do not wait on E25. Their own plans supply their specific preflights (explicit lane-rule-6 exception). E25 closure is recorded for 26.1 and 26.3.
 - Decision: ticket risk is mapped from the original size (L→high, M→medium, S–M→low); it is a migration assessment, not a source ruling.
 

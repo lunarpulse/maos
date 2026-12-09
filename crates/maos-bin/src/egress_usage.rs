@@ -169,14 +169,25 @@ impl UsageSink for WorkerMeter {
         let kind = self.providers.iter().find_map(|(destination, kind)| {
             (destination == attempt.destination).then_some(*kind)
         })?;
-        let route = kind.route(attempt.route)?;
+        let meter = || WorkerMeter {
+            log: Arc::clone(&self.log),
+            pid: self.pid,
+            task_ref: self.task_ref.clone(),
+            providers: Vec::new(),
+        };
+        let Some(route) = kind.route(attempt.route) else {
+            // Token counting is not an inference attempt; any other POST to a bound provider
+            // could be paid and unreadable: attributed as unknown, never silently unmetered.
+            if attempt.route == "/v1/messages/count_tokens" {
+                return None;
+            }
+            return Some(Box::new(Unmetered {
+                meter: meter(),
+                provider: kind.name(),
+            }));
+        };
         Some(Box::new(Reader {
-            meter: WorkerMeter {
-                log: Arc::clone(&self.log),
-                pid: self.pid,
-                task_ref: self.task_ref.clone(),
-                providers: Vec::new(),
-            },
+            meter: meter(),
             provider: kind.name(),
             route,
             mode: Mode::Undecided,
@@ -192,6 +203,21 @@ impl UsageSink for WorkerMeter {
             invalid: false,
             oversize: false,
         }))
+    }
+}
+
+/// A bound-provider POST on a route outside the meter's list: one typed unknown row.
+struct Unmetered {
+    meter: WorkerMeter,
+    provider: &'static str,
+}
+
+impl UsageObserver for Unmetered {
+    fn chunk(&mut self, _bytes: &[u8]) {}
+
+    fn finish(self: Box<Self>, _end: StreamEnd) -> io::Result<()> {
+        self.meter
+            .record(self.provider, Err(UsageUnknownReason::RouteUnmetered))
     }
 }
 

@@ -155,6 +155,17 @@ impl JourneyWorldBuilder {
                 cassette_path.to_string_lossy().into_owned(),
             );
         }
+        // Epic 24.1: the door refuses every operator command (`operator_unavailable`) until an
+        // operator policy is provisioned. The journeys drive the door as the shared-bearer
+        // operator, so they provision the same permit-all fixture the Host helper does.
+        env.insert(
+            "MAOS_OPERATOR_POLICY_FILE".into(),
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../maos-bin/tests/fixtures/operator-permit-all.cedar"
+            )
+            .into(),
+        );
         for (key, value) in &self.extra_env {
             env.insert(key.clone(), value.clone());
         }
@@ -2096,7 +2107,15 @@ impl DaemonHome {
             .env("XDG_DATA_HOME", self.home.path().join("xdg"))
             .env("MAOS_AUDIT_KEY", &self.key)
             .env("MAOS_SECRETS_BACKEND", "env")
-            .env("MAOS_OLLAMA_URL", "skip");
+            .env("MAOS_OLLAMA_URL", "skip")
+            // Epic 24.1: no operator policy, no operator commands (`operator_unavailable`).
+            .env(
+                "MAOS_OPERATOR_POLICY_FILE",
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../maos-bin/tests/fixtures/operator-permit-all.cedar"
+                ),
+            );
         for (name, value) in extra_env {
             cmd.env(name, value);
         }

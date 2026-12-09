@@ -118,8 +118,9 @@ fn sha256_b64(bytes: &[u8]) -> String {
 
 /// Planted canaries (D-23-5-24, AC8): unique values the Host must never repeat on the wire, on
 /// stderr or in the Transparency Log. The region is a `[host]` key, the manifest path is the
-/// directory Mira's manifest is read from, the SSO assertion is `MAOS_SSO_ASSERTION` in the
-/// Host's environment. The MCP server name and the host id have no configuration surface
+/// directory Mira's manifest is read from, the SSO assertion is the content of the file
+/// `MAOS_OPERATOR_ASSERTION_FILE` names in the Host's environment (any `MAOS_SSO_*` variable
+/// would make the door's SSO configured, and the Host's door is SSO off). The MCP server name and the host id have no configuration surface
 /// under `serve` (no Spirit of the Host file reaches an MCP server; the host id is derived by
 /// the cohort daemon): they are named in the module doc and not planted.
 const REGION: &str = "canary-region-7f3a";
@@ -213,8 +214,8 @@ impl World {
         std::fs::write(host.dir.join("server.key"), &server.key_pem).unwrap();
         std::fs::write(host.dir.join("idp.jwks.json"), idp.jwks()).unwrap();
         // The canaries the Host could leak: Mira's manifest at a path of its own (a copy, so the
-        // card text is the real one) and the SSO assertion in the Host's environment, where the
-        // door's assertion supply would read it. The region is a `[host]` key (below).
+        // card text is the real one) and the SSO assertion in a file the Host's environment names, where the
+        // operator's assertion supply would read it. The region is a `[host]` key (below).
         let manifest_dir = host.dir.join(MANIFEST_DIR);
         std::fs::create_dir_all(&manifest_dir).unwrap();
         let manifest = manifest_dir.join("manifest.toml");
@@ -223,7 +224,12 @@ impl World {
             &manifest,
         )
         .unwrap();
-        host.set_boot_env("MAOS_SSO_ASSERTION", SSO_ASSERTION);
+        let assertion_file = host.dir.join("operator-assertion");
+        std::fs::write(&assertion_file, SSO_ASSERTION).unwrap();
+        host.set_boot_env(
+            "MAOS_OPERATOR_ASSERTION_FILE",
+            &assertion_file.to_string_lossy(),
+        );
         let cohort = if spec.cohort {
             format!(
                 "[[host.a2a_peers]]\nspirit = 'mira'\nsend_allowlist = ['{ADMIT_INTENT}']\n\n\
@@ -782,14 +788,17 @@ fn ac2_ac4_an_admitted_send_is_an_a2a_task_journaled_first_and_the_cohort_path_i
     assert_eq!(answer["subject"], "orders-api");
     assert_eq!(answer["advisory"], "not_routed", "{answer}");
     assert_eq!(answer["prior_diagnoses"], 0, "{answer}");
-    // The door reads the same task, with origin a2a: by its own route, then through maosctl.
+    // Story 24.1: the door shows an operator only the tasks that operator accepted. A peer's
+    // task is the same 404 as an unknown id, by its own route and through maosctl.
     let (status, at_door) = door(&world.host, "GET", &format!("/v1/tasks/{id}"), "");
-    assert_eq!(status, 200, "{at_door}");
-    assert_eq!(at_door["origin"], "a2a", "{at_door}");
-    assert_eq!(at_door["state"], "completed", "{at_door}");
-    let shown = world.host.show(&id);
-    assert_eq!(shown["origin"], "a2a", "{shown}");
-    assert_eq!(shown["state"], "completed");
+    assert_eq!(status, 404, "{at_door}");
+    assert_eq!(at_door["error"], "task_not_found", "{at_door}");
+    let shown = world.host.ctl(&["task", "show", &id]);
+    assert!(
+        !shown.status.success(),
+        "maosctl task show answered a peer's task: {}",
+        String::from_utf8_lossy(&shown.stdout)
+    );
 
     // (AC2a) origin a2a, actor = the peer's name, the accept row before every delivery row;
     // the order is the log's own (rowid), never timing.

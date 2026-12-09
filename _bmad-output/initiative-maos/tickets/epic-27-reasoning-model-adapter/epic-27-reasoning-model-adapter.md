@@ -33,6 +33,14 @@ S3a–S9 remain unfiled until after v1.0.0 GA. The mandatory Epic 27 retrospecti
 ## Boundaries
 S3a profiles/defaults; S3b sampling resolver; S3c unknown-id refusal; S4 intent/Applied, incomplete text and reasoning-token breakdown; S5 Responses and Kimi; S6 cassette v2; S7 Anthropic flip; S8 continuations; S9 profile steward. Do not file keys by migration. Runtime discovery, a WireDialect framework and streaming are excluded.
 
+## Preflight (Epic 26 outgoing)
+
+- 26.3 observes Worker CLI egress usage separately from 27.2's provider usage fixes. The latter establishes canned-transport counting semantics, not invoice reconciliation; Worker spend remains unpriced until a daemon-configured model is bound. Raw usage is priced at read time, not debited again to the 24.6 reservation ledger; guarded priced driver budgets do not establish CLI egress enforcement.
+- 26.1 supplies concurrent Worker fan-out and the fixture CLI `journey_fleet` exit; 26.2 adds crash reconciliation and 26.4 workspace quota. The fixture CLI makes no provider call. On this host signed-T3/XFS-quota live witnesses skip; release holds 10 and 20 remain open. The hermetic `cargo test -p maos-journey-test --test journey_fleet` passes with live legs skipping; [integrated verification](../epic-26-worker-fleet-w11/epic-26-worker-fleet-w11-retrospective.md#epic-summary-and-evidence-inventory) records the candidate, gates and baseline reds. This is not live provider or billing evidence.
+- Kernel: 22,919 tokei against the 23,000 alarm, 81 lines headroom; Epic 26 added zero. Avoid assuming headroom for kernel growth.
+- Readiness: 27.1 **done**, no dispatch; 27.2 **done**, no dispatch. S3a–S9 are **blocked from filing** until post-v1.0.0 GA and the mandatory retrospective refinement and approval; S3b/S3c and S9 follow S3a, and S6 follows S4.
+- Dispatch-ready: no filed Epic 27 development story. After GA, dispatch the retrospective/refinement for approval before creating a slice; separately provision live Worker and billing evidence if a future scope requires it.
+
 ## References
 - parent — _bmad-output/initiative-maos/initiative-maos.md, Requirements R5
 - source — _bmad-output/initiative-maos/archive-v6/planning-artifacts/epics/epic-27-reasoning-model-adapter.md

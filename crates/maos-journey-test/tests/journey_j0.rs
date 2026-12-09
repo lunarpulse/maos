@@ -218,10 +218,16 @@ fn assert_j0_row_set(world: &JourneyWorld, halt_id: &str, spirit_pid: u32, clari
             |row| row.get(0),
         )
         .expect("the approval row exists");
+    // Story 24.1 appends the correlated `: operation=<id>` to the reasoning (the row stays a
+    // prefix match of the pre-24.1 text).
+    let (head, operation) = reasoning
+        .rsplit_once(": operation=")
+        .expect("the approval reasoning carries its operation id");
     assert_eq!(
-        reasoning,
+        head,
         format!("halt={halt_id}: provided_context: {clarification}")
     );
+    assert!(!operation.is_empty(), "the operation id is not empty");
 
     // Exactly one kind-4 COMPLETION row: intent prefix + `:completed`,
     // payload outcome + spirit_id. A concurrent REFUSED resolve over the
@@ -570,7 +576,9 @@ fn j0_halt_resolved_over_the_door() {
     assert!(audit.stdout.contains("epistemic.halt"));
     assert!(audit.stdout.contains("task.acceptance_criterion.ambiguous"));
     assert!(audit.stdout.contains("operator.halt-resolve."));
-    assert!(audit.stdout.contains(":completed"));
+    // The plain table cuts the intent column at 64 characters, and since Story 24.1 the
+    // `operator.halt-resolve.<operation id>` prefix alone fills it: the `:completed` suffix is
+    // pinned on the journal row itself by `assert_j0_row_set` below.
 
     assert_j0_row_set(
         &world,

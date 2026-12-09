@@ -150,6 +150,8 @@ pub enum UsageUnknownReason {
     ClientGone,
     /// The provider answered with a failure status or the exchange failed before a body.
     NotDelivered,
+    /// A paid-provider request on a route the meter does not read: attributed, never priced.
+    RouteUnmetered,
 }
 
 /// A cost frame as read: the [`CostFrameBody`] plus the Worker-egress usage marker. A frame

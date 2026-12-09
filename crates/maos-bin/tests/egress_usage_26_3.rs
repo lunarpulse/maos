@@ -38,6 +38,10 @@
 //!   `two_workers_are_each_charged_their_own_reply_once`.
 //! * **R7** `build_cost_report`: ignore the frame's `unpriced` marker. Red:
 //!   `cost_report_marks_unpriced_attempts_instead_of_a_zero_cost`.
+//!
+//! Round-3 plant (NOT applied here; mutate, red, restore by hash):
+//! * **S1** `WorkerMeter::begin`: return `None` for an unlisted route. Red:
+//!   `an_unlisted_post_on_a_bound_provider_is_a_typed_unknown_never_dropped`.
 
 use maos_bin::{egress::EgressHandle, egress_usage::ProviderKind};
 use maos_domain::cost::{UsageFrame, UsageUnknownReason};
@@ -728,7 +732,6 @@ async fn only_a_configured_provider_endpoint_and_its_routes_are_metered() {
     // (pid, kind the daemon configured for the host, route requested)
     let cases = [
         (81u32, None, "/v1/messages"),
-        (82, Some(ProviderKind::OpenAi), "/v1/messages"),
         (
             83,
             Some(ProviderKind::Anthropic),
@@ -761,6 +764,37 @@ async fn only_a_configured_provider_endpoint_and_its_routes_are_metered() {
             "pid {pid}: not a provider endpoint serving this route"
         );
     }
+    world.stop().await;
+}
+
+/// Round 3: a bound provider's POST outside the exact route list may be paid; it is attributed
+/// as a typed unknown with no cost, never silently unmetered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unlisted_post_on_a_bound_provider_is_a_typed_unknown_never_dropped() {
+    let world = World::start();
+    let cases = [
+        (101u32, ProviderKind::OpenAi, "/v1/completions"),
+        (102, ProviderKind::OpenAi, "/v1/messages"),
+    ];
+    for (pid, kind, route) in cases {
+        let (authority, served) = provider(vec![Reply::ok("{\"ok\":true}", 64)], None);
+        world.attempt_as(pid, &authority, kind, "POST", route);
+        assert_eq!(served.join().unwrap(), 1, "pid {pid}");
+        let frames = world.cost_frames(pid);
+        assert_eq!(
+            unknown_of(&frames),
+            [Some(UsageUnknownReason::RouteUnmetered)],
+            "pid {pid}"
+        );
+        assert!(frames[0].body.payload.dimensions.is_empty(), "pid {pid}");
+        assert!(!frames[0].unpriced, "pid {pid}");
+        assert_eq!(
+            frames[0].body.task_ref.as_deref(),
+            Some(format!("topology:{pid}").as_str())
+        );
+    }
+    let (report, _) = world.report();
+    assert_eq!(row(&report, 101)["usage_unknown"], 1, "{report}");
     world.stop().await;
 }
 

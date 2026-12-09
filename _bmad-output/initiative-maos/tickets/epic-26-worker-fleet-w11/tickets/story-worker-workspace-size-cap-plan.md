@@ -3,7 +3,7 @@ title: Worker workspace size cap
 type: feature
 ticket: '4'
 created: '2026-11-30'
-status: in-review
+status: done
 baseline_revision: '040b47ef5f84838d26462caa431e83a2d2f88835'
 route: full
 route_source: auto
@@ -79,6 +79,10 @@ After the review fixes, orchestrator-observed in the local verification run (hos
 E1, E2a, E2b, E3, E4, E5, E6, E7 and E9 each went red on its intended test in the plant table below: nine plants, run in place one at a time, each 3–6 seconds wall-clock with lib-only relink. Hashed restoration verified byte-identical. D-26.4-03 option B is **RULED**, subject to the four conditions in section 7: conditions (1) and (2) are satisfied; conditions (3) and (4), concerning E8, remain open. E8 and the peak measurement are **[blocked: needs substrate]**: orchestrator-observed on 2026-12-06, this host has no XFS project-quota mount and no writable cgroup, so neither can run locally. Story 26.4 remains `in-review`, not done.
 
 ## Implementation Notes
+
+**Closure (2026-12-10):** Epic 26 stories 26.1-26.4 are done by operator standing delegation after a lenient subagent risk check (26.1 DONE-WITH-RISK, 26.2 DONE-WITH-RISK, 26.3 initially NOT-OK on two points then fixed/recorded: unlisted provider routes now write a typed `route_unmetered` unknown row; crash-before-observer-finish accepted as residual with revisit trigger write-ahead attempt journal story; 26.4 DONE-WITH-RISK), at the level of local candidate implementation and recorded local evidence; residuals in the retrospective register are accepted for carry-forward. Live Worker overlap (26.1), crash cuts (26.2), egress live legs (26.3) and quota witnesses (26.4) were NOT demonstrated: this host has no signed-T3/XFS substrate and they skip; RELEASE-HOLDS rows 10 (26.2) and 20 (26.4) stay OPEN. The epic hermetic exit `cargo test -p maos-journey-test --test journey_fleet` passes with live legs skipping (hermetic witnesses green). Done under 2026-12-06 local-evidence ruling (extending the 2026-11-21 ruling), not new hosted or paid evidence; candidate unmerged; v1.1.0 tag, release approval, hosted/macOS legs and exact-landing-revision review deferred.
+
+Integrated verification is recorded in the [Epic 26 retrospective](../epic-26-worker-fleet-w11-retrospective.md#epic-summary-and-evidence-inventory).
 
 ## Plan Change Log
 
