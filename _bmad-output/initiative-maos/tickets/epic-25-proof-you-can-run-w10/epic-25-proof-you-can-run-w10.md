@@ -12,7 +12,7 @@ risk: high
 # Proof You Can Run (W10)
 
 ## Description
-Fourth Enterprise-Fit lane epic. A buyer verifies the guarantees on their own install and reads a control map. Created by correct-course 2026-11-13 (SCP 2026-11-13, operator-approved). 2 stories keep their original keys; the archived tracker is the status authority and records all of them as backlog.
+Fourth Enterprise-Fit lane epic. A buyer verifies the guarantees on their own install and reads a control map. The two original stories retain their archived keys. The 2026-12-09 operator ruling adds native story 25.3 after 25.1; the ticket tree owns dispatch order.
 
 ## Outcome
 An installed Host verifies its own guarantees offline and writes a signed report; every control-map row cites an invariant or gate and an evidence command.
@@ -24,13 +24,13 @@ An installed Host verifies its own guarantees offline and writes a signed report
 ## Constraints
 - Epic 24 closed and the Epic 24 retrospective preflights this epic (lane rule 6).
 - External prerequisite: 21-10-invariant-ledger-proofs supplies the callable predicates 25.1 runs. It is outside this initiative; its archived status is not proof the predicates are callable at the base 25.1 starts from.
-- Lane rules (SCP 2026-11-13 §4): adapters stay outside the kernel behind existing ports (24.3 is the only kernel-touching story); no new xtask gate; one hermetic exit per epic; each external standard pinned by version and re-read; a control is wired or labelled; each epic preflighted at the previous retrospective.
+- Lane rules (SCP 2026-11-13 §4): adapters stay outside the kernel behind existing ports; 24.3 and the narrowly scoped 25.3 T3 create fix are kernel changes. No new xtask gate; one hermetic exit per epic; each external standard pinned by version and re-read; a control is wired or labelled; each epic preflighted at the previous retrospective.
 - Confidence rules 1–11 of the Epic 21 file bind and are not repeated.
-- Kernel-Δ: Forecast 0 (lane rule 1).
+- Kernel-Δ: original forecast 0 → +1 to +3 tokei for 25.3 only (one option in the shared T3 create argv); forecast total ≤22,921, below the unchanged 23,000 alarm and 24,000 envelope.
 
 ## Done when
 - Each story's original acceptance criteria hold with independent review and recorded limits.
-- `maos verify --offline` passes. Created by 25.1 AC1; red at 1a57035e (no top-level verify verb, crates/maos-bin/src/verbs.rs:92-140). check-exit-commands reads the verb as owed by the open story named on the line.
+- `maos verify --offline` passes. The 25.1 verb is registered at `crates/maos-bin/src/verbs.rs:159-162` at `56ade1dea8` (formerly absent at `:92-140`, `1a57035e`); registration alone does not prove the hermetic exit.
 - The epic retrospective is held as a refinement session that preflights the next epic; it is not implied by story completion.
 
 ## Boundaries
@@ -65,6 +65,7 @@ Closes: FR75, NFR-Comp-6. The migration changes records only; archived inputs ar
 |---|---|---|
 | [25.1 — maos verify](tickets/story-maos-verify-plan.md#implementation-notes) | **ready-for-dev** in plan; implemented, not accepted | Round 1 rejected; fixes recorded, with the `--pull=never` and offline-witness residuals above. A no-skip hermetic exit needs the provisioned confined T3 substrate; pinned-probe execution and release packaging of `verify-assets` remain outstanding. Inspect actual diff for Light versus Full review tier, re-pin evidence to landing and obtain required closure authorization. |
 | [25.2 — control map](tickets/story-control-map-plan.md#decisions--ruled) | **blocked; needs ruling or primary sources** | D-25-2-01 A requires authorized pinned primary editions and verified clause metadata; missing texts block AC1. Alternatively the operator may authorize `mapped; primary text not verified locally`, without claiming local clause verification. That alternative is not the current ruling. Acceptance also requires the landed 25.1 command and actual verdict vocabulary. |
+| [25.3 — T3 offline image create](tickets/story-t3-offline-image-create-plan.md) | **ready-for-dev**, after 25.1 | Enforce no-pull at create; re-pin the kernel and re-bind the I9 evidence. Full review. Does not gate 25.2. |
 
 **Dispatch-ready list.**
 - 25.1: continue implementation follow-through and evidence preparation on the existing candidate; do not treat its plan status as Epic 24 closure, story acceptance or a release decision. Complete the integrated evidence and human gate first.

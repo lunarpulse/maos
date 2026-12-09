@@ -3,8 +3,7 @@ title: 'Control map'
 type: feature
 ticket: 2
 created: '2026-12-08'
-status: blocked
-blocked_on: 'AC1 requires pinned primary standards editions not locally available.'
+status: built
 baseline_revision: '49addb732179e54ca212a0aa3e26bd6c9175c631'
 route: full
 route_source: auto
@@ -82,3 +81,13 @@ A buyer can select a control, see exactly what MAOS demonstrated, reproduce that
 **Forecast [INFERENCE]:** reading `STABILITY.md`, the existing compliance directory, `maos-bin` test layout and the two delivered fixture paths shows only documentation and one new test target are needed. Production Rust **+0.000 kloc**, test Rust approximately **+0.06–0.12 kloc** (table scan, approved pairs, malformed-input cases); kernel **+0 tokei**, 22,868 → 22,868, 132 below the 23,000 alarm and 1,132 below the 24,000 envelope. At landing measure `check-kernel-baseline --json` and `kloc-check --json`; if a governed pin changes, use `scripts/repin.py` and record the HISTORY row in the same commit. No kernel budget decision.
 
 **Deferred, not evidence:** external certification, paid/hosted trials, CI, exact-revision release approval, undelivered E24 controls, and any expansion of 25.1's verification legs. Missing primary sources and a missing 25.1 artifact are acceptance blockers, not deferred ACs.
+
+## Implementation Notes
+
+**Ruling (2026-12-09, operator):** unblock with the documented option — every standards clause is labelled `mapped; primary text not verified locally`; no clause verification is claimed. D-25-2-01 A (pinned primary editions) is superseded for this story by that ruling; the labelling is the limit, not a defect.
+
+**Built.** `docs/compliance/control-map.md` (five rows: EU record-keeping Art. 12 and human oversight Art. 14, ISO/IEC 42001 Annex A.6.2.8, NIST AI RMF GOVERN 3.2, AIUC-1 with no clause cited; installed-verification and not-claimable prose outside the table) and the single std-only test `crates/maos-bin/tests/control_map_25.rs::every_control_has_evidence`. Locators are from secondary knowledge and are unverified. Rows map to two delivered witnesses only (23.4/23.6 seal + SIEM file; 24.1 door authorization); 24.2–24.6 stay prose. Production Rust +0; no dependency, feature, gate or kernel change.
+
+**Verified (local, one image).** `control_map_25 every_control_has_evidence --exact` 1 passed; the two cited witnesses each 1 passed (`airgap_posture_23_6` with `--features network`; `operator_plane_24` AC2). **Plant `accept-unpaired-command`:** pair-membership check disabled → the test's negative cases went red; source hash-restored, green rerun. **Plant `claim-planned-hold`:** manual semantic review only (not a Rust failure): a 24.1 row claiming the 24.3 approval hold is enforced is not supported by the permission/denial witness; the committed row states the opposite.
+
+**Limits / open.** Clause locators unverified; AIUC-1 revision unpinned. NIST and ISO rows reuse the same two mechanisms by ruling-level judgement, not by verified provision text. `maos verify --offline` was not run here; the map states it does not execute these two witnesses. 25.1 acceptance, an independent different-family review and exit-time re-pin remain with the orchestrator; Epic 25 exit still depends on 25.1.

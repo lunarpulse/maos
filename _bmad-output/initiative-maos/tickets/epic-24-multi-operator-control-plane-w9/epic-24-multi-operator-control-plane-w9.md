@@ -7,6 +7,7 @@ sources: ["_bmad-output/initiative-maos/archive-v6/planning-artifacts/epics/epic
 companions: []
 after: [epic-23-standards-interop-w8]
 risk: high
+status: done
 ---
 
 # Multi-Operator Control Plane (W9)
@@ -107,7 +108,7 @@ The 2026-11-30 remeasurements in the leaves are historical: the bearer, loopback
 - 24.5: [per-Spirit PDP subjects plan](tickets/story-per-spirit-pdp-subjects-plan.md) — 3 D-rows.
 - 24.6: [budgets as policy plan](tickets/story-budgets-as-policy-plan.md) — 6 D-rows.
 
-**Current story status:** 24.1, 24.2, 24.3, 24.4, 24.5 and 24.6 are `built`. The epic is not done or accepted; acceptance and any story `done` require a human decision with this qualifier: **Done under 2026-12-06 local-evidence ruling (extending the 2026-11-21 ruling), not new hosted or paid evidence; candidate unmerged; v1.1.0 tag, release approval, hosted/macOS legs and exact-landing-revision review deferred.**
+**Closure (2026-12-09):** 24.1, 24.2, 24.3, 24.4, 24.5 and 24.6 and the epic are `done`, with residuals carried in the [retrospective register](epic-24-multi-operator-control-plane-w9-retrospective.md#per-story-residual-register). Done under 2026-12-06 local-evidence ruling (extending the 2026-11-21 ruling), not new hosted or paid evidence; candidate unmerged; v1.1.0 tag, release approval, hosted/macOS legs and exact-landing-revision review deferred. Operator delegated the done decision on 2026-12-09 after a subagent risk check (24.1/24.2 done-ok; 24.3-24.6 done-with-recorded-residuals; no must-fix).
 
 ### Decisions to surface in story creation
 

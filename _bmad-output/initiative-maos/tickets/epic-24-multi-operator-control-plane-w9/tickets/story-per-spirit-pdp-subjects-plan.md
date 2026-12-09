@@ -3,7 +3,7 @@ title: 'Per-Spirit PDP subjects'
 type: feature
 ticket: 5
 created: '2026-12-07'
-status: built
+status: done
 baseline_revision: '0f2c72a625ec743b12c127aa5f90b59099487408'
 route: full
 route_source: auto
@@ -86,6 +86,8 @@ Planned, not run. One build coordinator; start green, plant one site at a time, 
 **Kernel/KLOC forecast [INFERENCE]: 0 tokei / 0.000 kernel KLOC** against the integrated 22,868; standalone total 22,868, 132 to the 23,000 alarm and 1,132 to the 24,000 envelope. Method: read the producer, wire request, governor, domain request, Cedar builder and existing local mint/rollback call above. All proposed provenance and decision work is outside kernel; unchanged mediation uses the same local PID and scope. This is a lane constraint, not proof of a trusted producer. If none is available outside kernel, stop at D-24-5-01; do not implement a kernel workaround. Combined growth from other stories is not this story's allocation. Non-kernel production forecast for D-24-5-01 A, D-24-5-02 A and D-24-5-03 A [INFERENCE]: ~0.2–0.5 KLOC across producer/binding validation, domain/adapter and bin composition; excludes tests, depends on 24.1's handoff. No prototype. Landing: measure `check-kernel-baseline` and `kloc-check --json` at the exact revision; process any required baseline re-pin with `scripts/repin.py` and HISTORY row in the same commit, never re-pin to hide an unexplained delta. Integrated owner retains the 48,836,277-byte stripped size ceiling and separate listener spike; no new gate.
 
 ## Implementation Notes
+
+Done under 2026-12-06 local-evidence ruling (extending the 2026-11-21 ruling), not new hosted or paid evidence; candidate unmerged; v1.1.0 tag, release approval, hosted/macOS legs and exact-landing-revision review deferred. Operator delegated the done decision on 2026-12-09 after a subagent risk check (24.1/24.2 done-ok; 24.3-24.6 done-with-recorded-residuals; no must-fix).
 
 **Integrated verification:** Integrated candidate = merge of lane 1 (24.2/24.3/24.6) and lane 2 (24.4/24.5/25.1) at `7a8a7830` on `bmad/e24-integration`; `cargo check --workspace --all-targets` clean; `operator_plane_24` 95 passed; full `cargo test -p maos-bin --no-fail-fast` red only on pre-existing `spawned_scope_17_3c` (7 failed) and `wasm_skill_authoring_20_8` (1 failed: `signed::installed_signed_manifest_journals_verified_publisher_and_rejects_tamper`); `-p maos-a2a-core` red only on pre-existing `manifest_refusal_wire_23_7::denial_releases_the_shared_gate_before_the_slow_rejected_journal_append`; control, skill, cohort, a2a-tcp, iac, cli suites green; gates check-ticket-tree/env-contract/test-cost/dependency-closure/kernel-baseline/kloc-check/service-boundary pass; kernel 22,918 tokei (alarm 23,000, ceiling 24,000; 82 headroom); hosted CI not run (deferred to release); `done` needs a human with the qualifier text in the epic file.
 

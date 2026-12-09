@@ -546,13 +546,43 @@ struct SignatureBlock {
     signature: String,
 }
 
-/// The report document: only a payload and its signature, no unsigned extension.
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Envelope<'a> {
-    #[serde(borrow)]
-    payload: &'a serde_json::value::RawValue,
-    signature: SignatureBlock,
+/// The exact payload span and signature block of a report document laid out as
+/// `{"payload":<object>,"signature":<block>}` and nothing else: any other
+/// layout, unsigned extension or reordering is refused.
+fn split_envelope(bytes: &[u8]) -> Option<(&[u8], SignatureBlock)> {
+    const HEAD: &[u8] = br#"{"payload":"#;
+    const MID: &[u8] = br#","signature":"#;
+    let rest = bytes.strip_prefix(HEAD)?;
+    if rest.first() != Some(&b'{') {
+        return None;
+    }
+    let (mut depth, mut in_string, mut escaped, mut end) = (0usize, false, false, None);
+    for (index, &byte) in rest.iter().enumerate() {
+        if in_string {
+            match (escaped, byte) {
+                (true, _) => escaped = false,
+                (false, b'\\') => escaped = true,
+                (false, b'"') => in_string = false,
+                _ => {}
+            }
+            continue;
+        }
+        match byte {
+            b'"' => in_string = true,
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    end = Some(index + 1);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let (payload, tail) = rest.split_at(end?);
+    let block = tail.strip_prefix(MID)?.strip_suffix(b"}")?;
+    Some((payload, serde_json::from_slice(block).ok()?))
 }
 
 /// The signed report document for `payload`: the canonical payload text is
@@ -586,9 +616,7 @@ pub fn sign(payload: &Value, seed: &[u8; 32]) -> Result<Vec<u8>, ReportError> {
 /// and the payload must be the canonical text that was signed (so duplicate
 /// keys or any other re-encoding are refused).
 pub fn verify_report(bytes: &[u8], expected_public: &[u8; 32]) -> Result<Value, ReportError> {
-    let envelope: Envelope<'_> =
-        serde_json::from_slice(bytes).map_err(|_| ReportError::Signature)?;
-    let block = &envelope.signature;
+    let (raw, block) = split_envelope(bytes).ok_or(ReportError::Signature)?;
     if block.algorithm != "Ed25519"
         || block.context != REPORT_SCHEMA
         || block.public_key != hex::encode(expected_public)
@@ -596,7 +624,6 @@ pub fn verify_report(bytes: &[u8], expected_public: &[u8; 32]) -> Result<Value, 
         return Err(ReportError::Signature);
     }
     let signature = hex::decode(&block.signature).map_err(|_| ReportError::Signature)?;
-    let raw = envelope.payload.get().as_bytes();
     ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, expected_public)
         .verify(&signed_bytes(raw), &signature)
         .map_err(|_| ReportError::Signature)?;

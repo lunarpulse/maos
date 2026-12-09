@@ -29,3 +29,17 @@ refine = true
 unknown = "Epic not started. Before refinement completes, the create/refine step must re-measure every cite recorded at HEAD 1a57035e against the current base and may tighten, not add uncited, criteria."
 plan_checkpoint = true
 done_checkpoint = true
+
+[[entry]]
+id = 3
+type = "story"
+title = "T3 offline image create"
+description = "T3 creates use only the inspected local image; a missing image cannot trigger a registry pull."
+verify = "Exercise the no-pull policy on every T3 create path; verify the new kernel pin and 25.1 I9 evidence together."
+covers = ["R1"]
+after = [1]
+hitl = false
+risk = "high"
+refine = true
+plan_checkpoint = true
+done_checkpoint = true

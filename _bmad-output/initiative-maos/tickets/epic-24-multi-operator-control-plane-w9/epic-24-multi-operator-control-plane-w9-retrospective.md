@@ -86,7 +86,7 @@ Each row is a distinct open limit or recorded design boundary; owners are propos
 | [25.1](../epic-25-proof-you-can-run-w10/tickets/story-maos-verify-plan.md#implementation-notes) | Kernel T3 create lacks `--pull=never`; inspect-to-create pull window | Kernel security owner | Obtain kernel-lane ruling, close the window, then re-scan I9 and re-pin assets. |
 | 25.1 | Offline witness sees proxy only, may skip enforcement and omits probe | Verification owner | Observe direct DNS/TCP as well; run the pinned probe with provisioned T3 and no skip allowance. |
 | 25.1 | Installed `verify-assets` release packaging absent; test stages layout | Release owner | Package and verify the installed artifact before release claims. |
-| [25.2](../epic-25-proof-you-can-run-w10/tickets/story-control-map-plan.md) | Blocked on authorized pinned primary standards editions and clause metadata | Standards owner/operator | Supply editions and verify metadata, or explicitly rule the documented unverified-primary-text alternative. |
+| [25.2](../epic-25-proof-you-can-run-w10/tickets/story-control-map-plan.md) | Primary standards text not verified locally | Standards owner/operator | Unblocked by operator ruling with the label `mapped; primary text not verified locally`; verify against authorized pinned editions when available. |
 
 ## Behavior verification
 
@@ -109,20 +109,22 @@ The seven actions in the [Epic 23 retrospective](../epic-23-standards-interop-w8
 
 ## Action items and operator rulings
 
-D-P-01–10 below record the operator-supplied rulings for this run; the role assignments and implementation steps are proposed routing, not new authority. The [E24 build policy](epic-24-multi-operator-control-plane-w9.md#build-policy-adopted-2026-12-08) records decision 5 and lane mechanics; the remaining D-P rulings are supplied to this headless run and are not independently reconstructed from session logs. None grants release, changes a ticket or overrides an unresolved safety boundary.
+The 2026-12-09 operator rulings are recorded below. Role assignments and implementation steps remain proposed routing. D-P-06, D-P-08, D-P-09 and D-P-10 remain open and unruled; their descriptions are proposals, not approvals. None of these rulings grants release or overrides an unresolved safety boundary.
 
 | ID / owner | Ruling and next action |
 |---|---|
-| D-P-01 — review coordinator | Apply decision 5 to local E24+: one different-family review, at most two correction rounds, named survivors. Preserve the five blocking classes and distinguish a fix from reviewer approval. |
-| D-P-02 — security and story owners | Route deep-defence survivors in the residual register to owned closure or explicit operator acceptance; do not erase them merely because the correction cap was reached. |
-| D-P-03 — product owner and human approver | Continue at `built` after the applicable local correction process; collect `done` signatures in an epic batch. Reconcile store state only through the normal authorized workflow. |
-| D-P-04 — release operator | Apply the standing local-evidence extension for E24–E26 without upgrading it to hosted, paid or landing evidence; use the exact qualifier below for any human `done`. |
-| D-P-05 — lane orchestrator | E25 and E26.1/26.3 may proceed in parallel with E24 under the operator ruling; pin dependencies and preserve each story's own blockers, including 25.2's primary editions. |
-| D-P-06 — release and E22/E23 owners | E23/E22 closure obligations do not gate local `built`; carry them as separate formal closure/release obligations, not as satisfied or waived. |
-| D-P-07 — review coordinator | Determine review depth by actual change tier; for 25.1 inspect its actual diff for Light versus Full rather than assuming either ([E25 preflight](../epic-25-proof-you-can-run-w10/epic-25-proof-you-can-run-w10.md#readiness-and-dispatch)). |
-| D-P-08 — kernel owner/operator | Use the 24.3 kernel contingency: stop and seek a ruling if the measured plan would cross 23,000; keep the 24,000 ceiling and assess R-a/R-b and 25.1's pull window together without presuming a waiver. |
-| D-P-09 — E26 owner | Preserve `journey_fleet` ordering: 26.1 creates the exit before dependent stories rely on it; parallelize eligible preparation without claiming the missing exit is green. |
-| D-P-10 — planning owner | Plan E27/E28 as the operator's batch; retain their actual dependency, review and closure gates rather than inferring completion. |
+| D-P-01 — review coordinator | **Ruled YES/accepted.** Apply decision 5 to local E24+: one different-family review, at most two correction rounds, named survivors. Preserve the five blocking classes and distinguish a fix from reviewer approval. |
+| D-P-02 — security and story owners | **Ruled YES/accepted.** Carry deep-defence survivors in the residual register to owned closure or explicit operator acceptance; do not erase them merely because the correction cap was reached. |
+| D-P-03 — product owner and human approver | **Ruled YES/accepted.** Collect `done` decisions in an epic batch after the applicable local correction process; reconcile store state through the normal authorized workflow. |
+| D-P-04 — release operator | **Ruled YES/accepted.** Apply the standing local-evidence extension for E24–E26 without upgrading it to hosted, paid or landing evidence; use the exact qualifier below for `done`. |
+| D-P-05 — lane orchestrator | **Ruled YES/accepted.** E25 and E26.1/26.3 may proceed in parallel with E24; pin dependencies and preserve story-specific boundaries. The operator separately unblocked 25.2 with the label `mapped; primary text not verified locally`. |
+| D-P-06 — release and E22/E23 owners | **Open/unruled.** Proposed: carry E23/E22 formal closure and release obligations separately, not as satisfied or waived. |
+| D-P-07 — review coordinator | **Ruled YES; applied with D-P-01.** Determine review depth by actual change tier; for 25.1 inspect its actual diff for Light versus Full rather than assuming either ([E25 preflight](../epic-25-proof-you-can-run-w10/epic-25-proof-you-can-run-w10.md#readiness-and-dispatch)). |
+| D-P-08 — kernel owner/operator | **Open/unruled.** Proposed: use the 24.3 kernel contingency, stopping for a ruling if the measured plan would cross 23,000; keep the 24,000 ceiling and assess R-a/R-b and 25.1's pull window without presuming a waiver. |
+| D-P-09 — E26 owner | **Open/unruled.** Proposed: preserve `journey_fleet` ordering and avoid claiming the missing exit is green. |
+| D-P-10 — planning owner | **Open/unruled.** Proposed: plan E27/E28 as a batch, retaining their actual dependency, review and closure gates. |
+
+**Additional operator rulings (2026-12-09):** The `raw_value` feature is to be reverted; no new features. 25.2 is unblocked with `mapped; primary text not verified locally` labeling. The kernel `--pull=never` story was opened as Epic 25 ticket 25.3.
 
 Additional proposed actions: **Product owner** reconcile 24.4's fixture-only revoke and 24.5's human-only producer against the original criteria without overstating them. **Release owner** arrange landing-revision exit, review, feature/hosted evidence, size and applicable holds separately from local build. **Verification owner** close the register's missing witnesses. These are proposals, not edits or approvals.
 
@@ -132,24 +134,24 @@ The trade-offs in D-24-3-01 (unchanged kernel alarm and externalized admission),
 
 ## Acceptance verdict
 
-**rejected** — **not accepted**, against the epic's declared criteria at the retrospective. Its machine completeness rule rejected the then-unfinished 24.2–24.6; those stories are now `built`, not `done`. The integrated result is recorded above; the refinement session and human closure have not been established, and the recorded limits do not prove every original production claim. Local story evidence and the operator's local build rulings are not silently revoked by this verdict.
+**Accepted by operator delegation 2026-12-09 with residuals carried (see register).** The original machine completeness verdict was rejected at the retrospective; it is retained as historical evidence, not a fresh review or proof that every original production claim is met. The six stories are `done` under the delegated decision, and the residual register remains open.
 
-**Recommendation, not acceptance:** the human may evaluate the combined results, declared criteria and explicit residuals, then authorize batched `done` only if appropriate. Any such decision must carry exactly: **Done under 2026-12-06 local-evidence ruling (extending the 2026-11-21 ruling), not new hosted or paid evidence; candidate unmerged; v1.1.0 tag, release approval, hosted/macOS legs and exact-landing-revision review deferred.** The human decision is separate from this machine verdict and cannot manufacture pending evidence or grant a release.
+Done under 2026-12-06 local-evidence ruling (extending the 2026-11-21 ruling), not new hosted or paid evidence; candidate unmerged; v1.1.0 tag, release approval, hosted/macOS legs and exact-landing-revision review deferred. Operator delegated the done decision on 2026-12-09 after a subagent risk check (24.1/24.2 done-ok; 24.3-24.6 done-with-recorded-residuals; no must-fix).
 
 ## Carry into Epic 25 and 26
 
 - Keep 24.4 revoke, 24.5 human-only producer and 24.6 provider-ceiling limitations visible in control maps and buyer claims.
-- Keep 25.1's `--pull=never`, direct-egress witness, T3 provisioning, packaging and I9 re-pin obligations; 25.2 remains blocked on standards text or an explicit alternative ruling.
+- Keep 25.1's direct-egress witness, T3 provisioning, packaging and I9 re-pin obligations; kernel `--pull=never` is Epic 25 story 25.3. 25.2 is unblocked with `mapped; primary text not verified locally` labeling.
 - Preserve the integrated result and E24 shared contracts; no new xtask gate. Create E26's `journey_fleet` in 26.1 before relying on it.
 - Preserve 22,918/23,000/24,000 kernel budget and seek a ruling on any alarm crossing or kernel-lock contingency.
 
 ## Open questions
 
 - What additional exact-landing verification will the human require beyond the recorded integrated result?
-- Which residuals require remediation or explicit acceptance before a human can authorize `done`, and what exact landing revision will meet the separate release gates?
+- What exact landing revision will meet the separate release gates, and how will the carried residuals be resolved?
 - Which kernel serialization and Host token-ownership designs can be accommodated without an unruled alarm crossing?
-- Will the operator provide authorized standards editions for 25.2 or rule the explicitly labelled alternative?
+- When will authorized standards editions be available to verify 25.2's primary text?
 
 ## Assumptions
 
-Headless selection is the explicitly named Epic 24 folder. The original status query supplied the five then-unfinished refs; their later `built` status and the supplied integrated result are recorded above. The original machine verdict is rejected under the mandatory completeness rule and is not a human acceptance. D-P-01–10 are operator-supplied rulings; each role assignment, residual next action and possible ADR consideration is proposed without interactive confirmation. No session-log reconstruction, exact-landing evidence or release authorization is assumed.
+Headless selection is the explicitly named Epic 24 folder. The original status query supplied the five then-unfinished refs; their later `built` status and the supplied integrated result are recorded above. The original machine verdict is rejected under the mandatory completeness rule; the separate operator-delegated acceptance is recorded above. D-P-06, D-P-08, D-P-09 and D-P-10 remain open and unruled. No session-log reconstruction, exact-landing evidence or release authorization is assumed.

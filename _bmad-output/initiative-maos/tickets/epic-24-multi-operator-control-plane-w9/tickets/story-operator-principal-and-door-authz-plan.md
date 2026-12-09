@@ -3,7 +3,7 @@ title: 'Operator principal and door authorization'
 type: feature
 ticket: 1
 created: '2026-12-07'
-status: built
+status: done
 baseline_revision: '0f2c72a625ec743b12c127aa5f90b59099487408'
 route: full
 route_source: auto
@@ -136,6 +136,8 @@ Landing owner runs `cargo test -p maos-bin --test operator_plane_24`, affected d
 Planning evidence only. D-rows are ruled; Epic 23 dispatch prerequisite remains outstanding. No executable, migration, hold closure, review result or runtime measurement is claimed. The completion row's current best-effort append and the collective erase's backed positive are explicit landing risks, not proof of durable success.
 
 ## Implementation Notes (built)
+
+Done under 2026-12-06 local-evidence ruling (extending the 2026-11-21 ruling), not new hosted or paid evidence; candidate unmerged; v1.1.0 tag, release approval, hosted/macOS legs and exact-landing-revision review deferred. Operator delegated the done decision on 2026-12-09 after a subagent risk check (24.1/24.2 done-ok; 24.3-24.6 done-with-recorded-residuals; no must-fix).
 
 Built and verified locally only; no hosted CI. This section supersedes the planning-only status of the preceding note, not the outstanding release or landing obligations.
 
