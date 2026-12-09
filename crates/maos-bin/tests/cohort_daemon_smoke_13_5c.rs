@@ -936,7 +936,7 @@ fn composition_root_does_not_seed_manifest_scopes() {
     // Story 24.5 — 63 → 66: `collective_digest_producer.rs`, `collective_governance.rs` and
     // `collective_read_port.rs` join it.
     // Ring the doorbell, do not widen the wall.
-    const SCANNED_SOURCE_FILES: [(&str, &str); 75] = [
+    const SCANNED_SOURCE_FILES: [(&str, &str); 77] = [
         ("main.rs", include_str!("../src/main.rs")),
         ("workflow.rs", include_str!("../src/workflow.rs")),
         ("invocation.rs", include_str!("../src/invocation.rs")),
@@ -1213,6 +1213,12 @@ fn composition_root_does_not_seed_manifest_scopes() {
             "operator_wiring.rs",
             include_str!("../src/operator_wiring.rs"),
         ),
+        // Story 26.1 — the `--parallel` slot bookkeeping. Pure state; it never seeds the
+        // manifest-derived policy table.
+        ("fleet.rs", include_str!("../src/fleet.rs")),
+        // Story 26.3 — the Worker egress usage meter. It writes cost frames and never seeds the
+        // manifest-derived policy table.
+        ("egress_usage.rs", include_str!("../src/egress_usage.rs")),
     ];
     let source_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let source_file_count = std::fs::read_dir(&source_dir)

@@ -166,3 +166,51 @@ its own `bh-` id namespace and is resolvable only by the budget verb (human-only
 bearer is refused). A coincident PDP deny on the same key survives the budget's release (the
 deny sets are composed from per-source state, not swapped wholesale); restart restores the
 decision, never a second increment.
+
+## Amendment — Story 26.3: Worker egress usage metering
+
+**Observation point.** Each Worker's egress proxy (created by the daemon with the Worker's PID
+and task id bound) may observe the reply stream it already forwards to that Worker, with a
+bounded, format-aware reader (D-26-3-01 A, ruled 2026-12-10). Only attempts whose request was fully
+sent upstream to a daemon-configured provider endpoint (the public Anthropic and OpenAI hosts by
+default) on a route that provider serves for inference (`/v1/messages` and its OpenAI-compatible
+`/v1/chat/completions` for Anthropic, read in the chat schema and charged as Anthropic;
+`/v1/chat/completions` and `/v1/responses` for OpenAI) are metered; refusals before dispatch,
+health checks, other routes and granted hosts that merely answer on an inference path are not.
+The reader retains two counts and flags; never headers, URLs, bodies, credentials or the reply's
+`model` text (a row's provider is the configured endpoint's family and its model is the fixed
+`unavailable`, so an operator prices Worker spend under that model until a daemon-configured model
+is bound to the Worker). It buffers at most 4 MiB of one JSON document, SSE line or leading
+whitespace, and reads only the route's designated fields without building the rest of the reply. There is no second
+TLS interception layer and no extra provider request. Forwarding is unchanged.
+
+**Actor and row.** The sink is bound at proxy creation: the PID (envelope and payload) and the
+task id come from the daemon, never from the reply. The Worker's principal is not bound there, so
+it is written `Unattributed`/`Unknown` (reported `host-unallocated`), not the orchestrator. One
+`CostAttribution` frame (`intent` `cost:worker-egress`) is confirmed per attempt on every exit
+path; an unconfirmed write is typed failure evidence on the proxy and is never retried against the
+provider. Metering writes no budget-ledger row and does not reconcile frames against the 24.6
+ledger.
+
+**Unknown semantics.** Usage is the provider's validated input and output token counts (a
+non-negative integer within `u32`; latest cumulative value wins, so a restated final SSE event is
+not billed twice; reasoning tokens are already inside the output count). Both counts must come
+from one usage object under the route's own keys (`input_tokens`/`output_tokens`, or
+`prompt_tokens`/`completion_tokens` on chat completions); only Anthropic's split across
+`message_start` (input) and `message_delta` (output) is allowed. A stream counts only with the
+route's completion evidence (Anthropic `message_delta` and `message_stop`, chat `[DONE]`,
+Responses `response.completed`); events are valid only in order (Anthropic start, deltas, stop; one usage object and one completion per chat or Responses reply), and contradictory evidence (an early stop, a second start, a duplicate completion, a recognized `event:` name that disagrees with its data) is `invalid`; a provider error event, by name or by data, is `invalid` and sticky; a stream that ends
+without the evidence is `missing`. If both counts are not read, the frame
+carries no dimensions and a closed `usage_unknown` reason (`missing`, `invalid`, `oversize`,
+`unsupported`, `interrupted`, `client_gone`, `not_delivered`). The reader counts these attempts in
+`usage_unknown`, apart from known zero, an unknown principal confidence, a decode warning and an
+absent row, and prices nothing for them. Frames without the marker read as before.
+
+**Unpriced.** No model is bound to a Worker, so a known row with positive tokens carries an
+`unpriced` marker and no numeric cost; `maosctl audit cost-reconcile` counts them per row as
+`unpriced`, apart from a known zero, and every cost figure it prints is priced-only.
+
+**Limits.** This is observability, not an invoice or enforcement: the 24.6 bound `(C + K) × M`
+still covers guarded, priced driver attempts only and assumes the provider honors its output
+ceiling; a failed or crashed attempt is not a refund. A provider failure status is recorded as
+`not_delivered` (unknown, not asserted unbilled); the observer is armed before the request write, and dispatch admission is checked under the lock that latches a failure and shuts every registered connection, so no write starts after a latch. Anthropic cache-token dimensions are not read (27.2 semantics).

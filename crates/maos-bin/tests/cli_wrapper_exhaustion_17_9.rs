@@ -296,6 +296,7 @@ impl World {
                     once: true,
                     scene: None,
                     epic: None,
+                    parallel: 1,
                 },
                 Arc::clone(&self.log),
                 Arc::clone(&self.capability),

@@ -5461,6 +5461,12 @@ struct CostReportRow {
     model: String,
     tokens_in: i64,
     tokens_out: i64,
+    /// Attempts whose usage was unreadable: counted here, never as zero tokens above.
+    usage_unknown: u32,
+    /// Attempts with known tokens that no price applies to: their cost is unpriced, not zero,
+    /// and `cost_micro` leaves them out.
+    unpriced: u32,
+    /// Priced attempts only.
     cost_micro: u64,
 }
 /// FR64 cost-reconcile report.
@@ -5527,27 +5533,33 @@ fn build_cost_report(
     pricing: &maos_domain::cost::ProviderPricingConfig,
     names: &maos_audit::SpiritNames,
 ) -> CostReport {
-    use maos_domain::cost::{AttributionSource, CostDimension, CostFrameBody, PrincipalRef};
+    use maos_domain::cost::{AttributionSource, CostDimension, PrincipalRef, UsageFrame};
     use std::collections::BTreeMap;
 
+    // Accumulator: tokens in and out, attempts with unknown usage, unpriced attempts, and the
+    // tokens a price applied to (the only ones cost is computed from).
+    type Acc = (i64, i64, u32, u32, i64, i64);
     // Task, principal, source, Spirit name, pid, provider, model.
     type Key = (String, String, &'static str, String, u32, String, String);
-    // Accumulator: (tokens_in, tokens_out)
-    let mut groups: BTreeMap<Key, (i64, i64)> = BTreeMap::new();
+    let mut groups: BTreeMap<Key, Acc> = BTreeMap::new();
     let mut warnings: Vec<String> = Vec::new();
     let mut per_spirit_cost: BTreeMap<(u64, u32), (u128, u128)> = BTreeMap::new();
 
     for entry in entries {
-        let frame: CostFrameBody = match serde_json::from_str(&entry.payload) {
+        let usage_frame: UsageFrame = match serde_json::from_str(&entry.payload) {
             Ok(p) => p,
-            Err(e) => {
+            Err(_) => {
+                // A fixed reason: the decode error can quote the frame's own text.
                 warnings.push(format!(
-                    "skipping malformed cost payload for frame {}: {e}",
+                    "skipping malformed cost payload for frame {}: malformed frame",
                     entry.frame_id_hex
                 ));
                 continue;
             }
         };
+        let unknown_usage = usage_frame.usage_unknown.is_some();
+        let marked_unpriced = usage_frame.unpriced;
+        let frame = usage_frame.body;
         let payload = frame.payload;
         if entry.spirit_pid != payload.spirit_pid
             || frame.task_ref.as_ref().is_some_and(|task| task.len() > 256)
@@ -5584,7 +5596,11 @@ fn build_cost_report(
         let totals = per_spirit_cost
             .entry((entry.boot_nonce, payload.spirit_pid))
             .or_insert((0, 0));
-        if let Some(price) = pricing.lookup(&payload.provider, &payload.model) {
+        // An unknown attempt prices nothing: its tokens are not zero, they are not known.
+        let price = pricing
+            .lookup(&payload.provider, &payload.model)
+            .filter(|_| !unknown_usage && !marked_unpriced);
+        if let Some(price) = price {
             let cost = (tokens_in as u128)
                 .saturating_mul(price.input_price_micro_per_1k as u128)
                 .saturating_add(
@@ -5630,18 +5646,29 @@ fn build_cost_report(
             payload.provider.clone(),
             payload.model.clone(),
         );
-        let acc = groups.entry(key).or_insert((0, 0));
-        acc.0 = acc.0.saturating_add(tokens_in);
-        acc.1 = acc.1.saturating_add(tokens_out);
+        let acc = groups.entry(key).or_insert((0, 0, 0, 0, 0, 0));
+        if unknown_usage {
+            acc.2 = acc.2.saturating_add(1);
+        } else {
+            acc.0 = acc.0.saturating_add(tokens_in);
+            acc.1 = acc.1.saturating_add(tokens_out);
+            if price.is_some() {
+                acc.4 = acc.4.saturating_add(tokens_in);
+                acc.5 = acc.5.saturating_add(tokens_out);
+            } else if tokens_in.saturating_add(tokens_out) > 0 {
+                acc.3 = acc.3.saturating_add(1);
+            }
+        }
     }
 
     // First pass: compute full-precision cost per group and the authoritative
     // total.  R5 requires exactly one division by 1000 at the window boundary.
-    let mut row_precisions: Vec<(Key, (i64, i64), u128)> = Vec::with_capacity(groups.len());
+    let mut row_precisions: Vec<(Key, Acc, u128)> = Vec::with_capacity(groups.len());
     let mut total_cost_u128: u128 = 0;
     let mut attributed_cost_u128: u128 = 0;
 
-    for (key, (tokens_in, tokens_out)) in &groups {
+    for (key, acc) in &groups {
+        let (_, _, _, _, priced_in, priced_out) = *acc;
         let (input_price, output_price) = match pricing.lookup(&key.5, &key.6) {
             Some(entry) => (
                 entry.input_price_micro_per_1k,
@@ -5656,15 +5683,15 @@ fn build_cost_report(
             }
         };
 
-        let cost_u128 = (*tokens_in as u128)
+        let cost_u128 = (priced_in as u128)
             .saturating_mul(input_price as u128)
-            .saturating_add((*tokens_out as u128).saturating_mul(output_price as u128));
+            .saturating_add((priced_out as u128).saturating_mul(output_price as u128));
 
         total_cost_u128 = total_cost_u128.saturating_add(cost_u128);
         if key.1 != "host-unallocated" {
             attributed_cost_u128 = attributed_cost_u128.saturating_add(cost_u128);
         }
-        row_precisions.push((key.clone(), (*tokens_in, *tokens_out), cost_u128));
+        row_precisions.push((key.clone(), *acc, cost_u128));
     }
 
     let total_cost_micro = u64::try_from(total_cost_u128 / 1000).unwrap_or(u64::MAX);
@@ -5687,10 +5714,15 @@ fn build_cost_report(
     // eliminates per-row rounding drift.
     let mut rows = Vec::with_capacity(row_precisions.len());
     let mut assigned_total: u64 = 0;
-    for (i, (key, (tokens_in, tokens_out), cost_u128)) in row_precisions.iter().enumerate() {
+    // The rounding residue goes to the last group that has a known positive cost, never to an
+    // unknown-only or unpriced one.
+    let residue_row = row_precisions.iter().rposition(|(_, _, cost)| *cost > 0);
+    for (i, (key, (tokens_in, tokens_out, unknown, unpriced, _, _), cost_u128)) in
+        row_precisions.iter().enumerate()
+    {
         let cost_micro = if total_cost_u128 == 0 {
             0
-        } else if i == row_precisions.len() - 1 {
+        } else if Some(i) == residue_row {
             // Last row absorbs the residual so the column foots exactly.
             total_cost_micro.saturating_sub(assigned_total)
         } else {
@@ -5709,6 +5741,8 @@ fn build_cost_report(
             model: key.6.clone(),
             tokens_in: *tokens_in,
             tokens_out: *tokens_out,
+            usage_unknown: *unknown,
+            unpriced: *unpriced,
             cost_micro,
         });
     }
@@ -5726,7 +5760,7 @@ fn build_cost_report(
         attributed_cost_micro,
         attributable_fraction,
         per_spirit_attributable_fraction,
-        note: "Worker CLI spend through the egress proxy is not included in cost frames.",
+        note: "Worker CLI egress usage is metered per Worker from the provider reply; unknown = unreadable usage, excluded from tokens and cost; UNPRICED = tokens with no price; all costs are priced-only.",
         warnings,
     }
 }
@@ -5768,13 +5802,13 @@ fn format_cost_report_plain(report: &CostReport) -> String {
     let _ = writeln!(out, "  {}", cost_terminal_field(report.note));
     let _ = writeln!(
         out,
-        "  total={} µ$  attributed={} µ$  fraction={:.4}",
+        "  priced-only total={} µ$  attributed={} µ$  fraction={:.4}",
         report.total_cost_micro, report.attributed_cost_micro, report.attributable_fraction,
     );
     for row in &report.rows {
         let _ = writeln!(
             out,
-            "  task={} {} ({}) {} pid={:<5} {:12}/{:24} in={:<10} out={:<10} cost={} µ$",
+            "  task={} {} ({}) {} pid={:<5} {:12}/{:24} in={:<10} out={:<10} unknown={} cost={}",
             cost_terminal_field(&row.task),
             cost_terminal_field(&row.principal),
             cost_terminal_field(&row.attribution_source),
@@ -5784,7 +5818,12 @@ fn format_cost_report_plain(report: &CostReport) -> String {
             cost_terminal_field(&row.model),
             row.tokens_in,
             row.tokens_out,
-            row.cost_micro,
+            row.usage_unknown,
+            if row.unpriced == 0 {
+                format!("{} µ$", row.cost_micro)
+            } else {
+                format!("{} µ$ priced + {} UNPRICED", row.cost_micro, row.unpriced)
+            },
         );
     }
     if !report.per_spirit_attributable_fraction.is_empty() {
@@ -6981,6 +7020,152 @@ mod tests {
         assert!(serde_json::to_string(&report)
             .unwrap()
             .contains(report.note));
+    }
+
+    fn usage_entry(
+        frame_id: u128,
+        task: &str,
+        tokens_in: Option<i64>,
+        unknown: Option<maos_domain::cost::UsageUnknownReason>,
+    ) -> maos_audit::AuditEntry {
+        use maos_domain::cost::{
+            AttributionConfidence, AttributionSource, CostAttributionPayload, CostDimension,
+            CostFrameBody, PrincipalRef, UsageFrame,
+        };
+        let mut dimensions = std::collections::BTreeMap::new();
+        if let Some(tokens) = tokens_in {
+            dimensions.insert(CostDimension::TokensIn, tokens);
+        }
+        maos_audit::AuditEntry {
+            frame_id_hex: format!("{frame_id:032x}"),
+            timestamp_ns: 1,
+            spirit_pid: 7,
+            boot_nonce: 1,
+            capability_token_hex: None,
+            kind: "cost.attribution".into(),
+            intent: "cost:worker-egress".into(),
+            payload: serde_json::to_string(&UsageFrame {
+                body: CostFrameBody {
+                    payload: CostAttributionPayload {
+                        schema_version: 2,
+                        timestamp_ns: 1,
+                        spirit_pid: 7,
+                        provider: "p".into(),
+                        model: "m".into(),
+                        principal: PrincipalRef::Unattributed,
+                        attribution_source: AttributionSource::WriteTargetProxy,
+                        attribution_confidence: AttributionConfidence::Unknown,
+                        dimensions,
+                    },
+                    task_ref: Some(task.into()),
+                },
+                usage_unknown: unknown,
+                unpriced: false,
+            })
+            .unwrap(),
+            redaction: None,
+        }
+    }
+
+    #[test]
+    fn cost_report_rounding_residue_never_lands_on_an_unknown_only_group() {
+        // Three known groups of 1400 (total 4200 -> 4 µ$, each floor 1, residue 1) and, sorting
+        // after them, a group with only an unknown attempt.
+        let entries = [
+            usage_entry(1, "a", Some(1), None),
+            usage_entry(2, "b", Some(1), None),
+            usage_entry(3, "c", Some(1), None),
+            usage_entry(
+                4,
+                "z-unknown",
+                None,
+                Some(maos_domain::cost::UsageUnknownReason::Missing),
+            ),
+        ];
+        let pricing = maos_domain::cost::ProviderPricingConfig::new(vec![
+            maos_domain::cost::ProviderPricingEntry {
+                provider: "p".into(),
+                model: "m".into(),
+                input_price_micro_per_1k: 1400,
+                output_price_micro_per_1k: 0,
+            },
+        ]);
+        let report = build_cost_report("2026-06", &entries, &pricing, &Default::default());
+        let cost = |task: &str| {
+            report
+                .rows
+                .iter()
+                .find(|row| row.task == task)
+                .unwrap()
+                .cost_micro
+        };
+        assert_eq!(report.total_cost_micro, 4);
+        assert_eq!(
+            cost("z-unknown"),
+            0,
+            "an unknown-only group is never charged"
+        );
+        assert_eq!(
+            report.rows.iter().map(|row| row.cost_micro).sum::<u64>(),
+            4,
+            "the column still foots"
+        );
+    }
+
+    #[test]
+    fn cost_report_marks_unpriced_attempts_instead_of_a_zero_cost() {
+        let mut marked = usage_entry(1, "t", Some(500), None);
+        let mut value: serde_json::Value = serde_json::from_str(&marked.payload).unwrap();
+        value["unpriced"] = true.into();
+        marked.payload = value.to_string();
+        // Priced even though a price exists for the row's model: the marker wins.
+        let pricing = maos_domain::cost::ProviderPricingConfig::new(vec![
+            maos_domain::cost::ProviderPricingEntry {
+                provider: "p".into(),
+                model: "m".into(),
+                input_price_micro_per_1k: 1000,
+                output_price_micro_per_1k: 0,
+            },
+        ]);
+        let report = build_cost_report("2026-06", &[marked], &pricing, &Default::default());
+        assert_eq!(report.rows[0].unpriced, 1);
+        assert_eq!(report.total_cost_micro, 0);
+        let plain = format_cost_report_plain(&report);
+        assert!(
+            plain.contains("UNPRICED") && plain.contains("priced-only"),
+            "{plain}"
+        );
+        // A known zero is not unpriced.
+        let zero = usage_entry(2, "z", Some(0), None);
+        let report = build_cost_report("2026-06", &[zero], &pricing, &Default::default());
+        assert_eq!(report.rows[0].unpriced, 0);
+    }
+
+    #[test]
+    fn cost_report_malformed_frame_warning_never_quotes_the_frame() {
+        let mut entry = usage_entry(
+            9,
+            "t",
+            None,
+            Some(maos_domain::cost::UsageUnknownReason::Missing),
+        );
+        entry.payload = entry
+            .payload
+            .replace("\"missing\"", "\"SYNTHETIC-LEAK-CANARY\"");
+        assert!(entry.payload.contains("SYNTHETIC-LEAK-CANARY"));
+        let report = build_cost_report(
+            "2026-06",
+            &[entry],
+            &maos_domain::cost::ProviderPricingConfig::new(vec![]),
+            &Default::default(),
+        );
+        assert_eq!(
+            report.warnings,
+            [format!(
+                "skipping malformed cost payload for frame {:032x}: malformed frame",
+                9
+            )]
+        );
     }
 
     // ── Story 9.4: install --from-local verification tests ──────────

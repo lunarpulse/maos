@@ -78,6 +78,8 @@ pub mod delegation;
 pub mod directed_task;
 #[cfg(all(feature = "network", unix))]
 pub mod egress;
+#[cfg(all(feature = "network", unix))]
+pub mod egress_usage;
 #[cfg(feature = "network")]
 pub mod enterprise_identity;
 /// Story 11.4a — the enterprise PDP (Cedar) reconciler. Under the library, not
@@ -89,6 +91,9 @@ pub mod enterprise_identity;
 pub mod enterprise_pdp_runtime;
 /// Read-only sandbox-anomaly consumer, shared with actual process-boundary proofs.
 pub mod escape_detector_consumer;
+/// Story 26.1 — `--parallel` slot and readiness bookkeeping for the `--epic` fan-out.
+#[cfg(feature = "network")]
+pub mod fleet;
 /// Story 13.5a / 23-2 — the governed decorator over the daemon's collective-serve seam; its
 /// governance chain runs in the cohort admission guard and never waits on key discovery.
 #[cfg(feature = "network")]

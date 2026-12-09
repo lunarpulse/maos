@@ -59,6 +59,7 @@ fn forbidden_destination_waits_for_confirmed_audit_before_any_response_byte() {
                 entered: entered_tx,
                 release: Mutex::new(release_rx),
             }),
+            usage: None,
             limits: Limits::default(),
         },
     )
@@ -104,6 +105,7 @@ fn an_unconfirmed_refusal_cannot_emit_a_successfully_audited_response() {
             table: Arc::new(BearerTable::default()),
             credential: Credential::None,
             sink: Arc::new(BrokenJournal),
+            usage: None,
             limits: Limits::default(),
         },
     )

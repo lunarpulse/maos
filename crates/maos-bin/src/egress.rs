@@ -1,5 +1,6 @@
 //! Daemon custody and root ownership of per-Worker egress listeners.
 
+use crate::egress_usage::{default_providers, ProviderKind, WorkerMeter};
 use maos_domain::{host_grant::EgressDestination, invariants::i3::FrameOrigin};
 use maos_egress::{
     Allowlist, BearerTable, Credential, Limits, ProxyConfig, ProxyGuard, Refusal, RefusalSink,
@@ -30,6 +31,8 @@ struct Shared {
     sink: Arc<JournalSink>,
     cancel: CancellationToken,
     state: Mutex<OwnerState>,
+    /// The endpoints whose inference replies are metered as provider spend.
+    providers: Mutex<Vec<(EgressDestination, ProviderKind)>>,
 }
 
 impl Shared {
@@ -97,6 +100,7 @@ impl EgressHandle {
                 unconfirmed: HashSet::new(),
                 reported: HashSet::new(),
             }),
+            providers: Mutex::new(default_providers()),
         });
         let task_owner = Arc::clone(&shared);
         let task = tokio::spawn(async move {
@@ -113,6 +117,14 @@ impl EgressHandle {
         self.0.table.set_fence(fenced);
     }
 
+    /// Meter `destination` as a provider endpoint of `kind` for Workers spawned from now on.
+    /// Only configured endpoints are metered; a granted host is not one by answering on a path.
+    pub fn bind_provider(&self, destination: EgressDestination, kind: ProviderKind) {
+        let mut providers = self.0.providers.lock();
+        providers.retain(|(existing, _)| *existing != destination);
+        providers.push((destination, kind));
+    }
+
     pub fn is_available(&self) -> bool {
         !self.0.cancel.is_cancelled() && !self.0.state.lock().closed
     }
@@ -125,6 +137,7 @@ impl EgressHandle {
         granted: &[EgressDestination],
         credential: Credential,
         ttl: Duration,
+        task_ref: Option<String>,
     ) -> io::Result<WorkerEgress> {
         let mut state = self.0.state.lock();
         if state.closed || self.0.cancel.is_cancelled() {
@@ -146,6 +159,13 @@ impl EgressHandle {
                 table: Arc::clone(&self.0.table),
                 credential,
                 sink: self.0.sink.clone(),
+                // Bound to this Worker's PID and task here; the reply never selects an actor.
+                usage: Some(Arc::new(WorkerMeter::new(
+                    Arc::clone(&self.0.sink.0),
+                    pid,
+                    task_ref,
+                    self.0.providers.lock().clone(),
+                ))),
                 limits: Limits::default(),
             },
         ) {

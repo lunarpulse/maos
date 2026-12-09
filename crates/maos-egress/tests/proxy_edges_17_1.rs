@@ -68,6 +68,7 @@ fn start(destinations: &[EgressDestination], credential: Credential, limits: Lim
             table: Arc::clone(&table),
             credential,
             sink: journal.clone(),
+            usage: None,
             limits,
         },
     )
@@ -688,6 +689,7 @@ fn a_colliding_bind_does_not_unlink_the_existing_listener() {
             table: Arc::clone(&running.table),
             credential: Credential::None,
             sink: running.journal.clone(),
+            usage: None,
             limits: Limits::default(),
         },
     );
@@ -712,6 +714,7 @@ fn a_root_directory_others_can_enter_is_refused_before_binding() {
             table,
             credential: Credential::None,
             sink: Arc::new(Journal::default()),
+            usage: None,
             limits: Limits::default(),
         },
     );
@@ -813,6 +816,7 @@ fn journal_failure_is_visible_idempotently_without_retaining_its_secret_diagnost
             table: Arc::new(BearerTable::default()),
             credential: Credential::Bearer("vendor-journal-secret".into()),
             sink: Arc::new(SecretBearingJournalError),
+            usage: None,
             limits: Limits::default(),
         },
     )
@@ -845,6 +849,7 @@ fn repeated_stop_and_late_drop_cannot_revoke_or_unlink_a_later_spawn_reusing_the
             table: Arc::clone(&running.table),
             credential: Credential::None,
             sink: running.journal.clone(),
+            usage: None,
             limits: Limits::default(),
         },
     )

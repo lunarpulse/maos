@@ -131,9 +131,45 @@ pub struct CostFrameBody {
     pub task_ref: Option<String>,
 }
 
+/// Why a metered inference attempt carries no readable usage. A closed set: the marker never
+/// carries response text, a header, a URL or a count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UsageUnknownReason {
+    /// The reply ended without both token counts.
+    Missing,
+    /// A count was present but not a non-negative integer within `u32`.
+    Invalid,
+    /// The reply exceeded the bounded observer.
+    Oversize,
+    /// The reply was encoded or in a format the observer does not read.
+    Unsupported,
+    /// The reply stream ended early after dispatch.
+    Interrupted,
+    /// The Worker went away while the reply was in flight.
+    ClientGone,
+    /// The provider answered with a failure status or the exchange failed before a body.
+    NotDelivered,
+}
+
+/// A cost frame as read: the [`CostFrameBody`] plus the Worker-egress usage marker. A frame
+/// without `usage_unknown` is a known-usage frame, which is every frame written before the
+/// marker existed. A marked frame carries no dimensions: its tokens are unknown, not zero.
+/// `unpriced` marks a frame whose tokens are known but which no price applies to (no model is
+/// bound to the Worker): it is distinct from a known-zero cost and carries no numeric cost.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageFrame {
+    #[serde(flatten)]
+    pub body: CostFrameBody,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_unknown: Option<UsageUnknownReason>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unpriced: bool,
+}
+
 /// Credential prefixes the Transparency Log redactor rewrites (`maos-iac` `RULES`; a test there
 /// pins this list to them).
-const CREDENTIAL_PREFIXES: &str =
+pub const CREDENTIAL_PREFIXES: &str =
     "sk- ghp_ gho_ ghs_ ghu_ ghc_ ghr_ AKIA ASIA AIza ya29. -----BEGIN";
 
 /// Identity text the Transparency Log redactor would rewrite (a 32-hex run or a credential

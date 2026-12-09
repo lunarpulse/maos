@@ -395,6 +395,7 @@ impl HostConfig {
             once: false,
             scene: None,
             epic: None,
+            parallel: 1,
         }
     }
 }

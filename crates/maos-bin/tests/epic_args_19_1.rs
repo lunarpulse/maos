@@ -161,6 +161,7 @@ fn epic_flag_carries_its_file_beside_once() {
             once: true,
             scene: None,
             epic: Some("tests/fixtures/j1/epic.md".into()),
+            parallel: 1,
         }
     );
 }
@@ -171,6 +172,57 @@ fn no_epic_flag_leaves_epic_unset() {
         .expect("parses")
         .expect("a `run` invocation");
     assert_eq!(run.epic, None, "without --epic the run is today's run");
+}
+
+/// Story 26.1 (AC1) — `--parallel N` parses beside `--epic`, defaults to 1 and
+/// every malformed shape is refused at parse, before any Worker could spawn.
+#[test]
+fn parallel_flag_is_a_positive_bounded_count_beside_epic() {
+    let base = [
+        "run",
+        "spirits/topologies/j1-founder-loop-epic.toml",
+        "--epic",
+        EPIC,
+    ];
+    let with = |extra: &[&str]| {
+        let mut args = base.to_vec();
+        args.extend_from_slice(extra);
+        parse(&args)
+    };
+    assert_eq!(with(&[]).unwrap().unwrap().parallel, 1);
+    assert_eq!(with(&["--parallel", "50"]).unwrap().unwrap().parallel, 50);
+    assert_eq!(with(&["--parallel", "1"]).unwrap().unwrap().parallel, 1);
+    let max = maos_bin::worker_spawn::MAX_PARALLEL.to_string();
+    assert!(with(&["--parallel", &max]).is_ok());
+    let over = (maos_bin::worker_spawn::MAX_PARALLEL + 1).to_string();
+    for bad in [
+        &["--parallel"][..],
+        &["--parallel", "0"],
+        &["--parallel", "-1"],
+        &["--parallel", "two"],
+        &["--parallel", &over],
+        &["--parallel", "--once"],
+        &["--parallel", "2", "--parallel", "3"],
+    ] {
+        let error = with(bad).expect_err(&format!("{bad:?} is refused"));
+        assert!(error.contains("--parallel"), "{bad:?}: {error}");
+    }
+    // A mistyped credential is never echoed back in the refusal.
+    for secret in ["sk-live-SECRET", "99999999999999999999"] {
+        let error = with(&["--parallel", secret]).expect_err("refused");
+        assert!(
+            !error.contains(secret),
+            "the supplied value leaked: {error}"
+        );
+    }
+    let error = parse(&[
+        "run",
+        "spirits/topologies/j1-founder-loop.toml",
+        "--parallel",
+        "2",
+    ])
+    .expect_err("--parallel without --epic bounds nothing");
+    assert!(error.contains("--epic"), "{error}");
 }
 
 #[test]

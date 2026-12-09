@@ -226,6 +226,7 @@ async fn exercise_unload(
         once: false,
         scene: None,
         epic: None,
+        parallel: 1,
     };
     let tl = Arc::clone(&world.tl);
     let capability = Arc::clone(&world.capability);
