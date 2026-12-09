@@ -1,0 +1,188 @@
+//! Story 26.1 — the readiness and slot bookkeeping of `maos run --epic <file>
+//! --parallel N` (D-26-1-01 A).
+//!
+//! Pure state, no I/O: the root's dispatch loop asks [`Fleet::next_ready`] for
+//! the section to admit, holds its slot from [`Fleet::admit`] until
+//! [`Fleet::commit`] or [`Fleet::fail`], and never reads a result by
+//! completion order. A section is ready only when it is not yet admitted, a
+//! slot is free, and its declared predecessor
+//! ([`orchestrator::EpicSection::predecessor`]) has COMMITTED its distillate;
+//! independence is only ever the epic's explicit marker.
+
+use orchestrator::EpicSection;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum State {
+    Waiting,
+    Running,
+    Committed,
+    Failed,
+}
+
+/// Slots, per-section state and the declared predecessor of each section
+/// (0-based section index; the section's ordinal is `index + 1`).
+#[derive(Debug)]
+pub struct Fleet {
+    slots: usize,
+    predecessor: Vec<Option<usize>>,
+    state: Vec<State>,
+    running: usize,
+    peak: usize,
+    stopped: bool,
+}
+
+impl Fleet {
+    /// `slots` is `--parallel`; `sections` is the epic's split, in file order.
+    #[must_use]
+    pub fn new(slots: usize, sections: &[EpicSection]) -> Self {
+        Self {
+            slots,
+            predecessor: sections
+                .iter()
+                .map(|section| section.predecessor().map(|ordinal| ordinal - 1))
+                .collect(),
+            state: vec![State::Waiting; sections.len()],
+            running: 0,
+            peak: 0,
+            stopped: false,
+        }
+    }
+
+    /// The first section in file order that may be admitted now: waiting, its
+    /// predecessor committed (or none), a slot free, no stop requested.
+    #[must_use]
+    pub fn next_ready(&self) -> Option<usize> {
+        if self.stopped || self.running >= self.slots {
+            return None;
+        }
+        (0..self.state.len()).find(|&index| {
+            self.state[index] == State::Waiting
+                && self.predecessor[index].is_none_or(|p| self.state[p] == State::Committed)
+        })
+    }
+
+    /// Hold a slot for section `index` (it must be the ready one).
+    pub fn admit(&mut self, index: usize) {
+        assert_eq!(self.state[index], State::Waiting, "section admitted twice");
+        self.state[index] = State::Running;
+        self.running += 1;
+        self.peak = self.peak.max(self.running);
+    }
+
+    /// Section `index` finished with its distillate committed: free its slot
+    /// and release its dependents.
+    pub fn commit(&mut self, index: usize) {
+        self.finish(index, State::Committed);
+    }
+
+    /// Section `index` finished without a usable distillate: free its slot and
+    /// stop further admissions; its dependents never become ready.
+    pub fn fail(&mut self, index: usize) {
+        self.finish(index, State::Failed);
+        self.stopped = true;
+    }
+
+    fn finish(&mut self, index: usize, to: State) {
+        assert_eq!(self.state[index], State::Running, "section finished twice");
+        self.state[index] = to;
+        self.running -= 1;
+    }
+
+    /// Admit nothing further (halt, interruption, failure); running sections
+    /// still finish and free their slots.
+    pub fn stop(&mut self) {
+        self.stopped = true;
+    }
+
+    /// Sections currently holding a slot.
+    #[must_use]
+    pub fn running(&self) -> usize {
+        self.running
+    }
+
+    /// The most sections that held a slot at once.
+    #[must_use]
+    pub fn peak(&self) -> usize {
+        self.peak
+    }
+
+    /// Ordinals of the sections never admitted.
+    #[must_use]
+    pub fn unstarted(&self) -> Vec<usize> {
+        (0..self.state.len())
+            .filter(|&index| self.state[index] == State::Waiting)
+            .map(|index| index + 1)
+            .collect()
+    }
+}
+
+/// One Worker's finished run, handed back from the blocking pool: its section
+/// index and the run (or the flattened error — `Box<dyn Error>` is not `Send`).
+pub struct Done {
+    pub index: usize,
+    pub result: Result<crate::worker_spawn::WorkerRun, String>,
+}
+
+/// What the dispatch loop does next: admit a ready section, handle a finished
+/// Worker, or end the block (nothing ready, nothing running).
+pub enum Step {
+    Admit(usize),
+    Done(Done),
+    End,
+}
+
+/// `--parallel` above 1 overlaps the host-bearing Workers as one block, so
+/// they must be contiguous in the topology: a hostless entry between two of
+/// them would otherwise load at a position the file order no longer decides.
+/// `host_bearing` is one flag per topology entry, in file order.
+pub fn validate_layout(
+    parallel: usize,
+    host_bearing: impl IntoIterator<Item = bool>,
+) -> Result<(), String> {
+    if parallel < 2 {
+        return Ok(());
+    }
+    let mut seen_block_end = false;
+    let mut in_block = false;
+    for host in host_bearing {
+        match (host, in_block) {
+            (true, false) if seen_block_end => {
+                return Err(format!(
+                    "maos run: --parallel {parallel} overlaps the host-bearing Worker entries as \
+                     one block, but a hostless entry sits between them; list the Worker entries \
+                     together"
+                ));
+            }
+            (true, false) => in_block = true,
+            (false, true) => {
+                in_block = false;
+                seen_block_end = true;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// The prior distillate section `section` must carry: its declared
+/// predecessor's, by ordinal (never the last completed section's). `priors` is
+/// indexed by section index. A dependent whose predecessor holds no committed
+/// distillate is refused, never dispatched as a root.
+pub fn required_prior<'a, T>(
+    section: &EpicSection,
+    priors: &'a [Option<T>],
+) -> Result<Option<&'a T>, String> {
+    let Some(ordinal) = section.predecessor() else {
+        return Ok(None);
+    };
+    match priors.get(ordinal - 1).and_then(Option::as_ref) {
+        Some(prior) => Ok(Some(prior)),
+        None => Err(format!(
+            "maos run: epic section {} follows section {ordinal}, which has no committed \
+             distillate; it is not dispatched as an independent root (declare independence with \
+             `{}` under its heading)",
+            section.ordinal,
+            orchestrator::INDEPENDENT_MARKER
+        )),
+    }
+}

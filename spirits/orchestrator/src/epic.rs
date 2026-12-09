@@ -13,7 +13,29 @@
 //! * `####`-and-deeper headings and fenced code blocks belong to the section
 //!   they sit in;
 //! * section k binds to the k-th host-bearing topology entry, so a section
-//!   count that differs from the entry count is refused before any emit.
+//!   count that differs from the entry count is refused before any emit;
+//! * Story 26.1 (D-26-1-01 A) — independence is declared, never inferred. A
+//!   section whose heading line is followed IMMEDIATELY by the one line
+//!   [`INDEPENDENT_MARKER`] is an independent root: it waits for no
+//!   predecessor and receives no prior distillate. Every other section keeps
+//!   the previous ordinal as its predecessor, whatever its host, principal or
+//!   prompt. The marker is recognised only on that declaration line, outside
+//!   fenced code, never from prose elsewhere in a section; it stays in the
+//!   section text, so the Worker goal is still the section verbatim.
+//!
+//! ```text
+//! ### Story 1: write the schema          (root: section 1 has no predecessor)
+//! ### Story 2: write the parser          (waits for Story 1)
+//! <!-- maos: independent -->
+//! ### Story 3: write the docs            (root: runs beside Story 1)
+//! ```
+//! The marker line belongs UNDER its heading:
+//!
+//! ```text
+//! ### Story 3: write the docs
+//! <!-- maos: independent -->
+//! Body of the section.
+//! ```
 //!
 //! Heading recognition follows CommonMark ATX: a leading U+FEFF on the first
 //! line is dropped (never part of any section's text), and a heading may be
@@ -25,6 +47,10 @@
 /// The heading that opens one dispatchable section.
 pub const STORY_HEADING: &str = "### Story";
 
+/// Story 26.1 (D-26-1-01 A) — the one literal line, directly under a section's
+/// heading, that declares the section an independent root.
+pub const INDEPENDENT_MARKER: &str = "<!-- maos: independent -->";
+
 /// One `### Story` section of an epic, in file order. Section k (`ordinal`)
 /// is dispatched to the k-th host-bearing topology entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,6 +61,9 @@ pub struct EpicSection {
     pub line: usize,
     /// The heading text after the `### ` marker, trimmed (e.g. `Story 1: …`).
     pub heading: String,
+    /// Declared an independent root by [`INDEPENDENT_MARKER`] directly under
+    /// its heading. Never inferred.
+    pub independent: bool,
     /// The section verbatim — its heading line through the line before the
     /// next section (or end of file), trailing whitespace trimmed. This is the
     /// Worker goal, byte for byte.
@@ -60,6 +89,15 @@ pub enum EpicSplitError {
     /// D-19-1-03 A — strict 1:1 in file order: the section count must equal
     /// the host-bearing entry count.
     CountMismatch { sections: usize, entries: usize },
+}
+
+impl EpicSection {
+    /// The 1-based ordinal whose committed distillate this section needs: the
+    /// previous ordinal unless it is section 1 or a declared independent root.
+    #[must_use]
+    pub fn predecessor(&self) -> Option<usize> {
+        (!self.independent && self.ordinal > 1).then(|| self.ordinal - 1)
+    }
 }
 
 impl std::fmt::Display for EpicSplitError {
@@ -102,7 +140,7 @@ pub fn split_epic(markdown: &str, host_entries: usize) -> Result<Vec<EpicSection
     let markdown = markdown.strip_prefix('\u{feff}').unwrap_or(markdown);
     // (byte offset, 1-based line, unindented heading line) of every
     // section-opening heading from the first level-3 heading on.
-    let mut openers: Vec<(usize, usize, &str)> = Vec::new();
+    let mut openers: Vec<(usize, usize, &str, bool)> = Vec::new();
     let mut fence: Option<(u8, usize)> = None;
     let mut offset = 0;
     for (index, raw) in markdown.split_inclusive('\n').enumerate() {
@@ -124,9 +162,16 @@ pub fn split_epic(markdown: &str, host_entries: usize) -> Result<Vec<EpicSection
         }
         let Some(line) = unindent(line) else { continue };
         match atx_level(line) {
-            Some(3) => openers.push((start, index + 1, line)),
-            Some(1 | 2) if !openers.is_empty() => openers.push((start, index + 1, line)),
-            _ => {}
+            Some(3) => openers.push((start, index + 1, line, false)),
+            Some(1 | 2) if !openers.is_empty() => openers.push((start, index + 1, line, false)),
+            _ => {
+                // The declaration site: the line right under a section heading.
+                if let Some(opener) = openers.last_mut() {
+                    if opener.1 + 1 == index + 1 && line.trim_end() == INDEPENDENT_MARKER {
+                        opener.3 = true;
+                    }
+                }
+            }
         }
     }
     if openers.is_empty() {
@@ -134,12 +179,12 @@ pub fn split_epic(markdown: &str, host_entries: usize) -> Result<Vec<EpicSection
     }
     let story_sections = openers
         .iter()
-        .filter(|(_, _, line)| is_story_heading(line))
+        .filter(|(_, _, line, _)| is_story_heading(line))
         .count();
-    if let Some((section, (_, line, heading))) = openers
+    if let Some((section, (_, line, heading, _))) = openers
         .iter()
         .enumerate()
-        .find(|(_, (_, _, line))| !is_story_heading(line))
+        .find(|(_, (_, _, line, _))| !is_story_heading(line))
     {
         return Err(EpicSplitError::NotAStoryHeading {
             section: section + 1,
@@ -158,18 +203,21 @@ pub fn split_epic(markdown: &str, host_entries: usize) -> Result<Vec<EpicSection
     let ends = openers
         .iter()
         .skip(1)
-        .map(|(start, _, _)| *start)
+        .map(|(start, ..)| *start)
         .chain(std::iter::once(markdown.len()));
     Ok(openers
         .iter()
         .zip(ends)
         .enumerate()
-        .map(|(index, ((start, line, heading), end))| EpicSection {
-            ordinal: index + 1,
-            line: *line,
-            heading: heading[4..].trim().to_string(),
-            text: markdown[*start..end].trim_end().to_string(),
-        })
+        .map(
+            |(index, ((start, line, heading, independent), end))| EpicSection {
+                ordinal: index + 1,
+                line: *line,
+                heading: heading[4..].trim().to_string(),
+                independent: *independent,
+                text: markdown[*start..end].trim_end().to_string(),
+            },
+        )
         .collect())
 }
 

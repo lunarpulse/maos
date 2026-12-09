@@ -772,6 +772,7 @@ fn in_process_context(fixture: &Fixture, log: Arc<TransparencyLogAdapter>) -> Ho
             once: true,
             scene: None,
             epic: None,
+            parallel: 1,
         },
         transparency_log: log,
         capability,

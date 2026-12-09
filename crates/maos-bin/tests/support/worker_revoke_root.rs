@@ -402,6 +402,7 @@ impl RevokeRoot {
                     once: true,
                     scene: None,
                     epic: None,
+                    parallel: 1,
                 },
                 log,
                 capability,

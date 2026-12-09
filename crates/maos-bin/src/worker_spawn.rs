@@ -64,7 +64,14 @@ pub struct RunArgs {
     /// Story 19-1 (AC1.2) — `--epic <file>`: the epic whose `### Story`
     /// sections are the loopback Workers' goals, one per host-bearing entry.
     pub epic: Option<String>,
+    /// Story 26.1 (AC1) — `--parallel N`: at most N Workers live at once on the
+    /// `--epic` path (default 1: the file-order serial run). Only sections the
+    /// epic declares independent overlap; see `orchestrator::INDEPENDENT_MARKER`.
+    pub parallel: usize,
 }
+
+/// The largest `--parallel` a run accepts.
+pub const MAX_PARALLEL: usize = 256;
 
 /// Story 18-4 (CR-2) — the compressed scene's clock and acceptance fixture.
 #[cfg(feature = "network")]
@@ -75,8 +82,8 @@ pub struct SceneArgs {
 }
 
 #[cfg(feature = "network")]
-const RUN_USAGE: &str =
-    "<manifest> [--live] [--once] [--epic <file>] [--clock compressed:<n>d --acceptance <path>]";
+const RUN_USAGE: &str = "<manifest> [--live] [--once] [--epic <file>] [--parallel <n>] \
+     [--clock compressed:<n>d --acceptance <path>]";
 
 #[cfg(feature = "network")]
 /// Parse `run <manifest-path> [--live] [--once] [--epic <file>] [--clock <spec>
@@ -85,6 +92,7 @@ const RUN_USAGE: &str =
 /// when the first arg is not `run` (the env-gated paths win). Story 18-4
 /// (CR-2): the scene flags come as a pair, never with `--once` or `--live`.
 /// Story 19-1 (AC1.2): `--epic` takes one value and never drives a scene.
+/// Story 26.1: `--parallel <n>` (1..=[`MAX_PARALLEL`], once, only with `--epic`).
 pub fn parse_run_args<I: IntoIterator<Item = String>>(args: I) -> Result<Option<RunArgs>, String> {
     let mut it = args.into_iter();
     if it.next().as_deref() != Some("run") {
@@ -94,6 +102,7 @@ pub fn parse_run_args<I: IntoIterator<Item = String>>(args: I) -> Result<Option<
     let (mut live, mut once) = (false, false);
     let (mut clock, mut acceptance): (Option<String>, Option<String>) = (None, None);
     let mut epic: Option<String> = None;
+    let mut parallel: Option<usize> = None;
     while let Some(a) = it.next() {
         match a.as_str() {
             "--live" => live = true,
@@ -104,6 +113,24 @@ pub fn parse_run_args<I: IntoIterator<Item = String>>(args: I) -> Result<Option<
                 })?;
                 if epic.replace(value).is_some() {
                     return Err("maos run: --epic is given twice; one epic per run".into());
+                }
+            }
+            "--parallel" => {
+                let value = it.next().filter(|v| !v.starts_with("--")).ok_or_else(|| {
+                    format!("maos run: --parallel needs a count — expected: {RUN_USAGE}")
+                })?;
+                let count = value
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|count| (1..=MAX_PARALLEL).contains(count))
+                    .ok_or_else(|| {
+                        format!(
+                            "maos run: --parallel takes a whole number from 1 to {MAX_PARALLEL}, \
+                             not '{value}'"
+                        )
+                    })?;
+                if parallel.replace(count).is_some() {
+                    return Err("maos run: --parallel is given twice; one count per run".into());
                 }
             }
             "--clock" | "--acceptance" => {
@@ -125,6 +152,12 @@ pub fn parse_run_args<I: IntoIterator<Item = String>>(args: I) -> Result<Option<
                 ));
             }
         }
+    }
+    if parallel.is_some() && epic.is_none() {
+        return Err(
+            "maos run: --parallel bounds the Workers an --epic dispatches; pass --epic <file>"
+                .into(),
+        );
     }
     if epic.is_some() && (clock.is_some() || acceptance.is_some()) {
         return Err(
@@ -160,6 +193,7 @@ pub fn parse_run_args<I: IntoIterator<Item = String>>(args: I) -> Result<Option<
             once,
             scene,
             epic,
+            parallel: parallel.unwrap_or(1),
         })),
         None => Err(format!(
             "maos run: missing manifest path — expected: maos run {RUN_USAGE}"

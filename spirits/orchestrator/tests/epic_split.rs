@@ -5,7 +5,7 @@
 //! host-bearing entries; a section headed otherwise and a count mismatch are
 //! typed refusals raised before any frame exists.
 
-use orchestrator::{split_epic, EpicSection, EpicSplitError, STORY_HEADING};
+use orchestrator::{split_epic, EpicSection, EpicSplitError, INDEPENDENT_MARKER, STORY_HEADING};
 
 const EPIC: &str = "\
 # Epic J1 — founder loop
@@ -40,6 +40,7 @@ fn three_story_sections_split_in_file_order_byte_for_byte() {
                 ordinal: 1,
                 line: 7,
                 heading: "Story 1: parse the input".into(),
+                independent: false,
                 text: "### Story 1: parse the input\nAccept a CSV file.\n\n#### Acceptance\n- rows parse"
                     .into(),
             },
@@ -47,6 +48,7 @@ fn three_story_sections_split_in_file_order_byte_for_byte() {
                 ordinal: 2,
                 line: 13,
                 heading: "Story 2: validate the schema".into(),
+                independent: false,
                 text: "### Story 2: validate the schema\n```text\n### Story inside a fence is body \
                        text\n```\nReject unknown columns."
                     .into(),
@@ -55,6 +57,7 @@ fn three_story_sections_split_in_file_order_byte_for_byte() {
                 ordinal: 3,
                 line: 19,
                 heading: "Story 3: persist the record".into(),
+                independent: false,
                 text: "### Story 3: persist the record\nWrite one row per input line.".into(),
             },
         ]
@@ -340,4 +343,43 @@ fn a_heading_indented_one_to_three_spaces_is_still_a_heading() {
         split_epic("    ### Story 1\nA\n", 1),
         Err(EpicSplitError::NoStorySections)
     );
+}
+
+#[test]
+fn marker_directly_under_a_heading_declares_an_independent_root() {
+    let epic = format!(
+        "# Epic\n\n### Story 1: a\nbody\n\n### Story 2: b\nbody\n\n\
+         ### Story 3: c\n{INDEPENDENT_MARKER}\nbody\n"
+    );
+    let sections = split_epic(&epic, 3).expect("a mixed epic splits");
+    assert_eq!(
+        sections.iter().map(|s| s.independent).collect::<Vec<_>>(),
+        [false, false, true]
+    );
+    assert_eq!(
+        sections.iter().map(|s| s.predecessor()).collect::<Vec<_>>(),
+        [None, Some(1), None]
+    );
+    // The marker stays in the goal: the section is still byte for byte.
+    assert_eq!(
+        sections[2].text,
+        format!("### Story 3: c\n{INDEPENDENT_MARKER}\nbody")
+    );
+}
+
+#[test]
+fn marker_is_not_recognised_from_prose_a_fence_a_gap_or_indented_code() {
+    let epic = format!(
+        "### Story 1: a\n\n### Story 2: b\nprose mentions {INDEPENDENT_MARKER} inline\n\
+         {INDEPENDENT_MARKER}\n\n### Story 3: c\n\n{INDEPENDENT_MARKER}\n\n\
+         ### Story 4: d\n```text\n{INDEPENDENT_MARKER}\n```\n\n\
+         ### Story 5: e\n    {INDEPENDENT_MARKER}\n"
+    );
+    let sections = split_epic(&epic, 5).expect("splits");
+    assert!(
+        sections.iter().all(|s| !s.independent),
+        "{:?}",
+        sections.iter().map(|s| s.independent).collect::<Vec<_>>()
+    );
+    assert_eq!(sections[1].predecessor(), Some(1));
 }

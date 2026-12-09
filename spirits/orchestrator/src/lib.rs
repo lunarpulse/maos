@@ -68,7 +68,7 @@ use maos_spirit_sdk::{spirit, Ctx, Spirit};
 use serde::{Deserialize, Serialize};
 
 pub mod epic;
-pub use epic::{split_epic, EpicSection, EpicSplitError, STORY_HEADING};
+pub use epic::{split_epic, EpicSection, EpicSplitError, INDEPENDENT_MARKER, STORY_HEADING};
 
 /// Story 19-1 (D-19-1-12 A) — the epistemic tag the ambiguity judgement
 /// reports; the manifest halts `on_value_above` 0.5 on it.
