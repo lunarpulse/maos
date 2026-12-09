@@ -47,7 +47,7 @@ sha2 = "0.10"
 smallvec = "1"
 rcgen = "0.13"
 time = "0.3"
-ed25519-dalek = { version = "2", features = ["std"] }
+ed25519-dalek = { version = "3", features = ["alloc"] }
 hex = "0.4"
 toml = "0.8"
 tempfile = "3"
