@@ -44,8 +44,8 @@ the refusal text is `[<section>] section: <detail>`, and for this case the secti
 (`got N` names the declared schema.) An unknown recipient is reported as `consent_recipient_unknown`. Source:
 `ConsentSection::from_toml_str_at` (`crates/maos-manifest/src/manifest.rs`), `CONSENT_SINCE_SCHEMA = 9`, and the
 admission mapping in `crates/maos-bin/src/admission.rs`; the witness is `crates/maos-bin/tests/consent_declaration_21_7.rs`.
-Before upgrading, find affected manifests with `grep -l '^\[consent' <manifest files>` and read each file's
-`manifest_schema_version`.
+Before upgrading, parse each manifest as TOML. If the top-level `consent` key is present, check
+`class.manifest_schema_version`; this catches inline tables as well as `[consent]` and `[consent.recall]` headers.
 
 **Why.** Story 22-9 (decision D-22-9-04 A) makes a `[consent]` table below schema 9 a refusal that is "never degraded
 away": a declaration of who may recall a frame is not silently ignored or dropped under an older schema. The roster
