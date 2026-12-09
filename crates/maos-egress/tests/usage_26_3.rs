@@ -91,12 +91,27 @@ fn rig_with(
     linger: bool,
     serve: impl FnOnce(TcpStream) + Send + 'static,
 ) -> Rig {
+    rig_full(fail_finish, linger, false, serve)
+}
+
+/// As [`rig_with`]; `reset` makes the upstream accept and drop the connection unread.
+fn rig_full(
+    fail_finish: bool,
+    linger: bool,
+    reset: bool,
+    serve: impl FnOnce(TcpStream) + Send + 'static,
+) -> Rig {
     let late = Arc::new(AtomicUsize::new(0));
     let late_count = Arc::clone(&late);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let authority = listener.local_addr().unwrap().to_string();
     let upstream = thread::spawn(move || {
         let (mut socket, _) = listener.accept().unwrap();
+        if reset {
+            // Accept and reset at once: the request write cannot complete.
+            drop(socket);
+            return;
+        }
         socket
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
@@ -379,5 +394,33 @@ fn a_journal_failure_stops_the_same_worker_dispatching_again() {
         stopped.unwrap_err().to_string(),
         "egress usage journal confirmation failed",
         "the typed cause is kept"
+    );
+}
+
+#[test]
+fn a_write_that_fails_mid_send_is_still_one_outcome() {
+    let rig = rig_full(false, false, true, |_| unreachable!());
+    // A body the upstream cannot absorb: the request write fails part-way, after the provider
+    // may already have begun to act on it.
+    let body = vec![b'a'; 8 * 1024 * 1024 - 1024];
+    let mut socket = UnixStream::connect(rig.proxy.socket_path()).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .unwrap();
+    let head = format!(
+        "POST /{}/v1/messages HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {}\r\nContent-Length: {}\r\n\r\n",
+        rig.authority,
+        rig.bearer,
+        body.len()
+    );
+    socket.write_all(head.as_bytes()).unwrap();
+    socket.write_all(&body).unwrap();
+    let mut out = Vec::new();
+    let _ = socket.read_to_end(&mut out);
+    let (finished, _) = rig.settle();
+    assert_eq!(
+        finished,
+        [(StreamEnd::NotDelivered, Vec::new())],
+        "an attempt whose write began is metered, not silently dropped"
     );
 }

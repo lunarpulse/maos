@@ -31,7 +31,7 @@ pub const UNAVAILABLE_MODEL: &str = "unavailable";
 /// A provider API family a configured endpoint speaks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderKind {
-    /// Anthropic Messages: `/v1/messages`.
+    /// Anthropic: `/v1/messages` and its OpenAI-compatible `/v1/chat/completions`.
     Anthropic,
     /// OpenAI: `/v1/chat/completions` and `/v1/responses`.
     OpenAi,
@@ -58,6 +58,9 @@ impl ProviderKind {
     fn route(self, path: &str) -> Option<Route> {
         match (self, path) {
             (Self::Anthropic, "/v1/messages") => Some(Route::Messages),
+            // Anthropic's OpenAI-compatible endpoint is paid Anthropic spend read in the Chat
+            // schema.
+            (Self::Anthropic, "/v1/chat/completions") => Some(Route::Chat),
             (Self::OpenAi, "/v1/chat/completions") => Some(Route::Chat),
             (Self::OpenAi, "/v1/responses") => Some(Route::Responses),
             _ => None,
@@ -105,10 +108,14 @@ impl WorkerMeter {
         outcome: Result<(u32, u32), UsageUnknownReason>,
     ) -> io::Result<()> {
         let mut dimensions = BTreeMap::new();
+        let mut unpriced = false;
         let usage_unknown = match outcome {
             Ok((input, output)) => {
                 dimensions.insert(CostDimension::TokensIn, i64::from(input));
                 dimensions.insert(CostDimension::TokensOut, i64::from(output));
+                // No model is bound to the Worker, so no price applies: known tokens that are
+                // positive are explicitly unpriced, never a zero cost.
+                unpriced = input > 0 || output > 0;
                 None
             }
             Err(reason) => Some(reason),
@@ -134,6 +141,7 @@ impl WorkerMeter {
                 task_ref: self.task_ref.clone(),
             },
             usage_unknown,
+            unpriced,
         };
         let bytes = serde_json::to_vec(&frame).map_err(io::Error::other)?;
         // The log panics on a failed write (I2). Never format the payload: keep a typed error.
@@ -177,9 +185,8 @@ impl UsageSink for WorkerMeter {
             input: None,
             output: None,
             counted: false,
-            started: false,
-            delta: false,
-            stopped: false,
+            stage: Stage::Idle,
+            event: Kind::Other,
             done: false,
             completed: false,
             invalid: false,
@@ -210,15 +217,37 @@ struct Reader {
     output: Option<u32>,
     /// Both counts of the route's schema arrived together in one usage object.
     counted: bool,
-    /// Anthropic stream evidence: `message_start` input, `message_delta` output, `message_stop`.
-    started: bool,
-    delta: bool,
-    stopped: bool,
+    /// Anthropic stream position; events are only valid in order.
+    stage: Stage,
+    /// The `event:` name of the SSE event being read; cleared at its boundary.
+    event: Kind,
     /// OpenAI chat stream terminator, and the Responses `response.completed` event.
     done: bool,
     completed: bool,
     invalid: bool,
     oversize: bool,
+}
+
+/// Anthropic stream order: `message_start`, then `message_delta`s, then `message_stop`.
+#[derive(Clone, Copy, PartialEq)]
+enum Stage {
+    Idle,
+    Started,
+    Delta,
+    Stopped,
+}
+
+impl Kind {
+    fn named(value: &str) -> Self {
+        match value {
+            "message_start" => Self::MessageStart,
+            "message_delta" => Self::MessageDelta,
+            "message_stop" => Self::MessageStop,
+            "response.completed" => Self::ResponseCompleted,
+            "error" | "response.failed" | "response.incomplete" => Self::Failure,
+            _ => Self::Other,
+        }
+    }
 }
 
 /// The event or object `type`, reduced to the values the readers act on. A longer string is never
@@ -244,14 +273,7 @@ impl<'de> Deserialize<'de> for Kind {
                 f.write_str("a type string")
             }
             fn visit_str<E: de::Error>(self, value: &str) -> Result<Kind, E> {
-                Ok(match value {
-                    "message_start" => Kind::MessageStart,
-                    "message_delta" => Kind::MessageDelta,
-                    "message_stop" => Kind::MessageStop,
-                    "response.completed" => Kind::ResponseCompleted,
-                    "error" | "response.failed" | "response.incomplete" => Kind::Failure,
-                    _ => Kind::Other,
-                })
+                Ok(Kind::named(value))
             }
         }
         deserializer.deserialize_str(Visitor)
@@ -309,6 +331,8 @@ impl Reader {
     /// Both counts of one usage object, or nothing: a count never completes another object's.
     fn whole(&mut self, usage: &Usage) {
         match usage.pair(self.route) {
+            // A second complete usage object contradicts the first.
+            Ok((Some(_), Some(_))) if self.counted => self.invalid = true,
             Ok((Some(input), Some(output))) => {
                 self.input = Some(input);
                 self.output = Some(output);
@@ -333,13 +357,44 @@ impl Reader {
             }
             return;
         }
+        // The event name and its data describe one event: a recognized name must agree with the
+        // data's own type.
+        if self.event != Kind::Other && self.event != doc.kind {
+            self.invalid = true;
+            return;
+        }
+        // After the terminator nothing else is evidence.
+        if self.done || self.completed || self.stage == Stage::Stopped {
+            if doc.usage.is_some() || doc.response.is_some() || doc.kind != Kind::Other {
+                self.invalid = true;
+            }
+            return;
+        }
         match (self.route, doc.kind) {
             // Anthropic restates cumulative counts across events: the latest wins, never a sum.
             (Route::Messages, Kind::MessageStart) => {
+                if self.stage != Stage::Idle {
+                    self.invalid = true;
+                    return;
+                }
+                self.stage = Stage::Started;
                 if let Some(usage) = doc.message.and_then(|message| message.usage) {
                     match usage.pair(self.route) {
+                        // The start's output is a placeholder; only a delta supplies the final.
+                        Ok((input, _)) => self.input = input,
+                        Err(()) => self.invalid = true,
+                    }
+                }
+            }
+            (Route::Messages, Kind::MessageDelta) => {
+                if self.stage == Stage::Idle {
+                    self.invalid = true;
+                    return;
+                }
+                self.stage = Stage::Delta;
+                if let Some(usage) = &doc.usage {
+                    match usage.pair(self.route) {
                         Ok((input, output)) => {
-                            self.started = input.is_some();
                             self.input = input.or(self.input);
                             self.output = output.or(self.output);
                         }
@@ -347,21 +402,13 @@ impl Reader {
                     }
                 }
             }
-            (Route::Messages, Kind::MessageDelta) => {
-                if let Some(usage) = &doc.usage {
-                    match usage.pair(self.route) {
-                        Ok((input, output)) => {
-                            self.input = input.or(self.input);
-                            if let Some(output) = output {
-                                self.output = Some(output);
-                                self.delta = true;
-                            }
-                        }
-                        Err(()) => self.invalid = true,
-                    }
+            (Route::Messages, Kind::MessageStop) => {
+                if self.stage == Stage::Delta {
+                    self.stage = Stage::Stopped;
+                } else {
+                    self.invalid = true;
                 }
             }
-            (Route::Messages, Kind::MessageStop) => self.stopped = true,
             (Route::Chat, _) => {
                 if let Some(usage) = &doc.usage {
                     self.whole(usage);
@@ -371,6 +418,8 @@ impl Reader {
                 if let Some(usage) = doc.response.and_then(|response| response.usage) {
                     self.whole(&usage);
                     self.completed = true;
+                } else {
+                    self.invalid = true;
                 }
             }
             _ => {}
@@ -380,9 +429,22 @@ impl Reader {
     fn sse_line(&mut self) {
         let line = std::mem::take(&mut self.buffer);
         let line = line.strip_suffix(b"\r").unwrap_or(&line);
-        if let Some(data) = line.strip_prefix(b"data:") {
+        if line.is_empty() {
+            // The event boundary.
+            self.event = Kind::Other;
+        } else if let Some(name) = line.strip_prefix(b"event:") {
+            let name = name.strip_prefix(b" ").unwrap_or(name);
+            // A failure event invalidates the exchange at once, whatever its data says.
+            self.event = std::str::from_utf8(name).map_or(Kind::Other, Kind::named);
+            if self.event == Kind::Failure {
+                self.invalid = true;
+            }
+        } else if let Some(data) = line.strip_prefix(b"data:") {
             let data = data.strip_prefix(b" ").unwrap_or(data);
             if data == b"[DONE]" {
+                if self.done {
+                    self.invalid = true;
+                }
                 self.done = true;
             } else {
                 self.parse(data, true);
@@ -401,11 +463,7 @@ impl Reader {
         match (self.mode, self.route) {
             (Mode::Json, _) => self.counted,
             (Mode::Sse, Route::Messages) => {
-                self.started
-                    && self.delta
-                    && self.stopped
-                    && self.input.is_some()
-                    && self.output.is_some()
+                self.stage == Stage::Stopped && self.input.is_some() && self.output.is_some()
             }
             (Mode::Sse, Route::Chat) => self.done && self.counted,
             (Mode::Sse, Route::Responses) => self.completed && self.counted,

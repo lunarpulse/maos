@@ -24,6 +24,21 @@
 //! * **P9 (leak)** `maos-cli` `build_cost_report`: quote the decode error. Red:
 //!   `cost_report_malformed_frame_warning_never_quotes_the_frame`.
 
+//!
+//! Round-2 plants (NOT applied here; one batch, restored by hash):
+//! * **R1** `ProviderKind::route`: drop Anthropic `/v1/chat/completions`. Red:
+//!   `anthropic_chat_completions_is_metered_as_anthropic_spend`.
+//! * **R2** `Reader::parse`: `message_stop` unconditional and the post-terminal gate off. Red:
+//!   `contradictory_event_evidence_is_invalid_never_a_pairing`.
+//! * **R3** `Kind::named`: `error` is `Other`. Red: the same test (cases 106/107).
+//! * **R4** `Reader::parse`: post-terminal gate off. Red: the same test (case 104).
+//! * **R5** `maos-egress` `proxy.rs`: arm the observer after `send`. Red:
+//!   `a_write_that_fails_mid_send_is_still_one_outcome` (`maos-egress/tests/usage_26_3.rs`).
+//! * **R6** `WorkerMeter::record`: never set `unpriced`. Red:
+//!   `two_workers_are_each_charged_their_own_reply_once`.
+//! * **R7** `build_cost_report`: ignore the frame's `unpriced` marker. Red:
+//!   `cost_report_marks_unpriced_attempts_instead_of_a_zero_cost`.
+
 use maos_bin::{egress::EgressHandle, egress_usage::ProviderKind};
 use maos_domain::cost::{UsageFrame, UsageUnknownReason};
 use maos_egress::Credential;
@@ -165,14 +180,23 @@ impl World {
     /// One Worker, one POST (or `method`) to `route` on `authority`, a provider endpoint of the
     /// kind that serves `route`; returns what the Worker read.
     fn attempt(&self, pid: u32, authority: &str, method: &str, route: &str) -> Vec<u8> {
-        self.bind(
-            authority,
-            if route.starts_with("/v1/messages") {
-                ProviderKind::Anthropic
-            } else {
-                ProviderKind::OpenAi
-            },
-        );
+        let kind = if route.starts_with("/v1/messages") {
+            ProviderKind::Anthropic
+        } else {
+            ProviderKind::OpenAi
+        };
+        self.attempt_as(pid, authority, kind, method, route)
+    }
+
+    fn attempt_as(
+        &self,
+        pid: u32,
+        authority: &str,
+        kind: ProviderKind,
+        method: &str,
+        route: &str,
+    ) -> Vec<u8> {
+        self.bind(authority, kind);
         let allowed = authority.to_owned().try_into().unwrap();
         let mut lease = self
             .handle
@@ -374,6 +398,7 @@ async fn two_workers_are_each_charged_their_own_reply_once() {
         );
         // The reply's own model text (claude-test-1, gpt-test) is provider-controlled: never kept.
         assert_eq!(frame.body.payload.model, model, "pid {pid}");
+        assert_eq!(frame.unpriced, pid != 43, "pid {pid}");
         assert_eq!(
             frame.body.task_ref.as_deref(),
             Some(format!("topology:{pid}").as_str())
@@ -382,7 +407,11 @@ async fn two_workers_are_each_charged_their_own_reply_once() {
     // Nothing else was journaled by metering: no ledger or budget row, no second charge.
     assert_eq!(world.all_payloads().len(), baseline + 3);
 
-    let (report, _) = world.report();
+    let (report, text) = world.report();
+    assert!(
+        report["note"].as_str().unwrap().contains("priced-only"),
+        "the totals say what they cover: {text}"
+    );
     for (pid, input, output, _) in expected {
         let row = row(&report, pid);
         assert_eq!(
@@ -392,6 +421,13 @@ async fn two_workers_are_each_charged_their_own_reply_once() {
         assert_eq!(
             row["usage_unknown"], 0,
             "a known zero (pid 43) is not unknown"
+        );
+        // No model is bound to a Worker, so positive tokens are UNPRICED, never a zero cost; a
+        // known zero (pid 43) has nothing to price.
+        assert_eq!(
+            row["unpriced"],
+            u32::from(pid != 43),
+            "pid {pid}: unpriced is distinct from a zero cost"
         );
         assert_eq!(
             row["principal"], "host-unallocated",
@@ -693,7 +729,11 @@ async fn only_a_configured_provider_endpoint_and_its_routes_are_metered() {
     let cases = [
         (81u32, None, "/v1/messages"),
         (82, Some(ProviderKind::OpenAi), "/v1/messages"),
-        (83, Some(ProviderKind::Anthropic), "/v1/chat/completions"),
+        (
+            83,
+            Some(ProviderKind::Anthropic),
+            "/v1/messages/count_tokens",
+        ),
     ];
     for (pid, kind, route) in cases {
         let (authority, served) = provider(vec![Reply::ok(body, 64)], None);
@@ -721,5 +761,139 @@ async fn only_a_configured_provider_endpoint_and_its_routes_are_metered() {
             "pid {pid}: not a provider endpoint serving this route"
         );
     }
+    world.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn anthropic_chat_completions_is_metered_as_anthropic_spend() {
+    let world = World::start();
+    let (authority, served) = provider(
+        vec![Reply::ok(
+            "{\"usage\":{\"prompt_tokens\":9,\"completion_tokens\":4}}",
+            8,
+        )],
+        None,
+    );
+    world.attempt_as(
+        91,
+        &authority,
+        ProviderKind::Anthropic,
+        "POST",
+        "/v1/chat/completions",
+    );
+    assert_eq!(served.join().unwrap(), 1);
+    let frames = world.cost_frames(91);
+    assert_eq!(frames.len(), 1, "the paid route is never unmetered");
+    assert_eq!(frames[0].usage_unknown, None);
+    assert_eq!(frames[0].body.payload.provider, "anthropic");
+    let dims = &frames[0].body.payload.dimensions;
+    assert_eq!(
+        (
+            dims[&maos_domain::cost::CostDimension::TokensIn],
+            dims[&maos_domain::cost::CostDimension::TokensOut]
+        ),
+        (9, 4)
+    );
+    world.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn contradictory_event_evidence_is_invalid_never_a_pairing() {
+    let world = World::start();
+    let start = |input: u32| {
+        format!("event: message_start\ndata: {{\"type\":\"message_start\",\"message\":{{\"usage\":{{\"input_tokens\":{input},\"output_tokens\":1}}}}}}\n\n")
+    };
+    let delta = |output: u32| {
+        format!("event: message_delta\ndata: {{\"type\":\"message_delta\",\"usage\":{{\"output_tokens\":{output}}}}}\n\n")
+    };
+    let stop = "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+    let completed = |input: u32| {
+        format!("event: response.completed\ndata: {{\"type\":\"response.completed\",\"response\":{{\"usage\":{{\"input_tokens\":{input},\"output_tokens\":2}}}}}}\n\n")
+    };
+    let cases: Vec<(u32, &str, String)> = vec![
+        // An early stop does not validate counts that arrive after it.
+        (
+            101,
+            "/v1/messages",
+            format!("{}{stop}{}", start(5), delta(7)),
+        ),
+        // A second start does not pair one message's input with another's output.
+        (
+            102,
+            "/v1/messages",
+            format!("{}{}{}{stop}", start(5), start(6), delta(7)),
+        ),
+        // A delta before any start, and events after the stop.
+        (
+            103,
+            "/v1/messages",
+            format!("{}{}{stop}", delta(7), start(5)),
+        ),
+        (
+            104,
+            "/v1/messages",
+            format!("{}{}{stop}{}", start(5), delta(7), delta(8)),
+        ),
+        // A second Responses completion does not overwrite the first.
+        (
+            105,
+            "/v1/responses",
+            format!("{}{}", completed(5), completed(6)),
+        ),
+        // An error event after otherwise complete usage invalidates, whatever its data says.
+        (
+            106,
+            "/v1/messages",
+            format!(
+                "{}{}{stop}event: error\ndata: {{\"message\":\"overloaded\"}}\n\n",
+                start(5),
+                delta(7)
+            ),
+        ),
+        (
+            107,
+            "/v1/responses",
+            format!("{}event: error\ndata: {{}}\n\n", completed(5)),
+        ),
+        // A recognized event name must agree with its data.
+        (
+            108,
+            "/v1/messages",
+            format!(
+                "{}{}event: message_stop\ndata: {{\"type\":\"message_delta\"}}\n\n",
+                start(5),
+                delta(7)
+            ),
+        ),
+    ];
+    for (pid, route, body) in cases {
+        let (authority, served) = provider(vec![Reply::ok(&body, 13)], None);
+        let _ = world.attempt(pid, &authority, "POST", route);
+        assert_eq!(served.join().unwrap(), 1, "pid {pid}");
+        let frames = world.cost_frames(pid);
+        assert_eq!(
+            unknown_of(&frames),
+            [Some(UsageUnknownReason::Invalid)],
+            "pid {pid}"
+        );
+        assert!(frames[0].body.payload.dimensions.is_empty(), "pid {pid}");
+    }
+    // The ordered stream is still read.
+    let (authority, served) = provider(
+        vec![Reply::ok(
+            &format!("{}{}{}{stop}", start(5), delta(6), delta(7)),
+            13,
+        )],
+        None,
+    );
+    let _ = world.attempt(109, &authority, "POST", "/v1/messages");
+    served.join().unwrap();
+    let frames = world.cost_frames(109);
+    assert_eq!(frames[0].usage_unknown, None, "{frames:?}");
+    assert_eq!(
+        frames[0].body.payload.dimensions[&maos_domain::cost::CostDimension::TokensOut],
+        7,
+        "the latest cumulative count wins"
+    );
     world.stop().await;
 }

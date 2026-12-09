@@ -162,12 +162,23 @@ impl Shared {
     /// failed to confirm an outcome never dispatches another request, so a Worker cannot spend
     /// past a journal it cannot write. Nothing retries the provider.
     fn fail(&self, reason: &'static str) {
-        {
-            let mut active = self.active.lock();
-            active.failure.get_or_insert(reason);
-            self.stop.store(true, Ordering::Release);
+        // Latching and shutting every registered connection happen under one lock, so no
+        // connection that registered before the latch can start a write after it.
+        let mut active = self.active.lock();
+        active.failure.get_or_insert(reason);
+        self.stop.store(true, Ordering::Release);
+        Self::shutdown_all(&active);
+        self.wake.notify_all();
+    }
+
+    /// The dispatch admission gate, checked under the lock that latches failure: a request admitted
+    /// here is armed before its write, and no write starts after a latch.
+    fn admit(&self) -> io::Result<()> {
+        let _active = self.active.lock();
+        if self.stop.load(Ordering::Acquire) {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "proxy stopped"));
         }
-        self.close_connections();
+        Ok(())
     }
 
     fn register_upstream(&self, id: u64, socket: &TcpStream) -> io::Result<()> {
@@ -181,14 +192,18 @@ impl Shared {
         Ok(())
     }
 
-    fn close_connections(&self) {
-        let active = self.active.lock();
+    fn shutdown_all(active: &Active) {
         for socket in active.sockets.values() {
             let _ = socket.shutdown(Shutdown::Both);
         }
         for socket in active.upstream.values() {
             let _ = socket.shutdown(Shutdown::Both);
         }
+    }
+
+    fn close_connections(&self) {
+        let active = self.active.lock();
+        Self::shutdown_all(&active);
         self.wake.notify_all();
     }
 }
@@ -908,8 +923,9 @@ fn handle_connection(
         |socket| shared.register_upstream(id, socket),
     )
     .and_then(|mut connection| {
-        connection.send(&outgoing, &body)?;
-        // The request is on the wire: from here the provider may bill it.
+        shared.admit()?;
+        // Armed before the write: from the first byte the provider may bill it, so a failure
+        // mid-send is still one outcome.
         metered.observer = config.usage.as_ref().and_then(|usage| {
             usage.begin(&Attempt {
                 destination: &head.destination,
@@ -917,6 +933,7 @@ fn handle_connection(
                 route: head.path.split('?').next().unwrap_or(head.path),
             })
         });
+        connection.send(&outgoing, &body)?;
         connection.response(head.method, &config.limits)
     });
     let mut response = match response {

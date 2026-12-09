@@ -173,7 +173,8 @@ decision, never a second increment.
 and task id bound) may observe the reply stream it already forwards to that Worker, with a
 bounded, format-aware reader (D-26-3-01 A, ruled 2026-12-10). Only attempts whose request was fully
 sent upstream to a daemon-configured provider endpoint (the public Anthropic and OpenAI hosts by
-default) on a route that provider serves for inference (`/v1/messages` for Anthropic;
+default) on a route that provider serves for inference (`/v1/messages` and its OpenAI-compatible
+`/v1/chat/completions` for Anthropic, read in the chat schema and charged as Anthropic;
 `/v1/chat/completions` and `/v1/responses` for OpenAI) are metered; refusals before dispatch,
 health checks, other routes and granted hosts that merely answer on an inference path are not.
 The reader retains two counts and flags; never headers, URLs, bodies, credentials or the reply's
@@ -198,15 +199,18 @@ from one usage object under the route's own keys (`input_tokens`/`output_tokens`
 `prompt_tokens`/`completion_tokens` on chat completions); only Anthropic's split across
 `message_start` (input) and `message_delta` (output) is allowed. A stream counts only with the
 route's completion evidence (Anthropic `message_delta` and `message_stop`, chat `[DONE]`,
-Responses `response.completed`); a provider error event is `invalid`, and a stream that ends
-without that evidence is `missing`. If both counts are not read, the frame
+Responses `response.completed`); events are valid only in order (Anthropic start, deltas, stop; one usage object and one completion per chat or Responses reply), and contradictory evidence (an early stop, a second start, a duplicate completion, a recognized `event:` name that disagrees with its data) is `invalid`; a provider error event, by name or by data, is `invalid` and sticky; a stream that ends
+without the evidence is `missing`. If both counts are not read, the frame
 carries no dimensions and a closed `usage_unknown` reason (`missing`, `invalid`, `oversize`,
 `unsupported`, `interrupted`, `client_gone`, `not_delivered`). The reader counts these attempts in
 `usage_unknown`, apart from known zero, an unknown principal confidence, a decode warning and an
 absent row, and prices nothing for them. Frames without the marker read as before.
 
+**Unpriced.** No model is bound to a Worker, so a known row with positive tokens carries an
+`unpriced` marker and no numeric cost; `maosctl audit cost-reconcile` counts them per row as
+`unpriced`, apart from a known zero, and every cost figure it prints is priced-only.
+
 **Limits.** This is observability, not an invoice or enforcement: the 24.6 bound `(C + K) × M`
 still covers guarded, priced driver attempts only and assumes the provider honors its output
 ceiling; a failed or crashed attempt is not a refund. A provider failure status is recorded as
-`not_delivered` (unknown, not asserted unbilled); a request that fails while being sent is not
-metered. Anthropic cache-token dimensions are not read (27.2 semantics).
+`not_delivered` (unknown, not asserted unbilled); the observer is armed before the request write, and dispatch admission is checked under the lock that latches a failure and shuts every registered connection, so no write starts after a latch. Anthropic cache-token dimensions are not read (27.2 semantics).

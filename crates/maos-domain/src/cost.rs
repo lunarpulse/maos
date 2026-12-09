@@ -155,12 +155,16 @@ pub enum UsageUnknownReason {
 /// A cost frame as read: the [`CostFrameBody`] plus the Worker-egress usage marker. A frame
 /// without `usage_unknown` is a known-usage frame, which is every frame written before the
 /// marker existed. A marked frame carries no dimensions: its tokens are unknown, not zero.
+/// `unpriced` marks a frame whose tokens are known but which no price applies to (no model is
+/// bound to the Worker): it is distinct from a known-zero cost and carries no numeric cost.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UsageFrame {
     #[serde(flatten)]
     pub body: CostFrameBody,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage_unknown: Option<UsageUnknownReason>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unpriced: bool,
 }
 
 /// Credential prefixes the Transparency Log redactor rewrites (`maos-iac` `RULES`; a test there
