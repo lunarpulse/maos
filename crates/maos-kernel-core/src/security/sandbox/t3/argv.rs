@@ -71,6 +71,7 @@ pub fn build_runtime_argv(
     let mut argv = vec![
         runtime.path.to_string_lossy().to_string(),
         "create".to_string(),
+        "--pull=never".to_string(),
         "--restart=no".to_string(),
         format!("--pidfile={}", state_dir.join("pid").display()),
         format!("--cidfile={}", state_dir.join("cid").display()),

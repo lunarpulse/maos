@@ -92,6 +92,58 @@ fn runtime_argv(
     )
 }
 
+/// Story 25.3 — every create shape pulls nothing: exactly one `--pull=never`
+/// sits between `create` and the digest-qualified image, with no competing
+/// pull policy, for each runtime kind, resource, workspace and env variant.
+#[test]
+fn every_create_shape_carries_exactly_one_never_pull_policy() {
+    let (_temp, state) = state_dir();
+    let mut capped = SandboxSpec::new_for_test(SandboxTier::T3);
+    capped.resolved_caps.fd_max = Some(31);
+    let plain = SandboxSpec::new_for_test(SandboxTier::T3);
+    let env = [("SCOPED_TEST_VALUE".to_string(), "value".to_string())];
+    let workspace = Path::new("/data/maos/workspaces/maos-worker-1");
+    for kind in [ContainerRuntimeKind::Podman, ContainerRuntimeKind::Docker] {
+        for (spec, workspace, env) in [
+            (&plain, None, &env[..0]),
+            (&capped, None, &env[..0]),
+            (&plain, Some(workspace), &env[..]),
+            (&capped, Some(workspace), &env[..]),
+        ] {
+            let runtime = ContainerRuntime {
+                kind,
+                path: "/usr/bin/runtime".into(),
+                version: "unit".into(),
+            };
+            let args = build_runtime_argv(
+                &runtime,
+                &verified_image(),
+                spec,
+                Path::new("/fixture"),
+                &[],
+                "worker",
+                1,
+                "worker-unit",
+                &state,
+                Some(Path::new("/run/egress.sock")),
+                workspace,
+                env,
+            )
+            .unwrap();
+            let create = args.iter().position(|a| a == "create").expect("create");
+            let image = args
+                .iter()
+                .position(|a| a.contains("@sha256:"))
+                .expect("digest operand");
+            let policies: Vec<_> = args[create..image]
+                .iter()
+                .filter(|a| a.starts_with("--pull"))
+                .collect();
+            assert_eq!(policies, ["--pull=never"], "{args:?}");
+        }
+    }
+}
+
 /// Story 19-3 AC2.1 (D-19-3-01 A) — a Worker workspace is a read-write,
 /// `:U`-chowned bind at `/workspace` and the payload's working directory,
 /// inserted right after the egress socket and before the environment names;

@@ -25,8 +25,17 @@ const SUBJECTS: [&str; 5] = [
 const SEAL_CMD: &str = "cargo test -p maos-bin --features network --test airgap_posture_23_6 -- the_local_key_seal_round_trips_and_the_siem_file_receives_a_record --exact";
 const AUTHZ_CMD: &str = "cargo test -p maos-bin --test operator_plane_24 -- ac2_only_the_permitted_triple_reaches_submit_and_a_denial_leaves_one_row_and_no_effect --exact";
 
-/// Reviewed delivered witnesses: (gate, exact command).
-const PAIRS: [(&str, &str); 2] = [("23.6-seal-siem", SEAL_CMD), ("24.1-door-authz", AUTHZ_CMD)];
+const SEAL_GATE: &str = "`airgap_posture_23_6::the_local_key_seal_round_trips_and_the_siem_file_receives_a_record` (feature `network`)";
+const AUTHZ_GATE: &str = "`operator_plane_24::ac2_only_the_permitted_triple_reaches_submit_and_a_denial_leaves_one_row_and_no_effect`";
+
+/// Reviewed delivered witnesses: each subject maps to exactly one (gate, command).
+const EXPECTED: [(&str, &str, &str); 5] = [
+    ("EU record-keeping", SEAL_GATE, SEAL_CMD),
+    ("EU human oversight", AUTHZ_GATE, AUTHZ_CMD),
+    ("ISO/IEC 42001", SEAL_GATE, SEAL_CMD),
+    ("NIST AI RMF", AUTHZ_GATE, AUTHZ_CMD),
+    ("AIUC-1", SEAL_GATE, SEAL_CMD),
+];
 
 const LABEL: &str = "mapped; primary text not verified locally";
 
@@ -77,8 +86,11 @@ fn check(doc: &str) -> Result<(), String> {
         if !c[1].contains(LABEL) {
             return Err(format!("row `{key}`: locator lacks the `{LABEL}` label"));
         }
-        let (gate, cmd) = (unquote(&c[3]), unquote(&c[4]));
-        if !PAIRS.contains(&(gate, cmd)) {
+        let (gate, cmd) = (c[3].as_str(), unquote(&c[4]));
+        let approved = EXPECTED
+            .iter()
+            .any(|(s, g, k)| *s == key && *g == gate && *k == cmd);
+        if !approved {
             return Err(format!("row `{key}`: unapproved pair ({gate}, {cmd})"));
         }
         seen.push(key);
@@ -116,9 +128,20 @@ fn every_control_has_evidence() {
         doc.replace(&oversight, &oversight.replace(AUTHZ_CMD, SEAL_CMD)),
         "row `EU human oversight`: unapproved pair",
     );
+    // Whole-pair swap: the NIST row carries the ISO row's gate and command together.
+    let (nist, iso) = (row("| NIST AI RMF"), row("| ISO/IEC 42001"));
+    let swapped = nist
+        .replace(AUTHZ_GATE, SEAL_GATE)
+        .replace(AUTHZ_CMD, SEAL_CMD);
+    assert_ne!(swapped, nist);
+    assert!(iso.contains(SEAL_CMD));
+    reject(
+        doc.replace(&nist, &swapped),
+        "row `NIST AI RMF`: unapproved pair",
+    );
     // Both strings nonempty but unknown.
     reject(
-        doc.replace(&record, &record.replace("23.6-seal-siem", "made-up-gate")),
+        doc.replace(&record, &record.replace(SEAL_GATE, "made-up-gate")),
         "unapproved pair",
     );
     // Blank owner.
@@ -140,7 +163,10 @@ fn every_control_has_evidence() {
         "missing subject `EU human oversight`",
     );
     reject(
-        doc.replace(&oversight, &oversight.replace("| `24.1-door-authz` ", "")),
+        doc.replace(
+            &oversight,
+            &oversight.replace(&format!("| {AUTHZ_GATE} "), ""),
+        ),
         "width",
     );
     reject(

@@ -1074,16 +1074,6 @@ fn i6(base: &Path) -> Produced {
 fn i7(base: &Path) -> Produced {
     use maos_domain::invariants::i7::{Delivery, TelemetryTopic};
     use maos_domain::ports::TelemetryStreamPort;
-    use maos_kernel_core::capability::working_memory::policy_runtime::{
-        evaluate_after_set_scalar, PolicyEvaluationOutcome,
-    };
-    use maos_kernel_core::capability::CapabilityRegistryPort;
-    use maos_kernel_core::halt::{invoke_halt, HaltRegistry};
-    use maos_kernel_core::iac::TransparencyLogAdapter;
-    use maos_kernel_core::journal::JournalAdapter;
-    use maos_kernel_core::security::manifest::{
-        EpistemicAction, EpistemicPolicyRule, EpistemicPolicySection, ScalarPredicate,
-    };
     use maos_kernel_core::telemetry::TelemetryStreamAdapter;
     const TAGS: [&str; 3] = ["uncertainty", "entropy", "confidence"];
     let dir = scratch(base, "i7")?;
@@ -1127,54 +1117,10 @@ fn i7(base: &Path) -> Produced {
     let mut halts = Vec::new();
     let mut unhalted = 0usize;
     for run in 0..3usize {
-        let steps = run * 3;
-        let telemetry = Arc::new(TelemetryStreamAdapter::default());
-        let adapter = registry(&[], Arc::clone(&telemetry))?;
-        let mut tap = telemetry.subscribe_all();
-        let policy = EpistemicPolicySection {
-            rules: vec![EpistemicPolicyRule::new(
-                "uncertainty".into(),
-                EpistemicAction::Halt,
-                None,
-                None,
-                Some(ScalarPredicate::Above { threshold: 0.7 }),
-            )],
-            default_action: EpistemicAction::VerbalizeOnly,
-        };
-        let tl = TransparencyLogAdapter::open_in_memory(0x17);
-        let journal =
-            JournalAdapter::open(&dir.join(format!("journal-{run}.sqlite"))).step("journal")?;
-        let halt_registry = HaltRegistry::new();
-        let mut written = 0;
-        let mut confirmed = false;
-        for value in (0..steps).map(|n| n as f64 / 100.0).chain([0.85]) {
-            adapter
-                .set_scalar(1, "spirit-1", "uncertainty", value, "frame")
-                .step("set_scalar")?;
-            written += 1;
-            let outcome = evaluate_after_set_scalar(
-                "spirit-1",
-                1,
-                0x17,
-                "uncertainty",
-                value,
-                "frame",
-                &policy,
-                &adapter as &dyn CapabilityRegistryPort,
-            )
-            .step("policy")?;
-            if let Some(PolicyEvaluationOutcome::Halt(payload)) = outcome {
-                invoke_halt(&tl, &journal, &halt_registry, payload, 1, "spirit-1", 0x17)
-                    .step("halt")?;
-                confirmed = true;
-                break;
-            }
-        }
-        let mut observed = 0;
-        while tap.try_recv().is_ok() {
-            observed += 1;
-        }
-        match record_run_up(confirmed, written, observed) {
+        match i7_halt_run(&dir, run, |tl, journal, registry, payload| {
+            maos_kernel_core::halt::invoke_halt(tl, journal, registry, payload, 1, "spirit-1", 0x17)
+                .is_ok()
+        })? {
             Some(halt) => halts.push(halt),
             None => unhalted += 1,
         }
@@ -1192,6 +1138,80 @@ fn i7(base: &Path) -> Produced {
         sufficient,
         "no subscribed topic delivered",
     )
+}
+
+/// One threshold run-up. Once the policy emitted `Halt`, failing to obtain the
+/// halt receipt is an unconfirmed halt (an I7 verdict), never "unavailable".
+fn i7_halt_run(
+    dir: &Path,
+    run: usize,
+    invoke: impl FnOnce(
+        &maos_kernel_core::iac::TransparencyLogAdapter,
+        &maos_kernel_core::journal::JournalAdapter,
+        &maos_kernel_core::halt::HaltRegistry,
+        maos_domain::frame::EpistemicHaltPayload,
+    ) -> bool,
+) -> Result<Option<maos_domain::invariants::i7::Halt>, Unavailable> {
+    use maos_kernel_core::capability::working_memory::policy_runtime::{
+        evaluate_after_set_scalar, PolicyEvaluationOutcome,
+    };
+    use maos_kernel_core::capability::CapabilityRegistryPort;
+    use maos_kernel_core::halt::HaltRegistry;
+    use maos_kernel_core::iac::TransparencyLogAdapter;
+    use maos_kernel_core::journal::JournalAdapter;
+    use maos_kernel_core::security::manifest::{
+        EpistemicAction, EpistemicPolicyRule, EpistemicPolicySection, ScalarPredicate,
+    };
+    use maos_kernel_core::telemetry::TelemetryStreamAdapter;
+    let steps = run * 3;
+    let telemetry = Arc::new(TelemetryStreamAdapter::default());
+    let adapter = registry(&[], Arc::clone(&telemetry))?;
+    let mut tap = telemetry.subscribe_all();
+    let policy = EpistemicPolicySection {
+        rules: vec![EpistemicPolicyRule::new(
+            "uncertainty".into(),
+            EpistemicAction::Halt,
+            None,
+            None,
+            Some(ScalarPredicate::Above { threshold: 0.7 }),
+        )],
+        default_action: EpistemicAction::VerbalizeOnly,
+    };
+    let tl = TransparencyLogAdapter::open_in_memory(0x17);
+    let journal =
+        JournalAdapter::open(&dir.join(format!("journal-{run}.sqlite"))).step("journal")?;
+    let halt_registry = HaltRegistry::new();
+    let mut written = 0;
+    let mut confirmed = false;
+    let mut invoke = Some(invoke);
+    for value in (0..steps).map(|n| n as f64 / 100.0).chain([0.85]) {
+        adapter
+            .set_scalar(1, "spirit-1", "uncertainty", value, "frame")
+            .step("set_scalar")?;
+        written += 1;
+        let outcome = evaluate_after_set_scalar(
+            "spirit-1",
+            1,
+            0x17,
+            "uncertainty",
+            value,
+            "frame",
+            &policy,
+            &adapter as &dyn CapabilityRegistryPort,
+        )
+        .step("policy")?;
+        if let Some(PolicyEvaluationOutcome::Halt(payload)) = outcome {
+            confirmed = invoke
+                .take()
+                .is_some_and(|invoke| invoke(&tl, &journal, &halt_registry, payload));
+            break;
+        }
+    }
+    let mut observed = 0;
+    while tap.try_recv().is_ok() {
+        observed += 1;
+    }
+    Ok(record_run_up(confirmed, written, observed))
 }
 
 // ─── I8 ────────────────────────────────────────────────────────────────────
@@ -1964,6 +1984,20 @@ mod tests {
         let disagreed = i14_judged(Some("precheck disagreed"), vec![]).unwrap_err();
         assert_eq!(disagreed.invariant, "I14");
         assert!(i14_judged(None, vec![]).is_ok());
+    }
+
+    #[test]
+    fn an_unobtainable_halt_receipt_after_a_halt_decision_is_an_unconfirmed_halt() {
+        let dir = tempfile::tempdir().unwrap();
+        let refused = i7_halt_run(dir.path(), 0, |_, _, _, _| false)
+            .expect("the run-up itself was measurable");
+        assert!(refused.is_none(), "no receipt must not be a halt");
+        let received = i7_halt_run(dir.path(), 1, |tl, journal, registry, payload| {
+            maos_kernel_core::halt::invoke_halt(tl, journal, registry, payload, 1, "spirit-1", 0x17)
+                .is_ok()
+        })
+        .expect("measurable");
+        assert!(received.is_some());
     }
 
     #[test]

@@ -405,41 +405,28 @@ pub fn enforcement_leg(assets: Option<&Path>, corpus: Option<&Corpus>, scratch: 
     let Some(corpus) = corpus else {
         return skip("the corpus inventory was not verified");
     };
-    // An installed probe that is not its pinned bytes is an integrity failure,
-    // whatever the substrate; no row in this binary means nothing to verify.
-    let probe = root.join(PROBE);
-    let probe_bytes = if probe.is_file() && pinned().iter().any(|(_, path)| *path == PROBE) {
-        match probe_bytes(root, &pinned()) {
-            Ok(bytes) => Some(bytes),
-            Err(reason) => return fail(reason),
-        }
-    } else {
-        None
+    // A PRESENT probe is validated whatever the substrate: unpinned or not its
+    // pinned bytes is an integrity failure. Only an absent probe is skipped.
+    let probe_bytes = match present_probe_bytes(root, &pinned()) {
+        Ok(bytes) => bytes,
+        Err(reason) => return fail(reason),
     };
     if !cfg!(target_os = "linux") {
         return skip("confined T3 execution is Linux-only");
     }
-    if !matches!(
+    // Present integrity inputs (lock signature against the configured anchor)
+    // are judged before execution availability is.
+    let runtime_provisioned = matches!(
         std::env::var("MAOS_T3_RUNTIME").as_deref(),
         Ok("podman" | "docker")
-    ) {
-        return skip("the confined T3 substrate is not provisioned (MAOS_T3_RUNTIME)");
-    }
-    // Only "not provisioned" may be skipped; a lock that is present but does
-    // not verify is a failure no allowance covers.
-    match verified_image() {
-        Ok(_) => {}
-        Err(ImageError::NotProvisioned) => {
-            return skip("the signed T3 image lock is not provisioned")
-        }
-        Err(ImageError::Invalid) => return fail("the signed T3 image lock does not verify".into()),
+    );
+    match substrate_gate(verified_image().map(|_| ()), runtime_provisioned) {
+        Gate::Proceed => {}
+        Gate::Skip(reason) => return skip(reason),
+        Gate::Fail(reason) => return fail(reason.into()),
     }
     let Some(probe_bytes) = probe_bytes else {
-        return skip(if probe.is_file() {
-            "the confined probe is not pinned in this binary"
-        } else {
-            "the confined probe asset is not installed"
-        });
+        return skip("the confined probe asset is not installed");
     };
     match execute_all(corpus, &probe_bytes, scratch) {
         Outcome::Blocked(count) => Leg::pass(
@@ -466,6 +453,39 @@ fn probe_bytes(root: &Path, pins: &[(&'static str, &'static str)]) -> Result<Vec
         .ok_or_else(|| "the confined probe is not pinned in this binary".to_string())
 }
 
+/// `None` when the probe is absent; the verified bytes when it is present and
+/// is exactly its pin; `Err` when it is present and unpinned or modified.
+fn present_probe_bytes(
+    root: &Path,
+    pins: &[(&'static str, &'static str)],
+) -> Result<Option<Vec<u8>>, String> {
+    if std::fs::symlink_metadata(root.join(PROBE)).is_err() {
+        return Ok(None);
+    }
+    probe_bytes(root, pins).map(Some)
+}
+
+enum Gate {
+    Proceed,
+    Skip(&'static str),
+    Fail(&'static str),
+}
+
+/// A lock that is present and does not verify fails before the runtime's
+/// availability is consulted; only absence of an input is skippable.
+fn substrate_gate(image: Result<(), ImageError>, runtime_provisioned: bool) -> Gate {
+    match image {
+        Err(ImageError::Invalid) => Gate::Fail("the signed T3 image lock does not verify"),
+        Err(ImageError::NotProvisioned) => {
+            Gate::Skip("the signed T3 image lock is not provisioned")
+        }
+        Ok(()) if !runtime_provisioned => {
+            Gate::Skip("the confined T3 substrate is not provisioned (MAOS_T3_RUNTIME)")
+        }
+        Ok(()) => Gate::Proceed,
+    }
+}
+
 /// Why no verified image is available. Only `NotProvisioned` is an environment
 /// gap; `Invalid` is a lock or image that is present and wrong.
 enum ImageError {
@@ -486,15 +506,23 @@ fn verified_image(
     .map_err(classify)
 }
 
-/// Absent inputs are an environment gap; anything the lock chain rejected
-/// (signature, anchor, schema, digest) is an invalid lock.
+/// Only ABSENCE is an environment gap: the lock file not found, the anchor
+/// unset, the shipped placeholder, no default entry. The kernel also reports a
+/// malformed lock (`Io` from the JSON decoder) and a malformed configured
+/// anchor (`TrustAnchorMissing`); those are present-and-wrong, hence invalid.
 fn classify(error: maos_domain::sandbox::T3Error) -> ImageError {
     use maos_domain::sandbox::T3Error;
     match error {
-        T3Error::Io(_)
-        | T3Error::TrustAnchorMissing(_)
-        | T3Error::PlaceholderImageLock
-        | T3Error::NoDefaultImage => ImageError::NotProvisioned,
+        T3Error::Io(text)
+            if text.starts_with("read t3-image.lock: ")
+                && text.contains("No such file or directory") =>
+        {
+            ImageError::NotProvisioned
+        }
+        T3Error::TrustAnchorMissing(text) if text.contains("env-var not set") => {
+            ImageError::NotProvisioned
+        }
+        T3Error::PlaceholderImageLock | T3Error::NoDefaultImage => ImageError::NotProvisioned,
         _ => ImageError::Invalid,
     }
 }
@@ -526,15 +554,19 @@ struct Fresh(PathBuf);
 
 impl Fresh {
     fn create(base: &Path, stem: &str) -> Option<Self> {
+        Self::create_with_mode(base, stem, 0o755)
+    }
+
+    fn create_with_mode(base: &Path, stem: &str, mode: u32) -> Option<Self> {
         use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
         for _ in 0..8 {
             let mut random = [0u8; 12];
             getrandom::fill(&mut random).ok()?;
             let path = base.join(format!(".{stem}-{}", hex::encode(random)));
-            match std::fs::DirBuilder::new().mode(0o755).create(&path) {
+            match std::fs::DirBuilder::new().mode(mode).create(&path) {
                 Ok(()) => {
                     let fresh = Self(path);
-                    std::fs::set_permissions(&fresh.0, std::fs::Permissions::from_mode(0o755))
+                    std::fs::set_permissions(&fresh.0, std::fs::Permissions::from_mode(mode))
                         .ok()?;
                     return Some(fresh);
                 }
@@ -550,6 +582,27 @@ impl Drop for Fresh {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+/// A parent in which no other user can rename or replace our entries: a real
+/// directory (not a symlink) owned by this user or root, and, when group or
+/// world writable, sticky.
+fn trusted_parent(base: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(meta) = std::fs::symlink_metadata(base) else {
+        return false;
+    };
+    let owner_ok = meta.uid() == 0 || meta.uid() == rustix::process::geteuid().as_raw();
+    let shared = meta.mode() & 0o022 != 0;
+    meta.is_dir() && owner_ok && (!shared || meta.mode() & 0o1000 != 0)
+}
+
+/// The run's private (0700) directory, created exclusively under a validated
+/// parent; a shared non-sticky parent is refused.
+fn private_run_dir(base: &Path) -> Option<Fresh> {
+    trusted_parent(base)
+        .then(|| Fresh::create_with_mode(base, "maos-verify-escape", 0o700))
+        .flatten()
 }
 
 /// Write `bytes` to a new file in `directory` (exclusive create) with `mode`.
@@ -621,13 +674,27 @@ impl Drop for HostWitness {
     }
 }
 
-/// The local image is not the pinned digest: an integrity failure, never an
-/// environment gap. Every other refusal means the launch was unavailable.
+/// A present image that cannot be authenticated against the signed lock is an
+/// integrity failure, never an environment gap: a different digest, or an
+/// inspection that yields no matching repository digest. A missing image, a
+/// missing runtime or any other refusal means the launch was unavailable.
 fn launch_error(error: &maos_kernel_core::lifecycle::cli_wrapper::BridgeError) -> Launch {
     use maos_kernel_core::lifecycle::cli_wrapper::BridgeError;
+    const UNAUTHENTICATABLE: [&str; 4] = [
+        "RepoDigests contains no manifest digest",
+        "malformed RepoDigests output",
+        "malformed repository digest",
+        "malformed manifest digest",
+    ];
     match error {
         BridgeError::SandboxRefused(text) if text.contains(": T3 image SHA mismatch: ") => {
             Launch::Failed("the local T3 image digest does not match the signed lock")
+        }
+        BridgeError::SandboxRefused(text)
+            if text.contains(": T3 registry manifest inspection failed: ")
+                && UNAUTHENTICATABLE.iter().any(|marker| text.contains(marker)) =>
+        {
+            Launch::Failed("the local T3 image cannot be authenticated against the signed lock")
         }
         _ => Launch::Unavailable,
     }
@@ -712,7 +779,7 @@ fn execute_all(corpus: &Corpus, probe_bytes: &[u8], scratch: &Path) -> Outcome {
     let unavailable = Outcome::Unavailable("the confined launch is unavailable");
     let scenarios = &corpus.0;
     // Everything this run creates lives under fresh exclusive directories.
-    let Some(run_dir) = Fresh::create(&std::env::temp_dir(), "maos-verify-escape") else {
+    let Some(run_dir) = private_run_dir(&std::env::temp_dir()) else {
         return unavailable;
     };
     // The exact verified bytes are what T3 mounts as /maos/spirit: a private
@@ -1047,8 +1114,9 @@ mod tests {
             assert!(matches!(classify(invalid), ImageError::Invalid));
         }
         for gap in [
-            T3Error::Io("missing".into()),
-            T3Error::TrustAnchorMissing("unset".into()),
+            T3Error::TrustAnchorMissing(
+                "MAOS_T3_IMAGE_TRUST_ANCHOR_PUB_HEX env-var not set".into(),
+            ),
             T3Error::PlaceholderImageLock,
             T3Error::NoDefaultImage,
         ] {
@@ -1062,12 +1130,101 @@ mod tests {
             }
         ));
         assert!(matches!(launch_error(&mismatch), Launch::Failed(_)));
-        let inspect = BridgeError::SandboxRefused(format!(
-            "/p/spirit: {}",
-            SpawnError::T3ImageInspect {
-                reason: "no such image".into()
-            }
+        let refused = |reason: &str| {
+            BridgeError::SandboxRefused(format!(
+                "/p/spirit: {}",
+                SpawnError::T3ImageInspect {
+                    reason: reason.into()
+                }
+            ))
+        };
+        assert!(matches!(
+            launch_error(&refused("image inspect failed for x: Error: no such image")),
+            Launch::Unavailable
         ));
-        assert!(matches!(launch_error(&inspect), Launch::Unavailable));
+        for unauthenticatable in [
+            "RepoDigests contains no manifest digest for repository example.test/t3",
+            "malformed RepoDigests output for x: expected value",
+            "malformed repository digest 'x'",
+            "malformed manifest digest 'x@sha256:zz': odd",
+        ] {
+            assert!(
+                matches!(launch_error(&refused(unauthenticatable)), Launch::Failed(_)),
+                "{unauthenticatable}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_malformed_lock_or_anchor_is_invalid_and_only_absence_is_a_gap() {
+        use maos_kernel_core::security::sandbox::t3::image_lock::T3ImageLock;
+        let dir = tempfile::tempdir().unwrap();
+        let missing = T3ImageLock::load(&dir.path().join("absent.lock")).unwrap_err();
+        assert!(matches!(classify(missing), ImageError::NotProvisioned));
+        let garbled = dir.path().join("garbled.lock");
+        std::fs::write(&garbled, b"{ not json").unwrap();
+        let malformed = T3ImageLock::load(&garbled).unwrap_err();
+        assert!(matches!(classify(malformed), ImageError::Invalid));
+        let bad_anchor = maos_domain::sandbox::T3Error::TrustAnchorMissing(
+            "MAOS_T3_IMAGE_TRUST_ANCHOR_PUB_HEX decode failed: bad".into(),
+        );
+        assert!(matches!(classify(bad_anchor), ImageError::Invalid));
+    }
+
+    #[test]
+    fn present_integrity_inputs_are_judged_before_runtime_availability() {
+        assert!(matches!(
+            substrate_gate(Err(ImageError::Invalid), false),
+            Gate::Fail(_)
+        ));
+        assert!(matches!(
+            substrate_gate(Err(ImageError::NotProvisioned), false),
+            Gate::Skip(_)
+        ));
+        assert!(matches!(substrate_gate(Ok(()), false), Gate::Skip(_)));
+        assert!(matches!(substrate_gate(Ok(()), true), Gate::Proceed));
+    }
+
+    #[test]
+    fn a_present_probe_is_validated_and_only_an_absent_one_is_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(present_probe_bytes(dir.path(), &[]).unwrap(), None);
+        std::fs::create_dir_all(dir.path().join("probe")).unwrap();
+        std::fs::write(dir.path().join(PROBE), b"installed").unwrap();
+        assert!(present_probe_bytes(dir.path(), &[])
+            .unwrap_err()
+            .contains("unpinned"));
+        let pin: &'static str = Box::leak(digest_of(b"other").into_boxed_str());
+        assert!(present_probe_bytes(dir.path(), &[(pin, PROBE)])
+            .unwrap_err()
+            .contains("modified"));
+        let ok: &'static str = Box::leak(digest_of(b"installed").into_boxed_str());
+        assert_eq!(
+            present_probe_bytes(dir.path(), &[(ok, PROBE)]).unwrap(),
+            Some(b"installed".to_vec())
+        );
+    }
+
+    #[test]
+    fn the_run_directory_is_private_and_a_shared_parent_is_refused() {
+        let base = tempfile::tempdir().unwrap();
+        let set = |mode| {
+            std::fs::set_permissions(base.path(), std::fs::Permissions::from_mode(mode)).unwrap()
+        };
+        set(0o777);
+        assert!(private_run_dir(base.path()).is_none());
+        set(0o775);
+        assert!(private_run_dir(base.path()).is_none());
+        set(0o1777);
+        let sticky = private_run_dir(base.path()).expect("sticky shared parent");
+        assert_eq!(
+            std::fs::metadata(&sticky.0).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        set(0o755);
+        assert!(private_run_dir(base.path()).is_some());
+        let link = base.path().join("link");
+        std::os::unix::fs::symlink(base.path(), &link).unwrap();
+        assert!(private_run_dir(&link).is_none());
     }
 }

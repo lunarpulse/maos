@@ -3,7 +3,7 @@ title: 'T3 offline image create'
 type: feature
 ticket: 3
 created: '2026-12-09'
-status: ready-for-dev
+status: built
 baseline_revision: '56ade1dea802c6355483ef94d5b65b09df2d196b'
 route: full
 route_source: pinned
@@ -32,3 +32,12 @@ context: []
 3. After formatting the landing, measure `xtask check-kernel-baseline --json` and `xtask kloc-check --json`. Follow `scripts/README-repin.md`, **Landing procedure**: `scripts/repin.py --check` to inspect drift, `scripts/repin.py --apply --story 25.3`, then `scripts/repin.py --check` (exit 0). Re-run both gates green. Keep the envelope untouched; stop and report **ENVELOPE ALARM** if the landing would cross 23,000, and do not exceed 24,000. Record the HISTORY row (25.3, before → after physical/tokei counts and set hash, reason) in the same landing commit message, not a comment in the generated baseline.
 4. Re-run the 25.1 `check-empty-kernel` scans against the final kernel and all three recorded controls (clean, persistent-field plant, undocumented exemption). Check the expected findings and clean results before recording measured counts. Set `kernel_set_hash` to the new `[kernel_src].set_hash`, then hash the exact final record bytes with SHA-256 and replace its `i9/i9-scan-record.json` manifest digest. Land the record, manifest, pin, code and tests together. Run the 25.1 installed-asset I9 tests on the new binding, including stale-record and tamper refusals; do not bless old scan counts or hash a reformatted copy.
 5. Full independent review of effective argv, missing-image refusal, untouched digest/custody checks, and both evidence bindings on the exact landing. Record focused test and gate outcomes and any substrate limitations; do not claim a broader offline proof.
+
+## Implementation Notes
+
+- **What.** `argv.rs` adds one unconditional `--pull=never` right after `create` in the single shared argv builder (every launch shape; `build_runtime_argv` is the only create builder, for Podman and Docker). Digest operand, inspect, custody and network mode untouched. Kernel 22,918 → 22,919 tokei (physical 29,325 → 29,326); alarm 23,000 untouched.
+- **Tests.** `t3_argv_custody_17_1.rs::every_create_shape_carries_exactly_one_never_pull_policy` (both runtime kinds × default/fd-cap/workspace/env; exactly one pull option between `create` and the digest operand). `t3_terminal_helpers_17_7.rs::missing_local_image_at_create_refuses_without_pull_or_retry` (stub runtime refuses `create` when never-pull is present: launch errors, only `create` called, no init/start/retry).
+- **Plant.** Removing the `--pull=never` line turned the argv test red (1 failed, 7 passed); restored, green.
+- **Re-pin.** `scripts/repin.py --apply --story 25.3`, then `--check` rc 0. `set_hash` fc00908c… → ae15b45d…; `security/sandbox/t3/argv.rs` digest 1824511a… → 4fe305dc…. HISTORY row (25.3, 29,325→29,326 physical, 22,918→22,919 tokei, set hash above, reason: shared create argv gains `--pull=never`) goes in the landing commit message.
+- **25.1 I9 re-bind.** `check-empty-kernel` re-run on the final kernel (0 violations) and the three controls (clean 0; persistent-field plant 1; undocumented exemption 1) match the recorded counts, which are unchanged. `kernel_set_hash` updated; record sha256 → a1b31a0e…, `verify-assets.manifest` row replaced.
+- **Residuals.** The missing-image witness uses a stub runtime, not a real Podman/Docker; no real-registry or network proof and no broader offline claim. A runtime that ignores `--pull=never` is not detected. Independent review and `done` remain outstanding.

@@ -424,6 +424,63 @@ esac
     );
 }
 
+/// Story 25.3: the inspected image vanishes before `create`. The runtime is
+/// told never to pull (the stub refuses exactly then, as podman does for an
+/// absent local image), so the launch fails typed after one `create` — no
+/// retry, no `init`/`start`, no pull-capable fallback.
+#[test]
+fn missing_local_image_at_create_refuses_without_pull_or_retry() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let state_dir = temp.path().join("state");
+    fs::create_dir(&state_dir).unwrap();
+    fs::set_permissions(&state_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    let (runtime, calls) = stub_runtime(
+        temp.path(),
+        &format!(
+            r#"
+case "$1" in
+  create)
+    printf '%s\n' "$*" > '{}/create.args'
+    for arg in "$@"; do [ "$arg" = --pull=never ] && exit 125; done
+    exit 0 ;;
+esac
+"#,
+            temp.path().display()
+        ),
+    );
+    let result = launch_t3(
+        runtime,
+        &SandboxSpec::new_for_test(SandboxTier::T3),
+        &signed_test_image(),
+        &["true".into()],
+        T3SpawnContext {
+            spirit_binary_path: Path::new("/maos/test-spirit"),
+            boot_nonce: 17,
+            container_name: "missing-image".into(),
+            egress_socket: None,
+            state_dir: &state_dir,
+            payload_pidfd: false,
+            env: &[],
+            launch_custody: None,
+            workspace: None,
+        },
+    );
+
+    assert!(result.is_err(), "an absent local image must refuse");
+    let args = fs::read_to_string(temp.path().join("create.args")).unwrap();
+    assert!(args.contains("--pull=never"), "{args}");
+    assert_eq!(
+        fs::read_to_string(calls)
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        vec!["create"],
+        "no retry, init or start after the refused create"
+    );
+}
+
 #[test]
 fn incomplete_rm_stderr_cannot_certify_volume_cleanup() {
     let temp = tempfile::tempdir().unwrap();
