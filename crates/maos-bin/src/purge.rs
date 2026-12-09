@@ -1132,7 +1132,7 @@ pub fn run(args: &[String]) -> Result<(), PurgeError> {
     let mut left_files = Vec::new();
     let mut workspace_residue = Vec::new();
     let runtime_offset = secret_offset + known_secret_keys().len();
-    runtime.remove(|index, disposition| {
+    let held_slots = runtime.remove(|index, disposition| {
         receipt_roots[runtime_offset + index].disposition = disposition.to_string();
         Ok(())
     })?;
@@ -1143,6 +1143,7 @@ pub fn run(args: &[String]) -> Result<(), PurgeError> {
         &planned,
         &protected,
         &mut left_files,
+        &held_slots,
         &mut workspace_residue,
         |index, disposition| {
             receipt_roots[index].disposition = disposition.to_string();
@@ -1597,6 +1598,7 @@ fn remove_planned_roots<F>(
     planned: &[PlannedRoot],
     protected: &[PathBuf],
     left_files: &mut Vec<PathBuf>,
+    held_slots: &[PathBuf],
     workspace_residue: &mut Vec<PathBuf>,
     mut record: F,
 ) -> Result<Vec<String>, PurgeError>
@@ -1673,8 +1675,13 @@ where
                     QuotaLayout::Quota(slots) => {
                         // Whatever the outcome, an ancestor purge (the MAOS home)
                         // must not delete the operator's inventory and slots.
-                        let outcome =
-                            remove_quota_workspaces(&plan.root.path, &slots, &skip, left_files);
+                        let outcome = remove_quota_workspaces(
+                            &plan.root.path,
+                            &slots,
+                            &skip,
+                            held_slots,
+                            left_files,
+                        );
                         skip.push(plan.root.path.clone());
                         if outcome.residue.is_empty() {
                             dispositions[index] = if outcome.kept.is_empty() {
@@ -1861,17 +1868,40 @@ fn remove_quota_workspaces(
     root: &Path,
     slots: &[String],
     skip: &[PathBuf],
+    held_slots: &[PathBuf],
     left_files: &mut Vec<PathBuf>,
 ) -> QuotaOutcome {
-    use crate::worker_workspace::{retained_workspace_paths, INVENTORY_FILE, SLOTS_DIR};
+    match crate::worker_workspace::retained_workspace_paths(root) {
+        Ok(recognized) => {
+            remove_quota_workspaces_in(root, slots, &recognized, skip, held_slots, left_files)
+        }
+        Err(_) => {
+            let mut outcome = QuotaOutcome {
+                residue: Vec::new(),
+                kept: Vec::new(),
+            };
+            keep_quota_entry(&mut outcome, left_files, root.to_path_buf());
+            outcome
+        }
+    }
+}
+
+/// [`remove_quota_workspaces`] over the already-recognized workspace paths.
+/// A slot in `held_slots` (its container not confirmed absent) is kept.
+fn remove_quota_workspaces_in(
+    root: &Path,
+    slots: &[String],
+    recognized: &[PathBuf],
+    skip: &[PathBuf],
+    held_slots: &[PathBuf],
+    left_files: &mut Vec<PathBuf>,
+) -> QuotaOutcome {
+    use crate::worker_workspace::{INVENTORY_FILE, SLOTS_DIR};
     let mut outcome = QuotaOutcome {
         residue: Vec::new(),
         kept: Vec::new(),
     };
-    let (Ok(root_metadata), Ok(recognized)) = (
-        std::fs::symlink_metadata(root),
-        retained_workspace_paths(root),
-    ) else {
+    let Ok(root_metadata) = std::fs::symlink_metadata(root) else {
         keep_quota_entry(&mut outcome, left_files, root.to_path_buf());
         return outcome;
     };
@@ -1912,7 +1942,10 @@ fn remove_quota_workspaces(
             .file_name()
             .to_str()
             .is_some_and(|name| slots.iter().any(|known| known == name));
-        if !listed || !std::fs::symlink_metadata(&slot).is_ok_and(|m| m.is_dir()) {
+        if !listed
+            || held_slots.contains(&slot)
+            || !std::fs::symlink_metadata(&slot).is_ok_and(|m| m.is_dir())
+        {
             keep_quota_entry(&mut outcome, left_files, slot);
             continue;
         }
@@ -1955,15 +1988,25 @@ fn remove_quota_workspace(
     left_files: &mut Vec<PathBuf>,
     outcome: &mut QuotaOutcome,
 ) {
-    let Ok(metadata) = std::fs::symlink_metadata(workspace) else {
-        return; // already gone
+    let metadata = match std::fs::symlink_metadata(workspace) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return, // already gone
+        // Anything but proven absence is residue: no "emptied" without proof.
+        Err(_) => {
+            outcome.residue.push(workspace.to_path_buf());
+            return;
+        }
     };
     // A workspace that is, or lies under, an already-skipped path (a nested
     // protected or unverified quota root) is never walked: refuse before any
     // unlink. A skipped path strictly below it is the descendant case, handled
-    // by the selective walk below.
+    // by the selective walk below. A workspace on another device or another
+    // MOUNT of the same device (a bind mount) is never entered.
     if !metadata.is_dir()
         || !same_device(parent, &metadata)
+        || workspace
+            .parent()
+            .is_none_or(|parent_path| crosses_mount(parent_path, workspace))
         || skip.iter().any(|kept| workspace.starts_with(kept))
     {
         keep_quota_entry(outcome, left_files, workspace.to_path_buf());
@@ -1972,7 +2015,7 @@ fn remove_quota_workspace(
     let collected = left_files.len();
     // Any failure leaves the tree in place; the checks below decide what it is.
     let _ = remove_tree_selective(workspace, skip, left_files);
-    if std::fs::symlink_metadata(workspace).is_err() {
+    if confirmed_absent(workspace) {
         return;
     }
     if skip.iter().any(|kept| kept.starts_with(workspace)) {
@@ -1980,8 +2023,90 @@ fn remove_quota_workspace(
         return;
     }
     left_files.truncate(collected);
-    if !podman_unshare_remove(workspace) || std::fs::symlink_metadata(workspace).is_ok() {
+    if !podman_unshare_remove(workspace) || !confirmed_absent(workspace) {
         outcome.residue.push(workspace.to_path_buf());
+    }
+}
+
+/// `true` only when the path is PROVEN gone (`NotFound`). A permission or I/O
+/// error proves nothing about what remains.
+fn confirmed_absent(path: &Path) -> bool {
+    matches!(
+        std::fs::symlink_metadata(path),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound
+    )
+}
+
+/// The kernel mount ID of `path` itself (never through a final symlink). A
+/// bind mount of the same filesystem shares the device number and differs in
+/// this ID, so a device check alone does not see the crossing.
+#[cfg(target_os = "linux")]
+fn mount_id_of(path: &Path) -> std::io::Result<u64> {
+    mount_id_at(
+        &rustix::fs::CWD,
+        path.as_os_str(),
+        rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn mount_id_at(
+    dir: &impl std::os::fd::AsFd,
+    name: &std::ffi::OsStr,
+    flags: rustix::fs::AtFlags,
+) -> std::io::Result<u64> {
+    let stat = rustix::fs::statx(dir, name, flags, rustix::fs::StatxFlags::MNT_ID)
+        .map_err(|errno| std::io::Error::from_raw_os_error(errno.raw_os_error()))?;
+    if stat.stx_mask & rustix::fs::StatxFlags::MNT_ID.bits() == 0 {
+        return Err(std::io::Error::other(
+            "the kernel reports no mount ID (statx STATX_MNT_ID needs Linux 5.8)",
+        ));
+    }
+    Ok(stat.stx_mnt_id)
+}
+
+/// Non-Linux hosts have no mount-ID probe; the device check stands alone.
+#[cfg(all(unix, not(target_os = "linux")))]
+fn mount_id_at(
+    _dir: &impl std::os::fd::AsFd,
+    _name: &std::ffi::OsStr,
+    _flags: rustix::fs::AtFlags,
+) -> std::io::Result<u64> {
+    Ok(0)
+}
+
+/// Non-Linux hosts have no mount-ID probe; the device check stands alone.
+#[cfg(not(target_os = "linux"))]
+fn mount_id_of(_path: &Path) -> std::io::Result<u64> {
+    Ok(0)
+}
+
+/// `child` is not provably on `parent`'s mount: another mount, or an unreadable
+/// mount ID, counts as crossing (fails closed).
+fn crosses_mount(parent: &Path, child: &Path) -> bool {
+    !matches!((mount_id_of(parent), mount_id_of(child)), (Ok(a), Ok(b)) if a == b)
+}
+
+/// Any mount strictly below `path` (or an unreadable mount table): the
+/// `--one-file-system` fallback only stops at other DEVICES, so a same-device
+/// bind mount under the tree would be emptied. Refused, never attempted.
+fn tree_holds_mount(path: &Path) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        match (
+            std::fs::canonicalize(path),
+            std::fs::read_to_string("/proc/self/mountinfo"),
+        ) {
+            (Ok(canonical), Ok(mountinfo)) => {
+                crate::worker_workspace::mount_point_strictly_under(&mountinfo, &canonical)
+            }
+            _ => true,
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = path;
+        false
     }
 }
 
@@ -2015,14 +2140,14 @@ fn remove_worker_workspaces(
         Ok(()) | Err(PurgeError::Io { .. }) => {}
         Err(error) => return Err(error),
     }
-    if std::fs::symlink_metadata(path).is_err() {
+    if confirmed_absent(path) {
         return Ok(Vec::new());
     }
     // The walk's leaves under this root are removed below, covered by the
     // residue line, or collected again by the second walk.
     left_files.truncate(collected);
     if !skip.iter().any(|kept| kept.starts_with(path)) {
-        if podman_unshare_remove(path) && std::fs::symlink_metadata(path).is_err() {
+        if podman_unshare_remove(path) && confirmed_absent(path) {
             return Ok(Vec::new());
         }
         return Ok(vec![path.to_path_buf()]);
@@ -2055,13 +2180,21 @@ fn podman_unshare_remove_children(root: &Path, skip: &[PathBuf]) -> Vec<PathBuf>
         if skip.iter().any(|kept| kept.starts_with(&child)) {
             continue;
         }
-        let Ok(metadata) = std::fs::symlink_metadata(&child) else {
-            continue;
+        let metadata = match std::fs::symlink_metadata(&child) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => {
+                residue.push(child);
+                continue;
+            }
         };
         if !metadata.is_dir() || !same_device(&root_metadata, &metadata) {
             continue;
         }
-        if !podman_unshare_remove(&child) || std::fs::symlink_metadata(&child).is_ok() {
+        if crosses_mount(root, &child) {
+            continue;
+        }
+        if !podman_unshare_remove(&child) || !confirmed_absent(&child) {
             residue.push(child);
         }
     }
@@ -2082,6 +2215,9 @@ fn podman_unshare_remove(path: &Path) -> bool {
     let Some(path) = path.to_str() else {
         return false;
     };
+    if tree_holds_mount(Path::new(path)) {
+        return false;
+    }
     matches!(
         runtime_residue::podman(&["unshare", "rm", "-rf", "--one-file-system", path], 120),
         maos_kernel_core::security::sandbox::t3::spawn::Invocation::Exited { status, .. } if status.success()
@@ -2146,7 +2282,36 @@ fn remove_tree_selective(
             path.display()
         )));
     }
-    remove_directory_contents(&directory, path, opened.st_dev, protected, left_files)?;
+    // A mount ID is compared with the opened directory's own, so a bind
+    // mounted workspace cannot be entered through the replaced link either.
+    let opened_mount = mount_id_at(&directory, std::ffi::OsStr::new(""), AtFlags::EMPTY_PATH)
+        .map_err(|source| PurgeError::Io {
+            operation: "inspect purge root mount",
+            path: path.to_path_buf(),
+            source,
+        })?;
+    let linked_mount =
+        mount_id_at(&parent, &name, AtFlags::SYMLINK_NOFOLLOW).map_err(|source| {
+            PurgeError::Io {
+                operation: "inspect linked purge root mount",
+                path: path.to_path_buf(),
+                source,
+            }
+        })?;
+    if opened_mount != linked_mount {
+        return Err(PurgeError::Configuration(format!(
+            "purge root changed during open: {}",
+            path.display()
+        )));
+    }
+    remove_directory_contents_on(
+        &directory,
+        path,
+        opened.st_dev,
+        opened_mount,
+        protected,
+        left_files,
+    )?;
     match rustix::fs::unlinkat(&parent, &name, AtFlags::REMOVEDIR) {
         Ok(()) => Ok(()),
         Err(rustix::io::Errno::NOTEMPTY) => {
@@ -2203,6 +2368,38 @@ fn remove_directory_contents(
     protected: &[PathBuf],
     left_files: &mut Vec<PathBuf>,
 ) -> Result<(), PurgeError> {
+    let root_mount = mount_id_at(
+        directory,
+        std::ffi::OsStr::new(""),
+        rustix::fs::AtFlags::EMPTY_PATH,
+    )
+    .map_err(|source| PurgeError::Io {
+        operation: "inspect purge directory mount",
+        path: logical_path.to_path_buf(),
+        source,
+    })?;
+    remove_directory_contents_on(
+        directory,
+        logical_path,
+        root_device,
+        root_mount,
+        protected,
+        left_files,
+    )
+}
+
+/// The walk proper: an entry on another device OR another mount than the root
+/// is reported, never entered (a same-device bind mount differs only in mount
+/// ID).
+#[cfg(unix)]
+fn remove_directory_contents_on(
+    directory: &impl std::os::fd::AsFd,
+    logical_path: &Path,
+    root_device: rustix::fs::Dev,
+    root_mount: u64,
+    protected: &[PathBuf],
+    left_files: &mut Vec<PathBuf>,
+) -> Result<(), PurgeError> {
     use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags};
     use std::os::unix::ffi::OsStrExt;
     let entries = Dir::read_from(directory).map_err(|errno| PurgeError::Io {
@@ -2235,7 +2432,15 @@ fn remove_directory_contents(
                 }
             })?;
         if FileType::from_raw_mode(stat.st_mode).is_dir() {
-            if stat.st_dev != root_device {
+            let entry_mount =
+                mount_id_at(directory, name, AtFlags::SYMLINK_NOFOLLOW).map_err(|source| {
+                    PurgeError::Io {
+                        operation: "inspect directory entry mount",
+                        path: child.clone(),
+                        source,
+                    }
+                })?;
+            if stat.st_dev != root_device || entry_mount != root_mount {
                 collect_leaf_files(&child, left_files);
                 continue;
             }
@@ -2261,10 +2466,27 @@ fn remove_directory_contents(
                     child.display()
                 )));
             }
-            remove_directory_contents(
+            let opened_mount = mount_id_at(
+                &child_directory,
+                std::ffi::OsStr::new(""),
+                AtFlags::EMPTY_PATH,
+            )
+            .map_err(|source| PurgeError::Io {
+                operation: "inspect opened directory entry mount",
+                path: child.clone(),
+                source,
+            })?;
+            if opened_mount != root_mount {
+                return Err(PurgeError::Configuration(format!(
+                    "purge directory changed mount during open: {}",
+                    child.display()
+                )));
+            }
+            remove_directory_contents_on(
                 &child_directory,
                 &child,
                 root_device,
+                root_mount,
                 protected,
                 left_files,
             )?;
@@ -2624,4 +2846,135 @@ fn podman_storage_exists() -> bool {
         .is_some_and(|data| data.join("containers/storage").exists())
         || dir("XDG_CONFIG_HOME", ".config")
             .is_some_and(|config| config.join("containers/storage.conf").exists())
+}
+
+/// Story 26.4 correction round 1: host-independent witnesses (temp dirs and
+/// the live mount table; no privilege, no quota substrate).
+#[cfg(all(test, target_os = "linux"))]
+mod round1_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    fn outcome() -> QuotaOutcome {
+        QuotaOutcome {
+            residue: Vec::new(),
+            kept: Vec::new(),
+        }
+    }
+
+    /// PLANT: delete `held_slots.contains(&slot) ||` in
+    /// `remove_quota_workspaces_in`. Red: the held slot is emptied.
+    #[test]
+    fn a_slot_whose_container_is_not_confirmed_absent_is_never_emptied() {
+        let root = tempfile::tempdir().unwrap();
+        let free = root.path().join("slots/s2/maos-w-2");
+        let held = root.path().join("slots/s1/maos-w-1");
+        for workspace in [&free, &held] {
+            std::fs::create_dir_all(workspace).unwrap();
+            std::fs::write(workspace.join("output"), b"x").unwrap();
+        }
+        let slot = root.path().join("slots/s1");
+        let mut left = Vec::new();
+        let result = remove_quota_workspaces_in(
+            root.path(),
+            &["s1".to_owned(), "s2".to_owned()],
+            &[free.clone(), held.clone()],
+            &[],
+            std::slice::from_ref(&slot),
+            &mut left,
+        );
+        assert!(held.join("output").exists(), "held slot content survives");
+        assert!(!free.exists(), "the unheld slot is purged");
+        assert!(result.kept.contains(&slot), "{:?}", result.kept);
+        assert!(result.residue.is_empty());
+    }
+
+    /// PLANT: restore `let Ok(metadata) = ... else { return }` (any metadata
+    /// error read as absence), or `confirmed_absent` -> `.is_err()`.
+    #[test]
+    fn a_metadata_error_that_is_not_not_found_is_residue_never_absence() {
+        if rustix::process::geteuid().is_root() {
+            return; // root reads through mode 0: the vector cannot be built
+        }
+        let slot = tempfile::tempdir().unwrap();
+        let workspace = slot.path().join("maos-w-1");
+        std::fs::create_dir(&workspace).unwrap();
+        let parent = std::fs::symlink_metadata(slot.path()).unwrap();
+        std::fs::set_permissions(slot.path(), std::fs::Permissions::from_mode(0)).unwrap();
+        let mut left = Vec::new();
+        let mut result = outcome();
+        remove_quota_workspace(&workspace, &parent, &[], &mut left, &mut result);
+        let absent = confirmed_absent(&workspace);
+        std::fs::set_permissions(slot.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(!absent, "an unreadable path is not proven absent");
+        assert_eq!(result.residue, vec![workspace.clone()]);
+        assert!(workspace.exists());
+        // A truly missing workspace is the only absence.
+        std::fs::remove_dir(&workspace).unwrap();
+        assert!(confirmed_absent(&workspace));
+        let mut gone = outcome();
+        remove_quota_workspace(&workspace, &parent, &[], &mut left, &mut gone);
+        assert!(gone.residue.is_empty() && gone.kept.is_empty());
+    }
+
+    /// PLANT: `crosses_mount` compares device numbers (or returns false). Red
+    /// where the host has two mounts of one device (bind mounts), e.g. a
+    /// container's `/etc/hosts`; otherwise this vector cannot run and says so.
+    #[test]
+    fn a_same_device_bind_mount_is_a_mount_crossing() {
+        let table = std::fs::read_to_string("/proc/self/mountinfo").unwrap();
+        let mut seen: Vec<(String, String, PathBuf)> = Vec::new();
+        let mut pair = None;
+        for line in table.lines() {
+            let fields: Vec<&str> = line.split(' ').collect();
+            if fields.len() < 5 {
+                continue;
+            }
+            let point = PathBuf::from(fields[4]);
+            if !point.is_dir() {
+                continue;
+            }
+            if let Some(other) = seen
+                .iter()
+                .find(|(id, dev, _)| dev == fields[2] && id != fields[0])
+            {
+                pair = Some((other.2.clone(), point));
+                break;
+            }
+            seen.push((fields[0].to_owned(), fields[2].to_owned(), point));
+        }
+        let scratch = tempfile::tempdir().unwrap();
+        let inner = scratch.path().join("inner");
+        std::fs::create_dir(&inner).unwrap();
+        assert!(!crosses_mount(scratch.path(), &inner), "same mount");
+        let Some((first, second)) = pair else {
+            eprintln!("SKIP: no same-device second mount on this host");
+            return;
+        };
+        let (Ok(a), Ok(b)) = (std::fs::metadata(&first), std::fs::metadata(&second)) else {
+            eprintln!("SKIP: the second mount is not readable");
+            return;
+        };
+        if !same_device(&a, &b) {
+            eprintln!("SKIP: the mounts do not share a stat device here");
+            return;
+        }
+        assert!(crosses_mount(&first, &second), "{first:?} vs {second:?}");
+    }
+
+    /// PLANT: make `tree_holds_mount` return `false` (the refusal in `podman_unshare_remove`).
+    /// Red: `/` reports no mount below it. Never invokes the removal itself.
+    #[test]
+    fn the_fallback_refuses_a_tree_with_a_mount_below_it() {
+        // `/proc` is always a mount: the root `/` holds a mount; an ordinary
+        // directory without one does not.
+        assert!(tree_holds_mount(Path::new("/")));
+        let plain = tempfile::tempdir().unwrap();
+        std::fs::create_dir(plain.path().join("ws")).unwrap();
+        let table = std::fs::read_to_string("/proc/self/mountinfo").unwrap();
+        let canonical = std::fs::canonicalize(plain.path()).unwrap();
+        if !crate::worker_workspace::mount_point_strictly_under(&table, &canonical) {
+            assert!(!tree_holds_mount(plain.path()));
+        }
+    }
 }

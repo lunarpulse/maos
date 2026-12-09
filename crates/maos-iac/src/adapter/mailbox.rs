@@ -557,6 +557,11 @@ impl Mailbox {
         self.a2a_router.set(router).map_err(|_| ())
     }
 
+    /// Whether a cross-host transport is installed (set-once, so stable once true).
+    pub(crate) fn a2a_router_installed(&self) -> bool {
+        self.a2a_router.get().is_some()
+    }
+
     /// Register a Spirit mailbox. The host-only `@maos-shell` pseudo-address is
     /// refused with `IacBusError::AlreadyRegistered` (it is permanently
     /// occupied by the scoped shell reply route) and creates no sender.

@@ -3254,6 +3254,44 @@ impl TransparencyLogAdapter {
             .map_err(AuditError::SqliteWriteFatal)
     }
 
+    /// Persist the recovery-only dispatch evidence of an admitted outgoing J1
+    /// assignment (host A): operational control state in the recovery table, with
+    /// NO audit frame row, so audit counts and queries of emit rows are unchanged.
+    /// `Duplicate` means the evidence is already recorded (idempotent).
+    pub fn record_delegation_dispatch_evidence(
+        &self,
+        frame_id: [u8; 16],
+        from_spirit_id: &str,
+        to_spirit_id: &str,
+        role: &str,
+        correlation_id: &str,
+    ) -> Result<FrameRowWrite, AuditError> {
+        let inner = self.inner.lock();
+        inner
+            .conn
+            .execute(
+                DELEGATION_RECOVERY_INSERT_SQL,
+                rusqlite::params![
+                    &frame_id[..],
+                    inner.boot_nonce as i64,
+                    from_spirit_id,
+                    to_spirit_id,
+                    role,
+                    correlation_id,
+                    FrameKind::TaskAssign as i64,
+                    FrameOrigin::Kernel as i64,
+                ],
+            )
+            .map(|inserted| {
+                if inserted == 1 {
+                    FrameRowWrite::Written
+                } else {
+                    FrameRowWrite::Duplicate
+                }
+            })
+            .map_err(AuditError::SqliteWriteFatal)
+    }
+
     /// One page of recovery rows whose association role label is `role`
     /// (`outgoing`, `ingress`, `owed`, `settled`, `recorded`, `outcome`), in
     /// insertion order, strictly after `cursor` (the last `insertion_id` seen).

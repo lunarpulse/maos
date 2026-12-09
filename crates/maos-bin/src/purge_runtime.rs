@@ -253,11 +253,17 @@ impl Inventory {
             }
         }
     }
+    /// Removes the owned containers and reports the quota slot directories the
+    /// filesystem purge must keep: a slot whose container is not CONFIRMED
+    /// absent (removal failed, timed out or could not be confirmed; slot busy
+    /// or unverifiable) may still be bound by that container, so emptying it
+    /// and reusing the project would hand the old container's bind a new run.
     pub(super) fn remove(
         &self,
         mut record: impl FnMut(usize, &str) -> Result<(), PurgeError>,
-    ) -> Result<(), PurgeError> {
+    ) -> Result<Vec<PathBuf>, PurgeError> {
         let mut index = 0;
+        let mut held_slots: Vec<PathBuf> = Vec::new();
         for c in &self.containers {
             let disposition = match &c.slot {
                 None => removal_disposition(&c.cid),
@@ -268,11 +274,15 @@ impl Inventory {
                     let locked = std::fs::symlink_metadata(root).and_then(|root_metadata| {
                         crate::worker_workspace::lock_slot(slot, super::device_of(&root_metadata))
                     });
-                    match locked {
+                    let disposition = match locked {
                         Ok(Some(_lock)) => removal_disposition(&c.cid),
                         Ok(None) => "left (slot busy; retained)".into(),
                         Err(_) => "left (slot unverifiable; retained)".into(),
+                    };
+                    if disposition != REMOVED {
+                        held_slots.push(slot.clone());
                     }
+                    disposition
                 }
             };
             println!(
@@ -311,12 +321,13 @@ impl Inventory {
                 index += 1;
             }
         }
-        Ok(())
+        Ok(held_slots)
     }
 }
+const REMOVED: &str = "removed";
 fn removal_disposition(cid: &str) -> String {
     match remove_container(cid) {
-        None => "removed".into(),
+        None => REMOVED.into(),
         Some(residue) => format!("left ({})", residue_name(residue)),
     }
 }
@@ -644,6 +655,41 @@ fn reclaim_custody(custody: &Custody) -> bool {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+    /// PLANT: drop the `held_slots.push` in `Inventory::remove`. Red: a slot
+    /// whose container is not confirmed removed is reported free to purge.
+    #[test]
+    fn a_slot_whose_container_is_not_confirmed_removed_stays_held() {
+        use std::os::unix::fs::MetadataExt as _;
+        let root = tempfile::tempdir().expect("root");
+        let busy = root.path().join("slots/busy");
+        let missing = root.path().join("slots/missing");
+        std::fs::create_dir_all(&busy).expect("busy slot");
+        let dev = std::fs::symlink_metadata(root.path()).expect("root").dev();
+        let _launcher = crate::worker_workspace::lock_slot(&busy, dev)
+            .expect("lock")
+            .expect("free");
+        let container = |name: &str, slot: &Path| Container {
+            cid: "0".repeat(64),
+            name: name.to_owned(),
+            slot: Some((slot.to_path_buf(), root.path().to_path_buf())),
+        };
+        let inventory = Inventory {
+            containers: vec![container("busy", &busy), container("missing", &missing)],
+            ..Inventory::default()
+        };
+        let mut dispositions = Vec::new();
+        let held = inventory
+            .remove(|_, disposition| {
+                dispositions.push(disposition.to_owned());
+                Ok(())
+            })
+            .expect("remove");
+        assert_eq!(held, vec![busy, missing], "{dispositions:?}");
+        assert!(
+            dispositions.iter().all(|d| d.starts_with("left (")),
+            "{dispositions:?}"
+        );
+    }
     #[test]
     fn ac4_dead_empty_live_creator_populated_and_symlink_twins() {
         let fixture = tempfile::tempdir().expect("cgroup fixture");

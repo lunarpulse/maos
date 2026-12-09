@@ -1892,15 +1892,20 @@ impl A2ARouterCore {
     /// Interpret the reply to a [`METHOD_J1_ORPHAN`] request. Success requires
     /// the dedicated versioned receipt for exactly this request; a generic ACK,
     /// a missing or wrong receipt, or a mismatched correlation is an `Err` so
-    /// the caller's obligation stays pending. NACKs map as for any send.
+    /// the caller's obligation stays pending. A NACK becomes a typed error that
+    /// carries only its numeric code: the peer's free-form message and data are
+    /// never retained, so they cannot reach a log through the error.
     pub fn interpret_orphan_response(
         &self,
-        peer: &HostId,
+        _peer: &HostId,
         request: &A2AJsonRpcRequest,
         response: A2AJsonRpcResponse,
     ) -> Result<(), A2AError> {
         match &response {
-            A2AJsonRpcResponse::Nack(_) => self.interpret_response(peer, response),
+            A2AJsonRpcResponse::Nack(nack) => Err(A2AError::TransportFailed(format!(
+                "J1 orphan notice refused by peer (code {})",
+                nack.error.code
+            ))),
             A2AJsonRpcResponse::Ack(_) => response
                 .verify_orphan_receipt(request)
                 .map(|_| ())
@@ -2390,11 +2395,18 @@ impl A2ARouterCore {
                     CODE_INTERNAL,
                     "J1 orphan recorder returned a receipt that is not the derived record id",
                 ),
-                Err(reason) => A2AJsonRpcResponse::nack(
-                    request.id,
-                    CODE_INTERNAL,
-                    format!("J1 orphan notice NOT recorded: {reason}"),
-                ),
+                // One wire refusal for every recorder refusal (missing, unbound, wrong-peer,
+                // wrong-recipient record...): the reason would let an admitted unrelated peer
+                // tell an absent assignment from one dispatched to another peer. The typed
+                // diagnostic stays on this host.
+                Err(reason) => {
+                    eprintln!("maos: J1 orphan notice refused locally: {reason}");
+                    A2AJsonRpcResponse::nack(
+                        request.id,
+                        CODE_INTERNAL,
+                        "J1 orphan notice NOT recorded",
+                    )
+                }
             };
         }
         if cohort_intent.eq_ignore_ascii_case(RESERVED_INTENT_REISSUE) {
@@ -3704,6 +3716,49 @@ mod tests {
         assert!(core
             .interpret_orphan_response(&peer, &request, wrong)
             .is_err());
+    }
+
+    /// A peer's NACK text/data never survives into the typed orphan error.
+    #[tokio::test]
+    async fn orphan_nack_error_carries_no_peer_free_text() {
+        let core = orphan_core(RecordingOrphanPort::new(Ok(orphan_receipt_id()))).await;
+        let request = orphan_request(orphan_notice_id());
+        let peer = HostId("loopback".to_string());
+        for code in [CODE_INTENT_DENIED, CODE_INTERNAL, CODE_PIN_MISMATCH_NOT_PINNED] {
+            let nack = A2AJsonRpcResponse::nack(
+                request.id,
+                code,
+                "Bearer SECRET-peer-credential".to_string(),
+            );
+            let error = core
+                .interpret_orphan_response(&peer, &request, nack)
+                .expect_err("a NACK is never a receipt");
+            let rendered = format!("{error} {error:?}");
+            assert!(!rendered.contains("SECRET"), "{rendered}");
+        }
+    }
+
+    /// Missing, unbound, wrong-peer and wrong-recipient records answer with the SAME
+    /// wire refusal, so an admitted peer cannot probe which assignments exist.
+    #[tokio::test]
+    async fn orphan_recorder_refusals_are_indistinguishable_on_the_wire() {
+        let mut seen = Vec::new();
+        for reason in [
+            "no persisted outgoing assignment for this notice",
+            "the persisted assignment carries no routing binding",
+            "notice does not match the assignment's expected peer/originator",
+            "notice is not addressed to this host's originated assignment",
+        ] {
+            let core = orphan_core(RecordingOrphanPort::new(Err(reason.to_string()))).await;
+            match verified_orphan(&core, orphan_request(orphan_notice_id())).await {
+                A2AJsonRpcResponse::Nack(nack) => {
+                    assert!(!nack.error.message.contains(reason));
+                    seen.push((nack.error.code, nack.error.message, nack.error.data));
+                }
+                other => panic!("expected NACK, got {other:?}"),
+            }
+        }
+        assert!(seen.windows(2).all(|pair| pair[0] == pair[1]), "{seen:?}");
     }
 
     #[tokio::test]

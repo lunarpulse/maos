@@ -772,6 +772,15 @@ impl DelegationLeg {
                     hex16(frame.frame_id)
                 ));
             }
+            // The sender Spirit and role become durable recovery state and the orphan
+            // addressee: they must be an authorized J1 origin BEFORE anything is written.
+            if !authorized_j1_origin(&frame.from) {
+                return Err(format!(
+                    "host B intake refuses frame {}: the sender is not an authorized J1 origin \
+                     (an Orchestrator with a well-formed Spirit id)",
+                    hex16(frame.frame_id)
+                ));
+            }
         }
         // J1: journal the acceptance evidence WITH the origin/destination binding
         // on the same row (one atomic write); the strip of the destination host
@@ -1344,9 +1353,70 @@ pub fn orphan_frame(delegation_frame_id: [u8; 16], originator: &str) -> IacFrame
     }
 }
 
-/// Reserved high nibble of an assignment id's top byte: 0x80 outcome row, 0x40
-/// orphan obligation, 0x20 orphan settlement, 0x10 host A's orphan record.
-const RESERVED_ID_BITS: u8 = 0xF0;
+/// Reserved bits of an assignment id's top byte: 0x80 outcome row, 0x40 orphan
+/// obligation, 0x20 orphan settlement, 0x10 host A's orphan record, 0x08 host A's
+/// dispatch evidence.
+const RESERVED_ID_BITS: u8 = 0xF8;
+
+/// Longest Spirit id accepted from a peer as a J1 origin.
+const MAX_ORIGIN_SPIRIT_ID_LEN: usize = 64;
+
+/// Whether a peer-supplied sender names an authorized J1 origin: the Orchestrator
+/// role and a well-formed Spirit id (`[a-z0-9][a-z0-9.-]*`, bounded). The host
+/// pseudo-senders (`__kernel`, `@...`), the installed Worker itself and any free
+/// text are refused, so no unknown identity is persisted as an origin or later
+/// addressed.
+fn authorized_j1_origin(from: &maos_domain::frame::FrameAddress) -> bool {
+    is_origin_identity(from.spirit_id.as_str(), from.role)
+}
+
+fn is_origin_identity(
+    spirit_id: &str,
+    role: Option<maos_spirit_abi::identity::SpiritRole>,
+) -> bool {
+    role == Some(maos_spirit_abi::identity::SpiritRole::Orchestrator)
+        && spirit_id.len() <= MAX_ORIGIN_SPIRIT_ID_LEN
+        && spirit_id != RECIPIENT_SPIRIT
+        && spirit_id
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && spirit_id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.')
+}
+
+/// The retry log line for one unsent notice: the assignment id and a closed class.
+fn orphan_pending_line(id: [u8; 16], error: &A2AError) -> String {
+    format!(
+        "orphan notice for {} stays pending ({})",
+        hex16(id),
+        orphan_send_class(error)
+    )
+}
+
+/// The closed, peer-text-free class of one failed orphan send, for logs.
+fn orphan_send_class(error: &A2AError) -> &'static str {
+    match error {
+        A2AError::PinMismatch(_)
+        | A2AError::PinInvalidated { .. }
+        | A2AError::SpiritRestartDetected { .. }
+        | A2AError::PeerIdentityMismatch { .. } => "pin-or-identity",
+        A2AError::ConnectFailed(_)
+        | A2AError::HandshakeFailed { .. }
+        | A2AError::PartitionTimeout { .. }
+        | A2AError::PeerIntakeTimeout { .. }
+        | A2AError::Io(_) => "unreachable",
+        A2AError::IntentDenied { .. }
+        | A2AError::IntentDeniedAtPeer { .. }
+        | A2AError::CohortConsentDenied { .. }
+        | A2AError::ConsentExpired { .. }
+        | A2AError::ConsentGranterMismatch { .. }
+        | A2AError::ConsentUnclassified { .. }
+        | A2AError::ConsentUnclassifiedAtPeer { .. } => "consent-refused",
+        _ => "transport-failure",
+    }
+}
 /// `TaskComplete` result of host B's own settlement row (never sent).
 const ORPHAN_SETTLED_RESULT: &str = "orphan-receipted";
 /// The first and longest waits of the deterministic orphan-notification retry.
@@ -1566,7 +1636,9 @@ fn real_outcome(
         None => (RECIPIENT_SPIRIT, FROM_SPIRIT),
     };
     let association_ok = match row.correlation_id.as_deref() {
-        None => true,
+        // A bound (route) ingress accepts ONLY the exact typed `WorkerOutcome`
+        // association; an unbound row is a genuine verdict solely for legacy ingress.
+        None => route.is_none(),
         Some(correlation) => route.is_some_and(|route| {
             DelegationRoute::parse(correlation)
                 == Some((DelegationRowRole::WorkerOutcome, route.clone()))
@@ -1659,6 +1731,10 @@ pub fn reconcile_inbound_orphans(
                         && route.dest_host == local_host.as_str()
                         && row.to_spirit_id == RECIPIENT_SPIRIT =>
                 {
+                    if !is_origin_identity(&route.origin_spirit, route.origin_role) {
+                        report.unresolved(id, "ingress origin is not an authorized J1 origin");
+                        continue;
+                    }
                     route
                 }
                 Some((DelegationRowRole::Ingress, _)) => continue,
@@ -1888,11 +1964,9 @@ async fn deliver_pass(
         // returned for the dedicated orphan response carrying the receipt id
         // derived from THIS notice. Any other outcome keeps the obligation owed.
         if let Err(error) = sent {
-            eprintln!(
-                "orphan notice for {} to {} stays pending: {error}",
-                hex16(id),
-                peer.as_str()
-            );
+            // Closed class + assignment id only: the error may embed peer- or
+            // transport-supplied text that must never reach a log.
+            eprintln!("{}", orphan_pending_line(id, &error));
             continue;
         }
         match iac.journal_delegation_orphan_row(
@@ -2060,6 +2134,11 @@ impl DelegationOrphanPort for DelegationOrphanReceiver {
         {
             return Err("persisted row is not the outgoing assignment".into());
         }
+        // The audit intent never authorizes a receipt: the assignment must also carry
+        // the durable evidence that it passed local admission and reached the transport.
+        if !dispatch_evidence_matches(&iac, assignment_id, &route)? {
+            return Err("the outgoing assignment has no dispatch evidence".into());
+        }
         let [to] = frame.to.as_slice() else {
             return Err("notice must address exactly one recipient".into());
         };
@@ -2113,6 +2192,26 @@ impl DelegationOrphanPort for DelegationOrphanReceiver {
     }
 }
 
+/// Whether the assignment's `Dispatched` evidence row exists on exactly `route`.
+fn dispatch_evidence_matches(
+    iac: &IacBusAdapter,
+    assignment_id: [u8; 16],
+    route: &DelegationRoute,
+) -> Result<bool, String> {
+    let id = maos_iac::adapter::dispatched_frame_id(assignment_id);
+    Ok(seen_by_id(iac, id)?.is_some_and(|row| {
+        row.frame_id == id
+            && row.kind == TlKind::TaskAssign
+            && row.from_spirit_id == route.origin_spirit
+            && row.to_spirit_id == route.dest_spirit
+            && row
+                .correlation_id
+                .as_deref()
+                .and_then(DelegationRoute::parse)
+                == Some((DelegationRowRole::Dispatched, route.clone()))
+    }))
+}
+
 /// The original assignment ids of every orphan receipt persisted in the
 /// authenticated origin inbox of `spirit_id` on `local_host` (read-only; nothing
 /// is executed, sent or written). A row counts only when it is exactly host A's
@@ -2161,7 +2260,7 @@ pub fn visit_originator_orphan_receipts(
                         .as_deref()
                         .and_then(DelegationRoute::parse)
                         == Some((DelegationRowRole::Outgoing, route.clone()))
-            });
+            }) && dispatch_evidence_matches(iac, assignment_id, &route)?;
             if outgoing {
                 visit(assignment_id);
             }
@@ -2623,5 +2722,182 @@ mod tests {
         assert_eq!(report.unresolved, 1, "{report:?}");
         assert_eq!(report.newly_owed, 0, "{report:?}");
         assert!(report.pending.is_empty(), "{report:?}");
+    }
+
+    /// PLANT: print the transport error verbatim in the retry line. The error may
+    /// embed a peer's free text or credential, which must never reach stderr.
+    #[test]
+    fn the_retry_log_line_carries_only_an_id_and_a_closed_class() {
+        let id = [9u8; 16];
+        for error in [
+            A2AError::TransportFailed("Bearer SECRET-peer-credential".to_string()),
+            A2AError::IntentDeniedAtPeer {
+                peer: "SECRET-peer".to_string(),
+                message: "SECRET-message".to_string(),
+            },
+            A2AError::PeerInternalFailure {
+                peer: "SECRET-peer".to_string(),
+                message: "SECRET-message".to_string(),
+            },
+            A2AError::Io("SECRET-io".to_string()),
+        ] {
+            let line = orphan_pending_line(id, &error);
+            assert!(!line.contains("SECRET"), "{line}");
+            assert!(line.contains(&hex16(id)), "{line}");
+        }
+    }
+
+    /// PLANT: `real_outcome` accepts an unbound (no association) row for a bound
+    /// route. A colliding row with the Worker/originator names then masquerades as
+    /// the genuine verdict and suppresses the orphan.
+    #[tokio::test]
+    async fn an_unbound_row_on_the_outcome_id_is_not_a_genuine_verdict_for_a_bound_route() {
+        let (dir, iac7, id) = accepted_in_boot_7(14, None).await;
+        let iac8 = restarted(&dir, iac7, 8);
+        iac8.transparency_log()
+            .insert_frame_event_with_id(
+                Some(DelegationLeg::outcome_frame_id(id)),
+                TlKind::TaskComplete,
+                0,
+                RECIPIENT_SPIRIT,
+                FROM_SPIRIT,
+                None,
+                "standard",
+                b"unbound look-alike",
+                FrameOrigin::SpiritAuto,
+            )
+            .into_inner();
+        assert!(matches!(
+            real_outcome(&iac8, id, Some(&route())),
+            Ok(RealOutcome::Foreign)
+        ));
+        // Legacy matching stays for legacy (unbound) ingress.
+        assert!(matches!(
+            real_outcome(&iac8, id, None),
+            Ok(RealOutcome::Real)
+        ));
+        let report = reconcile_inbound_orphans(&iac8, &local_host(), false).expect("scan");
+        assert_eq!(report.real_outcomes, 0, "{report:?}");
+        assert_eq!(report.unresolved, 1, "{report:?}");
+        assert!(report.pending.is_empty(), "{report:?}");
+    }
+
+    /// PLANT: drop `authorized_j1_origin` from `accept_inbound`. A peer-supplied
+    /// sender (free text, another role, a pseudo-sender) would be persisted as the
+    /// origin and later addressed.
+    #[tokio::test]
+    async fn j1_inbound_from_an_unauthorized_origin_is_refused_before_journaling() {
+        inbound_refusal_journals_nothing(|frame| {
+            frame.from.spirit_id = maos_spirit_abi::identity::SpiritId::from("Evil text (peer)\n")
+        })
+        .await;
+        inbound_refusal_journals_nothing(|frame| {
+            frame.from.spirit_id = maos_spirit_abi::identity::SpiritId::from("a".repeat(65))
+        })
+        .await;
+        inbound_refusal_journals_nothing(|frame| frame.from.role = Some(SpiritRole::Worker)).await;
+        inbound_refusal_journals_nothing(|frame| frame.from.role = None).await;
+        inbound_refusal_journals_nothing(|frame| {
+            frame.from.spirit_id = maos_spirit_abi::identity::SpiritId::from(RECIPIENT_SPIRIT)
+        })
+        .await;
+    }
+
+    /// PLANT: drop the origin check from the boot scan. A recovery row persisted
+    /// with an unauthorized origin would be owed an orphan addressed to it.
+    #[tokio::test]
+    async fn a_persisted_unauthorized_origin_is_unresolved_not_owed_an_orphan() {
+        maos_kernel_core::capability::cap_tokens::init_monotonic_base();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let log = Arc::new(
+            TransparencyLogAdapter::open(&dir.path().join("tl.sqlite"), 7).expect("open log"),
+        );
+        let mailbox = Arc::new(Mailbox::new(Arc::new(IacRtMetrics::new())));
+        let iac7 = IacBusAdapter::new(Arc::clone(&mailbox), log);
+        let _leg = DelegationLeg::install(
+            mailbox,
+            &A2AIntent::new(orchestrator::DELEGATION_CONSENT_INTENT),
+        )
+        .await
+        .expect("install leg");
+        let mut frame = j1_assignment(15);
+        frame.from.spirit_id = maos_spirit_abi::identity::SpiritId::from("Evil text (peer)");
+        iac7.deliver_delegation_ingress(frame)
+            .await
+            .expect("the adapter alone persists whatever route it is given");
+        let iac8 = restarted(&dir, iac7, 8);
+        let report = reconcile_inbound_orphans(&iac8, &local_host(), false).expect("scan");
+        assert_eq!(report.unresolved, 1, "{report:?}");
+        assert_eq!(report.newly_owed, 0, "{report:?}");
+        assert!(report.pending.is_empty(), "{report:?}");
+    }
+
+    struct NullTransport;
+    #[async_trait::async_trait]
+    impl A2ARouter for NullTransport {
+        async fn route_outbound(
+            &self,
+            _frame: IacFrame,
+            _peer: &HostId,
+        ) -> Result<(), IacBusError> {
+            Ok(())
+        }
+    }
+
+    struct RefuseEveryDestination;
+    impl maos_iac::adapter::mailbox::ConsentGate for RefuseEveryDestination {
+        fn evaluate(
+            &self,
+            _frame: &IacFrame,
+            _to: &maos_domain::frame::FrameAddress,
+        ) -> Result<(), maos_domain::frame::RuptureReason> {
+            Err(maos_domain::frame::RuptureReason::TokenRevoked)
+        }
+    }
+
+    /// PLANT: the receiver accepts the `Outgoing` audit row alone (drops the
+    /// dispatch-evidence requirement) or the emit writes evidence before local
+    /// admission. A destination that local consent refused made no send, so its
+    /// peer must never obtain an orphan receipt for it.
+    #[tokio::test]
+    async fn an_orphan_receipt_needs_dispatch_evidence_not_the_outgoing_row() {
+        maos_kernel_core::capability::cap_tokens::init_monotonic_base();
+        for (seq, refused) in [(21u64, true), (22u64, false)] {
+            let log = Arc::new(TransparencyLogAdapter::open_in_memory(7));
+            let mut mailbox = Mailbox::new(Arc::new(IacRtMetrics::new()))
+                .with_a2a_router(Arc::new(NullTransport));
+            if refused {
+                mailbox = mailbox.with_consent_gate(Arc::new(RefuseEveryDestination));
+            }
+            let iac = Arc::new(IacBusAdapter::new(Arc::new(mailbox), log));
+            let frame = j1_assignment(seq);
+            let id = frame.frame_id;
+            iac.deliver_delegation_emit(frame, 0, None)
+                .await
+                .expect("emit");
+            let port = DelegationOrphanReceiver::new(&iac, HostId(FROM_HOST.to_string()));
+            let notice = orphan_notice_frame(id, &route());
+            let verdict = port.record(&HostId(TO_HOST.to_string()), &notice);
+            if refused {
+                assert!(verdict.is_err(), "no send was made: {verdict:?}");
+                assert!(
+                    seen_by_id(&iac, orphan_recorded_frame_id(id))
+                        .expect("lookup")
+                        .is_none(),
+                    "no receipt may be recorded"
+                );
+                let mut visited = Vec::new();
+                visit_originator_orphan_receipts(
+                    &iac,
+                    &HostId(FROM_HOST.to_string()),
+                    FROM_SPIRIT,
+                    |assignment| visited.push(assignment),
+                )
+                .expect("scan");
+                assert!(visited.is_empty());
+            } else {
+                assert_eq!(verdict, Ok(orphan_recorded_frame_id(id)));
+            }
+        }
     }
 }

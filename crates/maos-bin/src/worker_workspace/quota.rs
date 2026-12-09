@@ -80,8 +80,8 @@ pub fn parse_limit(configured: Option<&OsStr>) -> Result<u64, String> {
     match text.and_then(|text| text.parse::<u64>().ok()) {
         Some(limit) if limit > 0 => Ok(limit),
         _ => Err(format!(
-            "Worker workspace: {WORKSPACE_LIMIT_ENV} must be a positive decimal byte count, \
-             got {raw:?}"
+            "Worker workspace: {WORKSPACE_LIMIT_ENV} must be a positive decimal byte count \
+             (value not shown)"
         )),
     }
 }
@@ -89,18 +89,21 @@ pub fn parse_limit(configured: Option<&OsStr>) -> Result<u64, String> {
 /// The inventory text, strictly parsed: unknown, duplicate or zero entries
 /// are refused rather than skipped.
 pub fn parse_inventory(text: &str) -> Result<Vec<Slot>, String> {
+    // Line numbers are the file's own; a refusal never echoes line content (a
+    // misplaced credential would otherwise reach diagnostics and receipts).
     let mut lines = text
         .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with('#'));
-    if lines.next() != Some(INVENTORY_HEADER) {
+        .enumerate()
+        .map(|(index, line)| (index + 1, line.trim()))
+        .filter(|(_, line)| !line.is_empty() && !line.starts_with('#'));
+    if lines.next().map(|(_, line)| line) != Some(INVENTORY_HEADER) {
         return Err(format!(
             "Worker workspace: quota inventory must start with `{INVENTORY_HEADER}`"
         ));
     }
     let mut slots: Vec<Slot> = Vec::new();
-    for line in lines {
-        let bad = |why: &str| format!("Worker workspace: quota inventory line {line:?}: {why}");
+    for (number, line) in lines {
+        let bad = |why: &str| format!("Worker workspace: quota inventory line {number}: {why}");
         let mut fields = line.split_whitespace();
         if fields.next() != Some("slot") {
             return Err(bad("expected `slot <name> project=N bytes=N inodes=N`"));
@@ -193,6 +196,18 @@ pub(super) fn read_inventory(root: &Path) -> Result<Vec<Slot>, String> {
         .read_to_string(&mut text)
         .map_err(|error| fail(&error.to_string()))?;
     parse_inventory(&text)
+}
+
+/// `true` when any mount in `/proc/self/mountinfo` text has its mount point
+/// strictly below `path` (the path itself being a mount point does not count).
+/// A same-device bind mount under a tree is invisible to `--one-file-system`.
+pub(crate) fn mount_point_strictly_under(mountinfo: &str, path: &Path) -> bool {
+    mountinfo.lines().any(|line| {
+        line.split(' ').nth(4).is_some_and(|field| {
+            let mount_point = PathBuf::from(unescape_mountinfo(field));
+            mount_point != path && mount_point.starts_with(path)
+        })
+    })
 }
 
 fn unescape_mountinfo(field: &str) -> String {
@@ -424,6 +439,63 @@ fn verify_scope(path: &Path, root: &Totals, slot: &Slot, what: &str) -> Result<(
     }
 }
 
+/// Every directory from `/` to `canonical` must be a real directory owned by
+/// root or this user and not group/other writable (a sticky directory is
+/// allowed: only an entry's owner may rename or unlink in it). Otherwise
+/// another account could swap an ancestor after admission while the slot lock
+/// still protects the old slot, and the container runtime would bind a
+/// replaced pathname.
+pub(super) fn verify_stable_ancestors(canonical: &Path) -> Result<(), String> {
+    let me = rustix::process::geteuid().as_raw();
+    for ancestor in canonical.ancestors() {
+        let metadata = std::fs::symlink_metadata(ancestor)
+            .map_err(|error| format!("Worker workspace: stat {}: {error}", ancestor.display()))?;
+        let mode = metadata.permissions().mode();
+        let replaceable = !metadata.is_dir()
+            || (metadata.uid() != 0 && metadata.uid() != me)
+            || (mode & 0o022 != 0 && mode & 0o1000 == 0);
+        if replaceable {
+            return Err(format!(
+                "Worker workspace: ancestor {} of the workspaces root is replaceable (must be a \
+                 real directory owned by root or the daemon user, not group/other writable \
+                 unless sticky)",
+                ancestor.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The admitted child, reached by its canonical pathname (the one handed to
+/// the container runtime), must still be the directory under the locked slot:
+/// the held slot descriptor and the child's parent are the same inode.
+fn verify_bound_to_lock(
+    canonical_root: &Path,
+    slot: &str,
+    child: &Path,
+    lock: &super::SlotLock,
+) -> Result<(), String> {
+    let held = rustix::fs::fstat(&lock.0)
+        .map_err(|errno| format!("Worker workspace: stat locked slot {slot}: {errno}"))?;
+    let via_canonical = canonical_root.join(SLOTS_DIR).join(slot);
+    let named = rustix::fs::lstat(&via_canonical).map_err(|errno| {
+        format!(
+            "Worker workspace: stat {}: {errno}",
+            via_canonical.display()
+        )
+    })?;
+    let child_named = std::fs::canonicalize(child)
+        .map_err(|error| format!("Worker workspace: resolve {}: {error}", child.display()))?;
+    if (held.st_dev, held.st_ino) != (named.st_dev, named.st_ino)
+        || child_named.parent() != Some(via_canonical.as_path())
+    {
+        return Err(format!(
+            "Worker workspace: slot {slot} no longer resolves to the locked directory"
+        ));
+    }
+    Ok(())
+}
+
 /// Create the one fresh workspace of a run in a free, verified quota slot.
 /// The returned guard holds the slot's exclusive `flock` until dropped: keep
 /// it for the whole Worker run so a concurrent purge skips the live slot.
@@ -446,6 +518,7 @@ pub fn create_capped_in(
     super::ensure_workspaces_root(root)?;
     let canonical = std::fs::canonicalize(root)
         .map_err(|error| format!("Worker workspace: resolve {}: {error}", root.display()))?;
+    verify_stable_ancestors(&canonical)?;
     let mountinfo = std::fs::read_to_string("/proc/self/mountinfo")
         .map_err(|error| format!("Worker workspace: read /proc/self/mountinfo: {error}"))?;
     mount_enforces_project_quota(&mountinfo, &canonical)?;
@@ -535,11 +608,20 @@ pub fn create_capped_in(
         let verified = std::fs::set_permissions(&child, std::fs::Permissions::from_mode(0o755))
             .map_err(|error| format!("Worker workspace: chmod {}: {error}", child.display()))
             .and_then(|()| verify_project(&child, slot, "workspace"))
-            .and_then(|()| verify_scope(&child, &root_totals, slot, "workspace"));
+            .and_then(|()| verify_scope(&child, &root_totals, slot, "workspace"))
+            .and_then(|()| verify_bound_to_lock(&canonical, &slot.name, &child, &lock));
         if let Err(error) = verified {
             return Err(rollback_fresh_child(&child, error));
         }
-        return Ok((child, lock));
+        // The pathname handed to the container runtime is the canonical one,
+        // under ancestors only the daemon or root can replace.
+        return Ok((
+            canonical
+                .join(SLOTS_DIR)
+                .join(&slot.name)
+                .join(container_name),
+            lock,
+        ));
     }
     Err(format!(
         "Worker workspace: no free quota slot with a {limit}-byte limit; occupied: [{}] \
@@ -814,5 +896,96 @@ mod decision_tests {
         let error = create_capped_in(&root, "w-1", MIB).expect_err("missing root");
         assert!(error.contains("not provisioned"), "{error}");
         assert!(!root.exists(), "no uncapped fallback root was created");
+    }
+}
+
+#[cfg(test)]
+mod round1_tests {
+    use super::{create_capped_in, parse_inventory, parse_limit, verify_stable_ancestors};
+    use std::ffi::OsStr;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    const SECRET: &str = "hunter2-credential";
+
+    fn mode(path: &std::path::Path, bits: u32) {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(bits)).unwrap();
+    }
+
+    /// PLANT: delete the `verify_stable_ancestors` call (or its group/other
+    /// write test). Red: the admission refuses later, with another message.
+    #[test]
+    fn a_root_under_a_replaceable_ancestor_is_refused_at_admission() {
+        let parent = tempfile::tempdir().unwrap();
+        let loose = parent.path().join("loose");
+        let root = loose.join("pool");
+        std::fs::create_dir_all(&root).unwrap();
+        mode(&root, 0o700);
+        mode(&loose, 0o777);
+        let error = create_capped_in(&root, "w-1", 1 << 20).expect_err("replaceable ancestor");
+        assert!(error.contains("replaceable"), "{error}");
+        assert!(error.contains(&loose.display().to_string()), "{error}");
+        // A sticky group/other-writable ancestor (like /tmp) is acceptable;
+        // a plain 0755 one too.
+        mode(&loose, 0o1777);
+        assert_eq!(
+            verify_stable_ancestors(&std::fs::canonicalize(&root).unwrap()),
+            Ok(())
+        );
+        mode(&loose, 0o755);
+        assert_eq!(
+            verify_stable_ancestors(&std::fs::canonicalize(&root).unwrap()),
+            Ok(())
+        );
+    }
+
+    /// PLANT: put `{raw:?}` / `{line:?}` back into the refusal text. Red: the
+    /// secret reaches the message.
+    #[test]
+    fn refusals_report_field_line_and_rule_never_the_value() {
+        let limit = parse_limit(Some(OsStr::new(SECRET))).expect_err("not a number");
+        assert!(!limit.contains(SECRET), "{limit}");
+        let header = "maos-worker-workspace-quota v1\n";
+        for body in [
+            format!("slot a project={SECRET} bytes=4096 inodes=8\n"),
+            format!("slot a project=1 bytes=4096 inodes=8 {SECRET}\n"),
+            format!("{SECRET} a project=1 bytes=4096 inodes=8\n"),
+            format!("slot {SECRET}-{SECRET}-{SECRET}-{SECRET}-{SECRET}-{SECRET}-{SECRET}-{SECRET} project=1 bytes=4096 inodes=8\n"),
+        ] {
+            let error = parse_inventory(&format!("# c\n{header}\n{body}")).expect_err("malformed");
+            assert!(!error.contains(SECRET), "{error}");
+            assert!(error.contains("line 4"), "{error}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod mount_under_tests {
+    use super::mount_point_strictly_under;
+    use std::path::Path;
+
+    /// PLANT: return `false` unconditionally, or drop the `!= path` guard
+    /// (then the tree's own mount would block every purge).
+    #[test]
+    fn only_mounts_strictly_below_the_tree_count() {
+        let table = "36 1 8:1 / / rw - xfs /dev/vda1 rw\n\
+                     41 36 8:1 /ws /pool/slots/s1/maos-a-1/bound rw - xfs /dev/vda1 rw\n\
+                     42 36 8:1 /x /pool/slots/s1/maos-a-1/with\\040space rw - xfs /dev/vda1 rw\n\
+                     43 36 8:1 /y /pool/slots/s1/maos-a-10 rw - xfs /dev/vda1 rw\n";
+        assert!(mount_point_strictly_under(
+            table,
+            Path::new("/pool/slots/s1/maos-a-1")
+        ));
+        assert!(mount_point_strictly_under(table, Path::new("/pool")));
+        // A sibling that merely shares a name prefix, and the mount point
+        // itself, are not "under".
+        assert!(!mount_point_strictly_under(
+            table,
+            Path::new("/pool/slots/s1/maos-a-10")
+        ));
+        assert!(!mount_point_strictly_under(
+            table,
+            Path::new("/pool/slots/s1/maos-a-1/bound")
+        ));
+        assert!(!mount_point_strictly_under("", Path::new("/pool")));
     }
 }

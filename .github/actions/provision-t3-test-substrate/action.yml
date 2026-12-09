@@ -16,6 +16,21 @@ description: |
   and Podman gain no permission) and exports MAOS_TEST_QUOTA_POOLS (pool base)
   and MAOS_TEST_QUOTA_BASE (same-filesystem auditor scratch) via GITHUB_ENV.
 
+  The privileged provisioner is NEVER run from the candidate checkout: a pull
+  request could rewrite it and execute that under sudo. It is exported with
+  `git show` from a pinned trusted revision into a root-owned directory outside
+  the workspace and run from there. The revision is the input `trusted-ref`
+  (a full commit SHA) when given; otherwise the PR's base commit for
+  pull_request events, and the pushed commit (github.sha) for every other
+  event. A PR that adds or changes the script is therefore provisioned by the
+  base's version until a maintainer passes a reviewed `trusted-ref`.
+
+inputs:
+  trusted-ref:
+    description: Full commit SHA to take scripts/provision_t3_workspace_pools.sh from (default derived from the event, see above).
+    required: false
+    default: ''
+
 runs:
   using: composite
   steps:
@@ -27,6 +42,10 @@ runs:
         python3 scripts/provision_t3_tests.py "$RUNNER_TEMP/maos-t3-tests"
     - name: Provision per-job XFS project-quota pools
       shell: bash
+      env:
+        TRUSTED_REF_INPUT: ${{ inputs.trusted-ref }}
+        EVENT_NAME: ${{ github.event_name }}
+        PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
       run: |
         set -euo pipefail
         if ! command -v mkfs.xfs >/dev/null || ! command -v xfs_quota >/dev/null ||
@@ -34,10 +53,28 @@ runs:
           sudo apt-get update
           sudo apt-get install -y xfsprogs e2fsprogs
         fi
-        # Only a brand-new image created by this step is ever formatted; an
-        # existing path makes the script fail closed (no wipe, no reuse).
-        env_lines=$(sudo -n scripts/provision_t3_workspace_pools.sh ci-image \
-          --runner-temp "$RUNNER_TEMP" --test-user "$(id -un)" --pools 128)
+        trusted_sha=${TRUSTED_REF_INPUT:-}
+        if [[ -z $trusted_sha ]]; then
+          if [[ $EVENT_NAME == pull_request || $EVENT_NAME == pull_request_target ]]; then
+            trusted_sha=$PR_BASE_SHA
+          else
+            trusted_sha=$GITHUB_SHA
+          fi
+        fi
+        [[ $trusted_sha =~ ^[0-9a-f]{40}$ ]] || { echo "trusted revision is not a full commit SHA" >&2; exit 1; }
+        git cat-file -e "$trusted_sha^{commit}" 2>/dev/null ||
+          git fetch --no-tags --depth=1 origin "$trusted_sha"
+        git cat-file -e "$trusted_sha:scripts/provision_t3_workspace_pools.sh" ||
+          { echo "trusted revision $trusted_sha has no scripts/provision_t3_workspace_pools.sh" >&2; exit 1; }
+        trusted_dir=/opt/maos-t3-trusted-provisioner
+        sudo -n rm -rf --one-file-system -- "$trusted_dir"
+        sudo -n install -d -o root -g root -m 0755 -- "$trusted_dir"
+        git show "$trusted_sha:scripts/provision_t3_workspace_pools.sh" |
+          sudo -n install -o root -g root -m 0755 /dev/stdin "$trusted_dir/provision_t3_workspace_pools.sh"
+        # Only a brand-new image created by this step is ever formatted; every
+        # job gets a fresh directory under a root-owned work root.
+        env_lines=$(sudo -n "$trusted_dir/provision_t3_workspace_pools.sh" ci-image \
+          --test-user "$(id -un)" --pools 128)
         grep -qx 'MAOS_TEST_QUOTA_POOLS=/.*' <<<"$env_lines"
         grep -qx 'MAOS_TEST_QUOTA_BASE=/.*' <<<"$env_lines"
         [[ $(wc -l <<<"$env_lines") == 2 ]]

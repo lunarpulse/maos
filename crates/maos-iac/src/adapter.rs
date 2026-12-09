@@ -70,8 +70,13 @@ struct PromotionRegistration {
 /// ordinary caller can supply it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DelegationRowRole {
-    /// Host A: the emitted `TaskAssign` (outbound binding).
+    /// Host A: the emitted `TaskAssign` (outbound binding). Audit intent and the
+    /// permanent replay claim only; it never authorizes a receipt by itself.
     Outgoing,
+    /// Host A: durable evidence that an `Outgoing` assignment passed local
+    /// admission and reached the authorized transport send boundary. Only this
+    /// row (with its `Outgoing` intent) makes an orphan receipt eligible.
+    Dispatched,
     /// Host B: the accepted `TaskAssign` (ingress binding).
     Ingress,
     /// Host B: the durable obligation to notify the originator.
@@ -88,6 +93,7 @@ impl DelegationRowRole {
     fn label(self) -> &'static str {
         match self {
             Self::Outgoing => "outgoing",
+            Self::Dispatched => "dispatched",
             Self::Ingress => "ingress",
             Self::OrphanOwed => "owed",
             Self::OrphanSettled => "settled",
@@ -99,6 +105,7 @@ impl DelegationRowRole {
     fn from_label(label: &str) -> Option<Self> {
         Some(match label {
             "outgoing" => Self::Outgoing,
+            "dispatched" => Self::Dispatched,
             "ingress" => Self::Ingress,
             "owed" => Self::OrphanOwed,
             "settled" => Self::OrphanSettled,
@@ -119,6 +126,15 @@ pub struct DelegationRoute {
     pub dest_host: String,
     pub dest_spirit: String,
     pub dest_role: Option<maos_spirit_abi::identity::SpiritRole>,
+}
+
+/// The id of an assignment's `Dispatched` evidence row (host A): the assignment
+/// id with bit 3 of its head's top byte flipped. Peer-supplied J1 ids that set it
+/// are refused at intake, so no inbound frame can occupy it.
+pub fn dispatched_frame_id(assignment_frame_id: [u8; 16]) -> [u8; 16] {
+    let mut out = assignment_frame_id;
+    out[7] ^= 0x08;
+    out
 }
 
 const DELEGATION_CORRELATION_PREFIX: &str = "maos-delegation:v1:";
@@ -1060,11 +1076,23 @@ impl IacBusAdapter {
             .is_some()
             .then(|| shell_reply.map(mailbox::ShellReplyRoute::journal_correlation))
             .flatten();
-        let ingress_refused = matches!(&delegation, Some((_, DelegationRowRole::Ingress)))
-            && !frame
-                .to
-                .first()
-                .is_some_and(|addr| frame.to.len() == 1 && prepared.accepts_sole_destination(addr));
+        let sole_accepted = frame
+            .to
+            .first()
+            .is_some_and(|addr| frame.to.len() == 1 && prepared.accepts_sole_destination(addr));
+        let ingress_refused =
+            matches!(&delegation, Some((_, DelegationRowRole::Ingress))) && !sole_accepted;
+        // Receipt eligibility is separate from the audit intent: only an outgoing assignment
+        // whose sole destination local consent ACCEPTED, with a transport installed to carry
+        // it, earns the durable dispatch evidence below.
+        let dispatch_route = match &delegation {
+            Some((route, DelegationRowRole::Outgoing))
+                if sole_accepted && self.mailbox.a2a_router_installed() =>
+            {
+                Some(route.clone())
+            }
+            _ => None,
+        };
         // Only an ACCEPTED sole destination becomes a recoverable Ingress claim; a refused
         // one keeps its audit row and rupture, marked with a neutral non-recovery
         // correlation that no delegation scanner can mistake for a binding.
@@ -1120,6 +1148,10 @@ impl IacBusAdapter {
             if self.frame_lineage_cache.len() < MAX_LINEAGE_CACHE_ENTRIES {
                 self.frame_lineage_cache
                     .insert(frame.frame_id, frame.intent_lineage.clone());
+            }
+            // Write-ahead of the transport send boundary: if this fails nothing is sent.
+            if let Some(route) = &dispatch_route {
+                self.journal_delegation_dispatch(&frame, route)?;
             }
             match reply_delivery {
                 Some(reply) => {
@@ -1269,6 +1301,30 @@ impl IacBusAdapter {
             );
         }
         self.journal_delegation_result(role, frame, route, "task.orphaned")
+    }
+
+    /// Record the `Dispatched` evidence of an admitted outgoing assignment: a
+    /// recovery-only row (no audit frame row, no payload) under the derived id,
+    /// with the same route as the assignment's `Outgoing` row. `Duplicate` is an
+    /// idempotent re-record.
+    fn journal_delegation_dispatch(
+        &self,
+        frame: &maos_domain::frame::IacFrame,
+        route: &DelegationRoute,
+    ) -> Result<transparency_log::FrameRowWrite, maos_domain::iac_bus_types::IacBusError> {
+        self.transparency_log
+            .record_delegation_dispatch_evidence(
+                dispatched_frame_id(frame.frame_id),
+                frame.from.spirit_id.as_str(),
+                frame.to[0].spirit_id.as_str(),
+                DelegationRowRole::Dispatched.label(),
+                &route.encode(DelegationRowRole::Dispatched),
+            )
+            .map_err(|e| {
+                maos_domain::iac_bus_types::IacBusError::SerializationFailed(format!(
+                    "delegation dispatch evidence: {e}"
+                ))
+            })
     }
 
     fn journal_delegation_result(
@@ -1986,6 +2042,97 @@ mod decision_audit_tests {
                 && !REFUSED_INGRESS_CORRELATION.starts_with(DELEGATION_CORRELATION_PREFIX),
             "the refusal marker is not a delegation binding"
         );
+    }
+
+    struct CountingRouter(std::sync::atomic::AtomicUsize);
+    #[async_trait::async_trait]
+    impl maos_domain::ports::a2a::A2ARouter for CountingRouter {
+        async fn route_outbound(
+            &self,
+            _frame: IacFrame,
+            _peer: &maos_spirit_abi::identity::HostId,
+        ) -> Result<(), maos_domain::iac_bus_types::IacBusError> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    fn outgoing_fixture(
+        gate: Option<Arc<dyn mailbox::ConsentGate>>,
+        router: Option<Arc<CountingRouter>>,
+    ) -> (IacBusAdapter, Arc<TransparencyLogAdapter>) {
+        let log = Arc::new(TransparencyLogAdapter::open_in_memory(0));
+        let mut mailbox = Mailbox::new(Arc::new(IacRtMetrics::new()));
+        if let Some(gate) = gate {
+            mailbox = mailbox.with_consent_gate(gate);
+        }
+        if let Some(router) = router {
+            mailbox = mailbox.with_a2a_router(router);
+        }
+        (IacBusAdapter::new(Arc::new(mailbox), log.clone()), log)
+    }
+
+    /// Receipt eligibility is the `Dispatched` evidence, not the audit intent: a sole
+    /// destination refused by local consent makes no send and earns no evidence, though the
+    /// `Outgoing` audit row stays; an admitted send with a transport earns exactly one.
+    #[tokio::test]
+    async fn outgoing_dispatch_evidence_requires_local_admission_and_a_transport() {
+        use std::sync::atomic::Ordering;
+        let id = [0x31; 16];
+        let evidence = |log: &TransparencyLogAdapter| {
+            log.query_delegation_recovery_by_id(dispatched_frame_id(id))
+                .unwrap()
+        };
+        let has_audit_intent = |log: &TransparencyLogAdapter| {
+            log.query_delegation_recovery_by_id(id)
+                .unwrap()
+                .is_some_and(|row| {
+                    matches!(
+                        DelegationRoute::parse(&row.correlation_id),
+                        Some((DelegationRowRole::Outgoing, _))
+                    )
+                })
+        };
+
+        // Local consent refuses the sole destination: no send, no evidence.
+        let router = Arc::new(CountingRouter(Default::default()));
+        let (adapter, log) = outgoing_fixture(Some(Arc::new(RefuseAll)), Some(router.clone()));
+        adapter
+            .deliver_delegation_emit(j1_assign(FrameOrigin::HumanAuthored), 0, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            router.0.load(Ordering::SeqCst),
+            0,
+            "consent refused: no send"
+        );
+        assert!(has_audit_intent(&log), "the audit intent row stays");
+        assert!(evidence(&log).is_none(), "a refused send earns no evidence");
+
+        // No transport installed: the send fails before any boundary.
+        let (adapter, log) = outgoing_fixture(None, None);
+        assert!(adapter
+            .deliver_delegation_emit(j1_assign(FrameOrigin::HumanAuthored), 0, None)
+            .await
+            .is_err());
+        assert!(evidence(&log).is_none(), "no transport: no evidence");
+
+        // Admitted with a transport: one send, one evidence row on the same route.
+        let router = Arc::new(CountingRouter(Default::default()));
+        let (adapter, log) = outgoing_fixture(None, Some(router.clone()));
+        adapter
+            .deliver_delegation_emit(j1_assign(FrameOrigin::HumanAuthored), 0, None)
+            .await
+            .unwrap();
+        assert_eq!(router.0.load(Ordering::SeqCst), 1);
+        let row = evidence(&log).expect("admitted send earns dispatch evidence");
+        let (role, route) = DelegationRoute::parse(&row.correlation_id).unwrap();
+        assert_eq!(role, DelegationRowRole::Dispatched);
+        assert_eq!(
+            route,
+            DelegationRoute::from_task_assign(&j1_assign(FrameOrigin::HumanAuthored)).unwrap()
+        );
+        assert!(has_audit_intent(&log));
     }
 
     #[test]

@@ -22,6 +22,8 @@ use std::path::{Path, PathBuf};
 #[cfg(target_os = "linux")]
 mod quota;
 #[cfg(target_os = "linux")]
+pub(crate) use quota::mount_point_strictly_under;
+#[cfg(target_os = "linux")]
 pub use quota::{HEADROOM_RESERVE_BYTES, INVENTORY_HEADER, WORKSPACE_LIMIT_ENV};
 
 /// Story 26.4 — the operator-owned read-only quota inventory, directly under

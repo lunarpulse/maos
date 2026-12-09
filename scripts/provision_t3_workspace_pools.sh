@@ -6,17 +6,21 @@
 #
 # Usage (root; <TEST_USER> is the non-root account that will run the tests):
 #
-#   provision_t3_workspace_pools.sh ci-image    --runner-temp DIR --test-user USER
+#   provision_t3_workspace_pools.sh ci-image    [--work-root DIR] --test-user USER
 #                                               [--pools N] [--image-size SIZE]
 #   provision_t3_workspace_pools.sh local-mount --mount DIR --test-user USER
 #                                               [--pools N]
 #   provision_t3_workspace_pools.sh verify      --mount DIR --test-user USER
 #                                               [--pools N]
 #
-#   ci-image     Creates a brand-new sparse image <DIR>/maos-t3-quota/image.xfs
-#                (refuses if <DIR>/maos-t3-quota already exists), attaches a
-#                new loop device, runs mkfs.xfs on THAT loop device only, and
-#                mounts it at <DIR>/maos-t3-quota/mnt with prjquota,nosuid,
+#   ci-image     Creates a brand-new sparse image <DIR>/job.XXXXXXXX/image.xfs
+#                (DIR = --work-root, default /var/lib/maos-t3-quota; every
+#                component from / must be a root-owned real directory that no
+#                one else can write — the test account never owns an ancestor
+#                of what root opens, attaches or removes), attaches a new loop
+#                device (backing inode verified against the identity recorded
+#                at creation), runs mkfs.xfs on THAT loop device only, and
+#                mounts it at <DIR>/job.XXXXXXXX/mnt with prjquota,nosuid,
 #                nodev. This is the ONLY mode that formats anything, and only
 #                an image this invocation just created. On failure it detaches
 #                and removes only what this invocation created. There is no
@@ -38,6 +42,8 @@
 # the test account can only write where listed):
 #   MNT/base/                               root 0755
 #   MNT/base/claims/                        TEST_USER 0700 (create_new reservations)
+#   (everything below is built and attested root-private under MNT/base/.stage,
+#   then each pool is published into MNT/base/pools by one rename)
 #   MNT/base/pools/<pool>/                  TEST_USER 0700, <pool> = 0001..N and
 #                                           exactly one extra pool `dense`
 #   MNT/base/pools/<pool>/quota-inventory   root:root 0444, published only after
@@ -83,11 +89,11 @@ usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//' >&2; ex
 # ---------------------------------------------------------------- arguments
 (($# >= 1)) || usage
 mode=$1; shift
-runner_temp= mount_dir= test_user= pools=$MIN_POOLS image_mib=768
+work_root=/var/lib/maos-t3-quota mount_dir= test_user= pools=$MIN_POOLS image_mib=768
 while (($#)); do
     (($# >= 2)) || die "option $1 needs a value"
     case $1 in
-        --runner-temp) runner_temp=$2 ;;
+        --work-root) work_root=$2 ;;
         --mount) mount_dir=$2 ;;
         --test-user) test_user=$2 ;;
         --pools) pools=$2 ;;
@@ -124,19 +130,18 @@ project_id() { # <pool> <slot>: dense IDs follow all numeric-pool IDs
     else echo $((PROJECT_BASE + ($1 - 1) * SLOTS_PER_POOL + $2 - 1)); fi
 }
 
-# ------------------------------------------------- runner-temp trust chain
-# ci-image creates and mounts under --runner-temp as root, so every existing
-# path component from / down to it must be writable only by trusted actors
-# (root or the explicit test user). Shared or writable ancestors (e.g. /tmp,
-# sticky or not) are never accepted. A normal /home/<user>/work/_temp, with
-# root-owned or test-user-owned 0755 ancestors, passes. No path is created or
-# modified here; stale or hostile paths are diagnosed and refused.
-check_runner_temp_chain() { # <runner-temp>
+# ------------------------------------------------- work-root trust chain
+# ci-image creates, formats and mounts a job tree as root, so every path
+# component from / down to the work root must be a real directory owned by
+# root and writable by no one else — the test account included. Nothing the
+# test user can write is on any path root opens, truncates, attaches or
+# removes. No path is modified here; stale or hostile paths are refused.
+check_root_chain() { # <work-root>
     local path=$1 rest cur= comp info kind uid mode
-    [[ $path == /* && $path != / ]] || die "--runner-temp must be an absolute path other than /: $path"
+    [[ $path == /* && $path != / ]] || die "--work-root must be an absolute path other than /: $path"
     [[ $path != *//* && $path != */ ]] \
-        || die "--runner-temp is not canonical (empty component or trailing slash): $path"
-    info=$(stat -c '%F|%u|%a' -- /) || die "cannot stat / (ancestor of --runner-temp $path)"
+        || die "--work-root is not canonical (empty component or trailing slash): $path"
+    info=$(stat -c '%F|%u|%a' -- /) || die "cannot stat / (ancestor of --work-root $path)"
     IFS='|' read -r kind uid mode <<<"$info"
     [[ $kind == directory && $uid == 0 ]] && (( (8#$mode & 8#022) == 0 )) \
         || die "/ is not a trusted root-owned directory (owner $uid, mode $mode)"
@@ -145,21 +150,18 @@ check_runner_temp_chain() { # <runner-temp>
         comp=${rest%%/*}
         if [[ $rest == */* ]]; then rest=${rest#*/}; else rest=; fi
         [[ $comp != . && $comp != .. ]] \
-            || die "--runner-temp is not canonical ('$comp' component): $path"
+            || die "--work-root is not canonical ('$comp' component): $path"
         cur=$cur/$comp
         info=$(stat -c '%F|%u|%a' -- "$cur" 2>/dev/null) \
-            || die "cannot stat $cur (stale or missing path component of --runner-temp $path)"
+            || die "cannot stat $cur (stale or missing path component of --work-root $path)"
         IFS='|' read -r kind uid mode <<<"$info"
-        [[ $kind != 'symbolic link' ]] || die "$cur is a symlink; refusing --runner-temp $path"
-        [[ $kind == directory ]] || die "$cur is not a directory ($kind); refusing --runner-temp $path"
-        [[ $uid == 0 || $uid == "$test_uid" ]] \
-            || die "$cur is owned by untrusted uid $uid (trusted: 0 or $test_uid); refusing --runner-temp $path"
+        [[ $kind != 'symbolic link' ]] || die "$cur is a symlink; refusing --work-root $path"
+        [[ $kind == directory ]] || die "$cur is not a directory ($kind); refusing --work-root $path"
+        [[ $uid == 0 ]] || die "$cur is owned by uid $uid, not root; refusing --work-root $path"
         (( (8#$mode & 8#022) == 0 )) \
-            || die "$cur is group/other writable (mode $mode); shared or writable ancestors are not accepted"
+            || die "$cur is group/other writable (mode $mode); writable ancestors are not accepted"
     done
-    [[ $uid == "$test_uid" ]] || die "--runner-temp $path must be owned by the test user (uid $test_uid), got uid $uid"
-    (( (8#$mode & 8#022) == 0 )) || die "--runner-temp $path must be private to the test user (mode $mode)"
-    [[ $(realpath -e -- "$path") == "$path" ]] || die "--runner-temp $path does not resolve to itself"
+    [[ $(realpath -e -- "$path") == "$path" ]] || die "--work-root $path does not resolve to itself"
 }
 
 # ---------------------------------------------------------------- preflight
@@ -210,18 +212,21 @@ expected_inventory() { # <pool: 1..N | dense>
     done
 }
 
+# Everything under the stage is root-owned and root-private (0700) until it is
+# complete: the test account never owns or reaches a directory root is still
+# creating, assigning or attesting.
 provision_layout() { # <mnt>
-    local mnt=$1 base=$1/base p s pdir
-    install -d -o root -g root -m 0755 "$base" "$base/pools" "$base/.stage"
-    chmod 0700 "$base/.stage"
+    local mnt=$1 base=$1/base p s pdir stage=$1/base/.stage
+    install -d -o root -g root -m 0755 "$base" "$base/pools"
+    install -d -o root -g root -m 0700 "$stage" "$stage/pools"
     install -d -o "$test_uid" -g "$test_gid" -m 0700 "$base/claims" "$mnt/scratch"
     for p in $(pool_list); do
-        pdir=$base/pools/$(pool_name "$p")
-        install -d -o "$test_uid" -g "$test_gid" -m 0700 "$pdir" "$pdir/slots"
+        pdir=$stage/pools/$(pool_name "$p")
+        install -d -o root -g root -m 0700 "$pdir" "$pdir/slots"
         for ((s = 1; s <= $(pool_slots "$p"); s++)); do
             local slot=$pdir/slots/$(slot_name "$s") id
             id=$(project_id "$p" "$s")
-            install -d -o "$test_uid" -g "$test_gid" -m 0700 "$slot"
+            install -d -o root -g root -m 0700 "$slot"
             # Issue one tree assignment per process: xfs_quota retains -p
             # paths across repeated project commands in the same process.
             xfs_quota -x -c "project -s -p $slot $id" \
@@ -260,10 +265,10 @@ verify_live_limits() { # <mnt>
     rm -f -- "$report"
 }
 
-verify_slot_attrs() { # <mnt>
-    local mnt=$1 p s out
+verify_slot_attrs() { # <mnt> [pools-root]
+    local mnt=$1 pools_root=${2:-$1/base/pools} p s out
     for p in $(pool_list); do
-        local sdir=$mnt/base/pools/$(pool_name "$p")/slots
+        local sdir=$pools_root/$(pool_name "$p")/slots
         out=$(lsattr -pd -- "$sdir"/* ) || die "lsattr failed under $sdir"
         for ((s = 1; s <= $(pool_slots "$p"); s++)); do
             awk -v id="$(project_id "$p" "$s")" -v path="$sdir/$(slot_name "$s")" '
@@ -310,15 +315,25 @@ verify_tree() { # <mnt>: ownership, modes, inventories
     done
 }
 
-publish_inventories() { # <mnt>: only after verify_live_limits + verify_slot_attrs
-    local mnt=$1 base=$1/base p stage=$1/base/.stage
+# Hand the staged pools to the test account only now: everything was created,
+# assigned, limited and attested while root-private. Inventories are published
+# inside the stage; each pool then enters `pools/` by one rename.
+publish_pools() { # <mnt>: only after verify_live_limits + verify_slot_attrs
+    local mnt=$1 base=$1/base p s stage=$1/base/.stage pdir
     for p in $(pool_list); do
+        pdir=$stage/pools/$(pool_name "$p")
         expected_inventory "$p" >"$stage/inv"
-        install -o root -g root -m 0444 "$stage/inv" "$stage/quota-inventory"
-        mv -T -- "$stage/quota-inventory" "$base/pools/$(pool_name "$p")/quota-inventory"
+        install -o root -g root -m 0444 "$stage/inv" "$pdir/quota-inventory"
         rm -f -- "$stage/inv"
+        for ((s = 1; s <= $(pool_slots "$p"); s++)); do
+            chown "$test_uid:$test_gid" -- "$pdir/slots/$(slot_name "$s")"
+            chmod 0700 -- "$pdir/slots/$(slot_name "$s")"
+        done
+        chown "$test_uid:$test_gid" -- "$pdir/slots" "$pdir"
+        chmod 0700 -- "$pdir/slots" "$pdir"
+        mv -T -- "$pdir" "$base/pools/$(pool_name "$p")"
     done
-    rmdir -- "$stage"
+    rmdir -- "$stage/pools" "$stage"
 }
 
 final_attestation() { # <mnt>
@@ -341,8 +356,8 @@ provision() { # <mnt>: refuses occupied filesystem
     check_headroom "$mnt"
     provision_layout "$mnt"
     verify_live_limits "$mnt"
-    verify_slot_attrs "$mnt"
-    publish_inventories "$mnt"
+    verify_slot_attrs "$mnt" "$mnt/base/.stage/pools"
+    publish_pools "$mnt"
     final_attestation "$mnt"
 }
 
@@ -369,33 +384,46 @@ local-mount)
     ;;
 
 ci-image)
-    [[ -n $runner_temp ]] || die "ci-image needs --runner-temp"
-    check_runner_temp_chain "$runner_temp"
-    for tool in losetup mkfs.xfs mount umount truncate; do
+    for tool in losetup mkfs.xfs mount umount truncate mktemp; do
         command -v "$tool" >/dev/null || die "required tool not found: $tool"
     done
-    job=$runner_temp/maos-t3-quota
-    [[ ! -e $job && ! -L $job ]] || die "$job already exists; refusing to reuse (per-job image only)"
-    created_job= loop= mounted=
+    umask 022
+    # The job tree (image, mount point) lives ONLY under root-controlled
+    # ancestors: nothing the test account can write is ever on the path root
+    # opens, truncates, attaches or removes.
+    [[ -e $work_root ]] || install -d -o root -g root -m 0755 -- "$work_root"
+    check_root_chain "$work_root"
+    job=$(mktemp -d -- "$work_root/job.XXXXXXXX") || die "cannot create a job directory under $work_root"
+    created_job=1 loop= mounted= job_id=$(stat -c '%d:%i' -- "$job")
     cleanup() {
         local rc=$?
         if ((rc != 0)); then
+            exec 9>&- 2>/dev/null || true
             [[ -n $mounted ]] && umount -- "$job/mnt" 2>/dev/null || true
             [[ -n $loop ]] && losetup -d "$loop" 2>/dev/null || true
-            [[ -n $created_job ]] && rm -rf --one-file-system -- "$job"
+            # Only the directory this run created (identity re-checked), under
+            # root-controlled ancestors.
+            [[ -n $created_job && $(stat -c '%d:%i' -- "$job" 2>/dev/null) == "$job_id" ]] \
+                && rm -rf --one-file-system -- "$job"
         fi
         exit "$rc"
     }
     trap cleanup EXIT
-    mkdir -- "$job" # fails if it exists; from here on only this run's own tree is touched
-    created_job=1
     chmod 0755 "$job"
     mkdir -- "$job/mnt"
+    # The image is created O_EXCL (noclobber) under root-only ancestors; its
+    # device:inode is recorded at creation and verified against the loop
+    # device's backing inode before anything is formatted.
     ( set -C; : >"$job/image.xfs" ) || die "image.xfs already exists"
-    [[ -f $job/image.xfs && ! -L $job/image.xfs ]] || die "image.xfs is not a new regular file"
-    truncate -s "${image_mib}M" -- "$job/image.xfs"
-    loop=$(losetup --find --show -- "$job/image.xfs") || die "losetup failed (loop device unavailable?)"
-    [[ $(losetup -n -O BACK-FILE "$loop") == "$job/image.xfs" ]] || die "$loop is not backed by our new image"
+    exec 9<>"$job/image.xfs" || die "cannot open the new image"
+    [[ -f /proc/self/fd/9 && ! -L $job/image.xfs ]] || die "image.xfs is not a new regular file"
+    image_id=$(stat -L -c '%d:%i' -- /proc/self/fd/9)
+    [[ $(stat -c '%d:%i' -- "$job/image.xfs") == "$image_id" ]] || die "image.xfs changed identity after creation"
+    truncate -s "${image_mib}M" -- /proc/self/fd/9
+    loop=$(losetup --find --show -- /proc/self/fd/9) || die "losetup failed (loop device unavailable?)"
+    [[ $(losetup -n -O BACK-INO "$loop" | tr -d ' ') == "${image_id#*:}" ]] \
+        || die "$loop is not backed by our new image (inode mismatch)"
+    exec 9>&-
     # mkfs.xfs without -f refuses any device carrying an existing signature.
     mkfs.xfs -q -m crc=1 "$loop" >&2 || die "mkfs.xfs refused $loop"
     mount -t xfs -o prjquota,nosuid,nodev "$loop" "$job/mnt" || die "mount of $loop failed"
