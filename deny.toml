@@ -79,7 +79,7 @@ skip = [
     #   sha2 0.11, digest 0.11, block-buffer 0.12, crypto-common 0.2,
     #   hmac 0.13, cpufeatures 0.3 (via chacha20 → rand 0.10), rand 0.10,
     #   rand_core 0.10  ← postgres-protocol subtree
-    #   vs sha2 0.10 (ed25519-dalek/hkdf), hmac 0.12 (hkdf),
+    #   vs sha2 0.10 (hkdf and other consumers),
     #   rand 0.9 / rand_core 0.9 (opentelemetry_sdk + ulid)  ← workspace
     #   fallible-iterator: 0.3 (rusqlite 0.31) vs 0.2 (postgres-protocol)
     # None is a vulnerability — `advisories`, `licenses`, `sources` all pass;
