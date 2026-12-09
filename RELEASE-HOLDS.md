@@ -474,3 +474,11 @@ percentile.
 - Epic 13 retro §4 disposition table (`epic-13-retro-2026-08-11.md`), action C4.
   Closed **2** residuals, accepted risk on **7** groups (above), handed **12**
   groups to Epic 14 / its preflight.
+
+## Claim boundary — Epic 25 offline verification
+
+This is a claim boundary, not a new release gate. Source: [Epic 25 retrospective residual register](_bmad-output/initiative-maos/tickets/epic-25-proof-you-can-run-w10/epic-25-proof-you-can-run-w10-retrospective.md#residual-register).
+
+| Boundary | What the release may NOT claim | Successor |
+|---|---|---|
+| The no-skip `maos verify --offline` exit has not been demonstrated on a provisioned confined T3 host; missing enforcement is reported SKIPPED with a nonzero exit unless explicitly allowed. | That the no-skip exit passed, direct egress was excluded, or shipped assets and probe were verified. | [25.1](_bmad-output/initiative-maos/tickets/epic-25-proof-you-can-run-w10/tickets/story-maos-verify-plan.md) residual: runtime and verification owners run the installed artifact without skip allowances and independently verify the signed inventory when a provisioned confined T3 host is available; release owner packages and verifies assets and probe before shipping. |

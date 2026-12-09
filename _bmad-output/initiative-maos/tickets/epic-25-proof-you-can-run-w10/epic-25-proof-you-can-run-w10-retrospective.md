@@ -12,7 +12,7 @@ headless: true
 
 The [epic](epic-25-proof-you-can-run-w10.md#done-when) requires the original story criteria, independent review with recorded limits, a passing `maos verify --offline`, and a retrospective refinement session preflighting the next epic. Its intended outcome is an installed offline verifier with a signed report and a reproducible, bounded control map. The three story specifications and implementation records are [25.1 — maos verify](tickets/story-maos-verify.md) / [plan](tickets/story-maos-verify-plan.md#implementation-notes), [25.2 — control map](tickets/story-control-map.md) / [plan](tickets/story-control-map-plan.md#implementation-notes), and [25.3 — T3 offline image create](tickets/story-t3-offline-image-create.md) / [plan](tickets/story-t3-offline-image-create-plan.md#implementation-notes).
 
-At the retrospective's status query, 25.1 was **ready-for-dev/backlog** and 25.2 and 25.3 were **built/review**. Subsequently 25.1 was marked built; all three plans are now **built**, not human `done`. The original query and rejection remain historical, not independent acceptance. The three stories and plans, [ticket entries](tickets/tickets.toml), epic and [previous retrospective](../epic-24-multi-operator-control-plane-w9/epic-24-multi-operator-control-plane-w9-retrospective.md) were read. There are no listed companions or run folders. The plan implementation notes record reviews, plants, focused tests and remaining limits; no complete independent session-log reconstruction was performed.
+At the retrospective's status query, 25.1 was **ready-for-dev/backlog** and 25.2 and 25.3 were **built/review**. Subsequently all three were marked built and then done by operator delegation on 2026-12-10. The original query and machine rejection remain historical, not independent acceptance. The three stories and plans, [ticket entries](tickets/tickets.toml), epic and [previous retrospective](../epic-24-multi-operator-control-plane-w9/epic-24-multi-operator-control-plane-w9-retrospective.md) were read. There are no listed companions or run folders. The plan implementation notes record reviews, plants, focused tests and remaining limits; no complete independent session-log reconstruction was performed.
 
 Both 25.1 and 25.2 plans share baseline `49addb732179e54ca212a0aa3e26bd6c9175c631`; 25.3 starts at `56ade1dea802c6355483ef94d5b65b09df2d196b`. Both are ancestors of candidate `8101ab1624`. The baseline interval `49addb73..56ade1de` includes Epic 24 work and the lane merge, including 25.1 round-one correction `100a77ba`; the later interval `56ade1de..8101ab1624` includes 25.2 and 25.3 as well as 25.1 round-two corrections. The latter endpoint is inferred from the candidate, not a final landing. The shared/parallel work and merge prevent treating either interval as a clean per-story diff; the intervals are provenance, not exclusive attribution. The `git_evidence.py` pre-pass reports 11 commits including one merge in the first range and two non-merge commits in the second. It is not a complete measurement of uncommitted candidate changes.
 
@@ -41,20 +41,28 @@ The architecture and spec views above are restricted to recorded cross-ticket bo
 
 ## Residual register
 
-Owners are proposed roles; routes are not approvals. All rows remain open unless explicitly closed below.
+Owners are proposed roles; routes are not approvals. Every row is open and accepted for carry-forward by operator delegation.
 
-| Source / residual | Owner | Next action |
-|---|---|---|
-| [25.1](tickets/story-maos-verify-plan.md#implementation-notes): proxy-only observation; enforcement may be skipped; probe not staged | Verification owner | Exercise direct DNS/TCP attempt observation and the actual installed confined probe, distinguishing verifier dependencies from corpus traffic. |
-| 25.1: no-skip exit requires provisioned T3 | Runtime and verification owners | Provision a confined substrate and authentic local inputs; run the built installed artifact offline without skip allowances and independently verify its signed inventory. |
-| 25.1: probe pin row and `verify-assets` release packaging outstanding | Release owner | Package the assets and pinned probe, bind the manifest to shipped bytes, then verify the installed layout. |
-| 25.1: absence uses kernel error text | Kernel security owner | Replace or explicitly stabilize the absence/invalid classification contract and add targeted consumer witnesses. |
-| [25.2](tickets/story-control-map-plan.md#implementation-notes): primary clause locators and AIUC-1 E015/revision unverified | Standards owner/operator | Obtain authorized pinned editions, check each provision and candidate E015, preserve the unverified label until confirmed; do not claim certification. |
-| [25.3](tickets/story-t3-offline-image-create-plan.md#implementation-notes): stub runtime only, no live Docker proof; a runtime ignoring the option is not detected | Runtime owner | Witness the supported real runtimes and missing-image refusal without registry fetch before claiming that stronger property. |
-| 25.3: no immediate-after-`create` assertion; other direct creates are outside T3 | Test and runtime owners | Decide whether position is contractual and add a focused assertion if so; inventory other creates separately rather than expanding the T3 claim. |
-| 25.3 / 25.1: I9 hash bound to kernel baseline | Kernel and verification owners | On every pin move repeat clean and control scans, update record and manifest, and test stale/tampered refusal together. |
-| All stories: candidate unmerged; no exact-landing review or release authorization | Integration and release owners | Reconcile the landing revision, review and release obligations separately; retain hosted/macOS and paid-evidence limits. |
-| Epic: integrated run recorded above; no human acceptance | Human approver | Review the integrated result and residuals; decide acceptance under the authorized workflow. |
+| Source / residual | Proposed owner | Trigger | Next action |
+|---|---|---|---|
+| [25.1](tickets/story-maos-verify-plan.md#implementation-notes): no-skip exit not demonstrated | Runtime and verification owners | Provisioned confined T3 host available | Run the installed artifact offline without skip allowances, independently verify the signed inventory, and record artifact identity and result. |
+| 25.1: direct DNS/TCP egress witness and installed probe | Verification owner | Provisioned confined T3 host and probe available | Observe direct DNS/TCP attempts and run the actual installed confined probe, distinguishing verifier dependencies from corpus traffic. |
+| 25.1: probe pin row and `verify-assets` release packaging | Release owner | Before shipping the verifier | Package the assets and pinned probe, bind the manifest to shipped bytes, then verify the installed layout. |
+| 25.1: lock-absence detected by kernel error text | Kernel security owner | Classification hardening | Replace or explicitly stabilize the absence/invalid classification contract and add targeted consumer witnesses. |
+| [25.2](tickets/story-control-map-plan.md#implementation-notes): clause locators and AIUC-1 revision/E015 unverified | Standards owner/operator | Authorized pinned editions exist | Check each provision and candidate E015, retaining `mapped; primary text not verified locally` until confirmed; do not claim certification. |
+| [25.3](tickets/story-t3-offline-image-create-plan.md#implementation-notes): live runtime no-pull and missing-image witness | Runtime/test owners | Supported live runtime available | Witness missing-image refusal without registry fetch on supported runtimes before claiming live behavior. |
+| 25.3: adjacency after `create` and non-T3 creates | Runtime/test owners | Runtime contract and test hardening | Decide whether adjacency is contractual and add a focused assertion if so; non-T3 creates remain outside the claim. |
+| 25.1 / 25.3: I9 and manifest bound to kernel pin | Kernel and verification owners | Each kernel pin move | Repeat clean and control scans, update and rebind the I9 record and manifest, and test stale/tampered refusal together. |
+| All stories: exact-landing review and release obligations | Integration and release owners | Landing | Resolve exact-revision review and release obligations; retain hosted/macOS and paid-evidence limits. |
+
+### Do not claim
+
+- The no-skip exit passed, or direct egress was excluded.
+- Shipped assets or the probe were verified.
+- Primary standards or certification were verified.
+- Live Docker behaviour or flag adjacency was witnessed.
+- Every original criterion was met.
+- The candidate landed or was release-approved.
 
 ## Behavior verification
 
@@ -102,19 +110,18 @@ The plans record the verifier's bounded observations, exact skip allowances, loc
 
 **Historical machine verdict: rejected; not accepted.** At the original query the completeness rule forced rejection because ticket **25.1** was unfinished; it has since been marked built, without rerunning the retrospective or changing its verdict. The declared no-skip offline exit is not demonstrated on a provisioned installed host; the direct-egress witness and release packaging remain incomplete, and the retrospective has not conducted a human refinement session preflighting the next epic. The 25.2 operator ruling permits labelled mapping but does not establish primary-text verification. These observations are not a human acceptance decision.
 
-**Recommendation to the human:** consider local `done` only after reviewing the actual integrated result and the named residuals, explicitly deciding their disposition and applying the normal authorized status workflow. If the human chooses `done` under the standing ruling, use the exact qualifier:
+**Acceptance decision: accepted by operator delegation 2026-12-10 with residuals carried (see register).** The decision follows a lenient subagent risk check (25.1 DONE-WITH-RISK, 25.2 DONE-OK, 25.3 DONE-WITH-RISK; no must-fix) and applies to local candidate implementation and recorded local evidence only. The declared no-skip `maos verify --offline` exit has not been demonstrated: on this host missing T3 enforcement is reported SKIPPED with a nonzero exit unless explicitly allowed; revisit when a provisioned confined T3 host is available. The exact qualifier is:
 
 > Done under 2026-12-06 local-evidence ruling (extending the 2026-11-21 ruling), not new hosted or paid evidence; candidate unmerged; v1.1.0 tag, release approval, hosted/macOS legs and exact-landing-revision review deferred.
 
-This is a recommendation, not acceptance or a waiver of the original criteria.
+This acceptance does not establish the original criteria or authorize a release.
 
 ## Open questions
 
-- Will the human accept local closure with the named offline, primary-source and runtime residuals, or require their resolution first?
 - What exact landing revision and provisioned substrate will support the independent no-skip exit, egress witness and review?
 - Which authorized standards editions and AIUC-1 revision substantiate the cited provisions?
 - What next-epic refinement and release evidence will the human require separately from the local ruling?
 
 ## Assumptions
 
-Headless selection was the explicitly named Epic 25 folder. The original status query supplied pending ticket 25.1 and built/review tickets 25.2 and 25.3; proceeding over 25.1 was not human confirmation. The recorded machine verdict remains rejected, with no human override; 25.1 was subsequently marked built. All eight action items and proposed role owners are headless proposals; no ADR is proposed as approved or written. Supplied review verdicts, integrated results and known-red identification are contextual reports, not fresh retrospective observations. No primary-text verification, release authority or live-runtime behavior is assumed.
+Headless selection was the explicitly named Epic 25 folder. The original status query supplied pending ticket 25.1 and built/review tickets 25.2 and 25.3; proceeding over 25.1 was not human confirmation. The recorded machine verdict remains rejected as historical; the later operator delegation accepts the candidate with residuals carried. All eight action items and proposed role owners are headless proposals; no ADR is proposed as approved or written. Supplied review verdicts, integrated results and known-red identification are contextual reports, not fresh retrospective observations. No primary-text verification, release authority or live-runtime behavior is assumed.

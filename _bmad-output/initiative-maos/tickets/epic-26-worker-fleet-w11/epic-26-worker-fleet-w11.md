@@ -30,11 +30,11 @@ Declared-independent Worker sections run in parallel without dropped tasks; dele
 - Left out: vendor KMS backends; Worker CLI adapters beyond codex and claude; an evaluation gate at admission; a graphical console; a non-loopback operator door; messaging gateways (FR54 stays v2.5).
 - Lane rules (SCP 2026-11-13 §4): adapters stay outside the kernel behind existing ports; 24.3 and the narrowly scoped 25.3 T3 create fix are kernel changes; no new xtask gate; one hermetic exit per epic; each external standard pinned by version and re-read; a control is wired or labelled; each epic preflighted at the previous retrospective.
 - Confidence rules 1–11 of the Epic 21 file bind and are not repeated.
-- Kernel-Δ: Forecast 0.
+- Kernel-Δ: forecast 0 for all four stories; 22,919 tokei, 81 below the 23,000 alarm. Estimated maos-bin production growth: 26.1 +180–350, 26.2 +250–600, 26.3 +200–450, 26.4 +100–250 lines.
 
 ## Done when
 - Each story's original acceptance criteria hold with independent review and recorded limits.
-- `cargo test -p maos-journey-test --test journey_fleet` passes. Created by 26.1 AC1; red at 1a57035e (no such target). Workers run the fixture CLI (crates/maos-bin/src/worker_cli.rs:944).
+- `cargo test -p maos-journey-test --test journey_fleet` passes. Created by 26.1 AC1; red at 1a57035e (no such target). Workers run the fixture CLI (`crates/maos-bin/src/worker_cli.rs:943–944`); the topology Worker is at `crates/maos-bin/src/main.rs:6479`.
 - The epic retrospective is held as a refinement session that preflights the next epic; it is not implied by story completion.
 
 ## Boundaries
@@ -47,13 +47,13 @@ Closes: NFR-Perf-8, FR73 (Worker metering). Re-owned: RELEASE-HOLDS row 10 → 2
 - proposal — _bmad-output/initiative-maos/archive-v6/planning-artifacts/sprint-change-proposal-2026-11-13.md, §3–§6
 
 ## Notes
-- Unknown: Epic not started. Before refinement completes, the create/refine step must re-measure every cite recorded at HEAD 1a57035e against the current base and may tighten, not add uncited, criteria.
-- Decision (operator 2026-11-30): 26.2 and 26.4 (RELEASE-HOLDS rows 10 and 20) are pulled forward into the next bundled release and do not wait on E25. Their own refinements must still preflight their specific work (explicit lane-rule-6 exception). 26.1 and 26.3 still wait on E25 through their own `after`.
+- Refinement remeasured cites at `8233ef9d56`: live delegation hold `RELEASE-HOLDS.md:90` (archive `:91`); live Worker workspace hold `RELEASE-HOLDS.md:100` (archive `:101`); Worker CLI spend `_bmad-output/implementation-artifacts/deferred-work.md:1519` (archive `:1543`).
+- Decision (operator 2026-11-30): 26.2 and 26.4 (RELEASE-HOLDS rows 10 and 20) are pulled forward into the next bundled release and do not wait on E25. Their own plans supply their specific preflights (explicit lane-rule-6 exception). E25 closure is recorded for 26.1 and 26.3.
 - Decision: ticket risk is mapped from the original size (L→high, M→medium, S–M→low); it is a migration assessment, not a source ruling.
 
 ## Preflight (Epic 25 outgoing)
 
-**Scope and gate.** This handoff is not itself Epic 25 closure, story acceptance or release authorization. [Epic 24's outgoing retrospective](../epic-24-multi-operator-control-plane-w9/epic-24-multi-operator-control-plane-w9-retrospective.md#acceptance-verdict) records delegated acceptance with residuals; E25 closure requires recorded evidence and human authorization. The local-evidence qualifier for any authorized `done` is: Done under 2026-12-06 local-evidence ruling (extending the 2026-11-21 ruling), not new hosted or paid evidence; candidate unmerged; v1.1.0 tag, release approval, hosted/macOS legs and exact-landing-revision review deferred.
+**Scope and gate.** Epic 25 was closed by operator delegation on 2026-12-10 at the level of local candidate implementation and recorded local evidence, with residuals carried in its [retrospective register](../epic-25-proof-you-can-run-w10/epic-25-proof-you-can-run-w10-retrospective.md#residual-register). The declared no-skip `maos verify --offline` exit has not been demonstrated: on this host missing T3 enforcement is reported SKIPPED with a nonzero exit unless explicitly allowed; revisit when a provisioned confined T3 host is available. This handoff is not release authorization. Done under 2026-12-06 local-evidence ruling (extending the 2026-11-21 ruling), not new hosted or paid evidence; candidate unmerged; v1.1.0 tag, release approval, hosted/macOS legs and exact-landing-revision review deferred.
 
 **Integrated verification:** Candidate branch `bmad/e24-integration` at `8101ab1624` (plus docs commit that follows); `cargo check --workspace --all-targets` clean; full `cargo test -p maos-bin --no-fail-fast` after fixture rebuild red only on known pre-existing `spawned_scope_17_3c` (7 failed) and `wasm_skill_authoring_20_8` (1 failed); `-p maos-kernel-core` all green; `verify_25_1` 9 passed, 1 ignored; `control_map_25` 1 passed; T3 argv tests pass; gates check-ticket-tree/env-contract/test-cost/dependency-closure/kernel-baseline/kloc-check/service-boundary pass; kernel 22,919 tokei (alarm 23,000, ceiling 24,000; 81 headroom). Hosted CI not run, deferred to release. No-skip `maos verify --offline` exit not demonstrated on this host: provisioned confined T3 substrate needed (residual). `done` requires a human and the qualifier text in the Epic 25 file / Epic 24 closure style.
 
@@ -67,17 +67,17 @@ Closes: NFR-Perf-8, FR73 (Worker metering). Re-owned: RELEASE-HOLDS row 10 → 2
 
 ### Story readiness
 
-These are dispatch assessments, not ticket-store status changes. All four leaves remain unrefined; re-measure their cited baseline and produce their plans before implementation.
+All four plans are `ready-for-dev`; readiness is not implementation or evidence of a passing exit. The 26.3 directed dependency on 26.1 still governs dispatch.
 
 | Story | Verdict | Work and carry-forward |
 |---|---|---|
-| [26.1 — concurrent fan-out](tickets/story-concurrent-worker-fanout.md) | **blocked** for development pending E25 closure and refinement | Create `journey_fleet` in AC1; preserve per-Spirit identity, authorization and budget attribution across concurrent Workers. Do not treat the absent historical exit as green. |
-| [26.2 — crash-safe reconciliation](tickets/story-crash-safe-delegation-reconciliation.md) | **blocked** for development pending its own refinement | E25 wait was expressly excepted. Determine whether 19-6 recovery applies to j1 and address durable attribution and replay boundaries; 24.5's receiver-restart replay limit must not be assumed closed. |
-| [26.3 — egress metering](tickets/story-worker-egress-usage-metering.md) | **blocked** for development pending E25 closure and refinement | [27.2](../epic-27-reasoning-model-adapter/tickets/story-provider-usage-fixes-plan.md) is locally done under its recorded ruling, not proof of billing reconciliation. Confirm the spend interface and response-body visibility; preserve unknown usage, per-Worker attribution and the 24.6 ledger/frame and provider-ceiling limits. |
-| [26.4 — workspace cap](tickets/story-worker-workspace-size-cap.md) | **blocked** for development pending its own refinement | E25 wait was expressly excepted. Restate RELEASE-HOLDS row 20 and its proven-red vector as checkable criteria; preserve T3 no-pull scope and kernel budget. |
+| [26.1 — concurrent fan-out](tickets/story-concurrent-worker-fanout.md) | **ready-for-dev**; E25 closure recorded | Create `journey_fleet` in AC1; preserve per-Spirit identity, authorization and budget attribution across concurrent Workers. Do not treat the absent historical exit as green. |
+| [26.2 — crash-safe reconciliation](tickets/story-crash-safe-delegation-reconciliation.md) | **ready-for-dev**; pulled forward with its own preflight | E25 wait was expressly excepted. Address durable attribution and replay boundaries; 24.5's receiver-restart replay limit must not be assumed closed. |
+| [26.3 — egress metering](tickets/story-worker-egress-usage-metering.md) | **ready-for-dev**; E25 closure recorded; after 26.1 | [27.2](../epic-27-reasoning-model-adapter/tickets/story-provider-usage-fixes-plan.md) is locally done under its recorded ruling, not proof of billing reconciliation. Preserve unknown usage, per-Worker attribution and the 24.6 ledger/frame and provider-ceiling limits. |
+| [26.4 — workspace cap](tickets/story-worker-workspace-size-cap.md) | **ready-for-dev**; pulled forward with its own preflight | E25 wait was expressly excepted. Apply RELEASE-HOLDS row 20 and its proven-red vector; preserve T3 no-pull scope and kernel budget. |
 
 ### Dispatch-ready ordering
 
-- Dispatch **refinement** of 26.2 and 26.4 in parallel now, with separate ownership of shared Worker paths; the pull-forward exception does not waive their own preflights. Refinement of 26.1 and 26.3 can prepare dependency interfaces in parallel, without treating E25 closure as satisfied.
-- Once E25 closure is recorded and 26.1 is refined, dispatch 26.1 to create `journey_fleet`. Dispatch 26.3 after its refinement and E25 closure, confirming the 27.2 interface; its local done record does not establish a live billed-provider result. Parallel implementation is conditional on non-conflicting file ownership and reconciled shared contracts.
-- D-P-09 is **open/unruled**: preserving `journey_fleet` ordering is a proposal, not an approved new dependency. Until ruled, coordinate the shared exit so 26.1 creates the target before other stories rely on it; do not declare their required exit passed before it exists and runs. An alarm-crossing kernel plan likewise needs a ruling rather than an assumed exception.
+- Dispatch 26.2 and 26.4 with separate ownership of shared Worker paths; their pull-forward exception does not waive their own preflights.
+- Dispatch 26.1 to create `journey_fleet`; dispatch 26.3 after 26.1, confirming the 27.2 interface. Its local done record does not establish a live billed-provider result. Parallel implementation is conditional on non-conflicting file ownership and reconciled shared contracts.
+- D-P-09 is **ruled**: 26.3 depends on 26.1, which creates `journey_fleet` first. Coordinate the shared exit for the other stories; do not declare their required exit passed before it exists and runs. An alarm-crossing kernel plan likewise needs a ruling rather than an assumed exception.

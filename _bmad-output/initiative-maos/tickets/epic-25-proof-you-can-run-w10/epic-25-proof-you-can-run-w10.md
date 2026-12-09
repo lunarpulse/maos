@@ -7,6 +7,7 @@ sources: ["_bmad-output/initiative-maos/archive-v6/planning-artifacts/epics/epic
 companions: []
 after: [epic-24-multi-operator-control-plane-w9]
 risk: high
+status: done
 ---
 
 # Proof You Can Run (W10)
@@ -63,10 +64,10 @@ Closes: FR75, NFR-Comp-6. The migration changes records only; archived inputs ar
 
 | Story | Verdict | Remaining work and limits |
 |---|---|---|
-| [25.1 — maos verify](tickets/story-maos-verify-plan.md#implementation-notes) | **built**, not accepted | No-skip hermetic exit needs the provisioned confined T3 substrate; pinned-probe execution and release packaging remain outstanding. |
-| [25.2 — control map](tickets/story-control-map-plan.md#implementation-notes) | **built**, not accepted | The operator authorized `mapped; primary text not verified locally`; clause locators remain unverified. Acceptance requires landed 25.1 and its usable evidence. |
-| [25.3 — T3 offline image create](tickets/story-t3-offline-image-create-plan.md#implementation-notes) | **built**, not accepted | No-pull create and evidence re-binding are recorded; live-runtime evidence and exact-landing review remain separate. Does not gate 25.2. |
+| [25.1 — maos verify](tickets/story-maos-verify-plan.md#implementation-notes) | **done by delegation, with risk** | No-skip hermetic exit needs the provisioned confined T3 substrate; pinned-probe execution and release packaging remain outstanding. |
+| [25.2 — control map](tickets/story-control-map-plan.md#implementation-notes) | **done by delegation** | The operator authorized `mapped; primary text not verified locally`; clause locators remain unverified. |
+| [25.3 — T3 offline image create](tickets/story-t3-offline-image-create-plan.md#implementation-notes) | **done by delegation, with risk** | No-pull create and evidence re-binding are recorded; live-runtime evidence and exact-landing review remain separate. Does not gate 25.2. |
 
-**Epic NOT done:** acceptance is pending a human; 25.2 acceptance requires landed 25.1. Any authorized `done` uses the qualifier: Done under 2026-12-06 local-evidence ruling (extending the 2026-11-21 ruling), not new hosted or paid evidence; candidate unmerged; v1.1.0 tag, release approval, hosted/macOS legs and exact-landing-revision review deferred.
+**Closure (2026-12-10):** Epic 25 and stories 25.1-25.3 are done by operator delegation after a lenient subagent risk check (25.1 DONE-WITH-RISK, 25.2 DONE-OK, 25.3 DONE-WITH-RISK; no must-fix), at the level of local candidate implementation and recorded local evidence, with the residuals in the [retrospective register](epic-25-proof-you-can-run-w10-retrospective.md#residual-register) accepted for carry-forward. The declared no-skip `maos verify --offline` exit has not been demonstrated: on this host missing T3 enforcement is reported SKIPPED with a nonzero exit unless explicitly allowed; revisit when a provisioned confined T3 host is available. Done under 2026-12-06 local-evidence ruling (extending the 2026-11-21 ruling), not new hosted or paid evidence; candidate unmerged; v1.1.0 tag, release approval, hosted/macOS legs and exact-landing-revision review deferred.
 
 **Integrated verification:** Candidate branch `bmad/e24-integration` at `8101ab1624` (plus docs commit that follows); `cargo check --workspace --all-targets` clean; full `cargo test -p maos-bin --no-fail-fast` after fixture rebuild red only on known pre-existing `spawned_scope_17_3c` (7 failed) and `wasm_skill_authoring_20_8` (1 failed); `-p maos-kernel-core` all green; `verify_25_1` 9 passed, 1 ignored; `control_map_25` 1 passed; T3 argv tests pass; gates check-ticket-tree/env-contract/test-cost/dependency-closure/kernel-baseline/kloc-check/service-boundary pass; kernel 22,919 tokei (alarm 23,000, ceiling 24,000; 81 headroom). Hosted CI not run, deferred to release. No-skip `maos verify --offline` exit not demonstrated on this host: provisioned confined T3 substrate needed (residual). `done` requires a human and the qualifier text above / Epic 24 closure style.
