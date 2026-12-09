@@ -17,7 +17,7 @@
 name: maos
 
 x-maos-common: &maos-common
-  image: ${MAOS_IMAGE:?set MAOS_IMAGE, e.g. ghcr.io/lunarpulse/maos:v1.0.0}
+  image: ${MAOS_IMAGE:?set MAOS_IMAGE, e.g. ghcr.io/lunarpulse/maos:v1.1.0}
   read_only: true
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
