@@ -49,9 +49,10 @@ maos-spirit-abi = { path = "../maos-spirit-abi" }
 # the native-twin guest lock moves with it).
 # 48.0.9 fixes RUSTSEC-2026-0566 through RUSTSEC-2026-0573.
 # 48.0.10 also fixes the Windows WASI advisory RUSTSEC-2026-0587.
+# 48.0.11 fixes the December 2026 Wasmtime advisories reported by cargo-deny.
 # Keep the upstream 48.0.7 defaults except cache: its zstd dependency is
 # vulnerable (landing 40336401565, operator ruling 2026-10-26 A).
-wasmtime = { version = "48.0.10", default-features = false, features = [
+wasmtime = { version = "48.0.11", default-features = false, features = [
     "anyhow",
     "async",
     "backtrace",
@@ -78,7 +79,7 @@ wasmtime = { version = "48.0.10", default-features = false, features = [
     "compile-time-builtins",
     "wit-parser",
 ] }
-wasmtime-wasi = "48.0.10"
+wasmtime-wasi = "48.0.11"
 
 # The runner's ambient runtime for wasmtime-wasi's synchronous stdio bindings (src/runner.rs).
 # Current-thread only: no I/O or time driver, so it needs no syscall the T2 allow-list refuses.
@@ -93,7 +94,7 @@ thiserror = "2.0"
 
 # Serialization (canonical CBOR profile, RFC 8949 §4.2.1)
 serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
+serde_json = "1.0.157"
 
 # Logging
 tracing = "0.1"
