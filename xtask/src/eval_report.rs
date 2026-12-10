@@ -302,7 +302,7 @@ impl<'de> serde::Deserialize<'de> for NoDuplicateKeys {
                 let mut seen = BTreeSet::new();
                 while let Some(key) = map.next_key::<String>()? {
                     if !seen.insert(key.clone()) {
-                        return Err(serde::de::Error::custom(format!("duplicate key `{key}`")));
+                        return Err(serde::de::Error::custom("duplicate key"));
                     }
                     map.next_value::<NoDuplicateKeys>()?;
                 }
@@ -2125,6 +2125,7 @@ fn replay_judge_only(
             k,
             survey: Arc::new(replay_driver(survey)?),
             survey_cassette: survey.canonical.clone(),
+            survey_snapshot: survey.bytes.clone().into(),
         },
     )
     .map_err(|e| format!("eval-report: judge-only replay: {e}"))?;
@@ -3565,7 +3566,7 @@ fn calibrate(args: &Args) -> Result<(Value, Vec<String>), String> {
     let minimum = minimum.ok_or_else(|| {
         format!("eval-report: `{name}` has no spec minimum for this report's class")
     })?;
-    if spec + EPS < minimum {
+    if spec < minimum {
         return Err(format!(
             "eval-report: --spec {spec} is below the spec minimum {minimum} of `{name}`; a \
              calibration cannot lower it"

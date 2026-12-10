@@ -393,6 +393,11 @@ pub struct JudgeRepeat {
     pub survey: Arc<dyn maos_providers::Provider>,
     /// The cassette's path, for provenance in the line.
     pub survey_cassette: std::path::PathBuf,
+    /// The bounded byte snapshot `survey` was built from and whose digest the
+    /// caller checks: the evaluator parses and digests THESE bytes and never
+    /// reopens `survey_cassette` (a file replaced after the snapshot, or
+    /// differing only in usage metadata, cannot be evaluated after spending).
+    pub survey_snapshot: Arc<[u8]>,
 }
 
 /// The stdout line and every gate failure (empty = exit 0).
@@ -563,7 +568,10 @@ fn run(
         .as_ref()
         .map(|repeat| route(Arc::clone(&repeat.survey)));
     let replayed = match &judge_repeat {
-        Some(repeat) => Some(scorer::read_cassette(&repeat.survey_cassette)?),
+        Some(repeat) => Some(scorer::parse_cassette(
+            &repeat.survey_cassette,
+            repeat.survey_snapshot.to_vec(),
+        )?),
         None if !record => Some(scorer::read_cassette(&cassette)?),
         None => None,
     };
@@ -1080,10 +1088,14 @@ impl InferencePort for Attributed {
             let attribution = &response.provider_attribution;
             if attribution.provider_id != *pin.provider {
                 return Err(
-                    maos_domain::ports::inference::InferenceError::MalformedResponse(format!(
-                        "survey reply attributed to provider {:?}, not the pinned {}",
-                        attribution.provider_id, pin.provider
-                    )),
+                    maos_domain::ports::inference::InferenceError::MalformedResponse(
+                        // A fixed attribution error: the received provider id
+                        // is never echoed.
+                        format!(
+                            "survey reply attributed to a provider other than the pinned {}",
+                            pin.provider
+                        ),
+                    ),
                 );
             }
             if let Some(model) = &pin.model {
@@ -1091,7 +1103,7 @@ impl InferencePort for Attributed {
                 if !got.is_some_and(|got| model_matches(model, got)) {
                     return Err(
                         maos_domain::ports::inference::InferenceError::MalformedResponse(format!(
-                            "survey reply attributed to {got:?}, not the pinned {model}"
+                            "survey reply attributed to a model other than the pinned {model}"
                         )),
                     );
                 }
@@ -1329,8 +1341,8 @@ fn check_judge_only_survey(
             };
         if !attributed_ok {
             return Err(format!(
-                "{shown}: survey entry {i} is attributed to provider {attributed_provider:?} \
-                 model {attributed:?}, not the pinned {provider} {pinned:?}"
+                "{shown}: survey entry {i} is attributed to a provider/model other than the \
+                 pinned {provider} {pinned:?}"
             ));
         }
     }

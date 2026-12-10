@@ -601,7 +601,7 @@ fn record_refuses_a_judge_reply_attributed_to_another_model_after_flushing() {
         error.contains("not the pinned claude-sonnet-5-5"),
         "{error}"
     );
-    assert!(error.contains("claude-haiku-9"), "{error}");
+    assert!(!error.contains("claude-haiku-9"), "{error}");
     let output = read_json(&recorded);
     assert_eq!(
         output["entries"].as_array().unwrap().last().unwrap()["response"]["text"],
@@ -628,6 +628,7 @@ fn record_refuses_an_unpinned_survey_before_asking_the_judge() {
     );
     let error = run.unwrap_err();
     assert!(error.contains("survey reply attributed to"), "{error}");
+    assert!(!error.contains("claude-haiku-9"), "{error}");
     let output = read_json(&recorded);
     assert_eq!(
         output["entries"][0]["response"]["provider_attribution"]["model_id"],
@@ -781,6 +782,7 @@ fn a_judge_only_repeat_replays_the_survey_and_reports_per_finding_agreement() {
             k: 3,
             survey,
             survey_cassette: recorded.clone(),
+            survey_snapshot: std::fs::read(&recorded).unwrap().into(),
         }),
     )
     .expect("the judge-repeat run scores");
@@ -902,6 +904,18 @@ fn judge_repeat_over(
 
 /// The judge-only repeat of `survey`, recording to `output`.
 fn judge_repeat_at(survey: PathBuf, output: PathBuf, k: usize, script: Script) -> Repeat {
+    judge_repeat_swapping(survey, output, k, script, |_| {})
+}
+
+/// [`judge_repeat_at`] where `swap` rewrites the survey file AFTER the bounded
+/// snapshot and its replay driver were built and before the evaluator runs.
+fn judge_repeat_swapping(
+    survey: PathBuf,
+    output: PathBuf,
+    k: usize,
+    script: Script,
+    swap: impl FnOnce(&Path),
+) -> Repeat {
     use maos_bench::distill_eval::{evaluate_with_repeat, JudgeRepeat};
 
     let recorder = Arc::new(CassetteRecorder::new(
@@ -917,7 +931,9 @@ fn judge_repeat_at(survey: PathBuf, output: PathBuf, k: usize, script: Script) -
     let driver = CassetteRecordProvider::new(Arc::new(stub), recorder.clone());
     let drivers = [("anthropic".to_owned(), Arc::new(driver) as Arc<_>)].into();
     let router = Arc::new(MultiProviderRouter::new(drivers, Some("anthropic".into())));
+    let snapshot = std::fs::read(&survey).unwrap();
     let replay = Arc::new(CassetteReplayProvider::from_file(&survey, true).unwrap());
+    swap(&survey);
     std::env::set_current_dir(root()).unwrap();
     let run = evaluate_with_repeat(
         Completions::Record {
@@ -930,6 +946,7 @@ fn judge_repeat_at(survey: PathBuf, output: PathBuf, k: usize, script: Script) -
             k,
             survey: replay,
             survey_cassette: survey.clone(),
+            survey_snapshot: snapshot.into(),
         }),
     );
     Repeat {
@@ -1073,7 +1090,7 @@ fn a_later_repeat_reply_from_another_model_is_refused_after_flushing() {
         error.contains("not the pinned claude-sonnet-5-5"),
         "{error}"
     );
-    assert!(error.contains("claude-haiku-9"), "{error}");
+    assert!(!error.contains("claude-haiku-9"), "{error}");
     assert_eq!(
         read_json(&r.output)["provenance"],
         "live-record",
@@ -1609,6 +1626,7 @@ fn a_judge_only_survey_attributed_to_another_model_is_refused_before_the_judge_i
     });
     let error = r.run.unwrap_err();
     assert!(error.contains("attributed"), "{error}");
+    assert!(!error.contains("some-other-model"), "{error}");
     assert_eq!(r.calls, 0);
 }
 
@@ -1654,6 +1672,7 @@ fn replay_offline(r: &Repeat, k: usize, archive: &Path) -> Result<DistillRun, St
             k,
             survey: Arc::new(survey),
             survey_cassette: r.survey.clone(),
+            survey_snapshot: std::fs::read(&r.survey).unwrap().into(),
         },
     )
 }
@@ -2041,4 +2060,25 @@ fn the_cli_refuses_an_oversized_cassette_by_its_bound() {
     );
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
     assert!(stderr(&out).contains("larger than"), "{}", stderr(&out));
+}
+
+/// 28-3 correction round 2 (1): the evaluator digests and parses the bounded
+/// snapshot the replay driver was built from, never a reopened survey path. A
+/// survey replaced by a copy that differs only in usage metadata after the
+/// snapshot must not turn a run that already spent into a digest failure: the
+/// reported `survey_cassette_sha256` is the snapshot's.
+#[test]
+fn a_survey_replaced_after_the_snapshot_is_evaluated_from_the_snapshot() {
+    let home = tempfile::tempdir().unwrap();
+    let survey = record(home.path(), faithful, None).1;
+    let original = sha_of(&survey);
+    let output = home.path().join("judge-only.live.json");
+    let r = judge_repeat_swapping(survey.clone(), output, 1, always_faithful(), |path| {
+        let mut copy = read_json(path);
+        copy["entries"][0]["response"]["usage"]["input_tokens"] = 987_654.into();
+        std::fs::write(path, serde_json::to_vec(&copy).unwrap()).unwrap();
+    });
+    assert_ne!(sha_of(&survey), original, "the swap changed the file");
+    let line: Value = serde_json::from_str(&r.run.expect("scored from the snapshot").line).unwrap();
+    assert_eq!(line["judge_repeat"]["survey_cassette_sha256"], original);
 }

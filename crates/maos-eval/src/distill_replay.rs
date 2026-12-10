@@ -295,8 +295,82 @@ pub fn read_cassette(path: &std::path::Path) -> Result<(Vec<u8>, serde_json::Val
     if bytes.len() as u64 > MAX_ARTIFACT_BYTES {
         return Err(shown(&format!("larger than {MAX_ARTIFACT_BYTES} bytes")));
     }
-    let json = serde_json::from_slice(&bytes).map_err(|e| shown(&e))?;
+    parse_cassette(path, bytes)
+}
+
+/// The JSON of an already-read bounded cassette snapshot (`path` only names it
+/// in an error): the evaluator parses the bytes its replay driver and digest
+/// came from, never a second read of the file.
+pub fn parse_cassette(
+    path: &std::path::Path,
+    bytes: Vec<u8>,
+) -> Result<(Vec<u8>, serde_json::Value), String> {
+    let json = serde_json::from_slice(&bytes).map_err(|e| format!("cassette {path:?}: {e}"))?;
     Ok((bytes, json))
+}
+
+/// `serde_json::from_slice` into a [`serde_json::Value`] that refuses an
+/// object repeating a key at any depth ("last key wins" would let a
+/// hash-matching archive carry two contradictory values). The error names the
+/// parser location only, never the key.
+pub fn strict_json(bytes: &[u8]) -> Result<serde_json::Value, String> {
+    struct NoDuplicateKeys;
+    impl<'de> serde::Deserialize<'de> for NoDuplicateKeys {
+        fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            struct V;
+            impl<'de> serde::de::Visitor<'de> for V {
+                type Value = NoDuplicateKeys;
+                fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                    f.write_str("any JSON value")
+                }
+                fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+                    Ok(NoDuplicateKeys)
+                }
+                fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+                    Ok(NoDuplicateKeys)
+                }
+                fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+                    Ok(NoDuplicateKeys)
+                }
+                fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+                    Ok(NoDuplicateKeys)
+                }
+                fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+                    Ok(NoDuplicateKeys)
+                }
+                fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                    Ok(NoDuplicateKeys)
+                }
+                fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                    self,
+                    mut seq: A,
+                ) -> Result<Self::Value, A::Error> {
+                    while seq.next_element::<NoDuplicateKeys>()?.is_some() {}
+                    Ok(NoDuplicateKeys)
+                }
+                fn visit_map<A: serde::de::MapAccess<'de>>(
+                    self,
+                    mut map: A,
+                ) -> Result<Self::Value, A::Error> {
+                    let mut seen = BTreeSet::new();
+                    while let Some(key) = map.next_key::<String>()? {
+                        if !seen.insert(key) {
+                            return Err(serde::de::Error::custom("duplicate key"));
+                        }
+                        map.next_value::<NoDuplicateKeys>()?;
+                    }
+                    Ok(NoDuplicateKeys)
+                }
+            }
+            d.deserialize_any(V)
+        }
+    }
+    let mut check = serde_json::Deserializer::from_slice(bytes);
+    serde::Deserialize::deserialize(&mut check)
+        .map(|NoDuplicateKeys| ())
+        .and_then(|()| check.end())
+        .map_err(|e| e.to_string())?;
+    serde_json::from_slice(bytes).map_err(|e| e.to_string())
 }
 
 /// The provenances behind a run's verdicts: the frozen rows' and, for a live
@@ -360,8 +434,9 @@ pub fn judge_text_verdict(
     match attributed_provider {
         Some(attributed) if attributed == provider => {}
         Some(attributed) if !attributed.is_empty() => {
+            // A fixed code: the received provider id is never echoed.
             return Err(format!(
-                "judge reply attributed to provider {attributed:?}, not the pinned {provider}"
+                "judge reply attribution error: serving provider is not the pinned {provider}"
             ));
         }
         _ => {
@@ -373,9 +448,8 @@ pub fn judge_text_verdict(
     }
     match attributed_model {
         Some(attributed) if attributed == model => judge_verdict(text),
-        Some(attributed) => Err(format!(
-            "judge reply attributed to {:?}, not the pinned {model}",
-            Some(attributed)
+        Some(_) => Err(format!(
+            "judge reply attribution error: serving model is not the pinned {model}"
         )),
         None => Err(format!(
             "judge reply carries no model attribution (unverified), not the pinned {model}"
@@ -770,7 +844,8 @@ impl DistillFloorRecord {
             // a 64-hex digest, and no below-spec mean without a ruling.
             e.check_evidence()?;
             let spec = compiled.max(e.spec_minimum);
-            if !ruled && e.measured_mean + crate::halt_replay::MEAN_EPS < spec {
+            let mean_low = e.measured_mean + crate::halt_replay::MEAN_EPS < spec;
+            if mean_low && !ruled {
                 return Err(format!(
                     "floor record '{}': measured mean {} is below its spec minimum {spec} \
                      without an operator ruling: open an operator spec-change D-row",
@@ -789,14 +864,18 @@ impl DistillFloorRecord {
                     e.floor
                 ));
             }
-            if e.floor < required {
-                if !ruled {
-                    return Err(format!(
-                        "floor record '{}': floor {} is below the one its evidence requires \
-                         ({required}); an operator ruling is needed to go lower",
-                        e.metric, e.floor
-                    ));
-                }
+            let floor_low = e.floor < required;
+            if floor_low && !ruled {
+                return Err(format!(
+                    "floor record '{}': floor {} is below the one its evidence requires \
+                     ({required}); an operator ruling is needed to go lower",
+                    e.metric, e.floor
+                ));
+            }
+            // A ruling is the exception for a below-spec mean AND for a lowered
+            // floor: whichever is used, the ruling must be a listed, hashed
+            // decision (a nonblank string alone admits nothing).
+            if mean_low || floor_low {
                 let ruling = e.operator_ruling.as_deref().unwrap_or_default().trim();
                 if !ruling_shape_ok(ruling) {
                     return Err(format!(
@@ -1382,7 +1461,7 @@ impl DistillFloorRecord {
                 path.display()
             ));
         }
-        let line: serde_json::Value = serde_json::from_slice(&bytes)
+        let line = strict_json(&bytes)
             .map_err(|e| format!("judge result_file {}: {e}", path.display()))?;
         let counts = judge_repeat_counts(&line)
             .map_err(|e| format!("judge result_file {}: {e}", path.display()))?;
@@ -1443,13 +1522,13 @@ impl DistillFloorRecord {
                 "the survey and judge output of a judge-only archive are one artifact".into(),
             );
         }
-        let output: serde_json::Value = serde_json::from_slice(&output.1)
+        let output = strict_json(&output.1)
             .map_err(|e| format!("judge output cassette {output_name}: {e}"))?;
         let model = pinned_model.unwrap_or(&judge.model);
         let counts = verify_judge_replay(&line, &output, expected, JUDGE_PROVIDER, model)
             .map_err(|e| format!("judge output cassette {output_name}: {e}"))?;
-        let survey: serde_json::Value = serde_json::from_slice(&survey.1)
-            .map_err(|e| format!("survey cassette {survey_name}: {e}"))?;
+        let survey =
+            strict_json(&survey.1).map_err(|e| format!("survey cassette {survey_name}: {e}"))?;
         verify_survey_judge_order(&survey, &output, &counts, JUDGE_PROVIDER, model)
             .map_err(|e| format!("judge output cassette {output_name}: {e}"))?;
         Ok(())
@@ -1490,8 +1569,8 @@ pub fn check_promotion(
             judge.result_file
         ));
     }
-    let line: serde_json::Value = serde_json::from_slice(&bytes)
-        .map_err(|e| format!("judge result_file {}: {e}", judge.result_file))?;
+    let line =
+        strict_json(&bytes).map_err(|e| format!("judge result_file {}: {e}", judge.result_file))?;
     match line["judge_repeat"]["survey_cassette_sha256"].as_str() {
         Some(digest) if is_sha256_hex(digest) && digest == cassette_sha256 => Ok(()),
         _ => Err(format!(

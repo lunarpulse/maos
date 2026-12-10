@@ -263,6 +263,20 @@ A full review by a different model family rejected the first build; each blocker
 
 Residuals (unchanged by this round): no live measurement, public transfer, calibration or promotion was run or authorized. Orchestrator v2 holdout r3 scored a floor miss for both pins (recorded above). Hello, Mira and Nash admissions remain blocked on independent labels/exposure and the Hello issuer-rationale conflicts. The frozen packets under `tests/fixtures/spirit-eval-28-4/` still carry `local://` notes in their `basis` arrays (hash-pinned; neutralizing them needs a deliberate re-freeze), and `spirits/butler/eval/floors.toml` carries a machine path in `result_file` (pre-existing; parsed by a gate). Status stays `blocked`.
 
+### Correction round 2 — grant, durability, pinned archive directory
+
+A delta review of round 1 rejected six items; each has a hermetic regression (stub transports, temporary directories, no network):
+
+1. **Grant checked on the descriptor.** Type, owner (effective uid), mode (no group/other bits) and size are judged on the opened file, with no pathname check; a symlinked or foreign-owned grant is refused.
+2. **Grant claimed, then re-validated.** After driver preflight the current entry is claimed by the hard link to the consumed marker and its bytes must equal the verified grant; a replacement is refused with a typed error, removed, and the marker stays so nothing is re-armed.
+3. **Durable consumption.** The containing directory is synced after the marker is created and after the grant is removed, before the first provider call; a sync failure refuses dispatch.
+4. **Archive directory pinned.** Every ancestor must be owned by the user or root and not group/other-writable unless sticky; the directory is opened once and the temporary and final files are created and published only through that descriptor (`/proc/self/fd/N`), and its canonical location, `.git` absence and trust are re-verified immediately before publication.
+5. **`.git` probe errors.** Only `NotFound` means absent; every other inspection error refuses.
+6. **Hello audit file.** Admission decodes without opening the audit file the admission names; `record` verifies the grant first, then validates the audit file, and consumption stays after preflight.
+
+Residuals: the Ollama receipt is an HTTP header outside the duplicate-member check, and its transport selects one `x-request-id` without a cardinality check. Archive directory checks are Unix-only (the pinned-descriptor path needs Linux `/proc`). No live measurement was run or authorized. Status stays `blocked`.
+
 ### Change log
 
 - 2026-12-10: correction round 1 (items above); status remains `blocked`.
+- 2026-12-10: correction round 2 (grant descriptor checks, claimed-grant revalidation, durable consumption, pinned archive directory, `.git` probe errors, Hello audit ordering) with residuals recorded; status remains `blocked`.

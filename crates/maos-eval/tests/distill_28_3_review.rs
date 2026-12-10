@@ -59,7 +59,9 @@ fn a_judge_reply_without_or_with_another_attribution_is_not_pinned_judge_evidenc
     let other =
         judge_reply_verdict(&reply(Some("claude-haiku-5-5")), "anthropic", PIN).unwrap_err();
     assert!(
-        other.contains("claude-haiku-5-5") && !other.contains("unverified"),
+        other.contains("attribution error")
+            && !other.contains("claude-haiku-5-5")
+            && !other.contains("unverified"),
         "{other}"
     );
 }
@@ -1174,4 +1176,93 @@ fn the_promoted_name_needs_the_digest_the_archived_judge_result_names() {
     check_promotion(Some(&record), dir.path(), &survey).unwrap();
     assert!(check_promotion(Some(&record), dir.path(), &sha(b"a seed copy")).is_err());
     assert!(check_promotion(None, dir.path(), &survey).is_err());
+}
+
+/// 28-3 correction round 2 (2): an archive that repeats a key (hash-matching,
+/// so the record names it) is refused on the promotion and archive-verification
+/// paths; "the last key wins" would authorize the digest that comes last.
+#[test]
+fn a_duplicate_key_in_the_archived_judge_result_is_refused() {
+    use maos_eval::distill_replay::{check_promotion, strict_json};
+    let survey = sha(&survey_bytes_of(&FINDINGS));
+    let honest = serde_json::to_string(&judge_line()).unwrap();
+    let key = format!("\"survey_cassette_sha256\":\"{survey}\"");
+    assert!(honest.contains(&key));
+    let doubled = honest.replacen(
+        &key,
+        &format!("\"survey_cassette_sha256\":\"{}\",{key}", "a".repeat(64)),
+        1,
+    );
+    let dir = tempfile::tempdir().unwrap();
+    place(
+        dir.path(),
+        "spirits/researcher/eval/judge-repeat.json",
+        doubled.as_bytes(),
+    );
+    let record = record_for(doubled.as_bytes(), 12);
+    // The last key matches the promoted digest, so only strictness refuses it.
+    let error = check_promotion(Some(&record), dir.path(), &survey).unwrap_err();
+    assert!(error.contains("duplicate key"), "{error}");
+    place(dir.path(), SURVEY, &survey_bytes());
+    place(dir.path(), JUDGE_OUT, &judge_output_bytes());
+    let error = record.verify_archive(dir.path(), true).unwrap_err();
+    assert!(error.contains("duplicate key"), "{error}");
+    // The refusal names the parser location, never the repeated key.
+    let secret = br#"{"SECRET-KEY-NAME":1,"SECRET-KEY-NAME":2}"#;
+    let error = strict_json(secret).unwrap_err();
+    assert!(
+        error.contains("duplicate key") && !error.contains("SECRET-KEY-NAME"),
+        "{error}"
+    );
+    assert!(strict_json(br#"{"a":{"b":1},"c":[{"b":2}]}"#).is_ok());
+}
+
+/// 28-3 correction round 2 (3): a ruling is the exception for a below-spec mean
+/// as well as for a lowered floor, and must be a listed, hashed decision in
+/// both cases (also when the floor equals the one its evidence requires).
+#[test]
+fn a_below_spec_mean_needs_a_validated_ruling_even_at_the_required_floor() {
+    let below = |ruling: Option<&str>| {
+        record_text(&keep, 0.93, ruling).replace("measured_mean = 0.97", "measured_mean = 0.85")
+    };
+    // floor == required (0.93): nothing but the mean needs an exception.
+    let error = apply(&below(None)).unwrap_err();
+    assert!(error.contains("without an operator ruling"), "{error}");
+    // Nonblank but unlisted / mis-shaped / unhashed does not admit the record.
+    let error = apply(&below(Some("D-28-3-03 A"))).unwrap_err();
+    assert!(error.contains("may lower a floor"), "{error}");
+    let error = apply(&below(Some("because I said so"))).unwrap_err();
+    assert!(error.contains("is not a decision id"), "{error}");
+    let unhashed =
+        below(Some("D-28-3-90 A")).replace(&format!("ruling_sha256 = \"{RULING_SHA}\"\n"), "");
+    let error = apply(&unhashed).unwrap_err();
+    assert!(error.contains("needs `ruling_sha256`"), "{error}");
+    // A listed, hashed decision is the exception.
+    assert_eq!(apply(&below(Some("D-28-3-90 A"))).unwrap().recall, 0.93);
+}
+
+/// 28-3 correction round 2 (4): a mismatched reply's received provider/model is
+/// never echoed.
+#[test]
+fn a_mismatched_judge_attribution_is_never_echoed() {
+    use maos_eval::distill_replay::judge_text_verdict;
+    let secret = "sk-SECRET\nprovider";
+    let error =
+        judge_text_verdict("faithful", Some(secret), Some(PIN), "anthropic", PIN).unwrap_err();
+    assert!(
+        error.contains("attribution error") && !error.contains("SECRET"),
+        "{error}"
+    );
+    let error = judge_text_verdict(
+        "faithful",
+        Some("anthropic"),
+        Some(secret),
+        "anthropic",
+        PIN,
+    )
+    .unwrap_err();
+    assert!(
+        error.contains("attribution error") && !error.contains("SECRET"),
+        "{error}"
+    );
 }

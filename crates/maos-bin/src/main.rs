@@ -4850,13 +4850,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 cassette_replay::CassetteReplayProvider::for_workflow_bytes(
                                     &path, &bytes,
                                 )
+                                .map(|(driver, digest)| (driver, digest, bytes))
                             });
                         match built {
-                            Ok((driver, digest)) => (
+                            Ok((driver, digest, bytes)) => (
                                 maos_bench::distill_eval::JudgeRepeat {
                                     k,
                                     survey: Arc::new(driver),
                                     survey_cassette: path,
+                                    survey_snapshot: bytes.into(),
                                 },
                                 digest,
                             ),

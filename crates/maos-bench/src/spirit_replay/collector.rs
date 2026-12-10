@@ -113,30 +113,40 @@ fn failure_category(error: &maos_providers::ProviderError) -> String {
     }
 }
 
+/// The effective uid of this process (Linux: `/proc/self/status`).
+pub(super) fn effective_uid() -> Result<u32, String> {
+    let status = std::fs::read_to_string("/proc/self/status")
+        .map_err(|e| format!("cannot determine the effective uid: {e}"))?;
+    status
+        .lines()
+        .find_map(|l| l.strip_prefix("Uid:"))
+        .and_then(|ids| ids.split_whitespace().nth(1))
+        .and_then(|euid| euid.parse().ok())
+        .ok_or_else(|| "cannot determine the effective uid".to_string())
+}
+
 /// The approved private location for raw completions and receipt ids: an
-/// existing directory with no group/other access whose own path and ancestors
-/// contain no `.git` entry (never inside a repository worktree). Returns the
-/// canonical path.
+/// existing directory with no group/other access, owned by the running user,
+/// whose own path and ancestors contain no `.git` entry (never inside a
+/// repository worktree) and are all owned by the user or root and not
+/// group/other-writable (unless sticky), so nobody else can rename the
+/// directory into a worktree. Returns the canonical path.
 pub(super) fn private_dir(dir: &Path) -> Result<PathBuf, String> {
     let canonical = std::fs::canonicalize(dir)
         .ok()
         .filter(|p| p.is_dir())
         .ok_or_else(|| "private archive directory does not exist".to_string())?;
-    if canonical
-        .ancestors()
-        .any(|a| a.join(".git").symlink_metadata().is_ok())
-    {
-        return Err("private archive directory is inside a git worktree".into());
-    }
+    check_location(&canonical)?;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(&canonical)
-            .map_err(|e| format!("private archive directory: {e}"))?
-            .permissions()
-            .mode();
-        if mode & 0o077 != 0 {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let metadata =
+            std::fs::metadata(&canonical).map_err(|e| format!("private archive directory: {e}"))?;
+        if metadata.permissions().mode() & 0o077 != 0 {
             return Err("private archive directory must be owner-only (mode 0700)".into());
+        }
+        if metadata.uid() != effective_uid()? {
+            return Err("private archive directory is not owned by the running user".into());
         }
     }
     #[cfg(not(unix))]
@@ -144,21 +154,173 @@ pub(super) fn private_dir(dir: &Path) -> Result<PathBuf, String> {
     Ok(canonical)
 }
 
-/// The directory belongs to the running user: a file just created in it by
-/// this process has the same owner.
-#[cfg(unix)]
-fn owned_by_us(dir: &Path, created: &std::fs::File) -> Result<(), String> {
-    use std::os::unix::fs::MetadataExt;
-    let owner = |m: std::io::Result<std::fs::Metadata>| m.map(|m| m.uid());
-    match (owner(std::fs::metadata(dir)), owner(created.metadata())) {
-        (Ok(a), Ok(b)) if a == b => Ok(()),
-        _ => Err("private archive directory is not owned by the running user".into()),
+/// Whether `ancestor` holds a `.git` entry. Only `NotFound` means absent: an
+/// error inspecting it is a refusal, never a pass.
+fn git_entry(ancestor: &Path) -> Result<bool, String> {
+    match ancestor.join(".git").symlink_metadata() {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!(
+            "private archive directory: cannot inspect {}: {e}",
+            ancestor.display()
+        )),
     }
 }
 
-#[cfg(not(unix))]
-fn owned_by_us(_: &Path, _: &std::fs::File) -> Result<(), String> {
-    Err("private archive directory requires a unix host".into())
+/// May a directory with this owner and mode rename its entries away (and so
+/// move the archive directory) without being the user or root?
+fn rename_authority_trusted(uid: u32, mode: u32, euid: u32) -> bool {
+    (uid == euid || uid == 0) && (mode & 0o022 == 0 || mode & 0o1000 != 0)
+}
+
+/// Refuse a location inside a worktree or under an ancestor an untrusted
+/// party could rename.
+fn check_location(canonical: &Path) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    for ancestor in canonical.ancestors() {
+        if git_entry(ancestor)? {
+            return Err("private archive directory is inside a git worktree".into());
+        }
+    }
+    let euid = effective_uid()?;
+    for ancestor in canonical.ancestors() {
+        let m = std::fs::metadata(ancestor)
+            .map_err(|e| format!("private archive directory: {}: {e}", ancestor.display()))?;
+        if !rename_authority_trusted(m.uid(), m.mode(), euid) {
+            return Err(format!(
+                "private archive directory ancestor {} has untrusted rename authority",
+                ancestor.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Open the vetted directory once; every later file operation goes through
+/// this descriptor (`/proc/self/fd/N/<name>`), never the pathname again.
+#[cfg(target_os = "linux")]
+fn pin_dir(canonical: &Path) -> Result<std::fs::File, String> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+    let fail = |e: std::io::Error| format!("private archive directory: {e}");
+    let dir = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(canonical)
+        .map_err(fail)?;
+    let held = dir.metadata().map_err(fail)?;
+    let named = std::fs::metadata(canonical).map_err(fail)?;
+    if (held.dev(), held.ino()) != (named.dev(), named.ino())
+        || held.uid() != effective_uid()?
+        || held.permissions().mode() & 0o077 != 0
+    {
+        return Err("private archive directory changed while it was being opened".into());
+    }
+    Ok(dir)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn pin_dir(_: &Path) -> Result<std::fs::File, String> {
+    Err("private archive directory requires a linux host".into())
+}
+
+/// Path of `name` inside the pinned directory.
+fn at(dir: &std::fs::File, name: &std::ffi::OsStr) -> PathBuf {
+    use std::os::fd::AsRawFd;
+    PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd())).join(name)
+}
+
+/// The pinned directory is still the vetted one, still at its canonical,
+/// worktree-free, trusted location (not renamed or unlinked since).
+#[cfg(target_os = "linux")]
+fn verify_pinned(dir: &std::fs::File, canonical: &Path) -> Result<(), String> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::MetadataExt;
+    let moved = || "private archive directory moved while collecting".to_string();
+    let resolved =
+        std::fs::read_link(format!("/proc/self/fd/{}", dir.as_raw_fd())).map_err(|_| moved())?;
+    if resolved != canonical {
+        return Err(moved());
+    }
+    check_location(&resolved)?;
+    let held = dir.metadata().map_err(|_| moved())?;
+    let named = std::fs::metadata(&resolved).map_err(|_| moved())?;
+    if (held.dev(), held.ino()) != (named.dev(), named.ino()) {
+        return Err(moved());
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn verify_pinned(_: &std::fs::File, _: &Path) -> Result<(), String> {
+    Err("private archive directory requires a linux host".into())
+}
+
+/// A new `.partial` file created through the pinned directory, removed unless
+/// published; publication is a non-clobbering link plus a directory sync.
+struct Partial<'a> {
+    dir: &'a std::fs::File,
+    name: std::ffi::OsString,
+    file: std::fs::File,
+    live: bool,
+}
+
+impl<'a> Partial<'a> {
+    fn create(dir: &'a std::fs::File, base: &std::ffi::OsStr) -> Result<Self, String> {
+        use std::os::unix::fs::OpenOptionsExt;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        for _ in 0..16 {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos());
+            let mut name = std::ffi::OsString::from(".");
+            name.push(base);
+            name.push(format!(
+                ".{}-{nanos}-{}.partial",
+                std::process::id(),
+                COUNTER.fetch_add(1, Ordering::Relaxed)
+            ));
+            match std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+                .open(at(dir, &name))
+            {
+                Ok(file) => {
+                    return Ok(Self {
+                        dir,
+                        name,
+                        file,
+                        live: true,
+                    })
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(format!("output tempfile: {e}")),
+            }
+        }
+        Err("output tempfile: no unused name".into())
+    }
+
+    fn publish(&mut self, final_name: &std::ffi::OsStr) -> Result<(), String> {
+        std::fs::hard_link(at(self.dir, &self.name), at(self.dir, final_name))
+            .map_err(|e| format!("archive promote: {e}"))?;
+        std::fs::remove_file(at(self.dir, &self.name))
+            .map_err(|e| format!("archive promote: {e}"))?;
+        self.live = false;
+        self.dir
+            .sync_all()
+            .map_err(|e| format!("archive directory sync: {e}"))
+    }
+}
+
+impl Drop for Partial<'_> {
+    fn drop(&mut self) {
+        if self.live {
+            let _ = std::fs::remove_file(at(self.dir, &self.name));
+        }
+    }
 }
 
 /// Capture every cell of `plan` into a new archive at `output`; returns the
@@ -208,18 +370,14 @@ pub(super) fn capture(
         .file_name()
         .ok_or_else(|| "output path has no file name".to_string())?;
     let dir = private_dir(output.parent().unwrap_or_else(|| Path::new("")))?;
+    let pinned = pin_dir(&dir)?;
     let output = dir.join(name);
-    match std::fs::symlink_metadata(&output) {
+    match std::fs::symlink_metadata(at(&pinned, name)) {
         Ok(_) => return Err(format!("output {} already exists", output.display())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(format!("output {}: {e}", output.display())),
     }
-    let mut tmp = tempfile::Builder::new()
-        .prefix(&format!(".{}.", name.to_string_lossy()))
-        .suffix(".partial")
-        .tempfile_in(&dir)
-        .map_err(|e| format!("output tempfile: {e}"))?;
-    owned_by_us(&dir, tmp.as_file())?;
+    let mut tmp = Partial::create(&pinned, name)?;
 
     let required: BTreeSet<&str> = plan.jobs.iter().map(|j| j.provider_id.as_str()).collect();
     let drivers = factory(required)?;
@@ -283,18 +441,20 @@ pub(super) fn capture(
         })
         .collect();
     {
-        let mut w = std::io::BufWriter::new(tmp.as_file_mut());
+        let mut w = std::io::BufWriter::new(&mut tmp.file);
         archive::write(&expected, run_id, recorded_at, &recorded, &mut w)?;
         w.flush().map_err(|e| format!("archive write: {e}"))?;
     }
-    tmp.as_file()
+    tmp.file
         .sync_all()
         .map_err(|e| format!("archive sync: {e}"))?;
     drop(recorded);
     drop(responses);
-    let sha = archive::verify_written(tmp.as_file(), &expected)?;
-    tmp.persist_noclobber(output)
-        .map_err(|e| format!("archive promote: {}", e.error))?;
+    let sha = archive::verify_written(&tmp.file, &expected)?;
+    // The directory may have been renamed into a worktree while calls were in
+    // flight: publish only if the pinned directory is still where it was vetted.
+    verify_pinned(&pinned, &dir)?;
+    tmp.publish(name)?;
     Ok(sha)
 }
 
@@ -798,6 +958,77 @@ mod tests {
         assert!(err.contains("consumed"), "{err}");
         assert_eq!((a.calls(), b.calls()), (0, 0));
         assert!(dir_is_empty(dir.path()));
+    }
+
+    #[test]
+    fn rename_authority_needs_user_or_root_and_no_open_write_without_sticky() {
+        assert!(rename_authority_trusted(1000, 0o755, 1000));
+        assert!(rename_authority_trusted(0, 0o755, 1000));
+        assert!(rename_authority_trusted(0, 0o1777, 1000));
+        assert!(
+            !rename_authority_trusted(1001, 0o755, 1000),
+            "foreign owner"
+        );
+        assert!(
+            !rename_authority_trusted(1000, 0o775, 1000),
+            "group-writable"
+        );
+        assert!(
+            !rename_authority_trusted(1000, 0o757, 1000),
+            "other-writable"
+        );
+        assert!(
+            !rename_authority_trusted(0, 0o777, 1000),
+            "open, not sticky"
+        );
+    }
+
+    #[test]
+    fn an_unreadable_git_probe_is_a_refusal_not_absence() {
+        use std::os::unix::fs::PermissionsExt;
+        if effective_uid().unwrap() == 0 {
+            return; // root reads through mode 000
+        }
+        let root = tempfile::tempdir().unwrap();
+        let sealed = root.path().join("sealed");
+        std::fs::create_dir(&sealed).unwrap();
+        std::fs::set_permissions(&sealed, std::fs::Permissions::from_mode(0)).unwrap();
+        let probe = git_entry(&sealed);
+        std::fs::set_permissions(&sealed, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(probe.is_err(), "{probe:?}");
+        assert!(matches!(git_entry(&sealed), Ok(false)));
+    }
+
+    #[test]
+    fn directory_renamed_into_a_worktree_during_calls_publishes_nothing() {
+        let root = private_tempdir();
+        let arch = root.path().join("arch");
+        let repo = root.path().join("repo");
+        std::fs::create_dir(&arch).unwrap();
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&arch, std::fs::Permissions::from_mode(0o700)).unwrap();
+            std::fs::set_permissions(&repo, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let (a, b) = (
+            Mock::new("pa", "ma", &["ra1"]),
+            Mock::new("pb", "mb", &["rb1"]),
+        );
+        let err = super::capture(
+            plan(two_jobs()),
+            &arch.join("archive.json"),
+            "run-1",
+            AT,
+            fac(drivers(&[("pa", &a), ("pb", &b)])),
+            || {
+                std::fs::rename(&arch, repo.join("arch")).unwrap();
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("moved"), "{err}");
+        assert!(dir_is_empty(&repo.join("arch")), "no partial or final file");
     }
 
     #[test]

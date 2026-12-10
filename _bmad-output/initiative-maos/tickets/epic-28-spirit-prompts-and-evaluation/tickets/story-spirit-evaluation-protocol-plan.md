@@ -85,6 +85,8 @@ Historical source and evidence superseded as this plan's working record: `_bmad-
 
 - Correction round 1 (evaluation protocol, `xtask eval-report`): `--calibrate` resolves the class/metric spec minimum itself and rejects a lower `--spec`; result lines, reports, receipts and archived judge results are decoded with a duplicate-key-rejecting check before `Value` is built; `--structure-only` fails a halt run that reports a format error.
 
+- Correction round 2 (evaluation protocol, last permitted round; hermetic, no paid or live execution): the duplicate-key refusal reports `duplicate key` and the parser location only, never the decoded key; the Butler calendar-conflict calibration compares `--spec` directly (exact) against its 0.9 minimum, tolerance stays for measured means. Residuals recorded, not closed: plain halt aggregation still counts separately named byte copies in k (descriptive, labelled unverified); authentic live acceptance (AC5-AC7), T4 paid dispatch and T5 calibration/promotion are unauthorized and unrun; fixtures are not live evidence. `status` stays in-review.
+
 ## Review Triage Log
 
 - Preliminary independent GPT static review (`ProtocolLens`) identified missing evidence binding and the no-seed-exemption defect. The default hand-authored Orchestrator seed has a mismatched model and is refused; a separately bound seed copy exercises the class path offline, not a live baseline or acceptance substitute.

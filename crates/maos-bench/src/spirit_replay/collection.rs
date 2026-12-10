@@ -55,8 +55,10 @@ struct AdmittedCell {
 /// Entire frozen matrix, locally rendered and bound to an external admission.
 /// The private fields prevent a caller from replacing reviewed requests.
 pub struct Collection {
+    class: &'static str,
     plan: collector::Plan,
     run_id: String,
+    hello: Vec<hello_nash::HelloFact>,
     admission_sha256: String,
 }
 
@@ -150,56 +152,102 @@ fn verify_authorization(
     dir: &Path,
     admission_sha256: &str,
     run_id: &str,
-) -> Result<(), AuthorizationError> {
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+) -> Result<Vec<u8>, AuthorizationError> {
     let (path, marker) = authorization_paths(dir, admission_sha256);
-    if marker.symlink_metadata().is_ok() {
-        return Err(AuthorizationError::AlreadyConsumed);
+    match marker.symlink_metadata() {
+        Ok(_) => return Err(AuthorizationError::AlreadyConsumed),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err(AuthorizationError::Unconsumable),
     }
-    let metadata = std::fs::symlink_metadata(&path).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            AuthorizationError::Missing
-        } else {
-            AuthorizationError::Invalid
-        }
-    })?;
-    if !metadata.is_file() || metadata.len() > MAX_AUTHORIZATION || metadata.mode() & 0o077 != 0 {
-        return Err(AuthorizationError::Invalid);
-    }
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
-        .open(&path)
-        .map_err(|_| AuthorizationError::Invalid)?;
-    let mut bytes = Vec::new();
-    file.take(MAX_AUTHORIZATION + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| AuthorizationError::Invalid)?;
+    let bytes = read_grant(&path)?;
     let granted: Authorization =
         serde_json::from_slice(&bytes).map_err(|_| AuthorizationError::Invalid)?;
-    if bytes.len() as u64 > MAX_AUTHORIZATION
-        || granted.schema != AUTHORIZATION_SCHEMA
+    if granted.schema != AUTHORIZATION_SCHEMA
         || granted.run_id != run_id
         || granted.admission_sha256 != admission_sha256
     {
         return Err(AuthorizationError::Invalid);
     }
-    Ok(())
+    Ok(bytes)
 }
 
-/// Spend the authorization atomically and permanently. A hard link creates the
-/// consumed marker only if absent (so of two racing runs exactly one wins and a
-/// replay of the same file is refused), then the authorization is removed. The
-/// marker stays, so no later failure re-arms the run and the output path plays
-/// no part.
-fn consume_authorization(dir: &Path, admission_sha256: &str) -> Result<(), AuthorizationError> {
+/// A grant is acceptable only as a regular file owned by the effective user,
+/// with no group/other permission bits, within the size bound.
+fn grant_metadata_ok(is_file: bool, uid: u32, mode: u32, len: u64, euid: u32) -> bool {
+    is_file && uid == euid && mode & 0o077 == 0 && len <= MAX_AUTHORIZATION
+}
+
+/// Read a grant, judging type, owner, mode and size on the opened descriptor
+/// (never the pathname) before reading any byte.
+fn read_grant(path: &Path) -> Result<Vec<u8>, AuthorizationError> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                AuthorizationError::Missing
+            } else {
+                AuthorizationError::Invalid
+            }
+        })?;
+    let metadata = file.metadata().map_err(|_| AuthorizationError::Invalid)?;
+    let euid = collector::effective_uid().map_err(|_| AuthorizationError::Invalid)?;
+    if !grant_metadata_ok(
+        metadata.is_file(),
+        metadata.uid(),
+        metadata.mode(),
+        metadata.len(),
+        euid,
+    ) {
+        return Err(AuthorizationError::Invalid);
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_AUTHORIZATION + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| AuthorizationError::Invalid)?;
+    if bytes.len() as u64 > MAX_AUTHORIZATION {
+        return Err(AuthorizationError::Invalid);
+    }
+    Ok(bytes)
+}
+
+/// Make a directory change durable.
+fn sync_dir(dir: &Path) -> Result<(), AuthorizationError> {
+    std::fs::File::open(dir)
+        .and_then(|d| d.sync_all())
+        .map_err(|_| AuthorizationError::Unconsumable)
+}
+
+/// Spend the authorization atomically, permanently and durably. A hard link
+/// claims whatever entry is current and creates the consumed marker only if
+/// absent (so of two racing runs exactly one wins and a replay of the same
+/// file is refused); the claimed file must still be exactly the verified
+/// grant, else the run is refused and the replacement removed (the marker
+/// stays, so nothing is re-armed). The directory is synced after the marker
+/// exists and after the grant is removed, so a crash cannot resurrect the
+/// grant, and a sync failure refuses dispatch. The marker stays, so no later
+/// failure re-arms the run and the output path plays no part.
+fn consume_authorization(
+    dir: &Path,
+    admission_sha256: &str,
+    verified: &[u8],
+) -> Result<(), AuthorizationError> {
     let (path, marker) = authorization_paths(dir, admission_sha256);
     std::fs::hard_link(&path, &marker).map_err(|e| match e.kind() {
         std::io::ErrorKind::AlreadyExists => AuthorizationError::AlreadyConsumed,
         std::io::ErrorKind::NotFound => AuthorizationError::Missing,
         _ => AuthorizationError::Unconsumable,
     })?;
-    std::fs::remove_file(&path).map_err(|_| AuthorizationError::Unconsumable)
+    sync_dir(dir)?;
+    let claimed_is_verified = read_grant(&marker).is_ok_and(|claimed| claimed == verified);
+    let removed = std::fs::remove_file(&path);
+    sync_dir(dir)?;
+    if !claimed_is_verified {
+        return Err(AuthorizationError::Invalid);
+    }
+    removed.map_err(|_| AuthorizationError::Unconsumable)
 }
 
 /// The archive's file name inside the private directory: one plain component.
@@ -235,15 +283,19 @@ pub fn admit_collection(
     admission_path: &Path,
     trusted_admission_sha256: &str,
 ) -> Result<Collection, String> {
+    // The Hello audit file the admission names is opened only in `record`,
+    // after the operator grant has been verified.
     let admitted = admit(
         class,
         admission_path,
         trusted_admission_sha256,
-        hello_nash::hello,
+        hello_nash::hello_for_replay,
     )?;
     Ok(Collection {
+        class: admitted.plan.class,
         plan: admitted.plan,
         run_id: admitted.run_id,
+        hello: admitted.hello,
         admission_sha256: trusted_admission_sha256.to_owned(),
     })
 }
@@ -425,19 +477,26 @@ impl Collection {
             .format(&Rfc3339)
             .map_err(|e| format!("collection timestamp: {e}"))?;
         super::archive::validate_run(&self.run_id, &recorded_at)?;
-        verify_authorization(&dir, &self.admission_sha256, &self.run_id)
+        // The grant is verified before anything the admission merely names
+        // (the Hello audit file) is opened.
+        let granted = verify_authorization(&dir, &self.admission_sha256, &self.run_id)
             .map_err(CollectionError::Unauthorized)?;
-        let class = self.plan.class;
-        let cells = self.plan.jobs.len();
+        let plan = if self.class == "hello-spirit" {
+            hello_nash::hello(&self.hello)?
+        } else {
+            self.plan
+        };
+        let class = plan.class;
+        let cells = plan.jobs.len();
         let spent = std::cell::Cell::new(None);
         let outcome = collector::capture(
-            self.plan,
+            plan,
             &dir.join(name),
             &self.run_id,
             &recorded_at,
             factory,
             || {
-                consume_authorization(&dir, &self.admission_sha256).map_err(|error| {
+                consume_authorization(&dir, &self.admission_sha256, &granted).map_err(|error| {
                     spent.set(Some(error));
                     error.to_string()
                 })
@@ -828,6 +887,102 @@ mod tests {
                 "{name}"
             );
         }
+        assert_eq!(spy.0.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn grant_metadata_requires_regular_file_owned_by_us_without_group_or_other_bits() {
+        assert!(grant_metadata_ok(true, 1000, 0o100600, 10, 1000));
+        assert!(
+            !grant_metadata_ok(false, 1000, 0o600, 10, 1000),
+            "not a file"
+        );
+        assert!(
+            !grant_metadata_ok(true, 1001, 0o600, 10, 1000),
+            "foreign owner"
+        );
+        assert!(!grant_metadata_ok(true, 1000, 0o640, 10, 1000), "group bit");
+        assert!(!grant_metadata_ok(true, 1000, 0o602, 10, 1000), "other bit");
+        assert!(!grant_metadata_ok(
+            true,
+            1000,
+            0o600,
+            MAX_AUTHORIZATION + 1,
+            1000
+        ));
+    }
+
+    #[test]
+    fn a_grant_replaced_after_verification_is_refused_and_leaves_nothing_armed() {
+        let dir = private_tempdir();
+        let matrix = orchestrator_collection_plan(super::super::PROMPT_REVISIONS[0]).unwrap();
+        let collection = admit_value(dir.path(), &admission_for(&matrix)).unwrap();
+        authorize(dir.path(), &collection);
+        let verified =
+            verify_authorization(dir.path(), &collection.admission_sha256, &collection.run_id)
+                .unwrap();
+        let (path, marker) = authorization_paths(dir.path(), &collection.admission_sha256);
+        // Swap in a different (even owner-only) file between verification and claim.
+        std::fs::remove_file(&path).unwrap();
+        authorize(dir.path(), &collection);
+        let mut swapped = std::fs::read(&path).unwrap();
+        swapped.push(b'\n');
+        std::fs::write(&path, swapped).unwrap();
+        assert_eq!(
+            consume_authorization(dir.path(), &collection.admission_sha256, &verified),
+            Err(AuthorizationError::Invalid)
+        );
+        assert!(!path.exists(), "the replacement is not left armed");
+        assert!(matches!(
+            verify_authorization(dir.path(), &collection.admission_sha256, &collection.run_id),
+            Err(AuthorizationError::AlreadyConsumed)
+        ));
+        assert!(marker.exists());
+    }
+
+    #[test]
+    fn a_symlinked_grant_is_invalid() {
+        let dir = private_tempdir();
+        let matrix = orchestrator_collection_plan(super::super::PROMPT_REVISIONS[0]).unwrap();
+        let collection = admit_value(dir.path(), &admission_for(&matrix)).unwrap();
+        authorize(dir.path(), &collection);
+        let (path, _) = authorization_paths(dir.path(), &collection.admission_sha256);
+        let real = dir.path().join("real.json");
+        std::fs::rename(&path, &real).unwrap();
+        std::os::unix::fs::symlink(&real, &path).unwrap();
+        assert_eq!(
+            verify_authorization(dir.path(), &collection.admission_sha256, &collection.run_id),
+            Err(AuthorizationError::Invalid)
+        );
+    }
+
+    #[test]
+    fn hello_audit_file_is_not_opened_before_the_grant_is_verified() {
+        let dir = private_tempdir();
+        let matrix = orchestrator_collection_plan(super::super::PROMPT_REVISIONS[0]).unwrap();
+        // A Hello collection whose (empty) facts could never pass the audit check.
+        let collection = Collection {
+            class: "hello-spirit",
+            plan: matrix,
+            run_id: "local-test-control".into(),
+            hello: Vec::new(),
+            admission_sha256: "1".repeat(64),
+        };
+        let spy = Arc::new(Rejecting(AtomicUsize::new(0)));
+        let result = collection.record(
+            |_| {
+                Ok(BTreeMap::from([(
+                    "anthropic".into(),
+                    spy.clone() as Arc<dyn Provider>,
+                )]))
+            },
+            dir.path(),
+            "a.json",
+        );
+        assert!(matches!(
+            result,
+            Err(CollectionError::Unauthorized(AuthorizationError::Missing))
+        ));
         assert_eq!(spy.0.load(Ordering::SeqCst), 0);
     }
 }

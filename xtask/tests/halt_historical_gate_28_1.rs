@@ -696,7 +696,7 @@ fn a_calibration_cannot_lower_the_class_spec_minimum() {
     let e = evidence();
     for input in [["--result", s(&e.report)], ["--results", s(&e.results)]] {
         for metric in ["halt_recall_calendar_conflict", "halt_recall_overall"] {
-            for spec in ["0", "0.5", "0.89"] {
+            for spec in ["0", "0.5", "0.89", "0.8999999995"] {
                 let out = calibrate_metric(&e.root, input, spec, metric);
                 assert_ungated(&out, &format!("{input:?} {metric} --spec {spec}"));
                 assert!(

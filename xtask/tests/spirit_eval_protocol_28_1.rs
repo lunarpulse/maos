@@ -2082,6 +2082,7 @@ fn a_bound_batch_and_its_fixed_survey_reproduce_the_calibration() {
         JudgeRepeat {
             k: 2,
             survey: replay(&first),
+            survey_snapshot: std::fs::read(&first).unwrap().into(),
             survey_cassette: first,
         },
     )
@@ -5554,6 +5555,13 @@ fn a_duplicate_key_in_a_result_line_or_report_is_refused() {
     for (name, from, to) in [
         ("top", "{", "{\"score\":{\"rows\":0},"),
         ("nested", "\"score\":{", "\"score\":{\"true_positives\":0,"),
+        // A repeated key is never copied into the refusal (a credential or a
+        // newline in a key must not reach stderr).
+        (
+            "secret",
+            "{",
+            "{\"SECRET-KEY\\nTOKEN\":1,\"SECRET-KEY\\nTOKEN\":2,",
+        ),
     ] {
         let doubled = line.replacen(from, to, 1);
         assert_ne!(doubled, line, "{name}");
@@ -5563,6 +5571,11 @@ fn a_duplicate_key_in_a_result_line_or_report_is_refused() {
         assert_eq!(out.status.code(), Some(1), "{name}: {}", stderr(&out));
         assert!(
             stderr(&out).contains("duplicate key"),
+            "{name}: {}",
+            stderr(&out)
+        );
+        assert!(
+            !stderr(&out).contains("SECRET-KEY"),
             "{name}: {}",
             stderr(&out)
         );
