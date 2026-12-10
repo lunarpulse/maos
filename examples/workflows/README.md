@@ -241,19 +241,56 @@ or model text. The report also records evaluation metadata such as case IDs
 and scoring details. It uses only these fixed error labels: `provider rejected (status N)`,
 `provider transport error`, `inference timeout`, `provider response malformed`,
 `rate limited`, `incomplete response`, `malformed evidence JSON`, `unknown outcome`,
-and `hook did not complete`. The evaluation event records only revisions,
+`hook deadline exceeded`, and `hook did not complete`. The evaluation event records only revisions,
 the case hash, repeat count, calls, and tokens.
 
 Every real call still goes through the standard kernel inference audit path.
 Its `infer:` audit rows may contain the prompt text, including the case excerpt.
 Use only synthetic or already-shareable data for live runs.
-
 The comparison report does not compute monetary cost. Reconcile costs for
 the measurement month against the same MAOS home with
 `maosctl audit cost-reconcile --month YYYY-MM`. The default price book
 (`xtask/provider-pricing.toml`) has no `ollama/llama3.1:8b` entry. To price
 this example, pass `--pricing <file>` with an operator-supplied price book
 containing that exact provider/model pair.
+
+
+### Score whether a citation contains sufficient evidence
+
+When exact wording is not the only acceptable evidence, label the decisive
+span or alternative spans for each case **before** any live call. The rubric
+is a JSON object keyed by case ID. Each value has a public `group` name
+(`scope`, `status`, `time`, or `distractor`) and a `sufficient_spans_any`
+array of nonblank verbatim spans. Each span must support the labeled claim
+on its own. The exact quote label must contain at least one of these spans.
+Keep excerpts at or below 400 characters before running inference; the
+offline scorer bounds receipt reconstruction to that size.
+
+```sh
+python3 examples/workflows/score_invoice_evidence.py \
+  --cases "$cases" --rubric "$rubric" --report "$report" --manifest "$manifest"
+```
+
+Use a format-2 live report from a single repeat. During the experiment, record
+an operator-owned JSON manifest with `format: 1`, `cases_sha256`,
+`rubric_sha256`, `report_sha256`, `prompt_sha256`, `baseline_revision`, and
+`candidate_revision`. The scorer checks the supplied files and plan revisions
+against the manifest, and re-derives the extractor fields from the receipt
+digests. The run owner, not this offline scorer, binds the prompt digest to
+the catalog and plan that produced the report.
+
+The scorer accepts only the fixed `invoice-finding@1` output-schema failure
+strings (reported as `invalid evidence artifact`), never free text or an
+input-schema failure. Counters must be JSON integers; rates stay numeric.
+
+The scorer emits separate counts for decision, exact match, sufficient
+evidence, and correct decisions with sufficient evidence. Divide those
+counts and abstentions by `scheduled`, false-ready by `hold_cases`, and
+`latency_ms_total` by `calls` for mean inference latency. An abstention earns
+no credit. The aggregate retains the verified report hash, plan revisions,
+and public group names. `--case-scores` adds private IDs and flags but never
+excerpts or quotations. Keep private cases, rubrics, and reports out of
+source control.
 
 Limitations:
 
