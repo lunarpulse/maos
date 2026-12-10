@@ -712,12 +712,27 @@ impl Mailbox {
     /// (`IacBusAdapter::deliver_typed`) BEFORE calling this method. A
     /// standalone call prepares its delivery internally, exactly as before.
     pub async fn deliver(&self, frame: IacFrame) -> Result<LogBeforeDeliver<()>, IacBusError> {
-        self.deliver_inner(frame, 0, None, None).await
+        self.deliver_inner(frame, 0, None, None)
+            .await
+            .map_err(|error| error.into_send_stage().0)
     }
 
     /// Story 17-8 AC2.4 — deliver a frame whose delivery was prepared (and
     /// journaled) by the routed writer; the consent gate is not consulted again.
     pub async fn deliver_prepared(
+        &self,
+        frame: IacFrame,
+        prepared: PreparedDelivery,
+    ) -> Result<LogBeforeDeliver<()>, IacBusError> {
+        self.deliver_prepared_staged(frame, prepared)
+            .await
+            .map_err(|error| error.into_send_stage().0)
+    }
+
+    /// As [`Self::deliver_prepared`], but a router refusal raised before any attempt that could
+    /// have written keeps its `CrossHostNotTransmitted` send-stage marker, so the adapter can
+    /// retract write-ahead dispatch evidence for a send that never happened.
+    pub(super) async fn deliver_prepared_staged(
         &self,
         frame: IacFrame,
         prepared: PreparedDelivery,

@@ -268,7 +268,7 @@ fn parse_lease_name(name: &str) -> Option<(u32, u64, u32)> {
 }
 
 /// Take this root's exclusive lifetime lease, then finalize the attempts of every other root PROVEN
-/// dead. A lease is created under a private name, LOCKED, and only then renamed into its published
+/// dead. A lease is created under a private name, LOCKED, and only then linked (never replacing) into its published
 /// name, so a published lease file is never an unlocked file of a live root. A scanner finalizes a
 /// root only after acquiring that very lease, and only the rows carrying that lease's root nonce:
 /// a newer root of the same process and boot has its own nonce and lease and is never touched. A
@@ -283,21 +283,42 @@ fn take_lease_and_recover_dead_roots(
         .create(dir)?;
     validate_private_dir(dir)?;
     let own = (std::process::id(), log.boot_nonce());
-    let mut nonce = [0u8; 4];
-    getrandom::fill(&mut nonce).map_err(io::Error::other)?;
-    let root = u32::from_ne_bytes(nonce);
-    let private = dir.join(format!(".private-{root:08x}"));
-    let lease = std::fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(&private)?;
-    lease
-        .try_lock()
-        .map_err(|_| io::Error::other("egress root lease is held"))?;
-    std::fs::rename(
-        &private,
-        dir.join(format!("{}-{:016x}-{root:08x}.lock", own.0, own.1)),
-    )?;
+    // The published name is taken WITHOUT replacement (`hard_link` fails on an existing name where
+    // `rename` would silently replace a live root's lease of the same process and boot on a 32-bit
+    // nonce collision); a collision retries with a fresh nonce.
+    let (lease, root) = 'publish: {
+        for _ in 0..16 {
+            let mut nonce = [0u8; 4];
+            getrandom::fill(&mut nonce).map_err(io::Error::other)?;
+            let root = u32::from_ne_bytes(nonce);
+            let private = dir.join(format!(".private-{root:08x}"));
+            let lease = match std::fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(&private)
+            {
+                Ok(lease) => lease,
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            };
+            let published = lease
+                .try_lock()
+                .map_err(|_| io::Error::other("egress root lease is held"))
+                .and_then(|()| {
+                    std::fs::hard_link(
+                        &private,
+                        dir.join(format!("{}-{:016x}-{root:08x}.lock", own.0, own.1)),
+                    )
+                });
+            let _ = std::fs::remove_file(&private);
+            match published {
+                Ok(()) => break 'publish (lease, root),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e),
+            }
+        }
+        return Err(io::Error::other("egress root lease name collided"));
+    };
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         let Some((pid, boot, other)) = entry.file_name().to_str().and_then(parse_lease_name) else {

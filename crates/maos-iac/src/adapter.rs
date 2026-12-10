@@ -186,23 +186,6 @@ fn hex_decode(text: &str) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-/// Whether a cross-host routing error is a LOCAL refusal raised before any byte reached
-/// the wire (send policy, consent classification, cohort verdict, configuration). Peer
-/// answers, timeouts and transport failures are excluded: those may follow a real send.
-fn refused_before_send(error: &maos_domain::iac_bus_types::IacBusError) -> bool {
-    use maos_domain::iac_bus_types::IacBusError as E;
-    matches!(
-        error,
-        E::CrossHostIntentDenied { .. }
-            | E::CrossHostConsentUnclassified { .. }
-            | E::CrossHostCohortConsentDenied { .. }
-            | E::CrossHostCohortTeamIdentityRefused { .. }
-            | E::CrossHostCrossingSourceTeamUnbound { .. }
-            | E::CrossHostCrossTeamCrossingRefused { .. }
-            | E::CrossHostConfigInvalid { .. }
-    )
-}
-
 impl DelegationRoute {
     /// Derive the route of a cross-host `TaskAssign` frame: exactly one
     /// recipient, and both the sender and the recipient carry a host.
@@ -1192,17 +1175,21 @@ impl IacBusAdapter {
                     .map(|_| ()),
                 None => self
                     .mailbox
-                    .deliver_prepared(frame.clone(), prepared)
+                    .deliver_prepared_staged(frame.clone(), prepared)
                     .await
                     .map(|_| ()),
             };
             if let Err(error) = delivered {
-                // The router refused on its own policy (send allowlist, consent, cohort
-                // verdict) before anything reached the wire: the write-ahead evidence
-                // describes a send that never happened, so a peer must not be able to
-                // obtain an orphan receipt for it. Retract it; the typed refusal is
-                // returned unchanged. A failed retraction is reported with the refusal.
-                if dispatch_route.is_some() && refused_before_send(&error) {
+                // The router refused before any attempt that could have written (send policy,
+                // consent, cohort verdict, local pin verification, a dial refused before its
+                // socket started): the write-ahead evidence describes a send that never
+                // happened, so a peer must not be able to obtain an orphan receipt for it.
+                // Retract it. The router's typed send stage decides, never the error class: a
+                // decoded peer reply (any NACK code) or a failure that may follow a real write
+                // keeps the evidence. The typed refusal is returned unwrapped; a failed
+                // retraction is reported with it.
+                let (error, not_transmitted) = error.into_send_stage();
+                if dispatch_route.is_some() && not_transmitted {
                     if let Err(retract) = self.retract_delegation_dispatch(&frame) {
                         return Err(
                             maos_domain::iac_bus_types::IacBusError::SerializationFailed(format!(
@@ -2170,14 +2157,52 @@ mod decision_audit_tests {
             log.query_delegation_recovery_by_id(dispatched_frame_id([0x31; 16]))
                 .unwrap()
         };
-        let cases: [(fn() -> IacBusError, bool); 2] = [
+        let cases: [(fn() -> IacBusError, bool); 5] = [
+            // Raised by the router before any attempt that could have written: retracted.
             (
-                || IacBusError::CrossHostIntentDenied {
-                    peer: "host-b".into(),
-                    intent: "task.assign".into(),
-                    direction: CrossHostIntentDirection::Send,
+                || {
+                    IacBusError::CrossHostIntentDenied {
+                        peer: "host-b".into(),
+                        intent: "task.assign".into(),
+                        direction: CrossHostIntentDirection::Send,
+                    }
+                    .not_transmitted()
                 },
                 false,
+            ),
+            // Local pin verification failed before the first dial: nothing was written.
+            (
+                || {
+                    IacBusError::CrossHostPinMismatch {
+                        peer: "host-b".into(),
+                        detail: "not pinned".into(),
+                    }
+                    .not_transmitted()
+                },
+                false,
+            ),
+            // A decoded peer NACK (team / crossing refusals) follows a real transmission,
+            // whatever its code: the evidence stays.
+            (
+                || IacBusError::CrossHostCrossTeamCrossingRefused {
+                    peer: "host-b".into(),
+                    reason: "denied".into(),
+                    detail: String::new(),
+                    from_team: "a".into(),
+                    to_team: "b".into(),
+                    intent: "task.assign".into(),
+                },
+                true,
+            ),
+            (
+                || IacBusError::CrossHostCohortTeamIdentityRefused {
+                    peer: "host-b".into(),
+                    direction: CrossHostIntentDirection::Send,
+                    host: "host-b".into(),
+                    claimed_team: None,
+                    declared: None,
+                },
+                true,
             ),
             (
                 || IacBusError::CrossHostTransportFailure {
@@ -2195,7 +2220,11 @@ mod decision_audit_tests {
             let result = adapter
                 .deliver_delegation_emit(j1_assign(FrameOrigin::HumanAuthored), 0, None)
                 .await;
-            assert!(result.is_err(), "the router refusal is surfaced");
+            let error = result.expect_err("the router refusal is surfaced");
+            assert!(
+                !matches!(error, IacBusError::CrossHostNotTransmitted(_)),
+                "the send-stage marker never leaks past the adapter: {error:?}"
+            );
             assert_eq!(evidence(&log).is_some(), kept);
         }
     }

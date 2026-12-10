@@ -463,3 +463,17 @@ fn block_quote_html_comment_table_and_setext_never_declare() {
     );
     assert_eq!(independents(&epic, 2), Ok(vec![false, false]));
 }
+
+/// Story 29.5 fix round — a `<pre>` HTML block ends at its closing tag, not at a blank line: a
+/// heading plus declaration after a blank line inside it is example text, never a section.
+#[test]
+fn pre_block_survives_blank_lines_and_hides_a_fake_declaration() {
+    let epic = format!(
+        "### Story 1: a\n<pre>\ncode\n\n### Story 2: fake\n{INDEPENDENT_MARKER}\n</pre>\n\
+         ### Story 2: b\nx\n"
+    );
+    assert_eq!(independents(&epic, 2), Ok(vec![false, false]));
+    // A single-line block closes on its own line.
+    let epic = "### Story 1: a\n<pre>x</pre>\n\n### Story 2: b\n";
+    assert_eq!(independents(epic, 2), Ok(vec![false, false]));
+}

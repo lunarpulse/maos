@@ -136,6 +136,45 @@ impl std::fmt::Display for EpicSplitError {
 
 impl std::error::Error for EpicSplitError {}
 
+/// The closing markers of the HTML block `text` opens (CommonMark types 1-5), an empty slice for
+/// a block that ends at a blank line (types 6-7), or `None` when `text` opens no HTML block.
+fn html_block_start(text: &str) -> Option<&'static [&'static str]> {
+    const RAW: &[&str] = &["</pre>", "</script>", "</style>", "</textarea>"];
+    let lower = text.to_ascii_lowercase();
+    if lower.starts_with("<!--") {
+        return Some(&["-->"]);
+    }
+    if lower.starts_with("<?") {
+        return Some(&["?>"]);
+    }
+    if lower.starts_with("<![cdata[") {
+        return Some(&["]]>"]);
+    }
+    let rest = lower.strip_prefix('<')?;
+    if rest.starts_with('!') && rest[1..].starts_with(|c: char| c.is_ascii_alphabetic()) {
+        return Some(&[">"]);
+    }
+    if !rest.starts_with(|c: char| c.is_ascii_alphabetic() || c == '/') {
+        return None;
+    }
+    for name in ["pre", "script", "style", "textarea"] {
+        if let Some(after) = rest.strip_prefix(name) {
+            if after.is_empty() || after.starts_with([' ', '\t', '>']) {
+                return Some(RAW);
+            }
+        }
+    }
+    Some(&[])
+}
+
+fn html_block_ends(ends: &[&str], line: &str, blank: bool) -> bool {
+    if ends.is_empty() {
+        return blank;
+    }
+    let lower = line.to_ascii_lowercase();
+    ends.iter().any(|end| lower.contains(end))
+}
+
 /// Split `markdown` into its ordered `### Story` sections and bind them 1:1
 /// to `host_entries` host-bearing topology entries (D-19-1-03 A). Pure and
 /// deterministic: the same bytes always yield the same sections or the same
@@ -154,8 +193,9 @@ pub fn split_epic(markdown: &str, host_entries: usize) -> Result<Vec<EpicSection
     //
     // Open fence: marker, run length and whether it is a plain zero-indent top-level fence.
     let mut fence: Option<(u8, usize, bool)> = None;
-    // Open HTML block: `true` for a comment (ends at `-->`), `false` for a raw block (blank line).
-    let mut html: Option<bool> = None;
+    // Open HTML block: the closing markers that end it (CommonMark types 1-5), or an empty slice
+    // for a block that ends at a blank line (types 6-7).
+    let mut html: Option<&'static [&'static str]> = None;
     // A list item or block quote may still own the following indented lines.
     let mut container = false;
     let mut prev_blank = false;
@@ -181,8 +221,8 @@ pub fn split_epic(markdown: &str, host_entries: usize) -> Result<Vec<EpicSection
             }
             continue;
         }
-        if let Some(comment) = html {
-            if (comment && line.contains("-->")) || (!comment && blank) {
+        if let Some(ends) = html {
+            if html_block_ends(ends, line, blank) {
                 html = None;
             }
             continue;
@@ -230,15 +270,10 @@ pub fn split_epic(markdown: &str, host_entries: usize) -> Result<Vec<EpicSection
                     continue;
                 }
                 if heading.is_none() {
-                    if let Some(rest) = text.strip_prefix("<!--") {
-                        if !rest.contains("-->") {
-                            html = Some(true);
+                    if let Some(ends) = html_block_start(text) {
+                        if ends.is_empty() || !html_block_ends(ends, text, false) {
+                            html = Some(ends);
                         }
-                    } else if text.starts_with('<')
-                        && text[1..]
-                            .starts_with(|c: char| c.is_ascii_alphabetic() || "/!?".contains(c))
-                    {
-                        html = Some(false);
                     }
                 }
                 continue;

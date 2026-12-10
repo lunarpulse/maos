@@ -78,13 +78,18 @@ impl LoopbackA2ARouter {
     }
 }
 
-#[async_trait]
-impl A2APeerRouter for LoopbackA2ARouter {
-    async fn route_outbound(&self, frame: IacFrame, peer: &HostId) -> Result<(), A2AError> {
+impl LoopbackA2ARouter {
+    /// Shared outbound path. The flag is the typed send stage: `true` when the refusal was
+    /// raised before anything was handed to the in-process wire.
+    async fn route_staged(&self, frame: IacFrame, peer: &HostId) -> Result<(), (A2AError, bool)> {
         // Shared steps (1)–(4): allowlist + TOFU verify + clock tick + build.
         // Loopback uses the v0.5-α `boot_nonce = 0` sentinel (the in-process
         // shortcut never crosses a restart boundary).
-        let (request, peer_cfg, frame_id) = self.core.prepare_outbound(frame, peer, 0).await?;
+        let (request, peer_cfg, frame_id) = self
+            .core
+            .prepare_outbound(frame, peer, 0)
+            .await
+            .map_err(|error| (error, true))?;
 
         // Loopback "wire": hand the request straight to intake, bounded by the
         // peer's partition timeout per architecture §7.2.
@@ -92,15 +97,29 @@ impl A2APeerRouter for LoopbackA2ARouter {
         let response = match tokio::time::timeout(timeout, self.core.handle_intake(request)).await {
             Ok(resp) => resp,
             Err(_) => {
-                return Err(A2AError::PartitionTimeout {
-                    peer: peer.as_str().to_string(),
-                    frame_id,
-                    timeout_secs: peer_cfg.partition_timeout_secs,
-                });
+                return Err((
+                    A2AError::PartitionTimeout {
+                        peer: peer.as_str().to_string(),
+                        frame_id,
+                        timeout_secs: peer_cfg.partition_timeout_secs,
+                    },
+                    false,
+                ));
             }
         };
 
-        self.core.interpret_response(peer, response)
+        self.core
+            .interpret_response(peer, response)
+            .map_err(|error| (error, false))
+    }
+}
+
+#[async_trait]
+impl A2APeerRouter for LoopbackA2ARouter {
+    async fn route_outbound(&self, frame: IacFrame, peer: &HostId) -> Result<(), A2AError> {
+        self.route_staged(frame, peer)
+            .await
+            .map_err(|(error, _)| error)
     }
 
     async fn handle_intake(&self, request: A2AJsonRpcRequest) -> A2AJsonRpcResponse {
@@ -118,9 +137,16 @@ impl A2ATransport for LoopbackA2ARouter {}
 #[async_trait]
 impl maos_domain::ports::a2a::A2ARouter for LoopbackA2ARouter {
     async fn route_outbound(&self, frame: IacFrame, peer: &HostId) -> Result<(), IacBusError> {
-        match <Self as A2APeerRouter>::route_outbound(self, frame, peer).await {
+        match self.route_staged(frame, peer).await {
             Ok(()) => Ok(()),
-            Err(e) => Err(map_a2a_error_to_iac_bus(e, peer.as_str())),
+            Err((e, not_transmitted)) => {
+                let mapped = map_a2a_error_to_iac_bus(e, peer.as_str());
+                Err(if not_transmitted {
+                    mapped.not_transmitted()
+                } else {
+                    mapped
+                })
+            }
         }
     }
 }

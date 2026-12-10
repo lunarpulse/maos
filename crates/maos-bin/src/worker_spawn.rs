@@ -292,7 +292,19 @@ pub fn builtin_probe_grant() -> maos_domain::host_grant::HostGrant {
 pub fn parse_host_grants_toml(
     text: &str,
 ) -> Result<Vec<maos_domain::host_grant::HostGrant>, String> {
-    let root: toml::Value = toml::from_str(text).map_err(|e| format!("toml parse: {e}"))?;
+    let root: toml::Value = toml::from_str(text).map_err(|e| {
+        // A fixed reason and a position only: the parser's own text quotes the offending source
+        // line, which may be a credential-valued value.
+        match e.span() {
+            Some(span) => {
+                let before = &text.as_bytes()[..span.start.min(text.len())];
+                let line = before.iter().filter(|&&b| b == b'\n').count() + 1;
+                let column = before.iter().rev().take_while(|&&b| b != b'\n').count() + 1;
+                format!("toml parse failed at line {line}, column {column}")
+            }
+            None => "toml parse failed".to_owned(),
+        }
+    })?;
     let Some(arr) = root.get("grant").and_then(|g| g.as_array()) else {
         return Ok(Vec::new());
     };

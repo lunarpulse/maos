@@ -244,7 +244,7 @@ forgotten value cannot come back through recovery (a held principal is left as i
 
 **Daemon-bound model.** The optional `[grant.egress_models]` table of a `[[grant]]` in the operator's
 host-grant file (`provider = "model"`, providers `anthropic` and `openai`, identifiers of at most 128
-characters from `[A-Za-z0-9._:/@+-]`) binds a model to the exact `(attested_image, signing_key_id)`
+characters from `[A-Za-z0-9._:+-]` (no `/` or `@`, so no URI or userinfo form)) binds a model to the exact `(attested_image, signing_key_id)`
 of that grant. A duplicate grant key (bound or not), an unsupported provider or a malformed, oversized or
 token-shaped identifier (a run of 32 or more hex digits in either case, or a credential prefix)
 rejects the whole set, which then binds nothing. The grants file is read once and capped at 1 MiB

@@ -1180,6 +1180,10 @@ fn binding_configuration_is_validated_and_exact() {
     for bad in [
         "[grant.egress_models]\nunknown = \"m\"".to_owned(),
         "[grant.egress_models]\nanthropic = \"has space\"".to_owned(),
+        // A URI or userinfo form is not a model.
+        "[grant.egress_models]\nanthropic = \"https://user:pass@host\"".to_owned(),
+        "[grant.egress_models]\nanthropic = \"user@host\"".to_owned(),
+        "[grant.egress_models]\nanthropic = \"a/b\"".to_owned(),
         "[grant.egress_models]\nanthropic = \"\"".to_owned(),
         format!("[grant.egress_models]\nanthropic = \"{long}\""),
         "[grant.egress_models]\nanthropic = 7".to_owned(),
@@ -1193,6 +1197,18 @@ fn binding_configuration_is_validated_and_exact() {
         assert!(
             ModelBindings::parse(&grant(&bad)).is_err(),
             "rejected: {bad}"
+        );
+    }
+    // A malformed file is refused with a fixed reason and never echoes its source text.
+    let secret = "sk-ABCDEFGHIJKLMNOPQRSTUVWX";
+    let broken = grant(&format!("[grant.egress_models]\nanthropic = \"{secret}"));
+    for reason in [
+        ModelBindings::parse(&broken).unwrap_err(),
+        maos_bin::worker_spawn::parse_host_grants_toml(&broken).unwrap_err(),
+    ] {
+        assert!(
+            !reason.contains(secret) && !reason.contains("anthropic"),
+            "{reason}"
         );
     }
     // Duplicate and ambiguous keys reject the whole set.

@@ -149,6 +149,13 @@ pub enum IacBusError {
     /// is retained for backward compatibility with existing test stubs.
     #[error("cross-host A2A route failed: {0}")]
     CrossHostRouteFailure(String),
+    /// Story 29.5 — typed send stage: the router refused BEFORE any attempt that could have
+    /// written to the wire (local policy, pin verification, a dial refused before its socket
+    /// started). Wraps the underlying typed error; a decoded peer reply is NEVER wrapped, so a
+    /// peer cannot make a real transmission look untransmitted. The adapter unwraps it with
+    /// [`IacBusError::into_send_stage`]; every other consumer sees the inner error.
+    #[error(transparent)]
+    CrossHostNotTransmitted(Box<IacBusError>),
     #[error("channel full for spirit {0} kind {1:?} — backpressure")]
     QueueFull(String, FrameKind),
     #[error("spirit {0} is already registered — deregister before re-registering")]
@@ -185,6 +192,25 @@ pub enum IacBusError {
         orchestrator: String,
         task_id: String,
     },
+}
+
+impl IacBusError {
+    /// Mark a router refusal as raised before any attempt that could have written.
+    pub fn not_transmitted(self) -> Self {
+        match self {
+            wrapped @ Self::CrossHostNotTransmitted(_) => wrapped,
+            other => Self::CrossHostNotTransmitted(Box::new(other)),
+        }
+    }
+
+    /// Split the send-stage marker off: the underlying error and whether nothing could have
+    /// been transmitted.
+    pub fn into_send_stage(self) -> (Self, bool) {
+        match self {
+            Self::CrossHostNotTransmitted(inner) => (inner.into_send_stage().0, true),
+            other => (other, false),
+        }
+    }
 }
 
 /// Direction context for cross-host intent denial — per ADR-012 defense-in-depth.

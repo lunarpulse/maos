@@ -779,6 +779,8 @@ async fn an_unlisted_post_on_a_bound_provider_is_a_typed_unknown_never_dropped()
     let cases = [
         (101u32, ProviderKind::OpenAi, "/v1/completions"),
         (102, ProviderKind::OpenAi, "/v1/messages"),
+        // Token counting is exempt only on the Anthropic family.
+        (103, ProviderKind::OpenAi, "/v1/messages/count_tokens"),
     ];
     for (pid, kind, route) in cases {
         let (authority, served) = provider(vec![Reply::ok("{\"ok\":true}", 64)], None);
@@ -902,6 +904,36 @@ async fn contradictory_event_evidence_is_invalid_never_a_pairing() {
                 start(5),
                 delta(7)
             ),
+        ),
+        // The start is the input's evidence: a delta that supplies both counts does not repair a
+        // start without an input count (zero included).
+        (
+            110,
+            "/v1/messages",
+            format!(
+                "event: message_start\ndata: {{\"type\":\"message_start\",\"message\":{{}}}}\n\n{}{stop}",
+                "event: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}\n\n"
+            ),
+        ),
+        (
+            111,
+            "/v1/messages",
+            format!(
+                "event: message_start\ndata: {{\"type\":\"message_start\",\"message\":{{\"usage\":{{\"output_tokens\":1}}}}}}\n\n{}{stop}",
+                "event: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"input_tokens\":5,\"output_tokens\":7}}\n\n"
+            ),
+        ),
+        // A completion whose event NAME follows its data and contradicts it is judged whole.
+        (
+            112,
+            "/v1/responses",
+            "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":5,\"output_tokens\":2}}}\nevent: message_delta\n\n".to_owned(),
+        ),
+        // A terminator inside a named event is contradictory.
+        (
+            113,
+            "/v1/chat/completions",
+            "data: {\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":7}}\n\nevent: message_stop\ndata: [DONE]\n\n".to_owned(),
         ),
     ];
     for (pid, route, body) in cases {
