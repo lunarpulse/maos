@@ -3,7 +3,7 @@ title: "Make the private evaluation reproducible without publishing cases"
 type: feature
 ticket: 7
 created: 2026-12-03
-status: built
+status: done
 baseline_revision: e4e81255f9766a3e042e4d20e91230598f940394
 route: full
 route_source: auto
@@ -85,10 +85,11 @@ Command: `python3 examples/workflows/score_invoice_evidence.py --cases CASES --r
 
 ## Auto Run Result
 
-Status: built
+Status: done
 
-- Final scorer: 25 public CLI tests passed in 1.69 s. Both the pinned live scorer and the final scorer reproduced all four saved 2.8 scores byte for byte; the validation hardening did not change a metric.
+- Final scorer: 30 public CLI tests passed. The pinned v5 scorer and the final scorer reproduced all four saved v5 scores byte for byte; all eight canonical plan revisions matched.
 - Both retained v3 reports reproduced their original aggregate counts in a compatibility check. This does not supply the missing historical plan-to-prompt/rubric provenance.
-- `xtask check-ticket-tree --json` and `git diff --check` passed. Final-branch hosted CI is a separate landing gate. No inference was performed for this ticket.
+- `xtask check-ticket-tree --json` and `git diff --check` passed. No inference was performed for this ticket.
 - Required scoped `cargo run --locked --offline -p xtask -- prepush --json` on delivery commit `fb7ee531` exited 0; gate wall time 58.731 s (47 passes, six skips, no diagnostics). The receipt is local; hosted discipline remains required.
 - On the v5 delivery tree, local pre-push exited 1 after 706.376 s (47 passes, five skips, `scoped-nextest` exit 100). The container cannot run the delegated systemd harness. The operator authorized exact-head hosted discipline to substitute for local pre-push on PR #72 only; no hosted gate is waived.
+- [Hosted discipline for PR #72](https://github.com/lunarpulse/maos/actions/runs/48530826110) passed on `f62a7c78769dcd5a006e1885e1b89570259b96aa` (129 successful checks, three skipped). The PR merged at `2e412d4b4094d6167ef57d5f35b3b3a524fa4149`.
