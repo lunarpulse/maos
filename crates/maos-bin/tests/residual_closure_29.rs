@@ -14,3 +14,12 @@ mod re_review_29_5;
 
 #[path = "residual_closure_29/frozen_packet_hygiene_29_2.rs"]
 mod frozen_packet_hygiene_29_2;
+
+#[path = "residual_closure_29/ollama_receipt_29_1.rs"]
+mod ollama_receipt_29_1;
+
+#[path = "residual_closure_29/egress_metering_29_3.rs"]
+mod egress_metering_29_3;
+
+#[path = "residual_closure_29/air_gap_build_29_6.rs"]
+mod air_gap_build_29_6;

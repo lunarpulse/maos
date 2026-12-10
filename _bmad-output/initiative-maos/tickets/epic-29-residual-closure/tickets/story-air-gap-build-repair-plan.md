@@ -3,7 +3,7 @@ title: 'Air-gap build repair'
 type: story
 ticket: 6
 created: '2026-12-10'
-status: ready-for-dev
+status: in-review
 baseline_revision: '52b0c095496963a49a0bcb1bf3a6c8bfaca6bd54'
 risk: high
 ---
@@ -49,3 +49,40 @@ Inventory every failing caller in both library and binary. Use existing feature 
 ## Kernel and kLOC forecast
 
 Kernel +0 tokei (+0.000 kLOC), projected 22,919; 81 below the 23,000 alarm, envelope 24,000. Method: read the host manifest, module gates and trust, budget, policy and purge boundaries above; only host composition, focused tests and the proof contract change. At landing measure `check-kernel-baseline` and `kloc-check --json`. No pin/HISTORY churn for +0; any separately approved baseline change uses `scripts/repin.py` and its HISTORY row in the same commit.
+
+## Implementation Notes
+
+Base: worktree head `97be6964` (Epic 29 filing) plus the uncommitted Lane C change; no candidate commit yet (orchestrator formats and commits). Review: pending (different family, full tier); no correction rounds used.
+
+**Bisect (AC1).** Every row is `cargo check --locked --offline -p maos-bin --bin maos` plus the shape's arguments, in a throwaway detached worktree with its own target; all inputs were available offline (no skipped revision). `ok` = exit 0, `FAIL` = exit 101 (compiler errors only).
+
+| Revision | air-gap | bare (`--no-default-features`) | default | `network,wasm-host` | `network` |
+|---|---|---|---|---|---|
+| `f8dbcba0` (pre-24.1) | ok | ok | ok | ok | ok |
+| `49addb73` (24.1) | FAIL (1) | FAIL (1) | ok | ok | ok |
+| `eaf7d506` (E25 closure) | FAIL (4) | FAIL (4) | ok | ok | ok |
+| `b0228dfc` (E26) | FAIL (13) | FAIL (13) | ok | ok | ok |
+| `97be6964` (integration) | FAIL (13) | FAIL (13) | ok | ok | ok |
+
+First bad revision: **`49addb73`** (24.1), good parent `f8dbcba0` (verified: `49addb73^` is `f8dbcba0`). First diagnostic: `error[E0433]: cannot find 'orchestrator_root' in the crate root` at `shell_host.rs:380` (the halt-resolution evidence helper lives in the `network`-gated `orchestrator_root`; `shell_host` is not gated). Later independent failures, same shapes only: by `eaf7d506` `budget_control.rs:36` (`maos_providers`, introduced by 24.6 `43227fbe`) and `budget_policy.rs:194`/`policy_containment.rs:378` (`operator_trust`, hidden by 24.1's `network, unix` gate); by `b0228dfc` seven `worker_workspace` uses in `purge.rs`/`purge_runtime.rs` (E26 purge accounting, `84d65f00`; the module gate itself dates from `c535e434`, 19-3). The three network shapes never failed. Matrix re-run on the repaired candidate: all five shapes `Finished` (exit 0).
+
+**Gating map (default build unchanged: every attribute only wraps provider/SSO-adapter items or moves a pure function).**
+- `lib.rs`: `operator_trust` `#[cfg(all(network, unix))]` -> `#[cfg(unix)]` (D-29.6-01); `worker_workspace` `#[cfg(network)]` removed (D-29.6-02; the module only needs `maos_domain`, `rustix`, `purge`).
+- `operator_trust.rs`: the SSO adapter pieces only: `enterprise_identity` imports, `IdentityAssertionPort`, `TrustRecord::build_sso_identity` and `SsoTrust::On`'s `SsoEnv` payload are `network`. Without `network` the registry entry is still fully validated (policy, key source read under the protection checks, audience) and yields `SsoTrust::On()`: the fact that SSO is pinned on is kept, never read as off, and the only consumer (`operator_oneshot::real`, still `network` + unix, as are `main.rs`'s direct one-shots) is not compiled; unavailable builds keep refusing with `operator_trust_unavailable_build`. Installer-file protection (`read_installer_file`) is the shared offline primitive for `budget_policy` and `policy_containment`.
+- `budget_control.rs` (D-29.6-03): `maos_providers` import, `refused`, `attempt_id`, `Attempt`, `admit`, `before_dispatch`, `settle`, `GuardedProvider`, `guard_providers` and their imports are `network`; ledger, tick, halt, override and deny publication stay. Three fields/fn only read by dispatch carry `cfg_attr(not(network), allow(dead_code))`.
+- `shell_host.rs` / `approval_hold.rs` / `orchestrator_root.rs`: the pure `has_attributed_resolution_of` moved verbatim from `orchestrator_root` (`network`) to `approval_hold` (ungated) so the shell's halt-resolution evidence check does not depend on a network module; `orchestrator_root::has_attributed_resolution` calls it. `tests/operator_r2_group_c_24_1.rs` plant text updated for the new path.
+- `main.rs`: `acquire_source_launch` and `swap_context_of` were `#[cfg(feature = "wasm-host")]` but use `network`-gated library modules and `maos_registry`; now `all(network, wasm-host)`. Latent: `--no-default-features --features wasm-host` (not one of the five shapes) did not compile before; it does now. No effect when `network` is on.
+
+**Witnesses and tests.** `crates/maos-bin/tests/residual_closure_29/air_gap_build_29_6.rs` (module file; root `mod air_gap_build_29_6;` added at integration; run here through a temporary root, since deleted): `the_air_gap_feature_enables_nothing`; `every_network_only_item_use_is_behind_a_gate_that_enables_it` (Cargo.toml's optional-only dependencies, every use in `src/` behind a `cfg(feature)` that enables that dependency, found on the item, an enclosing block or the module declaration chain; strings/comments blanked; `cfg(test)` skipped; >100 uses scanned); `every_gated_library_module_is_used_only_behind_a_gate_of_its_feature`; `offline_safeguards_are_not_network_gated` (D-29.6-01..03 pins); `the_workspace_slot_lock_reports_busy_and_refuses_a_foreign_device_or_a_symlink`. Static heuristic, by indentation and attribute text: it will flag a gate expressed as `cfg!`/`if cfg!` or a gated statement preceded by a same-indent sibling; none exist today.
+
+**Plants** (one at a time from green, restored by sha256, tree rebuilt unmutated): P1 provider import unconditional -> air-gap and bare `cargo check` fail E0432 and two static witnesses red; P2 installer-file protection bypassed in `read_installer_file` -> `r9_the_policy_file_must_be_protected` and `the_rules_file_must_be_a_protected_regular_file` red; P4 `append_identity_asserted` suppressed -> `the_posture_boots_from_local_material_and_writes_one_identity_row` red; P5 `worker_workspace` re-gated -> air-gap `cargo check` E0432/E0433 and two static witnesses red; P7 `acquire_source_launch` gate narrowed to `wasm-host` -> both gate witnesses red; P3b `lock_slot` flock skipped -> the new slot-lock witness red. **Not witnessed (green under mutation):** P3a busy-slot arm of `purge_runtime` removed, and P6 the policy-admission join of `has_attributed_resolution_of` weakened. P3a: the purge callers only reach `lock_slot` with a root-owned quota inventory, which a non-root run (and `unshare -Ur` is refused here) cannot provision, so `purge_residue_20_10`'s quota paths report untrusted-inventory residue before the lock; it needs a root run. P6: no test pins the join (the function moved verbatim; the existing witnesses only cover the no-row and committed-row cases). Plan plant (5) (standing-row profile replaced by `air-gap` alone) is not applicable until the 29.4 block exists.
+
+**Evidence (observed, local, offline):** `cargo check` all five shapes exit 0 on the candidate; `cargo check --workspace --all-targets` Finished; `cargo test -p maos-bin --test operator_plane_24 --test cohort_daemon_smoke_13_5c --test egress_usage_26_3 --test fleet_26_1 --test worker_workspace_19_3 --test purge_residue_20_10 --test operator_r2_group_c_24_1`: 95/9(+1 ignored)/8/10/23/19/6 passed; `airgap_posture_23_6` 7/7 passed in default and in `--no-default-features --features network,wasm-host` (identity row positive, refused assertion no row, adapter-removal and default-control tests executed in their shapes); gates PASSED: check-ticket-tree, check-env-contract (218 vars), check-test-cost, check-dependency-closure, check-kernel-baseline (29,326), kloc-check (kernel 22,919; aggregate 289,081), check-service-boundary. The air-gap `run` refusal and default stdout/stderr byte comparison were not re-executed as a scripted before/after (default-behaviour parity rests on the diff review: only attributes, a verbatim function move and the SSO-payload branch under `network`, plus default-build tests unchanged and green) [INFERENCE for byte-identity].
+
+**For the orchestrator at integration (29.4 block not in this tree, so `docs/testing/proof-contract.md` is untouched).** Append to the standing verification set this row, and extend the 29.4 inventory witness to require the exact flags:
+
+```
+air-gap | cargo check --locked --offline -p maos-bin --bin maos --no-default-features --features air-gap ; env -u CI cargo test --locked --offline -p maos-bin --test airgap_posture_23_6 ; env -u CI cargo test --locked --offline -p maos-bin --no-default-features --features network,wasm-host --test airgap_posture_23_6
+```
+
+Add `mod air_gap_build_29_6;` to the residual-closure test root. Residuals: purge-caller busy-slot and the `has_attributed_resolution_of` join are not witnessed here (above); one-shot operator admission (`operator_oneshot::real`) stays `network` + unix, so offline builds refuse direct one-shots rather than admit them; no signed-host or XFS proof is claimed.

@@ -455,7 +455,7 @@ impl maos_shell::ShellHost for ShellHost {
         };
         match self.transparency_log.query_approvals(None) {
             Ok(approvals)
-                if crate::orchestrator_root::has_attributed_resolution_of(
+                if crate::approval_hold::has_attributed_resolution_of(
                     &approvals,
                     &id,
                     intent,

@@ -602,50 +602,12 @@ pub fn has_attributed_resolution(
     id: &HaltId,
     intent: &str,
 ) -> bool {
-    has_attributed_resolution_of(approvals, id, intent, crate::delegation::FROM_SPIRIT)
-}
-
-/// [`has_attributed_resolution`] for a halt of the Spirit `spirit_id` (the row's target).
-pub fn has_attributed_resolution_of(
-    approvals: &[ApprovalDecision],
-    id: &HaltId,
-    intent: &str,
-    spirit_id: &str,
-) -> bool {
-    use maos_domain::ports::{ActorProjection, DecisionStage, OperatorDecisionRecord};
-    let prefix = format!("halt={}: {intent}", id.as_str());
-    approvals.iter().any(|row| {
-        let actor = row.actor_projection();
-        if actor == ActorProjection::Legacy
-            || !(row.decision
-                && row.target == spirit_id
-                && row.capability == "halt.resolve"
-                && row.intent == intent)
-        {
-            return false;
-        }
-        let Some((head, operation)) = row
-            .reasoning
-            .as_deref()
-            .and_then(|text| text.rsplit_once(": operation="))
-        else {
-            return false;
-        };
-        let head_matches = head == prefix
-            || head
-                .strip_prefix(&prefix)
-                .is_some_and(|rest| rest.starts_with(": "));
-        head_matches
-            && approvals.iter().any(|decision| {
-                OperatorDecisionRecord::from_approval_decision(decision).is_some_and(|record| {
-                    record.allowed
-                        && record.stage == DecisionStage::PolicyAdmission
-                        && record.action == "halt.resolve"
-                        && record.join_key == operation
-                        && record.actor == actor
-                })
-            })
-    })
+    crate::approval_hold::has_attributed_resolution_of(
+        approvals,
+        id,
+        intent,
+        crate::delegation::FROM_SPIRIT,
+    )
 }
 
 fn halt_ids_at_pid(tl: &TransparencyLogAdapter, pid: u32, boot_nonce: u64) -> Option<Vec<HaltId>> {

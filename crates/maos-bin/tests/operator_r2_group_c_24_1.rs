@@ -20,7 +20,7 @@
 //!   `match Ok::<_, maos_shell::ResolveRefusal>((OperatorPrincipal::policy_rule(
 //!   TrustedRuleLoader::installed().admit_rule("shell").unwrap()), None)) {` — red:
 //!   `an_sso_host_with_no_credential_refuses_the_installed_turn_before_dispatch`.
-//! * `shell_host.rs`, `halt_state`: the guard `if crate::orchestrator_root::has_attributed_resolution_of(
+//! * `shell_host.rs`, `halt_state`: the guard `if crate::approval_hold::has_attributed_resolution_of(
 //!   &approvals, &id, intent, SHELL_SPIRIT) =>` → `if true =>` — red:
 //!   `the_shell_does_not_see_a_resolution_while_its_approval_write_is_outstanding`.
 

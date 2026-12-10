@@ -68,10 +68,13 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use maos_domain::ports::{IdentityAssertionPort, PolicyDecisionPort};
+#[cfg(feature = "network")]
+use maos_domain::ports::IdentityAssertionPort;
+use maos_domain::ports::PolicyDecisionPort;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
+#[cfg(feature = "network")]
 use crate::enterprise_identity::{build_sso_identity, DiscoveryWiring, SsoDownReason, SsoEnv};
 
 /// The installer-controlled trust directory (same `/etc/maos` tree as the installed
@@ -236,7 +239,9 @@ pub enum SsoTrust {
     /// Explicitly off: only a valid bearer is required, labelled `single-bearer`.
     Off,
     /// On: the exact verifier configuration, in the type `enterprise_identity` already builds from.
-    On(SsoEnv),
+    /// A build without the `network` feature has no SSO adapter: it keeps the pinned fact that
+    /// SSO is on (never reading it as off) but carries no verifier configuration.
+    On(#[cfg(feature = "network")] SsoEnv),
 }
 
 /// The installer-pinned PostgreSQL authority for a collective erase.
@@ -312,6 +317,7 @@ impl TrustRecord {
     ///
     /// # Errors
     /// The [`SsoDownReason`] when the pinned configuration cannot be built (fail closed).
+    #[cfg(feature = "network")]
     pub fn build_sso_identity(
         &self,
         discovery: &dyn Fn() -> Result<DiscoveryWiring, SsoDownReason>,
@@ -447,22 +453,35 @@ impl OperatorTrust {
                 if entry.sso.issuers.is_empty() || algorithms.is_empty() {
                     return Err(TrustRefusal::Parse(SourceKind::Registry));
                 }
-                SsoTrust::On(SsoEnv {
-                    jwks: keys,
-                    issuers: Some(entry.sso.issuers.join(",")),
-                    audience: Some(
-                        entry
+                let audience = entry
+                    .sso
+                    .audience
+                    .clone()
+                    .ok_or(TrustRefusal::Parse(SourceKind::Registry))?;
+                #[cfg(feature = "network")]
+                {
+                    SsoTrust::On(SsoEnv {
+                        jwks: keys,
+                        issuers: Some(entry.sso.issuers.join(",")),
+                        audience: Some(audience),
+                        algs: Some(algorithms.join(",")),
+                        discovery_issuer: entry.sso.discovery_issuer.clone(),
+                        jwks_ttl_secs: entry.sso.jwks_ttl_secs.map(|n| n.to_string()),
+                        jwks_min_refresh_secs: entry
                             .sso
-                            .audience
-                            .clone()
-                            .ok_or(TrustRefusal::Parse(SourceKind::Registry))?,
-                    ),
-                    algs: Some(algorithms.join(",")),
-                    discovery_issuer: entry.sso.discovery_issuer.clone(),
-                    jwks_ttl_secs: entry.sso.jwks_ttl_secs.map(|n| n.to_string()),
-                    jwks_min_refresh_secs: entry.sso.jwks_min_refresh_secs.map(|n| n.to_string()),
-                    invalid: None,
-                })
+                            .jwks_min_refresh_secs
+                            .map(|n| n.to_string()),
+                        invalid: None,
+                    })
+                }
+                // No SSO adapter in this build: the pinned entry was still fully validated and
+                // its key source still read under the protection checks, and the record says SSO
+                // is on, so the caller refuses; it is never read as off.
+                #[cfg(not(feature = "network"))]
+                {
+                    let _ = (keys, audience);
+                    SsoTrust::On()
+                }
             }
         };
         Ok(TrustRecord {

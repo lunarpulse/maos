@@ -11804,7 +11804,7 @@ struct BinPrivateOpsImpl {
 /// the gated manifest, id and version; a source that carries a package never falls back to a
 /// local open. An unsigned source is opened locally under `origin`. `pin` is a digest the
 /// bytes must have.
-#[cfg(feature = "wasm-host")]
+#[cfg(all(feature = "network", feature = "wasm-host"))]
 fn acquire_source_launch(
     text: &str,
     source: Option<&std::path::Path>,
@@ -11847,7 +11847,7 @@ fn acquire_source_launch(
     Ok(LaunchArtifact::acquire_local(origin, name, pin)?)
 }
 
-#[cfg(feature = "wasm-host")]
+#[cfg(all(feature = "network", feature = "wasm-host"))]
 fn swap_context_of(
     slot: &maos_bin::spawned_lifecycle::SwapSlot,
     spirit_id: &str,
