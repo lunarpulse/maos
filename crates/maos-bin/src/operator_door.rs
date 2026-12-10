@@ -3915,8 +3915,9 @@ impl DoorInner {
                 .await
                 .map_err(|error| error.to_string())??;
         }
-        let kind = maos_kernel_core::iac::transparency_log::FrameKind::TelemetryEvent;
         let origin = maos_domain::invariants::i3::FrameOrigin::Kernel;
+        // The kind is spelled at each writer call (not bound to a variable) so the FR4 writer
+        // doorbell sees a `TelemetryEvent` row, a kind that is never an external call.
         // The Transparency Log's row writer is the kernel's I2 writer: on a write failure it
         // PANICS (log-before-deliver) rather than returning. That is exactly the "receipt is not
         // durable" condition here, so it is converted to the typed error at this boundary; the
@@ -3924,11 +3925,22 @@ impl DoorInner {
         let appended =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match correlation {
                 Some(key) => self.transparency_log.insert_frame_event_with_correlation(
-                    kind, spirit_pid, None, &key, intent, bytes, origin,
+                    maos_kernel_core::iac::transparency_log::FrameKind::TelemetryEvent,
+                    spirit_pid,
+                    None,
+                    &key,
+                    intent,
+                    bytes,
+                    origin,
                 ),
-                None => self
-                    .transparency_log
-                    .insert_frame_event(kind, spirit_pid, None, intent, bytes, origin),
+                None => self.transparency_log.insert_frame_event(
+                    maos_kernel_core::iac::transparency_log::FrameKind::TelemetryEvent,
+                    spirit_pid,
+                    None,
+                    intent,
+                    bytes,
+                    origin,
+                ),
             }));
         appended
             .map(|_| ())
@@ -4690,12 +4702,16 @@ impl OperatorDoor {
         intent: &str,
         receipt: &[u8],
     ) -> Result<(), String> {
-        let kind = maos_kernel_core::iac::transparency_log::FrameKind::TelemetryEvent;
         let origin = maos_domain::invariants::i3::FrameOrigin::Kernel;
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.0
-                .transparency_log
-                .insert_frame_event(kind, spirit_pid, None, intent, receipt, origin)
+            self.0.transparency_log.insert_frame_event(
+                maos_kernel_core::iac::transparency_log::FrameKind::TelemetryEvent,
+                spirit_pid,
+                None,
+                intent,
+                receipt,
+                origin,
+            )
         }))
         .map(|_| ())
         .map_err(|_| "transparency log write failed".to_owned())

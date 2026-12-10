@@ -39,14 +39,16 @@ const FIXTURE_PATH: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../tests/fixtures/spirit-eval-28-4/nash-v3.json"
 );
-const FIXTURE_SHA256: &str = "d2122f15e81220b753235c0ee93841c8f47f266cb701280f3322a2156e7858e2";
+const FIXTURE_SHA256: &str = "715c25e0d3c13ba832c109a74f6d2824251754ebebb215f06fb2b98d50d4c4fd";
 
-/// The superseded PS-ops/1 packet: historical, byte-identical, no active caller.
+/// The portable derivative of the superseded PS-ops/1 packet (basis metadata only differs from the
+/// historical bytes, which live only at the base revision): comparison only, never scored.
 const HISTORICAL_PATH: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../tests/fixtures/spirit-eval-28-4/nash.json"
 );
-const HISTORICAL_SHA256: &str = "ccfa074b1ea7bf8e70552a4229ce7e4e4ebee82de7cdcbe6a73f69001129d87a";
+const PORTABLE_COMPARISON_SHA256: &str =
+    "37d96bfc36fa6fb374f1900655287d119ea67eeaaa770051529f34f7e364d20c";
 
 /// The six records whose historical oracle named a specific the deterministic fix never selects.
 /// In PS-ops/2 they are descriptive-only optional context, never required units.
@@ -643,13 +645,16 @@ fn optional_context_is_descriptive_non_credit_unselected_and_adds_no_unit() {
 }
 
 #[test]
-fn the_historical_ps_ops_1_fixture_is_byte_identical_and_inputs_carry_over_unchanged() {
+fn the_portable_ps_ops_1_comparison_derivative_is_pinned_and_inputs_carry_over_unchanged() {
     let bytes = std::fs::read(HISTORICAL_PATH).expect("historical bytes");
     let digest: String = Sha256::digest(&bytes)
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    assert_eq!(digest, HISTORICAL_SHA256, "the historical fixture drifted");
+    assert_eq!(
+        digest, PORTABLE_COMPARISON_SHA256,
+        "the portable PS-ops/1 comparison derivative drifted"
+    );
 
     let old = historical_value();
     let new = fixture_value();

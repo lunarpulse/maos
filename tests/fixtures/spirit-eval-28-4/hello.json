@@ -2,8 +2,8 @@
   "spirit": "Hello",
   "provenance": "synthetic-independent-source-draft",
   "basis": [
-    "local://e28-4-oracle-orch-hello.md (reader view; line 12 also read in full)",
-    "local://e28-4-operator-freeze-checkpoint.md:9-15:raw",
+    "private synthetic oracle proposal (reader view; line 12 also read in full)",
+    "private operator freeze checkpoint",
     "skill://bmad-agent-po (workflow instruction only; not label evidence)"
   ],
   "limits": "All identities, bindings, grants, policies and endpoints below are fictional caller-side source facts, not actual issuance or authentic label attestations. Requested/configured routes are not served-pin receipts. Actual issuance, real served-pin receipts and integration validation remain unavailable. No prompt or Hello output was inspected or used to derive these facts. Input describes caller configuration, not prompt text; labels, sources and rationale must not enter requests. No claim that the unchanged prompt can produce these outcomes. Preparation only: no exposure clearance, freeze, minima or exit approval, activation, inference or release. Tuning is excluded from the five cases.\n\nFor admission, read the singleton grant from the issuer record first and check that it authorizes completion on the exact requested and configured pin. Never construct a grant from a route. A real runtime case still requires actual issuance, policy and resolver records bound to that case, plus a matching served-pin receipt; missing or conflicting evidence blocks admission.",

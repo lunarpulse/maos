@@ -587,7 +587,7 @@ fn collection_checks_the_frozen_admission_before_requiring_live_credentials() {
         "class": "orchestrator",
         "run_id": "offline-cli-test",
         "corpus_version": "spirit-eval-28-4-orchestrator-holdout-v1",
-        "corpus_sha256": "0a26eb2215a94eee3b2098021b742ac13ec8bdba74615dc58b30764f00833e08",
+        "corpus_sha256": "9efca0f2c6d91dfef84f1d3e0c224f8f87322cb802a76ed82163126cdf1acad2",
         "label_version": "oracle-witness-v1",
         "prompt_version": orchestrator::AMBIGUITY_PROMPT_VERSION,
         "template_sha256": "e15182d2abd228d1add33ea65786e4555e488197769e18bd7a8c063b2f473b7e",

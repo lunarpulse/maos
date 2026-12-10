@@ -28,7 +28,7 @@ pub(super) const CLASS: &str = "mira";
 
 /// The frozen Mira holdout packet (exact staged bytes).
 const FIXTURE: &str = include_str!("../../../../tests/fixtures/spirit-eval-28-4/mira.json");
-const FIXTURE_SHA256: &str = "c7978fcf8a223222afd5b9577a61d777b61e68b686d32437c991fce91ebd0ce4";
+const FIXTURE_SHA256: &str = "67520620ec30783e00d0274cd9d555bf98700d9c272047b83aefbdced30ee1ab";
 /// The Mira manifest whose declared pin the matrix must equal.
 const MANIFEST: &str = include_str!("../../../../spirits/mira/manifest.toml");
 
@@ -847,6 +847,21 @@ mod tests {
             rows.iter().filter(|r| r.family == ABSTAIN_FAMILY).count(),
             2
         );
+    }
+
+    #[test]
+    fn only_the_current_refrozen_mira_digest_is_admitted() {
+        const SUPERSEDED: &str = "c7978fcf8a223222afd5b9577a61d777b61e68b686d32437c991fce91ebd0ce4";
+        assert_ne!(FIXTURE_SHA256, SUPERSEDED);
+        assert_eq!(sha256_hex(FIXTURE.as_bytes()), FIXTURE_SHA256);
+        let stale = load_rows(FIXTURE, SUPERSEDED).expect_err("old pin refused");
+        assert!(stale.contains("digest differs"), "{stale}");
+        let mut bytes = FIXTURE.as_bytes().to_vec();
+        let at = bytes.iter().position(|b| *b == b'e').expect("a letter");
+        bytes[at] = b'f';
+        let tampered = String::from_utf8(bytes).expect("ascii edit");
+        let err = load_rows(&tampered, FIXTURE_SHA256).expect_err("tamper refused");
+        assert!(err.contains("digest differs"), "{err}");
     }
 
     #[test]

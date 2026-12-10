@@ -10,7 +10,7 @@ const HELLO_BYTES: &[u8] =
 const NASH_BYTES: &[u8] =
     include_bytes!("../../../../tests/fixtures/spirit-eval-28-4/nash-v3.json");
 const HELLO_SHA256: &str = "23cef61047a5792298a489f8f71557958913ceacd9a25dfb73c6392de82f7064";
-const NASH_SHA256: &str = "d2122f15e81220b753235c0ee93841c8f47f266cb701280f3322a2156e7858e2";
+const NASH_SHA256: &str = "715c25e0d3c13ba832c109a74f6d2824251754ebebb215f06fb2b98d50d4c4fd";
 
 const WITHHELD: &str = "all denominators withheld; no model failure counted; no exit pass claimed";
 
@@ -83,6 +83,17 @@ mod tests {
             assert!(!text.contains("authentic exact-pin replay"), "{class}");
             assert!(text.ends_with(WITHHELD));
         }
+    }
+
+    #[test]
+    fn the_superseded_nash_digest_is_not_an_admissible_pin() {
+        const SUPERSEDED: &str = "d2122f15e81220b753235c0ee93841c8f47f266cb701280f3322a2156e7858e2";
+        assert_ne!(NASH_SHA256, SUPERSEDED);
+        assert_eq!(sha256_hex(NASH_BYTES), NASH_SHA256);
+        assert_eq!(sha256_hex(HELLO_BYTES), HELLO_SHA256);
+        let text = rejected("nash");
+        assert!(!text.contains("fixture_sha256_mismatch"), "{text}");
+        assert!(!text.contains(SUPERSEDED), "{text}");
     }
 
     #[test]

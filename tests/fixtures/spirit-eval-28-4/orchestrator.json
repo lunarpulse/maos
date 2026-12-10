@@ -2,8 +2,8 @@
   "spirit": "Orchestrator",
   "provenance": "synthetic-independent-source-draft",
   "basis": [
-    "local://e28-4-oracle-orch-hello.md (design, including full line 11)",
-    "local://e28-4-operator-freeze-checkpoint.md:9-15:raw (counts)"
+    "private synthetic oracle proposal (design, including full line 11)",
+    "private operator freeze checkpoint (counts)"
   ],
   "scope": "Fictional authored rules and deductions only; not production observations, receipts or label attestations. Preparation only; no exposure clearance, freeze, inference, activation, minima or exit approval, or release.",
   "records": [

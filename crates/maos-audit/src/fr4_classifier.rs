@@ -712,7 +712,7 @@ pub const WRITER_SHAPES: &[WriterShapeEntry] = &[
     // Story 22-8: Mira's native directed-task reply row, written before `completed` as a
     // component's mailbox reply is (`{"TaskComplete":{"result":"<answer json>"}}`).
     WriterShapeEntry {
-        site: ("native_task.rs", "run", 0),
+        site: ("native_task.rs", "turn", 0),
         kind: 1,
         token: TokenColumn::Absent,
         intent: WriterIntent::Exact("task.reply"),

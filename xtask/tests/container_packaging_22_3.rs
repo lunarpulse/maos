@@ -195,6 +195,427 @@ fn chart_version_and_values_match_the_contract() {
     }
 }
 
+// ── Chart exposure check ────────────────────────────────────────────────────────────────────
+//
+// Fail-closed model of the chart's Go templates, so nothing here assumes Helm is installed. Every
+// `{{ ... }}` action must be one of the WHITELISTED forms below; any other construct (`tpl`,
+// `template`, `else`, an unlisted `with`/`range`/helper, a guard on `.Values.a2a` that is not an
+// exact `.Values.a2a.enabled` combined only by `and`/`not`) FAILS the test naming it, because
+// unmodelled output could declare a port or resource this scan would then not see.
+//
+// Whitelist (explicit):
+//   helpers (`include "<name>" .`): maos.fullname maos.labels maos.selectorLabels maos.image
+//     maos.securityContext maos.secretName — defined in `_helpers.tpl`, which must itself hold no
+//     port/kind/toYaml/template construct;
+//   `with`: .Values.resources .Values.nodeSelector .Values.tolerations .Values.affinity (the only
+//     place `toYaml .` may appear); `range $name, $value := .Values.secrets` (secret.yaml);
+//   value refs `.Values.<path>` / `$var` with filters quote, toString, sha256sum, nindent N;
+//   `required "<msg>" .Values.<path>`; `fail (printf ...)`; `if`/`end`.
+const HELPERS: &[&str] = &[
+    "maos.fullname",
+    "maos.labels",
+    "maos.selectorLabels",
+    "maos.image",
+    "maos.securityContext",
+    "maos.secretName",
+];
+const WITH_WHITELIST: &[&str] = &[
+    ".Values.resources",
+    ".Values.nodeSelector",
+    ".Values.tolerations",
+    ".Values.affinity",
+];
+
+fn unmodelled(file: &str, what: &str) -> ! {
+    panic!("{file}: unmodelled template construct `{what}`: the chart exposure check fails closed")
+}
+
+/// Tokens of a Go-template guard: parentheses and words.
+fn guard_tokens(expr: &str) -> Vec<String> {
+    expr.replace('(', " ( ")
+        .replace(')', " ) ")
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Evaluate a guard that mentions `.Values.a2a`: only `.Values.a2a.enabled`, `not`, `and`.
+fn eval_a2a_guard(file: &str, expr: &str, enabled: bool) -> bool {
+    fn parse(file: &str, expr: &str, toks: &[String], at: &mut usize, enabled: bool) -> bool {
+        let tok = toks
+            .get(*at)
+            .unwrap_or_else(|| unmodelled(file, expr))
+            .clone();
+        *at += 1;
+        match tok.as_str() {
+            ".Values.a2a.enabled" => enabled,
+            "(" => {
+                let value = parse(file, expr, toks, at, enabled);
+                if toks.get(*at).map(String::as_str) != Some(")") {
+                    unmodelled(file, expr);
+                }
+                *at += 1;
+                value
+            }
+            "not" => !parse(file, expr, toks, at, enabled),
+            "and" => {
+                let first = parse(file, expr, toks, at, enabled);
+                let second = parse(file, expr, toks, at, enabled);
+                first && second
+            }
+            _ => unmodelled(file, expr),
+        }
+    }
+    let toks = guard_tokens(expr);
+    let mut at = 0;
+    let value = parse(file, expr, &toks, &mut at, enabled);
+    if at != toks.len() {
+        unmodelled(file, expr);
+    }
+    value
+}
+
+fn is_value_path(token: &str) -> bool {
+    token.starts_with(".Values.")
+        && token
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_')
+}
+
+/// A guard that does not mention `.Values.a2a`: only value paths joined by and/or/not/parentheses.
+fn check_plain_guard(file: &str, expr: &str) {
+    // The one non-value guard: secret.yaml's registered-name check.
+    if expr == "not (hasPrefix \"MAOS_\" $name)" {
+        return;
+    }
+    for tok in guard_tokens(expr) {
+        if !(matches!(tok.as_str(), "and" | "or" | "not" | "(" | ")") || is_value_path(&tok)) {
+            unmodelled(file, expr);
+        }
+    }
+}
+
+/// The inline value expression: head plus whitelisted filters. `in_with` allows `toYaml .`.
+fn check_value_action(file: &str, inner: &str, in_with: bool) -> bool {
+    let mut parts = inner.split(" | ");
+    let head = parts.next().unwrap_or("").trim();
+    let ok_head = is_value_path(head)
+        || (head.starts_with('$')
+            && head[1..]
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_'))
+        || (head == "toYaml ." && in_with)
+        || head
+            .strip_prefix("required \"")
+            .and_then(|rest| rest.split_once("\" "))
+            .is_some_and(|(msg, path)| !msg.contains('"') && is_value_path(path))
+        || head
+            .strip_prefix("include \"")
+            .and_then(|rest| rest.strip_suffix("\" ."))
+            .is_some_and(|name| HELPERS.contains(&name));
+    if !ok_head {
+        unmodelled(file, inner);
+    }
+    for filter in parts {
+        let filter = filter.trim();
+        let ok = matches!(filter, "quote" | "toString" | "sha256sum")
+            || filter
+                .strip_prefix("nindent ")
+                .is_some_and(|n| n.chars().all(|c| c.is_ascii_digit()));
+        if !ok {
+            unmodelled(file, inner);
+        }
+    }
+    head == ".Values.a2a.port"
+}
+
+/// Render one template for a given `a2a.enabled`: guards on `.Values.a2a` are evaluated; every
+/// other conditional/`with`/`range` body is kept (over-approximation); directive and whole-line
+/// include/nindent lines are dropped (their content is port-free: helpers and values data are
+/// checked separately); inline value actions become a scalar (`18443` for the A2A port).
+fn render_chart_template(file: &str, template: &str, a2a_enabled: bool) -> String {
+    let mut stack: Vec<(bool, bool)> = Vec::new(); // (keep, is_with)
+    let mut out = String::new();
+    for line in template.lines() {
+        let mut actions: Vec<(usize, usize, String)> = Vec::new();
+        let mut from = 0;
+        while let Some(open) = line[from..].find("{{") {
+            let open = from + open;
+            let close = line[open..]
+                .find("}}")
+                .unwrap_or_else(|| unmodelled(file, line))
+                + open
+                + 2;
+            let inner = line[open + 2..close - 2]
+                .trim()
+                .trim_matches('-')
+                .trim()
+                .to_owned();
+            actions.push((open, close, inner));
+            from = close;
+        }
+        let whole_line =
+            actions.len() == 1 && line.trim().starts_with("{{") && line.trim().ends_with("}}");
+        let mut port_scalar = false;
+        for (_, _, inner) in &actions {
+            if inner == "end" {
+                stack
+                    .pop()
+                    .unwrap_or_else(|| unmodelled(file, "end without opener"));
+            } else if let Some(expr) = inner.strip_prefix("if ") {
+                let keep = if expr.contains(".Values.a2a") {
+                    eval_a2a_guard(file, expr, a2a_enabled)
+                } else {
+                    check_plain_guard(file, expr);
+                    true
+                };
+                stack.push((keep, false));
+            } else if let Some(expr) = inner.strip_prefix("with ") {
+                if !WITH_WHITELIST.contains(&expr.trim()) {
+                    unmodelled(file, inner);
+                }
+                stack.push((true, true));
+            } else if let Some(expr) = inner.strip_prefix("range ") {
+                if expr.trim() != "$name, $value := .Values.secrets" {
+                    unmodelled(file, inner);
+                }
+                stack.push((true, false));
+            } else if inner.starts_with("fail (printf \"") {
+                // the secret key-name guard: renders nothing
+            } else {
+                let in_with = stack.iter().any(|(_, w)| *w);
+                port_scalar |= check_value_action(file, inner, in_with);
+            }
+        }
+        if !stack.iter().all(|(keep, _)| *keep) || whole_line {
+            continue;
+        }
+        let mut rendered = line.to_owned();
+        for (open, close, _) in actions.iter().rev() {
+            let scalar = if port_scalar { "18443" } else { "v" };
+            rendered.replace_range(*open..*close, scalar);
+        }
+        out.push_str(&rendered);
+        out.push('\n');
+    }
+    if !stack.is_empty() {
+        unmodelled(file, "unbalanced template directives");
+    }
+    out
+}
+
+const FORBIDDEN_KEYS: &[&str] = &[
+    "hostPort",
+    "hostIP",
+    "hostNetwork",
+    "hostPID",
+    "hostIPC",
+    "hostPath",
+    "nodePort",
+    "externalIPs",
+    "loadBalancerIP",
+    "loadBalancerClass",
+];
+
+/// Structurally inspect every YAML document (`---` multi-doc; JSON-style or quoted keys parse the
+/// same): only the expected kinds, no host exposure key anywhere, and the only `ports` lists are
+/// the one named `a2a-https` container port and its ClusterIP Service port, and only when enabled.
+fn check_manifests(text: &str, enabled: bool, origin: &str) {
+    let mut docs: Vec<String> = vec![String::new()];
+    for line in text.lines() {
+        if line.trim_end() == "---" {
+            docs.push(String::new());
+        } else {
+            let last = docs.last_mut().unwrap();
+            last.push_str(line);
+            last.push('\n');
+        }
+    }
+    let (mut kinds, mut port_lists) = (Vec::new(), 0);
+    for doc in docs {
+        let value: Value = serde_yaml::from_str(&doc)
+            .unwrap_or_else(|e| panic!("{origin}: a document does not parse: {e}"));
+        if value.is_null() {
+            continue;
+        }
+        let kind = value["kind"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{origin}: a document has no string kind"))
+            .to_owned();
+        let allowed = ["StatefulSet", "ConfigMap", "Secret"].contains(&kind.as_str())
+            || (enabled && kind == "Service");
+        assert!(
+            allowed,
+            "{origin}: unexpected resource kind {kind} (a2a {enabled})"
+        );
+        fn walk(v: &Value, kind: &str, origin: &str, lists: &mut usize, enabled: bool) {
+            match v {
+                Value::Mapping(map) => {
+                    for (k, val) in map {
+                        let key = k.as_str().unwrap_or("");
+                        assert!(
+                            !FORBIDDEN_KEYS.contains(&key),
+                            "{origin}: {kind} declares {key}"
+                        );
+                        if key == "type" {
+                            assert!(
+                                !matches!(
+                                    val.as_str(),
+                                    Some("NodePort" | "LoadBalancer" | "ExternalName")
+                                ),
+                                "{origin}: {kind} service type {val:?}"
+                            );
+                        }
+                        if key == "ports" {
+                            *lists += 1;
+                            assert!(enabled, "{origin}: ports declared while a2a is disabled");
+                            let seq = val
+                                .as_sequence()
+                                .unwrap_or_else(|| panic!("{origin}: ports is not a list"));
+                            assert_eq!(seq.len(), 1, "{origin}: exactly one declared port");
+                            let entry = seq[0].as_mapping().unwrap();
+                            let mut keys: Vec<&str> =
+                                entry.keys().filter_map(Value::as_str).collect();
+                            keys.sort_unstable();
+                            match kind {
+                                "StatefulSet" => {
+                                    assert_eq!(keys, ["containerPort", "name"], "{origin}")
+                                }
+                                "Service" => assert_eq!(
+                                    keys,
+                                    ["name", "port", "protocol", "targetPort"],
+                                    "{origin}"
+                                ),
+                                other => panic!("{origin}: {other} declares ports"),
+                            }
+                            assert_eq!(entry["name"].as_str(), Some("a2a-https"), "{origin}");
+                            if kind == "Service" {
+                                assert_eq!(entry["protocol"].as_str(), Some("TCP"), "{origin}");
+                                assert_eq!(
+                                    entry["targetPort"].as_str(),
+                                    Some("a2a-https"),
+                                    "{origin}"
+                                );
+                            }
+                        }
+                        walk(val, kind, origin, lists, enabled);
+                    }
+                }
+                Value::Sequence(seq) => seq
+                    .iter()
+                    .for_each(|e| walk(e, kind, origin, lists, enabled)),
+                _ => {}
+            }
+        }
+        walk(&value, &kind, origin, &mut port_lists, enabled);
+        if kind == "Service" {
+            assert_eq!(
+                value["spec"]["type"].as_str(),
+                Some("ClusterIP"),
+                "{origin}: peer Service is ClusterIP"
+            );
+        }
+        kinds.push(kind);
+    }
+    assert_eq!(
+        kinds.iter().filter(|k| *k == "Service").count(),
+        usize::from(enabled),
+        "{origin}"
+    );
+    assert_eq!(
+        port_lists,
+        if enabled { 2 } else { 0 },
+        "{origin}: declared port lists (a2a {enabled})"
+    );
+}
+
+fn assert_a2a_is_the_only_opt_in_exposure() {
+    let values = yaml("packaging/helm/maos/values.yaml");
+    assert_eq!(
+        values["a2a"]["enabled"].as_bool(),
+        Some(false),
+        "a2a is off by default"
+    );
+    let templates = root().join("packaging/helm/maos/templates");
+    // Helpers: every whitelisted helper is defined, and the file carries nothing that could emit
+    // ports, resources or unmodelled output.
+    let helpers = std::fs::read_to_string(templates.join("_helpers.tpl")).unwrap();
+    for name in HELPERS {
+        assert!(helpers.contains(&format!("define \"{name}\"")), "{name}");
+    }
+    for forbidden in [
+        "ports",
+        "containerPort",
+        "hostPort",
+        "kind:",
+        "toYaml",
+        "tpl ",
+        "template ",
+        "Ingress",
+    ] {
+        assert!(
+            !helpers.contains(forbidden),
+            "_helpers.tpl holds `{forbidden}`"
+        );
+    }
+    let mut files: Vec<(String, String)> = Vec::new();
+    for entry in std::fs::read_dir(&templates).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if name != "_helpers.tpl" && name != "NOTES.txt" {
+            assert!(
+                name.ends_with(".yaml"),
+                "unexpected chart template file {name}"
+            );
+            files.push((name, std::fs::read_to_string(&path).unwrap()));
+        }
+    }
+    for enabled in [false, true] {
+        let mut text = String::new();
+        for (name, raw) in &files {
+            text.push_str("---\n");
+            text.push_str(&render_chart_template(name, raw, enabled));
+        }
+        check_manifests(
+            &text,
+            enabled,
+            if enabled {
+                "templates (a2a on)"
+            } else {
+                "templates (a2a off)"
+            },
+        );
+    }
+    // In ADDITION, real Helm renders when `helm` is on PATH (skipped silently when absent).
+    for enabled in [false, true] {
+        let mut cmd = std::process::Command::new("helm");
+        cmd.arg("template")
+            .arg("maos")
+            .arg(root().join("packaging/helm/maos"));
+        if enabled {
+            cmd.args([
+                "--set",
+                "a2a.enabled=true",
+                "--set",
+                "a2a.port=18443",
+                "--set-string",
+                "a2a.tlsSecret=peer-tls",
+            ]);
+        }
+        let Ok(output) = cmd.output() else { continue };
+        assert!(
+            output.status.success(),
+            "helm template failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        check_manifests(
+            &String::from_utf8_lossy(&output.stdout),
+            enabled,
+            "helm template",
+        );
+    }
+}
+
 #[test]
 fn statefulset_template_pins_probe_security_pvc_and_no_door_exposure() {
     let sts = text("packaging/helm/maos/templates/statefulset.yaml");
@@ -217,19 +638,13 @@ fn statefulset_template_pins_probe_security_pvc_and_no_door_exposure() {
         );
     }
     assert!(!sts.contains("httpGet") && !sts.contains("tcpSocket"));
-    // The door never leaves loopback: no Service, no port, no host networking, no socket, no privilege.
-    assert!(!sts.contains("containerPort") && !sts.contains("hostPort"));
+    // The operator door never leaves loopback: no host port, no host networking, no socket, no
+    // privilege. The ONLY declared port is the opt-in A2A peer port, checked below.
+    assert!(!sts.contains("hostPort"));
     assert!(!sts.contains("hostNetwork") && !sts.contains("hostPath"));
     assert!(!sts.contains("docker.sock") && !sts.contains("podman.sock"));
     assert!(!sts.contains("privileged: true"));
-    let dir = root().join("packaging/helm/maos/templates");
-    for entry in std::fs::read_dir(dir).unwrap() {
-        let body = std::fs::read_to_string(entry.unwrap().path()).unwrap();
-        assert!(
-            !body.contains("kind: Service\n"),
-            "the chart renders no Service"
-        );
-    }
+    assert_a2a_is_the_only_opt_in_exposure();
     let helpers = text("packaging/helm/maos/templates/_helpers.tpl");
     for line in [
         "runAsNonRoot: true",

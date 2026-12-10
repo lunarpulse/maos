@@ -164,6 +164,98 @@ workspace feature unification means a workspace archive must not replace a packa
   uploading alongside those logs so artifact layout stays coherent. Do not weaken tree-ID provenance or ignore
   arbitrary untracked files to accommodate a consumer's own outputs.
 
+## Standing local verification set (Epic 29, Story 29.4)
+
+The integrated cross-epic local set for E24–E28. Reviews still select touched suites and the default pre-push stays
+scoped to changed packages and direct dependants (above), so a change that breaks a cross-crate journey owned by
+another epic is not seen by either; this block is the runnable list that closes that gap (the E26 retrospective's
+omitted `maos-journey-test`). It is not a CI gate, not a replacement for the sprint-era lists, and every row is local,
+offline and credential-free: no `--ignored`, no `--allow-skip`, no `record`/`live` inference mode, no provider key.
+`crates/maos-bin/tests/residual_closure_29/verification_set_29_4.rs` parses this exact block (commented lines are
+ignored; a filtered package, an extra flag or a live mode is a different selection) and names any required selection
+that is missing.
+
+```sh
+# Cross-cutting: the whole journey package, older journeys included.
+cargo test --locked --offline -p maos-journey-test
+# E24
+cargo test --locked --offline -p maos-bin --test operator_plane_24
+# E25 (the offline verifier without --allow-skip; run after `cargo build -p maos-bin`)
+cargo test --locked --offline -p maos-bin --test verify_25_1
+cargo test --locked --offline -p maos-bin --test control_map_25
+maos verify --offline
+# E26
+cargo test --locked --offline -p maos-journey-test --test journey_fleet
+# E27
+cargo test --locked --offline -p maos-bin --test manifest_model_pin_s1
+cargo test --locked --offline -p maos-providers --test usage_s2
+# E28 hermetic targets
+cargo test --locked --offline -p xtask --test spirit_eval_protocol_28_1
+cargo test --locked --offline -p butler --test halt_live_baseline_28_2
+cargo test --locked --offline -p researcher --test distill_live_baseline_28_3
+cargo test --locked --offline -p orchestrator --test ambiguity_baseline_28_4
+cargo test --locked --offline -p maos-spirit-hello --test intro_baseline_28_4
+cargo test --locked --offline -p mira --test signal_baseline_28_4
+cargo test --locked --offline -p nash --test phrasing_baseline_28_4
+# E28 filed CLI witnesses (replay only)
+MAOS_INFERENCE_MODE=replay maos eval halt --class butler
+MAOS_INFERENCE_MODE=replay maos eval distill --class researcher
+MAOS_INFERENCE_MODE=replay maos eval halt --class orchestrator
+MAOS_INFERENCE_MODE=replay maos eval intro --class hello-spirit
+MAOS_INFERENCE_MODE=replay maos eval extract --class mira
+MAOS_INFERENCE_MODE=replay maos eval phrase --class nash
+```
+
+Record executed/ignored/substrate-only counts per command. Limits of a green local run:
+
+- `cargo test -p PACKAGE` is not a substitute for a named `--test TARGET`, and a zero-test filter is not evidence.
+- `maos verify --offline` without `--allow-skip` is the filed E25 exit. Without confined T3 enforcement it reports
+  SKIPPED and exits nonzero; that is not a no-skip pass. The offline witness is recorded separately from `verify_25_1`.
+- `journey_fleet` is the fixture CLI with no provider; the signed-T3 and XFS legs are not exercised here. Do not run
+  it again when its exact result is already in the package run.
+- E27 rows are the two filed slices, not whole-epic acceptance. E28 rows are hermetic baselines: no ignored, live or
+  paid activation, and no 28.4 acceptance. At this revision the Researcher live-baseline target
+  `distill_live_baseline_28_3` is not in the tree (28.3's live baseline is unfinished), so that row fails with
+  "no test target named" until it lands; it is a red row, never a pass or a skip.
+- Green local tests are not hosted, billing or enforcement proof.
+
+### Known environment-bound reds (not fixed, masked or counted as passes)
+
+Entries 1 and 2 are host-substrate failures recorded by the E25/E26 retrospectives and the Story 26.2 handoff inventory; entry 3 is the one required target missing from the tree.
+
+1. **`maos-bin` / `spawned_scope_17_3c` (seven tests).** Signature: panic
+   `MAOS_17_2_CGROUP_MODE is required: environment variable not found` from `cgroup_test_mode()`
+   (`crates/maos-bin/tests/spawned_scope_17_3c.rs`) when the variable is unset. Failing tests:
+   `admitted_t2_echo_enforces_exact_live_caps_in_delegated_mode`,
+   `fast_t2_crash_then_restart_orders_one_downgrade_after_crash`,
+   `memory_only_t2_live_child_has_exact_rlimits_and_mode_truthful_journal`,
+   `resource_downgrade_append_panic_follows_live_child_observer_installation`,
+   `resource_downgrade_memory_only_is_persisted_for_each_fast_t2_restart`,
+   `resource_downgrade_no_resource_or_fd_only_t2_spawn_emits_no_row`,
+   `resource_downgrade_strict_cpu_pid_and_failed_t2_spawns_emit_no_row`.
+   An explicit `MAOS_17_2_CGROUP_MODE=undelegated` run exercises only the undelegated branches and is **not** delegated
+   proof. Real ceilings need a local Linux host with a writable delegated cgroup v2 and `cpu memory pids` controllers,
+   run through `scripts/run_cgroup_ceiling_17_2.py run --mode delegated` and followed by its `check-log` no-skip,
+   count and required-name controls (Story 26.2 plan, handoff inventory rows 1–7 and its delegated commands).
+   Rerun trigger: any change under the spawned-scope, cgroup or resource-downgrade paths, or a move to a delegated
+   host. Unproven until then: live CPU, memory and PID ceilings.
+2. **`maos-bin` / `wasm_skill_authoring_20_8`, only
+   `signed::installed_signed_manifest_journals_verified_publisher_and_rejects_tamper`.** Signature:
+   `cli bridge sandbox refused: … declared CPU or PID cap requires a writable delegated cgroup`. A mode variable does
+   not supply that resource. Rerun
+   `cargo test -p maos-bin --test wasm_skill_authoring_20_8 signed::installed_signed_manifest_journals_verified_publisher_and_rejects_tamper -- --exact`
+   inside the delegated runner above on a host with writable delegated cgroup v2 (handoff inventory row 8). A
+   publisher or tamper assertion failure after admission is **not** this environmental red. Unproven until then:
+   verified-publisher journaling and tamper rejection under a real delegated cgroup.
+3. **`researcher` / `distill_live_baseline_28_3` (absent target, not environmental).** Signature: Cargo
+   `no test target named `distill_live_baseline_28_3``. Story 28.3's live baseline is unfinished, so the standing
+   block's Researcher row is a **red row, never a pass or a skip**. Rerun trigger: the 28.3 live-baseline target
+   landing, after which this entry is deleted and the row must resolve to a real target. Unproven until then: the
+   Researcher hermetic baseline.
+
+For every rerun compare the test identity **and the first causal failure**, not binary names or counts alone. Neither
+entry is a blanket skip, and neither may be reported as a pass from an undelegated or unprovisioned host.
+
 ## Pre-push (20-16)
 
 Before **every push of a story tree**, require `cargo run -p xtask -- prepush` to exit 0. Record its exit and

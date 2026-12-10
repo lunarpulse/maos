@@ -2,8 +2,8 @@
   "spirit": "Mira",
   "provenance": "synthetic-independent-source-draft",
   "basis": [
-    "local://e28-4-oracle-mira-nash.md (proposal, reader view)",
-    "local://e28-4-operator-freeze-checkpoint.md:9-15:raw",
+    "private synthetic oracle proposal (proposal, reader view)",
+    "private operator freeze checkpoint",
     "skill://bmad-agent-po (procedural instructions only)"
   ],
   "scope": "Fictional source facts and incident notes authored for this draft. Source references are invented. No production data, receipts, label attestations, measurement, approval or freeze.",

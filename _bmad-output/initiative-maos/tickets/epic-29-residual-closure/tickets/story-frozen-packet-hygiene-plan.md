@@ -3,7 +3,7 @@ title: "Frozen packet hygiene"
 type: feature
 ticket: 2
 created: '2026-12-10'
-status: ready-for-dev
+status: in-review
 baseline_revision: 'b428daae2ba455a52313321c0aae750f4a68cc71'
 risk: medium
 review: light
@@ -85,3 +85,22 @@ Use the same search on the landing index (`--cached` in place of the revision); 
 ## Forecast and review
 
 Light independent review: fixture metadata, existing bindings and local test witnesses only. CODEOWNERS' special cassette rule does not cover these paths. Existing 28.4 admission requirements remain unchanged; this is **not** re-admission of holdout evidence. Stop on a proposed label, template, admission-rule or floor change; none is authorized. No live checks. Forecast from reading the loaders, pin sites, parsers and CLI witnesses: **+0 kernel LOC (+0.000 kLOC)**, 22,919 tokei, 81 below 23,000 alarm; **+0.020–0.090 test/harness kLOC**, near-zero production net (literal replacements), aggregate about 289.064–289.134 kLOC versus measured 289.044. TSV/Markdown/JSON are not Rust growth. Prebuilt `check-kernel-baseline` passed (29,326 pinned physical lines; distinct from tokei); `kloc-check` passed. At landing run both prebuilt gates with `--json`, compare actuals. No pin/HISTORY churn for unchanged kernel. No prototype, cargo run, hosted CI or provider call as planning evidence.
+
+## Implementation Notes
+
+- **What/where.** Five `tests/fixtures/spirit-eval-28-4/*.json` `basis` strings re-frozen by the exact authorized transform (Hello v2 byte-identical); all six ledger digests reproduce at the base revision and in the tree. Pins moved together in `crates/maos-bench/src/spirit_replay.rs` (Orchestrator), `spirit_replay/mira.rs`, `spirit_replay/admission.rs` and `spirit_replay/hello_nash.rs` (Nash v3), `spirits/nash/tests/phrasing_baseline_28_4.rs` (current plus the PS-ops/1 comparison, renamed as a portable derivative), and the synthetic admission digest in `crates/maos-bin/tests/eval_spirit_replay_28_4.rs`. No old pin is accepted anywhere. `spirits/butler/eval/floors.toml` `result_file` now starts at the basename with all three digests intact; the explanatory comment was corrected. The 28.4 plan has a dated custody addendum and a neutral residual sentence.
+- **Tests added.** Bench-lib: old pin plus one-byte tamper refused on digest (Orchestrator, Mira) and superseded Nash digest not admissible. New module `crates/maos-bin/tests/residual_closure_29/frozen_packet_hygiene_29_2.rs` (five tests: ledger and transform against `git show` at base, semantic-edit control, Butler floor pairs, changed-file scan, current admission via `admit_collection` with old pin, one-byte tamper and tampered admission). The module is not registered here; the orchestrator adds its `#[path]` line to the root.
+- **Evidence (observed, offline).** `-p maos-bench --lib spirit_replay` 81 passed; `-p maos-bin --test eval_spirit_replay_28_4` 15; ambiguity 3, intro 14, signal 15, phrasing 15, `-p butler --test halt_live_baseline_28_2` 8, all passed. Module run through a temporary root (removed): 5 passed.
+- **Plants (single batch, hash-restored).** one-character Mira content edit -> ledger test fails; swapped results/log hash -> floor test fails; blank `result_file` -> two halt_live_baseline tests fail; Orchestrator and Mira pins reverted/changed -> bench tests fail; session URI added to a fixture -> scan and ledger tests fail. All restored; green rebuild after.
+- **Residuals.** Sweep TSV dispositions unchanged (H/W/T retained, owner-routed); no CLI record-mode case was added (the library admission witness is used instead, per the no-record-mode rule). 28.4 stays blocked; no measurement, label or floor change.
+- **Review.** Round 0; light review pending.
+
+### Round 1 (review correction)
+
+- The module no longer embeds the removed session references: the transform finds them in the base object at test time. The hygiene scan now covers this module and the other changed test and source files as well as the fixtures and floors.
+- The module is registered in the exit root; `cargo test --locked --offline -p maos-bin --test residual_closure_29` passed 9/9.
+- Plants (hash-restored): swapped Butler results hash, swapped artifact name and a session reference in a test source each failed the exit.
+
+### Change log
+
+- 2026-12-10: round 1 correction (derived references, wider scan, exit registration).

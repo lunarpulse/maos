@@ -1748,10 +1748,16 @@ impl A2ARouterCore {
         allow: Option<&ConsentAllowlists>,
         peer: &str,
         require_sink: bool,
+        permit: Option<&mut Option<AdmissionPermit>>,
     ) -> Result<(), ConsentRefusal> {
         // `None` is an unconditional deny (a cohort-only intent from an external peer).
         if allow.is_some_and(|allow| self.accept_admits(allow, frame, peer)) {
             return Ok(());
+        }
+        // A denial has no effect to protect: release the shared gate (cohort intake
+        // only) BEFORE the slow durable rupture append. An admission keeps its guard.
+        if let Some(permit) = permit {
+            drop(permit.take());
         }
         let rupture = if require_sink && self.rupture_sink.lock().await.is_none() {
             Err("rupture sink is not installed".to_string())
@@ -1806,10 +1812,10 @@ impl A2ARouterCore {
             // never holds them, so skip the allowlist and take the shared deny path
             // (rupture first), so the refusal is the ordinary -32001.
             return self
-                .admit_by_accept_allowlist(frame, None, peer.peer, true)
+                .admit_by_accept_allowlist(frame, None, peer.peer, true, None)
                 .await;
         }
-        self.admit_by_accept_allowlist(frame, Some(peer.allowlists), peer.peer, true)
+        self.admit_by_accept_allowlist(frame, Some(peer.allowlists), peer.peer, true, None)
             .await
     }
 
@@ -2241,42 +2247,12 @@ impl A2ARouterCore {
                 Some(&peer_cfg.allowlists),
                 peer_cfg.peer_id.as_str(),
                 false,
+                Some(&mut *permit),
             )
             .await
         {
             return refusal.into_response(request.id);
 }
-
-        // (3) ADR-012 accept-allowlist check.
-        if !self.accept_admits(&peer_cfg.allowlists, frame, peer_cfg.peer_id.as_str()) {
-            // Story 8.13.1 / AC3 — EARN the rupture: emit a genuine typed
-            // ConsentRupture frame on this classified-but-policy-denied (-32001)
-            // leg, produced by the production deny path itself (NOT hand-inserted
-            // by a smoke). Mirrors the same-host 6.4 `iac_bus` rupture-frame
-            // semantics. Emitted BEFORE the NACK so an observer that drains the
-            // rupture sink sees the record bound to the verified peer + denied
-            // intent. The wire NACK below is byte-for-byte unchanged.
-            // A denial has no effect to protect: release the shared gate before
-            // the slow durable journal append.
-            drop(permit.take());
-            if let Err(error) = self.emit_consent_rupture(frame).await {
-                return A2AJsonRpcResponse::nack(
-                    request.id,
-                    CODE_INTERNAL,
-                    format!("consent denied but rupture persistence failed: {error}"),
-                );
-            }
-            return A2AJsonRpcResponse::nack(
-                request.id,
-                CODE_INTENT_DENIED,
-                format!(
-                    "intent {} not in accept_allowlist for peer {}",
-                    // Story 8.7 — report the SAME key `accept_admits` tested.
-                    Self::consent_match_key(frame),
-                    peer_cfg.peer_id.as_str()
-                ),
-            );
-        }
 
         let cohort_intent = Self::consent_match_key(frame);
         if !Self::is_reserved_cohort_intent(&cohort_intent) {
