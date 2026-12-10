@@ -1109,10 +1109,14 @@ impl Containment {
         // ONE absolute deadline on the Host's monotonic clock, fixed by the observation.
         let deadline = observation.received_at + self.config.interval;
         let budget = deadline.saturating_sub(self.clock.now());
+        // Admission consumed the whole budget: nothing is submitted, so nothing can start
+        // after the deadline (a later DeadlineMissed row would not undo a pause or unload).
+        if budget.is_zero() {
+            self.door.release_policy_binding(&operation_id);
+            return done(Some(rule), OutcomeKind::DeadlineMissed, None);
+        }
         self.submitted.fetch_add(1, Ordering::Relaxed);
-        let submission = self
-            .door
-            .submit(admitted, command, budget.max(Duration::from_millis(1)));
+        let submission = self.door.submit(admitted, command, budget);
         let (state, completion) = (submission.state, submission.completion);
         let wait_clock = Arc::clone(&self.clock);
         let waited = tokio::task::spawn_blocking(move || {

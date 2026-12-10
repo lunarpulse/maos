@@ -54,3 +54,31 @@ Forecast from the measured diff paths and review/ledger deliverables: no planned
 ## Notes
 
 No review has been executed under this plan. At execution, record the common candidate, the ten row dispositions and any single-round fix evidence here; only durable residual ownership is mirrored to the deferred register.
+
+### Fix round (29.5) — 24.4 r1 and 25.1 r2 (coder A)
+
+All seven findings fixed in the one round; none residual. Witnesses are hermetic and were red under a one-site restored mutation each.
+
+| Finding | Disposition | Fix and witness |
+|---|---|---|
+| A1 (24.4 r1) expired budget starts work | fixed | `Containment::handle` submits nothing at a zero budget; `OperatorDoor::run_command` refuses a queued command at the start transition once its submit-time absolute deadline passed. `policy_containment_24_4::an_expired_budget_never_starts_work_at_the_containment_or_the_door`. |
+| A2 (25.1 r2) availability skip before integrity | fixed | `enforcement_leg` judges the probe and the lock/anchor before the corpus, platform and runtime skips. `verify_corpus::tests::a_present_probe_is_judged_before_any_availability_skip`. |
+| A3 any metadata error is an absent probe | fixed | Only `NotFound` skips; any other lookup error is a fixed-reason FAIL. `only_not_found_is_an_absent_probe`. |
+| A4 "env-var not set" trusted | fixed | `classify_with` checks the variable's presence (`var_os`); a present value is Invalid. `a_present_anchor_is_never_classified_as_not_set`. |
+| A5 TMPDIR ancestors | fixed | `trusted_parent` validates every ancestor of the resolved path; the run directory keeps a device/inode identity, is rechecked before mount and is only removed while it is still that directory. `a_writable_ancestor_refuses_the_run_directory`. |
+| A6 sibling name in signed reason | fixed | The unpinned-asset reason is fixed text. `an_unpinned_sibling_never_lends_its_name_to_the_reason`. |
+| A7 later error hides missing receipt | fixed | `i7_runs` returns at the first unconfirmed halt. `an_unconfirmed_halt_is_returned_before_a_later_setup_failure_can_hide_it`. |
+
+Change log: 29.5 fix round A — A1–A7 fixed (non-kernel `maos-bin` only; kernel untouched).
+
+### Fix round (29.5) — 28.3 and 28.4 (coder D)
+
+| Finding | Disposition | Witness |
+|---|---|---|
+| D1 survey snapshot decoded last-key-wins before the judge | fixed | `parse_cassette` (which `read_cassette` and the bounded snapshot used to build the replay driver go through) uses the duplicate-rejecting `strict_json`. `a_cassette_snapshot_repeating_a_key_is_refused_at_parse`. |
+| D2 below-minimum mean error echoed the malformed `operator_ruling` | fixed | The error names the metric and the expected id format only. `a_below_spec_mean_needs_a_validated_ruling_even_at_the_required_floor` asserts the text is absent. |
+| D3 raw completions staged in a named `.partial` before the pinned directory was revalidated | fixed | The collector stages in an unnamed `O_TMPFILE` inode; a named `.partial` exists only inside `publish`, after `verify_pinned`. `no_named_partial_exists_in_a_directory_moved_into_a_worktree`. |
+
+Residual: if the filesystem lacks `O_TMPFILE`, `tempfile` falls back to create-then-unlink in the vetted directory (empty file, no data); owner 28.4 collector, trigger: a collection host on such a filesystem.
+
+Change log: 29.5 fix round D — D1–D3 fixed (`maos-eval`, `maos-bench` collector).

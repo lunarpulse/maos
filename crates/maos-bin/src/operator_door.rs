@@ -3955,11 +3955,13 @@ impl DoorInner {
         operation_id: String,
         command: OperatorCommand,
         deadline: Duration,
+        expires_at: tokio::time::Instant,
         state: Arc<AtomicU8>,
         completion_tx: std::sync::mpsc::Sender<OperatorOutcome>,
         admitted: AdmittedCommand,
     ) {
-        let withdrawal_deadline = tokio::time::Instant::now() + deadline;
+        // Fixed when the command was submitted, not when this task first got a worker.
+        let withdrawal_deadline = expires_at;
         // A command which finds its Spirit lock held has not started. Leave
         // the shared submit-and-withdraw protocol to classify it as
         // `spirit_busy`, rather than waiting until the first command finishes
@@ -4013,6 +4015,14 @@ impl DoorInner {
         let before = operation_id.clone();
         self.probe_hook(move |probe| probe.before_start(&before))
             .await;
+        // Expired work never starts: a queued command whose absolute deadline has passed
+        // (a hook, the lock wait or a loaded runtime ate the budget) is left for the
+        // submitter's withdraw, exactly as the busy path. A later `DeadlineMissed` row
+        // cannot undo a pause or an unload that already ran.
+        if tokio::time::Instant::now() >= withdrawal_deadline {
+            tokio::time::sleep_until(withdrawal_deadline + Duration::from_millis(50)).await;
+            return;
+        }
         // Exactly one of the port (here) and the server (at budget expiry)
         // wins this CAS. Losing means the server withdrew BEFORE the command
         // committed — the command must never run, so exit silently.
@@ -4240,6 +4250,7 @@ impl OperatorCommandPort for OperatorDoor {
         let state = Arc::new(AtomicU8::new(COMMAND_QUEUED));
         let (completion_tx, completion_rx) = std::sync::mpsc::channel();
         let door = Arc::clone(&self.0);
+        let expires_at = tokio::time::Instant::now() + deadline;
         let submitted_state = Arc::clone(&state);
         let submitted_id = operation_id.clone();
         // Spawned on the captured runtime and NEVER cancelled (D-16-1-E): a
@@ -4249,6 +4260,7 @@ impl OperatorCommandPort for OperatorDoor {
                 submitted_id,
                 command,
                 deadline,
+                expires_at,
                 submitted_state,
                 completion_tx,
                 admitted,

@@ -1232,7 +1232,10 @@ fn a_below_spec_mean_needs_a_validated_ruling_even_at_the_required_floor() {
     let error = apply(&below(Some("D-28-3-03 A"))).unwrap_err();
     assert!(error.contains("may lower a floor"), "{error}");
     let error = apply(&below(Some("because I said so"))).unwrap_err();
-    assert!(error.contains("is not a decision id"), "{error}");
+    assert!(
+        error.contains("is not a decision id") && !error.contains("because I said so"),
+        "the malformed ruling is not echoed: {error}"
+    );
     let unhashed =
         below(Some("D-28-3-90 A")).replace(&format!("ruling_sha256 = \"{RULING_SHA}\"\n"), "");
     let error = apply(&unhashed).unwrap_err();
@@ -1265,4 +1268,16 @@ fn a_mismatched_judge_attribution_is_never_echoed() {
         error.contains("attribution error") && !error.contains("SECRET"),
         "{error}"
     );
+}
+
+/// 29.5 fix round (D1): a cassette repeating a provenance key (last key wins:
+/// `live-record`) is refused when the snapshot is parsed, before any driver or
+/// judge call, exactly as archive verification refuses the same bytes.
+#[test]
+fn a_cassette_snapshot_repeating_a_key_is_refused_at_parse() {
+    let path = std::path::Path::new("c.json");
+    let ok = br#"{"provenance":"live-record","entries":[]}"#.to_vec();
+    assert!(maos_eval::distill_replay::parse_cassette(path, ok).is_ok());
+    let dup = br#"{"provenance":"seed","provenance":"live-record","entries":[]}"#.to_vec();
+    assert!(maos_eval::distill_replay::parse_cassette(path, dup).is_err());
 }

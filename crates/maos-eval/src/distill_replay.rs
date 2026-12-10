@@ -305,7 +305,7 @@ pub fn parse_cassette(
     path: &std::path::Path,
     bytes: Vec<u8>,
 ) -> Result<(Vec<u8>, serde_json::Value), String> {
-    let json = serde_json::from_slice(&bytes).map_err(|e| format!("cassette {path:?}: {e}"))?;
+    let json = strict_json(&bytes).map_err(|e| format!("cassette {path:?}: {e}"))?;
     Ok((bytes, json))
 }
 
@@ -879,7 +879,7 @@ impl DistillFloorRecord {
                 let ruling = e.operator_ruling.as_deref().unwrap_or_default().trim();
                 if !ruling_shape_ok(ruling) {
                     return Err(format!(
-                        "floor record '{}': operator_ruling `{ruling}` is not a decision id \
+                        "floor record '{}': operator_ruling is not a decision id \
                          (`D-28-3-NN[ X]` or `RULING-YYYY-MM-DD-<slug>`)",
                         e.metric
                     ));

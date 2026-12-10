@@ -255,71 +255,56 @@ fn verify_pinned(_: &std::fs::File, _: &Path) -> Result<(), String> {
     Err("private archive directory requires a linux host".into())
 }
 
-/// A new `.partial` file created through the pinned directory, removed unless
-/// published; publication is a non-clobbering link plus a directory sync.
+/// The archive bytes staged in an unnamed inode of the pinned directory
+/// (`O_TMPFILE`): the raw completions and receipt ids have no name in any
+/// directory while the pinned location is not yet revalidated, so no process
+/// kill can leave a named partial inside a worktree. [`Partial::publish`], run
+/// only after the caller revalidated the pinned directory, copies the bytes to
+/// a `.partial` name, links it to its final name without clobbering, and
+/// removes the `.partial`.
 struct Partial<'a> {
     dir: &'a std::fs::File,
-    name: std::ffi::OsString,
     file: std::fs::File,
-    live: bool,
 }
 
 impl<'a> Partial<'a> {
-    fn create(dir: &'a std::fs::File, base: &std::ffi::OsStr) -> Result<Self, String> {
+    fn create(dir: &'a std::fs::File) -> Result<Self, String> {
+        use std::os::fd::AsRawFd;
+        let file = tempfile::tempfile_in(format!("/proc/self/fd/{}", dir.as_raw_fd()))
+            .map_err(|e| format!("output tempfile: {e}"))?;
+        Ok(Self { dir, file })
+    }
+
+    fn publish(&mut self, base: &std::ffi::OsStr) -> Result<(), String> {
+        use std::io::{Seek, SeekFrom};
         use std::os::unix::fs::OpenOptionsExt;
         use std::sync::atomic::{AtomicU64, Ordering};
         static COUNTER: AtomicU64 = AtomicU64::new(0);
-        for _ in 0..16 {
-            let nanos = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos());
-            let mut name = std::ffi::OsString::from(".");
-            name.push(base);
-            name.push(format!(
-                ".{}-{nanos}-{}.partial",
-                std::process::id(),
-                COUNTER.fetch_add(1, Ordering::Relaxed)
-            ));
-            match std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-                .open(at(dir, &name))
-            {
-                Ok(file) => {
-                    return Ok(Self {
-                        dir,
-                        name,
-                        file,
-                        live: true,
-                    })
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(e) => return Err(format!("output tempfile: {e}")),
-            }
-        }
-        Err("output tempfile: no unused name".into())
-    }
-
-    fn publish(&mut self, final_name: &std::ffi::OsStr) -> Result<(), String> {
-        std::fs::hard_link(at(self.dir, &self.name), at(self.dir, final_name))
-            .map_err(|e| format!("archive promote: {e}"))?;
-        std::fs::remove_file(at(self.dir, &self.name))
-            .map_err(|e| format!("archive promote: {e}"))?;
-        self.live = false;
+        let promote = |e: std::io::Error| format!("archive promote: {e}");
+        self.file.seek(SeekFrom::Start(0)).map_err(promote)?;
+        let mut named = std::ffi::OsString::from(".");
+        named.push(base);
+        named.push(format!(
+            ".{}-{}.partial",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let mut staged = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(at(self.dir, &named))
+            .map_err(promote)?;
+        let result = std::io::copy(&mut self.file, &mut staged)
+            .and_then(|_| staged.sync_all())
+            .and_then(|()| std::fs::hard_link(at(self.dir, &named), at(self.dir, base)));
+        let removed = std::fs::remove_file(at(self.dir, &named));
+        result.map_err(promote)?;
+        removed.map_err(promote)?;
         self.dir
             .sync_all()
             .map_err(|e| format!("archive directory sync: {e}"))
-    }
-}
-
-impl Drop for Partial<'_> {
-    fn drop(&mut self) {
-        if self.live {
-            let _ = std::fs::remove_file(at(self.dir, &self.name));
-        }
     }
 }
 
@@ -377,7 +362,7 @@ pub(super) fn capture(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(format!("output {}: {e}", output.display())),
     }
-    let mut tmp = Partial::create(&pinned, name)?;
+    let mut tmp = Partial::create(&pinned)?;
 
     let required: BTreeSet<&str> = plan.jobs.iter().map(|j| j.provider_id.as_str()).collect();
     let drivers = factory(required)?;
@@ -1029,6 +1014,86 @@ mod tests {
         .unwrap_err();
         assert!(err.contains("moved"), "{err}");
         assert!(dir_is_empty(&repo.join("arch")), "no partial or final file");
+    }
+
+    /// A provider that lists a directory on every recorded call, then delegates.
+    struct Spy {
+        inner: Arc<Mock>,
+        watch: PathBuf,
+        seen: Mutex<Vec<Vec<String>>>,
+    }
+
+    impl Provider for Spy {
+        fn complete(&self, r: &InferenceRequest) -> Result<InferenceResponse, ProviderError> {
+            self.inner.complete(r)
+        }
+        fn check_recording(&self, r: &InferenceRequest) -> Result<(), ProviderError> {
+            self.inner.check_recording(r)
+        }
+        fn complete_recorded(
+            &self,
+            r: &InferenceRequest,
+        ) -> Result<RecordedCompletion, ProviderError> {
+            let names = std::fs::read_dir(&self.watch)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            self.seen.lock().unwrap().push(names);
+            self.inner.complete_recorded(r)
+        }
+    }
+
+    /// Review (29.5 fix round): nothing named is staged before the pinned
+    /// directory is revalidated. After the directory is moved into a worktree
+    /// (a kill at any later point leaves what is there), the repository-side
+    /// location holds no entry at each provider call, and none at the end.
+    #[test]
+    fn no_named_partial_exists_in_a_directory_moved_into_a_worktree() {
+        let root = private_tempdir();
+        let arch = root.path().join("arch");
+        let repo = root.path().join("repo");
+        std::fs::create_dir(&arch).unwrap();
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&arch, std::fs::Permissions::from_mode(0o700)).unwrap();
+            std::fs::set_permissions(&repo, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let spy = |inner: Arc<Mock>| {
+            Arc::new(Spy {
+                inner,
+                watch: repo.join("arch"),
+                seen: Mutex::new(Vec::new()),
+            })
+        };
+        let (a, b) = (
+            spy(Mock::new("pa", "ma", &["ra1"])),
+            spy(Mock::new("pb", "mb", &["rb1"])),
+        );
+        let map: BTreeMap<String, Arc<dyn Provider>> = [
+            ("pa".to_string(), Arc::clone(&a) as Arc<dyn Provider>),
+            ("pb".to_string(), Arc::clone(&b) as Arc<dyn Provider>),
+        ]
+        .into();
+        let err = super::capture(
+            plan(two_jobs()),
+            &arch.join("archive.json"),
+            "run-1",
+            AT,
+            fac(map),
+            || {
+                std::fs::rename(&arch, repo.join("arch")).unwrap();
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("moved"), "{err}");
+        for s in [&a, &b] {
+            let seen = s.seen.lock().unwrap();
+            assert_eq!(seen.len(), 1);
+            assert!(seen[0].is_empty(), "named entry in the worktree: {seen:?}");
+        }
+        assert!(dir_is_empty(&repo.join("arch")));
     }
 
     #[test]

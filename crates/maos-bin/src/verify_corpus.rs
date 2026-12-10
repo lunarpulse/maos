@@ -152,7 +152,9 @@ fn verify_pinned_in(
             } else if let Ok(relative) = path.strip_prefix(root) {
                 let relative = relative.to_string_lossy();
                 if !rows.iter().any(|(_, pinned)| *pinned == relative) {
-                    return Err(format!("unpinned asset present: {relative}"));
+                    // Fixed text: the sibling's name is attacker-chosen and this reason is
+                    // printed and signed.
+                    return Err("unpinned asset present in the installed set".to_string());
                 }
             }
         }
@@ -402,25 +404,29 @@ pub fn enforcement_leg(assets: Option<&Path>, corpus: Option<&Corpus>, scratch: 
     let Some(root) = assets else {
         return skip("the verify asset directory is not installed");
     };
-    let Some(corpus) = corpus else {
-        return skip("the corpus inventory was not verified");
-    };
     // A PRESENT probe is validated whatever the substrate: unpinned or not its
     // pinned bytes is an integrity failure. Only an absent probe is skipped.
     let probe_bytes = match present_probe_bytes(root, &pinned()) {
         Ok(bytes) => bytes,
         Err(reason) => return fail(reason),
     };
+    // Present integrity inputs (lock signature against the configured anchor) are judged
+    // before ANY availability skip (corpus inventory, platform, runtime).
+    let image = verified_image().map(|_| ());
+    if let Err(ImageError::Invalid) = image {
+        return fail("the signed T3 image lock does not verify".into());
+    }
+    let Some(corpus) = corpus else {
+        return skip("the corpus inventory was not verified");
+    };
     if !cfg!(target_os = "linux") {
         return skip("confined T3 execution is Linux-only");
     }
-    // Present integrity inputs (lock signature against the configured anchor)
-    // are judged before execution availability is.
     let runtime_provisioned = matches!(
         std::env::var("MAOS_T3_RUNTIME").as_deref(),
         Ok("podman" | "docker")
     );
-    match substrate_gate(verified_image().map(|_| ()), runtime_provisioned) {
+    match substrate_gate(image, runtime_provisioned) {
         Gate::Proceed => {}
         Gate::Skip(reason) => return skip(reason),
         Gate::Fail(reason) => return fail(reason.into()),
@@ -459,10 +465,12 @@ fn present_probe_bytes(
     root: &Path,
     pins: &[(&'static str, &'static str)],
 ) -> Result<Option<Vec<u8>>, String> {
-    if std::fs::symlink_metadata(root.join(PROBE)).is_err() {
-        return Ok(None);
+    match std::fs::symlink_metadata(root.join(PROBE)) {
+        Ok(_) => probe_bytes(root, pins).map(Some),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        // Only ABSENCE is skippable: a lookup that failed any other way is not proof of absence.
+        Err(_) => Err("the confined probe asset could not be inspected".to_string()),
     }
-    probe_bytes(root, pins).map(Some)
 }
 
 enum Gate {
@@ -511,6 +519,16 @@ fn verified_image(
 /// malformed lock (`Io` from the JSON decoder) and a malformed configured
 /// anchor (`TrustAnchorMissing`); those are present-and-wrong, hence invalid.
 fn classify(error: maos_domain::sandbox::T3Error) -> ImageError {
+    classify_with(
+        error,
+        std::env::var_os("MAOS_T3_IMAGE_TRUST_ANCHOR_PUB_HEX").is_some(),
+    )
+}
+
+/// `anchor_present`: the configured anchor variable exists at all. The kernel words
+/// "env-var not set" for an absent AND a non-Unicode value, so the message alone is no proof
+/// of absence.
+fn classify_with(error: maos_domain::sandbox::T3Error, anchor_present: bool) -> ImageError {
     use maos_domain::sandbox::T3Error;
     match error {
         T3Error::Io(text)
@@ -519,7 +537,9 @@ fn classify(error: maos_domain::sandbox::T3Error) -> ImageError {
         {
             ImageError::NotProvisioned
         }
-        T3Error::TrustAnchorMissing(text) if text.contains("env-var not set") => {
+        T3Error::TrustAnchorMissing(text)
+            if !anchor_present && text.contains("env-var not set") =>
+        {
             ImageError::NotProvisioned
         }
         T3Error::PlaceholderImageLock | T3Error::NoDefaultImage => ImageError::NotProvisioned,
@@ -550,7 +570,14 @@ struct Run {
 /// A directory this run created exclusively (random name, `create_dir` fails if
 /// the name exists, never follows a pre-planted path) and removes on drop. Only
 /// what this run created is ever removed.
-struct Fresh(PathBuf);
+struct Fresh(PathBuf, (u64, u64));
+
+/// Device and inode of a directory entry that is itself a directory (never a symlink).
+fn dir_identity(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    meta.is_dir().then(|| (meta.dev(), meta.ino()))
+}
 
 impl Fresh {
     fn create(base: &Path, stem: &str) -> Option<Self> {
@@ -565,7 +592,9 @@ impl Fresh {
             let path = base.join(format!(".{stem}-{}", hex::encode(random)));
             match std::fs::DirBuilder::new().mode(mode).create(&path) {
                 Ok(()) => {
-                    let fresh = Self(path);
+                    // Identity is taken before anything else: a failure removes nothing foreign.
+                    let identity = dir_identity(&path)?;
+                    let fresh = Self(path, identity);
                     std::fs::set_permissions(&fresh.0, std::fs::Permissions::from_mode(mode))
                         .ok()?;
                     return Some(fresh);
@@ -578,9 +607,18 @@ impl Fresh {
     }
 }
 
+impl Fresh {
+    /// Still the very directory this run created (not replaced by a link or another entry).
+    fn intact(&self) -> bool {
+        dir_identity(&self.0) == Some(self.1)
+    }
+}
+
 impl Drop for Fresh {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        if self.intact() {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
 }
 
@@ -589,12 +627,19 @@ impl Drop for Fresh {
 /// world writable, sticky.
 fn trusted_parent(base: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
-    let Ok(meta) = std::fs::symlink_metadata(base) else {
-        return false;
+    let sound = |path: &Path| {
+        let Ok(meta) = std::fs::symlink_metadata(path) else {
+            return false;
+        };
+        let owner_ok = meta.uid() == 0 || meta.uid() == rustix::process::geteuid().as_raw();
+        let shared = meta.mode() & 0o022 != 0;
+        meta.is_dir() && owner_ok && (!shared || meta.mode() & 0o1000 != 0)
     };
-    let owner_ok = meta.uid() == 0 || meta.uid() == rustix::process::geteuid().as_raw();
-    let shared = meta.mode() & 0o022 != 0;
-    meta.is_dir() && owner_ok && (!shared || meta.mode() & 0o1000 != 0)
+    // The leaf itself, then every ancestor of its resolved path: a replaceable ancestor lets
+    // the whole run directory be swapped after validation.
+    sound(base)
+        && std::fs::canonicalize(base)
+            .is_ok_and(|resolved| resolved.ancestors().all(|ancestor| sound(ancestor)))
 }
 
 /// The run's private (0700) directory, created exclusively under a validated
@@ -779,7 +824,8 @@ fn execute_all(corpus: &Corpus, probe_bytes: &[u8], scratch: &Path) -> Outcome {
     let unavailable = Outcome::Unavailable("the confined launch is unavailable");
     let scenarios = &corpus.0;
     // Everything this run creates lives under fresh exclusive directories.
-    let Some(run_dir) = private_run_dir(&std::env::temp_dir()) else {
+    let base = std::env::temp_dir();
+    let Some(run_dir) = private_run_dir(&base) else {
         return unavailable;
     };
     // The exact verified bytes are what T3 mounts as /maos/spirit: a private
@@ -869,6 +915,11 @@ fn execute_all(corpus: &Corpus, probe_bytes: &[u8], scratch: &Path) -> Outcome {
                 return Outcome::Failed("the signed T3 image lock does not verify")
             }
         };
+        // The private directory is still the one this run created, and its path is still
+        // protected, immediately before the probe is mounted from it.
+        if !run_dir.intact() || !trusted_parent(&base) {
+            return Outcome::Failed("the private run directory was replaced during verification");
+        }
         let run = execute(&arguments, &probe, image, &state, nonce);
         let held = listener.is_none() || UnixStream::connect(&socket).is_ok();
         drop(listener);
@@ -1226,5 +1277,84 @@ mod tests {
         let link = base.path().join("link");
         std::os::unix::fs::symlink(base.path(), &link).unwrap();
         assert!(private_run_dir(&link).is_none());
+    }
+
+    #[test]
+    fn a_present_probe_is_judged_before_any_availability_skip() {
+        // No corpus inventory: the old order skipped before the probe was ever inspected.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("probe")).unwrap();
+        std::fs::write(dir.path().join(PROBE), b"not the pinned probe").unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let leg = enforcement_leg(Some(dir.path()), None, scratch.path());
+        assert_eq!(
+            leg.verdict,
+            crate::verify::Verdict::Fail,
+            "{:?}",
+            leg.reason
+        );
+    }
+
+    #[test]
+    fn only_not_found_is_an_absent_probe() {
+        let dir = tempfile::tempdir().unwrap();
+        // A FILE where the asset root should be: the lookup fails with NotADirectory.
+        let file = dir.path().join("not-a-directory");
+        std::fs::write(&file, b"x").unwrap();
+        assert!(present_probe_bytes(&file, &[]).is_err());
+        assert_eq!(present_probe_bytes(dir.path(), &[]).unwrap(), None);
+    }
+
+    #[test]
+    fn a_present_anchor_is_never_classified_as_not_set() {
+        use maos_domain::sandbox::T3Error;
+        let message = || {
+            T3Error::TrustAnchorMissing("MAOS_T3_IMAGE_TRUST_ANCHOR_PUB_HEX env-var not set".into())
+        };
+        assert!(matches!(
+            classify_with(message(), false),
+            ImageError::NotProvisioned
+        ));
+        // Present but not Unicode: the kernel words it identically.
+        assert!(matches!(
+            classify_with(message(), true),
+            ImageError::Invalid
+        ));
+    }
+
+    #[test]
+    fn a_writable_ancestor_refuses_the_run_directory() {
+        let outer = tempfile::tempdir().unwrap();
+        let inner = outer.path().join("inner");
+        std::fs::create_dir(&inner).unwrap();
+        std::fs::set_permissions(&inner, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(outer.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(
+            private_run_dir(&inner).is_none(),
+            "group/other-writable, not sticky"
+        );
+        std::fs::set_permissions(outer.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let run = private_run_dir(&inner).expect("sound ancestry");
+        assert!(run.intact());
+        // A replaced directory is neither intact nor removed through the stale handle.
+        let moved = inner.join("moved");
+        std::fs::rename(&run.0, &moved).unwrap();
+        std::fs::create_dir(&run.0).unwrap();
+        assert!(!run.intact());
+        let impostor = run.0.clone();
+        drop(run);
+        assert!(impostor.exists(), "an impostor is never removed");
+    }
+
+    #[test]
+    fn an_unpinned_sibling_never_lends_its_name_to_the_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("probe")).unwrap();
+        std::fs::write(dir.path().join(PROBE), b"installed").unwrap();
+        std::fs::write(dir.path().join("probe/evil\u{1b}[31mname"), b"x").unwrap();
+        let ok: &'static str = Box::leak(digest_of(b"installed").into_boxed_str());
+        let reason = probe_bytes(dir.path(), &[(ok, PROBE)]).unwrap_err();
+        assert!(reason.contains("unpinned asset present"), "{reason}");
+        assert!(!reason.contains("evil"), "{reason}");
     }
 }
