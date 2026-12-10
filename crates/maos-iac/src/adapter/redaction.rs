@@ -133,7 +133,8 @@ static RULES: &[RedactionRule] = &[
 
 /// Token-shaped pattern: 64 consecutive hex chars (32-byte Ed25519 token).
 fn is_hex_byte(b: u8) -> bool {
-    b.is_ascii_digit() || (b'a'..=b'f').contains(&b)
+    // Either case: a hex run is a possible secret whatever its letter case.
+    b.is_ascii_hexdigit()
 }
 
 /// Minimum length of a hex-encoded token to be considered a secret.

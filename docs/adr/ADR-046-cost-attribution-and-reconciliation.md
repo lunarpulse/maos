@@ -245,10 +245,15 @@ forgotten value cannot come back through recovery (a held principal is left as i
 **Daemon-bound model.** The optional `[grant.egress_models]` table of a `[[grant]]` in the operator's
 host-grant file (`provider = "model"`, providers `anthropic` and `openai`, identifiers of at most 128
 characters from `[A-Za-z0-9._:/@+-]`) binds a model to the exact `(attested_image, signing_key_id)`
-of that grant. A duplicate key, an unsupported provider or a malformed or oversized identifier
-rejects the whole set, which then binds nothing. The binding for the admitted grant is snapshotted
+of that grant. A duplicate grant key (bound or not), an unsupported provider or a malformed, oversized or
+token-shaped identifier (a run of 32 or more hex digits in either case, or a credential prefix)
+rejects the whole set, which then binds nothing. The grants file is read once and capped at 1 MiB
+(a larger file is refused and only built-in grants apply). The binding for the admitted grant is snapshotted
 into the Worker's meter at spawn (later changes reach only later Workers) and applies to attempts on
-that provider's endpoint. The row's model is the configured pair; neither the request, the reply's
+that provider's endpoint. A verified publisher identity is not available outside the kernel, so pricing applies only when the
+resolved command is the grant's attested image AND exactly one grant (built-in or operator) names
+that command; with two or more candidate grants the manifest's author would choose the model, so
+the row stays unpriced. The row's model is the configured pair; neither the request, the reply's
 `model`, the Worker environment nor a manifest field selects it, and the reply still supplies only
 token counts. The row stores raw validated counts and no money: the report prices them at read time
 from the operator's price book with the existing lookup. A bound row with no price, a Worker with no

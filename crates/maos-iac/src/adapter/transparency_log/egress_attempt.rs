@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS egress_attempt_pending (
     attempt_id   TEXT    NOT NULL PRIMARY KEY,
     owner_pid    INTEGER NOT NULL,
     owner_boot   INTEGER NOT NULL,
+    owner_root   INTEGER NOT NULL DEFAULT 0,
     spirit_pid   INTEGER NOT NULL,
     dispatch_ns  INTEGER NOT NULL,
     body         BLOB    NOT NULL
@@ -51,6 +52,10 @@ impl TransparencyLogAdapter {
     pub fn egress_attempt_init(&self) -> Result<(), AuditError> {
         let inner = self.inner.lock();
         inner.conn.execute_batch(SCHEMA).map_err(write_error)?;
+        // A table created before the root nonce existed gains the column; a present one errors.
+        let _ = inner.conn.execute_batch(
+            "ALTER TABLE egress_attempt_pending ADD COLUMN owner_root INTEGER NOT NULL DEFAULT 0;",
+        );
         // FULL is the SQLite default; set it so a build-time default cannot weaken the barrier.
         inner
             .conn
@@ -76,6 +81,7 @@ impl TransparencyLogAdapter {
     pub fn egress_attempt_begin(
         &self,
         attempt_id: &str,
+        root: u32,
         spirit_pid: u32,
         dispatch_ns: u64,
         body: &[u8],
@@ -89,12 +95,13 @@ impl TransparencyLogAdapter {
             .conn
             .execute(
                 "INSERT INTO egress_attempt_pending \
-                 (attempt_id, owner_pid, owner_boot, spirit_pid, dispatch_ns, body) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                 (attempt_id, owner_pid, owner_boot, owner_root, spirit_pid, dispatch_ns, body) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 rusqlite::params![
                     attempt_id,
                     i64::from(std::process::id()),
                     inner.boot_nonce as i64,
+                    i64::from(root),
                     i64::from(spirit_pid),
                     dispatch_ns as i64,
                     &body[..],
@@ -146,8 +153,9 @@ impl TransparencyLogAdapter {
         Ok(settled)
     }
 
-    /// Finalize the attempts of one owner PROVEN dead (the caller holds that owner's released
-    /// lifetime lease), each as the unknown its pending row stores, read inside the settlement
+    /// Finalize the attempts of one ROOT PROVEN dead (the caller just acquired that root's released
+    /// lifetime lease; `owner_root` is the nonce that lease names, so a new root of the same process
+    /// and boot is never touched), each as the unknown its pending row stores, read inside the settlement
     /// transaction. Never talks to a provider. Idempotent: a second pass finds nothing.
     ///
     /// # Errors
@@ -156,6 +164,7 @@ impl TransparencyLogAdapter {
         &self,
         owner_pid: u32,
         owner_boot: u64,
+        owner_root: u32,
     ) -> Result<usize, AuditError> {
         let ids: Vec<String> = {
             let inner = self.inner.lock();
@@ -166,12 +175,17 @@ impl TransparencyLogAdapter {
                 .conn
                 .prepare(
                     "SELECT attempt_id FROM egress_attempt_pending \
-                     WHERE owner_pid = ?1 AND owner_boot = ?2 ORDER BY dispatch_ns",
+                     WHERE owner_pid = ?1 AND owner_boot = ?2 AND owner_root = ?3 \
+                     ORDER BY dispatch_ns",
                 )
                 .map_err(AuditError::SqliteRead)?;
             let ids = statement
                 .query_map(
-                    rusqlite::params![i64::from(owner_pid), owner_boot as i64],
+                    rusqlite::params![
+                        i64::from(owner_pid),
+                        owner_boot as i64,
+                        i64::from(owner_root)
+                    ],
                     |row| row.get(0),
                 )
                 .map_err(AuditError::SqliteRead)?

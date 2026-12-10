@@ -37,6 +37,8 @@ struct Shared {
     /// the kernel when the process dies. Another root recovers this root's unsettled attempts
     /// only by acquiring it.
     _lease: std::fs::File,
+    /// This root's nonce, named by its lease and recorded on its pending rows.
+    root: u32,
 }
 
 impl Shared {
@@ -98,7 +100,7 @@ impl EgressHandle {
         // rows still pending and visible to the report.
         log.egress_attempt_init()
             .map_err(|_| io::Error::other("egress attempt journal unavailable"))?;
-        let lease = take_lease_and_recover_dead_owners(&home.join("egress-leases"), &log)?;
+        let (lease, root) = take_lease_and_recover_dead_roots(&home.join("egress-leases"), &log)?;
         let run_dir = create_root_dir(&home.join("egress"), false)?;
         let shared = Arc::new(Shared {
             run_dir,
@@ -113,6 +115,7 @@ impl EgressHandle {
             }),
             providers: Mutex::new(default_providers()),
             _lease: lease,
+            root,
         });
         let task_owner = Arc::clone(&shared);
         let task = tokio::spawn(async move {
@@ -180,6 +183,7 @@ impl EgressHandle {
                     task_ref,
                     self.0.providers.lock().clone(),
                     models,
+                    self.0.root,
                 ))),
                 limits: Limits::default(),
             },
@@ -253,69 +257,66 @@ impl WorkerEgress {
     }
 }
 
-fn parse_lease_name(name: &str) -> Option<(u32, u64)> {
+fn parse_lease_name(name: &str) -> Option<(u32, u64, u32)> {
     let mut parts = name.strip_suffix(".lock")?.split('-');
-    let (pid, boot, _root) = (parts.next()?, parts.next()?, parts.next()?);
-    parts
-        .next()
-        .is_none()
-        .then_some((pid.parse().ok()?, u64::from_str_radix(boot, 16).ok()?))
+    let (pid, boot, root) = (parts.next()?, parts.next()?, parts.next()?);
+    parts.next().is_none().then_some((
+        pid.parse().ok()?,
+        u64::from_str_radix(boot, 16).ok()?,
+        u32::from_str_radix(root, 16).ok()?,
+    ))
 }
 
-/// Take this root's exclusive lifetime lease, then finalize the attempts of every other owner
-/// (process and boot) PROVEN dead: all of its roots' leases can be acquired, so the kernel has
-/// released them. A lease that is held belongs to a live root and its owner is skipped, as is this
-/// process's own boot (it is running). An owner with no lease file is not proven dead.
-fn take_lease_and_recover_dead_owners(
+/// Take this root's exclusive lifetime lease, then finalize the attempts of every other root PROVEN
+/// dead. A lease is created under a private name, LOCKED, and only then renamed into its published
+/// name, so a published lease file is never an unlocked file of a live root. A scanner finalizes a
+/// root only after acquiring that very lease, and only the rows carrying that lease's root nonce:
+/// a newer root of the same process and boot has its own nonce and lease and is never touched. A
+/// root with no lease file is not proven dead; its rows stay pending.
+fn take_lease_and_recover_dead_roots(
     dir: &Path,
     log: &TransparencyLogAdapter,
-) -> io::Result<std::fs::File> {
+) -> io::Result<(std::fs::File, u32)> {
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(dir)?;
     validate_private_dir(dir)?;
-    let (own_pid, own_boot) = (std::process::id(), log.boot_nonce());
-    // One lease per root: two roots may share a process and boot (the cohort topology).
+    let own = (std::process::id(), log.boot_nonce());
     let mut nonce = [0u8; 4];
     getrandom::fill(&mut nonce).map_err(io::Error::other)?;
+    let root = u32::from_ne_bytes(nonce);
+    let private = dir.join(format!(".private-{root:08x}"));
     let lease = std::fs::OpenOptions::new()
         .create_new(true)
         .write(true)
-        .open(dir.join(format!(
-            "{own_pid}-{own_boot:016x}-{:08x}.lock",
-            u32::from_ne_bytes(nonce)
-        )))?;
+        .open(&private)?;
     lease
         .try_lock()
-        .map_err(|_| io::Error::other("egress owner lease is held"))?;
-    let mut owners: HashMap<(u32, u64), Vec<PathBuf>> = HashMap::new();
+        .map_err(|_| io::Error::other("egress root lease is held"))?;
+    std::fs::rename(
+        &private,
+        dir.join(format!("{}-{:016x}-{root:08x}.lock", own.0, own.1)),
+    )?;
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
-        if let Some(owner) = entry.file_name().to_str().and_then(parse_lease_name) {
-            owners.entry(owner).or_default().push(entry.path());
-        }
-    }
-    for ((pid, boot), paths) in owners {
-        if (pid, boot) == (own_pid, own_boot) {
+        let Some((pid, boot, other)) = entry.file_name().to_str().and_then(parse_lease_name) else {
+            continue;
+        };
+        if (pid, boot, other) == (own.0, own.1, root) {
             continue;
         }
-        let held: Vec<_> = paths
-            .iter()
-            .filter_map(|path| std::fs::OpenOptions::new().write(true).open(path).ok())
-            .filter(|file| file.try_lock().is_ok())
-            .collect();
-        // Proven dead only if every one of the owner's leases was acquired.
-        if held.len() != paths.len() {
+        let Ok(file) = std::fs::OpenOptions::new().write(true).open(entry.path()) else {
+            continue;
+        };
+        if file.try_lock().is_err() {
             continue;
         }
-        log.egress_attempts_recover_owner(pid, boot)
+        log.egress_attempts_recover_owner(pid, boot, other)
             .map_err(|_| io::Error::other("egress attempt recovery failed"))?;
-        for path in &paths {
-            let _ = std::fs::remove_file(path);
-        }
+        let _ = std::fs::remove_file(entry.path());
     }
-    Ok(lease)
+    Ok((lease, root))
 }
 
 fn retain_unconfirmed(owner: &Shared, pid: u32) {

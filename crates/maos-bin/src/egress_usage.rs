@@ -99,6 +99,10 @@ pub fn valid_model(model: &str) -> bool {
         // Credential-shaped or token-like labels are not models: the log's redactor would rewrite
         // them, and a label is printed by the report.
         && maos_domain::cost::encode_identity(model) == model
+        // A run of 32 or more hex digits, in either case, is token-shaped.
+        && !model
+            .split(|c: char| !c.is_ascii_hexdigit())
+            .any(|run| run.len() >= 32)
         && model
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._:/@+-".contains(&b))
@@ -194,6 +198,8 @@ pub struct WorkerMeter {
     providers: Vec<(EgressDestination, ProviderKind)>,
     /// The models the daemon bound to this Worker's grant, snapshotted at admission.
     models: Vec<(ProviderKind, String)>,
+    /// The nonce of the root that owns this Worker's proxy: recorded on every pending row.
+    root: u32,
 }
 
 impl WorkerMeter {
@@ -203,6 +209,7 @@ impl WorkerMeter {
         task_ref: Option<String>,
         providers: Vec<(EgressDestination, ProviderKind)>,
         models: Vec<(ProviderKind, String)>,
+        root: u32,
     ) -> Self {
         Self {
             log,
@@ -210,6 +217,7 @@ impl WorkerMeter {
             task_ref,
             providers,
             models,
+            root,
         }
     }
 
@@ -227,6 +235,7 @@ impl WorkerMeter {
         let ticket = Ticket {
             log: Arc::clone(&self.log),
             id,
+            root: self.root,
             pid: self.pid,
             task_ref: self.task_ref.clone(),
             provider: kind.name(),
@@ -242,7 +251,13 @@ impl WorkerMeter {
         let body = ticket.frame(Err(UsageUnknownReason::AttemptUnsettled))?;
         ticket
             .log
-            .egress_attempt_begin(&ticket.id, ticket.pid, ticket.dispatch_ns, &body)
+            .egress_attempt_begin(
+                &ticket.id,
+                ticket.root,
+                ticket.pid,
+                ticket.dispatch_ns,
+                &body,
+            )
             .map_err(|_| io::Error::other("egress attempt journal write failed"))?;
         Ok(ticket)
     }
@@ -252,6 +267,7 @@ impl WorkerMeter {
 struct Ticket {
     log: Arc<TransparencyLogAdapter>,
     id: String,
+    root: u32,
     pid: u32,
     task_ref: Option<String>,
     provider: &'static str,

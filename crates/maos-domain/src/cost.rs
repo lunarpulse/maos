@@ -188,7 +188,7 @@ pub const CREDENTIAL_PREFIXES: &str =
 /// `x:` plus colon-delimited hex of its bytes; everything else stays as written.
 pub fn encode_identity(text: &str) -> Cow<'_, str> {
     let hex_token = text
-        .split(|c| !matches!(c, '0'..='9' | 'a'..='f'))
+        .split(|c: char| !c.is_ascii_hexdigit())
         .any(|run| run.len() >= 32);
     if !hex_token
         && !text.starts_with("x:")

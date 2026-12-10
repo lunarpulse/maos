@@ -5857,7 +5857,15 @@ fn unsettled_attempts(
         db_path,
     ) {
         Ok(log) => log,
-        Err(_) if !db_path.exists() => return Ok(Vec::new()),
+        // Only a confirmed NotFound is absence; a permission or other error is not.
+        Err(_)
+            if matches!(
+                std::fs::metadata(db_path),
+                Err(ref error) if error.kind() == std::io::ErrorKind::NotFound
+            ) =>
+        {
+            return Ok(Vec::new())
+        }
         Err(_) => return Err("cannot open the pending store".to_owned()),
     };
     log.egress_attempts_pending(since_ns, until_ns)
@@ -7266,6 +7274,18 @@ mod tests {
             .is_empty());
         // Present but not openable as a database file: an error, never an empty set.
         assert!(unsettled_attempts(&dir, 0, 10).is_err());
+        // A path that cannot be examined (permission) is not absence either.
+        use std::os::unix::fs::PermissionsExt as _;
+        let locked = dir.join("locked");
+        std::fs::create_dir_all(&locked).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0)).unwrap();
+        let bound = std::fs::read_dir(&locked).is_err();
+        let denied = unsettled_attempts(&locked.join("t.sqlite"), 0, 10);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+        // (A user the mode does not bind, such as root, can read the directory: nothing to assert.)
+        if bound {
+            assert!(denied.is_err(), "a permission error is not an absent log");
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

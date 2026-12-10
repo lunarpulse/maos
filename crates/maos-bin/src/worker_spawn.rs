@@ -356,6 +356,27 @@ pub fn load_host_grant_allowlist() -> maos_domain::host_grant::StaticHostGrantAl
     read_host_grants().0
 }
 
+/// The cap on the host-grant file: a larger file is refused (typed, fail closed to the built-in
+/// grants), never read whole into memory.
+#[cfg(feature = "network")]
+const MAX_GRANTS_FILE: u64 = 1024 * 1024;
+
+#[cfg(feature = "network")]
+fn read_bounded_grants(path: &std::path::Path) -> std::io::Result<String> {
+    use std::io::Read as _;
+    let mut text = String::new();
+    std::fs::File::open(path)?
+        .take(MAX_GRANTS_FILE + 1)
+        .read_to_string(&mut text)?;
+    if text.len() as u64 > MAX_GRANTS_FILE {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "larger than the 1 MiB cap",
+        ));
+    }
+    Ok(text)
+}
+
 /// The grants and the exact text they were parsed from (`Some` only when it parsed), from ONE read
 /// of `MAOS_HOST_GRANTS`: a model binding is taken from the same bytes as its grant.
 #[cfg(feature = "network")]
@@ -367,7 +388,7 @@ pub fn read_host_grants() -> (
     let mut parsed_text = None;
     if let Some(path) = std::env::var_os("MAOS_HOST_GRANTS") {
         let display = std::path::Path::new(&path).display().to_string();
-        match std::fs::read_to_string(&path) {
+        match read_bounded_grants(std::path::Path::new(&path)) {
             Ok(text) => match parse_host_grants_toml(&text) {
                 Ok(mut extra) => {
                     grants.append(&mut extra);
@@ -393,7 +414,8 @@ pub fn read_host_grants() -> (
 /// The provider/model bindings of the admitted grant, from `grants_text` (the text the grants were
 /// parsed from: one read, never reopened). A binding applies only when the grant exists in the
 /// allowlist AND the VERIFIED launch (the resolved binary's adapter, `verified_cli`) is the grant's
-/// attested image: a manifest naming another command or publisher cannot borrow a rate. The
+/// attested image and exactly one grant names that command: a manifest naming another command or
+/// publisher cannot borrow a rate. The
 /// request, reply, Worker environment and manifest body never reach it.
 #[cfg(all(feature = "network", unix))]
 pub fn bound_models(
@@ -404,9 +426,22 @@ pub fn bound_models(
     verified_cli: &str,
 ) -> Vec<(crate::egress_usage::ProviderKind, String)> {
     use maos_domain::host_grant::HostGrantAllowlist as _;
+    // Pricing needs a verified publisher identity, which is not reachable outside the kernel. So a
+    // rate is bound only when exactly ONE grant (built-in or operator) names the resolved command:
+    // with two or more candidates the manifest's author would select the grant and its model, and
+    // the row stays unpriced.
+    let candidates = [builtin_fixture_grant(), builtin_probe_grant()]
+        .into_iter()
+        .chain(
+            grants_text
+                .and_then(|text| parse_host_grants_toml(text).ok())
+                .unwrap_or_default(),
+        )
+        .filter(|grant| grant.attested_image == verified_cli)
+        .count();
     allowlist
         .lookup(attested_image, signing_key_id)
-        .filter(|_| verified_cli == attested_image)
+        .filter(|_| verified_cli == attested_image && candidates == 1)
         .zip(grants_text)
         .map(|(_, text)| {
             crate::egress_usage::ModelBindings::parse_or_unbound(text)
