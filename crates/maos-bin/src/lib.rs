@@ -141,7 +141,7 @@ pub mod operator_door;
 pub mod operator_oneshot;
 /// Story 24.1 (D-24-1-06 A) — the installer-owned trust record for the direct one-shots, resolved
 /// against the ACTUAL opened store; no environment or CLI fallback.
-#[cfg(all(feature = "network", unix))]
+#[cfg(unix)]
 pub mod operator_trust;
 /// Story 24.1 (S3b) — the daemon's operator admission: credential check, provisioned Cedar
 /// policy, boot-unique correlation prefix and the actor-scoped replay index, composed once and
@@ -221,7 +221,6 @@ pub mod worker_spawn;
 /// Story 19-3 (AC2.2) — the per-Worker T3 workspace: created under the MAOS
 /// home, bind-mounted at `/workspace`, snapshotted before the spawn and diffed
 /// after the exit.
-#[cfg(feature = "network")]
 pub mod worker_workspace;
 #[cfg(feature = "network")]
 pub mod yank_policy;

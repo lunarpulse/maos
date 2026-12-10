@@ -25,18 +25,24 @@
 //! priced as; expiry is rechecked after the reservation, immediately before the
 //! driver, and an attempt refused there is recorded as NOT dispatched.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+#[cfg(feature = "network")]
+use std::collections::BTreeMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use maos_domain::approval_hold::HoldClock;
 use maos_domain::budget::{BudgetHaltRow, BudgetOverrideReceipt, BudgetRefusal};
+#[cfg(feature = "network")]
 use maos_domain::ports::inference::{InferenceRequest, InferenceResponse};
 use maos_iac::adapter::{AuditError, TransparencyLogAdapter, WindowOpen};
 use maos_kernel_core::capability::cap_policy::PolicyTable;
+#[cfg(feature = "network")]
 use maos_providers::{Provider, ProviderError};
 
 use crate::budget_deny::DenyPublisher;
-use crate::budget_policy::{window_of, BudgetPolicy, Price};
+#[cfg(feature = "network")]
+use crate::budget_policy::Price;
+use crate::budget_policy::{window_of, BudgetPolicy};
 
 /// How the controller reaches the live scheduler.
 pub struct Resolver {
@@ -50,6 +56,7 @@ pub struct Resolver {
 struct Epoch {
     start: Option<u64>,
     admitted: u32,
+    #[cfg_attr(not(feature = "network"), allow(dead_code))] // read only by provider dispatch
     outstanding: u32,
 }
 
@@ -63,6 +70,7 @@ struct Core {
 }
 
 /// One admitted, durably reserved attempt.
+#[cfg(feature = "network")]
 pub struct Attempt {
     id: String,
     spirit: String,
@@ -70,6 +78,7 @@ pub struct Attempt {
     model: String,
 }
 
+#[cfg(feature = "network")]
 impl Attempt {
     /// The durable attempt id of the reservation.
     #[must_use]
@@ -93,6 +102,7 @@ pub struct BudgetControl {
     book: String,
     log: Arc<TransparencyLogAdapter>,
     clock: Arc<dyn HoldClock>,
+    #[cfg_attr(not(feature = "network"), allow(dead_code))] // read only by provider dispatch
     boot_id: u64,
     table: Arc<PolicyTable>,
     deny: Arc<DenyPublisher>,
@@ -100,6 +110,7 @@ pub struct BudgetControl {
     core: Mutex<Core>,
 }
 
+#[cfg(feature = "network")]
 fn refused(code: &str) -> ProviderError {
     ProviderError::ProviderRejected {
         status: 503,
@@ -107,6 +118,7 @@ fn refused(code: &str) -> ProviderError {
     }
 }
 
+#[cfg(feature = "network")]
 fn attempt_id() -> Result<String, ProviderError> {
     use ring::rand::SecureRandom as _;
     let mut bytes = [0u8; 16];
@@ -165,6 +177,7 @@ impl BudgetControl {
     }
 
     /// Accept the current window under the pinned price book (under the controller lock).
+    #[cfg_attr(not(feature = "network"), allow(dead_code))] // read only by provider dispatch
     fn open_window(&self, window: &str) -> Result<(), &'static str> {
         match self.log.budget_open_window(window, &self.book) {
             Ok(WindowOpen::Open) => Ok(()),
@@ -180,6 +193,7 @@ impl BudgetControl {
     ///
     /// # Errors
     /// A retriable `503` refusal carrying a stable code; the driver must not be called.
+    #[cfg(feature = "network")]
     pub fn admit(
         &self,
         provider_id: &str,
@@ -263,6 +277,7 @@ impl BudgetControl {
     ///
     /// # Errors
     /// A retriable `503` refusal; the driver must not be called.
+    #[cfg(feature = "network")]
     pub fn before_dispatch(&self, attempt: &Attempt) -> Result<(), ProviderError> {
         let mut core = self.lock();
         let now = self.clock.mono_ns();
@@ -280,6 +295,7 @@ impl BudgetControl {
     }
 
     /// Settle an attempt after the driver returned.
+    #[cfg(feature = "network")]
     pub fn settle(&self, attempt: Attempt, result: &Result<InferenceResponse, ProviderError>) {
         if let Some(epoch) = self.lock().epochs.get_mut(&attempt.spirit) {
             epoch.outstanding = epoch.outstanding.saturating_sub(1);
@@ -466,12 +482,14 @@ impl BudgetControl {
 }
 
 /// A driver behind the budget gate: every attempt is admitted and reserved first.
+#[cfg(feature = "network")]
 pub struct GuardedProvider {
     id: String,
     inner: Arc<dyn Provider>,
     control: Arc<BudgetControl>,
 }
 
+#[cfg(feature = "network")]
 impl Provider for GuardedProvider {
     fn complete(&self, req: &InferenceRequest) -> Result<InferenceResponse, ProviderError> {
         let Some(attempt) = self.control.admit(&self.id, req)? else {
@@ -493,6 +511,7 @@ impl Provider for GuardedProvider {
 
 /// Wrap EVERY registered driver. An unguarded driver would be a billable path outside the
 /// bound, so the whole map is replaced.
+#[cfg(feature = "network")]
 pub fn guard_providers(
     providers: &mut BTreeMap<String, Arc<dyn Provider>>,
     control: &Arc<BudgetControl>,
