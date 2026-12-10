@@ -1819,3 +1819,10 @@ Product findings of the branch-run hosted proof (`20-9-spawned-form-lifecycle-ho
 - **26.3 write-ahead attempt journal — Owner: `26.3`.** Status: open; a crash before observer finish can leave an attempt without a usage or unknown row. Trigger: write-ahead attempt journal story scheduled. Next: journal attempts before dispatch and witness crash recovery.
 - **26.3 per-Worker model binding for pricing — Owner: `26.3`.** Status: open; Worker egress spend is unpriced until a model is bound per Worker. Trigger: trusted per-Worker model binding available. Next: bind model identity and verify pricing.
 - **26.4 protected-ref provisioning action — Owner: `26.4`.** Status: open. Trigger: a workflow must resist hostile pull requests. Next: reference the provisioning action from a protected ref.
+
+## Deferred from: Epic 28 integration (2026-12-10)
+
+- **Epic 28 paid/live authorization decision — Owner: `28.3` (operator).** Status: open. Trigger: operator authorizes paid evaluation. Next: decide and authorize the 28.3 AC5–AC7 hosted batch and T4/T5 separately; pursue the 28.4 live sequence after independent labels and separate authorization.
+- **Epic 28 Ollama real-path receipt cardinality — Owner: `28.4`.** Status: open; real Ollama collection uses the kernel `IoSubsystemAdapter`, so the extra hardening does not establish real-path closure. Trigger: authorized real-path validation. Next: verify receipt cardinality through the kernel adapter and independently review the boundary.
+- **Epic 28 frozen fixture evidence hygiene — Owner: `28.4`.** Status: open; frozen fixture `basis` local-reference notes and `floors.toml` machine path need deliberate re-freeze and portable evidence handling. Trigger: approved evidence hygiene change. Next: deliberately re-freeze affected fixtures, update bindings and address the floor path with a portable contract.
+- **Epic 28 round-2 fixes not re-reviewed — Owner: `28.1`.** Status: open; also applies to `28.3` and `28.4`. Trigger: stable candidate and independent review authorization. Next: independently review each corrected delta and the integrated boundaries; tests and plants are not a review verdict.

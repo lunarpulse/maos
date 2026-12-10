@@ -73,6 +73,8 @@ If separately authorized later, the 28.1 protocol uses k=5 per case/pin, retains
 
 ## Implementation notes
 
+**Integrated verification (2026-12-10):** Candidate `bmad/e28-integration` adopts the earlier local candidate onto the Epic 24–26 base; different-family reviews led to two correction rounds per story, fixing 12 blocking findings each for 28.1, 28.3 and 28.4; round 2 was verified by tests and plants, not re-reviewed. Extra Ollama receipt cardinality hardening remains open on the real path, where collection uses the kernel `IoSubsystemAdapter`. `cargo check --workspace --all-targets` clean; seven xtask gates pass; kernel 22,919 tokei unchanged (23,000 alarm, 81 headroom); no new external packages in `Cargo.lock`; no live or paid execution; hosted CI not run. Full `cargo test -p maos-bin --no-fail-fast` red only on known `spawned_scope_17_3c` (7) and `wasm_skill_authoring_20_8` (1), plus timing-flaky `worker_terminal_facts_17_7` (passed 2 of 3 reruns, pre-existing flake class). Workspace-wide per-package run red only on four known E23-origin reds: `manifest_refusal_wire_23_7` denial test, `fr4_classifier_16_2`, xtask rotation roster, and `container_packaging_22_3`.
+
 Static admission review found all 12 Nash cases and 32 units aligned by action class, but PS-R02/R06/R09/R10 demand a named implementation of a generic fallback, and PS-R04/R12 demand explicit keys/tokens known only to be safe, not selected by `architect`. Full Nash scoring is blocked until the operator either approves versioned optional specificity or supplies independently labelled replacements. Do not change frozen labels or relax criteria; local prompt and deterministic controls may proceed.
 
 Frozen candidate SHA-256: Hello `b52a3558e67dc097a7119d4fa6c16c664685409c3006141a7a3ed4e3ba9c3298`; Mira `c7978fcf8a223222afd5b9577a61d777b61e68b686d32437c991fce91ebd0ce4`; Nash `ccfa074b1ea7bf8e70552a4229ce7e4e4ebee82de7cdcbe6a73f69001129d87a`; Orchestrator `0a26eb2215a94eee3b2098021b742ac13ec8bdba74615dc58b30764f00833e08`. No exact or normalized collisions were found across 68 rows; this is neither independent human labelling nor broad training-exposure clearance.
@@ -274,7 +276,9 @@ A delta review of round 1 rejected six items; each has a hermetic regression (st
 5. **`.git` probe errors.** Only `NotFound` means absent; every other inspection error refuses.
 6. **Hello audit file.** Admission decodes without opening the audit file the admission names; `record` verifies the grant first, then validates the audit file, and consumption stays after preflight.
 
-Residuals: the Ollama receipt is an HTTP header outside the duplicate-member check, and its transport selects one `x-request-id` without a cardinality check. Archive directory checks are Unix-only (the pinned-descriptor path needs Linux `/proc`). No live measurement was run or authorized. Status stays `blocked`.
+Residuals: Archive directory checks are Unix-only (the pinned-descriptor path needs Linux `/proc`). No live measurement was run or authorized. Status stays `blocked`.
+
+- Round 3 (partial): the non-kernel `TimedHttp` transport now accepts `x-request-id` only when it occurs exactly once and decodes, and `ollama.rs` refuses an empty or comma-containing receipt; every other header keeps first-field selection (a first attempt that comma-joined all repeated headers was rejected on review: it broke MCP session ids and OAuth challenges). The REAL Ollama collection path (`crates/maos-bin/src/spirit_eval/collect.rs`) is built on the kernel `IoSubsystemAdapter` (`maos-kernel-core/src/io/mod.rs`), which still selects one `x-request-id`: this residual stays OPEN (closing it needs a kernel edit with a baseline re-pin and Full review, or a non-kernel transport applying the same exactly-one rule). Until closed, Ollama receipts from live collection must not count as authentic acceptance evidence. Status stays `blocked`.
 
 ### Change log
 

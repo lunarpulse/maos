@@ -3,7 +3,7 @@ title: 'Researcher distillation preserves uncertainty'
 type: bugfix
 ticket: 3
 created: '2026-11-30'
-status: in-review
+status: built
 baseline_revision: '22a8a75fd4b89f60a52e17429845eb28f791c716'
 route: full
 route_source: auto
@@ -70,6 +70,10 @@ context: []
 - Given invalid preconditions, paths or decision IDs, when evaluation starts, then it refuses without panic or inference; valid in-root evidence and the documented external cassette directory remain usable.
 
 ## Implementation Notes
+
+**Current disposition (2026-12-10):** Built, not done: AC5–AC7 live acceptance, T4 paid dispatch and T5 calibration/promotion require separate paid authorization and remain unrun.
+
+**Integrated verification (2026-12-10):** Candidate `bmad/e28-integration` adopts the earlier local candidate onto the Epic 24–26 base; different-family reviews led to two correction rounds per story, fixing 12 blocking findings each for 28.1, 28.3 and 28.4; round 2 was verified by tests and plants, not re-reviewed. Extra Ollama receipt cardinality hardening remains open on the real path, where collection uses the kernel `IoSubsystemAdapter`. `cargo check --workspace --all-targets` clean; seven xtask gates pass; kernel 22,919 tokei unchanged (23,000 alarm, 81 headroom); no new external packages in `Cargo.lock`; no live or paid execution; hosted CI not run. Full `cargo test -p maos-bin --no-fail-fast` red only on known `spawned_scope_17_3c` (7) and `wasm_skill_authoring_20_8` (1), plus timing-flaky `worker_terminal_facts_17_7` (passed 2 of 3 reruns, pre-existing flake class). Workspace-wide per-package run red only on four known E23-origin reds: `manifest_refusal_wire_23_7` denial test, `fr4_classifier_16_2`, xtask rotation roster, and `container_packaging_22_3`.
 
 The batch verifier uses retained run/attempt receipts and exact output digests, then re-scores ordered recordings through the same evaluator as the Researcher CLI. Historical reports remain readable but cannot gate or calibrate a Researcher batch. Fixed-survey judge agreement is re-derived against designated repeat 1; `--require-archive` replays both retained recordings and checks the resulting judge evidence.
 

@@ -29,6 +29,8 @@ Operators can judge prompt and model behavior against measured floors, with a Bu
 ## Constraints
 28.1 and 28.2 are GA preconditions; 28.3 is GA-recommended, not a GA gate; 28.4 is not GA. Paid dispatches require separate operator authorization. Calibration must not lower spec minima by assertion. Each acceptance criterion remains as recorded in its frozen original, not superseded by this summary.
 
+**Build status (2026-12-10):** 28.1 done under local-evidence ruling; 28.2 done; 28.3 built; 28.4 blocked. This is not a GA gate satisfier; paid/live work is unauthorized. The following preflight is historical.
+
 ## Done when
 - The protocol and filed prompt stories satisfy their approved scope and applicable hermetic exits; Butler's live evaluation meets calibrated floors before GA.
 - 28.4 meets the approved per-Spirit criteria and exits below, subject to corpus admission and authentic evidence audit, then is accepted.

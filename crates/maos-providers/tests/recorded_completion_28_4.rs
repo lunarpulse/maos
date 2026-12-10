@@ -242,6 +242,17 @@ fn ollama_records_only_a_genuine_request_id_header() {
 }
 
 #[test]
+fn ollama_refuses_repeated_or_empty_request_id_headers() {
+    // The transport comma-joins a repeated `x-request-id`; none may record.
+    for header in ["req-1,req-2", "req-1,req-1", ",", ""] {
+        let w = Wire::new(&ollama_body(Some(MODEL)), Some(header));
+        let err = ollama(&w).complete_recorded(&request(None)).unwrap_err();
+        assert!(matches!(err, ProviderError::Serde(_)));
+        assert!(!err.to_string().contains("req-"));
+    }
+}
+
+#[test]
 fn missing_receipt_or_substituted_model_is_refused() {
     let bad_ids = [None, Some(""), Some("has space"), Some("wild*card")];
     for id in bad_ids {

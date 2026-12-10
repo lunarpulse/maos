@@ -3,7 +3,7 @@ title: "Spirit evaluation protocol review corrections"
 type: bugfix
 ticket: 1
 created: '2026-11-30'
-status: in-review
+status: done
 baseline_revision: '2398d24849a71d8f32d4c0790fe5c7b7d6011c18'
 route: full
 route_source: auto
@@ -69,6 +69,12 @@ Historical source and evidence superseded as this plan's working record: `_bmad-
 - Given the final correction tree, when independently reviewed and verified, then all six findings have evidence-backed dispositions and outstanding proof is not described as complete.
 
 ## Implementation Notes
+
+**Closure (2026-12-10):** Done under 2026-12-06 local-evidence ruling (extending the 2026-11-21 ruling), not new hosted or paid evidence; candidate unmerged; v1.1.0 tag, release approval, hosted/macOS legs and exact-landing-revision review deferred. Final-tree hosted discipline proof and independent review of the round-2-corrected revision remain outstanding; the v1.1.0 merge constraint still applies.
+
+**Lenient risk check:** operator standing delegation; subagent verdicts: 28.1 DONE-WITH-RISK, 28.3 BUILT-ONLY, 28.4 NOT-OK for closure.
+
+**Integrated verification (2026-12-10):** Candidate `bmad/e28-integration` adopts the earlier local candidate onto the Epic 24–26 base; different-family reviews led to two correction rounds per story, fixing 12 blocking findings each for 28.1, 28.3 and 28.4; round 2 was verified by tests and plants, not re-reviewed. Extra Ollama receipt cardinality hardening remains open on the real path, where collection uses the kernel `IoSubsystemAdapter`. `cargo check --workspace --all-targets` clean; seven xtask gates pass; kernel 22,919 tokei unchanged (23,000 alarm, 81 headroom); no new external packages in `Cargo.lock`; no live or paid execution; hosted CI not run. Full `cargo test -p maos-bin --no-fail-fast` red only on known `spawned_scope_17_3c` (7) and `wasm_skill_authoring_20_8` (1), plus timing-flaky `worker_terminal_facts_17_7` (passed 2 of 3 reruns, pre-existing flake class). Workspace-wide per-package run red only on four known E23-origin reds: `manifest_refusal_wire_23_7` denial test, `fr4_classifier_16_2`, xtask rotation roster, and `container_packaging_22_3`.
 
 - **AC3 (operator ruling, 2026-11-30):** no seed-model exemption. The Orchestrator's hand-authored seed remains offline test data; a model-mismatched seed cannot satisfy the manifest pin or serve as live evidence.
 - Local base: `040b47ef5f84838d26462caa431e83a2d2f88835` (PR #70 merge). The approved baseline above remains the original planning anchor.

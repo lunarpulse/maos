@@ -103,6 +103,17 @@ impl Provider for OllamaProvider {
     ) -> Result<crate::provider::RecordedCompletion, ProviderError> {
         self.check_recording(req)?;
         let wire = self.exchange(req, "x-request-id")?;
+        // The transport comma-joins repeated fields: one receipt only, and
+        // nothing of the header is echoed.
+        if wire
+            .header
+            .as_deref()
+            .is_some_and(|id| id.is_empty() || id.contains(','))
+        {
+            return Err(ProviderError::Serde(
+                "response carries a duplicate or empty receipt header".into(),
+            ));
+        }
         crate::provider::recorded(
             wire.response,
             wire.json.get("model").and_then(|m| m.as_str()),

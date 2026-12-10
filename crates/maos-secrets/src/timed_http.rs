@@ -122,6 +122,30 @@ fn tls_with_roots(roots: rustls::RootCertStore) -> Arc<rustls::ClientConfig> {
     )
 }
 
+/// The receipt header a recorded completion binds to. Only this one is read
+/// with a cardinality check; every other header keeps first-field selection.
+const RECEIPT_HEADER: &str = "x-request-id";
+
+/// The named response header: the first field, as ever. The receipt header
+/// alone must occur EXACTLY ONCE and decode, else it is absent (the caller
+/// refuses a missing receipt, so a repeated or unreadable one never records
+/// and no header text is echoed).
+fn selected_header<'r>(response: &'r ureq::Response, name: &str) -> Option<&'r str> {
+    if name.eq_ignore_ascii_case(RECEIPT_HEADER) {
+        let count = response
+            .headers_names()
+            .iter()
+            .filter(|n| n.eq_ignore_ascii_case(name))
+            .count();
+        return if count == 1 {
+            response.header(name)
+        } else {
+            None
+        };
+    }
+    response.header(name)
+}
+
 /// Puts the absolute-deadline socket under every pinned connection. `plain` is
 /// set by [`carry_plain`] once the parsed URL is `http`: the exchange is then
 /// carried over the same socket without encryption. A scoped exchange also
@@ -487,8 +511,7 @@ impl TimedHttp {
                 header: None,
             });
         }
-        let header = response
-            .header(select(status))
+        let header = selected_header(&response, select(status))
             .map(|value| Zeroizing::new(value.to_owned()));
         let body = self.read_body(response, !(200..=299).contains(&status), deadline)?;
         Ok(HttpExchange {
@@ -787,6 +810,34 @@ mod tests {
     use std::sync::{mpsc, Mutex};
 
     const NAME: &str = "authorization.maos.test";
+
+    fn response(raw: &[u8]) -> ureq::Response {
+        let mut bytes = b"HTTP/1.1 200 OK\r\n".to_vec();
+        bytes.extend_from_slice(raw);
+        bytes.extend_from_slice(b"\r\nbody");
+        String::from_utf8_lossy(&bytes).parse().unwrap()
+    }
+
+    #[test]
+    fn repeated_non_receipt_headers_keep_first_field_selection() {
+        let r = response(b"Mcp-Session-Id: first\r\nMcp-Session-Id: second\r\nWWW-Authenticate: a\r\nWWW-Authenticate: b\r\n");
+        assert_eq!(selected_header(&r, "Mcp-Session-Id"), Some("first"));
+        assert_eq!(selected_header(&r, "www-authenticate"), Some("a"));
+    }
+
+    #[test]
+    fn the_receipt_header_must_occur_exactly_once_and_decode() {
+        let one = response(b"X-Request-Id: req-1\r\n");
+        assert_eq!(selected_header(&one, "x-request-id"), Some("req-1"));
+        let two = response(b"X-Request-Id: req-1\r\nx-request-id: req-2\r\n");
+        assert_eq!(selected_header(&two, "x-request-id"), None);
+        // An unreadable first field plus a valid second is still two fields.
+        let mut raw = b"HTTP/1.1 200 OK\r\nX-Request-Id: ".to_vec();
+        raw.extend_from_slice(&[0xff, 0xfe]);
+        raw.extend_from_slice(b"\r\nX-Request-Id: req-2\r\n\r\nbody");
+        let bad: ureq::Response = String::from_utf8_lossy(&raw).parse().unwrap();
+        assert_eq!(selected_header(&bad, "x-request-id"), None);
+    }
 
     thread_local! {
         static WIPED: RefCell<Vec<bool>> = const { RefCell::new(Vec::new()) };
