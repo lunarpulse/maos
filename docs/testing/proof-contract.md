@@ -221,7 +221,7 @@ Record executed/ignored/substrate-only counts per command. Limits of a green loc
 
 ### Known environment-bound reds (not fixed, masked or counted as passes)
 
-Both are host-substrate failures recorded by the E25/E26 retrospectives and the Story 26.2 handoff inventory.
+Entries 1 and 2 are host-substrate failures recorded by the E25/E26 retrospectives and the Story 26.2 handoff inventory; entry 3 is the one required target missing from the tree.
 
 1. **`maos-bin` / `spawned_scope_17_3c` (seven tests).** Signature: panic
    `MAOS_17_2_CGROUP_MODE is required: environment variable not found` from `cgroup_test_mode()`
@@ -247,6 +247,11 @@ Both are host-substrate failures recorded by the E25/E26 retrospectives and the 
    inside the delegated runner above on a host with writable delegated cgroup v2 (handoff inventory row 8). A
    publisher or tamper assertion failure after admission is **not** this environmental red. Unproven until then:
    verified-publisher journaling and tamper rejection under a real delegated cgroup.
+3. **`researcher` / `distill_live_baseline_28_3` (absent target, not environmental).** Signature: Cargo
+   `no test target named `distill_live_baseline_28_3``. Story 28.3's live baseline is unfinished, so the standing
+   block's Researcher row is a **red row, never a pass or a skip**. Rerun trigger: the 28.3 live-baseline target
+   landing, after which this entry is deleted and the row must resolve to a real target. Unproven until then: the
+   Researcher hermetic baseline.
 
 For every rerun compare the test identity **and the first causal failure**, not binary names or counts alone. Neither
 entry is a blanket skip, and neither may be reported as a pass from an undelegated or unprovisioned host.

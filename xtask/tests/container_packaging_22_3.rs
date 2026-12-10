@@ -195,81 +195,129 @@ fn chart_version_and_values_match_the_contract() {
     }
 }
 
-/// The chart's only port declaration is the opt-in A2A peer listener: exactly one
-/// `containerPort` and exactly one Service across every template, each guarded by
-/// `.Values.a2a.enabled`, the port named `a2a-https`, the Service a ClusterIP TCP service
-/// forwarding to that named port only. The default values leave it disabled, so a default
-/// render declares no port and no Service. Nothing here assumes Helm is installed.
-fn assert_a2a_is_the_only_opt_in_exposure(sts: &str) {
+/// Render one template's text for a given `a2a.enabled` value without Helm: `a2a.enabled`
+/// guards are evaluated, every other `if`/`with`/`range` body is kept (an over-approximation, so a
+/// resource hidden behind an unrelated condition is still scanned), directive lines are dropped.
+fn render_a2a(template: &str, a2a_enabled: bool) -> String {
+    let mut stack: Vec<bool> = Vec::new();
+    let mut out = String::new();
+    for line in template.lines() {
+        let t = line.trim();
+        let opens = |kw: &str| {
+            t.starts_with(&format!("{{{{- {kw} ")) || t.starts_with(&format!("{{{{ {kw} "))
+        };
+        if t.starts_with("{{") && t.ends_with("}}") && t.contains("else") {
+            panic!("else branches are not modelled by this check: {t}");
+        }
+        if opens("if") && t.contains(".Values.a2a.enabled") && !t.contains("not ") {
+            stack.push(a2a_enabled);
+        } else if opens("if") || opens("with") || opens("range") {
+            stack.push(true);
+        } else if t.starts_with("{{- end") || t.starts_with("{{ end") {
+            stack.pop().expect("balanced template");
+        } else if stack.iter().all(|keep| *keep) {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    assert!(stack.is_empty(), "unbalanced template directives");
+    out
+}
+
+/// Scan EVERY templated resource in the default and the A2A-enabled configuration. The only
+/// kinds are StatefulSet/ConfigMap/Secret (+ the peer Service when enabled), so an Ingress or
+/// any other resource kind is refused; no host port/network anywhere; the only declared ports are
+/// the named `a2a-https` container port and its ClusterIP Service port, and only when enabled.
+/// Nothing here assumes Helm is installed.
+fn assert_a2a_is_the_only_opt_in_exposure() {
     let values = yaml("packaging/helm/maos/values.yaml");
     assert_eq!(
         values["a2a"]["enabled"].as_bool(),
         Some(false),
         "a2a is off by default"
     );
-    let guard = "{{- if .Values.a2a.enabled }}";
-    assert_eq!(
-        sts.matches("containerPort").count(),
-        1,
-        "one declared container port"
-    );
-    let at = sts.find("containerPort").unwrap();
-    let open = sts[..at]
-        .rfind(guard)
-        .expect("containerPort sits under the a2a guard");
-    let close = sts[open..]
-        .find("{{- end }}")
-        .map(|n| open + n)
-        .expect("guard closes");
-    assert!(at < close, "containerPort sits inside the a2a guard");
-    let block = &sts[open..close];
-    assert!(block.contains("- name: a2a-https"), "{block}");
-    assert!(
-        block.contains("containerPort: {{ .Values.a2a.port }}"),
-        "{block}"
-    );
-    assert!(
-        !block.contains("hostPort") && !block.contains("hostIP"),
-        "{block}"
-    );
-    let (mut services, mut service_body) = (0, String::new());
+    let mut files: Vec<(String, String)> = Vec::new();
     for entry in std::fs::read_dir(root().join("packaging/helm/maos/templates")).unwrap() {
-        let body = std::fs::read_to_string(entry.unwrap().path()).unwrap();
-        services += body.matches("kind: Service").count();
-        if body.contains("kind: Service") {
-            service_body = body;
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|e| e == "yaml") {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            files.push((name, std::fs::read_to_string(&path).unwrap()));
         }
     }
-    assert_eq!(
-        services, 1,
-        "exactly one Service template: the A2A peer Service"
-    );
-    assert!(
-        service_body
-            .trim_start()
-            .starts_with("{{- if .Values.a2a.enabled -}}")
-            && service_body.trim_end().ends_with("{{- end }}"),
-        "the Service renders only when a2a.enabled"
-    );
-    assert!(service_body.contains("kind: Service\n"));
-    assert!(service_body.contains("type: ClusterIP"));
-    for forbidden in [
-        "NodePort",
-        "nodePort",
-        "LoadBalancer",
-        "externalIPs",
-        "hostPort",
-        "hostNetwork",
-    ] {
-        assert!(!service_body.contains(forbidden), "{forbidden}");
+    for enabled in [false, true] {
+        let mut kinds: Vec<String> = Vec::new();
+        let (mut container_ports, mut ports_keys) = (0, 0);
+        let mut service = String::new();
+        for (name, raw) in &files {
+            let text = render_a2a(raw, enabled);
+            for forbidden in [
+                "hostPort",
+                "hostIP",
+                "hostNetwork",
+                "hostPath",
+                "nodePort",
+                "NodePort",
+                "LoadBalancer",
+                "externalIPs",
+            ] {
+                // the statefulset's documented volume wiring is checked elsewhere; no host exposure here
+                assert!(
+                    !text.contains(forbidden),
+                    "{name} (a2a {enabled}) declares {forbidden}"
+                );
+            }
+            for line in text.lines() {
+                if let Some(kind) = line.strip_prefix("kind: ") {
+                    kinds.push(kind.trim().to_owned());
+                    if kind.trim() == "Service" {
+                        service = text.clone();
+                    }
+                }
+            }
+            container_ports += text.matches("containerPort").count();
+            ports_keys += text.lines().filter(|l| l.trim() == "ports:").count();
+            if enabled && text.contains("containerPort") {
+                assert!(
+                    text.contains(
+                        "- name: a2a-https\n              containerPort: {{ .Values.a2a.port }}"
+                    ),
+                    "{name}: the only container port is the named a2a-https peer port"
+                );
+            }
+        }
+        kinds.sort();
+        let mut expected = vec!["ConfigMap", "Secret", "StatefulSet"];
+        if enabled {
+            expected.push("Service");
+            expected.sort();
+        }
+        // The Secret renders only with secrets configured; every kind must be an expected one.
+        for kind in &kinds {
+            assert!(
+                expected.contains(&kind.as_str()),
+                "unexpected resource kind {kind} (a2a {enabled})"
+            );
+        }
+        assert_eq!(
+            kinds.iter().filter(|k| *k == "Service").count(),
+            usize::from(enabled)
+        );
+        assert_eq!(
+            container_ports,
+            usize::from(enabled),
+            "container ports (a2a {enabled})"
+        );
+        assert_eq!(
+            ports_keys,
+            if enabled { 2 } else { 0 },
+            "port lists (a2a {enabled})"
+        );
+        if enabled {
+            assert!(service.contains("type: ClusterIP"));
+            assert_eq!(service.matches("- name:").count(), 1, "one Service port");
+            assert!(service.contains("- name: a2a-https\n      protocol: TCP\n      port: {{ .Values.a2a.port }}\n      targetPort: a2a-https"));
+        }
     }
-    assert_eq!(
-        service_body.matches("- name:").count(),
-        1,
-        "one Service port"
-    );
-    assert_eq!(service_body.matches("targetPort:").count(), 1);
-    assert!(service_body.contains("- name: a2a-https\n      protocol: TCP\n      port: {{ .Values.a2a.port }}\n      targetPort: a2a-https"));
 }
 
 #[test]
@@ -300,7 +348,7 @@ fn statefulset_template_pins_probe_security_pvc_and_no_door_exposure() {
     assert!(!sts.contains("hostNetwork") && !sts.contains("hostPath"));
     assert!(!sts.contains("docker.sock") && !sts.contains("podman.sock"));
     assert!(!sts.contains("privileged: true"));
-    assert_a2a_is_the_only_opt_in_exposure(&sts);
+    assert_a2a_is_the_only_opt_in_exposure();
     let helpers = text("packaging/helm/maos/templates/_helpers.tpl");
     for line in [
         "runAsNonRoot: true",

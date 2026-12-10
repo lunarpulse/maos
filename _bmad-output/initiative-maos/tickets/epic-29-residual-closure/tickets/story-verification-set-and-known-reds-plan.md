@@ -107,3 +107,13 @@ Built on lane worktree `bmad/e29-lane-b`; local, offline, no provider or hosted 
 **Plants (6, one at a time, hash-restored, rebuilt unmutated):** release moved past append → exact denial test red (`:515`); drop the projection-mismatch invocation → `every_derived_rotation_test_is_named_by_a_leg` red; Service `type: NodePort` → chart test red; delete journey package line → both 29.4 cases red naming the missing selection; relabel the undelegated entry as delegated proof → known-reds case red; stale classifier key `run` → doorbell red.
 
 **Residuals:** real Helm renders; `distill_live_baseline_28_3` target absent; both cgroup reds remain environment-bound; Full-tier independent different-family review not yet run (round 0 of 2).
+
+### Review round 1 (different-family REJECT, three blocking findings fixed)
+
+1. Chart scan covered only Services and `statefulset.yaml`: `container_packaging_22_3.rs` now renders EVERY `templates/*.yaml` for `a2a.enabled` false and true (a2a guards evaluated, other conditions over-approximated), allows only the StatefulSet/ConfigMap/Secret kinds (+ the ClusterIP Service when enabled), and rejects any Ingress or other kind, any host port/network/IP, NodePort/LoadBalancer/externalIPs, and any container port other than the one named `a2a-https`.
+2. A renamed Cargo target passed because both sides kept the old name: `verification_set_29_4.rs` resolves every required package and `--test` target against the workspace manifests and `tests/` sources (no Cargo run); the absent Researcher `distill_live_baseline_28_3` is allowed only while known-red entry 3 carries its explicit red record.
+3. Known-red checks were substring-wide: the contract now has three numbered entries and the test checks each by identity (the seven spawned-scope names must exist in the source and in entry 1; the wasm test in `signed.rs` and entry 2; the Researcher disposition in entry 3), signature and rerun trigger.
+
+Plants (round 1, one at a time, restored): unconditional `ingress.yaml` red; second workload template with `hostPort` red; the real `journey_fleet.rs` moved away red; one spawned name removed from entry 1 red; Researcher disposition removed red. Re-run: `residual_closure_29` 10/10 and `container_packaging_22_3` 6/6 green; check-ticket-tree, check-test-cost, check-kernel-baseline, kloc-check pass.
+
+Change log: 2026-12-10 round-1 corrections above; `docs/testing/proof-contract.md` known-reds section gains entry 3 (absent Researcher target).
