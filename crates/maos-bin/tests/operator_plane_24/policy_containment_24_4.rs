@@ -1605,3 +1605,63 @@ fn two_watches_on_one_tag_are_refused() {
         Err(ConfigError::DuplicateWatch)
     );
 }
+
+/// Fix round (29.5) A1 — the budget is absolute. When admission consumed the whole budget
+/// nothing is submitted (a later `DeadlineMissed` row would not undo a pause), and the door
+/// itself never moves a still-queued command to started once its deadline has passed.
+///
+/// **Plants (one site each):** `Containment::handle`, the guard `if budget.is_zero() {` →
+/// `if false {`; and `OperatorDoor::run_command`, the guard
+/// `if tokio::time::Instant::now() >= withdrawal_deadline {` → `if false {`.
+#[test]
+fn an_expired_budget_never_starts_work_at_the_containment_or_the_door() {
+    // Admission consumed the whole budget (the clock stands on the deadline).
+    let w = world(containment_policy);
+    let clock = Arc::new(Manual::default());
+    let c = chain(
+        &w,
+        &config_text(&w.token, 300),
+        clock.clone(),
+        Arc::new(NoOwnershipProof),
+    );
+    let observation = observation_for(&w, PAUSE, 1);
+    clock.set_ms(300);
+    let containment = Arc::clone(&c.containment);
+    let outcome = w
+        .rig
+        .rt
+        .block_on(async move { containment.handle(observation).await });
+    assert_eq!(outcome.kind, OutcomeKind::DeadlineMissed, "{outcome:?}");
+    assert_eq!(outcome.operation_id, None, "nothing was submitted");
+    assert_eq!(c.containment.stats().submitted, 0);
+    w.rig.drain();
+    assert_eq!(lifecycle(&w, PAUSE).as_deref(), Some("Running"));
+
+    // The door: a queued command whose deadline passed while it waited never starts, even
+    // though nobody withdrew it.
+    let w = world(containment_policy);
+    let principal = rule_principal("r-pause");
+    let command = maos_control::OperatorCommand::Pause {
+        spirit_id: PAUSE.into(),
+    };
+    let maos_control::CommandAdmission::Admitted(admitted) = w.rig.door.admit(&principal, &command)
+    else {
+        panic!("the rule is permitted to pause")
+    };
+    w.rig.probe.before_start.arm();
+    let submission = w
+        .rig
+        .door
+        .submit(admitted, command, Duration::from_millis(100));
+    w.rig.probe.before_start.wait_entered();
+    std::thread::sleep(Duration::from_millis(250));
+    w.rig.probe.before_start.release();
+    w.rig.drain();
+    assert_eq!(
+        submission.state.load(Ordering::Acquire),
+        maos_control::COMMAND_QUEUED,
+        "the expired command never started"
+    );
+    assert_eq!(lifecycle(&w, PAUSE).as_deref(), Some("Running"));
+    assert!(w.rig.completions().is_empty(), "no completion row");
+}

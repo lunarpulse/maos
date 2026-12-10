@@ -1114,17 +1114,10 @@ fn i7(base: &Path) -> Produced {
             delivered: rx.as_mut().is_some_and(|rx| rx.try_recv().is_ok()),
         })
         .collect();
-    let mut halts = Vec::new();
-    let mut unhalted = 0usize;
-    for run in 0..3usize {
-        match i7_halt_run(&dir, run, |tl, journal, registry, payload| {
-            maos_kernel_core::halt::invoke_halt(tl, journal, registry, payload, 1, "spirit-1", 0x17)
-                .is_ok()
-        })? {
-            Some(halt) => halts.push(halt),
-            None => unhalted += 1,
-        }
-    }
+    let (halts, unhalted) = i7_runs(&dir, |tl, journal, registry, payload| {
+        maos_kernel_core::halt::invoke_halt(tl, journal, registry, payload, 1, "spirit-1", 0x17)
+            .is_ok()
+    })?;
     let evidence = format!(
         "{} topics, {} halt run-ups, {unhalted} unconfirmed",
         deliveries.len(),
@@ -1138,6 +1131,27 @@ fn i7(base: &Path) -> Produced {
         sufficient,
         "no subscribed topic delivered",
     )
+}
+
+/// The three run-ups. The first unconfirmed halt ends the sequence: it is the I7 violation, and a
+/// later run's setup failure must not turn that observed violation into "unavailable".
+fn i7_runs(
+    dir: &Path,
+    mut invoke: impl FnMut(
+        &maos_kernel_core::iac::TransparencyLogAdapter,
+        &maos_kernel_core::journal::JournalAdapter,
+        &maos_kernel_core::halt::HaltRegistry,
+        maos_domain::frame::EpistemicHaltPayload,
+    ) -> bool,
+) -> Result<(Vec<maos_domain::invariants::i7::Halt>, usize), Unavailable> {
+    let mut halts = Vec::new();
+    for run in 0..3usize {
+        match i7_halt_run(dir, run, &mut invoke)? {
+            Some(halt) => halts.push(halt),
+            None => return Ok((halts, 1)),
+        }
+    }
+    Ok((halts, 0))
 }
 
 /// One threshold run-up. Once the policy emitted `Halt`, failing to obtain the
@@ -1998,6 +2012,19 @@ mod tests {
         })
         .expect("measurable");
         assert!(received.is_some());
+    }
+
+    #[test]
+    fn an_unconfirmed_halt_is_returned_before_a_later_setup_failure_can_hide_it() {
+        let dir = tempfile::tempdir().unwrap();
+        // Run 1's journal cannot be opened: a later `?` must never discard run 0's violation.
+        std::fs::create_dir(dir.path().join("journal-1.sqlite")).unwrap();
+        let (halts, unhalted) = i7_runs(dir.path(), |_, _, _, _| false)
+            .expect("the observed violation outranks a later setup error");
+        assert!(halts.is_empty());
+        assert_eq!(unhalted, 1);
+        let violation = i7_judged(unhalted, vec![], halts).unwrap_err();
+        assert_eq!(violation.invariant, "I7");
     }
 
     #[test]
