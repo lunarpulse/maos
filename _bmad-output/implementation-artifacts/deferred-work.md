@@ -1834,3 +1834,9 @@ Product findings of the branch-run hosted proof (`20-9-spawned-form-lifecycle-ho
 - **Lock-before-publish ordering witness — Owner: `29.3`.** Status: open. Trigger: injectable publication barrier. Next: add a deterministic ordering witness without weakening lease handling.
 - **Loopback/TCP send-stage marking — Owner: `29.5`.** Status: open. Trigger: non-TCP production router or send-stage contract change. Next: trace bridge stages and mark non-transmission only where provable.
 - **Researcher live baseline target absent — Owner: `28.3`.** Status: open; `distill_live_baseline_28_3` is absent and the 28.3 live baseline is unfinished, with a red row in the proof contract. Trigger: target lands and separately authorized live work is available. Next: run the actual target and preserve the distinction between local and live evidence.
+
+- **Epic 27 post-GA slices S3a-S9 unfiled — Owner: `27` (operator); 2026-12-10.** Status: open. Epic stays in-progress. Trigger: v1.0.0 GA + retrospective refinement and approval. Next: run the Epic 27 retrospective/refinement to approve and file S3a first. Reference: [Epic 27](../initiative-maos/tickets/epic-27-reasoning-model-adapter/epic-27-reasoning-model-adapter.md).
+
+## Deferred from: Epic 23 closure (2026-12-10)
+
+- **Epic 23 interop residuals — Owner: `23.7` (enterprise-interop owners).** Status: open; also covers `23.9`, `23.6` and `23.1`. The 23.7 TLS validity-clock witness is missing and the prior-apply concern remains unconfirmed; a 23.9 unresolved write keeps the lane closed until restart, and remote read-error text can reach stderr. Hosted/macOS and netns evidence and the positive HTTPS resource-POST witness remain deferred. Trigger: hosted/provisioned evidence available. Evidence: [Epic 23 closure](../initiative-maos/tickets/epic-23-standards-interop-w8/epic-23-standards-interop-w8.md#notes).

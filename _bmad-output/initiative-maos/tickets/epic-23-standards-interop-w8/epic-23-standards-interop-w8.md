@@ -6,7 +6,7 @@ covers: [R1]
 sources: ["_bmad-output/initiative-maos/archive-v6/planning-artifacts/epics/epic-23-standards-interop-w8.md", "_bmad-output/initiative-maos/archive-v6/planning-artifacts/epic-23-preflight-2026-11-24.md", "_bmad-output/initiative-maos/archive-v6/implementation-artifacts/sprint-status.yaml", "_bmad-output/initiative-maos/archive-v6/planning-artifacts/release-v1.1.0-runbook-2026-11-26.md"]
 companions: ["_bmad-output/initiative-maos/archive-v6/planning-artifacts/23-1-butler-mcp-execution-design-2026-11-26.md", "_bmad-output/initiative-maos/archive-v6/planning-artifacts/23-7-rotation-protocol-design-2026-11-26.md", "_bmad-output/initiative-maos/archive-v6/planning-artifacts/23-7-rotation-protocol-design-revision-3.md"]
 after: []
-status: in-progress
+status: done
 risk: high
 ---
 
@@ -64,6 +64,8 @@ Enterprise operators can use the supported standards with explicit security and 
 - designs — _bmad-output/initiative-maos/archive-v6/planning-artifacts/23-1-butler-mcp-execution-design-2026-11-26.md; _bmad-output/initiative-maos/archive-v6/planning-artifacts/23-7-rotation-protocol-design-2026-11-26.md; _bmad-output/initiative-maos/archive-v6/planning-artifacts/23-7-rotation-protocol-design-revision-3.md
 
 ## Notes
+
+- **Closure (2026-12-10):** done by operator approval after a lenient subagent risk check (DONE-WITH-RISK: 23.7 rotation evidence lacks a TLS validity-clock witness and leaves a prior-apply concern unconfirmed; 23.9 unresolved write keeps the lane closed until restart and remote read-error text can reach stderr; no blocking-class defect found in a default deployment; no must-fix), at the level of local candidate implementation and recorded local evidence. Hermetic exit `cargo test -p maos-journey-test --test interop_session_23` green in the Epic 26/28/29 integrated runs; `airgap_posture_23_6` passes 7/7 in default and `network,wasm-host`; the compile-only `air-gap` feature builds after Epic 29 story 29.6. Exact-landing review, hosted/macOS and netns evidence and the positive HTTPS resource-POST witness remain deferred; closure authorizes no merge, tag or release. Done under 2026-12-06 local-evidence ruling (extending the 2026-11-21 ruling), not new hosted or paid evidence; candidate unmerged; v1.1.0 tag, release approval, hosted/macOS legs and exact-landing-revision review deferred. This decision supersedes earlier epic-closure status statements below.
 
 - Source conflict: the archived epic's backlog and proposed-decision text is stale where the later tracker and dated rulings differ; preserve the original wording, use the tracker for historical status.
 - External Epic 22 / v1.1.0 release closure remains open; 23-x merges await the operator-chosen landing, and each story keeps its own recorded blocker.
