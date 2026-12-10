@@ -144,7 +144,7 @@ syn = { version = "2.0", features = ["full", "visit"] }
 proc-macro2 = "1"
 maos-eval = { path = "../maos-eval", features = ["benchmark-sidecar"] }   # Story 18-2 — verify the eval sidecar in eval_halt_18_2.rs
 wit-parser = "0.254"
-ed25519-dalek = { version = "2", features = ["std"] }   # Story 12.3 — sign a cohort manifest fixture for the Fact-2 provenance test
+ed25519-dalek = { version = "3", features = ["alloc"] }   # Story 12.3 — sign a cohort manifest fixture for the Fact-2 provenance test
 tokio-postgres = "0.7"   # Story 13.6c CI remediation — raw physical row oracle for live two-datname tests
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }

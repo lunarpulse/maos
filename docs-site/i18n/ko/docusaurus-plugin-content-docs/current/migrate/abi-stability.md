@@ -19,9 +19,9 @@ MAOS는 kernel과 Spirit 사이에 기계적으로 검증되는 호환성 계약
 
 | 항목 | 현재 값 | 추적 대상 |
 |---|---|---|
-| `kernel_version` | `1.0.0` | kernel 바이너리의 의미 버전(`Cargo.toml` 기준) |
+| `kernel_version` | `1.1.0` | kernel 바이너리의 의미 버전(`Cargo.toml` 기준) |
 | `abi_version` | `1` | Spirit ABI의 와이어 포맷 버전(`ComplianceClaim` 봉투, vtable 레이아웃) |
-| `manifest_schema_version` | `8`(비준 완료) | Spirit 매니페스트 TOML 포맷의 스키마 버전 |
+| `manifest_schema_version` | `9`(비준 완료) | Spirit 매니페스트 TOML 포맷의 스키마 버전 |
 
 이 상수들은 `maos-spirit-abi/src/lib.rs`에 있으며 어드미션 검사와 CI 게이트가 소비하는 단일 진실 원천입니다.
 
@@ -50,7 +50,7 @@ kernel은 Spirit 어드미션 시점에 양 방향으로 **fail-closed** 호환�
 
 `[consent]` 테이블을 선언하지 않는 스키마 1–8은 계속 지원합니다. 스키마 9 미만에서
 `[consent]` 테이블을 선언하면 경고만 내고 무시하는 대신 거부합니다. 자세한 내용은
-[스키마 9 계약](../manifest/v9)(제안 중, Story 22-9)을 참조하세요.
+[스키마 9 계약](../manifest/v9)(비준됨, Story 22-9; `BREAKING.md`에 기록됨)을 참조하세요.
 
 ## ABI 버전 vs. Manifest 스키마 버전
 
@@ -113,7 +113,7 @@ CI는 파일이 워크스페이스 상태와 일치하는지 검증하기 위해
 ### `xtask/abi-ratifications.toml`
 
 각 manifest 스키마 버전 범프는 `[[ratification]]` 항목으로 기록되어, 버전이 올라간 시기와 이유의 감사 추적을 제공합니다.
-`21-9-manifest-schema-8`은 제안 상태이며 사람의 비준이 필요합니다.
+`21-9-manifest-schema-8`과 `22-9-manifest-schema-9`는 모두 이 파일에서 비준되었습니다.
 
 ## 지원 중단 타임라인
 

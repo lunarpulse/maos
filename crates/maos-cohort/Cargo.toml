@@ -18,7 +18,7 @@ maos-iac = { path = "../maos-iac" }
 maos-spirit-abi = { path = "../maos-spirit-abi" }
 # Ed25519 sign/verify-at-load (sign-only — mirrors maos-loom-lite bundle.rs;
 # NEVER the kernel CryptoProvider). Decision B audited RustCrypto stack.
-ed25519-dalek = { version = "2", features = ["std"] }
+ed25519-dalek = { version = "3", features = ["alloc"] }
 # Serialization — strict schema v1 TOML (deny_unknown_fields).
 serde = { version = "1.0", features = ["derive"] }
 toml = "0.8"

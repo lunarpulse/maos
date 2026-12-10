@@ -13,8 +13,8 @@ review_status: machine
 
 | 버전 | 상태 | 설명 |
 |---------|--------|-------------|
-| [v9](./v9) | 제안 중(Story 22-9) | `[consent]` 스키마 하한과 수신자 명단 검사. |
-| [v8](./v8) | **최신 비준 버전** | 명시적 텔레메트리 구독(Story 21-9). |
+| [v9](./v9) | **최신 비준 버전** | `[consent]` 스키마 하한과 수신자 명단 검사(Story 22-9). |
+| [v8](./v8) | 지원 | 명시적 텔레메트리 구독(Story 21-9). |
 | [v7](./v7) | 지원(N-1) | FR8 manifest 선언(Story 20-8). |
 | [v6](./v6) | 지원 | Native `skill.author.self` 선언(Story 18-7). |
 | [v5](./v5) | 지원 | `wasm-component`와 `[class].artifact` 추가(Story 17-3b). |
@@ -47,4 +47,4 @@ pub const MAX_SUPPORTED_MANIFEST_SCHEMA_VERSION: u32 = MANIFEST_SCHEMA_VERSION;
 
 ## 최신
 
-최신 비준 스키마는 **[v8](./v8)**입니다. 스키마 [v9](./v9)는 제안 중(Story 22-9)이며 운영자 비준을 기다립니다. 적용하기 전에 대상 kernel 버전을 확인하세요.
+최신 비준 스키마는 **[v9](./v9)**입니다(Story 22-9, 2026-11-26 비준). 스키마 1–8은 계속 로드되지만 스키마 9 미만의 `[consent]` table은 거부됩니다. 적용하기 전에 대상 kernel 버전을 확인하세요.
