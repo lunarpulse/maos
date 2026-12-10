@@ -214,3 +214,72 @@ absent row, and prices nothing for them. Frames without the marker read as befor
 still covers guarded, priced driver attempts only and assumes the provider honors its output
 ceiling; a failed or crashed attempt is not a refund. A provider failure status is recorded as
 `not_delivered` (unknown, not asserted unbilled); the observer is armed before the request write, and dispatch admission is checked under the lock that latches a failure and shuts every registered connection, so no write starts after a latch. Anthropic cache-token dimensions are not read (27.2 semantics).
+
+## Amendment — Story 29.3: write-ahead attempts and a daemon-bound model
+
+**Write before dispatch.** Each metered inference attempt (a POST on a bound provider endpoint,
+inference or otherwise unreadable, never count-tokens) gets a daemon-minted opaque attempt id and a
+pending row in the Transparency Log database (`egress_attempt_pending`), committed under WAL with
+`synchronous=FULL` before the proxy writes the first request header. A row holds the id, the owner
+process and boot, the Worker pid, the dispatch time and the typed-unknown cost body the attempt
+becomes if nothing settles it: no URL, query, route, header, prompt, reply, credential or free-form
+error. If the commit fails the request is refused with the closed reason `usage-journal-unavailable`
+and nothing is sent; the next request asks the journal again. A cut between the commit and the
+write is conservative evidence of uncertainty, not a claim that the provider accepted or billed it.
+Cost: one extra synchronous WAL commit per metered dispatch; no latency target is claimed (the
+focused test records median and p95 against an unmetered request on the same fixture).
+
+**Settle once, recover never by resending.** Settlement inserts the normal kind-29
+`cost:worker-egress` frame (original boot, Worker pid and dispatch time) and removes the pending
+row in one transaction conditional on the row; a failed transaction keeps neither and nothing is
+retried upstream. When a daemon starts, before it accepts Workers, rows left by a prior owner become
+the stored unknown with the closed reason `attempt_unsettled`, no dimensions and no cost; a row owned
+by the running process and boot is never reclaimed, and a second pass finds nothing. A recovered
+attempt is attributed to its dispatch month. `maosctl audit cost-reconcile` reads the unresolved
+rows of its month even before any restart, as the same unknown, and reads each attempt once: the
+pending rows are read first and an attempt whose frame is already settled is collapsed by its attempt
+id. It never mutates, retries or debits. A historical database without the table has none. A forget
+of a principal or task identity also scrubs pending rows with the cost-frame predicate, so a
+forgotten value cannot come back through recovery (a held principal is left as is).
+
+**Daemon-bound model.** The optional `[grant.egress_models]` table of a `[[grant]]` in the operator's
+host-grant file (`provider = "model"`, providers `anthropic` and `openai`, identifiers of at most 128
+characters from `[A-Za-z0-9._:/@+-]`) binds a model to the exact `(attested_image, signing_key_id)`
+of that grant. A duplicate grant key (bound or not), an unsupported provider or a malformed, oversized or
+token-shaped identifier (a run of 32 or more hex digits in either case, or a credential prefix)
+rejects the whole set, which then binds nothing. The grants file is read once and capped at 1 MiB
+(a larger file is refused and only built-in grants apply). The binding for the admitted grant is snapshotted
+into the Worker's meter at spawn (later changes reach only later Workers) and applies to attempts on
+that provider's endpoint. A verified publisher identity is not available outside the kernel, so pricing applies only when the
+resolved command is the grant's attested image AND exactly one grant (built-in or operator) names
+that command; with two or more candidate grants the manifest's author would choose the model, so
+the row stays unpriced. The row's model is the configured pair; neither the request, the reply's
+`model`, the Worker environment nor a manifest field selects it, and the reply still supplies only
+token counts. The row stores raw validated counts and no money: the report prices them at read time
+from the operator's price book with the existing lookup. A bound row with no price, a Worker with no
+binding, or a binding for another provider is explicitly unpriced; a measured zero is known;
+incomplete usage is an unknown with a reason and no dimensions, priced or not.
+
+**Controls and limits.** The model is the operator's configuration of what a grant runs, not
+evidence of what the provider billed: a Worker whose provider serves a different model than the
+configured one is priced at the configured rate, and nothing here enforces or verifies that. Neither
+the journal, the observer, recovery nor the report reserves, settles, refunds, halts or rotates a
+price book; the 24.6 guarded driver remains the only budget debit owner, and Worker CLI egress is
+not itself budget-governed. Cache-token dimensions, live pricing and invoice reconciliation remain
+out of scope.
+
+Example (`MAOS_HOST_GRANTS`, then `maosctl audit cost-reconcile --pricing prices.toml`):
+
+```toml
+[[grant]]
+attested_image = "agent-cli"
+signing_key_id = "Vendor"
+permitted_egress_destinations = ["api.anthropic.com"]
+
+[grant.egress_models]
+anthropic = "model-a"          # priced from the book's (anthropic, model-a) entry at report time
+```
+
+A Worker admitted on that grant reports a row `anthropic/model-a` with its token counts and a price;
+a Worker on a grant without the table reports `anthropic/unavailable` with the count and `UNPRICED`;
+an attempt a dead daemon never finished reports as `unknown` with no tokens and no price.

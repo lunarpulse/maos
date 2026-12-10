@@ -23,9 +23,13 @@ use std::{
     time::Duration,
 };
 
+/// Every refusal reason any rig's sink saw.
+static REASONS: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+
 struct Quiet;
 impl RefusalSink for Quiet {
-    fn confirm(&self, _: &Refusal<'_>) -> io::Result<()> {
+    fn confirm(&self, refusal: &Refusal<'_>) -> io::Result<()> {
+        REASONS.lock().push(refusal.reason);
         Ok(())
     }
 }
@@ -35,6 +39,11 @@ struct Recorder {
     begun: Mutex<Vec<(String, String)>>,
     finished: Mutex<Vec<(StreamEnd, Vec<u8>)>>,
     fail_finish: bool,
+    /// The write-ahead confirmation fails.
+    fail_begin: bool,
+    /// The write-ahead confirmation parks here until released.
+    hold_begin: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    entered: AtomicUsize,
 }
 struct Watch {
     seen: Vec<u8>,
@@ -42,18 +51,27 @@ struct Watch {
 }
 struct Meter(Arc<Recorder>);
 impl UsageSink for Meter {
-    fn begin(&self, attempt: &Attempt<'_>) -> Option<Box<dyn UsageObserver>> {
+    fn begin(&self, attempt: &Attempt<'_>) -> io::Result<Option<Box<dyn UsageObserver>>> {
         let recorder = &self.0;
         recorder
             .begun
             .lock()
             .push((attempt.method.to_owned(), attempt.route.to_owned()));
-        (attempt.method == "POST" && attempt.route == "/v1/messages").then(|| {
-            Box::new(Watch {
-                seen: Vec::new(),
-                recorder: Arc::clone(recorder),
-            }) as Box<dyn UsageObserver>
-        })
+        recorder.entered.fetch_add(1, Ordering::SeqCst);
+        if let Some(release) = recorder.hold_begin.lock().take() {
+            let _ = release.recv();
+        }
+        if recorder.fail_begin {
+            return Err(io::Error::other("SYNTHETIC-JOURNAL-DETAIL"));
+        }
+        Ok(
+            (attempt.method == "POST" && attempt.route == "/v1/messages").then(|| {
+                Box::new(Watch {
+                    seen: Vec::new(),
+                    recorder: Arc::clone(recorder),
+                }) as Box<dyn UsageObserver>
+            }),
+        )
     }
 }
 impl UsageObserver for Watch {
@@ -423,4 +441,133 @@ fn a_write_that_fails_mid_send_is_still_one_outcome() {
         [(StreamEnd::NotDelivered, Vec::new())],
         "an attempt whose write began is metered, not silently dropped"
     );
+}
+
+/// A loopback peer that reports every byte it receives on `bytes` and then closes.
+fn watching_peer() -> (String, std::sync::mpsc::Receiver<usize>, JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let authority = listener.local_addr().unwrap().to_string();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let thread = thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_millis(800)))
+            .unwrap();
+        let mut buffer = [0u8; 4096];
+        loop {
+            match socket.read(&mut buffer) {
+                Ok(0) | Err(_) => break,
+                Ok(count) => {
+                    let _ = sender.send(count);
+                }
+            }
+        }
+    });
+    (authority, receiver, thread)
+}
+
+fn bare_proxy(
+    authority: &str,
+    recorder: &Arc<Recorder>,
+) -> (tempfile::TempDir, ProxyGuard, String) {
+    let dir = tempfile::tempdir().unwrap();
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let allowed: EgressDestination = authority.to_owned().try_into().unwrap();
+    let policy = Arc::new(Allowlist::intersect(
+        std::slice::from_ref(&allowed),
+        std::slice::from_ref(&allowed),
+    ));
+    let table = Arc::new(BearerTable::default());
+    let bearer = table
+        .mint(26, "worker", policy, Duration::from_secs(60))
+        .unwrap();
+    let proxy = ProxyGuard::bind(
+        dir.path(),
+        ProxyConfig {
+            spirit_pid: 26,
+            spirit_id: "worker".into(),
+            table,
+            credential: Credential::None,
+            sink: Arc::new(Quiet),
+            usage: Some(Arc::new(Meter(Arc::clone(recorder)))),
+            limits: Limits::default(),
+        },
+    )
+    .unwrap();
+    (dir, proxy, bearer)
+}
+
+fn post(proxy: &ProxyGuard, authority: &str, bearer: &str) -> UnixStream {
+    let mut socket = UnixStream::connect(proxy.socket_path()).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(
+        socket,
+        "POST /{authority}/v1/messages HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {bearer}\r\nContent-Length: 2\r\n\r\n{{}}"
+    )
+    .unwrap();
+    socket
+}
+
+/// Story 29.3 AC1: the first upstream byte follows the write-ahead confirmation.
+#[test]
+fn no_request_byte_reaches_the_peer_before_the_write_ahead_confirmation_returns() {
+    let (authority, bytes, peer) = watching_peer();
+    let (release, hold) = std::sync::mpsc::channel();
+    let recorder = Arc::new(Recorder {
+        hold_begin: Mutex::new(Some(hold)),
+        ..Recorder::default()
+    });
+    let (_dir, mut proxy, bearer) = bare_proxy(&authority, &recorder);
+    let mut socket = post(&proxy, &authority, &bearer);
+    while recorder.entered.load(Ordering::SeqCst) == 0 {
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        bytes.recv_timeout(Duration::from_millis(400)).is_err(),
+        "the peer is connected but has received no request byte while the confirmation waits"
+    );
+    release.send(()).unwrap();
+    assert!(
+        bytes.recv_timeout(Duration::from_secs(5)).is_ok(),
+        "the request is written once the confirmation returns"
+    );
+    let mut out = Vec::new();
+    let _ = socket.read_to_end(&mut out);
+    peer.join().unwrap();
+    let _ = proxy.stop_and_join();
+}
+
+/// Story 29.3 AC1: an unconfirmed write-ahead record dispatches nothing and is a closed refusal.
+#[test]
+fn a_failed_write_ahead_confirmation_sends_no_byte_and_is_a_typed_refusal() {
+    let (authority, bytes, peer) = watching_peer();
+    let recorder = Arc::new(Recorder {
+        fail_begin: true,
+        ..Recorder::default()
+    });
+    let (_dir, mut proxy, bearer) = bare_proxy(&authority, &recorder);
+    let mut out = Vec::new();
+    let _ = post(&proxy, &authority, &bearer).read_to_end(&mut out);
+    assert!(
+        out.starts_with(b"HTTP/1.1 502"),
+        "the Worker is refused, not served: {}",
+        String::from_utf8_lossy(&out)
+    );
+    assert!(
+        !String::from_utf8_lossy(&out).contains("SYNTHETIC-JOURNAL-DETAIL"),
+        "the journal's own error is never echoed"
+    );
+    peer.join().unwrap();
+    assert!(
+        bytes.try_recv().is_err(),
+        "the peer received no request byte"
+    );
+    assert_eq!(recorder.entered.load(Ordering::SeqCst), 1);
+    assert!(
+        REASONS.lock().contains(&"usage-journal-unavailable"),
+        "the refusal carries its closed reason"
+    );
+    proxy.stop_and_join().unwrap();
 }

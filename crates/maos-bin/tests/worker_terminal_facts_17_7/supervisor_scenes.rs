@@ -429,6 +429,7 @@ fn terminal_feed_scene(
                 maos_egress::Credential::None,
                 Duration::from_secs(60),
                 None,
+                Vec::new(),
             )
             .expect("attach a real lease before observing unavailable facts");
         let lease_socket = lease.socket_path().to_owned();
@@ -502,6 +503,7 @@ fn terminal_feed_scene(
                     maos_egress::Credential::None,
                     Duration::from_secs(60),
                     None,
+                    Vec::new(),
                 )
                 .expect("confirmed binding finalization must release the owner's lease");
             replacement.finish(true).unwrap();
@@ -749,6 +751,7 @@ async fn binding_revokes_bearer_before_unconfirmed_stop_and_root_retains_lease()
             Credential::None,
             Duration::from_secs(60),
             None,
+            Vec::new(),
         )
         .unwrap();
     let socket_path = lease.socket_path().to_owned();
@@ -819,6 +822,7 @@ async fn binding_revokes_bearer_before_unconfirmed_stop_and_root_retains_lease()
             Credential::None,
             Duration::from_secs(60),
             None,
+            Vec::new(),
         )
         .err()
         .expect("a pending CID stop cannot release its egress lease");
@@ -840,6 +844,7 @@ async fn binding_revokes_bearer_before_unconfirmed_stop_and_root_retains_lease()
         Credential::None,
         Duration::from_secs(60),
         None,
+        Vec::new(),
     );
     assert_eq!(
         retained_after_finish.err().map(|error| error.kind()),
