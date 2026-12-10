@@ -119,7 +119,7 @@ hex = "0000000000000000000000000000000000000000000000000000000000000000"
 #[test]
 fn cross_host_nonce_path_cannot_inherit_the_loopback_zero_sentinel() {
     let restart_check = code_window_after(ROUTER_SOURCE, "async fn handle_intake_inner(", 100);
-    let loopback_route = code_window_after(LOOPBACK_SOURCE, "async fn route_outbound(", 30);
+    let loopback_route = code_window_after(LOOPBACK_SOURCE, "async fn route_staged(", 30);
     let tcp_route = code_window_after(TCP_SOURCE, "async fn route_inner(", 45);
 
     assert!(
@@ -127,7 +127,7 @@ fn cross_host_nonce_path_cannot_inherit_the_loopback_zero_sentinel() {
         "restart detection must remain explicitly gated by the documented wire sentinel"
     );
     assert!(
-        loopback_route.contains("self.core.prepare_outbound(frame, peer, 0).await?"),
+        loopback_route.contains(".prepare_outbound(frame, peer, 0)"),
         "only the in-process loopback router may stamp the zero sentinel"
     );
     // Oracle-shape lesson, filed at the assertion it annotates (story 14-2a
