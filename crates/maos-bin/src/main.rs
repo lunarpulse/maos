@@ -1045,26 +1045,40 @@ fn run_distill(
     replay: Option<std::path::PathBuf>,
     recorded: Option<maos_bench::halt_eval::Completions>,
 ) -> i32 {
-    run_distill_repeat(replay, recorded, None)
+    run_distill_repeat(replay, recorded, None, None)
 }
 
 /// `run_distill` with the Story 28-3 judge-only repeat (D-28-3-03 A): the
 /// recorded survey replays from the given `live-record` cassette, the judge
 /// leg runs live through the record router k times per finding.
+/// `survey_digest` is the SHA-256 of the bounded byte snapshot the repeat's
+/// survey driver was built from.
 #[cfg(feature = "network")]
 fn run_distill_repeat(
     replay: Option<std::path::PathBuf>,
     recorded: Option<maos_bench::halt_eval::Completions>,
     judge_repeat: Option<maos_bench::distill_eval::JudgeRepeat>,
+    survey_digest: Option<String>,
 ) -> i32 {
-    let completions = match (recorded, replay) {
-        (Some(recorded), _) => recorded,
+    // One bounded byte snapshot feeds the strict (exact-binding) driver; the
+    // evaluator reads the file for its own facts and its report, and the two
+    // digests must agree before any line is emitted (a swap between the reads
+    // would attribute one file's scores to another's bytes).
+    let (completions, snapshot) = match (recorded, replay) {
+        (Some(recorded), _) => (recorded, None),
         (None, Some(cassette)) => {
-            match cassette_replay::CassetteReplayProvider::for_workflow(&cassette) {
-                Ok((driver, _)) => maos_bench::halt_eval::Completions::Replay {
-                    driver: Arc::new(driver),
-                    cassette,
-                },
+            let bytes = match maos_bench::distill_eval::read_cassette_snapshot(&cassette) {
+                Ok(bytes) => bytes,
+                Err(error) => return eval_failed(error),
+            };
+            match cassette_replay::CassetteReplayProvider::for_workflow_bytes(&cassette, &bytes) {
+                Ok((driver, digest)) => (
+                    maos_bench::halt_eval::Completions::Replay {
+                        driver: Arc::new(driver),
+                        cassette,
+                    },
+                    Some(digest),
+                ),
                 Err(error) => return eval_failed(error),
             }
         }
@@ -1080,6 +1094,13 @@ fn run_distill_repeat(
     match maos_bench::distill_eval::evaluate_with_repeat(completions, committed, judge_repeat) {
         Err(error) => eval_failed(error),
         Ok(run) => {
+            if let Err(error) = maos_bench::distill_eval::check_report_digests(
+                &run.line,
+                snapshot.as_deref(),
+                survey_digest.as_deref(),
+            ) {
+                return eval_failed(error);
+            }
             println!("{}", run.line);
             for failure in &run.failures {
                 eprintln!("maos eval: {failure}");
@@ -4824,12 +4845,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 // recorded survey of `--cassette` and judges it live k times.
                 let judge_repeat = distill_judge_repeat.and_then(|(k, path)| {
                     path.map(|path| {
-                        match cassette_replay::CassetteReplayProvider::for_workflow(&path) {
-                            Ok((driver, _)) => maos_bench::distill_eval::JudgeRepeat {
-                                k,
-                                survey: Arc::new(driver),
-                                survey_cassette: path,
-                            },
+                        let built = maos_bench::distill_eval::read_cassette_snapshot(&path)
+                            .and_then(|bytes| {
+                                cassette_replay::CassetteReplayProvider::for_workflow_bytes(
+                                    &path, &bytes,
+                                )
+                            });
+                        match built {
+                            Ok((driver, digest)) => (
+                                maos_bench::distill_eval::JudgeRepeat {
+                                    k,
+                                    survey: Arc::new(driver),
+                                    survey_cassette: path,
+                                },
+                                digest,
+                            ),
                             Err(error) => {
                                 eprintln!("maos eval: {error}");
                                 std::process::exit(1);
@@ -4837,7 +4867,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     })
                 });
-                run_distill_repeat(None, Some(completions), judge_repeat)
+                let (judge_repeat, survey_digest) = match judge_repeat {
+                    Some((repeat, digest)) => (Some(repeat), Some(digest)),
+                    None => (None, None),
+                };
+                run_distill_repeat(None, Some(completions), judge_repeat, survey_digest)
             }
         });
     }

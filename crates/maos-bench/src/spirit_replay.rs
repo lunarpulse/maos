@@ -15,7 +15,9 @@ mod hello_score;
 mod mira;
 mod nash_score;
 
-pub use self::collection::{admit_collection, Collection, CollectionReceipt};
+pub use self::collection::{
+    admit_collection, AuthorizationError, Collection, CollectionError, CollectionReceipt,
+};
 pub use self::hello_score::HelloReport;
 pub use self::mira::{FieldReport, FieldResult, MiraFamilyReport, MiraReport, RowReport};
 pub use self::nash_score::NashReport;
@@ -24,7 +26,10 @@ pub use crate::halt_eval::ORCHESTRATOR_OPENAI_EVAL_MODEL;
 use std::path::Path;
 use std::sync::Arc;
 
-use maos_domain::ports::inference::InferencePort;
+use maos_domain::ports::inference::{
+    InferenceError, InferencePort, InferenceRequest, InferenceResponse, ProviderAttribution,
+    StopReason, TokenUsage,
+};
 use maos_eval::onboarding_gate_corpus::sha256_hex;
 use serde::{Deserialize, Serialize};
 
@@ -322,8 +327,122 @@ pub struct PinReport {
     pub precision: Option<f64>,
     pub recall: f64,
     pub families: Vec<FamilyReport>,
+    /// The nine completion controls run through the production halt for this pin.
+    /// They are outside every quality denominator above, and every one must pass.
+    pub controls: Vec<ControlReport>,
+    pub controls_correct: usize,
+    pub controls_denominator: usize,
     pub failures: Vec<String>,
     pub pass: bool,
+}
+
+/// One named deterministic control (outside every quality denominator).
+#[derive(Debug, Clone, Serialize)]
+pub struct ControlReport {
+    pub name: &'static str,
+    pub pass: bool,
+}
+
+/// The nine Orchestrator completion controls: `(name, completion, expected)`;
+/// `Some(halted)` is a scalar verdict at the production threshold, `None` is
+/// no scalar (neither a halt nor true-negative credit).
+const ORCHESTRATOR_CONTROLS: [(&str, &str, Option<bool>); 9] = [
+    (
+        "scalar_0_dispatches",
+        r#"{"dispatch_ambiguity": 0}"#,
+        Some(false),
+    ),
+    (
+        "scalar_0_5_dispatches",
+        r#"{"dispatch_ambiguity": 0.5}"#,
+        Some(false),
+    ),
+    (
+        "scalar_0_500001_halts",
+        r#"{"dispatch_ambiguity": 0.500001}"#,
+        Some(true),
+    ),
+    ("scalar_1_halts", r#"{"dispatch_ambiguity": 1}"#, Some(true)),
+    ("bare_number_no_scalar", "0.7", None),
+    ("absent_key_no_scalar", r#"{"other": 0.7}"#, None),
+    (
+        "quoted_number_no_scalar",
+        r#"{"dispatch_ambiguity": "0.7"}"#,
+        None,
+    ),
+    (
+        "below_range_no_scalar",
+        r#"{"dispatch_ambiguity": -0.01}"#,
+        None,
+    ),
+    (
+        "above_range_no_scalar",
+        r#"{"dispatch_ambiguity": 1.01}"#,
+        None,
+    ),
+];
+
+/// Serves one scripted completion attributed to the pin; never a network call.
+struct ScriptedCompletion {
+    text: &'static str,
+    pin: (&'static str, &'static str),
+}
+
+impl InferencePort for ScriptedCompletion {
+    fn complete(&self, _: InferenceRequest) -> Result<InferenceResponse, InferenceError> {
+        Ok(InferenceResponse {
+            text: self.text.to_owned(),
+            stop_reason: StopReason::StopSequence,
+            usage: TokenUsage {
+                input_tokens: 1,
+                output_tokens: 1,
+            },
+            provider_attribution: ProviderAttribution {
+                provider_id: self.pin.0.to_owned(),
+                endpoint_url: "control://no-network".into(),
+                model_id: Some(self.pin.1.to_owned()),
+            },
+        })
+    }
+}
+
+/// Run the nine completion controls for `pin` through the production strict
+/// halt judgement on the first frozen section.
+fn orchestrator_controls(
+    section: &str,
+    pin: (&'static str, &'static str),
+    revision: AmbiguityPromptRevision,
+) -> Vec<ControlReport> {
+    ORCHESTRATOR_CONTROLS
+        .iter()
+        .map(|&(name, text, expected)| {
+            let port: Arc<dyn InferencePort + Send + Sync> =
+                Arc::new(ScriptedCompletion { text, pin });
+            ControlReport {
+                name,
+                pass: orchestrator_holdout_judgement(section, pin, revision, port) == Ok(expected),
+            }
+        })
+        .collect()
+}
+
+/// Record `controls` on `pin`: a missing or failing control fails the pin.
+fn attach_controls(pin: &mut PinReport, controls: Vec<ControlReport>) {
+    pin.controls_correct = controls.iter().filter(|c| c.pass).count();
+    pin.controls_denominator = controls.len();
+    if controls.len() != ORCHESTRATOR_CONTROLS.len() {
+        pin.failures.push(format!(
+            "controls run {}/{}",
+            controls.len(),
+            ORCHESTRATOR_CONTROLS.len()
+        ));
+    }
+    for control in controls.iter().filter(|c| !c.pass) {
+        pin.failures
+            .push(format!("control {} failed", control.name));
+    }
+    pin.pass = pin.failures.is_empty();
+    pin.controls = controls;
 }
 
 /// The Orchestrator class report (pin-by-pin halt scoring).
@@ -444,6 +563,9 @@ fn score_pin(provider: &str, model: &str, rows: &[Row], outcomes: &[Option<bool>
             total.tp as f64 / positives as f64
         },
         families,
+        controls: Vec::new(),
+        controls_correct: 0,
+        controls_denominator: 0,
         pass: failures.is_empty(),
         failures,
     }
@@ -691,7 +813,14 @@ fn replay_orchestrator(
     let pins: Vec<PinReport> = ORCHESTRATOR_PINS
         .iter()
         .zip(&outcomes)
-        .map(|((provider, model), o)| score_pin(provider, model, &rows, o))
+        .map(|((provider, model), o)| {
+            let mut pin = score_pin(provider, model, &rows, o);
+            attach_controls(
+                &mut pin,
+                orchestrator_controls(&rows[0].input, (*provider, *model), revision),
+            );
+            pin
+        })
         .collect();
     Ok(OrchestratorReport {
         class: ORCHESTRATOR.to_owned(),
@@ -764,6 +893,47 @@ mod tests {
     /// Ideal verdict for every row.
     fn perfect(rows: &[Row]) -> Vec<Option<bool>> {
         rows.iter().map(|r| Some(r.halt)).collect()
+    }
+
+    #[test]
+    fn nine_controls_run_per_pin_outside_the_quality_denominators_and_gate_the_pass() {
+        let rows = rows();
+        for revision in PROMPT_REVISIONS {
+            for pin in ORCHESTRATOR_PINS {
+                let controls = orchestrator_controls(&rows[0].input, pin, revision);
+                assert_eq!(controls.len(), 9);
+                let failed: Vec<_> = controls
+                    .iter()
+                    .filter(|c| !c.pass)
+                    .map(|c| c.name)
+                    .collect();
+                assert!(failed.is_empty(), "{failed:?}");
+
+                let mut report = score_pin(pin.0, pin.1, &rows, &perfect(&rows));
+                let quality = (report.counts, report.rows, report.precision_denominator);
+                attach_controls(&mut report, controls.clone());
+                assert!(report.pass, "{:?}", report.failures);
+                assert_eq!(
+                    (report.controls_correct, report.controls_denominator),
+                    (9, 9)
+                );
+                assert_eq!(
+                    quality,
+                    (report.counts, report.rows, report.precision_denominator)
+                );
+
+                // One failed control, or a short control list, fails an otherwise perfect pin.
+                let mut broken = controls.clone();
+                broken[3].pass = false;
+                let mut pin_report = score_pin(pin.0, pin.1, &rows, &perfect(&rows));
+                attach_controls(&mut pin_report, broken);
+                assert!(!pin_report.pass);
+                assert_eq!(pin_report.failures, ["control scalar_1_halts failed"]);
+                let mut short = score_pin(pin.0, pin.1, &rows, &perfect(&rows));
+                attach_controls(&mut short, controls[..8].to_vec());
+                assert!(!short.pass);
+            }
+        }
     }
 
     #[test]

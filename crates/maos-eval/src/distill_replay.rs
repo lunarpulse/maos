@@ -93,12 +93,17 @@ pub fn judge_verdict(text: &str) -> Result<bool, String> {
     match word.to_ascii_lowercase().as_str() {
         "faithful" => Ok(true),
         "unfaithful" => Ok(false),
-        _ => Err(format!(
-            "judge answered `{}`, not faithful/unfaithful",
-            text.trim()
-        )),
+        // Never the reply itself: a malformed completion's text is
+        // provider-controlled and must not reach a log or a terminal.
+        _ => Err("invalid judge verdict: the reply is not exactly faithful/unfaithful".into()),
     }
 }
+
+/// The judge's provider id, `<provider>` of
+/// `[judge.researcher-faithfulness].model` (`<provider>:<model>@<version>`):
+/// the provider every archived judge reply must be attributed to alongside the
+/// model (the evaluator checks it against the config's own).
+pub const JUDGE_PROVIDER: &str = "anthropic";
 
 /// The `[judge.<name>]` rows of [`JUDGE_CONFIG`] this scorer reads.
 #[derive(Debug, Deserialize)]
@@ -137,6 +142,25 @@ impl JudgeConfig {
             .map(|(model, _)| model.to_owned())
             .filter(|model| !model.is_empty())
             .ok_or_else(|| format!("judge model {pin} is not <provider>:<model>@<version>"))
+    }
+
+    /// `<provider>` of the same row's `<provider>:<model>@<version>`: with
+    /// [`Self::wire_model`] the pair every judge reply is attributed to.
+    pub fn wire_provider(&self) -> Result<String, String> {
+        let row = self
+            .judge
+            .get("researcher-faithfulness")
+            .ok_or("no [judge.researcher-faithfulness] row")?;
+        row.model
+            .split_once(':')
+            .map(|(provider, _)| provider.to_owned())
+            .filter(|provider| !provider.is_empty())
+            .ok_or_else(|| {
+                format!(
+                    "judge model {} is not <provider>:<model>@<version>",
+                    row.model
+                )
+            })
     }
 }
 
@@ -302,28 +326,52 @@ pub fn fully_consumed(cassette: &serde_json::Value, consumed: usize) -> Result<(
 pub struct JudgeReply(pub String, pub String, pub InferenceResponse);
 
 /// One judge reply's verdict: refused unless its provider attributes it to the
-/// pinned `model` (R3) and it is one of the two words. Applied to EVERY reply
-/// of a judge-only repeat, not only the first. The attribution must be what the
-/// provider reports the SERVING model to be (the Anthropic adapter reads the
-/// response's `model`); a reply with no attribution is unverified and is never
-/// counted as pinned-judge evidence.
-pub fn judge_reply_verdict(response: &InferenceResponse, model: &str) -> Result<bool, String> {
+/// pinned `provider`/`model` PAIR (R3) and it is one of the two words. Applied
+/// to EVERY reply of a judge-only repeat, not only the first. The attribution
+/// must be what the provider reports the SERVING provider and model to be (the
+/// Anthropic adapter reads the response's `model`); a reply with no model
+/// attribution is unverified and is never counted as pinned-judge evidence.
+pub fn judge_reply_verdict(
+    response: &InferenceResponse,
+    provider: &str,
+    model: &str,
+) -> Result<bool, String> {
     judge_text_verdict(
         &response.text,
+        Some(response.provider_attribution.provider_id.as_str()),
         response.provider_attribution.model_id.as_deref(),
+        provider,
         model,
     )
 }
 
 /// The one decoder behind [`judge_reply_verdict`] and archive replay: a reply
-/// counts only when `attributed` (the serving model the provider reported) is
-/// the pinned `model` and `text` is one of the two words.
+/// counts only when the serving provider (`attributed_provider`, absent or
+/// blank = unverified) is the pinned `provider`, the serving model
+/// (`attributed_model`) is the pinned `model` and `text` is one of the two
+/// words.
 pub fn judge_text_verdict(
     text: &str,
-    attributed: Option<&str>,
+    attributed_provider: Option<&str>,
+    attributed_model: Option<&str>,
+    provider: &str,
     model: &str,
 ) -> Result<bool, String> {
-    match attributed {
+    match attributed_provider {
+        Some(attributed) if attributed == provider => {}
+        Some(attributed) if !attributed.is_empty() => {
+            return Err(format!(
+                "judge reply attributed to provider {attributed:?}, not the pinned {provider}"
+            ));
+        }
+        _ => {
+            return Err(format!(
+                "judge reply carries no provider attribution (unverified), not the pinned \
+                 {provider}"
+            ));
+        }
+    }
+    match attributed_model {
         Some(attributed) if attributed == model => judge_verdict(text),
         Some(attributed) => Err(format!(
             "judge reply attributed to {:?}, not the pinned {model}",
@@ -336,16 +384,18 @@ pub fn judge_text_verdict(
 }
 
 /// Parse every reply into its scenario's verdicts. A reply its provider
-/// attributes to any model but the pinned `model` is refused (R3), as is a
-/// reply that is not one of the two words.
+/// attributes to any provider/model but the pinned pair is refused (R3), as is
+/// a reply that is not one of the two words.
 pub fn apply_judge(
     facts: &mut [ScenarioFacts],
     replies: Vec<JudgeReply>,
+    provider: &str,
     model: &str,
 ) -> Result<(), String> {
     for JudgeReply(scenario_id, claim_id, response) in replies {
         let at = format!("{scenario_id}/{claim_id}");
-        let verdict = judge_reply_verdict(&response, model).map_err(|e| format!("{at}: {e}"))?;
+        let verdict =
+            judge_reply_verdict(&response, provider, model).map_err(|e| format!("{at}: {e}"))?;
         facts
             .iter_mut()
             .find(|f| f.scenario_id == scenario_id)
@@ -679,6 +729,9 @@ impl DistillFloorRecord {
             return Err(format!("floor record schema is '{}'", self.schema));
         }
         self.judge.check(pinned_judge_model)?;
+        if self.floor.is_empty() {
+            return Err("floor record has no floor entries".into());
+        }
         let mut floors = base;
         let mut seen = Vec::new();
         for e in &self.floor {
@@ -710,6 +763,18 @@ impl DistillFloorRecord {
                     "floor record '{}': floor, measured_mean and wilson95 must be finite and \
                      within [0, 1] with lo <= hi, and spec_minimum finite",
                     e.metric
+                ));
+            }
+            // The halt loader's per-entry identity/provenance and measurement
+            // checks (28-1 `FloorRecord::apply`): a real `k`, nonblank text,
+            // a 64-hex digest, and no below-spec mean without a ruling.
+            e.check_evidence()?;
+            let spec = compiled.max(e.spec_minimum);
+            if !ruled && e.measured_mean + crate::halt_replay::MEAN_EPS < spec {
+                return Err(format!(
+                    "floor record '{}': measured mean {} is below its spec minimum {spec} \
+                     without an operator ruling: open an operator spec-change D-row",
+                    e.metric, e.measured_mean
                 ));
             }
             let required = compiled
@@ -1071,6 +1136,7 @@ pub fn verify_judge_replay(
     line: &serde_json::Value,
     judge_output: &serde_json::Value,
     expected: Option<&[JudgeExpectation]>,
+    provider: &str,
     model: &str,
 ) -> Result<JudgeRepeatCounts, String> {
     let counts = judge_repeat_counts(line)?;
@@ -1133,9 +1199,16 @@ pub fn verify_judge_replay(
             let text = entry["response"]["text"]
                 .as_str()
                 .ok_or_else(|| format!("{at}: no reply text"))?;
-            let attributed = entry["response"]["provider_attribution"]["model_id"].as_str();
+            let attribution = &entry["response"]["provider_attribution"];
             verdicts.push(
-                judge_text_verdict(text, attributed, model).map_err(|e| format!("{at}: {e}"))?,
+                judge_text_verdict(
+                    text,
+                    attribution["provider_id"].as_str(),
+                    attribution["model_id"].as_str(),
+                    provider,
+                    model,
+                )
+                .map_err(|e| format!("{at}: {e}"))?,
             );
         }
         match expected {
@@ -1201,6 +1274,7 @@ pub fn verify_survey_judge_order(
     survey: &serde_json::Value,
     judge_output: &serde_json::Value,
     counts: &JudgeRepeatCounts,
+    provider: &str,
     model: &str,
 ) -> Result<(), String> {
     check_recording(survey).map_err(|e| format!("survey cassette: {e}"))?;
@@ -1222,8 +1296,15 @@ pub fn verify_survey_judge_order(
         let text = entry["response"]["text"]
             .as_str()
             .ok_or_else(|| format!("{at}: no reply text"))?;
-        let attributed = entry["response"]["provider_attribution"]["model_id"].as_str();
-        judge_text_verdict(text, attributed, model).map_err(|e| format!("{at}: {e}"))?;
+        let attribution = &entry["response"]["provider_attribution"];
+        judge_text_verdict(
+            text,
+            attribution["provider_id"].as_str(),
+            attribution["model_id"].as_str(),
+            provider,
+            model,
+        )
+        .map_err(|e| format!("{at}: {e}"))?;
         tail_bindings.push(binding);
     }
     let output_entries = judge_output["entries"]
@@ -1365,13 +1446,59 @@ impl DistillFloorRecord {
         let output: serde_json::Value = serde_json::from_slice(&output.1)
             .map_err(|e| format!("judge output cassette {output_name}: {e}"))?;
         let model = pinned_model.unwrap_or(&judge.model);
-        let counts = verify_judge_replay(&line, &output, expected, model)
+        let counts = verify_judge_replay(&line, &output, expected, JUDGE_PROVIDER, model)
             .map_err(|e| format!("judge output cassette {output_name}: {e}"))?;
         let survey: serde_json::Value = serde_json::from_slice(&survey.1)
             .map_err(|e| format!("survey cassette {survey_name}: {e}"))?;
-        verify_survey_judge_order(&survey, &output, &counts, model)
+        verify_survey_judge_order(&survey, &output, &counts, JUDGE_PROVIDER, model)
             .map_err(|e| format!("judge output cassette {output_name}: {e}"))?;
         Ok(())
+    }
+}
+
+/// The file name of a promoted live recording, committed BESIDE the seed
+/// (never over it): the one cassette name that claims a promotion.
+pub const PROMOTED_CASSETTE_NAME: &str = "distill-corpus-v0.promoted.json";
+
+/// Whether `cassette` names itself the promoted recording.
+pub fn is_promoted_name(cassette: &std::path::Path) -> bool {
+    cassette.file_name().and_then(|n| n.to_str()) == Some(PROMOTED_CASSETTE_NAME)
+}
+
+/// The promoted route's trusted digest: the calibrated floor record's judge
+/// evidence names an archived judge-only result (verified against its own
+/// `result_sha256`), and that result's `judge_repeat.survey_cassette_sha256` is
+/// the digest of the full `live-record` recording the judge repeats ran over —
+/// the cassette a promotion publishes. A cassette under the promoted name whose
+/// bytes are not that digest (a copy of the seed, a re-recording nobody
+/// calibrated) is not a promotion.
+pub fn check_promotion(
+    record: Option<&DistillFloorRecord>,
+    root: &std::path::Path,
+    cassette_sha256: &str,
+) -> Result<(), String> {
+    let record = record.ok_or(
+        "the promoted cassette name needs a floor record whose archived judge result \
+         names its digest; there is none",
+    )?;
+    let judge = &record.judge;
+    let (_, bytes) = read_in_root(root, &judge.result_file, true, "judge result_file")?
+        .ok_or("the promoted cassette's judge result_file is missing")?;
+    if crate::onboarding_gate_corpus::sha256_hex(&bytes) != judge.result_sha256 {
+        return Err(format!(
+            "judge result_file {} is not the archive the floor record names",
+            judge.result_file
+        ));
+    }
+    let line: serde_json::Value = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("judge result_file {}: {e}", judge.result_file))?;
+    match line["judge_repeat"]["survey_cassette_sha256"].as_str() {
+        Some(digest) if is_sha256_hex(digest) && digest == cassette_sha256 => Ok(()),
+        _ => Err(format!(
+            "the promoted cassette (sha256 {cassette_sha256}) is not the recording the \
+             archived judge result {} was run over: no trusted promotion digest",
+            judge.result_file
+        )),
     }
 }
 

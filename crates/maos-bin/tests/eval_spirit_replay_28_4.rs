@@ -557,6 +557,11 @@ fn collection_checks_the_frozen_admission_before_requiring_live_credentials() {
     use sha2::{Digest, Sha256};
 
     let world = World::new();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // The collection directory must be owner-only.
+        std::fs::set_permissions(world.dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
     let path = world.dir.path().join("review.json");
     let archive = world.dir.path().join("new.archive");
     let corpus: Value = serde_json::from_str(include_str!(
@@ -598,7 +603,31 @@ fn collection_checks_the_frozen_admission_before_requiring_live_credentials() {
         std::fs::write(&path, bytes).unwrap();
         digest
     };
+    // The operator's one-shot authorization for each admission digest launched
+    // (run id fixed by the admission above); `grant` turns that off.
+    let grant = std::cell::Cell::new(true);
     let launch = |mode, extra, digest: &str| {
+        if grant.get() {
+            use std::os::unix::fs::PermissionsExt;
+            let file = world.dir.path().join(format!("authorize-{digest}.json"));
+            let consumed = world
+                .dir
+                .path()
+                .join(format!("authorize-{digest}.consumed"));
+            if !consumed.exists() {
+                std::fs::write(
+                    &file,
+                    serde_json::to_vec(&json!({
+                        "schema": "maos.spirit-collection-authorization.v1",
+                        "run_id": "offline-cli-test",
+                        "admission_sha256": digest,
+                    }))
+                    .unwrap(),
+                )
+                .unwrap();
+                std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+            }
+        }
         world.eval(
             mode,
             extra,
@@ -610,8 +639,10 @@ fn collection_checks_the_frozen_admission_before_requiring_live_credentials() {
                 path.to_str().unwrap(),
                 "--admission-sha256",
                 digest,
+                "--private-dir",
+                world.dir.path().to_str().unwrap(),
                 "--out",
-                archive.to_str().unwrap(),
+                "new.archive",
             ],
         )
     };
@@ -720,6 +751,35 @@ fn collection_checks_the_frozen_admission_before_requiring_live_credentials() {
     assert!(out.stdout.is_empty());
     assert!(!archive.exists());
     assert!(!world.maos_home().exists());
+
+    // Without the operator's authorization nothing is attempted, even with the
+    // otherwise-valid admission; credentials are not consulted first.
+    decision["prompt_version"] = json!(orchestrator::AMBIGUITY_PROMPT_VERSION);
+    decision["template_sha256"] =
+        json!("e15182d2abd228d1add33ea65786e4555e488197769e18bd7a8c063b2f473b7e");
+    let ungranted = save(&decision);
+    let file = world.dir.path().join(format!("authorize-{ungranted}.json"));
+    let _ = std::fs::remove_file(&file);
+    grant.set(false);
+    let out = launch(Some("record"), &[], &ungranted);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("no operator authorization"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(!stderr(&out).contains("no credential configured"));
+    // A private directory inside a git worktree is refused outright.
+    std::fs::create_dir(world.dir.path().join(".git")).unwrap();
+    grant.set(true);
+    let out = launch(Some("record"), &[], &ungranted);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("inside a git worktree"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(!archive.exists());
 }
 
 /// Hello/Nash admitted replay: the admission is validated before any scorer is

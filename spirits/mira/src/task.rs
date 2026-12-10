@@ -347,10 +347,9 @@ pub fn extract_signal(
     let response = port
         .complete(request)
         .map_err(|error| TaskError::Inference(error.to_string()))?;
-    let ModelReply(extraction) =
-        serde_json::from_str::<ModelReply>(response.text.trim()).map_err(|error| {
-            TaskError::Inference(format!("the completion is not a strict signal: {error}"))
-        })?;
+    // The Serde diagnostic echoes the completion; only a fixed code leaves this function.
+    let ModelReply(extraction) = serde_json::from_str::<ModelReply>(response.text.trim())
+        .map_err(|_| TaskError::Inference("signal_format_error".into()))?;
     match extraction {
         Extraction::Signal(signal) => check_signal(signal).map(Extraction::Signal),
         abstain @ Extraction::Abstain { .. } => Ok(abstain),

@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use maos_eval::onboarding_gate_corpus::sha256_hex;
@@ -69,6 +69,150 @@ pub struct CollectionReceipt {
     cells: usize,
     admission_sha256: String,
     archive_sha256: String,
+}
+
+const AUTHORIZATION_SCHEMA: &str = "maos.spirit-collection-authorization.v1";
+const MAX_AUTHORIZATION: u64 = 4 * 1024;
+
+/// Why an operator authorization did not permit a collection. Every variant is
+/// raised before the first provider call except a failed consumption, which
+/// also happens before it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthorizationError {
+    /// The operator has not created the one-shot authorization for this admission.
+    Missing,
+    /// The file is not an owner-only regular file binding this run id and admission digest.
+    Invalid,
+    /// This admission's authorization was already spent; a new one needs the operator.
+    AlreadyConsumed,
+    /// The authorization could not be atomically consumed.
+    Unconsumable,
+}
+
+impl std::fmt::Display for AuthorizationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Missing => "no operator authorization for this admission digest",
+            Self::Invalid => {
+                "operator authorization is not an owner-only file binding this run id and admission digest"
+            }
+            Self::AlreadyConsumed => {
+                "operator authorization already consumed; the operator must authorize a new run"
+            }
+            Self::Unconsumable => "operator authorization could not be consumed",
+        })
+    }
+}
+
+/// Why a collection did not produce a receipt.
+#[derive(Debug)]
+pub enum CollectionError {
+    /// The one-shot operator authorization refused the run.
+    Unauthorized(AuthorizationError),
+    /// Any other refusal or failure (already redacted to a safe message).
+    Refused(String),
+}
+
+impl From<String> for CollectionError {
+    fn from(message: String) -> Self {
+        Self::Refused(message)
+    }
+}
+
+impl std::fmt::Display for CollectionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unauthorized(error) => error.fmt(f),
+            Self::Refused(message) => f.write_str(message),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Authorization {
+    schema: String,
+    run_id: String,
+    admission_sha256: String,
+}
+
+/// `(authorization, consumed marker)` for one admission digest, in the private directory.
+fn authorization_paths(dir: &Path, admission_sha256: &str) -> (PathBuf, PathBuf) {
+    (
+        dir.join(format!("authorize-{admission_sha256}.json")),
+        dir.join(format!("authorize-{admission_sha256}.consumed")),
+    )
+}
+
+/// Check, without spending it, that the operator created an owner-only
+/// authorization naming exactly this run id and admission digest.
+fn verify_authorization(
+    dir: &Path,
+    admission_sha256: &str,
+    run_id: &str,
+) -> Result<(), AuthorizationError> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let (path, marker) = authorization_paths(dir, admission_sha256);
+    if marker.symlink_metadata().is_ok() {
+        return Err(AuthorizationError::AlreadyConsumed);
+    }
+    let metadata = std::fs::symlink_metadata(&path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            AuthorizationError::Missing
+        } else {
+            AuthorizationError::Invalid
+        }
+    })?;
+    if !metadata.is_file() || metadata.len() > MAX_AUTHORIZATION || metadata.mode() & 0o077 != 0 {
+        return Err(AuthorizationError::Invalid);
+    }
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(&path)
+        .map_err(|_| AuthorizationError::Invalid)?;
+    let mut bytes = Vec::new();
+    file.take(MAX_AUTHORIZATION + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| AuthorizationError::Invalid)?;
+    let granted: Authorization =
+        serde_json::from_slice(&bytes).map_err(|_| AuthorizationError::Invalid)?;
+    if bytes.len() as u64 > MAX_AUTHORIZATION
+        || granted.schema != AUTHORIZATION_SCHEMA
+        || granted.run_id != run_id
+        || granted.admission_sha256 != admission_sha256
+    {
+        return Err(AuthorizationError::Invalid);
+    }
+    Ok(())
+}
+
+/// Spend the authorization atomically and permanently. A hard link creates the
+/// consumed marker only if absent (so of two racing runs exactly one wins and a
+/// replay of the same file is refused), then the authorization is removed. The
+/// marker stays, so no later failure re-arms the run and the output path plays
+/// no part.
+fn consume_authorization(dir: &Path, admission_sha256: &str) -> Result<(), AuthorizationError> {
+    let (path, marker) = authorization_paths(dir, admission_sha256);
+    std::fs::hard_link(&path, &marker).map_err(|e| match e.kind() {
+        std::io::ErrorKind::AlreadyExists => AuthorizationError::AlreadyConsumed,
+        std::io::ErrorKind::NotFound => AuthorizationError::Missing,
+        _ => AuthorizationError::Unconsumable,
+    })?;
+    std::fs::remove_file(&path).map_err(|_| AuthorizationError::Unconsumable)
+}
+
+/// The archive's file name inside the private directory: one plain component.
+fn archive_name(name: &str) -> Result<&str, String> {
+    let mut parts = Path::new(name).components();
+    match (parts.next(), parts.next()) {
+        (Some(std::path::Component::Normal(only)), None)
+            if only == name && !name.starts_with("authorize-") && !name.starts_with('.') =>
+        {
+            Ok(name)
+        }
+        _ => Err("--out must be a plain file name inside the private directory".into()),
+    }
 }
 
 fn digest(s: &str) -> bool {
@@ -260,21 +404,54 @@ fn admit(
 impl Collection {
     /// Acquire one completion per admitted cell. No report is emitted on failure.
     /// Configure the exact drivers only after local preflight; there is no router.
+    ///
+    /// `private_dir` is the operator-private directory (owner-only, outside any
+    /// git worktree) holding the one-shot authorization
+    /// `authorize-<admission sha256>.json` and receiving the archive as
+    /// `out_name`. The authorization is verified before any driver exists and
+    /// atomically consumed before the first provider call, whatever `out_name`.
     pub fn record(
         self,
         factory: impl FnOnce(BTreeSet<&str>) -> Result<BTreeMap<String, Arc<dyn Provider>>, String>,
-        output: &Path,
-    ) -> Result<CollectionReceipt, String> {
+        private_dir: &Path,
+        out_name: &str,
+    ) -> Result<CollectionReceipt, CollectionError> {
         use time::format_description::well_known::Rfc3339;
+        let name = archive_name(out_name)?;
+        let dir = collector::private_dir(private_dir)?;
         let recorded_at = time::OffsetDateTime::now_utc()
             .replace_nanosecond(0)
             .map_err(|e| format!("collection timestamp: {e}"))?
             .format(&Rfc3339)
             .map_err(|e| format!("collection timestamp: {e}"))?;
+        super::archive::validate_run(&self.run_id, &recorded_at)?;
+        verify_authorization(&dir, &self.admission_sha256, &self.run_id)
+            .map_err(CollectionError::Unauthorized)?;
         let class = self.plan.class;
         let cells = self.plan.jobs.len();
-        let archive_sha256 =
-            collector::capture(self.plan, output, &self.run_id, &recorded_at, factory)?;
+        let spent = std::cell::Cell::new(None);
+        let outcome = collector::capture(
+            self.plan,
+            &dir.join(name),
+            &self.run_id,
+            &recorded_at,
+            factory,
+            || {
+                consume_authorization(&dir, &self.admission_sha256).map_err(|error| {
+                    spent.set(Some(error));
+                    error.to_string()
+                })
+            },
+        );
+        let archive_sha256 = match outcome {
+            Ok(sha) => sha,
+            Err(message) => {
+                return Err(spent.take().map_or(
+                    CollectionError::Refused(message),
+                    CollectionError::Unauthorized,
+                ))
+            }
+        };
         Ok(CollectionReceipt {
             class,
             run_id: self.run_id,
@@ -296,6 +473,14 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
+
+    /// A fresh owner-only directory (the archive directory must be private).
+    fn private_tempdir() -> tempfile::TempDir {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        dir
+    }
 
     /// A synthetic wire at the provider boundary; never a provider run.
     struct AllHalt(&'static str, AtomicUsize);
@@ -354,6 +539,23 @@ mod tests {
         admit_collection("orchestrator", &path, &sha256_hex(&bytes))
     }
 
+    /// The operator's one-shot authorization for `collection`, owner-only.
+    fn authorize(dir: &Path, collection: &Collection) {
+        use std::os::unix::fs::PermissionsExt;
+        let (path, _) = authorization_paths(dir, &collection.admission_sha256);
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&json!({
+                "schema": AUTHORIZATION_SCHEMA,
+                "run_id": collection.run_id,
+                "admission_sha256": collection.admission_sha256,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
     /// Collect through synthetic providers, returning the archive path and digest.
     fn collect(
         dir: &Path,
@@ -363,6 +565,7 @@ mod tests {
         let matrix = orchestrator_collection_plan(revision).unwrap();
         assert_eq!(matrix.prompt_version, revision.version());
         let capture = admit_value(dir, &admission_for(&matrix)).unwrap();
+        authorize(dir, &capture);
         let a = Arc::new(AllHalt("anthropic", AtomicUsize::new(0)));
         let o = Arc::new(AllHalt("openai", AtomicUsize::new(0)));
         let receipt = capture
@@ -374,7 +577,8 @@ mod tests {
                         ("openai".into(), o.clone() as Arc<dyn Provider>),
                     ]))
                 },
-                &out,
+                dir,
+                "captured.json",
             )
             .unwrap();
         assert_eq!(a.1.load(Ordering::SeqCst), 24);
@@ -385,7 +589,7 @@ mod tests {
     #[test]
     fn admitted_orchestrator_collection_round_trips_through_production_replay() {
         for revision in super::super::PROMPT_REVISIONS {
-            let dir = tempfile::tempdir().unwrap();
+            let dir = private_tempdir();
             let (out, digest) = collect(dir.path(), revision);
             let super::super::ReplayReport::Orchestrator(report) =
                 super::super::replay("orchestrator", &out, &digest).unwrap()
@@ -412,7 +616,7 @@ mod tests {
         assert_ne!(v1.template_sha256, v2.template_sha256);
 
         // Admission: mixed, unknown, and drifted pairs never reach a plan.
-        let dir = tempfile::tempdir().unwrap();
+        let dir = private_tempdir();
         let zeros = "0".repeat(64);
         for (version, digest) in [
             (v2.prompt_version, v1.template_sha256),
@@ -432,7 +636,7 @@ mod tests {
         // Replay: an otherwise valid archive relabelled to the other revision,
         // with its digest recomputed but its request hashes untouched, cannot score.
         for (recorded, relabel) in [(V1, &v2), (V2, &v1)] {
-            let dir = tempfile::tempdir().unwrap();
+            let dir = private_tempdir();
             let (out, _) = collect(dir.path(), recorded);
             let mut archive: serde_json::Value =
                 serde_json::from_slice(&std::fs::read(&out).unwrap()).unwrap();
@@ -471,5 +675,159 @@ mod tests {
                 assert!(rewrite(&mut archive, version, &digest).is_err());
             }
         }
+    }
+
+    /// Rejects every call with a vendor body that echoes request text.
+    struct Rejecting(AtomicUsize);
+
+    impl Provider for Rejecting {
+        fn complete(&self, _: &InferenceRequest) -> Result<InferenceResponse, ProviderError> {
+            panic!("collection must use the receipt-bearing method")
+        }
+
+        fn check_recording(&self, _: &InferenceRequest) -> Result<(), ProviderError> {
+            Ok(())
+        }
+
+        fn complete_recorded(
+            &self,
+            _: &InferenceRequest,
+        ) -> Result<RecordedCompletion, ProviderError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Err(ProviderError::ProviderRejected {
+                status: 503,
+                body: "req_LEAK echoed task text".into(),
+            })
+        }
+    }
+
+    /// One admitted attempt against `provider`; the admission file is identical every time.
+    fn attempt(
+        dir: &Path,
+        out_name: &str,
+        provider: Arc<dyn Provider>,
+        grant: bool,
+    ) -> Result<CollectionReceipt, CollectionError> {
+        let revision = super::super::PROMPT_REVISIONS[0];
+        let matrix = orchestrator_collection_plan(revision).unwrap();
+        let collection = admit_value(dir, &admission_for(&matrix)).unwrap();
+        if grant {
+            authorize(dir, &collection);
+        }
+        collection.record(
+            |_| {
+                Ok(BTreeMap::from([
+                    ("anthropic".into(), provider.clone()),
+                    ("openai".into(), provider.clone()),
+                ]))
+            },
+            dir,
+            out_name,
+        )
+    }
+
+    #[test]
+    fn authorization_is_spent_once_per_admission_whatever_the_output_name() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = private_tempdir();
+        let spy = Arc::new(Rejecting(AtomicUsize::new(0)));
+
+        // Without the operator's file nothing runs.
+        assert!(matches!(
+            attempt(dir.path(), "a.json", spy.clone(), false),
+            Err(CollectionError::Unauthorized(AuthorizationError::Missing))
+        ));
+        // A file that is group-readable or names another run is refused.
+        let matrix = orchestrator_collection_plan(super::super::PROMPT_REVISIONS[0]).unwrap();
+        let collection = admit_value(dir.path(), &admission_for(&matrix)).unwrap();
+        authorize(dir.path(), &collection);
+        let (path, marker) = authorization_paths(dir.path(), &collection.admission_sha256);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+        assert!(matches!(
+            attempt(dir.path(), "a.json", spy.clone(), false),
+            Err(CollectionError::Unauthorized(AuthorizationError::Invalid))
+        ));
+        let wrong = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace("local-test-control", "other-run");
+        std::fs::write(&path, wrong).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(matches!(
+            attempt(dir.path(), "a.json", spy.clone(), false),
+            Err(CollectionError::Unauthorized(AuthorizationError::Invalid))
+        ));
+        assert_eq!(spy.0.load(Ordering::SeqCst), 0);
+        assert!(!marker.exists());
+
+        // A failed acquisition spends the authorization (one call, no retry)...
+        let err = attempt(dir.path(), "a.json", spy.clone(), true).unwrap_err();
+        let CollectionError::Refused(message) = err else {
+            panic!("a provider failure is a refusal, not an authorization error");
+        };
+        assert!(
+            message.contains("503") && !message.contains("LEAK"),
+            "{message}"
+        );
+        assert_eq!(spy.0.load(Ordering::SeqCst), 1);
+        assert!(marker.exists() && !path.exists());
+        // ...and a different --out cannot buy the matrix again.
+        for name in ["b.json", "a.json"] {
+            assert!(matches!(
+                attempt(dir.path(), name, spy.clone(), false),
+                Err(CollectionError::Unauthorized(
+                    AuthorizationError::AlreadyConsumed
+                ))
+            ));
+        }
+        assert_eq!(spy.0.load(Ordering::SeqCst), 1);
+        // Even a re-created file for the same admission stays spent.
+        authorize(dir.path(), &collection);
+        assert!(matches!(
+            attempt(dir.path(), "c.json", spy.clone(), false),
+            Err(CollectionError::Unauthorized(
+                AuthorizationError::AlreadyConsumed
+            ))
+        ));
+        assert_eq!(spy.0.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_successful_collection_cannot_be_repeated_under_another_output_name() {
+        let dir = private_tempdir();
+        let (out, _) = collect(dir.path(), super::super::PROMPT_REVISIONS[0]);
+        assert!(out.exists());
+        let spy = Arc::new(Rejecting(AtomicUsize::new(0)));
+        assert!(matches!(
+            attempt(dir.path(), "again.json", spy.clone(), false),
+            Err(CollectionError::Unauthorized(
+                AuthorizationError::AlreadyConsumed
+            ))
+        ));
+        assert_eq!(spy.0.load(Ordering::SeqCst), 0);
+        assert!(!dir.path().join("again.json").exists());
+    }
+
+    #[test]
+    fn output_name_stays_inside_the_private_directory() {
+        let dir = private_tempdir();
+        let spy = Arc::new(Rejecting(AtomicUsize::new(0)));
+        for name in [
+            "../x.json",
+            "/tmp/x.json",
+            "sub/x.json",
+            ".hidden",
+            "..",
+            "authorize-x.json",
+            "",
+        ] {
+            assert!(
+                matches!(
+                    attempt(dir.path(), name, spy.clone(), true),
+                    Err(CollectionError::Refused(_))
+                ),
+                "{name}"
+            );
+        }
+        assert_eq!(spy.0.load(Ordering::SeqCst), 0);
     }
 }

@@ -257,11 +257,76 @@ fn file_identity(path: &Path) -> Result<(PathBuf, Option<(u64, u64)>), String> {
     Ok((canonical, inode))
 }
 
+/// A JSON document read for its structure only: an object that repeats a key
+/// (at any depth) is an error, never "the last one wins", so a contradictory
+/// metric cannot hide in front of the replay-correct one.
+struct NoDuplicateKeys;
+
+impl<'de> serde::Deserialize<'de> for NoDuplicateKeys {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = NoDuplicateKeys;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("any JSON value")
+            }
+            fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(NoDuplicateKeys)
+            }
+            fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(NoDuplicateKeys)
+            }
+            fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(NoDuplicateKeys)
+            }
+            fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(NoDuplicateKeys)
+            }
+            fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+                Ok(NoDuplicateKeys)
+            }
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(NoDuplicateKeys)
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<NoDuplicateKeys>()?.is_some() {}
+                Ok(NoDuplicateKeys)
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut seen = BTreeSet::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    if !seen.insert(key.clone()) {
+                        return Err(serde::de::Error::custom(format!("duplicate key `{key}`")));
+                    }
+                    map.next_value::<NoDuplicateKeys>()?;
+                }
+                Ok(NoDuplicateKeys)
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+/// `serde_json::from_slice` into a [`Value`], refusing a duplicate object key
+/// anywhere in the document.
+fn strict_json(bytes: &[u8]) -> Result<Value, serde_json::Error> {
+    let mut check = serde_json::Deserializer::from_slice(bytes);
+    serde::Deserialize::deserialize(&mut check).map(|NoDuplicateKeys| ())?;
+    check.end()?;
+    serde_json::from_slice(bytes)
+}
+
 fn json_lines(bytes: &[u8], what: &str) -> Result<Vec<Value>, String> {
     String::from_utf8_lossy(bytes)
         .lines()
         .filter(|l| !l.trim().is_empty())
-        .map(|l| serde_json::from_str(l).map_err(|e| format!("eval-report: {what}: {e}")))
+        .map(|l| strict_json(l.as_bytes()).map_err(|e| format!("eval-report: {what}: {e}")))
         .collect()
 }
 
@@ -1465,8 +1530,7 @@ fn load_file(path: &Path, want: &str, key: &str) -> Result<Loaded, String> {
             path.display()
         ));
     }
-    let value = serde_json::from_slice(&bytes)
-        .map_err(|e| format!("eval-report: {}: {e}", path.display()))?;
+    let value = strict_json(&bytes).map_err(|e| format!("eval-report: {}: {e}", path.display()))?;
     let (canonical, inode) = file_identity(path)?;
     Ok(Loaded {
         value,
@@ -2092,7 +2156,7 @@ fn replay_archive(
              `judge.result_sha256` names"
         ));
     }
-    let line: Value = serde_json::from_slice(&bytes)
+    let line: Value = strict_json(&bytes)
         .map_err(|e| format!("eval-report: archived judge result {result_file}: {e}"))?;
     let counts = maos_eval::distill_replay::judge_repeat_counts(&line)
         .map_err(|e| format!("eval-report: archived judge result {result_file}: {e}"))?;
@@ -2583,8 +2647,20 @@ fn aggregate_inner(
     // D-28-3-R2 B: fail-closed. One structural failure in ANY repeat fails the
     // batch, so the judge-only leg and calibration are skipped; nothing here
     // implies a paid smoke or re-dispatch.
+    // A halt report names no structural failures of its own (`check_live`), so
+    // under `--structure-only` its format errors are failures here directly.
+    let halt_format =
+        (args.structure_only && kind == "halt" && body.format_errors.0 > 0).then(|| {
+            format!(
+                "format_errors {} malformed completion(s) in {}",
+                body.format_errors.0,
+                body.format_errors.1.join(", ")
+            )
+        });
     let failures = if args.structure_only {
-        body.structural
+        let mut structural = body.structural;
+        structural.extend(halt_format);
+        structural
     } else {
         body.failures
     };
@@ -2610,8 +2686,8 @@ fn aggregate_inner(
 
 /// A `maos.eval.live/v1` file, refused unless complete and consistent.
 fn live(path: &Path) -> Result<Value, String> {
-    let v: Value = serde_json::from_slice(&read(path)?)
-        .map_err(|e| format!("eval-report: {}: {e}", path.display()))?;
+    let v: Value =
+        strict_json(&read(path)?).map_err(|e| format!("eval-report: {}: {e}", path.display()))?;
     let wrap = |e: String| format!("{e} ({})", path.display());
     if text(&v, "schema")? != LIVE_SCHEMA {
         return Err(format!(
@@ -3467,6 +3543,34 @@ fn calibrate(args: &Args) -> Result<(Value, Vec<String>), String> {
             "eval-report: `{name}` is a ceiling; only floors are calibrated"
         ));
     }
+    // The class's own spec minimum, resolved here and never taken from the
+    // argument: a lower `--spec` would emit a floor (and `spec_change_required:
+    // false`) beneath what the spec requires.
+    let minimum = if live["eval"] == "halt" {
+        maos_bench::halt_eval::CLASSES
+            .iter()
+            .find(|c| live["class"] == c.name)
+            .and_then(|c| match name.as_str() {
+                CALENDAR => c.floors.halt_recall_calendar_conflict,
+                "halt_recall_overall" => Some(c.floors.halt_recall_overall),
+                "halt_precision_overall" => Some(c.floors.halt_precision_overall),
+                _ => None,
+            })
+    } else {
+        DISTILL
+            .iter()
+            .find(|(n, ..)| *n == name.as_str())
+            .map(|(_, floor, _)| *floor)
+    };
+    let minimum = minimum.ok_or_else(|| {
+        format!("eval-report: `{name}` has no spec minimum for this report's class")
+    })?;
+    if spec + EPS < minimum {
+        return Err(format!(
+            "eval-report: --spec {spec} is below the spec minimum {minimum} of `{name}`; a \
+             calibration cannot lower it"
+        ));
+    }
     let lower = m["wilson95"][0]
         .as_f64()
         .ok_or_else(|| format!("eval-report: `{name}` has no Wilson interval"))?;
@@ -3564,7 +3668,7 @@ fn bind_judge_only(
         "judge-only receipt",
     )?
     .ok_or("eval-report: the judge-only receipt is missing")?;
-    let receipt: Value = serde_json::from_slice(&receipt_bytes)
+    let receipt: Value = strict_json(&receipt_bytes)
         .map_err(|e| format!("eval-report: {}: {e}", receipt_relative.display()))?;
     receipt_is(
         &receipt,
@@ -3676,8 +3780,8 @@ fn judge_stanza(
             )
         })?;
     let bytes = read(&real)?;
-    let line: Value = serde_json::from_slice(&bytes)
-        .map_err(|e| format!("eval-report: {}: {e}", real.display()))?;
+    let line: Value =
+        strict_json(&bytes).map_err(|e| format!("eval-report: {}: {e}", real.display()))?;
     let counts = maos_eval::distill_replay::judge_repeat_counts(&line)
         .map_err(|e| format!("eval-report: {}: {e}", real.display()))?;
     let (output, prompt) = bind_judge_only(

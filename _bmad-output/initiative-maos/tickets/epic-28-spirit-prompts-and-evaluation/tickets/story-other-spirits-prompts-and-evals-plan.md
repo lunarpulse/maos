@@ -249,3 +249,20 @@ Hello and Nash no longer refuse every archive unconditionally. Both require the 
 The bench receipt (orchestrator-observed local run; log retained outside the repository) has 62 `spirit_replay` tests; the CLI and caller receipt (orchestrator-observed local run; log retained outside the repository) has 15 `eval_spirit_replay_28_4`, 15 `phrasing_baseline_28_4` and 3 `phrasing_22_8` passes. These are local conformance only.
 
 Hello still needs case-bound issuance, policy and the actual canonical SQLite paths. The active packet requires literal fictional revisions and paths, including a `/var/run/...` path that resolves through a symlink on this host. It cannot be treated as an observation; using observed, canonical values in those same cases requires an explicit evidence ruling. Hello also needs five exact served-pin receipts; ordinary Ollama without a provider receipt is insufficient. Mira and Nash still need independent holdout admission, and Nash needs independent completion adjudication after collection. Do not advance a live stage without the prior stage's retained receipt.
+
+### Correction round 1 — collector authorization, private archive, redaction, controls
+
+A full review by a different model family rejected the first build; each blocker has a hermetic regression (stub transports, no network):
+
+1. **One-shot authorization.** `maos eval collect` now takes `--private-dir` and a plain `--out` file name. The operator creates `authorize-<admission sha256>.json` (owner-only, bound to the admitted run id and digest) in that directory; the collector verifies it before any driver exists and atomically consumes it (hard-linked `.consumed` marker, then removal) before the first provider call, independent of the output name. Reuse, including after a failed acquisition, is refused with a typed `AuthorizationError`; a preflight refusal that calls nothing does not spend it.
+2. **Private archive location.** The temporary and final archive live only in an existing owner-only directory with no `.git` entry on its canonical path or any ancestor, checked before drivers are built.
+3. **Provider failure redaction.** The collector returns only the cell, a failure category and, for a rejection, the HTTP status; the vendor body, request ids and echoed text no longer reach the CLI.
+4. **Mira format error.** `TaskError` carries the fixed code `signal_format_error`, not the Serde diagnostic, so replay `rows[].outcome` no longer echoes completion text.
+5. **Duplicate attribution.** Provider bodies are parsed through a duplicate-member check (any object) before a `RecordedCompletion` can be built; no new dependency.
+6. **Controls.** Replay executes and reports the nine Orchestrator completion controls per pin and the five Mira controls MC01–05 separately from the quality denominators; every control must pass for the pin, and so the class, to pass.
+
+Residuals (unchanged by this round): no live measurement, public transfer, calibration or promotion was run or authorized. Orchestrator v2 holdout r3 scored a floor miss for both pins (recorded above). Hello, Mira and Nash admissions remain blocked on independent labels/exposure and the Hello issuer-rationale conflicts. The frozen packets under `tests/fixtures/spirit-eval-28-4/` still carry `local://` notes in their `basis` arrays (hash-pinned; neutralizing them needs a deliberate re-freeze), and `spirits/butler/eval/floors.toml` carries a machine path in `result_file` (pre-existing; parsed by a gate). Status stays `blocked`.
+
+### Change log
+
+- 2026-12-10: correction round 1 (items above); status remains `blocked`.

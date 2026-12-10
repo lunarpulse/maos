@@ -12,13 +12,16 @@ use maos_providers::{AnthropicProvider, GeminiProvider, OllamaProvider, OpenAiPr
 
 const USAGE: &str = "usage: MAOS_INFERENCE_MODE=record maos eval collect \
     --class <orchestrator|hello-spirit|mira|nash> --admission <file> \
-    --admission-sha256 <trusted sha256> --out <new archive>";
+    --admission-sha256 <trusted sha256> --private-dir <operator-private dir> \
+    --out <new archive file name>; the operator creates \
+    <private-dir>/authorize-<admission sha256>.json (one-shot, owner-only)";
 
 struct Args<'a> {
     class: &'a str,
     admission: PathBuf,
     digest: &'a str,
-    out: PathBuf,
+    private_dir: PathBuf,
+    out: &'a str,
 }
 
 fn parse(argv: &[String]) -> Result<Args<'_>, String> {
@@ -26,6 +29,7 @@ fn parse(argv: &[String]) -> Result<Args<'_>, String> {
     let mut admission = None;
     let mut digest = None;
     let mut out = None;
+    let mut private_dir = None;
     let mut rest = argv.iter();
     while let Some(arg) = rest.next() {
         let (flag, inline) = arg
@@ -36,6 +40,7 @@ fn parse(argv: &[String]) -> Result<Args<'_>, String> {
             "--admission" => &mut admission,
             "--admission-sha256" => &mut digest,
             "--out" => &mut out,
+            "--private-dir" => &mut private_dir,
             _ => return Err(format!("unexpected argument `{flag}`")),
         };
         if slot.is_some() {
@@ -56,7 +61,8 @@ fn parse(argv: &[String]) -> Result<Args<'_>, String> {
         class,
         admission: admission.ok_or("--admission is required")?.into(),
         digest: digest.ok_or("--admission-sha256 is required")?,
-        out: out.ok_or("--out is required")?.into(),
+        private_dir: private_dir.ok_or("--private-dir is required")?.into(),
+        out: out.ok_or("--out is required")?,
     })
 }
 
@@ -139,7 +145,13 @@ fn record(args: Args<'_>) -> Result<CollectionReceipt, String> {
     }
     let collection = admit_collection(args.class, &args.admission, args.digest)?;
     let orchestrator = args.class == "orchestrator";
-    collection.record(move |ids| drivers(ids, orchestrator), &args.out)
+    collection
+        .record(
+            move |ids| drivers(ids, orchestrator),
+            &args.private_dir,
+            args.out,
+        )
+        .map_err(|error| error.to_string())
 }
 
 pub(super) fn run(argv: &[String], mode: Option<&str>) -> i32 {

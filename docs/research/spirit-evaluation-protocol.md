@@ -95,14 +95,16 @@ template, so it is historical report evidence, not the promoted fixture.
 ```sh
 MAOS_INFERENCE_MODE=record maos eval collect --class orchestrator \
   --admission /private/review.json --admission-sha256 "$TRUSTED_ADMISSION_SHA256" \
-  --out /private/new.archive
+  --private-dir /private/collect --out new.archive
 ```
+
+`--private-dir` is an existing owner-only (0700) directory outside every git worktree (no ancestor has a `.git` entry); the collector writes its temporary and final archive only there, and `--out` is a plain file name inside it. Before each run the operator creates `authorize-<admission sha256>.json` in that directory: owner-only, `{"schema":"maos.spirit-collection-authorization.v1","run_id":…,"admission_sha256":…}` naming the admitted run id and the trusted digest. The collector verifies it before building any driver and atomically consumes it (a `.consumed` marker stays) before the first provider call, whatever the output name. A completed or failed acquisition cannot be repeated under the same admission; reuse is refused with a typed error until the operator authorizes a new run. A failed provider call reports only the cell, a failure category and the HTTP status, never the vendor body.
 
 Use the independently reviewed `maos.spirit-collection-admission.v1` JSON. It names the `class`, `run_id`, `corpus_version`, `corpus_sha256`, `label_version`, `prompt_version`, `template_sha256`, `reviewer`, `label_evidence` and `exposure_evidence`. Its `cells` list contains every ordered `row_id`, `family`, `provider_id` and `model_id` (no tuning rows). `predecessors` is the exact preceding class list in Orchestrator → Hello → Mira → Nash order, each with a retained `archive_sha256`; it is empty for Orchestrator. The digest must be obtained from the trusted reviewer separately from the JSON. The collector checks correspondence to the frozen bytes and exact order; it cannot independently certify the reviewer's external attestations.
 
 Hello also requires five ordered `hello` entries with `row_id`, `caller_id`, `session_id`, `policy_version`, `issued_provider`, `posture`, `halt_tags`, `tl_path`, and separate `issuer_evidence`, `policy_evidence` and `resolver_evidence` references. Its synthetic corpus is not runtime evidence. The Unix collector checks that the exact path names a readable SQLite audit file, not a symlink or a substitute path. Use the configured provider credentials through the environment; the collector does not start a Host or read the operator's keyring. Ollama requires an explicit `MAOS_OLLAMA_URL=http://127.0.0.1:11434` and a response with an upstream `x-request-id`; a plain response without an ID is refused. Exact served model IDs must match; aliases and inferred attribution do not count.
 
-Successful collection creates a new `maos.spirit-replay-archive.v1` file, with one upstream receipt and the exact rendered request hash, length, routing and options per cell. Stdout is a receipt naming the admission and archive digests, not a score. No overwrite, fallback or retry occurs. On failure the requested final archive is not created; earlier provider calls in that batch can still have incurred cost. Keep the archive, its receipt and the admission out of public history.
+Successful collection creates a new `maos.spirit-replay-archive.v1` file, with one upstream receipt and the exact rendered request hash, length, routing and options per cell. Stdout is a receipt naming the admission and archive digests, not a score. No overwrite, fallback or retry occurs. On failure the requested final archive is not created; earlier provider calls in that batch can still have incurred cost. Keep the archive, its receipt and the admission out of public history. Replay of an Orchestrator or Mira archive also runs and reports its deterministic controls (nine completion controls per Orchestrator pin; MC01–MC05 for Mira) separately from the quality denominators; every control must pass for the class to pass.
 
 ## 4. The result: `maos.eval.live/v1`
 
@@ -214,6 +216,7 @@ For halt, `xtask eval-report --calibrate --spec <minimum> --metric <name> --resu
 with the retained cassettes re-scores the batch as above before printing
 `floor = max(spec minimum, Wilson lower bound of the measured baseline, rounded down to 0.01)`. With `--results`,
 each result line must agree with its own recording; matching aggregate totals cannot validate a swapped repeat.
+`--spec` must be at least the class's own spec minimum for that metric (the tool resolves it; the argument cannot lower it), and a result line, report, receipt or archived judge result that repeats a JSON key at any depth is refused.
 Historical or structurally invalid halt evidence cannot calibrate a floor. Distill calibration refuses a standalone aggregate
 `--result`: use `--results` with retained dispatch, run identity, repeat count and artifacts so the aggregate is
 rederived by strict local re-scoring. For judge evidence, place the retained

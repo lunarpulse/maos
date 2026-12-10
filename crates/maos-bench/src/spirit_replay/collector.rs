@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use maos_domain::ports::inference::{
@@ -98,19 +98,86 @@ fn check_job(i: usize, j: &Job) -> Result<(), String> {
     Ok(())
 }
 
+/// The only provider-failure detail that leaves the collector: a typed
+/// category and, for a rejection, the HTTP status. Never the vendor's body,
+/// request ids or any echoed request text.
+fn failure_category(error: &maos_providers::ProviderError) -> String {
+    use maos_providers::ProviderError;
+    match error {
+        ProviderError::Transport(_) => "transport failure".into(),
+        ProviderError::ProviderRejected { status, .. } => {
+            format!("provider rejected (HTTP {status})")
+        }
+        ProviderError::Serde(_) => "response refused".into(),
+        ProviderError::Unconfigured => "unconfigured".into(),
+    }
+}
+
+/// The approved private location for raw completions and receipt ids: an
+/// existing directory with no group/other access whose own path and ancestors
+/// contain no `.git` entry (never inside a repository worktree). Returns the
+/// canonical path.
+pub(super) fn private_dir(dir: &Path) -> Result<PathBuf, String> {
+    let canonical = std::fs::canonicalize(dir)
+        .ok()
+        .filter(|p| p.is_dir())
+        .ok_or_else(|| "private archive directory does not exist".to_string())?;
+    if canonical
+        .ancestors()
+        .any(|a| a.join(".git").symlink_metadata().is_ok())
+    {
+        return Err("private archive directory is inside a git worktree".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&canonical)
+            .map_err(|e| format!("private archive directory: {e}"))?
+            .permissions()
+            .mode();
+        if mode & 0o077 != 0 {
+            return Err("private archive directory must be owner-only (mode 0700)".into());
+        }
+    }
+    #[cfg(not(unix))]
+    return Err("private archive directory requires a unix host".into());
+    Ok(canonical)
+}
+
+/// The directory belongs to the running user: a file just created in it by
+/// this process has the same owner.
+#[cfg(unix)]
+fn owned_by_us(dir: &Path, created: &std::fs::File) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    let owner = |m: std::io::Result<std::fs::Metadata>| m.map(|m| m.uid());
+    match (owner(std::fs::metadata(dir)), owner(created.metadata())) {
+        (Ok(a), Ok(b)) if a == b => Ok(()),
+        _ => Err("private archive directory is not owned by the running user".into()),
+    }
+}
+
+#[cfg(not(unix))]
+fn owned_by_us(_: &Path, _: &std::fs::File) -> Result<(), String> {
+    Err("private archive directory requires a unix host".into())
+}
+
 /// Capture every cell of `plan` into a new archive at `output`; returns the
 /// SHA-256 of the exact archive bytes.
 ///
 /// All local validation (plan, run identity, requests, destination, private
 /// tempfile) happens first. Only then is `factory` called, once, with the
 /// distinct required provider ids to build credential-bearing drivers; every
-/// required driver must be present before the first completion.
+/// required driver must be present before the first completion. `authorize`
+/// runs once after the preflight and before the first completion. The
+/// destination directory must be a private directory outside any git worktree
+/// (see [`private_dir`]): the temporary and final files never leave it.
 pub(super) fn capture(
     plan: Plan,
     output: &Path,
     run_id: &str,
     recorded_at: &str,
     factory: impl FnOnce(BTreeSet<&str>) -> Result<BTreeMap<String, Arc<dyn Provider>>, String>,
+    authorize: impl FnOnce() -> Result<(), String>,
 ) -> Result<String, String> {
     let cells: Vec<Cell<'_>> = plan
         .jobs
@@ -140,14 +207,9 @@ pub(super) fn capture(
     let name = output
         .file_name()
         .ok_or_else(|| "output path has no file name".to_string())?;
-    let dir = match output.parent() {
-        Some(p) if !p.as_os_str().is_empty() => p,
-        _ => Path::new("."),
-    };
-    if !dir.is_dir() {
-        return Err(format!("output directory {} does not exist", dir.display()));
-    }
-    match std::fs::symlink_metadata(output) {
+    let dir = private_dir(output.parent().unwrap_or_else(|| Path::new("")))?;
+    let output = dir.join(name);
+    match std::fs::symlink_metadata(&output) {
         Ok(_) => return Err(format!("output {} already exists", output.display())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(format!("output {}: {e}", output.display())),
@@ -155,8 +217,9 @@ pub(super) fn capture(
     let mut tmp = tempfile::Builder::new()
         .prefix(&format!(".{}.", name.to_string_lossy()))
         .suffix(".partial")
-        .tempfile_in(dir)
+        .tempfile_in(&dir)
         .map_err(|e| format!("output tempfile: {e}"))?;
+    owned_by_us(&dir, tmp.as_file())?;
 
     let required: BTreeSet<&str> = plan.jobs.iter().map(|j| j.provider_id.as_str()).collect();
     let drivers = factory(required)?;
@@ -178,6 +241,9 @@ pub(super) fn capture(
                 )
             })?;
     }
+    // The one-shot authorization is consumed after every local check and
+    // before the first provider call; nothing after this point re-arms it.
+    authorize()?;
     let mut responses: Vec<(InferenceResponse, String)> = Vec::with_capacity(plan.jobs.len());
     let mut receipts: HashSet<(&str, String)> = HashSet::new();
     let mut retained: u64 = 0;
@@ -186,7 +252,7 @@ pub(super) fn capture(
         let driver = &drivers[&j.provider_id];
         let rec = driver
             .complete_recorded(&j.request)
-            .map_err(|e| format!("{at}: provider call failed: {e}"))?;
+            .map_err(|e| format!("{at}: provider call failed: {}", failure_category(&e)))?;
         retained = retained.saturating_add(archive::retained_len(&rec.response, &rec.receipt_id));
         if retained > archive::MAX_ARCHIVE_BYTES {
             return Err(format!(
@@ -245,6 +311,25 @@ mod tests {
 
     use super::*;
 
+    /// A fresh owner-only directory (the archive directory must be private).
+    fn private_tempdir() -> tempfile::TempDir {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        dir
+    }
+
+    /// The production `capture` with an always-granting authorization.
+    fn capture(
+        plan: Plan,
+        output: &Path,
+        run_id: &str,
+        recorded_at: &str,
+        factory: impl FnOnce(BTreeSet<&str>) -> Result<BTreeMap<String, Arc<dyn Provider>>, String>,
+    ) -> Result<String, String> {
+        super::capture(plan, output, run_id, recorded_at, factory, || Ok(()))
+    }
+
     const CORPUS: &str = "1111111111111111111111111111111111111111111111111111111111111111";
     const TEMPLATE: &str = "2222222222222222222222222222222222222222222222222222222222222222";
     const AT: &str = "2026-12-01T10:20:30Z";
@@ -257,6 +342,7 @@ mod tests {
         calls: AtomicUsize,
         preflight_fail: bool,
         text_len: usize,
+        reject: Option<u16>,
     }
 
     impl Mock {
@@ -269,6 +355,7 @@ mod tests {
                 calls: AtomicUsize::new(0),
                 preflight_fail: false,
                 text_len: 0,
+                reject: None,
             })
         }
         fn calls(&self) -> usize {
@@ -293,6 +380,12 @@ mod tests {
             req: &InferenceRequest,
         ) -> Result<RecordedCompletion, ProviderError> {
             let n = self.calls.fetch_add(1, Ordering::SeqCst);
+            if let Some(status) = self.reject {
+                return Err(ProviderError::ProviderRejected {
+                    status,
+                    body: "req_ECHO_42 task text SECRET-TASK".into(),
+                });
+            }
             let receipt_id = self
                 .receipts
                 .get(n)
@@ -323,7 +416,7 @@ mod tests {
 
     #[test]
     fn preflight_rejection_at_later_job_precedes_every_call() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = private_tempdir();
         let out = dir.path().join("archive.json");
         let a = Mock::new("pa", "ma", &["ra1"]);
         let mut b = Mock::new("pb", "mb", &["rb1"]);
@@ -343,7 +436,7 @@ mod tests {
 
     #[test]
     fn over_limit_response_stops_before_later_calls() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = private_tempdir();
         let out = dir.path().join("archive.json");
         let mut a = Mock::new("pa", "ma", &["ra1"]);
         Arc::get_mut(&mut a).unwrap().text_len = archive::MAX_ARCHIVE_BYTES as usize + 1;
@@ -420,7 +513,7 @@ mod tests {
             Mock::new("pa", "ma", &["ra1"]),
             Mock::new("pb", "mb", &["rb1"]),
         );
-        let dir = tempfile::tempdir().unwrap();
+        let dir = private_tempdir();
         let out = dir.path().join("archive.json");
         let sha = capture(
             plan(two_jobs()),
@@ -481,7 +574,7 @@ mod tests {
     #[test]
     fn missing_driver_or_bad_plan_makes_zero_calls() {
         let a = Mock::new("pa", "ma", &["ra1"]);
-        let dir = tempfile::tempdir().unwrap();
+        let dir = private_tempdir();
         let out = dir.path().join("archive.json");
         let err = capture(
             plan(two_jobs()),
@@ -527,7 +620,7 @@ mod tests {
 
     #[test]
     fn factory_runs_only_after_local_validation_with_distinct_providers() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = private_tempdir();
         let out = dir.path().join("archive.json");
         let invoked = AtomicUsize::new(0);
         let count = |_: BTreeSet<&str>| -> Result<BTreeMap<String, Arc<dyn Provider>>, String> {
@@ -565,7 +658,7 @@ mod tests {
 
     #[test]
     fn mid_run_failures_leave_no_output() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = private_tempdir();
         let out = dir.path().join("archive.json");
         let cases: [(&str, Arc<Mock>); 4] = [
             ("missing receipt", Mock::new("pb", "mb", &[""])),
@@ -600,6 +693,110 @@ mod tests {
         )
         .is_err());
         assert_eq!(b.calls(), 0);
+        assert!(dir_is_empty(dir.path()));
+    }
+
+    #[test]
+    fn provider_failure_leaks_only_cell_category_and_status() {
+        let dir = private_tempdir();
+        let out = dir.path().join("archive.json");
+        let mut a = Mock::new("pa", "ma", &["ra1"]);
+        Arc::get_mut(&mut a).unwrap().reject = Some(429);
+        let b = Mock::new("pb", "mb", &["rb1"]);
+        let err = capture(
+            plan(two_jobs()),
+            &out,
+            "run-1",
+            AT,
+            fac(drivers(&[("pa", &a), ("pb", &b)])),
+        )
+        .unwrap_err();
+        assert!(err.contains("r1/pa/ma") && err.contains("429"), "{err}");
+        assert!(!err.contains("ECHO") && !err.contains("SECRET"), "{err}");
+        assert!(dir_is_empty(dir.path()));
+    }
+
+    #[test]
+    fn archive_directory_must_be_private_and_outside_any_worktree() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let repo = root.path().join("repo");
+        let inside = repo.join("nested");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(&inside).unwrap();
+        let open = root.path().join("open");
+        std::fs::create_dir(&open).unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for dir in [&inside, &repo] {
+            // Owner-only, so only the worktree rule can refuse them.
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let invoked = AtomicUsize::new(0);
+        let count = |_: BTreeSet<&str>| -> Result<BTreeMap<String, Arc<dyn Provider>>, String> {
+            invoked.fetch_add(1, Ordering::SeqCst);
+            Err("factory must not run".into())
+        };
+        for (dir, reason) in [
+            (&inside, "git worktree"),
+            (&repo, "git worktree"),
+            (&open, "owner-only"),
+        ] {
+            let err =
+                capture(plan(two_jobs()), &dir.join("a.json"), "run-1", AT, count).unwrap_err();
+            assert!(err.contains(reason), "{err}");
+            assert!(
+                std::fs::read_dir(dir)
+                    .unwrap()
+                    .all(|e| matches!(e.unwrap().file_name().to_str(), Some(".git" | "nested"))),
+                "nothing is written to a refused directory"
+            );
+        }
+        assert_eq!(invoked.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn authorization_is_consumed_after_preflight_and_before_the_first_call() {
+        let dir = private_tempdir();
+        let out = dir.path().join("archive.json");
+        let a = Mock::new("pa", "ma", &["ra1"]);
+        let mut b = Mock::new("pb", "mb", &["rb1"]);
+        Arc::get_mut(&mut b).unwrap().preflight_fail = true;
+        let consumed = AtomicUsize::new(0);
+        let grant = || {
+            consumed.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        };
+        // A refused preflight (nothing called) does not spend the authorization.
+        assert!(super::capture(
+            plan(two_jobs()),
+            &out,
+            "run-1",
+            AT,
+            fac(drivers(&[("pa", &a), ("pb", &b)])),
+            grant
+        )
+        .is_err());
+        assert_eq!(consumed.load(Ordering::SeqCst), 0);
+
+        // The authorization runs before any completion, and its refusal stops the run.
+        let (a, b) = (
+            Mock::new("pa", "ma", &["ra1"]),
+            Mock::new("pb", "mb", &["rb1"]),
+        );
+        let err = super::capture(
+            plan(two_jobs()),
+            &out,
+            "run-1",
+            AT,
+            fac(drivers(&[("pa", &a), ("pb", &b)])),
+            || {
+                assert_eq!(a.calls() + b.calls(), 0, "consumed before the first call");
+                Err("authorization already consumed".into())
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("consumed"), "{err}");
+        assert_eq!((a.calls(), b.calls()), (0, 0));
         assert!(dir_is_empty(dir.path()));
     }
 

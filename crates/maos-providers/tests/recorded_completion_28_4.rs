@@ -37,6 +37,15 @@ impl Wire {
             sent: std::sync::Mutex::new(Vec::new()),
         })
     }
+    /// Serves `reply` verbatim, so a body may repeat a member name.
+    fn raw(reply: Vec<u8>, request_id: Option<&'static str>) -> Arc<Self> {
+        Arc::new(Self {
+            calls: AtomicUsize::new(0),
+            reply,
+            request_id,
+            sent: std::sync::Mutex::new(Vec::new()),
+        })
+    }
     fn calls(&self) -> usize {
         self.calls.load(Ordering::SeqCst)
     }
@@ -378,4 +387,53 @@ fn default_check_recording_refuses() {
         }
     }
     assert!(Plain.check_recording(&request(None)).is_err());
+}
+
+/// `body` with `member` prepended, so the original member that follows is the
+/// last duplicate (the one a `Value` keeps).
+fn with_leading_duplicate(body: &Value, member: &str) -> Vec<u8> {
+    let text = serde_json::to_string(body).unwrap();
+    format!("{{{member},{}", &text[1..]).into_bytes()
+}
+
+#[test]
+fn duplicate_attribution_members_are_refused_before_recording() {
+    let conflicts = [
+        r#""model":"other-model""#,
+        r#""modelVersion":"other-model""#,
+        r#""id":"msg_conflict""#,
+        r#""responseId":"resp_conflict""#,
+    ];
+    for dup in conflicts {
+        let cases: [(&str, Value, Option<&'static str>); 4] = [
+            (
+                "anthropic",
+                anthropic_body(Some("msg_01A"), Some(MODEL)),
+                None,
+            ),
+            ("openai", openai_body(Some("chatcmpl-9"), Some(MODEL)), None),
+            ("gemini", gemini_body(Some("resp-Z_1"), Some(MODEL)), None),
+            ("ollama", ollama_body(Some(MODEL)), Some("req-7f3a")),
+        ];
+        for (name, body, header) in cases {
+            let key = dup.split('"').nth(1).unwrap();
+            if body.get(key).is_none() {
+                continue;
+            }
+            let w = Wire::raw(with_leading_duplicate(&body, dup), header);
+            let result = match name {
+                "anthropic" => anthropic(&w).complete_recorded(&request(None)),
+                "openai" => openai(&w, false).complete_recorded(&request(None)),
+                "gemini" => gemini(&w).complete_recorded(&request(None)),
+                _ => ollama(&w).complete_recorded(&request(None)),
+            };
+            assert!(result.is_err(), "{name} accepted duplicate {dup}");
+        }
+    }
+    // Nested duplicates are refused too; a clean body still records.
+    let w = Wire::raw(
+        br#"{"id":"a","model":"pin-model","content":[{"type":"text","text":"ok","text":"no"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":2}}"#.to_vec(),
+        None,
+    );
+    assert!(anthropic(&w).complete_recorded(&request(None)).is_err());
 }

@@ -73,6 +73,8 @@ Historical source and evidence superseded as this plan's working record: `_bmad-
 - **AC3 (operator ruling, 2026-11-30):** no seed-model exemption. The Orchestrator's hand-authored seed remains offline test data; a model-mismatched seed cannot satisfy the manifest pin or serve as live evidence.
 - Local base: `040b47ef5f84838d26462caa431e83a2d2f88835` (PR #70 merge). The approved baseline above remains the original planning anchor.
 - New offline reports distinguish template identity from rendered entry digests. Archived Butler floor evidence and signed-sidecar schema are preserved; the earlier report is not relabeled as a corrected template-bound report.
+- **Round-1 correction residual (not fixed):** plain halt aggregation still counts separately named byte copies of one recording in `k`; the nightly Butler report is descriptive and labelled `unverified`. Strict comparison and calibration already reject identical ordered recordings.
+- **Round-1 correction (28.3 review, `maos-eval` distill loader):** the Researcher floor record now shares the halt loader's per-entry checks (non-empty floor list, positive `k`, 64-hex prompt digest, no unruled below-spec measured mean), and every archived judge reply must carry the configured provider/model pair; a malformed reply is a typed invalid-verdict error carrying no reply text.
 
 
 ## Plan Change Log
@@ -80,6 +82,8 @@ Historical source and evidence superseded as this plan's working record: `_bmad-
 - Operator approved parallel local development. Cargo runs serially with a branch-isolated target after the shared target reused artifacts across checkouts. Hosted dispatch, paid evaluation and release actions are not authorized by this plan.
 
 - Operator approved the local strict-evidence route: preserve historical halt reports for inspection. A comparison or calibration must re-score the exact cassette under the current supported corpus, prompt, model pin and validated floors before it can gate. Same-content copies are not independent repeats; replay verifies correspondence to retained bytes, not an independent provider capture. Preserve the original AC5 disposition and 28.2 history. No hosted dispatch, provider call, promotion, merge, or closure is authorized.
+
+- Correction round 1 (evaluation protocol, `xtask eval-report`): `--calibrate` resolves the class/metric spec minimum itself and rejects a lower `--spec`; result lines, reports, receipts and archived judge results are decoded with a duplicate-key-rejecting check before `Value` is built; `--structure-only` fails a halt run that reports a format error.
 
 ## Review Triage Log
 

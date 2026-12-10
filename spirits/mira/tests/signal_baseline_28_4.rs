@@ -781,3 +781,18 @@ fn wrapped_duplicate_or_extra_key_replies_are_rejected() {
         );
     }
 }
+
+#[test]
+fn a_malformed_completion_surfaces_only_a_fixed_code_never_the_serde_diagnostic() {
+    for reply in [
+        r#"{"LEAKED_KEY_9f3a":"LEAKED_VALUE_9f3a"}"#,
+        r#"["LEAKED_VALUE_9f3a"]"#,
+        "LEAKED_VALUE_9f3a is not json",
+        r#"{"subject":"LEAKED_VALUE_9f3a","subject":"again"}"#,
+    ] {
+        let (result, _) = extract_via("an incident", reply);
+        let error = result.expect_err("a malformed completion is an error");
+        assert_eq!(error, TaskError::Inference("signal_format_error".into()));
+        assert!(!error.to_string().contains("LEAKED"), "{error}");
+    }
+}

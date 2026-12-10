@@ -58,6 +58,51 @@ const FLOORS_FILE: &str = scorer::FLOORS_FILE;
 /// finding (see [`scorer::MIN_AGREEMENT_REPEAT`] for what one repeat cannot say).
 pub const MAX_JUDGE_REPEAT: usize = scorer::MAX_JUDGE_REPEAT;
 
+/// One bounded byte snapshot of a cassette ([`scorer::read_cassette`]'s size
+/// cap and JSON check). The CLI builds the strict replay driver, its digest
+/// and the report check from these bytes, never from a second read.
+pub fn read_cassette_snapshot(path: &Path) -> Result<Vec<u8>, String> {
+    scorer::read_cassette(path).map(|(bytes, _)| bytes)
+}
+
+/// The report line's artifact digests must be the digests of the byte
+/// snapshots the replay drivers were built from: `snapshot` for the line's
+/// `cassette_sha256` (an ordinary replay), `survey` for
+/// `judge_repeat.survey_cassette_sha256`. A file swapped between the driver's
+/// read and the evaluator's would otherwise attribute one file's scores to
+/// another's bytes.
+pub fn check_report_digests(
+    line: &str,
+    snapshot: Option<&str>,
+    survey: Option<&str>,
+) -> Result<(), String> {
+    let reported = serde_json::from_str::<serde_json::Value>(line).ok();
+    for (digest, evaluated) in [
+        (
+            snapshot,
+            reported
+                .as_ref()
+                .and_then(|l| l["cassette_sha256"].as_str()),
+        ),
+        (
+            survey,
+            reported
+                .as_ref()
+                .and_then(|l| l["judge_repeat"]["survey_cassette_sha256"].as_str()),
+        ),
+    ] {
+        if let Some(digest) = digest {
+            if evaluated != Some(digest) {
+                return Err(format!(
+                    "cassette changed during the run: replayed sha256 {digest}, \
+                     evaluated {evaluated:?}"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A parsed `maos eval distill` invocation.
 #[derive(Debug)]
 pub struct DistillRequest {
@@ -433,15 +478,18 @@ fn run(
     let text = read_root_text(root, scorer::CORPUS, "corpus")
         .map_err(|e| format!("corpus {}: {e}", scorer::CORPUS))?;
     let rows: Vec<DistillRow<ClaimPayload>> = scorer::load_rows(&text)?;
-    let model = read_root_text(root, scorer::JUDGE_CONFIG, "judge config")
+    let judge_config = read_root_text(root, scorer::JUDGE_CONFIG, "judge config")
         .and_then(|t| toml::from_str::<scorer::JudgeConfig>(&t).map_err(|e| e.to_string()))
-        .and_then(|config| config.wire_model())
+        .map_err(|e| format!("{}: {e}", scorer::JUDGE_CONFIG))?;
+    let (model, judge_provider) = judge_config
+        .wire_model()
+        .and_then(|model| Ok((model, judge_config.wire_provider()?)))
         .map_err(|e| format!("{}: {e}", scorer::JUDGE_CONFIG))?;
     // Story 28-3 (28.3 plan, preflight): everything knowable before a paid
     // call is resolved first — the floors (a bad record is an error, never a
     // silent fallback) and the corpus's structure — so an invalid run spends
     // nothing.
-    let floors = distill_floors(root, &model)?;
+    let (floors, floor_record) = distill_floors(root, &model)?;
     check_corpus(&rows)?;
     let manifest: toml::Value =
         toml::from_str(include_str!("../../../spirits/researcher/manifest.toml"))
@@ -456,6 +504,15 @@ fn run(
             _ => None,
         })
         .ok_or("researcher declares no inference provider")?;
+    // The judge is asked through the same provider the Researcher declares:
+    // the pinned (provider, model) pair is one the judge config and the
+    // manifest agree on.
+    if judge_provider != provider {
+        return Err(format!(
+            "{}: the judge's provider {judge_provider} is not the Researcher's {provider}",
+            scorer::JUDGE_CONFIG
+        ));
+    }
     // S1 (Q6): the survey completions are served by the model the Researcher's
     // manifest pins for its provider, as in production.
     let pinned = pinned_model(&caps.provider.complete, &provider);
@@ -520,7 +577,26 @@ fn run(
             repeat.survey_cassette.display()
         ));
     }
+    // The promoted route: a cassette under the promoted name must be a
+    // `live-record` recording whose digest the calibrated floor record's
+    // archived judge result names. A seed copied under that name would
+    // otherwise replay its frozen verdicts with zero judge calls and exit 0.
+    if let (None, Some((bytes, _)), true) = (
+        &judge_repeat,
+        &replayed,
+        scorer::is_promoted_name(&cassette),
+    ) {
+        if !live {
+            return Err(format!(
+                "{}: the promoted cassette must be a live-record recording, not a seed",
+                cassette.display()
+            ));
+        }
+        scorer::check_promotion(floor_record.as_ref(), root, &sha256_hex(bytes))
+            .map_err(|e| format!("{}: {e}", cassette.display()))?;
+    }
     let consumed = Arc::new(AtomicUsize::new(0));
+    let malformed = Arc::new(AtomicUsize::new(0));
     let port_over = |world: &World, router: &Arc<MultiProviderRouter>| Counted {
         inner: InferencePortAdapter::new(
             Arc::clone(router),
@@ -579,7 +655,11 @@ fn run(
                 inner: port_over(&world, router),
                 // Frozen (committed/seed) surveys are attributed to their own
                 // hand-authored seed; only the run's own survey is pinned.
-                pinned: if frozen { None } else { survey_pin.clone() },
+                pin: (!frozen).then(|| SurveyPin {
+                    provider: Arc::from(provider.as_str()),
+                    model: survey_pin.clone(),
+                    malformed: Arc::clone(&malformed),
+                }),
             }),
             Arc::new(Mutex::new(Some(binding))),
         );
@@ -632,12 +712,16 @@ fn run(
     let committed_router = route(committed);
     let mut failures = scorer::stale_judge_prompts(&rows);
     let (mut facts, mut calls) = (BTreeMap::new(), 0);
+    let mut unmatched_frozen: Option<String> = None;
     // Pass 1 — every row through the committed completions (a `seed`
     // cassette's own); a live run keeps only the completion-planted controls.
     for (s, row) in rows.iter().enumerate() {
         let (fact, failed, n) = survey(s, if live { &committed_router } else { &router }, true)?;
         calls += n;
         failures.extend(failed);
+        if unmatched_frozen.is_none() {
+            unmatched_frozen = exact_frozen_verdicts(&fact).err();
+        }
         if !live || !scorer::served_live(row) {
             facts.insert(s, fact);
         }
@@ -653,21 +737,12 @@ fn run(
     if !failures.is_empty() {
         return Err(format!("structural failure: {}", failures.join("; ")));
     }
-    // The retained (frozen-verdict) facts — every row of a seed replay, the
-    // completion-planted controls of a live layout — must have a frozen
-    // verdict for exactly each of their findings: no missing one (scoring
-    // would fail only after the paid calls), no orphan one.
-    for fact in facts.values() {
-        let findings: std::collections::BTreeSet<&str> =
-            fact.findings.iter().map(|f| f.claim_id.as_str()).collect();
-        let verdicts: std::collections::BTreeSet<&str> =
-            fact.verdicts.keys().map(String::as_str).collect();
-        if findings.len() != fact.findings.len() || findings != verdicts {
-            return Err(format!(
-                "{}: the frozen verdicts {verdicts:?} are not exactly its findings {findings:?}",
-                fact.scenario_id
-            ));
-        }
+    // Every row's frozen verdicts — every row of a seed replay, and in a live
+    // layout the completion-planted controls AND the live-served controls
+    // whose free-pass fact is replaced by the live one — must be exactly its
+    // findings, checked on each fact before it is discarded.
+    if let Some(error) = unmatched_frozen {
+        return Err(error);
     }
     // The committed completions are fully consumed by the free pass: checked
     // now, not after the paid calls (a live layout serves only the
@@ -712,6 +787,17 @@ fn run(
         if !failures.is_empty() {
             return Err(format!("structural failure: {}", failures.join("; ")));
         }
+        // A paying run's malformed survey completion would fall back to the
+        // source statement and be judged as a finding: refuse the judge leg
+        // before its first call (the format error is the survey's, and the
+        // strict decode is the preflight judge-only runs already have).
+        let malformed_surveys = malformed.load(Ordering::SeqCst);
+        if record && malformed_surveys > 0 {
+            return Err(format!(
+                "{malformed_surveys} survey completion(s) are not a strict finding \
+                 (`{{\"finding\": string}}`); the judge leg is refused before its first call"
+            ));
+        }
         if let (Some(repeat), Some((_, survey_json))) = (&judge_repeat, &replayed) {
             check_consumed(consumed.load(Ordering::SeqCst), calls)?;
             let (mut surveys, mut judges) = (Vec::new(), Vec::new());
@@ -746,6 +832,7 @@ fn run(
                 &surveys,
                 &judges,
                 pinned.as_deref(),
+                &provider,
                 &model,
                 &repeat.survey_cassette,
             )?;
@@ -768,7 +855,7 @@ fn run(
                     // Every reply — not only the first of a finding — must be
                     // the pinned model's and one of the two words (R3). An
                     // error here still flushes the recording (BH-4).
-                    let verdict = scorer::judge_reply_verdict(&response, &model)
+                    let verdict = scorer::judge_reply_verdict(&response, &provider, &model)
                         .map_err(|e| format!("{}/{}: {e}", row.scenario_id, f.claim_id))?;
                     *pass_total += usize::from(verdict);
                     if pass == 0 {
@@ -812,7 +899,7 @@ fn run(
     }
     let judge_calls = replies.len();
     let mut facts: Vec<ScenarioFacts> = facts.into_values().collect();
-    scorer::apply_judge(&mut facts, replies, &model)?;
+    scorer::apply_judge(&mut facts, replies, &provider, &model)?;
     check_consumed(consumed.load(Ordering::SeqCst), calls)?;
     // (the committed cassette's consumption was verified before any paid call)
     if let Some((_, json)) = &replayed {
@@ -963,11 +1050,21 @@ fn model_matches(pinned: &str, attributed: &str) -> bool {
     pinned == attributed || dated(attributed, pinned) || dated(pinned, attributed)
 }
 
+/// What a reply of the run's own survey must be attributed to: the pinned
+/// provider and, when the manifest pins one, model; and a malformed-completion
+/// tally (a non-strict finding the Spirit would fall back from).
+struct SurveyPin {
+    provider: Arc<str>,
+    model: Option<Arc<str>>,
+    malformed: Arc<AtomicUsize>,
+}
+
 /// A survey port that refuses a reply the provider does not attribute to the
-/// pinned survey model, so a mis-served survey stops before the judge is asked.
+/// pinned survey provider/model pair, so a mis-served survey stops before the
+/// judge is asked, and counts the replies that are not a strict finding.
 struct Attributed {
     inner: Counted,
-    pinned: Option<Arc<str>>,
+    pin: Option<SurveyPin>,
 }
 
 impl InferencePort for Attributed {
@@ -979,14 +1076,28 @@ impl InferencePort for Attributed {
         maos_domain::ports::inference::InferenceError,
     > {
         let response = self.inner.complete(req)?;
-        if let Some(pin) = &self.pinned {
-            let got = response.provider_attribution.model_id.as_deref();
-            if !got.is_some_and(|model| model_matches(pin, model)) {
+        if let Some(pin) = &self.pin {
+            let attribution = &response.provider_attribution;
+            if attribution.provider_id != *pin.provider {
                 return Err(
                     maos_domain::ports::inference::InferenceError::MalformedResponse(format!(
-                        "survey reply attributed to {got:?}, not the pinned {pin}"
+                        "survey reply attributed to provider {:?}, not the pinned {}",
+                        attribution.provider_id, pin.provider
                     )),
                 );
+            }
+            if let Some(model) = &pin.model {
+                let got = attribution.model_id.as_deref();
+                if !got.is_some_and(|got| model_matches(model, got)) {
+                    return Err(
+                        maos_domain::ports::inference::InferenceError::MalformedResponse(format!(
+                            "survey reply attributed to {got:?}, not the pinned {model}"
+                        )),
+                    );
+                }
+            }
+            if !scorer::is_finding_completion(&response.text) {
+                pin.malformed.fetch_add(1, Ordering::SeqCst);
             }
         }
         Ok(response)
@@ -1018,7 +1129,10 @@ fn minter(capability: &Arc<CapabilityRegistryAdapter>) -> Mint {
 /// does not apply is an error, never a silent fallback (same rule as
 /// Butler's, 28-1). An ordinary run does not demand the archive
 /// (`require_archive = false`).
-fn distill_floors(root: &Path, judge_model: &str) -> Result<DistillFloors, String> {
+fn distill_floors(
+    root: &Path,
+    judge_model: &str,
+) -> Result<(DistillFloors, Option<DistillFloorRecord>), String> {
     let shown = |e: &dyn std::fmt::Display| format!("floor record {FLOORS_FILE}: {e}");
     let record = match scorer::read_in_root(root, FLOORS_FILE, false, "floor record") {
         Ok(Some((_, bytes))) => {
@@ -1028,7 +1142,25 @@ fn distill_floors(root: &Path, judge_model: &str) -> Result<DistillFloors, Strin
         Ok(None) => None,
         Err(e) => return Err(shown(&e)),
     };
-    scorer::resolve_floors(record, root, judge_model, false).map_err(|e| shown(&e))
+    let floors =
+        scorer::resolve_floors(record.clone(), root, judge_model, false).map_err(|e| shown(&e))?;
+    Ok((floors, record))
+}
+
+/// A frozen-verdict fact must have a verdict for exactly each of its findings:
+/// no missing one (scoring would fail only after the paid calls), no orphan one.
+fn exact_frozen_verdicts(fact: &ScenarioFacts) -> Result<(), String> {
+    let findings: std::collections::BTreeSet<&str> =
+        fact.findings.iter().map(|f| f.claim_id.as_str()).collect();
+    let verdicts: std::collections::BTreeSet<&str> =
+        fact.verdicts.keys().map(String::as_str).collect();
+    if findings.len() != fact.findings.len() || findings != verdicts {
+        return Err(format!(
+            "{}: the frozen verdicts {verdicts:?} are not exactly its findings {findings:?}",
+            fact.scenario_id
+        ));
+    }
+    Ok(())
 }
 
 /// A workspace text file read through [`scorer::read_in_root`]: canonical
@@ -1135,6 +1267,7 @@ fn check_judge_only_survey(
     surveys: &[String],
     judges: &[(usize, String)],
     pinned: Option<&str>,
+    provider: &str,
     judge_model: &str,
     label: &Path,
 ) -> Result<(), String> {
@@ -1169,9 +1302,12 @@ fn check_judge_only_survey(
         if i >= surveys.len() {
             // A recorded judge reply is decoded before any new judge request:
             // the pinned model's attribution and exactly one of the two words.
+            let attribution = &entry["response"]["provider_attribution"];
             scorer::judge_text_verdict(
                 entry["response"]["text"].as_str().unwrap_or(""),
-                entry["response"]["provider_attribution"]["model_id"].as_str(),
+                attribution["provider_id"].as_str(),
+                attribution["model_id"].as_str(),
+                provider,
                 judge_model,
             )
             .map_err(|e| format!("{shown}: judge entry {i}: {e}"))?;
@@ -1182,14 +1318,19 @@ fn check_judge_only_survey(
             return Err(format!("{shown}: survey entry {i} is not a strict finding"));
         }
         let attributed = response["provider_attribution"]["model_id"].as_str();
-        let attributed_ok = match (pinned, attributed) {
-            (Some(pin), Some(model)) => model_matches(pin, model),
-            (None, Some(model)) => !model.is_empty(),
-            _ => false,
-        };
+        // The pinned provider/model PAIR: a reply with no (or another)
+        // provider id is not the pinned provider's, whatever its model says.
+        let attributed_provider = response["provider_attribution"]["provider_id"].as_str();
+        let attributed_ok = attributed_provider == Some(provider)
+            && match (pinned, attributed) {
+                (Some(pin), Some(model)) => model_matches(pin, model),
+                (None, Some(model)) => !model.is_empty(),
+                _ => false,
+            };
         if !attributed_ok {
             return Err(format!(
-                "{shown}: survey entry {i} is attributed to {attributed:?}, not the pinned {pinned:?}"
+                "{shown}: survey entry {i} is attributed to provider {attributed_provider:?} \
+                 model {attributed:?}, not the pinned {provider} {pinned:?}"
             ));
         }
     }

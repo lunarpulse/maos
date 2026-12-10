@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 
 use super::archive::{self, Cell, Expected};
 use super::collector;
+use super::ControlReport;
 
 pub(super) const CLASS: &str = "mira";
 
@@ -63,6 +64,8 @@ const ROWS_PER_FAMILY: usize = 4;
 const ANSWERABLE_ROWS: usize = FAMILIES.len() * ROWS_PER_FAMILY;
 const FIELDS_PER_ROW: usize = 6;
 const TUNING_ROWS: usize = 4;
+/// MC01-MC05, required in full alongside the quality floors.
+const CONTROL_COUNT: usize = 5;
 /// The typed abstention each abstain row must produce: `(row id, reason, field)`.
 const ABSTENTIONS: [(&str, &str, &str); 2] = [
     ("thistle-quay/sieve", "missing", "baseline"),
@@ -286,6 +289,106 @@ impl InferencePort for PinnedPort<'_> {
     }
 }
 
+/// Counts calls and serves one scripted completion (`None`: the port refuses);
+/// never a network call.
+struct ScriptedPort {
+    reply: Option<String>,
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+impl ScriptedPort {
+    fn new(reply: Option<&str>) -> Self {
+        Self {
+            reply: reply.map(str::to_owned),
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    fn calls(&self) -> usize {
+        self.calls.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl InferencePort for ScriptedPort {
+    fn complete(&self, _: InferenceRequest) -> Result<InferenceResponse, InferenceError> {
+        use maos_domain::ports::inference::{ProviderAttribution, StopReason, TokenUsage};
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let text = self.reply.clone().ok_or(InferenceError::Unconfigured)?;
+        Ok(InferenceResponse {
+            text,
+            stop_reason: StopReason::StopSequence,
+            usage: TokenUsage {
+                input_tokens: 1,
+                output_tokens: 1,
+            },
+            provider_attribution: ProviderAttribution {
+                provider_id: PIN.0.to_owned(),
+                endpoint_url: "control://no-network".into(),
+                model_id: Some(PIN.1.to_owned()),
+            },
+        })
+    }
+}
+
+const CONTROL_SIGNAL: &str = r#"{"subject":"control-service","metric":"error_rate","observed":0.2,"baseline":0.1,"detail":"control","source_log_ref":"control/ref"}"#;
+
+/// MC01-MC05 through the production `mira::extract_signal`, with scripted
+/// ports: direct JSON makes no call and yields the same signal as without a
+/// port; a missing port, a refusing port, an unusable reply and a fenced or
+/// wrapped (non-raw) reply are each a typed error after exactly the expected
+/// calls. No archived completion and no provider is involved.
+fn controls() -> Vec<ControlReport> {
+    use ::mira::TaskError;
+    let prose = "Subject: control-service errors rose.";
+    // Run one prose extraction against `reply`; true iff it is a typed
+    // inference error after exactly one call.
+    let refused_after_one_call = |reply: Option<&str>| {
+        let port = ScriptedPort::new(reply);
+        let result = ::mira::extract_signal(prose, Some(&port as &dyn InferencePort));
+        port.calls() == 1 && matches!(result, Err(TaskError::Inference(_)))
+    };
+    let direct = {
+        let port = ScriptedPort::new(Some(
+            r#"{"abstain":{"reason":"missing","field":"subject"}}"#,
+        ));
+        let with_port = ::mira::extract_signal(CONTROL_SIGNAL, Some(&port as &dyn InferencePort));
+        let without = ::mira::extract_signal(CONTROL_SIGNAL, None);
+        port.calls() == 0 && matches!(with_port, Ok(Extraction::Signal(_))) && with_port == without
+    };
+    let missing_port = matches!(
+        ::mira::extract_signal(prose, None),
+        Err(TaskError::Signal(_))
+    );
+    let fenced = format!("```json\n{CONTROL_SIGNAL}\n```");
+    let wrapped = format!("Here is the signal: {CONTROL_SIGNAL}");
+    [
+        ("MC01_direct_json_no_call", direct),
+        ("MC02_missing_port", missing_port),
+        ("MC03_refusing_port", refused_after_one_call(None)),
+        (
+            "MC04_unusable_reply",
+            refused_after_one_call(Some("I cannot answer that.")),
+        ),
+        (
+            "MC05_raw_format_rejection",
+            refused_after_one_call(Some(&fenced)) && refused_after_one_call(Some(&wrapped)),
+        ),
+    ]
+    .into_iter()
+    .map(|(name, pass)| ControlReport { name, pass })
+    .collect()
+}
+
+/// A missing or failing control is a class failure, whatever the quality metrics say.
+fn fold_controls(failures: &mut Vec<String>, controls: &[ControlReport]) {
+    if controls.len() != CONTROL_COUNT {
+        failures.push(format!("controls run {}/{CONTROL_COUNT}", controls.len()));
+    }
+    for control in controls.iter().filter(|c| !c.pass) {
+        failures.push(format!("control {} failed", control.name));
+    }
+}
+
 /// What `mira::extract_signal` produced for one row.
 #[derive(Debug, Clone, PartialEq)]
 enum Disposition {
@@ -403,6 +506,11 @@ pub struct MiraReport {
     /// Abstain rows answered with the exact typed reason and field.
     pub abstentions_correct: usize,
     pub abstentions_denominator: usize,
+    /// The five deterministic controls MC01-MC05, outside every quality
+    /// denominator; every one must pass for the class to pass.
+    pub controls: Vec<ControlReport>,
+    pub controls_correct: usize,
+    pub controls_denominator: usize,
     pub rows: Vec<RowReport>,
     pub failures: Vec<String>,
     pub note: String,
@@ -661,7 +769,10 @@ pub(super) fn replay(
             .map_err(|e| format!("row `{}`: {e}", row.id))?;
         outcomes.push(disposition_of(result));
     }
-    let scored = score(&rows, &outcomes);
+    let mut scored = score(&rows, &outcomes);
+    let controls = controls();
+    let controls_correct = controls.iter().filter(|c| c.pass).count();
+    fold_controls(&mut scored.failures, &controls);
     Ok(MiraReport {
         class: CLASS.to_owned(),
         pass: scored.failures.is_empty(),
@@ -685,6 +796,9 @@ pub(super) fn replay(
         families: scored.families,
         abstentions_correct: scored.abstentions_correct,
         abstentions_denominator: scored.abstentions_denominator,
+        controls_denominator: controls.len(),
+        controls,
+        controls_correct,
         rows: scored.rows,
         failures: scored.failures,
         note: NOTE.to_owned(),
@@ -977,6 +1091,38 @@ mod tests {
         assert!(report.pass);
         assert_eq!((report.cells, report.format_valid), (14, 12));
         assert_eq!((report.cells_correct, report.abstentions_correct), (72, 2));
+    }
+
+    #[test]
+    fn the_five_controls_run_separately_and_each_is_required_for_a_pass() {
+        let report = run_archive(reply_for).expect("replay");
+        let names: Vec<_> = report.controls.iter().map(|c| c.name).collect();
+        assert_eq!(
+            names,
+            [
+                "MC01_direct_json_no_call",
+                "MC02_missing_port",
+                "MC03_refusing_port",
+                "MC04_unusable_reply",
+                "MC05_raw_format_rejection"
+            ]
+        );
+        assert_eq!(
+            (report.controls_correct, report.controls_denominator),
+            (5, 5)
+        );
+        // Controls are outside the quality denominators.
+        assert_eq!((report.cells_denominator, report.answerable_rows), (72, 12));
+
+        // A failing or missing control fails the class even with perfect quality.
+        let mut failures = Vec::new();
+        let mut broken = report.controls.clone();
+        broken[2].pass = false;
+        fold_controls(&mut failures, &broken);
+        assert_eq!(failures, ["control MC03_refusing_port failed"]);
+        let mut failures = Vec::new();
+        fold_controls(&mut failures, &report.controls[..4]);
+        assert_eq!(failures, ["controls run 4/5"]);
     }
 
     #[test]

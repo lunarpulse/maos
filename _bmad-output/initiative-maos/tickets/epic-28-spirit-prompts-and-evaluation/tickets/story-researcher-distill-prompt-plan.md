@@ -77,9 +77,12 @@ Present floor-archive preflight checks whole-finding order against the designate
 
 T2's local fixture evidence exercises judge-only repeat and floor-record mechanics, strict replay and ordered agreement; it does not satisfy the original live acceptance or establish independently collected judge variance. T4 still requires separate authorization for the paid hosted dispatch and retained provider/dispatch receipts; T5 still requires separate authorization and authentic measurement receipts for calibration, promotion and re-pinning. Neither is authorized or evidenced by these fixtures.
 
+**Round-1 note (residuals, not fixed):** authentic live acceptance AC5-AC7, T4 paid dispatch and T5 calibration/promotion remain unauthorized and unrun; local fixtures (stub recordings, scratch roots) are not live evidence, and the promoted-name digest chain is exercised only with fixtures.
+
 ## Plan Change Log
 
 - Operator approved parallel no-spend local development. Worktree includes `main` at `040b47ef5f84838d26462caa431e83a2d2f88835`; local starting head is `9881cea615b29abb41d2497d7367b8e8f2dcc52d`. Original plan baseline preserved. No provider calls, hosted execution, promotion, push, tag or merge.
+- Correction round 1 (28.3, local, offline): the promoted cassette name replays only as a `live-record` recording whose digest the floor record's archived judge result names (a seed copy or an uncalibrated recording is refused); the CLI builds its replay driver, digest and report check from one bounded snapshot; every control's frozen verdicts are checked before its free-pass fact is replaced; a paying recording refuses the judge leg before its first call when a survey completion is not a strict finding; every non-seed survey and judge reply (and every archived judge reply) must carry the pinned provider AND model; an invalid judge verdict is a typed error with no reply text. `status` stays in-review.
 
 ## Review Triage Log
 

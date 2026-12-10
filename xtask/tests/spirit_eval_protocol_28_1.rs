@@ -1391,7 +1391,7 @@ fn ruled_hedge_record() -> String {
          floor = 0.94\nspec_minimum = 0.95\nspec_source = \"NFR-Aud-7\"\n\
          operator_ruling = \"D-28-3-03 A\"\nruling_sha256 = \"{h}\"\nmeasured_mean = 0.944\n\
          wilson95 = [0.742, 0.990]\nk = 5\nmodel_id = \"claude-sonnet-5-5\"\n\
-         prompt_sha256 = \"ab\"\nrule = \"x\"\nrationale = \"x\"\ndate = \"2026-11-25\"\n\
+         prompt_sha256 = \"{h}\"\nrule = \"x\"\nrationale = \"x\"\ndate = \"2026-11-25\"\n\
          result_file = \"r.json\"\n",
         h = "3".repeat(64)
     )
@@ -2129,7 +2129,25 @@ fn a_bound_batch_and_its_fixed_survey_reproduce_the_calibration() {
     let mut floor = d::DistillFloorRecord {
         schema: maos_eval::halt_replay::FLOORS_SCHEMA.into(),
         judge: serde_json::from_value(report["judge_evidence"].clone()).unwrap(),
-        floor: Vec::new(),
+        // A present record needs a real measured entry (28.3 round 1): the
+        // digest-traceability floor at its NFR-Aud-7 100 %.
+        floor: vec![maos_eval::halt_replay::FloorEntry {
+            metric: "traceability".into(),
+            floor: 1.0,
+            spec_minimum: 1.0,
+            spec_source: "NFR-Aud-7".into(),
+            operator_ruling: None,
+            ruling_sha256: None,
+            measured_mean: 1.0,
+            wilson95: [1.0, 1.0],
+            k: 2,
+            model_id: "claude-sonnet-5-5".into(),
+            prompt_sha256: report["prompt_sha256"].as_str().unwrap().into(),
+            rule: "keep".into(),
+            rationale: "regression fixture".into(),
+            date: "2026-12-03".into(),
+            result_file: "r.json".into(),
+        }],
     };
     let write_floor = |floor: &d::DistillFloorRecord| {
         std::fs::write(&floor_file, toml::to_string(floor).unwrap()).unwrap();
@@ -5494,4 +5512,74 @@ fn the_receipts_of_the_real_record_script_are_accepted_by_the_verifier() {
     let out = verify(&["--structure-only"]);
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
     assert!(out.stdout.is_empty(), "a refused batch prints no report");
+}
+
+/// Review 28.1 round 1 (3): a halt run that reports a format error is not a
+/// sound set under `--structure-only` either. Plausible bug: the halt body
+/// reported no structural failures, so the structure-only gate exited 0 and
+/// the paid steps behind it ran on a malformed run.
+#[test]
+fn structure_only_fails_a_halt_run_that_reports_a_format_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let all_clear: Vec<(&str, bool)> = FALSE_POSITIVES.iter().map(|id| (*id, false)).collect();
+    let base = lines_of("butler.k1.results.jsonl").remove(0);
+    let args = ["--repeats", "1", "--structure-only"];
+    let clean = write_lines(dir.path(), "clean.jsonl", &[edited(&base, &all_clear, &[])]);
+    let out = aggregate(&clean, &fixtures(), &args);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let broken = write_lines(
+        dir.path(),
+        "broken.jsonl",
+        &[edited(&base, &all_clear, &["cc01"])],
+    );
+    let out = aggregate(&broken, &fixtures(), &args);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+}
+
+/// Review 28.1 round 1 (2): a result line or report repeating a key is
+/// refused, whichever copy `serde_json::Value` would have kept. Plausible bug:
+/// a contradictory metric ahead of the replay-correct one passed completeness
+/// and comparison because only the last duplicate survived decoding.
+#[test]
+fn a_duplicate_key_in_a_result_line_or_report_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let all_clear: Vec<(&str, bool)> = FALSE_POSITIVES.iter().map(|id| (*id, false)).collect();
+    let base = lines_of("butler.k1.results.jsonl").remove(0);
+    let line = edited(&base, &all_clear, &[]).to_string();
+    let args = ["--repeats", "1"];
+    let honest = dir.path().join("honest.jsonl");
+    std::fs::write(&honest, line.clone() + "\n").unwrap();
+    let out = aggregate(&honest, &fixtures(), &args);
+    assert!(out.status.success(), "{}", stderr(&out));
+    for (name, from, to) in [
+        ("top", "{", "{\"score\":{\"rows\":0},"),
+        ("nested", "\"score\":{", "\"score\":{\"true_positives\":0,"),
+    ] {
+        let doubled = line.replacen(from, to, 1);
+        assert_ne!(doubled, line, "{name}");
+        let path = dir.path().join(format!("{name}.jsonl"));
+        std::fs::write(&path, doubled + "\n").unwrap();
+        let out = aggregate(&path, &fixtures(), &args);
+        assert_eq!(out.status.code(), Some(1), "{name}: {}", stderr(&out));
+        assert!(
+            stderr(&out).contains("duplicate key"),
+            "{name}: {}",
+            stderr(&out)
+        );
+    }
+
+    // A report: a contradictory nested metric ahead of the real one.
+    let (report, _) = report_file(dir.path(), "dup", &all_clear, &[]);
+    let text = read_json(&report).to_string();
+    let doubled = text.replacen(
+        "\"metrics\":{",
+        "\"metrics\":{\"halt_recall_overall\":{\"mean\":0.0},",
+        1,
+    );
+    assert_ne!(doubled, text);
+    let path = dir.path().join("dup.doubled.live.json");
+    std::fs::write(&path, doubled).unwrap();
+    let out = compare(&report, &path);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(stderr(&out).contains("duplicate key"), "{}", stderr(&out));
 }

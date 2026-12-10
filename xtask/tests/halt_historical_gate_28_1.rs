@@ -129,7 +129,7 @@ fn compare(root: &Path, reference: &Path, candidate: &Path) -> Output {
 }
 
 fn calibrate(root: &Path, input: [&str; 2]) -> Output {
-    calibrate_metric(root, input, "0.5", "halt_recall_overall")
+    calibrate_metric(root, input, "0.9", "halt_recall_overall")
 }
 
 fn calibrate_metric(root: &Path, input: [&str; 2], spec: &str, metric: &str) -> Output {
@@ -240,7 +240,7 @@ fn the_committed_replay_compares_and_calibrates_as_exact_current_evidence() {
     );
 
     // Both calibration inputs re-derive the same floor, which is the formula's.
-    let expected = floor_of(&reference, 0.5, "halt_recall_overall");
+    let expected = floor_of(&reference, 0.9, "halt_recall_overall");
     for input in [["--result", s(&e.report)], ["--results", s(&e.results)]] {
         let out = calibrate(&e.root, input);
         assert!(out.status.success(), "{input:?}: {}", stderr(&out));
@@ -250,7 +250,7 @@ fn the_committed_replay_compares_and_calibrates_as_exact_current_evidence() {
         assert_eq!(c["evidence"]["class"], "replay-consistent");
         assert_eq!(c["evidence"]["authenticated"], false);
         assert_eq!(c["prompt_sha256"], reference["prompt_sha256"]);
-        for (spec, expected) in [("0", expected), ("1", 1.0)] {
+        for (spec, expected) in [("0.9", expected), ("1", 1.0)] {
             let out = calibrate_metric(&e.root, input, spec, "halt_recall_overall");
             assert!(
                 out.status.success(),
@@ -685,4 +685,31 @@ fn swapped_cassette_attribution_between_result_lines_gates_nothing() {
         "refused for the line, not for something else: {}",
         stderr(&out)
     );
+}
+
+/// Review 28.1 round 1 (1): the spec minimum is the class's own, not the
+/// argument. Plausible bug: `--spec 0` on Butler's 12/12 calendar-conflict
+/// result emitted `floor: 0.75` and `spec_change_required: false` although
+/// the specification requires 0.90.
+#[test]
+fn a_calibration_cannot_lower_the_class_spec_minimum() {
+    let e = evidence();
+    for input in [["--result", s(&e.report)], ["--results", s(&e.results)]] {
+        for metric in ["halt_recall_calendar_conflict", "halt_recall_overall"] {
+            for spec in ["0", "0.5", "0.89"] {
+                let out = calibrate_metric(&e.root, input, spec, metric);
+                assert_ungated(&out, &format!("{input:?} {metric} --spec {spec}"));
+                assert!(
+                    stderr(&out).contains("below the spec minimum 0.9"),
+                    "{}",
+                    stderr(&out)
+                );
+            }
+        }
+        let out = calibrate_metric(&e.root, input, "0.9", "halt_recall_calendar_conflict");
+        assert!(out.status.success(), "{input:?}: {}", stderr(&out));
+        let c = json_of(&out);
+        assert_eq!(c["floor"], 0.9);
+        assert_eq!(c["spec_change_required"], false);
+    }
 }

@@ -197,7 +197,7 @@ impl FloorEntry {
     /// `prompt_sha256` is the digest of the measured evidence the producer
     /// reported (for the historical Butler record, a digest of the run's
     /// per-entry prompt hashes); it is not asserted to be the template digest.
-    fn check_evidence(&self) -> Result<(), String> {
+    pub(crate) fn check_evidence(&self) -> Result<(), String> {
         let m = &self.metric;
         if self.k == 0 {
             return Err(format!("floor record '{m}': k must be positive"));
@@ -226,7 +226,7 @@ impl FloorEntry {
 
 /// Tolerance for a measured mean against its spec minimum; the same value
 /// `xtask eval-report --calibrate` uses, so both refuse the same records.
-const MEAN_EPS: f64 = 1e-9;
+pub(crate) const MEAN_EPS: f64 = 1e-9;
 
 impl FloorRecord {
     /// `base` (the spec minimums) with this record's floors applied. Refused:

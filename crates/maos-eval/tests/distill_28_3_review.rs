@@ -50,10 +50,14 @@ fn a_judge_reply_without_or_with_another_attribution_is_not_pinned_judge_evidenc
         },
     };
     use maos_eval::distill_replay::judge_reply_verdict;
-    assert_eq!(judge_reply_verdict(&reply(Some(PIN)), PIN), Ok(true));
-    let none = judge_reply_verdict(&reply(None), PIN).unwrap_err();
+    assert_eq!(
+        judge_reply_verdict(&reply(Some(PIN)), "anthropic", PIN),
+        Ok(true)
+    );
+    let none = judge_reply_verdict(&reply(None), "anthropic", PIN).unwrap_err();
     assert!(none.contains("unverified"), "{none}");
-    let other = judge_reply_verdict(&reply(Some("claude-haiku-5-5")), PIN).unwrap_err();
+    let other =
+        judge_reply_verdict(&reply(Some("claude-haiku-5-5")), "anthropic", PIN).unwrap_err();
     assert!(
         other.contains("claude-haiku-5-5") && !other.contains("unverified"),
         "{other}"
@@ -83,7 +87,7 @@ fn record_text(judge: &dyn Fn(String) -> String, floor: f64, ruling: Option<&str
     text += &format!(
         "[[floor]]\nmetric = \"recall\"\nfloor = {floor}\nspec_minimum = 0.90\n\
          spec_source = \"NFR-Aud-7\"\nmeasured_mean = 0.97\nwilson95 = [0.93, 0.99]\nk = 5\n\
-         model_id = \"{PIN}\"\nprompt_sha256 = \"ab\"\nrule = \"D-28-1-03 A\"\n\
+         model_id = \"{PIN}\"\nprompt_sha256 = \"{EVIDENCE_SHA}\"\nrule = \"D-28-1-03 A\"\n\
          rationale = \"test\"\ndate = \"2026-11-25\"\nresult_file = \"r.json\"\n"
     );
     if let Some(ruling) = ruling {
@@ -265,7 +269,7 @@ fn judge_entry(claim: &str, faithful: bool) -> serde_json::Value {
         "prompt_len": prompt_len(claim),
         "response": {
             "text": if faithful { "faithful" } else { "unfaithful" },
-            "provider_attribution": {"model_id": PIN},
+            "provider_attribution": {"provider_id": "anthropic", "model_id": PIN},
         },
     })
 }
@@ -306,7 +310,7 @@ fn survey_of(findings: &[(&str, [bool; 5])]) -> serde_json::Value {
             "prompt_len": 20 + i,
             "response": {
                 "text": "{\"finding\":\"x\"}",
-                "provider_attribution": {"model_id": PIN},
+                "provider_attribution": {"provider_id": "anthropic", "model_id": PIN},
             },
         })
     });
@@ -447,6 +451,7 @@ fn evidence_without_a_well_formed_archive_hash_is_refused() {
 
 const ARCHIVE_SHA: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 const RULING_SHA: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+const EVIDENCE_SHA: &str = "3333333333333333333333333333333333333333333333333333333333333333";
 
 #[test]
 fn the_record_carries_the_judge_model_and_agreement_or_it_is_refused() {
@@ -731,6 +736,7 @@ fn a_whole_block_reorder_with_refreshed_digests_is_refused_by_survey_order() {
         &line,
         &serde_json::from_slice(&output).unwrap(),
         None,
+        "anthropic",
         PIN,
     )
     .unwrap();
@@ -849,10 +855,10 @@ fn a_survey_or_output_that_is_not_the_full_ordered_recording_is_refused() {
 fn the_judge_output_replays_in_order_to_the_reported_verdicts_and_agreement() {
     use maos_eval::distill_replay::verify_judge_replay;
     let line = judge_line();
-    let counts = verify_judge_replay(&line, &judge_output(), None, PIN).unwrap();
+    let counts = verify_judge_replay(&line, &judge_output(), None, "anthropic", PIN).unwrap();
     assert_eq!(counts.agree, 12);
     let ordered = expectation();
-    verify_judge_replay(&line, &judge_output(), Some(&ordered), PIN).unwrap();
+    verify_judge_replay(&line, &judge_output(), Some(&ordered), "anthropic", PIN).unwrap();
 
     let entry = |output: &mut serde_json::Value, i: usize| output["entries"][i].clone();
     // A non-boolean reply at the first, a middle and the last position.
@@ -860,7 +866,7 @@ fn the_judge_output_replays_in_order_to_the_reported_verdicts_and_agreement() {
         for reply in ["maybe", "faithful unfaithful", ""] {
             let mut output = judge_output();
             output["entries"][position]["response"]["text"] = serde_json::json!(reply);
-            let error = verify_judge_replay(&line, &output, None, PIN).unwrap_err();
+            let error = verify_judge_replay(&line, &output, None, "anthropic", PIN).unwrap_err();
             assert!(
                 error.contains(&format!("judge reply {position}")),
                 "{position} {reply}: {error}"
@@ -871,28 +877,33 @@ fn the_judge_output_replays_in_order_to_the_reported_verdicts_and_agreement() {
     let mut other = judge_output();
     other["entries"][9]["response"]["provider_attribution"]["model_id"] =
         serde_json::json!("other");
-    assert!(verify_judge_replay(&line, &other, None, PIN)
+    assert!(verify_judge_replay(&line, &other, None, "anthropic", PIN)
         .unwrap_err()
         .contains("not the pinned"));
     let mut unattributed = judge_output();
-    unattributed["entries"][11]["response"]["provider_attribution"] = serde_json::json!({});
-    assert!(verify_judge_replay(&line, &unattributed, None, PIN)
-        .unwrap_err()
-        .contains("no model attribution"));
+    unattributed["entries"][11]["response"]["provider_attribution"] =
+        serde_json::json!({"provider_id": "anthropic"});
+    assert!(
+        verify_judge_replay(&line, &unattributed, None, "anthropic", PIN)
+            .unwrap_err()
+            .contains("no model attribution")
+    );
     // A reply that disagrees with the line's verdict for its finding.
     let mut flipped = judge_output();
     flipped["entries"][2] = judge_entry("a", true);
     resequence(&mut flipped);
-    assert!(verify_judge_replay(&line, &flipped, None, PIN).is_err());
+    assert!(verify_judge_replay(&line, &flipped, None, "anthropic", PIN).is_err());
     // Interleaved repeats of different findings.
     let mut interleaved = judge_output();
     let (first, sixth) = (entry(&mut interleaved, 0), entry(&mut interleaved, 5));
     interleaved["entries"][0] = sixth;
     interleaved["entries"][5] = first;
     resequence(&mut interleaved);
-    assert!(verify_judge_replay(&line, &interleaved, None, PIN)
-        .unwrap_err()
-        .contains("out of order"));
+    assert!(
+        verify_judge_replay(&line, &interleaved, None, "anthropic", PIN)
+            .unwrap_err()
+            .contains("out of order")
+    );
     // Whole findings swapped: only the ordered expectation can tell.
     let mut swapped = judge_output();
     let entries = swapped["entries"].as_array_mut().unwrap();
@@ -900,15 +911,24 @@ fn the_judge_output_replays_in_order_to_the_reported_verdicts_and_agreement() {
         entries.swap(i, 10 + i);
     }
     resequence(&mut swapped);
-    verify_judge_replay(&line, &swapped, None, PIN).unwrap();
-    assert!(verify_judge_replay(&line, &swapped, Some(&ordered), PIN)
-        .unwrap_err()
-        .contains("order or prompt"));
+    verify_judge_replay(&line, &swapped, None, "anthropic", PIN).unwrap();
+    assert!(
+        verify_judge_replay(&line, &swapped, Some(&ordered), "anthropic", PIN)
+            .unwrap_err()
+            .contains("order or prompt")
+    );
     // A short output, and an expectation for the wrong number of findings.
     let mut short = judge_output();
     short["entries"].as_array_mut().unwrap().pop();
-    assert!(verify_judge_replay(&line, &short, None, PIN).is_err());
-    assert!(verify_judge_replay(&line, &judge_output(), Some(&ordered[..2]), PIN).is_err());
+    assert!(verify_judge_replay(&line, &short, None, "anthropic", PIN).is_err());
+    assert!(verify_judge_replay(
+        &line,
+        &judge_output(),
+        Some(&ordered[..2]),
+        "anthropic",
+        PIN
+    )
+    .is_err());
     // A later non-boolean verdict in the LINE is refused, not counted as disagreement.
     let mut typed = judge_line();
     typed["judge_repeat"]["findings"]["c"]["verdicts"][4] = serde_json::json!("faithful");
@@ -937,28 +957,30 @@ fn a_judge_recording_must_be_live_record_and_contiguous() {
     check_recording(&judge_output()).unwrap();
     let mut seed = judge_output();
     seed["provenance"] = serde_json::json!("seed");
-    let error = verify_judge_replay(&line, &seed, None, PIN).unwrap_err();
+    let error = verify_judge_replay(&line, &seed, None, "anthropic", PIN).unwrap_err();
     assert!(error.contains("live-record"), "{error}");
     let mut bare = judge_output();
     bare.as_object_mut().unwrap().remove("provenance");
-    assert!(verify_judge_replay(&line, &bare, None, PIN)
+    assert!(verify_judge_replay(&line, &bare, None, "anthropic", PIN)
         .unwrap_err()
         .contains("live-record"));
     let mut gap = judge_output();
     gap["entries"][4]["sequence"] = serde_json::json!(40);
-    let error = verify_judge_replay(&line, &gap, None, PIN).unwrap_err();
+    let error = verify_judge_replay(&line, &gap, None, "anthropic", PIN).unwrap_err();
     assert!(error.contains("entry 4 is out of sequence"), "{error}");
     let mut repeated = judge_output();
     repeated["entries"][3]["sequence"] = serde_json::json!(2);
-    assert!(verify_judge_replay(&line, &repeated, None, PIN)
-        .unwrap_err()
-        .contains("out of sequence"));
+    assert!(
+        verify_judge_replay(&line, &repeated, None, "anthropic", PIN)
+            .unwrap_err()
+            .contains("out of sequence")
+    );
     let mut missing = judge_output();
     missing["entries"][0]
         .as_object_mut()
         .unwrap()
         .remove("sequence");
-    assert!(verify_judge_replay(&line, &missing, None, PIN)
+    assert!(verify_judge_replay(&line, &missing, None, "anthropic", PIN)
         .unwrap_err()
         .contains("out of sequence"));
 }
@@ -1062,4 +1084,94 @@ fn a_judge_config_row_with_a_stale_prompt_hash_is_refused() {
     assert_eq!(config(&prompt_sha()).wire_model().unwrap(), PIN);
     let error = config(&"0".repeat(64)).wire_model().unwrap_err();
     assert!(error.contains("stale"), "{error}");
+}
+
+/// 28-3 correction round 1 (A): the Researcher loader shares the halt loader's
+/// per-entry checks. Plausible bug: a present record with `floor = []`, a
+/// `k = 0` or blank-digest entry, or an unruled below-spec measured mean still
+/// applied, so a hollow record counted as calibration.
+#[test]
+fn a_record_without_real_measured_evidence_is_refused_like_the_halt_loader() {
+    let ok = record_text(&keep, 0.93, None);
+    assert!(apply(&ok).is_ok());
+    let head = ok.split("[[floor]]").next().unwrap();
+    let empty = format!("floor = []\n{head}");
+    assert!(apply(&empty).unwrap_err().contains("no floor entries"));
+    let zero_k = ok.replace(
+        "wilson95 = [0.93, 0.99]\nk = 5",
+        "wilson95 = [0.93, 0.99]\nk = 0",
+    );
+    assert!(apply(&zero_k).unwrap_err().contains("k must be positive"));
+    let blank = ok.replace(
+        &format!("prompt_sha256 = \"{EVIDENCE_SHA}\"\nrule"),
+        "prompt_sha256 = \"\"\nrule",
+    );
+    assert!(apply(&blank).unwrap_err().contains("prompt_sha256"));
+    let below = ok.replace("measured_mean = 0.97", "measured_mean = 0.50");
+    assert!(apply(&below).unwrap_err().contains("measured mean"));
+}
+
+/// 28-3 correction round 1 (5, B, C, 6): the pinned provider/model PAIR is
+/// required of every judge reply and a malformed reply's text never reaches
+/// the error.
+#[test]
+fn a_judge_reply_needs_the_pinned_provider_and_a_malformed_one_is_never_echoed() {
+    use maos_eval::distill_replay::{judge_text_verdict, verify_judge_replay};
+    for provider in [None, Some(""), Some("openai")] {
+        assert!(
+            judge_text_verdict("faithful", provider, Some(PIN), "anthropic", PIN).is_err(),
+            "{provider:?}"
+        );
+    }
+    assert_eq!(
+        judge_text_verdict("faithful", Some("anthropic"), Some(PIN), "anthropic", PIN),
+        Ok(true)
+    );
+    let secret = "SECRET-REPLY-TEXT";
+    let error =
+        judge_text_verdict(secret, Some("anthropic"), Some(PIN), "anthropic", PIN).unwrap_err();
+    assert!(
+        error.contains("invalid judge verdict") && !error.contains(secret),
+        "{error}"
+    );
+
+    let line = judge_line();
+    verify_judge_replay(&line, &judge_output(), None, "anthropic", PIN).unwrap();
+    let mut missing = judge_output();
+    missing["entries"][3]["response"]["provider_attribution"]
+        .as_object_mut()
+        .unwrap()
+        .remove("provider_id");
+    assert!(verify_judge_replay(&line, &missing, None, "anthropic", PIN)
+        .unwrap_err()
+        .contains("provider attribution"));
+    let mut wrong = judge_output();
+    wrong["entries"][3]["response"]["provider_attribution"]["provider_id"] =
+        serde_json::json!("openai");
+    assert!(verify_judge_replay(&line, &wrong, None, "anthropic", PIN).is_err());
+    let mut malformed = judge_output();
+    malformed["entries"][3]["response"]["text"] = serde_json::json!(secret);
+    let error = verify_judge_replay(&line, &malformed, None, "anthropic", PIN).unwrap_err();
+    assert!(
+        error.contains("judge reply 3") && !error.contains(secret),
+        "{error}"
+    );
+}
+
+/// 28-3 correction round 1 (1): the promoted name is trusted only through the
+/// floor record's archived judge result's survey digest.
+#[test]
+fn the_promoted_name_needs_the_digest_the_archived_judge_result_names() {
+    use maos_eval::distill_replay::{check_promotion, is_promoted_name};
+    assert!(is_promoted_name(std::path::Path::new(
+        "x/distill-corpus-v0.promoted.json"
+    )));
+    assert!(!is_promoted_name(std::path::Path::new(
+        "x/distill-corpus-v0.json"
+    )));
+    let (dir, record) = archive();
+    let survey = sha(&survey_bytes_of(&FINDINGS));
+    check_promotion(Some(&record), dir.path(), &survey).unwrap();
+    assert!(check_promotion(Some(&record), dir.path(), &sha(b"a seed copy")).is_err());
+    assert!(check_promotion(None, dir.path(), &survey).is_err());
 }
