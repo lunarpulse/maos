@@ -228,7 +228,9 @@ pub(crate) fn provisioned_quota_slots(root: &Path) -> std::io::Result<Vec<String
 /// `slots/<slot>/`. A missing root is empty; a root that is a symlink or not a
 /// directory, or any other read error, is returned as an error.
 pub fn retained_workspace_paths(root: &Path) -> std::io::Result<Vec<PathBuf>> {
-    retained_workspace_paths_inner(root, false)
+    retained_workspace_paths_inner(root, false, &crate::purge::mount_id_of, &|root| {
+        provisioned_quota_slots(root)
+    })
 }
 
 /// [`retained_workspace_paths`] for read-only accounting that attests absence:
@@ -237,10 +239,35 @@ pub fn retained_workspace_paths(root: &Path) -> std::io::Result<Vec<PathBuf>> {
 /// is `InvalidData` with the stable diagnostic `unlisted quota slot`, rather
 /// than being silently dropped. Purge keeps the lenient variant.
 pub fn retained_workspace_paths_complete(root: &Path) -> std::io::Result<Vec<PathBuf>> {
-    retained_workspace_paths_inner(root, true)
+    retained_workspace_paths_inner(root, true, &crate::purge::mount_id_of, &|root| {
+        provisioned_quota_slots(root)
+    })
 }
 
-fn retained_workspace_paths_inner(root: &Path, complete: bool) -> std::io::Result<Vec<PathBuf>> {
+/// The shared inventory walk. `mount_of` is the kernel mount ID of a path and `inventory` the
+/// listed slot names (both injectable so the mount boundary has a hermetic witness). `slots/`
+/// and every listed slot must be on the ROOT's mount BEFORE it is listed or its children are
+/// stat'ed: a bind-mounted slot is never read through (fail closed with `InvalidData`).
+fn retained_workspace_paths_inner(
+    root: &Path,
+    complete: bool,
+    mount_of: &dyn Fn(&Path) -> std::io::Result<u64>,
+    inventory: &dyn Fn(&Path) -> std::io::Result<Vec<String>>,
+) -> std::io::Result<Vec<PathBuf>> {
+    let on_root_mount = |path: &Path, root_mount: u64| -> std::io::Result<()> {
+        if mount_of(path)? == root_mount {
+            Ok(())
+        } else {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "{} is on another mount than the quota root {}",
+                    path.display(),
+                    root.display()
+                ),
+            ))
+        }
+    };
     fn entries(dir: &Path) -> std::io::Result<Vec<(PathBuf, std::fs::Metadata)>> {
         let mut found = Vec::new();
         for entry in std::fs::read_dir(dir)? {
@@ -269,12 +296,14 @@ fn retained_workspace_paths_inner(root: &Path, complete: bool) -> std::io::Resul
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error),
     }
+    let root_mount = mount_of(root)?;
     let mut retained = Vec::new();
     workspaces_in(root, &mut retained)?;
     let slots = root.join(SLOTS_DIR);
     match std::fs::symlink_metadata(&slots) {
         Ok(metadata) if metadata.is_dir() => {
-            let listed = provisioned_quota_slots(root)?;
+            on_root_mount(&slots, root_mount)?;
+            let listed = inventory(root)?;
             if complete {
                 for (path, _) in entries(&slots)? {
                     let known = path
@@ -297,6 +326,7 @@ fn retained_workspace_paths_inner(root: &Path, complete: bool) -> std::io::Resul
                         format!("quota slot {} is not a real directory", slot.display()),
                     ));
                 }
+                on_root_mount(&slot, root_mount)?;
                 workspaces_in(&slot, &mut retained)?;
             }
         }
@@ -539,5 +569,70 @@ mod purge_guard_tests {
         let itself = format!("{unrelated}31 30 8:1 /x {escaped} rw - ext4 /dev/sda1 rw\n");
         assert_eq!(guarded_remove(&target, &itself), (3, true));
         assert_eq!(guarded_remove(&target, unrelated), (0, false));
+    }
+
+    /// PLANT: capture `realpath` with a bare `$(...)` again. The substitution strips a trailing
+    /// newline, so a child named `ws<newline>` resolves to its sibling `ws`, which `rm` removes.
+    #[test]
+    fn a_trailing_newline_never_redirects_the_removal_to_a_sibling() {
+        let scratch = tempfile::tempdir().unwrap();
+        let sibling = scratch.path().join("ws");
+        let newline_named = scratch.path().join("ws\n");
+        std::fs::create_dir_all(&sibling).unwrap();
+        std::fs::create_dir_all(&newline_named).unwrap();
+        // The argument itself ends in a newline.
+        let (code, _) = guarded_remove(&newline_named, "");
+        assert_eq!(code, 2);
+        assert!(sibling.exists(), "the sibling must survive");
+        assert!(newline_named.exists());
+        // A symlink whose CANONICAL target ends in a newline.
+        let link = scratch.path().join("link");
+        std::os::unix::fs::symlink(&newline_named, &link).unwrap();
+        let (code, _) = guarded_remove(&link, "");
+        assert_eq!(code, 2);
+        assert!(
+            sibling.exists(),
+            "the sibling must survive a canonical newline"
+        );
+        assert!(newline_named.exists());
+    }
+}
+
+/// Story 29.5 fix round — the inventory walk refuses a slot (or `slots/`) on another mount
+/// before listing or stat'ing anything inside it.
+#[cfg(all(test, unix))]
+mod walk_mount_tests {
+    use super::retained_workspace_paths_inner;
+    use std::path::Path;
+
+    fn fixture() -> tempfile::TempDir {
+        let root = tempfile::tempdir().unwrap();
+        for dir in ["slots/a/maos-w-1", "slots/b/maos-w-2", "maos-flat-3"] {
+            std::fs::create_dir_all(root.path().join(dir)).unwrap();
+        }
+        root
+    }
+
+    fn walk(root: &Path, foreign: &'static str) -> std::io::Result<Vec<std::path::PathBuf>> {
+        let mount_of = move |path: &Path| -> std::io::Result<u64> {
+            Ok(if path.ends_with(foreign) { 9 } else { 1 })
+        };
+        let inventory =
+            |_: &Path| -> std::io::Result<Vec<String>> { Ok(vec!["a".into(), "b".into()]) };
+        retained_workspace_paths_inner(root, false, &mount_of, &inventory)
+    }
+
+    /// PLANT: drop the per-slot (or `slots/`) mount check. A bind-mounted slot is then read.
+    #[test]
+    fn a_slot_or_slots_dir_on_another_mount_is_refused_before_it_is_read() {
+        let root = fixture();
+        for foreign in ["slots/b", "slots"] {
+            let error = walk(root.path(), foreign).expect_err("a foreign mount is refused");
+            assert_eq!(error.kind(), std::io::ErrorKind::InvalidData, "{foreign}");
+            assert!(error.to_string().contains("another mount"), "{error}");
+        }
+        // Same mount everywhere: every retained workspace is listed.
+        let all = walk(root.path(), "nothing-matches").expect("one mount walks");
+        assert_eq!(all.len(), 3, "{all:?}");
     }
 }

@@ -92,7 +92,8 @@ pub fn default_providers() -> Vec<(EgressDestination, ProviderKind)> {
     .collect()
 }
 
-/// A model identifier a daemon may bind: bounded, printable, no whitespace or control text.
+/// A model identifier a daemon may bind: bounded, printable, no whitespace or control text. `/` and
+/// `@` are outside the alphabet, so no URI, path or `user:pass@host` userinfo form is a model.
 pub fn valid_model(model: &str) -> bool {
     !model.is_empty()
         && model.len() <= MAX_MODEL_LEN
@@ -105,7 +106,7 @@ pub fn valid_model(model: &str) -> bool {
             .any(|run| run.len() >= 32)
         && model
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._:/@+-".contains(&b))
+            .all(|b| b.is_ascii_alphanumeric() || b"._:+-".contains(&b))
 }
 
 /// The daemon-configured provider/model of each host grant (Story 29.3), keyed by the exact
@@ -347,7 +348,7 @@ impl UsageSink for WorkerMeter {
         let Some(route) = kind.route(attempt.route) else {
             // Token counting is not an inference attempt; any other POST to a bound provider
             // could be paid and unreadable: attributed as unknown, never silently unmetered.
-            if attempt.route == "/v1/messages/count_tokens" {
+            if kind == ProviderKind::Anthropic && attempt.route == "/v1/messages/count_tokens" {
                 return Ok(None);
             }
             return Ok(Some(Box::new(Unmetered {
@@ -365,6 +366,8 @@ impl UsageSink for WorkerMeter {
             counted: false,
             stage: Stage::Idle,
             event: Kind::Other,
+            pending: Vec::new(),
+            pending_bytes: 0,
             done: false,
             completed: false,
             invalid: false,
@@ -411,6 +414,9 @@ struct Reader {
     stage: Stage,
     /// The `event:` name of the SSE event being read; cleared at its boundary.
     event: Kind,
+    /// The `data:` payloads of the event being read, judged at its boundary.
+    pending: Vec<Vec<u8>>,
+    pending_bytes: usize,
     /// OpenAI chat stream terminator, and the Responses `response.completed` event.
     done: bool,
     completed: bool,
@@ -568,12 +574,15 @@ impl Reader {
                     return;
                 }
                 self.stage = Stage::Started;
-                if let Some(usage) = doc.message.and_then(|message| message.usage) {
-                    match usage.pair(self.route) {
-                        // The start's output is a placeholder; only a delta supplies the final.
-                        Ok((input, _)) => self.input = input,
-                        Err(()) => self.invalid = true,
-                    }
+                // The start's output is a placeholder; only a delta supplies the final. The input
+                // count is the start's own evidence: a later delta never repairs its absence.
+                match doc
+                    .message
+                    .and_then(|message| message.usage)
+                    .map(|usage| usage.pair(self.route))
+                {
+                    Some(Ok((Some(input), _))) => self.input = Some(input),
+                    _ => self.invalid = true,
                 }
             }
             (Route::Messages, Kind::MessageDelta) => {
@@ -620,8 +629,7 @@ impl Reader {
         let line = std::mem::take(&mut self.buffer);
         let line = line.strip_suffix(b"\r").unwrap_or(&line);
         if line.is_empty() {
-            // The event boundary.
-            self.event = Kind::Other;
+            self.event_boundary();
         } else if let Some(name) = line.strip_prefix(b"event:") {
             let name = name.strip_prefix(b" ").unwrap_or(name);
             // A failure event invalidates the exchange at once, whatever its data says.
@@ -631,15 +639,35 @@ impl Reader {
             }
         } else if let Some(data) = line.strip_prefix(b"data:") {
             let data = data.strip_prefix(b" ").unwrap_or(data);
+            // The payload is held until its event ends: the event's name may follow its data, and
+            // neither is evidence before both are known. The total is bounded, an empty line
+            // counting one byte.
+            self.pending_bytes += data.len() + 1;
+            if self.pending_bytes > MAX_BUFFERED {
+                self.too_big();
+                self.pending = Vec::new();
+            } else {
+                self.pending.push(data.to_vec());
+            }
+        }
+    }
+
+    /// The end of one SSE event: its name and every data payload are judged together.
+    fn event_boundary(&mut self) {
+        let payloads = std::mem::take(&mut self.pending);
+        self.pending_bytes = 0;
+        for data in payloads {
             if data == b"[DONE]" {
-                if self.done {
+                // The terminator is data of no named event.
+                if self.done || self.event != Kind::Other {
                     self.invalid = true;
                 }
                 self.done = true;
             } else {
-                self.parse(data, true);
+                self.parse(&data, true);
             }
         }
+        self.event = Kind::Other;
     }
 
     fn too_big(&mut self) {
@@ -721,7 +749,13 @@ impl UsageObserver for Reader {
                         let document = std::mem::take(&mut self.buffer);
                         self.parse(&document, false);
                     }
-                    Mode::Sse if !self.buffer.is_empty() => self.sse_line(),
+                    Mode::Sse => {
+                        if !self.buffer.is_empty() {
+                            self.sse_line();
+                        }
+                        // The end of the stream ends the last event.
+                        self.event_boundary();
+                    }
                     _ => {}
                 }
                 if self.oversize {

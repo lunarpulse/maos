@@ -2066,7 +2066,7 @@ fn confirmed_absent(path: &Path) -> bool {
 /// bind mount of the same filesystem shares the device number and differs in
 /// this ID, so a device check alone does not see the crossing.
 #[cfg(target_os = "linux")]
-fn mount_id_of(path: &Path) -> std::io::Result<u64> {
+pub(crate) fn mount_id_of(path: &Path) -> std::io::Result<u64> {
     mount_id_at(
         &rustix::fs::CWD,
         path.as_os_str(),
@@ -2102,7 +2102,7 @@ fn mount_id_at(
 
 /// Non-Linux hosts have no mount-ID probe; the device check stands alone.
 #[cfg(not(target_os = "linux"))]
-fn mount_id_of(_path: &Path) -> std::io::Result<u64> {
+pub(crate) fn mount_id_of(_path: &Path) -> std::io::Result<u64> {
     Ok(0)
 }
 
@@ -2243,9 +2243,16 @@ fn workspace_removal_command(path: &Path) -> String {
 /// and `--one-file-system` stops only at other devices). Refuses (exit 3) when
 /// the resolved path or anything below it is a mount point in that table, and
 /// when the table is unreadable (exit 4); only then removes. `$2` overrides
-/// the table for the host-independent witness.
+/// the table for the host-independent witness. A newline in the argument or in the canonical
+/// path refuses (exit 2): command substitution would strip trailing newlines, so the sentinel
+/// `x` keeps the canonical bytes exact and only `realpath`'s own terminator is removed.
 pub(crate) const NAMESPACE_GUARDED_REMOVE: &str = r#"set -u
-p=$(realpath -e -- "$1") || exit 2
+case $1 in *'
+'*) exit 2;; esac
+q=$(realpath -e -- "$1" && printf x) || exit 2
+q=${q%x}
+p=${q%'
+'}
 case $p in *'
 '*) exit 2;; esac
 m=${2:-/proc/self/mountinfo}
@@ -2472,7 +2479,15 @@ fn remove_directory_contents_on(
         let name = std::ffi::OsStr::from_bytes(name_bytes);
         let child = logical_path.join(name);
         if path_is_protected(&child, protected) {
-            collect_leaf_files(&child, left_files);
+            // A protected child may itself be another device or mount (a bind mount of the
+            // same filesystem): only its mount point is reported, never the names inside.
+            collect_leaf_files_within(&child, left_files, &|path| {
+                let Ok(metadata) = std::fs::symlink_metadata(path) else {
+                    return true;
+                };
+                device_of(&metadata) != u64::from(root_device)
+                    || !matches!(mount_id_of(path), Ok(id) if id == root_mount)
+            });
             continue;
         }
         let stat =
@@ -2636,6 +2651,22 @@ fn collect_leaf_files(path: &Path, files: &mut Vec<PathBuf>) {
         };
         !same_device(&a, &b) || crosses_mount(parent, child)
     });
+}
+
+/// [`collect_leaf_files`] for a path expected to sit on the walk root's device and mount:
+/// when `foreign` says the path itself is elsewhere, only the path is recorded.
+fn collect_leaf_files_within(
+    path: &Path,
+    files: &mut Vec<PathBuf>,
+    foreign: &dyn Fn(&Path) -> bool,
+) {
+    let is_directory = std::fs::symlink_metadata(path)
+        .is_ok_and(|metadata| metadata.is_dir() && !metadata.file_type().is_symlink());
+    if is_directory && foreign(path) {
+        files.push(path.to_path_buf());
+    } else {
+        collect_leaf_files(path, files);
+    }
 }
 
 fn collect_leaf_files_bounded(
@@ -3057,6 +3088,24 @@ mod round1_tests {
         if !crate::worker_workspace::mount_point_strictly_under(&table, &canonical) {
             assert!(!tree_holds_mount(plain.path()));
         }
+    }
+
+    /// PLANT: `collect_leaf_files_within` skips the top-level `foreign` check (a protected
+    /// child that is itself a bind mount is enumerated). Red: its inner names reach the output.
+    #[test]
+    fn a_protected_child_on_another_mount_is_reported_by_its_mount_point_only() {
+        let tree = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tree.path().join("mnt")).unwrap();
+        std::fs::write(tree.path().join("mnt/secret-name"), b"x").unwrap();
+        let mut files = Vec::new();
+        collect_leaf_files_within(&tree.path().join("mnt"), &mut files, &|path| {
+            path.file_name().is_some_and(|name| name == "mnt")
+        });
+        assert_eq!(files, vec![tree.path().join("mnt")]);
+        // On the expected mount the tree is enumerated as before.
+        let mut files = Vec::new();
+        collect_leaf_files_within(&tree.path().join("mnt"), &mut files, &|_| false);
+        assert_eq!(files, vec![tree.path().join("mnt/secret-name")]);
     }
 
     /// PLANT: `collect_leaf_files_bounded` drops the `crosses` branch (descends

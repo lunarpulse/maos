@@ -34,7 +34,7 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::{ClientConfig, ServerConfig};
 use std::future::Future;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
@@ -166,6 +166,10 @@ pub struct DialOutcome {
     pub result: Result<(), A2AError>,
     /// A decoded peer ACK/NACK reached the caller (see `route_outbound_observed`).
     pub response_decoded: bool,
+    /// At least one physical attempt passed its start check, so bytes may have reached a
+    /// socket. `false` is the typed "nothing could have been written" send stage (local
+    /// validation, pin verification, an attempt refused before its socket started).
+    pub send_started: bool,
     pub generation: Option<DialGeneration>,
 }
 
@@ -1267,9 +1271,12 @@ impl TcpA2ATransport {
         class: DialClass<'_>,
         start_check: Option<&CourierStartCheck<'_>>,
     ) -> DialOutcome {
+        // Set once an attempt passes its start check; read by every exit.
+        let started = AtomicBool::new(false);
         let fail = |error: A2AError, generation: Option<DialGeneration>| DialOutcome {
             result: Err(error),
             response_decoded: false,
+            send_started: started.load(Ordering::SeqCst),
             generation,
         };
         // Select the generation FIRST: the Send seam compares the declaration
@@ -1354,6 +1361,7 @@ impl TcpA2ATransport {
                 }
                 self.last_dial_attempts
                     .store(attempt as usize, Ordering::SeqCst);
+                started.store(true, Ordering::SeqCst);
                 Ok(())
             };
             match self
@@ -1372,6 +1380,7 @@ impl TcpA2ATransport {
                     return DialOutcome {
                         result: interpret_dialed_response(&self.core, peer, &request, response),
                         response_decoded: true,
+                        send_started: true,
                         generation: Some(selected),
                     }
                 }
@@ -2582,12 +2591,19 @@ impl maos_domain::ports::a2a::A2ARouter for TcpA2ATransport {
         frame: IacFrame,
         peer: &HostId,
     ) -> Result<(), maos_domain::iac_bus_types::IacBusError> {
-        match <Self as A2APeerRouter>::route_outbound(self, frame, peer).await {
+        let outcome = self.route_outbound_receipt(frame, peer).await;
+        match outcome.result {
             Ok(()) => Ok(()),
-            Err(e) => Err(maos_a2a_core::router::map_a2a_error_to_iac_bus(
-                e,
-                peer.as_str(),
-            )),
+            Err(e) => {
+                let mapped = maos_a2a_core::router::map_a2a_error_to_iac_bus(e, peer.as_str());
+                // Typed send stage: nothing could have been written (and no peer reply was
+                // decoded), so the caller may retract write-ahead evidence of a send.
+                if outcome.send_started || outcome.response_decoded {
+                    Err(mapped)
+                } else {
+                    Err(mapped.not_transmitted())
+                }
+            }
         }
     }
 }

@@ -82,3 +82,25 @@ Change log: 29.5 fix round A — A1–A7 fixed (non-kernel `maos-bin` only; kern
 Residual: if the filesystem lacks `O_TMPFILE`, `tempfile` falls back to create-then-unlink in the vetted directory (empty file, no data); owner 28.4 collector, trigger: a collection host on such a filesystem.
 
 Change log: 29.5 fix round D — D1–D3 fixed (`maos-eval`, `maos-bench` collector).
+### Fix round (29.5): egress metering and grant parsing (Fix295C)
+
+- C1 start without input evidence is invalid (a delta cannot repair it): fixed (witness cases 110/111, red under plant).
+- C2 SSE events judged whole at the boundary, `[DONE]` inside a named event invalid: fixed (cases 112/113, red under plant).
+- C3 count_tokens exemption keyed on Anthropic family and path: fixed (OpenAI case 103, red under plant).
+- C4 grant TOML syntax errors report a fixed reason with line/column only: fixed (witness in `binding_configuration_is_validated_and_exact`).
+- C5 model alphabet drops `/` and `@` (ADR-046 updated): fixed (red under plant).
+- C6 lease published by `hard_link` with fresh-nonce retry, never replacing: fixed; hermetic collision witness is residual (owner: egress daemon maintainer; trigger: any injectable nonce source), since a 32-bit random collision cannot be forced without a new seam.
+
+Change log: 29.5 fix round, egress_usage/egress/worker_spawn (C1-C6).
+
+### Fix round (29.5): epic split, dispatch evidence and purge mounts (Fix295B)
+
+- B1 an HTML block now ends at its CommonMark closing marker (`</pre>`, `-->`, `?>`, `]]>`, `>`), not at a blank line: fixed (`pre_block_survives_blank_lines_and_hides_a_fake_declaration`, red under plant).
+- B2 the router carries a typed send stage across the port (`IacBusError::CrossHostNotTransmitted`, set when no attempt passed its start check: local validation, pin verification, a dial refused before its socket); the adapter retracts only on it and unwraps it: fixed (adapter retraction witness; `send_stage_29_5` for the TCP boundary; red under plants).
+- B3 error class no longer decides retraction (`refused_before_send` removed); a decoded peer NACK of any code keeps the evidence: fixed (adapter witness cases for team and crossing NACKs).
+- B4 the shared inventory walk checks `slots/` and each listed slot against the root mount before listing or stat-ing inside it, for purge and runtime attribution alike: fixed (`walk_mount_tests`, injected mount ids).
+- B5 a protected child on another device or mount is reported by its mount point only: fixed (`a_protected_child_on_another_mount_is_reported_by_its_mount_point_only`).
+- B6 the guarded-removal script rejects a newline in the argument and keeps canonical bytes exact (`printf x` sentinel): fixed (`a_trailing_newline_never_redirects_the_removal_to_a_sibling`).
+- Residual (owner: loopback/maos-a2a maintainer; trigger: any non-TCP production router): the loopback bridge marks only its pre-intake refusals; handshake-stage failures inside TCP are conservatively treated as possibly transmitted.
+
+Change log: 29.5 fix round, epic/adapter/mailbox/router-boundary/purge/worker_workspace (B1-B6; also touched `maos-domain` `iac_bus_types.rs` and `maos-a2a` `adapter.rs`).
