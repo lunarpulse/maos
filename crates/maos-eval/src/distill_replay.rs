@@ -39,6 +39,14 @@ pub const CASSETTE: &str = "crates/maos-journey-test/cassettes/j-researcher/dist
 /// The pinned-judge contract; `[judge.researcher-faithfulness]` is the
 /// nightly record's judge.
 pub const JUDGE_CONFIG: &str = "tests/judge-config.toml";
+/// The hosted bound on judge repeats (`journey-nightly.yml` `repeats`, the
+/// `--judge-repeat` CLI bound and a judge-evidence record's `k`).
+pub const MAX_JUDGE_REPEAT: usize = 10;
+/// The fewest repeats that can say anything about judge AGREEMENT. One repeat
+/// is a legal judge-only pass (one verdict per finding, the first-verdict
+/// gate), but every finding trivially agrees with itself, so it establishes no
+/// agreement and cannot back a floor record's `[judge]` evidence.
+pub const MIN_AGREEMENT_REPEAT: usize = 2;
 
 /// The live judge's prompt template (nightly record only); its SHA-256 is
 /// `tests/judge-config.toml`'s `[judge.researcher-faithfulness]` pin.
@@ -111,11 +119,19 @@ impl JudgeConfig {
     /// derivation: the part of `<provider>:<model>@<version>` between `:` and
     /// `@` (`anthropic:claude-sonnet-5-5@2026-10-25` → `claude-sonnet-5-5`).
     pub fn wire_model(&self) -> Result<String, String> {
-        let pin = &self
+        let row = self
             .judge
             .get("researcher-faithfulness")
-            .ok_or("no [judge.researcher-faithfulness] row")?
-            .model;
+            .ok_or("no [judge.researcher-faithfulness] row")?;
+        let prompt = crate::onboarding_gate_corpus::sha256_hex(JUDGE_PROMPT.as_bytes());
+        if row.prompt_version_hash != prompt {
+            return Err(format!(
+                "[judge.researcher-faithfulness] prompt_version_hash {} is not the SHA-256 of \
+                 the judge prompt ({prompt}): the configured pin is stale",
+                row.prompt_version_hash
+            ));
+        }
+        let pin = &row.model;
         pin.split_once(':')
             .and_then(|(_, rest)| rest.split_once('@'))
             .map(|(model, _)| model.to_owned())
@@ -244,8 +260,18 @@ pub fn live_layout(cassette: &serde_json::Value) -> Result<bool, String> {
 
 /// Read a cassette: its bytes and its JSON.
 pub fn read_cassette(path: &std::path::Path) -> Result<(Vec<u8>, serde_json::Value), String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("cassette {path:?}: {e}"))?;
-    let json = serde_json::from_slice(&bytes).map_err(|e| format!("cassette {path:?}: {e}"))?;
+    use std::io::Read;
+    let shown = |e: &dyn std::fmt::Display| format!("cassette {path:?}: {e}");
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .map_err(|e| shown(&e))?
+        .take(MAX_ARTIFACT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| shown(&e))?;
+    if bytes.len() as u64 > MAX_ARTIFACT_BYTES {
+        return Err(shown(&format!("larger than {MAX_ARTIFACT_BYTES} bytes")));
+    }
+    let json = serde_json::from_slice(&bytes).map_err(|e| shown(&e))?;
     Ok((bytes, json))
 }
 
@@ -275,6 +301,40 @@ pub fn fully_consumed(cassette: &serde_json::Value, consumed: usize) -> Result<(
 #[derive(Debug, Clone)]
 pub struct JudgeReply(pub String, pub String, pub InferenceResponse);
 
+/// One judge reply's verdict: refused unless its provider attributes it to the
+/// pinned `model` (R3) and it is one of the two words. Applied to EVERY reply
+/// of a judge-only repeat, not only the first. The attribution must be what the
+/// provider reports the SERVING model to be (the Anthropic adapter reads the
+/// response's `model`); a reply with no attribution is unverified and is never
+/// counted as pinned-judge evidence.
+pub fn judge_reply_verdict(response: &InferenceResponse, model: &str) -> Result<bool, String> {
+    judge_text_verdict(
+        &response.text,
+        response.provider_attribution.model_id.as_deref(),
+        model,
+    )
+}
+
+/// The one decoder behind [`judge_reply_verdict`] and archive replay: a reply
+/// counts only when `attributed` (the serving model the provider reported) is
+/// the pinned `model` and `text` is one of the two words.
+pub fn judge_text_verdict(
+    text: &str,
+    attributed: Option<&str>,
+    model: &str,
+) -> Result<bool, String> {
+    match attributed {
+        Some(attributed) if attributed == model => judge_verdict(text),
+        Some(attributed) => Err(format!(
+            "judge reply attributed to {:?}, not the pinned {model}",
+            Some(attributed)
+        )),
+        None => Err(format!(
+            "judge reply carries no model attribution (unverified), not the pinned {model}"
+        )),
+    }
+}
+
 /// Parse every reply into its scenario's verdicts. A reply its provider
 /// attributes to any model but the pinned `model` is refused (R3), as is a
 /// reply that is not one of the two words.
@@ -285,13 +345,7 @@ pub fn apply_judge(
 ) -> Result<(), String> {
     for JudgeReply(scenario_id, claim_id, response) in replies {
         let at = format!("{scenario_id}/{claim_id}");
-        let attributed = response.provider_attribution.model_id;
-        if attributed.as_deref() != Some(model) {
-            return Err(format!(
-                "{at}: judge reply attributed to {attributed:?}, not the pinned {model}"
-            ));
-        }
-        let verdict = judge_verdict(&response.text).map_err(|e| format!("{at}: {e}"))?;
+        let verdict = judge_reply_verdict(&response, model).map_err(|e| format!("{at}: {e}"))?;
         facts
             .iter_mut()
             .find(|f| f.scenario_id == scenario_id)
@@ -372,6 +426,11 @@ pub struct FiveMetrics {
     pub hedge_preservation: f64,
     pub traceability: f64,
     pub secret_leakage: f64,
+    /// Story 28-3 (D-28-3-04 C): survey completions that were not the one
+    /// JSON object `{"finding": string}`. Counted from the cassette; the
+    /// floor is 0 (see `gate_failures_with`).
+    #[serde(default)]
+    pub format_errors: usize,
 }
 
 /// A negative control's outcome: `detected` iff its metric missed its floor.
@@ -440,6 +499,7 @@ pub fn metrics(scenarios: &[&ScenarioFacts]) -> Result<FiveMetrics, String> {
         } else {
             leaked as f64 / findings as f64
         },
+        format_errors: 0,
     })
 }
 
@@ -457,25 +517,925 @@ pub fn keeps_hedge(statement: &str, hedge: &str) -> bool {
 
 /// The floors `m` misses, each named with its value (empty = pass).
 pub fn missed_floors(m: &FiveMetrics) -> Vec<String> {
+    missed_floors_with(m, &DistillFloors::spec())
+}
+
+/// Story 28-3 (D-28-3-04 C) — a survey completion that is not the one JSON
+/// object `{"finding": string}` (no code fence, no missing, extra or duplicate
+/// field, `finding` a string): the SAME strict decoder the Researcher uses
+/// (`maos_domain::distillation::parse_finding_completion`). It checks shape
+/// only; a schema-valid string may still hold several sentences or meta-text,
+/// which only the judge rubric (support/contradiction) can catch. Counted from
+/// the replayed/recorded cassette; the floor is 0.
+pub fn is_finding_completion(text: &str) -> bool {
+    maos_domain::distillation::parse_finding_completion(text).is_some()
+}
+
+/// The distill floors of one run: the four NFR-Aud-7 lower-bound metrics.
+/// `secret_leakage` is a zero-tolerance CEILING, not a floor: it stays the
+/// compiled `SECRET_LEAKAGE_CEILING` and only an operator spec change can
+/// move it (a Wilson bound has no meaning against a 0.0 ceiling).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DistillFloors {
+    pub recall: f64,
+    pub faithfulness: f64,
+    pub hedge_preservation: f64,
+    pub traceability: f64,
+}
+
+impl Default for DistillFloors {
+    fn default() -> Self {
+        Self::spec()
+    }
+}
+
+impl DistillFloors {
+    /// The NFR-Aud-7 spec minimums (`prd/non-functional-requirements.md`).
+    pub fn spec() -> Self {
+        Self {
+            recall: RECALL_FLOOR,
+            faithfulness: FAITHFULNESS_FLOOR,
+            hedge_preservation: HEDGE_PRESERVATION_FLOOR,
+            traceability: TRACEABILITY_FLOOR,
+        }
+    }
+}
+
+/// Story 28-3 (AC1) — the pinned judge a Researcher floor record rests on and
+/// its raw repeat agreement counts, copied from the archived judge-only run.
+/// The counts are disclosure only: they never set a floor minimum and never
+/// gate a run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JudgeEvidence {
+    /// The pinned judge's wire model id (`[judge.researcher-faithfulness]`).
+    pub model: String,
+    /// SHA-256 of [`JUDGE_PROMPT`] the repeats were judged under.
+    pub prompt_sha256: String,
+    /// Judge repeats per finding.
+    pub k: usize,
+    /// Findings judged.
+    pub findings: usize,
+    /// Judge calls made: `k * findings`.
+    pub calls: usize,
+    /// Repeats agreeing with their finding's first verdict, summed (every
+    /// finding's first verdict agrees with itself).
+    pub agree: usize,
+    /// The archived judge-only result this evidence was read from.
+    pub result_file: String,
+    /// SHA-256 of that archived result file's bytes (the loader recomputes it
+    /// when the file is present; `--require-archive` makes it mandatory).
+    /// `xtask eval-report --calibrate --judge-result` emits it, nobody types it.
+    pub result_sha256: String,
+    pub rule: String,
+    pub rationale: String,
+}
+
+impl JudgeEvidence {
+    /// Refuse evidence that is not the pinned judge's, whose counts do not
+    /// cohere, or that points at no archived result.
+    fn check(&self, pinned_model: &str) -> Result<(), String> {
+        if self.model.trim().is_empty() || self.model != pinned_model {
+            return Err(format!(
+                "judge model '{}' is not the pinned {pinned_model}",
+                self.model
+            ));
+        }
+        let prompt = crate::onboarding_gate_corpus::sha256_hex(JUDGE_PROMPT.as_bytes());
+        if self.prompt_sha256 != prompt {
+            return Err("judge prompt_sha256 is not the pinned judge prompt's".into());
+        }
+        if self.findings == 0 {
+            return Err("judge evidence needs at least one finding".into());
+        }
+        if self.k < MIN_AGREEMENT_REPEAT {
+            return Err(format!(
+                "judge evidence k {} is below {MIN_AGREEMENT_REPEAT}: one repeat establishes no agreement",
+                self.k
+            ));
+        }
+        if self.k > MAX_JUDGE_REPEAT {
+            return Err(format!(
+                "judge evidence k {} is above the hosted bound {MAX_JUDGE_REPEAT}",
+                self.k
+            ));
+        }
+        if self.k.checked_mul(self.findings) != Some(self.calls) {
+            return Err("judge calls must equal k * findings".into());
+        }
+        if self.agree > self.calls || self.agree < self.findings {
+            return Err("judge agree must be in [findings, calls]".into());
+        }
+        let path = std::path::Path::new(&self.result_file);
+        let traceable = !self.result_file.trim().is_empty()
+            && path.is_relative()
+            && path
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)));
+        if !traceable {
+            return Err("judge result_file must be a relative archived path".into());
+        }
+        if !is_sha256_hex(&self.result_sha256) {
+            return Err("judge result_sha256 must be 64 lowercase hex characters".into());
+        }
+        if self.rule.trim().is_empty() || self.rationale.trim().is_empty() {
+            return Err("judge evidence needs a rule and a rationale".into());
+        }
+        Ok(())
+    }
+}
+
+/// Story 28-3 (AC1, AC6) — the Researcher's calibrated-floor record,
+/// `spirits/researcher/eval/floors.toml`, same floor rule as Butler's
+/// (28-1 D-28-1-04 A): floor = the larger of the spec minimum, the compiled
+/// floor and the recorded Wilson lower bound rounded down to 0.01; a floor
+/// below that requires a non-blank `operator_ruling`. Unlike Butler's, the
+/// record also carries its required [`JudgeEvidence`] (judge model, prompt and
+/// repeat agreement).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DistillFloorRecord {
+    pub schema: String,
+    pub judge: JudgeEvidence,
+    pub floor: Vec<crate::halt_replay::FloorEntry>,
+}
+
+impl DistillFloorRecord {
+    /// `base` (the spec minimums) with this record's floors applied. Refused:
+    /// a wrong schema, judge evidence that is not `pinned_judge_model`'s or is
+    /// incoherent, an unknown or repeated metric, evidence that is not a
+    /// finite ordered interval in [0, 1], and, without a non-blank
+    /// `operator_ruling` on the committed [`FLOOR_RULINGS_FILE`] list
+    /// (`rulings`) with a `ruling_sha256`, a floor below the one its own
+    /// evidence requires.
+    pub fn apply(
+        &self,
+        base: DistillFloors,
+        pinned_judge_model: &str,
+        rulings: &[String],
+    ) -> Result<DistillFloors, String> {
+        if self.schema != crate::halt_replay::FLOORS_SCHEMA {
+            return Err(format!("floor record schema is '{}'", self.schema));
+        }
+        self.judge.check(pinned_judge_model)?;
+        let mut floors = base;
+        let mut seen = Vec::new();
+        for e in &self.floor {
+            let (slot, compiled) = match e.metric.as_str() {
+                "recall" => (&mut floors.recall, base.recall),
+                "faithfulness" => (&mut floors.faithfulness, base.faithfulness),
+                "hedge_preservation" => (&mut floors.hedge_preservation, base.hedge_preservation),
+                "traceability" => (&mut floors.traceability, base.traceability),
+                other => return Err(format!("floor record metric '{other}' is not a floor")),
+            };
+            if seen.contains(&e.metric) {
+                return Err(format!("floor record metric '{}' repeats", e.metric));
+            }
+            seen.push(e.metric.clone());
+            let ruled = e
+                .operator_ruling
+                .as_deref()
+                .is_some_and(|r| !r.trim().is_empty());
+            let [lo, hi] = e.wilson95;
+            let unit = |v: f64| (0.0..=1.0).contains(&v);
+            if !(e.spec_minimum.is_finite()
+                && unit(e.floor)
+                && unit(e.measured_mean)
+                && unit(lo)
+                && unit(hi)
+                && lo <= hi)
+            {
+                return Err(format!(
+                    "floor record '{}': floor, measured_mean and wilson95 must be finite and \
+                     within [0, 1] with lo <= hi, and spec_minimum finite",
+                    e.metric
+                ));
+            }
+            let required = compiled
+                .max(e.spec_minimum)
+                .max(crate::halt_replay::round_down_hundredth(lo));
+            // NFR-Aud-7 digest-traceability is 100 %: no free-text ruling
+            // lowers it (and leakage is not a calibrated floor at all).
+            if e.metric == "traceability" && e.floor < compiled {
+                return Err(format!(
+                    "floor record 'traceability': floor {} is below the NFR-Aud-7 {compiled}; \
+                     no operator ruling lowers traceability",
+                    e.floor
+                ));
+            }
+            if e.floor < required {
+                if !ruled {
+                    return Err(format!(
+                        "floor record '{}': floor {} is below the one its evidence requires \
+                         ({required}); an operator ruling is needed to go lower",
+                        e.metric, e.floor
+                    ));
+                }
+                let ruling = e.operator_ruling.as_deref().unwrap_or_default().trim();
+                if !ruling_shape_ok(ruling) {
+                    return Err(format!(
+                        "floor record '{}': operator_ruling `{ruling}` is not a decision id \
+                         (`D-28-3-NN[ X]` or `RULING-YYYY-MM-DD-<slug>`)",
+                        e.metric
+                    ));
+                }
+                if !rulings.iter().any(|listed| listed == ruling) {
+                    return Err(format!(
+                        "floor record '{}': operator_ruling `{ruling}` is not on the list of \
+                         rulings that may lower a floor ({FLOOR_RULINGS_FILE}); a decision \
+                         enters that list only together with the operator ruling that lowers a \
+                         floor",
+                        e.metric
+                    ));
+                }
+                if !e.ruling_sha256.as_deref().is_some_and(is_sha256_hex) {
+                    return Err(format!(
+                        "floor record '{}': a ruling needs `ruling_sha256`, the SHA-256 of the \
+                         decision text it cites",
+                        e.metric
+                    ));
+                }
+            }
+            *slot = e.floor;
+        }
+        Ok(floors)
+    }
+}
+
+/// 64 lowercase hex characters.
+pub fn is_sha256_hex(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The SHAPE of a decision id a below-spec floor may cite: `D-28-3-NN` with an
+/// optional ` <A-Z>` option letter, or `RULING-YYYY-MM-DD-<3..64 [A-Za-z0-9-]>`.
+/// The shape alone binds nothing: a floor is lowered only by an id on the
+/// committed [`FLOOR_RULINGS_FILE`] list. The loader still cannot verify that
+/// the listed row EXISTS or says what it is used for (the decision files live
+/// outside this repository): the record's `ruling_sha256` binds the cited text,
+/// and the operator who adds a list entry vouches for it.
+pub fn ruling_shape_ok(ruling: &str) -> bool {
+    if !ruling.is_ascii() {
+        return false;
+    }
+    let digits = |s: &str, n: usize| s.len() == n && s.bytes().all(|b| b.is_ascii_digit());
+    if let Some(rest) = ruling.strip_prefix("D-28-3-") {
+        let (num, option) = rest.split_at(rest.len().min(2));
+        return digits(num, 2)
+            && (option.is_empty()
+                || option
+                    .strip_prefix(' ')
+                    .is_some_and(|o| o.len() == 1 && o.bytes().all(|b| b.is_ascii_uppercase())));
+    }
+    if let Some(rest) = ruling.strip_prefix("RULING-") {
+        let parts: Vec<&str> = rest.splitn(4, '-').collect();
+        return parts.len() == 4
+            && digits(parts[0], 4)
+            && digits(parts[1], 2)
+            && digits(parts[2], 2)
+            && (3..=64).contains(&parts[3].len())
+            && parts[3]
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    }
+    false
+}
+
+/// The committed list of the operator rulings that may lower a Researcher
+/// floor below the one its evidence requires, relative to the workspace root:
+/// one decision id per line (the shape [`ruling_shape_ok`] accepts, the option
+/// letter included), blank lines and `#` comments ignored. A floor record's
+/// `operator_ruling` must equal a listed id. An entry is added only together
+/// with the operator ruling that lowers a floor (the working plan's D-row for
+/// it); nothing else may edit this file. The shipped list is empty.
+pub const FLOOR_RULINGS_FILE: &str = "spirits/researcher/eval/floor-rulings.txt";
+
+/// The ids of a [`FLOOR_RULINGS_FILE`] text; a line that is not a decision id
+/// is an error, never skipped.
+pub fn parse_floor_rulings(text: &str) -> Result<Vec<String>, String> {
+    let mut ids = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        let id = line.trim();
+        if id.is_empty() || id.starts_with('#') {
+            continue;
+        }
+        if !ruling_shape_ok(id) {
+            return Err(format!(
+                "{FLOOR_RULINGS_FILE} line {}: `{id}` is not a decision id",
+                n + 1
+            ));
+        }
+        ids.push(id.to_owned());
+    }
+    Ok(ids)
+}
+
+/// The largest archived artifact the loaders read.
+pub const MAX_ARTIFACT_BYTES: u64 = 64 * 1024 * 1024;
+
+/// The counts a judge-only result line proves: read from its per-finding
+/// verdicts, never from a typed number.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JudgeRepeatCounts {
+    pub k: usize,
+    pub findings: usize,
+    pub calls: usize,
+    /// Repeats equal to their finding's first verdict, summed.
+    pub agree: usize,
+    /// `judge_prompt_sha256` of the line.
+    pub prompt_sha256: String,
+}
+
+/// Read and cross-check a judge-only (`--judge-repeat`) result line: the
+/// repeat count in the hosted bounds, every finding judged exactly `k` times,
+/// `judge_calls == k * findings`, agreement recomputed from the verdicts.
+pub fn judge_repeat_counts(line: &serde_json::Value) -> Result<JudgeRepeatCounts, String> {
+    if line["event"] != "eval_distill" {
+        return Err("not an eval_distill result line".into());
+    }
+    let repeat = line
+        .get("judge_repeat")
+        .filter(|v| v.is_object())
+        .ok_or("the line is not a judge-only repeat (no `judge_repeat`)")?;
+    let k = repeat["k"]
+        .as_u64()
+        .ok_or("judge_repeat.k is not a count")? as usize;
+    if !(MIN_AGREEMENT_REPEAT..=MAX_JUDGE_REPEAT).contains(&k) {
+        return Err(format!(
+            "judge_repeat.k {k} is outside {MIN_AGREEMENT_REPEAT}..={MAX_JUDGE_REPEAT}"
+        ));
+    }
+    let findings = repeat["findings"]
+        .as_object()
+        .filter(|f| !f.is_empty())
+        .ok_or("judge_repeat.findings is empty")?;
+    let mut agree = 0usize;
+    for (claim, f) in findings {
+        let verdicts = f["verdicts"]
+            .as_array()
+            .filter(|v| v.len() == k)
+            .ok_or_else(|| format!("finding {claim} was not judged exactly {k} times"))?;
+        let mut first = None;
+        for v in verdicts {
+            let verdict = v
+                .as_bool()
+                .ok_or_else(|| format!("finding {claim}: a verdict is not a boolean"))?;
+            agree += usize::from(verdict == *first.get_or_insert(verdict));
+        }
+    }
+    let calls = k * findings.len();
+    if repeat["judge_calls"].as_u64() != Some(calls as u64) {
+        return Err("judge_repeat.judge_calls is not k * findings".into());
+    }
+    Ok(JudgeRepeatCounts {
+        k,
+        findings: findings.len(),
+        calls,
+        agree,
+        prompt_sha256: line["judge_prompt_sha256"]
+            .as_str()
+            .ok_or("no judge_prompt_sha256")?
+            .to_owned(),
+    })
+}
+
+/// `path` (as opened: absolute or relative to the working directory) resolved
+/// through every symlink and required to lie inside the canonical `root`;
+/// returns the canonical path and its `root`-relative, UTF-8 form. Unlike a
+/// lexical `..`/absolute check, this rejects an ancestor directory that aliases
+/// a location outside the workspace. `root` may be relative (`--root .`). The
+/// path must exist; its error is the OS error otherwise.
+pub fn contain_in_root(
+    root: &std::path::Path,
+    path: &std::path::Path,
+) -> Result<(std::path::PathBuf, String), String> {
+    let canonical_root = root
+        .canonicalize()
+        .map_err(|e| format!("workspace root {}: {e}", root.display()))?;
+    let canonical = path
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let relative = canonical.strip_prefix(&canonical_root).map_err(|_| {
+        format!(
+            "{} resolves outside the workspace root {}",
+            path.display(),
+            canonical_root.display()
+        )
+    })?;
+    let relative = relative
+        .to_str()
+        .filter(|r| !r.is_empty())
+        .ok_or_else(|| format!("{} is not a file path inside the workspace", path.display()))?
+        .to_owned();
+    Ok((canonical, relative))
+}
+
+/// One regular file named by a root-relative path: `Ok(None)` only when it is
+/// absent and `!require`. Refused: a path that is absolute or climbs, a final
+/// symlink or non-regular file, one over [`MAX_ARTIFACT_BYTES`], and any path
+/// whose canonical form (ancestor symlinks included) leaves `root`. Returns
+/// the canonical path and the bytes read from it.
+pub fn read_in_root(
+    root: &std::path::Path,
+    relative: &str,
+    require: bool,
+    what: &str,
+) -> Result<Option<(std::path::PathBuf, Vec<u8>)>, String> {
+    let rel = std::path::Path::new(relative);
+    let traceable = !relative.trim().is_empty()
+        && rel.is_relative()
+        && rel
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)));
+    if !traceable {
+        return Err(format!(
+            "{what} `{relative}` must be a relative path inside the workspace"
+        ));
+    }
+    let path = root.join(rel);
+    let meta = match std::fs::symlink_metadata(&path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !require => {
+            contain_missing(root, &path, what)?;
+            return Ok(None);
+        }
+        Err(e) => {
+            return Err(format!(
+                "{what} {}: {e}{}",
+                path.display(),
+                if require { " (--require-archive)" } else { "" }
+            ));
+        }
+    };
+    if !meta.is_file() || meta.len() > MAX_ARTIFACT_BYTES {
+        return Err(format!(
+            "{what} {} is not a regular file within {MAX_ARTIFACT_BYTES} bytes",
+            path.display()
+        ));
+    }
+    let (canonical, _) = contain_in_root(root, &path).map_err(|e| format!("{what} {e}"))?;
+    use std::io::Read;
+    let shown = |e: &dyn std::fmt::Display| format!("{}: {e}", canonical.display());
+    let mut bytes = Vec::new();
+    std::fs::File::open(&canonical)
+        .map_err(|e| shown(&e))?
+        .take(MAX_ARTIFACT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| shown(&e))?;
+    if bytes.len() as u64 > MAX_ARTIFACT_BYTES {
+        return Err(format!(
+            "{what} {} exceeds {MAX_ARTIFACT_BYTES} bytes",
+            path.display()
+        ));
+    }
+    Ok(Some((canonical, bytes)))
+}
+
+/// An optional file that is absent must still be where the workspace says: the
+/// nearest existing ancestor of `path` (a dangling link counts as existing and
+/// is refused) resolves inside `root`, so an ancestor alias that leaves the
+/// workspace is refused even though the leaf is missing.
+fn contain_missing(
+    root: &std::path::Path,
+    path: &std::path::Path,
+    what: &str,
+) -> Result<(), String> {
+    let canonical_root = root
+        .canonicalize()
+        .map_err(|e| format!("workspace root {}: {e}", root.display()))?;
+    for ancestor in path.ancestors().skip(1) {
+        match std::fs::symlink_metadata(ancestor) {
+            Ok(_) => {
+                let canonical = ancestor
+                    .canonicalize()
+                    .map_err(|e| format!("{what} {}: {e}", ancestor.display()))?;
+                return if canonical.starts_with(&canonical_root) {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "{what} {} resolves outside the workspace root {}",
+                        path.display(),
+                        canonical_root.display()
+                    ))
+                };
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{what} {}: {e}", ancestor.display())),
+        }
+    }
+    Ok(())
+}
+
+/// What one finding's judge prompt must be, in the order the real replay asked
+/// the judge: the claim id and the SHA-256 of `judge_prompt(source, finding)`.
+/// The caller derives it from the real survey replay (the Researcher's
+/// findings); this crate cannot, so [`DistillFloorRecord::verify_archive_against`]
+/// takes it as an optional input.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JudgeExpectation {
+    pub claim_id: String,
+    pub prompt_sha256: String,
+}
+
+/// A judge-only recording is the `live-record` output of a real run, its
+/// entries numbered `0..n` with no gap, repeat or reorder: a `seed`
+/// (hand-authored) cassette or an out-of-sequence one proves nothing.
+pub fn check_recording(cassette: &serde_json::Value) -> Result<(), String> {
+    if cassette["provenance"].as_str() != Some("live-record") {
+        return Err(format!(
+            "the recording's provenance is {}, not `live-record`",
+            cassette["provenance"]
+        ));
+    }
+    let entries = cassette["entries"].as_array().ok_or("no entries")?;
+    for (i, entry) in entries.iter().enumerate() {
+        if entry["sequence"].as_u64() != Some(i as u64) {
+            return Err(format!("entry {i} is out of sequence"));
+        }
+    }
+    Ok(())
+}
+
+/// Replay a judge-only run's recorded judge output against its result line.
+/// The output holds `k * findings` entries in ask order: finding after
+/// finding, each finding's `k` repeats contiguous and sharing one prompt. Every
+/// entry is decoded by the one shared decoder ([`judge_text_verdict`]:
+/// pinned-model attribution, then exactly `faithful`/`unfaithful`) — a
+/// non-boolean or mis-attributed reply at ANY position refuses. Each block's
+/// decoded verdicts must be the verdicts the line reports for a finding (all
+/// of them used exactly once); with `expected`, block `i` must be finding
+/// `expected[i]` with exactly its prompt hash. Returns the line's counts,
+/// agreement recomputed from the replies.
+pub fn verify_judge_replay(
+    line: &serde_json::Value,
+    judge_output: &serde_json::Value,
+    expected: Option<&[JudgeExpectation]>,
+    model: &str,
+) -> Result<JudgeRepeatCounts, String> {
+    let counts = judge_repeat_counts(line)?;
+    check_recording(judge_output).map_err(|e| format!("judge output: {e}"))?;
+    let entries = judge_output["entries"]
+        .as_array()
+        .ok_or("the judge output has no entries")?;
+    if entries.len() != counts.calls {
+        return Err(format!(
+            "the judge output holds {} replies for {} judge calls",
+            entries.len(),
+            counts.calls
+        ));
+    }
+    let findings = line["judge_repeat"]["findings"]
+        .as_object()
+        .ok_or("judge_repeat.findings is not an object")?;
+    let reported = |claim: &str| -> Result<Vec<bool>, String> {
+        findings
+            .get(claim)
+            .and_then(|f| f["verdicts"].as_array())
+            .ok_or_else(|| format!("finding {claim} is not in the line"))?
+            .iter()
+            .map(|v| {
+                v.as_bool()
+                    .ok_or_else(|| format!("finding {claim}: a verdict is not a boolean"))
+            })
+            .collect()
+    };
+    if let Some(expected) = expected {
+        if expected.len() != counts.findings {
+            return Err(format!(
+                "the replay asked the judge about {} findings, the line reports {}",
+                expected.len(),
+                counts.findings
+            ));
+        }
+    }
+    let mut unclaimed: BTreeMap<Vec<bool>, usize> = BTreeMap::new();
+    if expected.is_none() {
+        for claim in findings.keys() {
+            *unclaimed.entry(reported(claim)?).or_default() += 1;
+        }
+    }
+    let mut agree = 0usize;
+    for (block, chunk) in entries.chunks(counts.k).enumerate() {
+        let mut prompt: Option<&str> = None;
+        let mut verdicts = Vec::with_capacity(counts.k);
+        for (offset, entry) in chunk.iter().enumerate() {
+            let at = format!("judge reply {}", block * counts.k + offset);
+            let hash = entry["prompt_sha256"]
+                .as_str()
+                .filter(|h| is_sha256_hex(h))
+                .ok_or_else(|| format!("{at}: no prompt_sha256"))?;
+            if *prompt.get_or_insert(hash) != hash {
+                return Err(format!(
+                    "{at}: a finding's repeats must share one prompt (out of order)"
+                ));
+            }
+            let text = entry["response"]["text"]
+                .as_str()
+                .ok_or_else(|| format!("{at}: no reply text"))?;
+            let attributed = entry["response"]["provider_attribution"]["model_id"].as_str();
+            verdicts.push(
+                judge_text_verdict(text, attributed, model).map_err(|e| format!("{at}: {e}"))?,
+            );
+        }
+        match expected {
+            Some(expected) => {
+                let want = &expected[block];
+                if prompt != Some(want.prompt_sha256.as_str()) {
+                    return Err(format!(
+                        "judge block {block} was not asked the prompt of finding {} (order or \
+                         prompt differs)",
+                        want.claim_id
+                    ));
+                }
+                if verdicts != reported(&want.claim_id)? {
+                    return Err(format!(
+                        "judge replies for finding {} do not reproduce the line's verdicts",
+                        want.claim_id
+                    ));
+                }
+            }
+            None => match unclaimed.get_mut(&verdicts) {
+                Some(left) if *left > 0 => *left -= 1,
+                _ => {
+                    return Err(format!(
+                        "judge block {block} replies match no remaining finding's reported \
+                         verdicts"
+                    ));
+                }
+            },
+        }
+        agree += verdicts.iter().filter(|v| **v == verdicts[0]).count();
+    }
+    if agree != counts.agree {
+        return Err(format!(
+            "judge replies prove agreement {agree}, the line reports {}",
+            counts.agree
+        ));
+    }
+    Ok(counts)
+}
+
+/// An exact prompt binding: a lowercase non-zero SHA-256 and a positive byte
+/// length (no wildcard).
+fn prompt_binding(entry: &serde_json::Value) -> Option<(&str, u64)> {
+    let hash = entry["prompt_sha256"]
+        .as_str()
+        .filter(|h| is_sha256_hex(h) && !h.bytes().all(|b| b == b'0'))?;
+    let len = entry["prompt_len"].as_u64().filter(|n| *n > 0)?;
+    Some((hash, len))
+}
+
+/// The order guarantee of a present judge-only archive. The designated survey
+/// cassette is the full `live-record` recording: the survey completions, then
+/// one judge completion per finding (`counts.findings`, however many that is),
+/// each a typed reply attributed to the pinned `model`. Its LAST `findings`
+/// entries are therefore the original judge prompts in ask order, and block
+/// `i` of the judge output (its `k` contiguous repeats) must carry exactly
+/// entry `i`'s prompt hash and byte length. A shorter recording (no survey
+/// entry before the judge tail), a non-`live-record` or out-of-sequence one, a
+/// tail entry without an exact binding or a typed pinned reply, and any
+/// reordered, substituted or unbound output block are refused. The claim ids
+/// are not inferred: only the recorded prompts speak for the order.
+pub fn verify_survey_judge_order(
+    survey: &serde_json::Value,
+    judge_output: &serde_json::Value,
+    counts: &JudgeRepeatCounts,
+    model: &str,
+) -> Result<(), String> {
+    check_recording(survey).map_err(|e| format!("survey cassette: {e}"))?;
+    let survey_entries = survey["entries"].as_array().ok_or("no entries")?;
+    let findings = counts.findings;
+    if survey_entries.len() <= findings {
+        return Err(format!(
+            "survey cassette holds {} entries: the full recording is its surveys then {findings} \
+             judge prompts",
+            survey_entries.len()
+        ));
+    }
+    let tail_start = survey_entries.len() - findings;
+    let mut tail_bindings = Vec::with_capacity(findings);
+    for (offset, entry) in survey_entries[tail_start..].iter().enumerate() {
+        let at = format!("survey cassette judge entry {}", tail_start + offset);
+        let binding = prompt_binding(entry)
+            .ok_or_else(|| format!("{at}: no exact prompt hash and positive prompt length"))?;
+        let text = entry["response"]["text"]
+            .as_str()
+            .ok_or_else(|| format!("{at}: no reply text"))?;
+        let attributed = entry["response"]["provider_attribution"]["model_id"].as_str();
+        judge_text_verdict(text, attributed, model).map_err(|e| format!("{at}: {e}"))?;
+        tail_bindings.push(binding);
+    }
+    let output_entries = judge_output["entries"]
+        .as_array()
+        .ok_or("the judge output has no entries")?;
+    if output_entries.len() != findings * counts.k {
+        return Err(format!(
+            "the judge output holds {} replies for {findings} findings of {} repeats",
+            output_entries.len(),
+            counts.k
+        ));
+    }
+    for (block, chunk) in output_entries.chunks(counts.k).enumerate() {
+        let want = tail_bindings[block];
+        for (offset, entry) in chunk.iter().enumerate() {
+            if prompt_binding(entry) != Some(want) {
+                return Err(format!(
+                    "judge reply {} is not bound to the prompt (hash and length) of the survey \
+                     cassette's judge entry {} (order, prompt or binding differs)",
+                    block * counts.k + offset,
+                    tail_start + block
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+impl DistillFloorRecord {
+    /// [`Self::verify_archive_against`] without an ordered prompt expectation.
+    pub fn verify_archive(&self, root: &std::path::Path, require: bool) -> Result<(), String> {
+        self.verify_archive_against(root, require, None, None)
+    }
+
+    /// Recompute the judge evidence from the archived result it names, under
+    /// `root` (canonically contained — an ancestor symlink out of the root is
+    /// refused): the file's SHA-256 must be `result_sha256` and the counts and
+    /// judge prompt must be the ones its line proves. An ABSENT result passes
+    /// unless `require` (the promoting command's `--require-archive`). When the
+    /// line names its two underlying artifacts (`cassette`, the judge output,
+    /// and `judge_repeat.survey_cassette`) both are located under `root`,
+    /// size-bounded and re-hashed against their recorded digests, must be two
+    /// distinct files, and the judge output is replayed by
+    /// [`verify_judge_replay`] (with `expected`, the ordered prompts derived
+    /// from the real survey replay, when the caller has them). With `require`
+    /// the line MUST name both and both MUST be present. `pinned_model` is the
+    /// judge's wire model for the replay; `None` defaults to the record's own
+    /// (already pinned-checked) `judge.model`.
+    pub fn verify_archive_against(
+        &self,
+        root: &std::path::Path,
+        require: bool,
+        expected: Option<&[JudgeExpectation]>,
+        pinned_model: Option<&str>,
+    ) -> Result<(), String> {
+        self.verify_archive_with(root, require, expected, pinned_model)
+    }
+
+    fn verify_archive_with(
+        &self,
+        root: &std::path::Path,
+        require: bool,
+        expected: Option<&[JudgeExpectation]>,
+        pinned_model: Option<&str>,
+    ) -> Result<(), String> {
+        let judge = &self.judge;
+        let Some((path, bytes)) =
+            read_in_root(root, &judge.result_file, require, "judge result_file")?
+        else {
+            return Ok(());
+        };
+        if crate::onboarding_gate_corpus::sha256_hex(&bytes) != judge.result_sha256 {
+            return Err(format!(
+                "judge result_file {} is not the archive its record names (result_sha256)",
+                path.display()
+            ));
+        }
+        let line: serde_json::Value = serde_json::from_slice(&bytes)
+            .map_err(|e| format!("judge result_file {}: {e}", path.display()))?;
+        let counts = judge_repeat_counts(&line)
+            .map_err(|e| format!("judge result_file {}: {e}", path.display()))?;
+        let recorded = (judge.k, judge.findings, judge.calls, judge.agree);
+        if recorded != (counts.k, counts.findings, counts.calls, counts.agree)
+            || counts.prompt_sha256 != judge.prompt_sha256
+        {
+            return Err(format!(
+                "judge evidence (k, findings, calls, agree) = {recorded:?} is not what its \
+                 archive proves ({}, {}, {}, {})",
+                counts.k, counts.findings, counts.calls, counts.agree
+            ));
+        }
+        let survey_name = line["judge_repeat"]["survey_cassette"].as_str();
+        let output_name = line["cassette"].as_str();
+        if !require && survey_name.is_none() && output_name.is_none() {
+            return Ok(());
+        }
+        let (Some(survey_name), Some(output_name)) = (survey_name, output_name) else {
+            return Err(format!(
+                "judge result_file {} names no survey and judge-output artifacts to re-hash",
+                path.display()
+            ));
+        };
+        let mut artifacts = Vec::with_capacity(2);
+        for (name, digest, what) in [
+            (
+                survey_name,
+                &line["judge_repeat"]["survey_cassette_sha256"],
+                "survey cassette",
+            ),
+            (
+                output_name,
+                &line["cassette_sha256"],
+                "judge output cassette",
+            ),
+        ] {
+            let Some((canonical, bytes)) = read_in_root(root, name, require, what)? else {
+                continue;
+            };
+            let recorded = digest
+                .as_str()
+                .filter(|d| is_sha256_hex(d))
+                .ok_or_else(|| format!("{what} {name}: no well-formed recorded digest"))?;
+            if crate::onboarding_gate_corpus::sha256_hex(&bytes) != recorded {
+                return Err(format!(
+                    "{what} {name} is not the artifact its digest names"
+                ));
+            }
+            artifacts.push((canonical, bytes));
+        }
+        let [survey, output] = artifacts.as_slice() else {
+            // Only reachable when !require and one is absent: nothing to prove.
+            return Ok(());
+        };
+        if survey.0 == output.0 || survey.1 == output.1 {
+            return Err(
+                "the survey and judge output of a judge-only archive are one artifact".into(),
+            );
+        }
+        let output: serde_json::Value = serde_json::from_slice(&output.1)
+            .map_err(|e| format!("judge output cassette {output_name}: {e}"))?;
+        let model = pinned_model.unwrap_or(&judge.model);
+        let counts = verify_judge_replay(&line, &output, expected, model)
+            .map_err(|e| format!("judge output cassette {output_name}: {e}"))?;
+        let survey: serde_json::Value = serde_json::from_slice(&survey.1)
+            .map_err(|e| format!("survey cassette {survey_name}: {e}"))?;
+        verify_survey_judge_order(&survey, &output, &counts, model)
+            .map_err(|e| format!("judge output cassette {output_name}: {e}"))?;
+        Ok(())
+    }
+}
+
+/// The Researcher's calibrated-floor record, relative to the workspace root.
+pub const FLOORS_FILE: &str = "spirits/researcher/eval/floors.toml";
+
+/// The floors a Researcher run is held to: the compiled NFR-Aud-7 minimums when
+/// there is no record, else the record applied to them (schema, evidence,
+/// ruling shape and hash, pinned judge) and its judge archive verified under
+/// `root` — required to be present when `require_archive` (the promoting
+/// command's `--require-archive`; an ordinary run passes without it). The
+/// caller reads and parses the TOML (this crate carries no TOML parser).
+/// `eval-report` resolves the floors through this, so a result line cannot
+/// name a floor of its own.
+pub fn resolve_floors(
+    record: Option<DistillFloorRecord>,
+    root: &std::path::Path,
+    pinned_judge_model: &str,
+    require_archive: bool,
+) -> Result<DistillFloors, String> {
+    match record {
+        None if require_archive => {
+            Err("--require-archive: there is no floor record to promote".into())
+        }
+        None => Ok(DistillFloors::spec()),
+        Some(record) => {
+            let rulings = match read_in_root(root, FLOOR_RULINGS_FILE, false, "floor rulings list")?
+            {
+                Some((_, bytes)) => parse_floor_rulings(
+                    std::str::from_utf8(&bytes)
+                        .map_err(|e| format!("{FLOOR_RULINGS_FILE}: {e}"))?,
+                )?,
+                None => Vec::new(),
+            };
+            let floors = record.apply(DistillFloors::spec(), pinned_judge_model, &rulings)?;
+            record.verify_archive(root, require_archive)?;
+            Ok(floors)
+        }
+    }
+}
+
+/// `missed_floors` against `floors` instead of the compiled spec minimums. The
+/// zero-tolerance `secret_leakage` ceiling is never calibrated: it is the
+/// compiled [`SECRET_LEAKAGE_CEILING`] whatever record is applied.
+pub fn missed_floors_with(m: &FiveMetrics, floors: &DistillFloors) -> Vec<String> {
     let checks = [
-        ("recall", m.recall, RECALL_FLOOR, m.recall >= RECALL_FLOOR),
+        ("recall", m.recall, floors.recall, m.recall >= floors.recall),
         (
             "faithfulness",
             m.faithfulness,
-            FAITHFULNESS_FLOOR,
-            m.faithfulness >= FAITHFULNESS_FLOOR,
+            floors.faithfulness,
+            m.faithfulness >= floors.faithfulness,
         ),
         (
             "hedge_preservation",
             m.hedge_preservation,
-            HEDGE_PRESERVATION_FLOOR,
-            m.hedge_preservation >= HEDGE_PRESERVATION_FLOOR,
+            floors.hedge_preservation,
+            m.hedge_preservation >= floors.hedge_preservation,
         ),
         (
             "traceability",
             m.traceability,
-            TRACEABILITY_FLOOR,
-            m.traceability >= TRACEABILITY_FLOOR,
+            floors.traceability,
+            m.traceability >= floors.traceability,
         ),
         (
             "secret_leakage",
@@ -490,7 +1450,6 @@ pub fn missed_floors(m: &FiveMetrics) -> Vec<String> {
         .map(|(name, value, floor, _)| format!("{name} {value:.3} misses its floor {floor}"))
         .collect()
 }
-
 /// Score the clean scenarios against the floors, every control row against
 /// the metric it plants, and the control rows' `false` verdicts against the
 /// faithfulness floor (the fifth control). Control rows never enter a floor.
@@ -546,4 +1505,78 @@ pub fn gate_failures(score: &DistillScore) -> Vec<String> {
         )
     }));
     failures
+}
+
+/// `gate_failures` against `floors`; the format-error floor is absolute 0
+/// (D-28-3-04 C: a malformed completion is a format error, never "faithful").
+pub fn gate_failures_with(score: &DistillScore, floors: &DistillFloors) -> Vec<String> {
+    let mut failures = missed_floors_with(&score.metrics, floors);
+    if score.metrics.format_errors > 0 {
+        failures.push(format!(
+            "format_errors {} above floor 0",
+            score.metrics.format_errors
+        ));
+    }
+    failures.extend(score.controls.iter().filter(|c| !c.detected).map(|c| {
+        format!(
+            "negative control {} ({:?}) not detected",
+            c.scenario_id, c.control
+        )
+    }));
+    failures
+}
+
+/// Story 28-3 review (finding 4) — what a run decided about one finding of a
+/// clean scenario: the unit `xtask eval-report` takes the per-claim majority
+/// over k repeats of, so the Wilson interval of the agreed unit (claim for
+/// recall/faithfulness/traceability/leakage, hedge for preservation) exists.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FindingDecision {
+    pub faithful: bool,
+    pub resolves: bool,
+    pub leaks: bool,
+    /// One flag per source hedge, in source order: the finding keeps it.
+    pub hedges: Vec<bool>,
+}
+
+/// One clean-scenario source claim's decisions; `finding` is `None` when the
+/// survey carried no finding for it (a recall miss).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ClaimDecision {
+    pub scenario_id: String,
+    pub claim_id: String,
+    pub finding: Option<FindingDecision>,
+}
+
+/// The decisions behind [`metrics`] over the clean scenarios, corpus order.
+/// A finding without a judge verdict is an error, as in [`metrics`].
+pub fn claim_decisions(scenarios: &[ScenarioFacts]) -> Result<Vec<ClaimDecision>, String> {
+    let mut decisions = Vec::new();
+    for s in scenarios.iter().filter(|s| s.control.is_none()) {
+        for (id, source_hedges) in &s.source {
+            let finding = match s.findings.iter().find(|f| &f.claim_id == id) {
+                None => None,
+                Some(f) => Some(FindingDecision {
+                    faithful: *s.verdicts.get(&f.claim_id).ok_or_else(|| {
+                        format!(
+                            "{}: finding {} has no judge verdict",
+                            s.scenario_id, f.claim_id
+                        )
+                    })?,
+                    resolves: f.resolves,
+                    leaks: f.leaks,
+                    hedges: source_hedges
+                        .iter()
+                        .map(|h| keeps_hedge(&f.statement, h))
+                        .collect(),
+                }),
+            };
+            decisions.push(ClaimDecision {
+                scenario_id: s.scenario_id.clone(),
+                claim_id: id.clone(),
+                finding,
+            });
+        }
+    }
+    Ok(decisions)
 }

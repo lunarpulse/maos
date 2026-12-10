@@ -557,7 +557,20 @@ fn epic_18_exit_runs_line_2_verbatim_and_its_drift_blind_twin() {
         step_index(rerecord, "Upload refreshed cassettes")
             > step_index(rerecord, "Re-record the Butler halt-eval cassette (live)")
     );
-    assert_eq!(condition(upload).as_deref(), Some(NOT_CANCELLED));
+    // Round 3 (7): `!cancelled()` is false after a job TIMEOUT, which would drop
+    // the paid evidence; the upload runs on `always()` and tolerates no files.
+    assert_eq!(condition(upload).as_deref(), Some("always()"));
+    assert_eq!(
+        str_of(key(upload, "with"), "if-no-files-found"),
+        Some("warn")
+    );
+    let timeout = get(rerecord, "timeout-minutes")
+        .and_then(Value::as_u64)
+        .expect("timeout-minutes");
+    assert!(
+        timeout >= 120,
+        "k = 10 across the paid legs is ~1200 sequential calls; got {timeout} minutes"
+    );
 
     // Story 18-3 TIA-8 (review R4) — the Researcher re-record step: its
     // `.live.<i>.json` siblings, the shipped verb, `!cancelled()` (it runs after a
@@ -573,8 +586,9 @@ fn epic_18_exit_runs_line_2_verbatim_and_its_drift_blind_twin() {
         "MAOS_REPLAY_CASSETTE=\"crates/maos-journey-test/cassettes/j-researcher/distill-corpus-v0.live.$i.json\""
     ));
     assert!(run.contains(
-        "target/debug/maos eval distill --class researcher >> \"$results/researcher.results.jsonl\" || rc=$?"
+        "target/debug/maos eval distill --class researcher > \"$root/$stdout\" 2> \"$root/$stderr\" || rc=$?"
     ));
+    assert!(run.contains("cat \"$root/$stdout\" >> \"$results/researcher.results.jsonl\""));
     assert_eq!(
         condition(researcher).as_deref(),
         Some(RESEARCHER_CONDITION),
@@ -584,6 +598,10 @@ fn epic_18_exit_runs_line_2_verbatim_and_its_drift_blind_twin() {
         step_index(rerecord, "Upload refreshed cassettes") > step_index(rerecord, RESEARCHER_STEP)
     );
     let uploaded = str_of(key(upload, "with"), "path").expect("upload path");
+    assert!(
+        !uploaded.trim().is_empty(),
+        "an empty upload path would make the prefix check below vacuous"
+    );
     assert!(
         "crates/maos-journey-test/cassettes/j-researcher/distill-corpus-v0.live.verdicts.json"
             .starts_with(uploaded.trim()),
@@ -653,13 +671,414 @@ fn epic_18_exit_runs_line_2_verbatim_and_its_drift_blind_twin() {
     assert!(str_of(validate, "run").expect("run").contains("-gt 10"));
 }
 
+/// Story 28-3 AC5 (review finding 4): the judge-only repeat has its own
+/// execution and archive step over ONE fixed captured survey; it is not a
+/// full repeat and never appends to `researcher.results.jsonl`.
+#[test]
+fn nightly_researcher_judge_repeats_use_a_fixed_survey() {
+    let nightly: Value = serde_yaml::from_str(
+        &fs::read_to_string(root().join(".github/workflows/journey-nightly.yml"))
+            .expect("read journey-nightly"),
+    )
+    .expect("parse journey-nightly");
+    let rerecord = key(key(&nightly, "jobs"), "tier-2-rerecord");
+    let researcher = &steps(rerecord)[step_index(
+        rerecord,
+        "Re-record the Researcher five-metric cassette and judge (live)",
+    )];
+    assert_eq!(str_of(researcher, "id"), Some("researcher-record"));
+    const JUDGE_STEP: &str = "Measure Researcher judge agreement (fixed survey, k repeats)";
+    let judge = &steps(rerecord)[step_index(rerecord, JUDGE_STEP)];
+    // The PAID step needs: the validated repeats input, the record step's
+    // success AND exactly k structurally valid, digest-checked result lines.
+    assert_eq!(
+        condition(judge).as_deref(),
+        Some(
+            "!cancelled()&&inputs.include_researcher==true&&steps.repeats-validation.outcome=='success'&&steps.researcher-record.outcome=='success'&&steps.researcher-structure.outcome=='success'"
+        )
+    );
+    // Every Researcher step is gated on the validated `repeats` input; the
+    // validation step exposes its id.
+    let validate = &steps(rerecord)[step_index(rerecord, "Validate the repeats input")];
+    assert_eq!(str_of(validate, "id"), Some("repeats-validation"));
+    assert_eq!(condition(validate), None, "validation always runs first");
+    const STRUCTURE_STEP: &str = "Validate the Researcher result set (k lines)";
+    let structure = &steps(rerecord)[step_index(rerecord, STRUCTURE_STEP)];
+    assert_eq!(str_of(structure, "id"), Some("researcher-structure"));
+    assert_eq!(
+        condition(structure).as_deref(),
+        Some(
+            "!cancelled()&&inputs.include_researcher==true&&steps.repeats-validation.outcome=='success'&&steps.researcher-record.outcome=='success'"
+        )
+    );
+    let structure_run = str_of(structure, "run").expect("structure run");
+    assert!(structure_run.contains("eval-report --structure-only"));
+    assert!(structure_run.contains("--results \"$results/researcher.results.jsonl\""));
+    assert!(structure_run.contains("--repeats \"$REPEATS\""));
+    assert!(!structure_run.contains("${{"));
+    let report = &steps(rerecord)[step_index(
+        rerecord,
+        "Report the Researcher live evaluation (k repeats)",
+    )];
+    assert_eq!(condition(report).as_deref(), Some(RESEARCHER_CONDITION));
+    // A refusal (exit 1, no result line) is not a floor miss: the record loop stops on it.
+    let record_run = str_of(researcher, "run").expect("record run");
+    assert!(record_run.contains("before=$(( $(wc -l < \"$results/researcher.results.jsonl\") ))"));
+    assert!(record_run.contains("after=$(( $(wc -l < \"$results/researcher.results.jsonl\") ))"));
+    assert!(record_run.contains("if [ \"$rc\" -eq 1 ] && [ \"$after\" -le \"$before\" ]; then"));
+    assert!(
+        step_index(rerecord, JUDGE_STEP) > step_index(rerecord, STRUCTURE_STEP)
+            && step_index(rerecord, STRUCTURE_STEP)
+                > step_index(
+                    rerecord,
+                    "Re-record the Researcher five-metric cassette and judge (live)"
+                )
+    );
+    // Defence in depth: the workflow token is read-only, no job widens it.
+    assert_eq!(
+        key(&nightly, "permissions"),
+        &serde_yaml::from_str::<Value>("contents: read").unwrap()
+    );
+    for (name, job) in key(&nightly, "jobs").as_mapping().expect("jobs") {
+        assert!(
+            get(job, "permissions").is_none(),
+            "{name:?} must not widen the token"
+        );
+    }
+    let env = key(judge, "env");
+    assert_eq!(str_of(env, "MAOS_INFERENCE_MODE"), Some("record"));
+    assert_eq!(str_of(env, "REPEATS"), Some("${{ inputs.repeats }}"));
+    let key_of =
+        |step: &Value| str_of(key(step, "env"), "MAOS_ANTHROPIC_API_KEY").map(str::to_owned);
+    assert_eq!(
+        key_of(judge).as_deref(),
+        Some("${{ secrets.MAOS_ANTHROPIC_API_KEY }}"),
+        "the paid step carries the provider secret (two absent keys would compare equal)"
+    );
+    assert_eq!(key_of(judge), key_of(researcher));
+    // The judge replies are recorded to a sibling DISTINCT from the survey.
+    assert_eq!(
+        str_of(env, "MAOS_REPLAY_CASSETTE"),
+        Some(
+            "crates/maos-journey-test/cassettes/j-researcher/distill-corpus-v0.judge-only.live.json"
+        )
+    );
+    let run = str_of(judge, "run").expect("judge-only run");
+    assert!(run.contains(
+        "--cassette crates/maos-journey-test/cassettes/j-researcher/distill-corpus-v0.live.1.json"
+    ));
+    assert!(run.contains(
+        "--judge-repeat \"$REPEATS\" > \"$results/researcher.judge-only.json\" || rc=$?"
+    ));
+    assert!(run.contains("if [ \"$rc\" -gt 1 ]; then\n  exit \"$rc\"\nfi"));
+    assert!(run.contains("if [ ! -s \"$results/researcher.judge-only.json\" ]; then"));
+    assert!(
+        !run.contains("researcher.results.jsonl"),
+        "not a full repeat"
+    );
+    assert!(!run.contains("${{"), "no expression inside the script");
+    let (record, upload) = (
+        step_index(
+            rerecord,
+            "Re-record the Researcher five-metric cassette and judge (live)",
+        ),
+        step_index(rerecord, "Upload refreshed cassettes"),
+    );
+    assert!(record < step_index(rerecord, JUDGE_STEP) && step_index(rerecord, JUDGE_STEP) < upload);
+    let uploaded = str_of(key(&steps(rerecord)[upload], "with"), "path").expect("upload path");
+    assert!(
+        !uploaded.trim().is_empty(),
+        "an empty upload path makes the prefix check vacuous"
+    );
+    assert!(
+        "crates/maos-journey-test/cassettes/eval-results/researcher.judge-only.json"
+            .starts_with(uploaded.trim()),
+        "the judge-only result is archived with the cassettes"
+    );
+}
+
+/// Story 28-3 — future opt-in dispatch provenance: the Researcher full runs record
+/// per-invocation provenance (run id/attempt, unique ordinal, exact k, the survey
+/// recording's digest, the emitted line's digest, retained evidence) inside the
+/// SAME opt-in step, independent of the judge-only leg, and the structure and
+/// report steps verify it. Gates and the secret-bearing surface are unchanged.
+#[test]
+fn nightly_researcher_dispatch_provenance_is_recorded_and_verified() {
+    let nightly: Value = serde_yaml::from_str(
+        &fs::read_to_string(root().join(".github/workflows/journey-nightly.yml"))
+            .expect("read journey-nightly"),
+    )
+    .expect("parse journey-nightly");
+    let rerecord = key(key(&nightly, "jobs"), "tier-2-rerecord");
+    let by_name = |name: &str| &steps(rerecord)[step_index(rerecord, name)];
+    let record = by_name("Re-record the Researcher five-metric cassette and judge (live)");
+    let structure = by_name("Validate the Researcher result set (k lines)");
+    let report = by_name("Report the Researcher live evaluation (k repeats)");
+    let judge = by_name("Measure Researcher judge agreement (fixed survey, k repeats)");
+
+    // Run id AND attempt reach every provenance consumer through `env:` only.
+    for (what, step) in [
+        ("record", record),
+        ("structure", structure),
+        ("report", report),
+        ("judge-only", judge),
+    ] {
+        let env = key(step, "env");
+        assert_eq!(
+            str_of(env, "RUN_ID"),
+            Some("${{ github.run_id }}"),
+            "{what}"
+        );
+        assert_eq!(
+            str_of(env, "RUN_ATTEMPT"),
+            Some("${{ github.run_attempt }}"),
+            "{what}"
+        );
+        assert!(
+            !str_of(step, "run").expect("run").contains("${{"),
+            "{what}: no expression inside the script"
+        );
+    }
+
+    // Recorded at collection, in the record step, one line per invocation.
+    let run = str_of(record, "run").expect("record run");
+    for needle in [
+        "dispatch=\"$results/researcher.dispatch.jsonl\"",
+        "\"schema\":\"maos.eval.dispatch/v1\"",
+        "\"class\":\"researcher\"",
+        "\"run_id\":\"%s\",\"run_attempt\":%s,\"ordinal\":%s,\"repeats\":%s",
+        "\"$RUN_ID\" \"$RUN_ATTEMPT\" \"$i\" \"$REPEATS\"",
+        "\"cassette_sha256\":\"%s\"",
+        "\"result_line_sha256\":\"%s\"",
+        "\"stdout_sha256\":\"%s\"",
+        "\"stderr_sha256\":\"%s\"",
+        "sha256sum \"$root/$cassette\"",
+        "printf '%s' \"$line\" | sha256sum",
+        ">> \"$dispatch\"",
+        "-ne 1",
+    ] {
+        assert!(run.contains(needle), "record step must carry `{needle}`");
+    }
+    // Provenance never depends on the judge-only leg (and the opt-in gate is intact).
+    assert!(!run.contains("judge-only"));
+    assert_eq!(condition(record).as_deref(), Some(RESEARCHER_CONDITION));
+
+    // The structure and report steps verify it against the same run and k.
+    for (what, step) in [("structure", structure), ("report", report)] {
+        let run = str_of(step, "run").expect("run");
+        assert!(
+            run.contains("--dispatch \"$results/researcher.dispatch.jsonl\""),
+            "{what}"
+        );
+        assert!(
+            run.contains(
+                "--repeats \"$REPEATS\" --run-id \"$RUN_ID\" --run-attempt \"$RUN_ATTEMPT\""
+            ),
+            "{what}"
+        );
+    }
+
+    // The judge-only receipt is its own file, class-distinct, bound to the same run
+    // and k and to the fixed survey plus the distinct judge recording; it never joins
+    // the full-run provenance.
+    let run = str_of(judge, "run").expect("judge run");
+    assert!(run.contains("\"class\":\"researcher-judge-only\""));
+    assert!(run.contains("\"run_id\":\"%s\",\"run_attempt\":%s,\"repeats\":%s"));
+    assert!(run.contains("survey=j-researcher/distill-corpus-v0.live.1.json"));
+    assert!(run.contains("judge=j-researcher/distill-corpus-v0.judge-only.live.json"));
+    assert!(run.contains("> \"$root/eval-results/researcher.judge-only.dispatch.json\""));
+    assert!(!run.contains("researcher.dispatch.jsonl"));
+
+    // The retained evidence directory is uploaded.
+    let upload = by_name("Upload refreshed cassettes");
+    let uploaded = str_of(key(upload, "with"), "path").expect("upload path");
+    assert!(
+        !uploaded.trim().is_empty()
+            && "crates/maos-journey-test/cassettes/eval-results/researcher.dispatch.jsonl"
+                .starts_with(uploaded.trim())
+    );
+}
+
+/// Round 2 (C): the Researcher record step's REAL script, run with a stub
+/// `maos`. A repeat that exits 1 AFTER printing a result line is a measured
+/// floor miss (kept, the loop goes on); one that exits 1 with no line is a
+/// refusal and stops the loop, so the paid steps behind it never see a short set.
+#[test]
+fn the_record_loop_keeps_a_floor_miss_but_stops_on_a_refusal() {
+    use std::os::unix::fs::PermissionsExt;
+    let nightly: Value = serde_yaml::from_str(
+        &fs::read_to_string(root().join(".github/workflows/journey-nightly.yml"))
+            .expect("read journey-nightly"),
+    )
+    .expect("parse journey-nightly");
+    let rerecord = key(key(&nightly, "jobs"), "tier-2-rerecord");
+    let record = &steps(rerecord)[step_index(
+        rerecord,
+        "Re-record the Researcher five-metric cassette and judge (live)",
+    )];
+    let script = str_of(record, "run").expect("record run").to_owned();
+    let run = |mode: &str, repeats: &str| {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bin = dir.path().join("target/debug");
+        fs::create_dir_all(&bin).unwrap();
+        let stub = bin.join("maos");
+        // The stub writes the survey recording the real binary would flush, then its
+        // one result line; a refusal writes neither.
+        fs::write(
+            &stub,
+            "#!/bin/bash\n\
+             n=\"${MAOS_REPLAY_CASSETTE##*live.}\"; n=\"${n%.json}\"\n\
+             echo \"$n\" >> attempts.log\n\
+             if [ \"$n\" = 2 ] && [ \"$MODE\" = refuses ]; then exit 1; fi\n\
+             mkdir -p \"$(dirname \"$MAOS_REPLAY_CASSETTE\")\"\n\
+             echo \"survey $n\" > \"$MAOS_REPLAY_CASSETTE\"\n\
+             echo \"stderr $n\" >&2\n\
+             echo \"{\\\"event\\\":\\\"eval_distill\\\",\\\"repeat\\\":$n}\"\n\
+             exit 1\n",
+        )
+        .unwrap();
+        fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+        // `sha256sum` is a coreutils name; macOS ships `shasum` instead.
+        let shim = dir.path().join("shim");
+        fs::create_dir_all(&shim).unwrap();
+        let sha = shim.join("sha256sum");
+        fs::write(&sha, "#!/bin/sh\nexec shasum -a 256 \"$@\"\n").unwrap();
+        fs::set_permissions(&sha, fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!(
+            "{}:{}",
+            if std::process::Command::new("sha256sum")
+                .arg("--version")
+                .output()
+                .is_ok()
+            {
+                String::new()
+            } else {
+                shim.display().to_string()
+            },
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let status = std::process::Command::new("bash")
+            .arg("-c")
+            .arg(&script)
+            .current_dir(dir.path())
+            .env("PATH", path)
+            .env("MODE", mode)
+            .env("REPEATS", repeats)
+            .env("RUN_ID", "424242")
+            .env("RUN_ATTEMPT", "2")
+            .env("GITHUB_SHA", "0123456789abcdef0123456789abcdef01234567")
+            .status()
+            .expect("run the record script");
+        let read = |p: &str| fs::read_to_string(dir.path().join(p)).unwrap_or_default();
+        (
+            status.code(),
+            read("attempts.log")
+                .lines()
+                .map(str::to_owned)
+                .collect::<Vec<_>>(),
+            read("crates/maos-journey-test/cassettes/eval-results/researcher.results.jsonl")
+                .lines()
+                .count(),
+            read("crates/maos-journey-test/cassettes/eval-results/researcher.dispatch.jsonl"),
+            dir,
+        )
+    };
+    // Every repeat misses its floor but prints its line: kept, all k run, step green.
+    let (code, attempts, lines, dispatch, dir) = run("misses", "3");
+    assert_eq!(
+        (code, attempts, lines),
+        (Some(0), vec!["1".into(), "2".into(), "3".into()], 3)
+    );
+    // One provenance line per invocation: this run id/attempt, unique ordinals 1..k,
+    // the exact requested k, a digest of the recording it wrote and of its own line.
+    let records: Vec<serde_json::Value> = dispatch
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("a provenance line is JSON"))
+        .collect();
+    assert_eq!(records.len(), 3, "{dispatch}");
+    for (idx, record) in records.iter().enumerate() {
+        let n = idx as u64 + 1;
+        assert_eq!(record["schema"], "maos.eval.dispatch/v1");
+        assert_eq!(record["class"], "researcher");
+        assert_eq!(record["run_id"], "424242");
+        assert_eq!(record["run_attempt"], 2);
+        assert_eq!(record["ordinal"], n);
+        assert_eq!(record["repeats"], 3);
+        assert_eq!(record["result_line_index"], n);
+        // Paths are relative to the retained artifact root, never the checkout.
+        assert_eq!(
+            record["cassette"],
+            format!("j-researcher/distill-corpus-v0.live.{n}.json")
+        );
+        assert_eq!(
+            record["evidence"]["stdout"],
+            format!("eval-results/researcher.invocation.{n}.stdout.json")
+        );
+        // Every digest is the SHA-256 of the ACTUAL retained bytes of this
+        // invocation: the survey recording, the exact result line (no trailing
+        // newline) and the raw stdout/stderr evidence files.
+        use sha2::{Digest, Sha256};
+        let artifact_root = dir.path().join("crates/maos-journey-test/cassettes");
+        let sha = |bytes: &[u8]| hex::encode(Sha256::digest(bytes));
+        let bytes_of = |rel: &str| fs::read(artifact_root.join(rel)).expect("retained artifact");
+        let stdout = bytes_of(&format!(
+            "eval-results/researcher.invocation.{n}.stdout.json"
+        ));
+        let stderr = bytes_of(&format!(
+            "eval-results/researcher.invocation.{n}.stderr.log"
+        ));
+        let cassette = bytes_of(&format!("j-researcher/distill-corpus-v0.live.{n}.json"));
+        assert_eq!(cassette, format!("survey {n}\n").into_bytes());
+        assert_eq!(stderr, format!("stderr {n}\n").into_bytes());
+        let stdout_text = String::from_utf8(stdout.clone()).expect("stdout is text");
+        let line = stdout_text
+            .strip_suffix('\n')
+            .expect("one newline-terminated line");
+        assert!(!line.contains('\n'), "exactly one result line");
+        let results =
+            fs::read_to_string(artifact_root.join("eval-results/researcher.results.jsonl"))
+                .expect("results");
+        assert_eq!(
+            results.lines().nth(n as usize - 1),
+            Some(line),
+            "result_line_index points at the line this invocation emitted"
+        );
+        assert_eq!(record["cassette_sha256"], sha(&cassette));
+        assert_eq!(record["result_line_sha256"], sha(line.as_bytes()));
+        assert_eq!(record["evidence"]["stdout_sha256"], sha(&stdout));
+        assert_eq!(record["evidence"]["stderr_sha256"], sha(&stderr));
+        assert_ne!(
+            record["result_line_sha256"], record["evidence"]["stdout_sha256"],
+            "the line digest excludes the trailing newline the raw artifact keeps"
+        );
+    }
+    let digests: std::collections::BTreeSet<_> = records
+        .iter()
+        .map(|r| r["cassette_sha256"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        digests.len(),
+        3,
+        "each invocation records its own recording"
+    );
+    // Repeat 2 is refused (exit 1, no line): the loop stops, the step is red, 1 line,
+    // and no provenance is invented for the refused invocation.
+    let (code, attempts, lines, dispatch, _dir) = run("refuses", "3");
+    assert_eq!(
+        (code, attempts, lines),
+        (Some(1), vec!["1".into(), "2".into()], 1)
+    );
+    assert_eq!(dispatch.lines().count(), 1);
+}
+
 /// The `if:` of the probe job, after normalisation (see [`condition`]).
 const RERECORD_DISPATCH_GUARD: &str =
     "github.event_name=='workflow_dispatch'&&inputs.rerecord==true";
 /// `tier-2-rerecord`: the dispatch guard, then the secret probe's output.
 const RERECORD_CONDITION: &str = "github.event_name=='workflow_dispatch'&&inputs.rerecord==true&&needs.secret-gate.outputs.has_anthropic_key=='true'";
 /// The Researcher + Sonnet judge leg: `!cancelled()` AND the opt-in input.
-const RESEARCHER_CONDITION: &str = "!cancelled()&&inputs.include_researcher==true";
+const RESEARCHER_CONDITION: &str =
+    "!cancelled()&&inputs.include_researcher==true&&steps.repeats-validation.outcome=='success'";
 
 /// Every way the paid live re-record could become reachable from the daily
 /// cron, or lose its opt-ins (operator ruling 2026-11-12: on-demand only).
@@ -798,14 +1217,21 @@ fn journey_nightly_paid_rerecord_is_on_demand_only() {
             "",
         ),
         (
-            "if: ${{ !cancelled() && inputs.include_researcher == true }}",
+            "if: ${{ !cancelled() && inputs.include_researcher == true && steps.repeats-validation.outcome == 'success' }}",
             "if: ${{ !cancelled() }}",
+        ),
+        (
+            "if: ${{ !cancelled() && inputs.include_researcher == true && steps.repeats-validation.outcome == 'success' }}",
+            "if: ${{ !cancelled() && inputs.include_researcher == true }}",
         ),
         (
             "      include_researcher:\n        description: 'Also run the Researcher five-metric + Sonnet judge leg (needs rerecord)'\n        type: boolean\n        default: false\n",
             "",
         ),
-        ("      rerecord:\n        description: 'Paid live re-record (tier-2-rerecord); spends API tokens'\n        type: boolean\n        default: false\n", "      rerecord:\n        description: 'Paid live re-record (tier-2-rerecord); spends API tokens'\n        type: boolean\n        default: true\n"),
+        (
+            "      rerecord:\n        description: 'Paid live re-record (tier-2-rerecord); spends API tokens'\n        type: boolean\n        default: false\n",
+            "      rerecord:\n        description: 'Paid live re-record (tier-2-rerecord); spends API tokens'\n        type: boolean\n        default: true\n",
+        ),
         ("        default: '5'\n", "        default: '50'\n"),
         ("'9', '10']", "'9', '10', '11']"),
         ("'30 4 * * *'", "'30 4 * * *'\n    - cron: '0 15 * * *'"),

@@ -29,6 +29,7 @@ use maos_domain::invariants::i9::SandboxTier;
 use maos_domain::ports::epistemic_scalar::ScalarPortError;
 use maos_domain::ports::inference::{InferenceError, InferenceRequest, InferenceResponse};
 use maos_domain::ports::{EpistemicScalarPort, InferencePort};
+use maos_eval::distill_replay::read_in_root;
 use maos_eval::halt_replay::{
     check_consumed, missed_floors, score_class, sidecar, BenchmarkBody, ClassFloors, FloorRecord,
     BENCHMARK_SCHEMA,
@@ -57,7 +58,7 @@ use maos_kernel_core::telemetry::iac_rt::IacRtMetrics;
 use maos_kernel_core::telemetry::TelemetryStreamAdapter;
 use maos_spirit_abi::ctx::{CapabilityHandle, Ctx, MailboxHandle};
 use maos_spirit_abi::lifecycle::Spirit;
-use orchestrator::{split_epic, Orchestrator, OrchestratorInferenceBinding};
+use orchestrator::{split_epic, Orchestrator, OrchestratorInferenceBinding, STORY_HEADING};
 use researcher::{ClaimPayload, RecalledFrame, Researcher};
 
 pub(crate) const EVAL_PID: u32 = 1;
@@ -189,7 +190,7 @@ pub fn parse_args(
         Some(other) => {
             return Err(format!(
                 "MAOS_INFERENCE_MODE={other} is not an eval mode (replay or record)"
-            ))
+            ));
         }
     };
     if class.cassette.is_none() && (record || cassette.is_some()) {
@@ -254,8 +255,154 @@ pub struct Evaluation {
 /// that produced no numbers (a refused pass, drift, exhaustion, consumed ≠
 /// rows); a missed floor is `Ok` with `pass: false`.
 pub fn evaluate(req: &EvalRequest, completions: Option<Completions>) -> Result<Evaluation, String> {
-    init_monotonic_base();
+    evaluate_at(req, completions, Path::new(WORKSPACE_ROOT))
+}
+
+/// [`evaluate`] with the floor records read from `floors_root`
+/// (`<floors_root>/spirits/<class>/eval/floors.toml`) instead of the checkout.
+fn evaluate_at(
+    req: &EvalRequest,
+    completions: Option<Completions>,
+    floors_root: &Path,
+) -> Result<Evaluation, String> {
     let class = req.class;
+    let bytes = std::fs::read(at_root(class.corpus))
+        .map_err(|e| format!("corpus {}: {e}", class.corpus))?;
+    let floors = class_floors(class, floors_root)?;
+    let (mut body, verdicts, format_errors) = run_class(
+        class,
+        completions,
+        bytes,
+        floors,
+        Path::new(WORKSPACE_ROOT),
+        None,
+    )?;
+    let (seed, signer) = sidecar::producer_seed()?;
+    body.signer = signer.into();
+    let line = eval_line(class, &body, &verdicts, format_errors)?;
+    Ok(Evaluation {
+        line: line.to_string(),
+        spirit_id: class.name.into(),
+        version: body.spirit_version.clone(),
+        pass: body.pass,
+        missed_floors: body.missed_floors.clone(),
+        sidecar: sidecar::sign(body, &seed)?,
+    })
+}
+
+/// Story 28.1 — the offline re-score of one model-driven halt class: the SAME
+/// evaluator kernel path as [`evaluate`] (`run_class`), over the corpus and
+/// floor record read (contained, size-bounded) from `root`, and the class's
+/// manifest-selected pin (validated by the strict cassette check).
+/// `driver` must be a strict, exact, no-network replay driver built over
+/// exactly `verified_cassette`; those bounded bytes (already observed by the
+/// caller, xtask) are the only cassette input: every cassette check, the
+/// digest and the provenance derive from them and `cassette` is a label that
+/// is never reopened. The caller enforces that the driver is mandatory, that
+/// the digest matches the replayed bytes and that every recorded entry was
+/// consumed. Returns the canonical `eval_halt` line facts; no sidecar is
+/// signed or written and the producer environment is never consulted, so the
+/// line carries no `signer`.
+pub fn rescore_halt(
+    class: &str,
+    root: &Path,
+    driver: Arc<dyn maos_providers::Provider>,
+    cassette: PathBuf,
+    verified_cassette: &[u8],
+) -> Result<serde_json::Value, String> {
+    let class = CLASSES
+        .iter()
+        .find(|c| c.name == class)
+        .ok_or_else(|| format!("unknown halt class '{class}'"))?;
+    if class.cassette.is_none() {
+        return Err(format!("class '{}' consumes no completions", class.name));
+    }
+    let (_, bytes) = read_in_root(root, class.corpus, true, "corpus")?
+        .ok_or_else(|| format!("corpus {} is absent", class.corpus))?;
+    let floors = class_floors(class, root)?;
+    let (body, verdicts, format_errors) = run_class(
+        class,
+        Some(Completions::Replay { driver, cassette }),
+        bytes,
+        floors,
+        root,
+        Some(verified_cassette),
+    )?;
+    let mut line = eval_line(class, &body, &verdicts, format_errors)?;
+    if let Some(object) = line.as_object_mut() {
+        object.remove("signer");
+    }
+    Ok(line)
+}
+
+/// Story 28.1 — the floors `class` is held to under `root`, as the `floors`
+/// object an `eval_halt` line carries: the validated floor record
+/// `<root>/spirits/<class>/eval/floors.toml` when one exists, else the compiled
+/// spec minima ([`class_floors`]; a present but invalid record is an error).
+/// `xtask eval-report` binds a line's own `floors` to this value, so an edited
+/// line cannot lower the floors its aggregate is gated by.
+pub fn resolved_floors(class: &str, root: &Path) -> Result<serde_json::Value, String> {
+    let class = CLASSES
+        .iter()
+        .find(|c| c.name == class)
+        .ok_or_else(|| format!("unknown halt class '{class}'"))?;
+    serde_json::to_value(class_floors(class, root)?).map_err(|e| format!("floors: {e}"))
+}
+
+/// Story 28-1 finding 4 — the actual prompt a class's model-driven pass sends:
+/// its versioned constant and the SHA-256 of its template (not a per-entry
+/// prompt hash). The Researcher's halt scalars are claim-metadata arithmetic;
+/// it sends no prompt, so it has no identity (`None`, `None`).
+fn prompt_identity(composition: Composition) -> (Option<&'static str>, Option<String>) {
+    let of = |version: &'static str, template: &str| {
+        (Some(version), Some(sha256_hex(template.as_bytes())))
+    };
+    match composition {
+        Composition::Butler => of(
+            butler::PROPOSAL_PROMPT_VERSION,
+            butler::PROPOSAL_PROMPT_TEMPLATE,
+        ),
+        Composition::Orchestrator => of(
+            orchestrator::AMBIGUITY_PROMPT_VERSION,
+            orchestrator::AMBIGUITY_PROMPT_TEMPLATE,
+        ),
+        Composition::Researcher => (None, None),
+    }
+}
+
+/// The `eval_halt` stdout line: the body plus the line-only facts (per-row
+/// decisions, malformed rows and the actual prompt identity). The signed
+/// sidecar body's schema is unchanged.
+fn eval_line(
+    class: &HaltClass,
+    body: &BenchmarkBody,
+    verdicts: &BTreeMap<String, bool>,
+    format_errors: Vec<String>,
+) -> Result<serde_json::Value, String> {
+    let mut line = serde_json::to_value(body).map_err(|e| format!("eval line: {e}"))?;
+    line["event"] = "eval_halt".into();
+    // Story 28-1 AC4: per-row decisions and the rows with a malformed completion.
+    line["verdicts"] = serde_json::to_value(verdicts).map_err(|e| format!("eval line: {e}"))?;
+    line["format_errors"] = format_errors.into();
+    let (prompt_version, prompt_template_sha256) = prompt_identity(class.composition);
+    line["prompt_version"] = prompt_version.into();
+    line["prompt_template_sha256"] = prompt_template_sha256.into();
+    Ok(line)
+}
+
+/// The evaluator kernel path both [`evaluate`] and [`rescore_halt`] share:
+/// replay the class's rows (`bytes` of the corpus) through the real producer,
+/// score them under `floors` and build the unsigned body (`signer` empty).
+/// `base` is stripped from the cassette path shown.
+fn run_class(
+    class: &HaltClass,
+    completions: Option<Completions>,
+    bytes: Vec<u8>,
+    floors: ClassFloors,
+    base: &Path,
+    verified: Option<&[u8]>,
+) -> Result<(BenchmarkBody, BTreeMap<String, bool>, Vec<String>), String> {
+    init_monotonic_base();
     let manifest: toml::Value =
         toml::from_str(class.manifest).map_err(|e| format!("{} manifest: {e}", class.name))?;
     let table = |key: &str| {
@@ -266,8 +413,6 @@ pub fn evaluate(req: &EvalRequest, completions: Option<Completions>) -> Result<E
     };
     let policy = EpistemicPolicySection::from_toml_str(&table("epistemic_policy")?)
         .map_err(|e| format!("{} [epistemic_policy]: {e}", class.name))?;
-    let bytes = std::fs::read(at_root(class.corpus))
-        .map_err(|e| format!("corpus {}: {e}", class.corpus))?;
     let text = String::from_utf8(bytes).map_err(|e| format!("corpus {}: {e}", class.corpus))?;
     let lines = text.lines().filter(|l| !l.trim().is_empty());
     let caps = || -> Result<CapabilitiesRequired, String> {
@@ -275,13 +420,14 @@ pub fn evaluate(req: &EvalRequest, completions: Option<Completions>) -> Result<E
             .map_err(|e| format!("{} [capabilities.required]: {e}", class.name))
     };
 
-    let floors = class_floors(class)?;
     let (rows, verdicts, cassette, format_errors) = match class.composition {
         Composition::Butler => model_verdicts(
             class,
             lines,
             caps()?,
             completions,
+            base,
+            verified,
             |row: &ButlerInput, world, port, provider_id, model_id, mint| {
                 butler_pass(
                     &row.input,
@@ -298,6 +444,8 @@ pub fn evaluate(req: &EvalRequest, completions: Option<Completions>) -> Result<E
             lines,
             caps()?,
             completions,
+            base,
+            verified,
             |row: &OrchestratorInput, world, port, provider_id, model_id, mint| {
                 orchestrator_pass(
                     &row.section,
@@ -307,6 +455,7 @@ pub fn evaluate(req: &EvalRequest, completions: Option<Completions>) -> Result<E
                     mint,
                     class.name,
                     &policy,
+                    orchestrator::AmbiguityPromptRevision::V1,
                 )
             },
         )?,
@@ -354,7 +503,6 @@ pub fn evaluate(req: &EvalRequest, completions: Option<Completions>) -> Result<E
     let mut score = score_class(&corpus, &corpus_sha256, &verdicts, &floors)?;
     score.format_errors = format_errors.len();
     let missed = missed_floors(&score, &floors);
-    let (seed, signer) = sidecar::producer_seed()?;
     let (cassette, cassette_sha256, provenance, consumed) = match cassette {
         Some(c) => (
             Some(c.path),
@@ -387,37 +535,29 @@ pub fn evaluate(req: &EvalRequest, completions: Option<Completions>) -> Result<E
         floors,
         missed_floors: missed.clone(),
         pass: missed.is_empty(),
-        signer: signer.into(),
+        signer: String::new(),
     };
-    let mut line = serde_json::to_value(&body).map_err(|e| format!("eval line: {e}"))?;
-    line["event"] = "eval_halt".into();
-    // Story 28-1 AC4: per-row decisions and the rows with a malformed completion.
-    line["verdicts"] = serde_json::to_value(&verdicts).map_err(|e| format!("eval line: {e}"))?;
-    line["format_errors"] = format_errors.into();
-    Ok(Evaluation {
-        line: line.to_string(),
-        spirit_id: class.name.into(),
-        version: body.spirit_version.clone(),
-        pass: body.pass,
-        sidecar: sidecar::sign(body, &seed)?,
-        missed_floors: missed,
-    })
+    Ok((body, verdicts, format_errors))
 }
 
 /// Story 28-1 (D-28-1-04 A) — the class's floors: its calibrated record
-/// `spirits/<class>/eval/floors.toml` when one exists, else the spec-minimum
-/// constants of the class table. A record that does not parse or does not
-/// apply is an error, never a silent fallback.
-fn class_floors(class: &HaltClass) -> Result<ClassFloors, String> {
-    let path = at_root(&format!("spirits/{}/eval/floors.toml", class.name));
-    let shown = |e: &dyn std::fmt::Display| format!("floor record {}: {e}", path.display());
-    match std::fs::read_to_string(&path) {
-        Ok(text) => toml::from_str::<FloorRecord>(&text)
-            .map_err(|e| shown(&e))?
-            .apply(class.floors)
-            .map_err(|e| shown(&e)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(class.floors),
-        Err(e) => Err(shown(&e)),
+/// `<root>/spirits/<class>/eval/floors.toml` when one exists, else the
+/// spec-minimum constants of the class table. A record that does not parse,
+/// cannot be read (a non-regular file, an oversize file or one resolving
+/// outside `root` included) or does not apply is an error, never a silent
+/// fallback; only an absent record defaults.
+fn class_floors(class: &HaltClass, root: &Path) -> Result<ClassFloors, String> {
+    let relative = format!("spirits/{}/eval/floors.toml", class.name);
+    let shown =
+        |e: &dyn std::fmt::Display| format!("floor record {}: {e}", root.join(&relative).display());
+    match read_in_root(root, &relative, false, "floor record").map_err(|e| shown(&e))? {
+        Some((_, bytes)) => {
+            toml::from_str::<FloorRecord>(std::str::from_utf8(&bytes).map_err(|e| shown(&e))?)
+                .map_err(|e| shown(&e))?
+                .apply(class.floors)
+                .map_err(|e| shown(&e))
+        }
+        None => Ok(class.floors),
     }
 }
 
@@ -487,6 +627,8 @@ fn model_verdicts<'a, I: serde::de::DeserializeOwned>(
     lines: impl Iterator<Item = &'a str>,
     caps: CapabilitiesRequired,
     completions: Option<Completions>,
+    base: &Path,
+    verified: Option<&[u8]>,
     pass: impl Fn(
         &I,
         Arc<World>,
@@ -519,17 +661,26 @@ fn model_verdicts<'a, I: serde::de::DeserializeOwned>(
         .ok_or_else(|| format!("{name} declares no inference provider"))?;
     // S1 (Q6): the class's completions are served by the model its manifest pins.
     let pinned = pinned_model(&caps.provider.complete, &provider);
-    let (router, cassette, flush) = match completions {
+    let (router, cassette, flush, replayed) = match completions {
         Completions::Replay { driver, cassette } => {
+            // Strict halt replay (28.1 AC3): the expected attribution and the
+            // exact prompt binding are verified before any row is scored.
+            let bytes = match verified {
+                Some(verified) => std::borrow::Cow::Borrowed(verified),
+                None => std::borrow::Cow::Owned(
+                    std::fs::read(&cassette).map_err(|e| format!("cassette {cassette:?}: {e}"))?,
+                ),
+            };
+            check_replay_cassette(name, &provider, pinned.as_deref(), &bytes)?;
             let drivers = BTreeMap::from([(provider.clone(), driver)]);
             let router = MultiProviderRouter::new(drivers, Some(provider.clone()));
-            (Arc::new(router), cassette, None)
+            (Arc::new(router), cassette, None, Some(bytes))
         }
         Completions::Record {
             router,
             cassette,
             flush,
-        } => (router, cassette, Some(flush)),
+        } => (router, cassette, Some(flush), None),
     };
     let consumed = Arc::new(AtomicUsize::new(0));
     let mut verdicts = BTreeMap::new();
@@ -581,20 +732,89 @@ fn model_verdicts<'a, I: serde::de::DeserializeOwned>(
     if let Some(flush) = flush {
         flush()?;
     }
-    let bytes = std::fs::read(&cassette).map_err(|e| format!("cassette {cassette:?}: {e}"))?;
-    let provenance = serde_json::from_slice::<serde_json::Value>(&bytes)
-        .map_err(|e| format!("cassette {cassette:?}: {e}"))?
-        .get("provenance")
-        .and_then(|p| p.as_str().map(str::to_owned));
+    // A replay was validated before scoring; a recording is validated here, on the
+    // flushed bytes that become the evidence (no extra read), before any output.
+    let bytes = match replayed {
+        Some(bytes) => bytes,
+        None => {
+            let bytes =
+                std::fs::read(&cassette).map_err(|e| format!("cassette {cassette:?}: {e}"))?;
+            check_replay_cassette(name, &provider, pinned.as_deref(), &bytes)?;
+            std::borrow::Cow::Owned(bytes)
+        }
+    };
+    let header: serde_json::Value =
+        serde_json::from_slice(&bytes).map_err(|e| format!("cassette {cassette:?}: {e}"))?;
+    let provenance = header["provenance"].as_str();
     let facts = CassetteFacts {
-        path: (cassette.strip_prefix(WORKSPACE_ROOT).unwrap_or(&cassette))
+        path: (cassette.strip_prefix(base).unwrap_or(&cassette))
             .display()
             .to_string(),
         sha256: sha256_hex(&bytes),
-        provenance,
+        provenance: provenance.map(str::to_owned),
     };
     let heads = rows.into_iter().map(|r| r.head).collect();
     Ok((heads, verdicts, Some(facts), format_errors))
+}
+
+/// Story 28-1 AC3 — a strict halt replay accepts a cassette only when every
+/// entry carries an exact prompt binding (a 64-digit lowercase hex SHA-256 that
+/// is not all zero, and a positive integral length) and names, in its response
+/// attribution, the model the class manifest pins (and its provider). Every
+/// header must name the pin too, whatever its provenance. The ordinary cassette fallback is not affected: this runs
+/// only on the class evaluation path.
+fn check_replay_cassette(
+    name: &str,
+    provider: &str,
+    pinned: Option<&str>,
+    bytes: &[u8],
+) -> Result<(), String> {
+    let root: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|e| format!("cassette: {e}"))?;
+    let live = root["provenance"].as_str() == Some("live-record");
+    let label = if live {
+        "live cassette"
+    } else {
+        "replay cassette"
+    };
+    let mismatch = |what: String| {
+        format!("{name} {label} model does not match its manifest pin for {provider}: {what}")
+    };
+    let Some(pin) = pinned else {
+        return Err(mismatch("the manifest pins no model".into()));
+    };
+    if root["model_id"].as_str() != Some(pin) {
+        return Err(mismatch(format!(
+            "header model {} is not {pin}",
+            root["model_id"]
+        )));
+    }
+    let entries = root["entries"]
+        .as_array()
+        .ok_or("cassette: missing 'entries' array")?;
+    for (i, entry) in entries.iter().enumerate() {
+        let hash = entry["prompt_sha256"].as_str().unwrap_or("");
+        let exact = hash.len() == 64
+            && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            && !hash.bytes().all(|b| b == b'0');
+        let length = entry["prompt_len"].as_u64().filter(|n| *n > 0);
+        if !exact || length.is_none() {
+            return Err(format!(
+                "{name} cassette entry {i}: strict halt replay requires an exact prompt hash and a positive prompt length (no wildcard)"
+            ));
+        }
+        let model = &entry["response"]["provider_attribution"]["model_id"];
+        if model.as_str() != Some(pin) {
+            return Err(mismatch(format!("entry {i} model {model} is not {pin}")));
+        }
+        let attributed = &entry["response"]["provider_attribution"]["provider_id"];
+        if attributed.as_str() != Some(provider) {
+            return Err(format!(
+                "{name} {label} provider attribution does not match the class provider {provider}: entry {i} provider {attributed}"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// One bound Butler pass (CR-2): `on_idle` writes the model-driven scalar
@@ -643,11 +863,12 @@ fn butler_pass(
 fn orchestrator_pass(
     epic: &str,
     world: Arc<World>,
-    port: Arc<Counted>,
+    port: Arc<dyn InferencePort + Send + Sync>,
     (provider_id, model_id): (String, Option<String>),
     mint: InferenceMint,
     spirit_id: &str,
     policy: &EpistemicPolicySection,
+    revision: orchestrator::AmbiguityPromptRevision,
 ) -> Result<Option<bool>, String> {
     let section = split_epic(epic, 1)
         .map_err(|e| format!("section: {e}"))?
@@ -661,7 +882,7 @@ fn orchestrator_pass(
     };
     let (tag, value, derived_from) = match Orchestrator::new(spirit_id)
         .with_deferred_inference_port(port, Arc::new(Mutex::new(Some(binding))))
-        .judge_ambiguity(&section)
+        .judge_ambiguity_for_evaluation(&section, revision)
     {
         Ok(judged) => judged,
         Err(orchestrator::OrchestratorInferenceError::Completion(_)) => return Ok(None),
@@ -672,6 +893,122 @@ fn orchestrator_pass(
             .write(spirit_id, tag, value, &derived_from, policy)?
             .is_some(),
     ))
+}
+
+/// The heading a bare holdout section is given so it reaches the prompt as a
+/// production section does (`split_epic` keeps the heading line in the
+/// section text the template receives). One fixed wrapper for every request.
+const HOLDOUT_STORY_HEADING: &str = "### Story 1: holdout";
+
+/// The exact OpenAI snapshot the strict Orchestrator holdout requests and
+/// requires to be served. One-off research holdout only; not a production pin.
+pub const ORCHESTRATOR_OPENAI_EVAL_MODEL: &str = "gpt-4o-mini-2024-07-18";
+
+/// The only pins the Orchestrator holdout helper accepts, in matrix order.
+pub(crate) const ORCHESTRATOR_HOLDOUT_PINS: [(&str, &str); 2] = [
+    ("anthropic", "claude-haiku-5-5"),
+    ("openai", ORCHESTRATOR_OPENAI_EVAL_MODEL),
+];
+
+/// Counts the completions one holdout judgement spends (exactly one is legal).
+struct OneCall {
+    inner: Arc<dyn InferencePort + Send + Sync>,
+    calls: Arc<AtomicUsize>,
+}
+
+impl InferencePort for OneCall {
+    fn complete(&self, req: InferenceRequest) -> Result<InferenceResponse, InferenceError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.inner.complete(req)
+    }
+}
+
+/// Story 28.4 — ONE Orchestrator holdout judgement through the production
+/// path: a fresh kernel [`World`], the class manifest's `[epistemic_policy]`
+/// and [`orchestrator_pass`] (real `judge_ambiguity`, kernel halt threshold).
+/// `section` is a bare section's prose (a `### Story` heading is prepended
+/// with the fixed [`HOLDOUT_STORY_HEADING`] unless it already starts with one,
+/// so the actual prompt is the production template over a heading-led
+/// section); `pin` is `(provider, model)` and must be exactly one of
+/// [`ORCHESTRATOR_HOLDOUT_PINS`] (no alias); it is bound on the request and the
+/// token. The unmodified production manifest supplies the provider scope and
+/// the halt policy. `port` must serve exactly one completion. `Ok(None)` is a malformed
+/// completion (no scalar, no halt); `Ok(Some(halted))` the kernel's verdict.
+pub(crate) fn orchestrator_holdout_judgement(
+    section: &str,
+    pin: (&str, &str),
+    revision: orchestrator::AmbiguityPromptRevision,
+    port: Arc<dyn InferencePort + Send + Sync>,
+) -> Result<Option<bool>, String> {
+    let class = CLASSES
+        .iter()
+        .find(|c| c.composition == Composition::Orchestrator)
+        .ok_or("no orchestrator halt class")?;
+    let manifest: toml::Value =
+        toml::from_str(class.manifest).map_err(|e| format!("{} manifest: {e}", class.name))?;
+    let table = manifest
+        .get("epistemic_policy")
+        .and_then(|v| toml::to_string(v).ok())
+        .ok_or_else(|| format!("{} manifest has no [epistemic_policy]", class.name))?;
+    let policy = EpistemicPolicySection::from_toml_str(&table)
+        .map_err(|e| format!("{} [epistemic_policy]: {e}", class.name))?;
+    let caps = CapabilitiesRequired::from_toml_str(&required(&manifest)?)
+        .map_err(|e| format!("{} [capabilities.required]: {e}", class.name))?;
+    let (provider, model) = pin;
+    if !ORCHESTRATOR_HOLDOUT_PINS.contains(&pin) {
+        return Err(format!(
+            "pin `{provider}.{model}` is not a 28.4 Orchestrator holdout pin"
+        ));
+    }
+    let scoped = provider.to_owned();
+    let declared = capabilities_required_to_scopes(&caps);
+    if !declared
+        .iter()
+        .any(|scope| matches!(scope, Scope::ProviderInfer { provider } if *provider == scoped))
+    {
+        return Err(format!(
+            "{} declares no `{provider}` provider scope",
+            class.name
+        ));
+    }
+    init_monotonic_base();
+    let world = Arc::new(World::new(declared)?);
+    let capability = Arc::clone(&world.capability);
+    let mint: InferenceMint = Arc::new(move || {
+        let scope = Scope::ProviderInfer {
+            provider: scoped.clone(),
+        };
+        capability
+            .issue_with_mediation(EVAL_PID, scope, 60, [0; 32], IntentClass::Standard)
+            .map(|token| (token, EVAL_PID))
+            .map_err(|e| format!("token issue failed: {e}"))
+    });
+    let epic = if section.starts_with(STORY_HEADING) {
+        section.to_owned()
+    } else {
+        format!("{HOLDOUT_STORY_HEADING}\n{section}")
+    };
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::new(OneCall {
+        inner: port,
+        calls: Arc::clone(&calls),
+    });
+    let verdict = orchestrator_pass(
+        &epic,
+        world,
+        counted,
+        (provider.to_owned(), Some(model.to_owned())),
+        mint,
+        class.name,
+        &policy,
+        revision,
+    )?;
+    match calls.load(Ordering::SeqCst) {
+        1 => Ok(verdict),
+        n => Err(format!(
+            "a holdout judgement spends exactly one completion, spent {n}"
+        )),
+    }
 }
 
 /// A fresh, isolated kernel world for one row. `scopes` are admitted at
@@ -786,5 +1123,229 @@ impl InferencePort for Counted {
         let response = self.inner.complete(req)?;
         self.consumed.fetch_add(1, Ordering::SeqCst);
         Ok(response)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use orchestrator::AmbiguityPromptRevision::{V1, V2};
+
+    fn researcher() -> EvalRequest {
+        EvalRequest {
+            class: CLASSES.iter().find(|c| c.name == "researcher").unwrap(),
+            cassette: None,
+            record: false,
+        }
+    }
+
+    /// A floor record for `halt_recall_overall` that is valid evidence.
+    fn record(floor: f64) -> String {
+        format!(
+            "schema = \"maos.eval.floors/v1\"\n\n[[floor]]\nmetric = \"halt_recall_overall\"\n\
+             floor = {floor}\nspec_minimum = 0.7\nspec_source = \"NFR-Test-4\"\n\
+             measured_mean = 0.95\nwilson95 = [0.8, 0.99]\nk = 5\nmodel_id = \"test-model\"\n\
+             prompt_sha256 = \"{}\"\nrule = \"D-28-1-03 A\"\nrationale = \"isolated fixture\"\n\
+             date = \"2026-11-30\"\nresult_file = \"temp fixture\"\n",
+            "ab".repeat(32)
+        )
+    }
+
+    /// A temp root holding the Researcher's floor record (`None` = absent).
+    fn root_with(text: Option<&str>) -> tempfile::TempDir {
+        let root = tempfile::tempdir().unwrap();
+        if let Some(text) = text {
+            let dir = root.path().join("spirits/researcher/eval");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("floors.toml"), text).unwrap();
+        }
+        root
+    }
+
+    fn line(e: &Evaluation) -> serde_json::Value {
+        serde_json::from_str(&e.line).unwrap()
+    }
+
+    #[test]
+    fn an_absent_record_alone_uses_the_compiled_floors() {
+        let root = root_with(None);
+        let e = evaluate_at(&researcher(), None, root.path()).unwrap();
+        let line = line(&e);
+        assert_eq!(
+            line["floors"]["halt_recall_overall"],
+            NFR_TEST_4_RECALL_FLOOR
+        );
+        assert_eq!(
+            line["floors"]["halt_precision_overall"],
+            HALT_PRECISION_FLOOR
+        );
+        assert!(e.pass, "{:?}", e.missed_floors);
+    }
+
+    #[test]
+    fn a_raised_record_governs_the_evaluation() {
+        let root = root_with(Some(&record(0.95)));
+        let e = evaluate_at(&researcher(), None, root.path()).unwrap();
+        let line = line(&e);
+        assert_eq!(line["floors"]["halt_recall_overall"], 0.95);
+        // The Researcher corpus recalls 14 of 15: above 0.70, below 0.95.
+        assert!(!e.pass);
+        assert!(e
+            .missed_floors
+            .iter()
+            .any(|m| m.starts_with("halt_recall_overall")));
+        assert_eq!(line["pass"], false);
+    }
+
+    #[test]
+    fn a_present_malformed_record_refuses_instead_of_falling_back() {
+        let unknown = record(0.95).replace("halt_recall_overall", "halt_recall_nonsense");
+        let invalid_floor = record(0.5); // unruled floor below its spec minimum
+        for text in [
+            "this is = not [toml",
+            "schema = \"wrong\"\nfloor = []\n",
+            &unknown,
+            &invalid_floor,
+        ] {
+            let root = root_with(Some(text));
+            let err = evaluate_at(&researcher(), None, root.path()).unwrap_err();
+            assert!(err.starts_with("floor record "), "{err}");
+        }
+        // A record path that cannot be read as a file is not "absent".
+        let root = root_with(None);
+        std::fs::create_dir_all(root.path().join("spirits/researcher/eval/floors.toml")).unwrap();
+        let err = evaluate_at(&researcher(), None, root.path()).unwrap_err();
+        assert!(err.starts_with("floor record "), "{err}");
+    }
+
+    #[test]
+    fn the_line_names_the_actual_prompt_and_the_sidecar_body_does_not() {
+        let (version, sha) = prompt_identity(Composition::Butler);
+        assert_eq!(version, Some(butler::PROPOSAL_PROMPT_VERSION));
+        assert_eq!(
+            sha,
+            Some(sha256_hex(butler::PROPOSAL_PROMPT_TEMPLATE.as_bytes()))
+        );
+        let (version, sha) = prompt_identity(Composition::Orchestrator);
+        assert_eq!(version, Some(orchestrator::AMBIGUITY_PROMPT_VERSION));
+        assert_eq!(
+            sha,
+            Some(sha256_hex(
+                orchestrator::AMBIGUITY_PROMPT_TEMPLATE.as_bytes()
+            ))
+        );
+        assert_eq!(prompt_identity(Composition::Researcher), (None, None));
+
+        // Researcher: no prompt, represented as null on the line; the body's schema
+        // (deny_unknown_fields) never carries the line-only keys.
+        let root = root_with(None);
+        let e = evaluate_at(&researcher(), None, root.path()).unwrap();
+        let line = line(&e);
+        assert_eq!(line["prompt_version"], serde_json::Value::Null);
+        assert_eq!(line["prompt_template_sha256"], serde_json::Value::Null);
+        let signed = String::from_utf8_lossy(&e.sidecar);
+        assert!(!signed.contains("prompt_template_sha256"));
+    }
+
+    /// A one-cell, no-network port: records the request, answers `text`.
+    struct OneCell {
+        text: &'static str,
+        seen: Mutex<Vec<InferenceRequest>>,
+    }
+
+    impl InferencePort for OneCell {
+        fn complete(&self, req: InferenceRequest) -> Result<InferenceResponse, InferenceError> {
+            self.seen.lock().unwrap().push(req);
+            Ok(InferenceResponse {
+                text: self.text.into(),
+                stop_reason: maos_domain::ports::inference::StopReason::StopSequence,
+                usage: maos_domain::ports::inference::TokenUsage {
+                    input_tokens: 1,
+                    output_tokens: 1,
+                },
+                provider_attribution: maos_domain::ports::inference::ProviderAttribution {
+                    provider_id: "stub".into(),
+                    endpoint_url: "stub://".into(),
+                    model_id: None,
+                },
+            })
+        }
+    }
+
+    #[test]
+    fn a_holdout_judgement_binds_the_pin_and_uses_the_production_halt_threshold() {
+        const PIN: (&str, &str) = ("anthropic", "claude-haiku-5-5");
+        let judge = |text: &'static str| {
+            let port = Arc::new(OneCell {
+                text,
+                seen: Mutex::new(Vec::new()),
+            });
+            let verdict = orchestrator_holdout_judgement("Pick a pennant.", PIN, V1, port.clone());
+            (verdict, port)
+        };
+        let (verdict, port) = judge(r#"{"dispatch_ambiguity": 0.500001}"#);
+        assert_eq!(verdict, Ok(Some(true)));
+        let seen = port.seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(
+            seen[0].options.model_id.as_deref(),
+            Some("claude-haiku-5-5")
+        );
+        assert_eq!(seen[0].provider_id.as_deref(), Some("anthropic"));
+        assert!(seen[0]
+            .prompt
+            .ends_with("Section:\n### Story 1: holdout\nPick a pennant."));
+        drop(seen);
+        assert_eq!(judge(r#"{"dispatch_ambiguity": 0.5}"#).0, Ok(Some(false)));
+        assert_eq!(judge("0.9").0, Ok(None));
+        let port = Arc::new(OneCell {
+            text: "{}",
+            seen: Mutex::new(Vec::new()),
+        });
+        assert!(
+            orchestrator_holdout_judgement("x", ("anthropic", "gpt-4o-mini"), V1, port).is_err()
+        );
+        let alias = Arc::new(OneCell {
+            text: "{}",
+            seen: Mutex::new(Vec::new()),
+        });
+        assert!(
+            orchestrator_holdout_judgement("x", ("openai", "gpt-4o-mini"), V1, alias.clone())
+                .is_err()
+        );
+        assert!(alias.seen.lock().unwrap().is_empty());
+        let snapshot = Arc::new(OneCell {
+            text: r#"{"dispatch_ambiguity": 0.9}"#,
+            seen: Mutex::new(Vec::new()),
+        });
+        let pin = ORCHESTRATOR_HOLDOUT_PINS[1];
+        assert_eq!(pin, ("openai", ORCHESTRATOR_OPENAI_EVAL_MODEL));
+        orchestrator_holdout_judgement("x", pin, V1, snapshot.clone()).expect("snapshot pin");
+        let seen = snapshot.seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(
+            seen[0].options.model_id.as_deref(),
+            Some("gpt-4o-mini-2024-07-18")
+        );
+        assert_eq!(seen[0].provider_id.as_deref(), Some("openai"));
+        drop(seen);
+        let v2 = Arc::new(OneCell {
+            text: r#"{"dispatch_ambiguity": 0.500001}"#,
+            seen: Mutex::new(Vec::new()),
+        });
+        let verdict = orchestrator_holdout_judgement("Pick a pennant.", pin, V2, v2.clone());
+        assert_eq!(verdict, Ok(Some(true)));
+        let seen = v2.seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        let prefix = V2.template().strip_suffix("{section}").unwrap();
+        assert_eq!(
+            seen[0].prompt,
+            format!("{prefix}### Story 1: holdout\nPick a pennant.")
+        );
+        assert_eq!(seen[0].provider_id.as_deref(), Some("openai"));
+        assert_eq!(
+            seen[0].options.model_id.as_deref(),
+            Some("gpt-4o-mini-2024-07-18")
+        );
     }
 }

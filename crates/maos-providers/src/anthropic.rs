@@ -63,22 +63,24 @@ impl AnthropicProvider {
     }
 }
 
-impl Provider for AnthropicProvider {
-    fn credential_fingerprint(&self) -> u64 {
-        crate::rate_limit::fingerprint_credential(&self.api_key)
+impl AnthropicProvider {
+    /// Story 18-3 (R3): a request pinning `options.model_id` (the eval
+    /// judge) is served — and attributed — by that model; else the
+    /// configured one.
+    fn model<'a>(&'a self, req: &'a InferenceRequest) -> &'a str {
+        req.options.model_id.as_deref().unwrap_or(&self.model_id)
     }
 
-    fn complete(&self, req: &InferenceRequest) -> Result<InferenceResponse, ProviderError> {
-        // Story 18-3 (R3): a request pinning `options.model_id` (the eval
-        // judge) is served — and attributed — by that model; else the
-        // configured one.
-        let model_id = req.options.model_id.as_deref().unwrap_or(&self.model_id);
+    /// The single network exchange and parse shared by `complete` and
+    /// `complete_recorded`.
+    fn exchange(&self, req: &InferenceRequest) -> Result<crate::provider::Wire, ProviderError> {
+        let model_id = self.model(req);
         let body = build_request_body(req, model_id);
 
         let url = format!("{}/v1/messages", self.endpoint_url);
         // A non-2xx is a typed rejection carrying Anthropic's own
         // `{"type":"error","error":{"type","message"}}` — never a bare status.
-        let response_bytes = crate::provider::post_json(
+        let reply = crate::provider::post_exchange(
             &*self.transport,
             &url,
             &body,
@@ -87,12 +89,47 @@ impl Provider for AnthropicProvider {
                 ("anthropic-version", "2023-06-01"),
                 ("content-type", "application/json"),
             ],
+            "retry-after",
         )?;
 
-        let response_json: serde_json::Value = serde_json::from_slice(&response_bytes)
-            .map_err(|e| ProviderError::Serde(e.to_string()))?;
+        let json = crate::provider::parse_body(&reply.body)?;
+        let response = parse_response(&json, &self.endpoint_url, model_id)?;
+        Ok(crate::provider::Wire {
+            response,
+            json,
+            header: reply.header,
+        })
+    }
+}
 
-        parse_response(&response_json, &self.endpoint_url, model_id)
+impl Provider for AnthropicProvider {
+    fn credential_fingerprint(&self) -> u64 {
+        crate::rate_limit::fingerprint_credential(&self.api_key)
+    }
+
+    fn complete(&self, req: &InferenceRequest) -> Result<InferenceResponse, ProviderError> {
+        self.exchange(req).map(|wire| wire.response)
+    }
+
+    /// A safe configured endpoint; no further constraint on the request.
+    fn check_recording(&self, _req: &InferenceRequest) -> Result<(), ProviderError> {
+        crate::provider::validate_receipt_endpoint(&self.endpoint_url)
+    }
+
+    /// Receipt: the Messages API body `id`; the served `model` must equal the
+    /// requested pin exactly.
+    fn complete_recorded(
+        &self,
+        req: &InferenceRequest,
+    ) -> Result<crate::provider::RecordedCompletion, ProviderError> {
+        self.check_recording(req)?;
+        let wire = self.exchange(req)?;
+        crate::provider::recorded(
+            wire.response,
+            wire.json.get("model").and_then(|m| m.as_str()),
+            self.model(req),
+            wire.json.get("id").and_then(|i| i.as_str()),
+        )
     }
 }
 
@@ -161,7 +198,7 @@ fn build_request_body(req: &InferenceRequest, model_id: &str) -> serde_json::Val
 fn parse_response(
     json: &serde_json::Value,
     endpoint_url: &str,
-    model_id: &str,
+    _requested_model_id: &str,
 ) -> Result<InferenceResponse, ProviderError> {
     let blocks = json
         .get("content")
@@ -199,6 +236,21 @@ fn parse_response(
     let input_tokens = crate::provider::usage_count(usage, "input_tokens")?;
     let output_tokens = crate::provider::usage_count(usage, "output_tokens")?;
 
+    // Story 28-3 review (round 2 A, round 3 item 3): attribute the call to the
+    // model the Messages API says SERVED it (the response's `model`), not the
+    // one asked for, by EXACT id: a snapshot pin (`…-20251001`) answered by
+    // another snapshot is attributed to that other snapshot, so a consumer
+    // comparing it with its pin sees the mismatch. No alias mapping is applied
+    // (the pinned `claude-sonnet-5-5` is a canonical dateless id, not a
+    // documented alias of a dated one). The string reaches the transparency-log
+    // intent, cost frames, cassettes and report errors, so only
+    // `[A-Za-z0-9._-]{1,128}` is accepted; anything else — and a response with no
+    // `model` — is unattributed (`None`): nothing verifies the model.
+    let served = json
+        .get("model")
+        .and_then(|m| m.as_str())
+        .filter(|m| is_model_token(m))
+        .map(str::to_owned);
     Ok(InferenceResponse {
         text: texts.concat(),
         stop_reason,
@@ -209,9 +261,17 @@ fn parse_response(
         provider_attribution: ProviderAttribution {
             provider_id: "anthropic".into(),
             endpoint_url: endpoint_url.into(),
-            model_id: Some(model_id.into()),
+            model_id: served,
         },
     })
+}
+
+/// A served model id safe to carry into logs, frames and cassettes.
+fn is_model_token(model: &str) -> bool {
+    (1..=128).contains(&model.len())
+        && model
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
 #[cfg(test)]
@@ -403,6 +463,7 @@ mod tests {
     #[test]
     fn request_model_id_overrides_the_configured_model() {
         let response_json = serde_json::json!({
+            "model": "claude-sonnet-5-5",
             "content": [{ "type": "text", "text": "faithful" }],
             "stop_reason": "end_turn",
             "usage": { "input_tokens": 3, "output_tokens": 1 }
@@ -427,6 +488,20 @@ mod tests {
             resp.provider_attribution.model_id.as_deref(),
             Some("claude-sonnet-5-5")
         );
+        // The configured model, as the API names it in its own response.
+        let haiku = serde_json::json!({
+            "model": "claude-3-haiku-20240307",
+            "content": [{ "type": "text", "text": "faithful" }],
+            "stop_reason": "end_turn",
+            "usage": { "input_tokens": 3, "output_tokens": 1 }
+        });
+        let provider = AnthropicProvider::with_api_key(
+            std::sync::Arc::new(MockTransport(serde_json::to_vec(&haiku).unwrap())),
+            "https://api.anthropic.com".into(),
+            "claude-3-haiku-20240307".into(),
+            "fake-key".into(),
+        )
+        .unwrap();
         let resp = provider.complete(&sample_request()).unwrap();
         assert_eq!(
             resp.provider_attribution.model_id.as_deref(),
@@ -473,5 +548,77 @@ mod tests {
         let req = sample_request();
         let resp = provider.complete(&req).expect("call should succeed");
         assert!(!resp.text.is_empty());
+    }
+
+    #[test]
+    fn attribution_comes_from_the_response_model_not_the_request() {
+        let respond = |model: Option<&str>| {
+            let mut json = serde_json::json!({
+                "content": [{ "type": "text", "text": "x" }],
+                "stop_reason": "end_turn",
+                "usage": { "input_tokens": 1, "output_tokens": 1 }
+            });
+            if let Some(model) = model {
+                json["model"] = model.into();
+            }
+            parse_response(&json, "https://api.anthropic.com", "claude-sonnet-5-5")
+                .unwrap()
+                .provider_attribution
+                .model_id
+        };
+        assert_eq!(
+            respond(Some("claude-sonnet-5-5")).as_deref(),
+            Some("claude-sonnet-5-5")
+        );
+        // Exact equality: another snapshot of the same family is another model.
+        for served in [
+            "claude-sonnet-5-5-20261101",
+            "claude-sonnet-5-5-99999999",
+            "claude-sonnet-5-5-evil",
+        ] {
+            assert_eq!(respond(Some(served)).as_deref(), Some(served), "{served}");
+        }
+        // A snapshot request answered by another snapshot is not attributed to the request.
+        let snapshot = parse_response(
+            &serde_json::json!({
+                "model": "claude-haiku-4-5-20260101",
+                "content": [{ "type": "text", "text": "x" }],
+                "usage": { "input_tokens": 1, "output_tokens": 1 }
+            }),
+            "https://api.anthropic.com",
+            "claude-haiku-4-5-20251001",
+        )
+        .unwrap();
+        assert_eq!(
+            snapshot.provider_attribution.model_id.as_deref(),
+            Some("claude-haiku-4-5-20260101")
+        );
+        // Anything outside `[A-Za-z0-9._-]{1,128}` is unattributed.
+        let long = "m".repeat(129);
+        for bad in [
+            "",
+            "claude sonnet",
+            "claude-sonnet-5-5\n",
+            "claude\u{0}x",
+            "claude-\u{202E}5-5",
+            "claude-\u{200B}5",
+            "claudé",
+            "a/b",
+            "infer:x->y:z",
+            long.as_str(),
+        ] {
+            assert_eq!(respond(Some(bad)), None, "{bad:?}");
+        }
+        assert_eq!(
+            respond(Some(&"m".repeat(128))).as_deref().map(str::len),
+            Some(128)
+        );
+        // Another model is reported as itself, never as the requested one.
+        assert_eq!(
+            respond(Some("claude-haiku-5-5")).as_deref(),
+            Some("claude-haiku-5-5")
+        );
+        // No `model` in the response: unattributed, not the requested id.
+        assert_eq!(respond(None), None);
     }
 }

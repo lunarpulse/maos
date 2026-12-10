@@ -32,6 +32,8 @@ mod env_contract;
 mod migration_plan;
 #[cfg(feature = "network")]
 mod otel_wiring;
+#[cfg(feature = "network")]
+mod spirit_eval;
 /// Story 15-3 (AC4, F6, F13) — the single verb table. Included by the
 /// BINARY (not `lib.rs`): the table and `verbs::dispatch` are the dispatch
 /// path of both `main()`s below, and `tests/verb_table_15_3.rs` compiles the
@@ -977,22 +979,42 @@ fn run_eval(
 ) -> i32 {
     use maos_bench::halt_eval::{evaluate, Completions};
     use maos_registry::storage::{LocalFsRegistryStorage, RegistryStorage};
-    let completions = match (recorded, eval.replay_cassette()) {
+    // One byte snapshot feeds the strict (exact-binding) driver; the evaluator
+    // reads the file for its own facts, and the two digests must agree before
+    // any line or sidecar is emitted.
+    let (completions, snapshot) = match (recorded, eval.replay_cassette()) {
         (None, Some(cassette)) => {
-            match cassette_replay::CassetteReplayProvider::from_file(&cassette, true) {
-                Ok(driver) => Some(Completions::Replay {
-                    driver: Arc::new(driver),
-                    cassette,
-                }),
+            let bytes = match std::fs::read(&cassette) {
+                Ok(bytes) => bytes,
+                Err(error) => return eval_failed(format!("cassette read: {cassette:?}: {error}")),
+            };
+            match cassette_replay::CassetteReplayProvider::for_workflow_bytes(&cassette, &bytes) {
+                Ok((driver, digest)) => (
+                    Some(Completions::Replay {
+                        driver: Arc::new(driver),
+                        cassette,
+                    }),
+                    Some(digest),
+                ),
                 Err(error) => return eval_failed(error),
             }
         }
-        (recorded, _) => recorded,
+        (recorded, _) => (recorded, None),
     };
     let run = match evaluate(eval, completions) {
         Ok(run) => run,
         Err(error) => return eval_failed(error),
     };
+    if let Some(digest) = snapshot {
+        let evaluated = serde_json::from_str::<serde_json::Value>(&run.line)
+            .ok()
+            .and_then(|line| line["cassette_sha256"].as_str().map(str::to_owned));
+        if evaluated.as_deref() != Some(digest.as_str()) {
+            return eval_failed(format!(
+                "cassette changed during the run: replayed sha256 {digest}, evaluated {evaluated:?}"
+            ));
+        }
+    }
     println!("{}", run.line);
     // D-18-2-R2: an override cassette's run prints numbers, never the class sidecar.
     let stored = if eval.publishes_sidecar() {
@@ -1023,11 +1045,23 @@ fn run_distill(
     replay: Option<std::path::PathBuf>,
     recorded: Option<maos_bench::halt_eval::Completions>,
 ) -> i32 {
+    run_distill_repeat(replay, recorded, None)
+}
+
+/// `run_distill` with the Story 28-3 judge-only repeat (D-28-3-03 A): the
+/// recorded survey replays from the given `live-record` cassette, the judge
+/// leg runs live through the record router k times per finding.
+#[cfg(feature = "network")]
+fn run_distill_repeat(
+    replay: Option<std::path::PathBuf>,
+    recorded: Option<maos_bench::halt_eval::Completions>,
+    judge_repeat: Option<maos_bench::distill_eval::JudgeRepeat>,
+) -> i32 {
     let completions = match (recorded, replay) {
         (Some(recorded), _) => recorded,
         (None, Some(cassette)) => {
-            match cassette_replay::CassetteReplayProvider::from_file(&cassette, true) {
-                Ok(driver) => maos_bench::halt_eval::Completions::Replay {
+            match cassette_replay::CassetteReplayProvider::for_workflow(&cassette) {
+                Ok((driver, _)) => maos_bench::halt_eval::Completions::Replay {
                     driver: Arc::new(driver),
                     cassette,
                 },
@@ -1039,11 +1073,11 @@ fn run_distill(
     // R4: the committed seed cassette serves the completion-planted controls
     // of a record or `live-record` replay.
     let committed = std::path::Path::new(maos_bench::distill_eval::COMMITTED_CASSETTE);
-    let committed = match cassette_replay::CassetteReplayProvider::from_file(committed, true) {
-        Ok(driver) => Arc::new(driver),
+    let committed = match cassette_replay::CassetteReplayProvider::for_workflow(committed) {
+        Ok((driver, _)) => Arc::new(driver),
         Err(error) => return eval_failed(error),
     };
-    match maos_bench::distill_eval::evaluate(completions, committed) {
+    match maos_bench::distill_eval::evaluate_with_repeat(completions, committed, judge_repeat) {
         Err(error) => eval_failed(error),
         Ok(run) => {
             println!("{}", run.line);
@@ -2022,7 +2056,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let mut shell_mode = false;
     let mut plain_flag = false;
-    let (mut eval_record, mut distill_record) = (None, false);
+    let (mut eval_record, mut distill_record, mut distill_judge_repeat) = (None, false, None);
     let mut workflow = None;
     let mut host_boot = None;
     let verb_args = if std::env::var("MAOS_ONE_SHOT").as_deref() == Ok("registry-server")
@@ -2154,6 +2188,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let mode = mode.map(|m| m.to_string_lossy().into_owned());
                 let env_cassette =
                     std::env::var_os("MAOS_REPLAY_CASSETTE").map(std::path::PathBuf::from);
+                // Exact Spirit archive replay is selected before any root/store init.
+                if let Some(code) = spirit_eval::run(&argv, mode.as_deref()) {
+                    std::process::exit(code);
+                }
                 if argv.get(1).is_some_and(|verb| verb == "distill") {
                     let parsed = maos_bench::distill_eval::parse_args(
                         &argv[1..],
@@ -2165,7 +2203,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             eprintln!("maos eval: {usage}");
                             std::process::exit(2);
                         }
-                        Ok(req) if req.record => distill_record = true,
+                        Ok(req) if req.record => {
+                            distill_record = true;
+                            distill_judge_repeat =
+                                req.judge_repeat.map(|k| (k, req.cassette.clone()));
+                        }
                         Ok(req) => std::process::exit(run_distill(req.replay_cassette(), None)),
                     }
                 } else {
@@ -4777,7 +4819,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         std::process::exit(match &eval_record {
             Some(eval) => run_eval(eval, Some(completions)),
-            None => run_distill(None, Some(completions)),
+            None => {
+                // Story 28-3 (D-28-3-03 A): a judge-only repeat replays the
+                // recorded survey of `--cassette` and judges it live k times.
+                let judge_repeat = distill_judge_repeat.and_then(|(k, path)| {
+                    path.map(|path| {
+                        match cassette_replay::CassetteReplayProvider::for_workflow(&path) {
+                            Ok((driver, _)) => maos_bench::distill_eval::JudgeRepeat {
+                                k,
+                                survey: Arc::new(driver),
+                                survey_cassette: path,
+                            },
+                            Err(error) => {
+                                eprintln!("maos eval: {error}");
+                                std::process::exit(1);
+                            }
+                        }
+                    })
+                });
+                run_distill_repeat(None, Some(completions), judge_repeat)
+            }
         });
     }
     // Story 6.4 / NFR-Scale-4 — per-(provider, credential) rate-limit substrate.
@@ -5436,6 +5497,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Arc::clone(&halt_registry),
                 Arc::clone(&memory),
                 door_port,
+                Arc::clone(&policy),
             )
             .with_installed(
                 Arc::clone(&installed_spirits)
@@ -5464,7 +5526,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 std::io::stdout(),
                 color,
                 default_provider,
-                &audit_db_path.display().to_string(),
+                audit_db_path.to_str().ok_or_else(|| {
+                    format!(
+                        "the Transparency Log path {} is not valid UTF-8; the turn disclosure \
+                         cannot state it exactly",
+                        audit_db_path.display()
+                    )
+                })?,
             )
         }
         .await;
@@ -11112,11 +11180,31 @@ description = "smoke test spirit successor"
             provider: token_provider_id,
             model: token_model,
         };
+        // The disclosure states only admitted facts: the scope the issuer recorded for this token,
+        // the effective policy posture, and the halt tags this entry point can raise — none, the
+        // one-shot never halts. Anything unknown or not exactly representable refuses the run.
+        let audit_log_text = audit_db_path.to_str().ok_or_else(|| {
+            format!(
+                "the Transparency Log path {} is not valid UTF-8; the turn disclosure cannot \
+                 state it exactly",
+                audit_db_path.display()
+            )
+        })?;
+        let disclosure = maos_bin::shell_host::admitted_turn_facts(
+            capability.as_ref(),
+            policy.as_ref(),
+            &token,
+            &[],
+        )
+        .map_err(|e| format!("hello-Spirit disclosure refused: {e}"))?
+        .into_disclosure(audit_log_text)
+        .map_err(|e| format!("hello-Spirit disclosure refused: {e}"))?;
         // Call hello-Spirit (sync call on async runtime — fine for one-shot)
-        let resp = maos_spirit_hello::run(
+        let resp = maos_spirit_hello::run_disclosed(
             &bound_inference,
             token,
-            &audit_db_path.display().to_string(),
+            &disclosure,
+            maos_spirit_hello::HelloDirective::Introduction,
         )
         .map_err(|e| format!("hello-Spirit error: {e}"))?;
         if let Some(recorder) = cassette_recorder.as_ref() {
@@ -13099,7 +13187,7 @@ async fn run_uninstall_cascade_inner(
                     spirit_id: spirit_id.into(),
                     error: format!("package stage failed: {error}"),
                     proof_path: Some(proof_path.display().to_string()),
-                })
+                });
             }
         };
     let generation = package

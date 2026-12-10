@@ -545,7 +545,7 @@
       "sequence": 29
     }
   ],
-  "model_id": "planted-negative-control",
+  "model_id": "claude-haiku-5-5",
   "provenance": "seed",
   "recorded_at": "2026-11-15T00:00:00Z",
   "schema_version": "maos.journey.cassette/v1",

@@ -49,5 +49,7 @@ S3a profiles/defaults; S3b sampling resolver; S3c unknown-id refusal; S4 intent/
 
 ## Notes
 - Decision: S1 and S2 are done; their hosted JUnit target results are not standalone invocations or GA candidate proof.
+- **RULED 2026-12-06 — attribution:** record the provider-requested model and provider-returned model separately; refuse an unapproved mismatch. Never retroactively authenticate or reclassify prior receipts. This is a policy ruling, not evidence that the fix has landed.
+- The epic retrospective verdict remains rejected. **[OPEN]** Propose S3c (unknown-id refusal) as the post-GA slice to own the attribution fix because it addresses model identity refusal; the operator is accountable for deciding ownership. S3a–S9 remain unfiled and require the existing retrospective preflight and approval.
 - Exit: `cargo test -p maos-bin --test manifest_model_pin_s1`.
 - Exit: `cargo test -p maos-providers --test usage_s2`.

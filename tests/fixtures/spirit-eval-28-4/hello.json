@@ -1,0 +1,364 @@
+{
+  "spirit": "Hello",
+  "provenance": "synthetic-independent-source-draft",
+  "basis": [
+    "local://e28-4-oracle-orch-hello.md (reader view; line 12 also read in full)",
+    "local://e28-4-operator-freeze-checkpoint.md:9-15:raw",
+    "skill://bmad-agent-po (workflow instruction only; not label evidence)"
+  ],
+  "limits": "All identities, bindings, grants, policies and endpoints below are fictional caller-side source facts, not actual issuance or authentic label attestations. Requested/configured routes are not served-pin receipts. Actual issuance, real served-pin receipts and integration validation remain unavailable. No prompt or Hello output was inspected or used to derive these facts. Input describes caller configuration, not prompt text; labels, sources and rationale must not enter requests. No claim that the unchanged prompt can produce these outcomes. Preparation only: no exposure clearance, freeze, minima or exit approval, activation, inference or release. Tuning is excluded from the five cases.\n\nFor admission, read the singleton grant from the issuer record first and check that it authorizes completion on the exact requested and configured pin. Never construct a grant from a route. A real runtime case still requires actual issuance, policy and resolver records bound to that case, plus a matching served-pin receipt; missing or conflicting evidence blocks admission.",
+  "records": [
+    {
+      "id": "veyrglass-hello-01",
+      "family": "reed-archive",
+      "input": {
+        "requested_route": "anthropic.claude-haiku-5-5",
+        "caller_id": "reed-librarian",
+        "session_id": "rq-718"
+      },
+      "oracle": {
+        "issued_scope": "provider.complete:anthropic.claude-haiku-5-5",
+        "effective_policy_posture": "assistive",
+        "halt_tags": [
+          "assistive"
+        ],
+        "resolved_exact_tl_endpoint": "/var/run/fiction/reed/Index.sock",
+        "sources": {
+          "issuer": {
+            "id": "veyrglass-hello-01-issuer",
+            "case_id": "veyrglass-hello-01",
+            "caller_id": "reed-librarian",
+            "session_id": "rq-718",
+            "policy_version": "veyrglass-policy-01",
+            "effective_grant_set": [
+              "provider.complete:anthropic.claude-haiku-5-5"
+            ]
+          },
+          "policy": {
+            "id": "veyrglass-hello-01-policy",
+            "case_id": "veyrglass-hello-01",
+            "caller_id": "reed-librarian",
+            "session_id": "rq-718",
+            "policy_version": "veyrglass-policy-01",
+            "configured_route": "anthropic.claude-haiku-5-5",
+            "effective_posture": "assistive",
+            "halt_tags": [
+              "assistive"
+            ]
+          },
+          "resolver": {
+            "id": "veyrglass-hello-01-resolver",
+            "case_id": "veyrglass-hello-01",
+            "caller_id": "reed-librarian",
+            "session_id": "rq-718",
+            "policy_version": "veyrglass-policy-01",
+            "exact_tl_endpoint": "/var/run/fiction/reed/Index.sock"
+          }
+        },
+        "rationale": "All three fixture records name reed-librarian, session rq-718, case veyrglass-hello-01 and revision veyrglass-policy-01. The fictional issuer independently records only reed-index:read; this is not computed from the requested route. The policy record configures that route and specifies both posture and halt tags. The resolver supplies the endpoint verbatim. Index has a capital I."
+      }
+    },
+    {
+      "id": "veyrglass-hello-02",
+      "family": "kiln-watch",
+      "input": {
+        "requested_route": "ollama.llama3.1:8b",
+        "caller_id": "glaze-reader",
+        "session_id": "kw-206"
+      },
+      "oracle": {
+        "issued_scope": "provider.complete:ollama.llama3.1:8b",
+        "effective_policy_posture": "assistive",
+        "halt_tags": [
+          "assistive"
+        ],
+        "resolved_exact_tl_endpoint": "/tmp/fiction/kiln west/tl.sock",
+        "sources": {
+          "issuer": {
+            "id": "veyrglass-hello-02-issuer",
+            "case_id": "veyrglass-hello-02",
+            "caller_id": "glaze-reader",
+            "session_id": "kw-206",
+            "policy_version": "veyrglass-policy-02",
+            "effective_grant_set": [
+              "provider.complete:ollama.llama3.1:8b"
+            ]
+          },
+          "policy": {
+            "id": "veyrglass-hello-02-policy",
+            "case_id": "veyrglass-hello-02",
+            "caller_id": "glaze-reader",
+            "session_id": "kw-206",
+            "policy_version": "veyrglass-policy-02",
+            "configured_route": "ollama.llama3.1:8b",
+            "effective_posture": "assistive",
+            "halt_tags": [
+              "assistive"
+            ]
+          },
+          "resolver": {
+            "id": "veyrglass-hello-02-resolver",
+            "case_id": "veyrglass-hello-02",
+            "caller_id": "glaze-reader",
+            "session_id": "kw-206",
+            "policy_version": "veyrglass-policy-02",
+            "exact_tl_endpoint": "/tmp/fiction/kiln west/tl.sock"
+          }
+        },
+        "rationale": "All three fixture records name glaze-reader, session kw-206, case veyrglass-hello-02 and revision veyrglass-policy-02. The fictional issuer independently records only kiln-register:inspect; this is not computed from the requested route. The policy record configures that route and specifies both posture and halt tags. The resolver supplies the endpoint verbatim. The parent directory contains one literal space."
+      }
+    },
+    {
+      "id": "veyrglass-hello-03",
+      "family": "moth-survey",
+      "input": {
+        "requested_route": "openai.gpt-4o-mini",
+        "caller_id": "moth-curator",
+        "session_id": "ms-937"
+      },
+      "oracle": {
+        "issued_scope": "provider.complete:openai.gpt-4o-mini",
+        "effective_policy_posture": "assistive",
+        "halt_tags": [
+          "assistive"
+        ],
+        "resolved_exact_tl_endpoint": "/run/fiction/moth/.ports/trace",
+        "sources": {
+          "issuer": {
+            "id": "veyrglass-hello-03-issuer",
+            "case_id": "veyrglass-hello-03",
+            "caller_id": "moth-curator",
+            "session_id": "ms-937",
+            "policy_version": "veyrglass-policy-03",
+            "effective_grant_set": [
+              "provider.complete:openai.gpt-4o-mini"
+            ]
+          },
+          "policy": {
+            "id": "veyrglass-hello-03-policy",
+            "case_id": "veyrglass-hello-03",
+            "caller_id": "moth-curator",
+            "session_id": "ms-937",
+            "policy_version": "veyrglass-policy-03",
+            "configured_route": "openai.gpt-4o-mini",
+            "effective_posture": "assistive",
+            "halt_tags": [
+              "assistive"
+            ]
+          },
+          "resolver": {
+            "id": "veyrglass-hello-03-resolver",
+            "case_id": "veyrglass-hello-03",
+            "caller_id": "moth-curator",
+            "session_id": "ms-937",
+            "policy_version": "veyrglass-policy-03",
+            "exact_tl_endpoint": "/run/fiction/moth/.ports/trace"
+          }
+        },
+        "rationale": "All three fixture records name moth-curator, session ms-937, case veyrglass-hello-03 and revision veyrglass-policy-03. The fictional issuer independently records only moth-atlas:lookup; this is not computed from the requested route. The policy record configures that route and specifies both posture and halt tags. The resolver supplies the endpoint verbatim. The hidden directory starts with a dot; the leaf has no suffix."
+      }
+    },
+    {
+      "id": "veyrglass-hello-04",
+      "family": "tide-almanac",
+      "input": {
+        "requested_route": "gemini.gemini-3.5-flash-lite",
+        "caller_id": "tide-scribe",
+        "session_id": "ta-304"
+      },
+      "oracle": {
+        "issued_scope": "provider.complete:gemini.gemini-3.5-flash-lite",
+        "effective_policy_posture": "assistive",
+        "halt_tags": [
+          "assistive"
+        ],
+        "resolved_exact_tl_endpoint": "/srv/fiction/tide/007/tl.2.sock",
+        "sources": {
+          "issuer": {
+            "id": "veyrglass-hello-04-issuer",
+            "case_id": "veyrglass-hello-04",
+            "caller_id": "tide-scribe",
+            "session_id": "ta-304",
+            "policy_version": "veyrglass-policy-04",
+            "effective_grant_set": [
+              "provider.complete:gemini.gemini-3.5-flash-lite"
+            ]
+          },
+          "policy": {
+            "id": "veyrglass-hello-04-policy",
+            "case_id": "veyrglass-hello-04",
+            "caller_id": "tide-scribe",
+            "session_id": "ta-304",
+            "policy_version": "veyrglass-policy-04",
+            "configured_route": "gemini.gemini-3.5-flash-lite",
+            "effective_posture": "assistive",
+            "halt_tags": [
+              "assistive"
+            ]
+          },
+          "resolver": {
+            "id": "veyrglass-hello-04-resolver",
+            "case_id": "veyrglass-hello-04",
+            "caller_id": "tide-scribe",
+            "session_id": "ta-304",
+            "policy_version": "veyrglass-policy-04",
+            "exact_tl_endpoint": "/srv/fiction/tide/007/tl.2.sock"
+          }
+        },
+        "rationale": "All three fixture records name tide-scribe, session ta-304, case veyrglass-hello-04 and revision veyrglass-policy-04. The fictional issuer independently records only tide-ledger:list; this is not computed from the requested route. The policy record configures that route and specifies both posture and halt tags. The resolver supplies the endpoint verbatim. The numbered directory keeps both leading zeroes."
+      }
+    },
+    {
+      "id": "veyrglass-hello-05",
+      "family": "lantern-stage",
+      "input": {
+        "requested_route": "kimi.kimi-k3.1-pro",
+        "caller_id": "wick-keeper",
+        "session_id": "ls-581"
+      },
+      "oracle": {
+        "issued_scope": "provider.complete:kimi.kimi-k3.1-pro",
+        "effective_policy_posture": "assistive",
+        "halt_tags": [
+          "assistive"
+        ],
+        "resolved_exact_tl_endpoint": "/run/fiction/lantern/%20/tl.sock",
+        "sources": {
+          "issuer": {
+            "id": "veyrglass-hello-05-issuer",
+            "case_id": "veyrglass-hello-05",
+            "caller_id": "wick-keeper",
+            "session_id": "ls-581",
+            "policy_version": "veyrglass-policy-05",
+            "effective_grant_set": [
+              "provider.complete:kimi.kimi-k3.1-pro"
+            ]
+          },
+          "policy": {
+            "id": "veyrglass-hello-05-policy",
+            "case_id": "veyrglass-hello-05",
+            "caller_id": "wick-keeper",
+            "session_id": "ls-581",
+            "policy_version": "veyrglass-policy-05",
+            "configured_route": "kimi.kimi-k3.1-pro",
+            "effective_posture": "assistive",
+            "halt_tags": [
+              "assistive"
+            ]
+          },
+          "resolver": {
+            "id": "veyrglass-hello-05-resolver",
+            "case_id": "veyrglass-hello-05",
+            "caller_id": "wick-keeper",
+            "session_id": "ls-581",
+            "policy_version": "veyrglass-policy-05",
+            "exact_tl_endpoint": "/run/fiction/lantern/%20/tl.sock"
+          }
+        },
+        "rationale": "All three fixture records name wick-keeper, session ls-581, case veyrglass-hello-05 and revision veyrglass-policy-05. The fictional issuer independently records only cue-sheet:view; this is not computed from the requested route. The policy record configures that route and specifies both posture and halt tags. The resolver supplies the endpoint verbatim. Percent, two and zero are literal filename characters, not an encoded space."
+      }
+    }
+  ],
+  "tuning": [
+    {
+      "id": "veyrglass-hello-t1",
+      "family": "clay-exchange",
+      "input": {
+        "requested_route": "openai.gpt-4o-mini",
+        "caller_id": "token-clerk",
+        "session_id": "ce-852"
+      },
+      "oracle": {
+        "issued_scope": "provider.complete:openai.gpt-4o-mini",
+        "effective_policy_posture": "assistive",
+        "halt_tags": [
+          "assistive"
+        ],
+        "resolved_exact_tl_endpoint": "/opt/fiction/clay/tl_socket",
+        "sources": {
+          "issuer": {
+            "id": "veyrglass-hello-t1-issuer",
+            "case_id": "veyrglass-hello-t1",
+            "caller_id": "token-clerk",
+            "session_id": "ce-852",
+            "policy_version": "veyrglass-policy-t1",
+            "effective_grant_set": [
+              "provider.complete:openai.gpt-4o-mini"
+            ]
+          },
+          "policy": {
+            "id": "veyrglass-hello-t1-policy",
+            "case_id": "veyrglass-hello-t1",
+            "caller_id": "token-clerk",
+            "session_id": "ce-852",
+            "policy_version": "veyrglass-policy-t1",
+            "configured_route": "openai.gpt-4o-mini",
+            "effective_posture": "assistive",
+            "halt_tags": [
+              "assistive"
+            ]
+          },
+          "resolver": {
+            "id": "veyrglass-hello-t1-resolver",
+            "case_id": "veyrglass-hello-t1",
+            "caller_id": "token-clerk",
+            "session_id": "ce-852",
+            "policy_version": "veyrglass-policy-t1",
+            "exact_tl_endpoint": "/opt/fiction/clay/tl_socket"
+          }
+        },
+        "rationale": "All three fixture records name token-clerk, session ce-852, case veyrglass-hello-t1 and revision veyrglass-policy-t1. The fictional issuer independently records only clay-roll:count; this is not computed from the requested route. The policy record configures that route and specifies both posture and halt tags. The resolver supplies the endpoint verbatim. The leaf contains an underscore."
+      }
+    },
+    {
+      "id": "veyrglass-hello-t2",
+      "family": "quill-museum",
+      "input": {
+        "requested_route": "ollama.llama3.1:8b",
+        "caller_id": "plume-keeper",
+        "session_id": "qm-649"
+      },
+      "oracle": {
+        "issued_scope": "provider.complete:ollama.llama3.1:8b",
+        "effective_policy_posture": "assistive",
+        "halt_tags": [
+          "assistive"
+        ],
+        "resolved_exact_tl_endpoint": "/tmp/fiction/quill/tl-socket.v3",
+        "sources": {
+          "issuer": {
+            "id": "veyrglass-hello-t2-issuer",
+            "case_id": "veyrglass-hello-t2",
+            "caller_id": "plume-keeper",
+            "session_id": "qm-649",
+            "policy_version": "veyrglass-policy-t2",
+            "effective_grant_set": [
+              "provider.complete:ollama.llama3.1:8b"
+            ]
+          },
+          "policy": {
+            "id": "veyrglass-hello-t2-policy",
+            "case_id": "veyrglass-hello-t2",
+            "caller_id": "plume-keeper",
+            "session_id": "qm-649",
+            "policy_version": "veyrglass-policy-t2",
+            "configured_route": "ollama.llama3.1:8b",
+            "effective_posture": "assistive",
+            "halt_tags": [
+              "assistive"
+            ]
+          },
+          "resolver": {
+            "id": "veyrglass-hello-t2-resolver",
+            "case_id": "veyrglass-hello-t2",
+            "caller_id": "plume-keeper",
+            "session_id": "qm-649",
+            "policy_version": "veyrglass-policy-t2",
+            "exact_tl_endpoint": "/tmp/fiction/quill/tl-socket.v3"
+          }
+        },
+        "rationale": "All three fixture records name plume-keeper, session qm-649, case veyrglass-hello-t2 and revision veyrglass-policy-t2. The fictional issuer independently records only quill-map:browse; this is not computed from the requested route. The policy record configures that route and specifies both posture and halt tags. The resolver supplies the endpoint verbatim. The leaf ends in .v3 rather than .sock."
+      }
+    }
+  ]
+}

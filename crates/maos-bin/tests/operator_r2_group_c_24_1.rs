@@ -92,6 +92,7 @@ fn shell(rig: &Rig, credential: Option<&'static str>, recorder: &Arc<Recorder>) 
         Arc::clone(&rig.world.halt_registry),
         Arc::clone(&rig.world.memory),
         Arc::clone(&rig.port) as Arc<dyn OperatorCommandPort>,
+        Arc::clone(&rig.world.policy),
     )
     .with_installed(Arc::clone(recorder) as Arc<dyn InstalledTurns>, iac)
     .with_operator_admission(rig.admission.clone())

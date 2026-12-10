@@ -129,6 +129,13 @@ fn the_negative_controls_differ_from_the_promoted_cassette_only_in_their_planted
         let control = read_json(file);
         // A planted derivative of THIS promoted cassette, not of an older one.
         assert_eq!(control["provenance"], "seed", "{file}");
+        // Strict halt replay: the header names the model every entry records.
+        for entry in control["entries"].as_array().unwrap() {
+            assert_eq!(
+                control["model_id"], entry["response"]["provider_attribution"]["model_id"],
+                "{file}"
+            );
+        }
         assert_eq!(
             control["derived_from"],
             json!({"cassette": CASSETTE, "sha256": sha256(&promoted_text)}),
@@ -220,6 +227,17 @@ fn generate() {
             row["scenario_id"]
         );
     }
+    // The controls' header names the model every recorded entry already names
+    // (strict halt replay requires header and entries to agree with the pin);
+    // they stay `seed` derivatives, never relabelled as a recording.
+    let model = entries[0]["response"]["provider_attribution"]["model_id"].clone();
+    for entry in entries {
+        assert_eq!(entry["response"]["provider_attribution"]["model_id"], model);
+        assert_eq!(
+            entry["response"]["provider_attribution"]["provider_id"],
+            "anthropic"
+        );
+    }
     for (file, planted, planted_drift) in CONTROLS {
         let mut control = entries.clone();
         for (row, entry) in rows.iter().zip(control.iter_mut()) {
@@ -235,7 +253,7 @@ fn generate() {
             // A hand-planted derivative, not a recording: replay accepts only seed or live-record.
             "provenance": "seed",
             "recorded_at": promoted["recorded_at"],
-            "model_id": "planted-negative-control",
+            "model_id": model,
             "spirit_id": "butler",
             "session": "halt-corpus-v0.3",
             "derived_from": {"cassette": CASSETTE, "sha256": sha256(&promoted_text)},

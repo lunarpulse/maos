@@ -60,15 +60,11 @@ impl GeminiProvider {
     }
 }
 
-impl Provider for GeminiProvider {
-    fn credential_fingerprint(&self) -> u64 {
-        crate::rate_limit::fingerprint_credential(&self.api_key)
-    }
-
-    fn complete(&self, req: &InferenceRequest) -> Result<InferenceResponse, ProviderError> {
-        // 20-4 review F1 (operator-adjudicated, kept by S1/Q6): the id is a URL
-        // path segment, so a request may name only the admitted model — a
-        // Gemini manifest pin must equal the configured model.
+impl GeminiProvider {
+    /// 20-4 review F1 (operator-adjudicated, kept by S1/Q6): the id is a URL
+    /// path segment, so a request may name only the admitted model — a
+    /// Gemini manifest pin must equal the configured model.
+    fn model<'a>(&'a self, req: &'a InferenceRequest) -> Result<&'a str, ProviderError> {
         let model_id = req.options.model_id.as_deref().unwrap_or(&self.model_id);
         validate_model_id(model_id)?;
         if model_id != self.model_id {
@@ -76,12 +72,19 @@ impl Provider for GeminiProvider {
                 "request model differs from admitted model pin".into(),
             ));
         }
+        Ok(model_id)
+    }
+
+    /// The single network exchange and parse shared by `complete` and
+    /// `complete_recorded`.
+    fn exchange(&self, req: &InferenceRequest) -> Result<crate::provider::Wire, ProviderError> {
+        let model_id = self.model(req)?;
         let body = build_request_body(req);
         let url = format!(
             "{}/v1beta/models/{}:generateContent",
             self.endpoint_url, model_id
         );
-        let response_bytes = crate::provider::post_json(
+        let reply = crate::provider::post_exchange(
             &*self.transport,
             &url,
             &body,
@@ -89,10 +92,47 @@ impl Provider for GeminiProvider {
                 ("x-goog-api-key", &self.api_key),
                 ("content-type", "application/json"),
             ],
+            "retry-after",
         )?;
-        let json: serde_json::Value = serde_json::from_slice(&response_bytes)
-            .map_err(|e| ProviderError::Serde(e.to_string()))?;
-        parse_response(&json, &self.endpoint_url, model_id)
+        let json = crate::provider::parse_body(&reply.body)?;
+        let response = parse_response(&json, &self.endpoint_url, model_id)?;
+        Ok(crate::provider::Wire {
+            response,
+            json,
+            header: reply.header,
+        })
+    }
+}
+
+impl Provider for GeminiProvider {
+    fn credential_fingerprint(&self) -> u64 {
+        crate::rate_limit::fingerprint_credential(&self.api_key)
+    }
+
+    fn complete(&self, req: &InferenceRequest) -> Result<InferenceResponse, ProviderError> {
+        self.exchange(req).map(|wire| wire.response)
+    }
+
+    /// Only the configured model, and a safe configured endpoint.
+    fn check_recording(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
+        self.model(req)?;
+        crate::provider::validate_receipt_endpoint(&self.endpoint_url)
+    }
+
+    /// Receipt: the body `responseId`; the body `modelVersion` must equal the
+    /// requested pin exactly (the configured model; see `model`).
+    fn complete_recorded(
+        &self,
+        req: &InferenceRequest,
+    ) -> Result<crate::provider::RecordedCompletion, ProviderError> {
+        self.check_recording(req)?;
+        let wire = self.exchange(req)?;
+        crate::provider::recorded(
+            wire.response,
+            wire.json.get("modelVersion").and_then(|m| m.as_str()),
+            &self.model_id,
+            wire.json.get("responseId").and_then(|i| i.as_str()),
+        )
     }
 }
 

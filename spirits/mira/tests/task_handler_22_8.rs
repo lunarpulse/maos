@@ -16,6 +16,8 @@ use std::sync::{Arc, Mutex};
 
 const KNOWN: &str =
     r#"{"subject":"payments-api","metric":"error_rate","observed":0.42,"baseline":0.02}"#;
+/// The strict six-key reply a model gives for [`KNOWN`].
+const MODEL_KNOWN: &str = r#"{"subject":"payments-api","metric":"error_rate","observed":0.42,"baseline":0.02,"detail":"42% errors","source_log_ref":"tl:1"}"#;
 const UNKNOWN_SEVERE: &str =
     r#"{"subject":"ledger-sync","metric":"queue_skew","observed":9.0,"baseline":1.0}"#;
 
@@ -136,8 +138,81 @@ fn a_json_signal_makes_no_inference_call() {
 }
 
 #[test]
+fn a_fenced_or_incomplete_completion_is_refused_without_effects() {
+    for reply in [
+        format!("Here you go:\n```json\n{MODEL_KNOWN}\n```"),
+        KNOWN.to_owned(),
+    ] {
+        let port = FakeInference::answering(&reply);
+        let memory = FakeMemory::default();
+        let error = Mira::default()
+            .handle_task(
+                "payments-api is throwing errors",
+                Some(&port),
+                &memory,
+                None,
+            )
+            .expect_err("only a strict six-field reply is a signal");
+        assert_eq!(error.code(), "inference_refused", "{error:?}");
+        assert!(memory.records.lock().unwrap().is_empty() && *memory.reads.lock().unwrap() == 0);
+    }
+}
+
+#[test]
+fn a_typed_abstention_gives_no_diagnosis_and_no_effects() {
+    let port =
+        FakeInference::answering(r#"{"abstain":{"reason":"missing","field":"source_log_ref"}}"#);
+    let extraction = mira::extract_signal("the database is slow", Some(&port))
+        .expect("an abstention is a typed extraction");
+    assert_eq!(
+        extraction,
+        mira::Extraction::Abstain {
+            reason: mira::AbstentionReason::Missing,
+            field: mira::SignalField::SourceLogRef,
+        }
+    );
+    let memory = FakeMemory::default();
+    let error = Mira::default()
+        .handle_task("the database is slow", Some(&port), &memory, None)
+        .expect_err("an abstention is not diagnosed");
+    assert!(
+        matches!(
+            error,
+            TaskError::Abstained {
+                reason: mira::AbstentionReason::Missing,
+                field: mira::SignalField::SourceLogRef,
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    assert_eq!(error.code(), "extraction_abstained", "{error:?}");
+    assert!(
+        error.detail().contains("missing") && error.detail().contains("source_log_ref"),
+        "{error:?}"
+    );
+    assert!(memory.records.lock().unwrap().is_empty() && *memory.reads.lock().unwrap() == 0);
+}
+
+#[test]
+fn the_model_reply_is_strict() {
+    for reply in [
+        r#"{"subject":"a","metric":"error_rate","observed":1,"baseline":0.5,"detail":"d","source_log_ref":"r","extra":1}"#,
+        r#"{"subject":"a","subject":"b","metric":"error_rate","observed":1,"baseline":0.5,"detail":"d","source_log_ref":"r"}"#,
+        r#"{"subject":"a","metric":"error_rate","observed":"1","baseline":0.5,"detail":"d","source_log_ref":"r"}"#,
+        r#"{"signal":{"subject":"a","metric":"error_rate","observed":1,"baseline":0.5,"detail":"d","source_log_ref":"r"}}"#,
+        r#"{"abstain":{"reason":"unsure","field":"subject"}}"#,
+        r#"{"abstain":{"reason":"missing","field":"subject","x":1}}"#,
+    ] {
+        let port = FakeInference::answering(reply);
+        let error = mira::extract_signal("the database is slow", Some(&port)).expect_err(reply);
+        assert_eq!(error.code(), "inference_refused", "{reply}");
+    }
+}
+
+#[test]
 fn free_text_is_turned_into_a_signal_through_the_port() {
-    let port = FakeInference::answering(&format!("Here you go:\n```json\n{KNOWN}\n```"));
+    let port = FakeInference::answering(MODEL_KNOWN);
     let memory = FakeMemory::default();
     let answer = Mira::default()
         .handle_task(

@@ -179,19 +179,56 @@ impl std::error::Error for OrchestratorInferenceError {
     }
 }
 
+/// Version of the template used for the Orchestrator's ambiguity judgement.
+pub const AMBIGUITY_PROMPT_VERSION: &str = "orchestrator-ambiguity/v1";
+
+/// Canonical ambiguity prompt template, before inserting an epic section: the
+/// audited single source `prompts/ambiguity-v1.txt` (byte-identical to the
+/// historical inline `orchestrator-ambiguity/v1` template; it ends with the
+/// `{section}` slot and no trailing newline).
+pub const AMBIGUITY_PROMPT_TEMPLATE: &str = include_str!("../prompts/ambiguity-v1.txt");
+
+/// A closed set of compiled ambiguity prompt revisions. No caller can supply
+/// an arbitrary template: each revision names one audited, compiled-in text.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AmbiguityPromptRevision {
+    /// The production `orchestrator-ambiguity/v1` template.
+    V1,
+    /// The E28.4 candidate `orchestrator-ambiguity/v2` template.
+    V2,
+}
+
+impl AmbiguityPromptRevision {
+    /// The revision's prompt-version identifier.
+    pub const fn version(self) -> &'static str {
+        match self {
+            Self::V1 => AMBIGUITY_PROMPT_VERSION,
+            Self::V2 => "orchestrator-ambiguity/v2",
+        }
+    }
+
+    /// The revision's exact template, ending in its `{section}` slot.
+    pub const fn template(self) -> &'static str {
+        match self {
+            Self::V1 => AMBIGUITY_PROMPT_TEMPLATE,
+            Self::V2 => include_str!("../prompts/ambiguity-v2.txt"),
+        }
+    }
+}
+
 /// Story 19-1 (D-19-1-12 A) — the ambiguity-judgement prompt for one epic
 /// section's text ([`EpicSection::text`]). Deterministic for a given text, so
 /// a recorded cassette's prompt hash is stable (the class corpus pins it).
 pub fn ambiguity_prompt(section_text: &str) -> String {
-    format!(
-        "You are the MAOS Orchestrator. Before this story section is dispatched to a \
-         Worker, judge how ambiguous its acceptance criteria are: could a competent Worker \
-         build the wrong thing from this text alone? Reply with exactly one JSON object and \
-         nothing else: {{\"{SCALAR_TAG_DISPATCH_AMBIGUITY}\": number in [0,1]}}. \
-         {SCALAR_TAG_DISPATCH_AMBIGUITY}: 0.0 = unambiguous, every criterion is testable as \
-         written; 1.0 = the section cannot be dispatched without the director's \
-         clarification.\n\nSection:\n{section_text}"
-    )
+    render_ambiguity_prompt(AMBIGUITY_PROMPT_TEMPLATE, section_text)
+}
+
+/// Render `template` (which ends with its `{section}` slot) for one section.
+fn render_ambiguity_prompt(template: &str, section_text: &str) -> String {
+    let prefix = template
+        .strip_suffix("{section}")
+        .expect("ambiguity template ends with its section slot");
+    [prefix, section_text].concat()
 }
 
 /// Story 19-1 (D-19-1-12 A) — parse a completion into its
@@ -442,6 +479,28 @@ impl Orchestrator {
         &self,
         section: &EpicSection,
     ) -> Result<(&'static str, f64, String), OrchestratorInferenceError> {
+        self.judge_ambiguity_with_template(section, AmbiguityPromptRevision::V1.template())
+    }
+
+    /// E28.4 evaluation-only judgement of one section under a compiled
+    /// prompt `revision`: the same request path, options, parse and
+    /// derivation as [`Self::judge_ambiguity`]. `V1` is byte-identical to it.
+    pub fn judge_ambiguity_for_evaluation(
+        &self,
+        section: &EpicSection,
+        revision: AmbiguityPromptRevision,
+    ) -> Result<(&'static str, f64, String), OrchestratorInferenceError> {
+        self.judge_ambiguity_with_template(section, revision.template())
+    }
+
+    /// Shared request path of [`Self::judge_ambiguity`]; `template` is an
+    /// immutable prompt template ending in `{section}`. Private: only the
+    /// public v1 judgement and the local tuning tests reach it.
+    fn judge_ambiguity_with_template(
+        &self,
+        section: &EpicSection,
+        template: &str,
+    ) -> Result<(&'static str, f64, String), OrchestratorInferenceError> {
         let live = self
             .inference
             .as_ref()
@@ -458,7 +517,7 @@ impl Orchestrator {
         let request = InferenceRequest::new(
             pid,
             token,
-            ambiguity_prompt(&section.text),
+            render_ambiguity_prompt(template, &section.text),
             InferenceOptions {
                 max_tokens: AMBIGUITY_MAX_TOKENS,
                 temperature: Some(0.0),
@@ -786,6 +845,9 @@ impl Orchestrator {
             .dispatched
     }
 }
+
+#[cfg(test)]
+mod ambiguity_tuning_tests;
 
 #[cfg(test)]
 mod unit_tests {

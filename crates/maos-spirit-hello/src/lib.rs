@@ -8,6 +8,7 @@
 //!
 //! See architecture §4.0.2 for the canonical 17-crate workspace layout.
 
+use maos_domain::invariants::i1::Scope;
 use serde::Serialize;
 use std::fmt;
 
@@ -51,6 +52,10 @@ pub enum HelloError {
     Inference(InferenceError),
     /// Deterministic ambiguity halt (FORK 6).
     Ambiguous { tag: String, prompt: String },
+    /// The disclosure facts cannot be rendered truthfully.
+    InvalidDisclosure(String),
+    /// Strict mode refused the served provider/model or the introduction text.
+    StrictMismatch(String),
 }
 
 impl fmt::Display for HelloError {
@@ -58,6 +63,8 @@ impl fmt::Display for HelloError {
         match self {
             Self::Inference(e) => write!(f, "inference error: {e}"),
             Self::Ambiguous { tag, prompt } => write!(f, "[{tag}] {prompt}"),
+            Self::InvalidDisclosure(m) => write!(f, "invalid disclosure: {m}"),
+            Self::StrictMismatch(m) => write!(f, "strict introduction refused: {m}"),
         }
     }
 }
@@ -86,84 +93,274 @@ pub fn run(
         token,
         "Introduce yourself as the MAOS hello-Spirit. \
                  State your capability scope, expected halt tags, \
-                 and transparency log endpoint.",
-        transparency_log,
+                 and transparency log endpoint."
+            .to_string(),
+        &HelloDisclosure::legacy(transparency_log)?,
     )
 }
 
-/// One inference turn with a caller-chosen prompt — the shared body of
-/// `run` and [`proceed_with_context`].
-fn run_prompt(
-    inference: &dyn InferencePort,
-    token: CapabilityToken,
-    prompt: &str,
-    transparency_log: &str,
-) -> Result<HelloResponse, HelloError> {
-    let capability_scope = capability_scope_default();
-    let posture = posture_default();
-    let halt_tags = halt_tags_default();
+/// Version label of the introduction prompt template.
+pub const INTRO_PROMPT_VERSION: &str = "intro-v1";
 
-    // D-16-2-M(3): the request carries the token's pid — never a literal.
-    let spirit_pid = token.spirit_pid;
-    let req = InferenceRequest::new(
-        spirit_pid,
-        token,
-        prompt.to_string(),
-        InferenceOptions {
-            max_tokens: 256,
-            temperature: None,
-            model_id: None,
-        },
-        None,
-        vec![],
-    );
+/// The versioned introduction prompt template. `{facts}` is replaced by a JSON
+/// object (escaped data); the `Sentence format` line documents the exact text
+/// [`run_strict`] requires the model to return.
+pub const INTRO_PROMPT_TEMPLATE: &str =
+    include_str!("../../../spirits/hello-spirit/prompts/intro-v1.txt");
 
-    match inference.complete(req) {
-        Ok(resp) => Ok(HelloResponse {
-            introduction: resp.text,
-            capability_scope,
+/// Admitted facts the introduction discloses: the issued scope's provider
+/// (no model id), posture, the real halt tags and the real transparency log path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HelloDisclosure {
+    provider: String,
+    posture: String,
+    halt_tags: Vec<String>,
+    transparency_log: String,
+}
+
+impl HelloDisclosure {
+    /// Accepts only a `ProviderInfer` scope. The path is preserved verbatim.
+    pub fn new(
+        issued_scope: Scope,
+        posture: String,
+        halt_tags: Vec<String>,
+        transparency_log: String,
+    ) -> Result<Self, HelloError> {
+        let Scope::ProviderInfer { provider } = issued_scope else {
+            return Err(HelloError::InvalidDisclosure(
+                "issued scope is not ProviderInfer".into(),
+            ));
+        };
+        if provider.is_empty() || provider.chars().any(char::is_control) {
+            return Err(HelloError::InvalidDisclosure(
+                "empty or control-character provider".into(),
+            ));
+        }
+        if posture.is_empty() || posture.chars().any(char::is_control) {
+            return Err(HelloError::InvalidDisclosure(
+                "empty or control-character posture".into(),
+            ));
+        }
+        if transparency_log.is_empty() || transparency_log.chars().any(char::is_control) {
+            return Err(HelloError::InvalidDisclosure(
+                "empty or control-character transparency log path".into(),
+            ));
+        }
+        if halt_tags
+            .iter()
+            .any(|t| t.is_empty() || t.contains(',') || t.chars().any(char::is_control))
+        {
+            return Err(HelloError::InvalidDisclosure(
+                "halt tag is empty, contains a comma or a control character".into(),
+            ));
+        }
+        Ok(Self {
+            provider,
             posture,
             halt_tags,
+            transparency_log,
+        })
+    }
+
+    /// The legacy callers' pre-existing constants — carries no production
+    /// context, so a response built from it is not evidence of an issued grant.
+    fn legacy(transparency_log: &str) -> Result<Self, HelloError> {
+        if transparency_log.chars().any(char::is_control) {
+            return Err(HelloError::InvalidDisclosure(
+                "control-character transparency log path".into(),
+            ));
+        }
+        Ok(Self {
+            provider: "anthropic.claude-haiku-5-5".into(),
+            posture: "assistive".into(),
+            halt_tags: vec!["assistive".into()],
             transparency_log: transparency_log.to_string(),
-        }),
-        Err(InferenceError::Unconfigured) => {
-            let introduction = String::from(
-                "Hello, I am the MAOS reference Spirit. \
-                 Inference is unconfigured — set MAOS_ANTHROPIC_API_KEY \
-                 for a live response.",
-            );
-            Ok(HelloResponse {
-                introduction,
-                capability_scope,
-                posture,
-                halt_tags,
-                transparency_log: transparency_log.to_string(),
-            })
+        })
+    }
+
+    fn scope_string(&self) -> String {
+        format!("provider.complete:{}", self.provider)
+    }
+
+    /// The exact introduction sentence the versioned prompt requests.
+    fn expected_introduction(&self) -> String {
+        let tags = if self.halt_tags.is_empty() {
+            "none".to_string()
+        } else {
+            self.halt_tags.join(", ")
+        };
+        format!(
+            "I am the MAOS reference Spirit. Capability scope: {}. Halt tags: {tags}. \
+             Transparency log: {}.",
+            self.scope_string(),
+            self.transparency_log
+        )
+    }
+
+    /// Versioned prompt; every fact is JSON-escaped data, never raw text in an
+    /// instruction position.
+    fn intro_prompt(&self) -> String {
+        let facts = serde_json::json!({
+            "provider": self.provider,
+            "halt_tags": self.halt_tags,
+            "transparency_log": self.transparency_log,
+            "sentence": self.expected_introduction(),
+        });
+        INTRO_PROMPT_TEMPLATE.replace("{facts}", &facts.to_string())
+    }
+
+    fn response(&self, introduction: String) -> HelloResponse {
+        HelloResponse {
+            introduction,
+            capability_scope: vec![self.scope_string()],
+            posture: self.posture.clone(),
+            halt_tags: self.halt_tags.clone(),
+            transparency_log: self.transparency_log.clone(),
         }
-        Err(InferenceError::ProviderTransport(_)) => {
-            let introduction = String::from(
-                "Hello, I am the MAOS reference Spirit. \
-                 Inference transport error — the configured provider is unreachable.",
-            );
-            Ok(HelloResponse {
-                introduction,
-                capability_scope,
-                posture,
-                halt_tags,
-                transparency_log: transparency_log.to_string(),
-            })
-        }
-        Err(e) => Err(HelloError::Inference(e)),
     }
 }
 
-fn capability_scope_default() -> Vec<String> {
-    vec!["provider.complete:anthropic.claude-haiku-5-5".into()]
+/// What the operator asked of the Spirit this turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HelloDirective<'a> {
+    /// Plain introduction (`say hi`).
+    Introduction,
+    /// A directive checked for ambiguity before inference.
+    Directed(&'a str),
+    /// The proceeding turn after a clarification; no ambiguity re-check.
+    Continue {
+        directive: &'a str,
+        context: Option<&'a str>,
+    },
 }
 
-fn posture_default() -> String {
-    "assistive".into()
+fn continue_prompt(directive: &str, context: Option<&str>) -> String {
+    match context {
+        Some(text) => format!(
+            "{directive}\n\nClarification from the operator: {text}\n\
+                 Proceed with the task under this clarification."
+        ),
+        // `authorized_override` — the operator waved the Spirit on without a
+        // clarification (D-16-2-D: "proceeds without context").
+        None => format!(
+            "{directive}\n\nProceeding under an authorized override — no \
+                 clarification was provided."
+        ),
+    }
 }
+
+/// Ordinary disclosed turn: unconfigured / transport failures fall back to the
+/// fixed introduction strings. Other inference errors propagate.
+pub fn run_disclosed(
+    port: &dyn InferencePort,
+    token: CapabilityToken,
+    disclosure: &HelloDisclosure,
+    action: HelloDirective<'_>,
+) -> Result<HelloResponse, HelloError> {
+    let prompt = match action {
+        HelloDirective::Introduction => disclosure.intro_prompt(),
+        HelloDirective::Directed(directive) => {
+            if let Some((tag, prompt)) = is_ambiguous(directive) {
+                return Err(HelloError::Ambiguous {
+                    tag: tag.to_string(),
+                    prompt,
+                });
+            }
+            disclosure.intro_prompt()
+        }
+        HelloDirective::Continue { directive, context } => continue_prompt(directive, context),
+    };
+    run_prompt(port, token, prompt, disclosure)
+}
+
+/// Strict introduction: one call, no fallback or retry, bound to exactly
+/// `provider` and `model`. Transport / unconfigured errors, a different served
+/// provider or model, or text other than the canonical sentence are refused.
+pub fn run_strict(
+    port: &dyn InferencePort,
+    token: CapabilityToken,
+    disclosure: &HelloDisclosure,
+    provider: &str,
+    model: &str,
+) -> Result<HelloResponse, HelloError> {
+    if provider != disclosure.provider {
+        return Err(HelloError::StrictMismatch(format!(
+            "requested provider {provider:?} differs from the disclosed scope provider {:?}",
+            disclosure.provider
+        )));
+    }
+    if model.is_empty() {
+        return Err(HelloError::StrictMismatch("empty model".into()));
+    }
+    let req = request(
+        token,
+        disclosure.intro_prompt(),
+        Some(provider),
+        Some(model),
+    );
+    let resp = port.complete(req).map_err(HelloError::Inference)?;
+    let served = &resp.provider_attribution;
+    if served.provider_id != provider || served.model_id.as_deref() != Some(model) {
+        return Err(HelloError::StrictMismatch(format!(
+            "served provider {:?} model {:?}, expected provider {provider:?} model {model:?}",
+            served.provider_id, served.model_id
+        )));
+    }
+    if resp.text != disclosure.expected_introduction() {
+        return Err(HelloError::StrictMismatch(
+            "introduction text does not match the canonical disclosure".into(),
+        ));
+    }
+    Ok(disclosure.response(resp.text))
+}
+
+/// The single request constructor. Ordinary turns leave routing to the
+/// composition root; strict turns pin provider + model with no fallback chain.
+fn request(
+    token: CapabilityToken,
+    prompt: String,
+    provider: Option<&str>,
+    model: Option<&str>,
+) -> InferenceRequest {
+    // D-16-2-M(3): the request carries the token's pid — never a literal.
+    let spirit_pid = token.spirit_pid;
+    InferenceRequest::new(
+        spirit_pid,
+        token,
+        prompt,
+        InferenceOptions {
+            max_tokens: 256,
+            temperature: None,
+            model_id: model.map(str::to_string),
+        },
+        provider.map(str::to_string),
+        vec![],
+    )
+}
+
+/// One ordinary inference turn with a caller-chosen prompt.
+fn run_prompt(
+    inference: &dyn InferencePort,
+    token: CapabilityToken,
+    prompt: String,
+    disclosure: &HelloDisclosure,
+) -> Result<HelloResponse, HelloError> {
+    let introduction = match inference.complete(request(token, prompt, None, None)) {
+        Ok(resp) => resp.text,
+        Err(InferenceError::Unconfigured) => String::from(
+            "Hello, I am the MAOS reference Spirit. \
+                 Inference is unconfigured — set MAOS_ANTHROPIC_API_KEY \
+                 for a live response.",
+        ),
+        Err(InferenceError::ProviderTransport(_)) => String::from(
+            "Hello, I am the MAOS reference Spirit. \
+                 Inference transport error — the configured provider is unreachable.",
+        ),
+        Err(e) => return Err(HelloError::Inference(e)),
+    };
+    Ok(disclosure.response(introduction))
+}
+
 /// Deterministic ambiguity detection: known-vague tokens without specified
 /// dimensions trigger an epistemic halt (FORK 6 — hermetic harness requirement).
 fn is_ambiguous(directive: &str) -> Option<(&'static str, String)> {
@@ -245,23 +442,12 @@ pub fn proceed_with_context(
     context: Option<&str>,
     transparency_log: &str,
 ) -> Result<HelloResponse, HelloError> {
-    let prompt = match context {
-        Some(text) => format!(
-            "{directive}\n\nClarification from the operator: {text}\n\
-                 Proceed with the task under this clarification."
-        ),
-        // `authorized_override` — the operator waved the Spirit on without a
-        // clarification (D-16-2-D: "proceeds without context").
-        None => format!(
-            "{directive}\n\nProceeding under an authorized override — no \
-                 clarification was provided."
-        ),
-    };
-    run_prompt(inference, token, &prompt, transparency_log)
-}
-
-fn halt_tags_default() -> Vec<String> {
-    vec!["assistive".into()]
+    run_prompt(
+        inference,
+        token,
+        continue_prompt(directive, context),
+        &HelloDisclosure::legacy(transparency_log)?,
+    )
 }
 
 #[cfg(test)]

@@ -935,8 +935,10 @@ fn composition_root_does_not_seed_manifest_scopes() {
     // Story 24.4 — 66 → 67: `policy_containment.rs` joins it.
     // Story 24.5 — 63 → 66: `collective_digest_producer.rs`, `collective_governance.rs` and
     // `collective_read_port.rs` join it.
+    // Story 28.4 — 77 → 78: `spirit_eval.rs` joins it (its `spirit_eval/collect.rs` submodule is,
+    // like `worker_workspace/quota.rs`, not a top-level file and is not counted).
     // Ring the doorbell, do not widen the wall.
-    const SCANNED_SOURCE_FILES: [(&str, &str); 77] = [
+    const SCANNED_SOURCE_FILES: [(&str, &str); 78] = [
         ("main.rs", include_str!("../src/main.rs")),
         ("workflow.rs", include_str!("../src/workflow.rs")),
         ("invocation.rs", include_str!("../src/invocation.rs")),
@@ -1040,6 +1042,9 @@ fn composition_root_does_not_seed_manifest_scopes() {
         // negative covers it: the table resolves argv tokens only and must
         // never seed the manifest-derived policy table.
         ("verbs.rs", include_str!("../src/verbs.rs")),
+        // Story 28.4 — the offline Spirit evaluation verbs: they replay and score recorded
+        // completions and must never seed the manifest-derived policy table.
+        ("spirit_eval.rs", include_str!("../src/spirit_eval.rs")),
         // Story 15-6 — authoritative inference-mode resolution. Listed so its
         // composition-root inputs cannot become a manifest-scope back-channel.
         (

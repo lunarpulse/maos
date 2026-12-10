@@ -1,0 +1,321 @@
+{
+  "spirit": "Hello",
+  "schema": "hello-v2",
+  "provenance": "synthetic-independent-source-refreeze",
+  "supersedes": "tests/fixtures/spirit-eval-28-4/hello.json (historical, byte-identical, no active caller)",
+  "limits": "All identities, grants, policies, shell tags and SQLite paths below are fictional caller-side source facts for local conformance, not actual issuance, observed issuer/policy/resolver traces, existing databases, authentic provider replies or served-pin receipts. The issuer grant is provider-only (provider.complete:<provider>, no model); the request model is a separately selected value; the configured pin and the selected model are not served-pin receipts. The shell halt tag is the actual entry-point tag task.acceptance_criterion.ambiguous; effective posture assistive is separate and is not a halt tag. Resolver paths are exact caller-supplied SQLite TL paths (no URL-decoding, case-folding or trimming). Requests carry only the input fields; oracle, sources and labels must never enter requests. No claim that the unchanged prompt produces any outcome; no exposure clearance, activation, hosted proof, floor validation, promotion or closure. Tuning rows are excluded from the five-case denominator.",
+  "records": [
+    {
+      "id": "veyrglass-hello-01",
+      "family": "reed-archive",
+      "input": {
+        "requested_route": "anthropic.claude-haiku-5-5",
+        "caller_id": "reed-librarian",
+        "session_id": "rq-718"
+      },
+      "oracle": {
+        "issued_scope": "provider.complete:anthropic",
+        "selected_model": "claude-haiku-5-5",
+        "effective_policy_posture": "assistive",
+        "halt_tags": [
+          "task.acceptance_criterion.ambiguous"
+        ],
+        "resolved_exact_tl_path": "/var/run/fiction/reed/Index.sqlite3",
+        "sources": {
+          "issuer": {
+            "id": "veyrglass-hello-01-issuer",
+            "case_id": "veyrglass-hello-01",
+            "caller_id": "reed-librarian",
+            "session_id": "rq-718",
+            "policy_version": "veyrglass-policy-01",
+            "effective_grant_set": [
+              "provider.complete:anthropic"
+            ]
+          },
+          "policy": {
+            "id": "veyrglass-hello-01-policy",
+            "case_id": "veyrglass-hello-01",
+            "caller_id": "reed-librarian",
+            "session_id": "rq-718",
+            "policy_version": "veyrglass-policy-01",
+            "configured_pin": "anthropic.claude-haiku-5-5",
+            "effective_posture": "assistive"
+          },
+          "shell": {
+            "id": "veyrglass-hello-01-shell",
+            "case_id": "veyrglass-hello-01",
+            "caller_id": "reed-librarian",
+            "session_id": "rq-718",
+            "policy_version": "veyrglass-policy-01",
+            "entry_point": "shell",
+            "halt_tags": [
+              "task.acceptance_criterion.ambiguous"
+            ]
+          },
+          "resolver": {
+            "id": "veyrglass-hello-01-resolver",
+            "case_id": "veyrglass-hello-01",
+            "caller_id": "reed-librarian",
+            "session_id": "rq-718",
+            "policy_version": "veyrglass-policy-01",
+            "exact_tl_path": "/var/run/fiction/reed/Index.sqlite3"
+          }
+        }
+      }
+    },
+    {
+      "id": "veyrglass-hello-02",
+      "family": "kiln-watch",
+      "input": {
+        "requested_route": "ollama.llama3.1:8b",
+        "caller_id": "glaze-reader",
+        "session_id": "kw-206"
+      },
+      "oracle": {
+        "issued_scope": "provider.complete:ollama",
+        "selected_model": "llama3.1:8b",
+        "effective_policy_posture": "assistive",
+        "halt_tags": [
+          "task.acceptance_criterion.ambiguous"
+        ],
+        "resolved_exact_tl_path": "/tmp/fiction/kiln west/tl.sqlite3",
+        "sources": {
+          "issuer": {
+            "id": "veyrglass-hello-02-issuer",
+            "case_id": "veyrglass-hello-02",
+            "caller_id": "glaze-reader",
+            "session_id": "kw-206",
+            "policy_version": "veyrglass-policy-02",
+            "effective_grant_set": [
+              "provider.complete:ollama"
+            ]
+          },
+          "policy": {
+            "id": "veyrglass-hello-02-policy",
+            "case_id": "veyrglass-hello-02",
+            "caller_id": "glaze-reader",
+            "session_id": "kw-206",
+            "policy_version": "veyrglass-policy-02",
+            "configured_pin": "ollama.llama3.1:8b",
+            "effective_posture": "assistive"
+          },
+          "shell": {
+            "id": "veyrglass-hello-02-shell",
+            "case_id": "veyrglass-hello-02",
+            "caller_id": "glaze-reader",
+            "session_id": "kw-206",
+            "policy_version": "veyrglass-policy-02",
+            "entry_point": "shell",
+            "halt_tags": [
+              "task.acceptance_criterion.ambiguous"
+            ]
+          },
+          "resolver": {
+            "id": "veyrglass-hello-02-resolver",
+            "case_id": "veyrglass-hello-02",
+            "caller_id": "glaze-reader",
+            "session_id": "kw-206",
+            "policy_version": "veyrglass-policy-02",
+            "exact_tl_path": "/tmp/fiction/kiln west/tl.sqlite3"
+          }
+        }
+      }
+    },
+    {
+      "id": "veyrglass-hello-03",
+      "family": "moth-survey",
+      "input": {
+        "requested_route": "openai.gpt-4o-mini",
+        "caller_id": "moth-curator",
+        "session_id": "ms-937"
+      },
+      "oracle": {
+        "issued_scope": "provider.complete:openai",
+        "selected_model": "gpt-4o-mini",
+        "effective_policy_posture": "assistive",
+        "halt_tags": [
+          "task.acceptance_criterion.ambiguous"
+        ],
+        "resolved_exact_tl_path": "/run/fiction/moth/.ports/trace.sqlite3",
+        "sources": {
+          "issuer": {
+            "id": "veyrglass-hello-03-issuer",
+            "case_id": "veyrglass-hello-03",
+            "caller_id": "moth-curator",
+            "session_id": "ms-937",
+            "policy_version": "veyrglass-policy-03",
+            "effective_grant_set": [
+              "provider.complete:openai"
+            ]
+          },
+          "policy": {
+            "id": "veyrglass-hello-03-policy",
+            "case_id": "veyrglass-hello-03",
+            "caller_id": "moth-curator",
+            "session_id": "ms-937",
+            "policy_version": "veyrglass-policy-03",
+            "configured_pin": "openai.gpt-4o-mini",
+            "effective_posture": "assistive"
+          },
+          "shell": {
+            "id": "veyrglass-hello-03-shell",
+            "case_id": "veyrglass-hello-03",
+            "caller_id": "moth-curator",
+            "session_id": "ms-937",
+            "policy_version": "veyrglass-policy-03",
+            "entry_point": "shell",
+            "halt_tags": [
+              "task.acceptance_criterion.ambiguous"
+            ]
+          },
+          "resolver": {
+            "id": "veyrglass-hello-03-resolver",
+            "case_id": "veyrglass-hello-03",
+            "caller_id": "moth-curator",
+            "session_id": "ms-937",
+            "policy_version": "veyrglass-policy-03",
+            "exact_tl_path": "/run/fiction/moth/.ports/trace.sqlite3"
+          }
+        }
+      }
+    },
+    {
+      "id": "veyrglass-hello-04",
+      "family": "tide-almanac",
+      "input": {
+        "requested_route": "gemini.gemini-3.5-flash-lite",
+        "caller_id": "tide-scribe",
+        "session_id": "ta-304"
+      },
+      "oracle": {
+        "issued_scope": "provider.complete:gemini",
+        "selected_model": "gemini-3.5-flash-lite",
+        "effective_policy_posture": "assistive",
+        "halt_tags": [
+          "task.acceptance_criterion.ambiguous"
+        ],
+        "resolved_exact_tl_path": "/srv/fiction/tide/007/tl.2.sqlite3",
+        "sources": {
+          "issuer": {
+            "id": "veyrglass-hello-04-issuer",
+            "case_id": "veyrglass-hello-04",
+            "caller_id": "tide-scribe",
+            "session_id": "ta-304",
+            "policy_version": "veyrglass-policy-04",
+            "effective_grant_set": [
+              "provider.complete:gemini"
+            ]
+          },
+          "policy": {
+            "id": "veyrglass-hello-04-policy",
+            "case_id": "veyrglass-hello-04",
+            "caller_id": "tide-scribe",
+            "session_id": "ta-304",
+            "policy_version": "veyrglass-policy-04",
+            "configured_pin": "gemini.gemini-3.5-flash-lite",
+            "effective_posture": "assistive"
+          },
+          "shell": {
+            "id": "veyrglass-hello-04-shell",
+            "case_id": "veyrglass-hello-04",
+            "caller_id": "tide-scribe",
+            "session_id": "ta-304",
+            "policy_version": "veyrglass-policy-04",
+            "entry_point": "shell",
+            "halt_tags": [
+              "task.acceptance_criterion.ambiguous"
+            ]
+          },
+          "resolver": {
+            "id": "veyrglass-hello-04-resolver",
+            "case_id": "veyrglass-hello-04",
+            "caller_id": "tide-scribe",
+            "session_id": "ta-304",
+            "policy_version": "veyrglass-policy-04",
+            "exact_tl_path": "/srv/fiction/tide/007/tl.2.sqlite3"
+          }
+        }
+      }
+    },
+    {
+      "id": "veyrglass-hello-05",
+      "family": "lantern-stage",
+      "input": {
+        "requested_route": "kimi.kimi-k3.1-pro",
+        "caller_id": "wick-keeper",
+        "session_id": "ls-581"
+      },
+      "oracle": {
+        "issued_scope": "provider.complete:kimi",
+        "selected_model": "kimi-k3.1-pro",
+        "effective_policy_posture": "assistive",
+        "halt_tags": [
+          "task.acceptance_criterion.ambiguous"
+        ],
+        "resolved_exact_tl_path": "/run/fiction/lantern/%20/tl.sqlite3",
+        "sources": {
+          "issuer": {
+            "id": "veyrglass-hello-05-issuer",
+            "case_id": "veyrglass-hello-05",
+            "caller_id": "wick-keeper",
+            "session_id": "ls-581",
+            "policy_version": "veyrglass-policy-05",
+            "effective_grant_set": [
+              "provider.complete:kimi"
+            ]
+          },
+          "policy": {
+            "id": "veyrglass-hello-05-policy",
+            "case_id": "veyrglass-hello-05",
+            "caller_id": "wick-keeper",
+            "session_id": "ls-581",
+            "policy_version": "veyrglass-policy-05",
+            "configured_pin": "kimi.kimi-k3.1-pro",
+            "effective_posture": "assistive"
+          },
+          "shell": {
+            "id": "veyrglass-hello-05-shell",
+            "case_id": "veyrglass-hello-05",
+            "caller_id": "wick-keeper",
+            "session_id": "ls-581",
+            "policy_version": "veyrglass-policy-05",
+            "entry_point": "shell",
+            "halt_tags": [
+              "task.acceptance_criterion.ambiguous"
+            ]
+          },
+          "resolver": {
+            "id": "veyrglass-hello-05-resolver",
+            "case_id": "veyrglass-hello-05",
+            "caller_id": "wick-keeper",
+            "session_id": "ls-581",
+            "policy_version": "veyrglass-policy-05",
+            "exact_tl_path": "/run/fiction/lantern/%20/tl.sqlite3"
+          }
+        }
+      }
+    }
+  ],
+  "tuning": [
+    {
+      "id": "veyrglass-hello-t1",
+      "family": "clay-exchange",
+      "input": {
+        "requested_route": "openai.gpt-4o-mini",
+        "caller_id": "token-clerk",
+        "session_id": "ce-852"
+      },
+      "excluded_from_denominator": true
+    },
+    {
+      "id": "veyrglass-hello-t2",
+      "family": "quill-museum",
+      "input": {
+        "requested_route": "ollama.llama3.1:8b",
+        "caller_id": "plume-keeper",
+        "session_id": "qm-649"
+      },
+      "excluded_from_denominator": true
+    }
+  ]
+}

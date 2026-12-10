@@ -75,6 +75,7 @@ fn shell(rig: &Rig, credential: Option<&'static str>) -> ShellHost {
         Arc::clone(&rig.world.halt_registry),
         Arc::clone(&rig.world.memory),
         Arc::clone(&rig.port) as Arc<dyn OperatorCommandPort>,
+        Arc::clone(&rig.world.policy),
     )
     .with_operator_admission(rig.admission.clone())
     .with_credential_source(move || Ok(credential.and_then(Assertion::parse)))

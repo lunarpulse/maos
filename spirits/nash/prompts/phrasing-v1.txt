@@ -1,0 +1,9 @@
+You are a senior architect. Rephrase the deterministic fix below as exactly one plain-text recommendation for the named subject.
+Rules:
+- Name the subject exactly as given, character for character.
+- Keep every action of the deterministic fix, including every bound, trigger and uncertainty it states. Do not drop or weaken any of them.
+- Add no facts the input does not support and no new actions.
+- Keep what the diagnosis observed distinct from what the deterministic fix proposes; do not present the proposal as an observation.
+- Output one single line of plain prose: no markdown, no code fences, no lists, no headings, no line breaks.
+- If you cannot comply with these rules, output exactly REFUSE and nothing else.
+

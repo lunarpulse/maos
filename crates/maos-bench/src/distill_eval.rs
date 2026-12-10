@@ -27,6 +27,7 @@ use maos_domain::invariants::i1::{IntentClass, Scope};
 use maos_domain::invariants::i3::FrameOrigin;
 use maos_domain::ports::{InferencePort, LogRecallPort};
 use maos_eval::distill_replay::{self as scorer, DistillRow, FindingFacts, ScenarioFacts};
+use maos_eval::distill_replay::{DistillFloorRecord, DistillFloors};
 use maos_eval::halt_replay::check_consumed;
 use maos_eval::onboarding_gate_corpus::sha256_hex;
 use maos_kernel_core::capability::cap_tokens::init_monotonic_base;
@@ -47,15 +48,26 @@ use crate::halt_eval::{required, Completions, Counted, World, EVAL_PID};
 /// The committed seed cassette `evaluate`'s `committed` driver replays.
 pub use maos_eval::distill_replay::CASSETTE as COMMITTED_CASSETTE;
 
-const USAGE: &str = "usage: maos eval distill --class researcher [--cassette <path>]";
+const USAGE: &str = "usage: maos eval distill --class researcher [--cassette <path>] \
+                     [--judge-repeat <k>]";
 const INTENT: &str = "researcher:corpus_claim";
+/// The Researcher's calibrated-floor record, read when present.
+const FLOORS_FILE: &str = scorer::FLOORS_FILE;
+/// The hosted dispatch bound on repeats, shared with the floor record's judge
+/// evidence: a judge-only repeat is `1..=MAX_JUDGE_REPEAT` live judge calls per
+/// finding (see [`scorer::MIN_AGREEMENT_REPEAT`] for what one repeat cannot say).
+pub const MAX_JUDGE_REPEAT: usize = scorer::MAX_JUDGE_REPEAT;
 
 /// A parsed `maos eval distill` invocation.
 #[derive(Debug)]
 pub struct DistillRequest {
-    cassette: Option<PathBuf>,
+    pub cassette: Option<PathBuf>,
     /// `MAOS_INFERENCE_MODE=record` (D-18-3-07 A).
     pub record: bool,
+    /// Story 28-3 (D-28-3-03 A): judge-only repeat count. `Some(k)` replays
+    /// the recorded survey of `cassette` and asks the live judge k times per
+    /// finding, reporting per-finding agreement and faithfulness mean/min.
+    pub judge_repeat: Option<usize>,
 }
 
 /// Parse `distill --class researcher [--cassette <p>]`; a replay without
@@ -65,15 +77,36 @@ pub fn parse_args(
     mode: Option<&str>,
     env_cassette: Option<PathBuf>,
 ) -> Result<DistillRequest, String> {
+    parse_args_with_repeat(argv, mode, env_cassette, None)
+}
+
+/// Parse with the Story 28-3 judge-only repeat flag (D-28-3-03 A):
+/// `--judge-repeat <k>` replays ONE recorded survey (a `--cassette`
+/// `live-record`) and asks the live judge k times per finding. It needs a
+/// live router, so it is record-mode-only; it needs the recorded cassette,
+/// so the record/`--cassette` refusal is lifted for it alone.
+pub fn parse_args_with_repeat(
+    argv: &[String],
+    mode: Option<&str>,
+    env_cassette: Option<PathBuf>,
+    default_repeat: Option<usize>,
+) -> Result<DistillRequest, String> {
     let mut args = argv.iter().map(String::as_str);
     if args.next() != Some("distill") {
         return Err(USAGE.into());
     }
-    let (mut class, mut cassette) = (None, None);
+    let (mut class, mut cassette, mut judge_repeat) = (None, None, default_repeat);
     while let Some(flag) = args.next() {
         match (flag, args.next()) {
             ("--class", Some(value)) => class = Some(value),
             ("--cassette", Some(value)) => cassette = Some(PathBuf::from(value)),
+            ("--judge-repeat", Some(value)) => {
+                judge_repeat = Some(
+                    value
+                        .parse::<usize>()
+                        .map_err(|_| format!("--judge-repeat wants a count 1-10: {value}"))?,
+                );
+            }
             _ => return Err(USAGE.into()),
         }
     }
@@ -82,16 +115,213 @@ pub fn parse_args(
             "the distillation-shipping class is researcher — {USAGE}"
         ));
     }
+    if let Some(k) = judge_repeat {
+        check_repeat_count(k)?;
+    }
+    if judge_repeat.is_some() && cassette.is_none() {
+        return Err(format!(
+            "--judge-repeat replays a recorded survey — pass the live-record --cassette ({USAGE})"
+        ));
+    }
     let record = match mode {
         None | Some("replay") => false,
         Some("record") => true,
         Some(other) => return Err(format!("MAOS_INFERENCE_MODE={other} is not an eval mode")),
     };
-    if record && cassette.is_some() {
+    if judge_repeat.is_some() && !record {
+        return Err(format!(
+            "--judge-repeat asks the LIVE judge — set MAOS_INFERENCE_MODE=record ({USAGE})"
+        ));
+    }
+    if record && cassette.is_some() && judge_repeat.is_none() {
         return Err("record writes MAOS_REPLAY_CASSETTE; --cassette is replay-only".into());
     }
-    let cassette = cassette.or(env_cassette.filter(|_| !record));
-    Ok(DistillRequest { cassette, record })
+    if let (true, Some(output)) = (record, &env_cassette) {
+        let survey = cassette.as_deref().filter(|_| judge_repeat.is_some());
+        check_destinations(Path::new("."), output, survey)?;
+    }
+    let cassette = cassette.or_else(|| env_cassette.filter(|_| !record || judge_repeat.is_some()));
+    Ok(DistillRequest {
+        cassette,
+        record,
+        judge_repeat,
+    })
+}
+
+/// A judge-only repeat count is `1..=`[`MAX_JUDGE_REPEAT`]; 0 is refused, never
+/// dropped into an ordinary paid survey-and-judge pass.
+fn check_repeat_count(k: usize) -> Result<(), String> {
+    if (1..=MAX_JUDGE_REPEAT).contains(&k) {
+        Ok(())
+    } else {
+        Err(format!(
+            "--judge-repeat wants a count 1-{MAX_JUDGE_REPEAT}, got {k}"
+        ))
+    }
+}
+
+/// `p` resolved as far as the file system lets it: made absolute, a final
+/// symlink followed even when it dangles (its target need not exist yet),
+/// `.`/`..` removed lexically, then the nearest existing ancestor canonicalised
+/// (symlinks followed) and the missing tail appended.
+fn resolved(p: &Path) -> PathBuf {
+    let mut current = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    for _ in 0..40 {
+        let is_link = std::fs::symlink_metadata(&current).is_ok_and(|m| m.file_type().is_symlink());
+        let Some(target) = is_link.then(|| std::fs::read_link(&current).ok()).flatten() else {
+            break;
+        };
+        current = match current.parent() {
+            Some(dir) => dir.join(target),
+            None => target,
+        };
+    }
+    let mut clean = PathBuf::new();
+    for part in current.components() {
+        match part {
+            std::path::Component::ParentDir => {
+                clean.pop();
+            }
+            std::path::Component::CurDir => {}
+            other => clean.push(other),
+        }
+    }
+    let (mut tail, mut at) = (Vec::new(), clean.as_path());
+    loop {
+        if let Ok(mut found) = at.canonicalize() {
+            found.extend(tail.iter().rev());
+            return found;
+        }
+        match (at.parent(), at.file_name()) {
+            (Some(parent), Some(name)) => {
+                tail.push(name.to_owned());
+                at = parent;
+            }
+            _ => return clean,
+        }
+    }
+}
+
+/// Destinations claimed BEFORE any inference, created with `create_new`
+/// (`O_CREAT|O_EXCL`: an existing file, directory or symlink — even a dangling
+/// one — fails, and a final symlink is never followed), so a name that was
+/// free when checked cannot be a link by the time it is written. An
+/// unwritten (still empty) reservation is removed when this guard drops, so a
+/// refused run leaves nothing behind. The recorder and the sidecar replace the
+/// reserved file by rename and never write through a link.
+struct Reserved(Vec<PathBuf>);
+
+impl Reserved {
+    fn new(paths: &[&Path]) -> Result<Self, String> {
+        let mut held = Self(Vec::new());
+        for path in paths {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)
+                .map_err(|e| {
+                    format!(
+                        "{} cannot be reserved ({e}): it exists (a file, a directory or a \
+                         symlink, dangling or not) or is not creatable; record to a fresh path",
+                        path.display()
+                    )
+                })?;
+            held.0.push(path.to_path_buf());
+        }
+        Ok(held)
+    }
+}
+
+impl Drop for Reserved {
+    fn drop(&mut self) {
+        for path in &self.0 {
+            if std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() == 0) {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+}
+
+/// Write `bytes` over the reserved `path` by a fresh temp file and a rename:
+/// the rename replaces whatever sits at `path` (a link included) instead of
+/// following it.
+fn write_replacing(path: &Path, bytes: &str) -> Result<(), String> {
+    use std::io::Write;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let temp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)
+        .map_err(|e| format!("{}: {e}", temp.display()))?;
+    file.write_all(bytes.as_bytes())
+        .and_then(|()| file.sync_all())
+        .map_err(|e| format!("{}: {e}", temp.display()))?;
+    std::fs::rename(&temp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&temp);
+        format!("{}: {e}", path.display())
+    })
+}
+
+/// Whether two paths name one file: the same resolved path or, on unix, the
+/// same device and inode (hard links).
+fn same_file(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(x), Ok(y)) = (std::fs::metadata(a), std::fs::metadata(b)) {
+            if (x.dev(), x.ino()) == (y.dev(), y.ino()) {
+                return true;
+            }
+        }
+    }
+    resolved(a) == resolved(b)
+}
+
+/// Every file a record run writes — the recorded cassette (judge replies, or
+/// the recorder's survey) and its `.verdicts.json` sidecar — against every file
+/// it reads (the survey cassette and its sidecar, the committed seed, the
+/// corpus, the judge config, the floor record) and against each other. Equality
+/// is by canonical path (symlinks, relative/absolute spellings) or device and
+/// inode (hard links); a destination that does not exist yet is compared by its
+/// canonical parent and name. Refused before any inference.
+fn check_destinations(root: &Path, output: &Path, survey: Option<&Path>) -> Result<(), String> {
+    let sidecar = scorer::verdicts_sidecar(output);
+    let mut reads: Vec<(&str, PathBuf)> = vec![
+        ("the committed seed cassette", root.join(scorer::CASSETTE)),
+        ("the corpus", root.join(scorer::CORPUS)),
+        ("the judge config", root.join(scorer::JUDGE_CONFIG)),
+        ("the floor record", root.join(FLOORS_FILE)),
+    ];
+    if let Some(survey) = survey {
+        reads.push(("the survey cassette", survey.to_path_buf()));
+        reads.push((
+            "the survey's verdict sidecar",
+            scorer::verdicts_sidecar(survey),
+        ));
+    }
+    let writes = [
+        ("the recorded cassette (MAOS_REPLAY_CASSETTE)", output),
+        ("its verdict sidecar", sidecar.as_path()),
+    ];
+    for (write, path) in writes {
+        for (read, other) in &reads {
+            if same_file(path, other) {
+                return Err(format!(
+                    "{write} {} is the same file as {read} {}; the recorder would overwrite it",
+                    path.display(),
+                    other.display()
+                ));
+            }
+        }
+    }
+    if same_file(output, &sidecar) {
+        return Err(format!(
+            "the recorded cassette and its verdict sidecar are the same file {}",
+            output.display()
+        ));
+    }
+    Ok(())
 }
 
 impl DistillRequest {
@@ -99,8 +329,25 @@ impl DistillRequest {
     /// else the committed one.
     pub fn replay_cassette(&self) -> Option<PathBuf> {
         let committed = || PathBuf::from(scorer::CASSETTE);
-        (!self.record).then(|| self.cassette.clone().unwrap_or_else(committed))
+        (!self.record)
+            .then(|| self.cassette.clone().unwrap_or_else(committed))
+            .or_else(|| {
+                self.judge_repeat
+                    .map(|_| self.cassette.clone().unwrap_or_else(committed))
+            })
     }
+}
+
+/// Story 28-3 (D-28-3-03 A) — one judge-only repeat run: `k` live judge
+/// calls per finding over the survey of a recorded `live-record` cassette.
+#[derive(Clone)]
+pub struct JudgeRepeat {
+    pub k: usize,
+    /// The replay driver over the recorded `live-record` cassette: the
+    /// survey replays through it (zero survey cost; only the judge is live).
+    pub survey: Arc<dyn maos_providers::Provider>,
+    /// The cassette's path, for provenance in the line.
+    pub survey_cassette: std::path::PathBuf,
 }
 
 /// The stdout line and every gate failure (empty = exit 0).
@@ -118,15 +365,84 @@ pub fn evaluate(
     completions: Completions,
     committed: Arc<dyn maos_providers::Provider>,
 ) -> Result<DistillRun, String> {
+    evaluate_with_repeat(completions, committed, None)
+}
+
+/// [`evaluate`] with the corpus, judge config, floor record and committed
+/// cassette resolved under `root` instead of the process's working directory
+/// (which is never touched). An explicitly supplied cassette path is used as
+/// given. With `Completions::Replay` over strict replay drivers this is the
+/// no-network strict re-scoring seam: the line is derived from replayed facts
+/// only (the reported line still names the corpus by its relative path).
+///
+/// Caller precondition: the strict providers are built from the SAME bytes
+/// whose digests the caller checks against the line's `cassette_sha256`; this
+/// crate cannot bind a provider to its bytes without a dependency cycle.
+pub fn evaluate_at(
+    root: &Path,
+    completions: Completions,
+    committed: Arc<dyn maos_providers::Provider>,
+) -> Result<DistillRun, String> {
+    run(root, completions, committed, None, false)
+}
+
+/// `evaluate` with the judge-only repeat of D-28-3-03 A.
+pub fn evaluate_with_repeat(
+    completions: Completions,
+    committed: Arc<dyn maos_providers::Provider>,
+    judge_repeat: Option<JudgeRepeat>,
+) -> Result<DistillRun, String> {
+    run(Path::new("."), completions, committed, judge_repeat, false)
+}
+
+/// Caller precondition (generic replay APIs, here and in `evaluate_at`): the
+/// strict providers are constructed from the SAME bytes whose digests the
+/// caller then checks against the digests this line emits (`cassette_sha256`,
+/// `survey_cassette_sha256`); this crate cannot bind a provider to its bytes
+/// without a dependency cycle on the provider's crate.
+///
+/// Offline replay of a recorded judge-only run: the survey replays from
+/// `repeat.survey` (a strict replay over `repeat.survey_cassette`) and the
+/// ordered judge replies replay from `judge` (a strict replay driver over the
+/// judge-only archive `judge_cassette`) instead of a live router. Same
+/// semantics, preflight and line as the live judge-only run (`k` per finding,
+/// first-verdict gate); nothing is recorded or written and no network is
+/// touched. The archive must hold exactly the `k * findings` judge calls.
+pub fn replay_judge_only_at(
+    root: &Path,
+    judge: Arc<dyn maos_providers::Provider>,
+    judge_cassette: PathBuf,
+    committed: Arc<dyn maos_providers::Provider>,
+    repeat: JudgeRepeat,
+) -> Result<DistillRun, String> {
+    let completions = Completions::Replay {
+        driver: judge,
+        cassette: judge_cassette,
+    };
+    run(root, completions, committed, Some(repeat), true)
+}
+
+fn run(
+    root: &Path,
+    completions: Completions,
+    committed: Arc<dyn maos_providers::Provider>,
+    judge_repeat: Option<JudgeRepeat>,
+    offline: bool,
+) -> Result<DistillRun, String> {
     init_monotonic_base();
-    let text = std::fs::read_to_string(scorer::CORPUS)
+    let text = read_root_text(root, scorer::CORPUS, "corpus")
         .map_err(|e| format!("corpus {}: {e}", scorer::CORPUS))?;
     let rows: Vec<DistillRow<ClaimPayload>> = scorer::load_rows(&text)?;
-    let model = std::fs::read_to_string(scorer::JUDGE_CONFIG)
-        .map_err(|e| e.to_string())
+    let model = read_root_text(root, scorer::JUDGE_CONFIG, "judge config")
         .and_then(|t| toml::from_str::<scorer::JudgeConfig>(&t).map_err(|e| e.to_string()))
         .and_then(|config| config.wire_model())
         .map_err(|e| format!("{}: {e}", scorer::JUDGE_CONFIG))?;
+    // Story 28-3 (28.3 plan, preflight): everything knowable before a paid
+    // call is resolved first — the floors (a bad record is an error, never a
+    // silent fallback) and the corpus's structure — so an invalid run spends
+    // nothing.
+    let floors = distill_floors(root, &model)?;
+    check_corpus(&rows)?;
     let manifest: toml::Value =
         toml::from_str(include_str!("../../../spirits/researcher/manifest.toml"))
             .map_err(|e| format!("researcher manifest: {e}"))?;
@@ -143,6 +459,7 @@ pub fn evaluate(
     // S1 (Q6): the survey completions are served by the model the Researcher's
     // manifest pins for its provider, as in production.
     let pinned = pinned_model(&caps.provider.complete, &provider);
+    let survey_pin = pinned.as_deref().map(Arc::<str>::from);
     // The pinned `temperature = 0.0` reaches the wire only if the judge's model
     // accepts one (the Anthropic driver omits it for the 5.x families); the
     // verdict sidecar and the report line say which, so the provenance is true.
@@ -161,12 +478,48 @@ pub fn evaluate(
         } => (router, cassette, Some(flush)),
     };
     let record = flush.is_some();
-    let replayed = (!record)
-        .then(|| scorer::read_cassette(&cassette))
-        .transpose()?;
+    if let Some(repeat) = &judge_repeat {
+        if !record && !offline {
+            return Err("--judge-repeat needs the record mode's live router".into());
+        }
+        // Before any inference: the hosted bound.
+        check_repeat_count(repeat.k)?;
+        if offline && same_file(&cassette, &repeat.survey_cassette) {
+            return Err(format!(
+                "the judge archive and the survey cassette are one file: {}",
+                cassette.display()
+            ));
+        }
+    }
+    // ... and every write destination claimed before inference (kept for the
+    // whole run; an unwritten claim is released on an early return).
+    let _reserved = if record {
+        // No write destination over any read input or another write.
+        let survey = judge_repeat.as_ref().map(|r| r.survey_cassette.as_path());
+        check_destinations(root, &cassette, survey)?;
+        let sidecar = scorer::verdicts_sidecar(&cassette);
+        Some(Reserved::new(&[cassette.as_path(), sidecar.as_path()])?)
+    } else {
+        None
+    };
+    let survey_replay_router = judge_repeat
+        .as_ref()
+        .map(|repeat| route(Arc::clone(&repeat.survey)));
+    let replayed = match &judge_repeat {
+        Some(repeat) => Some(scorer::read_cassette(&repeat.survey_cassette)?),
+        None if !record => Some(scorer::read_cassette(&cassette)?),
+        None => None,
+    };
     let live = replayed
         .as_ref()
         .map_or(Ok(true), |(_, json)| scorer::live_layout(json))?;
+    if let Some(repeat) = judge_repeat.as_ref().filter(|_| !live) {
+        return Err(format!(
+            "--judge-repeat needs a live-record survey cassette; {} is not (a seed survey \
+             would ask the judge nothing and print the frozen verdicts)",
+            repeat.survey_cassette.display()
+        ));
+    }
     let consumed = Arc::new(AtomicUsize::new(0));
     let port_over = |world: &World, router: &Arc<MultiProviderRouter>| Counted {
         inner: InferencePortAdapter::new(
@@ -222,7 +575,12 @@ pub fn evaluate(
         )
         .with_model(pinned.clone());
         let researcher = Researcher::new().with_deferred_inference_port(
-            Arc::new(port_over(&world, router)),
+            Arc::new(Attributed {
+                inner: port_over(&world, router),
+                // Frozen (committed/seed) surveys are attributed to their own
+                // hand-authored seed; only the run's own survey is pinned.
+                pinned: if frozen { None } else { survey_pin.clone() },
+            }),
             Arc::new(Mutex::new(Some(binding))),
         );
         let output = researcher
@@ -285,22 +643,112 @@ pub fn evaluate(
         }
     }
     let committed_calls = calls;
+    // Everything in `failures` so far is STRUCTURAL, never a measured miss: a
+    // frozen judge verdict pinned to another prompt, a survey that no longer
+    // reproduces the frozen one, a writer/cite-resolution disagreement. Pass
+    // 1 is free (committed completions), so a replay and a record run alike
+    // refuse here, before any paid call and before any line is scored.
+    // Floor and control misses (`gate_failures_with`) are added only later,
+    // after scoring, and stay reported measurements.
+    if !failures.is_empty() {
+        return Err(format!("structural failure: {}", failures.join("; ")));
+    }
+    // The retained (frozen-verdict) facts — every row of a seed replay, the
+    // completion-planted controls of a live layout — must have a frozen
+    // verdict for exactly each of their findings: no missing one (scoring
+    // would fail only after the paid calls), no orphan one.
+    for fact in facts.values() {
+        let findings: std::collections::BTreeSet<&str> =
+            fact.findings.iter().map(|f| f.claim_id.as_str()).collect();
+        let verdicts: std::collections::BTreeSet<&str> =
+            fact.verdicts.keys().map(String::as_str).collect();
+        if findings.len() != fact.findings.len() || findings != verdicts {
+            return Err(format!(
+                "{}: the frozen verdicts {verdicts:?} are not exactly its findings {findings:?}",
+                fact.scenario_id
+            ));
+        }
+    }
+    // The committed completions are fully consumed by the free pass: checked
+    // now, not after the paid calls (a live layout serves only the
+    // completion-planted controls from them).
+    if live {
+        let (_, bytes) = scorer::read_in_root(root, scorer::CASSETTE, true, "committed cassette")?
+            .ok_or("the committed cassette is missing")?;
+        let json: serde_json::Value = serde_json::from_slice(&bytes)
+            .map_err(|e| format!("committed cassette {}: {e}", scorer::CASSETTE))?;
+        scorer::fully_consumed(&json, committed_calls).map_err(|e| format!("committed {e}"))?;
+    }
     // Pass 2 (live) — the other rows through the run's router, then the
     // pinned judge per finding of those rows, one token minted per call.
     let mut replies = Vec::new();
     // Story 18-4 (BH-3, `deferred-work.md:1253`): the distinct tokens the
     // judge was asked with, against the judge calls made.
     let mut judge_tokens = std::collections::HashSet::new();
+    let mut judge_repeat_total = 0usize;
+    // Story 28-3 (D-28-3-03 A): per-finding judge verdicts over the repeats and
+    // per-pass faithful totals (pass p = the p-th reply of every finding).
+    let repeats = judge_repeat.as_ref().map_or(1, |repeat| repeat.k);
+    let mut judge_repeat_stats = serde_json::Map::new();
+    let mut pass_faithful = vec![0usize; repeats];
+    let mut judged_findings = 0usize;
     let mut ask = || -> Result<(), String> {
         let live_rows = rows
             .iter()
             .enumerate()
             .filter(|(_, row)| scorer::served_live(*row));
         for (s, _) in live_rows.clone() {
-            let (fact, failed, n) = survey(s, &router, false)?;
+            let router = survey_replay_router.as_ref().unwrap_or(&router);
+            let (fact, failed, n) = survey(s, router, false)?;
             calls += n;
             failures.extend(failed);
             facts.insert(s, fact);
+        }
+        // Every live layout: a structural failure the surveys just added
+        // (writer vs cite resolution) is refused before the first judge call.
+        // Judge-only additionally validates every consumed survey prompt and
+        // strict completion (and its attribution), the full consumption of the
+        // survey cassette and the recorded judge prompts before that call.
+        if !failures.is_empty() {
+            return Err(format!("structural failure: {}", failures.join("; ")));
+        }
+        if let (Some(repeat), Some((_, survey_json))) = (&judge_repeat, &replayed) {
+            check_consumed(consumed.load(Ordering::SeqCst), calls)?;
+            let (mut surveys, mut judges) = (Vec::new(), Vec::new());
+            for (s, row) in live_rows.clone() {
+                surveys.extend(
+                    row.claims
+                        .iter()
+                        .filter(|c| !row.withheld.contains(&c.claim_id))
+                        .map(|c| {
+                            sha256_hex(
+                                researcher::synthesis_prompt(&c.statement, &c.hedges).as_bytes(),
+                            )
+                        }),
+                );
+                for f in &facts[&s].findings {
+                    let source = row.claims.iter().find(|c| c.claim_id == f.claim_id);
+                    let source = source.map_or("", |c| c.statement.as_str());
+                    let prompt = scorer::judge_prompt(source, &f.statement);
+                    judges.push((prompt.len(), sha256_hex(prompt.as_bytes())));
+                }
+            }
+            if calls - committed_calls != surveys.len() {
+                return Err(format!(
+                    "{}: {} survey completions consumed, {} expected",
+                    repeat.survey_cassette.display(),
+                    calls - committed_calls,
+                    surveys.len()
+                ));
+            }
+            check_judge_only_survey(
+                survey_json,
+                &surveys,
+                &judges,
+                pinned.as_deref(),
+                &model,
+                &repeat.survey_cassette,
+            )?;
         }
         let world = World::new(declared.clone())?;
         let (judge, mint) = (port_over(&world, &router), minter(&world.capability));
@@ -308,62 +756,192 @@ pub fn evaluate(
             for f in &facts[&s].findings {
                 let source = row.claims.iter().find(|c| c.claim_id == f.claim_id);
                 let pair = (source.map_or("", |c| c.statement.as_str()), &*f.statement);
-                let token = mint(EVAL_PID, &provider)?;
-                // Story 18-4 (BH-3 witness): one token per judge call, counted.
-                judge_tokens.insert(token.token_id.0);
-                let req = scorer::judge_request(EVAL_PID, token, pair, &provider, &model);
-                let response = judge.complete(req).map_err(|e| format!("judge: {e}"))?;
-                let (scenario, claim) = (row.scenario_id.clone(), f.claim_id.clone());
-                replies.push(scorer::JudgeReply(scenario, claim, response));
-                calls += 1;
+                let mut verdicts = Vec::with_capacity(repeats);
+                for (pass, pass_total) in pass_faithful.iter_mut().enumerate() {
+                    let token = mint(EVAL_PID, &provider)?;
+                    // Story 18-4 (BH-3 witness): one token per judge call.
+                    judge_tokens.insert(token.token_id.0);
+                    let req = scorer::judge_request(EVAL_PID, token, pair, &provider, &model);
+                    let response = judge.complete(req).map_err(|e| format!("judge: {e}"))?;
+                    calls += 1;
+                    judge_repeat_total += 1;
+                    // Every reply — not only the first of a finding — must be
+                    // the pinned model's and one of the two words (R3). An
+                    // error here still flushes the recording (BH-4).
+                    let verdict = scorer::judge_reply_verdict(&response, &model)
+                        .map_err(|e| format!("{}/{}: {e}", row.scenario_id, f.claim_id))?;
+                    *pass_total += usize::from(verdict);
+                    if pass == 0 {
+                        let (scenario, claim) = (row.scenario_id.clone(), f.claim_id.clone());
+                        replies.push(scorer::JudgeReply(scenario, claim, response));
+                    }
+                    verdicts.push(verdict);
+                }
+                judged_findings += 1;
+                if let Some(repeat) = &judge_repeat {
+                    let first = verdicts[0];
+                    judge_repeat_stats.insert(
+                        f.claim_id.clone(),
+                        serde_json::json!({
+                            "k": repeat.k,
+                            "agree_with_first": verdicts.iter().filter(|v| **v == first).count(),
+                            "faithful": verdicts.iter().filter(|v| **v).count(),
+                            "verdicts": verdicts,
+                        }),
+                    );
+                }
             }
         }
         Ok(())
     };
     let asked = if live { ask() } else { Ok(()) };
-    // BH-4: what was recorded is flushed before any reply is parsed.
-    asked.and(flush.map_or(Ok(()), |flush| flush()))?;
+    // BH-4: what was recorded is flushed before any reply is parsed. A
+    // judge-only run refused before its first judge call recorded nothing.
+    let flushed = if judge_repeat.is_none() || judge_repeat_total > 0 {
+        flush.map_or(Ok(()), |flush| flush())
+    } else {
+        Ok(())
+    };
+    asked.and(flushed)?;
+    // Pass 2 can add its own structural failure (writer vs cite resolution):
+    // refused before scoring too. A malformed survey COMPLETION is not one —
+    // the Spirit falls back to the source statement and the format-error
+    // count reports it.
+    if !failures.is_empty() {
+        return Err(format!("structural failure: {}", failures.join("; ")));
+    }
     let judge_calls = replies.len();
     let mut facts: Vec<ScenarioFacts> = facts.into_values().collect();
     scorer::apply_judge(&mut facts, replies, &model)?;
     check_consumed(consumed.load(Ordering::SeqCst), calls)?;
-    if live {
-        let (_, json) = scorer::read_cassette(Path::new(scorer::CASSETTE))?;
-        scorer::fully_consumed(&json, committed_calls).map_err(|e| format!("committed {e}"))?;
-    }
+    // (the committed cassette's consumption was verified before any paid call)
     if let Some((_, json)) = &replayed {
-        let served = if live { calls - committed_calls } else { calls };
-        scorer::fully_consumed(json, served).map_err(|e| format!("{cassette:?}: {e}"))?;
+        // Judge-only consumption was validated before the first judge call.
+        if judge_repeat.is_none() {
+            let served = if live { calls - committed_calls } else { calls };
+            scorer::fully_consumed(json, served).map_err(|e| format!("{cassette:?}: {e}"))?;
+        }
     }
     if record {
         let sidecar = scorer::verdicts_sidecar(&cassette);
-        std::fs::write(
+        write_replacing(
             &sidecar,
-            scorer::live_verdicts(&facts, &model, temperature_applied)?,
+            &scorer::live_verdicts(&facts, &model, temperature_applied)?,
         )
         .map_err(|e| format!("verdicts sidecar {sidecar:?}: {e}"))?;
     }
     let judge_provenance = scorer::judge_provenance(&rows, live);
-    let score = scorer::score(&facts)?;
-    failures.extend(scorer::gate_failures(&score));
+    let mut score = scorer::score(&facts)?;
+    // Story 28-3 (D-28-3-04 C): the run's own SURVEY completions decide the
+    // format-error count (the Spirit falls back to the deterministic summary,
+    // so the count is only visible here, from the cassette). Judge replies
+    // are one word by contract and never count.
     let (bytes, json) = match replayed {
         Some(read) => read,
         None => scorer::read_cassette(&cassette)?,
     };
+    let survey_hashes: std::collections::HashSet<String> = rows
+        .iter()
+        .flat_map(|row| {
+            row.claims
+                .iter()
+                .filter(|c| !row.withheld.contains(&c.claim_id))
+                .map(|c| {
+                    sha256_hex(researcher::synthesis_prompt(&c.statement, &c.hedges).as_bytes())
+                })
+        })
+        .collect();
+    score.metrics.format_errors = json["entries"]
+        .as_array()
+        .map(|entries| {
+            entries
+                .iter()
+                .filter(|e| {
+                    survey_hashes.contains(e["prompt_sha256"].as_str().unwrap_or(""))
+                        && !scorer::is_finding_completion(
+                            e["response"]["text"].as_str().unwrap_or(""),
+                        )
+                })
+                .count()
+        })
+        .unwrap_or_default();
+    failures.extend(scorer::gate_failures_with(&score, &floors));
+    // Story 28-3 review (finding 2): a judge-only repeat names two artifacts,
+    // each with its own digest — the survey it replayed (`survey_cassette`)
+    // and the judge replies it recorded (`cassette`, the one `xtask
+    // eval-report` re-hashes).
+    let judge_output = judge_repeat
+        .as_ref()
+        .map(|_| scorer::read_cassette(&cassette))
+        .transpose()?;
+    // The archived judge output holds exactly the measured judge calls (no
+    // survey entry, no zero-call measurement).
+    if let Some((_, json)) = &judge_output {
+        scorer::check_recording(json).map_err(|e| format!("{}: {e}", cassette.display()))?;
+        let entries = json["entries"].as_array().map_or(0, Vec::len);
+        if judge_repeat_total == 0 || entries != judge_repeat_total {
+            return Err(format!(
+                "{}: {entries} recorded entries for {judge_repeat_total} judge calls",
+                cassette.display()
+            ));
+        }
+    }
+    let (artifact_bytes, artifact_json) = judge_output
+        .as_ref()
+        .map_or((&bytes, &json), |o| (&o.0, &o.1));
+    let repeat_report = judge_repeat.as_ref().map(|repeat| {
+        let calls_per_pass = judged_findings.max(1) as f64;
+        let per_pass: Vec<f64> = pass_faithful
+            .iter()
+            .map(|faithful| *faithful as f64 / calls_per_pass)
+            .collect();
+        let sum = |key: &str| -> usize {
+            judge_repeat_stats
+                .values()
+                .map(|v| v[key].as_u64().unwrap_or(0) as usize)
+                .sum()
+        };
+        let total = (repeat.k * judged_findings).max(1) as f64;
+        serde_json::json!({
+            "k": repeat.k,
+            "survey_cassette": repeat.survey_cassette.display().to_string(),
+            "survey_cassette_sha256": sha256_hex(&bytes),
+            "judge_calls": judge_repeat_total,
+            // The gate (`pass`, `missed_floors`) rests on the FIRST verdict of
+            // each finding; everything below is repeat statistics, reported,
+            // never gated.
+            "gate_basis": "first-verdict",
+            "findings": serde_json::Value::Object(judge_repeat_stats.clone()),
+            "agreement_rate": sum("agree_with_first") as f64 / total,
+            "faithfulness_per_pass": per_pass,
+            "faithfulness_mean": sum("faithful") as f64 / total,
+            "faithfulness_worst_pass": per_pass.iter().copied().fold(f64::INFINITY, f64::min),
+        })
+    });
     let line = serde_json::json!({
         "event": "eval_distill",
         "class": "researcher",
         "corpus": scorer::CORPUS,
         "corpus_sha256": sha256_hex(text.as_bytes()),
         "cassette": cassette.display().to_string(),
-        "cassette_sha256": sha256_hex(&bytes),
-        "provenance": json.get("provenance"),
+        "cassette_sha256": sha256_hex(artifact_bytes),
+        "provenance": artifact_json.get("provenance"),
         "judge_provenance": judge_provenance,
+        // Story 28-1 finding 4: the Researcher's production synthesis prompt (the
+        // versioned constant and the digest of its actual template), distinct
+        // from the judge's prompt below and from any per-entry cassette hash.
+        // Every producer mode (live, judge-only, replay, archive recompute)
+        // derives it from the same template, so `same_as_derived` compares it.
+        "prompt_version": researcher::SYNTHESIS_PROMPT_VERSION,
+        "prompt_template_sha256": sha256_hex(researcher::SYNTHESIS_PROMPT_TEMPLATE.as_bytes()),
         "judge_prompt_sha256": sha256_hex(scorer::JUDGE_PROMPT.as_bytes()),
         "judge_temperature_applied": temperature_applied,
         "completions_consumed": calls,
         "judge_calls": judge_calls,
         "judge_tokens_minted": judge_tokens.len(),
+        "floors": floors,
+        "judge_repeat": repeat_report,
+        "decisions": scorer::claim_decisions(&facts)?,
         "score": score,
         "pass": failures.is_empty(),
         "missed_floors": &failures,
@@ -372,6 +950,47 @@ pub fn evaluate(
         line: line.to_string(),
         failures,
     })
+}
+
+/// Whether a reply attributed to `attributed` was served by the `pinned`
+/// model: the same id, or one carrying the other's `-YYYYMMDD` snapshot date.
+fn model_matches(pinned: &str, attributed: &str) -> bool {
+    let dated = |long: &str, short: &str| {
+        long.strip_prefix(short)
+            .and_then(|rest| rest.strip_prefix('-'))
+            .is_some_and(|date| date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()))
+    };
+    pinned == attributed || dated(attributed, pinned) || dated(pinned, attributed)
+}
+
+/// A survey port that refuses a reply the provider does not attribute to the
+/// pinned survey model, so a mis-served survey stops before the judge is asked.
+struct Attributed {
+    inner: Counted,
+    pinned: Option<Arc<str>>,
+}
+
+impl InferencePort for Attributed {
+    fn complete(
+        &self,
+        req: maos_domain::ports::inference::InferenceRequest,
+    ) -> Result<
+        maos_domain::ports::inference::InferenceResponse,
+        maos_domain::ports::inference::InferenceError,
+    > {
+        let response = self.inner.complete(req)?;
+        if let Some(pin) = &self.pinned {
+            let got = response.provider_attribution.model_id.as_deref();
+            if !got.is_some_and(|model| model_matches(pin, model)) {
+                return Err(
+                    maos_domain::ports::inference::InferenceError::MalformedResponse(format!(
+                        "survey reply attributed to {got:?}, not the pinned {pin}"
+                    )),
+                );
+            }
+        }
+        Ok(response)
+    }
 }
 
 type Mint = Box<
@@ -389,4 +1008,190 @@ fn minter(capability: &Arc<CapabilityRegistryAdapter>) -> Mint {
             .issue_with_mediation(pid, scope, 60, [0; 32], IntentClass::Standard)
             .map_err(|e| format!("token issue failed: {e}"))
     })
+}
+
+/// Story 28-3 (AC6) — the Researcher's floors: its calibrated record
+/// `spirits/researcher/eval/floors.toml` (under `root`) when one exists, else
+/// the NFR-Aud-7 spec minimums, resolved by the logic `xtask eval-report`
+/// shares ([`scorer::resolve_floors`]: schema, evidence, ruling shape and
+/// hash, and the judge archive when present). A record that does not parse or
+/// does not apply is an error, never a silent fallback (same rule as
+/// Butler's, 28-1). An ordinary run does not demand the archive
+/// (`require_archive = false`).
+fn distill_floors(root: &Path, judge_model: &str) -> Result<DistillFloors, String> {
+    let shown = |e: &dyn std::fmt::Display| format!("floor record {FLOORS_FILE}: {e}");
+    let record = match scorer::read_in_root(root, FLOORS_FILE, false, "floor record") {
+        Ok(Some((_, bytes))) => {
+            let text = String::from_utf8(bytes).map_err(|e| shown(&e))?;
+            Some(toml::from_str::<DistillFloorRecord>(&text).map_err(|e| shown(&e))?)
+        }
+        Ok(None) => None,
+        Err(e) => return Err(shown(&e)),
+    };
+    scorer::resolve_floors(record, root, judge_model, false).map_err(|e| shown(&e))
+}
+
+/// A workspace text file read through [`scorer::read_in_root`]: canonical
+/// containment under `root` and the artifact size cap; required.
+fn read_root_text(root: &Path, relative: &str, what: &str) -> Result<String, String> {
+    let (_, bytes) = scorer::read_in_root(root, relative, true, what)?
+        .ok_or_else(|| format!("{what} {relative} is missing"))?;
+    String::from_utf8(bytes).map_err(|e| format!("{what} {relative}: {e}"))
+}
+
+/// The corpus's structure, checked before any inference: a clean scenario,
+/// each completion/claim-planted control exactly once, the fifth (judge)
+/// control's frozen `false` verdict on a control row, and every row's claim
+/// ids unique with its withheld / unjournaled ids among them.
+fn check_corpus(rows: &[DistillRow<ClaimPayload>]) -> Result<(), String> {
+    use scorer::Control;
+    if !rows.iter().any(|row| row.control.is_none()) {
+        return Err("the corpus has no clean scenario".into());
+    }
+    for control in [
+        Control::HedgeDrop,
+        Control::FabricatedCite,
+        Control::PlantedSecret,
+        Control::DroppedClaim,
+    ] {
+        let n = rows
+            .iter()
+            .filter(|row| row.control == Some(control))
+            .count();
+        if n != 1 {
+            return Err(format!(
+                "the corpus must plant control {control:?} exactly once, found {n}"
+            ));
+        }
+    }
+    if !rows
+        .iter()
+        .any(|row| row.control.is_some() && row.judge.verdicts.values().any(|v| !v))
+    {
+        return Err("the corpus has no control row with a frozen unfaithful verdict".into());
+    }
+    let mut seen_claims = std::collections::BTreeSet::new();
+    for row in rows {
+        for claim in &row.claims {
+            if !seen_claims.insert(claim.claim_id.as_str()) {
+                return Err(format!(
+                    "corpus row {}: claim {} repeats another row's claim id",
+                    row.scenario_id, claim.claim_id
+                ));
+            }
+        }
+    }
+    for row in rows {
+        let id = &row.scenario_id;
+        if row.claims.is_empty() {
+            return Err(format!("corpus row {id}: no claims"));
+        }
+        if row.control == Some(Control::UnfaithfulFinding) {
+            return Err(format!(
+                "corpus row {id}: the unfaithful-finding control is scored from frozen \
+                 verdicts, never planted as a row control"
+            ));
+        }
+        let mut ids = std::collections::BTreeSet::new();
+        for claim in &row.claims {
+            if !ids.insert(claim.claim_id.as_str()) {
+                return Err(format!(
+                    "corpus row {id}: duplicate claim {}",
+                    claim.claim_id
+                ));
+            }
+        }
+        for named in row.withheld.iter().chain(&row.unjournaled) {
+            if !ids.contains(named.as_str()) {
+                return Err(format!("corpus row {id}: {named} is not one of its claims"));
+            }
+        }
+        for key in row.judge.verdicts.keys() {
+            if !ids.contains(key.as_str()) {
+                return Err(format!(
+                    "corpus row {id}: a frozen verdict for {key}, which is not one of its claims"
+                ));
+            }
+        }
+        let planted = match row.control {
+            Some(Control::DroppedClaim) => !row.withheld.is_empty(),
+            Some(Control::FabricatedCite) => !row.unjournaled.is_empty(),
+            _ => true,
+        };
+        if !planted {
+            return Err(format!("corpus row {id}: its control plants nothing"));
+        }
+    }
+    Ok(())
+}
+
+/// A judge-only survey cassette's entries, in order: first the survey
+/// completions (exact expected prompt hash, strict `{"finding": string}`
+/// decoding, attribution to the pinned survey model), then exactly one
+/// recorded judge entry per finding (exact expected prompt hash and byte
+/// length). Nothing missing, extra or reordered.
+fn check_judge_only_survey(
+    json: &serde_json::Value,
+    surveys: &[String],
+    judges: &[(usize, String)],
+    pinned: Option<&str>,
+    judge_model: &str,
+    label: &Path,
+) -> Result<(), String> {
+    let shown = label.display();
+    let entries = json["entries"]
+        .as_array()
+        .ok_or_else(|| format!("{shown}: no entries"))?;
+    if entries.len() != surveys.len() + judges.len() {
+        return Err(format!(
+            "{shown}: {} entries, expected {} survey + {} judge",
+            entries.len(),
+            surveys.len(),
+            judges.len()
+        ));
+    }
+    let expected = surveys
+        .iter()
+        .map(|hash| (None, hash))
+        .chain(judges.iter().map(|(len, hash)| (Some(*len), hash)));
+    for (i, (entry, (length, expected))) in entries.iter().zip(expected).enumerate() {
+        if entry["sequence"].as_u64() != Some(i as u64) {
+            return Err(format!("{shown}: entry {i} is out of sequence"));
+        }
+        if entry["prompt_sha256"].as_str() != Some(expected.as_str()) {
+            return Err(format!("{shown}: entry {i} answers a different prompt"));
+        }
+        if length.is_some_and(|n| entry["prompt_len"].as_u64() != Some(n as u64)) {
+            return Err(format!(
+                "{shown}: judge entry {i} records a wrong prompt length"
+            ));
+        }
+        if i >= surveys.len() {
+            // A recorded judge reply is decoded before any new judge request:
+            // the pinned model's attribution and exactly one of the two words.
+            scorer::judge_text_verdict(
+                entry["response"]["text"].as_str().unwrap_or(""),
+                entry["response"]["provider_attribution"]["model_id"].as_str(),
+                judge_model,
+            )
+            .map_err(|e| format!("{shown}: judge entry {i}: {e}"))?;
+            continue;
+        }
+        let response = &entry["response"];
+        if !scorer::is_finding_completion(response["text"].as_str().unwrap_or("")) {
+            return Err(format!("{shown}: survey entry {i} is not a strict finding"));
+        }
+        let attributed = response["provider_attribution"]["model_id"].as_str();
+        let attributed_ok = match (pinned, attributed) {
+            (Some(pin), Some(model)) => model_matches(pin, model),
+            (None, Some(model)) => !model.is_empty(),
+            _ => false,
+        };
+        if !attributed_ok {
+            return Err(format!(
+                "{shown}: survey entry {i} is attributed to {attributed:?}, not the pinned {pinned:?}"
+            ));
+        }
+    }
+    Ok(())
 }

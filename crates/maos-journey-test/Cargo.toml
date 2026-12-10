@@ -41,3 +41,8 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 rcgen = "0.13"
 ring = "0.17"
 ulid = "1.1"
+# Story 28-3 review (finding 10): the standalone pin test derives its expected
+# prompt hashes from `seed_claims()` / `synthesis_prompt()`, as the Researcher's
+# own inference-seam test does (workspace path crate and a version already locked).
+researcher = { path = "../../spirits/researcher" }
+sha2 = "0.10"

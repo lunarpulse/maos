@@ -20,6 +20,14 @@ researcher = { path = "../../spirits/researcher" }
 # Story 19-1 AC5 (D-19-1-13 A) — the Orchestrator class row: `split_epic` +
 # `Orchestrator::judge_ambiguity` through the shared model-driven runner.
 orchestrator = { path = "../../spirits/orchestrator" }
+# Story 28.4 — the Mira signal-extraction replay drives `mira::extract_signal` itself.
+mira = { path = "../../spirits/mira" }
+# Story 28.4 — the Hello and Nash capture plans build the production requests
+# (`maos_spirit_hello::run_strict`, `nash::Nash::architect_phrased`) themselves.
+maos-spirit-hello = { path = "../maos-spirit-hello" }
+nash = { path = "../../spirits/nash" }
+# Story 28.4 — current-UTC stamp of a capture (the formatting feature only).
+time = { version = "0.3", features = ["formatting"] }
 tempfile = "3"
 # Story 18-2 (D-18-2-01 B) — the halt-eval composition: the kernel-free scorer +
 # signed sidecar, the class manifests' tables, and the replay driver's trait.
@@ -28,7 +36,6 @@ maos-providers = { path = "../maos-providers" }
 toml = "0.8"
 
 [dev-dependencies]
-maos-spirit-hello = { path = "../maos-spirit-hello" }
 maos-audit = { path = "../maos-audit" }
 # Story 11.2b (F7): cross-region round-trip SLO probe lives in the maos-bench
 # test file; it pulls maos-loom-lite as a dev-dep (keeps loom-lite's manifest
@@ -46,6 +53,10 @@ rusqlite = { version = "0.31", features = ["bundled"] }
 criterion = "0.5"
 smallvec = { version = "1", features = ["serde"] }
 parking_lot = "0.12"
+# Story 28.4 — safe open flags (`O_NONBLOCK | O_NOFOLLOW`) for the admission-file reads.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [features]
 fixture_replay = []
 kernel_measurement = ["tokio"]

@@ -25,11 +25,10 @@ pub const MEMORY_KEY_PREFIX: &str = "mira.diagnosis.";
 const MAX_ENCODED_SUBJECT: usize = 120;
 
 /// The instruction prefix of the one completion Mira asks for free text.
-pub const SIGNAL_PROMPT: &str =
-    "You are a prod-edge incident parser. Convert the incident report below into ONE JSON \
-object with the keys \"subject\" (string), \"metric\" (string), \"observed\" (number), \
-\"baseline\" (number), \"detail\" (string) and \"source_log_ref\" (string). Reply with the JSON \
-object only.\n\nIncident report:\n";
+pub const SIGNAL_PROMPT: &str = include_str!("../prompts/signal-v1.txt");
+
+/// The version of [`SIGNAL_PROMPT`].
+pub const SIGNAL_PROMPT_VERSION: &str = "signal-v1";
 
 /// Durable per-subject memory, pid-bound by the host (the Private tier, Markdown).
 pub trait DiagnosisMemory: Send + Sync {
@@ -54,9 +53,25 @@ pub enum TaskError {
     Memory(String),
     /// The diagnostic-confidence scalar could not be raised at the halt boundary.
     Halt(String),
+    /// The extractor made no signal of the text and named why: the typed reason and the one
+    /// field. `detail` is the host-facing sentence (built by [`TaskError::abstained`]).
+    Abstained {
+        reason: AbstentionReason,
+        field: SignalField,
+        detail: String,
+    },
 }
 
 impl TaskError {
+    /// The typed abstention of `reason` on `field`, with its host-facing detail.
+    pub fn abstained(reason: AbstentionReason, field: SignalField) -> Self {
+        Self::Abstained {
+            reason,
+            field,
+            detail: format!("the incident gives no signal: {reason} on {field}"),
+        }
+    }
+
     /// A stable, typed reason for the host's task record.
     pub fn code(&self) -> &'static str {
         match self {
@@ -64,6 +79,7 @@ impl TaskError {
             Self::Inference(_) => "inference_refused",
             Self::Memory(_) => "memory_refused",
             Self::Halt(_) => "halt_refused",
+            Self::Abstained { .. } => "extraction_abstained",
         }
     }
 
@@ -72,7 +88,8 @@ impl TaskError {
             Self::Signal(detail)
             | Self::Inference(detail)
             | Self::Memory(detail)
-            | Self::Halt(detail) => detail,
+            | Self::Halt(detail)
+            | Self::Abstained { detail, .. } => detail,
         }
     }
 }
@@ -147,13 +164,165 @@ fn render_record(
     )
 }
 
-/// The `AnomalySignal` a task text stands for: the JSON itself, else one completion.
-fn signal_of(
+/// Why the extractor refused to make a signal of a text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AbstentionReason {
+    /// The incident does not state the field.
+    Missing,
+    /// The incident states conflicting values for the field.
+    Conflict,
+}
+
+impl std::fmt::Display for AbstentionReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Missing => "missing",
+            Self::Conflict => "conflict",
+        })
+    }
+}
+
+/// The one signal field an abstention is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SignalField {
+    Subject,
+    Metric,
+    Observed,
+    Baseline,
+    Detail,
+    SourceLogRef,
+}
+
+impl std::fmt::Display for SignalField {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Subject => "subject",
+            Self::Metric => "metric",
+            Self::Observed => "observed",
+            Self::Baseline => "baseline",
+            Self::Detail => "detail",
+            Self::SourceLogRef => "source_log_ref",
+        })
+    }
+}
+
+/// What the extractor made of one incident text.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Extraction {
+    Signal(AnomalySignal),
+    Abstain {
+        reason: AbstentionReason,
+        field: SignalField,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AbstainBody {
+    reason: AbstentionReason,
+    field: SignalField,
+}
+
+/// The seven admissible reply keys; serde rejects any other key without allocating it.
+#[derive(Deserialize)]
+#[serde(field_identifier, rename_all = "snake_case")]
+enum ReplyKey {
+    Subject,
+    Metric,
+    Observed,
+    Baseline,
+    Detail,
+    SourceLogRef,
+    Abstain,
+}
+
+/// One strict model reply: exactly the six signal keys, each once, or exactly one abstention.
+struct ModelReply(Extraction);
+
+impl<'de> Deserialize<'de> for ModelReply {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ReplyVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for ReplyVisitor {
+            type Value = Extraction;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a signal object with exactly six fields or an abstain object")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Extraction, A::Error> {
+                use serde::de::Error;
+                let mut subject = None;
+                let mut metric = None;
+                let mut observed = None;
+                let mut baseline = None;
+                let mut detail = None;
+                let mut source_log_ref = None;
+                let mut abstain: Option<AbstainBody> = None;
+                while let Some(key) = map.next_key::<ReplyKey>()? {
+                    macro_rules! once {
+                        ($slot:ident, $name:literal) => {{
+                            if $slot.is_some() {
+                                return Err(A::Error::duplicate_field($name));
+                            }
+                            $slot = Some(map.next_value()?);
+                        }};
+                    }
+                    match key {
+                        ReplyKey::Subject => once!(subject, "subject"),
+                        ReplyKey::Metric => once!(metric, "metric"),
+                        ReplyKey::Observed => once!(observed, "observed"),
+                        ReplyKey::Baseline => once!(baseline, "baseline"),
+                        ReplyKey::Detail => once!(detail, "detail"),
+                        ReplyKey::SourceLogRef => once!(source_log_ref, "source_log_ref"),
+                        ReplyKey::Abstain => once!(abstain, "abstain"),
+                    }
+                }
+                let any_signal_field = subject.is_some()
+                    || metric.is_some()
+                    || observed.is_some()
+                    || baseline.is_some()
+                    || detail.is_some()
+                    || source_log_ref.is_some();
+                if let Some(body) = abstain {
+                    if any_signal_field {
+                        return Err(A::Error::custom("an abstention carries no signal field"));
+                    }
+                    return Ok(Extraction::Abstain {
+                        reason: body.reason,
+                        field: body.field,
+                    });
+                }
+                Ok(Extraction::Signal(AnomalySignal {
+                    subject: subject.ok_or_else(|| A::Error::missing_field("subject"))?,
+                    metric: metric.ok_or_else(|| A::Error::missing_field("metric"))?,
+                    observed: observed.ok_or_else(|| A::Error::missing_field("observed"))?,
+                    baseline: baseline.ok_or_else(|| A::Error::missing_field("baseline"))?,
+                    detail: detail.ok_or_else(|| A::Error::missing_field("detail"))?,
+                    source_log_ref: source_log_ref
+                        .ok_or_else(|| A::Error::missing_field("source_log_ref"))?,
+                }))
+            }
+        }
+
+        deserializer.deserialize_map(ReplyVisitor).map(Self)
+    }
+}
+
+/// What a task text stands for: the `AnomalySignal` JSON itself (its optional fields may be
+/// omitted; no completion), else one completion whose reply must be a strict six-field signal
+/// object or a typed abstention. No fence, wrapper, unknown, duplicate or mistyped field.
+pub fn extract_signal(
     text: &str,
     inference: Option<&dyn InferencePort>,
-) -> Result<AnomalySignal, TaskError> {
+) -> Result<Extraction, TaskError> {
     if let Ok(signal) = serde_json::from_str::<AnomalySignal>(text.trim()) {
-        return check_signal(signal);
+        return check_signal(signal).map(Extraction::Signal);
     }
     let Some(port) = inference else {
         return Err(TaskError::Signal(
@@ -178,16 +347,14 @@ fn signal_of(
     let response = port
         .complete(request)
         .map_err(|error| TaskError::Inference(error.to_string()))?;
-    let reply = response.text.as_str();
-    let (Some(start), Some(end)) = (reply.find('{'), reply.rfind('}')) else {
-        return Err(TaskError::Inference(
-            "the completion holds no JSON object".into(),
-        ));
-    };
-    let signal = serde_json::from_str::<AnomalySignal>(&reply[start..=end]).map_err(|error| {
-        TaskError::Inference(format!("the completion is not an AnomalySignal: {error}"))
-    })?;
-    check_signal(signal)
+    let ModelReply(extraction) =
+        serde_json::from_str::<ModelReply>(response.text.trim()).map_err(|error| {
+            TaskError::Inference(format!("the completion is not a strict signal: {error}"))
+        })?;
+    match extraction {
+        Extraction::Signal(signal) => check_signal(signal).map(Extraction::Signal),
+        abstain @ Extraction::Abstain { .. } => Ok(abstain),
+    }
 }
 
 fn check_signal(signal: AnomalySignal) -> Result<AnomalySignal, TaskError> {
@@ -214,7 +381,12 @@ impl Mira {
         memory: &dyn DiagnosisMemory,
         route: Option<&dyn AdvisoryRoute>,
     ) -> Result<TaskAnswer, TaskError> {
-        let signal = signal_of(text, inference)?;
+        let signal = match extract_signal(text, inference)? {
+            Extraction::Signal(signal) => signal,
+            Extraction::Abstain { reason, field } => {
+                return Err(TaskError::abstained(reason, field))
+            }
+        };
         let diagnosis = self.diagnose(&signal);
         let key = memory_key(&diagnosis.subject);
         let prior = memory

@@ -3,8 +3,8 @@
 # Measured on claude-haiku-5-5 with the versioned prompt butler-proposal/v1
 # (spirits/butler/prompts/proposal-v1.txt, SHA-256
 # d9ffe08f5e2e5bd40155c7cfd0d21b46c67508c76c5dc37c34c765cba95cd2f0), k = 5, run 43770006257.
-# `prompt_sha256` below is the live result's digest of the run-1 cassette's per-entry prompt
-# hashes (not the template hash, which xtask cannot see; protocol: `prompt_sha256`).
+# `prompt_sha256` below is the archived report's digest of the run-1 cassette's per-entry
+# prompt hashes. It is retained verbatim; it is not the template SHA-256 above.
 #
 # The result file is the AC8 reference for future Haiku candidates. It lives OUTSIDE git, in the
 # local evidence archive only (ruling B7a); the path and SHA-256 are recorded in `result_file`.

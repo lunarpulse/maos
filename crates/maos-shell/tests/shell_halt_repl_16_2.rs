@@ -17,13 +17,13 @@ use std::io::{BufRead, Read, Write};
 use std::sync::Arc;
 
 use maos_domain::halt::HaltState;
-use maos_domain::invariants::i1::{CapabilityToken, TokenId};
+use maos_domain::invariants::i1::{CapabilityToken, Scope, TokenId};
 use maos_domain::ports::capability::CapError;
 use maos_domain::ports::inference::{
     InferenceError, InferencePort, InferenceRequest, InferenceResponse, ProviderAttribution,
     StopReason, TokenUsage,
 };
-use maos_shell::{ResolveRefusal, ShellHost};
+use maos_shell::{ResolveRefusal, ShellHost, TurnFacts};
 use parking_lot::{Condvar, Mutex};
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -118,6 +118,10 @@ struct HostCalls {
     raised: Vec<(String, String)>,
     recorded_turns: Vec<String>,
     resolutions: Vec<(String, String)>,
+    /// Every token minted, in order.
+    minted_tokens: Vec<[u8; 16]>,
+    /// Every token the REPL asked `turn_facts` about, in order.
+    fact_tokens: Vec<[u8; 16]>,
 }
 
 type ResolveScript = Box<dyn Fn(&str) -> Result<(), ResolveRefusal> + Send + Sync>;
@@ -126,6 +130,8 @@ struct FakeHost {
     pid: u32,
     calls: Arc<Mutex<HostCalls>>,
     raise_err: Option<String>,
+    /// When set, `turn_facts` refuses with this text (an unknown or unrepresentable fact).
+    facts_err: Option<String>,
     /// halt id → current state; the TEST mutates this mid-run (the door's
     /// effect on the registry).
     states: Arc<Mutex<HashMap<String, HaltState>>>,
@@ -149,6 +155,7 @@ impl FakeHost {
                 pid,
                 calls: Arc::clone(&calls),
                 raise_err: None,
+                facts_err: None,
                 states: Arc::clone(&states),
                 contexts: Arc::clone(&contexts),
                 resolve,
@@ -160,6 +167,12 @@ impl FakeHost {
                 contexts,
             },
         )
+    }
+
+    fn with_facts_err(pid: u32, err: &str) -> (Self, HostHandle) {
+        let (mut host, handle) = Self::ok(pid);
+        host.facts_err = Some(err.to_string());
+        (host, handle)
     }
 
     fn with_raise_err(pid: u32, err: String) -> (Self, HostHandle) {
@@ -204,6 +217,8 @@ impl Clone for HostCalls {
             raised: self.raised.clone(),
             recorded_turns: self.recorded_turns.clone(),
             resolutions: self.resolutions.clone(),
+            minted_tokens: self.minted_tokens.clone(),
+            fact_tokens: self.fact_tokens.clone(),
         }
     }
 }
@@ -230,12 +245,33 @@ impl ShellHost for FakeHost {
     }
 
     fn issue_turn_token(&self) -> Result<CapabilityToken, CapError> {
+        // A distinct id per mint, so a resumed turn's fresh token is observable.
+        let mut calls = self.calls.lock();
+        let mut id = [0u8; 16];
+        id[0] = u8::try_from(calls.minted_tokens.len() + 1).expect("few mints in a test");
+        calls.minted_tokens.push(id);
         Ok(CapabilityToken::new(
-            TokenId([1; 16]),
+            TokenId(id),
             self.pid,
             u64::MAX,
             [0u8; 64],
         ))
+    }
+
+    fn turn_facts(&self, token: &CapabilityToken) -> Result<TurnFacts, String> {
+        self.calls.lock().fact_tokens.push(token.token_id.0);
+        if let Some(err) = &self.facts_err {
+            return Err(err.clone());
+        }
+        // The fake's explicit truth: the provider-only scope the real runtime mints, the
+        // posture, and the one halt tag the shell can raise.
+        Ok(TurnFacts {
+            issued_scope: Scope::ProviderInfer {
+                provider: "anthropic".into(),
+            },
+            posture: "assistive".into(),
+            halt_tags: vec!["task.acceptance_criterion.ambiguous".into()],
+        })
     }
 
     fn record_turn(&self, _token: &CapabilityToken, payload: &[u8]) -> Result<(), CapError> {
@@ -694,6 +730,37 @@ fn overridden_proceeds_without_context() {
         "the overridden turn proceeds without a clarification; prompt: {}",
         prompts[0]
     );
+}
+
+/// The proceeding turn mints a fresh token and discloses the facts read for THAT token.
+#[test]
+fn a_resumed_turn_reads_its_facts_for_its_own_fresh_token() {
+    let (host, handle) = FakeHost::ok(1);
+    let prompts = Arc::new(Mutex::new(Vec::new()));
+    let repl = LiveRepl::start(host, handle, Arc::clone(&prompts));
+    let id = raise_live(&repl);
+    repl.handle.set_state(&id, HaltState::Overridden);
+    repl.wait_for("mock response", "override proceeding turn");
+    let calls = repl.handle.snapshot();
+    assert_eq!(calls.minted_tokens.len(), 2, "halted turn + resumed turn");
+    assert_ne!(calls.minted_tokens[0], calls.minted_tokens[1]);
+    assert_eq!(
+        calls.fact_tokens, calls.minted_tokens,
+        "each turn's facts are read for the token minted for that turn"
+    );
+}
+
+/// A fact the host cannot state fails the turn closed: no inference call, no turn row.
+#[test]
+fn a_refused_fact_fails_the_turn_closed() {
+    let (host, handle) = FakeHost::with_facts_err(1, "no effective posture state for pid 1");
+    let err = run_sync(&host, "@hello-spirit say hi\n").expect_err("the turn must fail");
+    assert!(
+        err.to_string().contains("turn disclosure refused")
+            && err.to_string().contains("no effective posture state"),
+        "typed refusal: {err}"
+    );
+    assert!(handle.snapshot().recorded_turns.is_empty());
 }
 
 /// A `halt_already_resolved` refusal is printed and the winner still renders

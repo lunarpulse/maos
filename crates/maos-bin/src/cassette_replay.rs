@@ -80,7 +80,19 @@ impl CassetteReplayPort {
                     "cassette entry {i}: workflow replay requires an exact prompt hash"
                 ));
             }
-            let prompt_len = e.get("prompt_len").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            let prompt_len = if exact {
+                e.get("prompt_len")
+                    .and_then(|v| v.as_u64())
+                    .filter(|n| *n > 0)
+                    .and_then(|n| usize::try_from(n).ok())
+                    .ok_or_else(|| {
+                        format!(
+                            "cassette entry {i}: workflow replay requires a positive integral prompt length"
+                        )
+                    })?
+            } else {
+                e.get("prompt_len").and_then(|v| v.as_u64()).unwrap_or(0) as usize
+            };
             let resp = e
                 .get("response")
                 .ok_or_else(|| format!("cassette entry {i}: missing 'response'"))?;
@@ -204,13 +216,23 @@ impl CassetteReplayProvider {
     }
 
     pub fn for_workflow(path: &std::path::Path) -> Result<(Self, String), String> {
-        let data =
-            std::fs::read_to_string(path).map_err(|e| format!("cassette read: {path:?}: {e}"))?;
+        let bytes = std::fs::read(path).map_err(|e| format!("cassette read: {path:?}: {e}"))?;
+        Self::for_workflow_bytes(path, &bytes)
+    }
+
+    /// Build a strict workflow replay provider from an already-bounded local
+    /// byte snapshot; returns the provider and the SHA-256 of the bytes.
+    pub fn for_workflow_bytes(
+        path: &std::path::Path,
+        bytes: &[u8],
+    ) -> Result<(Self, String), String> {
+        let data = std::str::from_utf8(bytes)
+            .map_err(|e| format!("cassette read: {path:?}: invalid UTF-8: {e}"))?;
         let replay = Self {
-            replay: CassetteReplayPort::parse(&data, true, true)?,
+            replay: CassetteReplayPort::parse(data, true, true)?,
             credential_fingerprint: cassette_fingerprint(path),
         };
-        Ok((replay, hex::encode(Sha256::digest(data.as_bytes()))))
+        Ok((replay, hex::encode(Sha256::digest(bytes))))
     }
 }
 
@@ -330,13 +352,32 @@ impl CassetteRecorder {
         });
         let serialized = serde_json::to_string_pretty(&cassette)
             .map_err(|error| format!("cassette serialization failed: {error}"))?;
-        std::fs::write(&self.path, serialized)
+        write_replacing(&self.path, &serialized)
             .map_err(|error| format!("cassette record write failed: {error}"))?;
         state.flushed_entries = state.entries.len();
         Ok(FlushOutcome::Written {
             entries: state.entries.len(),
         })
     }
+}
+
+/// Write `bytes` to `path` through a fresh temp file and a rename: the rename
+/// replaces whatever sits at `path` — a symlink included, dangling or not —
+/// instead of following it, so a link planted after the destination was checked
+/// cannot redirect (or truncate) another file.
+fn write_replacing(path: &std::path::Path, bytes: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let temp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)?;
+    file.write_all(bytes.as_bytes())?;
+    file.sync_all()?;
+    std::fs::rename(&temp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&temp);
+    })
 }
 
 impl Drop for CassetteRecorder {

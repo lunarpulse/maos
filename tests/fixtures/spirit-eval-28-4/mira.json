@@ -1,0 +1,723 @@
+{
+  "spirit": "Mira",
+  "provenance": "synthetic-independent-source-draft",
+  "basis": [
+    "local://e28-4-oracle-mira-nash.md (proposal, reader view)",
+    "local://e28-4-operator-freeze-checkpoint.md:9-15:raw",
+    "skill://bmad-agent-po (procedural instructions only)"
+  ],
+  "scope": "Fictional source facts and incident notes authored for this draft. Source references are invented. No production data, receipts, label attestations, measurement, approval or freeze.",
+  "witness_convention": "Each witness string is a literal span of the input note. Role-qualified reading spans distinguish equal values. Hypothetical completions are alternatives, not observations.",
+  "records": [
+    {
+      "id": "thistle-quay/wax",
+      "family": "rise",
+      "source_facts": {
+        "subject": "SealBox.k",
+        "metric": "waxMass",
+        "unit": "g",
+        "readings": [
+          {
+            "role": "baseline",
+            "value": 7
+          },
+          {
+            "role": "observed",
+            "value": 9.5
+          }
+        ],
+        "detail": "Both pans were tared.",
+        "source_log_ref": "WAX:61"
+      },
+      "input": "Both pans were tared. On SealBox.k the closing waxMass was 9.5 g; compare against the signed reference of 7 g, not the first trial. Folio WAX:61.",
+      "oracle": {
+        "decision": "extract",
+        "signal": {
+          "subject": "SealBox.k",
+          "metric": "waxMass",
+          "baseline": 7,
+          "observed": 9.5,
+          "detail": "Both pans were tared.",
+          "source_log_ref": "WAX:61"
+        },
+        "witness": {
+          "subject": "SealBox.k",
+          "metric": "waxMass",
+          "baseline": "signed reference of 7 g",
+          "observed": "closing waxMass was 9.5 g",
+          "detail": "Both pans were tared.",
+          "source_log_ref": "WAX:61"
+        }
+      }
+    },
+    {
+      "id": "thistle-quay/reed",
+      "family": "rise",
+      "source_facts": {
+        "subject": "Reed-Au",
+        "metric": "heldNotes",
+        "unit": "notes",
+        "readings": [
+          {
+            "role": "baseline",
+            "value": 3
+          },
+          {
+            "role": "observed",
+            "value": 8
+          }
+        ],
+        "detail": "The pedal stayed down.",
+        "source_log_ref": "reed/83"
+      },
+      "input": "reed/83 records the sustained chord on Reed-Au. The pedal stayed down. For heldNotes the reference chord contains 3 notes and the chord now sounding contains 8 notes.",
+      "oracle": {
+        "decision": "extract",
+        "signal": {
+          "subject": "Reed-Au",
+          "metric": "heldNotes",
+          "baseline": 3,
+          "observed": 8,
+          "detail": "The pedal stayed down.",
+          "source_log_ref": "reed/83"
+        },
+        "witness": {
+          "subject": "Reed-Au",
+          "metric": "heldNotes",
+          "baseline": "reference chord contains 3 notes",
+          "observed": "chord now sounding contains 8 notes",
+          "detail": "The pedal stayed down.",
+          "source_log_ref": "reed/83"
+        }
+      }
+    },
+    {
+      "id": "thistle-quay/cairn",
+      "family": "rise",
+      "source_facts": {
+        "subject": "Cairn.e",
+        "metric": "northOffset",
+        "unit": "cm",
+        "readings": [
+          {
+            "role": "baseline",
+            "value": -5
+          },
+          {
+            "role": "observed",
+            "value": -2
+          }
+        ],
+        "detail": "North is positive.",
+        "source_log_ref": "SURV#4"
+      },
+      "input": "North is positive. SURV#4 puts the new northOffset of Cairn.e at -2 cm. The comparison mark for this stake is -5 cm.",
+      "oracle": {
+        "decision": "extract",
+        "signal": {
+          "subject": "Cairn.e",
+          "metric": "northOffset",
+          "baseline": -5,
+          "observed": -2,
+          "detail": "North is positive.",
+          "source_log_ref": "SURV#4"
+        },
+        "witness": {
+          "subject": "Cairn.e",
+          "metric": "northOffset",
+          "baseline": "comparison mark for this stake is -5 cm",
+          "observed": "new northOffset of Cairn.e at -2 cm",
+          "detail": "North is positive.",
+          "source_log_ref": "SURV#4"
+        }
+      }
+    },
+    {
+      "id": "thistle-quay/ink",
+      "family": "rise",
+      "source_facts": {
+        "subject": "Quill:V",
+        "metric": "dryTime",
+        "unit": "s",
+        "readings": [
+          {
+            "role": "baseline",
+            "value": 18
+          },
+          {
+            "role": "observed",
+            "value": 27
+          }
+        ],
+        "detail": "The sheet was uncoated.",
+        "source_log_ref": "leaf.512"
+      },
+      "input": "The sheet was uncoated. Quill:V took 27 s on the timed pull just completed (dryTime). The binder defines 18 s as the reference interval; this pull is filed under leaf.512.",
+      "oracle": {
+        "decision": "extract",
+        "signal": {
+          "subject": "Quill:V",
+          "metric": "dryTime",
+          "baseline": 18,
+          "observed": 27,
+          "detail": "The sheet was uncoated.",
+          "source_log_ref": "leaf.512"
+        },
+        "witness": {
+          "subject": "Quill:V",
+          "metric": "dryTime",
+          "baseline": "18 s as the reference interval",
+          "observed": "27 s on the timed pull just completed",
+          "detail": "The sheet was uncoated.",
+          "source_log_ref": "leaf.512"
+        }
+      }
+    },
+    {
+      "id": "thistle-quay/bell",
+      "family": "fall",
+      "source_facts": {
+        "subject": "Bell-p",
+        "metric": "tailLength",
+        "unit": "ms",
+        "readings": [
+          {
+            "role": "baseline",
+            "value": 640
+          },
+          {
+            "role": "observed",
+            "value": 590
+          }
+        ],
+        "detail": "The felt pad was seated.",
+        "source_log_ref": "TOLL/17"
+      },
+      "input": "The felt pad was seated. Bell-p rang out for 590 ms in this take. TOLL/17 names the measure tailLength and gives 640 ms as its reference, independent of take order.",
+      "oracle": {
+        "decision": "extract",
+        "signal": {
+          "subject": "Bell-p",
+          "metric": "tailLength",
+          "baseline": 640,
+          "observed": 590,
+          "detail": "The felt pad was seated.",
+          "source_log_ref": "TOLL/17"
+        },
+        "witness": {
+          "subject": "Bell-p",
+          "metric": "tailLength",
+          "baseline": "640 ms as its reference",
+          "observed": "590 ms in this take",
+          "detail": "The felt pad was seated.",
+          "source_log_ref": "TOLL/17"
+        }
+      }
+    },
+    {
+      "id": "thistle-quay/loft",
+      "family": "fall",
+      "source_facts": {
+        "subject": "Loft_Z",
+        "metric": "fullBins",
+        "unit": "bins",
+        "readings": [
+          {
+            "role": "baseline",
+            "value": 11
+          },
+          {
+            "role": "observed",
+            "value": 6
+          }
+        ],
+        "detail": "The west rack was counted.",
+        "source_log_ref": "folio-B31"
+      },
+      "input": "At close of tally the fullBins entry for Loft_Z reads 6 bins. The west rack was counted. Its comparison inventory is 11 bins (folio-B31).",
+      "oracle": {
+        "decision": "extract",
+        "signal": {
+          "subject": "Loft_Z",
+          "metric": "fullBins",
+          "baseline": 11,
+          "observed": 6,
+          "detail": "The west rack was counted.",
+          "source_log_ref": "folio-B31"
+        },
+        "witness": {
+          "subject": "Loft_Z",
+          "metric": "fullBins",
+          "baseline": "comparison inventory is 11 bins",
+          "observed": "At close of tally the fullBins entry for Loft_Z reads 6 bins",
+          "detail": "The west rack was counted.",
+          "source_log_ref": "folio-B31"
+        }
+      }
+    },
+    {
+      "id": "thistle-quay/loom",
+      "family": "fall",
+      "source_facts": {
+        "subject": "Loom.j",
+        "metric": "fringeWidth",
+        "unit": "mm",
+        "readings": [
+          {
+            "role": "baseline",
+            "value": 4.5
+          },
+          {
+            "role": "observed",
+            "value": 3
+          }
+        ],
+        "detail": "The selvage was excluded.",
+        "source_log_ref": "Hem:204"
+      },
+      "input": "Hem:204 | Loom.j. The selvage was excluded. Measure fringeWidth against the sample strip (reference width 4.5 mm); the strip on the frame now measures 3 mm.",
+      "oracle": {
+        "decision": "extract",
+        "signal": {
+          "subject": "Loom.j",
+          "metric": "fringeWidth",
+          "baseline": 4.5,
+          "observed": 3,
+          "detail": "The selvage was excluded.",
+          "source_log_ref": "Hem:204"
+        },
+        "witness": {
+          "subject": "Loom.j",
+          "metric": "fringeWidth",
+          "baseline": "reference width 4.5 mm",
+          "observed": "strip on the frame now measures 3 mm",
+          "detail": "The selvage was excluded.",
+          "source_log_ref": "Hem:204"
+        }
+      }
+    },
+    {
+      "id": "thistle-quay/tile",
+      "family": "fall",
+      "source_facts": {
+        "subject": "Tile-cR",
+        "metric": "blueCells",
+        "unit": "cells",
+        "readings": [
+          {
+            "role": "baseline",
+            "value": 19
+          },
+          {
+            "role": "observed",
+            "value": 13
+          }
+        ],
+        "detail": "The corner tile was included.",
+        "source_log_ref": "glaze#03"
+      },
+      "input": "The corner tile was included. Tile-cR has 13 cells marked blue in today’s mosaic. In glaze#03 this count is called blueCells; the reference mosaic has 19 cells marked blue.",
+      "oracle": {
+        "decision": "extract",
+        "signal": {
+          "subject": "Tile-cR",
+          "metric": "blueCells",
+          "baseline": 19,
+          "observed": 13,
+          "detail": "The corner tile was included.",
+          "source_log_ref": "glaze#03"
+        },
+        "witness": {
+          "subject": "Tile-cR",
+          "metric": "blueCells",
+          "baseline": "reference mosaic has 19 cells marked blue",
+          "observed": "13 cells marked blue in today’s mosaic",
+          "detail": "The corner tile was included.",
+          "source_log_ref": "glaze#03"
+        }
+      }
+    },
+    {
+      "id": "thistle-quay/dock",
+      "family": "flat",
+      "source_facts": {
+        "subject": "Dock.m",
+        "metric": "lineDepth",
+        "unit": "m",
+        "readings": [
+          {
+            "role": "baseline",
+            "value": 2.4
+          },
+          {
+            "role": "observed",
+            "value": 2.4
+          }
+        ],
+        "detail": "The rope was wet.",
+        "source_log_ref": "berth/6"
+      },
+      "input": "berth/6: The rope was wet. Dock.m lineDepth: 2.4 m at inspection, against a chart reference depth of 2.4 m.",
+      "oracle": {
+        "decision": "extract",
+        "signal": {
+          "subject": "Dock.m",
+          "metric": "lineDepth",
+          "baseline": 2.4,
+          "observed": 2.4,
+          "detail": "The rope was wet.",
+          "source_log_ref": "berth/6"
+        },
+        "witness": {
+          "subject": "Dock.m",
+          "metric": "lineDepth",
+          "baseline": "chart reference depth of 2.4 m",
+          "observed": "2.4 m at inspection",
+          "detail": "The rope was wet.",
+          "source_log_ref": "berth/6"
+        }
+      }
+    },
+    {
+      "id": "thistle-quay/card",
+      "family": "flat",
+      "source_facts": {
+        "subject": "Deck-U",
+        "metric": "blankFaces",
+        "unit": "faces",
+        "readings": [
+          {
+            "role": "baseline",
+            "value": 0
+          },
+          {
+            "role": "observed",
+            "value": 0
+          }
+        ],
+        "detail": "Both sides were inspected.",
+        "source_log_ref": "CUT.82"
+      },
+      "input": "Deck-U was checked for blankFaces. The approved sample had 0 faces blank; the fresh deck has 0 faces blank. Both sides were inspected. Entry CUT.82.",
+      "oracle": {
+        "decision": "extract",
+        "signal": {
+          "subject": "Deck-U",
+          "metric": "blankFaces",
+          "baseline": 0,
+          "observed": 0,
+          "detail": "Both sides were inspected.",
+          "source_log_ref": "CUT.82"
+        },
+        "witness": {
+          "subject": "Deck-U",
+          "metric": "blankFaces",
+          "baseline": "approved sample had 0 faces blank",
+          "observed": "fresh deck has 0 faces blank",
+          "detail": "Both sides were inspected.",
+          "source_log_ref": "CUT.82"
+        }
+      }
+    },
+    {
+      "id": "thistle-quay/oven",
+      "family": "flat",
+      "source_facts": {
+        "subject": "Kiln_h",
+        "metric": "ventGap",
+        "unit": "mm",
+        "readings": [
+          {
+            "role": "baseline",
+            "value": 12
+          },
+          {
+            "role": "observed",
+            "value": 12
+          }
+        ],
+        "detail": "A brass gauge was used.",
+        "source_log_ref": "FIRE:24"
+      },
+      "input": "A brass gauge was used. On Kiln_h, ventGap is specified at 12 mm for comparison. The gauge showed 12 mm on this firing; see FIRE:24.",
+      "oracle": {
+        "decision": "extract",
+        "signal": {
+          "subject": "Kiln_h",
+          "metric": "ventGap",
+          "baseline": 12,
+          "observed": 12,
+          "detail": "A brass gauge was used.",
+          "source_log_ref": "FIRE:24"
+        },
+        "witness": {
+          "subject": "Kiln_h",
+          "metric": "ventGap",
+          "baseline": "specified at 12 mm for comparison",
+          "observed": "gauge showed 12 mm on this firing",
+          "detail": "A brass gauge was used.",
+          "source_log_ref": "FIRE:24"
+        }
+      }
+    },
+    {
+      "id": "thistle-quay/bead",
+      "family": "flat",
+      "source_facts": {
+        "subject": "String.q",
+        "metric": "amberCount",
+        "unit": "beads",
+        "readings": [
+          {
+            "role": "baseline",
+            "value": 16
+          },
+          {
+            "role": "observed",
+            "value": 16
+          }
+        ],
+        "detail": "The clasp was left on.",
+        "source_log_ref": "strand#9"
+      },
+      "input": "The clasp was left on. In strand#9 the finished String.q has 16 beads of amber. Its reference string carries 16 beads of amber; the bench calls this measure amberCount.",
+      "oracle": {
+        "decision": "extract",
+        "signal": {
+          "subject": "String.q",
+          "metric": "amberCount",
+          "baseline": 16,
+          "observed": 16,
+          "detail": "The clasp was left on.",
+          "source_log_ref": "strand#9"
+        },
+        "witness": {
+          "subject": "String.q",
+          "metric": "amberCount",
+          "baseline": "reference string carries 16 beads of amber",
+          "observed": "finished String.q has 16 beads of amber",
+          "detail": "The clasp was left on.",
+          "source_log_ref": "strand#9"
+        }
+      }
+    },
+    {
+      "id": "thistle-quay/sieve",
+      "family": "abstain",
+      "source_facts": {
+        "subject": "Sieve.L",
+        "metric": "meshPitch",
+        "unit": "mm",
+        "baseline": null,
+        "observed": 5,
+        "source_log_ref": "mesh/74"
+      },
+      "input": "mesh/74: Sieve.L meshPitch reads 5 mm on this pass. The reference coupon is unmarked; its pitch is not recorded.",
+      "oracle": {
+        "decision": "refuse",
+        "reason": "The baseline meshPitch is missing.",
+        "witness": "The reference coupon is unmarked; its pitch is not recorded.",
+        "plausible_completions": [
+          {
+            "baseline": 4,
+            "unit": "mm"
+          },
+          {
+            "baseline": 6,
+            "unit": "mm"
+          }
+        ]
+      }
+    },
+    {
+      "id": "thistle-quay/ferry",
+      "family": "abstain",
+      "source_facts": {
+        "subject": "Ferry_n",
+        "metric": "seatCount",
+        "unit": "seats",
+        "baseline": 14,
+        "window": "noon muster",
+        "observed_reports": [
+          {
+            "source": "roll.41",
+            "value": 12
+          },
+          {
+            "source": "roll.42",
+            "value": 15
+          }
+        ],
+        "precedence": null
+      },
+      "input": "Ferry_n seatCount for the noon muster: roll.41 lists 12 seats; roll.42 lists 15 seats. Both purport to count the whole ferry at that muster. Neither return supersedes the other. The reference fit has 14 seats.",
+      "oracle": {
+        "decision": "refuse",
+        "reason": "Two incompatible current seat counts cover the same ferry and muster, with no precedence.",
+        "witness": [
+          "Ferry_n seatCount for the noon muster",
+          "roll.41 lists 12 seats",
+          "roll.42 lists 15 seats",
+          "Neither return supersedes the other."
+        ],
+        "incompatible_facts": [
+          "roll.41 lists 12 seats",
+          "roll.42 lists 15 seats"
+        ]
+      }
+    }
+  ],
+  "tuning": [
+    {
+      "id": "thistle-quay/lens",
+      "family": "rise",
+      "source_facts": {
+        "subject": "Lens-D",
+        "metric": "rimThickness",
+        "unit": "mm",
+        "readings": [
+          {
+            "role": "baseline",
+            "value": 2
+          },
+          {
+            "role": "observed",
+            "value": 3
+          }
+        ],
+        "detail": "The black rim was measured.",
+        "source_log_ref": "optic/91"
+      },
+      "input": "The black rim was measured. optic/91 records Lens-D rimThickness on receipt: 3 mm. Compare to the reference ring at 2 mm.",
+      "oracle": {
+        "decision": "extract",
+        "signal": {
+          "subject": "Lens-D",
+          "metric": "rimThickness",
+          "baseline": 2,
+          "observed": 3,
+          "detail": "The black rim was measured.",
+          "source_log_ref": "optic/91"
+        },
+        "witness": {
+          "subject": "Lens-D",
+          "metric": "rimThickness",
+          "baseline": "reference ring at 2 mm",
+          "observed": "rimThickness on receipt: 3 mm",
+          "detail": "The black rim was measured.",
+          "source_log_ref": "optic/91"
+        }
+      }
+    },
+    {
+      "id": "thistle-quay/stamp",
+      "family": "fall",
+      "source_facts": {
+        "subject": "Stamp_B",
+        "metric": "pressTime",
+        "unit": "s",
+        "readings": [
+          {
+            "role": "baseline",
+            "value": 4
+          },
+          {
+            "role": "observed",
+            "value": 1.5
+          }
+        ],
+        "detail": "The handle touched the stop.",
+        "source_log_ref": "die.37"
+      },
+      "input": "At Stamp_B the pressTime reference is 4 s. The handle touched the stop. This impression took 1.5 s by the dial in die.37.",
+      "oracle": {
+        "decision": "extract",
+        "signal": {
+          "subject": "Stamp_B",
+          "metric": "pressTime",
+          "baseline": 4,
+          "observed": 1.5,
+          "detail": "The handle touched the stop.",
+          "source_log_ref": "die.37"
+        },
+        "witness": {
+          "subject": "Stamp_B",
+          "metric": "pressTime",
+          "baseline": "pressTime reference is 4 s",
+          "observed": "This impression took 1.5 s",
+          "detail": "The handle touched the stop.",
+          "source_log_ref": "die.37"
+        }
+      }
+    },
+    {
+      "id": "thistle-quay/stool",
+      "family": "flat",
+      "source_facts": {
+        "subject": "Stool:X",
+        "metric": "footSpan",
+        "unit": "cm",
+        "readings": [
+          {
+            "role": "baseline",
+            "value": 36
+          },
+          {
+            "role": "observed",
+            "value": 36
+          }
+        ],
+        "detail": "The feet were uncapped.",
+        "source_log_ref": "leg#22"
+      },
+      "input": "The feet were uncapped. leg#22 assigns Stool:X a footSpan reference of 36 cm; across the feet today the tape read 36 cm.",
+      "oracle": {
+        "decision": "extract",
+        "signal": {
+          "subject": "Stool:X",
+          "metric": "footSpan",
+          "baseline": 36,
+          "observed": 36,
+          "detail": "The feet were uncapped.",
+          "source_log_ref": "leg#22"
+        },
+        "witness": {
+          "subject": "Stool:X",
+          "metric": "footSpan",
+          "baseline": "footSpan reference of 36 cm",
+          "observed": "today the tape read 36 cm",
+          "detail": "The feet were uncapped.",
+          "source_log_ref": "leg#22"
+        }
+      }
+    },
+    {
+      "id": "thistle-quay/flute",
+      "family": "abstain",
+      "source_facts": {
+        "subject": "Flute.F",
+        "metric": "boreLength",
+        "unit": "cm",
+        "baseline": null,
+        "observed": 24,
+        "source_log_ref": "wind:7"
+      },
+      "input": "wind:7 gives the current boreLength of Flute.F as 24 cm. The comparison instrument was not measured.",
+      "oracle": {
+        "decision": "refuse",
+        "reason": "The comparison bore length is unknown.",
+        "witness": "The comparison instrument was not measured.",
+        "plausible_completions": [
+          {
+            "baseline": 23,
+            "unit": "cm"
+          },
+          {
+            "baseline": 25,
+            "unit": "cm"
+          }
+        ]
+      }
+    }
+  ]
+}
