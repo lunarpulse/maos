@@ -76,48 +76,143 @@ fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// Directory of the workspace package named `name`, found from the manifests on disk.
-fn package_dir(name: &str) -> Option<PathBuf> {
-    let mut stack = vec![repo_root()];
-    while let Some(dir) = stack.pop() {
-        let manifest = dir.join("Cargo.toml");
-        if let Ok(text) = std::fs::read_to_string(&manifest) {
-            let package = text
-                .split("[package]")
-                .nth(1)
-                .and_then(|rest| rest.lines().find(|l| l.trim_start().starts_with("name")));
-            if package.is_some_and(|l| l.split('"').nth(1) == Some(name)) {
-                return Some(dir);
-            }
+/// The directories a workspace `members`/`exclude` entry names: an exact path, or a pattern
+/// whose only wildcard is a whole final path segment (`dir/*`). Anything else is refused rather
+/// than guessed.
+fn expand_member(pattern: &str) -> Vec<PathBuf> {
+    match pattern.strip_suffix("/*") {
+        Some(parent) => {
+            assert!(
+                !parent.contains('*'),
+                "unsupported workspace member glob `{pattern}`"
+            );
+            let mut dirs: Vec<PathBuf> = std::fs::read_dir(repo_root().join(parent))
+                .map(|read| {
+                    read.flatten()
+                        .map(|e| e.path())
+                        .filter(|p| p.is_dir())
+                        .collect()
+                })
+                .unwrap_or_default();
+            dirs.sort();
+            dirs
         }
-        let Ok(read) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in read.flatten() {
-            let path = entry.path();
-            let skip = path.file_name().is_some_and(|n| {
-                matches!(
-                    n.to_str(),
-                    Some("target" | ".git" | "_bmad-output" | "node_modules" | "tests" | "src")
-                ) || n.to_string_lossy().starts_with('.')
-            });
-            if path.is_dir() && !skip {
-                stack.push(path);
+        None => {
+            assert!(
+                !pattern.contains('*'),
+                "unsupported workspace member glob `{pattern}`"
+            );
+            vec![repo_root().join(pattern)]
+        }
+    }
+}
+
+fn manifest(dir: &std::path::Path) -> Option<toml::Value> {
+    toml::from_str(&std::fs::read_to_string(dir.join("Cargo.toml")).ok()?).ok()
+}
+
+/// Workspace members (manifest `[workspace] members` minus `exclude`) as `(name, dir, manifest)`.
+fn members() -> Vec<(String, PathBuf, toml::Value)> {
+    let root = manifest(&repo_root()).expect("workspace manifest parses");
+    let workspace = root.get("workspace").expect("a [workspace] table");
+    let list = |key: &str| -> Vec<String> {
+        workspace
+            .get(key)
+            .and_then(toml::Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let excluded: Vec<PathBuf> = list("exclude")
+        .iter()
+        .flat_map(|e| expand_member(e))
+        .collect();
+    let mut out = Vec::new();
+    for pattern in list("members") {
+        for dir in expand_member(&pattern) {
+            if excluded.contains(&dir) {
+                continue;
+            }
+            let Some(manifest) = manifest(&dir) else {
+                continue;
+            };
+            if let Some(name) = manifest
+                .get("package")
+                .and_then(|p| p.get("name"))
+                .and_then(toml::Value::as_str)
+            {
+                out.push((name.to_owned(), dir, manifest));
             }
         }
     }
-    None
+    out
 }
 
-/// Does `package` own an integration test target `target` (a tests/ source or a [[test]] entry)?
+fn package_dir(name: &str) -> Option<PathBuf> {
+    members()
+        .into_iter()
+        .find(|(n, _, _)| n == name)
+        .map(|(_, dir, _)| dir)
+}
+
+/// Does workspace member `package` own the integration test target `target`, read from its TOML
+/// without invoking Cargo? Only an explicit `[[test]]` name qualifies, or (unless the package sets
+/// `autotests = false`) an auto-discovered `tests/<name>.rs` / `tests/<name>/main.rs` that no
+/// differently named explicit `[[test]]` has taken over. A `[[bin]]` never qualifies.
 fn target_exists(package: &str, target: &str) -> bool {
-    let Some(dir) = package_dir(package) else {
+    members()
+        .into_iter()
+        .find(|(n, _, _)| n == package)
+        .is_some_and(|(_, dir, manifest)| resolves(&dir, &manifest, target))
+}
+
+fn resolves(dir: &std::path::Path, manifest: &toml::Value, target: &str) -> bool {
+    let autotests = manifest
+        .get("package")
+        .and_then(|p| p.get("autotests"))
+        .and_then(toml::Value::as_bool)
+        .unwrap_or(true);
+    let explicit: Vec<(String, PathBuf)> = manifest
+        .get("test")
+        .and_then(toml::Value::as_array)
+        .map(|tests| {
+            tests
+                .iter()
+                .filter_map(|t| {
+                    let name = t.get("name")?.as_str()?.to_owned();
+                    let path = match t.get("path").and_then(toml::Value::as_str) {
+                        Some(path) => dir.join(path),
+                        None => {
+                            let flat = dir.join("tests").join(format!("{name}.rs"));
+                            if flat.is_file() {
+                                flat
+                            } else {
+                                dir.join("tests").join(&name).join("main.rs")
+                            }
+                        }
+                    };
+                    Some((name, path))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Some((_, path)) = explicit.iter().find(|(n, _)| n == target) {
+        return path.is_file();
+    }
+    if !autotests {
         return false;
-    };
-    dir.join("tests").join(format!("{target}.rs")).is_file()
-        || dir.join("tests").join(target).join("main.rs").is_file()
-        || std::fs::read_to_string(dir.join("Cargo.toml"))
-            .is_ok_and(|m| m.contains(&format!("name = \"{target}\"")) && m.contains("[[test]]"))
+    }
+    let candidates = [
+        dir.join("tests").join(format!("{target}.rs")),
+        dir.join("tests").join(target).join("main.rs"),
+    ];
+    candidates
+        .iter()
+        .find(|c| c.is_file())
+        .is_some_and(|file| !explicit.iter().any(|(_, path)| path == file))
 }
 
 /// The one required target absent from the tree, allowed ONLY while the contract carries its
@@ -286,6 +381,17 @@ fn a_renamed_cargo_target_or_a_deleted_red_record_is_caught() {
         unresolved(&renamed, &doc),
         vec!["maos-journey-test has no test target `journey_fleet_renamed`".to_string()]
     );
+    // Cargo-manifest controls (synthetic manifests are not needed: the real members must resolve
+    // targets by explicit `[[test]]` name or auto-discovery only, never a `[[bin]]`).
+    assert!(target_exists("maos-bin", "residual_closure_29"));
+    assert!(
+        !target_exists("maos-bin", "maos"),
+        "a [[bin]] is never a test target"
+    );
+    assert!(
+        package_dir("templates").is_none(),
+        "excluded non-members are not packages"
+    );
     // Without its red record the absent Researcher target is unresolved too.
     let without_record = doc.replace("red row, never a pass or a skip", "row");
     assert_eq!(
@@ -401,4 +507,34 @@ fn each_known_red_is_documented_by_identity_signature_and_disposition() {
         assert!(entries[2].contains(needle), "entry 3 lacks `{needle}`");
     }
     assert!(doc.contains("first causal failure"));
+}
+
+#[test]
+fn target_resolution_follows_the_manifest_target_tables_not_loose_name_matches() {
+    let dir = std::env::temp_dir().join(format!("residual-29-4-{}", std::process::id()));
+    let tests = dir.join("tests");
+    std::fs::create_dir_all(&tests).unwrap();
+    std::fs::write(tests.join("old_name.rs"), "").unwrap();
+    std::fs::write(tests.join("auto_one.rs"), "").unwrap();
+    let parse = |text: &str| -> toml::Value { toml::from_str(text).unwrap() };
+    // autotests = false: the old file is not a target; only the explicit [[test]] name is.
+    let renamed = parse(
+        "[package]\nname = \"p\"\nautotests = false\n[[test]]\nname = \"new_name\"\npath = \"tests/old_name.rs\"\n",
+    );
+    assert!(!resolves(&dir, &renamed, "old_name"));
+    assert!(resolves(&dir, &renamed, "new_name"));
+    assert!(!resolves(&dir, &renamed, "auto_one"));
+    // autotests on (default): an auto file resolves, but not once another explicit target owns its path.
+    let auto = parse(
+        "[package]\nname = \"p\"\n[[test]]\nname = \"new_name\"\npath = \"tests/old_name.rs\"\n",
+    );
+    assert!(resolves(&dir, &auto, "auto_one"));
+    assert!(!resolves(&dir, &auto, "old_name"));
+    // A [[bin]] with the name never satisfies a --test selection, even beside an unrelated [[test]].
+    let bin = parse(
+        "[package]\nname = \"p\"\nautotests = false\n[[bin]]\nname = \"ghost\"\npath = \"src/main.rs\"\n[[test]]\nname = \"other\"\npath = \"tests/auto_one.rs\"\n",
+    );
+    assert!(!resolves(&dir, &bin, "ghost"));
+    assert!(resolves(&dir, &bin, "other"));
+    std::fs::remove_dir_all(&dir).unwrap();
 }

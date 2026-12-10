@@ -117,3 +117,15 @@ Built on lane worktree `bmad/e29-lane-b`; local, offline, no provider or hosted 
 Plants (round 1, one at a time, restored): unconditional `ingress.yaml` red; second workload template with `hostPort` red; the real `journey_fleet.rs` moved away red; one spawned name removed from entry 1 red; Researcher disposition removed red. Re-run: `residual_closure_29` 10/10 and `container_packaging_22_3` 6/6 green; check-ticket-tree, check-test-cost, check-kernel-baseline, kloc-check pass.
 
 Change log: 2026-12-10 round-1 corrections above; `docs/testing/proof-contract.md` known-reds section gains entry 3 (absent Researcher target).
+
+### Review round 2 (final permitted round; three blocking findings fixed)
+
+1. Guards: the chart scan evaluates the real guard expression. A guard mentioning `.Values.a2a` must be exactly `.Values.a2a.enabled` combined only by `and`/`not`; any other shape (for example `or`) fails the test naming it. Guards not mentioning `.Values.a2a` may only combine value paths (plus secret.yaml's one `hasPrefix` check).
+2. Unmodelled output: every `{{ }}` action must be on an explicit whitelist (six named helpers defined in `_helpers.tpl`, four named `with` values, the secrets `range`, value refs with quote/toString/sha256sum/nindent, `required`, `fail (printf …)`); `tpl`, `template`, `else`, any other `include`/`toYaml`/`with`/`range` fails closed. Rendered output is split into `---` documents and inspected structurally (YAML-parsed, so JSON-style and quoted `kind` are seen): kind whitelist, forbidden host/NodePort/LoadBalancer/externalIPs keys anywhere, exactly the one named `a2a-https` container port and ClusterIP Service port when enabled, none otherwise. When `helm` is on PATH the same structural check also runs on real `helm template` output for both configurations; it is skipped silently when absent.
+3. Cargo targets: `verification_set_29_4.rs` parses `[workspace] members`/`exclude` and each member's TOML (`[[test]] name`/`path`, `autotests`) without Cargo. A required `--test` must be an explicit `[[test]]` name, or (only when `autotests` is not false) an auto-discovered `tests/<name>.rs` / `tests/<name>/main.rs` not taken over by a differently named explicit test; a `[[bin]]` never qualifies and non-members are not packages. A synthetic-manifest control covers autotests=false rename and the bin-beside-test case.
+
+Plants (round 2, one at a time, restored): `or` guard around the peer Service red; `tpl` construct in configmap red; second `---` document `{"kind": "Ingress"}` red; removing the autotests=false rule red (synthetic-manifest control). Green after restore: `container_packaging_22_3` 6/6, `residual_closure_29` 11/11; check-ticket-tree, check-test-cost, check-kernel-baseline, kloc-check pass.
+
+Residuals: `helm` was NOT found on this host, so real Helm renders remain unverified here (the structural check runs automatically wherever `helm` exists); the Researcher `distill_live_baseline_28_3` red-row transition (delete known-red entry 3 once the 28.3 live-baseline target lands) is manual.
+
+Change log: 2026-12-10 round-2 corrections above.
