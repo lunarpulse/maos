@@ -3,7 +3,7 @@ title: 'Worker egress metering residuals'
 type: feature
 ticket: 3
 created: '2026-12-10'
-status: ready-for-dev
+status: in-review
 baseline_revision: 'b428daae2ba455a52313321c0aae750f4a68cc71'
 route: full
 route_source: auto
@@ -61,3 +61,17 @@ Regression: `cargo test -p maos-bin --test egress_usage_26_3 --test egress_usage
 ## Size and landing checks
 
 Creation measurements: prebuilt `check-kernel-baseline --json` and `kloc-check --json` passed at `b428daae`; aggregate 289,044, `maos-kernel-core` 22,919. **Forecast [INFERENCE]**, by reading the proxy, spawn/meter, domain cost types, non-kernel SQLite adapter, pricing reader and fixture paths above, without building a prototype: +0.28–0.52 kLOC production (pending transactions/read projection +0.15–0.28; binding, barrier and report +0.13–0.24), +0.22–0.40 kLOC tests. Kernel **+0** → 22,919; 81 to the 23,000 alarm, 1,081 to the 24,000 envelope. At landing rerun `check-kernel-baseline --json` and `kloc-check --json` using the prebuilt xtask; report measured per-crate and aggregate deltas. No kernel prototype, baseline change or HISTORY churn for unchanged pins. If a governed non-kernel pin changes use `scripts/repin.py` and its HISTORY row in the same commit. An unexpected kernel need is outside R3: stop that part for a non-kernel-alternatives ruling, not a threshold raise.
+
+## Implementation Notes
+
+**What and where.** Write-ahead attempt table and transactions: `crates/maos-iac/src/adapter/transparency_log/egress_attempt.rs` (new; `egress_attempt_init/begin/settle/recover/pending/scrub`, `synchronous=FULL` verified at init), wired by one `mod`/`pub use` line and one erasure call in `transparency_log.rs`. `UsageSink::begin` now returns `io::Result<Option<observer>>`; `proxy.rs` confirms the record after connect and admission, before the first write, re-checks the stop latch after the wait, and refuses a failed record with the closed reason `usage-journal-unavailable` (no latch, nothing sent). `egress_usage.rs`: `Ticket` (single-use, settled by consuming), opaque attempt id, `ModelBindings` (`[grant.egress_models]` in the host-grant file; exact key, validated, whole-set rejection), bound model written on the row, legacy `unpriced` only without a binding. `egress.rs`: `start` creates the table and recovers prior-owner attempts before any Worker; `spawn` takes the bound models; `worker_spawn.rs` resolves them from the admitted grant only. `cost.rs`: `UsageUnknownReason::AttemptUnsettled`, `UsageFrame.attempt`. `subcommands.rs`: offline pending projection read before the settled read and collapsed by attempt id. ADR-046 amendment with example. No kernel file changed (`maos-kernel-core` 22,919 unchanged; `check-kernel-baseline` and `kloc-check` pass; aggregate 289,545 includes the lane peer's work).
+
+**Behaviour choices.** Recovery reclaims every pending row whose owner is not this process and boot (exclusive daemon start); the pending row keeps the original boot, so the recovered frame carries the original boot, Worker pid and dispatch time (month selection). A pending row's body is the typed-unknown cost frame, so recovery is one insert; forget scrubs pending bodies with the existing cost predicate (held principals untouched). Journal begin failure does not latch the proxy (no spend occurred); a failed settle still latches as before.
+
+**Witnesses.** `crates/maos-bin/tests/residual_closure_29/egress_metering_29_3.rs` (module file; 14 tests incl. a SIGKILLed child daemon at a peer-held barrier, write-lock-held confirmation, atomic settle cut via a DB trigger, month boundary, erasure, two-grant pricing 5 and 18, real `BudgetControl`/`GuardedProvider` ledger identical before and after). `maos-egress` `usage_26_3` gained two write-ahead tests. A temporary root `tests/egress_metering_29_3.rs` was used for the local runs and removed; the orchestrator mounts the module in `residual_closure_29`. Observed green: `egress_metering_29_3` 14/14, `egress_usage_26_3` 8/8, `egress_usage_parse_26_3` 1/1, `egress_daemon_17_1` 5/5, `maos-egress --features daemon --test usage_26_3` 13/13, `maos-cli --lib cost_report` 13/13. Gates passed: kloc-check, check-kernel-baseline, check-env-contract, check-dependency-closure, check-test-cost, check-service-boundary.
+
+**Plants** (8, one at a time from green, hash-restored, unmutated rebuild green): P1 confirm after send, P2 swallow begin error, P3 skip startup recovery, P4 split settle commit, P5 drop owner check, P6 provider-global model, P7 legacy unpriced flag on bound rows, P8 release 24.6 reservations on settle; each red at the named test (see the module header).
+
+**Latency record.** `predispatch_latency_of_the_extra_commit_is_recorded` prints median/p95 of 20 metered vs 20 unmetered requests on the same fixture (no threshold); one extra synchronous WAL commit per metered dispatch.
+
+**Residuals.** Not run: nested `residual_closure_29` root (29.4), hosted CI, live provider. Not verified: `cargo test -p maos-bin --test residual_closure_29` (root not yet created). Bindings from an invalid `MAOS_HOST_GRANTS` bind nothing with a warning (priced as unavailable). Round 0: independent different-family review and two correction rounds pending (orchestrator).

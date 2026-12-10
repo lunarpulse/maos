@@ -896,6 +896,16 @@ pub fn run_cli_wrapper_manifest(
         .lookup(&attested_image, &signing_key_id)
         .map(|g| g.permitted_egress_destinations.as_slice())
         .unwrap_or_default();
+    // Story 29.3: the models the daemon bound to THIS admitted grant, snapshotted now. Only the
+    // host-verified (image, signing key) selects them: never the manifest body, a request, a
+    // reply or the Worker's environment.
+    #[cfg(unix)]
+    let egress_models = allowlist
+        .lookup(&attested_image, &signing_key_id)
+        .map(|_| {
+            crate::egress_usage::ModelBindings::load().resolve(&attested_image, &signing_key_id)
+        })
+        .unwrap_or_default();
 
     // 5. Resolve the CLI binary path; pin it into the config for the probe.
     let resolved = resolve_cli_binary(&config.command)?;
@@ -1154,6 +1164,7 @@ pub fn run_cli_wrapper_manifest(
                     credential,
                     ttl,
                     Some(task.record_ids(&worker_spirit_id).0),
+                    egress_models,
                 )
                 .map_err(|error| format!("maos run: Worker egress: {error}"))?;
             egress_socket = Some(lease.socket_path().to_owned());

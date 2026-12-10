@@ -212,6 +212,7 @@ impl World {
                 Credential::Bearer(VENDOR_KEY.into()),
                 Duration::from_secs(60),
                 Some(format!("topology:{pid}")),
+                Vec::new(),
             )
             .unwrap();
         let out = self.call(&lease, authority, method, route);
@@ -530,6 +531,7 @@ async fn unreadable_usage_is_a_visible_unknown_never_zero_or_missing() {
             Credential::Bearer(VENDOR_KEY.into()),
             Duration::from_secs(60),
             None,
+            Vec::new(),
         )
         .unwrap();
     assert!(world
@@ -621,6 +623,7 @@ async fn no_credential_or_reply_text_reaches_a_row() {
                 Credential::Bearer(VENDOR_KEY.into()),
                 Duration::from_secs(60),
                 None,
+                Vec::new(),
             )
             .unwrap();
         bearers.push(lease.bearer().to_owned());
@@ -754,6 +757,7 @@ async fn only_a_configured_provider_endpoint_and_its_routes_are_metered() {
                 Credential::Bearer(VENDOR_KEY.into()),
                 Duration::from_secs(60),
                 None,
+                Vec::new(),
             )
             .unwrap();
         world.call(&lease, &authority, "POST", route);

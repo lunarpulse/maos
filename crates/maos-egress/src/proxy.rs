@@ -106,8 +106,10 @@ pub struct Attempt<'a> {
 /// The per-Worker usage meter. It is created with the Worker's identity bound, so neither the
 /// request nor the reply can choose whom an outcome is charged to.
 pub trait UsageSink: Send + Sync {
-    /// `Some` only for a provider inference attempt; any other request is not metered.
-    fn begin(&self, attempt: &Attempt<'_>) -> Option<Box<dyn UsageObserver>>;
+    /// `Ok(Some)` only for a provider inference attempt, after its write-ahead record is durably
+    /// confirmed; `Ok(None)` for a request that is not metered. `Err` means the record could not
+    /// be confirmed: nothing may be dispatched. An `Err` is never formatted.
+    fn begin(&self, attempt: &Attempt<'_>) -> io::Result<Option<Box<dyn UsageObserver>>>;
 }
 
 /// Observes one attempt's forwarded reply bytes and is finished exactly once.
@@ -915,6 +917,7 @@ fn handle_connection(
         observer: None,
         shared,
     };
+    let unjournaled = std::cell::Cell::new(false);
     let response = Connection::connect(
         &head.destination.host,
         scheme == "https",
@@ -924,22 +927,34 @@ fn handle_connection(
     )
     .and_then(|mut connection| {
         shared.admit()?;
-        // Armed before the write: from the first byte the provider may bill it, so a failure
-        // mid-send is still one outcome.
-        metered.observer = config.usage.as_ref().and_then(|usage| {
-            usage.begin(&Attempt {
+        // Armed before the write and confirmed durably first: from the first byte the provider
+        // may bill it, so a failure mid-send (or a crash) is still one outcome. A record that
+        // cannot be confirmed dispatches nothing: the request is refused with a closed reason and
+        // the next one asks the journal again.
+        if let Some(usage) = config.usage.as_ref() {
+            match usage.begin(&Attempt {
                 destination: &head.destination,
                 method: head.method,
                 route: head.path.split('?').next().unwrap_or(head.path),
-            })
-        });
+            }) {
+                Ok(observer) => metered.observer = observer,
+                Err(error) => {
+                    unjournaled.set(true);
+                    return Err(error);
+                }
+            }
+        }
+        // The confirmation may have waited: a latch set meanwhile still forbids the first write.
+        shared.admit()?;
         connection.send(&outgoing, &body)?;
         connection.response(head.method, &config.limits)
     });
     let mut response = match response {
         Ok(response) => response,
         Err(error) => {
-            let reason = if error.kind() == io::ErrorKind::InvalidData {
+            let reason = if unjournaled.get() {
+                "usage-journal-unavailable"
+            } else if error.kind() == io::ErrorKind::InvalidData {
                 "invalid-upstream-head"
             } else {
                 "upstream-transport-failed"

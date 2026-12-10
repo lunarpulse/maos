@@ -38,7 +38,8 @@ fn a_huge_irrelevant_array_does_not_inflate_the_parse() {
         .find(|(_, kind)| *kind == maos_bin::egress_usage::ProviderKind::OpenAi)
         .unwrap()
         .0;
-    let meter = WorkerMeter::new(Arc::clone(&log), 5, None, default_providers());
+    log.egress_attempt_init().unwrap();
+    let meter = WorkerMeter::new(Arc::clone(&log), 5, None, default_providers(), Vec::new());
     let mut body = String::from("{\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":4},\"x\":[");
     while body.len() < MAX_BUFFERED - 16 {
         body.push_str("0,");
@@ -53,6 +54,7 @@ fn a_huge_irrelevant_array_does_not_inflate_the_parse() {
             method: "POST",
             route: "/v1/chat/completions",
         })
+        .unwrap()
         .unwrap();
     for chunk in body.as_bytes().chunks(65_536) {
         observer.chunk(chunk);

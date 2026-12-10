@@ -1,10 +1,15 @@
-//! Worker egress usage metering (Story 26.3, ADR-046 26.3 amendment).
+//! Worker egress usage metering (Story 26.3, ADR-046 26.3 amendment; Story 29.3).
 //!
 //! One [`WorkerMeter`] is created with each Worker's proxy and carries that Worker's PID, task
-//! binding and the daemon's provider endpoints; the reply can only supply token counts. Each
-//! dispatched inference attempt to a configured provider endpoint produces exactly one cost frame:
-//! the validated usage, or a typed unknown. Retained state is two counts and flags, never reply
-//! text: the provider and model of a row are daemon constants, never read from the reply.
+//! binding, the daemon's provider endpoints and the Worker's daemon-bound models; the reply can only
+//! supply token counts. Each dispatched inference attempt to a configured provider endpoint is
+//! journaled as a pending record and confirmed durable before the proxy writes the first upstream
+//! byte, and then produces exactly one cost frame: the validated usage, or a typed unknown. An
+//! attempt the daemon never finished (a crash) is finalized at the next daemon start as an
+//! `attempt_unsettled` unknown, never as zero and never by resending. Retained state is two counts
+//! and flags, never reply text: the provider and model of a row are daemon constants, never read
+//! from the reply. Nothing here reserves, settles or refunds a budget: the guarded driver is the
+//! sole debit owner.
 
 use maos_domain::{
     cost::{
@@ -12,10 +17,9 @@ use maos_domain::{
         CostFrameBody, PrincipalRef, UsageFrame, UsageUnknownReason,
     },
     host_grant::EgressDestination,
-    invariants::i3::FrameOrigin,
 };
 use maos_egress::{Attempt, StreamEnd, UsageObserver, UsageSink};
-use maos_kernel_core::iac::transparency_log::{FrameKind, TransparencyLogAdapter};
+use maos_kernel_core::iac::transparency_log::TransparencyLogAdapter;
 use serde::{de, Deserialize, Deserializer};
 use serde_json::Number;
 use std::{collections::BTreeMap, fmt, io, sync::Arc};
@@ -24,9 +28,12 @@ use std::{collections::BTreeMap, fmt, io, sync::Arc};
 /// larger reply is unknown, not partial.
 pub const MAX_BUFFERED: usize = 4 * 1024 * 1024;
 
-/// The model of every metered row. The reply's own `model` text is provider-controlled and is
-/// never persisted; no daemon-configured model is bound to a Worker's proxy.
+/// The model of a row no daemon binding applies to. The reply's own `model` text is
+/// provider-controlled and is never persisted.
 pub const UNAVAILABLE_MODEL: &str = "unavailable";
+
+/// The longest daemon-configured model identifier.
+pub const MAX_MODEL_LEN: usize = 128;
 
 /// A provider API family a configured endpoint speaks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +58,12 @@ impl ProviderKind {
             Self::Anthropic => "anthropic",
             Self::OpenAi => "openai",
         }
+    }
+
+    fn parse(name: &str) -> Option<Self> {
+        [Self::Anthropic, Self::OpenAi]
+            .into_iter()
+            .find(|kind| kind.name() == name)
     }
 
     /// The route only if this provider serves it for inference; token counting and the rest are
@@ -79,12 +92,107 @@ pub fn default_providers() -> Vec<(EgressDestination, ProviderKind)> {
     .collect()
 }
 
+/// A model identifier a daemon may bind: bounded, printable, no whitespace or control text.
+pub fn valid_model(model: &str) -> bool {
+    !model.is_empty()
+        && model.len() <= MAX_MODEL_LEN
+        && model
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._:/@+-".contains(&b))
+}
+
+/// The daemon-configured provider/model of each host grant (Story 29.3), keyed by the exact
+/// `(attested_image, signing_key_id)` of the grant. Daemon-only: no request, reply, Worker
+/// environment or manifest field reaches it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModelBindings(Vec<(String, String, ProviderKind, String)>);
+
+impl ModelBindings {
+    /// Parse the optional `[grant.egress_models]` table of each `[[grant]]` (`provider = "model"`)
+    /// of the operator's host-grant file. Any malformed, duplicate or unsupported entry rejects
+    /// the whole set: a binding is used only whole.
+    ///
+    /// # Errors
+    /// A fixed description naming the grant index, never the offending value.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let root: toml::Value = toml::from_str(text).map_err(|_| "toml parse failed".to_owned())?;
+        let Some(grants) = root.get("grant").and_then(|g| g.as_array()) else {
+            return Ok(Self::default());
+        };
+        let mut out: Vec<(String, String, ProviderKind, String)> = Vec::new();
+        let mut keyed: Vec<(&str, &str)> = Vec::new();
+        for (i, grant) in grants.iter().enumerate() {
+            let Some(models) = grant.get("egress_models") else {
+                continue;
+            };
+            let field = |name: &str| {
+                grant
+                    .get(name)
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| format!("grant[{i}]: missing {name}"))
+            };
+            let (image, key) = (field("attested_image")?, field("signing_key_id")?);
+            if keyed.contains(&(image, key)) {
+                return Err(format!("grant[{i}]: duplicate model binding key"));
+            }
+            keyed.push((image, key));
+            let table = models
+                .as_table()
+                .ok_or_else(|| format!("grant[{i}].egress_models: expected a table"))?;
+            for (provider, model) in table {
+                let kind = ProviderKind::parse(provider)
+                    .ok_or_else(|| format!("grant[{i}].egress_models: unsupported provider"))?;
+                let model = model
+                    .as_str()
+                    .filter(|model| valid_model(model))
+                    .ok_or_else(|| format!("grant[{i}].egress_models: invalid model"))?;
+                out.push((image.to_owned(), key.to_owned(), kind, model.to_owned()));
+            }
+        }
+        Ok(Self(out))
+    }
+
+    /// Read the bindings beside the host grants (`MAOS_HOST_GRANTS`). A missing or unreadable file
+    /// binds nothing; an invalid file binds nothing and warns without echoing its content. Rows of
+    /// an unbound Worker are explicitly unpriced.
+    pub fn load() -> Self {
+        let Some(path) = std::env::var_os("MAOS_HOST_GRANTS") else {
+            return Self::default();
+        };
+        match std::fs::read_to_string(&path)
+            .map_err(|_| "unreadable".to_owned())
+            .and_then(|text| Self::parse(&text))
+        {
+            Ok(bindings) => bindings,
+            Err(reason) => {
+                eprintln!("maos run: model bindings ignored ({reason}); egress usage is unpriced");
+                Self::default()
+            }
+        }
+    }
+
+    /// The bindings of the grant admitted for exactly this host-verified identity. No wildcard.
+    pub fn resolve(
+        &self,
+        attested_image: &str,
+        signing_key_id: &str,
+    ) -> Vec<(ProviderKind, String)> {
+        self.0
+            .iter()
+            .filter(|(image, key, _, _)| image == attested_image && key == signing_key_id)
+            .map(|(_, _, kind, model)| (*kind, model.clone()))
+            .collect()
+    }
+}
+
 /// A Worker's usage meter, bound at proxy creation. Holds no mutable state of its own.
 pub struct WorkerMeter {
     log: Arc<TransparencyLogAdapter>,
     pid: u32,
     task_ref: Option<String>,
     providers: Vec<(EgressDestination, ProviderKind)>,
+    /// The models the daemon bound to this Worker's grant, snapshotted at admission.
+    models: Vec<(ProviderKind, String)>,
 }
 
 impl WorkerMeter {
@@ -93,29 +201,75 @@ impl WorkerMeter {
         pid: u32,
         task_ref: Option<String>,
         providers: Vec<(EgressDestination, ProviderKind)>,
+        models: Vec<(ProviderKind, String)>,
     ) -> Self {
         Self {
             log,
             pid,
             task_ref,
             providers,
+            models,
         }
     }
 
-    fn record(
-        &self,
-        provider: &str,
-        outcome: Result<(u32, u32), UsageUnknownReason>,
-    ) -> io::Result<()> {
+    /// Journal one attempt before dispatch: a durable pending record whose body is the typed
+    /// unknown the attempt becomes if nothing settles it. `Err` means nothing may be dispatched.
+    fn open(&self, kind: ProviderKind) -> io::Result<Ticket> {
+        let mut raw = [0u8; 16];
+        getrandom::fill(&mut raw).map_err(io::Error::other)?;
+        // Dashes keep every hex run short: a 32-hex run is rewritten by the log's redactor.
+        let id = format!(
+            "e29-{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}",
+            raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7], raw[8], raw[9],
+            raw[10], raw[11], raw[12], raw[13], raw[14], raw[15]
+        );
+        let ticket = Ticket {
+            log: Arc::clone(&self.log),
+            id,
+            pid: self.pid,
+            task_ref: self.task_ref.clone(),
+            provider: kind.name(),
+            model: self
+                .models
+                .iter()
+                .find_map(|(bound, model)| (*bound == kind).then(|| model.clone())),
+            dispatch_ns: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos() as u64,
+        };
+        let body = ticket.frame(Err(UsageUnknownReason::AttemptUnsettled))?;
+        ticket
+            .log
+            .egress_attempt_begin(&ticket.id, ticket.pid, ticket.dispatch_ns, &body)
+            .map_err(|_| io::Error::other("egress attempt journal write failed"))?;
+        Ok(ticket)
+    }
+}
+
+/// One journaled attempt: settled at most once, by consuming it.
+struct Ticket {
+    log: Arc<TransparencyLogAdapter>,
+    id: String,
+    pid: u32,
+    task_ref: Option<String>,
+    provider: &'static str,
+    /// The daemon-bound model; `None` is explicitly unpriced.
+    model: Option<String>,
+    dispatch_ns: u64,
+}
+
+impl Ticket {
+    fn frame(&self, outcome: Result<(u32, u32), UsageUnknownReason>) -> io::Result<Vec<u8>> {
         let mut dimensions = BTreeMap::new();
         let mut unpriced = false;
         let usage_unknown = match outcome {
             Ok((input, output)) => {
                 dimensions.insert(CostDimension::TokensIn, i64::from(input));
                 dimensions.insert(CostDimension::TokensOut, i64::from(output));
-                // No model is bound to the Worker, so no price applies: known tokens that are
-                // positive are explicitly unpriced, never a zero cost.
-                unpriced = input > 0 || output > 0;
+                // Without a bound model no price applies: known positive tokens are explicitly
+                // unpriced, never a zero cost. With one, the report prices at read time.
+                unpriced = self.model.is_none() && (input > 0 || output > 0);
                 None
             }
             Err(reason) => Some(reason),
@@ -124,13 +278,13 @@ impl WorkerMeter {
             body: CostFrameBody {
                 payload: CostAttributionPayload {
                     schema_version: 2,
-                    timestamp_ns: std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_nanos() as u64,
+                    timestamp_ns: self.dispatch_ns,
                     spirit_pid: self.pid,
-                    provider: provider.to_owned(),
-                    model: UNAVAILABLE_MODEL.to_owned(),
+                    provider: self.provider.to_owned(),
+                    model: self
+                        .model
+                        .clone()
+                        .unwrap_or_else(|| UNAVAILABLE_MODEL.to_owned()),
                     // The Worker's principal is not bound at proxy creation: unavailable, never
                     // the orchestrator's.
                     principal: PrincipalRef::Unattributed,
@@ -142,53 +296,49 @@ impl WorkerMeter {
             },
             usage_unknown,
             unpriced,
+            attempt: Some(self.id.clone()),
         };
-        let bytes = serde_json::to_vec(&frame).map_err(io::Error::other)?;
-        // The log panics on a failed write (I2). Never format the payload: keep a typed error.
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _confirmed = self.log.insert_frame_event(
-                FrameKind::CostAttribution,
-                self.pid,
-                None,
-                "cost:worker-egress",
-                &bytes,
-                FrameOrigin::Kernel,
-            );
-        }))
-        .map_err(|_| io::Error::other("cost frame write failed"))
+        serde_json::to_vec(&frame).map_err(io::Error::other)
+    }
+
+    /// Settle in one transaction: the cost frame in, the pending record out. A transaction that
+    /// fails keeps neither, so the record stays pending for recovery; nothing is resent.
+    fn settle(self, outcome: Result<(u32, u32), UsageUnknownReason>) -> io::Result<()> {
+        let bytes = self.frame(outcome)?;
+        // `false`: recovery already finalized it; the attempt is accounted for exactly once.
+        self.log
+            .egress_attempt_settle(&self.id, &bytes)
+            .map(|_| ())
+            .map_err(|_| io::Error::other("cost frame write failed"))
     }
 }
 
 impl UsageSink for WorkerMeter {
-    fn begin(&self, attempt: &Attempt<'_>) -> Option<Box<dyn UsageObserver>> {
+    fn begin(&self, attempt: &Attempt<'_>) -> io::Result<Option<Box<dyn UsageObserver>>> {
         if attempt.method != "POST" {
-            return None;
+            return Ok(None);
         }
         // Only the daemon's provider endpoints, and only the routes that provider serves: a
         // granted destination that merely answers on an inference path is not provider spend.
-        let kind = self.providers.iter().find_map(|(destination, kind)| {
-            (destination == attempt.destination).then_some(*kind)
-        })?;
-        let meter = || WorkerMeter {
-            log: Arc::clone(&self.log),
-            pid: self.pid,
-            task_ref: self.task_ref.clone(),
-            providers: Vec::new(),
+        let Some(kind) = self
+            .providers
+            .iter()
+            .find_map(|(destination, kind)| (destination == attempt.destination).then_some(*kind))
+        else {
+            return Ok(None);
         };
         let Some(route) = kind.route(attempt.route) else {
             // Token counting is not an inference attempt; any other POST to a bound provider
             // could be paid and unreadable: attributed as unknown, never silently unmetered.
             if attempt.route == "/v1/messages/count_tokens" {
-                return None;
+                return Ok(None);
             }
-            return Some(Box::new(Unmetered {
-                meter: meter(),
-                provider: kind.name(),
-            }));
+            return Ok(Some(Box::new(Unmetered {
+                ticket: self.open(kind)?,
+            })));
         };
-        Some(Box::new(Reader {
-            meter: meter(),
-            provider: kind.name(),
+        Ok(Some(Box::new(Reader {
+            ticket: self.open(kind)?,
             route,
             mode: Mode::Undecided,
             buffer: Vec::new(),
@@ -202,22 +352,20 @@ impl UsageSink for WorkerMeter {
             completed: false,
             invalid: false,
             oversize: false,
-        }))
+        })))
     }
 }
 
 /// A bound-provider POST on a route outside the meter's list: one typed unknown row.
 struct Unmetered {
-    meter: WorkerMeter,
-    provider: &'static str,
+    ticket: Ticket,
 }
 
 impl UsageObserver for Unmetered {
     fn chunk(&mut self, _bytes: &[u8]) {}
 
     fn finish(self: Box<Self>, _end: StreamEnd) -> io::Result<()> {
-        self.meter
-            .record(self.provider, Err(UsageUnknownReason::RouteUnmetered))
+        self.ticket.settle(Err(UsageUnknownReason::RouteUnmetered))
     }
 }
 
@@ -232,8 +380,7 @@ enum Mode {
 }
 
 struct Reader {
-    meter: WorkerMeter,
-    provider: &'static str,
+    ticket: Ticket,
     route: Route,
     mode: Mode,
     buffer: Vec<u8>,
@@ -575,6 +722,6 @@ impl UsageObserver for Reader {
                 }
             }
         };
-        self.meter.record(self.provider, outcome)
+        self.ticket.settle(outcome)
     }
 }

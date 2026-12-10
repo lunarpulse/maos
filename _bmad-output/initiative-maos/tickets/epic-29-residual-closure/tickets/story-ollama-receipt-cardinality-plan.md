@@ -3,7 +3,7 @@ title: "Ollama receipt cardinality"
 type: feature
 ticket: 1
 created: '2026-12-10'
-status: ready-for-dev
+status: in-review
 baseline_revision: 'b428daae2ba455a52313321c0aae750f4a68cc71'
 route: full
 risk: high
@@ -66,3 +66,18 @@ Cite reconciliation: leaf `collect.rs:101,129–134` → `79–110,128–154` (i
 ## Size and gates
 
 Measured base: `check-kernel-baseline --json` passed, 29,326 pinned physical lines, 89 entries, no changed files; `kloc-check --json` passed, aggregate 289,044, `maos-bin` 69,798, `maos-secrets` 2,140 and kernel 22,919 tokei. Forecast from reading the factory, transport, provider and archive/test seams (no prototype): **kernel +0.000 kLOC**, 81 lines to the 23,000 alarm, envelope 24,000; secrets +0; bin approximately +0.01–0.04 kLOC production and +0.12–0.25 kLOC tests; aggregate approximately +0.13–0.29 kLOC (comments/docs excluded). Re-run both existing gates on landing with the prebuilt xtask, local environment and workspace `xtask` manifest directory. No kernel re-pin or HISTORY row for zero delta. A newly discovered kernel need stops this scope for a non-kernel alternatives ruling, not a prototype, baseline exception or alarm change.
+
+## Implementation Notes
+
+Base: worktree head `52b0c095` (Epic 29 filing) plus the uncommitted Lane A change; no candidate commit yet (orchestrator formats and commits). Review: pending (full tier, different family); no correction rounds used.
+
+**What / where**
+- `crates/maos-bin/src/spirit_eval/collect/drivers.rs` (new, bin-private): the one dispatch match (`build`) and production endpoint validation (`ollama_endpoint`, literal `http://127.0.0.1:11434` only). The Ollama arm now takes `maos_secrets::timed_http::TimedHttp::default()` (D29-01 A); every other arm, the model-admission wrapper, credentials order and air-gap refusal are unchanged. `collect.rs` keeps credential/backend handling and calls `drivers::build`. No manifest, feature, lockfile, kernel or WIT change.
+- `crates/maos-providers/src/ollama.rs`: stale "transport comma-joins repeated fields" comment corrected (comment only).
+- `crates/maos-bin/tests/residual_closure_29/ollama_receipt_29_1.rs` (module file; root `mod` line added at integration) compiles `drivers.rs` by `#[path]`, so the tests run the production match. Tests: `ollama_receipt_single` (AC1), `ollama_receipt_refusals` (AC2: absent, empty, OWS-only, control and non-UTF-8 octets, repeated equal/unequal, mixed-case duplicate, unreadable+readable, comma list, success-then-absent on one driver), `ollama_receipt_cardinality` (AC3), `ollama_endpoint_validation_refuses_everything_but_the_literal_default`, `ollama_receipt_collection_retains_wire_ids_and_refuses_ambiguity`. Fixture: in-process listener on `127.0.0.1:0` (bounded reads, raw header bytes, joined on drop); verifies POST `/api/chat`, model pin, `stream:false`.
+
+**Residual (honest limit):** the only class with an Ollama cell is Hello-spirit, whose admission requires an audit file at the fixture-fixed `/var/run/fiction/...` path, so a hermetic Ollama cell inside `Collection::record` is not constructible. The collection witness therefore runs a real Orchestrator admission/grant/archive where the production-built Ollama driver stands in for the `anthropic` pin (request retargeted to the Ollama pin, success attribution relabelled; OpenAI pin is a synthetic double). It proves: private archive retains each exchange's wire id, the public summary carries none, a duplicate-field reply at exchange 4 gives a post-dispatch refusal with no archive, a consumed grant and no reuse. 28.4 stays `blocked`.
+
+**Plants** (one at a time from green, restored by hash, rebuilt unmutated): P1 kernel port in the Ollama arm → `ollama_receipt_refusals`, `ollama_receipt_cardinality`, collection test red (single stays green); P2 fixed id after selection → all four receipt tests red; P3 previous id reused on absence → refusals, cardinality, collection red; P4 `TimedHttp` first-readable-field (`count >= 1`) → refusals, cardinality, collection red; P5 endpoint filter widened → endpoint test red.
+
+**Evidence (observed, local):** root-equivalent target (temporary root, removed) 5 passed; `maos-secrets --features timed-http --lib` `the_receipt_header_must_occur_exactly_once_and_decode` and `repeated_non_receipt_headers_keep_first_field_selection` pass; `cargo check -p maos-bin --bin maos --no-default-features --features network` Finished; `--features air-gap` fails in unrelated lib files (`purge*`, `budget_control`, `policy_containment`: unresolved `worker_workspace`/`operator_trust`/`maos_providers`), none touched here [INFERENCE: pre-existing]; `kloc-check` PASSED (kernel 22,919, aggregate 289,519 incl. the other lane coder's work); `check-kernel-baseline` PASSED (29,326/89). No provider, paid, live or hosted run.

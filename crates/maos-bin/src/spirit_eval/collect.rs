@@ -4,11 +4,19 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use maos_bench::spirit_replay::{
-    admit_collection, CollectionReceipt, ORCHESTRATOR_OPENAI_EVAL_MODEL,
+use maos_bench::spirit_replay::admit_collection;
+use maos_bench::spirit_replay::CollectionReceipt;
+use maos_domain::ports::{SecretKey, SecretStore};
+use maos_providers::Provider;
+
+// The factory's collaborators; `drivers` (also compiled by the 29.1 witnesses)
+// reaches them through `super::`.
+use crate::{
+    admitted_driver, ANTHROPIC_DEFAULTS, GEMINI_DEFAULTS, KIMI_DEFAULTS, OLLAMA_DEFAULTS,
+    OPENAI_DEFAULTS,
 };
-use maos_domain::ports::{IoSubsystemPort, SecretKey, SecretStore};
-use maos_providers::{AnthropicProvider, GeminiProvider, OllamaProvider, OpenAiProvider, Provider};
+
+mod drivers;
 
 const USAGE: &str = "usage: MAOS_INFERENCE_MODE=record maos eval collect \
     --class <orchestrator|hello-spirit|mira|nash> --admission <file> \
@@ -76,9 +84,7 @@ fn required_key(id: &str) -> Option<SecretKey> {
     }
 }
 
-/// Register only the requested vendors, at the same fixed HTTPS endpoints and
-/// with the existing model admission wrapper. No default provider or fallback.
-/// Ollama must be an explicitly chosen loopback receipt-bearing HTTP service.
+/// Register only the requested vendors (see [`drivers::build`]).
 fn drivers(
     ids: BTreeSet<&str>,
     orchestrator: bool,
@@ -98,45 +104,13 @@ fn drivers(
         }
     }
     let secrets: Arc<dyn SecretStore> = Arc::new(maos_secrets::EnvSecretStore::new(credentials));
-    let io: Arc<dyn IoSubsystemPort> = Arc::new(crate::IoSubsystemAdapter::new());
-    let mut result = BTreeMap::new();
-    for id in ids {
-        use crate::{
-            admitted_driver, ANTHROPIC_DEFAULTS, GEMINI_DEFAULTS, KIMI_DEFAULTS, OLLAMA_DEFAULTS,
-            OPENAI_DEFAULTS,
-        };
-        let key_store = Some(Arc::clone(&secrets));
-        let io = Arc::clone(&io);
-        let driver = match id {
-            "anthropic" => AnthropicProvider::new(io, ANTHROPIC_DEFAULTS.0.into(), ANTHROPIC_DEFAULTS.1.into(), key_store)
-                .map(|d| admitted_driver(id, ANTHROPIC_DEFAULTS.1, d)),
-            "openai" => {
-                // Only the strict Orchestrator holdout serves the exact dated
-                // snapshot; every other class keeps the shared default.
-                let model = if orchestrator {
-                    ORCHESTRATOR_OPENAI_EVAL_MODEL
-                } else {
-                    OPENAI_DEFAULTS.1
-                };
-                OpenAiProvider::new(io, OPENAI_DEFAULTS.0.into(), model.into(), key_store)
-                    .map(|d| admitted_driver(id, model, d))
-            }
-            "gemini" => GeminiProvider::new(io, GEMINI_DEFAULTS.0.into(), GEMINI_DEFAULTS.1.into(), key_store)
-                .map(|d| admitted_driver(id, GEMINI_DEFAULTS.1, d)),
-            "kimi" => OpenAiProvider::compatible("kimi", SecretKey::KimiApiKey, io, KIMI_DEFAULTS.0.into(), KIMI_DEFAULTS.1.into(), key_store)
-                .map(|d| admitted_driver(id, KIMI_DEFAULTS.1, d)),
-            "ollama" => {
-                let endpoint = std::env::var("MAOS_OLLAMA_URL").ok()
-                    .filter(|u| u == "http://127.0.0.1:11434")
-                    .ok_or("set MAOS_OLLAMA_URL=http://127.0.0.1:11434 for a local Ollama endpoint that returns x-request-id")?;
-                OllamaProvider::new(io, endpoint, OLLAMA_DEFAULTS.1.into())
-                    .map(|d| admitted_driver(id, OLLAMA_DEFAULTS.1, d))
-            }
-            _ => return Err(format!("no recorded provider driver for `{id}`")),
-        }.map_err(|e| format!("{id} provider configuration: {e}"))?;
-        result.insert(id.to_owned(), driver);
-    }
-    Ok(result)
+    let configured = std::env::var("MAOS_OLLAMA_URL").ok();
+    let ollama = if ids.contains("ollama") {
+        Some(drivers::ollama_endpoint(configured.as_deref())?)
+    } else {
+        None
+    };
+    drivers::build(ids, orchestrator, &secrets, ollama)
 }
 
 fn record(args: Args<'_>) -> Result<CollectionReceipt, String> {

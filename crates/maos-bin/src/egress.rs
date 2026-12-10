@@ -88,6 +88,13 @@ impl EgressHandle {
         log: Arc<TransparencyLogAdapter>,
         cancel: CancellationToken,
     ) -> io::Result<(Self, tokio::task::JoinHandle<io::Result<()>>)> {
+        // Story 29.3: the write-ahead table must exist with durable commits, and attempts a prior
+        // daemon left unfinished become typed unknowns, before any Worker is accepted. Neither
+        // talks to a provider.
+        log.egress_attempt_init()
+            .map_err(|_| io::Error::other("egress attempt journal unavailable"))?;
+        log.egress_attempts_recover()
+            .map_err(|_| io::Error::other("egress attempt recovery failed"))?;
         let run_dir = create_root_dir(&home.join("egress"), false)?;
         let shared = Arc::new(Shared {
             run_dir,
@@ -138,6 +145,7 @@ impl EgressHandle {
         credential: Credential,
         ttl: Duration,
         task_ref: Option<String>,
+        models: Vec<(ProviderKind, String)>,
     ) -> io::Result<WorkerEgress> {
         let mut state = self.0.state.lock();
         if state.closed || self.0.cancel.is_cancelled() {
@@ -159,12 +167,14 @@ impl EgressHandle {
                 table: Arc::clone(&self.0.table),
                 credential,
                 sink: self.0.sink.clone(),
-                // Bound to this Worker's PID and task here; the reply never selects an actor.
+                // Bound to this Worker's PID, task and daemon-bound models here; neither the
+                // request nor the reply selects an actor or a model.
                 usage: Some(Arc::new(WorkerMeter::new(
                     Arc::clone(&self.0.sink.0),
                     pid,
                     task_ref,
                     self.0.providers.lock().clone(),
+                    models,
                 ))),
                 limits: Limits::default(),
             },

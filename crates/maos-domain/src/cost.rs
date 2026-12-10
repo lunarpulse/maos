@@ -152,13 +152,20 @@ pub enum UsageUnknownReason {
     NotDelivered,
     /// A paid-provider request on a route the meter does not read: attributed, never priced.
     RouteUnmetered,
+    /// The attempt was journaled before dispatch and its outcome was never recorded (the daemon
+    /// ended first): possibly billed, never zero.
+    AttemptUnsettled,
 }
 
 /// A cost frame as read: the [`CostFrameBody`] plus the Worker-egress usage marker. A frame
 /// without `usage_unknown` is a known-usage frame, which is every frame written before the
 /// marker existed. A marked frame carries no dimensions: its tokens are unknown, not zero.
 /// `unpriced` marks a frame whose tokens are known but which no price applies to (no model is
-/// bound to the Worker): it is distinct from a known-zero cost and carries no numeric cost.
+/// bound to the Worker): it is distinct from a known-zero cost and carries no numeric cost. A bound
+/// frame is `unpriced = false`: the report prices it from its daemon-bound provider/model at read
+/// time, and a missing rate still reports it unpriced. `attempt` is the opaque daemon-minted
+/// identity of the dispatch (Story 29.3), used to read one attempt exactly once across the pending
+/// and settled views.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UsageFrame {
     #[serde(flatten)]
@@ -167,6 +174,8 @@ pub struct UsageFrame {
     pub usage_unknown: Option<UsageUnknownReason>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unpriced: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<String>,
 }
 
 /// Credential prefixes the Transparency Log redactor rewrites (`maos-iac` `RULES`; a test there

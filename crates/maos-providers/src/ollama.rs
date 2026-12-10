@@ -103,8 +103,10 @@ impl Provider for OllamaProvider {
     ) -> Result<crate::provider::RecordedCompletion, ProviderError> {
         self.check_recording(req)?;
         let wire = self.exchange(req, "x-request-id")?;
-        // The transport comma-joins repeated fields: one receipt only, and
-        // nothing of the header is echoed.
+        // A repeated receipt field is the transport's to refuse (the collector's
+        // `TimedHttp` reads it only when it occurs exactly once); this check
+        // additionally refuses a blank or comma-joined value, and nothing of
+        // the header is echoed.
         if wire
             .header
             .as_deref()

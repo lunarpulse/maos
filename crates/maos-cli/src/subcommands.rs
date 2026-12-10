@@ -5840,6 +5840,65 @@ fn format_cost_report_plain(report: &CostReport) -> String {
     }
     out
 }
+/// Story 29.3 — the unresolved Worker egress attempts of the report interval, projected as the
+/// typed unknown each becomes at recovery. Reads only: nothing is settled, retried or debited. A
+/// log that cannot be opened has none (the settled read reports it); a historical log without the
+/// pending table has none.
+fn unsettled_attempts(
+    db_path: &std::path::Path,
+    since_ns: u64,
+    until_ns: u64,
+) -> Result<Vec<maos_iac::adapter::transparency_log::PendingEgressAttempt>, String> {
+    let Ok(log) =
+        maos_iac::adapter::transparency_log::TransparencyLogAdapter::open_read_only(db_path)
+    else {
+        return Ok(Vec::new());
+    };
+    log.egress_attempts_pending(since_ns, until_ns)
+        .map_err(|_| "unreadable".to_owned())
+}
+
+/// Merge `pending` into the settled `entries`, omitting an attempt whose frame is already settled.
+fn with_unsettled_attempts(
+    mut entries: Vec<maos_audit::AuditEntry>,
+    pending: Vec<maos_iac::adapter::transparency_log::PendingEgressAttempt>,
+) -> Vec<maos_audit::AuditEntry> {
+    #[derive(serde::Deserialize)]
+    struct Attempt {
+        attempt: Option<String>,
+    }
+    if pending.is_empty() {
+        return entries;
+    }
+    let settled: std::collections::HashSet<String> = entries
+        .iter()
+        .filter_map(|entry| {
+            serde_json::from_str::<Attempt>(&entry.payload)
+                .ok()?
+                .attempt
+        })
+        .collect();
+    entries.extend(
+        pending
+            .into_iter()
+            .filter(|row| !settled.contains(&row.attempt_id))
+            .map(|row| maos_audit::AuditEntry {
+                frame_id_hex: row.attempt_id,
+                timestamp_ns: row.dispatch_ns,
+                spirit_pid: row.spirit_pid,
+                boot_nonce: row.boot_nonce,
+                capability_token_hex: None,
+                kind: "cost.attribution".into(),
+                intent: "cost:worker-egress".into(),
+                payload: String::from_utf8_lossy(&row.body).into_owned(),
+                redaction: None,
+            }),
+    );
+    entries
+        .sort_by(|a, b| (a.timestamp_ns, &a.frame_id_hex).cmp(&(b.timestamp_ns, &b.frame_id_hex)));
+    entries
+}
+
 /// FR64 — cost-reconcile CLI entry point.
 fn audit_cost_reconcile(month: &str, pricing_path: &str, format: AuditFormat) -> ExitCode {
     let db_path = default_transparency_log_path();
@@ -5869,6 +5928,17 @@ fn audit_cost_reconcile(month: &str, pricing_path: &str, format: AuditFormat) ->
         }
     };
 
+    // Story 29.3: attempts dispatched but never settled. Read BEFORE the settled frames: settlement
+    // inserts its frame and removes the pending row in one transaction, so an attempt settled
+    // between the two reads is seen twice and collapsed by its attempt id, never lost.
+    let pending = match unsettled_attempts(&db_path, since_ns, until_ns) {
+        Ok(pending) => pending,
+        Err(e) => {
+            eprintln!("maosctl: audit cost-reconcile — unsettled attempts: {e}");
+            return ExitCode::from(2);
+        }
+    };
+
     // Query cost-attribution frames for the month.
     let filter = maos_audit::AuditFilter {
         kind: Some("cost".to_string()),
@@ -5878,7 +5948,7 @@ fn audit_cost_reconcile(month: &str, pricing_path: &str, format: AuditFormat) ->
         ..Default::default()
     };
     let entries = match maos_audit::query(&db_path, filter) {
-        Ok(e) => e,
+        Ok(e) => with_unsettled_attempts(e, pending),
         Err(maos_audit::AuditError::Open(_)) => {
             eprintln!(
                 "maosctl: audit cost-reconcile — no Transparency Log found at {}.",
@@ -7061,6 +7131,7 @@ mod tests {
                 },
                 usage_unknown: unknown,
                 unpriced: false,
+                attempt: None,
             })
             .unwrap(),
             redaction: None,
@@ -7139,6 +7210,43 @@ mod tests {
         let zero = usage_entry(2, "z", Some(0), None);
         let report = build_cost_report("2026-06", &[zero], &pricing, &Default::default());
         assert_eq!(report.rows[0].unpriced, 0);
+    }
+
+    #[test]
+    fn cost_report_reads_an_attempt_exactly_once_across_pending_and_settled() {
+        use maos_iac::adapter::transparency_log::PendingEgressAttempt;
+        let pending = |id: &str| PendingEgressAttempt {
+            attempt_id: id.into(),
+            boot_nonce: 1,
+            spirit_pid: 7,
+            dispatch_ns: 1,
+            body: usage_entry(
+                9,
+                "t",
+                None,
+                Some(maos_domain::cost::UsageUnknownReason::AttemptUnsettled),
+            )
+            .payload
+            .into_bytes(),
+        };
+        // An attempt settled between the pending read and the settled read is in both views.
+        let mut settled = usage_entry(1, "t", Some(5), None);
+        let mut value: serde_json::Value = serde_json::from_str(&settled.payload).unwrap();
+        value["attempt"] = "e29-settled".into();
+        settled.payload = value.to_string();
+        let merged = with_unsettled_attempts(
+            vec![settled],
+            vec![pending("e29-settled"), pending("e29-open")],
+        );
+        assert_eq!(
+            merged.len(),
+            2,
+            "the settled attempt is not also an unknown"
+        );
+        assert!(merged.iter().any(|entry| entry.frame_id_hex == "e29-open"));
+        assert!(merged
+            .iter()
+            .all(|entry| entry.frame_id_hex != "e29-settled"));
     }
 
     #[test]

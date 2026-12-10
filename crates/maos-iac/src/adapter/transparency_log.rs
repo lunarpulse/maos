@@ -60,8 +60,10 @@ pub use rotation::{
 };
 mod approval_hold;
 mod budget_ledger;
+mod egress_attempt;
 pub use approval_hold::{HoldAuthority, HoldObservation};
 pub use budget_ledger::WindowOpen;
+pub use egress_attempt::{PendingEgressAttempt, MAX_PENDING_BODY};
 mod rotation_evidence;
 pub use rotation_evidence::{
     ApplyAuditError, ApplyAuditRecord, ApplyAuditWrite, ApplyCompletion, ApplyOccurrenceKey,
@@ -2373,6 +2375,8 @@ impl TransparencyLogAdapter {
     > {
         // The whole sweep, sealed reseals included, is one fenced completion.
         let _fence = self.forget_fence_guard();
+        // Story 29.3: an unsettled Worker egress attempt is erased with the frames it becomes.
+        self.egress_attempt_scrub(principal)?;
         let mut state = ErasureSweep::new(vec![principal.to_owned()], None);
         let mut settled = false;
         for _ in 0..8 {
