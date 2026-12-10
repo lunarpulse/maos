@@ -48,7 +48,7 @@ const NASH: &str = "nash";
 const ORCHESTRATOR_FIXTURE: &str =
     include_str!("../../../tests/fixtures/spirit-eval-28-4/orchestrator.json");
 const ORCHESTRATOR_FIXTURE_SHA256: &str =
-    "0a26eb2215a94eee3b2098021b742ac13ec8bdba74615dc58b30764f00833e08";
+    "9efca0f2c6d91dfef84f1d3e0c224f8f87322cb802a76ed82163126cdf1acad2";
 /// The Orchestrator manifest whose declared pins the matrix must equal.
 const ORCHESTRATOR_MANIFEST: &str = include_str!("../../../spirits/orchestrator/manifest.toml");
 
@@ -888,6 +888,26 @@ mod tests {
         .is_err());
         assert!(load_rows(ORCHESTRATOR_FIXTURE, &"0".repeat(64)).is_err());
         assert_eq!(CELL_COUNT, 48);
+    }
+
+    /// The pre-refreeze packet digest is history, not an admissible pin; a one-byte edit of the
+    /// current bytes is refused on digest before any parsing.
+    #[test]
+    fn only_the_current_refrozen_orchestrator_digest_is_admitted() {
+        const SUPERSEDED: &str = "0a26eb2215a94eee3b2098021b742ac13ec8bdba74615dc58b30764f00833e08";
+        assert_ne!(ORCHESTRATOR_FIXTURE_SHA256, SUPERSEDED);
+        assert_eq!(
+            sha256_hex(ORCHESTRATOR_FIXTURE.as_bytes()),
+            ORCHESTRATOR_FIXTURE_SHA256
+        );
+        let stale = load_rows(ORCHESTRATOR_FIXTURE, SUPERSEDED).expect_err("old pin refused");
+        assert!(stale.contains("digest differs"), "{stale}");
+        let mut bytes = ORCHESTRATOR_FIXTURE.as_bytes().to_vec();
+        let at = bytes.iter().position(|b| *b == b'e').expect("a letter");
+        bytes[at] = b'f';
+        let tampered = String::from_utf8(bytes).expect("ascii edit");
+        let err = load_rows(&tampered, ORCHESTRATOR_FIXTURE_SHA256).expect_err("tamper refused");
+        assert!(err.contains("digest differs"), "{err}");
     }
 
     /// Ideal verdict for every row.

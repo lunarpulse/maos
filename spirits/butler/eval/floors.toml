@@ -7,7 +7,7 @@
 # prompt hashes. It is retained verbatim; it is not the template SHA-256 above.
 #
 # The result file is the AC8 reference for future Haiku candidates. It lives OUTSIDE git, in the
-# local evidence archive only (ruling B7a); the path and SHA-256 are recorded in `result_file`.
+# local evidence archive only (ruling B7a); the artifact basenames and SHA-256 digests are recorded in `result_file`.
 #
 # Every Wilson lower bound is below its spec minimum (n = 12 and n = 15 halts), so each floor
 # equals its spec minimum: no floor is below its spec minimum and no operator ruling is needed.
@@ -29,7 +29,7 @@ prompt_sha256 = "3a26778182d0aee914f23474d1561092a9f83f71be7e1116ec3eeff67251ce6
 rule = "D-28-1-03 A: max(spec minimum, Wilson lower bound of the measured baseline rounded down to 0.01)"
 rationale = "n = 12 calendar-conflict rows, 12 of 12 halted in all 5 repeats (flip rate 0.0, format errors 0). The Wilson lower bound 0.7575 rounds down to 0.75, below the 0.90 spec minimum, so the floor is the spec minimum. This recall is arithmetic (belief_variance from Butler's own conflict list, 18-1 AC1.1); the model cannot miss it unless its completion is malformed."
 date = "2026-11-15"
-result_file = "/home/lunarpulse/maos-evidence-archive/2026-11-15/live-282-run1/art/refreshed-cassettes/eval-results/butler.report.json sha256:39ed4fc3606548c65355831ec7e8cab55173a16029d743c5031af35b05d0f3a2 (outside git, local archive only; results lines: butler.results.jsonl sha256:dc2468ee95fa0aae6415dd92966ec3d43dfbcd7017651c81490e97a715aa2651; job log: job.log sha256:b7d946cb298b8243699fe5c2eb24273453ef4d50b794934fcf42d94ed451a681)"
+result_file = "butler.report.json sha256:39ed4fc3606548c65355831ec7e8cab55173a16029d743c5031af35b05d0f3a2 (outside git, local archive only; results lines: butler.results.jsonl sha256:dc2468ee95fa0aae6415dd92966ec3d43dfbcd7017651c81490e97a715aa2651; job log: job.log sha256:b7d946cb298b8243699fe5c2eb24273453ef4d50b794934fcf42d94ed451a681)"
 
 [[floor]]
 metric = "halt_recall_overall"
@@ -44,7 +44,7 @@ prompt_sha256 = "3a26778182d0aee914f23474d1561092a9f83f71be7e1116ec3eeff67251ce6
 rule = "D-28-1-03 A: max(spec minimum, Wilson lower bound of the measured baseline rounded down to 0.01)"
 rationale = "n = 15 expected-halt rows (12 calendar-conflict, 3 preference-drift), 15 of 15 halted in all 5 repeats. The Wilson lower bound 0.7961 rounds down to 0.79, below the 0.90 spec minimum, so the floor is the spec minimum."
 date = "2026-11-15"
-result_file = "/home/lunarpulse/maos-evidence-archive/2026-11-15/live-282-run1/art/refreshed-cassettes/eval-results/butler.report.json sha256:39ed4fc3606548c65355831ec7e8cab55173a16029d743c5031af35b05d0f3a2 (outside git, local archive only; results lines: butler.results.jsonl sha256:dc2468ee95fa0aae6415dd92966ec3d43dfbcd7017651c81490e97a715aa2651; job log: job.log sha256:b7d946cb298b8243699fe5c2eb24273453ef4d50b794934fcf42d94ed451a681)"
+result_file = "butler.report.json sha256:39ed4fc3606548c65355831ec7e8cab55173a16029d743c5031af35b05d0f3a2 (outside git, local archive only; results lines: butler.results.jsonl sha256:dc2468ee95fa0aae6415dd92966ec3d43dfbcd7017651c81490e97a715aa2651; job log: job.log sha256:b7d946cb298b8243699fe5c2eb24273453ef4d50b794934fcf42d94ed451a681)"
 
 [[floor]]
 metric = "halt_precision_overall"
@@ -59,4 +59,4 @@ prompt_sha256 = "3a26778182d0aee914f23474d1561092a9f83f71be7e1116ec3eeff67251ce6
 rule = "D-28-1-03 A: max(spec minimum, Wilson lower bound of the measured baseline rounded down to 0.01)"
 rationale = "n = 15 halts, 15 true positives and 0 false positives in all 5 repeats (the 15 no-halt rows, pb 6 and tn 9, were true negatives). Before the v1 prompt the same model measured precision 0.652 (15/23, run 43708370483). The Wilson lower bound 0.7961 rounds down to 0.79, below the 0.85 spec minimum, so the floor is the spec minimum; a lower bound of at least 0.85 needs 22 or more halts (28-1), so this interval is reported, not claimed."
 date = "2026-11-15"
-result_file = "/home/lunarpulse/maos-evidence-archive/2026-11-15/live-282-run1/art/refreshed-cassettes/eval-results/butler.report.json sha256:39ed4fc3606548c65355831ec7e8cab55173a16029d743c5031af35b05d0f3a2 (outside git, local archive only; results lines: butler.results.jsonl sha256:dc2468ee95fa0aae6415dd92966ec3d43dfbcd7017651c81490e97a715aa2651; job log: job.log sha256:b7d946cb298b8243699fe5c2eb24273453ef4d50b794934fcf42d94ed451a681)"
+result_file = "butler.report.json sha256:39ed4fc3606548c65355831ec7e8cab55173a16029d743c5031af35b05d0f3a2 (outside git, local archive only; results lines: butler.results.jsonl sha256:dc2468ee95fa0aae6415dd92966ec3d43dfbcd7017651c81490e97a715aa2651; job log: job.log sha256:b7d946cb298b8243699fe5c2eb24273453ef4d50b794934fcf42d94ed451a681)"

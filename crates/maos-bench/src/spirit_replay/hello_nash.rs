@@ -34,7 +34,7 @@ const HELLO_ROWS: usize = 5;
 
 const NASH_FIXTURE: &str = include_str!("../../../../tests/fixtures/spirit-eval-28-4/nash-v3.json");
 pub(super) const NASH_FIXTURE_SHA256: &str =
-    "d2122f15e81220b753235c0ee93841c8f47f266cb701280f3322a2156e7858e2";
+    "715c25e0d3c13ba832c109a74f6d2824251754ebebb215f06fb2b98d50d4c4fd";
 const NASH_MANIFEST: &str = include_str!("../../../../spirits/nash/manifest.toml");
 pub(super) const NASH_TEMPLATE_SHA256: &str =
     "86f9fc3d83da50156c82078143f5321b595615338471e1e7b736a3dc4b9a8020";

@@ -195,6 +195,83 @@ fn chart_version_and_values_match_the_contract() {
     }
 }
 
+/// The chart's only port declaration is the opt-in A2A peer listener: exactly one
+/// `containerPort` and exactly one Service across every template, each guarded by
+/// `.Values.a2a.enabled`, the port named `a2a-https`, the Service a ClusterIP TCP service
+/// forwarding to that named port only. The default values leave it disabled, so a default
+/// render declares no port and no Service. Nothing here assumes Helm is installed.
+fn assert_a2a_is_the_only_opt_in_exposure(sts: &str) {
+    let values = yaml("packaging/helm/maos/values.yaml");
+    assert_eq!(
+        values["a2a"]["enabled"].as_bool(),
+        Some(false),
+        "a2a is off by default"
+    );
+    let guard = "{{- if .Values.a2a.enabled }}";
+    assert_eq!(
+        sts.matches("containerPort").count(),
+        1,
+        "one declared container port"
+    );
+    let at = sts.find("containerPort").unwrap();
+    let open = sts[..at]
+        .rfind(guard)
+        .expect("containerPort sits under the a2a guard");
+    let close = sts[open..]
+        .find("{{- end }}")
+        .map(|n| open + n)
+        .expect("guard closes");
+    assert!(at < close, "containerPort sits inside the a2a guard");
+    let block = &sts[open..close];
+    assert!(block.contains("- name: a2a-https"), "{block}");
+    assert!(
+        block.contains("containerPort: {{ .Values.a2a.port }}"),
+        "{block}"
+    );
+    assert!(
+        !block.contains("hostPort") && !block.contains("hostIP"),
+        "{block}"
+    );
+    let (mut services, mut service_body) = (0, String::new());
+    for entry in std::fs::read_dir(root().join("packaging/helm/maos/templates")).unwrap() {
+        let body = std::fs::read_to_string(entry.unwrap().path()).unwrap();
+        services += body.matches("kind: Service").count();
+        if body.contains("kind: Service") {
+            service_body = body;
+        }
+    }
+    assert_eq!(
+        services, 1,
+        "exactly one Service template: the A2A peer Service"
+    );
+    assert!(
+        service_body
+            .trim_start()
+            .starts_with("{{- if .Values.a2a.enabled -}}")
+            && service_body.trim_end().ends_with("{{- end }}"),
+        "the Service renders only when a2a.enabled"
+    );
+    assert!(service_body.contains("kind: Service\n"));
+    assert!(service_body.contains("type: ClusterIP"));
+    for forbidden in [
+        "NodePort",
+        "nodePort",
+        "LoadBalancer",
+        "externalIPs",
+        "hostPort",
+        "hostNetwork",
+    ] {
+        assert!(!service_body.contains(forbidden), "{forbidden}");
+    }
+    assert_eq!(
+        service_body.matches("- name:").count(),
+        1,
+        "one Service port"
+    );
+    assert_eq!(service_body.matches("targetPort:").count(), 1);
+    assert!(service_body.contains("- name: a2a-https\n      protocol: TCP\n      port: {{ .Values.a2a.port }}\n      targetPort: a2a-https"));
+}
+
 #[test]
 fn statefulset_template_pins_probe_security_pvc_and_no_door_exposure() {
     let sts = text("packaging/helm/maos/templates/statefulset.yaml");
@@ -217,19 +294,13 @@ fn statefulset_template_pins_probe_security_pvc_and_no_door_exposure() {
         );
     }
     assert!(!sts.contains("httpGet") && !sts.contains("tcpSocket"));
-    // The door never leaves loopback: no Service, no port, no host networking, no socket, no privilege.
-    assert!(!sts.contains("containerPort") && !sts.contains("hostPort"));
+    // The operator door never leaves loopback: no host port, no host networking, no socket, no
+    // privilege. The ONLY declared port is the opt-in A2A peer port, checked below.
+    assert!(!sts.contains("hostPort"));
     assert!(!sts.contains("hostNetwork") && !sts.contains("hostPath"));
     assert!(!sts.contains("docker.sock") && !sts.contains("podman.sock"));
     assert!(!sts.contains("privileged: true"));
-    let dir = root().join("packaging/helm/maos/templates");
-    for entry in std::fs::read_dir(dir).unwrap() {
-        let body = std::fs::read_to_string(entry.unwrap().path()).unwrap();
-        assert!(
-            !body.contains("kind: Service\n"),
-            "the chart renders no Service"
-        );
-    }
+    assert_a2a_is_the_only_opt_in_exposure(&sts);
     let helpers = text("packaging/helm/maos/templates/_helpers.tpl");
     for line in [
         "runAsNonRoot: true",

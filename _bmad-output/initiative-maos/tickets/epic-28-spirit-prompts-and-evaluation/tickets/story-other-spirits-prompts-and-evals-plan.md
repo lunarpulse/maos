@@ -263,7 +263,7 @@ A full review by a different model family rejected the first build; each blocker
 5. **Duplicate attribution.** Provider bodies are parsed through a duplicate-member check (any object) before a `RecordedCompletion` can be built; no new dependency.
 6. **Controls.** Replay executes and reports the nine Orchestrator completion controls per pin and the five Mira controls MC01–05 separately from the quality denominators; every control must pass for the pin, and so the class, to pass.
 
-Residuals (unchanged by this round): no live measurement, public transfer, calibration or promotion was run or authorized. Orchestrator v2 holdout r3 scored a floor miss for both pins (recorded above). Hello, Mira and Nash admissions remain blocked on independent labels/exposure and the Hello issuer-rationale conflicts. The frozen packets under `tests/fixtures/spirit-eval-28-4/` still carry `local://` notes in their `basis` arrays (hash-pinned; neutralizing them needs a deliberate re-freeze), and `spirits/butler/eval/floors.toml` carries a machine path in `result_file` (pre-existing; parsed by a gate). Status stays `blocked`.
+Residuals (unchanged by this round): no live measurement, public transfer, calibration or promotion was run or authorized. Orchestrator v2 holdout r3 scored a floor miss for both pins (recorded above). Hello, Mira and Nash admissions remain blocked on independent labels/exposure and the Hello issuer-rationale conflicts. The frozen packets under `tests/fixtures/spirit-eval-28-4/` still carried session-only source notes in their `basis` arrays (neutralized 2026-12-10 by the Epic 29 story 29.2 re-freeze; see the custody addendum below) (hash-pinned; neutralizing them needs a deliberate re-freeze), and `spirits/butler/eval/floors.toml` carries a machine path in `result_file` (pre-existing; parsed by a gate). Status stays `blocked`.
 
 ### Correction round 2 — grant, durability, pinned archive directory
 
@@ -284,3 +284,20 @@ Residuals: Archive directory checks are Unix-only (the pinned-descriptor path ne
 
 - 2026-12-10: correction round 1 (items above); status remains `blocked`.
 - 2026-12-10: correction round 2 (grant descriptor checks, claimed-grant revalidation, durable consumption, pinned archive directory, `.git` probe errors, Hello audit ordering) with residuals recorded; status remains `blocked`.
+
+### Custody addendum — Epic 29 story 29.2 re-freeze (2026-12-10)
+
+The `basis` metadata of five packets under `tests/fixtures/spirit-eval-28-4/` was deliberately re-frozen to describe private sources portably. Rows, labels, tuning, exposure history and the Hello v2 file are unchanged; a different packet digest is not a different measurement. The text above that cites an original digest describes the file **at the old freeze**: base commit `b428daae2ba455a52313321c0aae750f4a68cc71`, relative filename, original raw SHA-256 (reproduce with `git show <base>:<path> | sha256sum`). The superseded bytes are preserved only at that revision; no current reader accepts an original digest.
+
+| File (at the base revision) | Original raw SHA-256 | Current raw SHA-256 | Role now |
+|---|---|---|---|
+| hello.json | `b52a3558e67dc097a7119d4fa6c16c664685409c3006141a7a3ed4e3ba9c3298` | `96a55aa9161559175a17c5919a9b66bc52f5e54800230375edec5c48d12f9e10` | Portable derivative of a superseded source; never scored. |
+| hello-v2.json | `23cef61047a5792298a489f8f71557958913ceacd9a25dfb73c6392de82f7064` | unchanged | Active. |
+| mira.json | `c7978fcf8a223222afd5b9577a61d777b61e68b686d32437c991fce91ebd0ce4` | `67520620ec30783e00d0274cd9d555bf98700d9c272047b83aefbdced30ee1ab` | Active. |
+| nash.json | `ccfa074b1ea7bf8e70552a4229ce7e4e4ebee82de7cdcbe6a73f69001129d87a` | `37d96bfc36fa6fb374f1900655287d119ea67eeaaa770051529f34f7e364d20c` | Portable derivative of superseded PS-ops/1; comparison only. |
+| nash-v3.json | `d2122f15e81220b753235c0ee93841c8f47f266cb701280f3322a2156e7858e2` | `715c25e0d3c13ba832c109a74f6d2824251754ebebb215f06fb2b98d50d4c4fd` | Active PS-ops/2. |
+| orchestrator.json | `0a26eb2215a94eee3b2098021b742ac13ec8bdba74615dc58b30764f00833e08` | `9efca0f2c6d91dfef84f1d3e0c224f8f87322cb802a76ed82163126cdf1acad2` | Active; both measured runs below used the original bytes. |
+
+Historical runs keep their identity: r2 (template v1) private admission `ace7efc923a21b477124503ea7fd49414b3d73904c4be8f2c174152be89a5025`, retained archive `6c9968e26673de9a8e24f19acacd40ff1a152fa3a4d2e24c1f461f236d917d32`; r3 (template v2) private admission `f5f2a9a027aa58271dfaf708934cb5cc0a55c3d54141edb637258250b02082e3`, retained archive `9703e749d8b719f88156badbb561770592a4f20bd98acb6054968990f78011f5`. Both used the original `0a26eb22…` Orchestrator packet at the base revision; `ace7efc9…` is the v1-template r2 admission, not the v2 run or corpus. Neither result is attributed to the re-frozen bytes.
+
+`spirits/butler/eval/floors.toml` `result_file` records now carry the artifact basenames with the same three digests (report, results, job log); the outside-Git qualification and floors are unchanged.

@@ -61,7 +61,7 @@
 //!   libtest's `--exact`, so a verdict is bound to that test rather than to
 //!   substring-filter coincidence.
 //! * **Derived enrollment** — every `#[test]`/`#[tokio::test]` function in the
-//!   story's rotation test files (five at HEAD) is DERIVED from the filesystem
+//!   story's rotation test files (six at HEAD) is DERIVED from the filesystem
 //!   by ATTRIBUTE — not by name prefix, which derived only the prefix-named
 //!   files and silently ignored the cohort and a2a-core files — and every
 //!   derived test must be named by a leg. Each file must independently derive
@@ -270,6 +270,22 @@ fn leg_invocations() -> Vec<(&'static str, Vec<Invocation>)> {
                     expected_tests: 1,
                     marker: Some("ROTATION_WINDOW_CLOSED_OBSERVED=1"),
                 },
+                Invocation {
+                    package: "maos-bin",
+                    test_file: "cert_rotation_trigger_14_2a",
+                    filter: "t_23_7_candidate_g_is_grace_plus_the_candidates_confirmation_interval",
+                    features: Some("network"),
+                    expected_tests: 1,
+                    marker: None,
+                },
+                Invocation {
+                    package: "maos-bin",
+                    test_file: "cert_rotation_trigger_14_2a",
+                    filter: "t_23_7_a_confirmation_does_not_extend_g_or_arm_a_second_closer",
+                    features: Some("network"),
+                    expected_tests: 1,
+                    marker: None,
+                },
             ],
         ),
         (
@@ -410,6 +426,38 @@ fn leg_invocations() -> Vec<(&'static str, Vec<Invocation>)> {
                     package: "maos-cohort",
                     test_file: "cert_rotation_14_2a",
                     filter: "the_rotation_control_is_set_once",
+                    features: None,
+                    expected_tests: 1,
+                    marker: None,
+                },
+                Invocation {
+                    package: "maos-cohort",
+                    test_file: "cert_rotation_14_2a",
+                    filter: "preview_mints_no_window_for_collisions_or_undeclared_peers_and_project_matches_it",
+                    features: None,
+                    expected_tests: 1,
+                    marker: None,
+                },
+                Invocation {
+                    package: "maos-cohort",
+                    test_file: "cert_rotation_14_2a",
+                    filter: "a_projection_that_does_not_match_the_prepared_set_fails_closed_and_rolls_back",
+                    features: None,
+                    expected_tests: 1,
+                    marker: None,
+                },
+                Invocation {
+                    package: "maos-cohort",
+                    test_file: "cert_rotation_14_2a",
+                    filter: "an_exact_retry_consumes_the_live_window_and_a_newer_version_rebinds_without_extending_g",
+                    features: None,
+                    expected_tests: 1,
+                    marker: None,
+                },
+                Invocation {
+                    package: "maos-cohort",
+                    test_file: "cert_rotation_14_2a",
+                    filter: "a_withdrawn_closer_is_resumed_after_ready_against_the_original_deadline",
                     features: None,
                     expected_tests: 1,
                     marker: None,
@@ -588,6 +636,14 @@ fn leg_invocations() -> Vec<(&'static str, Vec<Invocation>)> {
                 },
                 Invocation {
                     package: "maos-a2a-tcp",
+                    test_file: "t_14_2a_post_grace_token",
+                    filter: "t_14_2a_b_configured_listener_refusals_survive_the_real_digest_and_log",
+                    features: None,
+                    expected_tests: 1,
+                    marker: None,
+                },
+                Invocation {
+                    package: "maos-a2a-tcp",
                     test_file: "t_14_2a_post_grace_journal",
                     filter: "t_14_2a_a_current_generation_handshake_journals_no_post_grace_row",
                     features: None,
@@ -709,7 +765,7 @@ fn parse_count(summary: &str, key: &str) -> u32 {
 }
 
 /// AC6.2 — derive every real `#[test]`/`#[tokio::test]` function in the story's
-/// rotation test files (five at HEAD) and require a leg to name it. A
+/// rotation test files (six at HEAD) and require a leg to name it. A
 /// hand-listed filter set is a suggestion; this is a control. The derivation
 /// is by ATTRIBUTE, not by name prefix: the prefix rule (`t_14_2a_*`) derived
 /// only the prefix-named files and silently ignored the cohort and a2a-core

@@ -5,7 +5,7 @@
 # socket and requests no privilege to work around that.
 #
 # The operator door stays on loopback inside the pod: the chart renders no Service and no
-# containerPort for it. Readiness and liveness are `exec: maosctl status`, which authenticates
+# containerPort for it. The only port the chart can declare is the opt-in A2A peer port (a2a.*). Readiness and liveness are `exec: maosctl status`, which authenticates
 # with the control.json the init container minted.
 image:
   repository: ghcr.io/lunarpulse/maos
