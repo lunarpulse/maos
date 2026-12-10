@@ -204,6 +204,11 @@ MAOS_INFERENCE_MODE=replay maos eval halt --class orchestrator
 MAOS_INFERENCE_MODE=replay maos eval intro --class hello-spirit
 MAOS_INFERENCE_MODE=replay maos eval extract --class mira
 MAOS_INFERENCE_MODE=replay maos eval phrase --class nash
+# Air-gap (Story 29.6): the named compile control, then both posture profiles. The control is compile-only;
+# the posture runs are the executed evidence, so a zero-test pass of `air-gap` alone is not a substitute.
+cargo check --locked --offline -p maos-bin --bin maos --no-default-features --features air-gap
+env -u CI cargo test --locked --offline -p maos-bin --test airgap_posture_23_6
+env -u CI cargo test --locked --offline -p maos-bin --no-default-features --features network,wasm-host --test airgap_posture_23_6
 ```
 
 Record executed/ignored/substrate-only counts per command. Limits of a green local run:

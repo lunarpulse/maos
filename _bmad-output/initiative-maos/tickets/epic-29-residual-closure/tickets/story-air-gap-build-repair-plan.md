@@ -3,12 +3,16 @@ title: 'Air-gap build repair'
 type: story
 ticket: 6
 created: '2026-12-10'
-status: in-review
+status: done
 baseline_revision: '52b0c095496963a49a0bcb1bf3a6c8bfaca6bd54'
 risk: high
 ---
 
 # 29.6 — Air-gap build repair
+
+Closure (2026-12-10): done by operator standing delegation after a lenient subagent risk check (29.1 DONE-OK, 29.2 DONE-OK, 29.3 DONE-WITH-RISK, 29.4 DONE-WITH-RISK, 29.5 DONE-WITH-RISK, 29.6 DONE-WITH-RISK; no must-fix), at the level of local candidate implementation and recorded local evidence; residuals in the retrospective register are accepted for carry-forward.
+
+Done under 2026-12-06 local-evidence ruling (extending the 2026-11-21 ruling), not new hosted or paid evidence; candidate unmerged; v1.1.0 tag, release approval, hosted/macOS legs and exact-landing-revision review deferred. [Integrated verification](../epic-29-residual-closure.md#residual-closure).
 
 Target: [story](story-air-gap-build-repair.md), R6. Start independently; 29.5 consumes the landing SHA. Local, locked, offline, no spend.
 
@@ -86,3 +90,5 @@ air-gap | cargo check --locked --offline -p maos-bin --bin maos --no-default-fea
 ```
 
 Add `mod air_gap_build_29_6;` to the residual-closure test root. Residuals: purge-caller busy-slot and the `has_attributed_resolution_of` join are not witnessed here (above); one-shot operator admission (`operator_oneshot::real`) stays `network` + unix, so offline builds refuse direct one-shots rather than admit them; no signed-host or XFS proof is claimed.
+
+**Standing-row plant 5 now run:** the air-gap row is in `docs/testing/proof-contract.md` and `verification_set_29_4.rs` requires its exact selections; `air-gap`-only posture, renamed feature and removed control row are red (see commands in the closing report).

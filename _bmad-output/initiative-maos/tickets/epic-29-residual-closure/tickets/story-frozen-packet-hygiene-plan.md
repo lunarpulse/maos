@@ -3,7 +3,7 @@ title: "Frozen packet hygiene"
 type: feature
 ticket: 2
 created: '2026-12-10'
-status: in-review
+status: done
 baseline_revision: 'b428daae2ba455a52313321c0aae750f4a68cc71'
 risk: medium
 review: light
@@ -11,6 +11,10 @@ review_source: pinned
 ---
 
 # 29.2 — Frozen packet hygiene
+
+Closure (2026-12-10): done by operator standing delegation after a lenient subagent risk check (29.1 DONE-OK, 29.2 DONE-OK, 29.3 DONE-WITH-RISK, 29.4 DONE-WITH-RISK, 29.5 DONE-WITH-RISK, 29.6 DONE-WITH-RISK; no must-fix), at the level of local candidate implementation and recorded local evidence; residuals in the retrospective register are accepted for carry-forward.
+
+Done under 2026-12-06 local-evidence ruling (extending the 2026-11-21 ruling), not new hosted or paid evidence; candidate unmerged; v1.1.0 tag, release approval, hosted/macOS legs and exact-landing-revision review deferred. [Integrated verification](../epic-29-residual-closure.md#residual-closure).
 
 Implement [the four acceptance criteria](story-frozen-packet-hygiene.md) for Epic 29 R2. Local, offline, no credentials or provider execution. A different packet digest is not a different evaluation result. Leave 28.4 blocked. No new dependencies, features, gates, kernel changes or WIT. No release, recalibration or label/exposure clearance.
 
