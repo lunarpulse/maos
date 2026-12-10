@@ -1,0 +1,71 @@
+next_id = 6
+
+[[entry]]
+id = 1
+type = "story"
+title = "Ollama receipt cardinality"
+description = "Make the transport selected by the standalone Ollama collector enforce the receipt rule before any result is admitted."
+verify = "A hermetic HTTP peer exercises production collector selection: one valid receipt is bound; absent, invalid or duplicate receipts never yield an admitted result."
+covers = ["R1"]
+after = []
+hitl = false
+risk = "high"
+refine = true
+plan_checkpoint = true
+done_checkpoint = true
+
+[[entry]]
+id = 2
+type = "story"
+title = "Frozen packet hygiene"
+description = "Re-freeze the affected 28.4 evaluation inputs with portable source descriptions. Preserve the distinction between a change in packet bytes and a change in what was measured."
+verify = "Recompute all affected bindings and prove both the strict packet consumers and the Butler floor parser accept the portable evidence."
+covers = ["R2"]
+after = []
+hitl = false
+risk = "medium"
+refine = true
+plan_checkpoint = true
+done_checkpoint = true
+
+[[entry]]
+id = 3
+type = "story"
+title = "Worker egress metering residuals"
+description = "Account for dispatched Worker requests even if the daemon dies before observing usage. Use trusted Worker configuration to price usage when the model is known."
+verify = "Failure to confirm the attempt prevents the first upstream write. After acceptance, a crash yields exactly one typed unknown without retry. Two Workers receive their own configured prices; the actual 24.6 ledger changes only through its guarded driver."
+covers = ["R3"]
+after = []
+hitl = false
+risk = "high"
+refine = true
+plan_checkpoint = true
+done_checkpoint = true
+
+[[entry]]
+id = 4
+type = "story"
+title = "Verification set and known reds"
+description = "Restore four inherited checks and document exactly what a local verification run covers. This work can start without the collector, packet or metering stories."
+verify = "Four named targets pass without skips or weakened invariants; the standing verification set includes the dated epic exits and distinguishes environment-bound gaps."
+covers = ["R4"]
+after = []
+hitl = false
+risk = "medium"
+refine = true
+plan_checkpoint = true
+done_checkpoint = true
+
+[[entry]]
+id = 5
+type = "story"
+title = "Round two re-review"
+description = "Obtain independent different-family verdicts on the last corrections, not merely the defects that prompted them. Historical review may begin in parallel; final disposition needs the integrated revision."
+verify = "All ten correction deltas, including containment round 1, have independent revision-bound verdicts on the integrated candidate; survivors have one verified fix or a residual owner and trigger."
+covers = ["R5"]
+after = [1, 2, 3, 4]
+hitl = false
+risk = "high"
+refine = true
+plan_checkpoint = true
+done_checkpoint = true

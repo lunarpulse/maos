@@ -1,4 +1,4 @@
-next_id = 29
+next_id = 30
 
 [[epic]]
 id = 27
@@ -45,3 +45,10 @@ title = "Worker Fleet (W11)"
 description = "Fan out independent Workers without dropping work and bound crash reconciliation, spend and workspace growth."
 covers = ["R4"]
 after = [{ epic = 25, needs = "Closed E25 and its retrospective preflight of E26" }, { epic = 27, needs = "27.2 provider usage for 26.3 only" }]
+
+[[epic]]
+id = 29
+slug = "epic-29-residual-closure"
+title = "Residual closure"
+description = "Close the selected E24–E28 residuals locally or explicitly re-own them with evidence."
+covers = ["R7"]

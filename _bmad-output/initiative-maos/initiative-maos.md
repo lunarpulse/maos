@@ -36,6 +36,8 @@ R5 (model design Q1–Q7 and S1–S9; E27): Keep explicit model pins authoritati
 
 R6 (2026-11-15 Spirit-quality rulings 1–5; E28): Maintain deterministic, versioned Spirit prompts and measure them using disjoint corpora, bound replay, measured floors and independently reviewed evidence.
 
+R7 (2026-12-10 residual-closure ruling; E29): Close the recorded E24–E28 residuals selected for local work, or name an owner, trigger and evidence for what remains open.
+
 ## Constraints
 
 - The Enterprise-Fit release lane is E23 → E24 → E25 → E26, with the preceding retrospective used to preflight each epic. E27 and E28 do not wait on that lane unless an explicit story dependency says otherwise.
@@ -48,6 +50,7 @@ R6 (2026-11-15 Spirit-quality rulings 1–5; E28): Maintain deterministic, versi
 - E23 exits through the hermetic `interop_session_23` journey; E24 through `operator_plane_24`; E25 through `maos verify --offline`; E26 through `journey_fleet`.
 - E27's filed slices retain their measured exit witnesses. Additional slices are filed and preflighted individually under their existing scope and approval rules.
 - E28's protocol and prompt checks retain their named witnesses, and no replay or calibration claim exceeds its provenance and review evidence.
+- E29 exits through its hermetic closure test.
 - The required retrospective and preflight records exist before opening the next Enterprise-Fit epic, and release-specific approvals remain separate from epic status.
 
 ## Boundaries
@@ -55,6 +58,7 @@ R6 (2026-11-15 Spirit-quality rulings 1–5; E28): Maintain deterministic, versi
 - E21–E22 are external dependencies, not imported work: E21 invariant predicates for E25, E22 Host/task substrate and the applicable preflight/release gates for E23. `21-8` remains absorbed by the E23 exit, not a new ticket.
 - `v1.1.0` readiness is not inferred from this tree or E22 story completion. The release runbook, approval and CI chain are separate.
 - Previously closed epics, ops, parking-lot and unfiled work are not bulk-converted. E0–E22 history stays at its legacy paths; the frozen `_bmad-output/implementation-artifacts/sprint-status.yaml` keeps their rows, and `check-rc-readiness` reads its E20 keys.
+- E29 closes recorded E24–E28 residuals only. It extends no approval for live or paid evaluation, hosted CI, release, or kernel changes.
 
 ## References
 
