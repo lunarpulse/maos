@@ -717,7 +717,14 @@ async fn restart_crash_after_dispatch_is_one_typed_unknown_per_attempt_and_never
 
     // A fresh daemon recovers; a second pass and a third start change nothing.
     let world = World::start(dir.path(), 0x2938);
-    assert_eq!(world.log.egress_attempts_recover().unwrap(), 0);
+    assert_eq!(
+        world
+            .log
+            .egress_attempts_recover_owner(CHILD_PID, CHILD_BOOT)
+            .unwrap(),
+        0,
+        "already finalized by the start"
+    );
     let first = world.costs();
     assert_eq!(
         first.len(),
@@ -833,9 +840,7 @@ async fn restart_settlement_is_atomic_across_the_crash_cut() {
     owner
         .egress_attempt_begin("e29-live", 9, 1_000, &frame("e29-live"))
         .unwrap();
-    // A live owner (this process and boot) is never reclaimed.
-    assert_eq!(owner.egress_attempts_recover().unwrap(), 0);
-    assert_eq!(owner.egress_attempts_pending(0, u64::MAX).unwrap().len(), 1);
+    let me = std::process::id();
 
     // The cut: the frame insert fails inside the settlement transaction.
     let successor = TransparencyLogAdapter::open(&db, 0x2942).unwrap();
@@ -845,7 +850,7 @@ async fn restart_settlement_is_atomic_across_the_crash_cut() {
          BEGIN SELECT RAISE(ABORT, 'cut'); END;",
     )
     .unwrap();
-    assert!(successor.egress_attempts_recover().is_err());
+    assert!(successor.egress_attempts_recover_owner(me, 0x2941).is_err());
     let count = |sql: &str| -> i64 { side.query_row(sql, [], |r| r.get(0)).unwrap() };
     assert_eq!(
         (
@@ -856,8 +861,14 @@ async fn restart_settlement_is_atomic_across_the_crash_cut() {
         "neither change is kept: the attempt stays pending, never lost"
     );
     side.execute_batch("DROP TRIGGER cut").unwrap();
-    assert_eq!(successor.egress_attempts_recover().unwrap(), 1);
-    assert_eq!(successor.egress_attempts_recover().unwrap(), 0);
+    assert_eq!(
+        successor.egress_attempts_recover_owner(me, 0x2941).unwrap(),
+        1
+    );
+    assert_eq!(
+        successor.egress_attempts_recover_owner(me, 0x2941).unwrap(),
+        0
+    );
     assert_eq!(
         (
             count("SELECT count(*) FROM egress_attempt_pending"),
@@ -914,7 +925,12 @@ async fn restart_attributes_a_recovered_attempt_to_its_dispatch_month() {
     assert_eq!(row(&january(dir.path()), 8)["usage_unknown"], 1);
     assert!(february(dir.path())["rows"].as_array().unwrap().is_empty());
     let successor = TransparencyLogAdapter::open(&db, 0x2944).unwrap();
-    assert_eq!(successor.egress_attempts_recover().unwrap(), 1);
+    assert_eq!(
+        successor
+            .egress_attempts_recover_owner(std::process::id(), 0x2943)
+            .unwrap(),
+        1
+    );
     assert_eq!(
         row(&january(dir.path()), 8)["usage_unknown"],
         1,
@@ -951,25 +967,178 @@ async fn restart_erasure_reaches_unsettled_attempts() {
         attempt: Some("e29-erase".into()),
     })
     .unwrap();
-    owner
-        .egress_attempt_begin("e29-erase", 6, 5, &body)
-        .unwrap();
+    let with_id = |id: &str| {
+        let mut value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        value["attempt"] = id.into();
+        serde_json::to_vec(&value).unwrap()
+    };
+    for id in ["e29-erase", "e29-late"] {
+        owner.egress_attempt_begin(id, 6, 5, &with_id(id)).unwrap();
+    }
     owner.scrub_forget_frames("forgotten-task-ref").unwrap();
+    // A live ticket still holds the original text and settles AFTER the forget: the frame takes
+    // its identity from the current (scrubbed) row, never from the ticket.
+    assert!(owner
+        .egress_attempt_settle("e29-late", &with_id("e29-late"))
+        .unwrap());
+    // Recovery reads the current row too.
     let successor = TransparencyLogAdapter::open(&db, 0x2946).unwrap();
-    assert_eq!(successor.egress_attempts_recover().unwrap(), 1);
-    let text: String = successor
-        .query_frames(FrameFilter::default())
+    assert_eq!(
+        successor
+            .egress_attempts_recover_owner(std::process::id(), 0x2945)
+            .unwrap(),
+        1
+    );
+    // The task identity travels codec-encoded: compare decoded values, not raw text.
+    let frames: Vec<UsageFrame> = successor
+        .query_frames(FrameFilter {
+            kind: Some(FrameKind::CostAttribution),
+            ..Default::default()
+        })
         .unwrap()
         .iter()
-        .map(|row| String::from_utf8_lossy(&row.payload_redacted).into_owned())
+        .map(|row| serde_json::from_slice(&row.payload_redacted).unwrap())
         .collect();
-    assert!(
-        !text.contains("forgotten-task-ref"),
-        "the forgotten value stays forgotten"
+    assert_eq!(frames.len(), 2);
+    for frame in &frames {
+        assert_eq!(
+            frame.body.task_ref.as_deref(),
+            Some("[REDACTED]"),
+            "the forgotten value stays forgotten ({:?})",
+            frame.attempt
+        );
+    }
+    let mut ids: Vec<_> = frames.iter().filter_map(|f| f.attempt.clone()).collect();
+    ids.sort();
+    assert_eq!(
+        ids,
+        ["e29-erase", "e29-late"],
+        "both attempts are still accounted for"
     );
-    assert!(
-        text.contains("e29-erase"),
-        "the attempt itself is still accounted for"
+}
+
+/// A second root never finalizes a live root's in-flight attempt: recovery needs proof the owner
+/// is dead, and the first root's known usage is kept exactly once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restart_a_second_root_never_finalizes_a_live_roots_attempt() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = World::start(dir.path(), 0x2947);
+    let peer = Peer::start(Some(chat("m", 10, 20)), None, true);
+    let lease = first.lease(57, &peer.authority, ProviderKind::Anthropic, Vec::new());
+    let authority = peer.authority.clone();
+    let call = thread::spawn(move || {
+        let out = post(&lease, &authority, "/v1/chat/completions", &request_body());
+        (lease, out)
+    });
+    peer.wait_requests(1);
+    let second = World::start(dir.path(), 0x2948);
+    assert_eq!(
+        (second.pending(), second.costs().len()),
+        (1, 0),
+        "the live root's attempt is untouched and still visible as pending"
+    );
+    peer.hold.store(false, Ordering::SeqCst);
+    let (mut lease, out) = call.join().unwrap();
+    assert!(out.starts_with(b"HTTP/1.1 200"));
+    lease.finish(true).unwrap();
+    let costs = first.costs();
+    assert_eq!(costs.len(), 1, "one frame, kept exactly once");
+    assert_eq!(
+        costs[0].2.usage_unknown, None,
+        "the known usage, not an unknown"
+    );
+    assert_eq!(first.pending(), 0);
+    second.stop().await;
+    first.stop().await;
+}
+
+/// The pending body passes the log's redaction before the first durable write.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn predispatch_pending_body_is_redacted_before_the_first_durable_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = db_of(dir.path());
+    std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let log = TransparencyLogAdapter::open(&db, 0x2949).unwrap();
+    log.egress_attempt_init().unwrap();
+    let secret = "sk-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    log.egress_attempt_begin(
+        "e29-redact",
+        3,
+        3,
+        format!("{{\"model\":\"{secret}\"}}").as_bytes(),
+    )
+    .unwrap();
+    let raw = rusqlite::Connection::open(&db)
+        .unwrap()
+        .query_row("SELECT body FROM egress_attempt_pending", [], |r| {
+            r.get::<_, Vec<u8>>(0)
+        })
+        .unwrap();
+    assert!(!String::from_utf8_lossy(&raw).contains(secret));
+    assert!(row_pending_text(&log).iter().all(|t| !t.contains(secret)));
+}
+
+fn row_pending_text(log: &TransparencyLogAdapter) -> Vec<String> {
+    log.egress_attempts_pending(0, u64::MAX)
+        .unwrap()
+        .into_iter()
+        .map(|row| String::from_utf8_lossy(&row.body).into_owned())
+        .collect()
+}
+
+/// Adjacent months never both claim an attempt dispatched at the boundary instant.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restart_a_boundary_instant_belongs_to_exactly_one_month() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = db_of(dir.path());
+    std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let log = TransparencyLogAdapter::open(&db, 0x294a).unwrap();
+    log.egress_attempt_init().unwrap();
+    // 2020-02-01T00:00:00Z, the first instant of February.
+    let boundary = 1_580_515_200u64 * 1_000_000_000;
+    let frame = |id: &str, tokens: i64| {
+        let mut dimensions = BTreeMap::new();
+        if tokens > 0 {
+            dimensions.insert(maos_domain::cost::CostDimension::TokensIn, tokens);
+        }
+        serde_json::to_vec(&UsageFrame {
+            body: CostFrameBody {
+                payload: CostAttributionPayload {
+                    schema_version: 2,
+                    timestamp_ns: boundary,
+                    spirit_pid: 8,
+                    provider: "anthropic".into(),
+                    model: "unavailable".into(),
+                    principal: PrincipalRef::Unattributed,
+                    attribution_source: AttributionSource::WriteTargetProxy,
+                    attribution_confidence: AttributionConfidence::Unknown,
+                    dimensions,
+                },
+                task_ref: None,
+            },
+            usage_unknown: (tokens == 0).then_some(UsageUnknownReason::AttemptUnsettled),
+            unpriced: tokens > 0,
+            attempt: Some(id.into()),
+        })
+        .unwrap()
+    };
+    log.egress_attempt_begin("e29-open", 8, boundary, &frame("e29-open", 0))
+        .unwrap();
+    log.egress_attempt_begin("e29-done", 8, boundary, &frame("e29-done", 0))
+        .unwrap();
+    assert!(log
+        .egress_attempt_settle("e29-done", &frame("e29-done", 5))
+        .unwrap());
+    let pricing = shipped_pricing();
+    let january = report(dir.path(), "2020-01", &pricing);
+    assert!(january["rows"].as_array().unwrap().is_empty(), "{january}");
+    let february = row(&report(dir.path(), "2020-02", &pricing), 8);
+    assert_eq!(
+        (
+            february["usage_unknown"].clone(),
+            february["tokens_in"].clone()
+        ),
+        (1.into(), 5.into())
     );
 }
 
@@ -1008,6 +1177,9 @@ fn binding_configuration_is_validated_and_exact() {
         format!("[grant.egress_models]\nanthropic = \"{long}\""),
         "[grant.egress_models]\nanthropic = 7".to_owned(),
         "egress_models = \"claude\"".to_owned(),
+        // Credential-shaped labels are not models.
+        "[grant.egress_models]\nanthropic = \"sk-ABCDEFGHIJKLMNOPQRSTUVWX\"".to_owned(),
+        "[grant.egress_models]\nanthropic = \"0123456789abcdef0123456789abcdef\"".to_owned(),
     ] {
         assert!(
             ModelBindings::parse(&grant(&bad)).is_err(),
@@ -1021,6 +1193,49 @@ fn binding_configuration_is_validated_and_exact() {
         grant("[grant.egress_models]\nopenai = \"b\"")
     );
     assert!(ModelBindings::parse(&twice).is_err());
+    // A duplicate key rejects the set even when the FIRST grant of the key carries no binding:
+    // admission picks that grant, so the second must not supply the model.
+    let unbound_first = format!(
+        "{}{}",
+        grant(""),
+        grant("[grant.egress_models]\nanthropic = \"bound-model-a\"")
+    );
+    assert!(ModelBindings::parse(&unbound_first).is_err());
+}
+
+/// The binding comes from the verified launch and from the SAME read as its grant.
+#[test]
+fn binding_admission_uses_the_verified_launch_identity_and_one_read() {
+    use maos_bin::worker_spawn::{bound_models, read_host_grants};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("grants.toml");
+    let grants = |model: &str| {
+        format!(
+            "[[grant]]\nattested_image = \"codex\"\nsigning_key_id = \"Vendor\"\n\
+             [grant.egress_models]\nanthropic = \"{model}\"\n"
+        )
+    };
+    std::fs::write(&path, grants("bound-model-a")).unwrap();
+    std::env::set_var("MAOS_HOST_GRANTS", &path);
+    let (allowlist, text) = read_host_grants();
+    // The file is swapped after the single read: the admitted grant keeps its own binding.
+    std::fs::write(&path, grants("swapped-model-b")).unwrap();
+    std::env::remove_var("MAOS_HOST_GRANTS");
+    let bound = |image: &str, key: &str, verified: &str| {
+        bound_models(&allowlist, text.as_deref(), image, key, verified)
+    };
+    assert_eq!(
+        bound("codex", "Vendor", "codex"),
+        vec![(ProviderKind::Anthropic, "bound-model-a".to_owned())]
+    );
+    assert!(
+        bound("codex", "Vendor", "some-other-cli").is_empty(),
+        "the verified launch is not the grant's image"
+    );
+    assert!(
+        bound("codex", "Other-Publisher", "codex").is_empty(),
+        "no admitted grant, no binding"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

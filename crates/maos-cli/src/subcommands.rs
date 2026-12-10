@@ -5842,17 +5842,23 @@ fn format_cost_report_plain(report: &CostReport) -> String {
 }
 /// Story 29.3 — the unresolved Worker egress attempts of the report interval, projected as the
 /// typed unknown each becomes at recovery. Reads only: nothing is settled, retried or debited. A
-/// log that cannot be opened has none (the settled read reports it); a historical log without the
-/// pending table has none.
+/// log that does not exist has none (the settled read reports it); a historical log without the
+/// pending table has none; an unreadable one is an error. The interval is half-open
+/// `[since_ns, until_ns)`, shared with the settled read.
 fn unsettled_attempts(
     db_path: &std::path::Path,
     since_ns: u64,
     until_ns: u64,
 ) -> Result<Vec<maos_iac::adapter::transparency_log::PendingEgressAttempt>, String> {
-    let Ok(log) =
-        maos_iac::adapter::transparency_log::TransparencyLogAdapter::open_read_only(db_path)
-    else {
-        return Ok(Vec::new());
+    // Only a log that does not exist has no pending attempts (the settled read reports it). One
+    // that exists but cannot be opened is an error: omitting possibly billed attempts would be a
+    // successful-looking report of an unread store.
+    let log = match maos_iac::adapter::transparency_log::TransparencyLogAdapter::open_read_only(
+        db_path,
+    ) {
+        Ok(log) => log,
+        Err(_) if !db_path.exists() => return Ok(Vec::new()),
+        Err(_) => return Err("cannot open the pending store".to_owned()),
     };
     log.egress_attempts_pending(since_ns, until_ns)
         .map_err(|_| "unreadable".to_owned())
@@ -5943,7 +5949,8 @@ fn audit_cost_reconcile(month: &str, pricing_path: &str, format: AuditFormat) ->
     let filter = maos_audit::AuditFilter {
         kind: Some("cost".to_string()),
         since_ns: Some(since_ns),
-        until_ns: Some(until_ns),
+        // Half-open with the pending read: `until_ns` is the first instant of the next month.
+        until_ns: Some(until_ns.saturating_sub(1)),
         origin: Some(maos_domain::invariants::i3::FrameOrigin::Kernel),
         ..Default::default()
     };
@@ -7247,6 +7254,19 @@ mod tests {
         assert!(merged
             .iter()
             .all(|entry| entry.frame_id_hex != "e29-settled"));
+    }
+
+    #[test]
+    fn unsettled_read_errors_on_an_unopenable_store_and_is_empty_only_when_absent() {
+        let dir = std::env::temp_dir().join(format!("maosctl-pending-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Absent: nothing pending (the settled read reports a missing log).
+        assert!(unsettled_attempts(&dir.join("absent.sqlite"), 0, 10)
+            .unwrap()
+            .is_empty());
+        // Present but not openable as a database file: an error, never an empty set.
+        assert!(unsettled_attempts(&dir, 0, 10).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

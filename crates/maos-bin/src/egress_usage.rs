@@ -96,6 +96,9 @@ pub fn default_providers() -> Vec<(EgressDestination, ProviderKind)> {
 pub fn valid_model(model: &str) -> bool {
     !model.is_empty()
         && model.len() <= MAX_MODEL_LEN
+        // Credential-shaped or token-like labels are not models: the log's redactor would rewrite
+        // them, and a label is printed by the report.
+        && maos_domain::cost::encode_identity(model) == model
         && model
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._:/@+-".contains(&b))
@@ -120,7 +123,18 @@ impl ModelBindings {
             return Ok(Self::default());
         };
         let mut out: Vec<(String, String, ProviderKind, String)> = Vec::new();
+        // Key uniqueness holds across EVERY grant, bound or not: admission picks the first grant of
+        // a key, so a second grant of the same key must never supply the model.
         let mut keyed: Vec<(&str, &str)> = Vec::new();
+        for (i, grant) in grants.iter().enumerate() {
+            let text = |name: &str| grant.get(name).and_then(|v| v.as_str());
+            if let (Some(image), Some(key)) = (text("attested_image"), text("signing_key_id")) {
+                if keyed.contains(&(image, key)) {
+                    return Err(format!("grant[{i}]: duplicate grant key"));
+                }
+                keyed.push((image, key));
+            }
+        }
         for (i, grant) in grants.iter().enumerate() {
             let Some(models) = grant.get("egress_models") else {
                 continue;
@@ -132,10 +146,6 @@ impl ModelBindings {
                     .ok_or_else(|| format!("grant[{i}]: missing {name}"))
             };
             let (image, key) = (field("attested_image")?, field("signing_key_id")?);
-            if keyed.contains(&(image, key)) {
-                return Err(format!("grant[{i}]: duplicate model binding key"));
-            }
-            keyed.push((image, key));
             let table = models
                 .as_table()
                 .ok_or_else(|| format!("grant[{i}].egress_models: expected a table"))?;
@@ -152,23 +162,14 @@ impl ModelBindings {
         Ok(Self(out))
     }
 
-    /// Read the bindings beside the host grants (`MAOS_HOST_GRANTS`). A missing or unreadable file
-    /// binds nothing; an invalid file binds nothing and warns without echoing its content. Rows of
-    /// an unbound Worker are explicitly unpriced.
-    pub fn load() -> Self {
-        let Some(path) = std::env::var_os("MAOS_HOST_GRANTS") else {
-            return Self::default();
-        };
-        match std::fs::read_to_string(&path)
-            .map_err(|_| "unreadable".to_owned())
-            .and_then(|text| Self::parse(&text))
-        {
-            Ok(bindings) => bindings,
-            Err(reason) => {
-                eprintln!("maos run: model bindings ignored ({reason}); egress usage is unpriced");
-                Self::default()
-            }
-        }
+    /// The bindings of the host-grant text the grants themselves were parsed from (one read, so no
+    /// swap between the grant and its binding). Invalid text binds nothing and warns without
+    /// echoing its content: rows of an unbound Worker are explicitly unpriced.
+    pub fn parse_or_unbound(text: &str) -> Self {
+        Self::parse(text).unwrap_or_else(|reason| {
+            eprintln!("maos run: model bindings ignored ({reason}); egress usage is unpriced");
+            Self::default()
+        })
     }
 
     /// The bindings of the grant admitted for exactly this host-verified identity. No wildcard.

@@ -68,7 +68,8 @@ impl TransparencyLogAdapter {
         Ok(())
     }
 
-    /// The write-ahead record: one durable commit that returns only when the row is on disk.
+    /// The write-ahead record: one durable commit that returns only when the row is on disk. The
+    /// body passes through the log's redaction policy before this first durable write.
     ///
     /// # Errors
     /// [`AuditError`] when the row cannot be committed; the caller must not dispatch.
@@ -82,6 +83,7 @@ impl TransparencyLogAdapter {
         if body.len() > MAX_PENDING_BODY {
             return Err(AuditError::Serialization("pending body too large".into()));
         }
+        let body = self.redaction.redact(body);
         let inner = self.inner.lock();
         inner
             .conn
@@ -95,32 +97,46 @@ impl TransparencyLogAdapter {
                     inner.boot_nonce as i64,
                     i64::from(spirit_pid),
                     dispatch_ns as i64,
-                    body,
+                    &body[..],
                 ],
             )
             .map(|_| ())
             .map_err(write_error)
     }
 
-    /// Settle one attempt: insert `payload` as its kind-29 cost frame (original boot, Worker pid
-    /// and dispatch time) and remove the pending row, in one transaction conditional on the row.
-    /// `Ok(false)` means the attempt was already settled or recovered: nothing was written.
+    /// Settle one attempt in one transaction conditional on its pending row. The frame's identity
+    /// (provider, model, task, principal) is read from the CURRENT row inside the transaction, so
+    /// text an erasure scrubbed stays scrubbed; only the terminal fields (`usage_unknown`,
+    /// `unpriced`, `dimensions`) of `terminal` are merged in. The frame carries the row's original
+    /// boot, Worker pid and dispatch time. `Ok(false)`: already settled or recovered, nothing
+    /// written.
     ///
     /// # Errors
     /// [`AuditError`] when the transaction fails; neither change is kept.
     pub fn egress_attempt_settle(
         &self,
         attempt_id: &str,
-        payload: &[u8],
+        terminal: &[u8],
     ) -> Result<bool, AuditError> {
-        let redacted = self.redaction.redact(payload);
+        let terminal: serde_json::Value = serde_json::from_slice(terminal)
+            .map_err(|error| AuditError::Serialization(error.to_string()))?;
+        self.settle_pending(attempt_id, Some(&terminal))
+    }
+
+    fn settle_pending(
+        &self,
+        attempt_id: &str,
+        terminal: Option<&serde_json::Value>,
+    ) -> Result<bool, AuditError> {
         let mut inner = self.inner.lock();
         let frame_id = Self::next_frame_id(&mut inner.next_frame_id_counter);
         let transaction = inner
             .conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(write_error)?;
-        let settled = settle_in(&transaction, attempt_id, &frame_id, &redacted)?;
+        let settled = settle_in(&transaction, attempt_id, &frame_id, terminal, |bytes| {
+            self.redaction.redact(bytes).into_owned()
+        })?;
         if settled {
             transaction.commit().map_err(write_error)?;
             inner.last_frame_id = frame_id;
@@ -130,43 +146,50 @@ impl TransparencyLogAdapter {
         Ok(settled)
     }
 
-    /// Finalize attempts a prior owner left pending, each as its stored typed unknown. Run once at
-    /// exclusive daemon startup before any Worker is accepted. A row owned by this very process
-    /// and boot is live and is never reclaimed. Idempotent: a second pass finds nothing.
+    /// Finalize the attempts of one owner PROVEN dead (the caller holds that owner's released
+    /// lifetime lease), each as the unknown its pending row stores, read inside the settlement
+    /// transaction. Never talks to a provider. Idempotent: a second pass finds nothing.
     ///
     /// # Errors
     /// [`AuditError`] when a row cannot be finalized; earlier rows stay finalized.
-    pub fn egress_attempts_recover(&self) -> Result<usize, AuditError> {
-        let orphans: Vec<(String, Vec<u8>)> = {
+    pub fn egress_attempts_recover_owner(
+        &self,
+        owner_pid: u32,
+        owner_boot: u64,
+    ) -> Result<usize, AuditError> {
+        let ids: Vec<String> = {
             let inner = self.inner.lock();
+            if !pending_table_present(&inner.conn)? {
+                return Ok(0);
+            }
             let mut statement = inner
                 .conn
                 .prepare(
-                    "SELECT attempt_id, body FROM egress_attempt_pending \
-                     WHERE NOT (owner_pid = ?1 AND owner_boot = ?2) ORDER BY dispatch_ns",
+                    "SELECT attempt_id FROM egress_attempt_pending \
+                     WHERE owner_pid = ?1 AND owner_boot = ?2 ORDER BY dispatch_ns",
                 )
                 .map_err(AuditError::SqliteRead)?;
-            let rows = statement
+            let ids = statement
                 .query_map(
-                    rusqlite::params![i64::from(std::process::id()), inner.boot_nonce as i64],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
+                    rusqlite::params![i64::from(owner_pid), owner_boot as i64],
+                    |row| row.get(0),
                 )
                 .map_err(AuditError::SqliteRead)?
                 .collect::<Result<_, _>>()
                 .map_err(AuditError::SqliteRead)?;
-            rows
+            ids
         };
         let mut recovered = 0;
-        for (attempt_id, body) in orphans {
-            if self.egress_attempt_settle(&attempt_id, &body)? {
+        for id in ids {
+            if self.settle_pending(&id, None)? {
                 recovered += 1;
             }
         }
         Ok(recovered)
     }
 
-    /// The attempts dispatched in `[since_ns, until_ns]` with no settlement, for a read-only
-    /// report. Reads only; a database without the table has none.
+    /// The attempts dispatched in the half-open interval `[since_ns, until_ns)` with no
+    /// settlement, for a read-only report. Reads only; a database without the table has none.
     ///
     /// # Errors
     /// [`AuditError`] when the table exists but cannot be read.
@@ -176,24 +199,14 @@ impl TransparencyLogAdapter {
         until_ns: u64,
     ) -> Result<Vec<PendingEgressAttempt>, AuditError> {
         let inner = self.inner.lock();
-        let present = inner
-            .conn
-            .query_row(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='egress_attempt_pending'",
-                [],
-                |_| Ok(()),
-            )
-            .optional()
-            .map_err(AuditError::SqliteRead)?
-            .is_some();
-        if !present {
+        if !pending_table_present(&inner.conn)? {
             return Ok(Vec::new());
         }
         let mut statement = inner
             .conn
             .prepare(
                 "SELECT attempt_id, owner_boot, spirit_pid, dispatch_ns, body \
-                 FROM egress_attempt_pending WHERE dispatch_ns >= ?1 AND dispatch_ns <= ?2 \
+                 FROM egress_attempt_pending WHERE dispatch_ns >= ?1 AND dispatch_ns < ?2 \
                  ORDER BY dispatch_ns, attempt_id",
             )
             .map_err(AuditError::SqliteRead)?;
@@ -220,84 +233,115 @@ impl TransparencyLogAdapter {
     }
 
     /// Erasure of a forgotten principal reaches pending rows too, with the cost-frame predicate:
-    /// no forgotten identity value can reappear through recovery. A held principal is left as is.
+    /// no forgotten identity value can reappear through settlement or recovery, both of which read
+    /// the current row. A held principal is left as is. The rewrite re-reads and updates inside one
+    /// immediate transaction, so a concurrent settlement either sees the scrubbed row or has
+    /// already consumed it.
     ///
     /// # Errors
     /// [`AuditError`] when a pending row cannot be read or rewritten.
     pub(super) fn egress_attempt_scrub(&self, principal: &str) -> Result<(), AuditError> {
-        let rewrites: Vec<(String, Vec<u8>)> = {
+        let probe = {
             let inner = self.inner.lock();
-            let present = inner
-                .conn
-                .query_row(
-                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='egress_attempt_pending'",
-                    [],
-                    |_| Ok(()),
-                )
-                .optional()
-                .map_err(AuditError::SqliteRead)?
-                .is_some();
-            if !present {
-                return Ok(());
-            }
-            let mut statement = inner
-                .conn
-                .prepare("SELECT attempt_id, body FROM egress_attempt_pending")
-                .map_err(AuditError::SqliteRead)?;
-            let rows: Vec<(String, Vec<u8>)> = statement
-                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-                .map_err(AuditError::SqliteRead)?
-                .collect::<Result<_, _>>()
-                .map_err(AuditError::SqliteRead)?;
-            let mut rewrites = Vec::new();
-            for (attempt_id, body) in rows {
-                let mut value: serde_json::Value = serde_json::from_slice(&body)
-                    .map_err(|error| AuditError::Serialization(error.to_string()))?;
-                if Self::scrub(FrameKind::CostAttribution as i64, &mut value, &[principal]) {
-                    let body = serde_json::to_vec(&value)
-                        .map_err(|error| AuditError::Serialization(error.to_string()))?;
-                    rewrites.push((attempt_id, body));
-                }
-            }
-            rewrites
+            scrubbed_rows(&inner.conn, principal)?
         };
-        if rewrites.is_empty() || self.is_under_legal_hold(principal)? {
+        if probe.is_empty() || self.is_under_legal_hold(principal)? {
             return Ok(());
         }
-        let inner = self.inner.lock();
-        for (attempt_id, body) in rewrites {
-            inner
-                .conn
+        let mut inner = self.inner.lock();
+        let transaction = inner
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(write_error)?;
+        for (attempt_id, body) in scrubbed_rows(&transaction, principal)? {
+            transaction
                 .execute(
                     "UPDATE egress_attempt_pending SET body = ?2 WHERE attempt_id = ?1",
                     rusqlite::params![attempt_id, body],
                 )
                 .map_err(write_error)?;
         }
-        Ok(())
+        transaction.commit().map_err(write_error)
     }
 }
 
-/// The body of settlement, inside the caller's transaction: the row's own boot, pid and dispatch
-/// time attribute the frame; a missing row writes nothing.
+fn pending_table_present(conn: &Connection) -> Result<bool, AuditError> {
+    conn.query_row(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='egress_attempt_pending'",
+        [],
+        |_| Ok(()),
+    )
+    .optional()
+    .map(|row| row.is_some())
+    .map_err(AuditError::SqliteRead)
+}
+
+/// The pending rows `principal` appears in, with their bodies scrubbed.
+fn scrubbed_rows(conn: &Connection, principal: &str) -> Result<Vec<(String, Vec<u8>)>, AuditError> {
+    if !pending_table_present(conn)? {
+        return Ok(Vec::new());
+    }
+    let mut statement = conn
+        .prepare("SELECT attempt_id, body FROM egress_attempt_pending")
+        .map_err(AuditError::SqliteRead)?;
+    let rows: Vec<(String, Vec<u8>)> = statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(AuditError::SqliteRead)?
+        .collect::<Result<_, _>>()
+        .map_err(AuditError::SqliteRead)?;
+    let mut hits = Vec::new();
+    for (attempt_id, body) in rows {
+        let mut value: serde_json::Value = serde_json::from_slice(&body)
+            .map_err(|error| AuditError::Serialization(error.to_string()))?;
+        if TransparencyLogAdapter::scrub(
+            FrameKind::CostAttribution as i64,
+            &mut value,
+            &[principal],
+        ) {
+            let body = serde_json::to_vec(&value)
+                .map_err(|error| AuditError::Serialization(error.to_string()))?;
+            hits.push((attempt_id, body));
+        }
+    }
+    Ok(hits)
+}
+
+/// The body of settlement, inside the caller's transaction: the row's own boot, pid, dispatch time
+/// and CURRENT identity attribute the frame; only the terminal fields are merged. A missing row
+/// writes nothing.
 fn settle_in(
     transaction: &rusqlite::Transaction<'_>,
     attempt_id: &str,
     frame_id: &[u8; 16],
-    payload: &[u8],
+    terminal: Option<&serde_json::Value>,
+    redact: impl Fn(&[u8]) -> Vec<u8>,
 ) -> Result<bool, AuditError> {
-    let row: Option<(i64, i64, i64)> = transaction
+    let row: Option<(i64, i64, i64, Vec<u8>)> = transaction
         .query_row(
-            "SELECT owner_boot, spirit_pid, dispatch_ns FROM egress_attempt_pending \
+            "SELECT owner_boot, spirit_pid, dispatch_ns, body FROM egress_attempt_pending \
              WHERE attempt_id = ?1",
             [attempt_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
         .optional()
         .map_err(AuditError::SqliteRead)?;
-    let Some((boot, pid, dispatch_ns)) = row else {
+    let Some((boot, pid, dispatch_ns, body)) = row else {
         return Ok(false);
     };
+    let mut frame: serde_json::Value = serde_json::from_slice(&body)
+        .map_err(|error| AuditError::Serialization(error.to_string()))?;
+    if let (Some(terminal), Some(object)) = (terminal, frame.as_object_mut()) {
+        for key in ["usage_unknown", "unpriced", "dimensions"] {
+            match terminal.get(key) {
+                Some(value) => object.insert(key.to_owned(), value.clone()),
+                None => object.remove(key),
+            };
+        }
+    }
+    let payload = redact(
+        &serde_json::to_vec(&frame)
+            .map_err(|error| AuditError::Serialization(error.to_string()))?,
+    );
     transaction
         .prepare_cached(FRAME_ROW_INSERT_SQL)
         .and_then(|mut statement| {
@@ -312,7 +356,7 @@ fn settle_in(
                 FrameKind::CostAttribution as i64,
                 COST_INTENT,
                 None::<&str>,
-                payload,
+                &payload[..],
                 FrameOrigin::Kernel as i64,
             ])
         })

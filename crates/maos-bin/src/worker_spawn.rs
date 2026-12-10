@@ -353,12 +353,26 @@ pub fn parse_host_grants_toml(
 /// have a stale variable exported.
 #[cfg(feature = "network")]
 pub fn load_host_grant_allowlist() -> maos_domain::host_grant::StaticHostGrantAllowlist {
+    read_host_grants().0
+}
+
+/// The grants and the exact text they were parsed from (`Some` only when it parsed), from ONE read
+/// of `MAOS_HOST_GRANTS`: a model binding is taken from the same bytes as its grant.
+#[cfg(feature = "network")]
+pub fn read_host_grants() -> (
+    maos_domain::host_grant::StaticHostGrantAllowlist,
+    Option<String>,
+) {
     let mut grants = vec![builtin_fixture_grant(), builtin_probe_grant()];
+    let mut parsed_text = None;
     if let Some(path) = std::env::var_os("MAOS_HOST_GRANTS") {
         let display = std::path::Path::new(&path).display().to_string();
         match std::fs::read_to_string(&path) {
             Ok(text) => match parse_host_grants_toml(&text) {
-                Ok(mut extra) => grants.append(&mut extra),
+                Ok(mut extra) => {
+                    grants.append(&mut extra);
+                    parsed_text = Some(text);
+                }
                 Err(e) => eprintln!(
                     "maos run: MAOS_HOST_GRANTS parse error ({display}): {e}; \
                      using built-in grants only (real agent CLIs will fail closed)"
@@ -370,7 +384,35 @@ pub fn load_host_grant_allowlist() -> maos_domain::host_grant::StaticHostGrantAl
             ),
         }
     }
-    maos_domain::host_grant::StaticHostGrantAllowlist::new(grants)
+    (
+        maos_domain::host_grant::StaticHostGrantAllowlist::new(grants),
+        parsed_text,
+    )
+}
+
+/// The provider/model bindings of the admitted grant, from `grants_text` (the text the grants were
+/// parsed from: one read, never reopened). A binding applies only when the grant exists in the
+/// allowlist AND the VERIFIED launch (the resolved binary's adapter, `verified_cli`) is the grant's
+/// attested image: a manifest naming another command or publisher cannot borrow a rate. The
+/// request, reply, Worker environment and manifest body never reach it.
+#[cfg(all(feature = "network", unix))]
+pub fn bound_models(
+    allowlist: &maos_domain::host_grant::StaticHostGrantAllowlist,
+    grants_text: Option<&str>,
+    attested_image: &str,
+    signing_key_id: &str,
+    verified_cli: &str,
+) -> Vec<(crate::egress_usage::ProviderKind, String)> {
+    use maos_domain::host_grant::HostGrantAllowlist as _;
+    allowlist
+        .lookup(attested_image, signing_key_id)
+        .filter(|_| verified_cli == attested_image)
+        .zip(grants_text)
+        .map(|(_, text)| {
+            crate::egress_usage::ModelBindings::parse_or_unbound(text)
+                .resolve(attested_image, signing_key_id)
+        })
+        .unwrap_or_default()
 }
 
 #[cfg(feature = "network")]
@@ -884,7 +926,7 @@ pub fn run_cli_wrapper_manifest(
         .and_then(|n| n.as_str())
         .unwrap_or("unknown")
         .to_string();
-    let allowlist = load_host_grant_allowlist();
+    let (allowlist, grants_text) = read_host_grants();
     let granted_tier =
         resolve_cli_wrapper_tier(requested_tier, &attested_image, &signing_key_id, &allowlist)
             .map_err(|e| format!("maos run: {e}"))?;
@@ -896,17 +938,6 @@ pub fn run_cli_wrapper_manifest(
         .lookup(&attested_image, &signing_key_id)
         .map(|g| g.permitted_egress_destinations.as_slice())
         .unwrap_or_default();
-    // Story 29.3: the models the daemon bound to THIS admitted grant, snapshotted now. Only the
-    // host-verified (image, signing key) selects them: never the manifest body, a request, a
-    // reply or the Worker's environment.
-    #[cfg(unix)]
-    let egress_models = allowlist
-        .lookup(&attested_image, &signing_key_id)
-        .map(|_| {
-            crate::egress_usage::ModelBindings::load().resolve(&attested_image, &signing_key_id)
-        })
-        .unwrap_or_default();
-
     // 5. Resolve the CLI binary path; pin it into the config for the probe.
     let resolved = resolve_cli_binary(&config.command)?;
     config.command = resolved.clone();
@@ -942,6 +973,15 @@ pub fn run_cli_wrapper_manifest(
             worker_cli::SUPPORTED_WORKER_CLIS
         )
     })?;
+    // Story 29.3: the models the daemon bound to the admitted grant (see `bound_models`).
+    #[cfg(unix)]
+    let egress_models = bound_models(
+        &allowlist,
+        grants_text.as_deref(),
+        &attested_image,
+        &signing_key_id,
+        worker_cli.name(),
+    );
     // T5 — CI/local split: real agent CLIs need MAOS_LIVE_AGENT (local opt-in);
     // hermetic fixtures always run. CI never sets the flag, so no paid agent
     // spawns on the hermetic path. Fails closed before spawn.
