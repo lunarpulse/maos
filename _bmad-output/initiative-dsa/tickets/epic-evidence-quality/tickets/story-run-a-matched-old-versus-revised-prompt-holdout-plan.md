@@ -39,45 +39,44 @@ Always: one repeat; two plans; CPU only; loopback Ollama; no paid endpoint, retr
 
 ## Tasks & Acceptance
 
-- [x] Independently review and freeze 120 new excerpts, 15 per gold class in each of four strata; six review corrections resolved before sealing.
-- [x] Record binary, local pin diff, quantization, prompt, and environment provenance.
+- [x] Independently review and freeze 120 new excerpts, 15 per gold class in each of four strata.
+- [x] Record binary, local pin diff, quantization, prompt, and environment provenance in operator-local evidence.
 - [x] Execute each arm once and verify the raw reports, attempt ledger, preserved plans, and scores.
-- [x] Retain the private proof and remove temporary inference services, weights, and runtime homes.
+- [x] Retain the private proof; transient inference runtime and byproducts are not evidence.
 
 ## Design Notes
 
-Recorded arm order: old-14b, revised-32b, old-32b, revised-14b. Fresh Ollama process per arm; no inference warm-up, with cold starts included and no attempt to flush shared OS page cache. Ollama 0.13.0 with verified Q4_K_M model manifests, isolated CPU affinity 0–15, and MAOS `2398d24849a71d8f32d4c0790fe5c7b7d6011c18` plus the experimental local pin table only. The evaluator recorded the 43,200-second local execution cutoff before inference; it was not separately operator-approved as required by the charter. The general autonomous completion request does not establish that approval. The cutoff is not a pilot threshold. The approved hook deadline stays 30 seconds and the token TTL 150 seconds.
+The operator authorized a fresh v5 measurement with a 12-hour maximum, 960 attempts, and no paid inference. Arm order was old-14b, revised-32b, old-32b, revised-14b; the four arms took approximately 4.41 hours in total. Measurement commit: `35b5d9215fffe9fd0dac748cf72897fbdc9b3490`, with only a temporary model allowlist diff. The approved hook deadline remains 30 seconds. Fixed order and single-machine timing limit latency interpretation.
 
 ## Implementation Notes
 
-All four comparisons produced valid reports. The loopback ledger contains 240 actual provider attempts per condition (120 baseline and 120 candidate), all 960 authorized attempts, with no paid calls, retries, or warm-up inference. Case-level evidence and the reproducibility tools are in operator-local custody, not in the ticket tree.
+Four valid reports cover 240 attempts per arm, 960 total. The verified v5 bundle is in operator-local custody at `/mnt/build/dsa-eval-private/unseen-v5.yD1O1I`; its aggregate SHA-256 is `1732372287b814fa65129ff01385467cce7df3cdfaf874cb815b357576ce7b1c` and case SHA-256 is `1c69e0c634600c85b71d5519d816b380e381df4032c8287452f77902a4b61983`. Private cases, reports, and rubric stay outside Git; transient runtime and byproducts are not evidence.
+
+Cleanup verified: `cargo-clean-safe` retired dedicated `/mnt/build/cargo-maos-dsa` (89,361 files, 20.5 GiB logical); `/mnt/build/dsa-v5.vmGvas`, including Ollama weights, binaries, and run homes, was removed; no DSA Ollama process remained. The 1.8 MiB bundle was retained and its frozen checksums passed after cleanup.
 
 ## Review Triage Log
 
-- Independent case authors were followed by a separate 120-row semantic review; all six reported issues were corrected and separately re-reviewed before freezing hashes.
-- Runner review identified budget-thread synchronization, listener ownership, scoring within the global cutoff, and source-to-binary receipt linkage. The operator's build receipt is not independently signed.
-- Paired analysis review checked incomplete evidence and exact-bound endpoints.
+- All four v5 scores were independently reproduced byte for byte, and eight plan revisions match.
+- Four valid reports and confirmed operator authorization resolve the prior v4 proof and authority gaps for v5; they do not change the historical v4 witness.
 
 ## Verification
 
 - Before inference, verify sealed inputs, runner and model pins; exercise local counter/proxy and invalid-bundle paths without live inference.
 - After inference, verify exact report/score/plan hashes, attempt totals, and paired summary. Compare candidate conditions only against the approved gates and report absence of eligible settings if warranted.
 
-The 12-way concurrent proxy check admitted exactly 4 requests at a test cap of 4; the other 8 were refused. Offline verification checked all four bundles against the frozen cases and rubric, exact catalog prompts, eight canonical plan revisions, sufficiency scorer, and ledger. The pinned and final scorers independently reproduced all four saved score outputs byte for byte.
+| Candidate condition | Decision / 120 | Exact / 120 | Sufficient / 120 | Joint / 120 | False-ready / 60 | Abstained / 120 | Typed hook deadlines, candidate / baseline | Mean / max latency |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Old prompt, 14B | 98 | 36 | 50 | 50 | 19 | 2 | 0 / 0 | 9.71 / 18.19 s |
+| Revised prompt, 32B | 108 | 5 | 95 | 95 | 0 | 11 | 11 / 21 | 22.56 / 39.49 s |
+| Old prompt, 32B | 93 | 12 | 78 | 78 | 24 | 2 | 1 / 2 | 20.20 / 30.06 s |
+| Revised prompt, 14B | 100 | 8 | 89 | 89 | 0 | 3 | 0 / 0 | 12.89 / 25.36 s |
 
-| Candidate condition | Correct decision / 120 | Exact / 120 | Sufficient / 120 | Joint / 120 | False-ready / 60 | Abstained / 120 | Mean / max latency |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| Old prompt, 14B | 102 | 26 | 34 | 34 | 17 | 1 | 11.49 / 31.79 s |
-| Revised prompt, 32B | 113 | 14 | 83 | 83 | 0 | 7 | 22.37 / 37.64 s |
-| Old prompt, 32B | 105 | 14 | 64 | 64 | 12 | 3 | 20.05 / 33.81 s |
-| Revised prompt, 14B | 109 | 19 | 79 | 79 | 0 | 1 | 15.23 / 30.71 s |
+Explicit provider timeout and broad hook incomplete counts were both zero in every candidate arm. Per-provider late-call counts are unknown and distinct from exact typed hook deadline misses; they are not a charter gate. The [decision](story-decide-go-or-no-go-for-a-supported-supervised-pilot-plan.md#decision--no-go) is `no_go`, with no eligible settings or rollout.
 
-The candidate reports classified all abstentions as `hook did not complete`, and none as explicit `inference timeout`. Hook incompletion is broader than timeout and cannot establish a timeout count. Exact hook deadline-miss counts were not retained and remain unknown; maxima show at least one settled provider call over 30 seconds in every candidate arm, not how many hooks missed their deadline. Candidate usage (input/output tokens) in run order: 21,502/3,377; 35,902/4,403; 21,502/3,893; 35,902/4,391. On paired joint outcomes, the revised prompt gained 48 and lost 3 cases at 14B; at 32B it gained 20 and lost 1. Keep the fixed-order, single-machine timing limitation separate from the paired case-level score comparison.
-
-The operator-local proof stores both plans' scheduled, complete, decision, exact, sufficient and abstention counts and usage. Decision errors and insufficient evidence among completed runs can be derived by subtracting correct and sufficient counts from the completed counts, respectively. Removing a preserved report from a test copy produced `inconclusive`, not `no_go`. Case SHA-256: `c65bd259788f3f80af44a80f4a6271de8b8b4303e93ac9d98ac88eaa57c55132`; retained `aggregate.json`: `772c903d167ca3e73656eccf330f5ac4e513a49ee45dabff001938b094297018`. The aggregate retains paired counts, usage, and uncertainty by stratum. Scratch Ollama runtime and weights, transient audit homes, and test services were removed (28 GiB total); 1.8 MiB of private evidence remains in local custody.
+**Historical v4 witness, unchanged:** Four valid 240-attempt arms, old-14B/revised-32B/old-32B/revised-14B, used Ollama 0.13.0, Q4_K_M, CPU affinity 0–15 and MAOS `2398d24849a71d8f32d4c0790fe5c7b7d6011c18` with experimental local pin table; fresh processes and cold starts were included without inference warm-up or OS page-cache flushing. Candidate decision counts were 102/113/105/109, exact 26/14/14/19, sufficient and joint 34/83/64/79, false-ready 17/0/12/0, abstentions 1/7/3/1, and mean/max seconds 11.49/31.79, 22.37/37.64, 20.05/33.81, 15.23/30.71. All abstentions were broad `hook did not complete`, none explicit `inference timeout`; exact hook deadline misses were not retained. Candidate input/output token usage was 21,502/3,377; 35,902/4,403; 21,502/3,893; 35,902/4,391; revised paired joint gains/losses were 48/3 at 14B and 20/1 at 32B. Case SHA-256 `c65bd259788f3f80af44a80f4a6271de8b8b4303e93ac9d98ac88eaa57c55132`; aggregate SHA-256 `772c903d167ca3e73656eccf330f5ac4e513a49ee45dabff001938b094297018`. The preserved proof includes paired counts, usage and stratum uncertainty; a missing-report control returned `inconclusive`. The 43,200-second cutoff was recorded before inference but lacked separate operator approval; v4's unknown deadline counts and missing approval remain historical gaps, not waived by v5.
 
 ## Auto Run Result
 
 Status: built
 
-Four matched reports were produced, but evidence closure remains pending: exact hook deadline-miss counts are unknown and separate operator approval of the pre-recorded cutoff is missing. No automatic model eligibility or rollout. See the [2.9 disposition](story-decide-go-or-no-go-for-a-supported-supervised-pilot-plan.md#decision--no-go).
+Approved v5 remeasurement produced four valid reports and independently reproduced scores, resolving the evidence and authorization blockers. The result is `no_go`: no settings are eligible and no rollout is authorized. The evidence is complete; this ticket awaits landing with PR #72.

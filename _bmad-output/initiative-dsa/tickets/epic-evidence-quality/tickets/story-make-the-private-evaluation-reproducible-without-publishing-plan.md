@@ -91,3 +91,4 @@ Status: built
 - Both retained v3 reports reproduced their original aggregate counts in a compatibility check. This does not supply the missing historical plan-to-prompt/rubric provenance.
 - `xtask check-ticket-tree --json` and `git diff --check` passed. Final-branch hosted CI is a separate landing gate. No inference was performed for this ticket.
 - Required scoped `cargo run --locked --offline -p xtask -- prepush --json` on delivery commit `fb7ee531` exited 0; gate wall time 58.731 s (47 passes, six skips, no diagnostics). The receipt is local; hosted discipline remains required.
+- On the v5 delivery tree, local pre-push exited 1 after 706.376 s (47 passes, five skips, `scoped-nextest` exit 100). The container cannot run the delegated systemd harness. The operator authorized exact-head hosted discipline to substitute for local pre-push on PR #72 only; no hosted gate is waived.
