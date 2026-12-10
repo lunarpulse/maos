@@ -1816,13 +1816,21 @@ Product findings of the branch-run hosted proof (`20-9-spawned-form-lifecycle-ho
 ## Deferred from: Epic 26 closure (2026-12-10)
 
 - **Epic 26 live signed-T3/XFS witnesses — Owner: `26.1` (runtime and verification owners).** Status: open; accepted residual, also covering `26.2`, `26.3` and `26.4`. Trigger: provisioned signed-T3 host available. Next: run `journey_fleet` live legs, `two_host_delegation_2b` crash cuts, egress live legs and quota witnesses; satisfy the proof contracts and close RELEASE-HOLDS rows 10 and 20.
-- **26.3 write-ahead attempt journal — Owner: `26.3`.** Status: open; a crash before observer finish can leave an attempt without a usage or unknown row. Trigger: write-ahead attempt journal story scheduled. Next: journal attempts before dispatch and witness crash recovery.
-- **26.3 per-Worker model binding for pricing — Owner: `26.3`.** Status: open; Worker egress spend is unpriced until a model is bound per Worker. Trigger: trusted per-Worker model binding available. Next: bind model identity and verify pricing.
+- **26.3 write-ahead attempt journal — Owner: `26.3`.** Status: closed locally 2026-12-10; **Closed by `29.3`**: pre-dispatch journal and crash recovery witness. Signed-host proof remains separately open.
+- **26.3 per-Worker model binding for pricing — Owner: `26.3`.** Status: closed locally 2026-12-10; **Closed by `29.3`** only where exactly one grant names the command. Multiple matching grants remain unpriced; see the Epic 29 residual register.
 - **26.4 protected-ref provisioning action — Owner: `26.4`.** Status: open. Trigger: a workflow must resist hostile pull requests. Next: reference the provisioning action from a protected ref.
 
 ## Deferred from: Epic 28 integration (2026-12-10)
 
 - **Epic 28 paid/live authorization decision — Owner: `28.3` (operator).** Status: open. Trigger: operator authorizes paid evaluation. Next: decide and authorize the 28.3 AC5–AC7 hosted batch and T4/T5 separately; pursue the 28.4 live sequence after independent labels and separate authorization.
-- **Epic 28 Ollama real-path receipt cardinality — Owner: `28.4`.** Status: open; real Ollama collection uses the kernel `IoSubsystemAdapter`, so the extra hardening does not establish real-path closure. Trigger: authorized real-path validation. Next: verify receipt cardinality through the kernel adapter and independently review the boundary.
-- **Epic 28 frozen fixture evidence hygiene — Owner: `28.4`.** Status: open; frozen fixture `basis` local-reference notes and `floors.toml` machine path need deliberate re-freeze and portable evidence handling. Trigger: approved evidence hygiene change. Next: deliberately re-freeze affected fixtures, update bindings and address the floor path with a portable contract.
-- **Epic 28 round-2 fixes not re-reviewed — Owner: `28.1`.** Status: open; also applies to `28.3` and `28.4`. Trigger: stable candidate and independent review authorization. Next: independently review each corrected delta and the integrated boundaries; tests and plants are not a review verdict.
+- **Epic 28 Ollama real-path receipt cardinality — Owner: `28.4`.** Status: closed locally 2026-12-10; **Closed by `29.1`** for the selected collector transport. Native Hello fixture and live validation remain in the Epic 29 residual register.
+- **Epic 28 frozen fixture evidence hygiene — Owner: `28.4`.** Status: closed locally 2026-12-10; **Closed by `29.2`**: affected fixtures re-frozen and bindings and floor evidence made portable. Remaining sweep dispositions and live evaluation are in the Epic 29 residual register.
+- **Epic 28 round-2 fixes not re-reviewed — Owner: `28.1`.** Status: closed under local delegated closure 2026-12-10; **Closed by `29.5`** for the scoped correction round. Exact-landing-revision review remains deferred in the Epic 29 residual register; this is not hosted or release approval.
+
+## Deferred from: Epic 29 closure (2026-12-10)
+
+- **Epic 29 residual register — Owner: per register.** Status: open. Evidence: [Epic 29 residual register](../initiative-maos/tickets/epic-29-residual-closure/epic-29-residual-closure-retrospective.md#residual-register). Trigger: per row. Next: carry each residual with its listed owner, trigger and action.
+- **Real Helm chart exposure render — Owner: `29.4`.** Status: open. Trigger: Helm available. Next: render both A2A states on a stable isolated candidate and inspect actual exposure.
+- **Lock-before-publish ordering witness — Owner: `29.3`.** Status: open. Trigger: injectable publication barrier. Next: add a deterministic ordering witness without weakening lease handling.
+- **Loopback/TCP send-stage marking — Owner: `29.5`.** Status: open. Trigger: non-TCP production router or send-stage contract change. Next: trace bridge stages and mark non-transmission only where provable.
+- **Researcher live baseline target absent — Owner: `28.3`.** Status: open; `distill_live_baseline_28_3` is absent and the 28.3 live baseline is unfinished, with a red row in the proof contract. Trigger: target lands and separately authorized live work is available. Next: run the actual target and preserve the distinction between local and live evidence.

@@ -8,9 +8,18 @@ companions: ["docs/testing/proof-contract.md"]
 after: []
 refined: true
 risk: high
+status: done
 ---
 
 # Residual closure
+
+Closure (2026-12-10): done by operator standing delegation after a lenient subagent risk check (29.1 DONE-OK, 29.2 DONE-OK, 29.3 DONE-WITH-RISK, 29.4 DONE-WITH-RISK, 29.5 DONE-WITH-RISK, 29.6 DONE-WITH-RISK; no must-fix), at the level of local candidate implementation and recorded local evidence; residuals in the retrospective register are accepted for carry-forward.
+
+Done under 2026-12-06 local-evidence ruling (extending the 2026-11-21 ruling), not new hosted or paid evidence; candidate unmerged; v1.1.0 tag, release approval, hosted/macOS legs and exact-landing-revision review deferred.
+
+**Integrated verification:** Candidate `bmad/e29-integration` combines three lanes (29.1/29.3, 29.2/29.4, 29.6) merged onto the Epic 28 base, plus the 29.5 fix round of 22 findings across two worktrees. `cargo check --workspace --all-targets` was clean; five feature shapes compiled: `--no-default-features --features air-gap`, `--no-default-features`, `--features network`, `--no-default-features --features network,wasm-host`, and default. Seven xtask gates passed; kernel tokei remained 22,919 (alarm 23,000; headroom 81). `cargo test -p maos-bin --test residual_closure_29` passed 41 tests after the 29.6 standing-row witness. `cargo test --workspace --exclude maos-bin` was green without failures; the four Epic-23-origin reds fixed were `manifest_refusal_wire_23_7` denial, `fr4_classifier_16_2`, the xtask rotation roster and `container_packaging_22_3`.
+
+`cargo test -p maos-bin --no-fail-fast` was red on environment-bound `spawned_scope_17_3c` (7) and `wasm_skill_authoring_20_8` (1), plus a deterministic integration failure, `bounded_postures_2b::cross_host_nonce_path_cannot_inherit_the_loopback_zero_sentinel`: its source-window oracle broke when 29.5 B2/B3 moved loopback `prepare_outbound` into `route_staged`. Repointing the oracle to the new seam passed 8/8. Hosted CI was not run; no paid/live execution. No integrated revision SHA was supplied.
 
 ## Description
 

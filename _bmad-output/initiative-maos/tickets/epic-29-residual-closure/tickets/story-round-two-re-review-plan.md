@@ -3,12 +3,16 @@ title: 'Round two re-review'
 type: story
 ticket: 5
 created: '2026-12-10'
-status: ready-for-dev
+status: done
 baseline_revision: 'b428daae2ba455a52313321c0aae750f4a68cc71'
 risk: high
 ---
 
 # 29.5 — Independent verdicts on ten correction deltas
+
+Closure (2026-12-10): done by operator standing delegation after a lenient subagent risk check (29.1 DONE-OK, 29.2 DONE-OK, 29.3 DONE-WITH-RISK, 29.4 DONE-WITH-RISK, 29.5 DONE-WITH-RISK, 29.6 DONE-WITH-RISK; no must-fix), at the level of local candidate implementation and recorded local evidence; residuals in the retrospective register are accepted for carry-forward.
+
+Done under 2026-12-06 local-evidence ruling (extending the 2026-11-21 ruling), not new hosted or paid evidence; candidate unmerged; v1.1.0 tag, release approval, hosted/macOS legs and exact-landing-revision review deferred. [Integrated verification](../epic-29-residual-closure.md#residual-closure).
 
 **Target:** [story](story-round-two-re-review.md), R5. This is the review brief, not a verdict. Run locally after 29.1–29.4 and 29.6 land; record their five landing SHAs and one common integrated candidate SHA. Verify each landing with `git merge-base --is-ancestor "$landing" "$candidate"`. Do not wait for paid E28 acceptance or signed T3/XFS. If a dependency is delayed, review the historical deltas against the current pinned tree first, marked **provisional**. Once integrated, compare provisional to candidate in the scoped paths and their callers; carry forward only demonstrably unchanged behavior and inspect changed boundaries before issuing the ten final verdicts. Do not review the entire tree twice.
 

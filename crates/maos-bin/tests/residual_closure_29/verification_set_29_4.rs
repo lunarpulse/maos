@@ -26,6 +26,12 @@ enum Selection {
     VerifyOffline,
     /// `MAOS_INFERENCE_MODE=replay maos eval VERB --class CLASS`.
     EvalReplay(String, String),
+    /// `cargo check --locked --offline -p PACKAGE --bin BIN --no-default-features --features F`
+    /// (the named compile control; the exact feature string is part of the selection).
+    Check(String, String, String),
+    /// `[env -u CI] cargo test --locked --offline -p PACKAGE --no-default-features --features F
+    /// --test TARGET` (a posture run under an explicit feature profile).
+    TargetFeatures(String, String, String),
 }
 
 impl Selection {
@@ -34,6 +40,12 @@ impl Selection {
             Self::Package(p) => format!("{p} (whole package)"),
             Self::Target(p, t) => format!("{p} / {t}"),
             Self::VerifyOffline => "maos verify --offline".into(),
+            Self::Check(p, b, f) => {
+                format!("cargo check {p} --bin {b} --no-default-features --features {f}")
+            }
+            Self::TargetFeatures(p, t, f) => {
+                format!("{p} / {t} under --no-default-features --features {f}")
+            }
             Self::EvalReplay(v, c) => {
                 format!("MAOS_INFERENCE_MODE=replay maos eval {v} --class {c}")
             }
@@ -67,6 +79,14 @@ fn required() -> BTreeSet<Selection> {
         eval("intro", "hello-spirit"),
         eval("extract", "mira"),
         eval("phrase", "nash"),
+        // Story 29.6: the air-gap compile control and both posture profiles.
+        Selection::Check("maos-bin".into(), "maos".into(), "air-gap".into()),
+        target("maos-bin", "airgap_posture_23_6"),
+        Selection::TargetFeatures(
+            "maos-bin".into(),
+            "airgap_posture_23_6".into(),
+            "network,wasm-host".into(),
+        ),
     ]
     .into_iter()
     .collect()
@@ -215,6 +235,32 @@ fn resolves(dir: &std::path::Path, manifest: &toml::Value, target: &str) -> bool
         .is_some_and(|file| !explicit.iter().any(|(_, path)| path == file))
 }
 
+/// Every comma-separated feature of `features` that `package` does not declare.
+fn missing_features(package: &str, features: &str) -> Vec<String> {
+    let declared: Vec<String> = members()
+        .into_iter()
+        .find(|(n, _, _)| n == package)
+        .and_then(|(_, _, m)| m.get("features").and_then(toml::Value::as_table).cloned())
+        .map(|t| t.keys().cloned().collect())
+        .unwrap_or_default();
+    features
+        .split(',')
+        .filter(|f| !declared.iter().any(|d| d == f))
+        .map(|f| format!("{package} declares no feature `{f}`"))
+        .collect()
+}
+
+fn has_bin(package: &str, bin: &str) -> bool {
+    members()
+        .into_iter()
+        .find(|(n, _, _)| n == package)
+        .and_then(|(_, _, m)| m.get("bin").and_then(toml::Value::as_array).cloned())
+        .is_some_and(|bins| {
+            bins.iter()
+                .any(|b| b.get("name").and_then(toml::Value::as_str) == Some(bin))
+        })
+}
+
 /// The one required target absent from the tree, allowed ONLY while the contract carries its
 /// explicit red record (known-reds entry 3).
 const ABSENT_RED: (&str, &str) = ("researcher", "distill_live_baseline_28_3");
@@ -230,6 +276,17 @@ fn unresolved(selections: &BTreeSet<Selection>, doc: &str) -> Vec<String> {
         let (package, target) = match selection {
             Selection::Package(p) => (p.as_str(), None),
             Selection::Target(p, t) => (p.as_str(), Some(t.as_str())),
+            Selection::TargetFeatures(p, t, f) => {
+                out.extend(missing_features(p, f));
+                (p.as_str(), Some(t.as_str()))
+            }
+            Selection::Check(p, bin, f) => {
+                out.extend(missing_features(p, f));
+                if !has_bin(p, bin) {
+                    out.push(format!("{p} has no [[bin]] `{bin}`"));
+                }
+                continue;
+            }
             _ => continue,
         };
         if package_dir(package).is_none() {
@@ -306,8 +363,26 @@ fn parse(lines: &[String]) -> (BTreeSet<Selection>, Vec<String>) {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let tokens: Vec<&str> = line.split_whitespace().collect();
+        let mut tokens: Vec<&str> = line.split_whitespace().collect();
+        // `env -u CI` only clears the hosted-CI marker; it does not change the selection.
+        if tokens.starts_with(&["env", "-u", "CI"]) {
+            tokens.drain(..3);
+        }
         let selection = match tokens.as_slice() {
+            ["cargo", "check", "--locked", "--offline", "-p", package, "--bin", bin, "--no-default-features", "--features", features] => {
+                Some(Selection::Check(
+                    (*package).into(),
+                    (*bin).into(),
+                    (*features).into(),
+                ))
+            }
+            ["cargo", "test", "--locked", "--offline", "-p", package, "--no-default-features", "--features", features, "--test", target] => {
+                Some(Selection::TargetFeatures(
+                    (*package).into(),
+                    (*target).into(),
+                    (*features).into(),
+                ))
+            }
             ["cargo", "test", "--locked", "--offline", "-p", package] => {
                 Some(Selection::Package((*package).into()))
             }
@@ -537,4 +612,32 @@ fn target_resolution_follows_the_manifest_target_tables_not_loose_name_matches()
     assert!(!resolves(&dir, &bin, "ghost"));
     assert!(resolves(&dir, &bin, "other"));
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_air_gap_rows_require_their_exact_feature_profile() {
+    let lines = block_lines(&contract());
+    let mutate = |from: &str, to: &str| -> Vec<String> {
+        lines.iter().map(|l| l.replace(from, to)).collect()
+    };
+    // Posture run on `air-gap` alone (Cargo would report zero tests passed): not the selection.
+    let air_gap_only = mutate("--features network,wasm-host", "--features air-gap");
+    assert_eq!(
+        missing(&air_gap_only),
+        vec!["maos-bin / airgap_posture_23_6 under --no-default-features --features network,wasm-host".to_string()]
+    );
+    // A renamed compile-control feature is a different selection and does not resolve.
+    let renamed = mutate("--features air-gap", "--features air-gapped");
+    assert_eq!(missing(&renamed).len(), 1, "{:?}", missing(&renamed));
+    let (found, _) = parse(&renamed);
+    assert!(unresolved(&found, &contract())
+        .iter()
+        .any(|m| m.contains("declares no feature `air-gapped`")),);
+    // Dropping the control row is named.
+    let dropped: Vec<String> = lines
+        .iter()
+        .filter(|l| !l.starts_with("cargo check "))
+        .cloned()
+        .collect();
+    assert_eq!(missing(&dropped).len(), 1);
 }
