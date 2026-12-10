@@ -1,4 +1,4 @@
-next_id = 6
+next_id = 7
 
 [[entry]]
 id = 1
@@ -57,13 +57,27 @@ plan_checkpoint = true
 done_checkpoint = true
 
 [[entry]]
+id = 6
+type = "story"
+title = "Air-gap build repair"
+description = "Restore the no-network host build controls while retaining local trust, audit and safe offline purge."
+verify = "The supported feature matrix compiles, both posture profiles execute their assertions, and the standing proof commands distinguish compile controls from runtime evidence."
+covers = ["R6"]
+after = []
+hitl = false
+risk = "high"
+refine = true
+plan_checkpoint = true
+done_checkpoint = true
+
+[[entry]]
 id = 5
 type = "story"
 title = "Round two re-review"
 description = "Obtain independent different-family verdicts on the last corrections, not merely the defects that prompted them. Historical review may begin in parallel; final disposition needs the integrated revision."
 verify = "All ten correction deltas, including containment round 1, have independent revision-bound verdicts on the integrated candidate; survivors have one verified fix or a residual owner and trigger."
 covers = ["R5"]
-after = [1, 2, 3, 4]
+after = [1, 2, 3, 4, 6]
 hitl = false
 risk = "high"
 refine = true

@@ -4,7 +4,7 @@ type: story
 title: "Round two re-review"
 parent: epic-29-residual-closure
 covers: ["R5"]
-after: [1, 2, 3, 4]
+after: [1, 2, 3, 4, 6]
 refined: true
 hitl: false
 risk: high
@@ -47,4 +47,4 @@ Review only unauthorized effects or reads, wrong or missing actors on durable ro
 
 ## Notes
 
-- Decision (operator, 2026-12-10): include the unreviewed 24.4 round-1 correction. Waits on 29.1–29.4 for the final-tree verdict only; 28.1 supplies the already-landed protocol correction. Extra review check: reconcile ten distinct round-specific verdicts against the matrix before the retrospective.
+- Decision (operator, 2026-12-10): include the unreviewed 24.4 round-1 correction. Waits on 29.1–29.4 and 29.6 for the final-tree verdict only; 28.1 supplies the already-landed protocol correction. Extra review check: reconcile ten distinct round-specific verdicts against the matrix before the retrospective.

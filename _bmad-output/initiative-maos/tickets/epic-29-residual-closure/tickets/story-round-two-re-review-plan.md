@@ -10,7 +10,7 @@ risk: high
 
 # 29.5 — Independent verdicts on ten correction deltas
 
-**Target:** [story](story-round-two-re-review.md), R5. This is the review brief, not a verdict. Run locally after 29.1–29.4 land; record their four landing SHAs and one common integrated candidate SHA. Verify each landing with `git merge-base --is-ancestor "$landing" "$candidate"`. Do not wait for paid E28 acceptance or signed T3/XFS. If a dependency is delayed, review the historical deltas against the current pinned tree first, marked **provisional**. Once integrated, compare provisional to candidate in the scoped paths and their callers; carry forward only demonstrably unchanged behavior and inspect changed boundaries before issuing the ten final verdicts. Do not review the entire tree twice.
+**Target:** [story](story-round-two-re-review.md), R5. This is the review brief, not a verdict. Run locally after 29.1–29.4 and 29.6 land; record their five landing SHAs and one common integrated candidate SHA. Verify each landing with `git merge-base --is-ancestor "$landing" "$candidate"`. Do not wait for paid E28 acceptance or signed T3/XFS. If a dependency is delayed, review the historical deltas against the current pinned tree first, marked **provisional**. Once integrated, compare provisional to candidate in the scoped paths and their callers; carry forward only demonstrably unchanged behavior and inspect changed boundaries before issuing the ten final verdicts. Do not review the entire tree twice.
 
 ## AC1 — Review matrix
 
@@ -47,7 +47,7 @@ Measured from integration history at `b428daae`; each range is parent → correc
 
 | D-row | Options | Recommendation and evidence | Ruling |
 |---|---|---|---|
-| D-29.5-01 — when to freeze the verdict | A: one integrated candidate after 29.1–29.4, provisional current-tree inspection if delayed; B: finalize on the historical tips | A: the collector transport and metering have later changes; B could certify code no longer selected. | A, operator standing ruling 2026-12-10. |
+| D-29.5-01 — when to freeze the verdict | A: one integrated candidate after 29.1–29.4 and 29.6, provisional current-tree inspection if delayed; B: finalize on the historical tips | A: the collector transport and metering have later changes; B could certify code no longer selected. | A, operator standing ruling 2026-12-10. |
 
 Forecast from the measured diff paths and review/ledger deliverables: no planned Rust edits, +0.000 non-kernel kLOC and +0.000 kernel kLOC before findings. Conditional fixes are not pre-authorized expansions: forecast per affected non-kernel path from the actual findings before fixing, then record the measured delta. Kernel baseline 22,919 tokei; 81 below 23,000 alarm, 24,000 envelope. Measurement at creation: `check-kernel-baseline --json` 29,326 physical lines, no changed paths; `kloc-check --json` 22,919 kernel code lines. Rerun both with the prebuilt local xtask at landing. No kernel edit, re-pin or HISTORY row expected. If a fix needs kernel work, stop that part, record the non-kernel alternatives in a D-row for ruling; do not prototype. Any separately ruled actual pin change uses `scripts/repin.py` and its HISTORY row in the same commit.
 
