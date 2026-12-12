@@ -196,6 +196,9 @@ pub enum AmbiguityPromptRevision {
     V1,
     /// The E28.4 candidate `orchestrator-ambiguity/v2` template.
     V2,
+    /// The E28.4 candidate `orchestrator-ambiguity/v3` template (evaluation
+    /// only, like V2; production stays V1).
+    V3,
 }
 
 impl AmbiguityPromptRevision {
@@ -204,6 +207,7 @@ impl AmbiguityPromptRevision {
         match self {
             Self::V1 => AMBIGUITY_PROMPT_VERSION,
             Self::V2 => "orchestrator-ambiguity/v2",
+            Self::V3 => "orchestrator-ambiguity/v3",
         }
     }
 
@@ -212,6 +216,7 @@ impl AmbiguityPromptRevision {
         match self {
             Self::V1 => AMBIGUITY_PROMPT_TEMPLATE,
             Self::V2 => include_str!("../prompts/ambiguity-v2.txt"),
+            Self::V3 => include_str!("../prompts/ambiguity-v3.txt"),
         }
     }
 }

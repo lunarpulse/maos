@@ -88,6 +88,14 @@ only. No promoted recording is committed yet: acquisition needs the paid hosted 
 retained 2026-11-15 live recording under `xtask/tests/fixtures/eval-report/` was recorded with the retired synthesis
 template, so it is historical report evidence, not the promoted fixture.
 
+### Local-record batches (operator ruling R1, 2026-12-12)
+
+A Researcher batch may instead be recorded locally by the operator, with the operator's own credentials, no hosted dispatch and no push. `scripts/e28_local_record_researcher.sh` (run from the repository root with a built `maos`, an output directory that must not exist and k, default 5) runs k sequential full recordings (`maos eval distill --class researcher`, `MAOS_INFERENCE_MODE=record`, no retries; exit 1 is a measurement only with exactly one result line), then, with a built `xtask`, checks the set with `xtask eval-report --structure-only --provenance local-record` and only if all k repeats are structurally valid runs the judge-only leg (`--cassette <repeat 1> --judge-repeat k`). The report, `--calibrate` and `--require-archive` take `--provenance local-record` (default `hosted`) and apply the same checks as for a hosted batch: k, unique ordinals, the sha256 of every recording and result line, the no-duplicate-survey rule, replay-derived scores only, the judge-only receipt bound to designated repeat 1 and k, ordered judge replay and the promotion digest chain.
+
+Each invocation writes a `maos.eval.dispatch/v1` receipt with `event: "local-record"` instead of `workflow_dispatch`; a hosted receipt is refused as local and the reverse, so batches cannot mix. Beyond the hosted fields a receipt retains the process evidence: argv, exit code, UTC start and end (invocations must not overlap and run in ordinal order), stdout and stderr files with their sha256, the sha256 of the `maos` binary, the git HEAD (40 hex), a `clean_worktree` flag and the host (`uname -srm`). All receipts of a batch, the judge-only receipt included, must agree on the binary, tree state and host. The run id names the local batch (`local-<UTC stamp>`), the attempt is 1. A batch recorded from a dirty worktree is reported with `clean_worktree: false` but calibrates and promotes nothing.
+
+Reports carry `evidence.class: "local-record"`, `authenticated: false` and a note saying the evidence is operator-run and never authenticated as GitHub-origin. The limit is stated, not hidden: these are digests and process records the operator produced on their own machine, consistent with each other and with the replay, but nothing independent vouches for them or for the provider capture behind the recordings.
+
 ### 28.4 holdout acquisition
 
 28.4 uses a separate, explicitly live command; the legacy `eval halt` and `eval distill` recorders do not collect these holdouts:

@@ -42,6 +42,35 @@ const EPS: f64 = 1e-9;
 /// What `evidence.class: "bound"` asserts (D-28-3-R3 A): consistency with the
 /// supplied receipts and digests, not authentication as GitHub-origin evidence.
 const BOUND_NOTE: &str = "bound means consistent with the supplied receipts and digests, not authenticated as GitHub-origin evidence";
+/// What `evidence.class: "local-record"` asserts (operator ruling R1,
+/// 2026-12-12): consistency with operator-run local receipts and retained
+/// process evidence. Nothing here is, or is ever labelled, GitHub-origin.
+const LOCAL_NOTE: &str = "operator-run local evidence, consistent with the supplied receipts and digests, never authenticated as GitHub-origin evidence";
+
+/// Which receipt class a Researcher batch is bound under. The receipt's own
+/// `event` must be this class' (`workflow_dispatch` or `local-record`), so a
+/// hosted receipt is never read as a local one or the reverse.
+#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+enum Provenance {
+    Hosted,
+    LocalRecord,
+}
+
+impl Provenance {
+    fn event(self) -> &'static str {
+        match self {
+            Self::Hosted => "workflow_dispatch",
+            Self::LocalRecord => "local-record",
+        }
+    }
+
+    fn report_class(self) -> &'static str {
+        match self {
+            Self::Hosted => "bound",
+            Self::LocalRecord => "local-record",
+        }
+    }
+}
 /// The NFR-Aud-7 metrics of `maos eval distill`: name, bound, is a ceiling.
 const DISTILL: [(&str, f64, bool); 5] = [
     ("recall", RECALL_FLOOR, false),
@@ -132,6 +161,11 @@ pub struct Args {
     /// The workflow run attempt the receipts must name (a positive integer).
     #[arg(long)]
     run_attempt: Option<u64>,
+    /// The receipt class of the batch: `hosted` (default; `workflow_dispatch`
+    /// run/attempt receipts) or `local-record` (operator-run local recordings
+    /// with retained process evidence; `--run-id` names the local batch).
+    #[arg(long, value_enum, default_value_t = Provenance::Hosted)]
+    provenance: Provenance,
     /// Compare only (set per side from its evidence descriptor): the side's
     /// configuration tree; `None` means `root`.
     #[arg(skip)]
@@ -1904,6 +1938,12 @@ struct Verified {
     sha: String,
     run_id: String,
     attempt: u64,
+    /// The facts a local-record batch's receipts share (`None`: hosted).
+    local: Option<LocalFacts>,
+    /// UTC end (epoch seconds) of the last full invocation (local-record; 0 when hosted).
+    last_end: i64,
+    /// The `cassette` string result line 1 (the designated repeat) reports.
+    designated_cassette: String,
 }
 
 /// What binding the k lines to their receipts yields.
@@ -1911,6 +1951,119 @@ struct Receipts {
     sha: String,
     dispatch_sha256: String,
     designated: usize,
+    local: Option<LocalFacts>,
+    last_end: i64,
+    designated_cassette: String,
+}
+
+/// What every receipt of one local-record batch has in common: the `maos`
+/// binary, whether the git worktree was clean, and the host.
+#[derive(Clone, PartialEq)]
+struct LocalFacts {
+    bin: String,
+    maos_sha256: String,
+    clean: bool,
+    host: String,
+}
+
+/// `YYYY-MM-DDTHH:MM:SSZ` as a real UTC instant (epoch seconds): month, day
+/// (leap years included), hour, minute and second ranges are checked.
+fn utc_epoch(s: &str) -> Option<i64> {
+    let b = s.as_bytes();
+    let shaped = b.len() == 20
+        && b.iter().enumerate().all(|(i, c)| match i {
+            4 | 7 => *c == b'-',
+            10 => *c == b'T',
+            13 | 16 => *c == b':',
+            19 => *c == b'Z',
+            _ => c.is_ascii_digit(),
+        });
+    if !shaped {
+        return None;
+    }
+    let n = |r: std::ops::Range<usize>| s[r].parse::<i64>().ok();
+    let (y, mo, d) = (n(0..4)?, n(5..7)?, n(8..10)?);
+    let (h, mi, se) = (n(11..13)?, n(14..16)?, n(17..19)?);
+    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    let days_in_month = match mo {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return None,
+    };
+    if d < 1 || d > days_in_month || h > 23 || mi > 59 || se > 59 {
+        return None;
+    }
+    let shifted = if mo <= 2 { y - 1 } else { y };
+    let era = shifted.div_euclid(400);
+    let year_of_era = shifted - era * 400;
+    let day_of_year = (153 * ((mo + 9) % 12) + 2) / 5 + d - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    let days = era * 146_097 + day_of_era - 719_468;
+    Some(days * 86_400 + h * 3_600 + mi * 60 + se)
+}
+
+/// The retained process evidence of one local-record receipt: the exact argv
+/// (`<maos> eval distill --class researcher`; the judge-only leg adds exactly
+/// `--cassette <survey path as recorded> --judge-repeat <k>`), real UTC start
+/// and end, the `maos` binary digest, the clean-worktree flag and the host.
+/// Returns the shared facts and the start and end instants.
+fn check_process(
+    receipt: &Value,
+    judge: Option<(usize, &str)>,
+) -> Result<(LocalFacts, i64, i64), String> {
+    let argv = array(receipt, "argv")?
+        .iter()
+        .map(|a| a.as_str())
+        .collect::<Option<Vec<_>>>()
+        .filter(|a| a.first().is_some_and(|bin| !bin.is_empty()))
+        .ok_or("eval-report: a local-record receipt's `argv` is not a non-empty string list")?;
+    let mut expected: Vec<String> = ["eval", "distill", "--class", "researcher"]
+        .iter()
+        .map(|a| (*a).to_owned())
+        .collect();
+    if let Some((k, survey)) = judge {
+        expected.extend([
+            "--cassette".to_owned(),
+            survey.to_owned(),
+            "--judge-repeat".to_owned(),
+            k.to_string(),
+        ]);
+    }
+    if argv[1..].iter().map(|a| a.to_owned()).collect::<Vec<_>>() != expected {
+        return Err(format!(
+            "eval-report: a local-record receipt's `argv` is not exactly `<maos> {}`",
+            expected.join(" ")
+        ));
+    }
+    let (started, ended) = (
+        utc_epoch(text(receipt, "started_utc")?),
+        utc_epoch(text(receipt, "ended_utc")?),
+    );
+    let (Some(started), Some(ended)) = (started, ended) else {
+        return Err("eval-report: a local-record receipt has no valid UTC start and end".into());
+    };
+    if started > ended {
+        return Err("eval-report: a local-record receipt ends before it starts".into());
+    }
+    let maos_sha256 = text(receipt, "maos_sha256")?;
+    if !is_sha256(maos_sha256) {
+        return Err("eval-report: a local-record receipt's `maos_sha256` is not a digest".into());
+    }
+    let host = text(receipt, "host")?;
+    if host.is_empty() || host.len() > 200 || host.chars().any(char::is_control) {
+        return Err(
+            "eval-report: a local-record receipt's `host` is not a host description".into(),
+        );
+    }
+    let facts = LocalFacts {
+        bin: argv[0].to_owned(),
+        maos_sha256: maos_sha256.to_owned(),
+        clean: boolean(receipt, "clean_worktree")?,
+        host: host.to_owned(),
+    };
+    Ok((facts, started, ended))
 }
 
 /// Bind the k result lines to their dispatch receipts: one per line, the
@@ -1944,6 +2097,9 @@ fn bind_dispatch(
     let mut ordinals = BTreeSet::new();
     let mut evidence = Vec::new();
     let mut designated = None;
+    let mut designated_cassette = String::new();
+    let mut local: Option<LocalFacts> = None;
+    let mut stamps: Vec<(u64, i64, i64)> = Vec::new();
     for receipt in &records {
         let index = receipt
             .get("result_line_index")
@@ -1962,6 +2118,7 @@ fn bind_dispatch(
         }
         if ordinal == 1 {
             designated = Some(index);
+            designated_cassette = text(&lines[index], "cassette")?.to_owned();
         }
         let line = &lines[index];
         let this_sha = text(receipt, "sha")?;
@@ -1976,7 +2133,7 @@ fn bind_dispatch(
             &[
                 ("schema", json!(DISPATCH_SCHEMA)),
                 ("class", json!("researcher")),
-                ("event", json!("workflow_dispatch")),
+                ("event", json!(args.provenance.event())),
                 ("run_id", json!(run_id)),
                 ("run_attempt", json!(attempt)),
                 ("repeats", json!(k)),
@@ -2013,11 +2170,36 @@ fn bind_dispatch(
             ));
         }
         check_evidence(&base, receipt, raw[index], &mut evidence)?;
+        if args.provenance == Provenance::LocalRecord {
+            let (facts, started, ended) = check_process(receipt, None)?;
+            if *local.get_or_insert_with(|| facts.clone()) != facts {
+                return Err(
+                    "eval-report: the local-record receipts disagree on the maos binary, worktree state or host (mixed batch)"
+                        .into(),
+                );
+            }
+            stamps.push((ordinal, started, ended));
+        }
+    }
+    // Local-record invocations ran one after another, in ordinal order.
+    stamps.sort();
+    let mut last_end = 0_i64;
+    for (_, started, ended) in &stamps {
+        if *started < last_end {
+            return Err(
+                "eval-report: the local-record invocations overlap or are out of ordinal order"
+                    .into(),
+            );
+        }
+        last_end = *ended;
     }
     Ok(Receipts {
         sha: sha.unwrap_or_default(),
         dispatch_sha256: hex(&bytes),
         designated: designated.ok_or("eval-report: no receipt numbers a run 1")?,
+        local,
+        last_end,
+        designated_cassette,
     })
 }
 
@@ -2266,6 +2448,12 @@ fn aggregate_inner(
         other => return Err(format!("eval-report: unknown event `{other}`")),
     };
     let bound = args.dispatch.is_some() || args.run_attempt.is_some();
+    if args.provenance == Provenance::LocalRecord && !bound {
+        return Err(
+            "eval-report: --provenance local-record binds a Researcher batch with --dispatch and --run-attempt"
+                .into(),
+        );
+    }
     if bound && kind != "distill" {
         return Err("eval-report: --dispatch/--run-attempt bind a Researcher batch only".into());
     }
@@ -2604,6 +2792,13 @@ fn aggregate_inner(
         })
         .collect();
     let evidence = match &receipts {
+        Some(r) if args.provenance == Provenance::LocalRecord => json!({
+            "class": "local-record", "rescored": true, "run_id": args.run_id,
+            "run_attempt": args.run_attempt, "head_sha": r.sha,
+            "dispatch_sha256": r.dispatch_sha256,
+            "clean_worktree": r.local.as_ref().is_some_and(|l| l.clean),
+            "authenticated": false, "note": LOCAL_NOTE,
+        }),
         Some(r) => json!({
             "class": "bound", "rescored": true, "run_id": args.run_id,
             "run_attempt": args.run_attempt, "workflow_sha": r.sha,
@@ -2672,11 +2867,20 @@ fn aggregate_inner(
         sha: r.sha,
         run_id: args.run_id.clone().unwrap_or_default(),
         attempt: args.run_attempt.unwrap_or_default(),
+        local: r.local,
+        last_end: r.last_end,
+        designated_cassette: r.designated_cassette,
     });
     if args.require_archive {
         let batch = verified
             .as_ref()
             .ok_or("eval-report: --require-archive needs a dispatch-bound batch")?;
+        if batch.local.as_ref().is_some_and(|l| !l.clean) {
+            return Err(
+                "eval-report: a local-record batch recorded from a dirty worktree is not promotion evidence"
+                    .into(),
+            );
+        }
         let (file, sha) = archive_file.ok_or(
             "eval-report: --require-archive: the floor record names no archived judge result",
         )?;
@@ -2770,6 +2974,42 @@ fn check_report_evidence<'a>(v: &'a Value, kind: &str, k: u64) -> Result<Option<
             {
                 return Err(bad(
                     "of a bound report is not a re-derived, receipt-bound batch",
+                ));
+            }
+            Ok(Some(run_id))
+        }
+        "local-record" => {
+            let exact = [
+                "class",
+                "rescored",
+                "run_id",
+                "run_attempt",
+                "head_sha",
+                "dispatch_sha256",
+                "clean_worktree",
+                "authenticated",
+                "note",
+            ];
+            if object.len() != exact.len() || exact.iter().any(|key| !object.contains_key(*key)) {
+                return Err(bad(
+                    "of a local-record report has not exactly its receipt fields",
+                ));
+            }
+            let run_id = text(evidence, "run_id")?;
+            let sha = text(evidence, "head_sha")?;
+            boolean(evidence, "clean_worktree")?;
+            if evidence["rescored"] != true
+                || evidence["authenticated"] != false
+                || evidence["note"] != LOCAL_NOTE
+                || run_id.is_empty()
+                || uint(evidence, "run_attempt")? == 0
+                || sha.len() != 40
+                || !sha.bytes().all(|b| b.is_ascii_hexdigit())
+                || !is_sha256(text(evidence, "dispatch_sha256")?)
+                || !(1..=maos_bench::distill_eval::MAX_JUDGE_REPEAT as u64).contains(&k)
+            {
+                return Err(bad(
+                    "of a local-record report is not a re-derived, receipt-bound batch",
                 ));
             }
             Ok(Some(run_id))
@@ -3462,6 +3702,17 @@ fn replay_consistency_label() -> Value {
     })
 }
 
+/// The label of a calibration: the replay-consistent one, and for a
+/// local-record batch also its provenance and the operator-run limit.
+fn calibration_label(local: bool) -> Value {
+    let mut label = replay_consistency_label();
+    if local {
+        label["provenance"] = json!("local-record");
+        label["note"] = json!(LOCAL_NOTE);
+    }
+    label
+}
+
 /// D-28-1-03 A: floor = max(spec minimum, Wilson lower bound of the measured
 /// baseline rounded down to 0.01). A mean below the spec minimum never lowers
 /// the floor: it fails and asks for an operator spec-change D-row.
@@ -3480,7 +3731,16 @@ fn calibrate(args: &Args) -> Result<(Value, Vec<String>), String> {
             let (report, _, verified, lines) = aggregate_inner(args)?;
             (report, verified, Some(lines))
         }
-        (None, Some(path)) => (live(path)?, None, None),
+        (None, Some(path)) => {
+            if args.provenance == Provenance::LocalRecord {
+                return Err(
+                    "eval-report: --provenance local-record calibrates a verified --results \
+                     batch only, never a --result file"
+                        .into(),
+                );
+            }
+            (live(path)?, None, None)
+        }
         (None, None) => {
             return Err("eval-report: --calibrate needs --result or --results".into());
         }
@@ -3505,11 +3765,18 @@ fn calibrate(args: &Args) -> Result<(Value, Vec<String>), String> {
         }
     }
     if live["eval"] == "distill" {
-        if live["evidence"]["class"] != "bound" || verified.is_none() {
+        if live["evidence"]["class"] != args.provenance.report_class() || verified.is_none() {
             return Err(
                 "eval-report: a Researcher calibration needs the re-derived report of \
                  --results with --dispatch and --run-attempt; an unverified aggregate is \
                  historical, not calibration evidence"
+                    .into(),
+            );
+        }
+        if live["evidence"]["clean_worktree"] == false {
+            return Err(
+                "eval-report: a local-record batch recorded from a dirty worktree is disclosed, \
+                 but it calibrates nothing"
                     .into(),
             );
         }
@@ -3587,7 +3854,9 @@ fn calibrate(args: &Args) -> Result<(Value, Vec<String>), String> {
     };
     let report = json!({
         "schema": CALIBRATION_SCHEMA,
-        "evidence": replay_consistency_label(),
+        "evidence": calibration_label(
+            verified.is_some() && live["evidence"]["class"] == "local-record",
+        ),
         "metric": name, "class": live["class"], "k": live["k"],
         "model_id": live["model_id"],
         "prompt_version": live["prompt_version"], "prompt_sha256": live["prompt_sha256"],
@@ -3676,7 +3945,7 @@ fn bind_judge_only(
         &[
             ("schema", json!(DISPATCH_SCHEMA)),
             ("class", json!("researcher-judge-only")),
-            ("event", json!("workflow_dispatch")),
+            ("event", json!(args.provenance.event())),
             ("run_id", json!(batch.run_id)),
             ("run_attempt", json!(batch.attempt)),
             ("repeats", json!(counts.k)),
@@ -3688,6 +3957,45 @@ fn bind_judge_only(
         ],
         "judge-only receipt",
     )?;
+    if let Some(facts) = &batch.local {
+        let designated_cassette = Some(batch.designated_cassette.as_str());
+        if designated_cassette != Some(survey_name) {
+            return Err(
+                "eval-report: the judge-only run's survey path is not the designated repeat 1's \
+                 recorded cassette"
+                    .into(),
+            );
+        }
+        let (own, started, _) = check_process(&receipt, Some((counts.k, survey_name)))?;
+        if own.maos_sha256 != facts.maos_sha256
+            || own.host != facts.host
+            || own.bin != facts.bin
+            || started < batch.last_end
+        {
+            return Err(
+                "eval-report: the judge-only receipt's process evidence is not this batch's \
+                 (binary, host) or precedes its survey runs"
+                    .into(),
+            );
+        }
+        if !own.clean {
+            return Err(
+                "eval-report: the judge-only run was recorded from a dirty worktree".into(),
+            );
+        }
+        let (_, stderr_bytes) = maos_eval::distill_replay::read_in_root(
+            &evidence_base(args)?,
+            text(&receipt, "stderr")?,
+            true,
+            "judge-only stderr",
+        )?
+        .ok_or("eval-report: the judge-only stderr is missing")?;
+        if hex(&stderr_bytes) != text(&receipt, "stderr_sha256")? {
+            return Err(
+                "eval-report: the judge-only stderr is not the one its receipt names".into(),
+            );
+        }
+    }
     // The receipt names the result by its path under the artifact root; it
     // must resolve (every symlink resolved, inside that root) to this file.
     let evidence = evidence_base(args)?;
@@ -3906,5 +4214,28 @@ mod tests {
             err.contains("majority other than 1 for an empty sample"),
             "{err}"
         );
+    }
+
+    /// A receipt's timestamps are real UTC instants: calendar-valid (leap
+    /// years included) and ordered by value, not by shape.
+    #[test]
+    fn utc_stamps_are_calendar_valid_instants() {
+        assert_eq!(utc_epoch("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(utc_epoch("2024-02-29T23:59:59Z"), Some(1_709_251_199));
+        assert_eq!(utc_epoch("2000-02-29T00:00:00Z"), Some(951_782_400));
+        for bad in [
+            "2023-02-29T00:00:00Z",
+            "1900-02-29T00:00:00Z",
+            "2025-13-01T00:00:00Z",
+            "2025-00-10T00:00:00Z",
+            "2025-04-31T00:00:00Z",
+            "2025-01-01T24:00:00Z",
+            "2025-01-01T00:60:00Z",
+            "2025-01-01T00:00:60Z",
+            "2025-01-01 00:00:00Z",
+            "+025-01-01T00:00:00Z",
+        ] {
+            assert_eq!(utc_epoch(bad), None, "{bad}");
+        }
     }
 }

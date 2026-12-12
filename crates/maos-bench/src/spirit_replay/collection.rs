@@ -621,9 +621,21 @@ mod tests {
         revision: orchestrator::AmbiguityPromptRevision,
     ) -> (std::path::PathBuf, String) {
         let out = dir.join("captured.json");
-        let matrix = orchestrator_collection_plan(revision).unwrap();
+        let matrix = super::super::orchestrator_plan(revision).unwrap();
         assert_eq!(matrix.prompt_version, revision.version());
-        let capture = admit_value(dir, &admission_for(&matrix)).unwrap();
+        let capture = if revision == super::super::COLLECTION_REVISION {
+            admit_value(dir, &admission_for(&matrix)).unwrap()
+        } else {
+            // A historical archive can no longer be admitted; build one for replay only.
+            assert!(admit_value(dir, &admission_for(&matrix)).is_err());
+            Collection {
+                class: "orchestrator",
+                plan: matrix,
+                run_id: "local-test-control".into(),
+                hello: Vec::new(),
+                admission_sha256: sha256_hex(revision.version().as_bytes()),
+            }
+        };
         authorize(dir, &capture);
         let a = Arc::new(AllHalt("anthropic", AtomicUsize::new(0)));
         let o = Arc::new(AllHalt("openai", AtomicUsize::new(0)));
@@ -668,22 +680,105 @@ mod tests {
     }
 
     #[test]
+    fn historical_packets_and_foreign_cells_are_refused_for_a_new_collection() {
+        use orchestrator::AmbiguityPromptRevision::{V1, V2, V3};
+        let dir = private_tempdir();
+        let current = orchestrator_collection_plan(V3).unwrap();
+        admit_value(dir.path(), &admission_for(&current)).expect("v3 admits");
+
+        // The historical (v1/v2-era) packet is refused with its typed reason.
+        for revision in [V1, V2] {
+            let plan = super::super::orchestrator_plan(revision).unwrap();
+            let refusal = admit_value(dir.path(), &admission_for(&plan))
+                .err()
+                .unwrap();
+            assert!(refusal.contains("historical replay-only"), "{refusal}");
+        }
+
+        // A v3 admission carrying an old corpus identity, wrong label, or a
+        // swapped template pair never reaches a plan.
+        let old = super::super::orchestrator_plan(V2).unwrap();
+        for (field, value) in [
+            ("corpus_version", json!(old.corpus_version)),
+            ("corpus_sha256", json!(old.corpus_sha256)),
+            ("label_version", json!("oracle-witness-v0")),
+            ("prompt_version", json!(old.prompt_version)),
+            ("template_sha256", json!(old.template_sha256)),
+        ] {
+            let mut decision = admission_for(&current);
+            decision[field] = value;
+            assert!(admit_value(dir.path(), &decision).is_err(), "{field}");
+        }
+
+        // Cells: the exact 48 are admitted; an old-packet row, a tuning row,
+        // a reordered pair, a wrong or aliased model, a drop or an extra are not.
+        let cells = admission_for(&current)["cells"].clone();
+        let tuning = {
+            let packet: serde_json::Value =
+                serde_json::from_str(super::super::HOLDOUT_V3_PACKET.fixture).unwrap();
+            packet["tuning"][0].clone()
+        };
+        let cell_edits: Vec<Box<dyn Fn(&mut Vec<serde_json::Value>)>> = vec![
+            Box::new(|c| c[0]["row_id"] = json!(super::super::HISTORICAL_PACKET.row_ids[0])),
+            Box::new(move |c| {
+                c[0]["row_id"] = tuning["id"].clone();
+                c[1]["row_id"] = tuning["id"].clone();
+            }),
+            Box::new(|c| c.swap(0, 1)),
+            Box::new(|c| c.swap(0, 2)),
+            Box::new(|c| c[1]["model_id"] = json!("gpt-4o-mini")),
+            Box::new(|c| c[0]["family"] = json!("weather")),
+            Box::new(|c| {
+                c.pop();
+            }),
+            Box::new(|c| c.push(c[0].clone())),
+        ];
+        for (index, edit) in cell_edits.iter().enumerate() {
+            let mut decision = admission_for(&current);
+            let mut edited = cells.as_array().unwrap().clone();
+            edit(&mut edited);
+            decision["cells"] = json!(edited);
+            assert!(
+                admit_value(dir.path(), &decision).is_err(),
+                "cell edit {index}"
+            );
+        }
+        let exact = cells.as_array().unwrap();
+        assert_eq!(exact.len(), 48);
+        for (i, cell) in exact.iter().enumerate() {
+            let pin = if i % 2 == 0 {
+                ("anthropic", "claude-haiku-5-5")
+            } else {
+                ("openai", "gpt-4o-mini-2024-07-18")
+            };
+            assert_eq!(
+                (&cell["provider_id"], &cell["model_id"]),
+                (&json!(pin.0), &json!(pin.1))
+            );
+        }
+    }
+
+    #[test]
     fn mismatched_prompt_version_and_digest_are_refused_before_collection_and_replay() {
-        use orchestrator::AmbiguityPromptRevision::{V1, V2};
-        let v1 = orchestrator_collection_plan(V1).unwrap();
-        let v2 = orchestrator_collection_plan(V2).unwrap();
-        assert_ne!(v1.template_sha256, v2.template_sha256);
+        use super::super::orchestrator_plan;
+        use orchestrator::AmbiguityPromptRevision::{V1, V2, V3};
+        let plans = [V1, V2, V3].map(|r| orchestrator_plan(r).unwrap());
+        let [v1, v2, v3] = &plans;
+        assert_ne!(v1.template_sha256, v3.template_sha256);
+        assert_ne!(v2.template_sha256, v3.template_sha256);
 
         // Admission: mixed, unknown, and drifted pairs never reach a plan.
         let dir = private_tempdir();
         let zeros = "0".repeat(64);
         for (version, digest) in [
-            (v2.prompt_version, v1.template_sha256),
-            (v1.prompt_version, v2.template_sha256),
-            ("orchestrator-ambiguity/v3", v2.template_sha256),
-            (v2.prompt_version, zeros.as_str()),
+            (v3.prompt_version, v1.template_sha256),
+            (v3.prompt_version, v2.template_sha256),
+            (v1.prompt_version, v3.template_sha256),
+            (v2.prompt_version, v3.template_sha256),
+            ("orchestrator-ambiguity/v4", v3.template_sha256),
+            (v3.prompt_version, zeros.as_str()),
         ] {
-            let mut decision = admission_for(&v2);
+            let mut decision = admission_for(v3);
             decision["prompt_version"] = json!(version);
             decision["template_sha256"] = json!(digest);
             assert!(
@@ -692,11 +787,12 @@ mod tests {
             );
         }
 
-        // Replay: an otherwise valid archive relabelled to the other revision,
+        // Replay: an otherwise valid archive relabelled to another revision,
         // with its digest recomputed but its request hashes untouched, cannot score.
-        for (recorded, relabel) in [(V1, &v2), (V2, &v1)] {
+        for (recorded, relabel) in [(V1, v2), (V2, v3), (V3, v1), (V3, v2)] {
             let dir = private_tempdir();
             let (out, _) = collect(dir.path(), recorded);
+            let own = orchestrator_plan(recorded).unwrap();
             let mut archive: serde_json::Value =
                 serde_json::from_slice(&std::fs::read(&out).unwrap()).unwrap();
             let rewrite = |archive: &mut serde_json::Value, version: &str, digest: &str| {
@@ -718,20 +814,43 @@ mod tests {
             for (version, digest) in [
                 (relabel.prompt_version, "0".repeat(64)),
                 (
-                    "orchestrator-ambiguity/v3",
+                    "orchestrator-ambiguity/v4",
                     relabel.template_sha256.to_owned(),
                 ),
-                (
-                    relabel.prompt_version,
-                    if recorded == V1 {
-                        v1.template_sha256
-                    } else {
-                        v2.template_sha256
-                    }
-                    .to_owned(),
-                ),
+                (relabel.prompt_version, own.template_sha256.to_owned()),
             ] {
                 assert!(rewrite(&mut archive, version, &digest).is_err());
+            }
+        }
+    }
+
+    /// A defect in the V3 packet must not block an intact historical archive,
+    /// and must fail a V3 archive closed.
+    #[test]
+    fn replay_validates_only_the_packet_bound_to_the_archives_revision() {
+        use orchestrator::AmbiguityPromptRevision::{V1, V2, V3};
+        let tampered_v3 = |packet: &'static super::super::Packet| {
+            if std::ptr::eq(packet, &super::super::HOLDOUT_V3_PACKET) {
+                let mut bytes = packet.fixture.as_bytes().to_vec();
+                let at = bytes.iter().position(|b| *b == b'e').unwrap();
+                bytes[at] = b'f';
+                super::super::Matrix::load_from(
+                    packet,
+                    &String::from_utf8(bytes).unwrap(),
+                    packet.sha256,
+                )
+            } else {
+                super::super::Matrix::load(packet)
+            }
+        };
+        for revision in [V1, V2, V3] {
+            let dir = private_tempdir();
+            let (out, digest) = collect(dir.path(), revision);
+            let replayed = super::super::replay_orchestrator_with(&out, &digest, tampered_v3);
+            if revision == V3 {
+                assert!(replayed.unwrap_err().contains("digest differs"));
+            } else {
+                assert_eq!(replayed.unwrap().prompt_version, revision.version());
             }
         }
     }
@@ -767,7 +886,7 @@ mod tests {
         provider: Arc<dyn Provider>,
         grant: bool,
     ) -> Result<CollectionReceipt, CollectionError> {
-        let revision = super::super::PROMPT_REVISIONS[0];
+        let revision = super::super::COLLECTION_REVISION;
         let matrix = orchestrator_collection_plan(revision).unwrap();
         let collection = admit_value(dir, &admission_for(&matrix)).unwrap();
         if grant {
@@ -797,7 +916,7 @@ mod tests {
             Err(CollectionError::Unauthorized(AuthorizationError::Missing))
         ));
         // A file that is group-readable or names another run is refused.
-        let matrix = orchestrator_collection_plan(super::super::PROMPT_REVISIONS[0]).unwrap();
+        let matrix = orchestrator_collection_plan(super::super::COLLECTION_REVISION).unwrap();
         let collection = admit_value(dir.path(), &admission_for(&matrix)).unwrap();
         authorize(dir.path(), &collection);
         let (path, marker) = authorization_paths(dir.path(), &collection.admission_sha256);
@@ -853,7 +972,7 @@ mod tests {
     #[test]
     fn a_successful_collection_cannot_be_repeated_under_another_output_name() {
         let dir = private_tempdir();
-        let (out, _) = collect(dir.path(), super::super::PROMPT_REVISIONS[0]);
+        let (out, _) = collect(dir.path(), super::super::COLLECTION_REVISION);
         assert!(out.exists());
         let spy = Arc::new(Rejecting(AtomicUsize::new(0)));
         assert!(matches!(
@@ -915,7 +1034,7 @@ mod tests {
     #[test]
     fn a_grant_replaced_after_verification_is_refused_and_leaves_nothing_armed() {
         let dir = private_tempdir();
-        let matrix = orchestrator_collection_plan(super::super::PROMPT_REVISIONS[0]).unwrap();
+        let matrix = orchestrator_collection_plan(super::super::COLLECTION_REVISION).unwrap();
         let collection = admit_value(dir.path(), &admission_for(&matrix)).unwrap();
         authorize(dir.path(), &collection);
         let verified =
@@ -943,7 +1062,7 @@ mod tests {
     #[test]
     fn a_symlinked_grant_is_invalid() {
         let dir = private_tempdir();
-        let matrix = orchestrator_collection_plan(super::super::PROMPT_REVISIONS[0]).unwrap();
+        let matrix = orchestrator_collection_plan(super::super::COLLECTION_REVISION).unwrap();
         let collection = admit_value(dir.path(), &admission_for(&matrix)).unwrap();
         authorize(dir.path(), &collection);
         let (path, _) = authorization_paths(dir.path(), &collection.admission_sha256);
@@ -959,7 +1078,7 @@ mod tests {
     #[test]
     fn hello_audit_file_is_not_opened_before_the_grant_is_verified() {
         let dir = private_tempdir();
-        let matrix = orchestrator_collection_plan(super::super::PROMPT_REVISIONS[0]).unwrap();
+        let matrix = orchestrator_collection_plan(super::super::COLLECTION_REVISION).unwrap();
         // A Hello collection whose (empty) facts could never pass the audit check.
         let collection = Collection {
             class: "hello-spirit",

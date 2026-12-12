@@ -50,6 +50,8 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 const FIXTURE: &str = "tests/fixtures/spirit-eval-28-4/orchestrator.json";
+/// The fresh v3 holdout packet (24 rows; its `tuning` array is the v1/v2 TRAIN rows).
+const FIXTURE_V3: &str = "tests/fixtures/spirit-eval-28-4/orchestrator-v3.json";
 /// SHA-256 of `prompts/ambiguity-v1.txt` (the historical template, unchanged).
 const TEMPLATE_SHA256: &str = "e15182d2abd228d1add33ea65786e4555e488197769e18bd7a8c063b2f473b7e";
 const BOOT_NONCE: u64 = 0x28_04;
@@ -60,7 +62,11 @@ fn root() -> PathBuf {
 }
 
 fn fixture() -> Value {
-    serde_json::from_str(&std::fs::read_to_string(root().join(FIXTURE)).unwrap()).unwrap()
+    packet(FIXTURE)
+}
+
+fn packet(path: &str) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(root().join(path)).unwrap()).unwrap()
 }
 
 // ── 1. one audited template, byte-identical rendering ───────────────────────
@@ -222,7 +228,34 @@ fn check_finite_rule(record: &Value) {
 
 #[test]
 fn the_24_holdout_rows_have_exact_strata_and_true_witnesses() {
-    let fixture = fixture();
+    check_packet(&fixture());
+}
+
+/// The fresh v3 packet obeys the same finite rules and strata, keeps the four
+/// TRAIN rows unchanged, and shares no id or input with the historical packet.
+#[test]
+fn the_v3_holdout_packet_has_exact_strata_and_true_witnesses() {
+    let v3 = packet(FIXTURE_V3);
+    check_packet(&v3);
+    let old = fixture();
+    assert_eq!(v3["tuning"], old["tuning"], "the TRAIN rows are unchanged");
+    let seen = |f: &Value, key: &str| -> BTreeSet<String> {
+        f["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r[key].as_str().unwrap().to_owned())
+            .collect()
+    };
+    for key in ["id", "input"] {
+        assert!(
+            seen(&v3, key).is_disjoint(&seen(&old, key)),
+            "the v3 holdout reuses a historical row {key}"
+        );
+    }
+}
+
+fn check_packet(fixture: &Value) {
     let records = fixture["records"].as_array().unwrap();
     assert_eq!(records.len(), 24);
     let ids: BTreeSet<&str> = records.iter().map(|r| r["id"].as_str().unwrap()).collect();

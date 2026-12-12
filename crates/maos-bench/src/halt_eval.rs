@@ -1129,7 +1129,7 @@ impl InferencePort for Counted {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use orchestrator::AmbiguityPromptRevision::{V1, V2};
+    use orchestrator::AmbiguityPromptRevision::{V1, V2, V3};
 
     fn researcher() -> EvalRequest {
         EvalRequest {
@@ -1347,5 +1347,36 @@ mod tests {
             seen[0].options.model_id.as_deref(),
             Some("gpt-4o-mini-2024-07-18")
         );
+    }
+
+    /// The v3 evaluation-only revision sends the v3 template with the same request
+    /// shape, exact pin and `> 0.5` threshold; production stays on V1.
+    #[test]
+    fn orchestrator_holdout_judgement_renders_the_v3_template_at_the_production_threshold() {
+        let pin = ORCHESTRATOR_HOLDOUT_PINS[0];
+        for (text, halted) in [
+            (r#"{"dispatch_ambiguity": 0.5}"#, false),
+            (r#"{"dispatch_ambiguity": 0.500001}"#, true),
+        ] {
+            let port = Arc::new(OneCell {
+                text,
+                seen: Mutex::new(Vec::new()),
+            });
+            let verdict = orchestrator_holdout_judgement("Pick a pennant.", pin, V3, port.clone());
+            assert_eq!(verdict, Ok(Some(halted)));
+            let seen = port.seen.lock().unwrap();
+            assert_eq!(seen.len(), 1);
+            let prefix = V3.template().strip_suffix("{section}").unwrap();
+            assert_eq!(
+                seen[0].prompt,
+                format!("{prefix}### Story 1: holdout\nPick a pennant.")
+            );
+            assert_ne!(V3.template(), V1.template());
+            assert_eq!(seen[0].provider_id.as_deref(), Some("anthropic"));
+            assert_eq!(
+                seen[0].options.model_id.as_deref(),
+                Some("claude-haiku-5-5")
+            );
+        }
     }
 }

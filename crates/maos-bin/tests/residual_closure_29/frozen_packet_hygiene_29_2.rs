@@ -256,7 +256,7 @@ fn changed_material_carries_no_machine_path_or_session_reference() {
 
 /// The current synthetic Orchestrator admission, bound to the current frozen packet digest.
 fn admission(corpus_sha256: &str) -> Value {
-    let corpus: Value = serde_json::from_slice(&current(&fixture("orchestrator.json"))).unwrap();
+    let corpus: Value = serde_json::from_slice(&current(&fixture("orchestrator-v3.json"))).unwrap();
     let cells: Vec<_> = corpus["records"]
         .as_array()
         .unwrap()
@@ -275,11 +275,11 @@ fn admission(corpus_sha256: &str) -> Value {
         "schema": "maos.spirit-collection-admission.v1",
         "class": "orchestrator",
         "run_id": "offline-29-2",
-        "corpus_version": "spirit-eval-28-4-orchestrator-holdout-v1",
+        "corpus_version": "spirit-eval-28-4-orchestrator-holdout-v3",
         "corpus_sha256": corpus_sha256,
         "label_version": "oracle-witness-v1",
-        "prompt_version": orchestrator::AMBIGUITY_PROMPT_VERSION,
-        "template_sha256": "e15182d2abd228d1add33ea65786e4555e488197769e18bd7a8c063b2f473b7e",
+        "prompt_version": "orchestrator-ambiguity/v3",
+        "template_sha256": "d672b3f1aa1b9eff61a035786acb26a333d1214b35a93ed31633ae82c959706c",
         "reviewer": "synthetic hygiene control",
         "label_evidence": "synthetic test only",
         "exposure_evidence": "synthetic test only",
@@ -297,13 +297,15 @@ fn current_admission_accepts_only_the_current_packet_digest_and_refuses_old_or_t
         std::fs::write(&path, &bytes).unwrap();
         maos_bench::spirit_replay::admit_collection("orchestrator", &path, &sha(&bytes))
     };
-    let (_, old, new) = LEDGER[5];
+    let (_, _, old) = LEDGER[5];
+    let new = sha(&current(&fixture("orchestrator-v3.json")));
+    let new = new.as_str();
     admit(new).map(|_| ()).expect("current binding is admitted");
 
     let stale = admit(old).map(|_| ()).expect_err("old pin refused");
     assert!(stale.contains("corpus_sha256 does not match"), "{stale}");
 
-    let mut bytes = current(&fixture("orchestrator.json"));
+    let mut bytes = current(&fixture("orchestrator-v3.json"));
     let at = bytes.iter().position(|b| *b == b'e').unwrap();
     bytes[at] = b'f';
     let one_byte = admit(&sha(&bytes))

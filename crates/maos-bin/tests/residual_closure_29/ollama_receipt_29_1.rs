@@ -447,7 +447,7 @@ fn admit() -> Run {
     let dir = tempfile::tempdir().unwrap();
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     const PACKET: &str =
-        include_str!("../../../../tests/fixtures/spirit-eval-28-4/orchestrator.json");
+        include_str!("../../../../tests/fixtures/spirit-eval-28-4/orchestrator-v3.json");
     // The frozen pin is the digest of these exact staged bytes: derived, not copied.
     let packet_sha256 = format!("{:x}", Sha256::digest(PACKET.as_bytes()));
     let corpus: Value = serde_json::from_str(PACKET).unwrap();
@@ -465,11 +465,11 @@ fn admit() -> Run {
         "schema": "maos.spirit-collection-admission.v1",
         "class": "orchestrator",
         "run_id": "offline-cli-test",
-        "corpus_version": "spirit-eval-28-4-orchestrator-holdout-v1",
+        "corpus_version": "spirit-eval-28-4-orchestrator-holdout-v3",
         "corpus_sha256": packet_sha256,
         "label_version": "oracle-witness-v1",
-        "prompt_version": orchestrator::AMBIGUITY_PROMPT_VERSION,
-        "template_sha256": "e15182d2abd228d1add33ea65786e4555e488197769e18bd7a8c063b2f473b7e",
+        "prompt_version": "orchestrator-ambiguity/v3",
+        "template_sha256": "d672b3f1aa1b9eff61a035786acb26a333d1214b35a93ed31633ae82c959706c",
         "reviewer": "synthetic control",
         "label_evidence": "synthetic test only",
         "exposure_evidence": "synthetic test only",

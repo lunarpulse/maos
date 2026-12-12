@@ -246,6 +246,20 @@ The one-shot launcher (orchestrator-observed local run; log retained outside the
 
 Anthropic cleared the recall floor but missed precision; OpenAI issued no halt decisions. The authorization was for one acquisition, not a retry or authorization to proceed to Hello. Keep production on v1 and the holdout separate from candidate tuning. No additional live calls or promotion were performed.
 
+#### Ambiguity prompt v3 candidate (2026-12-12)
+
+Author: implementation agent PromptV3. `spirits/orchestrator/prompts/ambiguity-v3.txt` (SHA-256 `TBD-filled-by-orchestrator`) is a local candidate only; v1 stays production and v1/v2 are unchanged. Sources were TRAIN-only: the v1 and v2 templates, the four `tuning` rows, the renderer contract in `lib.rs` (single trailing `{section}` slot, same JSON reply and `> 0.5` threshold), and this plan. No holdout row, r2/r3 result or cassette was read.
+
+Design rationale (hypotheses, not proven causes): v2 asked for a silent partition, constraint combination and ranking before a bare scalar. v3 replaces that with an explicit per-input walk: list candidates, apply every clause, strike forbidden candidates, apply only written ranking, count what remains, and name the input that keeps zero or several. It forbids invented defaults (a model that invents one can erase a real ambiguity), forbids reading an unmentioned clause as an implicit exclusion, forbids inventing a conflict or tie that strict ranking already resolves (over-halting), and keeps outcome-neutral omissions non-blocking. The score bands are tied to the walk: a named unsettled input gives 0.85–1.0, a fully settled table 0.0–0.15.
+
+Hand walk of the four TRAIN rows (rubric check, not measured accuracy):
+- `quill` (halt): soot leaves Vem only; ochre leaves Ixa and Pab and no written rule chooses; unresolved at the same input, so high.
+- `latch` (dispatch): fast leaves loose, loose leaves fast; one outcome each, so low.
+- `drum` (halt): 4 and 6 are forced to carp; at 5 neither clause applies, so by step 3 nothing is struck and carp and pike both remain, with no written rule choosing; unresolved at 5, so high.
+- `tent` (dispatch): plum has Zan 8 and Yul 4, strictly nearer Yul; fig has only Oth; one outcome each, so low.
+
+No evaluation numbers are claimed; any run needs separate authorization and a freshly bound admission.
+
 ### Local strict Hello and Nash replay
 
 Hello and Nash no longer refuse every archive unconditionally. Both require the separately trusted collection admission (`--admission` / `--admission-sha256`) and retained archive (`--archive` / `--archive-sha256`). Hello reconstructs the bound runtime disclosure, replays the exact request through the production strict path, and reports five separate pin verdicts and six separate controls. Nash additionally requires `--adjudication` / `--adjudication-sha256`: `maos.nash-replay-adjudication.v1` binds each independent judgment in frozen tuple order to the exact archive and completion digest. Nash checks production raw format, the exact subject and unchanged fields, then scores the independently judged action/fact oracles. No prompt, corpus, denominator, floor or live order changed.

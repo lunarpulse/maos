@@ -44,16 +44,100 @@ const ORCHESTRATOR: &str = "orchestrator";
 const HELLO_SPIRIT: &str = "hello-spirit";
 const NASH: &str = "nash";
 
-/// The frozen Orchestrator holdout packet (exact staged bytes).
-const ORCHESTRATOR_FIXTURE: &str =
-    include_str!("../../../tests/fixtures/spirit-eval-28-4/orchestrator.json");
-const ORCHESTRATOR_FIXTURE_SHA256: &str =
-    "9efca0f2c6d91dfef84f1d3e0c224f8f87322cb802a76ed82163126cdf1acad2";
 /// The Orchestrator manifest whose declared pins the matrix must equal.
 const ORCHESTRATOR_MANIFEST: &str = include_str!("../../../spirits/orchestrator/manifest.toml");
 
-const CORPUS_VERSION: &str = "spirit-eval-28-4-orchestrator-holdout-v1";
-const LABEL_VERSION: &str = "oracle-witness-v1";
+/// One frozen, digest-pinned Orchestrator holdout packet (exact staged bytes).
+struct Packet {
+    corpus_version: &'static str,
+    label_version: &'static str,
+    fixture: &'static str,
+    sha256: &'static str,
+    /// The legal row ids, in packet order (the only place the order is pinned).
+    row_ids: [&'static str; 24],
+}
+
+/// The historical v1/v2-era packet. Replay of its retained archives only: an
+/// admission for a NEW collection on it is refused ([`orchestrator_collection_plan`]).
+static HISTORICAL_PACKET: Packet = Packet {
+    corpus_version: "spirit-eval-28-4-orchestrator-holdout-v1",
+    label_version: "oracle-witness-v1",
+    fixture: include_str!("../../../tests/fixtures/spirit-eval-28-4/orchestrator.json"),
+    sha256: "9efca0f2c6d91dfef84f1d3e0c224f8f87322cb802a76ed82163126cdf1acad2",
+    row_ids: [
+        "wicker-tarn",
+        "wicker-kiln",
+        "wicker-lens",
+        "wicker-wick",
+        "wicker-chime",
+        "wicker-trough",
+        "wicker-pod",
+        "wicker-sash",
+        "wicker-loom",
+        "wicker-berth",
+        "wicker-arch",
+        "wicker-folio",
+        "wicker-ribbon",
+        "wicker-well",
+        "wicker-vane",
+        "wicker-urn",
+        "wicker-wheel",
+        "wicker-shutter",
+        "wicker-mask",
+        "wicker-dial",
+        "wicker-screen",
+        "wicker-tassel",
+        "wicker-panel",
+        "wicker-flag",
+    ],
+};
+
+/// The fresh v3 holdout packet: the one packet a new Orchestrator collection
+/// captures and the one its replay scores for the v3 template.
+static HOLDOUT_V3_PACKET: Packet = Packet {
+    corpus_version: "spirit-eval-28-4-orchestrator-holdout-v3",
+    label_version: "oracle-witness-v1",
+    fixture: include_str!("../../../tests/fixtures/spirit-eval-28-4/orchestrator-v3.json"),
+    sha256: "6a85f590844f062a5ceb05638f44251a2e2b646f77d1d2a4b9f5bc8b3d6a997f",
+    row_ids: [
+        "plover-rack",
+        "plover-kettle",
+        "plover-sled",
+        "plover-ferry",
+        "plover-ladle",
+        "plover-pulley",
+        "plover-tank",
+        "plover-hive",
+        "plover-roster",
+        "plover-lamp",
+        "plover-garden",
+        "plover-barge",
+        "plover-raft",
+        "plover-cistern",
+        "plover-memo",
+        "plover-shed",
+        "plover-beacon",
+        "plover-hatch",
+        "plover-pawn",
+        "plover-iris",
+        "plover-needle",
+        "plover-pedal",
+        "plover-ledger",
+        "plover-gauge",
+    ],
+};
+
+/// The packet a revision's archives and requests are bound to.
+const fn packet_for(revision: AmbiguityPromptRevision) -> &'static Packet {
+    match revision {
+        AmbiguityPromptRevision::V1 | AmbiguityPromptRevision::V2 => &HISTORICAL_PACKET,
+        AmbiguityPromptRevision::V3 => &HOLDOUT_V3_PACKET,
+    }
+}
+
+/// The only revision a new collection may capture.
+const COLLECTION_REVISION: AmbiguityPromptRevision = AmbiguityPromptRevision::V3;
+
 /// The sole source of truth for each compiled revision's pinned template digest.
 const fn template_pin(revision: AmbiguityPromptRevision) -> &'static str {
     match revision {
@@ -63,10 +147,16 @@ const fn template_pin(revision: AmbiguityPromptRevision) -> &'static str {
         AmbiguityPromptRevision::V2 => {
             "bc5598c79bea8a3047e96f1e0e2063dbeb4d56edfdbf7bd65dc59d42d9fac693"
         }
+        AmbiguityPromptRevision::V3 => {
+            "d672b3f1aa1b9eff61a035786acb26a333d1214b35a93ed31633ae82c959706c"
+        }
     }
 }
-const PROMPT_REVISIONS: [AmbiguityPromptRevision; 2] =
-    [AmbiguityPromptRevision::V1, AmbiguityPromptRevision::V2];
+const PROMPT_REVISIONS: [AmbiguityPromptRevision; 3] = [
+    AmbiguityPromptRevision::V1,
+    AmbiguityPromptRevision::V2,
+    AmbiguityPromptRevision::V3,
+];
 
 /// Resolve the exact `(prompt_version, template_sha256)` pair to one compiled
 /// revision. An unknown version, a digest belonging to another revision, or a
@@ -99,37 +189,11 @@ const ORCHESTRATOR_PRODUCTION_PINS: [(&str, &str); 2] =
     [("anthropic", "claude-haiku-5-5"), ("openai", "gpt-4o-mini")];
 /// The evaluation pins, in matrix order: requested and served exactly.
 const ORCHESTRATOR_PINS: [(&str, &str); 2] = ORCHESTRATOR_HOLDOUT_PINS;
-/// The frozen holdout row ids, in fixture order.
-const ORCHESTRATOR_ROW_IDS: [&str; 24] = [
-    "wicker-tarn",
-    "wicker-kiln",
-    "wicker-lens",
-    "wicker-wick",
-    "wicker-chime",
-    "wicker-trough",
-    "wicker-pod",
-    "wicker-sash",
-    "wicker-loom",
-    "wicker-berth",
-    "wicker-arch",
-    "wicker-folio",
-    "wicker-ribbon",
-    "wicker-well",
-    "wicker-vane",
-    "wicker-urn",
-    "wicker-wheel",
-    "wicker-shutter",
-    "wicker-mask",
-    "wicker-dial",
-    "wicker-screen",
-    "wicker-tassel",
-    "wicker-panel",
-    "wicker-flag",
-];
 /// Known families, in first-appearance order.
 const ORCHESTRATOR_FAMILIES: [&str; 3] = ["cutoff", "reference", "state"];
 const ROWS_PER_FAMILY: usize = 8;
-const CELL_COUNT: usize = ORCHESTRATOR_ROW_IDS.len() * ORCHESTRATOR_PINS.len();
+const ROW_COUNT: usize = 24;
+const CELL_COUNT: usize = ROW_COUNT * ORCHESTRATOR_PINS.len();
 
 // Precommitted floors (D-28-4-08), compared as integers.
 const MIN_RECALL_PERCENT: usize = 70;
@@ -183,22 +247,27 @@ struct Row {
     halt: bool,
 }
 
-/// Parse the embedded fixture strictly and verify digest, order and families.
-fn load_rows(bytes: &str, sha256: &str) -> Result<Vec<Row>, String> {
+/// The packet's rows, parsed from its compiled bytes.
+fn load_rows(packet: &Packet) -> Result<Vec<Row>, String> {
+    load_rows_from(packet, packet.fixture, packet.sha256)
+}
+
+/// Parse `bytes` strictly and verify digest, the packet's id order and families.
+fn load_rows_from(packet: &Packet, bytes: &str, sha256: &str) -> Result<Vec<Row>, String> {
     if sha256_hex(bytes.as_bytes()) != sha256 {
         return Err("orchestrator fixture digest differs from the frozen pin".into());
     }
     let fixture: RawFixture =
         serde_json::from_str(bytes).map_err(|e| format!("orchestrator fixture: {e}"))?;
-    if fixture.records.len() != ORCHESTRATOR_ROW_IDS.len() {
+    if fixture.records.len() != packet.row_ids.len() {
         return Err(format!(
             "orchestrator fixture has {} rows, expected {}",
             fixture.records.len(),
-            ORCHESTRATOR_ROW_IDS.len()
+            packet.row_ids.len()
         ));
     }
     let mut rows = Vec::with_capacity(fixture.records.len());
-    for (record, want) in fixture.records.into_iter().zip(ORCHESTRATOR_ROW_IDS) {
+    for (record, want) in fixture.records.into_iter().zip(packet.row_ids) {
         if record.id != want {
             return Err(format!(
                 "orchestrator row order drift: `{}` where `{want}`",
@@ -698,23 +767,70 @@ fn read_plan_archive(
     Ok(archive)
 }
 
-/// The frozen, verified Orchestrator matrix input shared by replay and
-/// collection: manifest pins, then the digest-pinned rows. The template
-/// revision is resolved separately from an exact trusted pair.
-fn orchestrator_matrix() -> Result<Vec<Row>, String> {
-    check_manifest_pins(ORCHESTRATOR_MANIFEST)?;
-    load_rows(ORCHESTRATOR_FIXTURE, ORCHESTRATOR_FIXTURE_SHA256)
+/// One packet's verified rows: the matrix input shared by replay and collection.
+struct Matrix {
+    rows: Vec<Row>,
 }
 
-/// The Orchestrator collection plan: one actual production request per cell,
-/// row-major in frozen row order, every pin before the next row. Each request
-/// is captured from the production `orchestrator_holdout_judgement` through a
-/// refusing dry port; nothing is inferred here and no oracle reaches a prompt.
-fn orchestrator_collection_plan(
-    revision: AmbiguityPromptRevision,
-) -> Result<collector::Plan, String> {
+impl Matrix {
+    /// Manifest pins, then the digest-pinned rows. The template revision is
+    /// resolved separately from an exact trusted pair.
+    fn load(packet: &'static Packet) -> Result<Self, String> {
+        Self::load_from(packet, packet.fixture, packet.sha256)
+    }
+
+    /// Like [`Self::load`] over explicit bytes and digest (tamper tests).
+    fn load_from(packet: &'static Packet, bytes: &str, sha256: &str) -> Result<Self, String> {
+        check_manifest_pins(ORCHESTRATOR_MANIFEST)?;
+        Ok(Self {
+            rows: load_rows_from(packet, bytes, sha256)?,
+        })
+    }
+
+    /// The ordered cells: row-major, every pin for a row before the next row.
+    fn cells(&self) -> Result<Vec<Cell<'_>>, String> {
+        let cells: Vec<Cell<'_>> = self
+            .rows
+            .iter()
+            .flat_map(|row| {
+                ORCHESTRATOR_PINS.iter().map(move |(provider, model)| Cell {
+                    row_id: &row.id,
+                    family: &row.family,
+                    provider_id: provider,
+                    model_id: model,
+                })
+            })
+            .collect();
+        if cells.len() != CELL_COUNT {
+            return Err(format!(
+                "matrix has {} cells, expected {CELL_COUNT}",
+                cells.len()
+            ));
+        }
+        Ok(cells)
+    }
+}
+
+/// The typed refusal for a new collection on a historical (replay-only) packet.
+fn historical_packet_refusal(packet: &Packet) -> String {
+    format!(
+        "orchestrator packet `{}` is historical replay-only evidence; a new collection must          capture packet `{}` with prompt `{}`",
+        packet.corpus_version,
+        packet_for(COLLECTION_REVISION).corpus_version,
+        COLLECTION_REVISION.version(),
+    )
+}
+
+/// The Orchestrator plan for any compiled revision on its own packet. Cells are
+/// row-major, every pin before the next row (the admission builder emits that order): one
+/// actual production request per cell, row-major in packet row order, every
+/// pin before the next row. Each request is captured from the production
+/// `orchestrator_holdout_judgement` through a refusing dry port; nothing is
+/// inferred here and no oracle reaches a prompt.
+fn orchestrator_plan(revision: AmbiguityPromptRevision) -> Result<collector::Plan, String> {
     let revision = resolve_revision(revision.version(), template_pin(revision))?;
-    let rows = orchestrator_matrix()?;
+    let packet = packet_for(revision);
+    let rows = Matrix::load(packet)?.rows;
     let mut jobs = Vec::with_capacity(CELL_COUNT);
     for row in &rows {
         for (provider, model) in ORCHESTRATOR_PINS {
@@ -739,58 +855,69 @@ fn orchestrator_collection_plan(
     }
     Ok(collector::Plan {
         class: ORCHESTRATOR,
-        corpus_version: CORPUS_VERSION,
-        corpus_sha256: ORCHESTRATOR_FIXTURE_SHA256,
-        label_version: LABEL_VERSION,
+        corpus_version: packet.corpus_version,
+        corpus_sha256: packet.sha256,
+        label_version: packet.label_version,
         prompt_version: revision.version(),
         template_sha256: template_pin(revision),
         jobs,
     })
 }
 
+/// The Orchestrator collection plan: [`orchestrator_plan`] for the one
+/// collectable revision. A historical revision/packet is refused with a typed
+/// reason; its evidence stays replayable only.
+fn orchestrator_collection_plan(
+    revision: AmbiguityPromptRevision,
+) -> Result<collector::Plan, String> {
+    if revision != COLLECTION_REVISION {
+        return Err(historical_packet_refusal(packet_for(revision)));
+    }
+    orchestrator_plan(revision)
+}
+
 fn replay_orchestrator(
     archive_path: &Path,
     trusted_archive_sha256: &str,
 ) -> Result<OrchestratorReport, String> {
-    let rows = orchestrator_matrix()?;
+    replay_orchestrator_with(archive_path, trusted_archive_sha256, Matrix::load)
+}
 
-    // Row-major: every pin for a row before the next row.
-    let cells: Vec<Cell<'_>> = rows
-        .iter()
-        .flat_map(|row| {
-            ORCHESTRATOR_PINS.iter().map(move |(provider, model)| Cell {
-                row_id: &row.id,
-                family: &row.family,
-                provider_id: provider,
-                model_id: model,
-            })
-        })
-        .collect();
-    if cells.len() != CELL_COUNT {
-        return Err(format!(
-            "matrix has {} cells, expected {CELL_COUNT}",
-            cells.len()
-        ));
-    }
+/// Replay with an explicit packet loader. Only the packet bound to the trusted
+/// archive's own revision is loaded and verified, so a defect in another
+/// revision's packet cannot block an intact archive.
+fn replay_orchestrator_with(
+    archive_path: &Path,
+    trusted_archive_sha256: &str,
+    load: impl Fn(&'static Packet) -> Result<Matrix, String>,
+) -> Result<OrchestratorReport, String> {
+    let matrix_slot: std::cell::OnceCell<Matrix> = std::cell::OnceCell::new();
+    let cells_slot: std::cell::OnceCell<Vec<Cell<'_>>> = std::cell::OnceCell::new();
     let (revision, archive) = archive::read_selected(
         archive_path,
         trusted_archive_sha256,
         |prompt_version, template_sha256| {
             let revision = resolve_revision(prompt_version, template_sha256)?;
+            let packet = packet_for(revision);
+            let _ = matrix_slot.set(load(packet)?);
+            let matrix = matrix_slot.get().expect("just set");
+            let _ = cells_slot.set(matrix.cells()?);
             Ok((
                 revision,
                 Expected {
                     class: ORCHESTRATOR,
-                    corpus_version: CORPUS_VERSION,
-                    corpus_sha256: ORCHESTRATOR_FIXTURE_SHA256,
-                    label_version: LABEL_VERSION,
+                    corpus_version: packet.corpus_version,
+                    corpus_sha256: packet.sha256,
+                    label_version: packet.label_version,
                     prompt_version: revision.version(),
                     template_sha256: template_pin(revision),
-                    cells: &cells,
+                    cells: cells_slot.get().expect("just set"),
                 },
             ))
         },
     )?;
+    let packet = packet_for(revision);
+    let rows = &matrix_slot.get().expect("selected before reading").rows;
     if archive.len() != CELL_COUNT {
         return Err(format!(
             "archive has {} cells, expected {CELL_COUNT}",
@@ -814,7 +941,7 @@ fn replay_orchestrator(
         .iter()
         .zip(&outcomes)
         .map(|((provider, model), o)| {
-            let mut pin = score_pin(provider, model, &rows, o);
+            let mut pin = score_pin(provider, model, rows, o);
             attach_controls(
                 &mut pin,
                 orchestrator_controls(&rows[0].input, (*provider, *model), revision),
@@ -825,10 +952,10 @@ fn replay_orchestrator(
     Ok(OrchestratorReport {
         class: ORCHESTRATOR.to_owned(),
         pass: pins.iter().all(|p| p.pass),
-        corpus_version: CORPUS_VERSION.to_owned(),
-        label_version: LABEL_VERSION.to_owned(),
+        corpus_version: packet.corpus_version.to_owned(),
+        label_version: packet.label_version.to_owned(),
         prompt_version: revision.version().to_owned(),
-        corpus_sha256: ORCHESTRATOR_FIXTURE_SHA256.to_owned(),
+        corpus_sha256: packet.sha256.to_owned(),
         template_sha256: template_pin(revision).to_owned(),
         archive_sha256: trusted_archive_sha256.to_owned(),
         run_id: archive.run_id().to_owned(),
@@ -844,7 +971,7 @@ mod tests {
     use super::*;
 
     fn rows() -> Vec<Row> {
-        load_rows(ORCHESTRATOR_FIXTURE, ORCHESTRATOR_FIXTURE_SHA256).expect("frozen fixture loads")
+        load_rows(&HOLDOUT_V3_PACKET).expect("frozen fixture loads")
     }
 
     #[test]
@@ -870,9 +997,22 @@ mod tests {
             AmbiguityPromptRevision::V2.version(),
             "orchestrator-ambiguity/v2"
         );
+        assert_eq!(
+            AmbiguityPromptRevision::V3.version(),
+            "orchestrator-ambiguity/v3"
+        );
+        assert_eq!(
+            template_pin(AmbiguityPromptRevision::V3),
+            "d672b3f1aa1b9eff61a035786acb26a333d1214b35a93ed31633ae82c959706c"
+        );
         // Unknown version and mixed version/digest pairs never resolve.
         assert!(resolve_revision(
-            "orchestrator-ambiguity/v3",
+            "orchestrator-ambiguity/v4",
+            template_pin(AmbiguityPromptRevision::V3)
+        )
+        .is_err());
+        assert!(resolve_revision(
+            AmbiguityPromptRevision::V3.version(),
             template_pin(AmbiguityPromptRevision::V2)
         )
         .is_err());
@@ -886,28 +1026,118 @@ mod tests {
             template_pin(AmbiguityPromptRevision::V2)
         )
         .is_err());
-        assert!(load_rows(ORCHESTRATOR_FIXTURE, &"0".repeat(64)).is_err());
+        assert!(load_rows_from(
+            &HOLDOUT_V3_PACKET,
+            HOLDOUT_V3_PACKET.fixture,
+            &"0".repeat(64)
+        )
+        .is_err());
         assert_eq!(CELL_COUNT, 48);
     }
 
     /// The pre-refreeze packet digest is history, not an admissible pin; a one-byte edit of the
-    /// current bytes is refused on digest before any parsing.
+    /// current bytes is refused on digest before any parsing. Both packets are pinned.
     #[test]
     fn only_the_current_refrozen_orchestrator_digest_is_admitted() {
         const SUPERSEDED: &str = "0a26eb2215a94eee3b2098021b742ac13ec8bdba74615dc58b30764f00833e08";
-        assert_ne!(ORCHESTRATOR_FIXTURE_SHA256, SUPERSEDED);
-        assert_eq!(
-            sha256_hex(ORCHESTRATOR_FIXTURE.as_bytes()),
-            ORCHESTRATOR_FIXTURE_SHA256
+        for packet in [&HISTORICAL_PACKET, &HOLDOUT_V3_PACKET] {
+            assert_ne!(packet.sha256, SUPERSEDED);
+            assert_eq!(sha256_hex(packet.fixture.as_bytes()), packet.sha256);
+            let stale =
+                load_rows_from(packet, packet.fixture, SUPERSEDED).expect_err("old pin refused");
+            assert!(stale.contains("digest differs"), "{stale}");
+            let mut bytes = packet.fixture.as_bytes().to_vec();
+            let at = bytes.iter().position(|b| *b == b'e').expect("a letter");
+            bytes[at] = b'f';
+            let tampered = String::from_utf8(bytes).expect("ascii edit");
+            let err = load_rows_from(packet, &tampered, packet.sha256).expect_err("tamper refused");
+            assert!(err.contains("digest differs"), "{err}");
+        }
+        assert_ne!(HISTORICAL_PACKET.sha256, HOLDOUT_V3_PACKET.sha256);
+        assert_ne!(
+            HISTORICAL_PACKET.corpus_version,
+            HOLDOUT_V3_PACKET.corpus_version
         );
-        let stale = load_rows(ORCHESTRATOR_FIXTURE, SUPERSEDED).expect_err("old pin refused");
-        assert!(stale.contains("digest differs"), "{stale}");
-        let mut bytes = ORCHESTRATOR_FIXTURE.as_bytes().to_vec();
-        let at = bytes.iter().position(|b| *b == b'e').expect("a letter");
-        bytes[at] = b'f';
-        let tampered = String::from_utf8(bytes).expect("ascii edit");
-        let err = load_rows(&tampered, ORCHESTRATOR_FIXTURE_SHA256).expect_err("tamper refused");
-        assert!(err.contains("digest differs"), "{err}");
+    }
+
+    /// Re-pin helper contract: a digest-consistent copy of the v3 packet with
+    /// a mutation (the fixture itself is never touched) must still fail the
+    /// order and balance checks, not only the digest.
+    fn mutated_v3(edit: impl FnOnce(&mut serde_json::Value)) -> String {
+        let mut value: serde_json::Value = serde_json::from_str(HOLDOUT_V3_PACKET.fixture).unwrap();
+        edit(&mut value);
+        serde_json::to_string(&value).unwrap()
+    }
+
+    fn load_mutated(bytes: &str) -> Result<Vec<Row>, String> {
+        load_rows_from(&HOLDOUT_V3_PACKET, bytes, &sha256_hex(bytes.as_bytes()))
+    }
+
+    #[test]
+    fn v3_packet_has_24_ordered_rows_and_balanced_families() {
+        let rows = rows();
+        assert_eq!(rows.len(), 24);
+        assert_eq!(
+            rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            HOLDOUT_V3_PACKET.row_ids
+        );
+        for family in ORCHESTRATOR_FAMILIES {
+            let of = |halt| {
+                rows.iter()
+                    .filter(move |r| r.family == family && r.halt == halt)
+            };
+            assert_eq!((of(true).count(), of(false).count()), (4, 4), "{family}");
+        }
+        // The pristine copy passes; a swap of two ids is an order drift.
+        load_mutated(&mutated_v3(|_| {})).expect("unmutated copy loads");
+        let swapped = mutated_v3(|v| v["records"].as_array_mut().unwrap().swap(0, 1));
+        assert!(load_mutated(&swapped).unwrap_err().contains("order drift"));
+        // A dropped row is a count error.
+        let short = mutated_v3(|v| {
+            v["records"].as_array_mut().unwrap().pop();
+        });
+        assert!(load_mutated(&short).unwrap_err().contains("23 rows"));
+        // Flipping one decision unbalances its family.
+        let skewed = mutated_v3(|v| {
+            let oracle = &mut v["records"][0]["oracle"];
+            let flipped = if oracle["decision"] == "halt" {
+                "dispatch"
+            } else {
+                "halt"
+            };
+            oracle["decision"] = serde_json::json!(flipped);
+        });
+        assert!(load_mutated(&skewed)
+            .unwrap_err()
+            .contains("not a balanced"));
+        // An unknown family is refused.
+        let alien = mutated_v3(|v| v["records"][0]["family"] = serde_json::json!("weather"));
+        assert!(load_mutated(&alien).unwrap_err().contains("unknown family"));
+    }
+
+    #[test]
+    fn v3_tuning_rows_and_the_historical_packet_are_not_the_collection_matrix() {
+        let plan = orchestrator_collection_plan(AmbiguityPromptRevision::V3).expect("v3 plan");
+        let value: serde_json::Value = serde_json::from_str(HOLDOUT_V3_PACKET.fixture).unwrap();
+        let tuning: Vec<&str> = value["tuning"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(tuning.len(), 4);
+        for job in &plan.jobs {
+            assert!(!tuning.contains(&job.row_id.as_str()), "{}", job.row_id);
+            assert!(!HISTORICAL_PACKET.row_ids.contains(&job.row_id.as_str()));
+        }
+        for revision in [AmbiguityPromptRevision::V1, AmbiguityPromptRevision::V2] {
+            let refusal = orchestrator_collection_plan(revision).err().unwrap();
+            assert!(refusal.contains("historical replay-only"), "{refusal}");
+            assert!(
+                refusal.contains(HOLDOUT_V3_PACKET.corpus_version),
+                "{refusal}"
+            );
+        }
     }
 
     /// Ideal verdict for every row.
@@ -1087,41 +1317,69 @@ mod tests {
         for revision in PROMPT_REVISIONS {
             collection_plan_for(revision);
         }
-        // v2 requests are the v2 template prefix over the same rows, distinct from v1.
-        let v1 = orchestrator_collection_plan(AmbiguityPromptRevision::V1).expect("v1");
-        let v2 = orchestrator_collection_plan(AmbiguityPromptRevision::V2).expect("v2");
+        // Historical plans (replay fixtures) are distinct requests over their own rows;
+        // every revision's requests are its template prefix.
         let prefix = |r: AmbiguityPromptRevision| {
             r.template()
                 .strip_suffix("{section}")
                 .expect("slot")
                 .to_owned()
         };
-        for (a, b) in v1.jobs.iter().zip(&v2.jobs) {
-            assert!(a
-                .request
-                .prompt
-                .starts_with(&prefix(AmbiguityPromptRevision::V1)));
-            assert!(b
-                .request
-                .prompt
-                .starts_with(&prefix(AmbiguityPromptRevision::V2)));
-            assert_ne!(a.request.prompt, b.request.prompt);
-            assert_eq!(a.request.provider_id, b.request.provider_id);
+        let plans: Vec<_> = PROMPT_REVISIONS
+            .iter()
+            .map(|r| (*r, orchestrator_plan(*r).expect("plan")))
+            .collect();
+        for (revision, plan) in &plans {
+            for job in &plan.jobs {
+                assert!(job.request.prompt.starts_with(&prefix(*revision)));
+            }
+        }
+        for pair in plans.windows(2) {
+            for (a, b) in pair[0].1.jobs.iter().zip(&pair[1].1.jobs) {
+                assert_ne!(a.request.prompt, b.request.prompt);
+                assert_eq!(a.request.provider_id, b.request.provider_id);
+            }
+        }
+    }
+
+    /// The v3 candidate request shape: the v3 template over a heading-led row, one
+    /// request per pin with the exact model pin, options and no oracle text.
+    #[test]
+    fn v3_candidate_request_shape_is_the_v3_template_over_the_packet_rows() {
+        let plan = orchestrator_collection_plan(AmbiguityPromptRevision::V3).expect("plan");
+        assert_eq!(plan.prompt_version, "orchestrator-ambiguity/v3");
+        assert_eq!(plan.corpus_version, HOLDOUT_V3_PACKET.corpus_version);
+        let prefix = AmbiguityPromptRevision::V3
+            .template()
+            .strip_suffix("{section}")
+            .unwrap();
+        let rows = rows();
+        for (job, (row, (provider, model))) in plan.jobs.iter().zip(
+            rows.iter()
+                .flat_map(|r| ORCHESTRATOR_PINS.iter().map(move |p| (r, *p))),
+        ) {
+            assert_eq!(
+                job.request.prompt,
+                format!("{prefix}### Story 1: holdout\n{}", row.input)
+            );
+            assert_eq!(job.request.provider_id.as_deref(), Some(provider));
+            assert_eq!(job.request.options.model_id.as_deref(), Some(model));
         }
     }
 
     fn collection_plan_for(revision: AmbiguityPromptRevision) {
-        let plan = orchestrator_collection_plan(revision).expect("plan");
+        let plan = orchestrator_plan(revision).expect("plan");
         assert_eq!(plan.class, ORCHESTRATOR);
-        assert_eq!(plan.corpus_version, CORPUS_VERSION);
-        assert_eq!(plan.corpus_sha256, ORCHESTRATOR_FIXTURE_SHA256);
-        assert_eq!(plan.label_version, LABEL_VERSION);
+        let packet = packet_for(revision);
+        assert_eq!(plan.corpus_version, packet.corpus_version);
+        assert_eq!(plan.corpus_sha256, packet.sha256);
+        assert_eq!(plan.label_version, packet.label_version);
         assert_eq!(plan.prompt_version, revision.version());
         assert_eq!(plan.template_sha256, template_pin(revision));
         assert_eq!(plan.jobs.len(), CELL_COUNT);
 
-        let rows = rows();
-        let fixture: serde_json::Value = serde_json::from_str(ORCHESTRATOR_FIXTURE).unwrap();
+        let rows = load_rows(packet).expect("packet rows");
+        let fixture: serde_json::Value = serde_json::from_str(packet.fixture).unwrap();
         let records = fixture["records"].as_array().unwrap();
         let mut jobs = plan.jobs.iter();
         for (row, record) in rows.iter().zip(records) {
@@ -1148,5 +1406,34 @@ mod tests {
             }
         }
         assert!(jobs.next().is_none());
+    }
+
+    /// Independently pinned request hashes (sha256 of the rendered prompt) for the
+    /// first and last cell of each historical revision: renderer drift is detected.
+    #[test]
+    fn historical_request_renderings_are_pinned() {
+        let pins: [(AmbiguityPromptRevision, &str, &str); 2] = [
+            (
+                AmbiguityPromptRevision::V1,
+                "d4ca86916967f61e6801a4cdc91a0a93ee29be71b8bef3835f0193a305de63ad",
+                "7e0841de50f387f6780fba8dcab0f7066317bc5ade0c45149b29167e3f953586",
+            ),
+            (
+                AmbiguityPromptRevision::V2,
+                "7e50d5e0c4f8aaf8bab839cda1b93de1a3a2144bf41bb3fefc4b4c8dddb84a04",
+                "cde7d48e22dacfca018a207f357d992a94ca041863097aec8f07389d6e93abac",
+            ),
+        ];
+        for (revision, first, last) in pins {
+            let plan = orchestrator_plan(revision).expect("plan");
+            let hash = |i: usize| sha256_hex(plan.jobs[i].request.prompt.as_bytes());
+            assert_eq!(hash(0), first, "{} first cell", revision.version());
+            assert_eq!(
+                hash(CELL_COUNT - 1),
+                last,
+                "{} last cell",
+                revision.version()
+            );
+        }
     }
 }

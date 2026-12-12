@@ -30,6 +30,14 @@ model = "gpt-4o-mini"
 input_price_micro_per_1k = 150
 output_price_micro_per_1k = 600
 
+# gpt-4o-mini-2024-07-18: dated snapshot priced at the alias rate by operator-delegated
+# decision 2026-12-12; verify against the provider invoice.
+[[entries]]
+provider = "openai"
+model = "gpt-4o-mini-2024-07-18"
+input_price_micro_per_1k = 150
+output_price_micro_per_1k = 600
+
 [[entries]]
 provider = "anthropic"
 model = "claude-sonnet-5-5"

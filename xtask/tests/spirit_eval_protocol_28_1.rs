@@ -5596,3 +5596,743 @@ fn a_duplicate_key_in_a_result_line_or_report_is_refused() {
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
     assert!(stderr(&out).contains("duplicate key"), "{}", stderr(&out));
 }
+
+/// Operator ruling R1 (28.3): a batch recorded locally is bound by receipts of
+/// the typed `local-record` class. The receipts are the ones the REAL local
+/// record script writes (run unmodified under `bash`, with a stub `maos` that
+/// copies prepared strict recordings instead of calling a provider). Plausible
+/// bugs: a receipt field the verifier does not read (the process evidence
+/// silently unchecked), a hosted receipt accepted as a local one or the
+/// reverse, a dirty-tree batch that still calibrates, a judge-only run bound
+/// to another repeat than the designated first one.
+#[cfg(unix)]
+#[test]
+fn a_local_record_batch_is_bound_calibrated_and_never_taken_for_hosted() {
+    use maos_bench::distill_eval::{evaluate_at, replay_judge_only_at, JudgeRepeat};
+    use maos_bench::halt_eval::Completions;
+    use maos_bin::cassette_replay::CassetteReplayProvider;
+    use maos_eval::distill_replay as d;
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::Arc;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    for rel in [
+        d::CORPUS,
+        d::CASSETTE,
+        d::JUDGE_CONFIG,
+        "xtask/provider-pricing.toml",
+    ] {
+        let file = root.join(rel);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::copy(workspace().join(rel), file).unwrap();
+    }
+    let stub_dir = root.join("stub");
+    std::fs::create_dir_all(&stub_dir).unwrap();
+    let out_name = "ignored/b1";
+    let out_dir = root.join(out_name);
+    let (first, judges) = offline_distill_recording(root, "stub/rec.1.json", false);
+    let (second, _) = offline_distill_recording(root, "stub/rec.2.json", true);
+    let replay = |file: &Path| Arc::new(CassetteReplayProvider::for_workflow(file).unwrap().0);
+    let committed =
+        || Arc::new(CassetteReplayProvider::from_file(&root.join(d::CASSETTE), true).unwrap());
+    let evaluate = |path: &Path, name: &str| {
+        let run = evaluate_at(
+            root,
+            Completions::Replay {
+                driver: replay(path),
+                cassette: path.to_owned(),
+            },
+            committed(),
+        )
+        .unwrap();
+        assert!(run.failures.is_empty(), "{:?}", run.failures);
+        let mut line: Value = serde_json::from_str(&run.line).unwrap();
+        line["cassette"] = json!(name);
+        line
+    };
+    let survey = |n: u32| format!("{out_name}/researcher-live.{n}.json");
+    let lines = [evaluate(&first, &survey(1)), evaluate(&second, &survey(2))];
+    for (n, line) in lines.iter().enumerate() {
+        std::fs::write(
+            stub_dir.join(format!("line.{}.json", n + 1)),
+            format!("{line}\n"),
+        )
+        .unwrap();
+        std::fs::write(stub_dir.join(format!("rc.{}", n + 1)), "0").unwrap();
+    }
+    let mut entries: Vec<_> = judges.iter().flat_map(|j| [j.clone(), j.clone()]).collect();
+    entries.last_mut().unwrap()["response"]["text"] = json!("unfaithful");
+    let judge_file = stub_dir.join("judge.rec.json");
+    write_workflow_recording(&judge_file, entries);
+    let judgment = replay_judge_only_at(
+        root,
+        replay(&judge_file),
+        judge_file,
+        committed(),
+        JudgeRepeat {
+            k: 2,
+            survey: replay(&first),
+            survey_snapshot: std::fs::read(&first).unwrap().into(),
+            survey_cassette: first.clone(),
+        },
+    )
+    .unwrap();
+    let mut judge_line: Value = serde_json::from_str(&judgment.line).unwrap();
+    judge_line["cassette"] = json!(format!("{out_name}/researcher-judge.json"));
+    judge_line["judge_repeat"]["survey_cassette"] = json!(survey(1));
+    std::fs::write(stub_dir.join("judge.line.json"), format!("{judge_line}\n")).unwrap();
+    std::fs::write(stub_dir.join("judge.rc"), "0").unwrap();
+    let stub = stub_dir.join("maos");
+    std::fs::write(
+        &stub,
+        "#!/bin/bash\n\
+         echo \"$*\" >> \"$STUB_LOG\"\n\
+         d=\"$(dirname \"$MAOS_REPLAY_CASSETTE\")\"\n\
+         if [[ \" $* \" == *\" --judge-repeat \"* ]]; then\n\
+           cp \"$STUB_DIR/judge.rec.json\" \"$MAOS_REPLAY_CASSETTE\"\n\
+           sed \"s#ignored/b1/#$d/#g\" \"$STUB_DIR/judge.line.json\"\n\
+           exit \"$(cat \"$STUB_DIR/judge.rc\")\"\n\
+         fi\n\
+         n=\"${MAOS_REPLAY_CASSETTE##*live.}\"; n=\"${n%.json}\"\n\
+         cp \"$STUB_DIR/rec.$n.json\" \"$MAOS_REPLAY_CASSETTE\"\n\
+         sed \"s#ignored/b1/#$d/#g\" \"$STUB_DIR/line.$n.json\"\n\
+         exit \"$(cat \"$STUB_DIR/rc.$n\")\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(root)
+            .output()
+            .expect("run git");
+        assert!(out.status.success(), "git {args:?}: {}", stderr(&out));
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    std::fs::write(root.join(".gitignore"), "ignored/\n").unwrap();
+    std::fs::write(root.join("marker.txt"), "clean\n").unwrap();
+    std::fs::create_dir_all(root.join("ignored")).unwrap();
+    git(&["init", "-q"]);
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "seed"]);
+    let head = git(&["rev-parse", "HEAD"]);
+
+    let script = workspace().join("scripts/e28_local_record_researcher.sh");
+    let run_script = |args: &[&str], out: &str, with_xtask: bool| {
+        let mut command = Command::new("bash");
+        command
+            .arg(&script)
+            .args(args)
+            .arg(out)
+            .arg("2")
+            .current_dir(root)
+            .env("MAOS_BIN", &stub)
+            .env("STUB_DIR", &stub_dir)
+            .env("STUB_LOG", root.join("ignored/calls.log"));
+        if with_xtask {
+            command.env("XTASK_BIN", env!("CARGO_BIN_EXE_xtask"));
+        } else {
+            command.env_remove("XTASK_BIN");
+        }
+        command.output().expect("run the local record script")
+    };
+    // An existing output directory is never reused.
+    std::fs::create_dir_all(root.join("ignored/exists")).unwrap();
+    let out = run_script(&[], "ignored/exists", false);
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    let out = run_script(&[], out_name, false);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(!out_dir.join("researcher.judge-only.json").exists());
+    let out = run_script(&["--judge-only"], out_name, true);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+
+    let read_records = |name: &str| -> Vec<Value> {
+        std::fs::read_to_string(out_dir.join(name))
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    };
+    let records = read_records("researcher.dispatch.jsonl");
+    assert_eq!(records.len(), 2);
+    for (i, record) in records.iter().enumerate() {
+        assert_eq!(record["event"], "local-record");
+        assert_eq!(record["ordinal"], i + 1);
+        assert_eq!(record["sha"], head.as_str());
+        assert_eq!(record["clean_worktree"], true);
+        assert_eq!(record["run_attempt"], 1);
+    }
+    let run_id = records[0]["run_id"].as_str().unwrap().to_owned();
+    let judge_receipt = read_records("researcher.judge-only.dispatch.json").remove(0);
+    assert_eq!(judge_receipt["event"], "local-record");
+    assert_eq!(judge_receipt["repeats"], 2);
+
+    let results = out_dir.join("researcher.results.jsonl");
+    let dispatch = out_dir.join("researcher.dispatch.jsonl");
+    let judge_result = out_dir.join("researcher.judge-only.json");
+    let batch = |results: &Path, dispatch: &Path, id: &str, extra: &[&str]| {
+        let mut args = vec![
+            "eval-report",
+            "--root",
+            s(root),
+            "--cassettes",
+            s(&out_dir),
+            "--results",
+            s(results),
+            "--dispatch",
+            s(dispatch),
+            "--repeats",
+            "2",
+            "--run-id",
+            id,
+            "--run-attempt",
+            "1",
+        ];
+        args.extend_from_slice(extra);
+        xtask(&args)
+    };
+    let local = |results: &Path, dispatch: &Path, extra: &[&str]| {
+        let mut args = vec!["--provenance", "local-record"];
+        args.extend_from_slice(extra);
+        batch(results, dispatch, &run_id, &args)
+    };
+    let refused = |out: &Output, what: &str, needle: &str| {
+        assert_eq!(out.status.code(), Some(1), "{what}: {}", stderr(out));
+        assert!(
+            out.stdout.is_empty(),
+            "{what}: a refused batch prints no report"
+        );
+        assert!(stderr(out).contains(needle), "{what}: {}", stderr(out));
+    };
+
+    // The good batch: structure, then the report (class, limit disclosed).
+    let out = local(&results, &dispatch, &["--structure-only"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let out = local(&results, &dispatch, &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let report = json_of(&out);
+    assert_eq!(report["evidence"]["class"], "local-record");
+    assert_eq!(report["evidence"]["authenticated"], false);
+    assert_eq!(report["evidence"]["clean_worktree"], true);
+    assert_eq!(report["evidence"]["head_sha"], head.as_str());
+    assert!(report["evidence"]["note"]
+        .as_str()
+        .unwrap()
+        .contains("never authenticated as GitHub-origin evidence"));
+
+    // Hosted and local receipts are never interchangeable.
+    refused(
+        &batch(&results, &dispatch, &run_id, &["--structure-only"]),
+        "local receipts read as hosted",
+        "receipt `event`",
+    );
+    let hosted_dir = tempfile::tempdir().unwrap();
+    let hosted_receipts = write_lines(
+        hosted_dir.path(),
+        "hosted.dispatch.jsonl",
+        &receipts_for("hosted", &results, &out_dir, &run_id, 1),
+    );
+    refused(
+        &local(&results, &hosted_receipts, &["--structure-only"]),
+        "hosted receipts read as local",
+        "receipt `event`",
+    );
+    let mut mixed = records.clone();
+    mixed[1]["event"] = json!("workflow_dispatch");
+    let mixed = write_lines(&out_dir, "mixed.dispatch.jsonl", &mixed);
+    refused(
+        &local(&results, &mixed, &["--structure-only"]),
+        "mixed batch",
+        "receipt `event`",
+    );
+
+    // Wrong k: two recordings are not a batch of three.
+    refused(
+        &xtask(&[
+            "eval-report",
+            "--root",
+            s(root),
+            "--cassettes",
+            s(&out_dir),
+            "--provenance",
+            "local-record",
+            "--results",
+            s(&results),
+            "--dispatch",
+            s(&dispatch),
+            "--repeats",
+            "3",
+            "--run-id",
+            &run_id,
+            "--run-attempt",
+            "1",
+            "--structure-only",
+        ]),
+        "wrong k",
+        "2 result lines for 3 repeats",
+    );
+
+    // Rebind helper: results and receipts written together, each invocation's
+    // stdout the exact line, so only the intended defect remains.
+    let rebind = |name: &str, lines: &[Value], mut records: Vec<Value>| {
+        for (i, (line, record)) in lines.iter().zip(records.iter_mut()).enumerate() {
+            let text = line.to_string();
+            let stdout = format!("{name}.{}.stdout", i + 1);
+            let bytes = format!("{text}\n");
+            std::fs::write(out_dir.join(&stdout), &bytes).unwrap();
+            record["result_line_sha256"] = json!(digest(text.as_bytes()));
+            record["evidence"]["stdout"] = json!(stdout);
+            record["evidence"]["stdout_sha256"] = json!(digest(bytes.as_bytes()));
+        }
+        (
+            write_lines(&out_dir, &format!("{name}.results.jsonl"), lines),
+            write_lines(&out_dir, &format!("{name}.dispatch.jsonl"), &records),
+        )
+    };
+
+    // A duplicated survey: a byte-different copy of repeat 1 is not a second repeat.
+    let copy_name = format!("{out_name}/copied-survey.json");
+    let mut bytes = std::fs::read(&first).unwrap();
+    bytes.push(b'\n');
+    std::fs::write(root.join(&copy_name), bytes).unwrap();
+    let copied = evaluate(&root.join(&copy_name), &copy_name);
+    let mut records2 = records.clone();
+    records2[1]["cassette"] = json!(copy_name);
+    records2[1]["cassette_sha256"] = copied["cassette_sha256"].clone();
+    let (dup_results, dup_dispatch) = rebind("dup", &[lines[0].clone(), copied], records2);
+    refused(
+        &local(&dup_results, &dup_dispatch, &["--structure-only"]),
+        "duplicated survey",
+        "same ordered survey content",
+    );
+
+    // An altered score, bound consistently, is not what the recording replays to.
+    let mut scored = lines.to_vec();
+    scored[1]["score"]["metrics"]["recall"] = json!(0.5);
+    let (score_results, score_dispatch) = rebind("score", &scored, records.clone());
+    refused(
+        &local(&score_results, &score_dispatch, &[]),
+        "altered score",
+        "run 2: `score` is not what its recording re-derives",
+    );
+
+    // Process evidence: missing, forged or inconsistent.
+    let broken = |what: &str, edit: &dyn Fn(&mut Vec<Value>), needle: &str| {
+        let mut edited = records.clone();
+        edit(&mut edited);
+        let file = write_lines(&out_dir, "broken.dispatch.jsonl", &edited);
+        refused(&local(&results, &file, &["--structure-only"]), what, needle);
+    };
+    broken(
+        "missing argv",
+        &|r| {
+            r[0].as_object_mut().unwrap().remove("argv");
+        },
+        "argv",
+    );
+    broken(
+        "argv of another command",
+        &|r| r[0]["argv"] = json!(["maos", "eval", "distill", "--class", "butler"]),
+        "eval distill --class researcher",
+    );
+    broken(
+        "forged stdout digest",
+        &|r| r[1]["evidence"]["stdout_sha256"] = json!("0".repeat(64)),
+        "is not the stdout",
+    );
+    broken(
+        "forged stderr digest",
+        &|r| r[0]["evidence"]["stderr_sha256"] = json!("1".repeat(64)),
+        "is not the stderr",
+    );
+    broken(
+        "binary digest not a digest",
+        &|r| r[0]["maos_sha256"] = json!("not-a-digest"),
+        "maos_sha256",
+    );
+    broken(
+        "two different binaries",
+        &|r| r[1]["maos_sha256"] = json!("2".repeat(64)),
+        "disagree on the maos binary",
+    );
+    broken(
+        "missing digest",
+        &|r| {
+            r[1].as_object_mut().unwrap().remove("maos_sha256");
+        },
+        "maos_sha256",
+    );
+    broken(
+        "no UTC stamps",
+        &|r| r[0]["started_utc"] = json!("yesterday"),
+        "UTC start and end",
+    );
+    broken(
+        "runs out of ordinal order",
+        &|r| {
+            r[0]["started_utc"] = json!("2099-01-01T00:00:00Z");
+            r[0]["ended_utc"] = json!("2099-01-01T00:00:01Z");
+        },
+        "overlap or are out of ordinal order",
+    );
+
+    // Calibration from the replay-derived batch and the fixed repeat-1 survey.
+    let calibration = [
+        "--calibrate",
+        "--spec",
+        "0.9",
+        "--metric",
+        "recall",
+        "--judge-result",
+        s(&judge_result),
+    ];
+    let out = local(&results, &dispatch, &calibration);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let calibrated = json_of(&out);
+    assert_eq!(calibrated["measured_mean"], 1.0);
+    assert_eq!(calibrated["evidence"]["provenance"], "local-record");
+    assert_eq!(calibrated["judge_evidence"]["calls"], 2 * judges.len());
+    assert_eq!(calibrated["judge_evidence"]["agree"], 2 * judges.len() - 1);
+    // A hosted-class calibration of local receipts is refused.
+    refused(
+        &batch(&results, &dispatch, &run_id, &calibration),
+        "hosted calibration of local receipts",
+        "receipt `event`",
+    );
+
+    // The promoting verification replays both retained recordings.
+    let floor_file = root.join(d::FLOORS_FILE);
+    std::fs::create_dir_all(floor_file.parent().unwrap()).unwrap();
+    let floor = d::DistillFloorRecord {
+        schema: maos_eval::halt_replay::FLOORS_SCHEMA.into(),
+        judge: serde_json::from_value(calibrated["judge_evidence"].clone()).unwrap(),
+        floor: vec![maos_eval::halt_replay::FloorEntry {
+            metric: "traceability".into(),
+            floor: 1.0,
+            spec_minimum: 1.0,
+            spec_source: "NFR-Aud-7".into(),
+            operator_ruling: None,
+            ruling_sha256: None,
+            measured_mean: 1.0,
+            wilson95: [1.0, 1.0],
+            k: 2,
+            model_id: "claude-sonnet-5-5".into(),
+            prompt_sha256: calibrated["prompt_sha256"].as_str().unwrap().into(),
+            rule: "keep".into(),
+            rationale: "regression fixture".into(),
+            date: "2026-12-12".into(),
+            result_file: "r.json".into(),
+        }],
+    };
+    std::fs::write(&floor_file, toml::to_string(&floor).unwrap()).unwrap();
+    let out = local(&results, &dispatch, &["--require-archive"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(json_of(&out)["evidence"]["class"], "local-record");
+
+    // A dirty worktree is disclosed, never silently accepted for calibration
+    // or promotion (every receipt consistently says so; nothing else changed).
+    let mut dirty = records.clone();
+    for record in &mut dirty {
+        record["clean_worktree"] = json!(false);
+    }
+    let dirty_file = write_lines(&out_dir, "dirty.dispatch.jsonl", &dirty);
+    let out = local(&results, &dirty_file, &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(json_of(&out)["evidence"]["clean_worktree"], false);
+    refused(
+        &local(&results, &dirty_file, &calibration),
+        "dirty calibration",
+        "dirty worktree",
+    );
+    refused(
+        &local(&results, &dirty_file, &["--require-archive"]),
+        "dirty promotion",
+        "dirty worktree",
+    );
+    // A judge-only receipt that disagrees with its batch on the tree is refused too.
+    let mut split = records.clone();
+    split[0]["clean_worktree"] = json!(false);
+    let split_file = write_lines(&out_dir, "split.dispatch.jsonl", &split);
+    refused(
+        &local(&results, &split_file, &["--structure-only"]),
+        "receipts disagreeing on the worktree",
+        "disagree on the maos binary, worktree state or host",
+    );
+
+    // A judge-only run bound to repeat 2, not the designated repeat 1.
+    let alt = out_dir.join("alt");
+    std::fs::create_dir_all(&alt).unwrap();
+    let mut other_line = judge_line.clone();
+    other_line["judge_repeat"]["survey_cassette"] = json!(survey(2));
+    other_line["judge_repeat"]["survey_cassette_sha256"] = lines[1]["cassette_sha256"].clone();
+    let other_result = write_lines(&alt, "researcher.judge-only.json", &[other_line]);
+    let mut other_receipt = judge_receipt.clone();
+    other_receipt["survey_cassette"] = json!("researcher-live.2.json");
+    other_receipt["survey_sha256"] = lines[1]["cassette_sha256"].clone();
+    other_receipt["result"] = json!("alt/researcher.judge-only.json");
+    other_receipt["result_sha256"] = json!(digest(&std::fs::read(&other_result).unwrap()));
+    other_receipt["argv"] = json!([
+        judge_receipt["argv"][0].as_str().unwrap(),
+        "eval",
+        "distill",
+        "--class",
+        "researcher",
+        "--cassette",
+        survey(2),
+        "--judge-repeat",
+        "2"
+    ]);
+    write_lines(
+        &alt,
+        "researcher.judge-only.dispatch.json",
+        &[other_receipt],
+    );
+    let mut rebound = calibration;
+    *rebound.last_mut().unwrap() = s(&other_result);
+    refused(
+        &local(&results, &dispatch, &rebound),
+        "judge-only bound to repeat 2",
+        "designated repeat 1",
+    );
+
+    // Judge receipt defects, each in its own copy of the valid judge result.
+    let judge_run = |name: &str, edit: &dyn Fn(&mut Value)| {
+        let dir = out_dir.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let result = write_lines(&dir, "researcher.judge-only.json", &[judge_line.clone()]);
+        let mut receipt = judge_receipt.clone();
+        receipt["result"] = json!(format!("{name}/researcher.judge-only.json"));
+        receipt["result_sha256"] = json!(digest(&std::fs::read(&result).unwrap()));
+        edit(&mut receipt);
+        write_lines(&dir, "researcher.judge-only.dispatch.json", &[receipt]);
+        let mut args = calibration;
+        *args.last_mut().unwrap() = s(&result);
+        local(&results, &dispatch, &args)
+    };
+    let out = judge_run("judge_ok", &|_| {});
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let judge_cases: [(&str, &dyn Fn(&mut Value), &str); 8] = [
+        (
+            "stderr_forged",
+            &|r| r["stderr_sha256"] = json!("3".repeat(64)),
+            "stderr",
+        ),
+        (
+            "stderr_missing",
+            &|r| {
+                r.as_object_mut().unwrap().remove("stderr");
+            },
+            "stderr",
+        ),
+        (
+            "argv_extra_flag",
+            &|r| r["argv"].as_array_mut().unwrap().push(json!("--verbose")),
+            "argv",
+        ),
+        (
+            "argv_repeated_judge_flag",
+            &|r| {
+                let argv = r["argv"].as_array_mut().unwrap();
+                argv.push(json!("--judge-repeat"));
+                argv.push(json!("2"));
+            },
+            "argv",
+        ),
+        (
+            "argv_other_directory",
+            &|r| r["argv"][6] = json!("elsewhere/researcher-live.1.json"),
+            "argv",
+        ),
+        ("argv_wrong_k", &|r| r["argv"][8] = json!("3"), "argv"),
+        (
+            "dirty_judge",
+            &|r| r["clean_worktree"] = json!(false),
+            "dirty worktree",
+        ),
+        (
+            "impossible_date",
+            &|r| r["started_utc"] = json!("2025-02-30T00:00:00Z"),
+            "valid UTC",
+        ),
+    ];
+    for (name, edit, needle) in judge_cases {
+        refused(&judge_run(name, edit), name, needle);
+    }
+    // Survey receipts: an impossible date and an extra flag are refused.
+    broken(
+        "impossible calendar date",
+        &|r| {
+            r[0]["started_utc"] = json!("2023-02-29T00:00:00Z");
+            r[0]["ended_utc"] = json!("2023-02-29T00:00:01Z");
+        },
+        "valid UTC",
+    );
+    broken(
+        "survey argv with an extra flag",
+        &|r| {
+            r[1]["argv"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("--verbose"))
+        },
+        "not exactly",
+    );
+
+    // `--result` calibration has no verified local batch behind it.
+    let report_file = out_dir.join("local.report.json");
+    std::fs::write(&report_file, report.to_string()).unwrap();
+    refused(
+        &xtask(&[
+            "eval-report",
+            "--root",
+            s(root),
+            "--provenance",
+            "local-record",
+            "--calibrate",
+            "--spec",
+            "0.9",
+            "--metric",
+            "recall",
+            "--result",
+            s(&report_file),
+        ]),
+        "result-only local calibration",
+        "never a --result file",
+    );
+
+    // Script: a dirty worktree at judge time is recorded as such and refused
+    // for calibration; a finished judge attempt is never rerun.
+    let calls = || {
+        std::fs::read_to_string(root.join("ignored/calls.log"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.contains("--judge-repeat"))
+            .count()
+    };
+    let batch_run_id = |out: &str| {
+        std::fs::read_to_string(root.join(out).join("researcher.batch.env"))
+            .unwrap()
+            .lines()
+            .find_map(|l| l.strip_prefix("run_id=").map(str::to_owned))
+            .unwrap()
+    };
+    let out = run_script(&[], "ignored/b2", false);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    std::fs::write(root.join("marker.txt"), "dirty\n").unwrap();
+    let out = run_script(&["--judge-only"], "ignored/b2", true);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let b2 = root.join("ignored/b2");
+    let judged: Value = serde_json::from_slice(
+        &std::fs::read(b2.join("researcher.judge-only.dispatch.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(judged["clean_worktree"], false, "recorded, not inherited");
+    assert!(judged["stderr_sha256"].as_str().is_some());
+    let b2_id = batch_run_id("ignored/b2");
+    let b2_results = b2.join("researcher.results.jsonl");
+    let b2_dispatch = b2.join("researcher.dispatch.jsonl");
+    let out = xtask(&[
+        "eval-report",
+        "--root",
+        s(root),
+        "--cassettes",
+        s(&b2),
+        "--provenance",
+        "local-record",
+        "--results",
+        s(&b2_results),
+        "--dispatch",
+        s(&b2_dispatch),
+        "--repeats",
+        "2",
+        "--run-id",
+        &b2_id,
+        "--run-attempt",
+        "1",
+        "--calibrate",
+        "--spec",
+        "0.9",
+        "--metric",
+        "recall",
+        "--judge-result",
+        s(&b2.join("researcher.judge-only.json")),
+    ]);
+    refused(&out, "judge run from a dirty worktree", "dirty worktree");
+    std::fs::write(root.join("marker.txt"), "clean\n").unwrap();
+    let before = calls();
+    let out = run_script(&["--judge-only"], "ignored/b2", true);
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(stderr(&out).contains("already"), "{}", stderr(&out));
+    assert_eq!(calls(), before, "a finished judge is never rerun");
+
+    // A failed paid judge leaves its claim: the resume refuses, no second call.
+    let out = run_script(&[], "ignored/b3", false);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    std::fs::write(stub_dir.join("judge.rc"), "2").unwrap();
+    let before = calls();
+    let out = run_script(&["--judge-only"], "ignored/b3", true);
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert_eq!(calls(), before + 1);
+    assert!(root.join("ignored/b3/researcher.judge-only.claim").is_dir());
+    std::fs::write(stub_dir.join("judge.rc"), "0").unwrap();
+    let out = run_script(&["--judge-only"], "ignored/b3", true);
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(stderr(&out).contains("claimed"), "{}", stderr(&out));
+    assert_eq!(calls(), before + 1, "a failed paid judge is never retried");
+
+    // A pre-existing judge destination (a symlink here) is refused, never followed.
+    let out = run_script(&[], "ignored/b4", false);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let victim = root.join("ignored/victim.txt");
+    std::fs::write(&victim, "keep\n").unwrap();
+    std::os::unix::fs::symlink(
+        &victim,
+        root.join("ignored/b4/researcher.judge-only.stderr.log"),
+    )
+    .unwrap();
+    let before = calls();
+    let out = run_script(&["--judge-only"], "ignored/b4", true);
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(stderr(&out).contains("pre-existing"), "{}", stderr(&out));
+    assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep\n");
+    assert_eq!(calls(), before);
+    assert!(!root.join("ignored/b4/researcher.judge-only.claim").exists());
+
+    // A bare MAOS_BIN is resolved through PATH once; the receipts name that
+    // absolute path.
+    let out = Command::new("bash")
+        .arg(&script)
+        .args(["ignored/b5", "2"])
+        .current_dir(root)
+        .env("MAOS_BIN", "maos")
+        .env(
+            "PATH",
+            format!(
+                "{}:{}",
+                stub_dir.display(),
+                std::env::var("PATH").unwrap_or_default()
+            ),
+        )
+        .env("STUB_DIR", &stub_dir)
+        .env("STUB_LOG", root.join("ignored/calls.log"))
+        .env_remove("XTASK_BIN")
+        .output()
+        .expect("run the local record script");
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let b5: Value = serde_json::from_str(
+        std::fs::read_to_string(root.join("ignored/b5/researcher.dispatch.jsonl"))
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        b5["argv"][0].as_str().unwrap(),
+        s(&stub.canonicalize().unwrap())
+    );
+}

@@ -565,7 +565,7 @@ fn collection_checks_the_frozen_admission_before_requiring_live_credentials() {
     let path = world.dir.path().join("review.json");
     let archive = world.dir.path().join("new.archive");
     let corpus: Value = serde_json::from_str(include_str!(
-        "../../../tests/fixtures/spirit-eval-28-4/orchestrator.json"
+        "../../../tests/fixtures/spirit-eval-28-4/orchestrator-v3.json"
     ))
     .unwrap();
     let cells: Vec<_> = corpus["records"]
@@ -586,11 +586,11 @@ fn collection_checks_the_frozen_admission_before_requiring_live_credentials() {
         "schema": "maos.spirit-collection-admission.v1",
         "class": "orchestrator",
         "run_id": "offline-cli-test",
-        "corpus_version": "spirit-eval-28-4-orchestrator-holdout-v1",
-        "corpus_sha256": "9efca0f2c6d91dfef84f1d3e0c224f8f87322cb802a76ed82163126cdf1acad2",
+        "corpus_version": "spirit-eval-28-4-orchestrator-holdout-v3",
+        "corpus_sha256": "6a85f590844f062a5ceb05638f44251a2e2b646f77d1d2a4b9f5bc8b3d6a997f",
         "label_version": "oracle-witness-v1",
-        "prompt_version": orchestrator::AMBIGUITY_PROMPT_VERSION,
-        "template_sha256": "e15182d2abd228d1add33ea65786e4555e488197769e18bd7a8c063b2f473b7e",
+        "prompt_version": "orchestrator-ambiguity/v3",
+        "template_sha256": "d672b3f1aa1b9eff61a035786acb26a333d1214b35a93ed31633ae82c959706c",
         "reviewer": "synthetic CLI control",
         "label_evidence": "synthetic test only",
         "exposure_evidence": "synthetic test only",
@@ -709,9 +709,9 @@ fn collection_checks_the_frozen_admission_before_requiring_live_credentials() {
     );
     assert!(out.stdout.is_empty());
     assert!(!archive.exists());
-    // Exact v2 version + hash is admitted and reaches the same credential
-    // preflight (empty credentials, no archive). A v2 version paired with the
-    // v1 digest (or v1 version with the v2 digest) fails before key lookup.
+    // The exact historical v2 version + hash on the v3 packet is refused for a
+    // new collection before any key lookup (replay-only evidence). A v2 version
+    // paired with the v3 digest (or v3 version with the v2 digest) fails the same way.
     const V2_VERSION: &str = "orchestrator-ambiguity/v2";
     const V2_HASH: &str = "bc5598c79bea8a3047e96f1e0e2063dbeb4d56edfdbf7bd65dc59d42d9fac693";
     let v1_hash = decision["template_sha256"].clone();
@@ -721,7 +721,7 @@ fn collection_checks_the_frozen_admission_before_requiring_live_credentials() {
     let out = launch(Some("record"), &[], &save(&decision));
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
     assert!(
-        stderr(&out).contains("no credential configured for anthropic"),
+        !stderr(&out).contains("no credential configured"),
         "{}",
         stderr(&out)
     );
@@ -754,9 +754,9 @@ fn collection_checks_the_frozen_admission_before_requiring_live_credentials() {
 
     // Without the operator's authorization nothing is attempted, even with the
     // otherwise-valid admission; credentials are not consulted first.
-    decision["prompt_version"] = json!(orchestrator::AMBIGUITY_PROMPT_VERSION);
+    decision["prompt_version"] = json!("orchestrator-ambiguity/v3");
     decision["template_sha256"] =
-        json!("e15182d2abd228d1add33ea65786e4555e488197769e18bd7a8c063b2f473b7e");
+        json!("d672b3f1aa1b9eff61a035786acb26a333d1214b35a93ed31633ae82c959706c");
     let ungranted = save(&decision);
     let file = world.dir.path().join(format!("authorize-{ungranted}.json"));
     let _ = std::fs::remove_file(&file);

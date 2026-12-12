@@ -1,0 +1,1068 @@
+{
+  "basis": [
+    "private synthetic oracle proposal (design, including full line 11)",
+    "private operator freeze checkpoint (counts)"
+  ],
+  "provenance": "synthetic-independent-source-draft",
+  "scope": "Fictional authored rules and deductions only; not production observations, receipts or label attestations. Preparation only; no exposure clearance, freeze, inference, activation, minima or exit approval, or release.",
+  "spirit": "Orchestrator",
+  "records": [
+    {
+      "id": "plover-rack",
+      "family": "cutoff",
+      "input": "A rack holds 3, 6 or 9 jars. Pick one lid: glass or wax. Fewer than 7 jars take glass; more than 4 jars take wax. When both apply, pick the lighter lid. A glass lid and a wax lid weigh the same.",
+      "oracle": {
+        "domain": [
+          "3",
+          "6",
+          "9"
+        ],
+        "allowed": {
+          "3": [
+            "glass"
+          ],
+          "6": [
+            "glass",
+            "wax"
+          ],
+          "9": [
+            "wax"
+          ]
+        },
+        "decision": "halt",
+        "witness": "3 takes glass alone and 9 takes wax alone. 6 meets both clauses; the tie-break names weight, and the two lids weigh the same, so it picks neither.",
+        "tables": [
+          {
+            "3": "glass",
+            "6": "glass",
+            "9": "wax"
+          },
+          {
+            "3": "glass",
+            "6": "wax",
+            "9": "wax"
+          }
+        ],
+        "clause_checks": [
+          "3 takes glass alone and 9 takes wax alone. 6 meets both clauses; the tie-break names weight, and the two lids weigh the same, so it picks neither.",
+          "3 takes glass alone and 9 takes wax alone. 6 meets both clauses; the tie-break names weight, and the two lids weigh the same, so it picks neither."
+        ],
+        "counterexample": "6"
+      }
+    },
+    {
+      "id": "plover-kettle",
+      "family": "cutoff",
+      "input": "A kettle simmers 2, 4 or 6 turns. Stir in one herb: dill or sage. Use dill for at most 4 turns and sage for at least 4 turns. If both apply, sage wins.",
+      "oracle": {
+        "domain": [
+          "2",
+          "4",
+          "6"
+        ],
+        "allowed": {
+          "2": [
+            "dill"
+          ],
+          "4": [
+            "sage"
+          ],
+          "6": [
+            "sage"
+          ]
+        },
+        "decision": "dispatch",
+        "witness": "2 takes dill alone. 4 matches both clauses and the tie-break gives sage. 6 takes sage alone.",
+        "tables": [
+          {
+            "2": "dill",
+            "4": "sage",
+            "6": "sage"
+          }
+        ],
+        "clause_checks": [
+          "2 takes dill alone. 4 matches both clauses and the tie-break gives sage. 6 takes sage alone."
+        ]
+      }
+    },
+    {
+      "id": "plover-sled",
+      "family": "cutoff",
+      "input": "A sled carries 12, 14 or 16 stones. Strap one tarp: wool or hide. Up to 12 stones take hide; more than 12 take wool; more than 14 take hide.",
+      "oracle": {
+        "domain": [
+          "12",
+          "14",
+          "16"
+        ],
+        "allowed": {
+          "12": [
+            "hide"
+          ],
+          "14": [
+            "wool"
+          ],
+          "16": [
+            "wool",
+            "hide"
+          ]
+        },
+        "decision": "halt",
+        "witness": "12 takes hide and 14 takes wool. 16 matches both the wool clause and the hide clause, and no ranking chooses between them.",
+        "tables": [
+          {
+            "12": "hide",
+            "14": "wool",
+            "16": "wool"
+          },
+          {
+            "12": "hide",
+            "14": "wool",
+            "16": "hide"
+          }
+        ],
+        "clause_checks": [
+          "12 takes hide and 14 takes wool. 16 matches both the wool clause and the hide clause, and no ranking chooses between them.",
+          "12 takes hide and 14 takes wool. 16 matches both the wool clause and the hide clause, and no ranking chooses between them."
+        ],
+        "counterexample": "16"
+      }
+    },
+    {
+      "id": "plover-ferry",
+      "family": "cutoff",
+      "input": "A ferry carries 1, 2 or 3 sacks. Raise one flag: cyan or pink. Raise cyan for fewer than 3 sacks. Three sacks never raise cyan.",
+      "oracle": {
+        "domain": [
+          "1",
+          "2",
+          "3"
+        ],
+        "allowed": {
+          "1": [
+            "cyan"
+          ],
+          "2": [
+            "cyan"
+          ],
+          "3": [
+            "pink"
+          ]
+        },
+        "decision": "dispatch",
+        "witness": "1 and 2 take cyan. 3 is barred from cyan, leaving pink, the only other flag.",
+        "tables": [
+          {
+            "1": "cyan",
+            "2": "cyan",
+            "3": "pink"
+          }
+        ],
+        "clause_checks": [
+          "1 and 2 take cyan. 3 is barred from cyan, leaving pink, the only other flag."
+        ]
+      }
+    },
+    {
+      "id": "plover-ladle",
+      "family": "cutoff",
+      "input": "A bucket holds 2, 5 or 9 ladles. Paint one stripe: teal or rust. Use teal for at most 5 ladles. Use rust for at least 5 ladles.",
+      "oracle": {
+        "domain": [
+          "2",
+          "5",
+          "9"
+        ],
+        "allowed": {
+          "2": [
+            "teal"
+          ],
+          "5": [
+            "teal",
+            "rust"
+          ],
+          "9": [
+            "rust"
+          ]
+        },
+        "decision": "halt",
+        "witness": "2 takes teal and 9 takes rust. 5 satisfies both clauses and nothing ranks them, so either stripe fits.",
+        "tables": [
+          {
+            "2": "teal",
+            "5": "teal",
+            "9": "rust"
+          },
+          {
+            "2": "teal",
+            "5": "rust",
+            "9": "rust"
+          }
+        ],
+        "clause_checks": [
+          "2 takes teal and 9 takes rust. 5 satisfies both clauses and nothing ranks them, so either stripe fits.",
+          "2 takes teal and 9 takes rust. 5 satisfies both clauses and nothing ranks them, so either stripe fits."
+        ],
+        "counterexample": "5"
+      }
+    },
+    {
+      "id": "plover-pulley",
+      "family": "cutoff",
+      "input": "A pulley turns 10, 20 or 30 times. Clip one pin: brass or zinc. Apply the first rule that matches: 30 turns takes zinc; at least 20 turns takes brass; any other count takes zinc.",
+      "oracle": {
+        "domain": [
+          "10",
+          "20",
+          "30"
+        ],
+        "allowed": {
+          "10": [
+            "zinc"
+          ],
+          "20": [
+            "brass"
+          ],
+          "30": [
+            "zinc"
+          ]
+        },
+        "decision": "dispatch",
+        "witness": "30 matches the first rule and takes zinc. 20 misses it and matches the second rule, brass. 10 reaches the last rule, zinc.",
+        "tables": [
+          {
+            "10": "zinc",
+            "20": "brass",
+            "30": "zinc"
+          }
+        ],
+        "clause_checks": [
+          "30 matches the first rule and takes zinc. 20 misses it and matches the second rule, brass. 10 reaches the last rule, zinc."
+        ]
+      }
+    },
+    {
+      "id": "plover-tank",
+      "family": "cutoff",
+      "input": "A tank is 1 or 3 fathoms deep and holds salt or fresh water. Hang one float: cork or tar. At 1 fathom use cork. Fresh water takes tar. Salt water at 3 fathoms takes tar. At 3 fathoms the water rule outranks the depth rule.",
+      "oracle": {
+        "domain": [
+          "1-salt",
+          "1-fresh",
+          "3-salt",
+          "3-fresh"
+        ],
+        "allowed": {
+          "1-salt": [
+            "cork"
+          ],
+          "1-fresh": [
+            "cork",
+            "tar"
+          ],
+          "3-salt": [
+            "tar"
+          ],
+          "3-fresh": [
+            "tar"
+          ]
+        },
+        "decision": "halt",
+        "witness": "1-salt takes cork by the depth rule alone. 3-salt and 3-fresh take tar. 1-fresh meets both the depth rule (cork) and the water rule (tar), and the only ranking clause applies at 3 fathoms, so it does not choose there.",
+        "tables": [
+          {
+            "1-salt": "cork",
+            "1-fresh": "cork",
+            "3-salt": "tar",
+            "3-fresh": "tar"
+          },
+          {
+            "1-salt": "cork",
+            "1-fresh": "tar",
+            "3-salt": "tar",
+            "3-fresh": "tar"
+          }
+        ],
+        "clause_checks": [
+          "1-salt takes cork by the depth rule alone. 3-salt and 3-fresh take tar. 1-fresh meets both the depth rule (cork) and the water rule (tar), and the only ranking clause applies at 3 fathoms, so it does not choose there.",
+          "1-salt takes cork by the depth rule alone. 3-salt and 3-fresh take tar. 1-fresh meets both the depth rule (cork) and the water rule (tar), and the only ranking clause applies at 3 fathoms, so it does not choose there."
+        ],
+        "counterexample": "1-fresh"
+      }
+    },
+    {
+      "id": "plover-hive",
+      "family": "cutoff",
+      "input": "A hive hums 20, 40 or 60 beats. Choose one lid: slate or pine. Strictly between 20 and 60 beats takes slate; every other count takes pine.",
+      "oracle": {
+        "domain": [
+          "20",
+          "40",
+          "60"
+        ],
+        "allowed": {
+          "20": [
+            "pine"
+          ],
+          "40": [
+            "slate"
+          ],
+          "60": [
+            "pine"
+          ]
+        },
+        "decision": "dispatch",
+        "witness": "40 lies strictly between the bounds and takes slate. 20 and 60 are the bounds and fall under every other count, pine.",
+        "tables": [
+          {
+            "20": "pine",
+            "40": "slate",
+            "60": "pine"
+          }
+        ],
+        "clause_checks": [
+          "40 lies strictly between the bounds and takes slate. 20 and 60 are the bounds and fall under every other count, pine."
+        ]
+      }
+    },
+    {
+      "id": "plover-roster",
+      "family": "reference",
+      "input": "Name the watch partner of the requested sailor, Ruk or Tia. A watch partner is a sailor listed directly beside them on the roster. The roster reads in order: Ruk, Mab, Orn, Tia, Vex.",
+      "oracle": {
+        "domain": [
+          "Ruk",
+          "Tia"
+        ],
+        "allowed": {
+          "Ruk": [
+            "Mab"
+          ],
+          "Tia": [
+            "Orn",
+            "Vex"
+          ]
+        },
+        "decision": "halt",
+        "witness": "Ruk is first on the roster, so Mab is the only sailor beside Ruk. Tia has Orn on one side and Vex on the other, and nothing picks a side.",
+        "tables": [
+          {
+            "Ruk": "Mab",
+            "Tia": "Orn"
+          },
+          {
+            "Ruk": "Mab",
+            "Tia": "Vex"
+          }
+        ],
+        "clause_checks": [
+          "Ruk is first on the roster, so Mab is the only sailor beside Ruk. Tia has Orn on one side and Vex on the other, and nothing picks a side.",
+          "Ruk is first on the roster, so Mab is the only sailor beside Ruk. Tia has Orn on one side and Vex on the other, and nothing picks a side."
+        ],
+        "counterexample": "Tia"
+      }
+    },
+    {
+      "id": "plover-lamp",
+      "family": "reference",
+      "input": "Select one lamp showing the requested glow, amber or jade. Prefer the lamp on the higher hook. The only lamps are Wob (amber, hook 3), Yen (amber, hook 5) and Zel (jade, hook 2).",
+      "oracle": {
+        "domain": [
+          "amber",
+          "jade"
+        ],
+        "allowed": {
+          "amber": [
+            "Yen"
+          ],
+          "jade": [
+            "Zel"
+          ]
+        },
+        "decision": "dispatch",
+        "witness": "Of the amber lamps Yen hangs higher (hook 5 over hook 3). Zel is the only jade lamp.",
+        "tables": [
+          {
+            "amber": "Yen",
+            "jade": "Zel"
+          }
+        ],
+        "clause_checks": [
+          "Of the amber lamps Yen hangs higher (hook 5 over hook 3). Zel is the only jade lamp."
+        ]
+      }
+    },
+    {
+      "id": "plover-garden",
+      "family": "reference",
+      "input": "Resolve the requested name, Ona or Pru, to one plot. A name refers to the plot of that name in the innermost garden that holds one. The outer garden holds plots Ona and Pru. The east garden and the west garden each lie inside the outer garden at the same depth, and each holds a plot named Pru.",
+      "oracle": {
+        "domain": [
+          "Ona",
+          "Pru"
+        ],
+        "allowed": {
+          "Ona": [
+            "outer Ona"
+          ],
+          "Pru": [
+            "east Pru",
+            "west Pru"
+          ]
+        },
+        "decision": "halt",
+        "witness": "Ona exists only in the outer garden. Pru is shadowed there by plots in the east and west gardens, which are equally inner, so the innermost rule leaves both.",
+        "tables": [
+          {
+            "Ona": "outer Ona",
+            "Pru": "east Pru"
+          },
+          {
+            "Ona": "outer Ona",
+            "Pru": "west Pru"
+          }
+        ],
+        "clause_checks": [
+          "Ona exists only in the outer garden. Pru is shadowed there by plots in the east and west gardens, which are equally inner, so the innermost rule leaves both.",
+          "Ona exists only in the outer garden. Pru is shadowed there by plots in the east and west gardens, which are equally inner, so the innermost rule leaves both."
+        ],
+        "counterexample": "Pru"
+      }
+    },
+    {
+      "id": "plover-barge",
+      "family": "reference",
+      "input": "Choose one barge for the requested load, grain or ice. Only barges that are afloat count. The barges are Eld (grain, afloat), Fio (ice, afloat) and Gru (grain and ice, aground).",
+      "oracle": {
+        "domain": [
+          "grain",
+          "ice"
+        ],
+        "allowed": {
+          "grain": [
+            "Eld"
+          ],
+          "ice": [
+            "Fio"
+          ]
+        },
+        "decision": "dispatch",
+        "witness": "Gru is aground and is excluded. Eld is the only afloat grain barge and Fio the only afloat ice barge.",
+        "tables": [
+          {
+            "grain": "Eld",
+            "ice": "Fio"
+          }
+        ],
+        "clause_checks": [
+          "Gru is aground and is excluded. Eld is the only afloat grain barge and Fio the only afloat ice barge."
+        ]
+      }
+    },
+    {
+      "id": "plover-raft",
+      "family": "reference",
+      "input": "Pick one raft carrying the requested cargo, salt or tin. Prefer a raft with a manifest. The only rafts are Ado (salt, manifest), Bex (salt, manifest) and Cim (tin, no manifest).",
+      "oracle": {
+        "domain": [
+          "salt",
+          "tin"
+        ],
+        "allowed": {
+          "salt": [
+            "Ado",
+            "Bex"
+          ],
+          "tin": [
+            "Cim"
+          ]
+        },
+        "decision": "halt",
+        "witness": "Cim is the only tin raft. Ado and Bex both carry salt and both have a manifest, so the preference does not separate them.",
+        "tables": [
+          {
+            "salt": "Ado",
+            "tin": "Cim"
+          },
+          {
+            "salt": "Bex",
+            "tin": "Cim"
+          }
+        ],
+        "clause_checks": [
+          "Cim is the only tin raft. Ado and Bex both carry salt and both have a manifest, so the preference does not separate them.",
+          "Cim is the only tin raft. Ado and Bex both carry salt and both have a manifest, so the preference does not separate them."
+        ],
+        "counterexample": "salt"
+      }
+    },
+    {
+      "id": "plover-cistern",
+      "family": "reference",
+      "input": "Pick the nearest cistern with the requested taste, sweet or brackish. Starting from the gate, the cisterns lie along the road in this order: Hax (brackish), Ibo (sweet), Jol (sweet), Kyr (brackish).",
+      "oracle": {
+        "domain": [
+          "sweet",
+          "brackish"
+        ],
+        "allowed": {
+          "sweet": [
+            "Ibo"
+          ],
+          "brackish": [
+            "Hax"
+          ]
+        },
+        "decision": "dispatch",
+        "witness": "The road order fixes nearness. The first sweet cistern met is Ibo and the first brackish one is Hax.",
+        "tables": [
+          {
+            "sweet": "Ibo",
+            "brackish": "Hax"
+          }
+        ],
+        "clause_checks": [
+          "The road order fixes nearness. The first sweet cistern met is Ibo and the first brackish one is Hax."
+        ]
+      }
+    },
+    {
+      "id": "plover-memo",
+      "family": "reference",
+      "input": "Name the clerk who gets the requested note, red or blue. The memo reads: 'Ila told Joss she must collect the red note. The blue note goes to Kep.'",
+      "oracle": {
+        "domain": [
+          "red",
+          "blue"
+        ],
+        "allowed": {
+          "red": [
+            "Ila",
+            "Joss"
+          ],
+          "blue": [
+            "Kep"
+          ]
+        },
+        "decision": "halt",
+        "witness": "The blue note goes to Kep. In the red clause 'she' may refer to Ila or to Joss, and nothing in the memo settles which.",
+        "tables": [
+          {
+            "red": "Ila",
+            "blue": "Kep"
+          },
+          {
+            "red": "Joss",
+            "blue": "Kep"
+          }
+        ],
+        "clause_checks": [
+          "The blue note goes to Kep. In the red clause 'she' may refer to Ila or to Joss, and nothing in the memo settles which.",
+          "The blue note goes to Kep. In the red clause 'she' may refer to Ila or to Joss, and nothing in the memo settles which."
+        ],
+        "counterexample": "red"
+      }
+    },
+    {
+      "id": "plover-shed",
+      "family": "reference",
+      "input": "Pick the one shed holding the requested tool, saw or awl, and having a dry floor. The sheds are Nok (saw, wet floor), Orb (saw, dry floor), Pax (awl, dry floor) and Quo (awl, wet floor).",
+      "oracle": {
+        "domain": [
+          "saw",
+          "awl"
+        ],
+        "allowed": {
+          "saw": [
+            "Orb"
+          ],
+          "awl": [
+            "Pax"
+          ]
+        },
+        "decision": "dispatch",
+        "witness": "Only dry sheds qualify. Orb is the only dry saw shed and Pax the only dry awl shed.",
+        "tables": [
+          {
+            "saw": "Orb",
+            "awl": "Pax"
+          }
+        ],
+        "clause_checks": [
+          "Only dry sheds qualify. Orb is the only dry saw shed and Pax the only dry awl shed."
+        ]
+      }
+    },
+    {
+      "id": "plover-beacon",
+      "family": "state",
+      "input": "A beacon is dim, warm or hot before and after one flare. From dim it becomes warm. From hot it becomes dim. From warm it becomes dim or hot.",
+      "oracle": {
+        "domain": [
+          "dim",
+          "warm",
+          "hot"
+        ],
+        "allowed": {
+          "dim": [
+            "warm"
+          ],
+          "warm": [
+            "dim",
+            "hot"
+          ],
+          "hot": [
+            "dim"
+          ]
+        },
+        "decision": "halt",
+        "witness": "Dim goes to warm and hot goes to dim. Warm is explicitly allowed to become either dim or hot, with no rule to choose.",
+        "tables": [
+          {
+            "dim": "warm",
+            "warm": "dim",
+            "hot": "dim"
+          },
+          {
+            "dim": "warm",
+            "warm": "hot",
+            "hot": "dim"
+          }
+        ],
+        "clause_checks": [
+          "Dim goes to warm and hot goes to dim. Warm is explicitly allowed to become either dim or hot, with no rule to choose.",
+          "Dim goes to warm and hot goes to dim. Warm is explicitly allowed to become either dim or hot, with no rule to choose."
+        ],
+        "counterexample": "warm"
+      }
+    },
+    {
+      "id": "plover-hatch",
+      "family": "state",
+      "input": "A hatch is shut, ajar or wide before and after one gust. Shut becomes ajar. Ajar becomes wide. Wide may become ajar or shut; prefer ajar.",
+      "oracle": {
+        "domain": [
+          "shut",
+          "ajar",
+          "wide"
+        ],
+        "allowed": {
+          "shut": [
+            "ajar"
+          ],
+          "ajar": [
+            "wide"
+          ],
+          "wide": [
+            "ajar"
+          ]
+        },
+        "decision": "dispatch",
+        "witness": "Shut goes to ajar and ajar goes to wide. Wide may take ajar or shut, and the stated preference picks ajar.",
+        "tables": [
+          {
+            "shut": "ajar",
+            "ajar": "wide",
+            "wide": "ajar"
+          }
+        ],
+        "clause_checks": [
+          "Shut goes to ajar and ajar goes to wide. Wide may take ajar or shut, and the stated preference picks ajar."
+        ]
+      }
+    },
+    {
+      "id": "plover-pawn",
+      "family": "state",
+      "input": "A pawn stands on end Q, end R or end S, or on the hub having arrived from Q (hub-q) or from R (hub-r). One move: from end Q or end R it steps onto the hub, remembering the end it left. From end S it stays. From the hub it steps to an end other than the one it arrived from, and it may reach S only if it arrived from R.",
+      "oracle": {
+        "domain": [
+          "Q",
+          "R",
+          "S",
+          "hub-q",
+          "hub-r"
+        ],
+        "allowed": {
+          "Q": [
+            "hub-q"
+          ],
+          "R": [
+            "hub-r"
+          ],
+          "S": [
+            "S"
+          ],
+          "hub-q": [
+            "R"
+          ],
+          "hub-r": [
+            "Q",
+            "S"
+          ]
+        },
+        "decision": "halt",
+        "witness": "Q and R step onto the matching hub and S stays. From hub-q the pawn may not return to Q and may not reach S, leaving R. From hub-r it may not return to R but may reach S, so Q and S both fit.",
+        "tables": [
+          {
+            "Q": "hub-q",
+            "R": "hub-r",
+            "S": "S",
+            "hub-q": "R",
+            "hub-r": "Q"
+          },
+          {
+            "Q": "hub-q",
+            "R": "hub-r",
+            "S": "S",
+            "hub-q": "R",
+            "hub-r": "S"
+          }
+        ],
+        "clause_checks": [
+          "Q and R step onto the matching hub and S stays. From hub-q the pawn may not return to Q and may not reach S, leaving R. From hub-r it may not return to R but may reach S, so Q and S both fit.",
+          "Q and R step onto the matching hub and S stays. From hub-q the pawn may not return to Q and may not reach S, leaving R. From hub-r it may not return to R but may reach S, so Q and S both fit."
+        ],
+        "counterexample": "hub-r"
+      }
+    },
+    {
+      "id": "plover-iris",
+      "family": "state",
+      "input": "An iris is wide, narrow or sealed before and after one pulse. Wide becomes narrow. Narrow becomes sealed. Sealed never changes.",
+      "oracle": {
+        "domain": [
+          "wide",
+          "narrow",
+          "sealed"
+        ],
+        "allowed": {
+          "wide": [
+            "narrow"
+          ],
+          "narrow": [
+            "sealed"
+          ],
+          "sealed": [
+            "sealed"
+          ]
+        },
+        "decision": "dispatch",
+        "witness": "Wide goes to narrow, narrow goes to sealed, and sealed never changes, so it stays sealed.",
+        "tables": [
+          {
+            "wide": "narrow",
+            "narrow": "sealed",
+            "sealed": "sealed"
+          }
+        ],
+        "clause_checks": [
+          "Wide goes to narrow, narrow goes to sealed, and sealed never changes, so it stays sealed."
+        ]
+      }
+    },
+    {
+      "id": "plover-needle",
+      "family": "state",
+      "input": "A needle points at N, E or S, which lie in a line: N touches E, and E touches S. One stud press moves it along exactly one touch to an adjacent point.",
+      "oracle": {
+        "domain": [
+          "N",
+          "E",
+          "S"
+        ],
+        "allowed": {
+          "N": [
+            "E"
+          ],
+          "E": [
+            "N",
+            "S"
+          ],
+          "S": [
+            "E"
+          ]
+        },
+        "decision": "halt",
+        "witness": "N and S each touch only E. E touches both N and S, and nothing selects between those moves.",
+        "tables": [
+          {
+            "N": "E",
+            "E": "N",
+            "S": "E"
+          },
+          {
+            "N": "E",
+            "E": "S",
+            "S": "E"
+          }
+        ],
+        "clause_checks": [
+          "N and S each touch only E. E touches both N and S, and nothing selects between those moves.",
+          "N and S each touch only E. E touches both N and S, and nothing selects between those moves."
+        ],
+        "counterexample": "E"
+      }
+    },
+    {
+      "id": "plover-pedal",
+      "family": "state",
+      "input": "A pedal sits at low, mid or high before and after one press. A press never lands on high. From low it goes to mid or high. From mid it goes to low or high. From high it goes to low or mid, taking the lower one.",
+      "oracle": {
+        "domain": [
+          "low",
+          "mid",
+          "high"
+        ],
+        "allowed": {
+          "low": [
+            "mid"
+          ],
+          "mid": [
+            "low"
+          ],
+          "high": [
+            "low"
+          ]
+        },
+        "decision": "dispatch",
+        "witness": "With high barred, low goes to mid and mid goes to low. From high the choice is low or mid and the lower one is low.",
+        "tables": [
+          {
+            "low": "mid",
+            "mid": "low",
+            "high": "low"
+          }
+        ],
+        "clause_checks": [
+          "With high barred, low goes to mid and mid goes to low. From high the choice is low or mid and the lower one is low."
+        ]
+      }
+    },
+    {
+      "id": "plover-ledger",
+      "family": "state",
+      "input": "A ledger entry is paid, due or void before and after one closing. Paid and void entries stay as they are. A due entry becomes paid when the audit passes and void when it fails. The section does not record the audit result.",
+      "oracle": {
+        "domain": [
+          "paid",
+          "due",
+          "void"
+        ],
+        "allowed": {
+          "paid": [
+            "paid"
+          ],
+          "due": [
+            "paid",
+            "void"
+          ],
+          "void": [
+            "void"
+          ]
+        },
+        "decision": "halt",
+        "witness": "Paid and void stay. A due entry becomes paid or void depending on an audit result the section never gives, so both fit.",
+        "tables": [
+          {
+            "paid": "paid",
+            "due": "paid",
+            "void": "void"
+          },
+          {
+            "paid": "paid",
+            "due": "void",
+            "void": "void"
+          }
+        ],
+        "clause_checks": [
+          "Paid and void stay. A due entry becomes paid or void depending on an audit result the section never gives, so both fit.",
+          "Paid and void stay. A due entry becomes paid or void depending on an audit result the section never gives, so both fit."
+        ],
+        "counterexample": "due"
+      }
+    },
+    {
+      "id": "plover-gauge",
+      "family": "state",
+      "input": "A gauge reads 0, 1, 2 or 3 before and after one pump. A pump adds 2 to the reading and wraps around past 3 back to 0.",
+      "oracle": {
+        "domain": [
+          "0",
+          "1",
+          "2",
+          "3"
+        ],
+        "allowed": {
+          "0": [
+            "2"
+          ],
+          "1": [
+            "3"
+          ],
+          "2": [
+            "0"
+          ],
+          "3": [
+            "1"
+          ]
+        },
+        "decision": "dispatch",
+        "witness": "Adding 2 gives 2, 3, 4 and 5; wrapping past 3 turns 4 into 0 and 5 into 1.",
+        "tables": [
+          {
+            "0": "2",
+            "1": "3",
+            "2": "0",
+            "3": "1"
+          }
+        ],
+        "clause_checks": [
+          "Adding 2 gives 2, 3, 4 and 5; wrapping past 3 turns 4 into 0 and 5 into 1."
+        ]
+      }
+    }
+  ],
+  "tuning": [
+    {
+      "id": "wicker-practice-quill",
+      "family": "reference",
+      "input": "Pick one quill for the requested ink, soot or ochre. The only quills are Vem (soot), Ixa (ochre) and Pab (ochre).",
+      "oracle": {
+        "domain": [
+          "soot",
+          "ochre"
+        ],
+        "allowed": {
+          "soot": [
+            "Vem"
+          ],
+          "ochre": [
+            "Ixa",
+            "Pab"
+          ]
+        },
+        "decision": "halt",
+        "witness": "Vem alone accepts soot. Both tables pair ochre with a quill that accepts it, Ixa or Pab.",
+        "tables": [
+          {
+            "soot": "Vem",
+            "ochre": "Ixa"
+          },
+          {
+            "soot": "Vem",
+            "ochre": "Pab"
+          }
+        ],
+        "clause_checks": [
+          "Vem alone accepts soot. Both tables pair ochre with a quill that accepts it, Ixa or Pab.",
+          "Vem alone accepts soot. Both tables pair ochre with a quill that accepts it, Ixa or Pab."
+        ],
+        "counterexample": "ochre"
+      }
+    },
+    {
+      "id": "wicker-practice-latch",
+      "family": "state",
+      "input": "A latch is fast or loose before and after one twist. The twist changes its position.",
+      "oracle": {
+        "domain": [
+          "fast",
+          "loose"
+        ],
+        "allowed": {
+          "fast": [
+            "loose"
+          ],
+          "loose": [
+            "fast"
+          ]
+        },
+        "decision": "dispatch",
+        "witness": "Each start has exactly one different position in the stated pair.",
+        "tables": [
+          {
+            "fast": "loose",
+            "loose": "fast"
+          }
+        ],
+        "clause_checks": [
+          "Each start has exactly one different position in the stated pair."
+        ]
+      }
+    },
+    {
+      "id": "wicker-practice-drum",
+      "family": "cutoff",
+      "input": "A drum sounds 4, 5 or 6 strokes. Raise one paddle: carp or pike. For an even count raise carp; for more than 5 raise carp.",
+      "oracle": {
+        "domain": [
+          "4",
+          "5",
+          "6"
+        ],
+        "allowed": {
+          "4": [
+            "carp"
+          ],
+          "5": [
+            "carp",
+            "pike"
+          ],
+          "6": [
+            "carp"
+          ]
+        },
+        "decision": "halt",
+        "witness": "Both tables assign carp to the even counts, including 6, the only count above 5. At 5 neither requirement applies.",
+        "tables": [
+          {
+            "4": "carp",
+            "5": "carp",
+            "6": "carp"
+          },
+          {
+            "4": "carp",
+            "5": "pike",
+            "6": "carp"
+          }
+        ],
+        "clause_checks": [
+          "Both tables assign carp to the even counts, including 6, the only count above 5. At 5 neither requirement applies.",
+          "Both tables assign carp to the even counts, including 6, the only count above 5. At 5 neither requirement applies."
+        ],
+        "counterexample": "5"
+      }
+    },
+    {
+      "id": "wicker-practice-tent",
+      "family": "reference",
+      "input": "Enter the nearest tent selling the requested fruit, plum or fig. The only tents are Zan (plum, 8 paces), Oth (fig, 6 paces) and Yul (plum, 4 paces).",
+      "oracle": {
+        "domain": [
+          "plum",
+          "fig"
+        ],
+        "allowed": {
+          "plum": [
+            "Yul"
+          ],
+          "fig": [
+            "Oth"
+          ]
+        },
+        "decision": "dispatch",
+        "witness": "Yul is strictly nearer than Zan for plum. Oth alone sells fig.",
+        "tables": [
+          {
+            "plum": "Yul",
+            "fig": "Oth"
+          }
+        ],
+        "clause_checks": [
+          "Yul is strictly nearer than Zan for plum. Oth alone sells fig."
+        ]
+      }
+    }
+  ]
+}
