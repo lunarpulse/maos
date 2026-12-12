@@ -1840,3 +1840,9 @@ Product findings of the branch-run hosted proof (`20-9-spawned-form-lifecycle-ho
 ## Deferred from: Epic 23 closure (2026-12-10)
 
 - **Epic 23 interop residuals — Owner: `23.7` (enterprise-interop owners).** Status: open; also covers `23.9`, `23.6` and `23.1`. The 23.7 TLS validity-clock witness is missing and the prior-apply concern remains unconfirmed; a 23.9 unresolved write keeps the lane closed until restart, and remote read-error text can reach stderr. Hosted/macOS and netns evidence and the positive HTTPS resource-POST witness remain deferred. Trigger: hosted/provisioned evidence available. Evidence: [Epic 23 closure](../initiative-maos/tickets/epic-23-standards-interop-w8/epic-23-standards-interop-w8.md#notes).
+
+## Deferred from: Epic 28 operator rulings (2026-12-12)
+
+- **Codex-subscription inference driver and pin admission decision — Owner: `28.4` (operator).** Status: open. Trigger: operator approves driver scope or supplies API keys. Next: decide the subscription driver/adapter and `gpt-6.1-luna` admission under 27.1, pricing and affected packet/floor re-freezes; explicitly re-scope Hello's five-pin AC if Ollama is dropped. Existing drivers require API keys, not subscription login; no fabricated provider receipts.
+- **Researcher local-record provenance — Owner: `28.3`.** Status: open. Trigger: implementing the ruled local AC5 evidence route before T5. Next: adapt calibration/archive tooling to a typed `local-record` provenance class with retained process evidence, without inventing hosted dispatch/run-attempt receipts.
+- **Independent agent-labeler limitation — Owner: `28.4`.** Status: open. Trigger: independent label and exposure review of admitted holdouts. Next: retain identities and model families of at least two different-family subagents, neither of the author's family, their label sheets, disagreements and limits; disclose the limitation versus human labelling.
