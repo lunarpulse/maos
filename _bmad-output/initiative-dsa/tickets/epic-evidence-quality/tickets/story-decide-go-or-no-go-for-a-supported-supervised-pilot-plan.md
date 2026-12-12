@@ -3,7 +3,7 @@ title: "Decide go or no-go for a supported supervised pilot"
 type: chore
 ticket: 9
 created: 2026-12-03
-status: built
+status: done
 baseline_revision: 69020c1bedf0945e42b65b193de7ef116aa9989b
 ---
 
@@ -28,6 +28,6 @@ No pins, candidate activation, approval, or purchase/payment path changed. Exist
 
 ## Auto Run Result
 
-Status: built
+Status: done
 
-The approved, verified v5 result is `no_go`, with no eligible settings and no rollout. No model selection, paid evaluation, model support, or operational rollout was authorized. The decision is recorded; this ticket awaits landing with PR #72.
+The approved, verified v5 result is `no_go`, with no eligible settings and no rollout. No model selection, paid evaluation, model support, or operational rollout was authorized. The decision landed in [PR #72](https://github.com/lunarpulse/maos/pull/72).

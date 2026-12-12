@@ -8,7 +8,7 @@ sources:
   - _bmad-output/initiative-dsa/migration-record.md
   - examples/workflows/README.md
 refined: true
-status: in-progress
+status: done
 ---
 
 # Evidence quality and operating decision
@@ -51,4 +51,4 @@ Do not reopen v1–v3 as unseen holdouts; use them only for regression and analy
 
 - The operator approved the [pilot acceptance charter](tickets/story-set-invoice-pilot-acceptance-criteria-before-live-evaluation.md#approved-charter) on 2026-12-03 and authorized the fresh v5 evaluation with a 12-hour maximum, 960 attempts, and no paid inference. The earlier v4 cutoff-approval and exact hook-deadline evidence gaps remain historical limits; they are not rewritten by v5.
 - The authorized v5 evidence resolves those gaps for v5: four valid 240-attempt arms recorded typed hook deadline misses, and all four scores were independently reproduced byte for byte with eight matching plan revisions. The resulting `no_go` has no eligible settings and authorizes no rollout; this operating decision is distinct from acceptance of the epic's closure and landing gates. See the [2.9 disposition](tickets/story-decide-go-or-no-go-for-a-supported-supervised-pilot-plan.md) and [retrospective](epic-evidence-quality-retrospective.md).
-- 2.6 landed in [PR #71](https://github.com/lunarpulse/maos/pull/71) after [hosted CI passed](https://github.com/lunarpulse/maos/actions/runs/48351842301). 2.7–2.9 are implemented and verified locally but await landing in [PR #72](https://github.com/lunarpulse/maos/pull/72); the epic remains in progress. The operator approved exact-head hosted CI in place of local pre-push for #72 only, with no CI waiver or additional inference.
+- 2.6 landed in [PR #71](https://github.com/lunarpulse/maos/pull/71) after [hosted CI passed](https://github.com/lunarpulse/maos/actions/runs/48351842301). 2.7–2.9 landed in [PR #72](https://github.com/lunarpulse/maos/pull/72) after [exact-head hosted discipline passed](https://github.com/lunarpulse/maos/actions/runs/48530826110), the operator-approved substitute for local pre-push on that PR only. No hosted gate was waived.
