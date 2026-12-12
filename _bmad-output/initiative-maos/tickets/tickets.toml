@@ -1,4 +1,4 @@
-next_id = 30
+next_id = 31
 
 [[epic]]
 id = 27
@@ -52,3 +52,10 @@ slug = "epic-29-residual-closure"
 title = "Residual closure"
 description = "Close the selected E24–E28 residuals locally or explicitly re-own them with evidence."
 covers = ["R7"]
+
+[[epic]]
+id = 30
+slug = "epic-30-spirit-prompt-adoption"
+title = "Spirit prompt adoption"
+description = "Use the measured Mira and Nash prompts in production without changing the meaning of retained replay evidence."
+covers = ["R8"]

@@ -38,6 +38,8 @@ R6 (2026-11-15 Spirit-quality rulings 1–5; E28): Maintain deterministic, versi
 
 R7 (2026-12-10 residual-closure ruling; E29): Close the recorded E24–E28 residuals selected for local work, or name an owner, trigger and evidence for what remains open.
 
+R8 (2026-12-12 production-adoption ruling; E30): Use the measured Mira signal-v2 and Nash phrasing-v2 prompts in production while preserving strict replay of historical evidence.
+
 ## Constraints
 
 - The Enterprise-Fit release lane is E23 → E24 → E25 → E26, with the preceding retrospective used to preflight each epic. E27 and E28 do not wait on that lane unless an explicit story dependency says otherwise.
@@ -51,6 +53,7 @@ R7 (2026-12-10 residual-closure ruling; E29): Close the recorded E24–E28 resid
 - E27's filed slices retain their measured exit witnesses. Additional slices are filed and preflighted individually under their existing scope and approval rules.
 - E28's protocol and prompt checks retain their named witnesses, and no replay or calibration claim exceeds its provenance and review evidence.
 - E29 exits through its hermetic closure test.
+- E30 exits when offline captures match the measured v2 bytes and historical v1 archives replay without becoming eligible for new collection.
 - The required retrospective and preflight records exist before opening the next Enterprise-Fit epic, and release-specific approvals remain separate from epic status.
 
 ## Boundaries
@@ -59,6 +62,7 @@ R7 (2026-12-10 residual-closure ruling; E29): Close the recorded E24–E28 resid
 - `v1.1.0` readiness is not inferred from this tree or E22 story completion. The release runbook, approval and CI chain are separate.
 - Previously closed epics, ops, parking-lot and unfiled work are not bulk-converted. E0–E22 history stays at its legacy paths; the frozen `_bmad-output/implementation-artifacts/sprint-status.yaml` keeps their rows, and `check-rc-readiness` reads its E20 keys.
 - E29 closes recorded E24–E28 residuals only. It extends no approval for live or paid evaluation, hosted CI, release, or kernel changes.
+- E30 adopts only the two measured prompts. It does not change holdouts, authorize new spend or promote other Spirits.
 
 ## References
 
@@ -79,3 +83,4 @@ R7 (2026-12-10 residual-closure ruling; E29): Close the recorded E24–E28 resid
 - Decision (operator 2026-11-30): E24–E26 code cites recorded at `1a57035e` are re-measured against current `main` before each epic's retrospective refinement; results are appended to each leaf's Notes.
 - Decision (operator 2026-11-30): local development runs through BMad v7 `bmad-build` with this initiative active (`active_initiative` in `_bmad/custom/config.user.toml`). Plans halt at the plan checkpoint for operator approval.
 - Decision (operator 2026-11-30, cutover): this tree is committed in the code repository (repo store, default output folder) and travels with code PRs; it supersedes the absolute shared output folder. The E23–E28 rows and action items are removed from the v6 tracker, and the E23–E28 v6 epic and story files on `main` are moved under `archive-v6/main-2398d248/` (or removed when byte-identical to the archive). `cargo xtask check-ticket-tree` validates the tree in CI. See `migration-record.md` § Cutover.
+- Decision (operator 2026-12-12): file production adoption separately from 28.4; use its local evidence, not a new live run.

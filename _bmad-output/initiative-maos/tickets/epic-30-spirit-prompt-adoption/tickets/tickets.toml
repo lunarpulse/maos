@@ -1,0 +1,15 @@
+next_id = 2
+
+[[entry]]
+id = 1
+type = "story"
+title = "Mira signal-v2 and Nash phrasing-v2 become the production prompts"
+description = "Use the measured v2 prompts in production and retain exact replay of historical v1 evidence."
+verify = "Capture both production requests offline, verify both revision pairs and historical admission refusal, and pass the documented hermetic exits without provider access."
+covers = ["R1", "R2"]
+after = []
+hitl = false
+risk = "medium"
+refine = true
+plan_checkpoint = true
+done_checkpoint = true
