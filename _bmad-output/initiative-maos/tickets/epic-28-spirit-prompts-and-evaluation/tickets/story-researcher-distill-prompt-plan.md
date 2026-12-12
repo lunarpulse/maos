@@ -87,6 +87,16 @@ T2's local fixture evidence exercises judge-only repeat and floor-record mechani
 
 **Round-1 note (residuals, not fixed):** authentic live acceptance AC5-AC7, T4 paid dispatch and T5 calibration/promotion remain unauthorized and unrun; local fixtures (stub recordings, scratch roots) are not live evidence, and the promoted-name digest chain is exercised only with fixtures.
 
+### Local live batch (2026-12-12)
+
+The operator authorized paid local evaluation with a USD 200 cap and supplied keys in the process environment; nothing was hosted or pushed. Candidate commit `7135c7317b` had a clean tree; binary SHA-256 `7423d518d187d4aa211297a3aff8a4114aafd525bf42dcce73b79578e6883932`, local-record run ID `local-20261212T130252Z`.
+
+`scripts/e28_local_record_researcher.sh` captured five sequential full `maos eval distill --class researcher` recordings in record mode with `claude-sonnet-5-5`: each consumed 91 completions and 29 judge calls, took approximately 45 seconds, exited 0 and emitted `pass: true`; all five floors were met in every repeat, with zero format errors. Result lines report `judge_temperature_applied: false`: the pinned judge temperature does not reach the wire for this model.
+
+The subsequent structure check refused the batch: "result line 2 replays the same ordered survey content as an earlier run: a copy is not an independent run". All five recordings and all five verdict files are byte-identical in their entries. Survey temperature 0 gives a deterministic provider reply, and the cassette carries no per-call provider receipt; only timestamps and process evidence distinguish the invocations. The judge-only leg was not run because structure refusal stops it and those judge calls would be wasted. T5 calibration and AC6/AC7 promotion did not happen.
+
+AC5's five independent full recordings cannot be satisfied by a deterministic provider under the current duplicate-survey refusal. An operator ruling is needed: accept identical deterministic repeats as one effective draw with explicit disclosure, change the candidate's survey sampling, or keep 28.3 unaccepted. Approximately 5 × 62 survey and 5 × 29 judge-leg Sonnet requests were spent, estimated under USD 3, not invoice-verified. Raw evidence is retained outside the repository. Do not retry or spend again without a new ruling.
+
 ## Plan Change Log
 
 - Operator approved parallel no-spend local development. Worktree includes `main` at `040b47ef5f84838d26462caa431e83a2d2f88835`; local starting head is `9881cea615b29abb41d2497d7367b8e8f2dcc52d`. Original plan baseline preserved. No provider calls, hosted execution, promotion, push, tag or merge.

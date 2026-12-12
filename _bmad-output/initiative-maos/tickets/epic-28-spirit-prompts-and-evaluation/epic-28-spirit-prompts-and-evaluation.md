@@ -138,3 +138,15 @@ Planning-only upper scenarios below assume **at most 10,000 input tokens per req
 | Nash | 12 Haiku × 300 output: `12×(10,000×0.10+300×0.50)/1,000,000 = $0.0138` | $20 |
 
 Sub-caps total $200, not additional authorization. Confidence is low for prospective costs and none for an unconditional worst case; require provider-side spending limits or a verified pre-call upper bound covering the entire acquisition and remaining cap, including previously incurred charges. Stop before a stage if its bound exceeds its sub-cap or remaining total. Stop on any failure, refusal, missing receipt, structural defect, floor miss, budget breach or uncertain spend; no paid retries or smoke runs. One acquisition per authorization, including failed/partial acquisitions; a fresh admission and explicit operator decision are required for any later acquisition.
+
+## Execution status (2026-12-12)
+
+The operator authorized paid local evaluation, cap USD 200, with keys supplied in the process environment; nothing was hosted or pushed. Estimated total live spend was about USD 3, not invoice-verified. Story 28.3 remains `built`, 28.4 remains `blocked`, and Epic 28 stays in-progress; no acceptance criterion is accepted by this record.
+
+28.3's five full local recordings each reported passing floors, but structure checking refused their identical ordered surveys as non-independent. Judge-only, T5 calibration and AC6/AC7 promotion did not run. 28.4's fresh Orchestrator v3 acquisition missed its floor on strict replay; AC1 is unmet. The passing-predecessor admission chain leaves Hello, Mira and Nash un-admitted and unrun; production remains v1. Evidence and limitations are recorded in the respective plans, with raw evidence retained outside the repository. No retry or further spend without a new ruling.
+
+E28 closure decisions for the operator:
+
+- **28.3 deterministic repeats:** accept identical deterministic repeats as one effective draw with explicit disclosure, change survey sampling, or leave 28.3 unaccepted.
+- **28.4:** (1) stop and rescope, keep v1 and record two measured AC1 misses; (2) authorize another TRAIN-only tuning cycle with a fresh holdout, accepting churn and overfitting risk; (3) amend the chain to allow independent Anthropic Haiku-only Mira and Nash without a passing Orchestrator predecessor; or (4) amend the OpenAI pin or parsing contract, recognizing that lenient fenced-JSON parsing also changes the meaning of v2 evidence.
+- **Hello pins:** resolve the dropped-Ollama re-scope; Gemini and Kimi keys are not provisioned.

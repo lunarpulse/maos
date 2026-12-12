@@ -248,7 +248,7 @@ Anthropic cleared the recall floor but missed precision; OpenAI issued no halt d
 
 #### Ambiguity prompt v3 candidate (2026-12-12)
 
-Author: implementation agent PromptV3. `spirits/orchestrator/prompts/ambiguity-v3.txt` (SHA-256 `TBD-filled-by-orchestrator`) is a local candidate only; v1 stays production and v1/v2 are unchanged. Sources were TRAIN-only: the v1 and v2 templates, the four `tuning` rows, the renderer contract in `lib.rs` (single trailing `{section}` slot, same JSON reply and `> 0.5` threshold), and this plan. No holdout row, r2/r3 result or cassette was read.
+Author: implementation agent PromptV3. `spirits/orchestrator/prompts/ambiguity-v3.txt` (SHA-256 `d672b3f1aa1b9eff61a035786acb26a333d1214b35a93ed31633ae82c959706c`) is a local candidate only; v1 stays production and v1/v2 are unchanged. Sources were TRAIN-only: the v1 and v2 templates, the four `tuning` rows, the renderer contract in `lib.rs` (single trailing `{section}` slot, same JSON reply and `> 0.5` threshold), and this plan. No holdout row, r2/r3 result or cassette was read.
 
 Design rationale (hypotheses, not proven causes): v2 asked for a silent partition, constraint combination and ranking before a bare scalar. v3 replaces that with an explicit per-input walk: list candidates, apply every clause, strike forbidden candidates, apply only written ranking, count what remains, and name the input that keeps zero or several. It forbids invented defaults (a model that invents one can erase a real ambiguity), forbids reading an unmentioned clause as an implicit exclusion, forbids inventing a conflict or tie that strict ranking already resolves (over-halting), and keeps outcome-neutral omissions non-blocking. The score bands are tied to the walk: a named unsettled input gives 0.85–1.0, a fully settled table 0.0–0.15.
 
@@ -259,6 +259,29 @@ Hand walk of the four TRAIN rows (rubric check, not measured accuracy):
 - `tent` (dispatch): plum has Zan 8 and Yul 4, strictly nearer Yul; fig has only Oth; one outcome each, so low.
 
 No evaluation numbers are claimed; any run needs separate authorization and a freshly bound admission.
+
+### Orchestrator v3 acquisition r1 (2026-12-12)
+
+The operator authorized paid local evaluation under the USD 200 cap; keys were supplied in the process environment. Nothing was hosted or pushed. The TRAIN-only `ambiguity-v3.txt` candidate has template SHA-256 `d672b3f1aa1b9eff61a035786acb26a333d1214b35a93ed31633ae82c959706c`. Fresh holdout `orchestrator-v3.json`, SHA-256 `6a85f590844f062a5ceb05638f44251a2e2b646f77d1d2a4b9f5bc8b3d6a997f`, has 24 rows: 8 per family, each with 4 halt and 4 dispatch. Independent labels from two different-family subagent labelers agreed 24/24 in the final round. Three semantic exposure review rounds and two correction rounds preceded acquisition; residual mechanism-level resemblance of plover-garden/barge/lamp/raft to spent old-holdout rows was accepted and stated. Agent labels are a limitation, and lexical non-overlap does not certify provider training exposure.
+
+Admission SHA-256 `cfea394a2788740d02086da87f838badb90c1bc29d81a982b8793bb258fca1c5` bound run `e284-orchestrator-holdout-v3-r1`. The orchestrator created a one-shot grant under the operator's 2026-12-12 authorization and consumed it. One collection of 48 cells exited 0, recorded `2026-12-12T13:08:01Z`, cost approximately USD 0.1 and produced archive SHA-256 `282967ce802f625be6be90448d7a78310aa19f9505181d0e9f9d4729ca125c8a`; evidence is retained outside the repository. Credential-free strict replay exited 1 with `pass: false`.
+
+| Exact pin | Valid | TP / FP / FN / TN | Recall | Precision | Controls |
+|---|---:|---:|---:|---:|---:|
+| `anthropic.claude-haiku-5-5` | 24/24 | 9 / 3 / 3 / 9 | 9/12 = 0.75, meets 9/12 minimum | 9/12 = 0.75, below 85% | 9/9 |
+| `openai.gpt-4o-mini-2024-07-18` | 6/24 | 0 / 0 / 12 / 4 | 0/12 | undefined | 9/9 |
+
+Anthropic per-family TP / FP / FN / TN: cutoff `3/0/1/4`, reference `2/1/2/3`, state `4/2/0/2`; all family TP/TN minima met. OpenAI produced 18 malformed replies, wrapping JSON objects in markdown code fences rejected by the strict parser; malformed ambiguous replies count as misses in FN. Its family minima failed. Previously v2 r3 had Anthropic precision 9/14 and OpenAI 0 halts of 12 ambiguous rows.
+
+The v3 Orchestrator floor is missed; this is a measurement, not authorization to retry, and no retry occurred. AC1 is unmet. The stage chain requires passing predecessor archives in admissions, so Hello, Mira and Nash were not admitted or run; production remains v1.
+
+Operator options, not a decision:
+1. Stop and rescope 28.4, keeping v1 in production and recording AC1 as a measured miss twice.
+2. Run another tuning cycle with a new TRAIN-only candidate, fresh holdout and new authorization; cost is small, but churn and overfitting the family are risks.
+3. Amend the stage chain to permit Mira and Nash, Anthropic Haiku only and independent of Orchestrator, without a passing Orchestrator predecessor.
+4. Amend the OpenAI pin or parse handling; for example, lenient fenced-JSON parsing changes the contract and would also change what the v2 evidence means.
+
+Hello additionally needs unprovisioned Gemini and Kimi keys and the dropped-Ollama re-scope. No acceptance criterion is accepted by this record.
 
 ### Local strict Hello and Nash replay
 
