@@ -28,7 +28,10 @@ use maos_domain::ports::inference::{
     InferenceError, InferencePort, InferenceRequest, InferenceResponse, ProviderAttribution,
     StopReason, TokenUsage,
 };
-use nash::{AdvisoryInput, ArchitectureProposal, Nash, PHRASING_PROMPT};
+use nash::{
+    AdvisoryInput, ArchitectureProposal, Nash, PhrasingPromptRevision, PHRASING_PROMPT,
+    PHRASING_PROMPT_V2, PHRASING_PROMPT_VERSION, PHRASING_PROMPT_VERSION_V2,
+};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::sync::{Arc, Mutex};
@@ -967,4 +970,44 @@ fn format_invalid_replies_are_errors_never_a_proposal() {
     // The valid one-line control with only outer whitespace is accepted, trimmed.
     let (result, _) = phrased_by(&format!("\n  {ok}  \n"), &case.advisory);
     assert_eq!(result.unwrap().proposed_fix, ok);
+}
+
+/// The V2 template is evaluation-only: production `architect_phrased` still sends `phrasing-v1`,
+/// and only the explicit revision sends the candidate, with the same facts after it.
+#[test]
+fn candidate_template_is_selected_only_by_the_explicit_revision() {
+    let advisory = AdvisoryInput {
+        subject: "Quill gauge".into(),
+        finding: "gauge drifted; cause unconfirmed".into(),
+        severity: 0.5,
+        recommended_action: "x".into(),
+        source_log_ref: "tl:row:1".into(),
+    };
+    let det = Nash::default().architect(&advisory);
+    let facts = format!(
+        "Subject: Quill gauge\nDiagnosis: gauge drifted; cause unconfirmed\nDeterministic fix: {}\n",
+        det.proposed_fix
+    );
+    let sent = |revision: Option<PhrasingPromptRevision>| {
+        let port = AuthoredPort::replying("Add a bounded retry.");
+        let nash = Nash::default().with_inference_port(port.clone());
+        match revision {
+            None => nash.architect_phrased(&advisory),
+            Some(r) => nash.architect_phrased_with(&advisory, r),
+        }
+        .expect("phrased");
+        port.prompts()[0].clone()
+    };
+    assert_eq!(sent(None), format!("{PHRASING_PROMPT}{facts}"));
+    assert_eq!(
+        sent(Some(PhrasingPromptRevision::V1)),
+        format!("{PHRASING_PROMPT}{facts}")
+    );
+    assert_eq!(
+        sent(Some(PhrasingPromptRevision::V2)),
+        format!("{PHRASING_PROMPT_V2}{facts}")
+    );
+    assert_eq!(PHRASING_PROMPT_VERSION, "phrasing-v1");
+    assert_eq!(PHRASING_PROMPT_VERSION_V2, "phrasing-v2");
+    assert_ne!(PHRASING_PROMPT, PHRASING_PROMPT_V2);
 }

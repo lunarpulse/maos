@@ -35,12 +35,47 @@ use serde::{Deserialize, Serialize};
 /// Version of the fixed phrasing template ([`PHRASING_PROMPT`]).
 pub const PHRASING_PROMPT_VERSION: &str = "phrasing-v1";
 
+/// Version of the evaluation-only candidate template ([`PHRASING_PROMPT_V2`]).
+pub const PHRASING_PROMPT_VERSION_V2: &str = "phrasing-v2";
+
 /// The reserved exact completion text by which the model declares it cannot comply.
 const PHRASING_REFUSE_MARKER: &str = "REFUSE";
 
 /// The fixed instruction that precedes the facts Nash asks to have phrased
 /// (`prompts/phrasing-v1.txt`, version [`PHRASING_PROMPT_VERSION`]).
 pub const PHRASING_PROMPT: &str = include_str!("../prompts/phrasing-v1.txt");
+
+/// The evaluation-only candidate template (`prompts/phrasing-v2.txt`). Production callers
+/// ([`Nash::architect_phrased`]) never use it; only the evaluation capture and replay select it
+/// through [`PhrasingPromptRevision::V2`].
+pub const PHRASING_PROMPT_V2: &str = include_str!("../prompts/phrasing-v2.txt");
+
+/// A compiled phrasing template revision. Production is pinned to [`Self::V1`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PhrasingPromptRevision {
+    /// `phrasing-v1`, the production template.
+    V1,
+    /// `phrasing-v2`, the evaluation-only candidate.
+    V2,
+}
+
+impl PhrasingPromptRevision {
+    /// The revision's version string.
+    pub const fn version(self) -> &'static str {
+        match self {
+            Self::V1 => PHRASING_PROMPT_VERSION,
+            Self::V2 => PHRASING_PROMPT_VERSION_V2,
+        }
+    }
+
+    /// The revision's exact template bytes.
+    pub const fn template(self) -> &'static str {
+        match self {
+            Self::V1 => PHRASING_PROMPT,
+            Self::V2 => PHRASING_PROMPT_V2,
+        }
+    }
+}
 
 /// The cross-Host advisory Nash receives from Mira (the A2A wire payload). The
 /// field names mirror `mira::DiagnosticAdvisory` exactly so a frame Mira
@@ -252,6 +287,16 @@ impl Nash {
         &self,
         advisory: &AdvisoryInput,
     ) -> Result<ArchitectureProposal, String> {
+        self.architect_phrased_with(advisory, PhrasingPromptRevision::V1)
+    }
+
+    /// [`Self::architect_phrased`] under an explicit compiled template revision. Evaluation
+    /// only: the production path is [`Self::architect_phrased`], which is always `V1`.
+    pub fn architect_phrased_with(
+        &self,
+        advisory: &AdvisoryInput,
+        revision: PhrasingPromptRevision,
+    ) -> Result<ArchitectureProposal, String> {
         let mut proposal = self.architect(advisory);
         let Some(port) = self.inference.as_ref() else {
             return Ok(proposal);
@@ -261,8 +306,11 @@ impl Nash {
             0,
             CapabilityToken::new(TokenId([0; 16]), 0, 0, [0; 64]),
             format!(
-                "{PHRASING_PROMPT}Subject: {}\nDiagnosis: {}\nDeterministic fix: {}\n",
-                advisory.subject, advisory.finding, proposal.proposed_fix
+                "{}Subject: {}\nDiagnosis: {}\nDeterministic fix: {}\n",
+                revision.template(),
+                advisory.subject,
+                advisory.finding,
+                proposal.proposed_fix
             ),
             InferenceOptions {
                 max_tokens: 300,

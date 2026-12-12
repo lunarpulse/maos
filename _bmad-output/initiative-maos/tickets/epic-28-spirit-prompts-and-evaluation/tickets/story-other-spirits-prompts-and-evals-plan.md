@@ -155,6 +155,19 @@ Real-tree red: changed only `crates/maos-bench/src/spirit_replay/admission.rs:9`
 | `cargo test --locked --offline -p maos-bench --lib spirit_replay` | 36 passed, orchestrator-observed local run (log retained outside the repository). |
 | Direct `MAOS_INFERENCE_MODE=replay maos eval intro --class hello-spirit` and `maos eval phrase --class nash` with isolated, empty credentials | Both exit 1 with zero stdout, name the revised packet and missing authentic evidence, and emit no model result (orchestrator-observed local run (log retained outside the repository)). |
 
+### Nash phrasing prompt v2 candidate (2026-12-12)
+
+Candidate `spirits/nash/prompts/phrasing-v2.txt`, not wired into production (`PHRASING_PROMPT_VERSION` stays `phrasing-v1`). Authored from TRAIN material only: v1, the phrasing renderer contract (the prompt is followed by `Subject:`, `Diagnosis:` and `Deterministic fix:` lines; only `proposed_fix` is replaced; the reply must be one plain line, not `REFUSE`, no fence or list/heading marker) and the three excluded `tuning` rows of `nash-v3.json`. First measurement on the spent holdout (`phrasing-v1`): actions, subject and unchanged fields right on 12/12; one completion opened with an unsupported role ('As the senior architect'), a floor miss of zero unsupported assertions.
+
+Changes versus v1: the persona line "You are a senior architect" is removed (it invited the voice); the reply is defined as only the rephrased fix sentence(s), impersonal imperative or neutral third person, no preface, role or title, first person or greeting; wording limited to facts and nouns present in the three input lines, with no added causes, numbers, tools, schedules, owners or recommendations; certainty kept as stated (unknown/unconfirmed stays so, asserted stays asserted). Subject, action-unit, single-line and `REFUSE` rules are kept. Length 1175 bytes against 723 for v1 (under 2x).
+
+Hand-walk of the TRAIN rows (expected shape, not measurements):
+- PS-T01 "Sumac digest reader": a sentence naming Sumac digest reader that retries the digest read in bounded attempts on a temporary timeout, backs off between retries, and alerts if the timeout recurs on this read path; no cause for the delay is named (stays unknown); no failing-disk claim.
+- PS-T02 "Chervil thumbnail monitor": tune the pixel-rate alarm threshold against the contact-sheet baseline and add a regression check covering the healthy calibrated thumbnail run; the source of the alarm setting is not asserted; no quality change added.
+- PS-T03 "Rue bulletin namer": apply a circuit breaker to naming endpoint calls, use the preassigned local name as fallback when the endpoint is unavailable, and instrument the naming failure path; the jam is not stated as confirmed or chain-wide.
+
+Status: candidate only. A fresh independently labelled holdout and an authorized measurement are required before any adoption; no result is claimed here.
+
 ## Auto Run Result
 
 Status: blocked
@@ -291,6 +304,23 @@ The operator relaxed the stage chain: Mira and Nash are independent of Orchestra
 
 Admission SHA-256 `7312ba19e124278f5e07b1508d359254623d9cc6c80a14213d90dd15b505c9b6` bound `e284-mira-holdout-r1`; its one-shot grant was consumed. One collection of 14 cells on `anthropic.claude-haiku-5-5` exited 0, recorded `2026-12-12T20:25:35Z`, archive SHA-256 `df964b7173636c917490013107696b3fa8750b6862aa45b482eac04ddfec07f5`. Credential-free strict replay exited 1, `pass: false`: raw format 0/12 valid, every field 0/12, cells 0/72, whole rows 0/12, abstentions 2/2 correct and controls 5/5. On the answerable rows the model returned abstentions (mostly `missing:subject`) or free text instead of the strict JSON signal, including a reasoning preamble. AC3 is a measured miss; no retry.
 
+#### Mira signal prompt v2 candidate (2026-12-12)
+
+Operator ruling: one Mira tuning cycle. `spirits/mira/prompts/signal-v2.txt` (SHA-256 `4b34e1073478eaa7ff4a405808b20f063e6682c2dbd43f5011eda18552c31bfb`, 2227 bytes; v1 is 1154) was authored from the four TRAIN `tuning` rows and the production reply contract only; no holdout row, result or archive was consulted. Production still embeds v1; wiring v2 is a separate, unauthorized step. The `Incident report:` tail, the six keys and the typed `{"abstain":{"reason","field"}}` shapes are unchanged from v1 (strict parser: one object, no fence, wrapper, unknown, duplicate or mistyped key, finite numbers).
+
+Class-level changes against the v1 miss (aggregate facts only): (a) abstain only on a genuinely absent field or two incompatible values with no precedence; field semantics spelled out (subject = named thing, metric = measure name, baseline = stated reference, observed = current reading, detail = one verbatim sentence, source_log_ref = reference token); a reading equal to its baseline is explicitly still a signal; (b) the reply must begin with `{` and end with `}`, with no reasoning text or fences; (c) a silent locate-each-field procedure that must not be written out.
+
+Hand-walk of the TRAIN rows (expected extraction under v2; nothing was run, no evaluation numbers are claimed):
+
+- lens: subject `Lens-D`, metric `rimThickness`, baseline 2 (reference ring), observed 3 (on receipt), detail "The black rim was measured.", ref `optic/91`; a signal.
+- stamp: subject `Stamp_B`, metric `pressTime`, baseline 4 (reference), observed 1.5 (this impression), detail "The handle touched the stop.", ref `die.37`; a signal.
+- stool: subject `Stool:X`, metric `footSpan`, baseline 36, observed 36 (equal, still a signal), detail "The feet were uncapped.", ref `leg#22`.
+- flute: observed 24, ref `wind:7`, but the comparison value is stated as not measured, so `{"abstain":{"reason":"missing","field":"baseline"}}`.
+
+Next (not done here): a fresh independently labelled holdout, exposure review and a new one-shot authorization before any measurement.
+
+2026-12-12 — Mira evaluation wiring: `crates/maos-bench/src/spirit_replay/mira.rs` now compiles two revisions, V1 (`signal-v1` + `mira.json`, historical, replay-only) and V2 (`signal-v2` + `mira-v2.json`, corpus `spirit-eval-28-4-mira-holdout-v2`, label `oracle-witness-v1`). A new collection plan is V2 only (a V1 plan is refused with a typed historical-packet reason); replay selects the revision from the archive's own prompt_version and template digest, so the retained V1 archive still replays against the historical packet. Production keeps `SIGNAL_PROMPT`/`signal-v1`; `signal-v2` is an evaluation-only constant pair. No measurement was run.
+
 **Nash admission and exposure.** `tests/fixtures/spirit-eval-28-4/nash-v3.json`, SHA-256 `715c25e0d3c13ba832c109a74f6d2824251754ebebb215f06fb2b98d50d4c4fd`, contains 12 advisories, 4/4/4 by family. Two different-family reviewers found the fixes correct for all 12; R04/R12 retry wording was arguable, and R02/R06/R09/R10 select no implementation. Lexical exposure review found zero hits; semantic review identified the same 12 advisory scenarios in the superseded historical `nash.json`, which was never sent to any model; v3 changed oracles and context. This limitation was accepted.
 
 Admission SHA-256 `b3adaa06f5e690273e54f60041212fb410a51f76c478907312e8aba04efa6c10` bound `e284-nash-holdout-r1`. One collection of 12 cells on `claude-haiku-5-5` exited 0, archive SHA-256 `73a7c7d5e4c605c2a2d17f924d1bb21fe70957d1bb9174481d174cfa2523e55f`. Two different-family post-capture adjudicators agreed fully; adjudication SHA-256 `099fad70cae470b302db48d74b8535c8671e81fe198223d2a7b85ed03d416d69`. Strict replay exited 1, `pass: false`, only on unsupported-assertion-free rows: 11/12, because PS-R06 says “As the senior architect”, a role the advisory does not establish. All other gates passed: action units 32/32, subject 12/12, non-fix fields unchanged, raw format 12/12, whole rows, families and controls 4/4. The floor permits zero unsupported-assertion rows; AC4 is a measured miss by one row. No retry.
@@ -298,6 +328,8 @@ Admission SHA-256 `b3adaa06f5e690273e54f60041212fb410a51f76c478907312e8aba04efa6
 **Disposition and operator options.** Hello was not run: Gemini and Kimi keys are unprovisioned, and it needs a passing Orchestrator predecessor, runtime issuance evidence and a dropped-Ollama AC re-scope. All 28.4 criteria remain unmet: AC1 has two measured Orchestrator misses, AC2 is unrun, AC3 is a measured Mira miss and AC4 a measured Nash miss by one row. Story 28.4 remains `blocked`; Epic 28 remains `in-progress`.
 
 Options for the operator, without choosing: (a) accept 28.4 as measured and rescope/close with residuals; (b) authorize another prompt-tuning cycle per Spirit, with a TRAIN-only candidate, fresh holdout, new labels and exposure review, and new one-shot authorization, Mira first for its format/abstention failure and Nash second for the one-phrase issue; (c) obtain Gemini/Kimi keys and a Hello re-scope.
+
+2026-12-12 — Nash evaluation wiring: `crates/maos-bench/src/spirit_replay/hello_nash.rs` now compiles two revisions, V1 (`phrasing-v1` + `nash-v3.json`, historical, replay-only) and V2 (`phrasing-v2`, SHA-256 `f39801f6931f135cbf6404d36b633488901f6aa04ab28a2d427b18463550de4f`, + `nash-v4.json`, SHA-256 `c082207ed1d204b9ea6f3545c613418104ae2df1f3a184102d7fea27e84c29d9`, corpus `spirit-eval-28-4-nash-holdout-v4`, labels `oracle-witness-v3`). A new collection captures only V2 (V1 admissions are refused with a typed replay-only reason); replay resolves the archive's revision from its recorded prompt version and template digest. Production `Nash::architect_phrased` stays on `phrasing-v1`; V2 is reachable only through the evaluation-only `architect_phrased_with`. Nothing was run against a provider.
 
 ### Local strict Hello and Nash replay
 

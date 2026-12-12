@@ -30,6 +30,13 @@ pub const SIGNAL_PROMPT: &str = include_str!("../prompts/signal-v1.txt");
 /// The version of [`SIGNAL_PROMPT`].
 pub const SIGNAL_PROMPT_VERSION: &str = "signal-v1";
 
+/// The E28.4 candidate instruction prefix `signal-v2` (evaluation only; production stays on
+/// [`SIGNAL_PROMPT`]).
+pub const SIGNAL_PROMPT_V2: &str = include_str!("../prompts/signal-v2.txt");
+
+/// The version of [`SIGNAL_PROMPT_V2`].
+pub const SIGNAL_PROMPT_V2_VERSION: &str = "signal-v2";
+
 /// Durable per-subject memory, pid-bound by the host (the Private tier, Markdown).
 pub trait DiagnosisMemory: Send + Sync {
     fn read(&self, key: &str) -> Result<Option<String>, String>;
@@ -321,6 +328,17 @@ pub fn extract_signal(
     text: &str,
     inference: Option<&dyn InferencePort>,
 ) -> Result<Extraction, TaskError> {
+    extract_signal_with_prompt(SIGNAL_PROMPT, text, inference)
+}
+
+/// [`extract_signal`] with an explicit instruction prefix. Production callers use
+/// [`extract_signal`] (always [`SIGNAL_PROMPT`]); this exists so the evaluation can
+/// exercise a compiled candidate such as [`SIGNAL_PROMPT_V2`] through the same code path.
+pub fn extract_signal_with_prompt(
+    prompt: &str,
+    text: &str,
+    inference: Option<&dyn InferencePort>,
+) -> Result<Extraction, TaskError> {
     if let Ok(signal) = serde_json::from_str::<AnomalySignal>(text.trim()) {
         return check_signal(signal).map(Extraction::Signal);
     }
@@ -335,7 +353,7 @@ pub fn extract_signal(
     let request = InferenceRequest::new(
         0,
         CapabilityToken::new(TokenId([0; 16]), 0, 0, [0; 64]),
-        format!("{SIGNAL_PROMPT}{text}"),
+        format!("{prompt}{text}"),
         InferenceOptions {
             max_tokens: 400,
             temperature: Some(0.0),

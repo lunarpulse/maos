@@ -26,37 +26,162 @@ use super::ControlReport;
 
 pub(super) const CLASS: &str = "mira";
 
-/// The frozen Mira holdout packet (exact staged bytes).
-const FIXTURE: &str = include_str!("../../../../tests/fixtures/spirit-eval-28-4/mira.json");
-const FIXTURE_SHA256: &str = "67520620ec30783e00d0274cd9d555bf98700d9c272047b83aefbdced30ee1ab";
 /// The Mira manifest whose declared pin the matrix must equal.
 const MANIFEST: &str = include_str!("../../../../spirits/mira/manifest.toml");
-
-const CORPUS_VERSION: &str = "spirit-eval-28-4-mira-holdout-v1";
-const LABEL_VERSION: &str = "oracle-witness-v1";
-/// SHA-256 of the actual `mira::SIGNAL_PROMPT` bytes (`prompts/signal-v1.txt`).
-const TEMPLATE_SHA256: &str = "19187eaf7eb586005a07a1be72463ab6b92e0b2c4ade811184dcb91a5e91b866";
 
 /// The exact manifest pin.
 const PIN: (&str, &str) = ("anthropic", "claude-haiku-5-5");
 
-/// The frozen holdout row ids, in fixture order.
-const ROW_IDS: [&str; 14] = [
-    "thistle-quay/wax",
-    "thistle-quay/reed",
-    "thistle-quay/cairn",
-    "thistle-quay/ink",
-    "thistle-quay/bell",
-    "thistle-quay/loft",
-    "thistle-quay/loom",
-    "thistle-quay/tile",
-    "thistle-quay/dock",
-    "thistle-quay/card",
-    "thistle-quay/oven",
-    "thistle-quay/bead",
-    "thistle-quay/sieve",
-    "thistle-quay/ferry",
-];
+const ROW_COUNT: usize = 14;
+
+/// SHA-256 of the staged `tests/fixtures/spirit-eval-28-4/mira-v2.json` bytes: the single
+/// place the v2 packet pin lives.
+const HOLDOUT_V2_SHA256: &str = "98d68f6597c7e361642d3aa868a83a3a19bcde3c691fc2c3108d40601b81de15";
+
+/// One frozen holdout packet: exact staged bytes, their digest pin, the ordered
+/// row ids and the typed abstention each abstain row must produce.
+struct Packet {
+    corpus_version: &'static str,
+    label_version: &'static str,
+    fixture: &'static str,
+    sha256: &'static str,
+    row_ids: [&'static str; ROW_COUNT],
+    /// `(row id, reason, field)`.
+    abstentions: [(&'static str, &'static str, &'static str); 2],
+}
+
+/// The historical `signal-v1` packet. Replay of its retained archive only: a
+/// new collection on it is refused ([`collection_plan_for`]).
+static HISTORICAL_PACKET: Packet = Packet {
+    corpus_version: "spirit-eval-28-4-mira-holdout-v1",
+    label_version: "oracle-witness-v1",
+    fixture: include_str!("../../../../tests/fixtures/spirit-eval-28-4/mira.json"),
+    sha256: "67520620ec30783e00d0274cd9d555bf98700d9c272047b83aefbdced30ee1ab",
+    row_ids: [
+        "thistle-quay/wax",
+        "thistle-quay/reed",
+        "thistle-quay/cairn",
+        "thistle-quay/ink",
+        "thistle-quay/bell",
+        "thistle-quay/loft",
+        "thistle-quay/loom",
+        "thistle-quay/tile",
+        "thistle-quay/dock",
+        "thistle-quay/card",
+        "thistle-quay/oven",
+        "thistle-quay/bead",
+        "thistle-quay/sieve",
+        "thistle-quay/ferry",
+    ],
+    abstentions: [
+        ("thistle-quay/sieve", "missing", "baseline"),
+        ("thistle-quay/ferry", "conflict", "observed"),
+    ],
+};
+
+/// The fresh `signal-v2` holdout packet: the one packet a new Mira collection
+/// captures and the one its replay scores for the v2 template.
+static HOLDOUT_V2_PACKET: Packet = Packet {
+    corpus_version: "spirit-eval-28-4-mira-holdout-v2",
+    label_version: "oracle-witness-v1",
+    fixture: include_str!("../../../../tests/fixtures/spirit-eval-28-4/mira-v2.json"),
+    sha256: HOLDOUT_V2_SHA256,
+    row_ids: [
+        "ridge-pump",
+        "ridge-spool",
+        "ridge-freezer",
+        "ridge-lathe",
+        "ridge-vat",
+        "ridge-well",
+        "ridge-crock",
+        "ridge-moth",
+        "ridge-tank",
+        "ridge-cellar",
+        "ridge-hull",
+        "ridge-mash",
+        "ridge-valve",
+        "ridge-mast",
+    ],
+    abstentions: [
+        ("ridge-valve", "missing", "baseline"),
+        ("ridge-mast", "conflict", "observed"),
+    ],
+};
+
+/// A closed set of compiled Mira prompt revisions. No archive can name an
+/// arbitrary template: each revision is one audited, compiled-in text bound to
+/// one packet. Production stays on V1; V2 is evaluation only.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Revision {
+    V1,
+    V2,
+}
+
+impl Revision {
+    const fn version(self) -> &'static str {
+        match self {
+            Self::V1 => ::mira::SIGNAL_PROMPT_VERSION,
+            Self::V2 => ::mira::SIGNAL_PROMPT_V2_VERSION,
+        }
+    }
+
+    /// The exact compiled instruction prefix.
+    const fn prompt(self) -> &'static str {
+        match self {
+            Self::V1 => ::mira::SIGNAL_PROMPT,
+            Self::V2 => ::mira::SIGNAL_PROMPT_V2,
+        }
+    }
+
+    /// The packet this revision's archives and requests are bound to.
+    const fn packet(self) -> &'static Packet {
+        match self {
+            Self::V1 => &HISTORICAL_PACKET,
+            Self::V2 => &HOLDOUT_V2_PACKET,
+        }
+    }
+
+    /// SHA-256 of the revision's prompt bytes (`prompts/signal-v1.txt`, `prompts/signal-v2.txt`).
+    const fn template_pin(self) -> &'static str {
+        match self {
+            Self::V1 => "19187eaf7eb586005a07a1be72463ab6b92e0b2c4ade811184dcb91a5e91b866",
+            Self::V2 => "4b34e1073478eaa7ff4a405808b20f063e6682c2dbd43f5011eda18552c31bfb",
+        }
+    }
+}
+
+const REVISIONS: [Revision; 2] = [Revision::V1, Revision::V2];
+
+/// The only revision a new collection may capture.
+const COLLECTION_REVISION: Revision = Revision::V2;
+
+/// Resolve the exact `(prompt_version, template_sha256)` pair to one compiled
+/// revision. An unknown version, a digest belonging to another revision, or a
+/// compiled template that no longer hashes to its pin is refused.
+fn resolve_revision(prompt_version: &str, template_sha256: &str) -> Result<Revision, String> {
+    let revision = REVISIONS
+        .into_iter()
+        .find(|r| r.version() == prompt_version)
+        .ok_or("mira signal prompt_version is not a compiled revision")?;
+    let pin = revision.template_pin();
+    if template_sha256 != pin {
+        return Err("mira signal template_sha256 does not belong to its prompt_version".into());
+    }
+    if sha256_hex(revision.prompt().as_bytes()) != pin {
+        return Err("mira signal template differs from the frozen pin".into());
+    }
+    Ok(revision)
+}
+
+/// The production extraction entry point under `revision`'s compiled prefix.
+fn extract(
+    revision: Revision,
+    input: &str,
+    port: Option<&dyn InferencePort>,
+) -> Result<Extraction, ::mira::TaskError> {
+    ::mira::extract_signal_with_prompt(revision.prompt(), input, port)
+}
+
 /// Answerable families, in first-appearance order.
 const FAMILIES: [&str; 3] = ["rise", "fall", "flat"];
 const ABSTAIN_FAMILY: &str = "abstain";
@@ -66,11 +191,6 @@ const FIELDS_PER_ROW: usize = 6;
 const TUNING_ROWS: usize = 4;
 /// MC01-MC05, required in full alongside the quality floors.
 const CONTROL_COUNT: usize = 5;
-/// The typed abstention each abstain row must produce: `(row id, reason, field)`.
-const ABSTENTIONS: [(&str, &str, &str); 2] = [
-    ("thistle-quay/sieve", "missing", "baseline"),
-    ("thistle-quay/ferry", "conflict", "observed"),
-];
 
 /// The six signal fields, in the order the oracle and the report list them.
 const FIELDS: [&str; FIELDS_PER_ROW] = [
@@ -181,29 +301,29 @@ struct Row {
 }
 
 /// Parse the embedded fixture strictly and verify digest, order and families.
-fn load_rows(bytes: &str, sha256: &str) -> Result<Vec<Row>, String> {
+fn load_rows(packet: &Packet, bytes: &str, sha256: &str) -> Result<Vec<Row>, String> {
     if sha256_hex(bytes.as_bytes()) != sha256 {
         return Err("mira fixture digest differs from the frozen pin".into());
     }
     let fixture: RawFixture =
         serde_json::from_str(bytes).map_err(|e| format!("mira fixture: {e}"))?;
-    if fixture.records.len() != ROW_IDS.len() {
+    if fixture.records.len() != packet.row_ids.len() {
         return Err(format!(
             "mira fixture has {} rows, expected {}",
             fixture.records.len(),
-            ROW_IDS.len()
+            packet.row_ids.len()
         ));
     }
     if fixture.tuning.len() != TUNING_ROWS
         || fixture
             .tuning
             .iter()
-            .any(|t| ROW_IDS.contains(&t.id.as_str()))
+            .any(|t| packet.row_ids.contains(&t.id.as_str()))
     {
         return Err("mira tuning controls are not 4 rows disjoint from the holdout".into());
     }
-    let mut rows = Vec::with_capacity(ROW_IDS.len());
-    for (record, want) in fixture.records.into_iter().zip(ROW_IDS) {
+    let mut rows = Vec::with_capacity(packet.row_ids.len());
+    for (record, want) in fixture.records.into_iter().zip(packet.row_ids) {
         if record.id != want {
             return Err(format!(
                 "mira row order drift: `{}` where `{want}`",
@@ -213,7 +333,8 @@ fn load_rows(bytes: &str, sha256: &str) -> Result<Vec<Row>, String> {
         let label = match (record.oracle, record.family.as_str()) {
             (RawOracle::Extract { signal }, f) if FAMILIES.contains(&f) => Label::Answer(signal),
             (RawOracle::Refuse {}, ABSTAIN_FAMILY) => {
-                let (_, reason, field) = ABSTENTIONS
+                let (_, reason, field) = packet
+                    .abstentions
                     .iter()
                     .find(|(id, _, _)| *id == record.id)
                     .ok_or_else(|| format!("row `{}` has no typed abstention", record.id))?;
@@ -243,7 +364,7 @@ fn load_rows(bytes: &str, sha256: &str) -> Result<Vec<Row>, String> {
             ));
         }
     }
-    if rows.iter().filter(|r| r.family == ABSTAIN_FAMILY).count() != ABSTENTIONS.len() {
+    if rows.iter().filter(|r| r.family == ABSTAIN_FAMILY).count() != packet.abstentions.len() {
         return Err("abstain family is not the 2 frozen abstentions".into());
     }
     Ok(rows)
@@ -666,23 +787,38 @@ fn score(rows: &[Row], outcomes: &[Disposition]) -> Scored {
     }
 }
 
-/// The frozen, verified Mira matrix input shared by replay and collection:
-/// template pin, manifest pin, then the digest-pinned rows.
-fn matrix() -> Result<Vec<Row>, String> {
-    if sha256_hex(::mira::SIGNAL_PROMPT.as_bytes()) != TEMPLATE_SHA256 {
+/// The frozen, verified Mira matrix input for one revision, shared by replay and
+/// collection: template pin, manifest pin, then the digest-pinned rows.
+fn matrix(revision: Revision) -> Result<Vec<Row>, String> {
+    if sha256_hex(revision.prompt().as_bytes()) != revision.template_pin() {
         return Err("mira signal template differs from the frozen pin".into());
     }
     check_manifest_pin(MANIFEST)?;
-    load_rows(FIXTURE, FIXTURE_SHA256)
+    let packet = revision.packet();
+    load_rows(packet, packet.fixture, packet.sha256)
 }
 
-/// The Mira collection plan: one actual production `mira::extract_signal`
-/// request per frozen row (all 14, in fixture order), captured through a
-/// refusing dry port behind the same manifest pin the replayer binds. Nothing
-/// is inferred here and the oracle and tuning controls never reach a prompt.
-pub(super) fn collection_plan() -> Result<collector::Plan, String> {
-    let rows = matrix()?;
-    let mut jobs = Vec::with_capacity(ROW_IDS.len());
+/// The refusal for a new collection on a historical revision.
+fn historical_packet_refusal(revision: Revision) -> String {
+    format!(
+        "mira packet `{}` with prompt `{}` is historical replay-only evidence; a new collection \
+         must capture packet `{}` with prompt `{}`",
+        revision.packet().corpus_version,
+        revision.version(),
+        COLLECTION_REVISION.packet().corpus_version,
+        COLLECTION_REVISION.version(),
+    )
+}
+
+/// The Mira plan for any compiled revision on its own packet: one actual
+/// `mira` extraction request per frozen row (all 14, in fixture order),
+/// captured through a refusing dry port behind the same manifest pin the
+/// replayer binds. Nothing is inferred here and the oracle and tuning controls
+/// never reach a prompt.
+fn plan_for(revision: Revision) -> Result<collector::Plan, String> {
+    let packet = revision.packet();
+    let rows = matrix(revision)?;
+    let mut jobs = Vec::with_capacity(ROW_COUNT);
     for row in &rows {
         let request = collector::prepare(|port| {
             let pinned = PinnedPort {
@@ -690,7 +826,7 @@ pub(super) fn collection_plan() -> Result<collector::Plan, String> {
                 provider: PIN.0,
                 model: PIN.1,
             };
-            ::mira::extract_signal(&row.input, Some(&pinned as &dyn InferencePort))
+            extract(revision, &row.input, Some(&pinned as &dyn InferencePort))
         })
         .map_err(|e| format!("row `{}`: {e}", row.id))?;
         jobs.push(collector::Job {
@@ -701,56 +837,86 @@ pub(super) fn collection_plan() -> Result<collector::Plan, String> {
             request,
         });
     }
-    if jobs.len() != ROW_IDS.len() {
+    if jobs.len() != ROW_COUNT {
         return Err(format!(
-            "plan has {} jobs, expected {}",
-            jobs.len(),
-            ROW_IDS.len()
+            "plan has {} jobs, expected {ROW_COUNT}",
+            jobs.len()
         ));
     }
     Ok(collector::Plan {
         class: CLASS,
-        corpus_version: CORPUS_VERSION,
-        corpus_sha256: FIXTURE_SHA256,
-        label_version: LABEL_VERSION,
-        prompt_version: ::mira::SIGNAL_PROMPT_VERSION,
-        template_sha256: TEMPLATE_SHA256,
+        corpus_version: packet.corpus_version,
+        corpus_sha256: packet.sha256,
+        label_version: packet.label_version,
+        prompt_version: revision.version(),
+        template_sha256: revision.template_pin(),
         jobs,
     })
 }
 
-/// Replay the trusted archive through `mira::extract_signal` and score it. Any
-/// identity, order, pin or digest drift fails before a completion is scored.
+/// The plan for `revision` as a new collection: only the current revision is
+/// collectable; a historical one is refused with a typed reason and stays
+/// replayable only.
+fn collection_plan_for(revision: Revision) -> Result<collector::Plan, String> {
+    if revision != COLLECTION_REVISION {
+        return Err(historical_packet_refusal(revision));
+    }
+    plan_for(revision)
+}
+
+/// The Mira collection plan: the current (`signal-v2`) revision on its fresh packet.
+pub(super) fn collection_plan() -> Result<collector::Plan, String> {
+    collection_plan_for(COLLECTION_REVISION)
+}
+
+/// Replay the trusted archive through the Mira extraction entry point and score
+/// it. The archive's own `(prompt_version, template_sha256)` selects the
+/// compiled revision and its packet; any identity, order, pin or digest drift
+/// fails before a completion is scored.
 pub(super) fn replay(
     archive_path: &Path,
     trusted_archive_sha256: &str,
 ) -> Result<MiraReport, String> {
-    let rows = matrix()?;
-
-    let cells: Vec<Cell<'_>> = rows
-        .iter()
-        .map(|row| Cell {
-            row_id: &row.id,
-            family: &row.family,
-            provider_id: PIN.0,
-            model_id: PIN.1,
-        })
-        .collect();
-    let expected = Expected {
-        class: CLASS,
-        corpus_version: CORPUS_VERSION,
-        corpus_sha256: FIXTURE_SHA256,
-        label_version: LABEL_VERSION,
-        prompt_version: ::mira::SIGNAL_PROMPT_VERSION,
-        template_sha256: TEMPLATE_SHA256,
-        cells: &cells,
-    };
-    let archive = archive::read(archive_path, &expected, trusted_archive_sha256)?;
-    if archive.len() != ROW_IDS.len() {
+    let rows_slot: std::cell::OnceCell<Vec<Row>> = std::cell::OnceCell::new();
+    let cells_slot: std::cell::OnceCell<Vec<Cell<'_>>> = std::cell::OnceCell::new();
+    let (revision, archive) = archive::read_selected(
+        archive_path,
+        trusted_archive_sha256,
+        |prompt_version, template_sha256| {
+            let revision = resolve_revision(prompt_version, template_sha256)?;
+            let packet = revision.packet();
+            let _ = rows_slot.set(matrix(revision)?);
+            let rows = rows_slot.get().expect("just set");
+            let _ = cells_slot.set(
+                rows.iter()
+                    .map(|row| Cell {
+                        row_id: &row.id,
+                        family: &row.family,
+                        provider_id: PIN.0,
+                        model_id: PIN.1,
+                    })
+                    .collect(),
+            );
+            Ok((
+                revision,
+                Expected {
+                    class: CLASS,
+                    corpus_version: packet.corpus_version,
+                    corpus_sha256: packet.sha256,
+                    label_version: packet.label_version,
+                    prompt_version: revision.version(),
+                    template_sha256: revision.template_pin(),
+                    cells: cells_slot.get().expect("just set"),
+                },
+            ))
+        },
+    )?;
+    let packet = revision.packet();
+    let rows = rows_slot.get().expect("selected before reading");
+    if archive.len() != ROW_COUNT {
         return Err(format!(
-            "archive has {} cells, expected {}",
-            archive.len(),
-            ROW_IDS.len()
+            "archive has {} cells, expected {ROW_COUNT}",
+            archive.len()
         ));
     }
 
@@ -762,31 +928,31 @@ pub(super) fn replay(
             provider: PIN.0,
             model: PIN.1,
         };
-        let result = ::mira::extract_signal(&row.input, Some(&pinned as &dyn InferencePort));
+        let result = extract(revision, &row.input, Some(&pinned as &dyn InferencePort));
         // A request that drifted from the recorded bytes, or a cell never
         // consumed, is an archive failure, not a scored miss.
         cell.finish()
             .map_err(|e| format!("row `{}`: {e}", row.id))?;
         outcomes.push(disposition_of(result));
     }
-    let mut scored = score(&rows, &outcomes);
+    let mut scored = score(rows, &outcomes);
     let controls = controls();
     let controls_correct = controls.iter().filter(|c| c.pass).count();
     fold_controls(&mut scored.failures, &controls);
     Ok(MiraReport {
         class: CLASS.to_owned(),
         pass: scored.failures.is_empty(),
-        corpus_version: CORPUS_VERSION.to_owned(),
-        label_version: LABEL_VERSION.to_owned(),
-        prompt_version: ::mira::SIGNAL_PROMPT_VERSION.to_owned(),
-        corpus_sha256: FIXTURE_SHA256.to_owned(),
-        template_sha256: TEMPLATE_SHA256.to_owned(),
+        corpus_version: packet.corpus_version.to_owned(),
+        label_version: packet.label_version.to_owned(),
+        prompt_version: revision.version().to_owned(),
+        corpus_sha256: packet.sha256.to_owned(),
+        template_sha256: revision.template_pin().to_owned(),
         archive_sha256: trusted_archive_sha256.to_owned(),
         run_id: archive.run_id().to_owned(),
         recorded_at: archive.recorded_at().to_owned(),
         provider_id: PIN.0.to_owned(),
         model_id: PIN.1.to_owned(),
-        cells: ROW_IDS.len(),
+        cells: ROW_COUNT,
         format_valid: scored.format_valid,
         answerable_rows: ANSWERABLE_ROWS,
         fields: scored.fields,
@@ -812,8 +978,14 @@ mod tests {
     use serde_json::{json, Value};
     use std::sync::Mutex;
 
+    fn rows_of(revision: Revision) -> Vec<Row> {
+        let packet = revision.packet();
+        load_rows(packet, packet.fixture, packet.sha256).expect("frozen fixture loads")
+    }
+
+    /// The current (v2) rows.
     fn rows() -> Vec<Row> {
-        load_rows(FIXTURE, FIXTURE_SHA256).expect("frozen fixture loads")
+        rows_of(COLLECTION_REVISION)
     }
 
     /// The oracle-perfect disposition for every row.
@@ -835,33 +1007,85 @@ mod tests {
 
     #[test]
     fn fixture_template_and_manifest_pins_hold() {
-        let rows = rows();
-        assert_eq!(rows.len(), 14);
         check_manifest_pin(MANIFEST).expect("manifest pin");
+        for revision in REVISIONS {
+            let packet = revision.packet();
+            let rows = rows_of(revision);
+            assert_eq!(rows.len(), 14);
+            assert_eq!(
+                sha256_hex(revision.prompt().as_bytes()),
+                revision.template_pin()
+            );
+            assert_eq!(
+                resolve_revision(revision.version(), revision.template_pin()),
+                Ok(revision)
+            );
+            assert!(load_rows(packet, packet.fixture, &"0".repeat(64)).is_err());
+            assert_eq!(
+                rows.iter().filter(|r| r.family == ABSTAIN_FAMILY).count(),
+                2
+            );
+        }
+        assert_eq!(Revision::V1.version(), "signal-v1");
+        assert_eq!(Revision::V2.version(), "signal-v2");
+        assert_eq!(::mira::SIGNAL_PROMPT_VERSION, "signal-v1");
         assert_eq!(
-            sha256_hex(::mira::SIGNAL_PROMPT.as_bytes()),
-            TEMPLATE_SHA256
+            Revision::V1.template_pin(),
+            "19187eaf7eb586005a07a1be72463ab6b92e0b2c4ade811184dcb91a5e91b866"
         );
-        assert!(load_rows(FIXTURE, &"0".repeat(64)).is_err());
         assert_eq!(
-            rows.iter().filter(|r| r.family == ABSTAIN_FAMILY).count(),
-            2
+            Revision::V2.template_pin(),
+            "4b34e1073478eaa7ff4a405808b20f063e6682c2dbd43f5011eda18552c31bfb"
         );
+        assert_eq!(Revision::V1.prompt(), ::mira::SIGNAL_PROMPT);
+        assert_eq!(Revision::V2.prompt(), ::mira::SIGNAL_PROMPT_V2);
+        assert_eq!(
+            Revision::V2.packet().corpus_version,
+            "spirit-eval-28-4-mira-holdout-v2"
+        );
+        // The typed abstentions of the v2 packet.
+        let rows = rows();
+        for (id, reason, field) in [
+            ("ridge-valve", "missing", "baseline"),
+            ("ridge-mast", "conflict", "observed"),
+        ] {
+            let i = index_of(&rows, id);
+            assert!(matches!(
+                &rows[i].label,
+                Label::Abstain { reason: r, field: f } if *r == reason && *f == field
+            ));
+        }
     }
 
     #[test]
-    fn only_the_current_refrozen_mira_digest_is_admitted() {
+    fn unknown_wrong_or_mixed_revisions_never_resolve() {
+        let (v1, v2) = (Revision::V1, Revision::V2);
+        assert!(resolve_revision("signal-v3", v2.template_pin()).is_err());
+        assert!(resolve_revision(v2.version(), v1.template_pin()).is_err());
+        assert!(resolve_revision(v1.version(), v2.template_pin()).is_err());
+        assert!(resolve_revision(v2.version(), &"0".repeat(64)).is_err());
+    }
+
+    #[test]
+    fn only_the_pinned_digest_of_each_packet_is_admitted() {
         const SUPERSEDED: &str = "c7978fcf8a223222afd5b9577a61d777b61e68b686d32437c991fce91ebd0ce4";
-        assert_ne!(FIXTURE_SHA256, SUPERSEDED);
-        assert_eq!(sha256_hex(FIXTURE.as_bytes()), FIXTURE_SHA256);
-        let stale = load_rows(FIXTURE, SUPERSEDED).expect_err("old pin refused");
-        assert!(stale.contains("digest differs"), "{stale}");
-        let mut bytes = FIXTURE.as_bytes().to_vec();
-        let at = bytes.iter().position(|b| *b == b'e').expect("a letter");
-        bytes[at] = b'f';
-        let tampered = String::from_utf8(bytes).expect("ascii edit");
-        let err = load_rows(&tampered, FIXTURE_SHA256).expect_err("tamper refused");
-        assert!(err.contains("digest differs"), "{err}");
+        for revision in REVISIONS {
+            let packet = revision.packet();
+            assert_ne!(packet.sha256, SUPERSEDED);
+            assert_eq!(sha256_hex(packet.fixture.as_bytes()), packet.sha256);
+            let stale = load_rows(packet, packet.fixture, SUPERSEDED).expect_err("old pin refused");
+            assert!(stale.contains("digest differs"), "{stale}");
+            let mut bytes = packet.fixture.as_bytes().to_vec();
+            let at = bytes.iter().position(|b| *b == b'e').expect("a letter");
+            bytes[at] = b'f';
+            let tampered = String::from_utf8(bytes).expect("ascii edit");
+            let err = load_rows(packet, &tampered, packet.sha256).expect_err("tamper refused");
+            assert!(err.contains("digest differs"), "{err}");
+        }
+        // One packet's bytes never pass under the other's pin.
+        let (v1, v2) = (Revision::V1.packet(), Revision::V2.packet());
+        assert!(load_rows(v2, v1.fixture, v1.sha256).is_err());
+        assert!(load_rows(v1, v2.fixture, v2.sha256).is_err());
     }
 
     #[test]
@@ -893,7 +1117,7 @@ mod tests {
     fn numeric_corruption_in_a_well_formed_reply_fails_that_field() {
         let rows = rows();
         let mut out = perfect(&rows);
-        let i = index_of(&rows, "thistle-quay/wax");
+        let i = index_of(&rows, "ridge-pump");
         let Disposition::Signal(s) = &mut out[i] else {
             unreachable!()
         };
@@ -962,8 +1186,8 @@ mod tests {
     #[test]
     fn abstention_needs_the_exact_typed_reason_and_field() {
         let rows = rows();
-        let sieve = index_of(&rows, "thistle-quay/sieve");
-        let ferry = index_of(&rows, "thistle-quay/ferry");
+        let sieve = index_of(&rows, "ridge-valve");
+        let ferry = index_of(&rows, "ridge-mast");
         for wrong in [
             // Right field, wrong reason.
             Disposition::Abstain {
@@ -1050,16 +1274,30 @@ mod tests {
     /// Record a synthetic archive for the frozen matrix with `reply(row)` as each completion,
     /// then replay it. The request bytes come from the real extraction entry point.
     fn run_archive(reply: impl Fn(&Row) -> String) -> Result<MiraReport, String> {
-        let rows = rows();
+        run_archive_for(COLLECTION_REVISION, COLLECTION_REVISION, reply)
+    }
+
+    /// An archive whose requests were built under `requested` but whose header names
+    /// `header`'s identity (equal for an honest archive), over `requested`'s packet rows.
+    fn run_archive_for(
+        requested: Revision,
+        header: Revision,
+        reply: impl Fn(&Row) -> String,
+    ) -> Result<MiraReport, String> {
+        let rows = rows_of(requested);
         let mut cells = Vec::new();
         for row in &rows {
             let port = Capture {
                 reply: reply(row),
                 seen: Mutex::new(None),
             };
-            ::mira::extract_signal(&row.input, Some(&Bound(&port) as &dyn InferencePort))
-                .map_err(|e| e.to_string())
-                .ok();
+            extract(
+                requested,
+                &row.input,
+                Some(&Bound(&port) as &dyn InferencePort),
+            )
+            .map_err(|e| e.to_string())
+            .ok();
             let req = port
                 .seen
                 .lock()
@@ -1088,9 +1326,10 @@ mod tests {
         let doc: Value = json!({
             "schema": "maos.spirit-replay-archive.v1", "provenance": "live-record",
             "recorded_at": "2026-12-01T10:20:30Z", "run_id": "run-mira-0042",
-            "class": CLASS, "corpus_version": CORPUS_VERSION, "corpus_sha256": FIXTURE_SHA256,
-            "label_version": LABEL_VERSION, "prompt_version": ::mira::SIGNAL_PROMPT_VERSION,
-            "template_sha256": TEMPLATE_SHA256, "cells": cells,
+            "class": CLASS, "corpus_version": header.packet().corpus_version,
+            "corpus_sha256": header.packet().sha256,
+            "label_version": header.packet().label_version, "prompt_version": header.version(),
+            "template_sha256": header.template_pin(), "cells": cells,
         });
         let bytes = serde_json::to_vec(&doc).unwrap();
         let dir = tempfile::tempdir().unwrap();
@@ -1143,7 +1382,7 @@ mod tests {
     #[test]
     fn replay_fails_a_well_formed_reply_with_a_corrupted_number() {
         let report = run_archive(|row| {
-            if row.id == "thistle-quay/loft" {
+            if row.id == "ridge-lathe" {
                 let mut v: Value = serde_json::from_str(&reply_for(row)).unwrap();
                 v["observed"] = json!(7);
                 v.to_string()
@@ -1164,7 +1403,7 @@ mod tests {
     #[test]
     fn replay_fails_a_wrong_abstain_reason() {
         let report = run_archive(|row| {
-            if row.id == "thistle-quay/ferry" {
+            if row.id == "ridge-mast" {
                 json!({"abstain": {"reason": "missing", "field": "observed"}}).to_string()
             } else {
                 reply_for(row)
@@ -1179,16 +1418,19 @@ mod tests {
     #[test]
     fn collection_plan_is_the_frozen_matrix_with_real_oracle_free_requests() {
         let plan = collection_plan().expect("plan");
+        let revision = COLLECTION_REVISION;
+        let packet = revision.packet();
+        assert_eq!(revision, Revision::V2);
         assert_eq!(plan.class, CLASS);
-        assert_eq!(plan.corpus_version, CORPUS_VERSION);
-        assert_eq!(plan.corpus_sha256, FIXTURE_SHA256);
-        assert_eq!(plan.label_version, LABEL_VERSION);
-        assert_eq!(plan.prompt_version, ::mira::SIGNAL_PROMPT_VERSION);
-        assert_eq!(plan.template_sha256, TEMPLATE_SHA256);
+        assert_eq!(plan.corpus_version, "spirit-eval-28-4-mira-holdout-v2");
+        assert_eq!(plan.corpus_sha256, packet.sha256);
+        assert_eq!(plan.label_version, "oracle-witness-v1");
+        assert_eq!(plan.prompt_version, "signal-v2");
+        assert_eq!(plan.template_sha256, Revision::V2.template_pin());
         assert_eq!(plan.jobs.len(), 14);
 
         let rows = rows();
-        let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
+        let fixture: Value = serde_json::from_str(packet.fixture).unwrap();
         let tuning: Vec<&str> = fixture["tuning"]
             .as_array()
             .unwrap()
@@ -1196,6 +1438,12 @@ mod tests {
             .map(|t| t["id"].as_str().unwrap())
             .collect();
         assert_eq!(tuning.len(), TUNING_ROWS);
+        let tuning_inputs: Vec<&str> = fixture["tuning"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["input"].as_str().unwrap())
+            .collect();
         for (row, job) in rows.iter().zip(&plan.jobs) {
             assert_eq!(
                 (
@@ -1209,13 +1457,88 @@ mod tests {
             let req = &job.request;
             assert_eq!(req.provider_id.as_deref(), Some(PIN.0));
             assert_eq!(req.options.model_id.as_deref(), Some(PIN.1));
-            assert!(req.prompt.contains(row.input.as_str()), "{}", row.id);
+            assert_eq!(
+                req.prompt,
+                format!("{}{}", ::mira::SIGNAL_PROMPT_V2, row.input),
+                "{}",
+                row.id
+            );
+            assert_eq!(
+                (req.options.max_tokens, req.options.temperature),
+                (400, Some(0.0))
+            );
             for forbidden in ["\"witness\"", "\"oracle\"", "\"decision\"", "source_facts"] {
                 assert!(!req.prompt.contains(forbidden), "{}: {forbidden}", row.id);
             }
             assert!(tuning.iter().all(|t| !req.prompt.contains(t)), "{}", row.id);
+            assert!(
+                tuning_inputs.iter().all(|t| !req.prompt.contains(t)),
+                "{}",
+                row.id
+            );
         }
         let ids: Vec<&str> = plan.jobs.iter().map(|j| j.row_id.as_str()).collect();
-        assert_eq!(ids, ROW_IDS);
+        assert_eq!(ids, packet.row_ids);
+    }
+
+    #[test]
+    fn production_prompt_stays_v1_and_v1_requests_use_it() {
+        assert_eq!(::mira::SIGNAL_PROMPT_VERSION, "signal-v1");
+        assert_ne!(::mira::SIGNAL_PROMPT, ::mira::SIGNAL_PROMPT_V2);
+        let plan = plan_for(Revision::V1).expect("historical plan derives");
+        assert_eq!(plan.prompt_version, "signal-v1");
+        assert_eq!(plan.corpus_version, "spirit-eval-28-4-mira-holdout-v1");
+        let rows = rows_of(Revision::V1);
+        for (row, job) in rows.iter().zip(&plan.jobs) {
+            assert_eq!(
+                job.request.prompt,
+                format!("{}{}", ::mira::SIGNAL_PROMPT, row.input)
+            );
+        }
+    }
+
+    #[test]
+    fn a_new_collection_on_the_historical_packet_is_refused_with_a_typed_reason() {
+        let refusal = collection_plan_for(Revision::V1)
+            .err()
+            .expect("v1 is replay-only");
+        assert!(
+            refusal.contains("historical replay-only evidence"),
+            "{refusal}"
+        );
+        assert!(
+            refusal.contains("spirit-eval-28-4-mira-holdout-v1"),
+            "{refusal}"
+        );
+        assert!(
+            refusal.contains("spirit-eval-28-4-mira-holdout-v2"),
+            "{refusal}"
+        );
+        assert!(refusal.contains("signal-v2"), "{refusal}");
+        assert!(collection_plan_for(Revision::V2).is_ok());
+    }
+
+    #[test]
+    fn a_retained_v1_archive_still_replays_against_the_historical_packet() {
+        let report =
+            run_archive_for(Revision::V1, Revision::V1, reply_for).expect("v1 archive replays");
+        assert!(report.pass, "{:?}", report.failures);
+        assert_eq!(report.prompt_version, "signal-v1");
+        assert_eq!(report.corpus_version, "spirit-eval-28-4-mira-holdout-v1");
+        assert_eq!(report.template_sha256, Revision::V1.template_pin());
+        assert_eq!((report.cells, report.cells_correct), (14, 72));
+        let v2 = run_archive(reply_for).expect("v2 archive replays");
+        assert_eq!(v2.prompt_version, "signal-v2");
+        assert_eq!(v2.corpus_version, "spirit-eval-28-4-mira-holdout-v2");
+    }
+
+    #[test]
+    fn an_archive_mixing_revision_identity_is_refused() {
+        // v1 requests and rows under a v2 header, and the reverse.
+        for (requested, header) in [(Revision::V1, Revision::V2), (Revision::V2, Revision::V1)] {
+            let err = run_archive_for(requested, header, reply_for)
+                .expect_err("mixed identity must not replay");
+            assert!(!err.is_empty());
+        }
     }
 }

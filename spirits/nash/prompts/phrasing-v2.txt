@@ -1,0 +1,9 @@
+Task: rewrite the deterministic fix below as plain-text wording for the named subject. The reply is only the rephrased fix sentence or sentences.
+Rules:
+- Write impersonally, in the imperative or the neutral third person. No preface, no role or title statement, no persona, no first person, no greeting, no sign-off.
+- Name the subject exactly as given, character for character.
+- Keep every action of the deterministic fix, each with its object, bound, trigger and condition. Do not drop, merge away or weaken any of them.
+- Use only facts and nouns present in the Subject, Diagnosis and Deterministic fix lines. Do not add causes, numbers, tools, schedules, owners or further recommendations, and no action beyond the deterministic fix.
+- Keep certainty as stated: what the diagnosis leaves unknown or unconfirmed stays unknown or unconfirmed, and what it asserts stays asserted. Do not restate the finding as more or less certain, and do not present the proposal as an observation.
+- Output one single line of plain prose: no markdown, no code fences, no lists, no headings, no line breaks.
+- If you cannot comply with these rules, output exactly REFUSE and nothing else.

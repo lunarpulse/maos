@@ -19,7 +19,7 @@ use maos_eval::onboarding_gate_corpus::sha256_hex;
 use maos_spirit_hello::{
     run_strict, HelloDisclosure, INTRO_PROMPT_TEMPLATE, INTRO_PROMPT_VERSION, MANIFEST_TOML,
 };
-use nash::{AdvisoryInput, Nash, PHRASING_PROMPT, PHRASING_PROMPT_VERSION};
+use nash::{AdvisoryInput, Nash, PhrasingPromptRevision};
 use serde::Deserialize;
 
 use super::collector::{prepare, Job, Plan};
@@ -32,14 +32,108 @@ const HELLO_TEMPLATE_SHA256: &str =
     "8704d2f225e4da5c72a975848db9080d4a53aba9d895604794849fa449d3d248";
 const HELLO_ROWS: usize = 5;
 
-const NASH_FIXTURE: &str = include_str!("../../../../tests/fixtures/spirit-eval-28-4/nash-v3.json");
-pub(super) const NASH_FIXTURE_SHA256: &str =
-    "715c25e0d3c13ba832c109a74f6d2824251754ebebb215f06fb2b98d50d4c4fd";
 const NASH_MANIFEST: &str = include_str!("../../../../spirits/nash/manifest.toml");
-pub(super) const NASH_TEMPLATE_SHA256: &str =
-    "86f9fc3d83da50156c82078143f5321b595615338471e1e7b736a3dc4b9a8020";
 pub(super) const NASH_PIN: (&str, &str) = ("anthropic", "claude-haiku-5-5");
 pub(super) const NASH_ROWS: usize = 12;
+
+/// A compiled Nash phrasing revision: the template it sends and the frozen packet it is
+/// evaluated on. V1 is the historical `phrasing-v1` + `nash-v3.json` evidence (replay only);
+/// V2 is the evaluation-only candidate `phrasing-v2` + `nash-v4.json`, the one a new
+/// collection captures. Production stays on `phrasing-v1`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum NashRevision {
+    V1,
+    V2,
+}
+
+/// The only revision a new collection may capture.
+pub(super) const NASH_COLLECTION_REVISION: NashRevision = NashRevision::V2;
+const NASH_REVISIONS: [NashRevision; 2] = [NashRevision::V1, NashRevision::V2];
+
+/// Sha256 pin of `nash-v4.json` (single place; re-pin here if the packet is re-frozen).
+const NASH_V4_FIXTURE_SHA256: &str =
+    "c082207ed1d204b9ea6f3545c613418104ae2df1f3a184102d7fea27e84c29d9";
+
+impl NashRevision {
+    pub(super) const fn prompt(self) -> PhrasingPromptRevision {
+        match self {
+            Self::V1 => PhrasingPromptRevision::V1,
+            Self::V2 => PhrasingPromptRevision::V2,
+        }
+    }
+
+    pub(super) const fn prompt_version(self) -> &'static str {
+        self.prompt().version()
+    }
+
+    const fn fixture(self) -> &'static str {
+        match self {
+            Self::V1 => {
+                include_str!("../../../../tests/fixtures/spirit-eval-28-4/nash-v3.json")
+            }
+            Self::V2 => {
+                include_str!("../../../../tests/fixtures/spirit-eval-28-4/nash-v4.json")
+            }
+        }
+    }
+
+    pub(super) const fn fixture_sha256(self) -> &'static str {
+        match self {
+            Self::V1 => "715c25e0d3c13ba832c109a74f6d2824251754ebebb215f06fb2b98d50d4c4fd",
+            Self::V2 => NASH_V4_FIXTURE_SHA256,
+        }
+    }
+
+    pub(super) const fn template_sha256(self) -> &'static str {
+        match self {
+            Self::V1 => "86f9fc3d83da50156c82078143f5321b595615338471e1e7b736a3dc4b9a8020",
+            Self::V2 => "f39801f6931f135cbf6404d36b633488901f6aa04ab28a2d427b18463550de4f",
+        }
+    }
+
+    pub(super) const fn corpus_version(self) -> &'static str {
+        match self {
+            Self::V1 => "spirit-eval-28-4-nash-holdout-v3",
+            Self::V2 => "spirit-eval-28-4-nash-holdout-v4",
+        }
+    }
+
+    pub(super) const fn label_version(self) -> &'static str {
+        "oracle-witness-v3"
+    }
+}
+
+/// Resolve the exact `(prompt_version, template_sha256)` pair to one compiled revision. An
+/// unknown version, a digest belonging to the other revision, or a compiled template that no
+/// longer hashes to its pin is refused.
+pub(super) fn resolve_nash_revision(
+    prompt_version: &str,
+    template_sha256: &str,
+) -> Result<NashRevision, String> {
+    let revision = NASH_REVISIONS
+        .into_iter()
+        .find(|r| r.prompt_version() == prompt_version)
+        .ok_or("nash prompt_version is not a compiled revision")?;
+    if template_sha256 != revision.template_sha256() {
+        return Err("nash template_sha256 does not belong to its prompt_version".into());
+    }
+    if sha256_hex(revision.prompt().template().as_bytes()) != revision.template_sha256() {
+        return Err("nash phrasing template digest differs from the frozen pin".into());
+    }
+    Ok(revision)
+}
+
+/// The typed refusal of a new collection on a historical revision.
+pub(super) fn historical_nash_refusal(revision: NashRevision) -> String {
+    format!(
+        "nash packet `{}` with prompt `{}` is historical replay-only evidence; a new collection \
+         must capture packet `{}` with prompt `{}`",
+        revision.corpus_version(),
+        revision.prompt_version(),
+        NASH_COLLECTION_REVISION.corpus_version(),
+        NASH_COLLECTION_REVISION.prompt_version(),
+    )
+}
 
 /// The manifest's `provider.complete` pins, in declared order.
 fn manifest_pins(manifest: &str) -> Result<Vec<String>, String> {
@@ -393,6 +487,9 @@ struct NashPacket {
 
 #[derive(Debug, Deserialize)]
 pub(super) struct NashRecord {
+    /// The revision this row was loaded under; never read from the packet.
+    #[serde(skip, default = "current_revision")]
+    pub(super) revision: NashRevision,
     pub(super) id: String,
     pub(super) family: String,
     pub(super) input: NashInput,
@@ -426,6 +523,10 @@ impl NashInput {
     }
 }
 
+fn current_revision() -> NashRevision {
+    NASH_COLLECTION_REVISION
+}
+
 /// What the deterministic fix of an approved tier must contain.
 fn tier_marker(family: &str) -> Option<&'static str> {
     match family {
@@ -452,28 +553,35 @@ impl InferencePort for PinnedPort {
     }
 }
 
-/// The digest-, template- and manifest-pinned frozen Nash rows, each checked against the tier
-/// of its deterministic fix. Shared by capture and replay.
+/// The frozen rows of the CURRENT (collectable) revision.
 pub(super) fn load_nash() -> Result<Vec<NashRecord>, String> {
-    if sha256_hex(NASH_FIXTURE.as_bytes()) != NASH_FIXTURE_SHA256 {
+    load_nash_for(NASH_COLLECTION_REVISION)
+}
+
+/// The digest-, template- and manifest-pinned frozen Nash rows of `revision`, each checked
+/// against the tier of its deterministic fix. Replay loads the archive's own revision.
+pub(super) fn load_nash_for(revision: NashRevision) -> Result<Vec<NashRecord>, String> {
+    let fixture = revision.fixture();
+    if sha256_hex(fixture.as_bytes()) != revision.fixture_sha256() {
         return Err("nash fixture digest differs from the frozen pin".into());
     }
-    if sha256_hex(PHRASING_PROMPT.as_bytes()) != NASH_TEMPLATE_SHA256 {
+    if sha256_hex(revision.prompt().template().as_bytes()) != revision.template_sha256() {
         return Err("nash phrasing template digest differs from the frozen pin".into());
     }
     let (provider, model) = NASH_PIN;
     if manifest_pins(NASH_MANIFEST)? != [format!("{provider}.{model}")] {
         return Err("nash manifest pin differs from the frozen pin".into());
     }
-    let packet: NashPacket =
-        serde_json::from_str(NASH_FIXTURE).map_err(|e| format!("nash fixture: {e}"))?;
+    let mut packet: NashPacket =
+        serde_json::from_str(fixture).map_err(|e| format!("nash fixture: {e}"))?;
     if packet.records.len() != NASH_ROWS {
         return Err(format!(
             "nash fixture has {} rows, expected {NASH_ROWS}",
             packet.records.len()
         ));
     }
-    for rec in &packet.records {
+    for rec in &mut packet.records {
+        rec.revision = revision;
         let advisory = rec.input.advisory();
         // The supplied deterministic fix must be the one of the row's approved tier.
         let fix = Nash::default().architect(&advisory).proposed_fix;
@@ -489,8 +597,17 @@ pub(super) fn load_nash() -> Result<Vec<NashRecord>, String> {
     Ok(packet.records)
 }
 
-/// Build the 12 pinned production Nash requests from already validated holdout rows.
+/// Build the 12 pinned Nash requests from already validated holdout rows, under the revision
+/// they were loaded with. Production `architect_phrased` is `V1`; V2 requests are captured
+/// through the evaluation-only `architect_phrased_with`.
 pub(super) fn nash_from_rows(rows: &[NashRecord]) -> Result<Plan, String> {
+    let revision = rows
+        .first()
+        .ok_or("nash plan needs the frozen rows")?
+        .revision;
+    if rows.iter().any(|r| r.revision != revision) {
+        return Err("nash rows mix compiled revisions".into());
+    }
     let (provider, model) = NASH_PIN;
     let mut jobs = Vec::with_capacity(NASH_ROWS);
     for rec in rows {
@@ -502,7 +619,7 @@ pub(super) fn nash_from_rows(rows: &[NashRecord]) -> Result<Plan, String> {
                     provider,
                     model,
                 }))
-                .architect_phrased(&advisory)
+                .architect_phrased_with(&advisory, revision.prompt())
         })
         .map_err(|e| format!("nash row `{}`: {e}", rec.id))?;
         check_binding(&format!("nash row `{}`", rec.id), &request, provider, model)?;
@@ -516,11 +633,11 @@ pub(super) fn nash_from_rows(rows: &[NashRecord]) -> Result<Plan, String> {
     }
     Ok(Plan {
         class: "nash",
-        corpus_version: "spirit-eval-28-4-nash-holdout-v3",
-        corpus_sha256: NASH_FIXTURE_SHA256,
-        label_version: "oracle-witness-v3",
-        prompt_version: PHRASING_PROMPT_VERSION,
-        template_sha256: NASH_TEMPLATE_SHA256,
+        corpus_version: revision.corpus_version(),
+        corpus_sha256: revision.fixture_sha256(),
+        label_version: revision.label_version(),
+        prompt_version: revision.prompt_version(),
+        template_sha256: revision.template_sha256(),
         jobs,
     })
 }
@@ -686,16 +803,79 @@ mod tests {
     fn nash_plan_is_twelve_pinned_phrasing_requests() {
         let plan = nash_from_rows(&load_nash().expect("rows")).expect("plan");
         assert_eq!((plan.class, plan.jobs.len()), ("nash", 12));
-        assert_eq!(plan.corpus_version, "spirit-eval-28-4-nash-holdout-v3");
+        assert_eq!(plan.corpus_version, "spirit-eval-28-4-nash-holdout-v4");
+        assert_eq!(plan.prompt_version, "phrasing-v2");
+        assert_eq!(plan.label_version, "oracle-witness-v3");
         let count = |f: &str| plan.jobs.iter().filter(|j| j.family == f).count();
         assert_eq!((count("low"), count("medium"), count("high")), (4, 4, 4));
         for job in &plan.jobs {
             check_binding(&job.row_id, &job.request, "anthropic", "claude-haiku-5-5").expect("pin");
-            assert!(job.request.prompt.starts_with(PHRASING_PROMPT));
+            assert!(job.request.prompt.starts_with(nash::PHRASING_PROMPT_V2));
+            assert!(!job.request.prompt.starts_with(nash::PHRASING_PROMPT));
             assert_eq!(job.request.options.max_tokens, 300);
+        }
+    }
+
+    #[test]
+    fn historical_v1_plan_keeps_the_v1_template_and_packet() {
+        let rows = load_nash_for(NashRevision::V1).expect("rows");
+        let plan = nash_from_rows(&rows).expect("plan");
+        assert_eq!(plan.corpus_version, "spirit-eval-28-4-nash-holdout-v3");
+        assert_eq!(plan.prompt_version, "phrasing-v1");
+        for job in &plan.jobs {
+            assert!(job.request.prompt.starts_with(nash::PHRASING_PROMPT));
         }
         assert!(plan.jobs[1].request.prompt.contains(
             "Deterministic fix: isolate 'Caraway quote reader' behind a circuit-breaker"
         ));
+        let v2 = load_nash().expect("v2 rows");
+        assert_ne!(
+            plan.jobs[0].request.prompt,
+            nash_from_rows(&v2).expect("v2 plan").jobs[0].request.prompt
+        );
+    }
+
+    #[test]
+    fn nash_revision_resolution_refuses_mixed_or_unknown_pairs() {
+        for r in NASH_REVISIONS {
+            assert_eq!(
+                resolve_nash_revision(r.prompt_version(), r.template_sha256()),
+                Ok(r)
+            );
+        }
+        let (v1, v2) = (NashRevision::V1, NashRevision::V2);
+        assert!(resolve_nash_revision(v2.prompt_version(), v1.template_sha256()).is_err());
+        assert!(resolve_nash_revision(v1.prompt_version(), v2.template_sha256()).is_err());
+        assert!(resolve_nash_revision("phrasing-v3", v2.template_sha256()).is_err());
+        assert!(resolve_nash_revision(v2.prompt_version(), &"0".repeat(64)).is_err());
+        let refusal = historical_nash_refusal(v1);
+        assert!(refusal.contains("historical replay-only"), "{refusal}");
+        assert!(refusal.contains("nash-holdout-v4") && refusal.contains("phrasing-v2"));
+    }
+
+    #[test]
+    fn tuning_rows_are_not_admitted_and_validators_run_on_v4() {
+        let packet: serde_json::Value =
+            serde_json::from_str(NashRevision::V2.fixture()).expect("json");
+        let tuning: Vec<String> = packet["tuning"]
+            .as_array()
+            .expect("tuning array")
+            .iter()
+            .map(|r| r["id"].as_str().expect("id").to_owned())
+            .collect();
+        assert_eq!(tuning.len(), 3);
+        let rows = load_nash().expect("v4 rows pass every validator");
+        assert_eq!(rows.len(), NASH_ROWS);
+        assert!(rows.iter().all(|r| !tuning.contains(&r.id)));
+        let units: Vec<usize> = ["low", "medium", "high"]
+            .iter()
+            .map(|f| {
+                rows.iter()
+                    .filter(|r| r.family == *f)
+                    .map(|r| r.oracle.action_units.len())
+                    .sum()
+            })
+            .collect();
+        assert_eq!(units, [8, 12, 12]);
     }
 }

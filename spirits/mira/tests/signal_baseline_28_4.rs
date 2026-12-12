@@ -796,3 +796,32 @@ fn a_malformed_completion_surfaces_only_a_fixed_code_never_the_serde_diagnostic(
         assert!(!error.to_string().contains("LEAKED"), "{error}");
     }
 }
+
+// ───────────────────── signal-v2 (evaluation-only candidate) ─────────────────────
+
+#[test]
+fn signal_v2_is_an_evaluation_prefix_and_production_stays_on_v1() {
+    use mira::{extract_signal_with_prompt, SIGNAL_PROMPT_V2, SIGNAL_PROMPT_V2_VERSION};
+    assert_eq!(mira::SIGNAL_PROMPT_VERSION, "signal-v1");
+    assert_eq!(SIGNAL_PROMPT_V2_VERSION, "signal-v2");
+    assert_ne!(SIGNAL_PROMPT, SIGNAL_PROMPT_V2);
+    assert!(SIGNAL_PROMPT_V2.ends_with("Incident report:\n"));
+
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/spirit-eval-28-4/mira-v2.json"
+    );
+    let v2: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let records = v2["records"].as_array().expect("records");
+    assert_eq!(records.len(), 14);
+    for record in records {
+        let input = text_of(&record["input"]);
+        let reply = r#"{"abstain":{"reason":"missing","field":"baseline"}}"#;
+        let evaluation = AuthoredPort::replying(reply);
+        extract_signal_with_prompt(SIGNAL_PROMPT_V2, &input, Some(&evaluation)).unwrap();
+        assert_eq!(evaluation.prompts(), [format!("{SIGNAL_PROMPT_V2}{input}")]);
+        // The production entry point is unchanged: always the v1 prefix.
+        let (_, prompts) = extract_via(&input, reply);
+        assert_eq!(prompts, [format!("{SIGNAL_PROMPT}{input}")]);
+    }
+}

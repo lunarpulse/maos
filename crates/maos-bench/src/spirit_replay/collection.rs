@@ -291,6 +291,15 @@ pub fn admit_collection(
         trusted_admission_sha256,
         hello_nash::hello_for_replay,
     )?;
+    if class == "nash"
+        && admitted.plan.prompt_version != hello_nash::NASH_COLLECTION_REVISION.prompt_version()
+    {
+        let revision = hello_nash::resolve_nash_revision(
+            admitted.plan.prompt_version,
+            admitted.plan.template_sha256,
+        )?;
+        return Err(hello_nash::historical_nash_refusal(revision));
+    }
     Ok(Collection {
         class: admitted.plan.class,
         plan: admitted.plan,
@@ -414,7 +423,13 @@ fn admit(
         "hello-spirit" => hello_plan(&approved.hello),
         "mira" => mira::collection_plan(),
         "nash" => {
-            nash = hello_nash::load_nash()?;
+            // The exact trusted pair selects the revision, so a retained archive replays
+            // under its own packet; `admit_collection` refuses a historical one.
+            let revision = hello_nash::resolve_nash_revision(
+                &approved.prompt_version,
+                &approved.template_sha256,
+            )?;
+            nash = hello_nash::load_nash_for(revision)?;
             hello_nash::nash_from_rows(&nash)
         }
         _ => unreachable!("class checked by ORDER"),
@@ -1177,5 +1192,49 @@ mod tests {
             Err(CollectionError::Unauthorized(AuthorizationError::Missing))
         ));
         assert_eq!(spy.0.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn nash_v1_admission_replays_but_a_new_collection_is_refused_with_a_typed_reason() {
+        use super::hello_nash::NashRevision;
+        let dir = private_tempdir();
+        let v1 = hello_nash::nash_from_rows(&hello_nash::load_nash_for(NashRevision::V1).unwrap())
+            .unwrap();
+        let v2 = hello_nash::nash_from_rows(&hello_nash::load_nash().unwrap()).unwrap();
+        let write = |decision: &serde_json::Value| {
+            let path = dir.path().join("nash-admission.json");
+            let bytes = serde_json::to_vec(decision).unwrap();
+            std::fs::write(&path, &bytes).unwrap();
+            (path, sha256_hex(&bytes))
+        };
+
+        let (path, sha) = write(&admission_for(&v1));
+        let replayed = admit_replay("nash", &path, &sha).expect("retained V1 admission replays");
+        assert_eq!(replayed.plan.prompt_version, "phrasing-v1");
+        assert_eq!(replayed.nash.len(), 12);
+        let refusal = admit_collection("nash", &path, &sha)
+            .err()
+            .expect("historical");
+        assert!(refusal.contains("historical replay-only"), "{refusal}");
+        assert!(refusal.contains("nash-holdout-v4"), "{refusal}");
+
+        let (path, sha) = write(&admission_for(&v2));
+        assert_eq!(
+            admit_collection("nash", &path, &sha)
+                .expect("current")
+                .plan
+                .prompt_version,
+            "phrasing-v2"
+        );
+
+        // A V2 prompt on the V1 packet, or the V2 template digest on the V1 prompt, is refused.
+        let mut mixed = admission_for(&v2);
+        mixed["corpus_sha256"] = json!(v1.corpus_sha256);
+        let (path, sha) = write(&mixed);
+        assert!(admit_collection("nash", &path, &sha).is_err());
+        let mut wrong = admission_for(&v2);
+        wrong["template_sha256"] = json!(v1.template_sha256);
+        let (path, sha) = write(&wrong);
+        assert!(admit_replay("nash", &path, &sha).is_err());
     }
 }

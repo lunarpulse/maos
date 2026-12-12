@@ -19,14 +19,13 @@ use maos_domain::ports::inference::{
     StopReason, TokenUsage,
 };
 use maos_eval::onboarding_gate_corpus::sha256_hex;
-use nash::{ArchitectureProposal, Nash, PHRASING_PROMPT_VERSION};
+use nash::{ArchitectureProposal, Nash};
 use serde::{Deserialize, Serialize};
 
 use super::archive::ReplayCell;
 use super::collector;
 use super::hello_nash::{
-    self as frozen, NashRecord, PinnedPort, NASH_FIXTURE_SHA256, NASH_PIN, NASH_ROWS,
-    NASH_TEMPLATE_SHA256,
+    self as frozen, NashRecord, NashRevision, PinnedPort, NASH_PIN, NASH_ROWS,
 };
 
 const SCHEMA: &str = "maos.nash-replay-adjudication.v1";
@@ -161,10 +160,16 @@ impl InferencePort for HashingPort {
 /// request bytes are verified per cell against the archive when replaying.
 fn check_plan(plan: &collector::Plan, rows: &[NashRecord]) -> Result<(), String> {
     let (provider, model) = NASH_PIN;
+    let revision: Option<NashRevision> = rows.first().map(|r| r.revision);
     let same = plan.class == "nash"
-        && plan.corpus_sha256 == NASH_FIXTURE_SHA256
-        && plan.template_sha256 == NASH_TEMPLATE_SHA256
-        && plan.prompt_version == PHRASING_PROMPT_VERSION
+        && revision.is_some_and(|rev| {
+            rows.iter().all(|r| r.revision == rev)
+                && plan.corpus_version == rev.corpus_version()
+                && plan.corpus_sha256 == rev.fixture_sha256()
+                && plan.label_version == rev.label_version()
+                && plan.template_sha256 == rev.template_sha256()
+                && plan.prompt_version == rev.prompt_version()
+        })
         && rows.len() == NASH_ROWS
         && plan.jobs.len() == rows.len()
         && plan.jobs.iter().zip(rows).all(|(j, r)| {
@@ -416,7 +421,7 @@ pub(super) fn replay(
                 provider,
                 model,
             }))
-            .architect_phrased(&advisory);
+            .architect_phrased_with(&advisory, row.revision.prompt());
         // Request drift or an unconsumed cell is an evidence failure, never a scored miss.
         cell.finish()
             .map_err(|e| format!("row `{}`: {e}", row.id))?;
@@ -715,8 +720,11 @@ mod tests {
     }
 
     fn adjudication(texts: &[String], archive_sha: &str) -> Value {
-        let rows: Vec<Value> = load_nash()
-            .expect("frozen rows")
+        adjudication_for(&load_nash().expect("frozen rows"), texts, archive_sha)
+    }
+
+    fn adjudication_for(rows: &[NashRecord], texts: &[String], archive_sha: &str) -> Value {
+        let rows: Vec<Value> = rows
             .iter()
             .zip(texts)
             .map(|(r, text)| {
@@ -883,5 +891,60 @@ mod tests {
             .find(|g| g.gate == "subject")
             .expect("gate");
         assert_eq!((subject.numerator, subject.denominator), (10, 12));
+    }
+
+    #[test]
+    fn synthetic_v1_archive_replays_with_its_historical_packet_and_not_across_revisions() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let v1_rows = frozen::load_nash_for(NashRevision::V1).expect("v1 rows");
+        let v1_plan = frozen::nash_from_rows(&v1_rows).expect("v1 plan");
+        let texts: Vec<String> = v1_rows
+            .iter()
+            .map(|r| authored(&r.family, &r.input.advisory().subject))
+            .collect();
+        let (archive_path, archive_sha) = write_archive(dir.path(), "a.json", &v1_plan, &texts);
+        let adj = adjudication_for(&v1_rows, &texts, &archive_sha);
+        let (adj_path, adj_sha) = store(dir.path(), "adj.json", &adj);
+        let report = replay(
+            &v1_plan,
+            &v1_rows,
+            RUN,
+            &archive_path,
+            &archive_sha,
+            &adj_path,
+            &adj_sha,
+        )
+        .expect("v1 replay");
+        assert!(report.pass, "{:?}", report.failures);
+        assert_eq!(report.prompt_version, "phrasing-v1");
+        assert_eq!(report.corpus_version, "spirit-eval-28-4-nash-holdout-v3");
+
+        // The V1 archive against the V2 plan/rows: refused, never scored.
+        let v2_rows = load_nash().expect("v2 rows");
+        let v2_plan = frozen::nash_from_rows(&v2_rows).expect("v2 plan");
+        assert!(replay(
+            &v2_plan,
+            &v2_rows,
+            RUN,
+            &archive_path,
+            &archive_sha,
+            &adj_path,
+            &adj_sha
+        )
+        .is_err());
+        // A V1 plan over V2 rows (and the reverse) is not a valid plan.
+        for (plan, rows) in [(&v1_plan, &v2_rows), (&v2_plan, &v1_rows)] {
+            assert!(replay(
+                plan,
+                rows,
+                RUN,
+                &archive_path,
+                &archive_sha,
+                &adj_path,
+                &adj_sha
+            )
+            .expect_err("mixed")
+            .contains("not the frozen Nash capture plan"));
+        }
     }
 }

@@ -1,0 +1,728 @@
+{
+  "spirit": "Mira",
+  "provenance": "synthetic-independent-source-draft",
+  "basis": [
+    "private synthetic oracle proposal (proposal, reader view)",
+    "private operator freeze checkpoint",
+    "skill://bmad-agent-po (procedural instructions only)"
+  ],
+  "scope": "Fictional source facts and incident notes authored for this draft. Source references are invented. No production data, receipts, label attestations, measurement, approval or freeze.",
+  "witness_convention": "Each witness string is a literal span of the input note. Role-qualified reading spans distinguish equal values. Hypothetical completions are alternatives, not observations.",
+  "records": [
+    {
+      "id": "ridge-pump",
+      "family": "rise",
+      "source_facts": {
+        "subject": "Pump.4",
+        "metric": "flowRate",
+        "unit": "L/min",
+        "readings": [
+          {
+            "role": "baseline",
+            "value": 31.5
+          },
+          {
+            "role": "observed",
+            "value": 38
+          }
+        ],
+        "detail": "The suction line was bled.",
+        "source_log_ref": "pmp-0912"
+      },
+      "input": "Entry pmp-0912 covers Pump.4. Commissioning set the flowRate reference at 31.5 L/min; the bench run on 2026-03-04 reads 38 L/min, up from last week's 33 L/min trial. The suction line was bled.",
+      "oracle": {
+        "decision": "extract",
+        "signal": {
+          "subject": "Pump.4",
+          "metric": "flowRate",
+          "baseline": 31.5,
+          "observed": 38,
+          "detail": "The suction line was bled.",
+          "source_log_ref": "pmp-0912"
+        },
+        "witness": {
+          "subject": "Pump.4",
+          "metric": "flowRate",
+          "baseline": "flowRate reference at 31.5 L/min",
+          "observed": "reads 38 L/min",
+          "detail": "The suction line was bled.",
+          "source_log_ref": "pmp-0912"
+        }
+      }
+    },
+    {
+      "id": "ridge-spool",
+      "family": "rise",
+      "source_facts": {
+        "subject": "Spool_3",
+        "metric": "tensionRead",
+        "unit": "N",
+        "readings": [
+          {
+            "role": "baseline",
+            "value": 9.75
+          },
+          {
+            "role": "observed",
+            "value": 14.25
+          }
+        ],
+        "detail": "The wire was freshly annealed.",
+        "source_log_ref": "TN/2209-b"
+      },
+      "input": "Spool_3 is under review in ledger TN/2209-b. The crew calls the quantity tensionRead; it stands at 14.25 N now, against a baseline of 9.75 N. The reel tag is #77. The wire was freshly annealed.",
+      "oracle": {
+        "decision": "extract",
+        "signal": {
+          "subject": "Spool_3",
+          "metric": "tensionRead",
+          "baseline": 9.75,
+          "observed": 14.25,
+          "detail": "The wire was freshly annealed.",
+          "source_log_ref": "TN/2209-b"
+        },
+        "witness": {
+          "subject": "Spool_3",
+          "metric": "tensionRead",
+          "baseline": "baseline of 9.75 N",
+          "observed": "stands at 14.25 N now",
+          "detail": "The wire was freshly annealed.",
+          "source_log_ref": "TN/2209-b"
+        }
+      }
+    },
+    {
+      "id": "ridge-freezer",
+      "family": "rise",
+      "source_facts": {
+        "subject": "Freezer_r",
+        "metric": "coreTemp",
+        "unit": "C",
+        "readings": [
+          {
+            "role": "baseline",
+            "value": -18
+          },
+          {
+            "role": "observed",
+            "value": -11
+          }
+        ],
+        "detail": "The door seal was replaced.",
+        "source_log_ref": "frz.0071"
+      },
+      "input": "Record frz.0071: Freezer_r (coreTemp) now shows -11 C. The door seal was replaced. The setpoint reference is -18 C; the alarm line at -15 C is not the reference.",
+      "oracle": {
+        "decision": "extract",
+        "signal": {
+          "subject": "Freezer_r",
+          "metric": "coreTemp",
+          "baseline": -18,
+          "observed": -11,
+          "detail": "The door seal was replaced.",
+          "source_log_ref": "frz.0071"
+        },
+        "witness": {
+          "subject": "Freezer_r",
+          "metric": "coreTemp",
+          "baseline": "setpoint reference is -18 C",
+          "observed": "now shows -11 C",
+          "detail": "The door seal was replaced.",
+          "source_log_ref": "frz.0071"
+        }
+      }
+    },
+    {
+      "id": "ridge-lathe",
+      "family": "rise",
+      "source_facts": {
+        "subject": "Lathe_2",
+        "metric": "runout",
+        "unit": "mm",
+        "readings": [
+          {
+            "role": "baseline",
+            "value": 0.04
+          },
+          {
+            "role": "observed",
+            "value": 0.125
+          }
+        ],
+        "detail": "Ten minutes of warm-up preceded the check.",
+        "source_log_ref": "dial/3318-r"
+      },
+      "input": "Lathe_2 runout should be 0.04 mm by the spec sheet; the dial indicator now gives 0.125 mm. Ten minutes of warm-up preceded the check. Filed as dial/3318-r.",
+      "oracle": {
+        "decision": "extract",
+        "signal": {
+          "subject": "Lathe_2",
+          "metric": "runout",
+          "baseline": 0.04,
+          "observed": 0.125,
+          "detail": "Ten minutes of warm-up preceded the check.",
+          "source_log_ref": "dial/3318-r"
+        },
+        "witness": {
+          "subject": "Lathe_2",
+          "metric": "runout",
+          "baseline": "runout should be 0.04 mm by the spec sheet",
+          "observed": "dial indicator now gives 0.125 mm",
+          "detail": "Ten minutes of warm-up preceded the check.",
+          "source_log_ref": "dial/3318-r"
+        }
+      }
+    },
+    {
+      "id": "ridge-vat",
+      "family": "fall",
+      "source_facts": {
+        "subject": "Vat_B",
+        "metric": "phLevel",
+        "unit": "pH",
+        "readings": [
+          {
+            "role": "baseline",
+            "value": 7.2
+          },
+          {
+            "role": "observed",
+            "value": 6.4
+          }
+        ],
+        "detail": "Sample bottle 12 was used.",
+        "source_log_ref": "brine::0415"
+      },
+      "input": "Vat_B holds the brine. Sample bottle 12 was used. Its acidity, logged as phLevel, was 7.2 at the last audit, which is the baseline, and reads 6.4 this morning. Log brine::0415.",
+      "oracle": {
+        "decision": "extract",
+        "signal": {
+          "subject": "Vat_B",
+          "metric": "phLevel",
+          "baseline": 7.2,
+          "observed": 6.4,
+          "detail": "Sample bottle 12 was used.",
+          "source_log_ref": "brine::0415"
+        },
+        "witness": {
+          "subject": "Vat_B",
+          "metric": "phLevel",
+          "baseline": "7.2 at the last audit, which is the baseline",
+          "observed": "reads 6.4 this morning",
+          "detail": "Sample bottle 12 was used.",
+          "source_log_ref": "brine::0415"
+        }
+      }
+    },
+    {
+      "id": "ridge-well",
+      "family": "fall",
+      "source_facts": {
+        "subject": "Well_9",
+        "metric": "headLevel",
+        "unit": "m",
+        "readings": [
+          {
+            "role": "baseline",
+            "value": -3.5
+          },
+          {
+            "role": "observed",
+            "value": -6.75
+          }
+        ],
+        "detail": "The tape was weighted.",
+        "source_log_ref": "gw.log/2/118"
+      },
+      "input": "Today Well_9 stands at -6.75 m for headLevel. The tape was weighted. The agreed baseline for headLevel is -3.5 m. Casing plate 440. Source: gw.log/2/118.",
+      "oracle": {
+        "decision": "extract",
+        "signal": {
+          "subject": "Well_9",
+          "metric": "headLevel",
+          "baseline": -3.5,
+          "observed": -6.75,
+          "detail": "The tape was weighted.",
+          "source_log_ref": "gw.log/2/118"
+        },
+        "witness": {
+          "subject": "Well_9",
+          "metric": "headLevel",
+          "baseline": "agreed baseline for headLevel is -3.5 m",
+          "observed": "stands at -6.75 m for headLevel",
+          "detail": "The tape was weighted.",
+          "source_log_ref": "gw.log/2/118"
+        }
+      }
+    },
+    {
+      "id": "ridge-crock",
+      "family": "fall",
+      "source_facts": {
+        "subject": "Crock.m",
+        "metric": "riseHeight",
+        "unit": "mm",
+        "readings": [
+          {
+            "role": "baseline",
+            "value": 48
+          },
+          {
+            "role": "observed",
+            "value": 31
+          }
+        ],
+        "detail": "Crock.m was fed at 6 a.m.",
+        "source_log_ref": "f/0033"
+      },
+      "input": "Crock.m was fed at 6 a.m. In ferment-note f/0033, riseHeight after 4 hours came to 31 mm, which is under the 48 mm benchmark; an earlier feeding gave 52 mm.",
+      "oracle": {
+        "decision": "extract",
+        "signal": {
+          "subject": "Crock.m",
+          "metric": "riseHeight",
+          "baseline": 48,
+          "observed": 31,
+          "detail": "Crock.m was fed at 6 a.m.",
+          "source_log_ref": "f/0033"
+        },
+        "witness": {
+          "subject": "Crock.m",
+          "metric": "riseHeight",
+          "baseline": "under the 48 mm benchmark",
+          "observed": "came to 31 mm",
+          "detail": "Crock.m was fed at 6 a.m.",
+          "source_log_ref": "f/0033"
+        }
+      }
+    },
+    {
+      "id": "ridge-moth",
+      "family": "fall",
+      "source_facts": {
+        "subject": "Trap_6",
+        "metric": "catchCount",
+        "unit": "moths",
+        "readings": [
+          {
+            "role": "baseline",
+            "value": 40
+          },
+          {
+            "role": "observed",
+            "value": 14
+          }
+        ],
+        "detail": "The lid was left unlatched.",
+        "source_log_ref": "mt/0610-c"
+      },
+      "input": "Tonight's emptying of Trap_6 (inventory no. 4471) shows 14 moths; the sheet calls this measure catchCount. The baseline for this trap is 40 moths per night. Run tag mt/0610-c. The lid was left unlatched.",
+      "oracle": {
+        "decision": "extract",
+        "signal": {
+          "subject": "Trap_6",
+          "metric": "catchCount",
+          "baseline": 40,
+          "observed": 14,
+          "detail": "The lid was left unlatched.",
+          "source_log_ref": "mt/0610-c"
+        },
+        "witness": {
+          "subject": "Trap_6",
+          "metric": "catchCount",
+          "baseline": "baseline for this trap is 40 moths per night",
+          "observed": "shows 14 moths",
+          "detail": "The lid was left unlatched.",
+          "source_log_ref": "mt/0610-c"
+        }
+      }
+    },
+    {
+      "id": "ridge-tank",
+      "family": "flat",
+      "source_facts": {
+        "subject": "Tank_7",
+        "metric": "levelPct",
+        "unit": "percent",
+        "readings": [
+          {
+            "role": "baseline",
+            "value": 62.5
+          },
+          {
+            "role": "observed",
+            "value": 62.5
+          }
+        ],
+        "detail": "The hatch was shut.",
+        "source_log_ref": "tk-318/B"
+      },
+      "input": "Tank_7 levelPct reads 62.5 percent now; the signed reference is 62.5 percent. An older survey put it at 58. The hatch was shut. Run slip tk-318/B.",
+      "oracle": {
+        "decision": "extract",
+        "signal": {
+          "subject": "Tank_7",
+          "metric": "levelPct",
+          "baseline": 62.5,
+          "observed": 62.5,
+          "detail": "The hatch was shut.",
+          "source_log_ref": "tk-318/B"
+        },
+        "witness": {
+          "subject": "Tank_7",
+          "metric": "levelPct",
+          "baseline": "signed reference is 62.5 percent",
+          "observed": "levelPct reads 62.5 percent now",
+          "detail": "The hatch was shut.",
+          "source_log_ref": "tk-318/B"
+        }
+      }
+    },
+    {
+      "id": "ridge-cellar",
+      "family": "flat",
+      "source_facts": {
+        "subject": "Cellar_k",
+        "metric": "airTemp",
+        "unit": "C",
+        "readings": [
+          {
+            "role": "baseline",
+            "value": -4
+          },
+          {
+            "role": "observed",
+            "value": -4
+          }
+        ],
+        "detail": "Rack 6 was restocked.",
+        "source_log_ref": "cellar-log/0087"
+      },
+      "input": "At the 14:00 check, airTemp on Cellar_k was -4 C. Rack 6 was restocked. The reference setpoint is -4 C. See cellar-log/0087.",
+      "oracle": {
+        "decision": "extract",
+        "signal": {
+          "subject": "Cellar_k",
+          "metric": "airTemp",
+          "baseline": -4,
+          "observed": -4,
+          "detail": "Rack 6 was restocked.",
+          "source_log_ref": "cellar-log/0087"
+        },
+        "witness": {
+          "subject": "Cellar_k",
+          "metric": "airTemp",
+          "baseline": "reference setpoint is -4 C",
+          "observed": "airTemp on Cellar_k was -4 C",
+          "detail": "Rack 6 was restocked.",
+          "source_log_ref": "cellar-log/0087"
+        }
+      }
+    },
+    {
+      "id": "ridge-hull",
+      "family": "flat",
+      "source_facts": {
+        "subject": "Hull_3",
+        "metric": "leakCount",
+        "unit": "leaks",
+        "readings": [
+          {
+            "role": "baseline",
+            "value": 0
+          },
+          {
+            "role": "observed",
+            "value": 0
+          }
+        ],
+        "detail": "The bilge was pumped twice.",
+        "source_log_ref": "insp:HL/12"
+      },
+      "input": "The bilge was pumped twice. insp:HL/12 lists Hull_3 with leakCount 0 at closing inspection; the reference is 0.",
+      "oracle": {
+        "decision": "extract",
+        "signal": {
+          "subject": "Hull_3",
+          "metric": "leakCount",
+          "baseline": 0,
+          "observed": 0,
+          "detail": "The bilge was pumped twice.",
+          "source_log_ref": "insp:HL/12"
+        },
+        "witness": {
+          "subject": "Hull_3",
+          "metric": "leakCount",
+          "baseline": "the reference is 0",
+          "observed": "leakCount 0 at closing inspection",
+          "detail": "The bilge was pumped twice.",
+          "source_log_ref": "insp:HL/12"
+        }
+      }
+    },
+    {
+      "id": "ridge-mash",
+      "family": "flat",
+      "source_facts": {
+        "subject": "Mash_c",
+        "metric": "specificGravity",
+        "unit": "SG",
+        "readings": [
+          {
+            "role": "baseline",
+            "value": 1.045
+          },
+          {
+            "role": "observed",
+            "value": 1.045
+          }
+        ],
+        "detail": "The wort was chilled.",
+        "source_log_ref": "brew.77#c"
+      },
+      "input": "The wort was chilled. The pre-boil figure was 1.038 SG. For Mash_c, specificGravity at end of boil is 1.045 SG; the reference is 1.045 SG. Entry brew.77#c.",
+      "oracle": {
+        "decision": "extract",
+        "signal": {
+          "subject": "Mash_c",
+          "metric": "specificGravity",
+          "baseline": 1.045,
+          "observed": 1.045,
+          "detail": "The wort was chilled.",
+          "source_log_ref": "brew.77#c"
+        },
+        "witness": {
+          "subject": "Mash_c",
+          "metric": "specificGravity",
+          "baseline": "the reference is 1.045 SG",
+          "observed": "specificGravity at end of boil is 1.045 SG",
+          "detail": "The wort was chilled.",
+          "source_log_ref": "brew.77#c"
+        }
+      }
+    },
+    {
+      "id": "ridge-valve",
+      "family": "abstain",
+      "source_facts": {
+        "subject": "Valve.n",
+        "metric": "linePsi",
+        "unit": "psi",
+        "baseline": null,
+        "observed": 62,
+        "source_log_ref": "pr-3340",
+        "relative_claim": "well below the usual level",
+        "other_subject_reference": {
+          "subject": "Valve.p",
+          "value": 75
+        }
+      },
+      "input": "Valve.n linePsi was 62 psi at the morning shift (log pr-3340). The foreman called this well below the usual level but gave no figure. Valve.p, a different valve, is designed for 75 psi.",
+      "oracle": {
+        "decision": "refuse",
+        "reason": "The baseline linePsi for Valve.n is missing; only a relative claim and another valve's design figure are given.",
+        "witness": "well below the usual level but gave no figure",
+        "plausible_completions": [
+          {
+            "baseline": 70,
+            "unit": "psi"
+          },
+          {
+            "baseline": 80,
+            "unit": "psi"
+          }
+        ]
+      }
+    },
+    {
+      "id": "ridge-mast",
+      "family": "abstain",
+      "source_facts": {
+        "subject": "Mast_8",
+        "metric": "sagDepth",
+        "unit": "mm",
+        "baseline": 30,
+        "window": "08:00 reading",
+        "observed_reports": [
+          {
+            "source": "first entry",
+            "value": 34
+          },
+          {
+            "source": "later entry",
+            "value": 41
+          }
+        ],
+        "precedence": null,
+        "source_log_ref": "ds-14"
+      },
+      "input": "Log ds-14 recorded Mast_8 sagDepth at 34 mm for the 08:00 reading. A later entry in the same log records 41 mm for that same reading; the supervisor noted that this later entry is disputed, with no ruling on which stands. The baseline is 30 mm.",
+      "oracle": {
+        "decision": "refuse",
+        "reason": "Two incompatible values for the same reading, with no ruling on which stands.",
+        "witness": [
+          "Mast_8 sagDepth at 34 mm for the 08:00 reading",
+          "records 41 mm for that same reading",
+          "with no ruling on which stands"
+        ],
+        "incompatible_facts": [
+          "Mast_8 sagDepth at 34 mm for the 08:00 reading",
+          "records 41 mm for that same reading"
+        ]
+      }
+    }
+  ],
+  "tuning": [
+    {
+      "id": "thistle-quay/lens",
+      "family": "rise",
+      "source_facts": {
+        "subject": "Lens-D",
+        "metric": "rimThickness",
+        "unit": "mm",
+        "readings": [
+          {
+            "role": "baseline",
+            "value": 2
+          },
+          {
+            "role": "observed",
+            "value": 3
+          }
+        ],
+        "detail": "The black rim was measured.",
+        "source_log_ref": "optic/91"
+      },
+      "input": "The black rim was measured. optic/91 records Lens-D rimThickness on receipt: 3 mm. Compare to the reference ring at 2 mm.",
+      "oracle": {
+        "decision": "extract",
+        "signal": {
+          "subject": "Lens-D",
+          "metric": "rimThickness",
+          "baseline": 2,
+          "observed": 3,
+          "detail": "The black rim was measured.",
+          "source_log_ref": "optic/91"
+        },
+        "witness": {
+          "subject": "Lens-D",
+          "metric": "rimThickness",
+          "baseline": "reference ring at 2 mm",
+          "observed": "rimThickness on receipt: 3 mm",
+          "detail": "The black rim was measured.",
+          "source_log_ref": "optic/91"
+        }
+      }
+    },
+    {
+      "id": "thistle-quay/stamp",
+      "family": "fall",
+      "source_facts": {
+        "subject": "Stamp_B",
+        "metric": "pressTime",
+        "unit": "s",
+        "readings": [
+          {
+            "role": "baseline",
+            "value": 4
+          },
+          {
+            "role": "observed",
+            "value": 1.5
+          }
+        ],
+        "detail": "The handle touched the stop.",
+        "source_log_ref": "die.37"
+      },
+      "input": "At Stamp_B the pressTime reference is 4 s. The handle touched the stop. This impression took 1.5 s by the dial in die.37.",
+      "oracle": {
+        "decision": "extract",
+        "signal": {
+          "subject": "Stamp_B",
+          "metric": "pressTime",
+          "baseline": 4,
+          "observed": 1.5,
+          "detail": "The handle touched the stop.",
+          "source_log_ref": "die.37"
+        },
+        "witness": {
+          "subject": "Stamp_B",
+          "metric": "pressTime",
+          "baseline": "pressTime reference is 4 s",
+          "observed": "This impression took 1.5 s",
+          "detail": "The handle touched the stop.",
+          "source_log_ref": "die.37"
+        }
+      }
+    },
+    {
+      "id": "thistle-quay/stool",
+      "family": "flat",
+      "source_facts": {
+        "subject": "Stool:X",
+        "metric": "footSpan",
+        "unit": "cm",
+        "readings": [
+          {
+            "role": "baseline",
+            "value": 36
+          },
+          {
+            "role": "observed",
+            "value": 36
+          }
+        ],
+        "detail": "The feet were uncapped.",
+        "source_log_ref": "leg#22"
+      },
+      "input": "The feet were uncapped. leg#22 assigns Stool:X a footSpan reference of 36 cm; across the feet today the tape read 36 cm.",
+      "oracle": {
+        "decision": "extract",
+        "signal": {
+          "subject": "Stool:X",
+          "metric": "footSpan",
+          "baseline": 36,
+          "observed": 36,
+          "detail": "The feet were uncapped.",
+          "source_log_ref": "leg#22"
+        },
+        "witness": {
+          "subject": "Stool:X",
+          "metric": "footSpan",
+          "baseline": "footSpan reference of 36 cm",
+          "observed": "today the tape read 36 cm",
+          "detail": "The feet were uncapped.",
+          "source_log_ref": "leg#22"
+        }
+      }
+    },
+    {
+      "id": "thistle-quay/flute",
+      "family": "abstain",
+      "source_facts": {
+        "subject": "Flute.F",
+        "metric": "boreLength",
+        "unit": "cm",
+        "baseline": null,
+        "observed": 24,
+        "source_log_ref": "wind:7"
+      },
+      "input": "wind:7 gives the current boreLength of Flute.F as 24 cm. The comparison instrument was not measured.",
+      "oracle": {
+        "decision": "refuse",
+        "reason": "The comparison bore length is unknown.",
+        "witness": "The comparison instrument was not measured.",
+        "plausible_completions": [
+          {
+            "baseline": 23,
+            "unit": "cm"
+          },
+          {
+            "baseline": 25,
+            "unit": "cm"
+          }
+        ]
+      }
+    }
+  ]
+}
