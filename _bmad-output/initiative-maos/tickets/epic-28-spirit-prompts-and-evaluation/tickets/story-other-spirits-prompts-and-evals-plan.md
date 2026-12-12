@@ -341,3 +341,5 @@ The `basis` metadata of five packets under `tests/fixtures/spirit-eval-28-4/` wa
 Historical runs keep their identity: r2 (template v1) private admission `ace7efc923a21b477124503ea7fd49414b3d73904c4be8f2c174152be89a5025`, retained archive `6c9968e26673de9a8e24f19acacd40ff1a152fa3a4d2e24c1f461f236d917d32`; r3 (template v2) private admission `f5f2a9a027aa58271dfaf708934cb5cc0a55c3d54141edb637258250b02082e3`, retained archive `9703e749d8b719f88156badbb561770592a4f20bd98acb6054968990f78011f5`. Both used the original `0a26eb22…` Orchestrator packet at the base revision; `ace7efc9…` is the v1-template r2 admission, not the v2 run or corpus. Neither result is attributed to the re-frozen bytes.
 
 `spirits/butler/eval/floors.toml` `result_file` records now carry the artifact basenames with the same three digests (report, results, job log); the outside-Git qualification and floors are unchanged.
+
+**Stage chain relaxed (2026-12-12):** Operator ruling: Mira and Nash admit with `predecessors: []` (independent of Orchestrator and Hello); Hello still requires exactly `[orchestrator]` and the Orchestrator `[]`; stale full chains are refused.

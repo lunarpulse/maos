@@ -5894,7 +5894,9 @@ fn a_local_record_batch_is_bound_calibrated_and_never_taken_for_hosted() {
         )
     };
 
-    // A duplicated survey: a byte-different copy of repeat 1 is not a second repeat.
+    // A byte-different copy of repeat 1 is, under the deterministic-repeats
+    // ruling, an all-identical batch: accepted only with a start time and
+    // stdout digest distinct per invocation (here both start at one instant).
     let copy_name = format!("{out_name}/copied-survey.json");
     let mut bytes = std::fs::read(&first).unwrap();
     bytes.push(b'\n');
@@ -5903,11 +5905,16 @@ fn a_local_record_batch_is_bound_calibrated_and_never_taken_for_hosted() {
     let mut records2 = records.clone();
     records2[1]["cassette"] = json!(copy_name);
     records2[1]["cassette_sha256"] = copied["cassette_sha256"].clone();
+    let instant = records2[0]["started_utc"].clone();
+    for record in &mut records2 {
+        record["started_utc"] = instant.clone();
+        record["ended_utc"] = instant.clone();
+    }
     let (dup_results, dup_dispatch) = rebind("dup", &[lines[0].clone(), copied], records2);
     refused(
         &local(&dup_results, &dup_dispatch, &["--structure-only"]),
-        "duplicated survey",
-        "same ordered survey content",
+        "duplicated survey with identical receipts",
+        "identical receipts are a copy",
     );
 
     // An altered score, bound consistently, is not what the recording replays to.
@@ -6334,5 +6341,242 @@ fn a_local_record_batch_is_bound_calibrated_and_never_taken_for_hosted() {
     assert_eq!(
         b5["argv"][0].as_str().unwrap(),
         s(&stub.canonicalize().unwrap())
+    );
+}
+
+/// Operator ruling (2026-12-12): a local-record batch whose repeats ALL replay
+/// the same survey (a deterministic provider at temperature 0) and carry the
+/// same result line apart from the recording's path and digest is accepted and
+/// disclosed as ONE effective draw; a partial duplicate, identical receipts and
+/// a hosted batch of identical surveys stay refused.
+#[test]
+fn a_deterministic_local_record_batch_is_one_disclosed_independent_draw() {
+    use maos_bench::distill_eval::evaluate_at;
+    use maos_bench::halt_eval::Completions;
+    use maos_bin::cassette_replay::CassetteReplayProvider;
+    use maos_eval::distill_replay as d;
+    use std::sync::Arc;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    for rel in [
+        d::CORPUS,
+        d::CASSETTE,
+        d::JUDGE_CONFIG,
+        "xtask/provider-pricing.toml",
+    ] {
+        let file = root.join(rel);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::copy(workspace().join(rel), file).unwrap();
+    }
+    std::fs::create_dir_all(root.join("stub")).unwrap();
+    let out_name = "ignored/det";
+    let out_dir = root.join(out_name);
+    std::fs::create_dir_all(&out_dir).unwrap();
+    let (first, _) = offline_distill_recording(root, "stub/rec.1.json", false);
+    let (second, _) = offline_distill_recording(root, "stub/rec.2.json", true);
+    let committed =
+        || Arc::new(CassetteReplayProvider::from_file(&root.join(d::CASSETTE), true).unwrap());
+
+    // One batch: repeat i replays `recordings[i]`, stored byte-different per
+    // invocation (as separate provider calls are) under its own name.
+    let batch = |name: &str, recordings: &[&Path], same_stderr: bool, same_start: bool| {
+        let mut lines = Vec::new();
+        for (i, recording) in recordings.iter().enumerate() {
+            let rel = format!("{out_name}/{name}.live.{}.json", i + 1);
+            let mut bytes = std::fs::read(recording).unwrap();
+            bytes.extend(std::iter::repeat(b'\n').take(i + 1));
+            std::fs::write(root.join(&rel), bytes).unwrap();
+            let driver = Arc::new(
+                CassetteReplayProvider::for_workflow(&root.join(&rel))
+                    .unwrap()
+                    .0,
+            );
+            let run = evaluate_at(
+                root,
+                Completions::Replay {
+                    driver,
+                    cassette: root.join(&rel),
+                },
+                committed(),
+            )
+            .unwrap();
+            assert!(run.failures.is_empty(), "{:?}", run.failures);
+            let mut line: Value = serde_json::from_str(&run.line).unwrap();
+            line["cassette"] = json!(rel);
+            lines.push(line);
+        }
+        let results = write_lines(&out_dir, &format!("{name}.results.jsonl"), &lines);
+        let records: Vec<Value> = lines
+            .iter()
+            .enumerate()
+            .map(|(i, line)| {
+                let text = line.to_string();
+                let (stdout, stderr) = (
+                    format!("{name}.{}.stdout", i + 1),
+                    format!("{name}.{}.stderr", i + 1),
+                );
+                let stdout_bytes = format!("{text}\n");
+                let stderr_bytes = if same_stderr {
+                    "log\n".to_owned()
+                } else {
+                    format!("log {}\n", i + 1)
+                };
+                std::fs::write(out_dir.join(&stdout), &stdout_bytes).unwrap();
+                std::fs::write(out_dir.join(&stderr), &stderr_bytes).unwrap();
+                json!({
+                    "schema": "maos.eval.dispatch/v1", "class": "researcher",
+                    "run_id": "det-1", "run_attempt": 1, "ordinal": i + 1,
+                    "repeats": lines.len(), "event": "local-record",
+                    "sha": "a".repeat(40), "clean_worktree": true, "exit_code": 0,
+                    "argv": ["maos", "eval", "distill", "--class", "researcher"],
+                    "started_utc": if same_start { "2026-12-12T10:00:00Z".to_owned() } else { format!("2026-12-12T10:0{}:00Z", i) },
+                    "ended_utc": if same_start { "2026-12-12T10:00:00Z".to_owned() } else { format!("2026-12-12T10:0{}:30Z", i) },
+                    "maos_sha256": "b".repeat(64), "host": "test-host",
+                    "cassette": line["cassette"], "cassette_sha256": line["cassette_sha256"],
+                    "result_line_index": i + 1,
+                    "result_line_sha256": digest(text.as_bytes()),
+                    "evidence": {
+                        "stdout": stdout, "stdout_sha256": digest(stdout_bytes.as_bytes()),
+                        "stderr": stderr, "stderr_sha256": digest(stderr_bytes.as_bytes()),
+                    },
+                })
+            })
+            .collect();
+        let dispatch = write_lines(&out_dir, &format!("{name}.dispatch.jsonl"), &records);
+        (results, dispatch, lines.len())
+    };
+    let report = |results: &Path, dispatch: &Path, k: usize, extra: &[&str]| {
+        let k = k.to_string();
+        let mut args = vec![
+            "eval-report",
+            "--root",
+            s(root),
+            "--cassettes",
+            s(&out_dir),
+            "--results",
+            s(results),
+            "--dispatch",
+            s(dispatch),
+            "--repeats",
+            &k,
+            "--run-id",
+            "det-1",
+            "--run-attempt",
+            "1",
+        ];
+        args.extend_from_slice(extra);
+        xtask(&args)
+    };
+    let local = ["--provenance", "local-record"];
+    let calibrate = ["--calibrate", "--spec", "0.9", "--metric", "recall"];
+
+    // Case (a): distinct surveys, unchanged: k independent draws.
+    let (results, dispatch, k) = batch("indep", &[&first, &second], false, false);
+    let out = report(&results, &dispatch, k, &local);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let evidence = json_of(&out)["evidence"].clone();
+    assert_eq!(evidence["deterministic_repeats"], false);
+    assert_eq!(evidence["effective_independent_draws"], 2);
+    assert!(evidence.get("variance_note").is_none());
+    let mut args = local.to_vec();
+    args.extend_from_slice(&calibrate);
+    let out = report(&results, &dispatch, k, &args);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let independent = json_of(&out);
+    assert_eq!(independent["effective_independent_draws"], 2);
+
+    // Case (b): every repeat identical: accepted, one effective draw, disclosed.
+    let (results, dispatch, k) = batch("det", &[&first, &first, &first], false, false);
+    let out = report(&results, &dispatch, k, &local);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let reported = json_of(&out);
+    let evidence = &reported["evidence"];
+    assert_eq!(evidence["class"], "local-record");
+    assert_eq!(evidence["deterministic_repeats"], true);
+    assert_eq!(evidence["effective_independent_draws"], 1);
+    assert!(evidence["variance_note"]
+        .as_str()
+        .unwrap()
+        .contains("variance across repeats cannot be estimated"));
+    assert_eq!(reported["k"], 3);
+    // The report stays a valid gate input (compare re-validates its evidence).
+    let report_file = out_dir.join("det.report.json");
+    std::fs::write(&report_file, &out.stdout).unwrap();
+    let out = compare(&report_file, &report_file);
+    assert_ne!(out.status.code(), Some(2), "{}", stderr(&out));
+
+    // Calibration records the single draw and never claims a margin above the
+    // spec minimum that rests on variance.
+    let mut args = local.to_vec();
+    args.extend_from_slice(&calibrate);
+    let out = report(&results, &dispatch, k, &args);
+    if independent["floor"].as_f64().unwrap() > 0.9 + 1e-9 {
+        assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+        assert!(
+            stderr(&out).contains("depends on variance"),
+            "{}",
+            stderr(&out)
+        );
+    } else {
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        let calibrated = json_of(&out);
+        assert_eq!(calibrated["effective_independent_draws"], 1);
+        assert!(calibrated["variance_note"].is_string());
+    }
+
+    // A partial duplicate (two identical, one different) is a possible copy.
+    let (results, dispatch, k) = batch("partial", &[&first, &first, &second], false, false);
+    let out = report(&results, &dispatch, k, &local);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("same ordered survey content"),
+        "{}",
+        stderr(&out)
+    );
+
+    // Receipts sharing one stderr digest are accepted (genuine runs may all
+    // log nothing); the stdout carries the per-invocation cassette path.
+    let (results, dispatch, k) = batch("shared-stderr", &[&first, &first], true, false);
+    let out = report(&results, &dispatch, k, &local);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(json_of(&out)["evidence"]["effective_independent_draws"], 1);
+
+    // A start time reused by two invocations is refused.
+    let (results, dispatch, k) = batch("same-start", &[&first, &first], false, true);
+    let out = report(&results, &dispatch, k, &local);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("identical receipts"),
+        "{}",
+        stderr(&out)
+    );
+
+    // A floor above the resolved spec minimum is refused even when it comes
+    // from a raised `--spec`, not from the Wilson bound.
+    let (results, dispatch, k) = batch("raised", &[&first, &first, &first], false, false);
+    let mut args = local.to_vec();
+    args.extend_from_slice(&["--calibrate", "--spec", "0.95", "--metric", "recall"]);
+    let out = report(&results, &dispatch, k, &args);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("depends on variance"),
+        "{}",
+        stderr(&out)
+    );
+
+    // The hosted class keeps the old refusal for identical surveys.
+    let (results, _, k) = batch("hosted", &[&first, &first], false, false);
+    let hosted = write_lines(
+        &out_dir,
+        "hosted.dispatch.jsonl",
+        &receipts_for("hosted", &results, &out_dir, "det-1", 1),
+    );
+    let out = report(&results, &hosted, k, &[]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("replays the same ordered survey content as an earlier run"),
+        "{}",
+        stderr(&out)
     );
 }

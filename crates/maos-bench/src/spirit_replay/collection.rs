@@ -378,18 +378,27 @@ fn admit(
         }
     }
     let mut seen = BTreeSet::new();
-    if approved.predecessors.len() != stage
+    // Only Hello is chained (behind a passing Orchestrator archive); the
+    // Orchestrator, Mira and Nash stages are independent and attest nothing.
+    let expected: &[&str] = if class == "hello-spirit" {
+        &["orchestrator"]
+    } else {
+        &[]
+    };
+    if approved.predecessors.len() != expected.len()
         || approved
             .predecessors
             .iter()
-            .zip(ORDER)
+            .zip(expected)
             .any(|(receipt, expected)| {
-                receipt.class != expected
+                receipt.class != *expected
                     || !digest(&receipt.archive_sha256)
                     || !seen.insert(&receipt.archive_sha256)
             })
     {
-        return Err("admission must attest each preceding 28.4 stage in order with distinct archive digests".into());
+        return Err(format!(
+            "admission predecessors for `{class}` must be exactly {expected:?} with distinct archive digests"
+        ));
     }
     if class != "hello-spirit" && !approved.hello.is_empty() {
         return Err("Hello runtime facts are only valid for the Hello stage".into());
@@ -1073,6 +1082,71 @@ mod tests {
             verify_authorization(dir.path(), &collection.admission_sha256, &collection.run_id),
             Err(AuthorizationError::Invalid)
         );
+    }
+
+    fn admit_class(
+        dir: &Path,
+        class: &str,
+        decision: &serde_json::Value,
+        hello_plan: fn(&[hello_nash::HelloFact]) -> Result<collector::Plan, String>,
+    ) -> Result<Admitted, String> {
+        let path = dir.join("review.json");
+        let bytes = serde_json::to_vec(decision).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        admit(class, &path, &sha256_hex(&bytes), hello_plan)
+    }
+
+    fn stub_hello_plan(_: &[hello_nash::HelloFact]) -> Result<collector::Plan, String> {
+        orchestrator_collection_plan(super::super::COLLECTION_REVISION)
+    }
+
+    fn chain(classes: &[&str]) -> serde_json::Value {
+        json!(classes
+            .iter()
+            .enumerate()
+            .map(|(i, class)| json!({"class": class, "archive_sha256": format!("{:x}", i + 1).repeat(64)}))
+            .collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn mira_and_nash_are_independent_while_hello_needs_the_orchestrator_archive() {
+        let dir = private_tempdir();
+        let mira = mira::collection_plan().unwrap();
+        let nash_plan = hello_nash::nash_from_rows(&hello_nash::load_nash().unwrap()).unwrap();
+        for (class, plan) in [("mira", &mira), ("nash", &nash_plan)] {
+            let decision = admission_for(plan);
+            admit_class(dir.path(), class, &decision, stub_hello_plan)
+                .unwrap_or_else(|e| panic!("{class} with [] must admit: {e}"));
+            for stale in [
+                chain(&["orchestrator"]),
+                chain(&["orchestrator", "hello-spirit"]),
+                chain(&["orchestrator", "hello-spirit", "mira"]),
+            ] {
+                let mut decision = admission_for(plan);
+                decision["predecessors"] = stale;
+                let refusal = admit_class(dir.path(), class, &decision, stub_hello_plan)
+                    .err()
+                    .unwrap();
+                assert!(refusal.contains("predecessors"), "{class}: {refusal}");
+            }
+        }
+
+        let mut hello = admission_for(
+            &orchestrator_collection_plan(super::super::COLLECTION_REVISION).unwrap(),
+        );
+        hello["class"] = json!("hello-spirit");
+        let refusal = admit_class(dir.path(), "hello-spirit", &hello, stub_hello_plan)
+            .err()
+            .unwrap();
+        assert!(refusal.contains("predecessors"), "{refusal}");
+        hello["predecessors"] = chain(&["orchestrator"]);
+        admit_class(dir.path(), "hello-spirit", &hello, stub_hello_plan)
+            .expect("Hello with [orchestrator] admits");
+        hello["predecessors"] = chain(&["mira"]);
+        let refusal = admit_class(dir.path(), "hello-spirit", &hello, stub_hello_plan)
+            .err()
+            .unwrap();
+        assert!(refusal.contains("predecessors"), "{refusal}");
     }
 
     #[test]

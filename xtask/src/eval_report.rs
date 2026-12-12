@@ -46,6 +46,8 @@ const BOUND_NOTE: &str = "bound means consistent with the supplied receipts and 
 /// 2026-12-12): consistency with operator-run local receipts and retained
 /// process evidence. Nothing here is, or is ever labelled, GitHub-origin.
 const LOCAL_NOTE: &str = "operator-run local evidence, consistent with the supplied receipts and digests, never authenticated as GitHub-origin evidence";
+/// Disclosure of a deterministic local-record batch (operator ruling 2026-12-12).
+const DETERMINISTIC_NOTE: &str = "every repeat replayed the same ordered survey content (deterministic provider at temperature 0): the batch is one effective independent draw, so the variance across repeats cannot be estimated and every repeat statistic (min, max, flip rate, majority, Wilson interval) describes that one draw";
 
 /// Which receipt class a Researcher batch is bound under. The receipt's own
 /// `event` must be this class' (`workflow_dispatch` or `local-record`), so a
@@ -1954,6 +1956,8 @@ struct Receipts {
     local: Option<LocalFacts>,
     last_end: i64,
     designated_cassette: String,
+    /// Per invocation (receipt order): UTC start and stdout digest.
+    keys: Vec<[String; 2]>,
 }
 
 /// What every receipt of one local-record batch has in common: the `maos`
@@ -2100,6 +2104,7 @@ fn bind_dispatch(
     let mut designated_cassette = String::new();
     let mut local: Option<LocalFacts> = None;
     let mut stamps: Vec<(u64, i64, i64)> = Vec::new();
+    let mut keys: Vec<[String; 2]> = Vec::new();
     for receipt in &records {
         let index = receipt
             .get("result_line_index")
@@ -2179,6 +2184,13 @@ fn bind_dispatch(
                 );
             }
             stamps.push((ordinal, started, ended));
+            keys.push([
+                text(receipt, "started_utc")?.to_owned(),
+                receipt["evidence"]["stdout_sha256"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+            ]);
         }
     }
     // Local-record invocations ran one after another, in ordinal order.
@@ -2200,6 +2212,7 @@ fn bind_dispatch(
         local,
         last_end,
         designated_cassette,
+        keys,
     })
 }
 
@@ -2218,6 +2231,17 @@ fn content_signature(cassette: &Value, judged: usize) -> String {
         bytes.push(b'\n');
     }
     hex(&bytes)
+}
+
+/// A result line without its per-invocation fields (the recording's path and
+/// digest): what two deterministic repeats must still agree on.
+fn invocation_neutral(line: &Value) -> Value {
+    let mut line = line.clone();
+    if let Some(object) = line.as_object_mut() {
+        object.remove("cassette");
+        object.remove("cassette_sha256");
+    }
+    line
 }
 
 /// The committed controls' fresh strict replay driver, rooted in the workspace.
@@ -2626,23 +2650,56 @@ fn aggregate_inner(
     // re-scoring every reported value must equal.
     let mut receipts = None;
     let mut derived: Vec<Value> = lines.clone();
+    let mut deterministic = false;
     if bound {
         let bound_receipts = bind_dispatch(args, &lines, &raw, &loaded)?;
         // Independence first, on the survey entries (the reported `judge_calls`
         // only splits off the judge replies; the strict re-scoring below
         // refuses a line whose count is not the replayed one).
         let mut signatures: Vec<String> = Vec::new();
+        let mut first_copy = None;
         for (i, (line, run)) in lines.iter().zip(&loaded).enumerate() {
             let judged = line["judge_calls"].as_u64().unwrap_or(0) as usize;
             let signature = content_signature(&run.value, judged);
-            if signatures.contains(&signature) {
-                return Err(format!(
-                    "eval-report: result line {} replays the same ordered survey content as an \
-                     earlier run: a copy is not an independent run",
-                    i + 1
-                ));
+            if first_copy.is_none() && signatures.contains(&signature) {
+                first_copy = Some(i + 1);
             }
             signatures.push(signature);
+        }
+        if let Some(copy) = first_copy {
+            // Local-record class only: a provider that answers the temperature-0
+            // survey identically makes ALL k repeats identical, results and
+            // all, apart from the per-invocation fields. That batch is accepted
+            // and disclosed; a partial duplicate stays a possible copy.
+            let all_identical = signatures.iter().all(|s| *s == signatures[0]);
+            let fully_deterministic = args.provenance == Provenance::LocalRecord
+                && all_identical
+                && lines
+                    .iter()
+                    .all(|l| invocation_neutral(l) == invocation_neutral(&lines[0]));
+            if !fully_deterministic {
+                return Err(format!(
+                    "eval-report: result line {copy} replays the same ordered survey content as an \
+                     earlier run: a copy is not an independent run"
+                ));
+            }
+            let distinct = |column: usize| {
+                bound_receipts
+                    .keys
+                    .iter()
+                    .map(|key| &key[column])
+                    .collect::<BTreeSet<_>>()
+                    .len()
+                    == lines.len()
+            };
+            if !(0..2).all(distinct) {
+                return Err(
+                    "eval-report: a deterministic local-record batch needs a distinct start time \
+                     and stdout digest per invocation: identical receipts are a copy"
+                        .into(),
+                );
+            }
+            deterministic = true;
         }
         derived = Vec::with_capacity(lines.len());
         let five: BTreeSet<&str> = [
@@ -2792,13 +2849,21 @@ fn aggregate_inner(
         })
         .collect();
     let evidence = match &receipts {
-        Some(r) if args.provenance == Provenance::LocalRecord => json!({
-            "class": "local-record", "rescored": true, "run_id": args.run_id,
-            "run_attempt": args.run_attempt, "head_sha": r.sha,
-            "dispatch_sha256": r.dispatch_sha256,
-            "clean_worktree": r.local.as_ref().is_some_and(|l| l.clean),
-            "authenticated": false, "note": LOCAL_NOTE,
-        }),
+        Some(r) if args.provenance == Provenance::LocalRecord => {
+            let mut evidence = json!({
+                "class": "local-record", "rescored": true, "run_id": args.run_id,
+                "run_attempt": args.run_attempt, "head_sha": r.sha,
+                "dispatch_sha256": r.dispatch_sha256,
+                "clean_worktree": r.local.as_ref().is_some_and(|l| l.clean),
+                "authenticated": false, "note": LOCAL_NOTE,
+                "deterministic_repeats": deterministic,
+                "effective_independent_draws": if deterministic { 1 } else { lines.len() },
+            });
+            if deterministic {
+                evidence["variance_note"] = json!(DETERMINISTIC_NOTE);
+            }
+            evidence
+        }
         Some(r) => json!({
             "class": "bound", "rescored": true, "run_id": args.run_id,
             "run_attempt": args.run_attempt, "workflow_sha": r.sha,
@@ -2979,7 +3044,8 @@ fn check_report_evidence<'a>(v: &'a Value, kind: &str, k: u64) -> Result<Option<
             Ok(Some(run_id))
         }
         "local-record" => {
-            let exact = [
+            let deterministic = evidence["deterministic_repeats"] == true;
+            let mut exact = vec![
                 "class",
                 "rescored",
                 "run_id",
@@ -2989,7 +3055,12 @@ fn check_report_evidence<'a>(v: &'a Value, kind: &str, k: u64) -> Result<Option<
                 "clean_worktree",
                 "authenticated",
                 "note",
+                "deterministic_repeats",
+                "effective_independent_draws",
             ];
+            if deterministic {
+                exact.push("variance_note");
+            }
             if object.len() != exact.len() || exact.iter().any(|key| !object.contains_key(*key)) {
                 return Err(bad(
                     "of a local-record report has not exactly its receipt fields",
@@ -2998,9 +3069,13 @@ fn check_report_evidence<'a>(v: &'a Value, kind: &str, k: u64) -> Result<Option<
             let run_id = text(evidence, "run_id")?;
             let sha = text(evidence, "head_sha")?;
             boolean(evidence, "clean_worktree")?;
+            boolean(evidence, "deterministic_repeats")?;
             if evidence["rescored"] != true
                 || evidence["authenticated"] != false
                 || evidence["note"] != LOCAL_NOTE
+                || evidence["effective_independent_draws"]
+                    != json!(if deterministic { 1 } else { k })
+                || (deterministic && evidence["variance_note"] != DETERMINISTIC_NOTE)
                 || run_id.is_empty()
                 || uint(evidence, "run_attempt")? == 0
                 || sha.len() != 40
@@ -3677,7 +3752,16 @@ fn compare(args: &Args) -> Result<(Value, Vec<String>), String> {
                 .collect()
         }
     };
-    let side = |v: &Value| json!({"model_id": v["model_id"], "k": v["k"], "prompt_version": v["prompt_version"], "prompt_sha256": v["prompt_sha256"], "prompt_entries_sha256": v["prompt_entries_sha256"]});
+    let side = |v: &Value| {
+        let mut side = json!({"model_id": v["model_id"], "k": v["k"], "prompt_version": v["prompt_version"], "prompt_sha256": v["prompt_sha256"], "prompt_entries_sha256": v["prompt_entries_sha256"]});
+        // A deterministic local batch is one draw: the comparison carries it.
+        for key in ["effective_independent_draws", "variance_note"] {
+            if let Some(value) = v["evidence"].get(key) {
+                side[key] = value.clone();
+            }
+        }
+        side
+    };
     let report = json!({
         "schema": COMPARE_SCHEMA, "class": c["class"], "eval": c["eval"],
         "evidence": replay_consistency_label(),
@@ -3844,6 +3928,21 @@ fn calibrate(args: &Args) -> Result<(Value, Vec<String>), String> {
         .ok_or_else(|| format!("eval-report: `{name}` has no Wilson interval"))?;
     let mean = num(m, "mean")?;
     let floor = spec.max(round_down_hundredth(lower));
+    // A deterministic local batch is one independent draw: a floor above the
+    // spec minimum (whether from the Wilson bound or a raised `--spec`) is a
+    // margin that rests on variance it cannot estimate.
+    let deterministic = live["evidence"]["deterministic_repeats"] == true;
+    if deterministic && floor > minimum + EPS {
+        return Err(format!(
+            "eval-report: the batch is deterministic (effective_independent_draws 1): a floor \
+             {floor} above the spec minimum {minimum} would claim a margin that depends on variance \
+             across repeats, which cannot be estimated; calibrate from independent repeats"
+        ));
+    }
+    let effective_draws = live["evidence"]
+        .get("effective_independent_draws")
+        .cloned()
+        .unwrap_or_else(|| live["k"].clone());
     let below = mean + EPS < spec;
     let failures = if below {
         vec![format!(
@@ -3864,8 +3963,12 @@ fn calibrate(args: &Args) -> Result<(Value, Vec<String>), String> {
         "floor": floor,
         "rule": "D-28-1-03 A: max(spec minimum, Wilson lower bound of the measured baseline rounded down to 0.01)",
         "spec_change_required": below,
+        "effective_independent_draws": effective_draws,
     });
     let mut report = report;
+    if deterministic {
+        report["variance_note"] = json!(DETERMINISTIC_NOTE);
+    }
     if let Some(judge_result) = &args.judge_result {
         let batch = verified.as_ref().ok_or(
             "eval-report: --judge-result is verified against the dispatch-bound batch of \
