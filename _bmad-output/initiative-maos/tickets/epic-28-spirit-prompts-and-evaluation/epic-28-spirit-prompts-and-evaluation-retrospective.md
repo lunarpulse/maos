@@ -115,3 +115,20 @@ This update supersedes the earlier retrospective's dated status and unrun-eviden
 - **28.4 measured:** Orchestrator v3 missed its floor: Anthropic precision 0.75 and OpenAI 18/24 fenced-JSON replies malformed under the strict parser. Mira had 0/12 valid answerable rows, abstaining instead of extracting. Nash had 11/12 rows free of unsupported assertions; one said “As the senior architect”; all other gates passed. The operator relaxed the stage chain for Mira and Nash. Hello was not run: Gemini/Kimi keys, a passing Orchestrator predecessor, runtime evidence and re-scoped Ollama acceptance criteria are needed. See the [28.4 plan](tickets/story-other-spirits-prompts-and-evals-plan.md).
 - **Operator options:** accept the measurements and rescope; authorize per-Spirit tuning with fresh holdouts and new authorizations; or provision Hello keys. Total live spend was estimated under USD 4 of the USD 200 cap, not invoice-verified.
 - **Lessons and limits:** Deterministic provider repeats make k>1 meaningless for estimating sampling variance. One vendor's fenced JSON breaks a strict parser. Family-template holdouts are structurally similar to TRAIN rows. Independent agent labelers agreed with the author on every row, but were not human and their judgments were partly rubric-driven.
+
+## Update 2026-12-12 (final)
+
+This final update supersedes earlier status, acceptance and unrun-evidence statements.
+
+| Story | Outcome |
+|---|---|
+| 28.1 | done |
+| 28.2 | done |
+| 28.3 | done under local-evidence and local-record rulings |
+| 28.4 | done under operator rescope: Orchestrator measured miss twice, Hello descoped, Mira and Nash met under evaluation-only v2 revisions |
+
+**Acceptance decision: accepted with residuals.** Orchestrator AC1 remains unmet; Hello was not run; Mira and Nash v2 remain unadopted in production. One draw per cell supplies no variance estimate, and agent labels, family-template similarity and uncertifiable provider training exposure limit the evidence. Candidate remains unmerged; v1.1.0 tag, release approval, hosted/macOS legs and exact-landing-revision review remain deferred. See the [28.4 plan](tickets/story-other-spirits-prompts-and-evals-plan.md#mira-v2-and-nash-v4-acquisitions-2026-12-12).
+
+**Lessons.** TRAIN-only tuning cycles with independently reviewed fresh holdouts worked for Mira and Nash; Orchestrator missed twice. A prompt role line can be echoed as an unsupported assertion. Model-family-specific code fences can violate strict JSON format. Deterministic repeats do not establish sampling variance. Independent agent labelers rejected ambiguous rows authored by agents, improving the packets; they are not human labelers.
+
+**Action items.** Separately adopt Mira and Nash v2 into production; provision Hello and resolve its predecessor, runtime evidence and Ollama scope; pin `mira-v2.json`, `nash-v4.json` and `orchestrator-v3.json` in the 29.2 hygiene ledger; redesign Orchestrator or choose an alternative pin under a new authorization.

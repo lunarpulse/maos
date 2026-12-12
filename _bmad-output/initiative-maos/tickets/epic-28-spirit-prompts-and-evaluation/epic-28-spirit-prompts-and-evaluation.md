@@ -6,7 +6,7 @@ covers: [R6]
 sources: [_bmad-output/initiative-maos/archive-v6/planning-artifacts/epics/epic-28-spirit-prompts-and-evaluation.md, _bmad-output/initiative-maos/archive-v6/planning-artifacts/decisions-2026-11-15-spirit-quality.md, _bmad-output/initiative-maos/archive-v6/implementation-artifacts/sprint-status.yaml]
 companions: []
 after: []
-status: in-progress
+status: done
 risk: high
 ---
 
@@ -141,17 +141,8 @@ Sub-caps total $200, not additional authorization. Confidence is low for prospec
 
 ## Execution status (2026-12-12)
 
-The operator authorized paid local evaluation, cap USD 200, with keys supplied in the process environment; nothing was hosted or pushed. Estimated total live spend was under USD 4, not invoice-verified. Story 28.3 is `done` under the local-evidence and local-record rulings; 28.4 remains `blocked`, and Epic 28 stays `in-progress`.
+Stories 28.1 and 28.2 are done; 28.3 is done under the local-evidence and local-record rulings; 28.4 is done under the operator rescope. Epic 28 is **done**. Estimated total live spend was under USD 5 of the USD 200 cap, not billing evidence.
 
-28.3's deterministic temperature-0 survey repeats constitute one effective independent draw, not independent variance evidence; calibration and promotion were completed under the local-record ruling. 28.4's Orchestrator v3 acquisition missed its floor; the operator relaxed the stage chain for Mira and Nash, which were measured but missed their gates. Hello was not run. Production remains v1. Evidence and limitations are recorded in the respective plans; further acquisitions require new authorization.
+28.3's deterministic temperature-0 repeats are one effective independent draw, not variance evidence. For 28.4, Orchestrator v2 r3 and v3 r1 were measured floor misses; production stays v1, with no promotion. Hello was descoped and not run; it still needs Gemini/Kimi keys, a passing Orchestrator predecessor, runtime evidence and a re-scoped Ollama AC. Mira and Nash each passed their fresh holdout after one tuning cycle, using evaluation-only v2 prompts; production stays v1. The first Mira and Nash v1 misses remain recorded. GPT-family plumbing review accepted with no blocking findings. See the [28.4 plan](tickets/story-other-spirits-prompts-and-evals-plan.md#mira-v2-and-nash-v4-acquisitions-2026-12-12).
 
-E28 closure decisions for the operator:
-
-- **28.3 deterministic repeats:** accepted as one effective independent draw with explicit disclosure; no variance estimate or hosted authentication is claimed.
-- **28.4:** accept as measured and rescope, or authorize per-Spirit TRAIN-only tuning with fresh holdouts, independent labels and exposure review, and new authorizations. The operator already relaxed the chain for Mira and Nash; Hello still needs a passing Orchestrator predecessor.
-- **Hello pins:** resolve the dropped-Ollama re-scope; Gemini and Kimi keys are not provisioned.
-
-- **28.3 T5 disposition:** Done under `local-record`, with the deterministic-repeat ruling accepting one effective draw. Calibrated floors are at spec minima; the promoted recording is committed beside the seed, and `distill_live_baseline_28_3` is green. Judge agreement was 145/145 across 29 findings × k=5. The report estimates about USD 0.36 for the five recordings. The first batch, run1, was superseded because its receipts bound an older HEAD and binary; run2 used candidate `2f42f56b536961e9bc756e15509e334442da49ac`. Estimated extra cost across both batches was under USD 3.
-- **Updated 28.4:** The operator relaxed the chain for independent Mira and Nash acquisitions; Hello still needs a passing Orchestrator archive. Mira's one 14-cell acquisition had strict replay exit 1, `pass: false`: raw format 0/12, cells 0/72, whole rows 0/12, abstentions 2/2 and controls 5/5. Nash's one 12-cell acquisition had strict replay exit 1, `pass: false`, solely because one row asserted an unsupported senior-architect role (11/12 assertion-free); all other gates passed. Neither was retried. See the [28.4 plan](tickets/story-other-spirits-prompts-and-evals-plan.md#mira-and-nash-acquisitions-r1-2026-12-12) for admission, exposure and adjudication evidence.
-- **28.4 disposition:** AC1 has two measured Orchestrator misses; AC2 Hello was not run; AC3 Mira and AC4 Nash are measured misses. All remain unmet, 28.4 remains `blocked`, and Epic 28 remains `in-progress`. Hello needs unprovisioned Gemini/Kimi keys, a passing Orchestrator archive, runtime issuance evidence and a dropped-Ollama AC re-scope.
-- **Operator options, not a decision:** accept 28.4 as measured and rescope/close with residuals; or authorize a new TRAIN-only prompt-tuning cycle per Spirit with fresh holdout, new labels and exposure review, and new one-shot authorization, Mira first then Nash; or obtain Gemini/Kimi keys and a Hello re-scope.
+**Done under 2026-12-06 local-evidence ruling (extending the 2026-11-21 ruling) and the 2026-12-12 operator rescope (Orchestrator stays v1; Hello descoped), not hosted or billing evidence; evidence is operator-run local live collections with agent-family independent labels/adjudication, one draw per cell; candidate unmerged; v1.1.0 tag, release approval, hosted/macOS legs and exact-landing-revision review deferred.** AC1 and Hello residuals recorded.

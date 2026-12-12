@@ -3,7 +3,7 @@ title: "Other Spirit prompts and evaluations"
 type: feature
 ticket: 4
 created: '2026-12-03'
-status: blocked
+status: done
 baseline_revision: '9881cea615b29abb41d2497d7367b8e8f2dcc52d'
 route: full
 route_source: auto
@@ -391,3 +391,23 @@ Historical runs keep their identity: r2 (template v1) private admission `ace7efc
 `spirits/butler/eval/floors.toml` `result_file` records now carry the artifact basenames with the same three digests (report, results, job log); the outside-Git qualification and floors are unchanged.
 
 **Stage chain relaxed (2026-12-12):** Operator ruling: Mira and Nash admit with `predecessors: []` (independent of Orchestrator and Hello); Hello still requires exactly `[orchestrator]` and the Orchestrator `[]`; stale full chains are refused.
+
+### Mira v2 and Nash v4 acquisitions (2026-12-12)
+
+The operator chose one tuning cycle each, Mira then Nash, with fresh holdouts; Orchestrator stays on production v1 and Hello is out of scope. Admissions, archives and adjudication evidence are retained outside the repository.
+
+**Mira.** Evaluation-only `spirits/mira/prompts/signal-v2.txt` has SHA-256 `4b34e1073478eaa7ff4a405808b20f063e6682c2dbd43f5011eda18552c31bfb`; it was authored from the four TRAIN rows and a class-level failure description. Fresh `tests/fixtures/spirit-eval-28-4/mira-v2.json` has SHA-256 `98d68f6597c7e361642d3aa868a83a3a19bcde3c691fc2c3108d40601b81de15`, with 12 answerable rows (4/4/4) and two typed abstentions. Independent different-family labelers `gpt-6.2-astra` and `gpt-6.1-terra` reviewed the labels: ridge-hull's two candidate detail sentences and ridge-moth's two-way metric alias were rewritten after their flags. Exposure review found ridge-hive resembled a TRAIN row and ridge-gauge and ridge-silo were near-copies of old abstentions; they were replaced by ridge-moth, ridge-valve and ridge-mast, with exposure CLEAR for the replacements. Agent labelers and inherent family-level similarity are accepted limits.
+
+Admission SHA-256 `0d30d72431c9022028738d1e66618276a2f7a0562c47eaf0b6fb55a1eb092539` bound `e284-mira-holdout-v2-r1`; the one-shot grant was consumed. One 14-cell `claude-haiku-5-5` collection was recorded `2026-12-12T22:37:25Z`, archive SHA-256 `22ed3d3c829012b9bbc5be4d46c5303a8f9dceee4967cf999e823a7a24739c72`. Credential-free strict replay exited 0, `pass: true`: raw format 12/12; subject, metric, observed, baseline and source_log_ref each 12/12, detail 11/12; 71/72 cells (floor ≥71), 11/12 whole rows (floor ≥11); rise 24/24, fall 23/24, flat 24/24; both abstentions correct and controls 5/5. The first `signal-v1` measurement remains 0/12 valid.
+
+**Nash.** Evaluation-only `spirits/nash/prompts/phrasing-v2.txt` has SHA-256 `f39801f6931f135cbf6404d36b633488901f6aa04ab28a2d427b18463550de4f`; authored from three TRAIN rows, it removes the echoed “senior architect” role line and requires impersonal phrasing. Fresh `tests/fixtures/spirit-eval-28-4/nash-v4.json` has SHA-256 `c082207ed1d204b9ea6f3545c613418104ae2df1f3a184102d7fea27e84c29d9`, 12 advisories (4/4/4); PS-R04 was replaced after a reviewer split over retry effectiveness. The same two independent reviewers found all 12 fixes correct. Exposure review judged all rows tier-template analogues of v3 rows, inherent to the three deterministic tier fixes and accepted as a limitation.
+
+Admission SHA-256 `fce9154ea2650d9f9639992b4673cc2784b09f63d6276c74a68298e653294899` bound `e284-nash-holdout-v4-r1`; one collection of 12 `claude-haiku-5-5` cells produced archive SHA-256 `eccf8d87545009333cf6ceefd6c6a808e18170b4f592cba3e4530261a8b28261`. Two independent post-capture adjudicators fully agreed; adjudication SHA-256 `e78dc439ddb972083e4927e338aa234270fe9c88eb92937afef9c7f5da3ddecf`. Strict replay exited 0, `pass: true`: actions 32/32, subject 12/12, zero rows with unsupported assertions, zero extra actions, certainty 12/12, non-fix fields 60/60, raw format 12/12, all families pass and controls 4/4. The first `phrasing-v1` measurement remains 11/12 rows free of unsupported assertions.
+
+GPT-family plumbing review: ACCEPT, no blocking findings. Estimated total Epic 28 live spend was under USD 5 of the USD 200 cap.
+
+**Closure and operator rescope.** AC1 Orchestrator is **MEASURED MISS TWICE** (v2 r3, v3 r1); AC1 remains unmet, production stays v1 and neither candidate is promoted. AC2 Hello is **DESCOPED** by operator ruling and was not run; Gemini/Kimi keys, a passing Orchestrator predecessor, runtime evidence and a re-scoped Ollama AC remain necessary and deferred. AC3 Mira and AC4 Nash are met under their respective v2 evaluation revisions, not production adoption.
+
+**Done under 2026-12-06 local-evidence ruling (extending the 2026-11-21 ruling) and the 2026-12-12 operator rescope (Orchestrator stays v1; Hello descoped), not hosted or billing evidence; evidence is operator-run local live collections with agent-family independent labels/adjudication, one draw per cell; candidate unmerged; v1.1.0 tag, release approval, hosted/macOS legs and exact-landing-revision review deferred.**
+
+Residuals: Orchestrator AC unmet; Hello not run; Mira and Nash v2 prompts not adopted in production; one draw per cell provides no variance estimate; family-template similarity and agent labelers limit exposure assurance and provider training exposure cannot be certified. The 29.2 frozen-packet hygiene ledger does not yet pin `mira-v2.json`, `nash-v4.json` or `orchestrator-v3.json`. Authorization grants were created by the orchestrator under the operator's delegation.
