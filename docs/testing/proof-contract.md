@@ -219,14 +219,17 @@ Record executed/ignored/substrate-only counts per command. Limits of a green loc
 - `journey_fleet` is the fixture CLI with no provider; the signed-T3 and XFS legs are not exercised here. Do not run
   it again when its exact result is already in the package run.
 - E27 rows are the two filed slices, not whole-epic acceptance. E28 rows are hermetic baselines: no ignored, live or
-  paid activation, and no 28.4 acceptance. At this revision the Researcher live-baseline target
-  `distill_live_baseline_28_3` is not in the tree (28.3's live baseline is unfinished), so that row fails with
-  "no test target named" until it lands; it is a red row, never a pass or a skip.
+  paid activation, and no 28.4 acceptance. `distill_live_baseline_28_3` is a real green hermetic row: it pins the
+  committed Researcher floors, the promoted `live-record` recording and the v1 prompt, and refuses a seed recording, a
+  one-byte prompt edit, a missing judge agreement and a floor that is lowered or above its evidence. Its evidence is
+  `local-record` (operator-run, not authenticated as hosted evidence, not billing proof) and ONE effective independent
+  draw (`effective_independent_draws: 1`: the five deterministic repeats are identical); it is neither hosted
+  authentication nor a measure of run-to-run variance. The target never reads the local evidence archive.
 - Green local tests are not hosted, billing or enforcement proof.
 
 ### Known environment-bound reds (not fixed, masked or counted as passes)
 
-Entries 1 and 2 are host-substrate failures recorded by the E25/E26 retrospectives and the Story 26.2 handoff inventory; entry 3 is the one required target missing from the tree.
+Entries 1 and 2 are host-substrate failures recorded by the E25/E26 retrospectives and the Story 26.2 handoff inventory.
 
 1. **`maos-bin` / `spawned_scope_17_3c` (seven tests).** Signature: panic
    `MAOS_17_2_CGROUP_MODE is required: environment variable not found` from `cgroup_test_mode()`
@@ -252,11 +255,6 @@ Entries 1 and 2 are host-substrate failures recorded by the E25/E26 retrospectiv
    inside the delegated runner above on a host with writable delegated cgroup v2 (handoff inventory row 8). A
    publisher or tamper assertion failure after admission is **not** this environmental red. Unproven until then:
    verified-publisher journaling and tamper rejection under a real delegated cgroup.
-3. **`researcher` / `distill_live_baseline_28_3` (absent target, not environmental).** Signature: Cargo
-   `no test target named `distill_live_baseline_28_3``. Story 28.3's live baseline is unfinished, so the standing
-   block's Researcher row is a **red row, never a pass or a skip**. Rerun trigger: the 28.3 live-baseline target
-   landing, after which this entry is deleted and the row must resolve to a real target. Unproven until then: the
-   Researcher hermetic baseline.
 
 For every rerun compare the test identity **and the first causal failure**, not binary names or counts alone. Neither
 entry is a blanket skip, and neither may be reported as a pass from an undelegated or unprovisioned host.

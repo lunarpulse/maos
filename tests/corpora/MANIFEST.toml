@@ -166,14 +166,17 @@ description = "Story 19-1 AC5 NFR-Test-4 Orchestrator class corpus (symlink to s
 # prompt (tests/judge-config.toml [judge.researcher-faithfulness]).
 # D-28-3-R1 B (ruled 2026-12-06): the hand-authored seed cassette
 # `crates/maos-journey-test/cassettes/j-researcher/distill-corpus-v0.json`
-# stays the default CI cassette and the completion-planted controls source. An
-# authorised promoted live recording is committed BESIDE it as
-# `.../j-researcher/distill-corpus-v0.promoted.json` (`provenance: live-record`,
-# never replacing the seed) and replayed only by an explicit
-# `maos eval distill --class researcher --cassette <promoted>`. No promoted
-# recording is committed yet (paid hosted acquisition is declined), so this
-# table pins the corpus only; the promoted file gets its own manifest entry
-# when it lands.
+# stays the default CI cassette and the completion-planted controls source. The
+# promoted live recording is committed BESIDE it (2026-12-12, local-record
+# route, operator ruling R1) as `.../j-researcher/distill-corpus-v0.promoted.json`
+# (`provenance: live-record`, sha256
+# 24b27fcd47e1f373b6872e7b96de072e3d512d88a645c2504b7b2222fb1ef6d0, with its
+# `.promoted.verdicts.json` sidecar), never replacing the seed, and replays only
+# by an explicit `maos eval distill --class researcher --cassette <promoted>`.
+# The corpus below is unchanged by the promotion: its pin is the corpus_sha256
+# every recorded result line carries, so this table needs no re-pin; the
+# recording's integrity is pinned by spirits/researcher/tests/
+# distill_live_baseline_28_3.rs and the floor record's result_file digests.
 [corpus."researcher-distill-corpus-v0"]
 sha256 = "6f69f2e60c23174452e3360a4fffca89ff24e7c3df3f42c46aa89216c7d467e8"
 schema_version = 1

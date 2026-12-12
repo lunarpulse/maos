@@ -1,0 +1,96 @@
+# Researcher's calibrated distill-eval floors (Story 28-3 AC6; protocol 28-1, D-28-1-03 A / D-28-1-04 A).
+#
+# Measured on claude-sonnet-5-5 (survey and judge) with the versioned prompt researcher-synthesis/v1
+# (spirits/researcher/prompts/synthesis-v1.txt, SHA-256 489445b15eaf69ec5e21e01d97e9c3ed499c224e325d421485e6496fcc8188da), k = 5, local-record run
+# local-20261212T202535Z (attempt 1, git head 2f42f56b536961e9bc756e15509e334442da49ac, clean worktree).
+#
+# EVIDENCE CLASS: local-record (operator ruling R1, 2026-12-12): operator-run local evidence, consistent with its
+# receipts and digests, NOT authenticated as hosted evidence and NOT billing proof. The batch is deterministic
+# (temperature 0): all five surveys carry identical content, so it is ONE effective independent draw
+# (effective_independent_draws: 1, evidence.deterministic_repeats: true). Variance across repeats cannot be
+# estimated; every k-based statistic below (min, max, flip rate, Wilson interval) describes that one draw.
+# The judge-only leg (k = 5 over survey repeat 1) agreed 145 of 145 calls over 29 findings; agreement is a
+# disclosure and sets no floor.
+#
+# Every Wilson lower bound is below its spec minimum, so each floor equals its spec minimum: no floor is
+# below its spec minimum, none is above it (a deterministic batch cannot support a margin above the minimum),
+# and no operator ruling is listed in floor-rulings.txt.
+#
+# The archive (result files, receipts, recordings) lives OUTSIDE git, in the local evidence directory
+# target/e28-local/run2 (ignored by git); the committed promoted recording is a byte copy of repeat 1
+# (distill-corpus-v0.promoted.json). `maos eval distill --class researcher --cassette <promoted>` needs that archive
+# under the workspace root (the promoted name's trusted digest chain reads result_file).
+
+schema = "maos.eval.floors/v1"
+
+[judge]
+model = "claude-sonnet-5-5"
+prompt_sha256 = "56bebf0beca733ffd335a4d175704aa71c56f18367b1a4b62ee002d9dd42be4c"
+k = 5
+findings = 29
+calls = 145
+agree = 145
+result_file = "target/e28-local/run2/researcher.judge-only.json"
+result_sha256 = "66eb9b2b65f68cd440222f6defe875896ba7b63647a2f938bfa4066ebd3c61b1"
+rule = "agree = judge repeats equal to their finding's first verdict, summed"
+rationale = "emitted by xtask eval-report --calibrate --judge-result from the verified judge-only result line; disclosure only, it sets no floor"
+
+[[floor]]
+metric = "recall"
+floor = 0.9
+spec_minimum = 0.9
+spec_source = "NFR-Aud-7: digest recall >= 0.90 (maos-eval distill_replay RECALL_FLOOR)"
+measured_mean = 1.0
+wilson95 = [0.8668035060468213, 1.0]
+k = 5
+model_id = "claude-sonnet-5-5"
+prompt_sha256 = "489445b15eaf69ec5e21e01d97e9c3ed499c224e325d421485e6496fcc8188da"
+rule = "D-28-1-03 A: max(spec minimum, Wilson lower bound of the measured baseline rounded down to 0.01)"
+rationale = "n = 25 expected claims, 25 of 25 recalled in each of the 5 repeats. The batch is deterministic: effective_independent_draws 1, provenance class local-record, so the interval is one draw's and the floor stays at the spec minimum. The Wilson lower bound rounds down below the spec minimum, so the floor is the spec minimum; the interval is reported, not claimed."
+date = "2026-12-12"
+result_file = "report/results evidence (outside git, local archive only, target/e28-local/run2): researcher.results.jsonl sha256:3c0ff3516a2e4969f39cf9949896ec1f33c58d1d1711b12ba645d650b08f8604; researcher.dispatch.jsonl sha256:e368a9021e45a99b32588f2c4c0055dbacc514b2afd07b58c1b8f6477e49bb9c; designated repeat 1 recording researcher-live.1.json sha256:24b27fcd47e1f373b6872e7b96de072e3d512d88a645c2504b7b2222fb1ef6d0 (committed as distill-corpus-v0.promoted.json); judge-only result researcher.judge-only.json sha256:66eb9b2b65f68cd440222f6defe875896ba7b63647a2f938bfa4066ebd3c61b1"
+
+[[floor]]
+metric = "faithfulness"
+floor = 0.98
+spec_minimum = 0.98
+spec_source = "NFR-Aud-7: digest faithfulness >= 0.98 (maos-eval distill_replay FAITHFULNESS_FLOOR)"
+measured_mean = 1.0
+wilson95 = [0.8668035060468213, 1.0]
+k = 5
+model_id = "claude-sonnet-5-5"
+prompt_sha256 = "489445b15eaf69ec5e21e01d97e9c3ed499c224e325d421485e6496fcc8188da"
+rule = "D-28-1-03 A: max(spec minimum, Wilson lower bound of the measured baseline rounded down to 0.01)"
+rationale = "n = 25 findings, 25 of 25 judged faithful in each of the 5 repeats. The batch is deterministic: effective_independent_draws 1, provenance class local-record, so the interval is one draw's and the floor stays at the spec minimum. The Wilson lower bound rounds down below the spec minimum, so the floor is the spec minimum; the interval is reported, not claimed."
+date = "2026-12-12"
+result_file = "report/results evidence (outside git, local archive only, target/e28-local/run2): researcher.results.jsonl sha256:3c0ff3516a2e4969f39cf9949896ec1f33c58d1d1711b12ba645d650b08f8604; researcher.dispatch.jsonl sha256:e368a9021e45a99b32588f2c4c0055dbacc514b2afd07b58c1b8f6477e49bb9c; designated repeat 1 recording researcher-live.1.json sha256:24b27fcd47e1f373b6872e7b96de072e3d512d88a645c2504b7b2222fb1ef6d0 (committed as distill-corpus-v0.promoted.json); judge-only result researcher.judge-only.json sha256:66eb9b2b65f68cd440222f6defe875896ba7b63647a2f938bfa4066ebd3c61b1"
+
+[[floor]]
+metric = "hedge_preservation"
+floor = 0.95
+spec_minimum = 0.95
+spec_source = "NFR-Aud-7: digest hedge preservation >= 0.95 (maos-eval distill_replay HEDGE_PRESERVATION_FLOOR)"
+measured_mean = 1.0
+wilson95 = [0.8241154494176252, 1.0]
+k = 5
+model_id = "claude-sonnet-5-5"
+prompt_sha256 = "489445b15eaf69ec5e21e01d97e9c3ed499c224e325d421485e6496fcc8188da"
+rule = "D-28-1-03 A: max(spec minimum, Wilson lower bound of the measured baseline rounded down to 0.01)"
+rationale = "n = 18 hedges, 18 of 18 preserved in each of the 5 repeats. The batch is deterministic: effective_independent_draws 1, provenance class local-record, so the interval is one draw's and the floor stays at the spec minimum. The Wilson lower bound rounds down below the spec minimum, so the floor is the spec minimum; the interval is reported, not claimed."
+date = "2026-12-12"
+result_file = "report/results evidence (outside git, local archive only, target/e28-local/run2): researcher.results.jsonl sha256:3c0ff3516a2e4969f39cf9949896ec1f33c58d1d1711b12ba645d650b08f8604; researcher.dispatch.jsonl sha256:e368a9021e45a99b32588f2c4c0055dbacc514b2afd07b58c1b8f6477e49bb9c; designated repeat 1 recording researcher-live.1.json sha256:24b27fcd47e1f373b6872e7b96de072e3d512d88a645c2504b7b2222fb1ef6d0 (committed as distill-corpus-v0.promoted.json); judge-only result researcher.judge-only.json sha256:66eb9b2b65f68cd440222f6defe875896ba7b63647a2f938bfa4066ebd3c61b1"
+
+[[floor]]
+metric = "traceability"
+floor = 1.0
+spec_minimum = 1.0
+spec_source = "NFR-Aud-7: digest traceability = 100 % (maos-eval distill_replay TRACEABILITY_FLOOR; no ruling lowers it)"
+measured_mean = 1.0
+wilson95 = [0.8668035060468213, 1.0]
+k = 5
+model_id = "claude-sonnet-5-5"
+prompt_sha256 = "489445b15eaf69ec5e21e01d97e9c3ed499c224e325d421485e6496fcc8188da"
+rule = "D-28-1-03 A: max(spec minimum, Wilson lower bound of the measured baseline rounded down to 0.01)"
+rationale = "n = 25 findings, 25 of 25 resolve to a journal digest in each of the 5 repeats. The batch is deterministic: effective_independent_draws 1, provenance class local-record, so the interval is one draw's and the floor stays at the spec minimum. The Wilson lower bound rounds down below the spec minimum, so the floor is the spec minimum; the interval is reported, not claimed."
+date = "2026-12-12"
+result_file = "report/results evidence (outside git, local archive only, target/e28-local/run2): researcher.results.jsonl sha256:3c0ff3516a2e4969f39cf9949896ec1f33c58d1d1711b12ba645d650b08f8604; researcher.dispatch.jsonl sha256:e368a9021e45a99b32588f2c4c0055dbacc514b2afd07b58c1b8f6477e49bb9c; designated repeat 1 recording researcher-live.1.json sha256:24b27fcd47e1f373b6872e7b96de072e3d512d88a645c2504b7b2222fb1ef6d0 (committed as distill-corpus-v0.promoted.json); judge-only result researcher.judge-only.json sha256:66eb9b2b65f68cd440222f6defe875896ba7b63647a2f938bfa4066ebd3c61b1"

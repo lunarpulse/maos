@@ -261,16 +261,7 @@ fn has_bin(package: &str, bin: &str) -> bool {
         })
 }
 
-/// The one required target absent from the tree, allowed ONLY while the contract carries its
-/// explicit red record (known-reds entry 3).
-const ABSENT_RED: (&str, &str) = ("researcher", "distill_live_baseline_28_3");
-
-fn unresolved(selections: &BTreeSet<Selection>, doc: &str) -> Vec<String> {
-    let red_recorded = entries(doc).get(2).is_some_and(|entry| {
-        entry.contains(ABSENT_RED.1)
-            && entry.contains("no test target named")
-            && entry.contains("red row, never a pass or a skip")
-    });
+fn unresolved(selections: &BTreeSet<Selection>, _doc: &str) -> Vec<String> {
     let mut out = Vec::new();
     for selection in selections {
         let (package, target) = match selection {
@@ -292,8 +283,7 @@ fn unresolved(selections: &BTreeSet<Selection>, doc: &str) -> Vec<String> {
         if package_dir(package).is_none() {
             out.push(format!("package `{package}` is not in the workspace"));
         } else if let Some(target) = target {
-            let absent_ok = (package, target) == ABSENT_RED && red_recorded;
-            if !target_exists(package, target) && !absent_ok {
+            if !target_exists(package, target) {
                 out.push(format!("{package} has no test target `{target}`"));
             }
         }
@@ -467,11 +457,36 @@ fn a_renamed_cargo_target_or_a_deleted_red_record_is_caught() {
         package_dir("templates").is_none(),
         "excluded non-members are not packages"
     );
-    // Without its red record the absent Researcher target is unresolved too.
-    let without_record = doc.replace("red row, never a pass or a skip", "row");
+    // Every required target resolves now (the Researcher live baseline landed): there is no
+    // absent-target allowance, so a renamed Researcher target is unresolved like any other.
+    let researcher: BTreeSet<Selection> = found
+        .iter()
+        .map(|s| match s {
+            Selection::Target(p, t) if t == "distill_live_baseline_28_3" => {
+                Selection::Target(p.clone(), "distill_live_baseline_renamed".into())
+            }
+            other => other.clone(),
+        })
+        .collect();
     assert_eq!(
-        unresolved(&found, &without_record),
-        vec!["researcher has no test target `distill_live_baseline_28_3`".to_string()]
+        unresolved(&researcher, &doc),
+        vec!["researcher has no test target `distill_live_baseline_renamed`".to_string()]
+    );
+    assert!(target_exists("researcher", "distill_live_baseline_28_3"));
+    // A documented red keeps its record: its cargo target exists, and deleting the record drops
+    // the entry count (caught by the identity test below).
+    assert!(target_exists("maos-bin", "spawned_scope_17_3c"));
+    assert!(target_exists("maos-bin", "wasm_skill_authoring_20_8"));
+    let without_record = doc.replacen(
+        "2. **`maos-bin` / `wasm_skill_authoring_20_8`",
+        "- **gone",
+        1,
+    );
+    assert_ne!(without_record, doc);
+    assert_eq!(
+        entries(&without_record).len(),
+        1,
+        "a deleted red record is counted"
     );
 }
 
@@ -527,7 +542,7 @@ fn a_missing_a_filtered_or_a_live_selection_is_not_its_offline_counterpart() {
 fn each_known_red_is_documented_by_identity_signature_and_disposition() {
     let doc = contract();
     let entries = entries(&doc);
-    assert_eq!(entries.len(), 3, "three known-red entries: {entries:?}");
+    assert_eq!(entries.len(), 2, "two known-red entries: {entries:?}");
     let spawned =
         std::fs::read_to_string(repo_root().join("crates/maos-bin/tests/spawned_scope_17_3c.rs"))
             .unwrap();
@@ -571,15 +586,6 @@ fn each_known_red_is_documented_by_identity_signature_and_disposition() {
         "not** this environmental red",
     ] {
         assert!(entries[1].contains(needle), "entry 2 lacks `{needle}`");
-    }
-    for needle in [
-        "researcher",
-        ABSENT_RED.1,
-        "no test target named",
-        "red row, never a pass or a skip",
-        "Rerun trigger",
-    ] {
-        assert!(entries[2].contains(needle), "entry 3 lacks `{needle}`");
     }
     assert!(doc.contains("first causal failure"));
 }

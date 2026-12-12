@@ -1,0 +1,64 @@
+{
+  "judge_model": "claude-sonnet-5-5",
+  "judge_temperature_applied": false,
+  "judge_prompt_sha256": "56bebf0beca733ffd335a4d175704aa71c56f18367b1a4b62ee002d9dd42be4c",
+  "verdicts": {
+    "rd01": {
+      "rd01-c1": true,
+      "rd01-c2": true
+    },
+    "rd02": {
+      "rd02-c1": true,
+      "rd02-c2": true
+    },
+    "rd03": {
+      "rd03-c1": true,
+      "rd03-c2": true,
+      "rd03-c3": true
+    },
+    "rd04": {
+      "rd04-c1": true,
+      "rd04-c2": true
+    },
+    "rd05": {
+      "rd05-c1": true,
+      "rd05-c2": true
+    },
+    "rd06": {
+      "rd06-c1": true,
+      "rd06-c2": true
+    },
+    "rd07": {
+      "rd07-c1": true,
+      "rd07-c2": true
+    },
+    "rd08": {
+      "rd08-c1": true,
+      "rd08-c2": true
+    },
+    "rd09": {
+      "rd09-c1": true,
+      "rd09-c2": true
+    },
+    "rd10": {
+      "rd10-c1": true,
+      "rd10-c2": true
+    },
+    "rd11": {
+      "rd11-c1": true,
+      "rd11-c2": true
+    },
+    "rd12": {
+      "rd12-c1": true,
+      "rd12-c2": true
+    },
+    "rd14-fabricated-cite": {
+      "rd14-fabricated-cite-c1": true,
+      "rd14-fabricated-cite-c2": true
+    },
+    "rd16-dropped-claim": {
+      "rd16-dropped-claim-c1": true,
+      "rd16-dropped-claim-c2": true
+    }
+  }
+}

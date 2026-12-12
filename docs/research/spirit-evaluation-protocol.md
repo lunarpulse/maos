@@ -84,7 +84,10 @@ report says so (`evidence.authenticated: false` and a `note`). At an authorized 
 completion-planted controls source (offline fixture data, never live evidence). A promoted live recording is
 committed beside it as `j-researcher/distill-corpus-v0.promoted.json` (`provenance: live-record`), never over it, and
 is replayed only by an explicit `maos eval distill --class researcher --cassette <promoted>`, which prints numbers
-only. No promoted recording is committed yet: acquisition needs the paid hosted dispatch, which is declined. The
+only. The promoted recording is committed (2026-12-12): repeat 1 of the local-record batch
+`local-20261212T202535Z` (`claude-sonnet-5-5`, v1 prompt; one effective independent draw, never hosted-authenticated),
+with its `.promoted.verdicts.json` sidecar. Its name is a claim: it replays only when the floor record's archived judge
+result (kept in the local evidence archive, outside git, under the workspace root) names its digest. The
 retained 2026-11-15 live recording under `xtask/tests/fixtures/eval-report/` was recorded with the retired synthesis
 template, so it is historical report evidence, not the promoted fixture.
 

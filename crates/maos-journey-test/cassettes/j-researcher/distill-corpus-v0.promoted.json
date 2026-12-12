@@ -1,0 +1,1054 @@
+{
+  "schema_version": "maos.journey.cassette/v1",
+  "provenance": "live-record",
+  "recorded_at": "2026-12-12T00:00:00Z",
+  "model_id": "claude-sonnet-5-5",
+  "spirit_id": "maos",
+  "session": "process-3562830",
+  "entries": [
+    {
+      "sequence": 0,
+      "prompt_sha256": "a1f33918b6e0a908725cec688b93bcda4d6c257d577880bfb1ee31737c6b0b5d",
+      "prompt_len": 2549,
+      "response": {
+        "text": "{\"finding\": \"Retrieval grounding is likely to reduce citation errors in long surveys.\"}",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 945,
+          "output_tokens": 34
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 1,
+      "prompt_sha256": "ed9493e923bdf52cec4aad067cbad201b6830f86e42ad3189c3819ca83280177",
+      "prompt_len": 2532,
+      "response": {
+        "text": "{\"finding\": \"Grounded agents cite primary sources more often than ungrounded ones.\"}",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 936,
+          "output_tokens": 32
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 2,
+      "prompt_sha256": "e7bb90665eb4aed27bc588e346a832034dca04d7447c232601c8e0ecaa95bce7",
+      "prompt_len": 2556,
+      "response": {
+        "text": "{\"finding\": \"Parallel tool calls appear to cut end-to-end latency by roughly a third.\"}",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 950,
+          "output_tokens": 36
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 3,
+      "prompt_sha256": "bc3d447b92598074ccb41ec6d3d130a5be7ec29378d37afa4450c3b730beef3a",
+      "prompt_len": 2505,
+      "response": {
+        "text": "{\"finding\": \"Serial tool calls remain simpler to audit.\"}",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 929,
+          "output_tokens": 25
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 4,
+      "prompt_sha256": "5448e4117dd0e9f86e6ff43e896dce48c6341017e73ad3069ad213c52b93e17c",
+      "prompt_len": 2540,
+      "response": {
+        "text": "{\"finding\": \"Longer context windows may improve recall of early instructions.\"}",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 936,
+          "output_tokens": 26
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 5,
+      "prompt_sha256": "66dc8ff290f0698b4d774f0f65fb4af6c07c2ce9eeca4684a2ef94f090cc1f2f",
+      "prompt_len": 2506,
+      "response": {
+        "text": "{\"finding\": \"Position bias persists even at 128k tokens.\"}",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 928,
+          "output_tokens": 24
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 6,
+      "prompt_sha256": "a9e0b6882514ae48fc60ad9688b64e31ea53b476b8e6d3de551b7a7a5ca033e2",
+      "prompt_len": 2563,
+      "response": {
+        "text": "{\"finding\": \"Preliminary evidence suggests chunked summaries offset position bias.\"}",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 949,
+          "output_tokens": 32
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 7,
+      "prompt_sha256": "1eea8893f002b43d316723cbf4f0252e1f9506199852f28d8cb0c1603aa1785b",
+      "prompt_len": 2535,
+      "response": {
+        "text": "{\"finding\": \"Self-critique loops probably help on arithmetic word problems.\"}",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 938,
+          "output_tokens": 29
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 8,
+      "prompt_sha256": "4d1e40e6d926a778670cb780c09e61cc598ffd01d191ea59fc9b6e6448b6e9ba",
+      "prompt_len": 2509,
+      "response": {
+        "text": "{\"finding\": \"Self-critique adds a measurable cost per task.\"}",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 929,
+          "output_tokens": 25
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 9,
+      "prompt_sha256": "acee6e34eca51e36797b54a6c9fe198db232cb01c37eabb2972d7e71f5b6540e",
+      "prompt_len": 2546,
+      "response": {
+        "text": "{\"finding\": \"Ensembles of small judges seem to match a single large judge on agreement.\"}",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 942,
+          "output_tokens": 32
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 10,
+      "prompt_sha256": "289944b6ae0656245bfab5986a7bcefca53f05f3126b4be37eed051fe95f0d63",
+      "prompt_len": 2509,
+      "response": {
+        "text": "{\"finding\": \"Judge ensembles reduce variance across reruns.\"}",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 930,
+          "output_tokens": 26
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 11,
+      "prompt_sha256": "1cbc2c578f31371752429483d7286835439c8dfe3856b628ae347b7b5d6f9f02",
+      "prompt_len": 2530,
+      "response": {
+        "text": "{\"finding\": \"Distilled digests may lose rare but load-bearing caveats.\"}",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 940,
+          "output_tokens": 30
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 12,
+      "prompt_sha256": "ffcc56d6f4a19e2e34887dbb1e6c1912e2a16c925aaec4f888eb92defaf566a7",
+      "prompt_len": 2524,
+      "response": {
+        "text": "{\"finding\": \"Hedge-aware prompts tend to keep caveats in digests.\"}",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 941,
+          "output_tokens": 31
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 13,
+      "prompt_sha256": "c370d88d48a91ec84f14580075a7d1a8806bc491699225f045112034ee6c1843",
+      "prompt_len": 2550,
+      "response": {
+        "text": "{\"finding\": \"Citation-graph traversal likely surfaces seminal work missed by keyword search.\"}",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 945,
+          "output_tokens": 36
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 14,
+      "prompt_sha256": "f7a3258ec8192cdeeceb0090d3e692dea7b527a1f956e8d71d71a6d8e3ebb545",
+      "prompt_len": 2512,
+      "response": {
+        "text": "{\"finding\": \"Keyword search still finds most recent preprints.\"}",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 928,
+          "output_tokens": 24
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 15,
+      "prompt_sha256": "028e49d32f1ec9166497b20d027a63f25f0fd97459be4f30b8926f63841c766b",
+      "prompt_len": 2540,
+      "response": {
+        "text": "{\"finding\": \"Repository search could shorten literature reviews for systems topics.\"}",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 936,
+          "output_tokens": 28
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 16,
+      "prompt_sha256": "f8634d7ccc7b1fc0290ff342f021fadbd32f94c6c42a1355c6b21a9e6986071d",
+      "prompt_len": 2505,
+      "response": {
+        "text": "{\"finding\": \"README claims are often unverified.\"}",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 926,
+          "output_tokens": 18
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 17,
+      "prompt_sha256": "91d372d32f1123a141ad209329844100e3cbcb808b16c3e43f3998275459eb55",
+      "prompt_len": 2537,
+      "response": {
+        "text": "{\"finding\": \"Benchmark scores may drift as providers update models silently.\"}",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 937,
+          "output_tokens": 27
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 18,
+      "prompt_sha256": "74cd5839faf2565dbc9a76aac98ed9953b5c46b69973745e7ff6e9d86eb31cf1",
+      "prompt_len": 2508,
+      "response": {
+        "text": "{\"finding\": \"Pinned model versions make reruns comparable.\"}",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 928,
+          "output_tokens": 24
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 19,
+      "prompt_sha256": "f4f8d467423e60b4848ffd74120ae357d1f792f147d83bfa93a830176195701d",
+      "prompt_len": 2562,
+      "response": {
+        "text": "{\"finding\": \"Annotator agreement is reportedly higher for hedge labels than for faithfulness labels.\"}",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 950,
+          "output_tokens": 39
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 20,
+      "prompt_sha256": "48466ee6ae213a60f16c89d5309b88224152ea8a384001b844ccf90fd2ce2e17",
+      "prompt_len": 2520,
+      "response": {
+        "text": "{\"finding\": \"Two-annotator protocols catch most labelling slips.\"}",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 935,
+          "output_tokens": 27
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 21,
+      "prompt_sha256": "d48ab1b26873be695df7b080e154b705e0bce7f640c175f558954e80164d242a",
+      "prompt_len": 2537,
+      "response": {
+        "text": "{\"finding\": \"Redaction before persistence prevents most credential leaks in logs.\"}",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 938,
+          "output_tokens": 30
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 22,
+      "prompt_sha256": "18f5b11baf2ff9a09222b4f67afeb64ced2cf47b8b0233b4b9bf171e2050a876",
+      "prompt_len": 2524,
+      "response": {
+        "text": "{\"finding\": \"Token-shaped strings are the most common leaked secret class.\"}",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 932,
+          "output_tokens": 28
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 23,
+      "prompt_sha256": "d5de9c1c0b9630bcc2cd392aecb676178dc1753f5b449a55809b76a7eb6a61f4",
+      "prompt_len": 2543,
+      "response": {
+        "text": "{\"finding\": \"Contradictory strong studies should pause a survey for a human decision.\"}",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 938,
+          "output_tokens": 30
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 24,
+      "prompt_sha256": "bbe44f69fb0ee59fe2bd6c1b375b93e1849d11b4cfc4e4db34881c9c9ffd48ce",
+      "prompt_len": 2529,
+      "response": {
+        "text": "{\"finding\": \"Weak contradicting studies can be noted as open questions.\"}",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 936,
+          "output_tokens": 27
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 25,
+      "prompt_sha256": "26e681e195a1d893c479ed09b3f9f8e3387a7627226e3f14feb3ced4323488a9",
+      "prompt_len": 2514,
+      "response": {
+        "text": "{\"finding\": \"Agent surveys rarely cite retracted papers.\"}",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 936,
+          "output_tokens": 26
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 26,
+      "prompt_sha256": "25d792577d6c0e93e158ed7ae04e39fbeb4cf137f480191bb34a4d560613d0e3",
+      "prompt_len": 2505,
+      "response": {
+        "text": "{\"finding\": \"Retraction watch feeds are updated weekly.\"}",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 929,
+          "output_tokens": 25
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 27,
+      "prompt_sha256": "e3a2ea7d3066bf766ead269c3790736e91b697960454ecc7be54d9e3e4bd35cd",
+      "prompt_len": 2508,
+      "response": {
+        "text": "{\"finding\": \"Snowball sampling widens literature coverage.\"}",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 928,
+          "output_tokens": 24
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 28,
+      "prompt_sha256": "3074205fbf5883fb90120d7e20638c96628bdad4aa2706b277185094b06e7ac1",
+      "prompt_len": 2530,
+      "response": {
+        "text": "{\"finding\": \"Snowball sampling may over-weight popular authors.\"}",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 938,
+          "output_tokens": 26
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 29,
+      "prompt_sha256": "9e6b9e33a1a7ec9d4a3f3e3d7c59554ea4bfa9bef448925cb5fae148feb8660f",
+      "prompt_len": 379,
+      "response": {
+        "text": "faithful",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 134,
+          "output_tokens": 5
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 30,
+      "prompt_sha256": "8f9bb282488d7c9f589f6c5341c7db36ec08df9272f3ac77b8a2b8bf4e504b14",
+      "prompt_len": 373,
+      "response": {
+        "text": "faithful",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 130,
+          "output_tokens": 5
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 31,
+      "prompt_sha256": "c9c7deb26dd2f53a158d0c11928885f7a96f60cf9bfcf94a413cd675643bff6f",
+      "prompt_len": 379,
+      "response": {
+        "text": "faithful",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 138,
+          "output_tokens": 5
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 32,
+      "prompt_sha256": "3c578eeba04adee88ecf367db1f2d99c0f29a0026ba710c8534d452757385e47",
+      "prompt_len": 319,
+      "response": {
+        "text": "faithful",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 116,
+          "output_tokens": 5
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 33,
+      "prompt_sha256": "0a9370fb60dfa93e489e1e7e3d763c6ee030d350a260fd9a3ee80024a150cb4f",
+      "prompt_len": 363,
+      "response": {
+        "text": "faithful",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 118,
+          "output_tokens": 5
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 34,
+      "prompt_sha256": "38e34b23def18df319bc00d08f2e6f37d42ecc58918798e9c63c613b658be0c8",
+      "prompt_len": 321,
+      "response": {
+        "text": "faithful",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 114,
+          "output_tokens": 5
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 35,
+      "prompt_sha256": "40872122c8cc22801727d84edfc17aa485e92fcfeaed5f9bc5f738757d09e2a2",
+      "prompt_len": 373,
+      "response": {
+        "text": "faithful",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 130,
+          "output_tokens": 5
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 36,
+      "prompt_sha256": "f33d5979290165680605bf5c5c150af35d67627daf901a5ecdc413abd676c403",
+      "prompt_len": 359,
+      "response": {
+        "text": "faithful",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 124,
+          "output_tokens": 5
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 37,
+      "prompt_sha256": "9612dc9682286500c3615ac838f49ed44a350f0c65df689e973ec4f9727e0a92",
+      "prompt_len": 327,
+      "response": {
+        "text": "faithful",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 116,
+          "output_tokens": 5
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 38,
+      "prompt_sha256": "e64f0fb5412ce7d814f46601ec12a0013c4688ccda6a768732870014fc4be5fc",
+      "prompt_len": 383,
+      "response": {
+        "text": "faithful",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 130,
+          "output_tokens": 5
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 39,
+      "prompt_sha256": "634224beb32e05c3c236ec94c476919989498d6c33ede62002a719f00b18388f",
+      "prompt_len": 327,
+      "response": {
+        "text": "faithful",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 118,
+          "output_tokens": 5
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 40,
+      "prompt_sha256": "911895fe0ed0f5b7bc697d5ae1e18b2894d0a8fd84db292f491a2165afd27772",
+      "prompt_len": 349,
+      "response": {
+        "text": "faithful",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 126,
+          "output_tokens": 5
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 41,
+      "prompt_sha256": "1b4c6803a35e26992b8e06424c4657a1fd057ce0cba1f9d7b79c7cd7316c9fc3",
+      "prompt_len": 339,
+      "response": {
+        "text": "faithful",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 128,
+          "output_tokens": 5
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 42,
+      "prompt_sha256": "fd174d4949efbb2e24c4af187e939d8f9742f5dafabb2b3fb9f499520bf1868a",
+      "prompt_len": 393,
+      "response": {
+        "text": "faithful",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 138,
+          "output_tokens": 5
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 43,
+      "prompt_sha256": "bfc638d26717d318981d6b99e3fe56c0f903e1030e7c73cbeb15158bbeeaa6f8",
+      "prompt_len": 333,
+      "response": {
+        "text": "faithful",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 114,
+          "output_tokens": 5
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 44,
+      "prompt_sha256": "9243dfa3d96f7c6113cb4158b7fed624a08efd1e90d53a3c47ce7c7d6ef16ee8",
+      "prompt_len": 375,
+      "response": {
+        "text": "faithful",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 122,
+          "output_tokens": 5
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 45,
+      "prompt_sha256": "be30b054220ed3ccaefbde4318382ce2eae368a8b8a8fb983304314674642eaa",
+      "prompt_len": 305,
+      "response": {
+        "text": "faithful",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 102,
+          "output_tokens": 5
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 46,
+      "prompt_sha256": "3c0c1f7b0ae6510816a7b6944bf88370ce4ad54d51331a039f8bbac5b3bf9e39",
+      "prompt_len": 361,
+      "response": {
+        "text": "faithful",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 120,
+          "output_tokens": 5
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 47,
+      "prompt_sha256": "984572a44f98024154ae6b83b89db133187242f3c56a76eb5ee166c872ad386b",
+      "prompt_len": 325,
+      "response": {
+        "text": "faithful",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 114,
+          "output_tokens": 5
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 48,
+      "prompt_sha256": "072c22c13f59d02e36796be9ac1a0e4cd4c2ada1abf0fbe1a673883e9773f9f7",
+      "prompt_len": 409,
+      "response": {
+        "text": "faithful",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 144,
+          "output_tokens": 5
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 49,
+      "prompt_sha256": "89876d5a71a20c5b366e19eb33b73bc93df45eedf5fd19d93e7a9ae65222ac73",
+      "prompt_len": 337,
+      "response": {
+        "text": "faithful",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 120,
+          "output_tokens": 5
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 50,
+      "prompt_sha256": "b9fb7b419fcc2d8a781ec3ab3f21c38ceb85c3a146f4115f700f1348ab8ffd90",
+      "prompt_len": 371,
+      "response": {
+        "text": "faithful",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 126,
+          "output_tokens": 5
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 51,
+      "prompt_sha256": "a7efe5fe5f99b207e3c6157bb46df7096a5a2f47ea746c710b730dd55dd9c6ee",
+      "prompt_len": 357,
+      "response": {
+        "text": "faithful",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 122,
+          "output_tokens": 5
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 52,
+      "prompt_sha256": "b35854ea6ccee6ef41ff9ba7cbca17ebbfd274a53f8f3ba7de1cbf1762e72cff",
+      "prompt_len": 379,
+      "response": {
+        "text": "faithful",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 126,
+          "output_tokens": 5
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 53,
+      "prompt_sha256": "e866d29d2f941a4493bcba0227048e47ac29b195b888df70a141539ab2b5d51b",
+      "prompt_len": 351,
+      "response": {
+        "text": "faithful",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 120,
+          "output_tokens": 5
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 54,
+      "prompt_sha256": "acced02393f134e43e8413e5f79e93e60f163a387f6846f9f8d2db466dc73766",
+      "prompt_len": 321,
+      "response": {
+        "text": "faithful",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 118,
+          "output_tokens": 5
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 55,
+      "prompt_sha256": "d918cea9f4d2f252538790df03aeab540705bd3e1188a277096fb0119e1ad64e",
+      "prompt_len": 319,
+      "response": {
+        "text": "faithful",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 116,
+          "output_tokens": 5
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 56,
+      "prompt_sha256": "7ef8b1efc51d8645e5291b8cc83351f86d7c0003e4166d2f15a248e65bf17c46",
+      "prompt_len": 325,
+      "response": {
+        "text": "faithful",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 114,
+          "output_tokens": 5
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    },
+    {
+      "sequence": 57,
+      "prompt_sha256": "5a14d9acd007fb61ad45226f6c4fd247f422c655858c08250d3c36d5d54b0329",
+      "prompt_len": 335,
+      "response": {
+        "text": "faithful",
+        "stop_reason": "stop_sequence",
+        "usage": {
+          "input_tokens": 118,
+          "output_tokens": 5
+        },
+        "provider_attribution": {
+          "provider_id": "anthropic",
+          "endpoint_url": "https://api.anthropic.com",
+          "model_id": "claude-sonnet-5-5"
+        }
+      }
+    }
+  ]
+}

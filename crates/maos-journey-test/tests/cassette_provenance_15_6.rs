@@ -27,6 +27,22 @@ fn validate_corpus(paths: &[PathBuf]) -> Result<(), String> {
         return Err("cassette corpus is empty".into());
     }
     for path in paths {
+        // A `<stem>.verdicts.json` sidecar is not a cassette, but it must sit beside one.
+        if let Some(stem) = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_suffix(".verdicts.json"))
+        {
+            let sibling = path.with_file_name(format!("{stem}.json"));
+            if !paths.contains(&sibling) {
+                return Err(format!(
+                    "sidecar {} has no sibling cassette {}",
+                    path.display(),
+                    sibling.display()
+                ));
+            }
+            continue;
+        }
         let data = std::fs::read(path)
             .map_err(|error| format!("read cassette {}: {error}", path.display()))?;
         let cassette: serde_json::Value = serde_json::from_slice(&data)
@@ -81,4 +97,18 @@ fn corpus_gate_refuses_missing_and_illegal_provenance() {
 fn corpus_gate_refuses_an_empty_file_set() {
     let error = validate_corpus(&[]).unwrap_err();
     assert!(error.contains("empty"));
+}
+
+#[test]
+fn corpus_gate_accepts_a_sidecar_only_beside_a_legal_cassette() {
+    let directory = tempfile::tempdir().unwrap();
+    let cassette = directory.path().join("x.promoted.json");
+    let sidecar = directory.path().join("x.promoted.verdicts.json");
+    std::fs::write(&sidecar, b"{}").unwrap();
+    let error = validate_corpus(std::slice::from_ref(&sidecar)).unwrap_err();
+    assert!(error.contains("no sibling cassette"), "{error}");
+    std::fs::write(&cassette, br#"{"provenance":"live-record"}"#).unwrap();
+    validate_corpus(&[cassette.clone(), sidecar.clone()]).unwrap();
+    std::fs::write(&cassette, br#"{"entries":[]}"#).unwrap();
+    assert!(validate_corpus(&[cassette, sidecar]).is_err());
 }

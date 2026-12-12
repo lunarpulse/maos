@@ -1346,7 +1346,8 @@ fn destinations_that_do_not_exist_yet_cannot_be_redirected_by_a_dangling_link() 
     let (_, survey) = record(dir, faithful, None);
     let survey_bytes = std::fs::read(&survey).unwrap();
     let floors = root().join("spirits/researcher/eval/floors.toml");
-    assert!(!floors.exists(), "this test needs the floor record absent");
+    // The committed record (28.3 calibration) exists now; it must stay byte-identical.
+    let floors_bytes = std::fs::read(&floors).unwrap();
 
     // (a) sidecar := dangling link to the (absent) output.
     let output = dir.join("fresh.json");
@@ -1357,15 +1358,16 @@ fn destinations_that_do_not_exist_yet_cannot_be_redirected_by_a_dangling_link() 
     assert_eq!(r.calls, 0);
     assert!(!output.exists(), "nothing was created through the link");
 
-    // (b) output := dangling link to the absent floor record.
+    // (b) output := link to the floor record.
     let link = dir.join("to-floors.json");
     symlink(&floors, &link).unwrap();
     let r = judge_repeat_at(survey.clone(), link.clone(), 2, always_faithful());
     let error = r.run.unwrap_err();
     assert!(error.contains("same file"), "{error}");
-    assert!(
-        !floors.exists(),
-        "the floor record was not created through the link"
+    assert_eq!(
+        std::fs::read(&floors).unwrap(),
+        floors_bytes,
+        "the floor record was not written through the link"
     );
 
     // (c) a dangling link to an unrelated absent path passes the alias guard but
