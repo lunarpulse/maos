@@ -1882,6 +1882,7 @@ mod cohort {
     struct Fixture {
         dir: PathBuf,
         manifest: PathBuf,
+        manifest_b: PathBuf,
         authority: SigningKey,
         a_cert: PathBuf,
         a_key: PathBuf,
@@ -1927,21 +1928,21 @@ mod cohort {
         (cert_path, key_path, fingerprint)
     }
 
-    fn signed_manifest(key: &SigningKey, a_fingerprint: &str, b_fingerprint: &str) -> String {
+    // Each host admits itself; the other host uses the configured bilateral path.
+    // Roster-member sender manifest-version stamping is a separate open item.
+    fn signed_manifest(
+        key: &SigningKey,
+        own_host: &str,
+        a_fingerprint: &str,
+        b_fingerprint: &str,
+    ) -> String {
         use maos_cohort::{
-            CohortAuthority, CohortManifest, CohortMember, ConsentMatrix, ConsentTuple,
-            ManifestSignature, TeamEntry, COHORT_SCHEMA_V4, RESERVED_INTENT_HALT_RECEIPT,
-            RESERVED_INTENT_REISSUE,
+            CohortAuthority, CohortManifest, CohortMember, ConsentMatrix, ManifestSignature,
+            TeamEntry, COHORT_SCHEMA_V4, RESERVED_INTENT_HALT_RECEIPT, RESERVED_INTENT_REISSUE,
         };
         use maos_domain::ports::registry::SpiritId;
         use maos_domain::region::Region;
         use maos_domain::team::TeamId;
-
-        let tuple = |peer: &str| ConsentTuple {
-            peer: peer.to_string(),
-            role: "worker".to_string(),
-            intent: DELEGATION_CONSENT_INTENT.to_string(),
-        };
 
         toml::to_string(
             &CohortManifest {
@@ -1952,7 +1953,7 @@ mod cohort {
                     threshold: 1,
                     keys: vec![authority_key_hex(key)],
                 },
-                members: vec![
+                members: [
                     CohortMember {
                         host_id: delegation::FROM_HOST.to_string(),
                         fingerprint: a_fingerprint.to_string(),
@@ -1965,11 +1966,11 @@ mod cohort {
                         roles: vec!["worker".to_string()],
                         team: Some(TeamId::new("team-b").expect("valid team id")),
                     },
-                ],
-                consent: ConsentMatrix {
-                    send: vec![tuple(delegation::FROM_HOST), tuple(delegation::TO_HOST)],
-                    accept: vec![tuple(delegation::FROM_HOST), tuple(delegation::TO_HOST)],
-                },
+                ]
+                .into_iter()
+                .filter(|member| member.host_id == own_host)
+                .collect(),
+                consent: ConsentMatrix::default(),
                 reserved_intents: vec![
                     RESERVED_INTENT_REISSUE.to_string(),
                     RESERVED_INTENT_HALT_RECEIPT.to_string(),
@@ -2010,15 +2011,32 @@ mod cohort {
         let manifest = dir.join("cohort.toml");
         std::fs::write(
             &manifest,
-            signed_manifest(&authority, &a_fingerprint, &b_fingerprint),
+            signed_manifest(
+                &authority,
+                delegation::FROM_HOST,
+                &a_fingerprint,
+                &b_fingerprint,
+            ),
         )
         .expect("write cohort manifest");
+        let manifest_b = dir.join("cohort-b.toml");
+        std::fs::write(
+            &manifest_b,
+            signed_manifest(
+                &authority,
+                delegation::TO_HOST,
+                &a_fingerprint,
+                &b_fingerprint,
+            ),
+        )
+        .expect("write host B cohort manifest");
         let worker_manifest = super::write_worker_manifest(&dir, mode);
         Fixture {
             host_a_log: dir.join("host-a.transparency.sqlite"),
             host_b_log: dir.join("host-b.transparency.sqlite"),
             dir,
             manifest,
+            manifest_b,
             authority,
             a_cert,
             a_key,
@@ -2067,7 +2085,11 @@ mod cohort {
              own_cert_chain = '{cert}'\nown_private_key = '{private_key}'\n\
              peer_pins = [{{ peer_id = '{peer_id}', fingerprint = {peer_fingerprint}, boot_nonce = {peer_nonce} }}]\n\n\
              [digest_summary]\nframes = 0\nhalts = 0\nconflicts = 0\n",
-            manifest = fixture.manifest.display(),
+            manifest = if local_host == delegation::TO_HOST {
+                fixture.manifest_b.display()
+            } else {
+                fixture.manifest.display()
+            },
             authority = authority_key_hex(&fixture.authority),
             intent = DELEGATION_CONSENT_INTENT,
             cert = cert.display(),

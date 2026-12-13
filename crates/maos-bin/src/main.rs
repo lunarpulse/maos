@@ -6050,7 +6050,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 macro_rules! settle_fleet_join {
                     ($joined:expr, $state:expr) => {
                         async {
-                            let (index, outcome) = maos_bin::fleet::settle_outcome($joined);
+                            let joined = $joined;
+                            let reason = match &joined {
+                                maos_bin::fleet::Joined::Done(done) => done.reason.map(|reason| reason.code())
+                                    .or_else(|| done.result.as_ref().ok()
+                                        .filter(|run| !run.completion.is_completed())
+                                        .map(|run| run.completion.label())),
+                                maos_bin::fleet::Joined::Panicked(_) => Some("worker_panic"),
+                            };
+                            let (index, outcome) = maos_bin::fleet::settle_outcome(joined);
                             // Every failure is recorded under its section with a bounded code
                             // (never the Worker's own text) whether or not an earlier error
                             // already stopped the fleet; the slot is always released.
@@ -6065,6 +6073,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                                 "event": "fleet_worker_finished",
                                                 "section": section.ordinal,
                                                 "result": code,
+                                                "reason": "worker_panic",
                                             })
                                         );
                                     }
@@ -6134,7 +6143,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 None => $state.commit(index),
                                 Some(code) => {
                                     $state.fail(index);
-                                    fleet_failures.record(index + 1, code);
+                                    fleet_failures.record_with_reason(index + 1, code, reason);
                                 }
                             }
                         }
@@ -6839,8 +6848,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     crypto.as_ref(),
                                     #[cfg(unix)]
                                     egress.as_ref(),
-                                )
-                                .map_err(|error| error.to_string());
+                                );
+                                let reason = result.as_ref().err()
+                                    .map(|error| maos_bin::worker_spawn::WorkerFailureReason::from_error(error.as_ref()));
+                                let result = result.map_err(|error| error.to_string());
                                 println!(
                                     "{}",
                                     serde_json::json!({
@@ -6849,9 +6860,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                         "task_id": task_id,
                                         "spirit_pid": result.as_ref().ok().map(|run| run.spirit_pid),
                                         "result": maos_bin::fleet::result_code(&result),
+                                        "reason": reason.map(|reason| reason.code()).or_else(|| result.as_ref().ok()
+                                            .filter(|run| !run.completion.is_completed())
+                                            .map(|run| run.completion.label())),
                                     })
                                 );
-                                maos_bin::fleet::Done { index, result }
+                                maos_bin::fleet::Done { index, result, reason }
                             });
                             loaded_workers.push(child_path.display().to_string());
                             continue 'entries;

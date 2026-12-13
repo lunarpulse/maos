@@ -121,6 +121,7 @@ impl Fleet {
 pub struct Done {
     pub index: usize,
     pub result: Result<crate::worker_spawn::WorkerRun, String>,
+    pub reason: Option<crate::worker_spawn::WorkerFailureReason>,
 }
 
 /// A Worker's end as the dispatch loop sees it: its handed-back run, or the pool thread
@@ -215,6 +216,7 @@ pub struct Failure {
     /// 1-based section ordinal.
     pub section: usize,
     pub code: &'static str,
+    pub reason: Option<&'static str>,
 }
 
 /// Every failed section of the block in settlement order, kept even after a dispatch error
@@ -224,7 +226,24 @@ pub struct Failures(Vec<Failure>);
 
 impl Failures {
     pub fn record(&mut self, section: usize, code: &'static str) {
-        self.0.push(Failure { section, code });
+        self.0.push(Failure {
+            section,
+            code,
+            reason: None,
+        });
+    }
+
+    pub fn record_with_reason(
+        &mut self,
+        section: usize,
+        code: &'static str,
+        reason: Option<&'static str>,
+    ) {
+        self.0.push(Failure {
+            section,
+            code,
+            reason,
+        });
     }
 
     #[must_use]
@@ -237,7 +256,10 @@ impl Failures {
     pub fn render(&self) -> String {
         self.0
             .iter()
-            .map(|f| format!("section {} ({})", f.section, f.code))
+            .map(|f| match f.reason {
+                Some(reason) => format!("section {} ({}, reason: {})", f.section, f.code, reason),
+                None => format!("section {} ({})", f.section, f.code),
+            })
             .collect::<Vec<_>>()
             .join("; ")
     }

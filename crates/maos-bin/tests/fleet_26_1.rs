@@ -198,6 +198,7 @@ fn a_finished_failure_settles_before_another_admission() {
     let done = Done {
         index: 0,
         result: Err("boom".into()),
+        reason: Some(maos_bin::worker_spawn::WorkerFailureReason::Other),
     };
     match next_step(&fleet, Some(Joined::Done(done))) {
         Some(Step::Joined(joined)) => assert_eq!(joined.index(), 0),
@@ -244,15 +245,25 @@ fn settlement_carries_only_a_bounded_code() {
     let (index, outcome) = settle_outcome(Joined::Done(Done {
         index: 4,
         result: Err(secret.into()),
+        reason: Some(maos_bin::worker_spawn::WorkerFailureReason::Other),
     }));
     assert_eq!((index, outcome.err()), (4, Some("worker_error")));
     let (index, outcome) = settle_outcome(Joined::Panicked(2));
     assert_eq!((index, outcome.err()), (2, Some("worker_panic")));
     let mut failures = Failures::default();
     failures.record(5, "worker_error");
+    failures.record_with_reason(
+        6,
+        "worker_error",
+        Some(maos_bin::worker_spawn::WorkerFailureReason::Workspace.code()),
+    );
     let rendered = failures.error();
     assert!(!rendered.contains("secret"), "{rendered}");
     assert!(rendered.contains("section 5 (worker_error)"), "{rendered}");
+    assert!(
+        rendered.contains("section 6 (worker_error, reason: workspace)"),
+        "{rendered}"
+    );
 }
 
 /// Round 2 — a later sibling failure (a panic after an earlier error) is retained with its

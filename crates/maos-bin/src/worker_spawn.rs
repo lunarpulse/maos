@@ -23,6 +23,70 @@ use maos_domain::ports::{scope_action_key, CollectiveDecision, PolicyVerdict};
 use maos_kernel_core::api::CapabilityRegistryAdapter;
 use maos_kernel_core::iac::transparency_log::{FrameFilter, FrameKind};
 
+/// A closed, non-sensitive classification for failures on the Worker run path.
+#[cfg(feature = "network")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkerFailureReason {
+    Admission,
+    ImageTrust,
+    Workspace,
+    WorkspaceSnapshot,
+    StateDirectory,
+    BridgeSpawn,
+    SpawnReport,
+    Other,
+}
+
+#[cfg(feature = "network")]
+impl WorkerFailureReason {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Admission => "admission",
+            Self::ImageTrust => "image_trust",
+            Self::Workspace => "workspace",
+            Self::WorkspaceSnapshot => "workspace_snapshot",
+            Self::StateDirectory => "state_directory",
+            Self::BridgeSpawn => "bridge_spawn",
+            Self::SpawnReport => "spawn_report",
+            Self::Other => "other",
+        }
+    }
+
+    pub fn from_error(error: &(dyn std::error::Error + 'static)) -> Self {
+        error
+            .downcast_ref::<ClassifiedWorkerError>()
+            .map_or(Self::Other, |classified| classified.reason)
+    }
+}
+
+#[cfg(feature = "network")]
+#[derive(Debug)]
+struct ClassifiedWorkerError {
+    reason: WorkerFailureReason,
+    detail: String,
+}
+
+#[cfg(feature = "network")]
+impl std::fmt::Display for ClassifiedWorkerError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.detail)
+    }
+}
+
+#[cfg(feature = "network")]
+impl std::error::Error for ClassifiedWorkerError {}
+
+#[cfg(feature = "network")]
+fn classified(
+    reason: WorkerFailureReason,
+    detail: impl std::fmt::Display,
+) -> ClassifiedWorkerError {
+    ClassifiedWorkerError {
+        reason,
+        detail: detail.to_string(),
+    }
+}
+
 /// Map a finalized bridge result to the worker CLI's completion input.
 ///
 /// The binding's lifecycle decision takes precedence over retained exit facts;
@@ -1131,7 +1195,12 @@ pub fn run_cli_wrapper_manifest(
                 proxy_configured,
                 &permitted_egress,
             )
-            .map_err(|e| format!("maos run: cli_wrapper admission failed: {e}"))?;
+            .map_err(|e| {
+                classified(
+                    WorkerFailureReason::Admission,
+                    format!("maos run: cli_wrapper admission failed: {e}"),
+                )
+            })?;
         }
         worker_cli::ProbeStrategy::SpawnIsProbe => {
             maos_kernel_core::lifecycle::cli_wrapper::admission::check_egress(
@@ -1185,15 +1254,15 @@ pub fn run_cli_wrapper_manifest(
     // attestation before binding or minting; there is no development fallback.
     let trust_anchor =
         maos_kernel_core::security::sandbox::t3::image_verify::read_trust_anchor_pub()
-            .map_err(|error| Box::new(error) as Box<dyn std::error::Error>)?;
+            .map_err(|error| classified(WorkerFailureReason::ImageTrust, error))?;
     let lock = maos_kernel_core::security::sandbox::t3::image_lock::load_and_verify_lock(
         &trust_anchor,
         crypto,
     )
-    .map_err(|error| Box::new(error) as Box<dyn std::error::Error>)?;
+    .map_err(|error| classified(WorkerFailureReason::ImageTrust, error))?;
     let image = lock
         .default_entry()
-        .map_err(|error| Box::new(error) as Box<dyn std::error::Error>)?;
+        .map_err(|error| classified(WorkerFailureReason::ImageTrust, error))?;
     let aph = argv_prefix_hash(&config.argv_prefix);
 
     // 7a. Story 16-3 (D-16-3-D) — BIND. Every gate above ran at pid 0 and is
@@ -1373,22 +1442,26 @@ pub fn run_cli_wrapper_manifest(
     // P3-2: a spawn that fails before the Worker runs removes it again.
     // Story 26.4 — the slot lock lives in this scope, through the Worker and
     // its custody, so a concurrent purge skips the live slot.
-    let (workspace, _workspace_slot_lock) =
-        crate::worker_workspace::create(&container_name).map_err(|e| format!("maos run: {e}"))?;
+    let (workspace, _workspace_slot_lock) = crate::worker_workspace::create(&container_name)
+        .map_err(|e| classified(WorkerFailureReason::Workspace, format!("maos run: {e}")))?;
     let pre_spawn =
         crate::worker_workspace::snapshot(&workspace, crate::worker_workspace::WALK_ENTRY_CAP);
     let workspace_before = match pre_spawn {
         Ok(before) => before,
         Err(error) => {
             crate::worker_workspace::remove_unused(&workspace);
-            return Err(error.into());
+            return Err(classified(WorkerFailureReason::WorkspaceSnapshot, error).into());
         }
     };
     let state_dir = match supervision.create_t3_state_dir() {
         Ok(state_dir) => state_dir,
         Err(error) => {
             crate::worker_workspace::remove_unused(&workspace);
-            return Err(crate::supervision::WorkerSupervisionError::Start(error).into());
+            return Err(classified(
+                WorkerFailureReason::StateDirectory,
+                crate::supervision::WorkerSupervisionError::Start(error),
+            )
+            .into());
         }
     };
     let payload_pidfd = supervision.payload_pidfd();
@@ -1446,7 +1519,8 @@ pub fn run_cli_wrapper_manifest(
         launch_custody.remove_state_dir_if_unowned();
         crate::worker_workspace::remove_unused(&workspace);
     }
-    let bridge = bridge_result?;
+    let bridge =
+        bridge_result.map_err(|error| classified(WorkerFailureReason::BridgeSpawn, error))?;
     // Story 16-3 (D-16-3-Q (6)) — guard FIRST. `SpawnedBridge::drop` kills and
     // reaps the child, and struct fields drop in declaration order, so two
     // separate locals would let the bridge kill the child before the guard
@@ -1465,7 +1539,9 @@ pub fn run_cli_wrapper_manifest(
     })?;
     let container_id = terminal.container_id().to_owned();
     live.binding.core().attach_container(terminal);
-    supervision.commit_container_spawn(live.binding.core(), child, image)?;
+    supervision
+        .commit_container_spawn(live.binding.core(), child, image)
+        .map_err(|error| classified(WorkerFailureReason::SpawnReport, error))?;
     println!(
         "{}",
         serde_json::json!({
@@ -1718,6 +1794,18 @@ mod resource_policy_tests {
     use maos_kernel_core::capability::cap_policy::PolicyTable;
     use maos_manifest::{ResolvedCaps, ResourceCaps};
     use std::sync::Arc;
+
+    #[test]
+    fn classified_failure_exposes_only_a_fixed_code() {
+        let error = super::classified(super::WorkerFailureReason::Workspace, "secret path");
+        let reason = super::WorkerFailureReason::from_error(&error);
+        assert_eq!(reason.code(), "workspace");
+        assert!(!reason.code().contains("secret"));
+        assert_eq!(
+            super::WorkerFailureReason::from_error(&std::io::Error::other("secret")).code(),
+            "other"
+        );
+    }
 
     fn set_resource_floor(policy: &PolicyTable, floor: ResourceCaps) {
         let mut snapshot = (*policy.inner().load_full()).clone();
