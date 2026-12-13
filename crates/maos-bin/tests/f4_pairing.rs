@@ -1584,7 +1584,9 @@ fn restart_refusal_is_repinned_by_operator_consent_then_delivered() {
     assert_eq!(
         (actor.as_str(), target.as_str(), intent.as_str(), *decision),
         (
-            REPIN_ACTOR,
+            // Story 24.1: the row records the authenticated operator principal, never the
+            // caller-supplied `--actor` label.
+            "operator:single-bearer",
             delegation::FROM_HOST,
             "nfr-rel-6.restart-repin",
             1

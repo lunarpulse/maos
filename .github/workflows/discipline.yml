@@ -3294,7 +3294,7 @@ jobs:
       # Includes journey_forget_18_6 (FR45 cascade) and
       # journey_skill_authoring_18_7 (live author/revise, door admission, restart).
       - name: Hermetic journey suite (replay mode — cognitive production paths)
-        run: cargo test -p maos-journey-test --locked
+        run: cargo test -p maos-journey-test --locked -- --test-threads=1
       - name: Live skill port security witnesses (18-7, ten tests)
         shell: bash
         run: |

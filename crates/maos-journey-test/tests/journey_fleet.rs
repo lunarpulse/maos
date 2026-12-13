@@ -185,6 +185,81 @@ impl World {
         command
     }
 
+    fn assert_success(&self, output: &Output) {
+        if !output.status.success() {
+            let diagnostic = if std::env::var_os("CI").is_some() {
+                self.runtime_diagnostic()
+            } else {
+                String::new()
+            };
+            panic!("{}\n{diagnostic}", text(output));
+        }
+    }
+
+    /// Match runtime_command's cleared environment, not the test runner's.
+    fn runtime_diagnostic(&self) -> String {
+        let maos = self.command();
+        let runtime_env: Vec<_> = maos
+            .get_envs()
+            .filter_map(|(key, value)| {
+                let value = value?;
+                [
+                    "PATH",
+                    "HOME",
+                    "XDG_RUNTIME_DIR",
+                    "DBUS_SESSION_BUS_ADDRESS",
+                ]
+                .iter()
+                .any(|name| key == std::ffi::OsStr::new(name))
+                .then(|| (key.to_owned(), value.to_owned()))
+            })
+            .collect();
+        let xdg = runtime_env
+            .iter()
+            .find(|(key, _)| key == "XDG_RUNTIME_DIR")
+            .map(|(_, value)| Path::new(value));
+        let uid = std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|text| {
+                text.lines()
+                    .find(|line| line.starts_with("Uid:"))
+                    .and_then(|line| line.split_whitespace().nth(2))
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| "unknown".to_string());
+        let runtime = match std::env::var("MAOS_T3_RUNTIME").as_deref() {
+            Ok("podman") => "/usr/bin/podman",
+            Ok("docker") => "/usr/bin/docker",
+            _ => return format!("T3 diagnostic: euid={uid}; unsupported runtime selection"),
+        };
+        let run = |args: &[&str]| match Command::new(runtime)
+            .env_clear()
+            .envs(runtime_env.iter().cloned())
+            .current_dir(workspace_root())
+            .args(args)
+            .output()
+        {
+            Ok(result) => format!(
+                "status {:?}\nstdout: {}\nstderr: {}",
+                result.status,
+                String::from_utf8_lossy(&result.stdout)
+                    .chars()
+                    .take(400)
+                    .collect::<String>(),
+                String::from_utf8_lossy(&result.stderr)
+                    .chars()
+                    .take(400)
+                    .collect::<String>()
+            ),
+            Err(error) => format!("could not execute: {error}"),
+        };
+        format!(
+            "T3 diagnostic: euid={uid}; XDG_RUNTIME_DIR set={} exists={}\n{runtime} --version: {}\n{runtime} info rootless: {}",
+            xdg.is_some(), xdg.is_some_and(Path::exists),
+            run(&["--version"]), run(&["info", "--format", "{{.Host.Security.Rootless}}"]),
+        )
+    }
+
     fn run(
         &self,
         topology: &Path,
@@ -339,7 +414,7 @@ fn bounded_and_serial() {
     let topology = slow.topology(&[Some(Some(SLOW)); 4]);
     let epic = slow.epic(&[true; 4]);
     let output = slow.run(&topology, &epic, &["--parallel", "2"], Some(4));
-    assert!(output.status.success(), "{}", text(&output));
+    slow.assert_success(&output);
     let ev = events(&output);
     assert_eq!(
         peak(&ev, "fleet_worker_started", "fleet_worker_finished"),
@@ -357,7 +432,7 @@ fn bounded_and_serial() {
         let topology = world.topology(&[Some(None); 4]);
         let epic = world.epic(&[true; 4]);
         let output = world.run(&topology, &epic, extra, Some(4));
-        assert!(output.status.success(), "{extra:?}: {}", text(&output));
+        world.assert_success(&output);
         let ev = events(&output);
         assert!(
             named(&ev, "fleet_worker_started").is_empty(),
@@ -390,7 +465,7 @@ fn fifty_complete_once() {
     let began = std::time::Instant::now();
     let output = world.run(&topology, &epic, &["--parallel", "50"], Some(50));
     let elapsed = began.elapsed();
-    assert!(output.status.success(), "{}", text(&output));
+    world.assert_success(&output);
     eprintln!("fleet evidence: 50 fixture Workers, --parallel 50, elapsed {elapsed:?}");
     let ev = events(&output);
 
@@ -459,7 +534,7 @@ fn dependent_receives_its_predecessor() {
     let topology = world.topology(&[Some(Some(SLOW)), Some(None), Some(None)]);
     let epic = world.epic(&[true, false, true]);
     let output = world.run(&topology, &epic, &["--parallel", "3"], Some(3));
-    assert!(output.status.success(), "{}", text(&output));
+    world.assert_success(&output);
     let ev = events(&output);
     // Out-of-order finish: 3 ends and is distilled while 1 still runs; 2 launches only after 1
     // is distilled, never earlier.
