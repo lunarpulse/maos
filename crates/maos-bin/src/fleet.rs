@@ -122,6 +122,7 @@ pub struct Done {
     pub index: usize,
     pub result: Result<crate::worker_spawn::WorkerRun, String>,
     pub reason: Option<crate::worker_spawn::WorkerFailureReason>,
+    pub detail: Option<String>,
 }
 
 /// A Worker's end as the dispatch loop sees it: its handed-back run, or the pool thread
@@ -211,12 +212,13 @@ pub fn next_step(state: &Fleet, finished: Option<Joined>) -> Option<Step> {
 /// One fleet section's failure, carried as a bounded CODE: the Worker's own error text can
 /// quote manifest-controlled input (a rejected CLI command), so it never reaches a rendered
 /// line.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Failure {
     /// 1-based section ordinal.
     pub section: usize,
     pub code: &'static str,
     pub reason: Option<&'static str>,
+    pub detail: Option<String>,
 }
 
 /// Every failed section of the block in settlement order, kept even after a dispatch error
@@ -230,6 +232,7 @@ impl Failures {
             section,
             code,
             reason: None,
+            detail: None,
         });
     }
 
@@ -238,11 +241,13 @@ impl Failures {
         section: usize,
         code: &'static str,
         reason: Option<&'static str>,
+        detail: Option<String>,
     ) {
         self.0.push(Failure {
             section,
             code,
             reason,
+            detail,
         });
     }
 
@@ -259,6 +264,27 @@ impl Failures {
             .map(|f| match f.reason {
                 Some(reason) => format!("section {} ({}, reason: {})", f.section, f.code, reason),
                 None => format!("section {} ({})", f.section, f.code),
+            })
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+
+    /// Render the same codes with the bounded public bridge detail, when present.
+    pub fn render_with_details(&self) -> String {
+        self.0
+            .iter()
+            .map(|failure| {
+                let base = match failure.reason {
+                    Some(reason) => format!(
+                        "section {} ({}, reason: {})",
+                        failure.section, failure.code, reason
+                    ),
+                    None => format!("section {} ({})", failure.section, failure.code),
+                };
+                match &failure.detail {
+                    Some(detail) => format!("{base} [detail: {detail}]"),
+                    None => base,
+                }
             })
             .collect::<Vec<_>>()
             .join("; ")

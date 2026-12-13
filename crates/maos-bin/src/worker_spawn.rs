@@ -57,6 +57,14 @@ impl WorkerFailureReason {
             .downcast_ref::<ClassifiedWorkerError>()
             .map_or(Self::Other, |classified| classified.reason)
     }
+
+    /// Only bridge errors have a diagnostic suitable for fleet output.
+    pub fn detail_from_error<'a>(error: &'a (dyn std::error::Error + 'static)) -> Option<&'a str> {
+        error
+            .downcast_ref::<ClassifiedWorkerError>()?
+            .public_detail
+            .as_deref()
+    }
 }
 
 #[cfg(feature = "network")]
@@ -64,6 +72,7 @@ impl WorkerFailureReason {
 struct ClassifiedWorkerError {
     reason: WorkerFailureReason,
     detail: String,
+    public_detail: Option<String>,
 }
 
 #[cfg(feature = "network")]
@@ -83,7 +92,62 @@ fn classified(
 ) -> ClassifiedWorkerError {
     ClassifiedWorkerError {
         reason,
+        public_detail: None,
         detail: detail.to_string(),
+    }
+}
+
+#[cfg(feature = "network")]
+fn classified_bridge(
+    error: maos_kernel_core::lifecycle::cli_wrapper::BridgeError,
+) -> ClassifiedWorkerError {
+    use maos_kernel_core::lifecycle::cli_wrapper::BridgeError;
+    // This variant can wrap runtime stderr and paths. Publish only fixed
+    // launch-stage prefixes, never any of the dynamic suffix.
+    let public_detail = match &error {
+        BridgeError::SandboxRefused(message) => {
+            let cause = message.split_once(": ").map_or("", |(_, cause)| cause);
+            const PREFIXES: &[&str] = &[
+                "sandbox setup failed: T3 creation ownership unknown at create",
+                "sandbox setup failed: T3 launch refused at create",
+                "sandbox setup failed: T3 launch refused at init",
+                "sandbox setup failed: T3 launch refused at start",
+                "sandbox setup failed: T3 state directory refused",
+                "sandbox setup failed: T3 launch cancelled before create",
+                "T3 container runtime unavailable",
+                "T3 registry manifest inspection failed",
+                "T3 image SHA mismatch",
+            ];
+            match PREFIXES.iter().find(|prefix| cause.starts_with(**prefix)) {
+                Some(prefix) => format!("SandboxRefused: {prefix}"),
+                None => "SandboxRefused".to_string(),
+            }
+        }
+        BridgeError::Spawn(_) => "Spawn".to_string(),
+        BridgeError::ControlUnsupported(..) => "ControlUnsupported".to_string(),
+        BridgeError::HeldComponent(_) => "HeldComponent".to_string(),
+        BridgeError::WasmTransportUnsupported(_) => "WasmTransportUnsupported".to_string(),
+        BridgeError::CapBindingMismatch => format!("CapBindingMismatch: {error}"),
+        BridgeError::RespawnWithContextUnsupported => {
+            format!("RespawnWithContextUnsupported: {error}")
+        }
+        // At spawn_and_bridge this is only a reader-thread creation OS error.
+        BridgeError::Io(_) => format!("Io: {error}"),
+        _ => "BridgeError".to_string(),
+    };
+
+    let public_detail: String = public_detail
+        .split('\n')
+        .next()
+        .unwrap_or("")
+        .chars()
+        .filter(|ch| !ch.is_ascii_control())
+        .take(240)
+        .collect();
+    ClassifiedWorkerError {
+        reason: WorkerFailureReason::BridgeSpawn,
+        detail: error.to_string(),
+        public_detail: Some(public_detail),
     }
 }
 
@@ -1519,8 +1583,7 @@ pub fn run_cli_wrapper_manifest(
         launch_custody.remove_state_dir_if_unowned();
         crate::worker_workspace::remove_unused(&workspace);
     }
-    let bridge =
-        bridge_result.map_err(|error| classified(WorkerFailureReason::BridgeSpawn, error))?;
+    let bridge = bridge_result.map_err(classified_bridge)?;
     // Story 16-3 (D-16-3-Q (6)) — guard FIRST. `SpawnedBridge::drop` kills and
     // reaps the child, and struct fields drop in declaration order, so two
     // separate locals would let the bridge kill the child before the guard
@@ -1805,6 +1868,36 @@ mod resource_policy_tests {
             super::WorkerFailureReason::from_error(&std::io::Error::other("secret")).code(),
             "other"
         );
+    }
+
+    #[test]
+    fn bridge_detail_does_not_disclose_runtime_output() {
+        use maos_kernel_core::lifecycle::cli_wrapper::BridgeError;
+        let known = super::classified_bridge(BridgeError::SandboxRefused(
+            "/fixture: sandbox setup failed: T3 launch refused at init for container secret: init failed".into(),
+        ));
+        assert_eq!(
+            super::WorkerFailureReason::detail_from_error(&known),
+            Some("SandboxRefused: sandbox setup failed: T3 launch refused at init")
+        );
+        let unknown = super::classified_bridge(BridgeError::SandboxRefused(
+            "/fixture: T3 registry manifest inspection failed unexpectedly: secret".into(),
+        ));
+        assert_eq!(
+            super::WorkerFailureReason::detail_from_error(&unknown),
+            Some("SandboxRefused: T3 registry manifest inspection failed")
+        );
+        let unknown = super::classified_bridge(BridgeError::SandboxRefused("secret".into()));
+        assert_eq!(
+            super::WorkerFailureReason::detail_from_error(&unknown),
+            Some("SandboxRefused")
+        );
+        let io =
+            super::classified_bridge(BridgeError::Io(format!("{}\t\nsecret", "x".repeat(300))));
+        let detail = super::WorkerFailureReason::detail_from_error(&io).unwrap();
+        assert_eq!(detail.chars().count(), 240);
+        assert!(!detail.contains("secret"));
+        assert!(!detail.chars().any(|c| c.is_ascii_control()));
     }
 
     fn set_resource_floor(policy: &PolicyTable, floor: ResourceCaps) {

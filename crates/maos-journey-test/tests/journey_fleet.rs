@@ -411,6 +411,12 @@ fn fifty_complete_once() {
             .all(|e| e.get("reason") == Some(&Value::Null)),
         "{finished:?}"
     );
+    assert!(
+        finished
+            .iter()
+            .all(|e| e.get("detail") == Some(&Value::Null)),
+        "{finished:?}"
+    );
 
     // The expected task ids are the delegations the log recorded; each is finished once.
     let assigns = world.rows(KIND_TASK_ASSIGN);
@@ -526,6 +532,7 @@ fn failure_stops_dependents() {
         .expect("failed worker finished event");
     assert_eq!(failed["result"], "not_completed:process_crash");
     assert_eq!(failed["reason"], "not_completed:process_crash");
+    assert_eq!(failed.get("detail"), Some(&Value::Null));
     let started = sections_of(&ev, "fleet_worker_started");
     assert!(
         !started.contains(&2),

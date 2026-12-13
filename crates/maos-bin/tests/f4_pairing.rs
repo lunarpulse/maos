@@ -139,17 +139,19 @@ fn mint_pems(dir: &Path) -> (PathBuf, PathBuf, String) {
     (cert_path, key_path, fingerprint)
 }
 
-/// Each host declares its own actual identity; the bilateral J1 peer is
-/// configured separately and is not subject to cohort version admission.
+/// Bilateral fixtures declare only the local host. The re-pin fixture uses a
+/// shared roster so the receiver can authorize a decision for its cohort peer.
 fn signed_manifest(
     key: &SigningKey,
     own_host: &str,
+    shared_roster: bool,
     a_fingerprint: &str,
     b_fingerprint: &str,
 ) -> String {
     use maos_cohort::{
-        CohortAuthority, CohortManifest, CohortMember, ConsentMatrix, ManifestSignature, TeamEntry,
-        COHORT_SCHEMA_V4, RESERVED_INTENT_HALT_RECEIPT, RESERVED_INTENT_REISSUE,
+        CohortAuthority, CohortManifest, CohortMember, ConsentMatrix, ConsentTuple,
+        CrossTeamConsentGrant, ManifestSignature, TeamEntry, COHORT_SCHEMA_V4,
+        RESERVED_INTENT_HALT_RECEIPT, RESERVED_INTENT_REISSUE,
     };
     use maos_domain::ports::registry::SpiritId;
     use maos_domain::region::Region;
@@ -179,9 +181,26 @@ fn signed_manifest(
                 },
             ]
             .into_iter()
-            .filter(|member| member.host_id == own_host)
+            .filter(|member| shared_roster || member.host_id == own_host)
             .collect(),
-            consent: ConsentMatrix::default(),
+            consent: if shared_roster {
+                let tuples = || {
+                    [delegation::FROM_HOST, delegation::TO_HOST]
+                        .into_iter()
+                        .map(|peer| ConsentTuple {
+                            peer: peer.to_string(),
+                            role: "worker".to_string(),
+                            intent: orchestrator::DELEGATION_CONSENT_INTENT.to_string(),
+                        })
+                        .collect()
+                };
+                ConsentMatrix {
+                    send: tuples(),
+                    accept: tuples(),
+                }
+            } else {
+                ConsentMatrix::default()
+            },
             reserved_intents: vec![
                 RESERVED_INTENT_REISSUE.to_string(),
                 RESERVED_INTENT_HALT_RECEIPT.to_string(),
@@ -202,7 +221,15 @@ fn signed_manifest(
                 },
             ]),
             signature: ManifestSignature { sig: String::new() },
-            cross_team_consent: Vec::new(),
+            cross_team_consent: if shared_roster {
+                vec![CrossTeamConsentGrant {
+                    from_team: TeamId::new("team-a").expect("valid team id"),
+                    to_team: TeamId::new("team-b").expect("valid team id"),
+                    intent: orchestrator::DELEGATION_CONSENT_INTENT.to_string(),
+                }]
+            } else {
+                Vec::new()
+            },
         }
         .signed_with(key),
     )
@@ -225,6 +252,10 @@ fn write_worker_manifest(dir: &Path) -> PathBuf {
 }
 
 fn fixture(tag: &str) -> Fixture {
+    fixture_with_roster(tag, false)
+}
+
+fn fixture_with_roster(tag: &str, shared_roster: bool) -> Fixture {
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("clock after epoch")
@@ -240,6 +271,7 @@ fn fixture(tag: &str) -> Fixture {
         signed_manifest(
             &authority,
             delegation::FROM_HOST,
+            shared_roster,
             &a_fingerprint,
             &b_fingerprint,
         ),
@@ -251,6 +283,7 @@ fn fixture(tag: &str) -> Fixture {
         signed_manifest(
             &authority,
             delegation::TO_HOST,
+            shared_roster,
             &a_fingerprint,
             &b_fingerprint,
         ),
@@ -718,6 +751,44 @@ fn published_nonce(text: &str) -> u64 {
     decimal.parse().unwrap_or_else(|_| {
         panic!("the published nonce must be decimal; line:\n{line}");
     })
+}
+
+/// A real sender must carry its signed cohort role and version to a receiver
+/// that declares it. No Worker is installed, so this exercises the transport
+/// and consent gates without a T3 substrate.
+#[test]
+fn signed_cohort_sender_delivers_to_declared_peer_without_worker() {
+    let fixture = fixture_with_roster("cohort-sender", true);
+    let config_b = write_daemon_config(
+        &fixture,
+        "host-b",
+        delegation::TO_HOST,
+        &fixture.b_cert,
+        &fixture.b_key,
+        delegation::FROM_HOST,
+        &fixture.a_fingerprint,
+        NONCE_A,
+        "tls://127.0.0.1:1",
+        false,
+        "127.0.0.1:0",
+    );
+    let (host_b, port_b) =
+        boot_until_listening(daemon_command(&config_b, &fixture.host_b_log, NONCE_B))
+            .unwrap_or_else(|error| panic!("host B failed to boot: {error}"));
+    let output = run_host_a_once(
+        &host_a_config(&fixture, port_b),
+        &fixture.host_a_log,
+        "signed cohort sender",
+        Some(NONCE_A),
+        &[],
+    );
+    assert!(
+        output.status.success(),
+        "cohort delegation failed:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    drop(host_b);
 }
 
 // ── Vector 1 — the row exists, and it precedes the frame ───────────────────
@@ -1217,7 +1288,7 @@ fn restart_refusal_is_repinned_by_operator_consent_then_delivered() {
         return;
     }
     build_fixture_binary("V4");
-    let fixture = fixture("v4-repin");
+    let fixture = fixture_with_roster("v4-repin", true);
     let goal = "V4 — operator consent must deliver this held goal to host B";
 
     // (a) B first: operator door bound, random nonce, placeholder pin for A.

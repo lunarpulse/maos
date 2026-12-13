@@ -2788,9 +2788,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // read the daemon config and load the verified cohort manifest state HERE —
     // above the collective store — so (a) the tenant map is built from it and
     // 13.1's wall goes live, and (b) the SAME Arc reaches the daemon dispatch
-    // below.  A malformed config is a hard error ONLY in cohort-a2a-daemon mode
-    // (K1 guard): a stale daemon TOML must not fail unrelated modes' boots.
-    let cohort_daemon = cohort_daemon_bootstrap(&transparency_log)?;
+    // below. A configured but invalid manifest is fatal for a daemon or a
+    // `maos run` sender; unrelated modes retain their existing behavior.
+    let cohort_daemon = cohort_daemon_bootstrap(&transparency_log, run_args.is_some())?;
 
     // Story 10.4a — construct the collective-tier port (Loom-lite, user-space)
     // + inject the capability registry for I1/I2 mediation.  Configured from
@@ -3243,19 +3243,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Some(bootstrap)
                 if std::env::var("MAOS_ONE_SHOT").as_deref() != Ok("cohort-a2a-daemon") =>
             {
-                let transport = maos_a2a_tcp::TcpA2ATransport::bind(
-                    bootstrap.tcp.clone(),
-                    bootstrap.peers.clone(),
-                    boot_nonce,
-                    maos_a2a_tcp::TcpTimeouts::production(std::time::Duration::from_secs(30)),
-                    maos_a2a_core::HandshakeRetryPolicy::default(),
-                    None,
-                    None,
-                )
-                .await
-                .map_err(|error| {
-                    format!("j1 cross-host delegation transport bind failed: {error}")
-                })?;
+                let transport = if run_args.is_none() || !j1_sender_is_declared_member(bootstrap) {
+                    maos_a2a_tcp::TcpA2ATransport::bind(
+                        bootstrap.tcp.clone(),
+                        bootstrap.peers.clone(),
+                        boot_nonce,
+                        maos_a2a_tcp::TcpTimeouts::production(std::time::Duration::from_secs(30)),
+                        maos_a2a_core::HandshakeRetryPolicy::default(),
+                        None,
+                        None,
+                    )
+                    .await
+                    .map_err(|error| {
+                        format!("j1 cross-host delegation transport bind failed: {error}")
+                    })?
+                } else {
+                    bind_j1_sender(bootstrap, boot_nonce).await?
+                };
                 // `local_addr` comes from the `A2ATransport` trait, imported locally
                 // so the composition root does not carry a crate-wide `use` for one
                 // diagnostic line.
@@ -6058,6 +6062,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                         .map(|run| run.completion.label())),
                                 maos_bin::fleet::Joined::Panicked(_) => Some("worker_panic"),
                             };
+                            let detail = match &joined {
+                                maos_bin::fleet::Joined::Done(done) => done.detail.clone(),
+                                maos_bin::fleet::Joined::Panicked(_) => None,
+                            };
                             let (index, outcome) = maos_bin::fleet::settle_outcome(joined);
                             // Every failure is recorded under its section with a bounded code
                             // (never the Worker's own text) whether or not an earlier error
@@ -6074,6 +6082,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                                 "section": section.ordinal,
                                                 "result": code,
                                                 "reason": "worker_panic",
+                                                "detail": null,
                                             })
                                         );
                                     }
@@ -6143,7 +6152,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 None => $state.commit(index),
                                 Some(code) => {
                                     $state.fail(index);
-                                    fleet_failures.record_with_reason(index + 1, code, reason);
+                                    fleet_failures.record_with_reason(index + 1, code, reason, detail);
                                 }
                             }
                         }
@@ -6851,6 +6860,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 );
                                 let reason = result.as_ref().err()
                                     .map(|error| maos_bin::worker_spawn::WorkerFailureReason::from_error(error.as_ref()));
+                                let detail = result.as_ref().err().and_then(|error|
+                                    maos_bin::worker_spawn::WorkerFailureReason::detail_from_error(error.as_ref())
+                                ).map(str::to_owned);
                                 let result = result.map_err(|error| error.to_string());
                                 println!(
                                     "{}",
@@ -6863,9 +6875,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                         "reason": reason.map(|reason| reason.code()).or_else(|| result.as_ref().ok()
                                             .filter(|run| !run.completion.is_completed())
                                             .map(|run| run.completion.label())),
+                                        "detail": detail,
                                     })
                                 );
-                                maos_bin::fleet::Done { index, result, reason }
+                                maos_bin::fleet::Done { index, result, reason, detail }
                             });
                             loaded_workers.push(child_path.display().to_string());
                             continue 'entries;
@@ -7405,7 +7418,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     if dispatched.is_err() || root_shutdown.is_cancelled() {
                         eprintln!(
                             "maos run: fleet Worker did not finish cleanly: {}",
-                            fleet_failures.render()
+                            fleet_failures.render_with_details()
                         );
                     } else {
                         dispatched = Err(fleet_failures.error().into());
@@ -14009,24 +14022,92 @@ struct CohortDaemonBootstrap {
     pin_persistence: Option<Arc<dyn maos_a2a_core::tofu::PinPersistence>>,
 }
 
+/// Whether this `maos run` sender is the delegation origin AND a member declared by its own
+/// verified cohort manifest. Only then does it install the manifest gate and stamp the role and
+/// manifest version; any other configuration keeps the existing ungated bind (no claim is added).
+#[cfg(feature = "network")]
+fn j1_sender_is_declared_member(bootstrap: &CohortDaemonBootstrap) -> bool {
+    bootstrap.local_host.as_str() == maos_bin::delegation::FROM_HOST
+        && bootstrap.state.manifest().is_ok_and(|manifest| {
+            manifest
+                .members
+                .iter()
+                .any(|member| member.host_id == bootstrap.local_host.as_str())
+        })
+}
+
+#[cfg(feature = "network")]
+async fn bind_j1_sender(
+    bootstrap: &CohortDaemonBootstrap,
+    boot_nonce: u64,
+) -> Result<maos_a2a_tcp::TcpA2ATransport, Box<dyn std::error::Error>> {
+    debug_assert!(j1_sender_is_declared_member(bootstrap));
+    let san = maos_bin::cert_rotation::san_policy(&bootstrap.tcp)?;
+    bootstrap.tcp.validate_handshake_limits()?;
+    let handshake = maos_a2a_tcp::HandshakeLimits::from_config(
+        Some(bootstrap.tcp.max_pending_handshakes),
+        Some(bootstrap.tcp.max_pending_handshakes_per_source),
+    )?;
+    let identity = maos_bin::cert_rotation::load_boot_identity(
+        &bootstrap.tcp,
+        &san,
+        bootstrap.local_host.as_str(),
+    )
+    .await?;
+    reconcile_transport_identity_with_manifest(
+        &bootstrap.state,
+        &bootstrap.tcp,
+        &bootstrap.peers,
+        identity.leaf_fingerprint(),
+    )?;
+    let gate: Arc<dyn maos_a2a_core::CohortManifestGate> = bootstrap.state.clone();
+    maos_a2a_tcp::TcpA2ATransport::bind_with_options(
+        bootstrap.tcp.clone(),
+        bootstrap.peers.clone(),
+        boot_nonce,
+        maos_a2a_tcp::TcpTimeouts::production(std::time::Duration::from_secs(30)),
+        maos_a2a_core::HandshakeRetryPolicy::default(),
+        None,
+        None,
+        Some(gate),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        maos_a2a_tcp::TransportOptions {
+            san,
+            handshake,
+            boot_identity: Some(identity),
+            local_peer_id: Some(maos_a2a_core::PeerId::new(bootstrap.local_host.as_str())),
+            ..Default::default()
+        },
+    )
+    .await
+    .map_err(|error| format!("j1 cross-host delegation transport bind failed: {error}").into())
+}
+
 // Story 13.5c — read MAOS_COHORT_DAEMON_CONFIG (if set) and load the verified
 // cohort state under the PRIMARY Transparency Log.  Returns `None` when the env
-// var is unset.  A malformed/unverifiable config is a hard boot error ONLY in
-// cohort-a2a-daemon mode; other modes log and continue with `None` (tenant mode
-// then refuses via SourceUnavailable at the store) so a stale TOML never bricks
-// an unrelated boot (K1 guard).
+// var is unset. A malformed/unverifiable config is a hard boot error in daemon
+// mode and when `maos run` may use it for outbound delegation; other modes
+// retain the existing tenant-mode refusal behavior.
 #[cfg(feature = "network")]
 fn cohort_daemon_bootstrap(
     transparency_log: &std::sync::Arc<maos_iac::TransparencyLogAdapter>,
+    require_valid: bool,
 ) -> Result<Option<CohortDaemonBootstrap>, Box<dyn std::error::Error>> {
+    let in_daemon_mode = std::env::var("MAOS_ONE_SHOT").as_deref() == Ok("cohort-a2a-daemon");
     let config_path = match std::env::var("MAOS_COHORT_DAEMON_CONFIG") {
         Ok(path) => path,
+        Err(std::env::VarError::NotPresent) => return Ok(None),
+        Err(error) if in_daemon_mode || require_valid => return Err(error.into()),
         Err(_) => return Ok(None),
     };
-    let in_daemon_mode = std::env::var("MAOS_ONE_SHOT").as_deref() == Ok("cohort-a2a-daemon");
     match load_cohort_daemon_bootstrap(&config_path, std::sync::Arc::clone(transparency_log)) {
         Ok(bootstrap) => Ok(Some(bootstrap)),
-        Err(error) if in_daemon_mode => Err(error),
+        Err(error) if in_daemon_mode || require_valid => Err(error),
         Err(error) => {
             eprintln!(
                 "maos: cohort daemon config present but not loadable ({error}); tenant mode \

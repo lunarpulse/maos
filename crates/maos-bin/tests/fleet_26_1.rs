@@ -199,6 +199,7 @@ fn a_finished_failure_settles_before_another_admission() {
         index: 0,
         result: Err("boom".into()),
         reason: Some(maos_bin::worker_spawn::WorkerFailureReason::Other),
+        detail: None,
     };
     match next_step(&fleet, Some(Joined::Done(done))) {
         Some(Step::Joined(joined)) => assert_eq!(joined.index(), 0),
@@ -246,6 +247,7 @@ fn settlement_carries_only_a_bounded_code() {
         index: 4,
         result: Err(secret.into()),
         reason: Some(maos_bin::worker_spawn::WorkerFailureReason::Other),
+        detail: None,
     }));
     assert_eq!((index, outcome.err()), (4, Some("worker_error")));
     let (index, outcome) = settle_outcome(Joined::Panicked(2));
@@ -256,6 +258,7 @@ fn settlement_carries_only_a_bounded_code() {
         6,
         "worker_error",
         Some(maos_bin::worker_spawn::WorkerFailureReason::Workspace.code()),
+        Some("SandboxRefused".to_string()),
     );
     let rendered = failures.error();
     assert!(!rendered.contains("secret"), "{rendered}");
@@ -264,6 +267,9 @@ fn settlement_carries_only_a_bounded_code() {
         rendered.contains("section 6 (worker_error, reason: workspace)"),
         "{rendered}"
     );
+    assert!(failures
+        .render_with_details()
+        .contains("[detail: SandboxRefused]"));
 }
 
 /// Round 2 — a later sibling failure (a panic after an earlier error) is retained with its
