@@ -36,7 +36,7 @@
 //! 4. **`bundle-schema-enforced`** (AC2.6) — the schema is validated against a real
 //!    bundle AND corrected to match the struct. A planted extra field REDs this.
 //! 5. **`fault-typing-and-bounds`** (AC3.1/3.2/3.3) — `CODE_INTERNAL` and
-//!    `CODE_TIMEOUT` are typed, `connect` and `framed.send` are bounded, and the
+//!    `CODE_TIMEOUT` are typed, connect and send/flush are bounded, and the
 //!    TCP path reads `partition_timeout_secs`.
 //! 6. **`duplicate-after-durable`** (AC3.5) — the digest-reply commit guard runs
 //!    BEFORE the dedup record is published. Nothing is `Duplicate` until something
@@ -645,17 +645,54 @@ fn leg_fault_typing(root: &Path, findings: &mut Vec<Finding>) -> LegAudit {
     }
     if let Some(transport) = read(root, TRANSPORT_RS, findings, check) {
         audit.entered();
+        let dial = transport
+            .split_once("async fn dial_once(")
+            .and_then(|(_, rest)| rest.split_once("\n    }").map(|(body, _)| body))
+            .unwrap_or("");
+        let connect_start = dial
+            .split_once("let result = send.start_send(|| {")
+            .and_then(|(_, rest)| {
+                rest.split_once("\n                });")
+                    .map(|(body, _)| body)
+            })
+            .unwrap_or("");
+        let connect_pending = dial
+            .split_once("Ok(std::task::Poll::Pending) => {")
+            .and_then(|(_, rest)| rest.split_once("\n            }").map(|(body, _)| body))
+            .unwrap_or("");
         for (needle, why) in [
             (
-                "tokio::time::timeout(partition, TcpStream::connect(addr))",
-                "a bare `TcpStream::connect` hangs on the ~130s OS SYN-retry backstop",
+                "let connect = TcpStream::connect(addr)",
+                "the connect future must be started under the send authorization",
             ),
             (
-                "tokio::time::timeout(partition, framed.send(",
-                "`framed.send` was ALSO unbounded, and it is the cheaper real partition: a \
-                 peer that accepts and stops reading hangs route_outbound forever with NO OS \
-                 backstop",
+                "send.start_send(|| framed.start_send_unpin(",
+                "the send start must be guarded by the send authorization",
             ),
+            (
+                "tokio::time::timeout(partition, framed.flush())",
+                "a peer that stops reading must not leave the send flush unbounded",
+            ),
+        ] {
+            require(dial, needle, &mut audit, findings, check, why);
+        }
+        require(
+            connect_start,
+            "Ok(connect.as_mut().poll(cx))",
+            &mut audit,
+            findings,
+            check,
+            "the first connect poll must happen under the send authorization",
+        );
+        require(
+            connect_pending,
+            "tokio::time::timeout(partition, connect.as_mut())",
+            &mut audit,
+            findings,
+            check,
+            "a pending connect must not hang on the OS SYN-retry backstop",
+        );
+        for (needle, why) in [
             (
                 "peer_cfg.partition_timeout_secs",
                 "the operator-configured partition window must reach the TCP path, or the \
@@ -747,17 +784,78 @@ fn leg_pin_refusal_journaled(root: &Path, findings: &mut Vec<Finding>) -> LegAud
     let mut audit = LegAudit::new(check);
     if let Some(transport) = read(root, TRANSPORT_RS, findings, check) {
         audit.entered();
-        audit.checked();
-        let calls = transport.matches("journal_peer_identity_refusal").count();
-        if calls < 3 {
-            findings.push(Finding {
-                check,
-                detail: format!(
-                    "expected the listen-side handshake arm, the unresolved-peer arm and the \
-                     dial-side arm to journal; found {calls} call(s). The listen side used to \
-                     take a blanket `_ => return` and leave ZERO trace"
-                ),
-            });
+        // Inspect each refusal branch separately: a second call on one side
+        // must not conceal a missing call on another.
+        let dial = transport
+            .split_once("let journal = match failure.rejection.as_ref()")
+            .and_then(|(_, rest)| rest.split_once("let a2a =").map(|(body, _)| body))
+            .unwrap_or("");
+        let listen = transport
+            .split_once(
+                "let tls = match tokio::time::timeout(timeouts.handshake, acceptor.accept(tcp))",
+            )
+            .and_then(|(_, rest)| rest.split_once("// Story 8.9").map(|(body, _)| body))
+            .unwrap_or("");
+        let unresolved = transport.split_once("let (verified_peer, peer_leaf_fingerprint, _leaf_der) = match resolve_verified_peer(")
+            .and_then(|(_, rest)| rest.split_once("// C5").map(|(body, _)| body))
+            .unwrap_or("");
+        let helper = transport
+            .split_once("async fn journal_refusal(")
+            .and_then(|(_, rest)| rest.split_once("\n}").map(|(body, _)| body))
+            .unwrap_or("");
+        for (body, needle, why) in [
+            (
+                dial,
+                "journal_refusal(",
+                "the dial-side identity refusal must be journaled",
+            ),
+            (
+                dial,
+                "RefusalSide::Dial",
+                "the dial-side refusal must retain its direction",
+            ),
+            (
+                listen,
+                "journal_refusal(",
+                "the listener handshake refusal must be journaled",
+            ),
+            (
+                listen,
+                "gate.sink.as_ref()",
+                "the listener must pass its bounded refusal sink",
+            ),
+            (
+                listen,
+                "RefusalSide::Listen",
+                "the listener refusal must retain its direction",
+            ),
+            (
+                unresolved,
+                "journal_refusal(",
+                "an unresolved peer must be journaled",
+            ),
+            (
+                unresolved,
+                "gate.sink.as_ref()",
+                "the unresolved-peer path must pass the listener sink",
+            ),
+            (
+                unresolved,
+                "RefusalSide::Listen",
+                "the unresolved-peer refusal must retain its direction",
+            ),
+            (
+                helper,
+                "sink.record(&RefusalEvent {",
+                "listener sink refusals must be recorded",
+            ),
+            (
+                helper,
+                ".journal_peer_identity_refusal_with_reason(",
+                "the shared helper must journal when no listener sink is present",
+            ),
+        ] {
+            require(body, needle, &mut audit, findings, check, why);
         }
         require(
             &transport,

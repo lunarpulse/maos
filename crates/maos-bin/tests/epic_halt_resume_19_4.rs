@@ -91,6 +91,13 @@ fn command_in(home: &Path, program: &Path) -> Command {
         .env("HOME", t3_substrate::isolated_runtime_home(home))
         .env("XDG_DATA_HOME", home)
         .env("MAOS_HOME", home)
+        .env(
+            "MAOS_OPERATOR_POLICY_FILE",
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/operator-permit-all.cedar"
+            ),
+        )
         .env("NO_COLOR", "1")
         .current_dir(workspace_root());
     command

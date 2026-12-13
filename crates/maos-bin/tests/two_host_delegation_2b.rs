@@ -1997,7 +1997,7 @@ fn wait_for_frame(db: &Path, id: [u8; 16]) {
 }
 
 fn inbound_frame(prior: maos_domain::frame::PriorDistillateRef) -> maos_domain::frame::IacFrame {
-    let emitter = Orchestrator::new("remote-orchestrator");
+    let emitter = Orchestrator::new(delegation::FROM_SPIRIT);
     let intent = A2AIntent::new(DELEGATION_CONSENT_INTENT);
     emitter
         .assign_frame_remote(

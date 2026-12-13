@@ -2985,12 +2985,73 @@ async fn refused_crossing_is_operator_visible_and_retry_needs_a_consent_repair()
         "an unrepaired retry must still leave no row in the destination team"
     );
 
-    // ── 3. The repair: re-sign the manifest WITH the grant, at a new version,
-    // and retry. Only now may the crossing land.
+    // ── 3. Apply the signed consent repair to each host's durable floor.
+    // A new disk projection alone cannot advance a previously admitted floor.
+    let original = std::fs::read_to_string(&manifest_path).expect("original signed manifest");
     let mut repaired = two_team_crossing_manifest();
     repaired.version = 2;
     let (repaired_path, repaired_authority) =
         write_daemon_manifest(fixture.path(), repaired, &[&identity_a, &identity_b]);
+    let reissue = std::fs::read_to_string(&repaired_path).expect("signed consent repair");
+    let original_manifest: CohortManifest = toml::from_str(&original).expect("original manifest");
+    struct NoRotation;
+    impl maos_cohort::RotationGraceTimer for NoRotation {
+        fn schedule(&self, _: Duration, _: Box<dyn FnOnce() + Send>) {
+            panic!("consent repair must not rotate certificates");
+        }
+    }
+    for (host, identity) in [("host-a", &identity_a), ("host-b", &identity_b)] {
+        use maos_a2a_core::tofu::PinPersistence;
+        let path = home.join(format!("a2a-pins-{}.json", hex::encode(host)));
+        let store = Arc::new(maos_persistence::FilePinStore::open(&path).expect("open pin store"));
+        assert_eq!(store.backing(), maos_persistence::PinBacking::V2);
+        let persistence: Arc<dyn PinPersistence> = store;
+        let pins = Arc::new(
+            maos_a2a_core::InMemoryTofuPinStore::new().with_persistence(Arc::clone(&persistence)),
+        );
+        for record in persistence.load() {
+            pins.restore(record).expect("restore durable pin");
+        }
+        let core = Arc::new(
+            maos_a2a_core::A2ARouterCore::try_new(
+                original_manifest
+                    .peer_configs_for(host)
+                    .expect("peer projection"),
+                pins.clone() as Arc<dyn maos_a2a_core::TofuPinStore>,
+            )
+            .expect("router core")
+            .with_local_leaf_fingerprint(identity.fingerprint.clone()),
+        );
+        let state = CohortManifestState::load(
+            HostId(host.into()),
+            &original,
+            PinnedAuthorityKeys::from_keys(vec![authority.verifying_key()])
+                .expect("pinned authority"),
+            Arc::new(InMemoryCohortAuditSink::default()),
+        )
+        .expect("load original manifest");
+        state
+            .install_apply_audit(Arc::new(maos_cohort::InMemoryApplyAuditSink::default()))
+            .expect("install apply audit");
+        state
+            .install_cert_rotation(
+                pins,
+                core,
+                Arc::new(NoRotation),
+                maos_cohort::cold_deployment_t_grace(),
+            )
+            .expect("install rotation");
+        assert_eq!(
+            state
+                .boot_admit(maos_cohort::BootPolicy::Normal)
+                .expect("admit original floor"),
+            maos_cohort::ManifestPhase::Ready
+        );
+        assert_eq!(
+            state.apply_reissue(&reissue).expect("apply signed repair"),
+            maos_cohort::ReissueOutcome::Applied { version: 2 }
+        );
+    }
     let pair = boot_pair(&repaired_path, &repaired_authority);
     let statuses = wait_for_statuses(&team_a_tl, 3).await;
     drop(pair);

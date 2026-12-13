@@ -258,8 +258,8 @@ pub fn evaluate(req: &EvalRequest, completions: Option<Completions>) -> Result<E
     evaluate_at(req, completions, Path::new(WORKSPACE_ROOT))
 }
 
-/// [`evaluate`] with the floor records read from `floors_root`
-/// (`<floors_root>/spirits/<class>/eval/floors.toml`) instead of the checkout.
+/// [`evaluate`] with halt floor records read from `floors_root` instead of
+/// the checkout (see [`class_floors`] for the paths).
 fn evaluate_at(
     req: &EvalRequest,
     completions: Option<Completions>,
@@ -336,9 +336,9 @@ pub fn rescore_halt(
 }
 
 /// Story 28.1 — the floors `class` is held to under `root`, as the `floors`
-/// object an `eval_halt` line carries: the validated floor record
-/// `<root>/spirits/<class>/eval/floors.toml` when one exists, else the compiled
-/// spec minima ([`class_floors`]; a present but invalid record is an error).
+/// object an `eval_halt` line carries: the validated halt floor record when
+/// one exists, else the compiled spec minima ([`class_floors`]; a present
+/// but invalid record is an error).
 /// `xtask eval-report` binds a line's own `floors` to this value, so an edited
 /// line cannot lower the floors its aggregate is gated by.
 pub fn resolved_floors(class: &str, root: &Path) -> Result<serde_json::Value, String> {
@@ -540,14 +540,17 @@ fn run_class(
     Ok((body, verdicts, format_errors))
 }
 
-/// Story 28-1 (D-28-1-04 A) — the class's floors: its calibrated record
-/// `<root>/spirits/<class>/eval/floors.toml` when one exists, else the
-/// spec-minimum constants of the class table. A record that does not parse,
-/// cannot be read (a non-regular file, an oversize file or one resolving
-/// outside `root` included) or does not apply is an error, never a silent
-/// fallback; only an absent record defaults.
+/// Story 28-1 (D-28-1-04 A) — a class's calibrated halt floors, or its
+/// compiled spec minimums when the halt record is absent. Researcher's
+/// `floors.toml` belongs to distill evaluation, so its halt record has a
+/// separate name. A present but unreadable or invalid halt record is an error.
 fn class_floors(class: &HaltClass, root: &Path) -> Result<ClassFloors, String> {
-    let relative = format!("spirits/{}/eval/floors.toml", class.name);
+    let filename = if class.name == "researcher" {
+        "halt-floors.toml"
+    } else {
+        "floors.toml"
+    };
+    let relative = format!("spirits/{}/eval/{filename}", class.name);
     let shown =
         |e: &dyn std::fmt::Display| format!("floor record {}: {e}", root.join(&relative).display());
     match read_in_root(root, &relative, false, "floor record").map_err(|e| shown(&e))? {
@@ -1151,13 +1154,18 @@ mod tests {
         )
     }
 
-    /// A temp root holding the Researcher's floor record (`None` = absent).
+    /// A temp root holding the distill record and, optionally, a halt record.
     fn root_with(text: Option<&str>) -> tempfile::TempDir {
         let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("spirits/researcher/eval");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("floors.toml"),
+            include_str!("../../../spirits/researcher/eval/floors.toml"),
+        )
+        .unwrap();
         if let Some(text) = text {
-            let dir = root.path().join("spirits/researcher/eval");
-            std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(dir.join("floors.toml"), text).unwrap();
+            std::fs::write(dir.join("halt-floors.toml"), text).unwrap();
         }
         root
     }
@@ -1213,7 +1221,8 @@ mod tests {
         }
         // A record path that cannot be read as a file is not "absent".
         let root = root_with(None);
-        std::fs::create_dir_all(root.path().join("spirits/researcher/eval/floors.toml")).unwrap();
+        std::fs::create_dir_all(root.path().join("spirits/researcher/eval/halt-floors.toml"))
+            .unwrap();
         let err = evaluate_at(&researcher(), None, root.path()).unwrap_err();
         assert!(err.starts_with("floor record "), "{err}");
     }

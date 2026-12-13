@@ -260,6 +260,11 @@ coverage:
       Story 1b.1 lands the Approval Decision Log as a DISTINCT SQLite table
       from the Transparency Log per §7.4. Table independence verified by
       PRAGMA foreign_key_list introspection.
+      Story 24.1 adds ApprovalDecision::actor_projection: the row shape is
+      unchanged and the actor column is read strictly, so a row written before
+      operator attribution projects as Legacy (unattributed), never as an
+      invented identity. Witnesses: crates/maos-domain/src/ports/operator_principal.rs
+      unit tests and the operator_plane_24 integration tests.
   I1:
     gates:
       - cap_registry_integration

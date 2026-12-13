@@ -7,11 +7,9 @@
 //! behalf and holds the leg inventory as an independent literal list, so an
 //! omitted leg turns the exact-ID assertion red, not a signature check.
 //!
-//! The confined T3 substrate is not provisioned by this test (the environment
-//! is cleared); `corpus.enforcement` is then SKIPPED and every run that must
-//! succeed allows exactly that id. When `MAOS_T3_RUNTIME` and the provisioned
-//! `MAOS_T3_*` variables are present in the test environment they are passed
-//! through and the full run must succeed with no allowance (the hermetic exit).
+//! The confined T3 probe is not installed by this fixture, so
+//! `corpus.enforcement` is SKIPPED even on a host with a provisioned runtime.
+//! Runs that must succeed allow exactly that id.
 
 use std::collections::BTreeSet;
 use std::os::unix::fs::PermissionsExt;
@@ -44,10 +42,6 @@ const LEGS: [&str; 17] = [
     "audit.bundle",
 ];
 const WITHDRAWN: &str = "runtime_escape_runtime_version_disclosure_005";
-
-fn t3_provisioned() -> bool {
-    std::env::var("MAOS_T3_RUNTIME").is_ok_and(|v| !v.trim().is_empty())
-}
 
 struct Install {
     root: PathBuf,
@@ -153,9 +147,6 @@ impl Install {
             .env("MAOS_AUDIT_KEY", self.key_path())
             .arg("verify")
             .args(args);
-        for (name, value) in std::env::vars().filter(|(n, _)| n.starts_with("MAOS_T3_")) {
-            command.env(name, value);
-        }
         command
     }
 
@@ -248,14 +239,9 @@ fn legs_of(payload: &Value) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The exit a healthy provisioned install owes when only `corpus.enforcement`
-/// may be missing.
+/// This fixture does not install the confined probe.
 fn allow_enforcement() -> Vec<&'static str> {
-    if t3_provisioned() {
-        vec![]
-    } else {
-        vec!["--allow-skip", "corpus.enforcement"]
-    }
+    vec!["--allow-skip", "corpus.enforcement"]
 }
 
 #[test]
@@ -275,7 +261,7 @@ fn signed_inventory() {
     assert_eq!(ids, LEGS.map(String::from).to_vec(), "{}", run.stdout);
     for id in LEGS {
         let verdict = run.verdict(id);
-        if id == "corpus.enforcement" && !t3_provisioned() {
+        if id == "corpus.enforcement" {
             assert_eq!(verdict, "SKIPPED(allowed)", "{id}");
         } else {
             assert_eq!(verdict, "PASS", "{id}:\n{}", run.stdout);
@@ -330,16 +316,10 @@ fn signed_inventory() {
 
     let bytes = std::fs::read(install.report_path()).unwrap();
 
-    // Without any allowance an unprovisioned substrate is a failed run, while
-    // every other leg still passes; a provisioned run owes the hermetic exit.
+    // Without an allowance the missing probe is a failed run.
     let strict = install.run(&["--offline"]);
-    if t3_provisioned() {
-        assert_eq!(strict.code, 0, "{}{}", strict.stdout, strict.stderr);
-        assert_eq!(strict.verdict("corpus.enforcement"), "PASS");
-    } else {
-        assert_eq!(strict.code, 1, "{}", strict.stdout);
-        assert_eq!(strict.verdict("corpus.enforcement"), "SKIPPED");
-    }
+    assert_eq!(strict.code, 1, "{}", strict.stdout);
+    assert_eq!(strict.verdict("corpus.enforcement"), "SKIPPED");
 
     // Tampering with any signed field, a substituted valid-looking value or
     // the wrong key is refused.

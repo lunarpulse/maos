@@ -86,6 +86,7 @@ const REPIN_ACTOR: &str = "f4-pairing-v4-operator";
 struct Fixture {
     dir: PathBuf,
     manifest: PathBuf,
+    manifest_b: PathBuf,
     authority: SigningKey,
     a_cert: PathBuf,
     a_key: PathBuf,
@@ -138,7 +139,14 @@ fn mint_pems(dir: &Path) -> (PathBuf, PathBuf, String) {
     (cert_path, key_path, fingerprint)
 }
 
-fn signed_manifest(key: &SigningKey, a_fingerprint: &str, b_fingerprint: &str) -> String {
+/// Each host declares its own actual identity; the bilateral J1 peer is
+/// configured separately and is not subject to cohort version admission.
+fn signed_manifest(
+    key: &SigningKey,
+    own_host: &str,
+    a_fingerprint: &str,
+    b_fingerprint: &str,
+) -> String {
     use maos_cohort::{
         CohortAuthority, CohortManifest, CohortMember, ConsentMatrix, ManifestSignature, TeamEntry,
         COHORT_SCHEMA_V4, RESERVED_INTENT_HALT_RECEIPT, RESERVED_INTENT_REISSUE,
@@ -156,20 +164,23 @@ fn signed_manifest(key: &SigningKey, a_fingerprint: &str, b_fingerprint: &str) -
                 threshold: 1,
                 keys: vec![authority_key_hex(key)],
             },
-            members: vec![
+            members: [
                 CohortMember {
-                    host_id: "host-a".to_string(),
+                    host_id: delegation::FROM_HOST.to_string(),
                     fingerprint: a_fingerprint.to_string(),
                     roles: vec!["worker".to_string()],
                     team: Some(TeamId::new("team-a").expect("valid team id")),
                 },
                 CohortMember {
-                    host_id: "host-b".to_string(),
+                    host_id: delegation::TO_HOST.to_string(),
                     fingerprint: b_fingerprint.to_string(),
                     roles: vec!["worker".to_string()],
                     team: Some(TeamId::new("team-b").expect("valid team id")),
                 },
-            ],
+            ]
+            .into_iter()
+            .filter(|member| member.host_id == own_host)
+            .collect(),
             consent: ConsentMatrix::default(),
             reserved_intents: vec![
                 RESERVED_INTENT_REISSUE.to_string(),
@@ -226,15 +237,32 @@ fn fixture(tag: &str) -> Fixture {
     let manifest = dir.join("cohort.toml");
     std::fs::write(
         &manifest,
-        signed_manifest(&authority, &a_fingerprint, &b_fingerprint),
+        signed_manifest(
+            &authority,
+            delegation::FROM_HOST,
+            &a_fingerprint,
+            &b_fingerprint,
+        ),
     )
     .expect("write cohort manifest");
+    let manifest_b = dir.join("cohort-b.toml");
+    std::fs::write(
+        &manifest_b,
+        signed_manifest(
+            &authority,
+            delegation::TO_HOST,
+            &a_fingerprint,
+            &b_fingerprint,
+        ),
+    )
+    .expect("write host B cohort manifest");
     let worker_manifest = write_worker_manifest(&dir);
     Fixture {
         host_a_log: dir.join("host-a.transparency.sqlite"),
         host_b_log: dir.join("host-b.transparency.sqlite"),
         dir,
         manifest,
+        manifest_b,
         authority,
         a_cert,
         a_key,
@@ -288,7 +316,11 @@ fn write_daemon_config(
          own_cert_chain = '{cert}'\nown_private_key = '{private_key}'\n\
          peer_pins = [{{ peer_id = '{peer_id}', fingerprint = {peer_fingerprint}, boot_nonce = {peer_nonce} }}]\n\n\
          [digest_summary]\nframes = 0\nhalts = 0\nconflicts = 0\n",
-        manifest = fixture.manifest.display(),
+        manifest = if local_host == delegation::TO_HOST {
+            fixture.manifest_b.display()
+        } else {
+            fixture.manifest.display()
+        },
         authority = authority_key_hex(&fixture.authority),
         intent = orchestrator::DELEGATION_CONSENT_INTENT,
         cert = cert.display(),
@@ -1195,7 +1227,14 @@ fn restart_refusal_is_repinned_by_operator_consent_then_delivered() {
     );
     host_b_command
         .env("MAOS_OPERATOR_BEARER_TOKEN", REPIN_DOOR_TOKEN)
-        .env("MAOS_OPERATOR_HTTP_BIND", "127.0.0.1:0");
+        .env("MAOS_OPERATOR_HTTP_BIND", "127.0.0.1:0")
+        .env(
+            "MAOS_OPERATOR_POLICY_FILE",
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/operator-permit-all.cedar"
+            ),
+        );
     let (host_b, port_b, b_pipes) = boot_until_listening_captured(host_b_command)
         .unwrap_or_else(|e| panic!("host B (door-bound) failed to boot: {e}"));
     let b_boot = combined(&b_pipes.stdout, &b_pipes.stderr);

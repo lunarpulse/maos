@@ -2668,7 +2668,7 @@ jobs:
           # requires the exact maos-17-3c-proof service cgroup. systemd-run --pipe keeps
           # the unit's stdout and stderr on separate pipes, so they are captured apart.
           shell_rc=0
-          printf '@example-spirit-ts hello\n' | sudo systemd-run --unit=maos-17-3c-proof --wait --pipe --collect --uid="$(id -u)" --gid="$(id -g)" --property=Delegate=yes --property=CPUAccounting=yes --property=MemoryAccounting=yes --property="WorkingDirectory=$PWD" "$PWD/scripts/run_17_3c_delegated.sh" env HOME="$HOME" XDG_DATA_HOME="$XDG_DATA_HOME" XDG_CONFIG_HOME="$XDG_CONFIG_HOME" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" MAOS_INFERENCE_MODE=replay MAOS_REPLAY_CASSETTE="$PWD/crates/maos-journey-test/cassettes/j0/shell-intro.json" "$PWD/dist/maos" shell --plain > shell.out 2> shell.err || shell_rc=$?
+          printf '@example-spirit-ts hello\n' | sudo systemd-run --unit=maos-17-3c-proof --wait --pipe --collect --uid="$(id -u)" --gid="$(id -g)" --property=Delegate=yes --property=CPUAccounting=yes --property=MemoryAccounting=yes --property="WorkingDirectory=$PWD" "$PWD/scripts/run_17_3c_delegated.sh" env HOME="$HOME" XDG_DATA_HOME="$XDG_DATA_HOME" XDG_CONFIG_HOME="$XDG_CONFIG_HOME" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" MAOS_INFERENCE_MODE=replay MAOS_REPLAY_CASSETTE="$PWD/crates/maos-journey-test/cassettes/j0/shell-intro.json" MAOS_OPERATOR_POLICY_FILE="$PWD/crates/maos-bin/tests/fixtures/operator-permit-all.cedar" "$PWD/dist/maos" shell --plain > shell.out 2> shell.err || shell_rc=$?
           echo "--- shell stdout ---"; cat shell.out
           echo "--- shell stderr ---"; cat shell.err
           cat shell.out shell.err > shell.log

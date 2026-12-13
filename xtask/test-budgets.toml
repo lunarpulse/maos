@@ -99,6 +99,30 @@ seconds = 700
 reason = "23-7 hermetic W1-W4, own-leaf and sending-daemon witnesses on real daemons: each waits on the existing 15 s confirmation cadence; local serial run 429 s (W1 alone 136-142 s) plus the sender witness; budget = observed + about 60 %. LOCAL measurement only: pending hosted confirmation. The binary is meant for the dedicated `rotation-daemon` nextest profile (no per-test kill); the default profile's 120 s per-test kill is not raised by this row."
 owner = "23-7-peer-identity-rotation"
 
+[[exception]]
+binary = "maos-bin::ac6_reverse_failure_23_7"
+seconds = 90
+reason = "23-7 reverse-failure witnesses (3 tests) on real daemons; first hosted run of the Epic 24-30 landing measured Σ 65.4 s (run 49095187622); budget = observed + about 40 %"
+owner = "23-7-peer-identity-rotation"
+
+[[exception]]
+binary = "maos-bin::cert_rotation_trigger_14_2a"
+seconds = 95
+reason = "14-2a certificate rotation triggers (6 tests, extended by 23-7); first hosted run of the Epic 24-30 landing measured Σ 68.2 s (run 49095187622); budget = observed + about 40 %"
+owner = "23-7-peer-identity-rotation"
+
+[[exception]]
+binary = "maos-bin::durable_pins_21_3"
+seconds = 275
+reason = "21-3 durable pin witnesses (4 tests, real restarts and the confirmation cadence); first hosted run of the Epic 24-30 landing measured Σ 196.5 s (run 49095187622); budget = observed + about 40 %. Making it cheaper is tracked by the owner."
+owner = "21-3-durable-peer-pins"
+
+[[exception]]
+binary = "xtask::spirit_eval_protocol_28_1"
+seconds = 85
+reason = "28-1 eval protocol (59 tests); first hosted run of the Epic 24-30 landing measured Σ 61.8 s (run 49095187622); budget = observed + about 40 %"
+owner = "28-1-spirit-evaluation-protocol"
+
 # --- Expensive tests (ignored in the default run) ---------------------------
 
 [[expensive]]

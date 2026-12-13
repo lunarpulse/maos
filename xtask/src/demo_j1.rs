@@ -643,12 +643,23 @@ fn run_scene(bins: &Bins, home: &Path) -> Result<SceneObservation, String> {
         "demo-j1: the operator door (maos init)",
     )?;
 
+    // The isolated door accepts only its bearer, and only for resolving halts.
+    let policy_path = home.join("operator-policy.cedar");
+    std::fs::write(
+        &policy_path,
+        r#"permit(principal == Operator::Actor::"operator:single-bearer",
+                  action == Operator::Action::"halt.resolve",
+                  resource) when { context.resource_kind == "halt" };"#,
+    )
+    .map_err(|e| format!("demo-j1: cannot write operator policy: {e}"))?;
+
     let started = Instant::now();
     let mut daemon = Command::new(&bins.maos);
     daemon
         .args(["run", TOPOLOGY, "--epic", EPIC, "--once"])
         .env("MAOS_HOME", home)
         .env("XDG_DATA_HOME", home)
+        .env("MAOS_OPERATOR_POLICY_FILE", &policy_path)
         .env("PATH", &path_var)
         .env(HALT_HOLD_ENV, HALT_HOLD_SECS)
         // A fixture take must never be able to spawn a paid agent.
@@ -661,6 +672,12 @@ fn run_scene(bins: &Bins, home: &Path) -> Result<SceneObservation, String> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // Do not inherit an operator's SSO configuration or contact its provider.
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("MAOS_SSO_") {
+            daemon.env_remove(key);
+        }
+    }
     t3_substrate::configure_workspace(&mut daemon, home);
     let mut child = daemon
         .spawn()
@@ -721,6 +738,9 @@ fn resolve_halt(bins: &Bins, home: &Path, halt_id: &str) -> Result<String, Strin
             .arg(maos_bin::delegation::FROM_SPIRIT)
             .args(["--kind", "provided-context", "--text", CLARIFICATION])
             .env("MAOS_HOME", home)
+            .env_remove("MAOS_OPERATOR_ASSERTION_FILE")
+            .env_remove("MAOS_OPERATOR_HTTP_ENDPOINT")
+            .env_remove("MAOS_OPERATOR_BEARER_TOKEN")
             .env("XDG_DATA_HOME", home),
         "maosctl halt resolve",
     )

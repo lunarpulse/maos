@@ -15,6 +15,13 @@ fn shell(scratch: &Scratch) -> Output {
             root().join("crates/maos-journey-test/cassettes/j-butler/on-idle-halt.json"),
         )
         .env("MAOS_NOTIFY_DISABLE", "1")
+        .env(
+            "MAOS_OPERATOR_POLICY_FILE",
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/operator-permit-all.cedar"
+            ),
+        )
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

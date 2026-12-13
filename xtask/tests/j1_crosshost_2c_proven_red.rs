@@ -151,32 +151,58 @@ impl DigestReadPort for CohortManifestState {
 ";
 
 const GOOD_TRANSPORT: &str = "\
-async fn dial_once(&self) {
-    let tcp = match tokio::time::timeout(partition, TcpStream::connect(addr)).await { Ok(Ok(s)) => s, _ => return };
-    match tokio::time::timeout(partition, framed.send(Bytes::from(body))).await { _ => {} }
-}
+    async fn dial_once(&self) {
+        let connect = TcpStream::connect(addr);
+                let result = send.start_send(|| {
+                    Ok(connect.as_mut().poll(cx))
+                });
+        match first {
+            Ok(std::task::Poll::Pending) => {
+                match tokio::time::timeout(partition, connect.as_mut()).await { _ => {} }
+            }
+        }
+        match send.start_send(|| framed.start_send_unpin(Bytes::from(body))) { _ => {} }
+        match tokio::time::timeout(partition, framed.flush()).await { _ => {} }
+    }
 async fn serve_connection() {
-    let tls = match acceptor.accept(tcp).await {
+    let tls = match tokio::time::timeout(timeouts.handshake, acceptor.accept(tcp)).await {
         Ok(Ok(s)) => s,
         Ok(Err(e)) => {
             let classified = TcpTransportError::classify_handshake(&e.to_string());
-            let _ = core.journal_peer_identity_refusal(PeerRefusalDirection::Listen, hint, &m).await;
+            journal_refusal(&core, &pins, gate.sink.as_ref(), RefusalSide::Listen).await;
             return;
         }
         Err(_) => return,
     };
-    let verified = match resolve_verified_peer(&tls, &pins) {
+    // Story 8.9
+    let (verified_peer, peer_leaf_fingerprint, _leaf_der) = match resolve_verified_peer(
+        &tls, &pins
+    ) {
         Some(r) => r,
         None => {
-            let _ = core.journal_peer_identity_refusal(PeerRefusalDirection::Listen, hint, \"no pin\").await;
+            journal_refusal(&core, &pins, gate.sink.as_ref(), RefusalSide::Listen).await;
             return;
         }
     };
+    // C5
 }
 async fn route_outbound(&self) {
     let partition = Duration::from_secs(peer_cfg.partition_timeout_secs).min(self.timeouts.idle);
     return Err(A2AError::PartitionTimeout { peer, frame_id, timeout_secs });
-    let _ = self.core.journal_peer_identity_refusal(PeerRefusalDirection::Dial, peer.as_str(), &m).await;
+    let journal = match failure.rejection.as_ref() { _ => true };
+    journal_refusal(&self.core, &self.pins, None, RefusalSide::Dial).await;
+    let a2a = last_err.to_a2a_error();
+}
+async fn journal_refusal() {
+    if let (RefusalSide::Listen, Some(sink)) = (side, sink) {
+        sink.record(&RefusalEvent { side, class });
+        return;
+    }
+    let direction = match side {
+        RefusalSide::Listen => PeerRefusalDirection::Listen,
+        RefusalSide::Dial => PeerRefusalDirection::Dial,
+    };
+    core.journal_peer_identity_refusal_with_reason(direction, hint, &detail, reason).await;
 }
 ";
 
@@ -677,8 +703,8 @@ fn untyping_either_nack_code_reds() {
 #[test]
 fn unbounding_either_operation_reds() {
     for needle in [
-        "tokio::time::timeout(partition, TcpStream::connect(addr))",
-        "tokio::time::timeout(partition, framed.send(",
+        "tokio::time::timeout(partition, connect.as_mut())",
+        "tokio::time::timeout(partition, framed.flush())",
     ] {
         let verdict = run_gate(|root| {
             write_file(
@@ -748,18 +774,18 @@ fn pushing_after_observing_in_the_reply_path_reds() {
 
 #[test]
 fn dropping_either_side_of_the_pin_journal_reds() {
-    let verdict = run_gate(|root| {
-        // Remove the dial-side journaling only — "both sides" must be checked.
-        write_file(
-            root,
-            TRANSPORT_RS,
-            &GOOD_TRANSPORT.replace(
-                "let _ = self.core.journal_peer_identity_refusal(PeerRefusalDirection::Dial, peer.as_str(), &m).await;",
-                "",
-            ),
-        );
-    });
-    assert_red(&verdict, "found 2 call(s)", "dial side not journaled");
+    for (needle, expected) in [
+        ("journal_refusal(&self.core, &self.pins, None, RefusalSide::Dial).await;", "dial-side identity refusal"),
+        ("journal_refusal(&core, &pins, gate.sink.as_ref(), RefusalSide::Listen).await;\n            return;\n        }\n        Err(_) => return,", "listener handshake refusal"),
+        ("journal_refusal(&core, &pins, gate.sink.as_ref(), RefusalSide::Listen).await;\n            return;\n        }\n    };\n    // C5", "unresolved peer"),
+        ("sink.record(&RefusalEvent { side, class });", "listener sink refusals"),
+        (".journal_peer_identity_refusal_with_reason(", "shared helper must journal"),
+    ] {
+        let verdict = run_gate(|root| {
+            write_file(root, TRANSPORT_RS, &GOOD_TRANSPORT.replace(needle, ""));
+        });
+        assert_red(&verdict, expected, needle);
+    }
 }
 
 #[test]

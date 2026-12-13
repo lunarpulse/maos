@@ -185,8 +185,18 @@ impl World {
         command
     }
 
-    fn run(&self, topology: &Path, epic: &Path, extra: &[&str]) -> Output {
-        self.command()
+    fn run(
+        &self,
+        topology: &Path,
+        epic: &Path,
+        extra: &[&str],
+        workspace_slots: Option<usize>,
+    ) -> Output {
+        let mut command = self.command();
+        if let Some(slots) = workspace_slots {
+            t3_substrate::configure_workspace_with_slots(&mut command, self.home.path(), slots);
+        }
+        command
             .arg("run")
             .arg(topology)
             .arg("--epic")
@@ -328,7 +338,7 @@ fn bounded_and_serial() {
     let slow = World::new();
     let topology = slow.topology(&[Some(Some(SLOW)); 4]);
     let epic = slow.epic(&[true; 4]);
-    let output = slow.run(&topology, &epic, &["--parallel", "2"]);
+    let output = slow.run(&topology, &epic, &["--parallel", "2"], Some(4));
     assert!(output.status.success(), "{}", text(&output));
     let ev = events(&output);
     assert_eq!(
@@ -346,7 +356,7 @@ fn bounded_and_serial() {
         let world = World::new();
         let topology = world.topology(&[Some(None); 4]);
         let epic = world.epic(&[true; 4]);
-        let output = world.run(&topology, &epic, extra);
+        let output = world.run(&topology, &epic, extra, Some(4));
         assert!(output.status.success(), "{extra:?}: {}", text(&output));
         let ev = events(&output);
         assert!(
@@ -378,7 +388,7 @@ fn fifty_complete_once() {
     let epic = world.epic(&[true; 50]);
     // Evidence only (no acceptance bound): the wall clock around the whole run.
     let began = std::time::Instant::now();
-    let output = world.run(&topology, &epic, &["--parallel", "50"]);
+    let output = world.run(&topology, &epic, &["--parallel", "50"], Some(50));
     let elapsed = began.elapsed();
     assert!(output.status.success(), "{}", text(&output));
     eprintln!("fleet evidence: 50 fixture Workers, --parallel 50, elapsed {elapsed:?}");
@@ -436,7 +446,7 @@ fn dependent_receives_its_predecessor() {
     // Section 1 is a slow root; 2 follows 1 (unmarked); 3 is a fast root beside them.
     let topology = world.topology(&[Some(Some(SLOW)), Some(None), Some(None)]);
     let epic = world.epic(&[true, false, true]);
-    let output = world.run(&topology, &epic, &["--parallel", "3"]);
+    let output = world.run(&topology, &epic, &["--parallel", "3"], Some(3));
     assert!(output.status.success(), "{}", text(&output));
     let ev = events(&output);
     // Out-of-order finish: 3 ends and is distilled while 1 still runs; 2 launches only after 1
@@ -496,7 +506,7 @@ fn failure_stops_dependents() {
     // 1 (root) exits non-zero; 2 follows 1; 3 is a slow root already running beside it.
     let topology = world.topology(&[Some(Some(FAILS)), Some(None), Some(Some(SLOW))]);
     let epic = world.epic(&[true, false, true]);
-    let output = world.run(&topology, &epic, &["--parallel", "3"]);
+    let output = world.run(&topology, &epic, &["--parallel", "3"], Some(3));
     assert!(!output.status.success(), "{}", text(&output));
     assert!(
         String::from_utf8_lossy(&output.stderr).contains("section 1 Worker did not complete"),
@@ -546,7 +556,7 @@ fn parallel_is_refused_before_any_worker_exists() {
         ),
         (&split, &epic, &["--parallel", "2"][..], "hostless entry"),
     ] {
-        let output = world.run(topology, epic, extra);
+        let output = world.run(topology, epic, extra, None);
         assert!(!output.status.success(), "{extra:?}: {}", text(&output));
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(stderr.contains(needle), "{extra:?}: {}", text(&output));

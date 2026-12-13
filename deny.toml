@@ -91,6 +91,10 @@ skip = [
     { name = "sha2" },
     { name = "digest" },
     { name = "block-buffer" },
+    # Story 23.5 / 23.7 — `x509-cert` (A2A peer certificate handling) pins the
+    # der 0.7 / const-oid 0.9 line, while the digest 0.11 cluster above uses
+    # const-oid 0.10. Not a vulnerability; drop with the cluster above.
+    { name = "const-oid" },
     { name = "crypto-common" },
     { name = "hmac" },
     { name = "cpufeatures" },

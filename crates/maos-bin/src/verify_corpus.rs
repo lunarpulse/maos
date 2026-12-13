@@ -1161,13 +1161,18 @@ mod tests {
         ] {
             assert!(matches!(classify(invalid), ImageError::Invalid));
         }
-        for gap in [
-            T3Error::TrustAnchorMissing(
-                "MAOS_T3_IMAGE_TRUST_ANCHOR_PUB_HEX env-var not set".into(),
-            ),
-            T3Error::PlaceholderImageLock,
-            T3Error::NoDefaultImage,
-        ] {
+        let missing_anchor = || {
+            T3Error::TrustAnchorMissing("MAOS_T3_IMAGE_TRUST_ANCHOR_PUB_HEX env-var not set".into())
+        };
+        assert!(matches!(
+            classify_with(missing_anchor(), false),
+            ImageError::NotProvisioned
+        ));
+        assert!(matches!(
+            classify_with(missing_anchor(), true),
+            ImageError::Invalid
+        ));
+        for gap in [T3Error::PlaceholderImageLock, T3Error::NoDefaultImage] {
             assert!(matches!(classify(gap), ImageError::NotProvisioned));
         }
         let mismatch = BridgeError::SandboxRefused(format!(

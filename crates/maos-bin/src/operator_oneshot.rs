@@ -592,10 +592,12 @@ mod real {
         )
     }
 
-    /// The dev/inode of the artifact `name` inside the HELD directory handle `dir`, opened (and,
-    /// when it does not exist yet, created) relative to that handle without following a link in
-    /// the final component. The descriptor is closed again: only the identity is kept.
-    fn artifact_identity(dir: &File, name: &std::ffi::OsStr) -> Result<(u64, u64), Refusal> {
+    /// Open the artifact relative to the held directory without following a final symlink.
+    /// Keep the descriptor alive across the SQLite open so its inode cannot be recycled.
+    fn artifact_identity(
+        dir: &File,
+        name: &std::ffi::OsStr,
+    ) -> Result<(File, (u64, u64)), Refusal> {
         use rustix::fs::{fstat, openat, FileType, Mode, OFlags};
         let replaced = || Refusal::new("operator_trust_artifact_replaced", EXIT_TRUST);
         let mut parts = std::path::Path::new(name).components();
@@ -617,17 +619,23 @@ mod real {
             return Err(replaced());
         }
         #[allow(clippy::unnecessary_cast)]
-        Ok((stat.st_dev as u64, stat.st_ino as u64))
+        Ok((fd.into(), (stat.st_dev as u64, stat.st_ino as u64)))
     }
 
-    /// Whether this process holds an open descriptor on the file `(device, inode)`.
-    fn holds_open(identity: (u64, u64)) -> bool {
+    /// Whether this process holds another descriptor on the file `(device, inode)`.
+    fn holds_open(identity: (u64, u64), held: &[std::os::fd::RawFd]) -> bool {
         use std::os::unix::fs::MetadataExt;
         let Ok(entries) = std::fs::read_dir("/proc/self/fd") else {
             return false;
         };
         entries.flatten().any(|entry| {
-            std::fs::metadata(entry.path()).is_ok_and(|meta| (meta.dev(), meta.ino()) == identity)
+            entry
+                .file_name()
+                .to_str()
+                .and_then(|name| name.parse().ok())
+                .is_some_and(|fd| !held.contains(&fd))
+                && std::fs::metadata(entry.path())
+                    .is_ok_and(|meta| (meta.dev(), meta.ino()) == identity)
         })
     }
 
@@ -655,8 +663,9 @@ mod real {
                 .map(std::ffi::OsStr::to_owned)
                 .ok_or_else(|| Refusal::new("operator_trust_artifact_replaced", EXIT_TRUST))
         };
-        let audit_id = artifact_identity(audit_dir, &name_of(audit_path)?)?;
-        let global_id = artifact_identity(global_dir, &name_of(global_path)?)?;
+        use std::os::fd::AsRawFd;
+        let (audit_fd, audit_id) = artifact_identity(audit_dir, &name_of(audit_path)?)?;
+        let (global_fd, global_id) = artifact_identity(global_dir, &name_of(global_path)?)?;
         between();
         let log = maos_kernel_core::iac::TransparencyLogAdapter::open_with_global_legal_holds(
             audit_path,
@@ -664,7 +673,8 @@ mod real {
             boot_nonce,
         )
         .map_err(|_| Refusal::new("operator_audit_failed", EXIT_AUDIT))?;
-        if !holds_open(audit_id) || !holds_open(global_id) {
+        let held = [audit_fd.as_raw_fd(), global_fd.as_raw_fd()];
+        if !holds_open(audit_id, &held) || !holds_open(global_id, &held) {
             return Err(Refusal::new("operator_trust_artifact_replaced", EXIT_TRUST));
         }
         Ok(log)

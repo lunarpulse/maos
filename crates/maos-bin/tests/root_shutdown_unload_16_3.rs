@@ -1929,12 +1929,19 @@ mod cohort {
 
     fn signed_manifest(key: &SigningKey, a_fingerprint: &str, b_fingerprint: &str) -> String {
         use maos_cohort::{
-            CohortAuthority, CohortManifest, CohortMember, ConsentMatrix, ManifestSignature,
-            TeamEntry, COHORT_SCHEMA_V4, RESERVED_INTENT_HALT_RECEIPT, RESERVED_INTENT_REISSUE,
+            CohortAuthority, CohortManifest, CohortMember, ConsentMatrix, ConsentTuple,
+            ManifestSignature, TeamEntry, COHORT_SCHEMA_V4, RESERVED_INTENT_HALT_RECEIPT,
+            RESERVED_INTENT_REISSUE,
         };
         use maos_domain::ports::registry::SpiritId;
         use maos_domain::region::Region;
         use maos_domain::team::TeamId;
+
+        let tuple = |peer: &str| ConsentTuple {
+            peer: peer.to_string(),
+            role: "worker".to_string(),
+            intent: DELEGATION_CONSENT_INTENT.to_string(),
+        };
 
         toml::to_string(
             &CohortManifest {
@@ -1947,19 +1954,22 @@ mod cohort {
                 },
                 members: vec![
                     CohortMember {
-                        host_id: "host-a".to_string(),
+                        host_id: delegation::FROM_HOST.to_string(),
                         fingerprint: a_fingerprint.to_string(),
                         roles: vec!["worker".to_string()],
                         team: Some(TeamId::new("team-a").expect("valid team id")),
                     },
                     CohortMember {
-                        host_id: "host-b".to_string(),
+                        host_id: delegation::TO_HOST.to_string(),
                         fingerprint: b_fingerprint.to_string(),
                         roles: vec!["worker".to_string()],
                         team: Some(TeamId::new("team-b").expect("valid team id")),
                     },
                 ],
-                consent: ConsentMatrix::default(),
+                consent: ConsentMatrix {
+                    send: vec![tuple(delegation::FROM_HOST), tuple(delegation::TO_HOST)],
+                    accept: vec![tuple(delegation::FROM_HOST), tuple(delegation::TO_HOST)],
+                },
                 reserved_intents: vec![
                     RESERVED_INTENT_REISSUE.to_string(),
                     RESERVED_INTENT_HALT_RECEIPT.to_string(),

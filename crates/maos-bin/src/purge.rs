@@ -2100,6 +2100,14 @@ fn mount_id_at(
     Ok(0)
 }
 
+/// Flags that inspect an already-open directory itself. `AT_EMPTY_PATH` is
+/// Linux-only; other Unix hosts have no mount-ID probe (see above), so the
+/// flags are not consulted there.
+#[cfg(target_os = "linux")]
+const OPEN_DIRECTORY_FLAGS: rustix::fs::AtFlags = rustix::fs::AtFlags::EMPTY_PATH;
+#[cfg(all(unix, not(target_os = "linux")))]
+const OPEN_DIRECTORY_FLAGS: rustix::fs::AtFlags = rustix::fs::AtFlags::empty();
+
 /// Non-Linux hosts have no mount-ID probe; the device check stands alone.
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn mount_id_of(_path: &Path) -> std::io::Result<u64> {
@@ -2144,6 +2152,16 @@ fn tree_holds_mount(path: &Path) -> bool {
 fn device_of(metadata: &std::fs::Metadata) -> u64 {
     use std::os::unix::fs::MetadataExt as _;
     metadata.dev()
+}
+
+/// A `rustix` device number as the `u64` `MetadataExt::dev()` reports; the
+/// type is signed and narrower on some Unix hosts.
+#[cfg(unix)]
+fn device_bits(device: rustix::fs::Dev) -> u64 {
+    #[allow(clippy::unnecessary_cast)]
+    {
+        device as u64
+    }
 }
 
 #[cfg(not(unix))]
@@ -2343,7 +2361,7 @@ fn remove_tree_selective(
     }
     // A mount ID is compared with the opened directory's own, so a bind
     // mounted workspace cannot be entered through the replaced link either.
-    let opened_mount = mount_id_at(&directory, std::ffi::OsStr::new(""), AtFlags::EMPTY_PATH)
+    let opened_mount = mount_id_at(&directory, std::ffi::OsStr::new(""), OPEN_DIRECTORY_FLAGS)
         .map_err(|source| PurgeError::Io {
             operation: "inspect purge root mount",
             path: path.to_path_buf(),
@@ -2427,16 +2445,12 @@ fn remove_directory_contents(
     protected: &[PathBuf],
     left_files: &mut Vec<PathBuf>,
 ) -> Result<(), PurgeError> {
-    let root_mount = mount_id_at(
-        directory,
-        std::ffi::OsStr::new(""),
-        rustix::fs::AtFlags::EMPTY_PATH,
-    )
-    .map_err(|source| PurgeError::Io {
-        operation: "inspect purge directory mount",
-        path: logical_path.to_path_buf(),
-        source,
-    })?;
+    let root_mount = mount_id_at(directory, std::ffi::OsStr::new(""), OPEN_DIRECTORY_FLAGS)
+        .map_err(|source| PurgeError::Io {
+            operation: "inspect purge directory mount",
+            path: logical_path.to_path_buf(),
+            source,
+        })?;
     remove_directory_contents_on(
         directory,
         logical_path,
@@ -2485,7 +2499,7 @@ fn remove_directory_contents_on(
                 let Ok(metadata) = std::fs::symlink_metadata(path) else {
                     return true;
                 };
-                device_of(&metadata) != u64::from(root_device)
+                device_of(&metadata) != device_bits(root_device)
                     || !matches!(mount_id_of(path), Ok(id) if id == root_mount)
             });
             continue;
@@ -2538,7 +2552,7 @@ fn remove_directory_contents_on(
             let opened_mount = mount_id_at(
                 &child_directory,
                 std::ffi::OsStr::new(""),
-                AtFlags::EMPTY_PATH,
+                OPEN_DIRECTORY_FLAGS,
             )
             .map_err(|source| PurgeError::Io {
                 operation: "inspect opened directory entry mount",

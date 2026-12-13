@@ -1824,7 +1824,7 @@ impl A2ARouterCore {
             || intent.eq_ignore_ascii_case(COHORT_INTENT_DIGEST_READ)
             || intent.eq_ignore_ascii_case(COHORT_INTENT_COLLECTIVE_SHARE)
             || intent.eq_ignore_ascii_case(CROSS_TEAM_COLLECTIVE_ERASE_INTENT)
-}
+    }
 
     /// [`Self::interpret_response`] for a response to a known outbound
     /// `request` (D-R18).
@@ -2252,7 +2252,7 @@ impl A2ARouterCore {
             .await
         {
             return refusal.into_response(request.id);
-}
+        }
 
         let cohort_intent = Self::consent_match_key(frame);
         if !Self::is_reserved_cohort_intent(&cohort_intent) {
@@ -3700,7 +3700,11 @@ mod tests {
         let core = orphan_core(RecordingOrphanPort::new(Ok(orphan_receipt_id()))).await;
         let request = orphan_request(orphan_notice_id());
         let peer = HostId("loopback".to_string());
-        for code in [CODE_INTENT_DENIED, CODE_INTERNAL, CODE_PIN_MISMATCH_NOT_PINNED] {
+        for code in [
+            CODE_INTENT_DENIED,
+            CODE_INTERNAL,
+            CODE_PIN_MISMATCH_NOT_PINNED,
+        ] {
             let nack = A2AJsonRpcResponse::nack(
                 request.id,
                 code,

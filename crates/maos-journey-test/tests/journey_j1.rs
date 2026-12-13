@@ -358,6 +358,10 @@ fn j1_resume_continuity_ref_identity_oracle() {
         .env("HOME", t3_substrate::isolated_runtime_home(&home))
         .env("XDG_DATA_HOME", &world.env()["XDG_DATA_HOME"])
         .env("MAOS_HOME", &home)
+        .env(
+            "MAOS_OPERATOR_POLICY_FILE",
+            &world.env()["MAOS_OPERATOR_POLICY_FILE"],
+        )
         .env("MAOS_INFERENCE_MODE", "replay")
         .env("MAOS_REPLAY_STRICT", "1")
         .env("MAOS_REPLAY_CASSETTE", root.join(FOUNDER_LOOP_CASSETTE))

@@ -297,8 +297,8 @@ fn unknown_and_missing_fields_refused_everywhere() {
 
 #[test]
 fn duplicate_json_keys_refused() {
-    let text = serde_json::to_string(&doc()).unwrap().replacen(
-        // xtask-serde-allow: synthetic test fixture
+    let text = serde_json::to_string(&doc()).unwrap(); // xtask-serde-allow: synthetic test fixture
+    let text = text.replacen(
         "\"run_id\":\"run-0042\"",
         "\"run_id\":\"run-0042\",\"run_id\":\"run-0043\"",
         1,
