@@ -110,7 +110,7 @@ static HOLDOUT_V2_PACKET: Packet = Packet {
 
 /// A closed set of compiled Mira prompt revisions. No archive can name an
 /// arbitrary template: each revision is one audited, compiled-in text bound to
-/// one packet. Production stays on V1; V2 is evaluation only.
+/// one packet. V2 is the production prompt; V1 is the historical replay pair.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Revision {
     V1,
@@ -120,16 +120,16 @@ enum Revision {
 impl Revision {
     const fn version(self) -> &'static str {
         match self {
-            Self::V1 => ::mira::SIGNAL_PROMPT_VERSION,
-            Self::V2 => ::mira::SIGNAL_PROMPT_V2_VERSION,
+            Self::V1 => ::mira::SIGNAL_PROMPT_V1_VERSION,
+            Self::V2 => ::mira::SIGNAL_PROMPT_VERSION,
         }
     }
 
     /// The exact compiled instruction prefix.
     const fn prompt(self) -> &'static str {
         match self {
-            Self::V1 => ::mira::SIGNAL_PROMPT,
-            Self::V2 => ::mira::SIGNAL_PROMPT_V2,
+            Self::V1 => ::mira::SIGNAL_PROMPT_V1,
+            Self::V2 => ::mira::SIGNAL_PROMPT,
         }
     }
 
@@ -1028,7 +1028,8 @@ mod tests {
         }
         assert_eq!(Revision::V1.version(), "signal-v1");
         assert_eq!(Revision::V2.version(), "signal-v2");
-        assert_eq!(::mira::SIGNAL_PROMPT_VERSION, "signal-v1");
+        assert_eq!(::mira::SIGNAL_PROMPT_VERSION, "signal-v2");
+        assert_eq!(::mira::SIGNAL_PROMPT_V1_VERSION, "signal-v1");
         assert_eq!(
             Revision::V1.template_pin(),
             "19187eaf7eb586005a07a1be72463ab6b92e0b2c4ade811184dcb91a5e91b866"
@@ -1037,8 +1038,12 @@ mod tests {
             Revision::V2.template_pin(),
             "4b34e1073478eaa7ff4a405808b20f063e6682c2dbd43f5011eda18552c31bfb"
         );
-        assert_eq!(Revision::V1.prompt(), ::mira::SIGNAL_PROMPT);
-        assert_eq!(Revision::V2.prompt(), ::mira::SIGNAL_PROMPT_V2);
+        // V2 is the production pair (same bytes, no second copy); V1 is the historical pair.
+        assert_eq!(Revision::V1.prompt(), ::mira::SIGNAL_PROMPT_V1);
+        assert_eq!(Revision::V2.prompt(), ::mira::SIGNAL_PROMPT);
+        assert_eq!(Revision::V2.version(), ::mira::SIGNAL_PROMPT_VERSION);
+        assert_ne!(Revision::V1.prompt(), Revision::V2.prompt());
+        assert_eq!(COLLECTION_REVISION, Revision::V2);
         assert_eq!(
             Revision::V2.packet().corpus_version,
             "spirit-eval-28-4-mira-holdout-v2"
@@ -1459,7 +1464,7 @@ mod tests {
             assert_eq!(req.options.model_id.as_deref(), Some(PIN.1));
             assert_eq!(
                 req.prompt,
-                format!("{}{}", ::mira::SIGNAL_PROMPT_V2, row.input),
+                format!("{}{}", ::mira::SIGNAL_PROMPT, row.input),
                 "{}",
                 row.id
             );
@@ -1482,9 +1487,10 @@ mod tests {
     }
 
     #[test]
-    fn production_prompt_stays_v1_and_v1_requests_use_it() {
-        assert_eq!(::mira::SIGNAL_PROMPT_VERSION, "signal-v1");
-        assert_ne!(::mira::SIGNAL_PROMPT, ::mira::SIGNAL_PROMPT_V2);
+    fn production_prompt_is_v2_and_v1_requests_use_the_historical_prompt() {
+        assert_eq!(::mira::SIGNAL_PROMPT_VERSION, "signal-v2");
+        assert_eq!(::mira::SIGNAL_PROMPT_V1_VERSION, "signal-v1");
+        assert_ne!(::mira::SIGNAL_PROMPT, ::mira::SIGNAL_PROMPT_V1);
         let plan = plan_for(Revision::V1).expect("historical plan derives");
         assert_eq!(plan.prompt_version, "signal-v1");
         assert_eq!(plan.corpus_version, "spirit-eval-28-4-mira-holdout-v1");
@@ -1492,7 +1498,7 @@ mod tests {
         for (row, job) in rows.iter().zip(&plan.jobs) {
             assert_eq!(
                 job.request.prompt,
-                format!("{}{}", ::mira::SIGNAL_PROMPT, row.input)
+                format!("{}{}", ::mira::SIGNAL_PROMPT_V1, row.input)
             );
         }
     }

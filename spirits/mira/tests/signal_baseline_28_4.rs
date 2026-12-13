@@ -797,15 +797,32 @@ fn a_malformed_completion_surfaces_only_a_fixed_code_never_the_serde_diagnostic(
     }
 }
 
-// ───────────────────── signal-v2 (evaluation-only candidate) ─────────────────────
+// ───────────────── signal-v2 (production) and signal-v1 (historical) ─────────────────
+
+fn sha256_hex(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
 
 #[test]
-fn signal_v2_is_an_evaluation_prefix_and_production_stays_on_v1() {
-    use mira::{extract_signal_with_prompt, SIGNAL_PROMPT_V2, SIGNAL_PROMPT_V2_VERSION};
-    assert_eq!(mira::SIGNAL_PROMPT_VERSION, "signal-v1");
-    assert_eq!(SIGNAL_PROMPT_V2_VERSION, "signal-v2");
-    assert_ne!(SIGNAL_PROMPT, SIGNAL_PROMPT_V2);
-    assert!(SIGNAL_PROMPT_V2.ends_with("Incident report:\n"));
+fn signal_v2_is_production_and_signal_v1_is_an_explicit_historical_pair() {
+    use mira::{extract_signal_with_prompt, SIGNAL_PROMPT_V1, SIGNAL_PROMPT_V1_VERSION};
+    // Production is exactly the v2 file and version; v1 survives only under historical names.
+    assert_eq!(mira::SIGNAL_PROMPT_VERSION, "signal-v2");
+    assert_eq!(SIGNAL_PROMPT_V1_VERSION, "signal-v1");
+    assert_ne!(SIGNAL_PROMPT, SIGNAL_PROMPT_V1);
+    assert_eq!(
+        sha256_hex(SIGNAL_PROMPT),
+        "4b34e1073478eaa7ff4a405808b20f063e6682c2dbd43f5011eda18552c31bfb"
+    );
+    assert_eq!(
+        sha256_hex(SIGNAL_PROMPT_V1),
+        "19187eaf7eb586005a07a1be72463ab6b92e0b2c4ade811184dcb91a5e91b866"
+    );
+    assert!(SIGNAL_PROMPT.ends_with("Incident report:\n"));
 
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -817,11 +834,13 @@ fn signal_v2_is_an_evaluation_prefix_and_production_stays_on_v1() {
     for record in records {
         let input = text_of(&record["input"]);
         let reply = r#"{"abstain":{"reason":"missing","field":"baseline"}}"#;
-        let evaluation = AuthoredPort::replying(reply);
-        extract_signal_with_prompt(SIGNAL_PROMPT_V2, &input, Some(&evaluation)).unwrap();
-        assert_eq!(evaluation.prompts(), [format!("{SIGNAL_PROMPT_V2}{input}")]);
-        // The production entry point is unchanged: always the v1 prefix.
+        // The default production entry point sends the full v2 template plus the unchanged
+        // incident suffix.
         let (_, prompts) = extract_via(&input, reply);
         assert_eq!(prompts, [format!("{SIGNAL_PROMPT}{input}")]);
+        // Historical replay is explicit and sends only the v1 template.
+        let historical = AuthoredPort::replying(reply);
+        extract_signal_with_prompt(SIGNAL_PROMPT_V1, &input, Some(&historical)).unwrap();
+        assert_eq!(historical.prompts(), [format!("{SIGNAL_PROMPT_V1}{input}")]);
     }
 }

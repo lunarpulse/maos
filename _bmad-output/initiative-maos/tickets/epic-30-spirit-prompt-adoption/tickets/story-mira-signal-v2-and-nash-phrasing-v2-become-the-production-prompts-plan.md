@@ -3,7 +3,7 @@ title: "Mira signal-v2 and Nash phrasing-v2 become the production prompts"
 type: feature
 ticket: 1
 created: '2026-12-12'
-status: ready-for-dev
+status: done
 baseline_revision: '57df2f99789a16a4d6f5a9c838644c64eb519f66'
 risk: medium
 review: full
@@ -62,3 +62,17 @@ cargo xtask check-ticket-tree --json
 ```
 
 The xtask targets cover existing protocol/price, manifest currency and proof-doc selection; none pins either production template. The 29.2 custody witness needs local Git history, not provider access. No new gate.
+
+## Closure evidence (2026-12-13)
+
+Mira `signal-v2` and Nash `phrasing-v2` are the production prompts, with the digests in the preflight table unchanged. `spirits/mira/src/task.rs` and `spirits/nash/src/lib.rs` include each v2 file once; V2 evaluation revisions reference those production constants, while `SIGNAL_PROMPT_V1` and `PHRASING_PROMPT_V1` remain for historical replay. Production parsers, manifest pins, memory keys, response shapes, all four template digests and all four packet digests are unchanged.
+
+Independent GPT-family review returned ACCEPT-WITH-FIXES. Both P2s were fixed: Nash replay controls run under each row's revision with a witness test, and the duplicate Mira baseline-test include was removed.
+
+Story 28.3 introduced a clean-checkout regression: `eval_distill_18_3::the_promoted_name_is_refused_for_a_seed_copy_and_an_uncalibrated_recording` depended on a git-ignored local archive through the committed floors record. It now uses a scratch workspace root, retains the refusals and adds a positive control. The Epic 28 candidate branch without this fix is red on a clean checkout for that one test.
+
+**Orchestrator-observed local verification:** `cargo check --workspace --all-targets` was clean. Tests passed for `mira`, `nash`, `maos-bench`, `researcher`, `orchestrator`; maos-bin targets `native_task_22_8`, `eval_spirit_replay_28_4`, `residual_closure_29`, `manifest_model_pin_s1`, `smoke_mira_nash_tcp_8_13`, `eval_distill_18_3`; `maos-journey-test` all targets and `journey_always_on` under replay; and xtask targets `spirit_eval_protocol_28_1`, `model_currency_gate`, `prepush_20_16`, `ci_shape_18_0`. No failures were reported. Seven xtask gates passed; kernel tokei remained 22,919. Exact landing revision and individual test counts were not supplied.
+
+Adoption rests on the 2026-12-12 operator-run local live measurements: one draw per cell and agent-family independent labels/adjudication, not hosted or billing evidence. No post-adoption live smoke was run; it was optional and unauthorized. No new paid spend. Hosted CI was not run. The 29.2 frozen-packet hygiene ledger still does not enroll `orchestrator-v3.json`, `mira-v2.json` or `nash-v4.json`.
+
+Done under 2026-12-06 local-evidence ruling (extending the 2026-11-21 ruling), not new hosted or paid evidence; candidate unmerged; v1.1.0 tag, release approval, hosted/macOS legs and exact-landing-revision review deferred.

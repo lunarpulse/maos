@@ -45,7 +45,7 @@ mod task;
 pub use task::{
     extract_signal, extract_signal_with_prompt, memory_key, AbstentionReason, AdvisoryRoute,
     DiagnosisMemory, Extraction, SignalField, TaskAnswer, TaskError, MEMORY_KEY_PREFIX,
-    SIGNAL_PROMPT, SIGNAL_PROMPT_V2, SIGNAL_PROMPT_V2_VERSION, SIGNAL_PROMPT_VERSION,
+    SIGNAL_PROMPT, SIGNAL_PROMPT_V1, SIGNAL_PROMPT_V1_VERSION, SIGNAL_PROMPT_VERSION,
 };
 
 /// The scalar tag Mira's `[epistemic_policy]` halt rule watches (must match

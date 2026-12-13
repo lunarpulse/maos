@@ -43,8 +43,12 @@ fn root() -> PathBuf {
 }
 
 fn eval(home: &Path, args: &[&str]) -> Output {
+    eval_at(&root(), home, args)
+}
+
+fn eval_at(workspace: &Path, home: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_maos"))
-        .current_dir(root())
+        .current_dir(workspace)
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .env("HOME", home)
@@ -503,47 +507,126 @@ fn a_live_recording_replays_beside_the_seed_only_by_explicit_cassette() {
     assert_eq!(std::fs::read(root().join(CASSETTE)).unwrap(), seed_bytes);
 }
 
+/// [`scratch_root`] (no ignored local evidence archive of the checkout) plus,
+/// when given, its own `spirits/researcher/eval/floors.toml`.
+fn scratch_with_floors(dir: &Path, floors: Option<&str>) -> PathBuf {
+    let workspace = scratch_root(dir);
+    if let Some(text) = floors {
+        let to = workspace.join(maos_eval::distill_replay::FLOORS_FILE);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::write(to, text).unwrap();
+    }
+    workspace
+}
+
+/// The committed floor record with its archived judge result replaced by a
+/// scratch archive (written under `workspace`) whose recording digest is
+/// `survey_sha256`: 29 findings, k = 5, every repeat agreeing, exactly the
+/// counts the committed record states.
+fn floors_with_scratch_archive(workspace: &Path, survey_sha256: &str) -> String {
+    let committed =
+        std::fs::read_to_string(root().join(maos_eval::distill_replay::FLOORS_FILE)).unwrap();
+    let record: toml::Value = toml::from_str(&committed).unwrap();
+    let judge = &record["judge"];
+    let (file, sha) = (
+        judge["result_file"].as_str().unwrap(),
+        judge["result_sha256"].as_str().unwrap(),
+    );
+    let (k, findings) = (
+        judge["k"].as_integer().unwrap() as usize,
+        judge["findings"].as_integer().unwrap() as usize,
+    );
+    let verdicts: serde_json::Map<String, Value> = (0..findings)
+        .map(|i| {
+            (
+                format!("f{i}"),
+                serde_json::json!({ "verdicts": vec![true; k] }),
+            )
+        })
+        .collect();
+    let archive = serde_json::json!({
+        "event": "eval_distill",
+        "judge_prompt_sha256": judge["prompt_sha256"],
+        "judge_repeat": {
+            "k": k,
+            "judge_calls": k * findings,
+            "findings": verdicts,
+            "survey_cassette_sha256": survey_sha256,
+        },
+    });
+    let bytes = serde_json::to_vec(&archive).unwrap();
+    let name = "scratch-judge-result.json";
+    std::fs::write(workspace.join(name), &bytes).unwrap();
+    committed
+        .replace(file, name)
+        .replace(sha, &format!("{:x}", Sha256::digest(&bytes)))
+}
+
 /// 28.3 correction round 1 (1): the seed copied to the promoted name replayed
 /// its frozen verdicts with zero judge calls and exited 0. The promoted name
 /// needs `live-record` provenance AND the digest the floor record's archived
 /// judge result names; neither a seed copy nor an uncalibrated recording has it.
+/// Hermetic: the scratch root holds its own floor record and archive, never the
+/// checkout's ignored local evidence.
 #[test]
 fn the_promoted_name_is_refused_for_a_seed_copy_and_an_uncalibrated_recording() {
     let home = tempfile::tempdir().unwrap();
     let promoted = home.path().join("distill-corpus-v0.promoted.json");
+    let args = [
+        "--class",
+        "researcher",
+        "--cassette",
+        promoted.to_str().unwrap(),
+    ];
+    let (run, recorded) = record(home.path(), faithful, None);
+    run.unwrap();
+    let recorded_sha = format!("{:x}", Sha256::digest(std::fs::read(&recorded).unwrap()));
+
+    // No floor record at all: a seed copy and a recording are both refused.
+    let bare = scratch_with_floors(&home.path().join("bare"), None);
     std::fs::copy(root().join(CASSETTE), &promoted).unwrap();
-    let out = eval(
-        home.path(),
-        &[
-            "--class",
-            "researcher",
-            "--cassette",
-            promoted.to_str().unwrap(),
-        ],
-    );
+    let out = eval_at(&bare, home.path(), &args);
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
     assert!(stderr(&out).contains("promoted"), "{}", stderr(&out));
     assert!(out.stdout.is_empty(), "no scored line for a seed copy");
-
-    let (run, recorded) = record(home.path(), faithful, None);
-    run.unwrap();
     std::fs::copy(&recorded, &promoted).unwrap();
-    let out = eval(
-        home.path(),
-        &[
-            "--class",
-            "researcher",
-            "--cassette",
-            promoted.to_str().unwrap(),
-        ],
-    );
+    let out = eval_at(&bare, home.path(), &args);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(stderr(&out).contains("floor record"), "{}", stderr(&out));
+    assert!(out.stdout.is_empty());
+
+    // A calibrated record whose archive names ANOTHER recording's digest.
+    let dir = home.path().join("other");
+    std::fs::create_dir_all(&dir).unwrap();
+    let ws = scratch_with_floors(&dir, None);
+    let floors = floors_with_scratch_archive(&ws, &"0".repeat(64));
+    let ws = scratch_with_floors(&dir, Some(&floors));
+    std::fs::copy(root().join(CASSETTE), &promoted).unwrap();
+    let out = eval_at(&ws, home.path(), &args);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(stderr(&out).contains("promoted"), "{}", stderr(&out));
+    std::fs::copy(&recorded, &promoted).unwrap();
+    let out = eval_at(&ws, home.path(), &args);
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
     assert!(
-        stderr(&out).contains("promotion digest") || stderr(&out).contains("floor record"),
+        stderr(&out).contains("promotion digest"),
         "{}",
         stderr(&out)
     );
     assert!(out.stdout.is_empty());
+
+    // Control: the same record naming THIS recording's digest promotes it.
+    let dir = home.path().join("calibrated");
+    std::fs::create_dir_all(&dir).unwrap();
+    let ws = scratch_with_floors(&dir, None);
+    let floors = floors_with_scratch_archive(&ws, &recorded_sha);
+    let ws = scratch_with_floors(&dir, Some(&floors));
+    let out = eval_at(&ws, home.path(), &args);
+    assert!(
+        !stderr(&out).contains("promotion digest") && !stderr(&out).contains("promoted"),
+        "{}",
+        stderr(&out)
+    );
 }
 
 #[test]

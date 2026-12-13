@@ -9,6 +9,7 @@ after: []
 refined: true
 priority: small
 risk: medium
+status: done
 ---
 
 # Spirit prompt adoption
@@ -59,3 +60,9 @@ No new holdout, label, adjudication, authenticated hosted claim, smoke authoriza
 
 - Decision (operator, 2026-12-12): adopt both measured prompts together, separately from evaluation. No open D-row.
 - Forecast: +0 kernel lines (+0.000 kLOC); inspected touched Spirit, replay and witness files. Expected 22,919 tokei; 81 below the 23,000 alarm, envelope 24,000.
+
+## Closure (2026-12-13)
+
+Story 30.1 adopted Mira `signal-v2` and Nash `phrasing-v2`; historical v1 replay remains available. The [story plan](tickets/story-mira-signal-v2-and-nash-phrasing-v2-become-the-production-prompts-plan.md#closure-evidence-2026-12-13) records the supplied local verification, review fixes and limits; the [retrospective](epic-30-spirit-prompt-adoption-retrospective.md) records the acceptance and residuals. Hosted CI and post-adoption live smoke were not run.
+
+Done under 2026-12-06 local-evidence ruling (extending the 2026-11-21 ruling), not new hosted or paid evidence; candidate unmerged; v1.1.0 tag, release approval, hosted/macOS legs and exact-landing-revision review deferred.

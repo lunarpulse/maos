@@ -164,6 +164,31 @@ workspace feature unification means a workspace archive must not replace a packa
   uploading alongside those logs so artifact layout stays coherent. Do not weaken tree-ID provenance or ignore
   arbitrary untracked files to accommodate a consumer's own outputs.
 
+## Mira and Nash prompt adoption (Story 30.1)
+
+As of Story 30.1, the production Mira prompt is `signal-v2` (SHA-256
+`4b34e1073478eaa7ff4a405808b20f063e6682c2dbd43f5011eda18552c31bfb`), bound to the current packet
+`mira-v2.json`; the production Nash prompt is `phrasing-v2` (SHA-256
+`f39801f6931f135cbf6404d36b633488901f6aa04ab28a2d427b18463550de4f`), bound to `nash-v4.json`.
+The historical pairs are replay-only: Mira `signal-v1` (SHA-256
+`19187eaf7eb586005a07a1be72463ab6b92e0b2c4ade811184dcb91a5e91b866`) with `mira.json`, and Nash
+`phrasing-v1` (SHA-256 `86f9fc3d83da50156c82078143f5321b595615338471e1e7b736a3dc4b9a8020`) with
+`nash-v3.json`. New admissions refuse the historical pairs.
+
+The adoption rests on the 2026-12-12 local live measurements: one draw per cell, with agent-family independent labels
+and adjudication. They were operator-run locally, not hosted evidence or billing evidence. No post-adoption live smoke
+was run; it was optional and unauthorized.
+
+The no-spend commands for this adoption are:
+
+```sh
+cargo test -p mira
+cargo test -p nash
+cargo test -p maos-bench
+cargo test -p maos-bin --test native_task_22_8 --test eval_spirit_replay_28_4 --test residual_closure_29 --test manifest_model_pin_s1 --test smoke_mira_nash_tcp_8_13
+MAOS_INFERENCE_MODE=replay cargo test -p maos-journey-test --test journey_always_on
+```
+
 ## Standing local verification set (Epic 29, Story 29.4)
 
 The integrated cross-epic local set for E24–E28. Reviews still select touched suites and the default pre-push stays

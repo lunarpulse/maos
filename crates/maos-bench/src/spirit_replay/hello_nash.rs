@@ -38,8 +38,8 @@ pub(super) const NASH_ROWS: usize = 12;
 
 /// A compiled Nash phrasing revision: the template it sends and the frozen packet it is
 /// evaluated on. V1 is the historical `phrasing-v1` + `nash-v3.json` evidence (replay only);
-/// V2 is the evaluation-only candidate `phrasing-v2` + `nash-v4.json`, the one a new
-/// collection captures. Production stays on `phrasing-v1`.
+/// V2 is the production `phrasing-v2` + `nash-v4.json`, the one a new collection captures
+/// and the one ordinary capture (the default) sends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum NashRevision {
     V1,
@@ -598,8 +598,8 @@ pub(super) fn load_nash_for(revision: NashRevision) -> Result<Vec<NashRecord>, S
 }
 
 /// Build the 12 pinned Nash requests from already validated holdout rows, under the revision
-/// they were loaded with. Production `architect_phrased` is `V1`; V2 requests are captured
-/// through the evaluation-only `architect_phrased_with`.
+/// they were loaded with. Production `architect_phrased` is `V2`; rows of either revision are
+/// captured through `architect_phrased_with` so a historical `V1` plan stays replayable.
 pub(super) fn nash_from_rows(rows: &[NashRecord]) -> Result<Plan, String> {
     let revision = rows
         .first()
@@ -810,8 +810,12 @@ mod tests {
         assert_eq!((count("low"), count("medium"), count("high")), (4, 4, 4));
         for job in &plan.jobs {
             check_binding(&job.row_id, &job.request, "anthropic", "claude-haiku-5-5").expect("pin");
-            assert!(job.request.prompt.starts_with(nash::PHRASING_PROMPT_V2));
-            assert!(!job.request.prompt.starts_with(nash::PHRASING_PROMPT));
+            assert!(job.request.prompt.starts_with(nash::PHRASING_PROMPT));
+            assert!(!job.request.prompt.starts_with(nash::PHRASING_PROMPT_V1));
+            assert_eq!(
+                nash::PhrasingPromptRevision::V2.template(),
+                nash::PHRASING_PROMPT
+            );
             assert_eq!(job.request.options.max_tokens, 300);
         }
     }
@@ -823,16 +827,35 @@ mod tests {
         assert_eq!(plan.corpus_version, "spirit-eval-28-4-nash-holdout-v3");
         assert_eq!(plan.prompt_version, "phrasing-v1");
         for job in &plan.jobs {
-            assert!(job.request.prompt.starts_with(nash::PHRASING_PROMPT));
+            assert!(job.request.prompt.starts_with(nash::PHRASING_PROMPT_V1));
+            assert!(!job.request.prompt.starts_with(nash::PHRASING_PROMPT));
         }
         assert!(plan.jobs[1].request.prompt.contains(
             "Deterministic fix: isolate 'Caraway quote reader' behind a circuit-breaker"
         ));
-        let v2 = load_nash().expect("v2 rows");
-        assert_ne!(
-            plan.jobs[0].request.prompt,
-            nash_from_rows(&v2).expect("v2 plan").jobs[0].request.prompt
+        // Ordinary capture (the production default) is the explicit V2 request, never V1.
+        let capture = |explicit: Option<PhrasingPromptRevision>| {
+            let advisory = rows[0].input.advisory();
+            prepare(move |port| {
+                let nash = Nash::default().with_inference_port(Arc::new(PinnedPort {
+                    inner: port,
+                    provider: NASH_PIN.0,
+                    model: NASH_PIN.1,
+                }));
+                match explicit {
+                    None => nash.architect_phrased(&advisory),
+                    Some(r) => nash.architect_phrased_with(&advisory, r),
+                }
+            })
+            .expect("capture")
+        };
+        let default = capture(None);
+        assert_eq!(
+            default.prompt,
+            capture(Some(PhrasingPromptRevision::V2)).prompt
         );
+        assert_ne!(default.prompt, plan.jobs[0].request.prompt);
+        assert!(default.prompt.starts_with(nash::PHRASING_PROMPT));
     }
 
     #[test]

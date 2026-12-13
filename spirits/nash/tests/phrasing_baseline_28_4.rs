@@ -30,7 +30,7 @@ use maos_domain::ports::inference::{
 };
 use nash::{
     AdvisoryInput, ArchitectureProposal, Nash, PhrasingPromptRevision, PHRASING_PROMPT,
-    PHRASING_PROMPT_V2, PHRASING_PROMPT_VERSION, PHRASING_PROMPT_VERSION_V2,
+    PHRASING_PROMPT_V1, PHRASING_PROMPT_VERSION, PHRASING_PROMPT_VERSION_V1,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -972,10 +972,10 @@ fn format_invalid_replies_are_errors_never_a_proposal() {
     assert_eq!(result.unwrap().proposed_fix, ok);
 }
 
-/// The V2 template is evaluation-only: production `architect_phrased` still sends `phrasing-v1`,
-/// and only the explicit revision sends the candidate, with the same facts after it.
+/// Production `architect_phrased` sends `phrasing-v2`; the historical `phrasing-v1` is reachable
+/// only through the explicit revision, with the same facts after either template.
 #[test]
-fn candidate_template_is_selected_only_by_the_explicit_revision() {
+fn production_template_is_v2_and_v1_is_historical_only() {
     let advisory = AdvisoryInput {
         subject: "Quill gauge".into(),
         finding: "gauge drifted; cause unconfirmed".into(),
@@ -1000,14 +1000,36 @@ fn candidate_template_is_selected_only_by_the_explicit_revision() {
     };
     assert_eq!(sent(None), format!("{PHRASING_PROMPT}{facts}"));
     assert_eq!(
-        sent(Some(PhrasingPromptRevision::V1)),
+        sent(Some(PhrasingPromptRevision::V2)),
         format!("{PHRASING_PROMPT}{facts}")
     );
     assert_eq!(
-        sent(Some(PhrasingPromptRevision::V2)),
-        format!("{PHRASING_PROMPT_V2}{facts}")
+        sent(Some(PhrasingPromptRevision::V1)),
+        format!("{PHRASING_PROMPT_V1}{facts}")
     );
-    assert_eq!(PHRASING_PROMPT_VERSION, "phrasing-v1");
-    assert_eq!(PHRASING_PROMPT_VERSION_V2, "phrasing-v2");
-    assert_ne!(PHRASING_PROMPT, PHRASING_PROMPT_V2);
+    assert_eq!(PHRASING_PROMPT_VERSION, "phrasing-v2");
+    assert_eq!(PHRASING_PROMPT_VERSION_V1, "phrasing-v1");
+    assert_eq!(
+        PhrasingPromptRevision::V2.version(),
+        PHRASING_PROMPT_VERSION
+    );
+    assert_eq!(
+        PhrasingPromptRevision::V1.version(),
+        PHRASING_PROMPT_VERSION_V1
+    );
+    assert_ne!(PHRASING_PROMPT, PHRASING_PROMPT_V1);
+    let hex = |text: &str| -> String {
+        Sha256::digest(text.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    };
+    assert_eq!(
+        hex(PHRASING_PROMPT),
+        "f39801f6931f135cbf6404d36b633488901f6aa04ab28a2d427b18463550de4f"
+    );
+    assert_eq!(
+        hex(PHRASING_PROMPT_V1),
+        "86f9fc3d83da50156c82078143f5321b595615338471e1e7b736a3dc4b9a8020"
+    );
 }

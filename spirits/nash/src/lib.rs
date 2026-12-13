@@ -32,30 +32,30 @@ use maos_domain::ports::inference::{InferenceOptions, InferencePort, InferenceRe
 use maos_spirit_sdk::{spirit, Ctx, Spirit};
 use serde::{Deserialize, Serialize};
 
-/// Version of the fixed phrasing template ([`PHRASING_PROMPT`]).
-pub const PHRASING_PROMPT_VERSION: &str = "phrasing-v1";
+/// Version of the production phrasing template ([`PHRASING_PROMPT`]).
+pub const PHRASING_PROMPT_VERSION: &str = "phrasing-v2";
 
-/// Version of the evaluation-only candidate template ([`PHRASING_PROMPT_V2`]).
-pub const PHRASING_PROMPT_VERSION_V2: &str = "phrasing-v2";
+/// Version of the historical template ([`PHRASING_PROMPT_V1`]). Replay and refusal only.
+pub const PHRASING_PROMPT_VERSION_V1: &str = "phrasing-v1";
 
 /// The reserved exact completion text by which the model declares it cannot comply.
 const PHRASING_REFUSE_MARKER: &str = "REFUSE";
 
 /// The fixed instruction that precedes the facts Nash asks to have phrased
-/// (`prompts/phrasing-v1.txt`, version [`PHRASING_PROMPT_VERSION`]).
-pub const PHRASING_PROMPT: &str = include_str!("../prompts/phrasing-v1.txt");
+/// (`prompts/phrasing-v2.txt`, version [`PHRASING_PROMPT_VERSION`]).
+pub const PHRASING_PROMPT: &str = include_str!("../prompts/phrasing-v2.txt");
 
-/// The evaluation-only candidate template (`prompts/phrasing-v2.txt`). Production callers
-/// ([`Nash::architect_phrased`]) never use it; only the evaluation capture and replay select it
-/// through [`PhrasingPromptRevision::V2`].
-pub const PHRASING_PROMPT_V2: &str = include_str!("../prompts/phrasing-v2.txt");
+/// The historical template (`prompts/phrasing-v1.txt`, version [`PHRASING_PROMPT_VERSION_V1`]).
+/// Production never sends it; retained archives replay it through
+/// [`PhrasingPromptRevision::V1`].
+pub const PHRASING_PROMPT_V1: &str = include_str!("../prompts/phrasing-v1.txt");
 
-/// A compiled phrasing template revision. Production is pinned to [`Self::V1`].
+/// A compiled phrasing template revision. Production is [`Self::V2`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PhrasingPromptRevision {
-    /// `phrasing-v1`, the production template.
+    /// `phrasing-v1`, the historical template (replay only).
     V1,
-    /// `phrasing-v2`, the evaluation-only candidate.
+    /// `phrasing-v2`, the production template.
     V2,
 }
 
@@ -63,16 +63,16 @@ impl PhrasingPromptRevision {
     /// The revision's version string.
     pub const fn version(self) -> &'static str {
         match self {
-            Self::V1 => PHRASING_PROMPT_VERSION,
-            Self::V2 => PHRASING_PROMPT_VERSION_V2,
+            Self::V1 => PHRASING_PROMPT_VERSION_V1,
+            Self::V2 => PHRASING_PROMPT_VERSION,
         }
     }
 
     /// The revision's exact template bytes.
     pub const fn template(self) -> &'static str {
         match self {
-            Self::V1 => PHRASING_PROMPT,
-            Self::V2 => PHRASING_PROMPT_V2,
+            Self::V1 => PHRASING_PROMPT_V1,
+            Self::V2 => PHRASING_PROMPT,
         }
     }
 }
@@ -287,11 +287,11 @@ impl Nash {
         &self,
         advisory: &AdvisoryInput,
     ) -> Result<ArchitectureProposal, String> {
-        self.architect_phrased_with(advisory, PhrasingPromptRevision::V1)
+        self.architect_phrased_with(advisory, PhrasingPromptRevision::V2)
     }
 
     /// [`Self::architect_phrased`] under an explicit compiled template revision. Evaluation
-    /// only: the production path is [`Self::architect_phrased`], which is always `V1`.
+    /// only for historical replay: the production path is [`Self::architect_phrased`], which is always `V2`.
     pub fn architect_phrased_with(
         &self,
         advisory: &AdvisoryInput,

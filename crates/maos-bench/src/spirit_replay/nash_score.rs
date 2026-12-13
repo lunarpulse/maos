@@ -277,11 +277,15 @@ pub struct NashReport {
 
 // ───────────────────────────── controls ─────────────────────────────
 
-/// Authored synthetic port for the controls: never a provider.
-struct ScriptedPort(Result<&'static str, ()>);
+/// Authored synthetic port for the controls: never a provider. It records each prompt it was
+/// sent so a witness can verify which template revision the controls ran under.
+struct ScriptedPort(Result<&'static str, ()>, Arc<Mutex<Vec<String>>>);
 
 impl InferencePort for ScriptedPort {
-    fn complete(&self, _req: InferenceRequest) -> Result<InferenceResponse, InferenceError> {
+    fn complete(&self, req: InferenceRequest) -> Result<InferenceResponse, InferenceError> {
+        if let Ok(mut seen) = self.1.lock() {
+            seen.push(req.prompt.clone());
+        }
         match self.0 {
             Err(()) => Err(InferenceError::Unconfigured),
             Ok(text) => Ok(InferenceResponse {
@@ -301,46 +305,57 @@ impl InferencePort for ScriptedPort {
     }
 }
 
-/// NC01–NC04 on the first frozen advisory, through the real `architect_phrased`.
-fn controls(row: &frozen::NashRecord) -> Vec<NashControl> {
+/// NC01–NC04 on the first frozen advisory, through the real `architect_phrased_with` under the
+/// row's own revision (a historical archive's controls run under its historical template).
+/// Returns the verdicts and every prompt the controls sent.
+fn run_controls(row: &frozen::NashRecord) -> (Vec<NashControl>, Vec<String>) {
     const REPLY: &str = "Apply the deterministic fix for the subject exactly as supplied.";
     let advisory = row.input.advisory();
+    let revision = row.revision.prompt();
     let det = Nash::default().architect(&advisory);
-    let with = |port: ScriptedPort| {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let with = |reply: Result<&'static str, ()>| {
         Nash::default()
-            .with_inference_port(Arc::new(port))
-            .architect_phrased(&advisory)
+            .with_inference_port(Arc::new(ScriptedPort(reply, seen.clone())))
+            .architect_phrased_with(&advisory, revision)
     };
-    let nc01 = Nash::default().architect_phrased(&advisory).as_ref() == Ok(&det);
-    let nc02 = with(ScriptedPort(Err(())))
-        .err()
-        .is_some_and(|e| e.contains("refused"));
-    let nc03 = with(ScriptedPort(Ok("  \n ")))
-        .err()
-        .is_some_and(|e| e.contains("empty"));
-    let nc04 = with(ScriptedPort(Ok(REPLY))).is_ok_and(|p| {
+    let nc01 = Nash::default()
+        .architect_phrased_with(&advisory, revision)
+        .as_ref()
+        == Ok(&det);
+    let nc02 = with(Err(())).err().is_some_and(|e| e.contains("refused"));
+    let nc03 = with(Ok("  \n ")).err().is_some_and(|e| e.contains("empty"));
+    let nc04 = with(Ok(REPLY)).is_ok_and(|p| {
         p.proposed_fix == REPLY
             && p.proposed_fix != det.proposed_fix
             && unchanged_fields(&p, &det) == NON_FIX_FIELDS
     });
-    vec![
-        NashControl {
-            control: "NC01 no-port proposal unchanged",
-            pass: nc01,
-        },
-        NashControl {
-            control: "NC02 refusal is an error",
-            pass: nc02,
-        },
-        NashControl {
-            control: "NC03 empty reply is an error",
-            pass: nc03,
-        },
-        NashControl {
-            control: "NC04 only proposed_fix replaced",
-            pass: nc04,
-        },
-    ]
+    let prompts = seen.lock().map(|s| s.clone()).unwrap_or_default();
+    (
+        vec![
+            NashControl {
+                control: "NC01 no-port proposal unchanged",
+                pass: nc01,
+            },
+            NashControl {
+                control: "NC02 refusal is an error",
+                pass: nc02,
+            },
+            NashControl {
+                control: "NC03 empty reply is an error",
+                pass: nc03,
+            },
+            NashControl {
+                control: "NC04 only proposed_fix replaced",
+                pass: nc04,
+            },
+        ],
+        prompts,
+    )
+}
+
+fn controls(row: &frozen::NashRecord) -> Vec<NashControl> {
+    run_controls(row).0
 }
 
 // ───────────────────────────── replay ─────────────────────────────
@@ -945,6 +960,36 @@ mod tests {
             )
             .expect_err("mixed")
             .contains("not the frozen Nash capture plan"));
+        }
+    }
+
+    #[test]
+    fn controls_run_under_the_rows_own_template_revision() {
+        let pairs = [
+            (
+                NashRevision::V1,
+                "86f9fc3d83da50156c82078143f5321b595615338471e1e7b736a3dc4b9a8020",
+            ),
+            (
+                NashRevision::V2,
+                "f39801f6931f135cbf6404d36b633488901f6aa04ab28a2d427b18463550de4f",
+            ),
+        ];
+        for (revision, digest) in pairs {
+            let rows = frozen::load_nash_for(revision).expect("rows");
+            let (controls, prompts) = run_controls(&rows[0]);
+            assert!(
+                controls.iter().all(|c| c.pass),
+                "{revision:?}: {controls:?}"
+            );
+            // NC02 (refusal), NC03 (empty) and NC04 (reply) each sent one request.
+            assert_eq!(prompts.len(), 3);
+            let template = revision.prompt().template();
+            assert_eq!(sha256_hex(template.as_bytes()), digest);
+            for prompt in &prompts {
+                assert!(prompt.starts_with(template), "{revision:?}");
+                assert_eq!(sha256_hex(prompt[..template.len()].as_bytes()), digest);
+            }
         }
     }
 }

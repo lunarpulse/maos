@@ -24,18 +24,19 @@ pub const MEMORY_KEY_PREFIX: &str = "mira.diagnosis.";
 /// The longest encoded subject a memory key carries (the store caps a whole key).
 const MAX_ENCODED_SUBJECT: usize = 120;
 
-/// The instruction prefix of the one completion Mira asks for free text.
-pub const SIGNAL_PROMPT: &str = include_str!("../prompts/signal-v1.txt");
+/// The production instruction prefix of the one completion Mira asks for free text
+/// (`prompts/signal-v2.txt`).
+pub const SIGNAL_PROMPT: &str = include_str!("../prompts/signal-v2.txt");
 
 /// The version of [`SIGNAL_PROMPT`].
-pub const SIGNAL_PROMPT_VERSION: &str = "signal-v1";
+pub const SIGNAL_PROMPT_VERSION: &str = "signal-v2";
 
-/// The E28.4 candidate instruction prefix `signal-v2` (evaluation only; production stays on
-/// [`SIGNAL_PROMPT`]).
-pub const SIGNAL_PROMPT_V2: &str = include_str!("../prompts/signal-v2.txt");
+/// The superseded `signal-v1` instruction prefix. Historical: retained so archives recorded
+/// under it still replay; never the production default.
+pub const SIGNAL_PROMPT_V1: &str = include_str!("../prompts/signal-v1.txt");
 
-/// The version of [`SIGNAL_PROMPT_V2`].
-pub const SIGNAL_PROMPT_V2_VERSION: &str = "signal-v2";
+/// The version of [`SIGNAL_PROMPT_V1`].
+pub const SIGNAL_PROMPT_V1_VERSION: &str = "signal-v1";
 
 /// Durable per-subject memory, pid-bound by the host (the Private tier, Markdown).
 pub trait DiagnosisMemory: Send + Sync {
@@ -332,8 +333,8 @@ pub fn extract_signal(
 }
 
 /// [`extract_signal`] with an explicit instruction prefix. Production callers use
-/// [`extract_signal`] (always [`SIGNAL_PROMPT`]); this exists so the evaluation can
-/// exercise a compiled candidate such as [`SIGNAL_PROMPT_V2`] through the same code path.
+/// [`extract_signal`] (always [`SIGNAL_PROMPT`]); this exists so the evaluation can replay a
+/// historical prefix such as [`SIGNAL_PROMPT_V1`] through the same code path.
 pub fn extract_signal_with_prompt(
     prompt: &str,
     text: &str,

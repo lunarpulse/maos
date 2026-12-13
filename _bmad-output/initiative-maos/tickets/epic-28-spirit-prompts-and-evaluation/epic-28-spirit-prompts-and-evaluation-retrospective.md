@@ -132,3 +132,5 @@ This final update supersedes earlier status, acceptance and unrun-evidence state
 **Lessons.** TRAIN-only tuning cycles with independently reviewed fresh holdouts worked for Mira and Nash; Orchestrator missed twice. A prompt role line can be echoed as an unsupported assertion. Model-family-specific code fences can violate strict JSON format. Deterministic repeats do not establish sampling variance. Independent agent labelers rejected ambiguous rows authored by agents, improving the packets; they are not human labelers.
 
 **Action items.** Separately adopt Mira and Nash v2 into production; provision Hello and resolve its predecessor, runtime evidence and Ollama scope; pin `mira-v2.json`, `nash-v4.json` and `orchestrator-v3.json` in the 29.2 hygiene ledger; redesign Orchestrator or choose an alternative pin under a new authorization.
+
+2026-12-13: Mira/Nash v2 production adoption done in [Story 30.1](../epic-30-spirit-prompt-adoption/tickets/story-mira-signal-v2-and-nash-phrasing-v2-become-the-production-prompts-plan.md#closure-evidence-2026-12-13).
