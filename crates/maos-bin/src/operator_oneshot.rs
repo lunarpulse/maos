@@ -622,21 +622,61 @@ mod real {
         Ok((fd.into(), (stat.st_dev as u64, stat.st_ino as u64)))
     }
 
-    /// Whether this process holds another descriptor on the file `(device, inode)`.
-    fn holds_open(identity: (u64, u64), held: &[std::os::fd::RawFd]) -> bool {
+    /// Snapshot descriptors that already refer to this artifact before SQLite opens it.
+    fn artifact_fds(
+        identity: (u64, u64),
+    ) -> Result<std::collections::HashSet<std::os::fd::RawFd>, Refusal> {
         use std::os::unix::fs::MetadataExt;
-        let Ok(entries) = std::fs::read_dir("/proc/self/fd") else {
-            return false;
-        };
-        entries.flatten().any(|entry| {
-            entry
+        let replaced = || Refusal::new("operator_trust_artifact_replaced", EXIT_TRUST);
+        let mut found = std::collections::HashSet::new();
+        for entry in std::fs::read_dir("/proc/self/fd").map_err(|_| replaced())? {
+            let entry = entry.map_err(|_| replaced())?;
+            let Some(fd) = entry
                 .file_name()
                 .to_str()
                 .and_then(|name| name.parse().ok())
-                .is_some_and(|fd| !held.contains(&fd))
-                && std::fs::metadata(entry.path())
-                    .is_ok_and(|meta| (meta.dev(), meta.ino()) == identity)
-        })
+            else {
+                return Err(replaced());
+            };
+            match std::fs::metadata(entry.path()) {
+                Ok(meta) if (meta.dev(), meta.ino()) == identity => {
+                    found.insert(fd);
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return Err(replaced()),
+            }
+        }
+        Ok(found)
+    }
+
+    /// Check both the held directory's artifact and the directory reached by SQLite's path.
+    fn verify_artifact_path(
+        dir: &File,
+        path: &std::path::Path,
+        name: &std::ffi::OsStr,
+        identity: (u64, u64),
+    ) -> Result<(), Refusal> {
+        use rustix::fs::{statat, AtFlags, FileType};
+        use std::os::unix::fs::MetadataExt;
+        let replaced = || Refusal::new("operator_trust_artifact_replaced", EXIT_TRUST);
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(std::path::Path::new("."));
+        let held_parent = dir.metadata().map_err(|_| replaced())?;
+        let path_parent = std::fs::metadata(parent).map_err(|_| replaced())?;
+        if (held_parent.dev(), held_parent.ino()) != (path_parent.dev(), path_parent.ino()) {
+            return Err(replaced());
+        }
+        let stat = statat(dir, name, AtFlags::SYMLINK_NOFOLLOW).map_err(|_| replaced())?;
+        #[allow(clippy::unnecessary_cast)]
+        if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
+            || (stat.st_dev as u64, stat.st_ino as u64) != identity
+        {
+            return Err(replaced());
+        }
+        Ok(())
     }
 
     /// Open the Transparency Log (audit store plus Host-global hold store) so that what SQLite
@@ -663,21 +703,61 @@ mod real {
                 .map(std::ffi::OsStr::to_owned)
                 .ok_or_else(|| Refusal::new("operator_trust_artifact_replaced", EXIT_TRUST))
         };
-        use std::os::fd::AsRawFd;
-        let (audit_fd, audit_id) = artifact_identity(audit_dir, &name_of(audit_path)?)?;
-        let (global_fd, global_id) = artifact_identity(global_dir, &name_of(global_path)?)?;
+        let audit_name = name_of(audit_path)?;
+        let global_name = name_of(global_path)?;
+        let (_audit_fd, audit_id) = artifact_identity(audit_dir, &audit_name)?;
+        let (_global_fd, global_id) = artifact_identity(global_dir, &global_name)?;
         between();
+        verify_artifact_path(audit_dir, audit_path, &audit_name, audit_id)?;
+        verify_artifact_path(global_dir, global_path, &global_name, global_id)?;
+        let audit_before = artifact_fds(audit_id)?;
+        let global_before = artifact_fds(global_id)?;
         let log = maos_kernel_core::iac::TransparencyLogAdapter::open_with_global_legal_holds(
             audit_path,
             global_path,
             boot_nonce,
         )
         .map_err(|_| Refusal::new("operator_audit_failed", EXIT_AUDIT))?;
-        let held = [audit_fd.as_raw_fd(), global_fd.as_raw_fd()];
-        if !holds_open(audit_id, &held) || !holds_open(global_id, &held) {
+        if artifact_fds(audit_id)?
+            .difference(&audit_before)
+            .next()
+            .is_none()
+            || artifact_fds(global_id)?
+                .difference(&global_before)
+                .next()
+                .is_none()
+        {
             return Err(Refusal::new("operator_trust_artifact_replaced", EXIT_TRUST));
         }
         Ok(log)
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn preexisting_artifact_descriptor_is_not_a_new_open() {
+        use std::os::unix::fs::MetadataExt;
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let unrelated = File::open(file.path()).unwrap();
+        let meta = unrelated.metadata().unwrap();
+        let identity = (meta.dev(), meta.ino());
+        let before = artifact_fds(identity).unwrap();
+        assert!(artifact_fds(identity)
+            .unwrap()
+            .difference(&before)
+            .next()
+            .is_none());
+        let opened_after = File::open(file.path()).unwrap();
+        assert!(artifact_fds(identity)
+            .unwrap()
+            .difference(&before)
+            .next()
+            .is_some());
+        drop(opened_after);
+        assert!(artifact_fds(identity)
+            .unwrap()
+            .difference(&before)
+            .next()
+            .is_none());
     }
 }
 

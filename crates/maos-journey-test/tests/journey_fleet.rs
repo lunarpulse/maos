@@ -434,7 +434,7 @@ fn bounded_and_serial() {
     for extra in [&["--parallel", "1"][..], &[]] {
         let world = World::new();
         let topology = world.topology(&[Some(None); 4]);
-        let epic = world.epic(&[true, false, false, false]);
+        let epic = world.epic(&[true; 4]);
         let output = world.run(&topology, &epic, extra, Some(4));
         world.assert_success(&output);
         let ev = events(&output);

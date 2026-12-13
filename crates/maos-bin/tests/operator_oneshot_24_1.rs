@@ -1571,6 +1571,61 @@ fn an_artifact_replaced_between_resolution_and_open_is_never_used() {
     }
 }
 
+fn swapped_database_with_preopened_original(which: &str) {
+    use maos_bin::operator_oneshot::open_verified_log;
+    let _guard = lock();
+    let tmp = tempfile::tempdir().unwrap();
+    let audit_dir = tmp.path().join("audit");
+    let global_dir = tmp.path().join("global");
+    fs::create_dir(&audit_dir).unwrap();
+    fs::create_dir(&global_dir).unwrap();
+    let audit = audit_dir.join("transparency.sqlite");
+    let global = global_dir.join("transparency.sqlite");
+    drop(TransparencyLogAdapter::open_with_global_legal_holds(&audit, &global, 1).unwrap());
+    let (target, dir) = if which == "audit" {
+        (&audit, &audit_dir)
+    } else {
+        (&global, &global_dir)
+    };
+    let original = File::open(target).unwrap();
+    let replacement = dir.join("replacement.sqlite");
+    fs::copy(target, &replacement).unwrap();
+    let before = fs::read(&replacement).unwrap();
+    let moved = dir.join("original.sqlite");
+    let audit_handle = File::open(&audit_dir).unwrap();
+    let global_handle = File::open(&global_dir).unwrap();
+    let swap = || {
+        fs::rename(target, &moved).unwrap();
+        fs::rename(&replacement, target).unwrap();
+    };
+    let refusal = open_verified_log(&audit_handle, &audit, &global_handle, &global, 2, &swap)
+        .err()
+        .expect("swapped artifact must be refused");
+    assert_eq!(
+        (refusal.code(), refusal.exit_code()),
+        ("operator_trust_artifact_replaced", EXIT_TRUST)
+    );
+    assert_eq!(
+        fs::read(target).unwrap(),
+        before,
+        "replacement must not be opened or mutated"
+    );
+    assert!(
+        original.metadata().is_ok(),
+        "unrelated original descriptor remained open"
+    );
+}
+
+#[test]
+fn swapped_audit_artifact_is_refused_with_preexisting_original_fd() {
+    swapped_database_with_preopened_original("audit");
+}
+
+#[test]
+fn swapped_global_artifact_is_refused_without_mutating_replacement() {
+    swapped_database_with_preopened_original("global");
+}
+
 /// R2 #3 (HIGH) — a collective erase is bound to the PostgreSQL authority, not just its audit
 /// shard: the backend named by `MAOS_LOOM_POSTGRES` must be the installer-pinned host, port and
 /// database, compared BEFORE any connection. No pin, another server with the same database name,

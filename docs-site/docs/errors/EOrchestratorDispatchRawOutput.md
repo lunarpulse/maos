@@ -29,7 +29,7 @@ Orchestrator dispatch references raw worker output instead of a distillate (FR21
 
 An orchestrator spirit's dispatch references raw worker output directly instead of referencing a distillate (per FR21). Raw output must be distilled before it can be dispatched to downstream consumers, to ensure safety and compliance review.
 
-The normal FR21 check requires a distillate after a recent Worker completion, regardless of the task's wording. For parallel epics, the host can authorize an explicitly declared independent root separately; an independent marker supplied in a Spirit's frame does not grant that authority.
+The normal FR21 check requires a distillate after a recent Worker completion, regardless of the task's wording. For epics, the host can authorize an explicitly declared independent root only when its goal is unchanged from the parsed section; an independent marker or added instruction supplied in a Spirit's frame does not grant that authority.
 
 ## Resolution
 

@@ -6693,8 +6693,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 // receiver's row is joined to it on `frame_id` by
                                 // `j1-crosshost-2c`. No frame comes back in 2b.
                                 let outcome = {
-                                    let permit = if fleet_rank.is_some()
-                                        && section.is_some_and(maos_bin::fleet::needs_independent_root_authority)
+                                    let permit = if section.is_some_and(|section| {
+                                        maos_bin::fleet::needs_independent_root_authority(
+                                            section, &frame, section_instruction.is_some(),
+                                        )
+                                    })
                                     {
                                         Some(independent_root_authority.issue(&frame)?)
                                     } else {

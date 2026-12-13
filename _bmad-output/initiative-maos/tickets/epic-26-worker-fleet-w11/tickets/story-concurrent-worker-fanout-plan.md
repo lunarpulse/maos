@@ -35,7 +35,7 @@ context: []
 |---|---|---|
 | D-26-1-01 — how is independence declared? | **A (recommended):** explicit root-only marker on each independent section; otherwise the predecessor is the immediately preceding ordinal. **B:** introduce explicit predecessor ordinal/root notation with reference validation. The existing splitter has only file order; AC3 requires retaining the previous distillate, not a general dependency graph. | **A**, operator standing “as recommended”, 2026-12-10. Only marked roots can break the chain; a dependent waits for its actual predecessor. |
 
-FR21 normally requires a distillate after any recent completion in its 60-second window, even for a later independent root. The fleet composition root authorizes only explicitly declared later roots with a one-use, frame-bound host capability; the TaskAssign audit payload records that authorization. Ordinary and dependent dispatches retain the existing FR21 check.
+FR21 normally requires a distillate after any recent completion in its 60-second window, even for an independent root. The composition root authorizes explicitly declared roots in serial and parallel epics only when the dispatched goal is exactly the parser's section text and no instruction was folded into it, using a one-use, frame-bound host capability; the TaskAssign audit payload records that authorization. Ordinary and dependent dispatches retain the existing FR21 check.
 
 ## Implementation tasks
 

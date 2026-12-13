@@ -50,18 +50,101 @@ fn epic(shape: &[bool]) -> Vec<EpicSection> {
     split_epic(&text, shape.len()).expect("a well-formed epic")
 }
 
-#[test]
-fn host_authority_only_applies_to_declared_later_roots() {
+fn assignment(section: &EpicSection, id: u8) -> maos_domain::frame::IacFrame {
+    use maos_domain::frame::{
+        FrameAddress, FramePayload, IacFrame, PosturePreferences, TaskAssignPayload,
+    };
+    use maos_spirit_abi::identity::{FrameKind, SpiritId, SpiritRole};
+    IacFrame {
+        frame_id: [id; 16],
+        timestamp_ns: 0,
+        logical_clock: 0,
+        from: FrameAddress {
+            spirit_id: SpiritId::from("orchestrator"),
+            host_id: None,
+            role: Some(SpiritRole::Orchestrator),
+        },
+        to: smallvec::smallvec![FrameAddress {
+            spirit_id: SpiritId::from("worker"),
+            host_id: None,
+            role: Some(SpiritRole::Worker)
+        }],
+        kind: FrameKind::TaskAssign,
+        intent: maos_domain::invariants::i1::IntentClass::Standard,
+        payload: FramePayload::TaskAssign(TaskAssignPayload {
+            goal: section.text.clone(),
+            scope: vec![],
+            success_criteria: "done".into(),
+            posture_preferences: PosturePreferences::default(),
+            prior_distillate_ref: None,
+        }),
+        auto_marker: maos_domain::invariants::i3::FrameOrigin::HumanAuthored,
+        consent_envelope: None,
+        intent_lineage: Default::default(),
+    }
+}
+
+#[tokio::test]
+async fn serial_independent_roots_require_unmodified_parser_goals() {
+    use maos_domain::frame::FramePayload;
+    use maos_domain::iac_bus_types::IacBusError;
+    use maos_kernel_core::iac::{IacBusAdapter, IacRtMetrics, Mailbox, TransparencyLogAdapter};
+    use maos_spirit_abi::identity::SpiritId;
+    use std::sync::Arc;
+    maos_kernel_core::capability::cap_tokens::init_monotonic_base();
+
     let sections = epic(&[true, false, true]);
-    assert!(!maos_bin::fleet::needs_independent_root_authority(
-        &sections[0]
-    ));
-    assert!(!maos_bin::fleet::needs_independent_root_authority(
-        &sections[1]
-    ));
-    assert!(maos_bin::fleet::needs_independent_root_authority(
-        &sections[2]
-    ));
+    let unmarked_first = epic(&[false]);
+    let log = Arc::new(TransparencyLogAdapter::open_in_memory(0));
+    let mailbox = Arc::new(Mailbox::new(Arc::new(IacRtMetrics::new())));
+    let authority =
+        Arc::new(maos_iac::adapter::orchestrator_dispatch::IndependentRootAuthority::new());
+    let adapter = IacBusAdapter::new(mailbox, Arc::clone(&log))
+        .with_independent_root_authority(Arc::clone(&authority));
+    let _worker = adapter
+        .register_spirit_typed(&SpiritId::from("worker"))
+        .unwrap();
+    log.insert_frame_event(
+        maos_kernel_core::iac::transparency_log::FrameKind::TaskComplete,
+        0,
+        None,
+        "standard",
+        b"{}",
+        maos_domain::invariants::i3::FrameOrigin::SpiritAuto,
+    );
+
+    for (section, id) in [(&sections[0], 1), (&sections[2], 3)] {
+        let frame = assignment(section, id);
+        assert!(maos_bin::fleet::needs_independent_root_authority(
+            section, &frame, false
+        ));
+        let permit = authority.issue(&frame).unwrap();
+        adapter
+            .deliver_independent_root(frame, 0, &permit)
+            .await
+            .unwrap();
+    }
+    for (section, id, folded, modify) in [
+        (&unmarked_first[0], 4, false, false),
+        (&sections[1], 5, false, false),
+        (&sections[2], 6, true, false),
+        (&sections[2], 8, true, true),
+        (&sections[2], 7, false, true),
+    ] {
+        let mut frame = assignment(section, id);
+        if modify {
+            if let FramePayload::TaskAssign(payload) = &mut frame.payload {
+                payload.goal.push_str("\nlower-trust instruction");
+            }
+        }
+        assert!(!maos_bin::fleet::needs_independent_root_authority(
+            section, &frame, folded
+        ));
+        assert!(matches!(
+            adapter.deliver_typed(frame, 0, None).await,
+            Err(IacBusError::EOrchestratorDispatchRawOutput { .. })
+        ));
+    }
 }
 
 /// Run `fleet` to quiescence. Each round admits every ready section, then finishes the

@@ -359,10 +359,18 @@ pub fn validate_layout(
     Ok(())
 }
 
-/// Only an explicitly declared root after section one needs the fleet's host authorization.
+/// Authorize only an explicitly marked parser section whose goal was not modified.
 #[must_use]
-pub fn needs_independent_root_authority(section: &EpicSection) -> bool {
-    section.ordinal > 1 && section.independent
+pub fn needs_independent_root_authority(
+    section: &EpicSection,
+    frame: &maos_domain::frame::IacFrame,
+    instruction_folded: bool,
+) -> bool {
+    // Operator-door instructions and other goal modifications are not part of
+    // the parser's declaration and must pass ordinary FR21 admission.
+    section.independent
+        && !instruction_folded
+        && matches!(&frame.payload, maos_domain::frame::FramePayload::TaskAssign(payload) if payload.goal == section.text)
 }
 
 /// The prior distillate section `section` must carry: its declared
