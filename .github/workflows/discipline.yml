@@ -4585,7 +4585,8 @@ jobs:
   # Story 12.1 — signed cohort manifest and real N=3/N=8 pairwise mesh.
   check-cohort-mesh:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # Ceiling = 3x the 14.3 min measured on the hosted Epic 24-30 landing runs (cold compile).
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@v1
@@ -4849,7 +4850,8 @@ jobs:
   # absence). Advisory at v1.0/v1.5 (WOULD-HAVE-BLOCKED banner); blocking at v2.0.
   check-enterprise-pdp:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # Ceiling = 3x the 15 min measured on the hosted Epic 24-30 landing runs (cold compile).
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@v1
