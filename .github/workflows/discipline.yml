@@ -4622,6 +4622,10 @@ jobs:
           --health-retries 5
     steps:
       - uses: actions/checkout@v5
+        with:
+          # The whole-package leg runs the 29.2 custody tests, which read the immutable
+          # base revision with `git show`.
+          fetch-depth: 0
       - uses: ./.github/actions/provision-erasure-verifier
       - uses: dtolnay/rust-toolchain@v1
         with:
