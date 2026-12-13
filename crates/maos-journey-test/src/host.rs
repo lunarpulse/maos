@@ -309,7 +309,7 @@ impl Host {
     /// `maosctl ask mira <text> --wait`: `(exit code, the printed JSON or null)`.
     pub fn ask_waited(&self, text_of_task: &str) -> (Option<i32>, serde_json::Value) {
         let out = self.ctl(&["ask", "mira", text_of_task, "--wait"]);
-        let shown = serde_json::from_slice(&out.stdout).unwrap_or(serde_json::Value::Null);
+        let shown = serde_json::from_slice(&out.stdout).unwrap_or(serde_json::Value::Null); // xtask-serde-allow: non-JSON output maps to null
         (out.status.code(), shown)
     }
 
@@ -317,7 +317,7 @@ impl Host {
     pub fn show(&self, id: &str) -> serde_json::Value {
         let out = self.ctl(&["task", "show", id]);
         assert!(out.status.success(), "task show {id}: {}", text(&out));
-        serde_json::from_slice(&out.stdout).expect("task show prints JSON")
+        serde_json::from_slice(&out.stdout).expect("task show prints JSON") // xtask-serde-allow: test asserts the CLI contract
     }
 }
 

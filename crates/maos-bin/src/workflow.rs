@@ -663,10 +663,37 @@ impl Drop for InFlight<'_> {
     }
 }
 
-/// Live reports carry only fixed text: the catalog's outcome rejections become `unknown outcome`
-/// and the dispatcher's hook outcome (which is debug-formatted) is reduced to its fixed cause.
-fn report_error(message: String) -> String {
-    if message.contains("hook did not complete") {
+/// The dispatcher's `BudgetExceeded` is its proven deadline outcome: the hook ran past its cap
+/// (or its session ended at the cap's wall). Typed so live reports can tell it from every other
+/// hook failure; the text stays the broad one so run and replay output is unchanged.
+#[derive(Debug)]
+struct HookDeadline(String);
+
+impl std::fmt::Display for HookDeadline {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for HookDeadline {}
+
+/// The failure of a step whose hook did not complete.
+pub fn hook_failure(step: &str, outcome: &HookOutcome) -> Box<dyn std::error::Error> {
+    let message = format!("workflow step '{step}' hook did not complete: {outcome:?}");
+    match outcome {
+        HookOutcome::BudgetExceeded { .. } => Box::new(HookDeadline(message)),
+        _ => message.into(),
+    }
+}
+
+/// Live reports carry only fixed text: the catalog's outcome rejections become `unknown outcome`,
+/// a dispatcher deadline becomes `hook deadline exceeded`, and any other hook outcome (which is
+/// debug-formatted) is reduced to `hook did not complete`.
+pub fn report_error(error: &(dyn std::error::Error + 'static)) -> String {
+    let message = error.to_string();
+    if error.is::<HookDeadline>() {
+        "hook deadline exceeded".into()
+    } else if message.contains("hook did not complete") {
         "hook did not complete".into()
     } else if matches!(
         message.as_str(),
@@ -1085,10 +1112,10 @@ tier = "T0"
                     }
                     Err(error) => {
                         let live = self.inference.as_ref().is_some_and(|i| i.live_limit().is_some());
-                        let error = error.to_string();
+                        let error = if live { report_error(error.as_ref()) } else { error.to_string() };
                         Verdict {
                             ran: false, passed: false, decision: false, evidence: labeled.then_some(false),
-                            detail: json!({"passed": false, "error": if live { report_error(error) } else { error }}),
+                            detail: json!({"passed": false, "error": error}),
                         }
                     }
                 };
@@ -1155,12 +1182,7 @@ tier = "T0"
                         fired: true,
                         ..
                     } => wall_ns,
-                    _ => {
-                        return Err(format!(
-                            "workflow step '{step}' hook did not complete: {outcome:?}"
-                        )
-                        .into())
-                    }
+                    _ => return Err(hook_failure(&step, &outcome)),
                 };
                 let output = reply
                     .and_then(|reply| reply.result)

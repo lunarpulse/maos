@@ -321,7 +321,7 @@ pub enum TelemetryWriteError {
 
 /// `payload_redacted` of the real row, embedded as a JSON value (not a doubly encoded string).
 fn logical_payload(redacted: &[u8]) -> serde_json::Value {
-    serde_json::from_slice(redacted)
+    serde_json::from_slice(redacted) // xtask-serde-allow: non-JSON payloads are represented as strings
         .unwrap_or_else(|_| serde_json::Value::String(String::from_utf8_lossy(redacted).into()))
 }
 

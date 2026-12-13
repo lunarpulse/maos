@@ -14,7 +14,7 @@ maos-spirit-abi = { path = "../maos-spirit-abi" }
 smallvec = { version = "1", features = ["serde"] }
 serde_json = "1.0"
 hex = "0.4"
-ed25519-dalek = { version = "2", features = ["std"] }
+ed25519-dalek = { version = "3", features = ["alloc"] }
 sha2 = "0.10"
 getrandom = "0.3"
 # Story 23-0 — the outbound-endpoint policy parses a server-supplied URL with the

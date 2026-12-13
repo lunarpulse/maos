@@ -45,7 +45,7 @@ tokio-postgres = "0.7"  # Story 10.4a — Postgres client for migration target
 # `maos-cohort` re-exports the manifest types but not `SigningKey`, so the
 # transitive dependency is not importable.
 maos-cohort = { path = "../maos-cohort" }
-ed25519-dalek = { version = "2", features = ["std"] }
+ed25519-dalek = { version = "3", features = ["alloc"] }
 
 [target.'cfg(unix)'.dependencies]
 # Story 16-1 D-16-1-D — the momentary exclusive home-lock probe behind

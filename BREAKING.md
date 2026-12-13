@@ -16,6 +16,54 @@ The ABI Stability Triple and the compatibility window live in
 [`STABILITY.md`](./STABILITY.md) (generated from workspace state). This file is
 the human-authored change ledger that complements it.
 
+## 2026-11-26 — `[consent]` requires manifest schema 9 (Story 22-9, `22-9-manifest-schema-9`, ships in `v1.1.0`)
+
+**What changed.** `MANIFEST_SCHEMA_VERSION` is now 9 (the supported window is `1..=9`; schemas 1 to 8 still load). A
+manifest that declares a `[consent]` table (`[consent.recall]`) with `[class].manifest_schema_version` below 9 is
+**refused at admission**. `v1.0.0` admitted a `[consent]` table at every manifest schema (it was documented as
+"additive at every manifest schema", `RELEASE-HOLDS.md`, `v1.0.0` scope row 14), so a manifest that `v1.0.0` admitted
+can be refused by `v1.1.0`. The release is numbered `v1.1.0`, not `v2.0.0`, by operator ruling 2026-11-26 (semver
+option A); `STABILITY.md`'s deprecation promise (2 minor releases of warning) was **not** met for this change, and
+this entry and the `ACTION REQUIRED` note in [`docs/release/v1.1.0.md`](docs/release/v1.1.0.md) are the notice.
+The same release also refuses a `[consent.recall]` recipient id that the Host does not know (not an installed
+package, not a member of the host file's cast or of the topology, not a loaded Spirit) with `consent_recipient_unknown`,
+at admission and at a hot swap; `v1.0.0` format-checked the id only.
+
+**Who is affected.** Operators and Spirit authors with a manifest that declares `[consent]` or `[consent.recall]` and
+`manifest_schema_version` 1 to 8, or whose recipient ids name something the Host does not know. Manifests that declare
+no `[consent]` table are unaffected at every schema from 1 to 9. `ABI_VERSION` (`1`), the guest wire (`wit/`) and the
+ABI baseline are unchanged.
+
+**Detection.** Admission refuses the manifest with the stable code `manifest_section_invalid` (`AdmissionRefusal::SectionParse`);
+the refusal text is `[<section>] section: <detail>`, and for this case the section is `consent`:
+
+```text
+[consent] section: TOML deserialization failed: validation failed for consent: requires manifest_schema_version >= 9, got 8
+```
+
+(`got N` names the declared schema.) An unknown recipient is reported as `consent_recipient_unknown`. Source:
+`ConsentSection::from_toml_str_at` (`crates/maos-manifest/src/manifest.rs`), `CONSENT_SINCE_SCHEMA = 9`, and the
+admission mapping in `crates/maos-bin/src/admission.rs`; the witness is `crates/maos-bin/tests/consent_declaration_21_7.rs`.
+Before upgrading, parse each manifest as TOML. If the top-level `consent` key is present, check
+`class.manifest_schema_version`; this catches inline tables as well as `[consent]` and `[consent.recall]` headers.
+
+**Why.** Story 22-9 (decision D-22-9-04 A) makes a `[consent]` table below schema 9 a refusal that is "never degraded
+away": a declaration of who may recall a frame is not silently ignored or dropped under an older schema. The roster
+check makes a typo or a removed recipient a load-time refusal instead of a restriction that names nobody.
+The contract is ratified in `xtask/abi-ratifications.toml` as `22-9-manifest-schema-9` (operator, 2026-11-26); see the
+[schema 9 page](docs-site/docs/manifest/v9.md).
+
+**Migration:**
+
+- Set `manifest_schema_version = 9` (or higher) in `[class]` for every Spirit that declares `[consent]`, then reload
+  or reinstall it. Raising the number changes nothing else for a manifest that has no schema-9-only declaration; schemas
+  1 to 8 keep loading when no `[consent]` table is declared.
+- Make every `[consent.recall]` recipient id an installed package, a member of the host file's cast or of the topology,
+  or a Spirit the Host loads (load and install order do not matter; the check also runs at a swap). Remove ids that name
+  nothing.
+- Read the schema 9 contract before upgrading production: `docs-site/docs/manifest/v9.md` (and the `22-9.b` row of
+  `RELEASE-HOLDS.md`). Nothing re-validates a recipient that is uninstalled later.
+
 ## 2026-10-14 — T3 retained container lifecycle and terminal facts (Story 17-7)
 
 The sandbox inspect report replaces `pid: u32` with `payload_pid: {"historical": N}`

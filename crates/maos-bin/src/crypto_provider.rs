@@ -14,11 +14,7 @@ pub const PROVIDERS: &[ProviderRow] = &[
     ProviderRow {
         name: "ring",
         version: "0.17.14",
-        build: |_| {
-            Ok(Arc::new(
-                maos_kernel_core::security::crypto::RingCryptoProvider,
-            ))
-        },
+        build: |_| Ok(ring_provider()),
     },
     #[cfg(feature = "crypto-recording")]
     ProviderRow {
@@ -30,6 +26,10 @@ pub const PROVIDERS: &[ProviderRow] = &[
         },
     },
 ];
+
+pub(crate) fn ring_provider() -> Arc<dyn CryptoProvider> {
+    Arc::new(maos_kernel_core::security::crypto::RingCryptoProvider)
+}
 
 #[derive(Clone)]
 pub struct SelectedCrypto {

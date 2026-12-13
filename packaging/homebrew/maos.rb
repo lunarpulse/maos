@@ -7,7 +7,9 @@ class Maos < Formula
   releases = {
 @BREW_RELEASES@
   }.freeze
-  suffix = "#{OS.mac? ? "darwin" : "linux"}-#{Hardware::CPU.arm? ? "arm64" : "amd64"}"
+  platform = OS.mac? ? "darwin" : "linux"
+  arch = Hardware::CPU.arm? ? "arm64" : "amd64"
+  suffix = "#{platform}-#{arch}"
   hashes = releases.fetch(suffix) { odie "This release has no binaries for #{suffix}" }
   url "@BASE_URL@/maos-#{suffix}", using: :nounzip
   version "@VERSION@" if Version.detect(stable.url).to_s != "@VERSION@"
@@ -41,7 +43,9 @@ class Maos < Formula
   end
 
   def install
-    suffix = "#{OS.mac? ? "darwin" : "linux"}-#{Hardware::CPU.arm? ? "arm64" : "amd64"}"
+    platform = OS.mac? ? "darwin" : "linux"
+    arch = Hardware::CPU.arm? ? "arm64" : "amd64"
+    suffix = "#{platform}-#{arch}"
     resources.each do |resource|
       resource.stage { buildpath.install Dir["*"] }
     end

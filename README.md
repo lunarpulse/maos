@@ -5,7 +5,7 @@
 
 [![License](https://img.shields.io/badge/license-Apache--2.0_OR_MIT-blue.svg)](#license)
 [![Rust](https://img.shields.io/badge/rust-1.88_stable-orange.svg)](rust-toolchain.toml)
-[![Status](https://img.shields.io/badge/status-v0.1--alpha-yellow.svg)](#project-status)
+[![Releases](https://img.shields.io/badge/releases-GitHub-blue.svg)](https://github.com/lunarpulse/maos/releases)
 
 MAOS is a **substrate, not a product.** It is a small, invariant kernel on which
 specialized agents — called **Spirits** — are loaded, swapped, and composed like
@@ -333,7 +333,7 @@ See the worked reference in [`examples/example-spirit/`](examples/example-spirit
 
 ```
 maos/
-├── crates/        # the kernel workspace — ~30 crates (domain, kernel-core, adapters, CLI)
+├── crates/        # the kernel workspace (domain, kernel-core, adapters, CLI)
 ├── spirits/       # the nine reference Spirits (Butler, Researcher, … Mira/Nash)
 ├── examples/      # worked example Spirits (Rust + TypeScript)
 ├── templates/     # cargo-generate Spirit templates (Rust + TS)
@@ -347,7 +347,7 @@ maos/
 
 ## The workspace: crates and Spirits
 
-A Cargo workspace of **59 members** on Rust **1.88 (stable)**.
+A Cargo workspace of **60 members** on Rust **1.88 (stable)**.
 
 ### Kernel & substrate crates
 
@@ -449,12 +449,13 @@ cargo fmt --all && cargo clippy --workspace --all-targets
 
 ## Project status & roadmap
 
-**Status: `v1.0.0` general availability (workspace version `1.0.0`).** The kernel substrate, the Spirit
-ABI, the adapter ring, and all nine reference Spirits are implemented; the live
-runtime spine (`maos run`) fires real Spirit behavior through production wiring.
-Work is organized as **23 epics** (0, 1a, 1b, 2–21); epics 0 through 21 are the
-`v1.0.0` scope. What the release does not claim is listed in the
-[release notes](docs/release/v1.0.0.md) and [`RELEASE-HOLDS.md`](RELEASE-HOLDS.md).
+**Workspace version: `1.1.0`.** For available releases and their publication status, see
+[GitHub releases](https://github.com/lunarpulse/maos/releases). The `v1.0.0` tag commit starts the LTS clock.
+The kernel substrate, the Spirit ABI, the adapter ring, and all nine reference Spirits are implemented; the live
+runtime spine (`maos run`) fires real Spirit behavior through production wiring. Epics 0 through 21 are the
+`v1.0.0` scope; the `v1.1.0` notes describe the Epic 22 always-on Host, included Epic 23 stories, and other changes.
+Claim boundaries are listed in the [release notes](docs/release/v1.1.0.md) and
+[`RELEASE-HOLDS.md`](RELEASE-HOLDS.md).
 
 | Phase | Milestone | Target |
 |---|---|---|

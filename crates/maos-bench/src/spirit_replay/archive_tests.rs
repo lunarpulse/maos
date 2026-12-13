@@ -95,7 +95,7 @@ fn read_bytes(bytes: &[u8], trusted: &str) -> Result<Archive, String> {
 }
 
 fn try_read(v: &Value) -> Result<Archive, String> {
-    let bytes = serde_json::to_vec(v).unwrap();
+    let bytes = serde_json::to_vec(v).map_err(|e| e.to_string())?;
     read_bytes(&bytes, &sha256_hex(&bytes))
 }
 
@@ -160,7 +160,7 @@ fn replay_cell_is_send_sync_static_and_arc_dyn_usable() {
 
 #[test]
 fn trusted_hash_must_be_valid_nonzero_and_match_bytes() {
-    let bytes = serde_json::to_vec(&doc()).unwrap();
+    let bytes = serde_json::to_vec(&doc()).unwrap(); // xtask-serde-allow: synthetic test fixture
     assert!(read_bytes(&bytes, &"0".repeat(64)).is_err());
     assert!(read_bytes(&bytes, "").is_err());
     assert!(read_bytes(&bytes, "abc").is_err());
@@ -298,6 +298,7 @@ fn unknown_and_missing_fields_refused_everywhere() {
 #[test]
 fn duplicate_json_keys_refused() {
     let text = serde_json::to_string(&doc()).unwrap().replacen(
+        // xtask-serde-allow: synthetic test fixture
         "\"run_id\":\"run-0042\"",
         "\"run_id\":\"run-0042\",\"run_id\":\"run-0043\"",
         1,
@@ -345,7 +346,7 @@ fn expected_matrix_is_validated() {
     let dup = [CELLS[0], CELLS[0]];
     let mut e = expected();
     e.cells = &dup;
-    let bytes = serde_json::to_vec(&doc()).unwrap();
+    let bytes = serde_json::to_vec(&doc()).unwrap(); // xtask-serde-allow: synthetic test fixture
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("a.json");
     std::fs::write(&path, &bytes).unwrap();

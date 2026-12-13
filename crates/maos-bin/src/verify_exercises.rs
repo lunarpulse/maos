@@ -243,7 +243,7 @@ fn registry(
     policy.update(inner);
     Ok(
         maos_kernel_core::capability::CapabilityRegistryAdapter::new(
-            Arc::new(maos_kernel_core::security::RingCryptoProvider),
+            crate::crypto_provider::ring_provider(),
             cap_tokens::Ed25519SigningKey::new(seed),
             0x25_01,
             Arc::new(policy),
@@ -822,7 +822,7 @@ impl Harness {
         let telemetry = Arc::new(IacRtMetrics::new());
         let policy = Arc::new(PolicyTable::new());
         let capability = Arc::new(CapabilityRegistryAdapter::new(
-            Arc::new(maos_kernel_core::security::RingCryptoProvider),
+            crate::crypto_provider::ring_provider(),
             Ed25519SigningKey::new(seed),
             0x25_06,
             Arc::clone(&policy),

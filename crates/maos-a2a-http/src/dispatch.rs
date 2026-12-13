@@ -67,7 +67,7 @@ pub fn error_body(id: Option<&RequestId>, error: A2aError) -> Vec<u8> {
         "id": id.map_or(Value::Null, RequestId::to_value),
         "error": error.to_value(),
     });
-    serde_json::to_vec(&body).unwrap_or_default()
+    serde_json::to_vec(&body).unwrap_or_default() // xtask-serde-allow: preserve the empty response fallback
 }
 
 pub struct Dispatcher {

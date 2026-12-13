@@ -780,3 +780,45 @@ fn only_compare_may_run_live() {
         "apply must not deploy under live"
     );
 }
+
+#[test]
+fn live_report_separates_hook_deadline_from_unrelated_failures() {
+    use maos_bin::workflow::{hook_failure, report_error};
+    use maos_kernel_core::scheduler::HookOutcome;
+
+    let label = |outcome: HookOutcome| report_error(hook_failure("review", &outcome).as_ref());
+    assert_eq!(
+        label(HookOutcome::BudgetExceeded {
+            wall_ns: 1,
+            cap_seconds: 30
+        }),
+        "hook deadline exceeded"
+    );
+    for other in [
+        HookOutcome::Panicked {
+            panic_payload_preview: "boom".into(),
+        },
+        HookOutcome::SkippedQuarantined,
+        HookOutcome::HaltPending,
+        HookOutcome::BudgetWarning80 {
+            wall_ns: 1,
+            cap_seconds: 30,
+            fired: false,
+        },
+    ] {
+        assert_eq!(label(other), "hook did not complete");
+    }
+    // The text of a run failure (and so replay output) is unchanged by the typing.
+    let exceeded = HookOutcome::BudgetExceeded {
+        wall_ns: 1,
+        cap_seconds: 30,
+    };
+    assert_eq!(
+        hook_failure("review", &exceeded).to_string(),
+        format!("workflow step 'review' hook did not complete: {exceeded:?}")
+    );
+    let provider: Box<dyn std::error::Error> = "inference timeout".into();
+    assert_eq!(report_error(provider.as_ref()), "inference timeout");
+    let unknown: Box<dyn std::error::Error> = "unrouted package outcome".into();
+    assert_eq!(report_error(unknown.as_ref()), "unknown outcome");
+}

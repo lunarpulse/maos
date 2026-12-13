@@ -12,11 +12,11 @@ MAOS uses a **manifest schema version** to track changes to the Spirit manifest 
 
 | Constant | Value |
 |---|---|
-| `MANIFEST_SCHEMA_VERSION` (ratified) | `8` |
+| `MANIFEST_SCHEMA_VERSION` (ratified) | `9` |
 | `MIN_SUPPORTED_MANIFEST_SCHEMA_VERSION` | `1` |
 | `MAX_SUPPORTED_MANIFEST_SCHEMA_VERSION` | `9` |
 
-Schema 8 is the latest ratified schema; [schema 9](../manifest/v9) is proposed (Story 22-9) and awaits operator ratification. The support window is `1..=9`.
+Schema 9 is the latest ratified schema ([schema 9](../manifest/v9), Story 22-9). The support window is `1..=9`.
 A manifest below `MIN_SUPPORTED` is refused with `SecurityError::EAbiTooOld`; above `MAX_SUPPORTED` with `SecurityError::EAbiTooNew`.
 
 ## Migration Paths
@@ -30,13 +30,13 @@ A manifest below `MIN_SUPPORTED` is refused with `SecurityError::EAbiTooOld`; ab
 | v5 | v6 | [Native skill declaration](../manifest/v6) | ✅ Loads (within supported window) |
 | v6 | v7 | [FR8 declarations](../manifest/v7) | ✅ Loads for non-listeners (within supported window) |
 | v7 | v8 | [Explicit telemetry subscription](../manifest/v8) | Required for telemetry listeners |
-| v8 | v9 | [Consent schema floor](../manifest/v9) | Required for `[consent]` declarations (proposed) |
+| v8 | v9 | [Consent schema floor](../manifest/v9) | Required for `[consent]` declarations (ratified; breaking since `v1.0.0`, see `BREAKING.md`) |
 
 ## Compatibility Policy
 
 MAOS admits the inclusive range configured by its manifest schema bounds:
 
-- `MIN_SUPPORTED_MANIFEST_SCHEMA_VERSION..=MAX_SUPPORTED_MANIFEST_SCHEMA_VERSION` is currently `1..=9` in the candidate.
+- `MIN_SUPPORTED_MANIFEST_SCHEMA_VERSION..=MAX_SUPPORTED_MANIFEST_SCHEMA_VERSION` is currently `1..=9`.
 - A manifest below the minimum is refused at admission with `SecurityError::EAbiTooOld`.
 - A manifest above the maximum is refused at admission with `SecurityError::EAbiTooNew`.
 - Schemas 1–7 remain supported for non-listeners. Any `on_telemetry_event` listing or `[lifecycle.telemetry]` table below schema 8 is refused, not degraded away.

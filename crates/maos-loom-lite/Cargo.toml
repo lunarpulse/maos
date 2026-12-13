@@ -29,7 +29,7 @@ serde_json = "1.0"
 sha2 = "0.10"
 # Story 11.2a — cross-region replication bundle signing/verification (sign-only).
 # Mirrors maos-audit Decision B: NOT ring, audited RustCrypto stack.
-ed25519-dalek = { version = "2", features = ["std"] }
+ed25519-dalek = { version = "3", features = ["alloc"] }
 hkdf = "0.12"
 
 # Error handling

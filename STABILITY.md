@@ -20,7 +20,7 @@ promise (see `SecurityManagerAdapter::admit_spirit`).
 
 | Leg | Live value |
 |---|---|
-| `kernel_version` | `1.0.0` |
+| `kernel_version` | `1.1.0` |
 | release channel | GA |
 | `abi_version` | `1` |
 | `manifest_schema_version` (current) | `9` |

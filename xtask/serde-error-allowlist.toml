@@ -906,3 +906,9 @@ location = "crates/maos-spirit-hello/tests/frame_roundtrip.rs:105"
 [[allow]]
 location = "crates/maos-spirit-sdk/tests/lcas_smoke.rs:58"
 
+
+# Added with the Epic 24-30 landing merge: the kernel is pinned by
+# `check-kernel-baseline`, so an inline marker (which would change the file) is not
+# available for this site; the audit-payload fallback (23-9 Butler MCP) is kept as is.
+[[allow]]
+location = "crates/maos-kernel-core/src/mcp/mod.rs:206"

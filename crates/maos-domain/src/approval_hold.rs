@@ -47,7 +47,7 @@ impl ApprovalRequest<'_> {
     /// when every bound field is equal.
     #[must_use]
     pub fn binding(&self, instance: &str) -> String {
-        let scope = serde_json::to_vec(self.scope).unwrap_or_default();
+        let scope = serde_json::to_vec(self.scope).unwrap_or_default(); // xtask-serde-allow: preserve the binding fallback
         let mut hash = Sha256::new();
         hash.update(b"maos.approval.hold.v1");
         let posture = self.posture_hash;

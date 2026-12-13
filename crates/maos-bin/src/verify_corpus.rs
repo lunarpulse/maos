@@ -506,12 +506,9 @@ fn verified_image(
 {
     use maos_kernel_core::security::sandbox::t3::{image_lock, image_verify};
     let anchor = image_verify::read_trust_anchor_pub().map_err(classify)?;
-    image_lock::load_and_verify_lock(
-        &anchor,
-        &maos_kernel_core::security::crypto::RingCryptoProvider,
-    )
-    .and_then(|lock| lock.default_entry())
-    .map_err(classify)
+    image_lock::load_and_verify_lock(&anchor, crate::crypto_provider::ring_provider().as_ref())
+        .and_then(|lock| lock.default_entry())
+        .map_err(classify)
 }
 
 /// Only ABSENCE is an environment gap: the lock file not found, the anchor

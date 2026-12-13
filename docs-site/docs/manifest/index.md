@@ -12,8 +12,8 @@ Every Spirit ships a `manifest.toml` describing its identity, resource budget, c
 
 | Version | Status | Description |
 |---------|--------|-------------|
-| [v9](./v9) | Proposed (Story 22-9) | `[consent]` schema floor and recipient roster check. |
-| [v8](./v8) | **Latest ratified** | Explicit telemetry subscription (Story 21-9). |
+| [v9](./v9) | **Latest ratified** | `[consent]` schema floor and recipient roster check (Story 22-9). |
+| [v8](./v8) | Supported | Explicit telemetry subscription (Story 21-9). |
 | [v7](./v7) | Supported (N-1) | FR8 manifest declarations (Story 20-8). |
 | [v6](./v6) | Supported | Native `skill.author.self` declaration (Story 18-7). |
 | [v5](./v5) | Supported | Adds `wasm-component` and `[class].artifact` (Story 17-3b). |
@@ -47,5 +47,5 @@ Future kernels may change either bound. Migrate before targeting a kernel whose 
 
 ## Latest
 
-The latest ratified schema is **[v8](./v8)**. Schema [v9](./v9) is proposed (Story 22-9) and awaits
-operator ratification. Check the kernel version before targeting either.
+The latest ratified schema is **[v9](./v9)** (Story 22-9, ratified 2026-11-26). Schemas 1 to 8 still load,
+except that a `[consent]` table below schema 9 is refused. Check the kernel version before targeting either.
