@@ -29,7 +29,9 @@ default_seconds = 60
 # sum880.766s. ceil(1151.8 * 1.25)=1440; no per-binary exception changes.
 # Record the next green hosted sum and re-tighten under 20-7's rule-10 review row.
 # Prior: 800 -> 1100 from hosted40955589411 sum880.6s, E19 wave-2 vectors.
-total_seconds = 2800
+# Epic 24-30 landing: first green hosted runs measured a suite Σ of 3008.6 s (run 49109024893)
+# and 3072.7 s (run 49131448371): the chain adds about 7,000 tests. ceil(3072.7 * 1.25) = 3841.
+total_seconds = 3850
 # AC15/cohort post-fix local JUnit64ad0f22 sum807.751s (10 failures); not hosted authority.
 
 # Story 18-5-context-token-budget-accounting: context_budget_18_5,
