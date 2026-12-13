@@ -359,6 +359,12 @@ pub fn validate_layout(
     Ok(())
 }
 
+/// Only an explicitly declared root after section one needs the fleet's host authorization.
+#[must_use]
+pub fn needs_independent_root_authority(section: &EpicSection) -> bool {
+    section.ordinal > 1 && section.independent
+}
+
 /// The prior distillate section `section` must carry: its declared
 /// predecessor's, by ordinal (never the last completed section's). `priors` is
 /// indexed by section index. A dependent whose predecessor holds no committed

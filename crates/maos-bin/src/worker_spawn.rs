@@ -23,6 +23,60 @@ use maos_domain::ports::{scope_action_key, CollectiveDecision, PolicyVerdict};
 use maos_kernel_core::api::CapabilityRegistryAdapter;
 use maos_kernel_core::iac::transparency_log::{FrameFilter, FrameKind};
 
+// Bound concurrent OCI runtime handshakes, not the number of running Workers.
+#[cfg(feature = "network")]
+const MAX_CONCURRENT_LAUNCHES: usize = 4;
+
+#[cfg(feature = "network")]
+struct LaunchGate {
+    active: std::sync::Mutex<usize>,
+    ready: std::sync::Condvar,
+}
+
+#[cfg(feature = "network")]
+impl LaunchGate {
+    const fn new() -> Self {
+        Self {
+            active: std::sync::Mutex::new(0),
+            ready: std::sync::Condvar::new(),
+        }
+    }
+
+    fn acquire(&self, stopped: impl Fn() -> bool) -> Option<LaunchPermit<'_>> {
+        let mut active = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if stopped() {
+                return None;
+            }
+            if *active < MAX_CONCURRENT_LAUNCHES {
+                *active += 1;
+                return Some(LaunchPermit(self));
+            }
+            // Shutdown and unload are independent of this condition variable.
+            active = self
+                .ready
+                .wait_timeout(active, std::time::Duration::from_millis(50))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+}
+
+#[cfg(feature = "network")]
+struct LaunchPermit<'a>(&'a LaunchGate);
+
+#[cfg(feature = "network")]
+impl Drop for LaunchPermit<'_> {
+    fn drop(&mut self) {
+        let mut active = self.0.active.lock().unwrap_or_else(|e| e.into_inner());
+        *active -= 1;
+        self.0.ready.notify_one();
+    }
+}
+
+#[cfg(feature = "network")]
+static LAUNCH_GATE: LaunchGate = LaunchGate::new();
+
 /// A closed, non-sensitive classification for failures on the Worker run path.
 #[cfg(feature = "network")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1578,7 +1632,22 @@ pub fn run_cli_wrapper_manifest(
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos() as u64)
         .unwrap_or(0);
-    let bridge_result = spawn_and_bridge(spec);
+    let permit = LAUNCH_GATE.acquire(|| {
+        supervision.is_stopping()
+            || binding.core().phase() != crate::supervision::BindingPhase::Running
+    });
+    let bridge_result = match permit {
+        Some(permit) => {
+            let result = spawn_and_bridge(spec);
+            drop(permit);
+            result
+        }
+        None => {
+            launch_custody.remove_state_dir_if_unowned();
+            crate::worker_workspace::remove_unused(&workspace);
+            return Err(crate::supervision::WorkerSupervisionError::StoppedBeforeSpawn.into());
+        }
+    };
     if bridge_result.is_err() {
         launch_custody.remove_state_dir_if_unowned();
         crate::worker_workspace::remove_unused(&workspace);
@@ -1898,6 +1967,46 @@ mod resource_policy_tests {
         assert_eq!(detail.chars().count(), 240);
         assert!(!detail.contains("secret"));
         assert!(!detail.chars().any(|c| c.is_ascii_control()));
+    }
+
+    #[test]
+    fn launch_gate_bounds_and_releases_permits() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let gate = super::LaunchGate::new();
+        let start = std::sync::Barrier::new(16);
+        let active = AtomicUsize::new(0);
+        let peak = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..16 {
+                scope.spawn(|| {
+                    start.wait();
+                    let _permit = gate.acquire(|| false).unwrap();
+                    let count = active.fetch_add(1, Ordering::SeqCst) + 1;
+                    peak.fetch_max(count, Ordering::SeqCst);
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                    active.fetch_sub(1, Ordering::SeqCst);
+                });
+            }
+        });
+        assert!(peak.load(Ordering::SeqCst) <= super::MAX_CONCURRENT_LAUNCHES);
+        assert_eq!(active.load(Ordering::SeqCst), 0);
+
+        let failure = || -> Result<(), ()> {
+            let _permit = gate.acquire(|| false).unwrap();
+            Err(())
+        };
+        assert!(failure().is_err());
+        assert!(std::panic::catch_unwind(|| {
+            let _permit = gate.acquire(|| false).unwrap();
+            panic!("launch failed");
+        })
+        .is_err());
+        let permits: Vec<_> = (0..super::MAX_CONCURRENT_LAUNCHES)
+            .map(|_| gate.acquire(|| false).unwrap())
+            .collect();
+        assert!(gate.acquire(|| true).is_none());
+        drop(permits);
+        assert!(gate.acquire(|| false).is_some());
     }
 
     fn set_resource_floor(policy: &PolicyTable, floor: ResourceCaps) {

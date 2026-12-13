@@ -39,6 +39,77 @@ use super::transparency_log::{FrameFilter, FrameKind as TlFrameKind, Transparenc
 /// runner-tier calibration window.
 pub const DEFAULT_ORCHESTRATOR_DISPATCH_WINDOW_NS: u64 = 60_000_000_000;
 
+/// Host-held authority for one-shot independent epic root dispatches.
+/// It is not a frame field and cannot be deserialized.
+pub struct IndependentRootAuthority {
+    _identity: u8,
+}
+
+impl IndependentRootAuthority {
+    pub fn new() -> Self {
+        Self { _identity: 0 }
+    }
+
+    /// Bind the authorization to the entire host-built frame, including its ID and payload.
+    pub fn issue<'a>(&'a self, frame: &IacFrame) -> Result<IndependentRootPermit<'a>, IacBusError> {
+        if frame.kind != FrameKind::TaskAssign
+            || frame.from.role != Some(SpiritRole::Orchestrator)
+            || !matches!(&frame.payload, FramePayload::TaskAssign(payload) if payload.prior_distillate_ref.is_none())
+        {
+            return Err(IacBusError::SerializationFailed(
+                "independent root authorization requires an Orchestrator root TaskAssign".into(),
+            ));
+        }
+        Ok(IndependentRootPermit {
+            authority: self,
+            digest: frame_digest(frame)?,
+            consumed: std::sync::atomic::AtomicBool::new(false),
+        })
+    }
+}
+
+impl Default for IndependentRootAuthority {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Borrowed, non-serializable and non-clonable; dropping it revokes the authorization.
+pub struct IndependentRootPermit<'a> {
+    authority: &'a IndependentRootAuthority,
+    digest: ring::digest::Digest,
+    consumed: std::sync::atomic::AtomicBool,
+}
+
+fn frame_digest(frame: &IacFrame) -> Result<ring::digest::Digest, IacBusError> {
+    let bytes =
+        serde_json::to_vec(frame).map_err(|e| IacBusError::SerializationFailed(e.to_string()))?;
+    Ok(ring::digest::digest(&ring::digest::SHA256, &bytes))
+}
+
+impl IndependentRootPermit<'_> {
+    pub(super) fn consume(
+        &self,
+        authority: &IndependentRootAuthority,
+        frame: &IacFrame,
+    ) -> Result<bool, IacBusError> {
+        if !std::ptr::eq(self.authority, authority)
+            || self.digest.as_ref() != frame_digest(frame)?.as_ref()
+        {
+            return Ok(false);
+        }
+        Ok(self
+            .consumed
+            .compare_exchange(
+                false,
+                true,
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+            )
+            .is_ok())
+    }
+}
+
 /// Returns the current monotonic-wall-clock-adjacent nanosecond timestamp
 /// for window comparisons. We use `SystemTime` because TL rows record
 /// `timestamp_ns` derived from the same epoch (see `transparency_log.rs`).

@@ -35,6 +35,8 @@ context: []
 |---|---|---|
 | D-26-1-01 — how is independence declared? | **A (recommended):** explicit root-only marker on each independent section; otherwise the predecessor is the immediately preceding ordinal. **B:** introduce explicit predecessor ordinal/root notation with reference validation. The existing splitter has only file order; AC3 requires retaining the previous distillate, not a general dependency graph. | **A**, operator standing “as recommended”, 2026-12-10. Only marked roots can break the chain; a dependent waits for its actual predecessor. |
 
+FR21 normally requires a distillate after any recent completion in its 60-second window, even for a later independent root. The fleet composition root authorizes only explicitly declared later roots with a one-use, frame-bound host capability; the TaskAssign audit payload records that authorization. Ordinary and dependent dispatches retain the existing FR21 check.
+
 ## Implementation tasks
 
 1. **Declare and parse (AC1, AC3).** Add positive `--parallel N` to the production topology `run --epic` path, default 1; reject missing, duplicate, zero, out-of-range or unsupported combinations before spawning. Document one literal root marker in the epic format with a mixed example. Recognize it only at the declaration site, never from prose or fenced examples. Preserve ordinal-to-host-entry binding, goal bytes, parser diagnostics, serial order and existing cross-host refusal. No inference of independence from distinct hosts, principals or prompts.

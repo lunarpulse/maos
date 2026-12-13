@@ -50,6 +50,20 @@ fn epic(shape: &[bool]) -> Vec<EpicSection> {
     split_epic(&text, shape.len()).expect("a well-formed epic")
 }
 
+#[test]
+fn host_authority_only_applies_to_declared_later_roots() {
+    let sections = epic(&[true, false, true]);
+    assert!(!maos_bin::fleet::needs_independent_root_authority(
+        &sections[0]
+    ));
+    assert!(!maos_bin::fleet::needs_independent_root_authority(
+        &sections[1]
+    ));
+    assert!(maos_bin::fleet::needs_independent_root_authority(
+        &sections[2]
+    ));
+}
+
 /// Run `fleet` to quiescence. Each round admits every ready section, then finishes the
 /// MOST RECENTLY admitted running one (so siblings finish out of order). Returns the
 /// admission order, the commit order and the peak.

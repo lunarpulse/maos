@@ -3160,8 +3160,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let digest_pid_map = Arc::clone(&pid_by_spirit_id);
     let digest_memory: Arc<dyn maos_domain::ports::MemoryManagerPort + Send + Sync> =
         Arc::clone(&memory) as Arc<dyn maos_domain::ports::MemoryManagerPort + Send + Sync>;
+    let independent_root_authority =
+        Arc::new(maos_iac::adapter::orchestrator_dispatch::IndependentRootAuthority::new());
     let iac = Arc::new(
         IacBusAdapter::new(Arc::clone(&mailbox), Arc::clone(&transparency_log))
+            .with_independent_root_authority(Arc::clone(&independent_root_authority))
             .with_digest_provider(
                 maos_kernel_core::iac::decision_logger::memory_backed_digest_provider(
                     digest_memory,
@@ -6689,7 +6692,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 // the emit row is the evidence this Host holds, and the
                                 // receiver's row is joined to it on `frame_id` by
                                 // `j1-crosshost-2c`. No frame comes back in 2b.
-                                match delegation_leg.delegate(&iac, frame, pid).await? {
+                                let outcome = {
+                                    let permit = if fleet_rank.is_some()
+                                        && section.is_some_and(maos_bin::fleet::needs_independent_root_authority)
+                                    {
+                                        Some(independent_root_authority.issue(&frame)?)
+                                    } else {
+                                        None
+                                    };
+                                    if let Some(permit) = permit.as_ref() {
+                                        delegation_leg.delegate_independent(&iac, frame, pid, permit).await
+                                    } else {
+                                        delegation_leg.delegate(&iac, frame, pid).await
+                                    }
+                                }?;
+                                match outcome {
                                     maos_bin::delegation::DelegationOutcome::RehearsedLocally {
                                         goal,
                                     } => {

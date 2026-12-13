@@ -296,6 +296,8 @@ fn delegation_association(correlation_id: &str) -> Option<DelegationRowRole> {
 pub struct IacBusAdapter {
     mailbox: std::sync::Arc<Mailbox>,
     transparency_log: std::sync::Arc<TransparencyLogAdapter>,
+    independent_root_authority:
+        Option<std::sync::Arc<orchestrator_dispatch::IndependentRootAuthority>>,
     /// Story 6.1 — DRR fairness scheduler in front of the TL writer.
     drr_scheduler: Option<drr_scheduler::DrrScheduler>,
     digest_provider: std::sync::Arc<
@@ -343,6 +345,7 @@ impl IacBusAdapter {
         Self {
             mailbox,
             transparency_log,
+            independent_root_authority: None,
             drr_scheduler: None,
             digest_provider: std::sync::Arc::new(|_| {
                 maos_domain::invariants::i12::WorkingMemoryDigestRefs::default()
@@ -356,6 +359,15 @@ impl IacBusAdapter {
             #[cfg(feature = "spirit_test")]
             isolation_hook: None,
         }
+    }
+
+    /// Install the host-owned authority before exposing the adapter to Spirits.
+    pub fn with_independent_root_authority(
+        mut self,
+        authority: std::sync::Arc<orchestrator_dispatch::IndependentRootAuthority>,
+    ) -> Self {
+        self.independent_root_authority = Some(authority);
+        self
     }
 
     /// Story 6.1 — attach a DRR fairness scheduler in front of the TL writer.
@@ -739,7 +751,21 @@ impl IacBusAdapter {
         >,
         maos_domain::iac_bus_types::IacBusError,
     > {
-        self.deliver_typed_inner(frame, spirit_pid, capability_token, None, None)
+        self.deliver_typed_inner(frame, spirit_pid, capability_token, None, None, None)
+            .await
+    }
+
+    /// Host-only entry: the permit is not carried by the frame or available to a Spirit.
+    pub async fn deliver_independent_root(
+        &self,
+        frame: maos_domain::frame::IacFrame,
+        spirit_pid: u32,
+        permit: &orchestrator_dispatch::IndependentRootPermit<'_>,
+    ) -> Result<
+        maos_domain::invariants::i2::LogBeforeDeliver<transparency_log::FrameRowWrite>,
+        maos_domain::iac_bus_types::IacBusError,
+    > {
+        self.deliver_typed_inner(frame, spirit_pid, None, None, None, Some(permit))
             .await
     }
 
@@ -774,9 +800,16 @@ impl IacBusAdapter {
         route
             .validate(&frame, spirit_pid, Some(capability_token), correlation)
             .map_err(mailbox::ShellReplyError::Refused)?;
-        self.deliver_typed_inner(frame, spirit_pid, Some(capability_token), Some(route), None)
-            .await
-            .map_err(mailbox::ShellReplyError::Bus)
+        self.deliver_typed_inner(
+            frame,
+            spirit_pid,
+            Some(capability_token),
+            Some(route),
+            None,
+            None,
+        )
+        .await
+        .map_err(mailbox::ShellReplyError::Bus)
     }
 
     async fn deliver_typed_inner(
@@ -786,6 +819,7 @@ impl IacBusAdapter {
         capability_token: Option<maos_domain::invariants::i1::TokenId>,
         shell_reply: Option<&mailbox::ShellReplyRoute>,
         delegation: Option<(DelegationRoute, DelegationRowRole)>,
+        independent_permit: Option<&orchestrator_dispatch::IndependentRootPermit<'_>>,
     ) -> Result<
         maos_domain::invariants::i2::LogBeforeDeliver<
             crate::adapter::transparency_log::FrameRowWrite,
@@ -876,11 +910,20 @@ impl IacBusAdapter {
         // Story 6.2 AC2 — FR21: Orchestrator distillate-dispatch gate.
         // Fires BEFORE the I13 lineage check below; the gate is a permission
         // check (no TL row written for rejected frames).
-        orchestrator_dispatch::check_orchestrator_distillate_required(
-            &frame,
-            &self.transparency_log,
-            orchestrator_dispatch::DEFAULT_ORCHESTRATOR_DISPATCH_WINDOW_NS,
-        )?;
+        let independent_root = match (
+            self.independent_root_authority.as_deref(),
+            independent_permit,
+        ) {
+            (Some(authority), Some(permit)) => permit.consume(authority, &frame)?,
+            _ => false,
+        };
+        if !independent_root {
+            orchestrator_dispatch::check_orchestrator_distillate_required(
+                &frame,
+                &self.transparency_log,
+                orchestrator_dispatch::DEFAULT_ORCHESTRATOR_DISPATCH_WINDOW_NS,
+            )?;
+        }
         self.check_promotion(&frame)?;
 
         // Story 4.5 — NFR-Aud-14 intent-lineage propagation.
@@ -972,9 +1015,24 @@ impl IacBusAdapter {
         }
 
         // 1. Serialize payload for log write
-        let payload_bytes = serde_json::to_vec(&frame.payload).map_err(|e| {
-            maos_domain::iac_bus_types::IacBusError::SerializationFailed(e.to_string())
-        })?;
+        let payload_bytes = if independent_root {
+            let mut payload = serde_json::to_value(&frame.payload).map_err(|e| {
+                maos_domain::iac_bus_types::IacBusError::SerializationFailed(e.to_string())
+            })?;
+            let assignment = payload
+                .get_mut("TaskAssign")
+                .and_then(serde_json::Value::as_object_mut)
+                .ok_or_else(|| {
+                    maos_domain::iac_bus_types::IacBusError::SerializationFailed(
+                        "independent root payload is not a TaskAssign".into(),
+                    )
+                })?;
+            assignment.insert("independent_root".into(), serde_json::Value::Bool(true));
+            serde_json::to_vec(&payload)
+        } else {
+            serde_json::to_vec(&frame.payload)
+        }
+        .map_err(|e| maos_domain::iac_bus_types::IacBusError::SerializationFailed(e.to_string()))?;
 
         // Scoped shell reply: spend the one-shot route only now that every
         // policy check has passed. A route spent concurrently (or closed or
@@ -1247,6 +1305,7 @@ impl IacBusAdapter {
             capability_token,
             None,
             Some((route, DelegationRowRole::Outgoing)),
+            None,
         )
         .await
     }
@@ -1277,6 +1336,7 @@ impl IacBusAdapter {
             None,
             None,
             Some((route, DelegationRowRole::Ingress)),
+            None,
         )
         .await
     }
@@ -1719,6 +1779,7 @@ impl Default for IacBusAdapter {
         Self {
             mailbox: std::sync::Arc::new(Mailbox::new(std::sync::Arc::new(IacRtMetrics::new()))),
             transparency_log: std::sync::Arc::new(TransparencyLogAdapter::open_in_memory(0)),
+            independent_root_authority: None,
             drr_scheduler: None,
             digest_provider: std::sync::Arc::new(|_| {
                 maos_domain::invariants::i12::WorkingMemoryDigestRefs::default()
@@ -1916,6 +1977,88 @@ mod decision_audit_tests {
             consent_envelope: None,
             intent_lineage: IntentLineage::default(),
         }
+    }
+
+    #[tokio::test]
+    async fn orchestrator_dispatch_independent_root_authorization_is_one_shot_and_frame_bound() {
+        use maos_domain::iac_bus_types::IacBusError;
+        use maos_spirit_abi::identity::SpiritRole;
+        let log = Arc::new(TransparencyLogAdapter::open_in_memory(0));
+        let mailbox = Arc::new(Mailbox::new(Arc::new(IacRtMetrics::new())));
+        let authority = Arc::new(orchestrator_dispatch::IndependentRootAuthority::new());
+        let adapter = IacBusAdapter::new(mailbox, log.clone())
+            .with_independent_root_authority(Arc::clone(&authority));
+        let _worker = adapter
+            .register_spirit_typed(&SpiritId::from("worker"))
+            .unwrap();
+        log.insert_frame_event(
+            transparency_log::FrameKind::TaskComplete,
+            0,
+            None,
+            "standard",
+            b"{}",
+            FrameOrigin::SpiritAuto,
+        );
+        let mut frame = make_cross_spirit_frame("orch", "worker", FrameOrigin::HumanAuthored);
+        frame.from.role = Some(SpiritRole::Orchestrator);
+        frame.frame_id = [0x53; 16];
+        let permit = authority.issue(&frame).unwrap();
+        let mut modified = frame.clone();
+        if let FramePayload::TaskAssign(payload) = &mut modified.payload {
+            payload.goal.push_str(" modified");
+        }
+        let refused = |result| {
+            matches!(
+                result,
+                Err(IacBusError::EOrchestratorDispatchRawOutput { .. })
+            )
+        };
+        assert!(refused(
+            adapter.deliver_independent_root(modified, 0, &permit).await
+        ));
+        let mut changed_id = frame.clone();
+        changed_id.frame_id = [0x54; 16];
+        assert!(refused(
+            adapter
+                .deliver_independent_root(changed_id, 0, &permit)
+                .await
+        ));
+        // A Spirit cannot exercise a permit just by submitting the same frame.
+        assert!(refused(adapter.deliver_typed(frame.clone(), 0, None).await));
+        let mut forged_json = serde_json::to_value(&frame).unwrap();
+        forged_json["payload"]["TaskAssign"]["independent_root"] = serde_json::json!(true);
+        let forged: IacFrame = serde_json::from_value(forged_json).unwrap();
+        assert!(refused(adapter.deliver_typed(forged, 0, None).await));
+        let foreign = orchestrator_dispatch::IndependentRootAuthority::new();
+        let foreign_permit = foreign.issue(&frame).unwrap();
+        assert!(refused(
+            adapter
+                .deliver_independent_root(frame.clone(), 0, &foreign_permit)
+                .await
+        ));
+        adapter
+            .deliver_independent_root(frame.clone(), 0, &permit)
+            .await
+            .unwrap();
+        let rows = log
+            .query_frames(FrameFilter {
+                frame_id: Some(frame.frame_id),
+                ..Default::default()
+            })
+            .unwrap();
+        let payload: serde_json::Value = serde_json::from_slice(&rows[0].payload_redacted).unwrap();
+        assert_eq!(payload["TaskAssign"]["independent_root"], true);
+        let _: FramePayload = serde_json::from_slice(&rows[0].payload_redacted).unwrap();
+        assert!(refused(
+            adapter
+                .deliver_independent_root(frame.clone(), 0, &permit)
+                .await
+        ));
+        let mut another = frame.clone();
+        another.frame_id = [0x55; 16];
+        let unspent = authority.issue(&another).unwrap();
+        drop(unspent);
+        assert!(refused(adapter.deliver_typed(another, 0, None).await));
     }
 
     #[tokio::test]

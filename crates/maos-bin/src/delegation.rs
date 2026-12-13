@@ -448,6 +448,28 @@ impl DelegationLeg {
         frame: IacFrame,
         emitter_pid: u32,
     ) -> Result<DelegationOutcome, String> {
+        self.delegate_inner(iac, frame, emitter_pid, None).await
+    }
+
+    /// Deliver a host-authorized independent epic root through the same route.
+    pub async fn delegate_independent(
+        &mut self,
+        iac: &IacBusAdapter,
+        frame: IacFrame,
+        emitter_pid: u32,
+        permit: &maos_iac::adapter::orchestrator_dispatch::IndependentRootPermit<'_>,
+    ) -> Result<DelegationOutcome, String> {
+        self.delegate_inner(iac, frame, emitter_pid, Some(permit))
+            .await
+    }
+
+    async fn delegate_inner(
+        &mut self,
+        iac: &IacBusAdapter,
+        frame: IacFrame,
+        emitter_pid: u32,
+        permit: Option<&maos_iac::adapter::orchestrator_dispatch::IndependentRootPermit<'_>>,
+    ) -> Result<DelegationOutcome, String> {
         let frame_id = frame.frame_id;
         // Story 19-7 (D-19-7-09 A) — keep a copy for the re-pin hold ONLY when a hold
         // is armed on the cross-host arm (no clone otherwise). It is the frame the
@@ -460,7 +482,13 @@ impl DelegationLeg {
         // cross-host send; a loopback rehearsal never leaves the process and is
         // never eligible for remote orphan-receipt matching.
         let route_bound = self.cross_host.is_some() && held_route_bindable(&frame);
-        let emitted = if route_bound {
+        let emitted = if let Some(permit) = permit {
+            if self.cross_host.is_some() {
+                return Err("independent epic roots cannot be delegated cross-host".into());
+            }
+            iac.deliver_independent_root(frame, emitter_pid, permit)
+                .await
+        } else if route_bound {
             iac.deliver_delegation_emit(frame, emitter_pid, None).await
         } else {
             iac.deliver_typed(frame, emitter_pid, None).await

@@ -186,14 +186,16 @@ impl World {
     }
 
     fn assert_success(&self, output: &Output) {
-        if !output.status.success() {
-            let diagnostic = if std::env::var_os("CI").is_some() {
-                self.runtime_diagnostic()
-            } else {
-                String::new()
-            };
-            panic!("{}\n{diagnostic}", text(output));
+        assert!(output.status.success(), "{}", text(output));
+    }
+
+    fn with_failure_diagnostic(&self, mut output: Output) -> Output {
+        if !output.status.success() && std::env::var_os("CI").is_some() {
+            output
+                .stderr
+                .extend_from_slice(format!("\n{}\n", self.runtime_diagnostic()).as_bytes());
         }
+        output
     }
 
     /// Match runtime_command's cleared environment, not the test runner's.
@@ -271,15 +273,17 @@ impl World {
         if let Some(slots) = workspace_slots {
             t3_substrate::configure_workspace_with_slots(&mut command, self.home.path(), slots);
         }
-        command
-            .arg("run")
-            .arg(topology)
-            .arg("--epic")
-            .arg(epic)
-            .args(extra)
-            .arg("--once")
-            .output()
-            .expect("execute maos")
+        self.with_failure_diagnostic(
+            command
+                .arg("run")
+                .arg(topology)
+                .arg("--epic")
+                .arg(epic)
+                .args(extra)
+                .arg("--once")
+                .output()
+                .expect("execute maos"),
+        )
     }
 
     /// `(frame_id hex, spirit_pid, payload)` of every TL row of `kind`, journal order.
@@ -430,7 +434,7 @@ fn bounded_and_serial() {
     for extra in [&["--parallel", "1"][..], &[]] {
         let world = World::new();
         let topology = world.topology(&[Some(None); 4]);
-        let epic = world.epic(&[true; 4]);
+        let epic = world.epic(&[true, false, false, false]);
         let output = world.run(&topology, &epic, extra, Some(4));
         world.assert_success(&output);
         let ev = events(&output);
@@ -664,13 +668,15 @@ fn parallel_is_refused_before_any_worker_exists() {
             "{extra:?}: a frame was assigned"
         );
     }
-    let output = world
-        .command()
-        .args(["run"])
-        .arg(&topology)
-        .args(["--parallel", "2", "--once"])
-        .output()
-        .expect("execute maos");
+    let output = world.with_failure_diagnostic(
+        world
+            .command()
+            .args(["run"])
+            .arg(&topology)
+            .args(["--parallel", "2", "--once"])
+            .output()
+            .expect("execute maos"),
+    );
     assert!(!output.status.success());
     assert!(
         String::from_utf8_lossy(&output.stderr).contains("--epic"),
