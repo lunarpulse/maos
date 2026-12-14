@@ -567,7 +567,8 @@ pub enum AuditError {
     LegalHoldAuthorityUnbound,
     #[error("erasure pending: the finite frame/hold sweep could not certify completion; partial redactions may have occurred")]
     ErasurePending,
-    /// A caller rejected the database binding.
+    /// A caller rejected the database binding. Adding this variant is a source
+    /// compatibility break for downstream exhaustive matches on `AuditError`.
     #[error("artifact binding refused: {0}")]
     ArtifactBinding(String),
 }
@@ -1010,7 +1011,12 @@ impl TransparencyLogAdapter {
 
     /// Open with binding checks before application initialization writes.
     ///
-    /// SQLite may perform recovery when attaching a database.
+    /// Calls `BeforeMainOpen`, then `AfterMainOpen`; when `path != global_path`,
+    /// calls `BeforeGlobalAttach` and `AfterGlobalAttach` in that order; finally
+    /// calls `AfterInit`. Only literal path equality selects the main authority.
+    /// SQLite may perform recovery during open or attach. A refusal at
+    /// `AfterInit` can follow committed initialization writes: discard the
+    /// adapter and treat both artifacts as touched.
     pub fn open_with_global_legal_holds_bound(
         path: &Path,
         global_path: &Path,
@@ -1024,9 +1030,7 @@ impl TransparencyLogAdapter {
         )?;
         conn.busy_timeout(std::time::Duration::from_millis(5000))?;
         bind(OpenStage::AfterMainOpen).map_err(AuditError::ArtifactBinding)?;
-        let same = path == global_path
-            || matches!((path.canonicalize(), global_path.canonicalize()),
-                (Ok(main), Ok(global)) if main == global);
+        let same = path == global_path;
         if !same {
             bind(OpenStage::BeforeGlobalAttach).map_err(AuditError::ArtifactBinding)?;
             conn.execute(
@@ -4349,6 +4353,49 @@ mod bound_open_tests {
             ));
             assert_eq!(std::fs::read(&main).unwrap(), main_bytes);
             assert_eq!(std::fs::read(&global).unwrap(), global_bytes);
+        }
+    }
+
+    #[test]
+    fn stage_order_and_after_init_refusal_expose_committed_initialization() {
+        for same in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let main = dir.path().join("main.sqlite");
+            let global = if same {
+                main.clone()
+            } else {
+                dir.path().join("global.sqlite")
+            };
+            let mut seen = Vec::new();
+            let mut hook = |stage| {
+                seen.push(stage);
+                if stage == OpenStage::AfterInit {
+                    Err("refused".into())
+                } else {
+                    Ok(())
+                }
+            };
+            assert!(matches!(
+                TransparencyLogAdapter::open_with_global_legal_holds_bound(
+                    &main, &global, 1, &mut hook
+                ),
+                Err(AuditError::ArtifactBinding(_))
+            ));
+            let mut expected = vec![OpenStage::BeforeMainOpen, OpenStage::AfterMainOpen];
+            if !same {
+                expected.extend([OpenStage::BeforeGlobalAttach, OpenStage::AfterGlobalAttach]);
+            }
+            expected.push(OpenStage::AfterInit);
+            assert_eq!(seen, expected);
+            let conn = rusqlite::Connection::open(&global).unwrap();
+            let count: i64 = conn
+                .query_row(
+                    "SELECT count(*) FROM sqlite_master WHERE name='legal_holds'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, 1);
         }
     }
 }

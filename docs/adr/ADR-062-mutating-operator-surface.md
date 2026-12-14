@@ -385,14 +385,15 @@ exclusion above remains unchanged.
   back to environment or CLI settings. If this separation cannot be
   established, refuse offline operation.
 
-  The offline audit open checks newly observed descriptors on the audit and
-  Host-global database basenames against the held file and directory identities
-  before its initialization writes. SQLite recovery at open or attach can still
-  write the file found at the name before that check; a directory writer can
-  plant a hot journal, replace SQLite sidecars, or coordinate directory renames
-  between the open and parent-identity read. The check detects a directory swap
-  only while it is visible. In-process descriptor manipulation is outside this
-  boundary.
+  The offline audit open checks newly observed regular-file descriptors against
+  the held file and directory identities before its initialization writes.
+  An unrelated regular-file open during this window causes a retryable trust
+  refusal. SQLite recovery at open or attach can still write the file found at
+  the name before that check; a directory writer can plant a hot journal,
+  replace SQLite sidecars, rename an impostor under a recognized sidecar name,
+  or coordinate directory renames between the open and parent-identity read.
+  The check detects a directory swap only while it is visible. In-process
+  descriptor manipulation is outside this boundary.
 - **Provisioning and upgrade runbook.** How to provision `MAOS_OPERATOR_POLICY_FILE` (a
   least-privilege Cedar example over `Operator::Actor`, `Operator::Action` and
   `Operator::Resource`), what an unprovisioned daemon does (every command is 503

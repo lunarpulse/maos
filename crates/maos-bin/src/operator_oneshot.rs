@@ -625,6 +625,46 @@ mod real {
 
     type Snapshot = std::collections::HashSet<(i32, u64, u64)>;
 
+    #[derive(Clone, Copy)]
+    struct Artifact<'a> {
+        dir: &'a File,
+        name: &'a std::ffi::OsStr,
+        identity: (u64, u64),
+    }
+
+    struct StageSequence {
+        next: Option<maos_iac::adapter::transparency_log::OpenStage>,
+        same: bool,
+    }
+
+    impl StageSequence {
+        fn new(same: bool) -> Self {
+            Self {
+                next: Some(maos_iac::adapter::transparency_log::OpenStage::BeforeMainOpen),
+                same,
+            }
+        }
+
+        fn advance(
+            &mut self,
+            stage: maos_iac::adapter::transparency_log::OpenStage,
+        ) -> Result<(), Refusal> {
+            use maos_iac::adapter::transparency_log::OpenStage::*;
+            if self.next != Some(stage) {
+                return Err(Refusal::new("operator_trust_artifact_replaced", EXIT_TRUST));
+            }
+            self.next = match stage {
+                BeforeMainOpen => Some(AfterMainOpen),
+                AfterMainOpen if self.same => Some(AfterInit),
+                AfterMainOpen => Some(BeforeGlobalAttach),
+                BeforeGlobalAttach => Some(AfterGlobalAttach),
+                AfterGlobalAttach => Some(AfterInit),
+                AfterInit => None,
+            };
+            Ok(())
+        }
+    }
+
     fn snapshot_at(proc_dir: &std::path::Path) -> Result<Snapshot, Refusal> {
         use std::os::unix::fs::MetadataExt;
         let replaced = || Refusal::new("operator_trust_artifact_replaced", EXIT_TRUST);
@@ -650,25 +690,16 @@ mod real {
 
     fn attribute(
         before: &Snapshot,
-        dir: &File,
-        name: &std::ffi::OsStr,
-        identity: (u64, u64),
-        require_main: bool,
-        other: Option<(&File, (u64, u64))>,
+        artifact: Artifact<'_>,
+        other: Artifact<'_>,
     ) -> Result<(), Refusal> {
         use std::os::unix::fs::MetadataExt;
         let replaced = || Refusal::new("operator_trust_artifact_replaced", EXIT_TRUST);
-        let held = dir.metadata().map_err(|_| replaced())?;
-        let other = other
-            .map(|(dir, id)| dir.metadata().map(|meta| ((meta.dev(), meta.ino()), id)))
-            .transpose()
-            .map_err(|_| replaced())?;
-        let mut sidecars = Vec::new();
-        for suffix in ["-wal", "-shm", "-journal"] {
-            let mut sidecar = name.to_os_string();
-            sidecar.push(suffix);
-            sidecars.push(sidecar);
-        }
+        let artifacts = [artifact, other];
+        let directories = [
+            artifact.dir.metadata().map_err(|_| replaced())?,
+            other.dir.metadata().map_err(|_| replaced())?,
+        ];
         let mut main_found = false;
         for entry in std::fs::read_dir("/proc/self/fd").map_err(|_| replaced())? {
             let entry = entry.map_err(|_| replaced())?;
@@ -678,46 +709,58 @@ mod real {
                 .and_then(|n| n.parse::<i32>().ok())
                 .filter(|n| *n >= 0)
                 .ok_or_else(replaced)?;
-            let target = match std::fs::read_link(entry.path()) {
-                Ok(target) => target,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(_) => return Err(replaced()),
-            };
-            let Some(base) = target.file_name() else {
-                continue;
-            };
-            let exact = base == name;
-            if !exact && !sidecars.iter().any(|sidecar| sidecar == base) {
-                continue;
-            }
             let meta = match std::fs::metadata(entry.path()) {
                 Ok(meta) => meta,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(_) => return Err(replaced()),
             };
-            if before.contains(&(fd, meta.dev(), meta.ino())) {
+            if before.contains(&(fd, meta.dev(), meta.ino())) || !meta.is_file() {
                 continue;
             }
-            let parent = target.parent().ok_or_else(replaced)?;
-            let parent = std::fs::metadata(parent).map_err(|_| replaced())?;
-            let parent_id = (parent.dev(), parent.ino());
-            let held_parent = parent_id == (held.dev(), held.ino());
-            let expected = if held_parent {
-                identity
-            } else if let Some((other_parent, other_identity)) =
-                other.filter(|(p, _)| *p == parent_id)
-            {
-                let _ = other_parent;
-                other_identity
-            } else {
-                return Err(replaced());
+            let target = match std::fs::read_link(entry.path()) {
+                Ok(target) => target,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => return Err(replaced()),
             };
-            if exact && (!meta.is_file() || (meta.dev(), meta.ino()) != expected) {
+            let basename = target.file_name().ok_or_else(replaced)?;
+            let file_id = (meta.dev(), meta.ino());
+            let sidecar = |name: &std::ffi::OsStr| {
+                ["-wal", "-shm", "-journal"].iter().any(|suffix| {
+                    let mut candidate = name.to_os_string();
+                    candidate.push(suffix);
+                    basename == candidate
+                })
+            };
+            if !artifacts
+                .iter()
+                .any(|a| a.identity == file_id || sidecar(a.name))
+            {
                 return Err(replaced());
             }
-            main_found |= exact && held_parent;
+            let parent =
+                std::fs::metadata(target.parent().ok_or_else(replaced)?).map_err(|_| replaced())?;
+            let parent_id = (parent.dev(), parent.ino());
+            let mut allowed = false;
+            for (index, candidate) in artifacts.iter().enumerate() {
+                let dir = &directories[index];
+                if parent_id != (dir.dev(), dir.ino()) {
+                    continue;
+                }
+                let exact = basename == candidate.name;
+                if (exact && file_id == candidate.identity)
+                    || (!exact && (file_id == candidate.identity || sidecar(candidate.name)))
+                {
+                    allowed = true;
+                    if index == 0 && exact {
+                        main_found = true;
+                    }
+                }
+            }
+            if !allowed {
+                return Err(replaced());
+            }
         }
-        if require_main && !main_found {
+        if !main_found {
             return Err(replaced());
         }
         Ok(())
@@ -757,6 +800,9 @@ mod real {
     /// the file found at that name before verification. A directory writer can plant a hot
     /// journal, replace sidecars, or coordinate directory renames between SQLite's open and the
     /// parent-identity read. The latter is detected only if visible at the check, not eliminated.
+    /// A directory writer may also rename an impostor under a recognized sidecar name in a held
+    /// directory. A new unrelated regular-file descriptor during the check causes a retryable
+    /// trust refusal; pre-existing descriptors and newly opened non-regular descriptors do not.
     /// These are directory-writer trust boundaries (ADR-055, ADR-062). This is not attribution to
     /// SQLite: a hostile thread inside this process can manipulate descriptors and is outside
     /// this boundary.
@@ -810,8 +856,22 @@ mod real {
         verify_artifact_path(global_dir, global_path, &global_name, global_id)?;
         let mut audit_before = Snapshot::new();
         let mut global_before = Snapshot::new();
-        let mut attached = false;
+        let audit_artifact = Artifact {
+            dir: audit_dir,
+            name: &audit_name,
+            identity: audit_id,
+        };
+        let global_artifact = Artifact {
+            dir: global_dir,
+            name: &global_name,
+            identity: global_id,
+        };
+        let same = audit_path == global_path;
+        let mut sequence = StageSequence::new(same);
         let mut bind = |stage| -> Result<(), String> {
+            sequence
+                .advance(stage)
+                .map_err(|_| "artifact binding refused".to_owned())?;
             if !matches!(
                 stage,
                 OpenStage::BeforeMainOpen | OpenStage::BeforeGlobalAttach
@@ -823,72 +883,48 @@ mod real {
                     snapshot_at(std::path::Path::new("/proc/self/fd")).map(|s| audit_before = s)
                 }
                 OpenStage::AfterMainOpen => {
-                    attribute(&audit_before, audit_dir, &audit_name, audit_id, true, None)
+                    attribute(&audit_before, audit_artifact, global_artifact)
                 }
                 OpenStage::BeforeGlobalAttach => {
-                    attached = true;
                     snapshot_at(std::path::Path::new("/proc/self/fd")).map(|s| global_before = s)
                 }
-                OpenStage::AfterGlobalAttach => attribute(
-                    &global_before,
-                    global_dir,
-                    &global_name,
-                    global_id,
-                    true,
-                    if audit_name == global_name {
-                        Some((audit_dir, audit_id))
-                    } else {
-                        None
-                    },
-                ),
-                OpenStage::AfterInit => attribute(
-                    &audit_before,
-                    audit_dir,
-                    &audit_name,
-                    audit_id,
-                    true,
-                    if attached && audit_name == global_name {
-                        Some((global_dir, global_id))
-                    } else {
-                        None
-                    },
-                )
-                .and_then(|()| {
-                    if attached {
-                        attribute(
-                            &global_before,
-                            global_dir,
-                            &global_name,
-                            global_id,
-                            true,
-                            if audit_name == global_name {
-                                Some((audit_dir, audit_id))
-                            } else {
-                                None
-                            },
-                        )
-                    } else {
-                        Ok(())
-                    }
-                }),
+                OpenStage::AfterGlobalAttach => {
+                    attribute(&global_before, global_artifact, audit_artifact)
+                }
+                OpenStage::AfterInit => attribute(&audit_before, audit_artifact, global_artifact)
+                    .and_then(|()| {
+                        if same {
+                            Ok(())
+                        } else {
+                            attribute(&global_before, global_artifact, audit_artifact)
+                        }
+                    }),
             };
-            if result.is_ok()
-                && matches!(
-                    stage,
-                    OpenStage::BeforeMainOpen | OpenStage::BeforeGlobalAttach
-                )
-            {
+            result.map_err(|_| "artifact binding refused".to_owned())?;
+            if matches!(
+                stage,
+                OpenStage::BeforeMainOpen | OpenStage::BeforeGlobalAttach
+            ) {
                 hook(stage);
             }
-            result.map_err(|_| "artifact binding refused".to_owned())
+            if stage == OpenStage::BeforeGlobalAttach {
+                verify_artifact_path(global_dir, global_path, &global_name, global_id)
+                    .map_err(|_| "artifact binding refused".to_owned())?;
+            }
+            Ok(())
         };
-        maos_kernel_core::iac::TransparencyLogAdapter::open_with_global_legal_holds_bound(
-            audit_path,
-            global_path,
-            boot_nonce,
-            &mut bind,
-        )
-        .map_err(|error| match error {
+        let result =
+            maos_kernel_core::iac::TransparencyLogAdapter::open_with_global_legal_holds_bound(
+                audit_path,
+                global_path,
+                boot_nonce,
+                &mut bind,
+            );
+        drop(bind);
+        if result.is_ok() && sequence.next.is_some() {
+            return Err(replaced());
+        }
+        result.map_err(|error| match error {
             AuditError::ArtifactBinding(_) => replaced(),
             _ => Refusal::new("operator_audit_failed", EXIT_AUDIT),
         })
@@ -901,6 +937,26 @@ mod real {
         assert!(snapshot_at(&dir.path().join("missing")).is_err());
         std::fs::write(dir.path().join("not-a-fd"), b"").unwrap();
         assert!(snapshot_at(dir.path()).is_err());
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn binding_stage_sequence_rejects_missing_repeated_and_unexpected_stages() {
+        use maos_iac::adapter::transparency_log::OpenStage::*;
+        let mut distinct = StageSequence::new(false);
+        assert!(distinct.advance(BeforeMainOpen).is_ok());
+        assert!(distinct.advance(AfterMainOpen).is_ok());
+        assert!(distinct.advance(AfterInit).is_err());
+        assert!(distinct.advance(BeforeGlobalAttach).is_ok());
+        assert!(distinct.advance(BeforeGlobalAttach).is_err());
+        assert!(distinct.advance(AfterGlobalAttach).is_ok());
+        assert!(distinct.advance(AfterInit).is_ok());
+        assert!(distinct.advance(AfterInit).is_err());
+        let mut same = StageSequence::new(true);
+        assert!(same.advance(BeforeMainOpen).is_ok());
+        assert!(same.advance(AfterMainOpen).is_ok());
+        assert!(same.advance(BeforeGlobalAttach).is_err());
+        assert!(same.advance(AfterInit).is_ok());
     }
 }
 

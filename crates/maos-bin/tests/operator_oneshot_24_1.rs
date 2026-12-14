@@ -1677,12 +1677,12 @@ fn bound_log_with_equal_basenames_remains_usable() {
     let global_handle = File::open(&global_dir).unwrap();
     let unrelated_path = root.path().join("unrelated");
     fs::write(&unrelated_path, b"unrelated").unwrap();
+    let preexisting = File::open(&unrelated_path).unwrap();
     let mut unrelated = None;
     let mut hook = |stage| {
         if stage == OpenStage::BeforeMainOpen {
-            let path = unrelated_path.clone();
             unrelated = Some(
-                std::thread::spawn(move || File::open(path).unwrap())
+                std::thread::spawn(move || File::open("/dev/null").unwrap())
                     .join()
                     .unwrap(),
             );
@@ -1699,10 +1699,127 @@ fn bound_log_with_equal_basenames_remains_usable() {
     )
     .unwrap();
     assert!(unrelated.unwrap().metadata().is_ok());
+    assert!(preexisting.metadata().is_ok());
     log.place_legal_hold("principal", "case", None, 1).unwrap();
     drop(log);
     let holds = maos_audit::list_legal_holds_readonly(&global).unwrap();
     assert_eq!(holds[0].principal_id, "principal");
+}
+
+#[test]
+fn new_unrelated_regular_descriptor_is_a_trust_refusal() {
+    use maos_bin::operator_oneshot::open_verified_log_with_hook;
+    use maos_iac::adapter::transparency_log::OpenStage;
+    let _guard = lock();
+    let root = tempfile::tempdir().unwrap();
+    let audit = root.path().join("audit.sqlite");
+    let unrelated = root.path().join("other");
+    fs::write(&unrelated, b"other").unwrap();
+    let held = File::open(root.path()).unwrap();
+    let mut file = None;
+    let mut hook = |stage| {
+        if stage == OpenStage::BeforeMainOpen {
+            let path = unrelated.clone();
+            file = Some(
+                std::thread::spawn(move || File::open(path).unwrap())
+                    .join()
+                    .unwrap(),
+            );
+        }
+    };
+    let err = open_verified_log_with_hook(&held, &audit, &held, &audit, 1, &|| {}, &mut hook)
+        .err()
+        .expect("new unrelated regular file must refuse");
+    assert_eq!(
+        (err.code(), err.exit_code()),
+        ("operator_trust_artifact_replaced", EXIT_TRUST)
+    );
+    assert!(file.unwrap().metadata().is_ok());
+}
+
+#[test]
+fn symlink_swap_cannot_skip_global_binding() {
+    use maos_bin::operator_oneshot::open_verified_log_with_hook;
+    use maos_iac::adapter::transparency_log::OpenStage;
+    use std::os::unix::fs::symlink;
+    let _guard = lock();
+    for swap_stage in [OpenStage::AfterMainOpen, OpenStage::BeforeGlobalAttach] {
+        let root = tempfile::tempdir().unwrap();
+        let audit = root.path().join("audit.sqlite");
+        let global = root.path().join("global.sqlite");
+        for path in [&audit, &global] {
+            let conn = rusqlite::Connection::open(path).unwrap();
+            conn.execute_batch("CREATE TABLE sentinel (id INTEGER);")
+                .unwrap();
+        }
+        let held = File::open(root.path()).unwrap();
+        let mut hook = |stage| {
+            if stage == swap_stage {
+                fs::remove_file(&global).unwrap();
+                symlink(&audit, &global).unwrap();
+            }
+        };
+        let err = open_verified_log_with_hook(&held, &audit, &held, &global, 1, &|| {}, &mut hook)
+            .err()
+            .expect("global symlink swap must be refused");
+        assert_eq!(
+            (err.code(), err.exit_code()),
+            ("operator_trust_artifact_replaced", EXIT_TRUST)
+        );
+        let conn = rusqlite::Connection::open(&audit).unwrap();
+        let count: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name = 'legal_holds'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+}
+
+#[test]
+fn renamed_impostor_is_not_masked_by_concurrent_original_open() {
+    use maos_bin::operator_oneshot::open_verified_log_with_hook;
+    use maos_iac::adapter::transparency_log::OpenStage;
+    let _guard = lock();
+    let root = tempfile::tempdir().unwrap();
+    let audit = root.path().join("audit.sqlite");
+    let original = root.path().join("original.sqlite");
+    let impostor = root.path().join("impostor.sqlite");
+    let displaced = root.path().join("displaced.sqlite");
+    for path in [&audit, &impostor] {
+        let conn = rusqlite::Connection::open(path).unwrap();
+        conn.execute_batch("CREATE TABLE sentinel (id INTEGER);")
+            .unwrap();
+    }
+    let held = File::open(root.path()).unwrap();
+    let mut benign = None;
+    let mut hook = |stage| match stage {
+        OpenStage::BeforeMainOpen => {
+            let path = audit.clone();
+            benign = Some(
+                std::thread::spawn(move || File::open(path).unwrap())
+                    .join()
+                    .unwrap(),
+            );
+            fs::rename(&audit, &original).unwrap();
+            fs::rename(&impostor, &audit).unwrap();
+        }
+        OpenStage::AfterMainOpen => {
+            fs::rename(&audit, &displaced).unwrap();
+            fs::rename(&original, &audit).unwrap();
+        }
+        _ => {}
+    };
+    let err = open_verified_log_with_hook(&held, &audit, &held, &audit, 1, &|| {}, &mut hook)
+        .err()
+        .expect("renamed impostor must be refused");
+    assert_eq!(
+        (err.code(), err.exit_code()),
+        ("operator_trust_artifact_replaced", EXIT_TRUST)
+    );
+    assert!(benign.unwrap().metadata().is_ok());
 }
 
 #[test]
