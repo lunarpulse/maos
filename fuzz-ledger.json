@@ -3030,6 +3030,306 @@
       "tier": "T2",
       "timestamp": "2026-12-13T21:15:08Z",
       "workers": 4
+    },
+    {
+      "commit": "f9d3a8b9bce4e7a87f7dc4b8770aaa849906dbef",
+      "corpus_size": 6,
+      "cpu_seconds": 72004,
+      "run_id": "49261959612-1",
+      "target": "cap_token_verify",
+      "tier": "T3",
+      "timestamp": "2026-12-14T15:13:56Z",
+      "workers": 4
+    },
+    {
+      "commit": "f9d3a8b9bce4e7a87f7dc4b8770aaa849906dbef",
+      "corpus_size": 4,
+      "cpu_seconds": 72004,
+      "run_id": "49261959612-2",
+      "target": "cap_token_verify",
+      "tier": "T3",
+      "timestamp": "2026-12-14T15:13:57Z",
+      "workers": 4
+    },
+    {
+      "commit": "f9d3a8b9bce4e7a87f7dc4b8770aaa849906dbef",
+      "corpus_size": 7,
+      "cpu_seconds": 72004,
+      "run_id": "49261959612-3",
+      "target": "cap_token_verify",
+      "tier": "T3",
+      "timestamp": "2026-12-14T15:13:53Z",
+      "workers": 4
+    },
+    {
+      "commit": "f9d3a8b9bce4e7a87f7dc4b8770aaa849906dbef",
+      "corpus_size": 4,
+      "cpu_seconds": 72004,
+      "run_id": "49261959612-4",
+      "target": "cap_token_verify",
+      "tier": "T3",
+      "timestamp": "2026-12-14T15:14:14Z",
+      "workers": 4
+    },
+    {
+      "commit": "f9d3a8b9bce4e7a87f7dc4b8770aaa849906dbef",
+      "corpus_size": 3,
+      "cpu_seconds": 72004,
+      "run_id": "49261959612-5",
+      "target": "cap_token_verify",
+      "tier": "T3",
+      "timestamp": "2026-12-14T15:14:56Z",
+      "workers": 4
+    },
+    {
+      "commit": "f9d3a8b9bce4e7a87f7dc4b8770aaa849906dbef",
+      "corpus_size": 489180,
+      "cpu_seconds": 72007,
+      "run_id": "49261959612-1",
+      "target": "frame_deser",
+      "tier": "T3",
+      "timestamp": "2026-12-14T15:12:09Z",
+      "workers": 4
+    },
+    {
+      "commit": "f9d3a8b9bce4e7a87f7dc4b8770aaa849906dbef",
+      "corpus_size": 511295,
+      "cpu_seconds": 72014,
+      "run_id": "49261959612-2",
+      "target": "frame_deser",
+      "tier": "T3",
+      "timestamp": "2026-12-14T20:16:44Z",
+      "workers": 4
+    },
+    {
+      "commit": "f9d3a8b9bce4e7a87f7dc4b8770aaa849906dbef",
+      "corpus_size": 506762,
+      "cpu_seconds": 72004,
+      "run_id": "49261959612-3",
+      "target": "frame_deser",
+      "tier": "T3",
+      "timestamp": "2026-12-14T20:20:26Z",
+      "workers": 4
+    },
+    {
+      "commit": "f9d3a8b9bce4e7a87f7dc4b8770aaa849906dbef",
+      "corpus_size": 681051,
+      "cpu_seconds": 72008,
+      "run_id": "49261959612-4",
+      "target": "frame_deser",
+      "tier": "T3",
+      "timestamp": "2026-12-14T15:11:54Z",
+      "workers": 4
+    },
+    {
+      "commit": "f9d3a8b9bce4e7a87f7dc4b8770aaa849906dbef",
+      "corpus_size": 637819,
+      "cpu_seconds": 72005,
+      "run_id": "49261959612-5",
+      "target": "frame_deser",
+      "tier": "T3",
+      "timestamp": "2026-12-14T15:12:01Z",
+      "workers": 4
+    },
+    {
+      "commit": "f9d3a8b9bce4e7a87f7dc4b8770aaa849906dbef",
+      "corpus_size": 7269,
+      "cpu_seconds": 72004,
+      "run_id": "49261959612-1",
+      "target": "fuzz_exec_deps_parse_elf",
+      "tier": "T3",
+      "timestamp": "2026-12-14T20:12:42Z",
+      "workers": 4
+    },
+    {
+      "commit": "f9d3a8b9bce4e7a87f7dc4b8770aaa849906dbef",
+      "corpus_size": 6457,
+      "cpu_seconds": 72004,
+      "run_id": "49261959612-2",
+      "target": "fuzz_exec_deps_parse_elf",
+      "tier": "T3",
+      "timestamp": "2026-12-14T15:11:07Z",
+      "workers": 4
+    },
+    {
+      "commit": "f9d3a8b9bce4e7a87f7dc4b8770aaa849906dbef",
+      "corpus_size": 4857,
+      "cpu_seconds": 72004,
+      "run_id": "49261959612-3",
+      "target": "fuzz_exec_deps_parse_elf",
+      "tier": "T3",
+      "timestamp": "2026-12-14T20:18:44Z",
+      "workers": 4
+    },
+    {
+      "commit": "f9d3a8b9bce4e7a87f7dc4b8770aaa849906dbef",
+      "corpus_size": 5122,
+      "cpu_seconds": 72004,
+      "run_id": "49261959612-4",
+      "target": "fuzz_exec_deps_parse_elf",
+      "tier": "T3",
+      "timestamp": "2026-12-14T15:11:07Z",
+      "workers": 4
+    },
+    {
+      "commit": "f9d3a8b9bce4e7a87f7dc4b8770aaa849906dbef",
+      "corpus_size": 6846,
+      "cpu_seconds": 72004,
+      "run_id": "49261959612-5",
+      "target": "fuzz_exec_deps_parse_elf",
+      "tier": "T3",
+      "timestamp": "2026-12-14T15:11:08Z",
+      "workers": 4
+    },
+    {
+      "commit": "f9d3a8b9bce4e7a87f7dc4b8770aaa849906dbef",
+      "corpus_size": 112,
+      "cpu_seconds": 72004,
+      "run_id": "49261959612-1",
+      "target": "i11_digest_chain",
+      "tier": "T3",
+      "timestamp": "2026-12-14T20:20:00Z",
+      "workers": 4
+    },
+    {
+      "commit": "f9d3a8b9bce4e7a87f7dc4b8770aaa849906dbef",
+      "corpus_size": 105,
+      "cpu_seconds": 72004,
+      "run_id": "49261959612-2",
+      "target": "i11_digest_chain",
+      "tier": "T3",
+      "timestamp": "2026-12-14T20:23:17Z",
+      "workers": 4
+    },
+    {
+      "commit": "f9d3a8b9bce4e7a87f7dc4b8770aaa849906dbef",
+      "corpus_size": 113,
+      "cpu_seconds": 72004,
+      "run_id": "49261959612-3",
+      "target": "i11_digest_chain",
+      "tier": "T3",
+      "timestamp": "2026-12-14T15:15:00Z",
+      "workers": 4
+    },
+    {
+      "commit": "f9d3a8b9bce4e7a87f7dc4b8770aaa849906dbef",
+      "corpus_size": 135,
+      "cpu_seconds": 72004,
+      "run_id": "49261959612-4",
+      "target": "i11_digest_chain",
+      "tier": "T3",
+      "timestamp": "2026-12-14T15:14:05Z",
+      "workers": 4
+    },
+    {
+      "commit": "f9d3a8b9bce4e7a87f7dc4b8770aaa849906dbef",
+      "corpus_size": 114,
+      "cpu_seconds": 72004,
+      "run_id": "49261959612-5",
+      "target": "i11_digest_chain",
+      "tier": "T3",
+      "timestamp": "2026-12-14T20:28:24Z",
+      "workers": 4
+    },
+    {
+      "commit": "f9d3a8b9bce4e7a87f7dc4b8770aaa849906dbef",
+      "corpus_size": 543,
+      "cpu_seconds": 72004,
+      "run_id": "49261959612-1",
+      "target": "i8_consent_intent",
+      "tier": "T3",
+      "timestamp": "2026-12-14T15:11:50Z",
+      "workers": 4
+    },
+    {
+      "commit": "f9d3a8b9bce4e7a87f7dc4b8770aaa849906dbef",
+      "corpus_size": 512,
+      "cpu_seconds": 72004,
+      "run_id": "49261959612-2",
+      "target": "i8_consent_intent",
+      "tier": "T3",
+      "timestamp": "2026-12-14T15:12:13Z",
+      "workers": 4
+    },
+    {
+      "commit": "f9d3a8b9bce4e7a87f7dc4b8770aaa849906dbef",
+      "corpus_size": 370,
+      "cpu_seconds": 72004,
+      "run_id": "49261959612-3",
+      "target": "i8_consent_intent",
+      "tier": "T3",
+      "timestamp": "2026-12-14T20:28:15Z",
+      "workers": 4
+    },
+    {
+      "commit": "f9d3a8b9bce4e7a87f7dc4b8770aaa849906dbef",
+      "corpus_size": 449,
+      "cpu_seconds": 72004,
+      "run_id": "49261959612-4",
+      "target": "i8_consent_intent",
+      "tier": "T3",
+      "timestamp": "2026-12-14T20:28:02Z",
+      "workers": 4
+    },
+    {
+      "commit": "f9d3a8b9bce4e7a87f7dc4b8770aaa849906dbef",
+      "corpus_size": 529,
+      "cpu_seconds": 72004,
+      "run_id": "49261959612-5",
+      "target": "i8_consent_intent",
+      "tier": "T3",
+      "timestamp": "2026-12-14T20:27:32Z",
+      "workers": 4
+    },
+    {
+      "commit": "f9d3a8b9bce4e7a87f7dc4b8770aaa849906dbef",
+      "corpus_size": 45300,
+      "cpu_seconds": 72004,
+      "run_id": "49261959612-1",
+      "target": "manifest_parser",
+      "tier": "T3",
+      "timestamp": "2026-12-14T15:12:00Z",
+      "workers": 4
+    },
+    {
+      "commit": "f9d3a8b9bce4e7a87f7dc4b8770aaa849906dbef",
+      "corpus_size": 64509,
+      "cpu_seconds": 72004,
+      "run_id": "49261959612-2",
+      "target": "manifest_parser",
+      "tier": "T3",
+      "timestamp": "2026-12-14T15:11:34Z",
+      "workers": 4
+    },
+    {
+      "commit": "f9d3a8b9bce4e7a87f7dc4b8770aaa849906dbef",
+      "corpus_size": 62202,
+      "cpu_seconds": 72004,
+      "run_id": "49261959612-3",
+      "target": "manifest_parser",
+      "tier": "T3",
+      "timestamp": "2026-12-14T15:11:32Z",
+      "workers": 4
+    },
+    {
+      "commit": "f9d3a8b9bce4e7a87f7dc4b8770aaa849906dbef",
+      "corpus_size": 63010,
+      "cpu_seconds": 72004,
+      "run_id": "49261959612-4",
+      "target": "manifest_parser",
+      "tier": "T3",
+      "timestamp": "2026-12-14T15:11:25Z",
+      "workers": 4
+    },
+    {
+      "commit": "f9d3a8b9bce4e7a87f7dc4b8770aaa849906dbef",
+      "corpus_size": 46529,
+      "cpu_seconds": 72004,
+      "run_id": "49261959612-5",
+      "target": "manifest_parser",
+      "tier": "T3",
+      "timestamp": "2026-12-14T15:11:53Z",
+      "workers": 4
     }
   ]
 }
