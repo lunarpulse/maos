@@ -1388,7 +1388,8 @@ jobs:
     # them. The kill is now gated on the announcement; the starved repro passes
     # in 25.79s. (An earlier comment here blamed SpawnedBridge::drop — wrong;
     # withdrawn in deferred-work.md.)
-    timeout-minutes: 20
+    # Measured 19.9 min (cancelled at the old 20 min ceiling) on the hosted Epic 24-30 landing runs.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@v1
@@ -1422,7 +1423,8 @@ jobs:
   # Story 5.3 — NFR-Rel-2 hung-Spirit detection ≤60s
   nfr-rel-2-hang-detection-60s:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # Measured 20.4 min on the hosted Epic 24-30 landing runs; was 30.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@v1
@@ -1506,7 +1508,8 @@ jobs:
   # no `continue-on-error`, no retry. Its 10-green evidence is the `repromotion.yml` dispatch.
   nfr-rel-11-halt-receipt-999pct:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    # Measured 28.5 min on the hosted Epic 24-30 landing runs; was 40.
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@v1
@@ -4869,7 +4872,8 @@ jobs:
   # Advisory at v1.0/v1.5 (WOULD-HAVE-BLOCKED banner); blocking at v2.0.
   check-enterprise-identity:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # Measured 14.6 min on the hosted Epic 24-30 landing runs; ceiling = 3x.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@v1
@@ -5415,7 +5419,8 @@ jobs:
     # 21.6 min — job 112870642845, run 37644181760 @d371b5a4;
     # 21.2 min — job 112918351555, run 37658103096 @8f6869b8.
     # Header rule max(30, 3× measured), rounded up to 5 minutes: 65.
-    timeout-minutes: 65
+    # Measured 53.7 min on the hosted Epic 24-30 landing runs (8,696 tests); was 65.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
         with:
