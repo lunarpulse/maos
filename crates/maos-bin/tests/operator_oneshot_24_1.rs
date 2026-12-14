@@ -1717,6 +1717,21 @@ fn bound_log_with_equal_basenames_remains_usable() {
     assert_eq!(holds[0].principal_id, "principal");
 }
 
+fn assert_uninitialized_impostor(path: &std::path::Path, before: &[u8]) {
+    assert_eq!(fs::read(path).unwrap(), before, "impostor bytes changed");
+    let conn =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    let count: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name='transparency_log'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 0, "impostor received audit initialization");
+}
+
 #[test]
 fn new_unrelated_regular_descriptor_is_a_trust_refusal() {
     use maos_bin::operator_oneshot::open_verified_log_with_hook;
@@ -1728,7 +1743,9 @@ fn new_unrelated_regular_descriptor_is_a_trust_refusal() {
     fs::write(&unrelated, b"other").unwrap();
     let held = File::open(root.path()).unwrap();
     let mut file = None;
+    let last_stage = Cell::new(None);
     let mut hook = |stage| {
+        last_stage.set(Some(stage));
         if stage == OpenStage::BeforeMainOpen {
             let path = unrelated.clone();
             file = Some(
@@ -1745,6 +1762,7 @@ fn new_unrelated_regular_descriptor_is_a_trust_refusal() {
         (err.code(), err.exit_code()),
         ("operator_trust_artifact_replaced", EXIT_TRUST)
     );
+    assert_eq!(last_stage.get(), Some(OpenStage::AfterMainOpen));
     assert!(file.unwrap().metadata().is_ok());
 }
 
@@ -1832,24 +1850,29 @@ fn renamed_impostor_is_not_masked_by_concurrent_original_open() {
         conn.execute_batch("CREATE TABLE sentinel (id INTEGER);")
             .unwrap();
     }
+    let before = fs::read(&impostor).unwrap();
     let held = File::open(root.path()).unwrap();
     let mut benign = None;
-    let mut hook = |stage| match stage {
-        OpenStage::BeforeMainOpen => {
-            let path = audit.clone();
-            benign = Some(
-                std::thread::spawn(move || File::open(path).unwrap())
-                    .join()
-                    .unwrap(),
-            );
-            fs::rename(&audit, &original).unwrap();
-            fs::rename(&impostor, &audit).unwrap();
+    let last_stage = Cell::new(None);
+    let mut hook = |stage| {
+        last_stage.set(Some(stage));
+        match stage {
+            OpenStage::BeforeMainOpen => {
+                let path = audit.clone();
+                benign = Some(
+                    std::thread::spawn(move || File::open(path).unwrap())
+                        .join()
+                        .unwrap(),
+                );
+                fs::rename(&audit, &original).unwrap();
+                fs::rename(&impostor, &audit).unwrap();
+            }
+            OpenStage::AfterMainOpen => {
+                fs::rename(&audit, &displaced).unwrap();
+                fs::rename(&original, &audit).unwrap();
+            }
+            _ => {}
         }
-        OpenStage::AfterMainOpen => {
-            fs::rename(&audit, &displaced).unwrap();
-            fs::rename(&original, &audit).unwrap();
-        }
-        _ => {}
     };
     let err = open_verified_log_with_hook(&held, &audit, &held, &audit, 1, &|| {}, &mut hook)
         .err()
@@ -1858,6 +1881,8 @@ fn renamed_impostor_is_not_masked_by_concurrent_original_open() {
         (err.code(), err.exit_code()),
         ("operator_trust_artifact_replaced", EXIT_TRUST)
     );
+    assert_eq!(last_stage.get(), Some(OpenStage::AfterMainOpen));
+    assert_uninitialized_impostor(&displaced, &before);
     assert!(benign.unwrap().metadata().is_ok());
 }
 
@@ -1873,7 +1898,10 @@ fn swapped_directory_with_same_inode_is_refused_after_open() {
     let db = dir.join("audit.sqlite");
     drop(TransparencyLogAdapter::open_with_global_legal_holds(&db, &db, 1).unwrap());
     let held = File::open(&dir).unwrap();
+    let before = fs::read(&db).unwrap();
+    let last_stage = Cell::new(None);
     let mut swap = |stage| {
+        last_stage.set(Some(stage));
         if stage == OpenStage::BeforeMainOpen {
             fs::rename(&dir, &moved).unwrap();
             fs::create_dir(&dir).unwrap();
@@ -1887,6 +1915,8 @@ fn swapped_directory_with_same_inode_is_refused_after_open() {
         (err.code(), err.exit_code()),
         ("operator_trust_artifact_replaced", EXIT_TRUST)
     );
+    assert_eq!(last_stage.get(), Some(OpenStage::AfterMainOpen));
+    assert_eq!(fs::read(&db).unwrap(), before);
 }
 
 #[test]
@@ -1991,10 +2021,16 @@ fn concurrent_original_open_does_not_hide_a_swap() {
     let audit = root.path().join("audit.sqlite");
     drop(TransparencyLogAdapter::open_with_global_legal_holds(&audit, &audit, 1).unwrap());
     let replacement = root.path().join("replacement.sqlite");
-    fs::copy(&audit, &replacement).unwrap();
+    let conn = rusqlite::Connection::open(&replacement).unwrap();
+    conn.execute_batch("CREATE TABLE sentinel (id INTEGER);")
+        .unwrap();
+    drop(conn);
+    let before = fs::read(&replacement).unwrap();
     let held = File::open(root.path()).unwrap();
     let mut other = None;
+    let last_stage = Cell::new(None);
     let mut swap = |stage| {
+        last_stage.set(Some(stage));
         if stage == OpenStage::BeforeMainOpen {
             let path = audit.clone();
             other = Some(
@@ -2012,6 +2048,8 @@ fn concurrent_original_open_does_not_hide_a_swap() {
         (err.code(), err.exit_code()),
         ("operator_trust_artifact_replaced", EXIT_TRUST)
     );
+    assert_eq!(last_stage.get(), Some(OpenStage::AfterMainOpen));
+    assert_uninitialized_impostor(&audit, &before);
     assert!(other.unwrap().metadata().is_ok());
 }
 
