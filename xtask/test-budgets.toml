@@ -125,6 +125,12 @@ seconds = 150
 reason = "28-1 eval protocol (59 tests); first hosted run of the Epic 24-30 landing measured Σ 61.8 s (run 49095187622) and 102.2 s on a contended runner (run 49109024893); budget = worst observed + about 45 %"
 owner = "28-1-spirit-evaluation-protocol"
 
+[[exception]]
+binary = "maos-bin::operator_plane_24"
+seconds = 90
+reason = "24-1/24-5 operator plane suite (96 tests, real door and policy paths); hosted Σ 61.9 s on run 49186855044 against the 60 s default; budget = observed + about 45 %"
+owner = "24-1-operator-principal-and-door-authz"
+
 # --- Expensive tests (ignored in the default run) ---------------------------
 
 [[expensive]]
