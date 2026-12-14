@@ -1502,9 +1502,7 @@ fn the_admission_module_reads_credentials_and_never_trust_from_the_environment()
 /// names: a directory (or the database file) swapped in between resolution and open is a typed
 /// trust refusal, never silently used, and nothing is journaled to the impostor.
 ///
-/// **Plant (one site):** `operator_oneshot.rs`, `open_verified_log`, the anchor
-/// `        if !holds_open(audit_id) || !holds_open(global_id) {` → replace the condition with
-/// `false`. Red: this test (the impostor is opened and returned).
+/// This pre-check test complements the stage-race tests below.
 #[test]
 fn an_artifact_replaced_between_resolution_and_open_is_never_used() {
     use maos_bin::operator_oneshot::open_verified_log;
@@ -1572,7 +1570,8 @@ fn an_artifact_replaced_between_resolution_and_open_is_never_used() {
 }
 
 fn swapped_database_with_preopened_original(which: &str) {
-    use maos_bin::operator_oneshot::open_verified_log;
+    use maos_bin::operator_oneshot::open_verified_log_with_hook;
+    use maos_iac::adapter::transparency_log::OpenStage;
     let _guard = lock();
     let tmp = tempfile::tempdir().unwrap();
     let audit_dir = tmp.path().join("audit");
@@ -1589,18 +1588,37 @@ fn swapped_database_with_preopened_original(which: &str) {
     };
     let original = File::open(target).unwrap();
     let replacement = dir.join("replacement.sqlite");
-    fs::copy(target, &replacement).unwrap();
+    {
+        let conn = rusqlite::Connection::open(&replacement).unwrap();
+        conn.execute_batch("CREATE TABLE impostor (id INTEGER);")
+            .unwrap();
+    }
     let before = fs::read(&replacement).unwrap();
     let moved = dir.join("original.sqlite");
     let audit_handle = File::open(&audit_dir).unwrap();
     let global_handle = File::open(&global_dir).unwrap();
-    let swap = || {
-        fs::rename(target, &moved).unwrap();
-        fs::rename(&replacement, target).unwrap();
+    let stage_to_swap = if which == "audit" {
+        OpenStage::BeforeMainOpen
+    } else {
+        OpenStage::BeforeGlobalAttach
     };
-    let refusal = open_verified_log(&audit_handle, &audit, &global_handle, &global, 2, &swap)
-        .err()
-        .expect("swapped artifact must be refused");
+    let mut swap = |stage| {
+        if stage == stage_to_swap {
+            fs::rename(target, &moved).unwrap();
+            fs::rename(&replacement, target).unwrap();
+        }
+    };
+    let refusal = open_verified_log_with_hook(
+        &audit_handle,
+        &audit,
+        &global_handle,
+        &global,
+        2,
+        &|| {},
+        &mut swap,
+    )
+    .err()
+    .expect("swapped artifact must be refused");
     assert_eq!(
         (refusal.code(), refusal.exit_code()),
         ("operator_trust_artifact_replaced", EXIT_TRUST)
@@ -1610,6 +1628,23 @@ fn swapped_database_with_preopened_original(which: &str) {
         before,
         "replacement must not be opened or mutated"
     );
+    if which == "audit" {
+        let wal = target.with_file_name("transparency.sqlite-wal");
+        assert!(fs::metadata(wal).map_or(true, |meta| meta.len() == 0));
+    }
+    let conn = rusqlite::Connection::open(target).unwrap();
+    let mode: String = conn
+        .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(mode, "delete");
+    let holds: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name='legal_holds'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(holds, 0);
     assert!(
         original.metadata().is_ok(),
         "unrelated original descriptor remained open"
@@ -1624,6 +1659,140 @@ fn swapped_audit_artifact_is_refused_with_preexisting_original_fd() {
 #[test]
 fn swapped_global_artifact_is_refused_without_mutating_replacement() {
     swapped_database_with_preopened_original("global");
+}
+
+#[test]
+fn bound_log_with_equal_basenames_remains_usable() {
+    use maos_bin::operator_oneshot::open_verified_log_with_hook;
+    use maos_iac::adapter::transparency_log::OpenStage;
+    let _guard = lock();
+    let root = tempfile::tempdir().unwrap();
+    let audit_dir = root.path().join("audit");
+    let global_dir = root.path().join("global");
+    fs::create_dir(&audit_dir).unwrap();
+    fs::create_dir(&global_dir).unwrap();
+    let audit = audit_dir.join("audit.sqlite");
+    let global = global_dir.join("audit.sqlite");
+    let audit_handle = File::open(&audit_dir).unwrap();
+    let global_handle = File::open(&global_dir).unwrap();
+    let unrelated_path = root.path().join("unrelated");
+    fs::write(&unrelated_path, b"unrelated").unwrap();
+    let mut unrelated = None;
+    let mut hook = |stage| {
+        if stage == OpenStage::BeforeMainOpen {
+            let path = unrelated_path.clone();
+            unrelated = Some(
+                std::thread::spawn(move || File::open(path).unwrap())
+                    .join()
+                    .unwrap(),
+            );
+        }
+    };
+    let log = open_verified_log_with_hook(
+        &audit_handle,
+        &audit,
+        &global_handle,
+        &global,
+        1,
+        &|| {},
+        &mut hook,
+    )
+    .unwrap();
+    assert!(unrelated.unwrap().metadata().is_ok());
+    log.place_legal_hold("principal", "case", None, 1).unwrap();
+    drop(log);
+    let holds = maos_audit::list_legal_holds_readonly(&global).unwrap();
+    assert_eq!(holds[0].principal_id, "principal");
+}
+
+#[test]
+fn swapped_directory_with_same_inode_is_refused_after_open() {
+    use maos_bin::operator_oneshot::open_verified_log_with_hook;
+    use maos_iac::adapter::transparency_log::OpenStage;
+    let _guard = lock();
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("store");
+    let moved = root.path().join("old");
+    fs::create_dir(&dir).unwrap();
+    let db = dir.join("audit.sqlite");
+    drop(TransparencyLogAdapter::open_with_global_legal_holds(&db, &db, 1).unwrap());
+    let held = File::open(&dir).unwrap();
+    let mut swap = |stage| {
+        if stage == OpenStage::BeforeMainOpen {
+            fs::rename(&dir, &moved).unwrap();
+            fs::create_dir(&dir).unwrap();
+            fs::hard_link(moved.join("audit.sqlite"), &db).unwrap();
+        }
+    };
+    let err = open_verified_log_with_hook(&held, &db, &held, &db, 2, &|| {}, &mut swap)
+        .err()
+        .expect("directory swap must be refused");
+    assert_eq!(
+        (err.code(), err.exit_code()),
+        ("operator_trust_artifact_replaced", EXIT_TRUST)
+    );
+}
+
+#[test]
+fn swapped_global_hardlink_is_refused_after_attach() {
+    use maos_bin::operator_oneshot::open_verified_log_with_hook;
+    use maos_iac::adapter::transparency_log::OpenStage;
+    let _guard = lock();
+    let root = tempfile::tempdir().unwrap();
+    let audit = root.path().join("audit.sqlite");
+    let global = root.path().join("global.sqlite");
+    drop(TransparencyLogAdapter::open_with_global_legal_holds(&audit, &audit, 1).unwrap());
+    fs::hard_link(&audit, &global).unwrap();
+    let replacement = root.path().join("replacement.sqlite");
+    fs::copy(&global, &replacement).unwrap();
+    let before = fs::read(&replacement).unwrap();
+    let held = File::open(root.path()).unwrap();
+    let mut swap = |stage| {
+        if stage == OpenStage::BeforeGlobalAttach {
+            fs::rename(&replacement, &global).unwrap();
+        }
+    };
+    let err = open_verified_log_with_hook(&held, &audit, &held, &global, 2, &|| {}, &mut swap)
+        .err()
+        .expect("global swap must be refused");
+    assert_eq!(
+        (err.code(), err.exit_code()),
+        ("operator_trust_artifact_replaced", EXIT_TRUST)
+    );
+    assert_eq!(fs::read(&global).unwrap(), before);
+}
+
+#[test]
+fn concurrent_original_open_does_not_hide_a_swap() {
+    use maos_bin::operator_oneshot::open_verified_log_with_hook;
+    use maos_iac::adapter::transparency_log::OpenStage;
+    let _guard = lock();
+    let root = tempfile::tempdir().unwrap();
+    let audit = root.path().join("audit.sqlite");
+    drop(TransparencyLogAdapter::open_with_global_legal_holds(&audit, &audit, 1).unwrap());
+    let replacement = root.path().join("replacement.sqlite");
+    fs::copy(&audit, &replacement).unwrap();
+    let held = File::open(root.path()).unwrap();
+    let mut other = None;
+    let mut swap = |stage| {
+        if stage == OpenStage::BeforeMainOpen {
+            let path = audit.clone();
+            other = Some(
+                std::thread::spawn(move || File::open(path).unwrap())
+                    .join()
+                    .unwrap(),
+            );
+            fs::rename(&replacement, &audit).unwrap();
+        }
+    };
+    let err = open_verified_log_with_hook(&held, &audit, &held, &audit, 2, &|| {}, &mut swap)
+        .err()
+        .expect("concurrent open must not hide the swap");
+    assert_eq!(
+        (err.code(), err.exit_code()),
+        ("operator_trust_artifact_replaced", EXIT_TRUST)
+    );
+    assert!(other.unwrap().metadata().is_ok());
 }
 
 /// R2 #3 (HIGH) — a collective erase is bound to the PostgreSQL authority, not just its audit

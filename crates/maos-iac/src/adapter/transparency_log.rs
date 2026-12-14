@@ -567,6 +567,24 @@ pub enum AuditError {
     LegalHoldAuthorityUnbound,
     #[error("erasure pending: the finite frame/hold sweep could not certify completion; partial redactions may have occurred")]
     ErasurePending,
+    /// A caller rejected the database binding.
+    #[error("artifact binding refused: {0}")]
+    ArtifactBinding(String),
+}
+
+/// Checkpoints in a bound audit-log open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenStage {
+    /// Before the main database open.
+    BeforeMainOpen,
+    /// After the main database open.
+    AfterMainOpen,
+    /// Before attaching the global database.
+    BeforeGlobalAttach,
+    /// After attaching the global database.
+    AfterGlobalAttach,
+    /// After initialization.
+    AfterInit,
 }
 
 /// Failure of [`TransparencyLogAdapter::try_append_mcp_write_row`]. Carries no SQL
@@ -990,6 +1008,55 @@ impl TransparencyLogAdapter {
         Ok(adapter)
     }
 
+    /// Open with binding checks before application initialization writes.
+    ///
+    /// SQLite may perform recovery when attaching a database.
+    pub fn open_with_global_legal_holds_bound(
+        path: &Path,
+        global_path: &Path,
+        boot_nonce: u64,
+        bind: &mut dyn FnMut(OpenStage) -> Result<(), String>,
+    ) -> Result<Self, AuditError> {
+        bind(OpenStage::BeforeMainOpen).map_err(AuditError::ArtifactBinding)?;
+        let mut conn = Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::default() | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        conn.busy_timeout(std::time::Duration::from_millis(5000))?;
+        bind(OpenStage::AfterMainOpen).map_err(AuditError::ArtifactBinding)?;
+        let same = path == global_path
+            || matches!((path.canonicalize(), global_path.canonicalize()),
+                (Ok(main), Ok(global)) if main == global);
+        if !same {
+            bind(OpenStage::BeforeGlobalAttach).map_err(AuditError::ArtifactBinding)?;
+            conn.execute(
+                "ATTACH DATABASE ?1 AS maos_host_global",
+                rusqlite::params![global_path.to_string_lossy().as_ref()],
+            )
+            .map_err(AuditError::SqliteWriteFatal)?;
+            bind(OpenStage::AfterGlobalAttach).map_err(AuditError::ArtifactBinding)?;
+        }
+        Self::initialize_main(&conn, true)?;
+        let authority = if same {
+            conn.execute_batch(LEGAL_HOLDS_TABLE_SQL)
+                .map_err(AuditError::SqliteWriteFatal)?;
+            LegalHoldAuthority::Main
+        } else {
+            Self::initialize_attached_holds(&conn)?;
+            LegalHoldAuthority::Attached
+        };
+        Self::ensure_hold_identity(&mut conn, authority)?;
+        let adapter = Self::from_initialized_connection(
+            path,
+            boot_nonce,
+            Box::new(CorpusBackedRedactionPolicy::new()),
+            conn,
+        );
+        adapter.inner.lock().legal_hold_authority = Some(authority);
+        bind(OpenStage::AfterInit).map_err(AuditError::ArtifactBinding)?;
+        Ok(adapter)
+    }
+
     fn bind_main_legal_holds(&self) -> Result<(), AuditError> {
         let mut inner = self.inner.lock();
         inner
@@ -1071,7 +1138,18 @@ impl TransparencyLogAdapter {
         // SQLITE_BUSY; the residual true-race after the timeout is the only
         // accepted limitation.
         conn.busy_timeout(std::time::Duration::from_millis(busy_timeout_ms))?;
-        conn.execute_batch("PRAGMA journal_mode=WAL;")?;
+        Self::initialize_main(&conn, false)?;
+        Ok(Self::from_initialized_connection(
+            path, boot_nonce, redaction, conn,
+        ))
+    }
+
+    fn initialize_main(conn: &Connection, attached: bool) -> Result<(), AuditError> {
+        conn.execute_batch(if attached {
+            "PRAGMA main.journal_mode=WAL;"
+        } else {
+            "PRAGMA journal_mode=WAL;"
+        })?;
         conn.execute_batch(SCHEMA_SQL)?;
         // Story 6.1 — migration: add to_spirit_id column to existing databases
         let _ = conn.execute_batch(
@@ -1087,7 +1165,16 @@ impl TransparencyLogAdapter {
              CREATE INDEX IF NOT EXISTS idx_tlog_boot_pid_ts
              ON transparency_log(boot_nonce, spirit_pid, timestamp_ns, frame_id);",
         )?;
-        Ok(Self {
+        Ok(())
+    }
+
+    fn from_initialized_connection(
+        path: &Path,
+        boot_nonce: u64,
+        redaction: Box<dyn RedactionPolicy + Send + Sync>,
+        conn: Connection,
+    ) -> Self {
+        Self {
             erasure_holds: Mutex::new(()),
             inner: parking_lot::FairMutex::new(TransparencyLogInner {
                 conn,
@@ -1105,7 +1192,7 @@ impl TransparencyLogAdapter {
             rotation_gate: Mutex::new(()),
             active_erasures: Default::default(),
             forget_fence: Some(maos_domain::forget_fence::for_log(path)),
-        })
+        }
     }
 
     /// Open with the default redaction policy and a configurable `busy_timeout`
@@ -2750,21 +2837,23 @@ impl TransparencyLogAdapter {
                 rusqlite::params![global_path.to_string_lossy().as_ref()],
             )
             .map_err(AuditError::SqliteWriteFatal)?;
-        inner
-            .conn
-            .execute_batch(
-                "CREATE TABLE IF NOT EXISTS maos_host_global.legal_holds (
-                    principal_id TEXT NOT NULL PRIMARY KEY,
-                    reason TEXT NOT NULL,
-                    case_ref TEXT,
-                    requested_at_ns INTEGER NOT NULL,
-                    hold_id BLOB NOT NULL DEFAULT (randomblob(16))
-                 );",
-            )
-            .map_err(AuditError::SqliteWriteFatal)?;
+        Self::initialize_attached_holds(&inner.conn)?;
         Self::ensure_hold_identity(&mut inner.conn, LegalHoldAuthority::Attached)?;
         inner.legal_hold_authority = Some(LegalHoldAuthority::Attached);
         Ok(())
+    }
+
+    fn initialize_attached_holds(conn: &Connection) -> Result<(), AuditError> {
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS maos_host_global.legal_holds (
+                principal_id TEXT NOT NULL PRIMARY KEY,
+                reason TEXT NOT NULL,
+                case_ref TEXT,
+                requested_at_ns INTEGER NOT NULL,
+                hold_id BLOB NOT NULL DEFAULT (randomblob(16))
+             );",
+        )
+        .map_err(AuditError::SqliteWriteFatal)
     }
 
     /// Story 9.2 (P29) — place a durable per-principal-global legal hold.
@@ -4218,5 +4307,48 @@ mod retained_id_contract {
                 .len(),
             1
         );
+    }
+}
+
+#[cfg(test)]
+mod bound_open_tests {
+    use super::{AuditError, OpenStage, TransparencyLogAdapter};
+
+    #[test]
+    fn refusal_before_initialization_leaves_empty_databases_unchanged() {
+        for stop in [OpenStage::AfterMainOpen, OpenStage::AfterGlobalAttach] {
+            let dir = tempfile::tempdir().unwrap();
+            let main = dir.path().join("main.sqlite");
+            let global = dir.path().join("global.sqlite");
+            for path in [&main, &global] {
+                let conn = rusqlite::Connection::open(path).unwrap();
+                conn.execute_batch("CREATE TABLE seed (value INTEGER);")
+                    .unwrap();
+            }
+            let main_bytes = std::fs::read(&main).unwrap();
+            let global_bytes = std::fs::read(&global).unwrap();
+            let main_mtime = std::fs::metadata(&main).unwrap().modified().unwrap();
+            let mut hook = |stage| {
+                if stage == stop {
+                    assert_eq!(std::fs::read(&main).unwrap(), main_bytes);
+                    assert_eq!(std::fs::read(&global).unwrap(), global_bytes);
+                    assert_eq!(
+                        std::fs::metadata(&main).unwrap().modified().unwrap(),
+                        main_mtime
+                    );
+                    Err("refused".into())
+                } else {
+                    Ok(())
+                }
+            };
+            assert!(matches!(
+                TransparencyLogAdapter::open_with_global_legal_holds_bound(
+                    &main, &global, 1, &mut hook
+                ),
+                Err(AuditError::ArtifactBinding(_))
+            ));
+            assert_eq!(std::fs::read(&main).unwrap(), main_bytes);
+            assert_eq!(std::fs::read(&global).unwrap(), global_bytes);
+        }
     }
 }
