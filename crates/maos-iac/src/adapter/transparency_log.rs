@@ -1011,15 +1011,17 @@ impl TransparencyLogAdapter {
 
     /// Open with binding checks before application initialization writes.
     ///
-    /// Calls `BeforeMainOpen`, then `AfterMainOpen`; when `path != global_path`,
-    /// calls `BeforeGlobalAttach` and `AfterGlobalAttach` in that order; finally
-    /// calls `AfterInit`. Only literal path equality selects the main authority.
+    /// Calls `BeforeMainOpen`, then `AfterMainOpen`; when `same_artifact` is
+    /// false, calls `BeforeGlobalAttach` and `AfterGlobalAttach` in that order;
+    /// finally calls `AfterInit`. The caller must determine `same_artifact`
+    /// from held artifact identities before calling, not from fresh path lookups.
     /// SQLite may perform recovery during open or attach. A refusal at
     /// `AfterInit` can follow committed initialization writes: discard the
     /// adapter and treat both artifacts as touched.
     pub fn open_with_global_legal_holds_bound(
         path: &Path,
         global_path: &Path,
+        same_artifact: bool,
         boot_nonce: u64,
         bind: &mut dyn FnMut(OpenStage) -> Result<(), String>,
     ) -> Result<Self, AuditError> {
@@ -1030,8 +1032,7 @@ impl TransparencyLogAdapter {
         )?;
         conn.busy_timeout(std::time::Duration::from_millis(5000))?;
         bind(OpenStage::AfterMainOpen).map_err(AuditError::ArtifactBinding)?;
-        let same = path == global_path;
-        if !same {
+        if !same_artifact {
             bind(OpenStage::BeforeGlobalAttach).map_err(AuditError::ArtifactBinding)?;
             conn.execute(
                 "ATTACH DATABASE ?1 AS maos_host_global",
@@ -1041,7 +1042,7 @@ impl TransparencyLogAdapter {
             bind(OpenStage::AfterGlobalAttach).map_err(AuditError::ArtifactBinding)?;
         }
         Self::initialize_main(&conn, true)?;
-        let authority = if same {
+        let authority = if same_artifact {
             conn.execute_batch(LEGAL_HOLDS_TABLE_SQL)
                 .map_err(AuditError::SqliteWriteFatal)?;
             LegalHoldAuthority::Main
@@ -4347,7 +4348,7 @@ mod bound_open_tests {
             };
             assert!(matches!(
                 TransparencyLogAdapter::open_with_global_legal_holds_bound(
-                    &main, &global, 1, &mut hook
+                    &main, &global, false, 1, &mut hook
                 ),
                 Err(AuditError::ArtifactBinding(_))
             ));
@@ -4377,7 +4378,7 @@ mod bound_open_tests {
             };
             assert!(matches!(
                 TransparencyLogAdapter::open_with_global_legal_holds_bound(
-                    &main, &global, 1, &mut hook
+                    &main, &global, same, 1, &mut hook
                 ),
                 Err(AuditError::ArtifactBinding(_))
             ));

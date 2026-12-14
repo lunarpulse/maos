@@ -866,7 +866,7 @@ mod real {
             name: &global_name,
             identity: global_id,
         };
-        let same = audit_path == global_path;
+        let same = audit_id == global_id;
         let mut sequence = StageSequence::new(same);
         let mut bind = |stage| -> Result<(), String> {
             sequence
@@ -901,15 +901,15 @@ mod real {
                     }),
             };
             result.map_err(|_| "artifact binding refused".to_owned())?;
+            if stage == OpenStage::BeforeGlobalAttach {
+                verify_artifact_path(global_dir, global_path, &global_name, global_id)
+                    .map_err(|_| "artifact binding refused".to_owned())?;
+            }
             if matches!(
                 stage,
                 OpenStage::BeforeMainOpen | OpenStage::BeforeGlobalAttach
             ) {
                 hook(stage);
-            }
-            if stage == OpenStage::BeforeGlobalAttach {
-                verify_artifact_path(global_dir, global_path, &global_name, global_id)
-                    .map_err(|_| "artifact binding refused".to_owned())?;
             }
             Ok(())
         };
@@ -917,11 +917,18 @@ mod real {
             maos_kernel_core::iac::TransparencyLogAdapter::open_with_global_legal_holds_bound(
                 audit_path,
                 global_path,
+                same,
                 boot_nonce,
                 &mut bind,
             );
         drop(bind);
         if result.is_ok() && sequence.next.is_some() {
+            return Err(replaced());
+        }
+        if matches!(&result, Err(AuditError::SqliteWriteFatal(_)))
+            && sequence.next == Some(OpenStage::AfterGlobalAttach)
+            && verify_artifact_path(global_dir, global_path, &global_name, global_id).is_err()
+        {
             return Err(replaced());
         }
         result.map_err(|error| match error {

@@ -385,12 +385,14 @@ exclusion above remains unchanged.
   back to environment or CLI settings. If this separation cannot be
   established, refuse offline operation.
 
-  The offline audit open checks newly observed regular-file descriptors against
-  the held file and directory identities before its initialization writes.
-  An unrelated regular-file open during this window causes a retryable trust
-  refusal. SQLite recovery at open or attach can still write the file found at
-  the name before that check; a directory writer can plant a hot journal,
-  replace SQLite sidecars, rename an impostor under a recognized sidecar name,
+  The offline audit open decides whether the two names designate one artifact
+  from their held file identities, then checks newly observed regular-file
+  descriptors against the held file and directory identities before its
+  initialization writes. An unrelated regular-file open during this window
+  causes a retryable trust refusal. SQLite recovery at open or attach can still
+  write the file found at the name before that check; a directory writer can
+  plant a hot journal, replace SQLite sidecars, rename an impostor under a
+  recognized sidecar name,
   or coordinate directory renames between the open and parent-identity read.
   The check detects a directory swap only while it is visible. In-process
   descriptor manipulation is outside this boundary.
