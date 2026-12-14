@@ -1,0 +1,59 @@
+next_id = 1
+
+[[entry]]
+id = 1
+type = "story"
+title = "Reasoning intent and Applied reach every caller"
+description = "The domain contract carries reasoning and determinism intent and Applied, preserves the optional reasoning-token breakdown without double billing; thinking-only cap exhaustion is an incomplete result with usage; every caller handles empty or incomplete text explicitly after accounting."
+verify = "cargo test --locked --offline -p maos-providers --lib thinking_aware_sampling && cargo test --locked --offline -p maos-providers --lib thinking_only_incomplete_preserves_usage && cargo test --locked --offline -p researcher --lib researcher_survey_rejects_empty_incomplete_after_usage && cargo test --locked --offline -p butler --lib butler_empty_incomplete_is_typed_not_a_parse_error && cargo test --locked --offline -p orchestrator --lib orchestrator_empty_incomplete_is_typed_not_a_parse_error && cargo test --locked --offline -p maos-spirit-hello --lib hello_empty_incomplete_is_an_error_not_an_empty_introduction"
+covers = ["R1"]
+after = ["31.4"]
+hitl = true
+risk = "high"
+unknown = "Kernel: the exhaustive provider-error mapping and the logged intent live in crates/maos-kernel-core/src/inference/mod.rs; the design estimates ten kernel lines but the real delta is unmeasured, so this story needs a zero-kernel design or a ruling before building. Sized L, not M. Confirm whether Mira and Nash need typed incomplete diagnostics beyond their existing empty-text refusals. New test filters named here do not exist yet; re-measure every cite at the current base. Every new test target or filter named in verify is proposed by this story; an exit passes only when each filter runs at least one test, since cargo passes on zero matches."
+references = ["_bmad-output/initiative-maos/tickets/epic-27-reasoning-model-adapter/preflight-post-ga-slices-2026-12-14.md"]
+refine = true
+plan_checkpoint = true
+done_checkpoint = true
+
+[[entry]]
+id = 2
+type = "story"
+title = "The judge and evaluation reports record what was applied"
+description = "The judge contract becomes prefer-greedy with the recorded Applied; the judge-config gate, the evaluation report and the distill sidecar accept truthful null-with-reason provenance instead of a boolean inferred from a model list."
+verify = "cargo test --locked --offline -p maos-eval --lib judge_empty_incomplete_is_refused_with_reason && cargo test --locked --offline -p maos-bench --lib judge_unrecorded_applied_is_null && cargo test --locked --offline -p xtask --test check_judge_config_integration && cargo test --locked --offline -p maos-bin --test eval_distill_18_3 && cargo test --locked --offline -p maos-bin --test eval_spirit_replay_28_4"
+covers = ["R2"]
+after = [1]
+hitl = false
+risk = "high"
+unknown = "The gate still requires temperature, top-p and seed and the report requires a boolean, so config, sidecar, gate and report change together; keep every intermediate revision compiling and honest. Decide how historical report consumers distinguish null and mixed Applied values. Frozen packet bytes and disclosure behavior must not change. Every new test target or filter named in verify is proposed by this story; an exit passes only when each filter runs at least one test, since cargo passes on zero matches."
+references = ["_bmad-output/initiative-maos/tickets/epic-27-reasoning-model-adapter/preflight-post-ga-slices-2026-12-14.md"]
+refine = true
+
+[[entry]]
+id = 3
+type = "story"
+title = "Journey cassettes record the applied plan"
+description = "New journey cassettes record the canonical plan digest, Applied, the optional reasoning-token breakdown (never invented for historical entries) and the incomplete stop; existing entries are labeled unrecorded-v1 or seed and are the only ones that skip strict plan comparison."
+verify = "cargo test --locked --offline -p maos-bin --lib cassette_v2_round_trip_and_plan_drift && cargo test --locked --offline -p maos-bin --lib cassette_v2_unrecorded_history && cargo test --locked --offline -p maos-bin --test eval_distill_18_3 && cargo test --locked --offline -p maos-bench --lib halt_eval"
+covers = ["R3"]
+after = [1]
+hitl = false
+risk = "medium"
+unknown = "The migration reaches journey replay, the distill and halt readers, the xtask report and evidence readers, and the committed journey cassettes; it must not touch Spirit archives or frozen packets (32.4). A synthetic continuation handle is reserved for Epic 34, not invented here. Every new test target or filter named in verify is proposed by this story; an exit passes only when each filter runs at least one test, since cargo passes on zero matches."
+references = ["_bmad-output/initiative-maos/tickets/epic-27-reasoning-model-adapter/preflight-post-ga-slices-2026-12-14.md"]
+refine = true
+
+[[entry]]
+id = 4
+type = "story"
+title = "Spirit replay archives keep truthful unrecorded semantics"
+description = "The strict Spirit replay archive keeps its hash-bound bytes and reports unrecorded settings honestly, or moves to a separately versioned format; frozen packets stay byte-exact."
+verify = "cargo test --locked --offline -p maos-bench --lib spirit_replay::archive::archive_tests && cargo test --locked --offline -p maos-bin --test residual_closure_29 frozen_packet_hygiene_29_2 && cargo test --locked --offline -p maos-bin --test eval_spirit_replay_28_4"
+covers = ["R4"]
+after = [1]
+hitl = true
+risk = "medium"
+unknown = "Ruling: do historical strict archives stay readable as unrecorded, or get a separately versioned migration? Changing their bytes invalidates externally trusted SHA receipts and 29.2 custody. No old capture is relabeled as a newly authenticated plan. Every new test target or filter named in verify is proposed by this story; an exit passes only when each filter runs at least one test, since cargo passes on zero matches."
+references = ["_bmad-output/initiative-maos/tickets/epic-27-reasoning-model-adapter/preflight-post-ga-slices-2026-12-14.md"]
+refine = true

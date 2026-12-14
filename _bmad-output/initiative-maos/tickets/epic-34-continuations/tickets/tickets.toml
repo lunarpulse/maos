@@ -1,0 +1,29 @@
+next_id = 1
+
+[[entry]]
+id = 1
+type = "story"
+title = "The first tool turn keeps its continuation state"
+description = "One approved MAOS-native consumer completes a real tool turn on one provider with ordered vendor artifacts, and a binding mismatch drops the artifact and records the drop."
+verify = "cargo test --locked --offline -p maos-providers --test continuation_s8 tool_turn_round_trip && cargo test --locked --offline -p maos-providers --test continuation_s8 binding_mismatch_is_recorded && cargo test --locked --offline -p maos-bin --test continuation_replay_s8 && cargo test --locked --offline -p maos-bin --test continuation_isolation_s8"
+covers = ["R1"]
+after = ["32.1", "32.3"]
+hitl = true
+risk = "high"
+unknown = "Blocked on a ruling that names the first consumer, provider and tool operation, and whether a binding mismatch fails the turn or starts a fresh one (recording a drop alone is not enough where the vendor requires the artifact). Account isolation needs a basis stronger than the 64-bit rate-bucket credential fingerprint. The kernel logs the request prompt: artifact bytes must never reach that field. Zero kernel growth unless ruled. Every new test target or filter named in verify is proposed by this story; an exit passes only when each filter runs at least one test, since cargo passes on zero matches."
+references = ["_bmad-output/initiative-maos/tickets/epic-27-reasoning-model-adapter/preflight-post-ga-slices-2026-12-14.md"]
+refine = true
+
+[[entry]]
+id = 2
+type = "story"
+title = "The remaining vendors keep their continuation artifacts"
+description = "Anthropic thinking blocks, OpenAI output items, Gemini signed parts and Kimi full assistant messages follow the contract of the first tool turn, with digest-only replay and no cross-principal reuse."
+verify = "cargo test --locked --offline -p maos-providers --test continuation_s8 vendor_artifacts && cargo test --locked --offline -p maos-bin --test continuation_replay_s8 && cargo test --locked --offline -p maos-bin --test continuation_isolation_s8"
+covers = ["R2"]
+after = [1, "33.1", "33.2", "33.3"]
+hitl = false
+risk = "medium"
+unknown = "Prefix-check behavior differs even within a vendor family, so each continuation fact needs per-version review in the profile file (Epic 31); OpenAI items need Epic 33's Responses story. Every new test target or filter named in verify is proposed by this story; an exit passes only when each filter runs at least one test, since cargo passes on zero matches."
+references = ["_bmad-output/initiative-maos/tickets/epic-27-reasoning-model-adapter/preflight-post-ga-slices-2026-12-14.md"]
+refine = true

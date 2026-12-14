@@ -40,6 +40,8 @@ R7 (2026-12-10 residual-closure ruling; E29): Close the recorded E24–E28 resid
 
 R8 (2026-12-12 production-adoption ruling; E30): Use the measured Mira signal-v2 and Nash phrasing-v2 prompts in production while preserving strict replay of historical evidence.
 
+R9 (2026-12-14 post-GA filing ruling; E31–E34): Make model identity trustworthy and model facts reviewed data, then record reasoning intent and what was applied, serve the provider dialects the profiles describe, and carry continuations only for an approved consumer; each slice is individually filed and the manifest pin stays authoritative.
+
 ## Constraints
 
 - The Enterprise-Fit release lane is E23 → E24 → E25 → E26, with the preceding retrospective used to preflight each epic. E27 and E28 do not wait on that lane unless an explicit story dependency says otherwise.
@@ -84,3 +86,4 @@ R8 (2026-12-12 production-adoption ruling; E30): Use the measured Mira signal-v2
 - Decision (operator 2026-11-30): local development runs through BMad v7 `bmad-build` with this initiative active (`active_initiative` in `_bmad/custom/config.user.toml`). Plans halt at the plan checkpoint for operator approval.
 - Decision (operator 2026-11-30, cutover): this tree is committed in the code repository (repo store, default output folder) and travels with code PRs; it supersedes the absolute shared output folder. The E23–E28 rows and action items are removed from the v6 tracker, and the E23–E28 v6 epic and story files on `main` are moved under `archive-v6/main-2398d248/` (or removed when byte-identical to the archive). `cargo xtask check-ticket-tree` validates the tree in CI. See `migration-record.md` § Cutover.
 - Decision (operator 2026-12-12): file production adoption separately from 28.4; use its local evidence, not a new live run.
+- Decision (operator 2026-12-14): close Epic 27 on its two filed stories and file the remaining design slices S3a–S9, plus the Epic 27 retrospective's attribution and provider-error findings, as Epics 31–34 (requirement R9). Preflight record: `_bmad-output/initiative-maos/tickets/epic-27-reasoning-model-adapter/preflight-post-ga-slices-2026-12-14.md`.
