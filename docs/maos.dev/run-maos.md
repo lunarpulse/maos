@@ -197,11 +197,12 @@ body exceeds 10 MiB.
 ### Manifest model pins
 
 A `provider.complete` entry of the form `<provider>.<model>` is a **model pin**: the
-model the Spirit is served by on that provider. Precedence is *manifest pin over the
-configured provider default* (operator ruling Q6, 2026-11-13): the Researcher's
+model the Spirit is served by on that provider. A manifest pin takes precedence
+over the default in the reviewed `xtask/model-profiles.toml`. The Researcher's
 `anthropic.claude-sonnet-5-5` reaches the wire as `claude-sonnet-5-5` even though the
-Anthropic driver is configured with `claude-haiku-5-5`. A bare `<provider>` entry is
-provider-only and is served the provider's configured default. The bound provider is
+Anthropic profile defaults to `claude-haiku-5-5`. A bare `<provider>` entry is
+provider-only and uses the profile default. Without a pin or a default, the
+provider is unconfigured. The bound provider is
 the Spirit's first declared provider the root has registered (or `[providers].primary`,
 whose `model_id`, when set, is the pin); the model is that provider's pin.
 

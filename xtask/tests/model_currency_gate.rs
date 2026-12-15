@@ -34,7 +34,8 @@ impl Tree {
         let mut rels = vec![
             "xtask/model-currency.toml".to_string(),
             "xtask/provider-pricing.toml".to_string(),
-            "crates/maos-bin/src/main.rs".to_string(),
+            "xtask/model-profiles.toml".to_string(),
+            "tests/judge-config.toml".to_string(),
         ];
         for top in ["spirits", "templates", "examples"] {
             for entry in fs::read_dir(real_root().join(top)).expect("surface dir") {
@@ -100,7 +101,7 @@ fn the_swept_tree_is_green_and_governs_its_pins() {
         Tree::real().judge(),
     ] {
         assert!(report.findings.is_empty(), "{:?}", report.findings);
-        // 5 manifest pins + 3 price-book rows + 3 provider constructors. `>=`, so
+        // 5 manifest pins + 3 price-book rows + 5 profile defaults + 1 judge pin. `>=`, so
         // a new spirit does not red this, but a scanner that finds nothing does.
         assert!(
             report.pins >= 11,
@@ -126,11 +127,9 @@ fn each_retired_or_unknown_pin_reds_naming_its_file_and_line() {
          "replacement (display-only guidance): `gpt-5.6-sol`"),
         ("xtask/provider-pricing.toml", "model = \"claude-sonnet-5-5\"", "model = \"claude-3-5-sonnet\"",
          "UNKNOWN model id `anthropic.claude-3-5-sonnet`"),
-        ("crates/maos-bin/src/main.rs", "\"claude-haiku-5-5\"", "\"claude-3-haiku-20240307\"", RETIRED),
-        ("crates/maos-bin/src/main.rs", "\"gpt-4o-mini\"", "\"gpt-4o-minnie\"",
-         "UNKNOWN model id `openai.gpt-4o-minnie`"),
-        ("crates/maos-bin/src/main.rs", "\"llama3.1:8b\"", "\"llama3:8b\"",
-         "UNKNOWN model id `ollama.llama3:8b`"),
+        ("tests/judge-config.toml", "anthropic:claude-sonnet-5-5@", "anthropic:claude-3-5-sonnet-20241022@",
+         "replacement (display-only guidance): `claude-sonnet-5-5`"),
+        ("tests/judge-config.toml", "anthropic:claude-sonnet-5-5@", "acme:claude-sonnet-5-5@", "UNKNOWN provider for `acme."),
         ("spirits/butler/manifest.toml", "\"anthropic.claude-haiku", "\"acme.claude-haiku", "UNKNOWN provider for `acme."),
     ];
     for (surface, from, to, expect) in vectors {
@@ -214,50 +213,6 @@ fn a_manifest_that_hides_its_pins_from_the_scan_reds() {
 }
 
 #[test]
-fn main_rs_constructors_are_read_in_every_layout_and_comments_open_no_call() {
-    let tree = Tree::real();
-    tree.write(
-        "crates/maos-bin/src/main.rs",
-        "fn a() {\n\
-         \x20   // AnthropicProvider::new(\n\
-         \x20   let _ = AnthropicProvider::with_api_key(io, \"https://x\".into(), \"claude-3-haiku-20240307\".into(), \"sk-secret\".into()); // one line\n\
-         \x20   match maos_providers::OpenAiProvider::new(\n\
-         \x20       io,\n\
-         \x20       \"https://api.openai.com\".into(),\n\
-         \x20       \"gpt-4o-mini\".into(), // trailing comment\n\
-         \x20       None,\n\
-         \x20   ) {\n\
-         \x20       _ => {}\n\
-         \x20   }\n\
-         \x20   let _ = maos_providers::OllamaProvider::new(io, url, \"llama3.1:8b\".to_string());\n\
-         \x20   GeminiProvider::new(io, url, \"gemini-3.5-flash-lite\".into(), None);\n\
-         \x20   OpenAiProvider::compatible(\"kimi\", key, io, url, \"kimi-k3.1-pro\".into(), None);\n\
-         }\n",
-    );
-    let report = tree.judge();
-    assert!(report.pins >= 5, "all five constructors are read");
-    assert_eq!(report.findings.len(), 1, "{:?}", report.findings);
-    let found = &report.findings[0];
-    assert_eq!(
-        found.line, 3,
-        "the one-line `with_api_key` call; its api-key literal is never judged"
-    );
-    assert!(found
-        .detail
-        .contains("RETIRED model id `anthropic.claude-3-haiku-20240307`"));
-}
-
-#[test]
-fn a_host_provider_constructor_that_goes_missing_reds_even_if_the_others_remain() {
-    let tree = Tree::real();
-    tree.write(
-        "crates/maos-bin/src/main.rs",
-        "fn a() {\n    let _ = AnthropicProvider::new(\n        io,\n        \"https://x\".into(),\n        \"claude-haiku-4-5-20251001\".into(),\n    );\n    let _ = OpenAiProvider::new(\n        io,\n        \"https://y\".into(),\n        \"gpt-4o-mini\".into(),\n    );\n}\n",
-    );
-    assert!(refusal(&tree).contains("no `ollama` provider constructor found"));
-}
-
-#[test]
 fn an_unparseable_manifest_reds_instead_of_passing_unread() {
     let tree = Tree::real();
     tree.write(
@@ -298,21 +253,6 @@ fn a_gate_that_could_scan_nothing_is_a_refusal_not_a_pass() {
         }
     }
     assert!(refusal(&tree).contains("no manifest found"));
-
-    // No provider constructor in main.rs.
-    let tree = Tree::real();
-    tree.write("crates/maos-bin/src/main.rs", "fn main() {}\n");
-    assert!(refusal(&tree)
-        .contains("crates/maos-bin/src/main.rs:1 no `anthropic` provider constructor found"));
-
-    // A constructor whose model is neither a literal nor a declared shared default.
-    let tree = Tree::real();
-    tree.write(
-        "crates/maos-bin/src/main.rs",
-        &five_host_fixture("gemini-3.5-flash-lite", Some("kimi-k3.1-pro"))
-            .replace("\"claude-haiku-4-5-20251001\".into()", "default_model()"),
-    );
-    assert!(refusal(&tree).contains("no readable model literal"));
 
     // A price book with no rows.
     let tree = Tree::real();
@@ -392,61 +332,6 @@ fn the_cli_subcommand_is_wired_green_at_head_and_red_on_a_plant() {
     );
 }
 
-// ── Frontier re-run review (2026-10-06) — each vector reds the pre-patch gate. ──
-
-#[test]
-fn a_comment_inside_a_constructor_never_stands_in_for_its_model() {
-    // Pre-patch, the first non-URL literal in the window won, so a commented-out
-    // current id hid the live retired one (fail-open).
-    let tree = Tree::real();
-    tree.write(
-        "crates/maos-bin/src/main.rs",
-        &five_host_fixture("gemini-3.5-flash-lite", Some("kimi-k3.1-pro")),
-    );
-    let line = tree.plant(
-        "crates/maos-bin/src/main.rs",
-        "\"claude-haiku-4-5-20251001\".into(),",
-        "// was \"claude-haiku-4-5-20251001\".into(),\n        \"claude-3-haiku-20240307\".into(),",
-    ) + 1;
-    let report = tree.judge();
-    assert_eq!(report.findings.len(), 1, "{:?}", report.findings);
-    assert_eq!(report.findings[0].line, line, "{:?}", report.findings);
-    assert!(report.findings[0]
-        .detail
-        .contains("RETIRED model id `anthropic.claude-3-haiku-20240307`"));
-}
-
-#[test]
-fn a_one_line_call_with_a_non_literal_model_refuses_instead_of_reading_past_it() {
-    // Pre-patch, the window ran 8 lines past a call that closed on its own line
-    // and judged the next unrelated literal (here an allowed id) as the model.
-    let tree = Tree::real();
-    tree.write(
-        "crates/maos-bin/src/main.rs",
-        "fn a() {\n    let _ = AnthropicProvider::new(io, url, model, None);\n    let _ = x(\"claude-haiku-4-5-20251001\".into());\n    \
-         let _ = OpenAiProvider::new(io, url, \"gpt-4o-mini\".into(), None);\n    \
-         let _ = OllamaProvider::new(io, url, \"llama3.1:8b\".into());\n}\n",
-    );
-    assert!(refusal(&tree)
-        .contains("line 2: `AnthropicProvider` constructor has no readable model literal"));
-}
-
-#[test]
-fn the_api_key_argument_is_never_judged_as_the_model() {
-    let tree = Tree::real();
-    tree.write(
-        "crates/maos-bin/src/main.rs",
-        "fn a() {\n    AnthropicProvider::with_api_key(io, url, model, \"sk-secret\".into());\n    \
-         OpenAiProvider::new(io, url, \"gpt-4o-mini\".into(), None);\n    \
-         OllamaProvider::new(io, url, \"llama3.1:8b\".into());\n}\n",
-    );
-    let why = refusal(&tree);
-    assert!(
-        why.contains("no readable model literal") && !why.contains("sk-secret"),
-        "{why}"
-    );
-}
-
 #[test]
 fn an_empty_entries_array_is_an_empty_price_book() {
     let tree = Tree::real();
@@ -520,164 +405,214 @@ fn the_data_file_refuses_an_empty_provider_map_and_blank_or_repeated_retired_ids
     }
 }
 
-/// 20-4: independent constructor vectors also fail on the unextended HEAD scanner.
-fn five_host_fixture(gemini: &str, kimi: Option<&str>) -> String {
-    let mut text = format!(
-        "fn main() {{\n AnthropicProvider::new(io, url, \"claude-haiku-4-5-20251001\".into(), None);\n OpenAiProvider::new(io, url, \"gpt-4o-mini\".into(), None);\n OllamaProvider::new(io, url, \"llama3.1:8b\".into());\n GeminiProvider::new(io, url, \"{gemini}\".into(), None);\n"
-    );
-    if let Some(model) = kimi {
-        text.push_str(&format!(
-            " OpenAiProvider::compatible(\"kimi\", key, io, url, \"{model}\".into(), None);\n"
-        ));
-    }
-    text.push_str("}\n");
-    text
+/// Plant a new quoted `default_model` for `provider` in the profile copy; returns
+/// the 1-based line of that key.
+fn plant_default(tree: &Tree, provider: &str, model: &str) -> usize {
+    let rel = "xtask/model-profiles.toml";
+    let text = tree.text(rel);
+    let header = format!("[providers.{provider}]");
+    let (mut inside, mut hit) = (false, None);
+    let lines: Vec<String> = text
+        .lines()
+        .enumerate()
+        .map(|(i, l)| {
+            let code = l.trim();
+            if code.starts_with('[') {
+                inside = code == header;
+            } else if inside && hit.is_none() && code.starts_with("default_model") {
+                hit = Some(i + 1);
+                return format!("default_model = \"{model}\"");
+            }
+            l.to_string()
+        })
+        .collect();
+    let line = hit.unwrap_or_else(|| panic!("no default_model under {header}"));
+    tree.write(rel, &format!("{}\n", lines.join("\n")));
+    assert_ne!(tree.text(rel), text, "the plant must change {rel}");
+    line
 }
 
 #[test]
-fn gemini_unknown_constructor_model_is_governed_20_4() {
-    let tree = Tree::real();
-    tree.write(
-        "crates/maos-bin/src/main.rs",
-        &five_host_fixture("gemini-unlisted", Some("kimi-k3.1-pro")),
-    );
-    let report = tree.judge();
-    assert!(
-        report
-            .findings
-            .iter()
-            .any(|f| f.file == "crates/maos-bin/src/main.rs"
-                && f.line == 5
-                && f.detail.contains("gemini.gemini-unlisted")),
-        "{:?}",
-        report.findings
-    );
-}
-
-#[test]
-fn kimi_k2_constructor_is_refused_as_deprecated_20_4() {
-    let tree = Tree::real();
-    tree.write(
-        "crates/maos-bin/src/main.rs",
-        &five_host_fixture("gemini-3.5-flash-lite", Some("kimi-k2.6")),
-    );
-    let report = tree.judge();
-    assert!(
-        report
-            .findings
-            .iter()
-            .any(|f| f.file == "crates/maos-bin/src/main.rs"
-                && f.line == 6
-                && f.detail.contains("RETIRED model id `kimi.kimi-k2.6`")),
-        "{:?}",
-        report.findings
-    );
-}
-
-#[test]
-fn missing_kimi_constructor_fails_closed_20_4() {
-    let tree = Tree::real();
-    tree.write(
-        "crates/maos-bin/src/main.rs",
-        &five_host_fixture("gemini-3.5-flash-lite", None),
-    );
-    assert!(tree
-        .judge()
-        .findings
-        .iter()
-        .any(|f| f.detail.contains("no `kimi` provider constructor found")));
-}
-
-#[test]
-fn shared_defaults_remain_governed_at_the_declaration_f6() {
-    let tree = Tree::real();
-    let main = five_host_fixture("gemini-3.5-flash-lite", Some("kimi-k3.1-pro"))
-        .replace("\"gemini-3.5-flash-lite\".into()", "crate::SHARED.1.into()")
-        .replace(
-            "}\n",
-            " GeminiProvider::new(io, url, crate::SHARED.1.into(), None);\n}\n",
-        );
-    for (model, accepted) in [("gemini-3.5-flash-lite", true), ("gemini-unlisted", false)] {
-        tree.write(
-            "crates/maos-bin/src/main.rs",
-            &format!(
-                "const SHARED: (&str, &str) = (\"https://test.invalid\", \"{model}\");\n{main}"
-            ),
-        );
-        let report = tree.judge();
-        assert_eq!(
-            report.findings.is_empty(),
-            accepted,
-            "{:?}",
-            report.findings
-        );
-        if !accepted {
-            assert_eq!(report.findings.len(), 1, "{:?}", report.findings);
-            assert!(report
+fn a_bad_profile_default_reds_on_its_own_line_for_every_supported_provider() {
+    const FILE: &str = "xtask/model-profiles.toml";
+    for (provider, retired) in [
+        ("anthropic", Some("claude-3-haiku-20240307")),
+        ("openai", Some("gpt-4")),
+        ("ollama", None),
+        ("gemini", None),
+        ("kimi", Some("kimi-k2.6")),
+    ] {
+        for (planted, expect) in std::iter::once(("zz-unlisted-model", "UNKNOWN model id `"))
+            .chain(retired.map(|id| (id, "RETIRED model id `")))
+        {
+            let tree = Tree::real();
+            let line = plant_default(&tree, provider, planted);
+            let report = tree.judge();
+            let hit = report
                 .findings
                 .iter()
-                .any(|f| f.line == 1 && f.detail.contains("gemini-unlisted")));
+                .find(|f| f.detail.contains(expect) && f.detail.contains(planted))
+                .unwrap_or_else(|| panic!("{provider}/{planted}: {:?}", report.findings));
+            assert_eq!((hit.file.as_str(), hit.line), (FILE, line), "{provider}");
         }
     }
-    for reference in ["SHARED.1.into()", "other::SHARED.1.into()"] {
-        tree.write(
-            "crates/maos-bin/src/main.rs",
-            &format!(
-                "const SHARED: (&str, &str) = (\"url\", \"gemini-3.5-flash-lite\");\n{}",
-                main.replace("crate::SHARED.1.into()", reference)
-            ),
-        );
-        assert!(tree
-            .judge()
-            .findings
-            .iter()
-            .any(|f| f.detail.contains("no readable model")));
-    }
-    tree.write("crates/maos-bin/src/main.rs", &main);
-    assert!(tree
-        .judge()
+}
+
+#[test]
+fn an_allowed_but_unresolvable_default_reds_as_unresolvable() {
+    // Policy would allow it, the profile resolver cannot serve it.
+    let tree = Tree::real();
+    tree.plant(
+        "xtask/model-currency.toml",
+        "[providers.kimi]\nallowed = [\"kimi-k3.1-pro\"",
+        "[providers.kimi]\nallowed = [\"kimi-k3.1-pro\", \"zz-no-grammar\"",
+    );
+    let report = tree.judge();
+    let found = report
         .findings
         .iter()
-        .any(|f| f.detail.contains("no readable model")));
+        .find(|f| f.detail.contains("`kimi.zz-no-grammar` does not resolve"))
+        .unwrap_or_else(|| panic!("{:?}", report.findings));
+    assert_eq!(found.file, "xtask/model-currency.toml");
+    let text = tree.text("xtask/model-currency.toml");
+    let line = text
+        .lines()
+        .position(|l| l.contains("zz-no-grammar"))
+        .unwrap()
+        + 1;
+    assert_eq!(found.line, line);
 }
 
 #[test]
-fn inactive_default_cannot_hide_an_unknown_live_model_f6() {
+fn a_supported_provider_without_a_default_reds_the_profile_file() {
     let tree = Tree::real();
-    let calls = five_host_fixture("gemini-3.5-flash-lite", Some("kimi-k3.1-pro"))
-        .replace("\"gemini-3.5-flash-lite\".into()", "crate::SHARED.1.into()");
-    for fake in [
-        "/*\nconst SHARED: (&str, &str) = (\"url\", \"gemini-3.5-flash-lite\");\n*/",
-        "#[cfg(any())]\nconst SHARED: (&str, &str) = (\"url\", \"gemini-3.5-flash-lite\");",
+    let rel = "xtask/model-profiles.toml";
+    let text = tree.text(rel);
+    let header = "[providers.kimi]";
+    let (mut inside, mut dropped) = (false, false);
+    let kept: Vec<&str> = text
+        .lines()
+        .filter(|l| {
+            let code = l.trim();
+            if code.starts_with('[') {
+                inside = code == header;
+            }
+            let drop = inside && code.starts_with("default_model");
+            dropped |= drop;
+            !drop
+        })
+        .collect();
+    assert!(dropped, "the plant must remove kimi's default");
+    tree.write(rel, &format!("{}\n", kept.join("\n")));
+    assert!(refusal(&tree).contains(&format!("{rel}:")));
+    assert!(refusal(&tree).contains("`kimi` has no `default_model`"));
+}
+
+#[test]
+fn a_missing_or_malformed_profile_file_or_judge_config_is_a_refusal_not_a_pass() {
+    let tree = Tree::real();
+    fs::remove_file(tree.root().join("xtask/model-profiles.toml")).unwrap();
+    assert!(refusal(&tree).contains("cannot read xtask/model-profiles.toml"));
+
+    let tree = Tree::real();
+    tree.write("xtask/model-profiles.toml", "schema = [\n");
+    assert!(refusal(&tree).contains("xtask/model-profiles.toml:1 model profiles do not load"));
+
+    let tree = Tree::real();
+    fs::remove_file(tree.root().join("tests/judge-config.toml")).unwrap();
+    assert!(refusal(&tree).contains("cannot read tests/judge-config.toml"));
+
+    let row = |m: &str| format!("[judge.x]\nmodel = \"{m}\"\n");
+    for broken in [
+        "[judge\n".to_string(),
+        "# no table\n".to_string(),
+        "[judge.x]\nmodel = 5\n".to_string(),
+        row("no-colon"),
+        row("anthropic:claude-sonnet-5-5"),
+        row("anthropic:claude-sonnet-5-5@"),
+        row("anthropic:@2026-10-25"),
+        row(":claude-sonnet-5-5@2026-10-25"),
+        row("anthropic:claude-sonnet-5-5@a@b"),
     ] {
-        tree.write(
-            "crates/maos-bin/src/main.rs",
-            &format!(
-                "const SHARED: (&str, &str) = (\"url\", \"gemini-unlisted\");\n{calls}\n{fake}\n"
-            ),
-        );
-        let report = tree.judge();
+        let tree = Tree::real();
+        tree.write("tests/judge-config.toml", &broken);
         assert!(
-            report
-                .findings
-                .iter()
-                .any(|f| f.line == 1 && f.detail.contains("gemini-unlisted")),
-            "{fake}: {:?}",
-            report.findings
+            refusal(&tree).contains("tests/judge-config.toml:1 "),
+            "{broken}"
         );
     }
+    // A valid shape keeps its colon-bearing model and is judged at its row line.
+    let tree = Tree::real();
+    tree.write(
+        "tests/judge-config.toml",
+        "[judge]\n\n[judge.x]\nmodel = \"ollama:llama3.1:8b@v1\"\n\n[judge.y]\nmodel = \"ollama:llama\\u0033:8b@v1\"\n",
+    );
+    let report = tree.judge();
+    assert_eq!(report.findings.len(), 1, "{:?}", report.findings);
+    assert_eq!(
+        (report.findings[0].file.as_str(), report.findings[0].line),
+        ("tests/judge-config.toml", 7)
+    );
+    assert!(report.findings[0]
+        .detail
+        .contains("UNKNOWN model id `ollama.llama3:8b`"));
 }
 
 #[test]
-fn shared_default_scan_skips_unrelated_item_bodies_hosted_1() {
+fn a_quoted_header_and_escaped_default_spelling_keep_their_exact_line() {
+    const FILE: &str = "xtask/model-profiles.toml";
+    // A bad default under a quoted header, behind a comment decoy, written with a
+    // `\u` escape: neither a header string match nor a text search can place it.
     let tree = Tree::real();
-    let calls = five_host_fixture("gemini-3.5-flash-lite", Some("kimi-k3.1-pro"))
-        .replace("\"gemini-3.5-flash-lite\".into()", "crate::SHARED.1.into()");
-    tree.write("crates/maos-bin/src/main.rs", &format!(
-        "#![forbid(unsafe_code)]\nconst SHARED: (&str, &str) = (\"url\", \"gemini-3.5-flash-lite\");\n\
-         fn unrelated() {{ let = ; }}\nconst fn also_unrelated() {{ let = ; }}\n{calls}"));
-    // These token-balanced bodies deliberately aren't Rust ASTs. The currency
-    // gate governs the root literal, not the unrelated function implementation.
+    let header = tree.plant(
+        FILE,
+        "[providers.kimi]\ndefault_model = \"kimi-k3.1-pro\"\n",
+        "[providers.\"kimi\"]\n# default_model = \"decoy\"\ndefault_model = \"zz-\\u0075nlisted\"\n",
+    );
     let report = tree.judge();
-    assert!(report.findings.is_empty(), "{:?}", report.findings);
+    let hit = report
+        .findings
+        .iter()
+        .find(|f| f.detail.contains("UNKNOWN model id `kimi.zz-unlisted`"))
+        .unwrap_or_else(|| panic!("{:?}", report.findings));
+    assert_eq!((hit.file.as_str(), hit.line), (FILE, header + 2));
+
+    // A supported provider whose default is dropped is located at its own
+    // (quoted) header.
+    let tree = Tree::real();
+    let header = tree.plant(
+        FILE,
+        "[providers.kimi]\ndefault_model = \"kimi-k3.1-pro\"\n",
+        "[providers.\"kimi\"]\n",
+    );
+    let report = tree.judge();
+    let hit = report
+        .findings
+        .iter()
+        .find(|f| f.detail.contains("`kimi` has no `default_model`"))
+        .unwrap_or_else(|| panic!("{:?}", report.findings));
+    assert_eq!((hit.file.as_str(), hit.line), (FILE, header));
+}
+
+#[test]
+fn an_unresolvable_allowed_id_is_reported_at_each_occurrence() {
+    let tree = Tree::real();
+    let header = tree.plant(
+        "xtask/model-currency.toml",
+        "[providers.kimi]\nallowed = [\"kimi-k3.1-pro\"]",
+        "[providers.\"kimi\"]\nallowed = [\n  \"kimi-k3.1-pro\",\n  \"zz-no-grammar\",\n  \"zz-no-gramm\\u0061r\",\n]",
+    );
+    let report = tree.judge();
+    let lines: Vec<_> = report
+        .findings
+        .iter()
+        .map(|f| (f.file.as_str(), f.line))
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            ("xtask/model-currency.toml", header + 3),
+            ("xtask/model-currency.toml", header + 4),
+        ]
+    );
 }

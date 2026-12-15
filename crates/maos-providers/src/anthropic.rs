@@ -18,7 +18,7 @@ use crate::provider::{Provider, ProviderError};
 pub struct AnthropicProvider {
     api_key: String,
     endpoint_url: String,
-    model_id: String,
+    model_id: Option<String>,
     transport: std::sync::Arc<dyn IoSubsystemPort>,
 }
 
@@ -28,6 +28,17 @@ impl AnthropicProvider {
         transport: std::sync::Arc<dyn IoSubsystemPort>,
         endpoint_url: String,
         model_id: String,
+        secret_store: Option<std::sync::Arc<dyn SecretStore>>,
+    ) -> Result<Self, ProviderError> {
+        Self::new_with_default(transport, endpoint_url, Some(model_id), secret_store)
+    }
+
+    /// As [`Self::new`], with an optional configured default model: without
+    /// one, only a request pinning `options.model_id` is served.
+    pub fn new_with_default(
+        transport: std::sync::Arc<dyn IoSubsystemPort>,
+        endpoint_url: String,
+        model_id: Option<String>,
         secret_store: Option<std::sync::Arc<dyn SecretStore>>,
     ) -> Result<Self, ProviderError> {
         let Some(secret_store) = secret_store else {
@@ -42,7 +53,7 @@ impl AnthropicProvider {
             .map_err(|_| ProviderError::Unconfigured)?
             .filter(|key| !key.is_empty())
             .ok_or(ProviderError::Unconfigured)?;
-        Self::with_api_key(transport, endpoint_url, model_id, api_key)
+        Self::build(transport, endpoint_url, model_id, api_key)
     }
 
     /// Create from an explicit API key (for tests).
@@ -51,6 +62,15 @@ impl AnthropicProvider {
         transport: std::sync::Arc<dyn IoSubsystemPort>,
         endpoint_url: String,
         model_id: String,
+        api_key: String,
+    ) -> Result<Self, ProviderError> {
+        Self::build(transport, endpoint_url, Some(model_id), api_key)
+    }
+
+    fn build(
+        transport: std::sync::Arc<dyn IoSubsystemPort>,
+        endpoint_url: String,
+        model_id: Option<String>,
         api_key: String,
     ) -> Result<Self, ProviderError> {
         crate::provider::validate_api_key(SecretKey::AnthropicApiKey, &api_key)?;
@@ -66,9 +86,13 @@ impl AnthropicProvider {
 impl AnthropicProvider {
     /// Story 18-3 (R3): a request pinning `options.model_id` (the eval
     /// judge) is served — and attributed — by that model; else the
-    /// configured one.
-    fn model<'a>(&'a self, req: &'a InferenceRequest) -> &'a str {
-        req.options.model_id.as_deref().unwrap_or(&self.model_id)
+    /// configured default. No pin and no default is `Unconfigured`.
+    fn model<'a>(&'a self, req: &'a InferenceRequest) -> Result<&'a str, ProviderError> {
+        req.options
+            .model_id
+            .as_deref()
+            .or(self.model_id.as_deref())
+            .ok_or(ProviderError::Unconfigured)
     }
 
     /// The single network exchange and parse shared by `complete` and
@@ -113,7 +137,7 @@ impl Provider for AnthropicProvider {
     }
 
     fn complete(&self, req: &InferenceRequest) -> Result<InferenceResponse, ProviderError> {
-        let model_id = self.model(req);
+        let model_id = self.model(req)?;
         crate::provider::validate_request_model(req, model_id, Some(&self.api_key))?;
         let wire = self.exchange(req, model_id)?;
         crate::provider::finish_live(req, model_id, wire.response)
@@ -121,7 +145,7 @@ impl Provider for AnthropicProvider {
 
     /// A safe configured endpoint; no further constraint on the request.
     fn check_recording(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
-        crate::provider::validate_request_model(req, self.model(req), Some(&self.api_key))?;
+        crate::provider::validate_request_model(req, self.model(req)?, Some(&self.api_key))?;
         crate::provider::validate_receipt_endpoint(&self.endpoint_url)
     }
 
@@ -131,7 +155,7 @@ impl Provider for AnthropicProvider {
         &self,
         req: &InferenceRequest,
     ) -> Result<crate::provider::RecordedCompletion, ProviderError> {
-        let model_id = self.model(req);
+        let model_id = self.model(req)?;
         crate::provider::validate_request_model(req, model_id, Some(&self.api_key))?;
         crate::provider::validate_receipt_endpoint(&self.endpoint_url)?;
         let wire = self.exchange(req, model_id)?;

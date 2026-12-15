@@ -18,7 +18,7 @@ use crate::provider::{Provider, ProviderError};
 /// Ollama provider driver.
 pub struct OllamaProvider {
     endpoint_url: String,
-    model_id: String,
+    model_id: Option<String>,
     transport: std::sync::Arc<dyn IoSubsystemPort>,
 }
 
@@ -32,6 +32,16 @@ impl OllamaProvider {
         endpoint_url: String,
         model_id: String,
     ) -> Result<Self, ProviderError> {
+        Self::new_with_default(transport, endpoint_url, Some(model_id))
+    }
+
+    /// As [`Self::new`], with an optional configured default model: without
+    /// one, only a request pinning `options.model_id` is served.
+    pub fn new_with_default(
+        transport: std::sync::Arc<dyn IoSubsystemPort>,
+        endpoint_url: String,
+        model_id: Option<String>,
+    ) -> Result<Self, ProviderError> {
         Ok(Self {
             endpoint_url,
             model_id,
@@ -42,9 +52,14 @@ impl OllamaProvider {
 
 impl OllamaProvider {
     /// S1: an admitted pin (the request's `model_id`) is served — and
-    /// attributed — by that model; else the configured one.
-    fn model<'a>(&'a self, req: &'a InferenceRequest) -> &'a str {
-        req.options.model_id.as_deref().unwrap_or(&self.model_id)
+    /// attributed — by that model; else the configured default. No pin and
+    /// no default is `Unconfigured`.
+    fn model<'a>(&'a self, req: &'a InferenceRequest) -> Result<&'a str, ProviderError> {
+        req.options
+            .model_id
+            .as_deref()
+            .or(self.model_id.as_deref())
+            .ok_or(ProviderError::Unconfigured)
     }
 
     /// The single network exchange and parse shared by `complete` and
@@ -86,7 +101,7 @@ impl Provider for OllamaProvider {
     }
 
     fn complete(&self, req: &InferenceRequest) -> Result<InferenceResponse, ProviderError> {
-        let model_id = self.model(req);
+        let model_id = self.model(req)?;
         crate::provider::validate_request_model(req, model_id, None)?;
         let wire = self.exchange(req, model_id, "retry-after")?;
         crate::provider::finish_live(req, model_id, wire.response)
@@ -94,7 +109,7 @@ impl Provider for OllamaProvider {
 
     /// A safe configured endpoint; no further constraint on the request.
     fn check_recording(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
-        crate::provider::validate_request_model(req, self.model(req), None)?;
+        crate::provider::validate_request_model(req, self.model(req)?, None)?;
         crate::provider::validate_receipt_endpoint(&self.endpoint_url)
     }
 
@@ -106,7 +121,7 @@ impl Provider for OllamaProvider {
         &self,
         req: &InferenceRequest,
     ) -> Result<crate::provider::RecordedCompletion, ProviderError> {
-        let model_id = self.model(req);
+        let model_id = self.model(req)?;
         crate::provider::validate_request_model(req, model_id, None)?;
         crate::provider::validate_receipt_endpoint(&self.endpoint_url)?;
         let wire = self.exchange(req, model_id, "x-request-id")?;

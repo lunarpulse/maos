@@ -938,7 +938,7 @@ fn composition_root_does_not_seed_manifest_scopes() {
     // Story 28.4 — 77 → 78: `spirit_eval.rs` joins it (its `spirit_eval/collect.rs` submodule is,
     // like `worker_workspace/quota.rs`, not a top-level file and is not counted).
     // Ring the doorbell, do not widen the wall.
-    const SCANNED_SOURCE_FILES: [(&str, &str); 79] = [
+    const SCANNED_SOURCE_FILES: [(&str, &str); 80] = [
         ("main.rs", include_str!("../src/main.rs")),
         ("workflow.rs", include_str!("../src/workflow.rs")),
         ("invocation.rs", include_str!("../src/invocation.rs")),
@@ -1227,6 +1227,10 @@ fn composition_root_does_not_seed_manifest_scopes() {
         (
             "model_attribution.rs",
             include_str!("../src/model_attribution.rs"),
+        ),
+        (
+            "model_profiles.rs",
+            include_str!("../src/model_profiles.rs"),
         ),
     ];
     let source_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");

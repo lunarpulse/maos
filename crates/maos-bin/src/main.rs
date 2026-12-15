@@ -4577,19 +4577,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ollama_is_explicit = configured_ollama_url
         .as_deref()
         .is_some_and(|url| !url.trim().is_empty() && url != "skip");
-    let ollama_url = configured_ollama_url.unwrap_or_else(|| crate::OLLAMA_DEFAULTS.0.into());
-    let mut configured_providers = configured_provider_catalog(&ollama_url);
+    let ollama_url = configured_ollama_url.unwrap_or_else(|| crate::OLLAMA_ENDPOINT.into());
+    let mut configured_providers = match configured_provider_catalog(&ollama_url) {
+        Ok(catalog) => catalog,
+        Err(error) => {
+            eprintln!("maos: embedded provider data is malformed: {error}");
+            std::process::exit(78);
+        }
+    };
 
-    match AnthropicProvider::new(
+    let model = configured_providers["anthropic"].model;
+    match AnthropicProvider::new_with_default(
         Arc::clone(&io_arc),
-        crate::ANTHROPIC_DEFAULTS.0.into(),
-        crate::ANTHROPIC_DEFAULTS.1.into(),
+        crate::ANTHROPIC_ENDPOINT.into(),
+        model.map(str::to_owned),
         Some(Arc::clone(&secret_store)),
     ) {
         Ok(provider) => {
             providers_map.insert(
                 "anthropic".into(),
-                admitted_driver("anthropic", crate::ANTHROPIC_DEFAULTS.1, provider),
+                admitted_driver("anthropic", model, provider),
             );
             live_provider_available = true;
             default_id.get_or_insert_with(|| "anthropic".into());
@@ -4602,17 +4609,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    match maos_providers::OpenAiProvider::new(
+    let model = configured_providers["openai"].model;
+    match maos_providers::OpenAiProvider::compatible_with_default(
+        "openai",
+        maos_domain::ports::SecretKey::OpenAiApiKey,
         Arc::clone(&io_arc),
-        crate::OPENAI_DEFAULTS.0.into(),
-        crate::OPENAI_DEFAULTS.1.into(),
+        crate::OPENAI_ENDPOINT.into(),
+        model.map(str::to_owned),
         Some(Arc::clone(&secret_store)),
     ) {
         Ok(provider) => {
-            providers_map.insert(
-                "openai".into(),
-                admitted_driver("openai", crate::OPENAI_DEFAULTS.1, provider),
-            );
+            providers_map.insert("openai".into(), admitted_driver("openai", model, provider));
             live_provider_available = true;
             default_id.get_or_insert_with(|| "openai".into());
             eprintln!("maos: OpenAI provider registered");
@@ -4624,16 +4631,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    match maos_providers::GeminiProvider::new(
-        Arc::clone(&io_arc),
-        crate::GEMINI_DEFAULTS.0.into(),
-        crate::GEMINI_DEFAULTS.1.into(),
-        Some(Arc::clone(&secret_store)),
-    ) {
-        Ok(provider) => {
+    match configured_providers["gemini"]
+        .model
+        .ok_or(maos_providers::ProviderError::Unconfigured)
+        .and_then(|model| {
+            maos_providers::GeminiProvider::new(
+                Arc::clone(&io_arc),
+                crate::GEMINI_ENDPOINT.into(),
+                model.into(),
+                Some(Arc::clone(&secret_store)),
+            )
+            .map(|provider| (model, provider))
+        }) {
+        Ok((model, provider)) => {
             providers_map.insert(
                 "gemini".into(),
-                admitted_driver("gemini", crate::GEMINI_DEFAULTS.1, provider),
+                admitted_driver("gemini", Some(model), provider),
             );
             live_provider_available = true;
             default_id.get_or_insert_with(|| "gemini".into());
@@ -4645,19 +4658,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             std::process::exit(78);
         }
     }
-    match maos_providers::OpenAiProvider::compatible(
+    let model = configured_providers["kimi"].model;
+    match maos_providers::OpenAiProvider::compatible_with_default(
         "kimi",
         maos_domain::ports::SecretKey::KimiApiKey,
         Arc::clone(&io_arc),
-        crate::KIMI_DEFAULTS.0.into(),
-        crate::KIMI_DEFAULTS.1.into(),
+        crate::KIMI_ENDPOINT.into(),
+        model.map(str::to_owned),
         Some(Arc::clone(&secret_store)),
     ) {
         Ok(provider) => {
-            providers_map.insert(
-                "kimi".into(),
-                admitted_driver("kimi", crate::KIMI_DEFAULTS.1, provider),
-            );
+            providers_map.insert("kimi".into(), admitted_driver("kimi", model, provider));
             live_provider_available = true;
             default_id.get_or_insert_with(|| "kimi".into());
             eprintln!("maos: Kimi provider registered");
@@ -4669,21 +4680,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    {
-        if !ollama_url.is_empty() && ollama_url != "skip" {
-            if let Ok(provider) = maos_providers::OllamaProvider::new(
-                Arc::clone(&io_arc),
-                ollama_url,
-                crate::OLLAMA_DEFAULTS.1.into(),
-            ) {
-                providers_map.insert(
-                    "ollama".into(),
-                    admitted_driver("ollama", crate::OLLAMA_DEFAULTS.1, provider),
-                );
-                live_provider_available |= ollama_is_explicit;
-                default_id.get_or_insert_with(|| "ollama".into());
-                eprintln!("maos: Ollama provider registered");
-            }
+    if !ollama_url.is_empty() && ollama_url != "skip" {
+        let model = configured_providers["ollama"].model;
+        if let Ok(provider) = maos_providers::OllamaProvider::new_with_default(
+            Arc::clone(&io_arc),
+            ollama_url,
+            model.map(str::to_owned),
+        ) {
+            providers_map.insert("ollama".into(), admitted_driver("ollama", model, provider));
+            live_provider_available |= ollama_is_explicit;
+            default_id.get_or_insert_with(|| "ollama".into());
+            eprintln!("maos: Ollama provider registered");
         }
     }
     // Live workflow comparison fails closed on a pinned provider outside this set; the
@@ -20310,49 +20317,55 @@ mod story_13_5a_enterprise_daemon_seam {
     }
 }
 
-const ANTHROPIC_DEFAULTS: (&str, &str) = ("https://api.anthropic.com", "claude-haiku-5-5");
-const OPENAI_DEFAULTS: (&str, &str) = ("https://api.openai.com", "gpt-4o-mini");
-const GEMINI_DEFAULTS: (&str, &str) = (
-    "https://generativelanguage.googleapis.com",
-    "gemini-3.5-flash-lite",
-);
-const KIMI_DEFAULTS: (&str, &str) = ("https://api.moonshot.ai", "kimi-k3.1-pro");
-const OLLAMA_DEFAULTS: (&str, &str) = ("http://localhost:11434", "llama3.1:8b");
+// Composition-root endpoints. Default models are the reviewed profile's
+// (`maos_bin::model_profiles`), never literals here.
+const ANTHROPIC_ENDPOINT: &str = "https://api.anthropic.com";
+const OPENAI_ENDPOINT: &str = "https://api.openai.com";
+const GEMINI_ENDPOINT: &str = "https://generativelanguage.googleapis.com";
+const KIMI_ENDPOINT: &str = "https://api.moonshot.ai";
+const OLLAMA_ENDPOINT: &str = "http://localhost:11434";
 
-/// S1 (Q6) — `driver` serves its configured default and every other model the
-/// root admits for `provider`; a request naming any other model is refused
-/// before the wire.
+/// S1 (Q6) — `driver` serves its configured default (when the reviewed profile
+/// declares one) and every other model the root admits for `provider`; a
+/// request naming any other model is refused before the wire.
 #[cfg(feature = "network")]
 fn admitted_driver(
     provider: &str,
-    default_model: &str,
+    default_model: Option<&str>,
     driver: impl maos_providers::Provider + 'static,
 ) -> Arc<dyn maos_providers::Provider> {
     let admitted = maos_bin::admission::admitted_models(provider, default_model);
     Arc::new(maos_providers::AdmittedModels::new(driver, admitted))
 }
 
+/// The boot catalog: one entry per supported provider, whether or not its
+/// profile declares a default, so a pin is checked even on a keyless host. A
+/// malformed embedded profile or currency table fails the boot.
 #[cfg(feature = "network")]
-fn configured_provider_catalog(ollama_url: &str) -> maos_bin::admission::ProviderCatalog {
-    [
-        ("anthropic", ANTHROPIC_DEFAULTS),
-        ("openai", OPENAI_DEFAULTS),
-        ("gemini", GEMINI_DEFAULTS),
-        ("kimi", KIMI_DEFAULTS),
-        ("ollama", (ollama_url, OLLAMA_DEFAULTS.1)),
+fn configured_provider_catalog(
+    ollama_url: &str,
+) -> Result<maos_bin::admission::ProviderCatalog, String> {
+    maos_bin::admission::check_currency_data()?;
+    let profiles = maos_bin::model_profiles::embedded()?;
+    Ok([
+        ("anthropic", ANTHROPIC_ENDPOINT),
+        ("openai", OPENAI_ENDPOINT),
+        ("gemini", GEMINI_ENDPOINT),
+        ("kimi", KIMI_ENDPOINT),
+        ("ollama", ollama_url),
     ]
     .into_iter()
-    .map(|(id, (endpoint, model))| {
+    .map(|(id, endpoint)| {
         (
             id.into(),
             maos_bin::admission::ConfiguredProvider {
                 endpoint: endpoint.into(),
-                model,
+                model: profiles.default_model(id),
                 registered: false,
             },
         )
     })
-    .collect()
+    .collect())
 }
 
 #[cfg(all(test, feature = "network"))]
@@ -20413,15 +20426,16 @@ mod provider_config_review {
         };
         let probe = Arc::new(Probe(std::sync::Mutex::new(String::new())));
         let io: Arc<dyn IoSubsystemPort> = probe.clone();
-        let catalog = configured_provider_catalog(OLLAMA_DEFAULTS.0);
+        let catalog = configured_provider_catalog(OLLAMA_ENDPOINT)?;
+        let model = maos_bin::model_profiles::default_model;
         let drivers: [(&str, &str, Box<dyn Provider>); 5] = [
             (
                 "anthropic",
                 "/v1/messages",
                 Box::new(AnthropicProvider::with_api_key(
                     io.clone(),
-                    crate::ANTHROPIC_DEFAULTS.0.into(),
-                    crate::ANTHROPIC_DEFAULTS.1.into(),
+                    crate::ANTHROPIC_ENDPOINT.into(),
+                    model("anthropic")?.into(),
                     "key".into(),
                 )?),
             ),
@@ -20430,8 +20444,8 @@ mod provider_config_review {
                 "/v1/chat/completions",
                 Box::new(OpenAiProvider::with_api_key(
                     io.clone(),
-                    crate::OPENAI_DEFAULTS.0.into(),
-                    crate::OPENAI_DEFAULTS.1.into(),
+                    crate::OPENAI_ENDPOINT.into(),
+                    model("openai")?.into(),
                     "key".into(),
                 )?),
             ),
@@ -20440,8 +20454,8 @@ mod provider_config_review {
                 "",
                 Box::new(GeminiProvider::with_api_key(
                     io.clone(),
-                    crate::GEMINI_DEFAULTS.0.into(),
-                    crate::GEMINI_DEFAULTS.1.into(),
+                    crate::GEMINI_ENDPOINT.into(),
+                    model("gemini")?.into(),
                     "key".into(),
                 )?),
             ),
@@ -20452,8 +20466,8 @@ mod provider_config_review {
                     "kimi",
                     SecretKey::KimiApiKey,
                     io.clone(),
-                    crate::KIMI_DEFAULTS.0.into(),
-                    crate::KIMI_DEFAULTS.1.into(),
+                    crate::KIMI_ENDPOINT.into(),
+                    model("kimi")?.into(),
                     Some(Arc::new(Keys)),
                 )?),
             ),
@@ -20462,8 +20476,8 @@ mod provider_config_review {
                 "/api/chat",
                 Box::new(OllamaProvider::new(
                     io,
-                    crate::OLLAMA_DEFAULTS.0.into(),
-                    crate::OLLAMA_DEFAULTS.1.into(),
+                    crate::OLLAMA_ENDPOINT.into(),
+                    model("ollama")?.into(),
                 )?),
             ),
         ];
@@ -20483,7 +20497,7 @@ mod provider_config_review {
         for (id, route, driver) in drivers {
             assert!(driver.complete(&req).is_err());
             let actual = probe.0.lock().map_err(|_| "probe mutex")?;
-            let gemini_route = format!("/v1beta/models/{}:generateContent", GEMINI_DEFAULTS.1);
+            let gemini_route = format!("/v1beta/models/{}:generateContent", model("gemini")?);
             assert_eq!(
                 actual.strip_suffix(if id == "gemini" { &gemini_route } else { route }),
                 Some(catalog[id].endpoint.as_str()),

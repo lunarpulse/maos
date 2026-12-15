@@ -11,10 +11,7 @@ use maos_providers::Provider;
 
 // The factory's collaborators; `drivers` (also compiled by the 29.1 witnesses)
 // reaches them through `super::`.
-use crate::{
-    admitted_driver, ANTHROPIC_DEFAULTS, GEMINI_DEFAULTS, KIMI_DEFAULTS, OLLAMA_DEFAULTS,
-    OPENAI_DEFAULTS,
-};
+use crate::{admitted_driver, ANTHROPIC_ENDPOINT, GEMINI_ENDPOINT, KIMI_ENDPOINT, OPENAI_ENDPOINT};
 
 mod drivers;
 

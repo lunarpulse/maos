@@ -127,6 +127,9 @@ pub mod loopback_cast;
 /// Story 23-1 — the composition-root wiring of MCP OAuth (client-credentials) for one server.
 #[cfg(feature = "network")]
 pub mod mcp_oauth;
+/// Story 31.3 — the reviewed provider profile file: one cached parse, one model precedence.
+#[cfg(feature = "network")]
+pub mod model_profiles;
 /// Story 22-8 — the native directed leg: Mira's door-task runner, her pid-bound diagnosis
 /// memory and the minted Inference Port of a native Spirit.
 pub mod native_task;

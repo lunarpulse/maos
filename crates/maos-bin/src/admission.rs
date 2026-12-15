@@ -1147,41 +1147,78 @@ pub fn gate_manifest(
 }
 
 /// Immutable boot configuration, captured before replay replaces the drivers.
+/// `model` is the reviewed profile default; a provider whose profile declares
+/// none stays in the catalog with `None`, so its pins are still checked.
 pub struct ConfiguredProvider {
     pub endpoint: String,
-    pub model: &'static str,
+    pub model: Option<&'static str>,
     pub registered: bool,
 }
 pub type ProviderCatalog = BTreeMap<String, ConfiguredProvider>;
 
 /// Story 17-5's offline currency data, compiled in: the models a pin may name.
-/// An unparsable file leaves no allowed id: only each provider's default stays.
-static CURRENCY_ALLOWED: std::sync::LazyLock<BTreeMap<String, Vec<String>>> =
+/// Malformed data is a build defect: [`check_currency_data`] reports it so the
+/// composition root fails boot instead of silently dropping the catalog.
+static CURRENCY_ALLOWED: std::sync::LazyLock<Result<BTreeMap<String, Vec<String>>, String>> =
     std::sync::LazyLock::new(|| {
         let source = include_str!("../../../xtask/model-currency.toml");
-        let table: toml::value::Table = toml::from_str(source).unwrap_or_default();
-        let strings = |entry: &toml::Value| -> Vec<String> {
-            let list = entry.get("allowed").and_then(toml::Value::as_array);
-            let ids = list.into_iter().flatten().filter_map(toml::Value::as_str);
-            ids.map(str::to_owned).collect()
-        };
-        let providers = table.get("providers").and_then(toml::Value::as_table);
-        let entries = providers.into_iter().flatten();
-        entries
-            .map(|(id, entry)| (id.clone(), strings(entry)))
-            .collect()
+        let table: toml::value::Table =
+            toml::from_str(source).map_err(|e| format!("model-currency.toml: {e}"))?;
+        let providers = table
+            .get("providers")
+            .and_then(toml::Value::as_table)
+            .ok_or("model-currency.toml: missing [providers] table")?;
+        let mut allowed = BTreeMap::new();
+        for (id, entry) in providers {
+            let ids = entry
+                .get("allowed")
+                .and_then(toml::Value::as_array)
+                .filter(|list| !list.is_empty())
+                .and_then(|list| {
+                    list.iter()
+                        .map(|model| {
+                            model
+                                .as_str()
+                                .filter(|id| !id.trim().is_empty())
+                                .map(str::to_owned)
+                        })
+                        .collect::<Option<Vec<_>>>()
+                })
+                .ok_or_else(|| {
+                    format!("model-currency.toml: providers.{id}.allowed needs non-empty model ids")
+                })?;
+            allowed.insert(id.clone(), ids);
+        }
+        Ok(allowed)
     });
 
+/// Boot check for the embedded currency data; call before serving any pin.
+pub fn check_currency_data() -> Result<(), String> {
+    CURRENCY_ALLOWED.as_ref().map(|_| ()).map_err(Clone::clone)
+}
+
 /// S1 (Q6) — every model the root admits for `provider`: its configured
-/// `default` plus the ids `xtask/model-currency.toml` allows for it, so a
-/// workflow default, a pinned Spirit and the eval judge coexist on one
-/// provider. Gemini admits only its default (20-4 review F1: the id is a URL
-/// path segment, so a Gemini pin must equal the configured model).
-pub fn admitted_models(provider: &str, default: &str) -> Vec<String> {
-    let mut models = vec![default.to_owned()];
+/// `default` (when the reviewed profile declares one) plus the ids
+/// `xtask/model-currency.toml` allows for it, so a workflow default, a pinned
+/// Spirit and the eval judge coexist on one provider. A missing default never
+/// widens or narrows the currency pins. Gemini admits only its default (20-4
+/// review F1: the id is a URL path segment, so a Gemini pin must equal the
+/// configured model), hence nothing when it has none.
+///
+/// Panics only if [`check_currency_data`] would have failed; hosts check it at
+/// boot.
+pub fn admitted_models(provider: &str, default: Option<&str>) -> Vec<String> {
+    let mut models: Vec<String> = default.map(str::to_owned).into_iter().collect();
     if provider != "gemini" {
-        let others = CURRENCY_ALLOWED.get(provider).into_iter().flatten();
-        models.extend(others.filter(|model| *model != default).cloned());
+        let allowed = CURRENCY_ALLOWED
+            .as_ref()
+            .expect("embedded model currency data validated at boot");
+        let others = allowed.get(provider).into_iter().flatten();
+        models.extend(
+            others
+                .filter(|model| Some(model.as_str()) != default)
+                .cloned(),
+        );
     }
     models
 }

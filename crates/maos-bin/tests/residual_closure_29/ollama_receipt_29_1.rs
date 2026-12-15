@@ -23,18 +23,14 @@ use maos_providers::{Provider, ProviderError, RecordedCompletion};
 
 // Collaborators the factory reaches through `super::` (mirrors the binary's
 // `main.rs`; the model admission wrapper is the same shared function).
-const ANTHROPIC_DEFAULTS: (&str, &str) = ("https://api.anthropic.com", "claude-haiku-5-5");
-const OPENAI_DEFAULTS: (&str, &str) = ("https://api.openai.com", "gpt-4o-mini");
-const GEMINI_DEFAULTS: (&str, &str) = (
-    "https://generativelanguage.googleapis.com",
-    "gemini-3.5-flash-lite",
-);
-const KIMI_DEFAULTS: (&str, &str) = ("https://api.moonshot.ai", "kimi-k3.1-pro");
-const OLLAMA_DEFAULTS: (&str, &str) = ("http://localhost:11434", "llama3.1:8b");
+const ANTHROPIC_ENDPOINT: &str = "https://api.anthropic.com";
+const OPENAI_ENDPOINT: &str = "https://api.openai.com";
+const GEMINI_ENDPOINT: &str = "https://generativelanguage.googleapis.com";
+const KIMI_ENDPOINT: &str = "https://api.moonshot.ai";
 
 fn admitted_driver(
     provider: &str,
-    default_model: &str,
+    default_model: Option<&str>,
     driver: impl Provider + 'static,
 ) -> Arc<dyn Provider> {
     let admitted = maos_bin::admission::admitted_models(provider, default_model);
@@ -44,7 +40,7 @@ fn admitted_driver(
 #[path = "../../src/spirit_eval/collect/drivers.rs"]
 mod drivers;
 
-const PIN: &str = OLLAMA_DEFAULTS.1;
+const PIN: &str = "llama3.1:8b";
 
 // ───────────────────────────── local fixture ─────────────────────────────
 
@@ -236,6 +232,22 @@ fn ollama_endpoint_validation_refuses_everything_but_the_literal_default() {
             "{configured:?} must be refused"
         );
     }
+}
+
+#[test]
+fn collector_ollama_default_is_the_reviewed_profile_model_on_the_wire() {
+    assert_eq!(
+        maos_bin::model_profiles::default_model("ollama").unwrap(),
+        PIN
+    );
+    let listener = Listener::start(|_| field("x-request-id", ALPHA));
+    let driver = ollama_driver(&listener.url());
+    let mut unpinned = request(PIN);
+    unpinned.options.model_id = None;
+    driver.complete_recorded(&unpinned).unwrap();
+    let seen = listener.seen.lock().unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&seen[0].body).unwrap();
+    assert_eq!(body["model"], PIN);
 }
 
 #[test]
@@ -583,5 +595,110 @@ fn ollama_receipt_collection_retains_wire_ids_and_refuses_ambiguity() {
         listener.exchanges(),
         4,
         "no exchange after the grant was spent"
+    );
+}
+
+/// In-memory HTTPS transport: the production factory and driver still build
+/// the request, but no external connection or credential is used.
+#[derive(Default)]
+struct OpenAiWire(Mutex<Vec<serde_json::Value>>);
+
+impl maos_domain::ports::IoSubsystemPort for OpenAiWire {
+    fn http_get(&self, _: &str) -> Result<Vec<u8>, maos_domain::ports::io_subsystem::IoError> {
+        panic!("unexpected GET")
+    }
+
+    fn http_post(
+        &self,
+        _: &str,
+        _: &[u8],
+        _: &[(&str, &str)],
+    ) -> Result<Vec<u8>, maos_domain::ports::io_subsystem::IoError> {
+        panic!("expected an exchange")
+    }
+
+    fn http_post_exchange(
+        &self,
+        url: &str,
+        body: &[u8],
+        _: &[(&str, &str)],
+        _: &str,
+    ) -> Result<
+        maos_domain::ports::io_subsystem::HttpExchange,
+        maos_domain::ports::io_subsystem::IoError,
+    > {
+        assert_eq!(url, "https://api.openai.com/v1/chat/completions");
+        let request: serde_json::Value = serde_json::from_slice(body).unwrap();
+        let model = request["model"].as_str().unwrap().to_owned();
+        self.0.lock().unwrap().push(request);
+        Ok(maos_domain::ports::io_subsystem::HttpExchange {
+            status: 200,
+            body: serde_json::to_vec(&serde_json::json!({
+                "id": "chatcmpl-run_01",
+                "model": model,
+                "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 2}
+            }))
+            .unwrap(),
+            header: None,
+        })
+    }
+}
+
+struct OpenAiSecret;
+impl SecretStore for OpenAiSecret {
+    fn get(
+        &self,
+        key: maos_domain::ports::SecretKey,
+    ) -> Result<Option<String>, maos_domain::ports::SecretStoreError> {
+        assert_eq!(key, maos_domain::ports::SecretKey::OpenAiApiKey);
+        Ok(Some("fixture-key".into()))
+    }
+    fn put(
+        &self,
+        _: maos_domain::ports::SecretKey,
+        _: &str,
+    ) -> Result<(), maos_domain::ports::SecretStoreError> {
+        panic!("unexpected put")
+    }
+    fn delete(
+        &self,
+        _: maos_domain::ports::SecretKey,
+    ) -> Result<maos_domain::ports::SecretDeleteStatus, maos_domain::ports::SecretStoreError> {
+        panic!("unexpected delete")
+    }
+    fn is_healthy(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn openai_collector_uses_dated_orchestrator_override_only_for_that_class() {
+    let wire = Arc::new(OpenAiWire::default());
+    let secrets: Arc<dyn SecretStore> = Arc::new(OpenAiSecret);
+    let default = maos_bin::model_profiles::default_model("openai").unwrap();
+    assert_eq!(default, "gpt-4o-mini");
+    for (orchestrator, expected) in [(true, "gpt-4o-mini-2024-07-18"), (false, default)] {
+        let io: Arc<dyn maos_domain::ports::IoSubsystemPort> = wire.clone();
+        let driver =
+            drivers::build_with_io(BTreeSet::from(["openai"]), orchestrator, &secrets, None, io)
+                .unwrap()
+                .remove("openai")
+                .unwrap();
+        let mut unpinned = request(PIN);
+        unpinned.provider_id = Some("openai".into());
+        unpinned.options.model_id = None;
+        let reply = driver.complete_recorded(&unpinned).unwrap();
+        assert_eq!(
+            reply.response.provider_attribution.model_id.as_deref(),
+            Some(expected)
+        );
+    }
+    let seen = wire.0.lock().unwrap();
+    assert_eq!(
+        seen.iter()
+            .map(|body| body["model"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["gpt-4o-mini-2024-07-18", "gpt-4o-mini"]
     );
 }

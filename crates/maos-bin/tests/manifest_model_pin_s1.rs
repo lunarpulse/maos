@@ -8,8 +8,8 @@
 //! gate → the real `AnthropicProvider` over the real `IoSubsystemAdapter` → a
 //! loopback server that records every request body. No paid API call.
 //!
-//! The configured driver default is `claude-haiku-4-5`, so a pin is told apart
-//! from "the provider default" on the wire.
+//! The driver is configured from the embedded profile. The Sonnet pin differs
+//! from the current Anthropic default and must still reach the wire.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -49,7 +49,7 @@ use researcher::{RecalledFrame, Researcher};
 use serde_json::{json, Value};
 
 const PID: u32 = 21;
-const DEFAULT: &str = "claude-haiku-4-5";
+const DEFAULT: &str = "claude-haiku-5-5";
 const KEY: &str = "sk-ant-api03-s1-fixture";
 const RESEARCHER: &str = include_str!("../../../spirits/researcher/manifest.toml");
 const BUTLER: &str = include_str!("../../../spirits/butler/manifest.toml");
@@ -112,6 +112,7 @@ fn fake_anthropic(text: &'static str) -> (String, Arc<Mutex<Vec<Value>>>) {
 
 /// The kernel world and the production driver stack in front of a fake.
 struct Rig {
+    driver: Arc<dyn Provider>,
     port: Arc<InferencePortAdapter>,
     capability: Arc<CapabilityRegistryAdapter>,
     tl: Arc<TransparencyLogAdapter>,
@@ -120,6 +121,13 @@ struct Rig {
 
 impl Rig {
     fn new(gated: &GatedManifest, text: &'static str) -> Self {
+        let default = maos_bin::model_profiles::default_model("anthropic")
+            .expect("reviewed Anthropic default");
+        assert_eq!(default, DEFAULT);
+        Self::with_default(gated, text, Some(default))
+    }
+
+    fn with_default(gated: &GatedManifest, text: &'static str, default: Option<&str>) -> Self {
         init_monotonic_base();
         let (url, bodies) = fake_anthropic(text);
         let policy = Arc::new(PolicyTable::new());
@@ -147,17 +155,18 @@ impl Rig {
         ));
         let tl = Arc::new(TransparencyLogAdapter::open_in_memory(0x21));
         // The production stack: the driver behind the admitted-model gate.
-        let driver = AnthropicProvider::with_api_key(
+        let secrets: Arc<dyn maos_domain::ports::SecretStore> = Arc::new(FixtureSecret);
+        let driver = AnthropicProvider::new_with_default(
             Arc::new(IoSubsystemAdapter::new()),
             url,
-            DEFAULT.into(),
-            KEY.into(),
+            default.map(str::to_owned),
+            Some(secrets),
         )
         .unwrap();
-        let admitted = admitted_models("anthropic", DEFAULT);
+        let admitted = admitted_models("anthropic", default);
         let gate: Arc<dyn Provider> = Arc::new(AdmittedModels::new(driver, admitted));
         let router = Arc::new(MultiProviderRouter::new(
-            BTreeMap::from([("anthropic".to_owned(), gate)]),
+            BTreeMap::from([("anthropic".to_owned(), Arc::clone(&gate))]),
             Some("anthropic".into()),
         ));
         let port = Arc::new(InferencePortAdapter::new(
@@ -167,6 +176,7 @@ impl Rig {
             Arc::new(IacRtMetrics::new()),
         ));
         Self {
+            driver: gate,
             port,
             capability,
             tl,
@@ -321,7 +331,7 @@ fn the_researchers_sonnet_pin_reaches_the_wire_not_the_provider_default() {
 
 #[test]
 fn a_haiku_pinned_butler_carries_haiku_and_a_provider_only_orchestrator_the_default() {
-    // Butler: `anthropic.claude-haiku-5-5`, which is NOT the driver default.
+    // Butler's Haiku pin is also the current reviewed default.
     let gated = gate(BUTLER);
     let rig = Rig::new(&gated, "{}");
     let butler = rig
@@ -371,7 +381,7 @@ fn a_haiku_pinned_butler_carries_haiku_and_a_provider_only_orchestrator_the_defa
     assert_eq!(rig.wire_models(), [DEFAULT]);
     assert_eq!(rig.tl_models(), [DEFAULT]);
 
-    // The same Orchestrator with its repo pin: Haiku 5.5, not the default.
+    // The same Orchestrator with its repo pin: Haiku 5.5.
     let gated = gate(ORCHESTRATOR);
     let rig = Rig::new(&gated, r#"{"dispatch_ambiguity": 0.3}"#);
     ambiguity(&rig, &gated);
@@ -542,7 +552,7 @@ fn a_pin_outside_the_allowlist_is_refused_before_any_transport_call() {
         "anthropic".to_owned(),
         ConfiguredProvider {
             endpoint: "https://api.anthropic.com".into(),
-            model: "claude-haiku-5-5",
+            model: Some("claude-haiku-5-5"),
             registered: true,
         },
     )]);
@@ -575,7 +585,7 @@ fn admission_admits_several_models_per_provider_and_still_refuses_unlisted_ones(
                 id.to_owned(),
                 ConfiguredProvider {
                     endpoint,
-                    model,
+                    model: Some(model),
                     registered: true,
                 },
             )
@@ -603,9 +613,23 @@ fn admission_admits_several_models_per_provider_and_still_refuses_unlisted_ones(
     check_provider_pins(&section("gemini", "gemini-3.5-flash-lite"), Some(&catalog)).unwrap();
     assert!(check_provider_pins(&section("gemini", "gemini-3.8-flash"), Some(&catalog)).is_err());
     assert_eq!(
-        admitted_models("gemini", "gemini-3.5-flash-lite"),
+        admitted_models("gemini", Some("gemini-3.5-flash-lite")),
         ["gemini-3.5-flash-lite"]
     );
+    assert!(admitted_models("gemini", None).is_empty());
+    let no_default: ProviderCatalog = BTreeMap::from([(
+        "gemini".to_owned(),
+        ConfiguredProvider {
+            endpoint: "https://gemini.test".into(),
+            model: None,
+            registered: true,
+        },
+    )]);
+    assert!(check_provider_pins(
+        &section("gemini", "gemini-3.5-flash-lite"),
+        Some(&no_default)
+    )
+    .is_err());
 }
 
 /// Review P2 — the one validation every admission/staging path runs: the shell's
@@ -620,7 +644,7 @@ fn shared_pin_validation_covers_the_shell_manifest_and_a_minimal_staged_successo
         "anthropic".to_owned(),
         ConfiguredProvider {
             endpoint: "https://api.anthropic.com".into(),
-            model: "claude-haiku-5-5",
+            model: Some("claude-haiku-5-5"),
             registered: true,
         },
     )]);
@@ -668,12 +692,12 @@ fn declared_pins_are_validated_for_a_known_but_unregistered_provider() {
         "openai".to_owned(),
         ConfiguredProvider {
             endpoint: "https://api.openai.com".into(),
-            model: "gpt-4o-mini",
+            model: None,
             registered: false,
         },
     )]);
     let declared = |entries: &[&str]| entries.iter().map(|e| (*e).to_owned()).collect::<Vec<_>>();
-    // Bare provider, its default and an allowlisted non-default are admitted.
+    // Bare provider and allowlisted pins are admitted even without a default.
     for entry in ["openai", "openai.gpt-4o-mini", "openai.gpt-6-sol"] {
         check_declared_pins(&declared(&[entry]), Some(&catalog)).unwrap();
     }
@@ -708,7 +732,7 @@ fn a_hostile_model_id_yields_a_bounded_printable_refusal() {
         "anthropic".to_owned(),
         ConfiguredProvider {
             endpoint: "https://api.anthropic.com".into(),
-            model: "claude-haiku-5-5",
+            model: Some("claude-haiku-5-5"),
             registered: true,
         },
     )]);
@@ -725,4 +749,70 @@ fn a_hostile_model_id_yields_a_bounded_printable_refusal() {
     assert!(message.chars().count() < 256, "{}", message.len());
     assert!(!message.chars().any(char::is_control), "{message:?}");
     assert!(message.contains("bad\\u{7}"), "{message:?}");
+}
+
+struct FixtureSecret;
+
+impl maos_domain::ports::SecretStore for FixtureSecret {
+    fn get(
+        &self,
+        key: maos_domain::ports::SecretKey,
+    ) -> Result<Option<String>, maos_domain::ports::SecretStoreError> {
+        assert_eq!(key, maos_domain::ports::SecretKey::AnthropicApiKey);
+        Ok(Some(KEY.into()))
+    }
+    fn put(
+        &self,
+        _: maos_domain::ports::SecretKey,
+        _: &str,
+    ) -> Result<(), maos_domain::ports::SecretStoreError> {
+        panic!("unexpected put")
+    }
+    fn delete(
+        &self,
+        _: maos_domain::ports::SecretKey,
+    ) -> Result<maos_domain::ports::SecretDeleteStatus, maos_domain::ports::SecretStoreError> {
+        panic!("unexpected delete")
+    }
+    fn is_healthy(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn known_provider_without_default_serves_an_admitted_pin_but_not_an_unpinned_request() {
+    use maos_domain::ports::inference::{InferenceOptions, InferenceRequest};
+    use maos_providers::ProviderError;
+
+    let gated = gate(RESEARCHER);
+    let rig = Rig::with_default(&gated, "Hello.", None);
+    let bound = BoundInference {
+        inner: Arc::clone(&rig.port),
+        provider: "anthropic".into(),
+        model: pin_for(
+            gated.providers.as_ref(),
+            &gated.caps_required.provider.complete,
+            "anthropic",
+        ),
+    };
+    maos_spirit_hello::run(&bound, rig.token(), "tl").expect("admitted Sonnet pin");
+    assert_eq!(rig.wire_models(), ["claude-sonnet-5-5"]);
+
+    let request = InferenceRequest::new(
+        PID,
+        rig.token(),
+        "unpinned".into(),
+        InferenceOptions::default(),
+        Some("anthropic".into()),
+        Vec::new(),
+    );
+    assert!(matches!(
+        rig.driver.complete(&request),
+        Err(ProviderError::Unconfigured)
+    ));
+    assert_eq!(
+        rig.wire_models(),
+        ["claude-sonnet-5-5"],
+        "unpinned call must not reach transport"
+    );
 }

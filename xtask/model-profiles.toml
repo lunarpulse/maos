@@ -1,0 +1,277 @@
+# Reviewed capability data, not pin policy or pricing. S3a resolves these facts
+# only; it does not apply them to requests. Dates record public documentation
+# verification, not runtime probing.
+schema = "maos.model-profiles/v2"
+
+[providers.anthropic]
+api_version = "2023-06-01"
+default_model = "claude-haiku-5-5"
+usage_reasoning_key = "output_tokens_details.thinking_tokens"
+continuation = "opaque-blocks"
+
+[providers.openai]
+default_model = "gpt-4o-mini"
+# Chat Completions, not the Responses API's output_tokens_details.
+usage_reasoning_key = "completion_tokens_details.reasoning_tokens"
+continuation = "none"
+
+[providers.gemini]
+default_model = "gemini-3.5-flash-lite"
+usage_reasoning_key = "thoughtsTokenCount"
+continuation = "part-signatures"
+
+[providers.kimi]
+default_model = "kimi-k3.1-pro"
+continuation = "full-assistant-message"
+
+[providers.ollama]
+default_model = "llama3.1:8b"
+continuation = "none"
+
+[families.claude-opus]
+provider = "anthropic"
+grammar = "claude-opus-{major}[-{minor}][-{date8}]"
+baseline_version = "4.5"
+declares = ["claude-opus-4-5-20251101"]
+sampling = "accepted-unless-thinking"
+thinking = { default_on = false, off = { kind = "guaranteed", value = "disabled" } }
+max_output_tokens = 64000
+reasoning_budget = { kind = "manual", knob = "enabled.budget_tokens", strict = false }
+effort = { levels = ["low", "medium", "high"], default = "high" }
+docs = ["https://platform.claude.com/docs/en/build-with-claude/thinking", "https://platform.claude.com/docs/en/build-with-claude/effort", "https://platform.claude.com/docs/en/models/overview"]
+verified = "2026-12-15"
+
+[[families.claude-opus.versions]]
+at = "4.6"
+declares = ["claude-opus-4-6"]
+max_output_tokens = 128000
+effort = { levels = ["low", "medium", "high", "max"] }
+docs = ["https://platform.claude.com/docs/en/build-with-claude/thinking", "https://platform.claude.com/docs/en/build-with-claude/effort", "https://platform.claude.com/docs/en/models/overview"]
+verified = "2026-12-15"
+
+[[families.claude-opus.versions]]
+at = "4.7"
+declares = ["claude-opus-4-7", "claude-opus-4-8"]
+sampling = "non-default-rejected"
+unset = ["reasoning_budget"]
+effort = { levels = ["low", "medium", "high", "xhigh", "max"] }
+docs = ["https://platform.claude.com/docs/en/build-with-claude/thinking", "https://platform.claude.com/docs/en/build-with-claude/effort"]
+verified = "2026-12-15"
+
+[[families.claude-opus.versions]]
+at = "5.0"
+declares = ["claude-opus-5"]
+thinking = { default_on = true, off = { kind = "guaranteed", value = "disabled", max_effort = "high" } }
+docs = ["https://platform.claude.com/docs/en/build-with-claude/thinking"]
+verified = "2026-12-15"
+
+[[families.claude-opus.versions]]
+at = "5.5"
+declares = ["claude-opus-5-5"]
+thinking = { off = { kind = "none" } }
+effort = { default = "medium" }
+docs = ["https://platform.claude.com/docs/en/build-with-claude/thinking", "https://platform.claude.com/docs/en/build-with-claude/effort"]
+verified = "2026-12-15"
+
+[families.claude-sonnet]
+provider = "anthropic"
+grammar = "claude-sonnet-{major}[-{minor}][-{date8}]"
+baseline_version = "4.6"
+declares = ["claude-sonnet-4-6"]
+sampling = "accepted-unless-thinking"
+thinking = { default_on = false, off = { kind = "guaranteed", value = "disabled" } }
+max_output_tokens = 128000
+reasoning_budget = { kind = "manual", knob = "enabled.budget_tokens", strict = false }
+effort = { levels = ["low", "medium", "high", "max"], default = "high" }
+docs = ["https://platform.claude.com/docs/en/build-with-claude/thinking", "https://platform.claude.com/docs/en/build-with-claude/effort", "https://platform.claude.com/docs/en/models/overview"]
+verified = "2026-12-15"
+
+[[families.claude-sonnet.versions]]
+at = "5.0"
+declares = ["claude-sonnet-5"]
+sampling = "non-default-rejected"
+thinking = { default_on = true, off = { kind = "guaranteed", value = "disabled" } }
+unset = ["reasoning_budget"]
+effort = { levels = ["low", "medium", "high", "xhigh", "max"] }
+docs = ["https://platform.claude.com/docs/en/build-with-claude/thinking", "https://platform.claude.com/docs/en/build-with-claude/effort"]
+verified = "2026-12-15"
+
+[[families.claude-sonnet.versions]]
+at = "5.5"
+declares = ["claude-sonnet-5-5"]
+thinking = { off = { kind = "up_front_only", value = "between_tools", max_effort = "high" } }
+docs = ["https://platform.claude.com/docs/en/build-with-claude/thinking"]
+verified = "2026-12-15"
+
+[families.claude-haiku]
+provider = "anthropic"
+grammar = "claude-haiku-{major}[-{minor}][-{date8}]"
+baseline_version = "4.5"
+declares = ["claude-haiku-4-5", "claude-haiku-4-5-20251001"]
+sampling = "accepted-unless-thinking"
+thinking = { default_on = false, off = { kind = "guaranteed", value = "disabled" } }
+max_output_tokens = 64000
+reasoning_budget = { kind = "manual", knob = "enabled.budget_tokens", strict = false }
+docs = ["https://platform.claude.com/docs/en/build-with-claude/thinking", "https://platform.claude.com/docs/en/models/overview", "https://platform.claude.com/docs/en/models/haiku-4-5/overview"]
+verified = "2026-12-15"
+
+[[families.claude-haiku.versions]]
+at = "5.5"
+declares = ["claude-haiku-5-5"]
+sampling = "non-default-rejected"
+thinking = { default_on = true, off = { kind = "guaranteed", value = "disabled", max_effort = "high" } }
+max_output_tokens = 128000
+unset = ["reasoning_budget"]
+effort = { levels = ["low", "medium", "high", "xhigh", "max"], default = "medium" }
+docs = ["https://platform.claude.com/docs/en/build-with-claude/thinking", "https://platform.claude.com/docs/en/build-with-claude/effort", "https://platform.claude.com/docs/en/models/overview"]
+verified = "2026-12-15"
+
+# 5.0 and 5.1 have the same modeled single-turn facts. Their preserved
+# thinking behavior differs; continuation policy is outside S3a.
+[families.claude-fable]
+provider = "anthropic"
+grammar = "claude-fable-{major}[-{minor}][-{date8}]"
+baseline_version = "5.0"
+declares = ["claude-fable-5", "claude-fable-5-1"]
+sampling = "non-default-rejected"
+thinking = { default_on = true, off = { kind = "none" } }
+max_output_tokens = 128000
+effort = { levels = ["low", "medium", "high", "xhigh", "max"], default = "high" }
+docs = ["https://platform.claude.com/docs/en/build-with-claude/thinking", "https://platform.claude.com/docs/en/build-with-claude/effort", "https://platform.claude.com/docs/en/models/overview", "https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks"]
+verified = "2026-12-15"
+
+[families.gpt-sol]
+provider = "openai"
+grammar = "gpt-{major}[.{minor}]-sol"
+baseline_version = "5.6"
+declares = ["gpt-5.6-sol"]
+# GPT-5.6's model and guide pages do not establish sampling compatibility.
+sampling = "unknown"
+thinking = { default_on = true, off = { kind = "guaranteed", value = "none" } }
+max_output_tokens = 128000
+effort = { levels = ["none", "low", "medium", "high", "xhigh", "max"], default = "medium" }
+docs = ["https://developers.openai.com/api/docs/models/gpt-5.6-sol", "https://developers.openai.com/api/docs/guides/latest-model/gpt-5.6"]
+verified = "2026-12-15"
+
+[[families.gpt-sol.versions]]
+at = "6.0"
+sampling = "rejected-unless-effort-none"
+declares = ["gpt-6-sol"]
+docs = ["https://developers.openai.com/api/docs/models/gpt-6-sol", "https://developers.openai.com/api/docs/guides/latest-model/gpt-6-astra"]
+verified = "2026-12-15"
+
+[[families.gpt-sol.versions]]
+at = "6.1"
+declares = ["gpt-6.1-sol"]
+thinking = { off = { kind = "none" } }
+effort = { levels = ["low", "medium", "high", "xhigh", "max"] }
+docs = ["https://developers.openai.com/api/docs/models/gpt-6.1-sol", "https://developers.openai.com/api/docs/guides/latest-model/gpt-6-astra"]
+verified = "2026-12-15"
+
+[families.gpt-terra]
+provider = "openai"
+grammar = "gpt-{major}[.{minor}]-terra"
+baseline_version = "5.6"
+declares = ["gpt-5.6-terra"]
+# GPT-5.6's model and guide pages do not establish sampling compatibility.
+sampling = "unknown"
+thinking = { default_on = true, off = { kind = "guaranteed", value = "none" } }
+max_output_tokens = 128000
+effort = { levels = ["none", "low", "medium", "high", "xhigh", "max"], default = "medium" }
+docs = ["https://developers.openai.com/api/docs/models/gpt-5.6-terra", "https://developers.openai.com/api/docs/guides/latest-model/gpt-5.6"]
+verified = "2026-12-15"
+
+[families.gpt-luna]
+provider = "openai"
+grammar = "gpt-{major}[.{minor}]-luna"
+baseline_version = "5.6"
+declares = ["gpt-5.6-luna"]
+# GPT-5.6's model and guide pages do not establish sampling compatibility.
+sampling = "unknown"
+thinking = { default_on = true, off = { kind = "guaranteed", value = "none" } }
+max_output_tokens = 128000
+effort = { levels = ["none", "low", "medium", "high", "xhigh", "max"], default = "medium" }
+docs = ["https://developers.openai.com/api/docs/models/gpt-5.6-luna", "https://developers.openai.com/api/docs/guides/latest-model/gpt-5.6"]
+verified = "2026-12-15"
+
+[[families.gpt-luna.versions]]
+at = "6.0"
+sampling = "rejected-unless-effort-none"
+declares = ["gpt-6-luna"]
+docs = ["https://developers.openai.com/api/docs/models/gpt-6-luna", "https://developers.openai.com/api/docs/guides/latest-model/gpt-6-astra"]
+verified = "2026-12-15"
+
+[families.gpt-astra]
+provider = "openai"
+grammar = "gpt-{major}[.{minor}]-astra"
+baseline_version = "6.0"
+declares = ["gpt-6-astra"]
+sampling = "rejected-unless-effort-none"
+thinking = { default_on = true, off = { kind = "none" } }
+max_output_tokens = 128000
+# The vendor lists supported levels but does not document Astra's default.
+effort = { levels = ["low", "medium", "high", "xhigh", "max"] }
+docs = ["https://developers.openai.com/api/docs/models/gpt-6-astra", "https://developers.openai.com/api/docs/guides/latest-model/gpt-6-astra"]
+verified = "2026-12-15"
+
+[families.gemini-flash-lite]
+provider = "gemini"
+grammar = "gemini-{major}[.{minor}]-flash-lite"
+baseline_version = "3.5"
+declares = ["gemini-3.5-flash-lite"]
+# Deprecated sampling inputs are ignored, not rejected for this model.
+sampling = "ignored"
+thinking = { default_on = true, off = { kind = "near_off", value = "minimal" } }
+max_output_tokens = 65536
+effort = { levels = ["minimal", "low", "medium", "high"], default = "minimal" }
+docs = ["https://aistudio.google.com/docs/models/gemini-3.5-flash-lite", "https://aistudio.google.com/docs/thinking", "https://aistudio.google.com/docs/whats-new-gemini-3.6"]
+verified = "2026-12-15"
+
+[families.kimi-pro]
+provider = "kimi"
+grammar = "kimi-k{major}[.{minor}]-pro"
+baseline_version = "3.1"
+declares = ["kimi-k3.1-pro"]
+sampling = "fixed"
+thinking = { default_on = true, off = { kind = "none" } }
+max_output_tokens = 1048576
+effort = { levels = ["low", "high", "max"], default = "max" }
+usage_reasoning_key = "completion_tokens_details.reasoning_tokens"
+docs = ["https://platform.kimi.ai/docs/guide/kimi-k3-1-pro-quickstart.md", "https://platform.kimi.ai/docs/api/chat.md"]
+verified = "2026-12-15"
+
+# OpenAI lists both IDs as Deprecated with shutdown on 2027-01-14. They
+# remain here because this file must preserve the reviewed defaults and pin
+# policy; changing that policy is a separate decision.
+[[models]]
+provider = "openai"
+id = "gpt-4o-mini"
+sampling = "accepted"
+thinking = { default_on = false, off = { kind = "none" } }
+max_output_tokens = 16384
+unset = ["usage_reasoning_key"]
+docs = ["https://developers.openai.com/api/docs/models/gpt-4o-mini", "https://developers.openai.com/api/docs/deprecations"]
+verified = "2026-12-15"
+
+[[models]]
+provider = "openai"
+id = "gpt-4o-mini-2024-07-18"
+sampling = "accepted"
+thinking = { default_on = false, off = { kind = "none" } }
+max_output_tokens = 16384
+unset = ["usage_reasoning_key"]
+docs = ["https://developers.openai.com/api/docs/models/gpt-4o-mini", "https://developers.openai.com/api/docs/deprecations"]
+verified = "2026-12-15"
+
+[[models]]
+provider = "ollama"
+id = "llama3.1:8b"
+sampling = "accepted"
+# The card does not establish thinking controls or their default. Ollama says
+# absent thinking metadata does not prove the model never thinks.
+thinking = { off = { kind = "unknown" } }
+# num_predict is configured by the local operator; context capacity is not a
+# fixed output limit. Do not turn a context-window figure into an output cap.
+max_output_tokens = "runtime-configured"
+docs = ["https://ollama.com/library/llama3.1", "https://docs.ollama.com/modelfile", "https://docs.ollama.com/capabilities/thinking"]
+verified = "2026-12-15"

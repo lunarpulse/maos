@@ -21,35 +21,41 @@
 //!   entries, whether written dotted or as a `[…provider]` table, and the
 //!   Story 5.5b `[providers]` `primary`/`fallback` `model_id` pins;
 //! * `xtask/provider-pricing.toml` — every `[[entries]]` `(provider, model)`;
-//! * `crates/maos-bin/src/main.rs` — third model argument of `AnthropicProvider`,
-//!   `OpenAiProvider`, `OllamaProvider`, `GeminiProvider` (`new` / `with_api_key`);
-//!   fifth argument of `OpenAiProvider::compatible`; all five hosts must be found.
-//!   Models may be literal arguments or `crate::NAME.1.into()` references to
-//!   attribute-free root tuple constants parsed with `syn`; comments, conditional
-//!   declarations and lexical shadows are never accepted as shared defaults.
+//! * `xtask/model-profiles.toml` — the reviewed provider `default_model`s, read
+//!   through `maos_bin::model_profiles::parse` (the host's own validating parser,
+//!   applied to the checked worktree's file, never the compiled-in copy). Every
+//!   default must be allowed and known, resolve through the family resolver, and
+//!   each of the five supported hosts (`SUPPORTED`) must have one;
+//! * every `allowed` id in `xtask/model-currency.toml` must resolve through the
+//!   same profile resolver (a policy edit that no profile can serve reds);
+//! * `tests/judge-config.toml` — each `[judge.*]` `model = "provider:id@version"`.
 //!
 //! Hermetic `#[cfg(test)]` fixtures and fuzz seeds in OTHER files are NOT scanned:
 //! they pin a retired id as inert test data, and the debt is disclosed, not
-//! laundered. `main.rs` is read whole — a host-provider constructor in its test
-//! module would be judged too (none exists), the conservative direction.
+//! laundered. Host source is not scanned at all: its defaults live in the profile
+//! file, the single audited path.
 //!
 //! Every violation names `file:line`. **Fails closed:** an unreadable or
-//! internally inconsistent data file, a surface that cannot be read, or zero
-//! manifests is an `Err`; a manifest that does not parse, an empty price book,
-//! or a provider constructor whose model argument is not a readable literal is
-//! a finding at that file — never a pass, because `findings.is_empty()` is blind
+//! internally inconsistent data file, a surface that cannot be read (including
+//! the profile file and the judge config), or zero manifests is an `Err`; a
+//! manifest, profile file or judge config that does not parse, or an empty price
+//! book, is a finding at that file — never a pass, because `findings.is_empty()` is blind
 //! to a gate that scans nothing. **Binding class: Blocking** — hermetic, no
 //! `CURRENT_PHASE` coupling and no advisory tail; findings mean exit 1.
 
+use maos_bin::model_profiles::{self, PROVIDER_IDS};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
+use toml::Spanned;
 
 pub const GATE: &str = "check-model-currency";
 /// The gate's local data. Its path is quoted in every violation message.
 pub const DATA: &str = "xtask/model-currency.toml";
 const PRICING: &str = "xtask/provider-pricing.toml";
-const MAIN_RS: &str = "crates/maos-bin/src/main.rs";
+/// The reviewed profile file carrying each provider's `default_model`.
+pub const PROFILES: &str = "xtask/model-profiles.toml";
+const JUDGE: &str = "tests/judge-config.toml";
 const MANIFEST_ROOTS: [&str; 3] = ["spirits", "templates", "examples"];
 
 #[derive(Deserialize)]
@@ -61,9 +67,15 @@ pub struct Data {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Provider {
-    allowed: Vec<String>,
+    allowed: Vec<Spanned<String>>,
     #[serde(default)]
     retired: Vec<Retired>,
+}
+
+impl Provider {
+    fn allows(&self, model: &str) -> bool {
+        self.allowed.iter().any(|id| id.get_ref() == model)
+    }
 }
 
 /// `replacement` is required (no serde default): a retired id with no guidance
@@ -108,18 +120,18 @@ pub fn parse_data(text: &str) -> Result<Data, String> {
         return refuse("no providers — the gate would govern nothing".into());
     }
     for (name, p) in &data.providers {
-        if p.allowed.is_empty() || p.allowed.iter().any(|m| m.trim().is_empty()) {
+        if p.allowed.is_empty() || p.allowed.iter().any(|m| m.get_ref().trim().is_empty()) {
             return refuse(format!("provider `{name}` needs non-empty `allowed` ids"));
         }
         for r in &p.retired {
-            if !p.allowed.contains(&r.replacement) {
+            if !p.allows(&r.replacement) {
                 return refuse(format!(
                     "`{name}` retired `{}` must name a `replacement` that is in `{name}`'s `allowed`",
                     r.id
                 ));
             }
             let twice = p.retired.iter().filter(|o| o.id == r.id).count() > 1;
-            if p.allowed.contains(&r.id) || r.id.trim().is_empty() || twice {
+            if p.allows(&r.id) || r.id.trim().is_empty() || twice {
                 return refuse(format!(
                     "`{name}.{}` is blank, retired twice, or both allowed and retired",
                     r.id
@@ -138,7 +150,7 @@ fn judge(data: &Data, pin: &Pin) -> Option<String> {
             "UNKNOWN provider for `{id}` — add the provider to {DATA} or fix the pin"
         ));
     };
-    if p.allowed.contains(&pin.model) {
+    if p.allows(&pin.model) {
         return None;
     }
     Some(match p.retired.iter().find(|r| r.id == pin.model) {
@@ -233,130 +245,158 @@ fn pricing_pins(file: &str, text: &str) -> Result<Vec<Pin>, String> {
         .collect()
 }
 
-/// Read each constructor's own argument list; compatible drivers name their
-/// provider first and their model fifth, native drivers name their model third.
-fn main_pins(file: &str, text: &str) -> Result<Vec<Pin>, String> {
-    fn root_const(input: syn::parse::ParseStream<'_>) -> syn::Result<syn::ItemConst> {
-        input.call(syn::Attribute::parse_inner)?;
-        let prefix = input.fork();
-        let _: syn::Visibility = prefix.parse()?;
-        prefix.parse::<syn::Token![const]>()?;
-        prefix.parse::<syn::Ident>()?;
-        input.parse()
+/// 1-based line holding byte `offset` of `text`.
+fn line_at(text: &str, offset: usize) -> usize {
+    text.as_bytes()[..offset.min(text.len())]
+        .iter()
+        .filter(|&&b| b == b'\n')
+        .count()
+        + 1
+}
+
+/// Exact byte spans from the TOML parser — never a text search — so a quoted
+/// key, an escaped spelling, or an inline/dotted table form still names its own
+/// line. Leniently typed: unknown fields are ignored, and a file that is not even
+/// TOML yields no spans (callers fall back to line 1; the load error is reported).
+#[derive(Default, Deserialize)]
+struct ProfileSpans {
+    #[serde(default)]
+    providers: BTreeMap<Spanned<String>, ProfileProviderSpans>,
+}
+
+#[derive(Deserialize)]
+struct ProfileProviderSpans {
+    default_model: Option<Spanned<String>>,
+}
+
+impl ProfileSpans {
+    fn parse(text: &str) -> Self {
+        toml::from_str(text).unwrap_or_default()
     }
-    // From line start, with no `//` before the call: a commented call opens nothing.
-    let ctor = regex::Regex::new(
-        r"(?m)^(?:[^/\n]|/[^/\n])*?\b(Anthropic|OpenAi|Ollama|Gemini)Provider::(new|with_api_key|compatible)\(",
-    )
-    .expect("static");
-    let literal =
-        regex::Regex::new(r#"^\s*"([^"]+)"\.(?:into|to_string|to_owned)\(\)\s*$"#).expect("static");
-    let reference = regex::Regex::new(r"^\s*crate::(\w+)\.1\.into\(\)\s*$").expect("static");
-    use proc_macro2::{Delimiter, TokenStream, TokenTree};
-    let tokens = text
-        .parse::<TokenStream>()
-        .map_err(|e| format!("cannot parse shared defaults: {e}"))?;
-    // Discard fn/impl/mod brace groups before syn sees their contents. Only
-    // attribute-free constant prefixes may reach ItemConst; spans stay original.
-    let defaults: BTreeMap<_, _> = tokens
-        .into_iter()
-        .scan(TokenStream::new(), |item, token| {
-            let block = matches!(&token, TokenTree::Group(g) if g.delimiter() == Delimiter::Brace);
-            let end = block || matches!(&token, TokenTree::Punct(p) if p.as_char() == ';');
-            if !block {
-                item.extend([token]);
-            }
-            Some(end.then(|| std::mem::take(item)))
-        })
-        .flatten()
-        .filter_map(|tokens| syn::parse::Parser::parse2(root_const, tokens).ok())
-        .filter_map(|item| {
-            let syn::Expr::Tuple(tuple) = *item.expr else {
-                return None;
+
+    /// The provider's key (its `[providers.x]` header, or inline/dotted key) line.
+    fn header_line(&self, text: &str, provider: &str) -> usize {
+        self.providers
+            .get_key_value(provider)
+            .map_or(1, |(key, _)| line_at(text, key.span().start))
+    }
+
+    /// The `default_model` value's line, else the provider's own line.
+    fn default_line(&self, text: &str, provider: &str) -> usize {
+        self.providers
+            .get(provider)
+            .and_then(|p| p.default_model.as_ref())
+            .map_or_else(
+                || self.header_line(text, provider),
+                |d| line_at(text, d.span().start),
+            )
+    }
+}
+
+fn profile_default_pin(spans: &ProfileSpans, text: &str, provider: &str, model: &str) -> Pin {
+    Pin {
+        file: PROFILES.into(),
+        line: spans.default_line(text, provider),
+        provider: provider.into(),
+        model: model.into(),
+    }
+}
+
+/// The profile-file half of the audit: the reviewed defaults as pins, plus the
+/// findings only the profile resolver can make. `data_text` places `allowed` lines.
+fn profile_pins(data: &Data, data_text: &str, text: &str) -> (Vec<Pin>, Vec<Finding>) {
+    let spans = ProfileSpans::parse(text);
+    let profiles = match model_profiles::parse(text) {
+        Ok(profiles) => profiles,
+        Err(e) => {
+            let (line, detail) = if let Some((provider, model)) = e.invalid_default() {
+                let pin = profile_default_pin(&spans, text, provider, model);
+                let detail = judge(data, &pin).unwrap_or_else(|| {
+                    format!("default `{provider}.{model}` does not resolve: {e}")
+                });
+                (pin.line, detail)
+            } else {
+                (1, format!("model profiles do not load: {e}"))
             };
-            let syn::Expr::Lit(syn::ExprLit {
-                lit: syn::Lit::Str(model),
-                ..
-            }) = tuple.elems.into_iter().nth(1)?
+            return (
+                Vec::new(),
+                vec![Finding {
+                    file: PROFILES.into(),
+                    line,
+                    detail,
+                }],
+            );
+        }
+    };
+    let (mut pins, mut findings) = (Vec::new(), Vec::new());
+    for host in PROVIDER_IDS {
+        if profiles.default_model(host).is_none() {
+            findings.push(Finding {
+                file: PROFILES.into(),
+                line: spans.header_line(text, host),
+                detail: format!("supported provider `{host}` has no `default_model`"),
+            });
+        }
+    }
+    for (provider, model) in profiles.defaults() {
+        pins.push(profile_default_pin(&spans, text, provider, model));
+    }
+    for (provider, p) in &data.providers {
+        for id in &p.allowed {
+            let model = id.get_ref();
+            if let Err(e) = profiles.resolve(provider, model) {
+                findings.push(Finding {
+                    file: DATA.into(),
+                    line: line_at(data_text, id.span().start),
+                    detail: format!(
+                        "allowed id `{provider}.{model}` does not resolve through {PROFILES}: {e}"
+                    ),
+                });
+            }
+        }
+    }
+    (pins, findings)
+}
+
+/// Each `[judge.*]` row's `model = "provider:id@version"`, judged as `provider.id`.
+fn judge_pins(file: &str, text: &str) -> Result<Vec<Pin>, String> {
+    #[derive(Deserialize)]
+    struct JudgePins {
+        judge: Option<BTreeMap<String, JudgePin>>,
+    }
+    #[derive(Deserialize)]
+    struct JudgePin {
+        model: Option<Spanned<toml::Value>>,
+    }
+    let parsed: JudgePins = toml::from_str(text).map_err(|e| format!("unparseable TOML: {e}"))?;
+    let rows = parsed
+        .judge
+        .ok_or("no `[judge]` table — the judge pins would go unread")?;
+    rows.iter()
+        .map(|(name, row)| {
+            let raw = row.model.as_ref().ok_or_else(|| format!("`judge.{name}` has no string `model`"))?;
+            let declared = raw.get_ref().as_str().ok_or_else(|| format!("`judge.{name}` has no string `model`"))?;
+            let shape = || {
+                format!("`judge.{name}` model `{declared}` is not `provider:model@version` (non-empty parts, exactly one `@`)")
+            };
+            // The first `:` ends the provider; the model may keep its own (Ollama tags).
+            let (provider, rest) = declared.split_once(':').ok_or_else(shape)?;
+            let mut parts = rest.split('@');
+            let (Some(model), Some(version), None) = (parts.next(), parts.next(), parts.next())
             else {
-                return None;
+                return Err(shape());
             };
-            Some((
-                item.ident.to_string(),
-                (model.value(), model.span().start().line),
-            ))
+            if [provider, model, version].iter().any(|p| p.trim().is_empty()) {
+                return Err(shape());
+            }
+            Ok(Pin {
+                file: file.into(),
+                line: line_at(text, raw.span().start),
+                provider: provider.into(),
+                model: model.into(),
+            })
         })
-        .collect();
-    let mut pins: Vec<Pin> = Vec::new();
-    for c in ctor.captures_iter(text) {
-        let open = c.get(0).map_or(0, |m| m.end());
-        let line = text[..open].matches('\n').count() + 1;
-        // The call's own argument list, comments dropped, top-level commas → `\0`.
-        let (mut list, mut depth, mut quoted, mut comment) = (String::new(), 1, false, false);
-        for ch in text[open..].chars() {
-            match ch {
-                '\n' => comment = false,
-                _ if comment => continue,
-                '"' => quoted = !quoted,
-                '/' if !quoted && list.ends_with('/') => {
-                    comment = list.pop() == Some('/');
-                    continue;
-                }
-                '(' | '[' | '{' if !quoted => depth += 1,
-                ')' | ']' | '}' if !quoted => depth -= 1,
-                _ => {}
-            }
-            if depth == 0 {
-                break;
-            }
-            let separator = ch == ',' && depth == 1 && !quoted;
-            list.push(if separator { '\0' } else { ch });
-        }
-        let index = if &c[2] == "compatible" { 4 } else { 2 };
-        let provider = if index == 4 {
-            list.split('\0')
-                .next()
-                .and_then(|a| a.trim().strip_prefix('"'))
-                .and_then(|a| a.strip_suffix('"'))
-                .filter(|a| !a.contains('"'))
-                .ok_or_else(|| {
-                    format!("line {line}: compatible constructor has no readable provider literal")
-                })?
-                .to_owned()
-        } else {
-            c[1].to_ascii_lowercase()
-        };
-        let argument = list.split('\0').nth(index).unwrap_or("");
-        let (model, pin_line) = if let Some(m) = literal.captures(argument) {
-            let skip: usize = list.split('\0').take(index).map(|a| a.len() + 1).sum();
-            let at = skip + m.get(1).map_or(0, |g| g.start());
-            (m[1].to_owned(), line + list[..at].matches('\n').count())
-        } else if let Some((model, declaration_line)) = reference
-            .captures(argument)
-            .and_then(|r| defaults.get(&r[1]))
-        {
-            (model.clone(), *declaration_line)
-        } else {
-            return Err(format!("line {line}: `{}Provider` constructor has no readable model literal or shared default — the pin could rot unscanned", &c[1]));
-        };
-        pins.push(Pin {
-            file: file.into(),
-            line: pin_line,
-            provider,
-            model,
-        });
-    }
-    // Multiple calls may share one declaration; govern that source pin once.
-    pins.sort_unstable();
-    pins.dedup();
-    for host in ["anthropic", "openai", "ollama", "gemini", "kimi"] {
-        if !pins.iter().any(|p| p.provider == host) {
-            return Err(format!(
-                "no `{host}` provider constructor found — its model pin would go unscanned"
-            ));
-        }
-    }
-    Ok(pins)
+        .collect()
 }
 
 fn read(root: &Path, rel: &str) -> Result<String, String> {
@@ -365,7 +405,8 @@ fn read(root: &Path, rel: &str) -> Result<String, String> {
 
 /// Scan `root` (a workspace root) and judge every pin found.
 pub fn audit(root: &Path) -> Result<Report, String> {
-    let data = parse_data(&read(root, DATA)?)?;
+    let data_text = read(root, DATA)?;
+    let data = parse_data(&data_text)?;
     let (mut pins, mut findings, mut files) = (Vec::new(), Vec::new(), 0);
     let mut absorb = |file: &str, scanned: Result<Vec<Pin>, String>| match scanned {
         Ok(found) => pins.extend(found),
@@ -402,7 +443,10 @@ pub fn audit(root: &Path) -> Result<Report, String> {
         ));
     }
     absorb(PRICING, pricing_pins(PRICING, &read(root, PRICING)?));
-    absorb(MAIN_RS, main_pins(MAIN_RS, &read(root, MAIN_RS)?));
+    absorb(JUDGE, judge_pins(JUDGE, &read(root, JUDGE)?));
+    let (defaults, profile_findings) = profile_pins(&data, &data_text, &read(root, PROFILES)?);
+    pins.extend(defaults);
+    findings.extend(profile_findings);
     findings.extend(pins.iter().filter_map(|pin| {
         judge(&data, pin).map(|detail| Finding {
             file: pin.file.clone(),
@@ -411,7 +455,7 @@ pub fn audit(root: &Path) -> Result<Report, String> {
         })
     }));
     Ok(Report {
-        files: files + 2,
+        files: files + 3,
         pins: pins.len(),
         findings,
     })
