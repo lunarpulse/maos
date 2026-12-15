@@ -278,6 +278,18 @@ fn check_model_id(id: &str) -> Result<(), String> {
     }
 }
 
+/// The syntactic contract a `[providers.<p>].default_model` must satisfy
+/// before any resolution: a known provider id and an audit-safe model id.
+/// Shared by full validation and the host's runtime projection.
+pub fn check_default_syntax(provider: &str, model: &str) -> Result<(), String> {
+    known_provider(provider)?;
+    if crate::provider::audit_safe_model_id(model) {
+        Ok(())
+    } else {
+        Err("default model is not an audit-safe model id".into())
+    }
+}
+
 /// Entry citation metadata: https docs (unique) and a real `verified` date.
 fn check_meta(docs: &[String], verified: &Option<String>) -> Result<String, String> {
     if docs.is_empty() {
@@ -319,7 +331,7 @@ impl ModelProfiles {
                 model: model.clone(),
                 detail,
             };
-            check_model_id(model).map_err(invalid)?;
+            check_default_syntax(provider, model).map_err(invalid)?;
             profiles
                 .resolve(provider, model)
                 .map_err(|e| invalid(e.to_string()))?;

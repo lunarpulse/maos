@@ -816,3 +816,71 @@ fn known_provider_without_default_serves_an_admitted_pin_but_not_an_unpinned_req
         "unpinned call must not reach transport"
     );
 }
+
+#[test]
+fn runtime_defaults_match_the_full_embedded_profile_and_preserve_absence() {
+    use maos_bin::model_profiles::{parse, parse_defaults, PROVIDER_IDS};
+    use maos_providers::model_profiles::PROFILE_TOML;
+
+    let full = parse(PROFILE_TOML).expect("embedded profile must validate");
+    let runtime = parse_defaults(PROFILE_TOML).expect("embedded defaults must validate");
+    for provider in PROVIDER_IDS {
+        assert_eq!(
+            runtime.default_model(provider),
+            full.default_model(provider),
+            "default for {provider}"
+        );
+    }
+    assert_eq!(runtime.default_model("missing"), None);
+
+    let without_default = "schema = \"maos.model-profiles/v2\"\n[providers.anthropic]\n";
+    let full = parse(without_default).expect("a provider without a default is valid");
+    let runtime = parse_defaults(without_default).expect("a default is optional");
+    assert_eq!(full.default_model("anthropic"), None);
+    assert_eq!(runtime.default_model("anthropic"), None);
+    assert_eq!(runtime.default_model("openai"), None);
+}
+
+#[test]
+fn runtime_defaults_reject_invalid_embedded_schema_and_default_values() {
+    use maos_bin::model_profiles::{parse, parse_defaults};
+    use maos_providers::model_profiles::{PROFILE_TOML, SCHEMA};
+
+    let full = parse(PROFILE_TOML).expect("embedded profile must validate");
+    let original_default = format!(
+        "default_model = \"{}\"",
+        full.default_model("anthropic").expect("anthropic default")
+    );
+    let original_schema = format!("schema = \"{SCHEMA}\"");
+    for (label, original, replacement) in [
+        ("schema", original_schema.as_str(), "schema = \"bogus\""),
+        (
+            "wrong type",
+            original_default.as_str(),
+            "default_model = 42",
+        ),
+        (
+            "empty model",
+            original_default.as_str(),
+            "default_model = \"\"",
+        ),
+        (
+            "model with space",
+            original_default.as_str(),
+            "default_model = \"bad model\"",
+        ),
+        (
+            "URL-shaped model",
+            original_default.as_str(),
+            "default_model = \"https://example.test/id\"",
+        ),
+    ] {
+        assert!(PROFILE_TOML.contains(original), "fixture missing {label}");
+        let input = PROFILE_TOML.replacen(original, replacement, 1);
+        assert!(parse(&input).is_err(), "full parser accepted {label}");
+        assert!(
+            parse_defaults(&input).is_err(),
+            "runtime parser accepted {label}"
+        );
+    }
+}

@@ -63,6 +63,11 @@ Move provider model defaults to a reviewed, embedded profile TOML and deliver th
 
 ## Plan Change Log
 
+- Main attempt 1: [`d23bf7023cbd1b838c81ed0226b09242151c4a40`](https://github.com/lunarpulse/maos/actions/runs/49574439146/attempts/1) passed `workspace-test-suite` after local `prepush` passed (48 checks, 6 skips, 1,298 s). The image was 140,302,801 B against the unchanged 140,022,361 B cap (280,440 B over). The prior green image was 139,779,893 B. `macos-check` was separately cancelled before runner allocation.
+- Decision: retain full profile validation in the offline audit. The Host and collector only select defaults in S3a, so they read a checked default-model projection of the same embedded TOML instead of linking the whole family resolver. No image limit, feature, or CI change. The projection and full parser must agree on every shipped default and reject malformed selectors.
+- The exact first-run artifact had 364,079 B of unique profile-related text symbols. The corrected local x86-64 release `maos`, built with the same pinned Rust toolchain and release target, measured 61,059,928 B unstripped versus 61,440,392 B for the hosted red artifact. `nm` found no linked full resolver entry points or grammar symbols.
+- Holding the other layers/binaries fixed gives a 139,922,337 B local image estimate (100,024 B below the cap); this is not a hosted image measurement. After correction, the provider profile (11), manifest pin and projection parity (13), residual collector/replay (43), and currency gate (21) tests passed again, as did `check-model-currency`.
+
 ## Review Triage Log
 
 ### 2026-12-15 — Independent profile, integration, and vendor-data review
