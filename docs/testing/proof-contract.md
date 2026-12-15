@@ -266,7 +266,8 @@ Entries 1 and 2 are host-substrate failures recorded by the E25/E26 retrospectiv
    `resource_downgrade_memory_only_is_persisted_for_each_fast_t2_restart`,
    `resource_downgrade_no_resource_or_fd_only_t2_spawn_emits_no_row`,
    `resource_downgrade_strict_cpu_pid_and_failed_t2_spawns_emit_no_row`.
-   An explicit `MAOS_17_2_CGROUP_MODE=undelegated` run exercises only the undelegated branches and is **not** delegated
+   Outside the local pre-push default described below, an unset variable still produces this failure. An explicit
+   `MAOS_17_2_CGROUP_MODE=undelegated` run exercises only the undelegated branches and is **not** delegated
    proof. Real ceilings need a local Linux host with a writable delegated cgroup v2 and `cpu memory pids` controllers,
    run through `scripts/run_cgroup_ceiling_17_2.py run --mode delegated` and followed by its `check-log` no-skip,
    count and required-name controls (Story 26.2 plan, handoff inventory rows 1–7 and its delegated commands).
@@ -281,8 +282,9 @@ Entries 1 and 2 are host-substrate failures recorded by the E25/E26 retrospectiv
    publisher or tamper assertion failure after admission is **not** this environmental red. Unproven until then:
    verified-publisher journaling and tamper rejection under a real delegated cgroup.
 
-For every rerun compare the test identity **and the first causal failure**, not binary names or counts alone. Neither
-entry is a blanket skip, and neither may be reported as a pass from an undelegated or unprovisioned host.
+For every rerun compare the test identity **and the first causal failure**, not binary names or counts alone. The
+local pre-push exception below skips only the exact witness in entry 2 in undelegated mode; it is reported as skipped,
+not passed. Neither entry may be reported as delegated proof from an undelegated or unprovisioned host.
 
 ## Pre-push (20-16)
 
@@ -302,6 +304,13 @@ run remains authoritative, and a local pass does not prove substrate-dependent m
   and `cargo test --workspace --doc`, plus the binary-size, test-budget and CI-pin legs below. The workspace
   resolution covers cross-crate scanners; nextest excludes kernel-core lib tests and does not run doctests.
   Substrate-dependent local skips are counted and printed, not treated as CI coverage.
+- **Local cgroup ruling (operator decision, 2026-12-15).** The default and `--full` local pre-push test legs may run
+  selected `maos-bin` tests without a delegated cgroup: they set `MAOS_17_2_CGROUP_MODE=undelegated` only when it is
+  unset, preserving an explicitly supplied mode. In undelegated mode they skip and explicitly report only
+  `wasm_skill_authoring_20_8::signed::installed_signed_manifest_journals_verified_publisher_and_rejects_tamper`;
+  every other selected test remains selected. The witness remains required in the hosted delegated lane and in
+  explicit local delegated mode. This local exception changes neither runtime cgroup enforcement nor release and
+  hosted CI requirements, and an undelegated local pass is not delegated proof.
 - The aggregate self-executes the gates with their CI arguments: `stability-matrix --check`, `error-catalog-check`,
   `gen-abi-docs --check`, `check-serde-error-handling`, `check-workspace-count`, `check-manifest-schema-version`,
   `check-skill-schema`, `check-coverage-matrix-completeness`, `check-test-cost`, `check-env-contract`,

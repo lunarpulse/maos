@@ -79,6 +79,10 @@ const GATES: &[(&str, &str)] = &[
 
 /// The scoped test leg; the package selection (`-p <member>` ... or `--workspace`) is appended.
 const SCOPED_NEXTEST: &str = "cargo nextest run --locked --color never --no-fail-fast --no-tests pass --success-output immediate --failure-output final";
+const CGROUP_MODE_ENV: &str = "MAOS_17_2_CGROUP_MODE";
+const CGROUP_DELEGATED_WITNESS: &str =
+    "maos-bin::wasm_skill_authoring_20_8 signed::installed_signed_manifest_journals_verified_publisher_and_rejects_tamper";
+const CGROUP_DELEGATED_EXCLUSION: &str = "not (binary_id(=maos-bin::wasm_skill_authoring_20_8) & test(=signed::installed_signed_manifest_journals_verified_publisher_and_rejects_tamper))";
 
 #[derive(Debug, Serialize)]
 struct Record {
@@ -559,12 +563,33 @@ pub(crate) fn run(json: bool, full: bool) -> ! {
         let directory: &Path = if name.starts_with("docs:") { &docs_root } else { root };
         let (tool, args) = invocation.split_once(' ').unwrap();
         let mut cmd = command(directory, tool, args);
+        let mut nextest_covers_bin = false;
         if name == "scoped-nextest" {
             let Some(scope) = &scoped else {
                 report.add(name, artifact, "red", "scope unavailable; refusing to run an unscoped guess");
                 continue;
             };
             cmd.args(scope.nextest_selection());
+            nextest_covers_bin = scope.whole_workspace || scope.packages.contains("maos-bin");
+        } else if name == "workspace-nextest" {
+            nextest_covers_bin = true;
+        }
+        if nextest_covers_bin
+            && std::env::var_os("GITHUB_ACTIONS").is_none()
+            && std::env::var_os(CGROUP_MODE_ENV).is_none_or(|mode| mode == "undelegated")
+        {
+            // Local sandbox only: no delegated cgroup subtree exists, so run the truthful
+            // undelegated mode and omit the one witness that needs `Delegate=yes`. An explicit
+            // `delegated` run, hosted CI and an invalid explicit value keep every test.
+            cmd.env(CGROUP_MODE_ENV, "undelegated")
+                .arg("-E")
+                .arg(CGROUP_DELEGATED_EXCLUSION);
+            report.add(
+                name,
+                CGROUP_DELEGATED_WITNESS,
+                "skip",
+                "local undelegated cgroup mode: this exact test needs Delegate=yes and runs in the hosted delegated lane (GitHub Actions); sandbox behaviour and the GHA run are unchanged",
+            );
         }
         if name.starts_with("docs:") {
             cmd.env("LOCALE", "ko").env("KO_COVERAGE_MIN", "100");
