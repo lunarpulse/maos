@@ -111,3 +111,10 @@ Status: built
 - Three static review lenses and two trust-boundary rechecks. Corrections and the retained legacy kernel-intent limit are in Review Triage Log.
 - Final restored tree: focused `maos-providers` tests (115 passed, 3 ignored), `maos-bin` attribution/manifest/workflow/replay/evaluation tests plus the filtered `operator_plane_24` budget witness (94 passed), `git diff --check`, and `xtask check-ticket-tree` passed. No live provider call or spend.
 - Not landed or pushed; the final hosted matrix and `done` acceptance are not claimed.
+
+## Landing evidence
+
+- Scoped `cargo run --locked --offline -p xtask -- prepush --json` on `e485c88410c288ab561b9b1c2373fc121886c0d4`: exit 1 in 1,361 s; 47 checks passed, 5 skipped, `scoped-nextest` red. No push.
+- The new `model_attribution.rs` was missing from the cohort composition-root scanner's inventory. Enrolled it without changing the negative assertion; the corrected test passed.
+- Targeted rerun with `umask 022` and truthful `MAOS_17_2_CGROUP_MODE=undelegated`: 26 passed, 1 failed. The exclusive-copy permission fixture and all selected spawned-scope cases pass in that environment; this is not delegated-cgroup proof.
+- The remaining failure was the documented `wasm_skill_authoring_20_8::signed::installed_signed_manifest_journals_verified_publisher_and_rejects_tamper`: the installed component declares a CPU/PID cap and cannot start without a writable delegated cgroup. The local cgroup mount is read-only. No prepush pass is claimed.
