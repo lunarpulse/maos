@@ -419,7 +419,12 @@ impl Drop for CassetteRecordPort {
 impl InferencePort for CassetteRecordPort {
     fn complete(&self, req: InferenceRequest) -> Result<InferenceResponse, InferenceError> {
         let response = self.inner.complete(req.clone())?;
-        self.recorder.record(&req, &response);
+        if req
+            .model_observation()
+            .map_or(!req.captures_model_observation(), |seen| seen.matches())
+        {
+            self.recorder.record(&req, &response);
+        }
         Ok(response)
     }
 }
@@ -448,7 +453,13 @@ impl maos_providers::Provider for CassetteRecordProvider {
         req: &InferenceRequest,
     ) -> Result<InferenceResponse, maos_providers::provider::ProviderError> {
         let response = self.inner.complete(req)?;
-        self.recorder.record(req, &response);
+        // A captured pair that does not match is a refused reply, never a recorded success.
+        if req
+            .model_observation()
+            .map_or(!req.captures_model_observation(), |seen| seen.matches())
+        {
+            self.recorder.record(req, &response);
+        }
         Ok(response)
     }
 

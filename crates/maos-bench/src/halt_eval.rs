@@ -224,6 +224,9 @@ impl EvalRequest {
     }
 }
 
+/// Factory wrapping the live record router's [`InferencePortAdapter`].
+pub type RecordPort = Box<dyn Fn(InferencePortAdapter) -> Box<dyn InferencePort + Send + Sync>>;
+
 /// Where a model-driven class's completions come from.
 pub enum Completions {
     /// Strict replay: the 15-6 replay driver, keyed by Butler's provider.
@@ -237,6 +240,9 @@ pub enum Completions {
         router: Arc<MultiProviderRouter>,
         cassette: PathBuf,
         flush: Box<dyn FnOnce() -> Result<(), String>>,
+        /// Wraps the live record router's inference port (the adapter built
+        /// over `router`); `None` leaves it unwrapped.
+        port: Option<RecordPort>,
     },
 }
 
@@ -664,7 +670,7 @@ fn model_verdicts<'a, I: serde::de::DeserializeOwned>(
         .ok_or_else(|| format!("{name} declares no inference provider"))?;
     // S1 (Q6): the class's completions are served by the model its manifest pins.
     let pinned = pinned_model(&caps.provider.complete, &provider);
-    let (router, cassette, flush, replayed) = match completions {
+    let (router, cassette, flush, replayed, record_port) = match completions {
         Completions::Replay { driver, cassette } => {
             // Strict halt replay (28.1 AC3): the expected attribution and the
             // exact prompt binding are verified before any row is scored.
@@ -677,13 +683,14 @@ fn model_verdicts<'a, I: serde::de::DeserializeOwned>(
             check_replay_cassette(name, &provider, pinned.as_deref(), &bytes)?;
             let drivers = BTreeMap::from([(provider.clone(), driver)]);
             let router = MultiProviderRouter::new(drivers, Some(provider.clone()));
-            (Arc::new(router), cassette, None, Some(bytes))
+            (Arc::new(router), cassette, None, Some(bytes), None)
         }
         Completions::Record {
             router,
             cassette,
             flush,
-        } => (router, cassette, Some(flush), None),
+            port,
+        } => (router, cassette, Some(flush), None, port),
     };
     let consumed = Arc::new(AtomicUsize::new(0));
     let mut verdicts = BTreeMap::new();
@@ -698,13 +705,17 @@ fn model_verdicts<'a, I: serde::de::DeserializeOwned>(
             ));
         }
         let world = Arc::new(World::new(declared.clone())?);
+        let adapter = InferencePortAdapter::new(
+            Arc::clone(&router),
+            Arc::clone(&world.capability),
+            Arc::clone(&world.tl),
+            Arc::new(IacRtMetrics::new()),
+        );
         let port = Arc::new(Counted {
-            inner: InferencePortAdapter::new(
-                Arc::clone(&router),
-                Arc::clone(&world.capability),
-                Arc::clone(&world.tl),
-                Arc::new(IacRtMetrics::new()),
-            ),
+            inner: match &record_port {
+                Some(wrap) => wrap(adapter),
+                None => Box::new(adapter),
+            },
             consumed: Arc::clone(&consumed),
         });
         let (capability, scoped) = (Arc::clone(&world.capability), provider.clone());
@@ -1117,7 +1128,7 @@ impl EpistemicScalarPort for ScalarPort {
 /// Counts the completions the run actually consumed (AC1: consumed ≠ rows
 /// is refused).
 pub(crate) struct Counted {
-    pub(crate) inner: InferencePortAdapter,
+    pub(crate) inner: Box<dyn InferencePort + Send + Sync>,
     pub(crate) consumed: Arc<AtomicUsize>,
 }
 

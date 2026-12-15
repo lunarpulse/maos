@@ -31,6 +31,8 @@ mod env_contract;
 #[cfg(feature = "network")]
 mod migration_plan;
 #[cfg(feature = "network")]
+mod model_attribution;
+#[cfg(feature = "network")]
 mod otel_wiring;
 #[cfg(feature = "network")]
 mod spirit_eval;
@@ -4729,6 +4731,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ..
             }
         );
+    // Only EXPLICIT replay swaps router drivers for replay drivers (no wire exchange, so no
+    // model capture). Everything else reaches a real driver or a specialized replay port and
+    // must attribute the served model.
+    let attribute_models = !matches!(
+        inference_mode,
+        ResolvedInferenceMode::Replay { explicit: true, .. }
+    );
     // Only `workflow compare` may use explicit live inference: no cassette, providers untouched.
     let workflow_live = workflow.is_some()
         && matches!(
@@ -4840,10 +4849,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let eval_records = eval_record.is_some() || distill_record;
     if let Some(cassette) = inference_mode.cassette().filter(|_| eval_records) {
         let recorder = cassette_recorder.clone();
+        let eval_tl = Arc::clone(&transparency_log);
         let completions = maos_bench::halt_eval::Completions::Record {
             router: Arc::clone(&router),
             cassette: cassette.to_owned(),
             flush: Box::new(move || recorder.map_or(Ok(()), |r| r.flush().map(drop))),
+            port: Some(Box::new(move |adapter| {
+                Box::new(model_attribution::ModelAttributionPort::new(
+                    adapter,
+                    Arc::clone(&eval_tl),
+                ))
+            })),
         };
         std::process::exit(match &eval_record {
             Some(eval) => run_eval(eval, Some(completions)),
@@ -4928,7 +4944,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 None => adapter,
             };
             let port: Arc<dyn maos_domain::ports::InferencePort + Send + Sync> =
-                Arc::new(adapter.with_iac(iac.upgrade()?));
+                Arc::new(model_attribution::ModelAttributionPort::with_capture(
+                    adapter.with_iac(iac.upgrade()?),
+                    Arc::clone(&tl),
+                    attribute_models,
+                ));
             Some(port)
         })
     };
@@ -5558,11 +5578,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             // the reader moves to its own thread in D-16-2-D) and `stdout()`
             // unlocked (the REPL thread is the only writer).
             maos_shell::run_shell(
-                Arc::new(maos_bin::shell_host::BoundInference {
-                    inner: inference,
-                    provider: default_provider.into(),
-                    model: hello_model,
-                })
+                Arc::new(model_attribution::ModelAttributionPort::with_capture(
+                    maos_bin::shell_host::BoundInference {
+                        inner: inference,
+                        provider: default_provider.into(),
+                        model: hello_model,
+                    },
+                    Arc::clone(&transparency_log),
+                    attribute_models,
+                ))
                     as Arc<dyn maos_domain::ports::inference::InferencePort + Send + Sync>,
                 &host,
                 std::io::BufReader::new(std::io::stdin()),
@@ -11258,11 +11282,15 @@ description = "smoke test spirit successor"
         eprintln!("maos: issued token {token_id_hex}");
         eprintln!("maos: one-shot mode — executing hello-Spirit");
 
-        let bound_inference = maos_bin::shell_host::BoundInference {
-            inner: &inference,
-            provider: token_provider_id,
-            model: token_model,
-        };
+        let bound_inference = model_attribution::ModelAttributionPort::with_capture(
+            maos_bin::shell_host::BoundInference {
+                inner: &inference,
+                provider: token_provider_id,
+                model: token_model,
+            },
+            Arc::clone(&transparency_log),
+            attribute_models,
+        );
         // The disclosure states only admitted facts: the scope the issuer recorded for this token,
         // the effective policy posture, and the halt tags this entry point can raise — none, the
         // one-shot never halts. Anything unknown or not exactly representable refuses the run.

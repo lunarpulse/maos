@@ -50,7 +50,7 @@ use maos_domain::invariants::i1::{CapabilityToken, IntentClass, Scope};
 use maos_domain::invariants::i4::ApprovalDecision;
 use maos_domain::ports::inference::{
     InferenceError, InferenceOptions, InferencePort, InferenceRequest, InferenceResponse,
-    ProviderAttribution, StopReason, TokenUsage,
+    ModelObservation, ProviderAttribution, StopReason, TokenUsage,
 };
 use maos_kernel_core::inference::router::MultiProviderRouter;
 use maos_kernel_core::inference::InferencePortAdapter;
@@ -107,6 +107,7 @@ impl HoldClock for BClock {
 #[derive(Clone, Copy)]
 enum Behave {
     Ok(u32, u32),
+    Observed(u32, u32, Option<&'static str>),
     Err503,
 }
 
@@ -140,30 +141,43 @@ impl Provider for Local {
         if let Some(hook) = self.on_enter.lock().unwrap().as_ref() {
             hook();
         }
-        match self
+        let behavior = self
             .script
             .lock()
             .unwrap()
             .pop_front()
-            .unwrap_or(Behave::Ok(1000, 1000))
-        {
-            Behave::Err503 => Err(ProviderError::ProviderRejected {
-                status: 503,
-                body: "local unavailable".into(),
-            }),
-            Behave::Ok(input, output) => Ok(InferenceResponse {
-                text: "ok".into(),
-                stop_reason: StopReason::StopSequence,
+            .unwrap_or(Behave::Ok(1000, 1000));
+        if let Behave::Observed(input, output, returned) = behavior {
+            assert!(req.publish_model_observation(ModelObservation {
+                provider_id: "local".into(),
+                requested_model: req.options.model_id.clone().expect("guard pinned model"),
+                returned_model: returned.map(str::to_owned),
                 usage: TokenUsage {
                     input_tokens: input,
                     output_tokens: output,
                 },
-                provider_attribution: ProviderAttribution {
-                    provider_id: "local".into(),
-                    endpoint_url: "http://localhost".into(),
-                    model_id: Some("m".into()),
-                },
+            }));
+        }
+        match behavior {
+            Behave::Err503 => Err(ProviderError::ProviderRejected {
+                status: 503,
+                body: "local unavailable".into(),
             }),
+            Behave::Ok(input, output) | Behave::Observed(input, output, _) => {
+                Ok(InferenceResponse {
+                    text: "ok".into(),
+                    stop_reason: StopReason::StopSequence,
+                    usage: TokenUsage {
+                        input_tokens: input,
+                        output_tokens: output,
+                    },
+                    provider_attribution: ProviderAttribution {
+                        provider_id: "local".into(),
+                        endpoint_url: "http://localhost".into(),
+                        model_id: Some("m".into()),
+                    },
+                })
+            }
         }
     }
 }
@@ -1103,6 +1117,49 @@ fn r2_the_reservation_covers_the_input_ceiling_not_the_prompt_length() {
         h.local.count(),
         before,
         "an oversize prompt never reaches the driver"
+    );
+}
+
+#[test]
+fn observed_model_identity_controls_budget_settlement() {
+    let h = Bud::new(
+        Plane::sso(override_permit(&alice())),
+        &policy_json(100_000, 4, 4, 1000, 100, 0),
+    );
+    h.ctl.tick().unwrap();
+    h.local.script(&[
+        Behave::Observed(10, 0, Some("m")),
+        Behave::Observed(10, 0, Some("different")),
+        Behave::Observed(10, 0, None),
+    ]);
+
+    for returned in [Some("m"), Some("different"), None] {
+        let slot = Arc::new(std::sync::OnceLock::new());
+        let mut options = InferenceOptions::default();
+        options.max_tokens = 10;
+        let request = InferenceRequest::new(
+            h.pid,
+            h.token.clone(),
+            "hello".into(),
+            options,
+            Some("local".into()),
+            vec![],
+        )
+        .with_model_observation(slot.clone());
+        h.port.complete(request).unwrap();
+        let observation = slot.get().expect("driver published observation");
+        assert_eq!(observation.requested_model, "m");
+        assert_eq!(observation.returned_model.as_deref(), returned);
+    }
+
+    assert_eq!(h.local.count(), 3);
+    assert_eq!(
+        h.attempts(),
+        vec![
+            ("settled".to_owned(), 100_000, Some(1_000)),
+            ("unknown".to_owned(), 100_000, None),
+            ("unknown".to_owned(), 100_000, None),
+        ]
     );
 }
 

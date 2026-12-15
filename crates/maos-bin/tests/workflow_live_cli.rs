@@ -117,9 +117,21 @@ impl Fake {
                 let reply = answer(&body);
                 let status = reply.status;
                 let payload = if status == 200 {
-                    json!({"message": {"content": reply.text}, "done_reason": reply.done,
-                           "prompt_eval_count": reply.usage.0, "eval_count": reply.usage.1})
-                    .to_string()
+                    let mut payload = json!({"message": {"content": reply.text}, "done_reason": reply.done,
+                        "prompt_eval_count": reply.usage.0, "eval_count": reply.usage.1});
+                    let model = match reply.model {
+                        None => Some(
+                            serde_json::from_str::<Value>(&body).unwrap()["model"]
+                                .as_str()
+                                .expect("requested model")
+                                .to_owned(),
+                        ),
+                        Some(model) => model.map(str::to_owned),
+                    };
+                    if let Some(model) = model {
+                        payload["model"] = json!(model);
+                    }
+                    payload.to_string()
                 } else {
                     reply.text
                 };
@@ -162,6 +174,8 @@ struct Reply {
     text: String,
     done: &'static str,
     usage: (u64, u64),
+    // None echoes the requested model; Some(None) omits the model field.
+    model: Option<Option<&'static str>>,
 }
 
 impl Reply {
@@ -171,11 +185,19 @@ impl Reply {
             text,
             done: "stop",
             usage,
+            model: None,
         }
     }
 
     fn done(self, done: &'static str) -> Self {
         Self { done, ..self }
+    }
+
+    fn model(self, model: Option<&'static str>) -> Self {
+        Self {
+            model: Some(model),
+            ..self
+        }
     }
 
     fn status(status: u16, text: String) -> Self {
@@ -184,6 +206,7 @@ impl Reply {
             text,
             done: "stop",
             usage: (0, 0),
+            model: None,
         }
     }
 }
@@ -658,6 +681,43 @@ fn governance_failures_abort_without_a_report_or_a_provider_call() {
     assert_eq!(fake.calls(), 0);
     assert_eq!(rows(&db, before, "infer:%").len(), 0);
     assert_eq!(fx.deployments(), deployed);
+}
+
+#[test]
+fn mismatched_or_missing_model_aborts_live_workflow_after_accounting() {
+    for returned in [Some("wrong-model:latest"), None] {
+        let fx = Fixture::new("catalog-live.toml");
+        let fake = Fake::start(Duration::ZERO, move |_| {
+            Reply::ok(LEAK.to_owned(), (13, 7)).model(returned)
+        });
+        let db = audit(fx.dir());
+        let before = watermark(&db);
+        let deployed = fx.deployments();
+        let out = fx.compare_live(&fake, &[], Some("6"));
+
+        assert_refused(&out, "workflow model identity mismatch");
+        assert_eq!(
+            fake.calls(),
+            1,
+            "no retry or fallback after identity failure"
+        );
+        assert_eq!(fake.bodies.lock().unwrap().len(), 1);
+        assert!(!String::from_utf8_lossy(&out.stdout).contains(LEAK));
+        assert!(!String::from_utf8_lossy(&out.stderr).contains(LEAK));
+        assert_eq!(fx.deployments(), deployed);
+        assert!(rows(&db, before, "workflow:evaluation").is_empty());
+
+        let attribution = rows(&db, before, "inference:model-attribution:v1");
+        assert_eq!(attribution.len(), 1);
+        let pair = &attribution[0];
+        assert_eq!(pair["provider_id"], "ollama");
+        assert_eq!(pair["requested_model"], MODEL);
+        assert_eq!(pair["returned_model"], json!(returned));
+        assert_eq!(pair["matches"], false);
+        assert_eq!(pair["input_tokens"], 13);
+        assert_eq!(pair["output_tokens"], 7);
+        assert!(!pair.to_string().contains(LEAK));
+    }
 }
 
 #[test]

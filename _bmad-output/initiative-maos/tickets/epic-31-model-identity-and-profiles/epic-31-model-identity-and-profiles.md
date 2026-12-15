@@ -67,6 +67,6 @@ No Responses or Kimi dialect (Epic 33), no intent/`Applied` contract or cassette
 ## Notes
 
 - Decision (2026-12-14, operator): file the post-GA slices of Epic 27 as Epics 31–34 and close Epic 27; this epic takes S3a, S3b, S3c, S9 and the retrospective's attribution and provider-error findings.
-- Open question: which alias or mismatch mapping is approved (31.1), where the paired requested/returned record lives, and how an absent returned id is treated.
+- Decision (2026-12-15, delegated for 31.1): require an exact model match; approve no aliases. A missing or invalid returned id is unknown and refuses the answer after accounting for validated usage. Keep the already charged reservation if the model differs or cannot be identified. The serving host records the pair in an inference-attribution Transparency Log event; existing cost/inference schemas and historical receipts do not change. No kernel exception.
 - Open question: whether an unknown-model refusal is a new public error with a kernel arm, or stays provider-local (31.2, 31.5).
 - Open question: where the profile parser lives (31.3 dependency ruling).

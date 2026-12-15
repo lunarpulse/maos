@@ -9,6 +9,8 @@
 //! in `tokio::task::spawn_blocking` (consistent with `IoSubsystemPort`).
 
 extern crate alloc;
+use std::sync::{Arc, OnceLock};
+
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -25,7 +27,7 @@ pub trait InferencePort {
 }
 
 /// Request payload for a completion inference call.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone)]
 #[non_exhaustive]
 pub struct InferenceRequest {
     /// Spirit process ID making the request.
@@ -42,6 +44,55 @@ pub struct InferenceRequest {
     /// v0.5-α fallback chain; empty = no fallback.
     #[doc = "Construct via [`InferenceRequest::new`] to ensure all fields are populated."]
     pub fallback_provider_ids: Vec<String>,
+    /// Host-installed slot capturing the one requested/returned model pair of
+    /// this exchange. Shared by clones; excluded from equality and `Debug`.
+    model_observation: Option<Arc<OnceLock<ModelObservation>>>,
+}
+
+impl PartialEq for InferenceRequest {
+    fn eq(&self, other: &Self) -> bool {
+        self.spirit_pid == other.spirit_pid
+            && self.capability_token == other.capability_token
+            && self.prompt == other.prompt
+            && self.options == other.options
+            && self.provider_id == other.provider_id
+            && self.fallback_provider_ids == other.fallback_provider_ids
+    }
+}
+
+impl core::fmt::Debug for InferenceRequest {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("InferenceRequest")
+            .field("spirit_pid", &self.spirit_pid)
+            .field("capability_token", &self.capability_token)
+            .field("prompt", &self.prompt)
+            .field("options", &self.options)
+            .field("provider_id", &self.provider_id)
+            .field("fallback_provider_ids", &self.fallback_provider_ids)
+            .field("model_observation", &self.model_observation.is_some())
+            .finish()
+    }
+}
+
+/// The model a provider exchange was asked for and the model its reply named.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelObservation {
+    /// Provider that served the exchange.
+    pub provider_id: String,
+    /// Model the request pinned (explicit or driver default).
+    pub requested_model: String,
+    /// Model the reply named; `None` when absent or unusable.
+    pub returned_model: Option<String>,
+    /// Exact token usage the reply reported, journaled even when the host
+    /// later suppresses the reply.
+    pub usage: TokenUsage,
+}
+
+impl ModelObservation {
+    /// Whether the reply named exactly the requested model.
+    pub fn matches(&self) -> bool {
+        self.returned_model.as_deref() == Some(self.requested_model.as_str())
+    }
 }
 
 impl InferenceRequest {
@@ -60,7 +111,36 @@ impl InferenceRequest {
             options,
             provider_id,
             fallback_provider_ids,
+            model_observation: None,
         }
+    }
+
+    /// Install `slot` as this request's capture, replacing any previous one.
+    /// Clones made afterwards share it.
+    #[must_use]
+    pub fn with_model_observation(mut self, slot: Arc<OnceLock<ModelObservation>>) -> Self {
+        self.model_observation = Some(slot);
+        self
+    }
+
+    /// The captured pair, if a slot is installed and filled.
+    pub fn model_observation(&self) -> Option<&ModelObservation> {
+        self.model_observation.as_deref().and_then(OnceLock::get)
+    }
+
+    /// Whether a slot is installed and still empty (a publish would succeed).
+    pub fn captures_model_observation(&self) -> bool {
+        self.model_observation
+            .as_deref()
+            .is_some_and(|slot| slot.get().is_none())
+    }
+
+    /// Capture `observation` in the installed slot. `true` only when this call
+    /// filled it; `false` when no slot is installed or it is already filled.
+    pub fn publish_model_observation(&self, observation: ModelObservation) -> bool {
+        self.model_observation
+            .as_deref()
+            .is_some_and(|slot| slot.set(observation).is_ok())
     }
 }
 

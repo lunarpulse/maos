@@ -531,13 +531,14 @@ fn run(
         let drivers = BTreeMap::from([(provider.clone(), driver)]);
         Arc::new(MultiProviderRouter::new(drivers, Some(provider.clone())))
     };
-    let (router, cassette, flush) = match completions {
-        Completions::Replay { driver, cassette } => (route(driver), cassette, None),
+    let (router, cassette, flush, record_port) = match completions {
+        Completions::Replay { driver, cassette } => (route(driver), cassette, None, None),
         Completions::Record {
             router,
             cassette,
             flush,
-        } => (router, cassette, Some(flush)),
+            port,
+        } => (router, cassette, Some(flush), port),
     };
     let record = flush.is_some();
     if let Some(repeat) = &judge_repeat {
@@ -605,14 +606,23 @@ fn run(
     }
     let consumed = Arc::new(AtomicUsize::new(0));
     let malformed = Arc::new(AtomicUsize::new(0));
-    let port_over = |world: &World, router: &Arc<MultiProviderRouter>| Counted {
-        inner: InferencePortAdapter::new(
-            Arc::clone(router),
+    // Only the run's own live record router is wrapped; the committed and
+    // survey-replay routers are distinct `Arc`s and stay unwrapped.
+    let port_over = |world: &World, over: &Arc<MultiProviderRouter>| {
+        let adapter = InferencePortAdapter::new(
+            Arc::clone(over),
             Arc::clone(&world.capability),
             Arc::clone(&world.tl),
             Arc::new(IacRtMetrics::new()),
-        ),
-        consumed: Arc::clone(&consumed),
+        );
+        let inner: Box<dyn InferencePort + Send + Sync> = match &record_port {
+            Some(wrap) if Arc::ptr_eq(over, &router) => wrap(adapter),
+            _ => Box::new(adapter),
+        };
+        Counted {
+            inner,
+            consumed: Arc::clone(&consumed),
+        }
     };
     let redaction = CorpusBackedRedactionPolicy::new();
     // One row surveyed through `router`: its facts, its failures and the

@@ -77,8 +77,12 @@ impl GeminiProvider {
 
     /// The single network exchange and parse shared by `complete` and
     /// `complete_recorded`.
-    fn exchange(&self, req: &InferenceRequest) -> Result<crate::provider::Wire, ProviderError> {
-        let model_id = self.model(req)?;
+    fn exchange(
+        &self,
+        req: &InferenceRequest,
+        model_id: &str,
+    ) -> Result<crate::provider::Wire, ProviderError> {
+        crate::provider::check_model_credential(model_id, &self.api_key)?;
         let body = build_request_body(req);
         let url = format!(
             "{}/v1beta/models/{}:generateContent",
@@ -95,7 +99,8 @@ impl GeminiProvider {
             "retry-after",
         )?;
         let json = crate::provider::parse_body(&reply.body)?;
-        let response = parse_response(&json, &self.endpoint_url, model_id)?;
+        let mut response = parse_response(&json, &self.endpoint_url)?;
+        crate::provider::redact_model_credential(&mut response, &self.api_key);
         Ok(crate::provider::Wire {
             response,
             json,
@@ -110,7 +115,9 @@ impl Provider for GeminiProvider {
     }
 
     fn complete(&self, req: &InferenceRequest) -> Result<InferenceResponse, ProviderError> {
-        self.exchange(req).map(|wire| wire.response)
+        let model_id = self.model(req)?;
+        let wire = self.exchange(req, model_id)?;
+        crate::provider::finish_live(req, model_id, wire.response)
     }
 
     /// Only the configured model, and a safe configured endpoint.
@@ -125,12 +132,12 @@ impl Provider for GeminiProvider {
         &self,
         req: &InferenceRequest,
     ) -> Result<crate::provider::RecordedCompletion, ProviderError> {
-        self.check_recording(req)?;
-        let wire = self.exchange(req)?;
+        let model_id = self.model(req)?;
+        crate::provider::validate_receipt_endpoint(&self.endpoint_url)?;
+        let wire = self.exchange(req, model_id)?;
         crate::provider::recorded(
             wire.response,
-            wire.json.get("modelVersion").and_then(|m| m.as_str()),
-            &self.model_id,
+            model_id,
             wire.json.get("responseId").and_then(|i| i.as_str()),
         )
     }
@@ -150,7 +157,6 @@ fn build_request_body(req: &InferenceRequest) -> serde_json::Value {
 fn parse_response(
     json: &serde_json::Value,
     endpoint_url: &str,
-    model_id: &str,
 ) -> Result<InferenceResponse, ProviderError> {
     let candidate = json
         .get("candidates")
@@ -195,7 +201,7 @@ fn parse_response(
         provider_attribution: ProviderAttribution {
             provider_id: "gemini".into(),
             endpoint_url: endpoint_url.into(),
-            model_id: Some(model_id.into()),
+            model_id: crate::provider::returned_model(json.get("modelVersion")),
         },
     })
 }

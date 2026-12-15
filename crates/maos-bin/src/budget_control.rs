@@ -500,7 +500,17 @@ impl Provider for GuardedProvider {
         let mut pinned = req.clone();
         pinned.options.model_id = Some(attempt.model.clone());
         let result = self.inner.complete(&pinned);
-        self.control.settle(attempt, &result);
+        // A reply from a model other than the one priced, or one that named none, is not
+        // priced as the request: the attempt stays charged at its reservation.
+        if pinned
+            .model_observation()
+            .is_some_and(|seen| !seen.matches())
+        {
+            self.control
+                .settle(attempt, &Err(refused("model attribution not priced")));
+        } else {
+            self.control.settle(attempt, &result);
+        }
         result
     }
 

@@ -34,6 +34,10 @@ struct PendingReply {
     invocation_id: String,
     result: Option<maos_topology::Result<AgentOutput>>,
 }
+/// The internal refusal text the host's model-attribution wrapper puts in a
+/// `MalformedResponse` when the served model was not the requested one, or is unknown. A live
+/// workflow treats it as a hard governance fault, never a per-case verdict.
+pub const MODEL_ATTRIBUTION_REFUSAL: &str = "model attribution refused";
 const MAX_FILE_BYTES: usize = 1024 * 1024;
 /// The dispatcher abandons an inference hook after 30 s; `end_run` then waits this long for it.
 const DRAIN_SECS: u64 = 120;
@@ -785,6 +789,9 @@ impl GovernedInference {
             }
             InferenceError::ProviderTransport(_) => "provider transport error".into(),
             InferenceError::Timeout => "inference timeout".into(),
+            InferenceError::MalformedResponse(marker) if marker == MODEL_ATTRIBUTION_REFUSAL => {
+                "workflow model identity mismatch".into()
+            }
             InferenceError::MalformedResponse(_) => "provider response malformed".into(),
             InferenceError::RateLimited { .. } => "rate limited".into(),
             InferenceError::CapabilityDenied => "workflow inference capability denied".into(),
@@ -794,6 +801,9 @@ impl GovernedInference {
         };
         match error {
             InferenceError::CapabilityDenied | InferenceError::Unconfigured => self.fail(message),
+            InferenceError::MalformedResponse(marker) if marker == MODEL_ATTRIBUTION_REFUSAL => {
+                self.fail(message)
+            }
             _ => message,
         }
     }

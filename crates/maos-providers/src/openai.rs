@@ -103,6 +103,7 @@ impl OpenAiProvider {
     /// `complete_recorded`.
     fn exchange(&self, req: &InferenceRequest) -> Result<crate::provider::Wire, ProviderError> {
         let model_id = self.model(req);
+        crate::provider::check_model_credential(model_id, &self.api_key)?;
         let body = build_openai_request_body(req, model_id);
 
         let url = format!("{}/v1/chat/completions", self.endpoint_url);
@@ -118,8 +119,8 @@ impl OpenAiProvider {
         )?;
 
         let json = crate::provider::parse_body(&reply.body)?;
-        let response =
-            parse_openai_response(&json, &self.endpoint_url, model_id, self.provider_id)?;
+        let mut response = parse_openai_response(&json, &self.endpoint_url, self.provider_id)?;
+        crate::provider::redact_model_credential(&mut response, &self.api_key);
         Ok(crate::provider::Wire {
             response,
             json,
@@ -134,7 +135,8 @@ impl Provider for OpenAiProvider {
     }
 
     fn complete(&self, req: &InferenceRequest) -> Result<InferenceResponse, ProviderError> {
-        self.exchange(req).map(|wire| wire.response)
+        let wire = self.exchange(req)?;
+        crate::provider::finish_live(req, self.model(req), wire.response)
     }
 
     /// A safe configured endpoint; no further constraint on the request.
@@ -152,7 +154,6 @@ impl Provider for OpenAiProvider {
         let wire = self.exchange(req)?;
         crate::provider::recorded(
             wire.response,
-            wire.json.get("model").and_then(|m| m.as_str()),
             self.model(req),
             wire.json.get("id").and_then(|i| i.as_str()),
         )
@@ -176,7 +177,6 @@ fn build_openai_request_body(req: &InferenceRequest, model_id: &str) -> serde_js
 fn parse_openai_response(
     json: &serde_json::Value,
     endpoint_url: &str,
-    model_id: &str,
     provider_id: &str,
 ) -> Result<InferenceResponse, ProviderError> {
     let content = json
@@ -215,7 +215,7 @@ fn parse_openai_response(
         provider_attribution: ProviderAttribution {
             provider_id: provider_id.into(),
             endpoint_url: endpoint_url.into(),
-            model_id: Some(model_id.into()),
+            model_id: crate::provider::returned_model(json.get("model")),
         },
     })
 }
@@ -352,10 +352,10 @@ mod tests {
     fn parse_successful_response() {
         let json = serde_json::json!({
             "choices": [{ "message": { "content": "Greetings!" }, "finish_reason": "stop" }],
+            "model": "gpt-4o-mini",
             "usage": { "prompt_tokens": 5, "completion_tokens": 10 }
         });
-        let resp = parse_openai_response(&json, "https://api.openai.com", "gpt-4o-mini", "openai")
-            .unwrap();
+        let resp = parse_openai_response(&json, "https://api.openai.com", "openai").unwrap();
         assert_eq!(resp.text, "Greetings!");
         assert!(matches!(resp.stop_reason, StopReason::StopSequence));
         assert_eq!(resp.usage.input_tokens, 5);
@@ -367,10 +367,10 @@ mod tests {
     fn parse_max_tokens_stop_reason() {
         let json = serde_json::json!({
             "choices": [{ "message": { "content": "truncated" }, "finish_reason": "length" }],
+            "model": "gpt-4o-mini",
             "usage": { "prompt_tokens": 1, "completion_tokens": 2 }
         });
-        let resp = parse_openai_response(&json, "https://api.openai.com", "gpt-4o-mini", "openai")
-            .unwrap();
+        let resp = parse_openai_response(&json, "https://api.openai.com", "openai").unwrap();
         assert!(matches!(resp.stop_reason, StopReason::MaxTokens));
     }
 
@@ -378,10 +378,10 @@ mod tests {
     fn parse_provider_stop_reason() {
         let json = serde_json::json!({
             "choices": [{ "message": { "content": "filtered" }, "finish_reason": "content_filter" }],
+            "model": "gpt-4o-mini",
             "usage": { "prompt_tokens": 1, "completion_tokens": 1 }
         });
-        let resp = parse_openai_response(&json, "https://api.openai.com", "gpt-4o-mini", "openai")
-            .unwrap();
+        let resp = parse_openai_response(&json, "https://api.openai.com", "openai").unwrap();
         assert!(
             matches!(resp.stop_reason, StopReason::ProviderStop(ref s) if s == "content_filter")
         );
@@ -390,10 +390,11 @@ mod tests {
     #[test]
     fn parse_missing_usage_is_refused() {
         let json = serde_json::json!({
-            "choices": [{ "message": { "content": "text" }, "finish_reason": "stop" }]
+            "choices": [{ "message": { "content": "text" }, "finish_reason": "stop" }],
+            "model": "gpt-4o-mini"
         });
         assert!(matches!(
-            parse_openai_response(&json, "https://api.openai.com", "gpt-4o-mini", "openai"),
+            parse_openai_response(&json, "https://api.openai.com", "openai"),
             Err(ProviderError::Serde(_))
         ));
     }
@@ -402,6 +403,7 @@ mod tests {
     fn provider_round_trip_with_mock_transport() {
         let response_json = serde_json::json!({
             "choices": [{ "message": { "content": "Mock reply" }, "finish_reason": "stop" }],
+            "model": "gpt-4o-mini",
             "usage": { "prompt_tokens": 3, "completion_tokens": 4 }
         });
         let transport =
@@ -435,6 +437,7 @@ mod tests {
     fn openai_integration() {
         let response_json = serde_json::json!({
             "choices": [{ "message": { "content": "Live reply placeholder" }, "finish_reason": "stop" }],
+            "model": "gpt-4o-mini",
             "usage": { "prompt_tokens": 1, "completion_tokens": 1 }
         });
         let transport =

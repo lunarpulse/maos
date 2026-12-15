@@ -100,12 +100,14 @@ fn explicit_replay_is_observable_before_an_empty_shell_exits() {
 
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let home = tempfile::tempdir().unwrap();
+    let audit = home.path().join("audit.sqlite");
     let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_maos"))
         .arg("shell")
         .current_dir(&root)
         .env_clear()
         .env("HOME", home.path())
         .env("XDG_DATA_HOME", home.path().join("xdg"))
+        .env("MAOS_AUDIT_DB", &audit)
         .env("MAOS_INFERENCE_MODE", "replay")
         .env(
             "MAOS_REPLAY_CASSETTE",
@@ -144,6 +146,26 @@ fn explicit_replay_is_observable_before_an_empty_shell_exits() {
     assert!(
         !combined.contains("Inference transport error"),
         "replayed shell must not fall back to the transport-error text; output:\n{combined}"
+    );
+    let db =
+        rusqlite::Connection::open_with_flags(&audit, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .expect("replay must leave an audit log");
+    let total: i64 = db
+        .query_row("SELECT COUNT(*) FROM transparency_log", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert!(total > 0, "replay must be observable in the audit log");
+    let attribution_events: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM transparency_log WHERE intent = ?1",
+            ["inference:model-attribution:v1"],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        attribution_events, 0,
+        "historical replay is not a new model exchange"
     );
 }
 

@@ -282,6 +282,7 @@ fn record(
             router,
             cassette: recorded.clone(),
             flush: Box::new(move || recorder.flush().map(drop)),
+            port: None,
         },
         Arc::new(committed),
     );
@@ -859,6 +860,7 @@ fn a_judge_only_repeat_replays_the_survey_and_reports_per_finding_agreement() {
             router,
             cassette: repeat_target.clone(),
             flush: Box::new(move || recorder.flush().map(drop)),
+            port: None,
         },
         Arc::new(CassetteReplayProvider::from_file(&root().join(CASSETTE), true).unwrap()),
         Some(JudgeRepeat {
@@ -1023,6 +1025,7 @@ fn judge_repeat_swapping(
             router,
             cassette: output.clone(),
             flush: Box::new(move || recorder.flush().map(drop)),
+            port: None,
         },
         Arc::new(CassetteReplayProvider::from_file(&root().join(CASSETTE), true).unwrap()),
         Some(JudgeRepeat {
@@ -1610,6 +1613,7 @@ fn record_at(scratch: &Path, output: &Path) -> (Result<DistillRun, String>, usiz
             router,
             cassette: output.to_owned(),
             flush: Box::new(move || recorder.flush().map(drop)),
+            port: None,
         },
         Arc::new(committed),
     );
@@ -1954,6 +1958,7 @@ fn record_tampered(dir: &Path, mutate: Mutate) -> (Result<DistillRun, String>, P
             router,
             cassette: recorded.clone(),
             flush: Box::new(move || recorder.flush().map(drop)),
+            port: None,
         },
         Arc::new(committed),
     );

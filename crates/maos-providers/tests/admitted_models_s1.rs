@@ -112,6 +112,7 @@ fn anthropic(wire: &Arc<Wire>) -> AnthropicProvider {
 #[test]
 fn openai_serves_and_attributes_the_requested_model_else_its_configured_one() {
     let reply = json!({
+        "model": "$echo",
         "choices": [{ "message": { "content": "ok" }, "finish_reason": "stop" }],
         "usage": { "prompt_tokens": 1, "completion_tokens": 1 }
     });
@@ -140,6 +141,7 @@ fn openai_serves_and_attributes_the_requested_model_else_its_configured_one() {
 #[test]
 fn ollama_serves_and_attributes_the_requested_model_else_its_configured_one() {
     let wire = Wire::new(json!({
+        "model": "$echo",
         "message": { "content": "ok" },
         "done_reason": "stop",
         "prompt_eval_count": 1,
@@ -223,6 +225,7 @@ fn a_model_outside_the_admitted_set_is_refused_before_any_transport_call() {
 #[test]
 fn gemini_keeps_its_single_model_rule_so_a_pin_must_equal_the_configured_model() {
     let wire = Wire::new(json!({
+        "modelVersion": "gemini-3.5-flash-lite",
         "candidates": [{
             "finishReason": "STOP",
             "content": { "parts": [{ "text": "ok" }] }

@@ -29,9 +29,9 @@ fn io(status: u16, body: impl Into<Vec<u8>>) -> Arc<MockTransport> {
     })
 }
 
-fn ok(content: Value) -> Arc<MockTransport> {
+fn ok(content: Value, model: &str) -> Arc<MockTransport> {
     let body = json!({
-        "model": "claude-sonnet-5-5",
+        "model": model,
         "content": content,
         "stop_reason": "end_turn",
         "usage": { "input_tokens": 11, "output_tokens": 7 }
@@ -66,7 +66,13 @@ fn driver(io: Arc<MockTransport>, key: &str) -> AnthropicProvider {
 
 /// The JSON body the driver put on the wire for `req`.
 fn wire_body(req: &InferenceRequest) -> Value {
-    let io = ok(json!([{ "type": "text", "text": "faithful" }]));
+    let io = ok(
+        json!([{ "type": "text", "text": "faithful" }]),
+        req.options
+            .model_id
+            .as_deref()
+            .unwrap_or("claude-haiku-4-5-20251001"),
+    );
     driver(io.clone(), KEY).complete(req).expect("complete");
     let recorded = io.recorded.lock().unwrap();
     serde_json::from_slice(&recorded.body).expect("request body is JSON")
@@ -162,12 +168,15 @@ fn haiku_5_5_turns_thinking_off_with_disabled() {
 
 #[test]
 fn a_thinking_first_response_parses_to_the_text() {
-    let io = ok(json!([
-        { "type": "thinking", "thinking": "", "signature": "sig" },
-        { "type": "redacted_thinking", "data": "opaque" },
-        { "type": "text", "text": "faith" },
-        { "type": "text", "text": "ful" }
-    ]));
+    let io = ok(
+        json!([
+            { "type": "thinking", "thinking": "", "signature": "sig" },
+            { "type": "redacted_thinking", "data": "opaque" },
+            { "type": "text", "text": "faith" },
+            { "type": "text", "text": "ful" }
+        ]),
+        "claude-sonnet-5-5",
+    );
     let response = driver(io, KEY)
         .complete(&request(Some("claude-sonnet-5-5"), 8, Some(0.0)))
         .expect("text after thinking");

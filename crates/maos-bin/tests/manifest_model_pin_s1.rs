@@ -84,13 +84,12 @@ fn fake_anthropic(text: &'static str) -> (String, Arc<Mutex<Vec<Value>>>) {
                 }
                 let mut body = vec![0u8; length];
                 reader.read_exact(&mut body).unwrap();
-                seen.lock()
-                    .unwrap()
-                    .push(serde_json::from_slice(&body).expect("a JSON request body"));
-                // The Messages API names the model that served the call.
-                let served = serde_json::from_slice::<serde_json::Value>(&body)
-                    .ok()
-                    .and_then(|b| b["model"].as_str().map(str::to_owned));
+                let request: Value = serde_json::from_slice(&body).expect("a JSON request body");
+                let served = request["model"]
+                    .as_str()
+                    .expect("a requested model")
+                    .to_owned();
+                seen.lock().unwrap().push(request);
                 let reply = json!({
                     "model": served,
                     "content": [{ "type": "text", "text": text }],
@@ -232,10 +231,33 @@ impl Rig {
                 ..Default::default()
             })
             .unwrap();
-        frames
+        let models: Vec<String> = frames
             .iter()
             .map(|f| f.intent.rsplit(':').next().unwrap().to_owned())
-            .collect()
+            .collect();
+        let costs = self
+            .tl
+            .query_frames(FrameFilter {
+                kind: Some(FrameKind::CostAttribution),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(costs.len(), models.len(), "one paid kernel frame per call");
+        for (frame, model) in costs.iter().zip(&models) {
+            let cost: maos_domain::cost::CostFrameBody =
+                serde_json::from_slice(&frame.payload_redacted).unwrap();
+            assert_eq!(cost.payload.provider, "anthropic");
+            assert_eq!(&cost.payload.model, model);
+            assert_eq!(
+                cost.payload.dimensions[&maos_domain::cost::CostDimension::TokensIn],
+                3
+            );
+            assert_eq!(
+                cost.payload.dimensions[&maos_domain::cost::CostDimension::TokensOut],
+                2
+            );
+        }
+        models
     }
 }
 
@@ -494,6 +516,7 @@ fn a_haiku_workflow_and_the_sonnet_judge_share_one_configured_provider() {
         Some("claude-sonnet-5-5")
     );
     assert_eq!(rig.wire_models(), ["claude-haiku-5-5", "claude-sonnet-5-5"]);
+    assert_eq!(rig.tl_models(), ["claude-haiku-5-5", "claude-sonnet-5-5"]);
 }
 
 #[test]

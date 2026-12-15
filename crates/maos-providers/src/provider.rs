@@ -5,7 +5,7 @@
 //! the domain port carries capability/telemetry/audit concerns; the driver
 //! trait is pure request/response translation over an injected transport.
 
-use maos_domain::ports::inference::{InferenceRequest, InferenceResponse};
+use maos_domain::ports::inference::{InferenceRequest, InferenceResponse, ModelObservation};
 
 /// One completion plus the vendor's own receipt for that exact wire exchange.
 #[derive(Debug, Clone, PartialEq)]
@@ -294,17 +294,127 @@ pub fn valid_vendor_receipt(id: &str) -> bool {
         && !fixture_marker(id)
 }
 
-/// Bind `wire` to its receipt for the recording path: the body's served
-/// `model` must be present and EXACTLY the requested pin (no alias, no
+/// Whether `id` is a bounded, audit-safe model token: 1..=256 bytes of ASCII
+/// letters, digits and `._:/-`, not URL-shaped (no `://`). Slashes (namespaces)
+/// and colons (Ollama tags) are kept. The length is checked before any scan.
+pub(crate) fn audit_safe_model_id(id: &str) -> bool {
+    (1..=256).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._:/-".contains(&b))
+        && !id.contains("://")
+}
+
+/// The model id a reply names, only when it satisfies [`audit_safe_model_id`].
+/// Nothing is normalized.
+pub(crate) fn returned_model(value: Option<&serde_json::Value>) -> Option<String> {
+    value
+        .and_then(serde_json::Value::as_str)
+        .filter(|id| audit_safe_model_id(id))
+        .map(str::to_owned)
+}
+
+/// Whether `model` equals `credential`, or (only for a credential of at least
+/// [`MIN_CREDENTIAL_SKELETON`]) contains it verbatim or contains its
+/// alphanumeric skeleton. A weaker credential can only match by exact
+/// equality, so a single letter never overlaps a normal model id.
+/// Allocation-free.
+fn echoes_credential(model: &str, credential: &str) -> bool {
+    if credential.is_empty() {
+        return false;
+    }
+    if model == credential {
+        return true;
+    }
+    if credential.len() >= MIN_CREDENTIAL_SKELETON && model.contains(credential) {
+        return true;
+    }
+    let needle = || credential.bytes().filter(u8::is_ascii_alphanumeric);
+    let wanted = needle().count();
+    if wanted < MIN_CREDENTIAL_SKELETON {
+        return false;
+    }
+    let hay = || model.bytes().filter(u8::is_ascii_alphanumeric);
+    let have = hay().count();
+    (0..=have.saturating_sub(wanted))
+        .any(|i| hay().skip(i).zip(needle()).filter(|(a, b)| a == b).count() == wanted)
+}
+
+/// Preflight: refuse a requested `model` that is not an audit-safe token or
+/// that would echo `credential`, without including either in the error.
+pub(crate) fn check_model_credential(model: &str, credential: &str) -> Result<(), ProviderError> {
+    if !audit_safe_model_id(model) {
+        return Err(ProviderError::Serde(
+            "requested model is not an audit-safe model id".into(),
+        ));
+    }
+    if echoes_credential(model, credential) {
+        return Err(ProviderError::Serde(
+            "requested model would echo the credential".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Drop the attributed model when it echoes `credential` (see
+/// [`echoes_credential`]), so a key echoed as a model id is never recorded.
+/// Nothing of the model is kept or reported.
+pub(crate) fn redact_model_credential(response: &mut InferenceResponse, credential: &str) {
+    let Some(model) = response.provider_attribution.model_id.as_deref() else {
+        return;
+    };
+    if echoes_credential(model, credential) {
+        response.provider_attribution.model_id = None;
+    }
+}
+
+/// Finish a live exchange. When the request carries an empty capture slot the
+/// requested/returned pair is published and the raw reply is returned for
+/// accounting even on a mismatch (the host refuses it after journaling).
+/// Otherwise the returned model must be EXACTLY the requested one.
+pub(crate) fn finish_live(
+    req: &InferenceRequest,
+    requested_model: &str,
+    mut response: InferenceResponse,
+) -> Result<InferenceResponse, ProviderError> {
+    if req.captures_model_observation() {
+        let matches = !requested_model.is_empty()
+            && response.provider_attribution.model_id.as_deref() == Some(requested_model);
+        let observation = ModelObservation {
+            provider_id: response.provider_attribution.provider_id.clone(),
+            requested_model: requested_model.to_owned(),
+            usage: response.usage,
+            returned_model: response.provider_attribution.model_id.clone(),
+        };
+        if req.publish_model_observation(observation) {
+            if !matches {
+                response.text.clear();
+            }
+            return Ok(response);
+        }
+    }
+    if requested_model.is_empty()
+        || response.provider_attribution.model_id.as_deref() != Some(requested_model)
+    {
+        return Err(ProviderError::Serde(
+            "response model is missing or is not the requested model".into(),
+        ));
+    }
+    Ok(response)
+}
+
+/// Bind `response` to its receipt for the recording path: the attributed
+/// model must be present and EXACTLY the requested pin (no alias, no
 /// fabricated fallback), and `receipt_id` must be a present, printable-ASCII
 /// token of 1..=256 bytes with no wildcard. Nothing is substituted.
 pub(crate) fn recorded(
     response: InferenceResponse,
-    served_model: Option<&str>,
     requested_model: &str,
     receipt_id: Option<&str>,
 ) -> Result<RecordedCompletion, ProviderError> {
-    if served_model != Some(requested_model) || requested_model.is_empty() {
+    if response.provider_attribution.model_id.as_deref() != Some(requested_model)
+        || requested_model.is_empty()
+    {
         return Err(ProviderError::Serde(
             "response model is missing or is not the requested model".into(),
         ));

@@ -138,6 +138,7 @@ fn assert_malformed(result: Counted, what: &str) {
 
 fn anthropic_reply(usage: Option<Value>) -> Value {
     let mut reply = json!({
+        "model": "claude-haiku-5-5",
         "content": [{ "type": "text", "text": "ok" }],
         "stop_reason": "end_turn"
     });
@@ -223,6 +224,7 @@ fn anthropic_usage_above_u32_is_refused_not_truncated() {
 
 fn gemini_reply(usage: Value) -> Value {
     json!({
+        "modelVersion": "gemini-3.5-flash-lite",
         "candidates": [{
             "finishReason": "STOP",
             "content": { "parts": [{ "text": "ok" }] }
@@ -319,6 +321,7 @@ fn gemini_billed_output_overflow_is_refused() {
 
 fn openai_reply(usage: Option<Value>) -> Value {
     let mut reply = json!({
+        "model": "gpt-4o-mini",
         "choices": [{ "message": { "content": "ok" }, "finish_reason": "stop" }]
     });
     if let Some(usage) = usage {
@@ -364,6 +367,7 @@ fn openai_missing_or_invalid_usage_is_a_typed_error() {
 
 fn ollama_reply(counts: Value) -> Value {
     let mut reply = json!({
+        "model": "llama3.1:8b",
         "message": { "content": "ok" },
         "done_reason": "stop"
     });

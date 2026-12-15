@@ -75,6 +75,7 @@ impl AnthropicProvider {
     /// `complete_recorded`.
     fn exchange(&self, req: &InferenceRequest) -> Result<crate::provider::Wire, ProviderError> {
         let model_id = self.model(req);
+        crate::provider::check_model_credential(model_id, &self.api_key)?;
         let body = build_request_body(req, model_id);
 
         let url = format!("{}/v1/messages", self.endpoint_url);
@@ -93,7 +94,8 @@ impl AnthropicProvider {
         )?;
 
         let json = crate::provider::parse_body(&reply.body)?;
-        let response = parse_response(&json, &self.endpoint_url, model_id)?;
+        let mut response = parse_response(&json, &self.endpoint_url)?;
+        crate::provider::redact_model_credential(&mut response, &self.api_key);
         Ok(crate::provider::Wire {
             response,
             json,
@@ -108,7 +110,8 @@ impl Provider for AnthropicProvider {
     }
 
     fn complete(&self, req: &InferenceRequest) -> Result<InferenceResponse, ProviderError> {
-        self.exchange(req).map(|wire| wire.response)
+        let wire = self.exchange(req)?;
+        crate::provider::finish_live(req, self.model(req), wire.response)
     }
 
     /// A safe configured endpoint; no further constraint on the request.
@@ -126,7 +129,6 @@ impl Provider for AnthropicProvider {
         let wire = self.exchange(req)?;
         crate::provider::recorded(
             wire.response,
-            wire.json.get("model").and_then(|m| m.as_str()),
             self.model(req),
             wire.json.get("id").and_then(|i| i.as_str()),
         )
@@ -198,7 +200,6 @@ fn build_request_body(req: &InferenceRequest, model_id: &str) -> serde_json::Val
 fn parse_response(
     json: &serde_json::Value,
     endpoint_url: &str,
-    _requested_model_id: &str,
 ) -> Result<InferenceResponse, ProviderError> {
     let blocks = json
         .get("content")
@@ -236,21 +237,12 @@ fn parse_response(
     let input_tokens = crate::provider::usage_count(usage, "input_tokens")?;
     let output_tokens = crate::provider::usage_count(usage, "output_tokens")?;
 
-    // Story 28-3 review (round 2 A, round 3 item 3): attribute the call to the
-    // model the Messages API says SERVED it (the response's `model`), not the
-    // one asked for, by EXACT id: a snapshot pin (`…-20251001`) answered by
-    // another snapshot is attributed to that other snapshot, so a consumer
-    // comparing it with its pin sees the mismatch. No alias mapping is applied
-    // (the pinned `claude-sonnet-5-5` is a canonical dateless id, not a
-    // documented alias of a dated one). The string reaches the transparency-log
-    // intent, cost frames, cassettes and report errors, so only
-    // `[A-Za-z0-9._-]{1,128}` is accepted; anything else — and a response with no
-    // `model` — is unattributed (`None`): nothing verifies the model.
-    let served = json
-        .get("model")
-        .and_then(|m| m.as_str())
-        .filter(|m| is_model_token(m))
-        .map(str::to_owned);
+    // Attribute the call to the model the Messages API says SERVED it (the
+    // response's `model`), by exact id and never the one asked for: absent or
+    // unusable is unattributed (`None`).
+    // Anthropic ids keep their stricter `[A-Za-z0-9._-]{1,128}` contract on top
+    // of the shared normalization.
+    let served = crate::provider::returned_model(json.get("model")).filter(|m| is_model_token(m));
     Ok(InferenceResponse {
         text: texts.concat(),
         stop_reason,
@@ -266,7 +258,7 @@ fn parse_response(
     })
 }
 
-/// A served model id safe to carry into logs, frames and cassettes.
+/// An Anthropic model id: `[A-Za-z0-9._-]{1,128}`.
 fn is_model_token(model: &str) -> bool {
     (1..=128).contains(&model.len())
         && model
@@ -406,16 +398,12 @@ mod tests {
     #[test]
     fn parse_successful_response() {
         let json = serde_json::json!({
+            "model": "claude-3-haiku-20240307",
             "content": [{ "type": "text", "text": "Greetings!" }],
             "stop_reason": "end_turn",
             "usage": { "input_tokens": 5, "output_tokens": 10 }
         });
-        let resp = parse_response(
-            &json,
-            "https://api.anthropic.com",
-            "claude-3-haiku-20240307",
-        )
-        .unwrap();
+        let resp = parse_response(&json, "https://api.anthropic.com").unwrap();
         assert_eq!(resp.text, "Greetings!");
         assert!(matches!(resp.stop_reason, StopReason::StopSequence));
         assert_eq!(resp.usage.input_tokens, 5);
@@ -426,22 +414,19 @@ mod tests {
     #[test]
     fn parse_max_tokens_stop_reason() {
         let json = serde_json::json!({
+            "model": "claude-3-haiku-20240307",
             "content": [{ "type": "text", "text": "truncated" }],
             "stop_reason": "max_tokens",
             "usage": { "input_tokens": 1, "output_tokens": 2 }
         });
-        let resp = parse_response(
-            &json,
-            "https://api.anthropic.com",
-            "claude-3-haiku-20240307",
-        )
-        .unwrap();
+        let resp = parse_response(&json, "https://api.anthropic.com").unwrap();
         assert!(matches!(resp.stop_reason, StopReason::MaxTokens));
     }
 
     #[test]
     fn provider_round_trip_with_mock_transport() {
         let response_json = serde_json::json!({
+            "model": "claude-3-haiku-20240307",
             "content": [{ "type": "text", "text": "Mock reply" }],
             "stop_reason": "end_turn",
             "usage": { "input_tokens": 3, "output_tokens": 4 }
@@ -530,6 +515,7 @@ mod tests {
     #[ignore = "requires live Anthropic API key + real transport (currently scaffold)"]
     fn anthropic_integration() {
         let response_json = serde_json::json!({
+            "model": "claude-3-haiku-20240307",
             "content": [{ "type": "text", "text": "Live reply placeholder" }],
             "stop_reason": "end_turn",
             "usage": { "input_tokens": 1, "output_tokens": 1 }
@@ -561,7 +547,7 @@ mod tests {
             if let Some(model) = model {
                 json["model"] = model.into();
             }
-            parse_response(&json, "https://api.anthropic.com", "claude-sonnet-5-5")
+            parse_response(&json, "https://api.anthropic.com")
                 .unwrap()
                 .provider_attribution
                 .model_id
@@ -586,7 +572,6 @@ mod tests {
                 "usage": { "input_tokens": 1, "output_tokens": 1 }
             }),
             "https://api.anthropic.com",
-            "claude-haiku-4-5-20251001",
         )
         .unwrap();
         assert_eq!(

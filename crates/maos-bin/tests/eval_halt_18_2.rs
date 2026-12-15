@@ -450,6 +450,7 @@ fn a_recording_with_a_later_wrong_attribution_yields_no_evidence() {
             router,
             cassette: recorded,
             flush: Box::new(move || recorder.flush().map(drop)),
+            port: None,
         }),
     )
     .unwrap_err();
@@ -627,6 +628,7 @@ fn record_through_the_router_writes_a_cassette_that_replays_green() {
             router,
             cassette: recorded.clone(),
             flush: Box::new(move || recorder.flush().map(drop)),
+            port: None,
         }),
     )
     .unwrap();

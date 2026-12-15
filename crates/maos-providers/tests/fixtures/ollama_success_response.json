@@ -1,4 +1,5 @@
 {
+  "model": "llama3.1:8b",
   "message": { "content": "Greetings from Ollama!" },
   "done_reason": "stop",
   "prompt_eval_count": 5,

@@ -56,6 +56,11 @@ impl OllamaProvider {
         response_header: &str,
     ) -> Result<crate::provider::Wire, ProviderError> {
         let model_id = self.model(req);
+        if !crate::provider::audit_safe_model_id(model_id) {
+            return Err(ProviderError::Serde(
+                "requested model is not an audit-safe model id".into(),
+            ));
+        }
         let body = build_ollama_request_body(req, model_id);
 
         let url = format!("{}/api/chat", self.endpoint_url);
@@ -68,7 +73,7 @@ impl OllamaProvider {
         )?;
 
         let json = crate::provider::parse_body(&reply.body)?;
-        let response = parse_ollama_response(&json, &self.endpoint_url, model_id)?;
+        let response = parse_ollama_response(&json, &self.endpoint_url)?;
         Ok(crate::provider::Wire {
             response,
             json,
@@ -85,7 +90,8 @@ impl Provider for OllamaProvider {
     }
 
     fn complete(&self, req: &InferenceRequest) -> Result<InferenceResponse, ProviderError> {
-        self.exchange(req, "retry-after").map(|wire| wire.response)
+        let wire = self.exchange(req, "retry-after")?;
+        crate::provider::finish_live(req, self.model(req), wire.response)
     }
 
     /// A safe configured endpoint; no further constraint on the request.
@@ -116,12 +122,7 @@ impl Provider for OllamaProvider {
                 "response carries a duplicate or empty receipt header".into(),
             ));
         }
-        crate::provider::recorded(
-            wire.response,
-            wire.json.get("model").and_then(|m| m.as_str()),
-            self.model(req),
-            wire.header.as_deref(),
-        )
+        crate::provider::recorded(wire.response, self.model(req), wire.header.as_deref())
     }
 }
 
@@ -145,7 +146,6 @@ fn build_ollama_request_body(req: &InferenceRequest, model_id: &str) -> serde_js
 fn parse_ollama_response(
     json: &serde_json::Value,
     endpoint_url: &str,
-    model_id: &str,
 ) -> Result<InferenceResponse, ProviderError> {
     let content = json
         .get("message")
@@ -184,7 +184,7 @@ fn parse_ollama_response(
         provider_attribution: ProviderAttribution {
             provider_id: "ollama".into(),
             endpoint_url: endpoint_url.into(),
-            model_id: Some(model_id.into()),
+            model_id: crate::provider::returned_model(json.get("model")),
         },
     })
 }
@@ -256,12 +256,13 @@ mod tests {
     #[test]
     fn parse_successful_response() {
         let json = serde_json::json!({
+            "model": "llama3.1:8b",
             "message": { "content": "Greetings from Ollama!" },
             "done_reason": "stop",
             "prompt_eval_count": 5,
             "eval_count": 10
         });
-        let resp = parse_ollama_response(&json, "http://localhost:11434", "llama3.1:8b").unwrap();
+        let resp = parse_ollama_response(&json, "http://localhost:11434").unwrap();
         assert_eq!(resp.text, "Greetings from Ollama!");
         assert!(matches!(resp.stop_reason, StopReason::StopSequence));
         assert_eq!(resp.usage.input_tokens, 5);
@@ -272,41 +273,45 @@ mod tests {
     #[test]
     fn parse_max_tokens_stop_reason() {
         let json = serde_json::json!({
+            "model": "llama3.1:8b",
             "message": { "content": "truncated" },
             "done_reason": "length",
             "prompt_eval_count": 1,
             "eval_count": 2
         });
-        let resp = parse_ollama_response(&json, "http://localhost:11434", "llama3.1:8b").unwrap();
+        let resp = parse_ollama_response(&json, "http://localhost:11434").unwrap();
         assert!(matches!(resp.stop_reason, StopReason::MaxTokens));
     }
 
     #[test]
     fn parse_provider_stop_reason() {
         let json = serde_json::json!({
+            "model": "llama3.1:8b",
             "message": { "content": "text" },
             "done_reason": "load",
             "prompt_eval_count": 1,
             "eval_count": 1
         });
-        let resp = parse_ollama_response(&json, "http://localhost:11434", "llama3.1:8b").unwrap();
+        let resp = parse_ollama_response(&json, "http://localhost:11434").unwrap();
         assert!(matches!(resp.stop_reason, StopReason::ProviderStop(ref s) if s == "load"));
     }
 
     #[test]
     fn parse_absent_usage_counters_are_zero_and_present_invalid_is_refused() {
         // Ollama serializes both counters with `omitempty`: absent means 0.
-        let absent = serde_json::json!({ "message": { "content": "text" } });
-        let resp = parse_ollama_response(&absent, "http://localhost:11434", "llama3.1:8b").unwrap();
+        let absent =
+            serde_json::json!({ "model": "llama3.1:8b", "message": { "content": "text" } });
+        let resp = parse_ollama_response(&absent, "http://localhost:11434").unwrap();
         assert_eq!(resp.usage.input_tokens, 0);
         assert_eq!(resp.usage.output_tokens, 0);
 
         // Cached prompt (issue #3427): only `eval_count` present.
         let cached = serde_json::json!({
+            "model": "llama3.1:8b",
             "message": { "content": "text" },
             "eval_count": 7
         });
-        let resp = parse_ollama_response(&cached, "http://localhost:11434", "llama3.1:8b").unwrap();
+        let resp = parse_ollama_response(&cached, "http://localhost:11434").unwrap();
         assert_eq!(resp.usage.input_tokens, 0);
         assert_eq!(resp.usage.output_tokens, 7);
 
@@ -323,8 +328,7 @@ mod tests {
                 "prompt_eval_count": bad,
                 "eval_count": 1
             });
-            let err =
-                parse_ollama_response(&json, "http://localhost:11434", "llama3.1:8b").unwrap_err();
+            let err = parse_ollama_response(&json, "http://localhost:11434").unwrap_err();
             assert!(matches!(err, ProviderError::Serde(_)), "{bad}");
         }
     }
@@ -332,6 +336,7 @@ mod tests {
     #[test]
     fn provider_round_trip_with_mock_transport() {
         let response_json = serde_json::json!({
+            "model": "llama3.1:8b",
             "message": { "content": "Mock Ollama reply" },
             "done_reason": "stop",
             "prompt_eval_count": 3,
@@ -354,6 +359,7 @@ mod tests {
     #[ignore = "requires a running local Ollama instance"]
     fn ollama_integration() {
         let response_json = serde_json::json!({
+            "model": "llama3.1:8b",
             "message": { "content": "Live reply placeholder" },
             "done_reason": "stop",
             "prompt_eval_count": 1,

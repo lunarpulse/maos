@@ -273,8 +273,8 @@ fn missing_receipt_or_substituted_model_is_refused() {
         let w = Wire::new(&ollama_body(served), Some("r"));
         assert!(ollama(&w).complete_recorded(&request(None)).is_err());
     }
-    // Legacy `complete` still serves the same malformed-for-recording reply.
-    let w = Wire::new(&openai_body(None, None), None);
+    // Ordinary completion does not require a receipt, but does require the model.
+    let w = Wire::new(&openai_body(None, Some(MODEL)), None);
     assert_eq!(
         openai(&w, false).complete(&request(None)).unwrap().text,
         "ok"
