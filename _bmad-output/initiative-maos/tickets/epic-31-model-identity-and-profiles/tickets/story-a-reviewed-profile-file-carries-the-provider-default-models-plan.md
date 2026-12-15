@@ -3,7 +3,7 @@ title: 'A reviewed profile file carries the provider default models'
 type: feature
 ticket: 3
 created: '2026-12-15'
-status: built
+status: done
 baseline_revision: '29a6a07bc8af96fa378df3df43a5ec4df5342884'
 route: full
 route_source: auto
@@ -53,7 +53,7 @@ Move provider model defaults to a reviewed, embedded profile TOML and deliver th
 - [x] Profile engine and sourced catalog data: structural grammars, strict ordered boundaries, cumulative inheritance, exact overlays, and declared/inherited provenance with hermetic invalid-data witnesses.
 - [x] Switch host catalog, live driver registration, admission and collector atomically. Witness exact pin, profile default and deliberate dated override without provider traffic.
 - [x] Switch and harden the offline currency gate, including allowed/default/manifest/judge resolution and existing fail-closed price/manifest behavior.
-- [ ] Pass focused witnesses, prove at least one planted negative, and pass local and hosted landing gates.
+- [x] Pass focused witnesses, prove at least one planted negative, and pass local and hosted landing gates.
 
 ## Implementation Notes
 
@@ -103,7 +103,10 @@ Move provider model defaults to a reviewed, embedded profile TOML and deliver th
 
 ## Auto Run Result
 
-Status: built
+Status: done
 
 - Provider model defaults and documented facts live in the reviewed data file. Runtime selection, admission, collector, and offline currency audit use it without adding a dependency or changing kernel code. Existing request normalization, provider endpoints, and the exact Orchestrator holdout are preserved.
-- Local landing preflight and the `main` push's hosted acceptance are required before closure.
+- Corrected `main` landing `417dc5460b0969121d6a0bfb8e52c9afb59d4527`: local scoped `prepush` exited 0 in 935 s (48 checks passed; 6 explicit skips). The prior local journey failure came from a stale canonical `maosctl`; rebuilt that fixture normally and re-ran the A2A and Butler witnesses. No CI or test exclusion was added.
+- [Hosted discipline, attempt 1](https://github.com/lunarpulse/maos/actions/runs/49605662992/attempts/1) passed the image limit but hit a certificate-rotation timeout and a Butler isolation witness failure. Both jobs passed on [attempt 2](https://github.com/lunarpulse/maos/actions/runs/49605662992/attempts/2); the signed evidence gate correctly refused ledgers from mixed attempts.
+- [Hosted discipline, attempt 3](https://github.com/lunarpulse/maos/actions/runs/49605662992/attempts/3) passed on that same SHA with a complete same-attempt ledger set. `workspace-test-suite`, `check-multi-tenant-loom`, `check-ship-gate-completeness`, `release-ready`, and `aggregate` passed. The container measured 139,870,713 B against the unchanged 140,022,361 B cap (151,648 B headroom).
+- No hosted branch or PR jobs, no live provider calls, and no release/tag. This closing commit changes only this plan and does not request another hosted run.
