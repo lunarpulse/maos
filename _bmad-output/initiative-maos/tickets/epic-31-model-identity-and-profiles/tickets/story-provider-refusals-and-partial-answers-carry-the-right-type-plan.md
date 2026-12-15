@@ -3,7 +3,7 @@ title: 'Provider refusals and partial answers carry the right type'
 type: bugfix
 ticket: 2
 created: '2026-12-15'
-status: built
+status: done
 baseline_revision: 'fb35331fec195edd45459ff41bb91583c60d59f3'
 route: full
 route_source: auto
@@ -57,7 +57,7 @@ deferred: []
 - [x] Wire typed model pin refusal through local live, recording, terminal inference and caller paths. Verify no wire calls or fallback.
 - [x] Reject malformed Anthropic text regardless of position while preserving valid empty, ordered text and usage.
 - [x] Carry only validated `Retry-After` delta seconds separately; verify synchronous, delivered and journaled delay plus fallback coverage.
-- [ ] Review, re-pin, prove at least one discriminating negative control, and pass scoped local and hosted landing gates.
+- [x] Review, re-pin, prove at least one discriminating negative control, and pass scoped local and hosted landing gates.
 
 ## Implementation Notes
 
@@ -88,3 +88,12 @@ deferred: []
 - `scripts/repin.py --apply --story 31.2`: 29,349 physical lines across 89 files; 22,948 Tokei lines, 52 below the 23,000-line alarm. Service boundary unchanged; `xtask check-kernel-baseline` and `xtask check-ticket-tree` passed.
 - First scoped `prepush` rejected seven `maos verify` cases because the installed I9 scan record still named the previous kernel set. Re-ran `xtask check-empty-kernel --json` on the kernel and the three recorded controls: 0 real and clean-control violations; 1 each for the planted state and undocumented exemption. Refreshed the record's kernel set hash and manifest digest without changing the scan policy or the verifier.
 - The refreshed I9 asset passed all 17 corpus unit cases and all 8 `verify_25_1` integration cases, including rejection of stale and modified evidence.
+
+## Auto Run Result
+
+Status: done
+
+- Typed local pin refusals stop before transport; malformed Anthropic text cannot become a partial success. Terminal 429 errors and frames use the same validated header delay or the 5,000 ms fallback. A successful fallback emits no terminal rate-limit frame.
+- Final scoped `xtask prepush --json` exited 0 in 991 s: 49 checks passed, 5 explicit skips. The hosted delegated cgroup checks were unchanged. No live provider calls or spend.
+- Landed on `main` at `fc8b066e05b3370b604092b4f42fe0ab785ce2be`. [Hosted discipline, attempt 1](https://github.com/lunarpulse/maos/actions/runs/49542758786/attempts/1) passed `workspace-test-suite` and all other executed jobs, but `macos-check` was cancelled before runner allocation. Retried that job and its dependants, not the full matrix and not a new push.
+- [Hosted discipline, attempt 2](https://github.com/lunarpulse/maos/actions/runs/49542758786/attempts/2) passed on the same SHA, including `macos-check`, `release-ready`, and `aggregate`. The closing commit changes only this plan and does not start another hosted run.
