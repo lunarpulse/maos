@@ -787,6 +787,7 @@ impl GovernedInference {
             InferenceError::ProviderRejected { status, .. } => {
                 format!("provider rejected (status {status})")
             }
+            InferenceError::ModelPinRefused => "workflow model pin refused".into(),
             InferenceError::ProviderTransport(_) => "provider transport error".into(),
             InferenceError::Timeout => "inference timeout".into(),
             InferenceError::MalformedResponse(marker) if marker == MODEL_ATTRIBUTION_REFUSAL => {

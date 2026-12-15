@@ -108,6 +108,7 @@ fn failure_category(error: &maos_providers::ProviderError) -> String {
         ProviderError::ProviderRejected { status, .. } => {
             format!("provider rejected (HTTP {status})")
         }
+        ProviderError::ModelPinRefused => "model pin refused".into(),
         ProviderError::Serde(_) => "response refused".into(),
         ProviderError::Unconfigured => "unconfigured".into(),
     }
@@ -378,6 +379,12 @@ pub(super) fn capture(
             })?
             .check_recording(&j.request)
             .map_err(|e| {
+                if matches!(e, maos_providers::ProviderError::ModelPinRefused) {
+                    return format!(
+                        "job {i} ({}/{}): recording preflight refused: model pin refused (nothing was called)",
+                        j.row_id, j.provider_id
+                    );
+                }
                 format!(
                     "job {i} ({}/{}/{}): recording preflight refused: {e} (nothing was called)",
                     j.row_id, j.provider_id, j.model_id
@@ -393,9 +400,17 @@ pub(super) fn capture(
     for (i, j) in plan.jobs.iter().enumerate() {
         let at = format!("job {i} ({}/{}/{})", j.row_id, j.provider_id, j.model_id);
         let driver = &drivers[&j.provider_id];
-        let rec = driver
-            .complete_recorded(&j.request)
-            .map_err(|e| format!("{at}: provider call failed: {}", failure_category(&e)))?;
+        let rec = driver.complete_recorded(&j.request).map_err(|e| {
+            if matches!(e, maos_providers::ProviderError::ModelPinRefused) {
+                return format!(
+                    "job {i} ({}/{}): provider call failed: {}",
+                    j.row_id,
+                    j.provider_id,
+                    failure_category(&e)
+                );
+            }
+            format!("{at}: provider call failed: {}", failure_category(&e))
+        })?;
         retained = retained.saturating_add(archive::retained_len(&rec.response, &rec.receipt_id));
         if retained > archive::MAX_ARCHIVE_BYTES {
             return Err(format!(
@@ -488,6 +503,7 @@ mod tests {
         preflight_fail: bool,
         text_len: usize,
         reject: Option<u16>,
+        pin_refused_at: Option<bool>,
     }
 
     impl Mock {
@@ -501,6 +517,7 @@ mod tests {
                 preflight_fail: false,
                 text_len: 0,
                 reject: None,
+                pin_refused_at: None,
             })
         }
         fn calls(&self) -> usize {
@@ -514,7 +531,9 @@ mod tests {
             Err(ProviderError::Unconfigured)
         }
         fn check_recording(&self, _: &InferenceRequest) -> Result<(), ProviderError> {
-            if self.preflight_fail {
+            if self.pin_refused_at == Some(true) {
+                Err(ProviderError::ModelPinRefused)
+            } else if self.preflight_fail {
                 Err(ProviderError::Unconfigured)
             } else {
                 Ok(())
@@ -525,10 +544,14 @@ mod tests {
             req: &InferenceRequest,
         ) -> Result<RecordedCompletion, ProviderError> {
             let n = self.calls.fetch_add(1, Ordering::SeqCst);
+            if self.pin_refused_at == Some(false) {
+                return Err(ProviderError::ModelPinRefused);
+            }
             if let Some(status) = self.reject {
                 return Err(ProviderError::ProviderRejected {
                     status,
                     body: "req_ECHO_42 task text SECRET-TASK".into(),
+                    retry_after_ms: None,
                 });
             }
             let receipt_id = self
@@ -577,6 +600,39 @@ mod tests {
         assert!(err.contains("preflight"), "{err}");
         assert_eq!((a.calls(), b.calls()), (0, 0));
         assert!(dir_is_empty(dir.path()));
+    }
+
+    #[test]
+    fn model_pin_refusal_diagnostics_omit_the_pin_on_both_paths() {
+        const PIN: &str = "secret-pin-model";
+        for preflight in [true, false] {
+            let dir = private_tempdir();
+            let out = dir.path().join("archive.json");
+            let mut a = Mock::new("pa", PIN, &["ra1"]);
+            Arc::get_mut(&mut a).unwrap().pin_refused_at = Some(preflight);
+            let authorized = std::cell::Cell::new(0usize);
+            let err = super::capture(
+                plan(vec![job("r1", "pa", PIN)]),
+                &out,
+                "run-1",
+                AT,
+                fac(drivers(&[("pa", &a)])),
+                || {
+                    authorized.set(authorized.get() + 1);
+                    Ok(())
+                },
+            )
+            .unwrap_err();
+            assert!(!err.contains(PIN), "{err}");
+            assert!(err.contains("job 0 (r1/pa)"), "{err}");
+            assert!(err.contains("model pin refused"), "{err}");
+            if preflight {
+                assert_eq!((authorized.get(), a.calls()), (0, 0));
+            } else {
+                assert_eq!((authorized.get(), a.calls()), (1, 1));
+            }
+            assert!(dir_is_empty(dir.path()));
+        }
     }
 
     #[test]

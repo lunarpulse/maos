@@ -115,6 +115,7 @@ fn refused(code: &str) -> ProviderError {
     ProviderError::ProviderRejected {
         status: 503,
         body: code.to_owned(),
+        retry_after_ms: None,
     }
 }
 

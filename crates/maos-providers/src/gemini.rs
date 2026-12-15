@@ -65,12 +65,11 @@ impl GeminiProvider {
     /// path segment, so a request may name only the admitted model — a
     /// Gemini manifest pin must equal the configured model.
     fn model<'a>(&'a self, req: &'a InferenceRequest) -> Result<&'a str, ProviderError> {
-        let model_id = req.options.model_id.as_deref().unwrap_or(&self.model_id);
-        validate_model_id(model_id)?;
-        if model_id != self.model_id {
-            return Err(ProviderError::Serde(
-                "request model differs from admitted model pin".into(),
-            ));
+        let Some(model_id) = req.options.model_id.as_deref() else {
+            return Ok(&self.model_id);
+        };
+        if validate_model_id(model_id).is_err() || model_id != self.model_id {
+            return Err(ProviderError::ModelPinRefused);
         }
         Ok(model_id)
     }
@@ -82,7 +81,6 @@ impl GeminiProvider {
         req: &InferenceRequest,
         model_id: &str,
     ) -> Result<crate::provider::Wire, ProviderError> {
-        crate::provider::check_model_credential(model_id, &self.api_key)?;
         let body = build_request_body(req);
         let url = format!(
             "{}/v1beta/models/{}:generateContent",
@@ -116,13 +114,15 @@ impl Provider for GeminiProvider {
 
     fn complete(&self, req: &InferenceRequest) -> Result<InferenceResponse, ProviderError> {
         let model_id = self.model(req)?;
+        crate::provider::validate_request_model(req, model_id, Some(&self.api_key))?;
         let wire = self.exchange(req, model_id)?;
         crate::provider::finish_live(req, model_id, wire.response)
     }
 
     /// Only the configured model, and a safe configured endpoint.
     fn check_recording(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
-        self.model(req)?;
+        let model_id = self.model(req)?;
+        crate::provider::validate_request_model(req, model_id, Some(&self.api_key))?;
         crate::provider::validate_receipt_endpoint(&self.endpoint_url)
     }
 
@@ -133,6 +133,7 @@ impl Provider for GeminiProvider {
         req: &InferenceRequest,
     ) -> Result<crate::provider::RecordedCompletion, ProviderError> {
         let model_id = self.model(req)?;
+        crate::provider::validate_request_model(req, model_id, Some(&self.api_key))?;
         crate::provider::validate_receipt_endpoint(&self.endpoint_url)?;
         let wire = self.exchange(req, model_id)?;
         crate::provider::recorded(

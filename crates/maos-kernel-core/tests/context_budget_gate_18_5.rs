@@ -312,6 +312,7 @@ impl Provider for TooManyRequests {
         Err(ProviderError::ProviderRejected {
             status: 429,
             body: "{\"retry_after\": 2}".into(),
+            retry_after_ms: None,
         })
     }
 }

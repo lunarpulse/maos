@@ -100,10 +100,13 @@ impl OpenAiProvider {
     }
 
     /// The single network exchange and parse shared by `complete` and
-    /// `complete_recorded`.
-    fn exchange(&self, req: &InferenceRequest) -> Result<crate::provider::Wire, ProviderError> {
-        let model_id = self.model(req);
-        crate::provider::check_model_credential(model_id, &self.api_key)?;
+    /// `complete_recorded`; `model_id` is already validated by
+    /// `validate_request_model`.
+    fn exchange(
+        &self,
+        req: &InferenceRequest,
+        model_id: &str,
+    ) -> Result<crate::provider::Wire, ProviderError> {
         let body = build_openai_request_body(req, model_id);
 
         let url = format!("{}/v1/chat/completions", self.endpoint_url);
@@ -135,12 +138,15 @@ impl Provider for OpenAiProvider {
     }
 
     fn complete(&self, req: &InferenceRequest) -> Result<InferenceResponse, ProviderError> {
-        let wire = self.exchange(req)?;
-        crate::provider::finish_live(req, self.model(req), wire.response)
+        let model_id = self.model(req);
+        crate::provider::validate_request_model(req, model_id, Some(&self.api_key))?;
+        let wire = self.exchange(req, model_id)?;
+        crate::provider::finish_live(req, model_id, wire.response)
     }
 
     /// A safe configured endpoint; no further constraint on the request.
-    fn check_recording(&self, _req: &InferenceRequest) -> Result<(), ProviderError> {
+    fn check_recording(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
+        crate::provider::validate_request_model(req, self.model(req), Some(&self.api_key))?;
         crate::provider::validate_receipt_endpoint(&self.endpoint_url)
     }
 
@@ -150,11 +156,13 @@ impl Provider for OpenAiProvider {
         &self,
         req: &InferenceRequest,
     ) -> Result<crate::provider::RecordedCompletion, ProviderError> {
-        self.check_recording(req)?;
-        let wire = self.exchange(req)?;
+        let model_id = self.model(req);
+        crate::provider::validate_request_model(req, model_id, Some(&self.api_key))?;
+        crate::provider::validate_receipt_endpoint(&self.endpoint_url)?;
+        let wire = self.exchange(req, model_id)?;
         crate::provider::recorded(
             wire.response,
-            self.model(req),
+            model_id,
             wire.json.get("id").and_then(|i| i.as_str()),
         )
     }

@@ -254,3 +254,67 @@ fn a_provider_driver_reports_a_redirect_as_rejected_with_its_status() {
     );
     assert_eq!(server.join().unwrap(), 1);
 }
+
+/// Serve one 429 whose header block is exactly `fields`; the request is read
+/// in full first.
+fn serve_429(fields: &'static str) -> (String, thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let url = format!("http://{}/v1/complete", listener.local_addr().unwrap());
+    let handle = thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("accept");
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut content_length = 0usize;
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let line = line.trim_end().to_string();
+            if line.is_empty() {
+                break;
+            }
+            if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                content_length = v.trim().parse().unwrap();
+            }
+        }
+        let mut request_body = vec![0u8; content_length];
+        reader.read_exact(&mut request_body).unwrap();
+        let mut stream = stream;
+        let head = format!(
+            "HTTP/1.1 429 Too Many Requests\r\n{fields}Content-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+        );
+        let _ = stream.write_all(head.as_bytes());
+        let _ = stream.flush();
+    });
+    (url, handle)
+}
+
+#[test]
+fn a_429_with_repeated_retry_after_yields_none_and_a_singleton_keeps_its_value() {
+    let (url, server) = serve_429("Retry-After: 1\r\nretry-after: 2\r\n");
+    let got = IoSubsystemAdapter::new()
+        .http_post_exchange(
+            &url,
+            b"{}",
+            &[("Content-Type", "application/json")],
+            "Retry-After",
+        )
+        .expect("a 429 keeps its status");
+    assert_eq!(got.status, 429);
+    assert_eq!(
+        got.header, None,
+        "duplicate retry-after fields are ambiguous"
+    );
+    let _ = server.join();
+
+    let (url, server) = serve_429("Retry-After: 7\r\n");
+    let got = IoSubsystemAdapter::new()
+        .http_post_exchange(
+            &url,
+            b"{}",
+            &[("Content-Type", "application/json")],
+            "retry-after",
+        )
+        .expect("a 429 keeps its status");
+    assert_eq!(got.status, 429);
+    assert_eq!(got.header.as_deref(), Some("7"));
+    let _ = server.join();
+}

@@ -114,7 +114,7 @@ fn model_override_cannot_escape_admitted_pin_f1() -> TestResult {
         let mut req = request();
         req.options.model_id = Some(model.into());
         assert!(
-            matches!(driver.complete(&req), Err(ProviderError::Serde(_))),
+            matches!(driver.complete(&req), Err(ProviderError::ModelPinRefused)),
             "model override admitted"
         );
         assert!(io.recorded.lock().map_err(|_| "recording")?.url.is_empty());
@@ -244,7 +244,12 @@ fn vendor_errors_and_display_are_bounded_f5() -> TestResult {
         "model".into(),
         "gemini-test-key-0123456789".into(),
     )?;
-    let Err(ProviderError::ProviderRejected { status, body }) = driver.complete(&request()) else {
+    let Err(ProviderError::ProviderRejected {
+        status,
+        body,
+        retry_after_ms: None,
+    }) = driver.complete(&request())
+    else {
         return Err("missing rejection".into());
     };
     assert_eq!(status, 429);
@@ -258,6 +263,7 @@ fn vendor_errors_and_display_are_bounded_f5() -> TestResult {
         ProviderError::ProviderRejected {
             status: 503,
             body: "\u{1b}".repeat(600),
+            retry_after_ms: None,
         },
     ] {
         let text = error.to_string();
@@ -308,6 +314,7 @@ fn direct_error_display_is_bounded_f5() {
         ProviderError::ProviderRejected {
             status: 503,
             body: "\u{1b}".repeat(600),
+            retry_after_ms: None,
         },
     ]
     .into_iter()

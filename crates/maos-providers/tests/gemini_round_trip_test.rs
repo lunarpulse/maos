@@ -92,6 +92,7 @@ fn non_success_status_remains_data() -> TestResult {
         Err(ProviderError::ProviderRejected {
             status: 429,
             body: actual,
+            ..
         }) => assert_eq!(
             actual,
             serde_json::from_slice::<serde_json::Value>(&body)?.to_string()

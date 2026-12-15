@@ -253,7 +253,9 @@ fn request(pid: u32) -> InferenceRequest {
 
 fn refusal<T>(result: Result<T, ProviderError>) -> String {
     match result {
-        Err(ProviderError::ProviderRejected { status: 503, body }) => body,
+        Err(ProviderError::ProviderRejected {
+            status: 503, body, ..
+        }) => body,
         Err(other) => panic!("expected a 503 refusal, got {other:?}"),
         Ok(_) => panic!("expected a 503 refusal, got an admission"),
     }

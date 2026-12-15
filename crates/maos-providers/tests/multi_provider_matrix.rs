@@ -109,10 +109,12 @@ fn run_matrix(provider: &str) -> Vec<serde_json::Value> {
                 "rate_limit" => maos_providers::provider::ProviderError::ProviderRejected {
                     status: 429,
                     body: "rate limited".into(),
+                    retry_after_ms: None,
                 },
                 "server_error" => maos_providers::provider::ProviderError::ProviderRejected {
                     status: 500,
                     body: "server error".into(),
+                    retry_after_ms: None,
                 },
                 _ => maos_providers::provider::ProviderError::Transport("fixture error".into()),
             };

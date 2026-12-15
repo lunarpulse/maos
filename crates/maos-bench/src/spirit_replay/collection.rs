@@ -899,6 +899,7 @@ mod tests {
             Err(ProviderError::ProviderRejected {
                 status: 503,
                 body: "req_LEAK echoed task text".into(),
+                retry_after_ms: None,
             })
         }
     }

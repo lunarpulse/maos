@@ -530,7 +530,11 @@ fn a_pin_outside_the_allowlist_is_refused_before_any_transport_call() {
     let gated = gate(&retired);
     let (rig, result) = research(&gated);
     let error = result.expect_err("a retired model is not admitted");
-    assert!(error.contains("claude-3-haiku-20240307"), "{error}");
+    assert!(
+        error.contains("model pin refused before provider call"),
+        "{error}"
+    );
+    assert!(!error.contains("claude-3-haiku-20240307"), "{error}");
     assert!(rig.wire_models().is_empty(), "no request reached the wire");
 
     // Admission: the same pin is refused typed, before a token is minted.

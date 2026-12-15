@@ -72,10 +72,13 @@ impl AnthropicProvider {
     }
 
     /// The single network exchange and parse shared by `complete` and
-    /// `complete_recorded`.
-    fn exchange(&self, req: &InferenceRequest) -> Result<crate::provider::Wire, ProviderError> {
-        let model_id = self.model(req);
-        crate::provider::check_model_credential(model_id, &self.api_key)?;
+    /// `complete_recorded`; `model_id` is already validated by
+    /// `validate_request_model`.
+    fn exchange(
+        &self,
+        req: &InferenceRequest,
+        model_id: &str,
+    ) -> Result<crate::provider::Wire, ProviderError> {
         let body = build_request_body(req, model_id);
 
         let url = format!("{}/v1/messages", self.endpoint_url);
@@ -110,12 +113,15 @@ impl Provider for AnthropicProvider {
     }
 
     fn complete(&self, req: &InferenceRequest) -> Result<InferenceResponse, ProviderError> {
-        let wire = self.exchange(req)?;
-        crate::provider::finish_live(req, self.model(req), wire.response)
+        let model_id = self.model(req);
+        crate::provider::validate_request_model(req, model_id, Some(&self.api_key))?;
+        let wire = self.exchange(req, model_id)?;
+        crate::provider::finish_live(req, model_id, wire.response)
     }
 
     /// A safe configured endpoint; no further constraint on the request.
-    fn check_recording(&self, _req: &InferenceRequest) -> Result<(), ProviderError> {
+    fn check_recording(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
+        crate::provider::validate_request_model(req, self.model(req), Some(&self.api_key))?;
         crate::provider::validate_receipt_endpoint(&self.endpoint_url)
     }
 
@@ -125,11 +131,13 @@ impl Provider for AnthropicProvider {
         &self,
         req: &InferenceRequest,
     ) -> Result<crate::provider::RecordedCompletion, ProviderError> {
-        self.check_recording(req)?;
-        let wire = self.exchange(req)?;
+        let model_id = self.model(req);
+        crate::provider::validate_request_model(req, model_id, Some(&self.api_key))?;
+        crate::provider::validate_receipt_endpoint(&self.endpoint_url)?;
+        let wire = self.exchange(req, model_id)?;
         crate::provider::recorded(
             wire.response,
-            self.model(req),
+            model_id,
             wire.json.get("id").and_then(|i| i.as_str()),
         )
     }
@@ -208,11 +216,13 @@ fn parse_response(
     fn kind(block: &serde_json::Value) -> &str {
         block.get("type").and_then(|t| t.as_str()).unwrap_or("?")
     }
-    let texts: Vec<&str> = blocks
-        .iter()
-        .filter(|b| kind(b) == "text")
-        .filter_map(|b| b.get("text").and_then(|t| t.as_str()))
-        .collect();
+    let mut texts: Vec<&str> = Vec::new();
+    for block in blocks.iter().filter(|b| kind(b) == "text") {
+        match block.get("text").and_then(|t| t.as_str()) {
+            Some(text) => texts.push(text),
+            None => return Err(ProviderError::Serde("malformed text content block".into())),
+        }
+    }
     if texts.is_empty() {
         let seen: Vec<&str> = blocks.iter().map(kind).collect();
         let stop = &json["stop_reason"];

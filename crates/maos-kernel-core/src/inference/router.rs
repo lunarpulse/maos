@@ -77,7 +77,9 @@ impl MultiProviderRouter {
             ProviderError::ProviderRejected { status, .. } => {
                 *status == 429 || (500..=599).contains(status)
             }
-            ProviderError::Unconfigured | ProviderError::Serde(_) => false,
+            ProviderError::Unconfigured
+            | ProviderError::Serde(_)
+            | ProviderError::ModelPinRefused => false,
         }
     }
 
@@ -157,12 +159,16 @@ mod tests {
                 Ok(r) => Ok(r.clone()),
                 Err(e) => Err(match e {
                     ProviderError::Transport(msg) => ProviderError::Transport(msg.clone()),
-                    ProviderError::ProviderRejected { status, body } => {
-                        ProviderError::ProviderRejected {
-                            status: *status,
-                            body: body.clone(),
-                        }
-                    }
+                    ProviderError::ProviderRejected {
+                        status,
+                        body,
+                        retry_after_ms,
+                    } => ProviderError::ProviderRejected {
+                        status: *status,
+                        body: body.clone(),
+                        retry_after_ms: *retry_after_ms,
+                    },
+                    ProviderError::ModelPinRefused => ProviderError::ModelPinRefused,
                     ProviderError::Serde(msg) => ProviderError::Serde(msg.clone()),
                     ProviderError::Unconfigured => ProviderError::Unconfigured,
                 }),
@@ -246,6 +252,7 @@ mod tests {
         let primary = Arc::new(MockProvider::err(ProviderError::ProviderRejected {
             status: 503,
             body: "unavailable".into(),
+            retry_after_ms: None,
         }));
         let secondary = Arc::new(MockProvider::ok("fallback-response", "openai"));
         let mut map: BTreeMap<String, Arc<dyn Provider>> = BTreeMap::new();
@@ -269,6 +276,7 @@ mod tests {
         let primary = Arc::new(MockProvider::err(ProviderError::ProviderRejected {
             status: 400,
             body: "bad request".into(),
+            retry_after_ms: None,
         }));
         let secondary_call_count = Arc::new(AtomicUsize::new(0));
         let secondary_count_clone = Arc::clone(&secondary_call_count);
@@ -308,10 +316,12 @@ mod tests {
         let p1 = Arc::new(MockProvider::err(ProviderError::ProviderRejected {
             status: 503,
             body: "unavailable".into(),
+            retry_after_ms: None,
         }));
         let p2 = Arc::new(MockProvider::err(ProviderError::ProviderRejected {
             status: 502,
             body: "bad gateway".into(),
+            retry_after_ms: None,
         }));
         let mut map: BTreeMap<String, Arc<dyn Provider>> = BTreeMap::new();
         map.insert("p1".into(), p1);

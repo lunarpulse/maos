@@ -325,6 +325,7 @@ fn requested_credential_echo_is_refused_before_exchange() {
         let slot = Arc::new(OnceLock::<ModelObservation>::new());
         let req = request(Some(API_KEY)).with_model_observation(slot.clone());
         let error = driver.complete(&req).unwrap_err();
+        assert!(matches!(error, ProviderError::ModelPinRefused), "{kind:?}");
         assert!(!error.to_string().contains(API_KEY), "{kind:?}");
         assert!(slot.get().is_none(), "{kind:?}");
         assert!(wire.exchanges.lock().unwrap().is_empty(), "{kind:?}");
@@ -338,7 +339,10 @@ fn malformed_requested_model_is_refused_before_exchange() {
         let driver = kind.driver(wire.clone(), "requested-model");
         let slot = Arc::new(OnceLock::<ModelObservation>::new());
         let req = request(Some("bad model")).with_model_observation(slot.clone());
-        assert!(driver.complete(&req).is_err(), "{kind:?}");
+        assert!(
+            matches!(driver.complete(&req), Err(ProviderError::ModelPinRefused)),
+            "{kind:?}"
+        );
         assert!(slot.get().is_none(), "{kind:?}");
         assert!(wire.exchanges.lock().unwrap().is_empty(), "{kind:?}");
     }

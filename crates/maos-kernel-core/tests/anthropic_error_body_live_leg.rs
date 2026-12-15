@@ -127,7 +127,7 @@ fn a_400_surfaces_the_api_message_and_is_not_retried() {
     let (result, fallback_calls) = route(url);
     let seen = server.join().unwrap();
 
-    let Err(ProviderError::ProviderRejected { status, body }) = result else {
+    let Err(ProviderError::ProviderRejected { status, body, .. }) = result else {
         panic!("a 400 must be a typed ProviderRejected, got {result:?}");
     };
     assert_eq!(status, 400);
@@ -162,7 +162,7 @@ fn a_401_that_echoes_the_key_never_leaks_it() {
         "the key must travel in the request header"
     );
     let error = result.expect_err("a 401 is terminal");
-    let ProviderError::ProviderRejected { status, body } = &error else {
+    let ProviderError::ProviderRejected { status, body, .. } = &error else {
         panic!("a 401 must be a typed ProviderRejected, got {error:?}");
     };
     assert_eq!(*status, 401);
@@ -185,7 +185,7 @@ fn a_401_is_terminal_and_carries_the_api_message() {
     );
     let (result, fallback_calls) = route(url);
     server.join().unwrap();
-    let Err(ProviderError::ProviderRejected { status, body }) = result else {
+    let Err(ProviderError::ProviderRejected { status, body, .. }) = result else {
         panic!("a 401 must be a typed ProviderRejected, got {result:?}");
     };
     assert_eq!(status, 401);

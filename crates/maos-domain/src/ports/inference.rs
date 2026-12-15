@@ -218,6 +218,9 @@ pub enum InferenceError {
     /// Provider rejected the request (4xx/5xx).
     #[error("provider rejected request: status={status}, message={message}")]
     ProviderRejected { status: u16, message: String },
+    /// The requested model pin was refused locally before any provider call.
+    #[error("model pin refused before provider call")]
+    ModelPinRefused,
     /// Request timed out.
     #[error("inference timeout")]
     Timeout,

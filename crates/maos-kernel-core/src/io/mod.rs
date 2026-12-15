@@ -232,9 +232,21 @@ impl IoSubsystemAdapter {
         // The selected value (a credential on some paths) is held in `Zeroizing` until the
         // body has been read, so a failed read wipes it; on success it is moved out, not
         // copied.
-        let header = response
-            .header(selected)
-            .map(|value| zeroize::Zeroizing::new(value.to_owned()));
+        let header = if status == 429 && selected.eq_ignore_ascii_case("retry-after") {
+            let count = response
+                .headers_names()
+                .iter()
+                .filter(|n| n.eq_ignore_ascii_case(selected))
+                .count();
+            if count == 1 {
+                response.header(selected)
+            } else {
+                None
+            }
+        } else {
+            response.header(selected)
+        }
+        .map(|value| zeroize::Zeroizing::new(value.to_owned()));
         let body = read_capped(response, "POST", !(200..=299).contains(&status))?;
         Ok(HttpExchange {
             status,

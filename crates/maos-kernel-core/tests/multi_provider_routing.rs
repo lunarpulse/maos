@@ -84,6 +84,7 @@ fn manifest_with_anthropic_fallback_walks_on_503() {
         ProviderError::ProviderRejected {
             status: 503,
             body: "unavailable".into(),
+            retry_after_ms: None,
         },
     )]));
     let secondary: Arc<dyn Provider> = Arc::new(FixtureReplayProvider::new(vec![Ok(ok_response(

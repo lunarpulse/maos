@@ -36,7 +36,7 @@ fn anthropic(io: Arc<dyn IoSubsystemPort>) -> AnthropicProvider {
 
 fn rejection(result: Result<impl std::fmt::Debug, ProviderError>) -> (u16, String) {
     match result {
-        Err(ProviderError::ProviderRejected { status, body }) => (status, body),
+        Err(ProviderError::ProviderRejected { status, body, .. }) => (status, body),
         other => panic!("expected ProviderRejected, got {other:?}"),
     }
 }
@@ -57,7 +57,12 @@ fn anthropic_400_surfaces_the_api_error_type_and_message() {
         !rendered.contains(SECRET),
         "the API key must never be echoed"
     );
-    let display = ProviderError::ProviderRejected { status, body }.to_string();
+    let display = ProviderError::ProviderRejected {
+        status,
+        body,
+        retry_after_ms: None,
+    }
+    .to_string();
     assert!(
         display.starts_with("provider rejected: status=400, body="),
         "{display}"

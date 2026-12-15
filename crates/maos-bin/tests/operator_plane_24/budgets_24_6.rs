@@ -162,6 +162,7 @@ impl Provider for Local {
             Behave::Err503 => Err(ProviderError::ProviderRejected {
                 status: 503,
                 body: "local unavailable".into(),
+                retry_after_ms: None,
             }),
             Behave::Ok(input, output) | Behave::Observed(input, output, _) => {
                 Ok(InferenceResponse {
@@ -975,7 +976,9 @@ fn ac3_the_overshoot_bound_holds_per_attempt() {
     Bud::bind(&restarted, &h2.p);
     let probe = probe_request(&h2);
     match restarted.admit("local", &probe) {
-        Err(ProviderError::ProviderRejected { status: 503, body }) => {
+        Err(ProviderError::ProviderRejected {
+            status: 503, body, ..
+        }) => {
             assert_eq!(body, "budget_epoch_closed")
         }
         other => panic!(
@@ -1022,7 +1025,9 @@ fn probe_request(h: &Bud) -> InferenceRequest {
 
 fn code_of<T>(result: Result<T, ProviderError>) -> String {
     match result {
-        Err(ProviderError::ProviderRejected { status: 503, body }) => body,
+        Err(ProviderError::ProviderRejected {
+            status: 503, body, ..
+        }) => body,
         Err(other) => format!("{other:?}"),
         Ok(_) => "admitted".to_owned(),
     }

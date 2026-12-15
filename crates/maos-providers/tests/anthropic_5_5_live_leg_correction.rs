@@ -246,7 +246,10 @@ fn rejected_echo(key: &str, body: impl Into<Vec<u8>>) -> (ProviderError, String)
     let error = driver(io(401, body), key)
         .complete(&request(None, 8, None))
         .expect_err("401");
-    let ProviderError::ProviderRejected { status: 401, body } = &error else {
+    let ProviderError::ProviderRejected {
+        status: 401, body, ..
+    } = &error
+    else {
         panic!("expected ProviderRejected 401, got {error:?}");
     };
     let body = body.clone();
@@ -471,7 +474,10 @@ fn a_bearer_token_and_its_header_value_are_both_credentials() {
         let error = provider(echo)
             .complete(&request(None, 8, None))
             .expect_err("401");
-        let ProviderError::ProviderRejected { status: 401, body } = &error else {
+        let ProviderError::ProviderRejected {
+            status: 401, body, ..
+        } = &error
+        else {
             panic!("{error:?}");
         };
         assert!(body.starts_with("[body withheld: "), "{body}");
@@ -520,7 +526,7 @@ fn weak_credentials_withhold_the_excerpt_and_keep_the_status() {
     .expect("construct openai provider");
     let error = driver.complete(&request(None, 8, None)).expect_err("401");
     assert!(
-        matches!(&error, ProviderError::ProviderRejected { status: 401, body }
+        matches!(&error, ProviderError::ProviderRejected { status: 401, body, .. }
             if body.starts_with("[body withheld: ") && body.contains("too weak")),
         "{error:?}"
     );

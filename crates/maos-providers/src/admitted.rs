@@ -23,9 +23,7 @@ impl<P: Provider> AdmittedModels<P> {
     fn admit(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
         if let Some(model) = req.options.model_id.as_deref() {
             if !self.admitted.iter().any(|admitted| admitted == model) {
-                return Err(ProviderError::Serde(format!(
-                    "model `{model}` is not admitted for this provider"
-                )));
+                return Err(ProviderError::ModelPinRefused);
             }
         }
         Ok(())

@@ -72,7 +72,16 @@ pub enum ProviderError {
     Transport(String),
     /// Provider returned a non-success status code.
     #[error("provider rejected: status={status}, body={}", BoundedError(.body))]
-    ProviderRejected { status: u16, body: String },
+    ProviderRejected {
+        status: u16,
+        body: String,
+        /// Validated `Retry-After` delay of a 429, in milliseconds; never body-derived.
+        retry_after_ms: Option<u64>,
+    },
+    /// The requested model pin was refused locally before any transport call.
+    /// Fieldless: neither the pin nor any status is echoed.
+    #[error("requested model pin refused")]
+    ModelPinRefused,
     /// Request or response body could not be serialized / deserialized.
     #[error("serde: {}", BoundedError(.0))]
     Serde(String),
@@ -160,7 +169,36 @@ pub(crate) fn post_exchange(
     Err(ProviderError::ProviderRejected {
         status: reply.status,
         body: rejection_excerpt(&reply.body, headers),
+        retry_after_ms: (reply.status == 429
+            && response_header.eq_ignore_ascii_case("retry-after"))
+        .then(|| reply.header.as_deref().and_then(retry_after_ms))
+        .flatten(),
     })
+}
+
+/// Unsigned ASCII decimal seconds with an optional fractional part
+/// (`digits[.digits]`, SP/HTAB trimmed) as checked milliseconds, the fraction
+/// truncated. Anything else (sign, exponent, date, overflow) is `None`.
+fn retry_after_ms(value: &str) -> Option<u64> {
+    let value = value.trim_matches(|c| c == ' ' || c == '\t');
+    let (whole, fraction) = match value.split_once('.') {
+        Some((whole, fraction)) => (whole, Some(fraction)),
+        None => (value, None),
+    };
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if !digits(whole) || fraction.is_some_and(|f| !digits(f)) {
+        return None;
+    }
+    let mut seconds: u64 = 0;
+    for b in whole.bytes() {
+        seconds = seconds.checked_mul(10)?.checked_add(u64::from(b - b'0'))?;
+    }
+    let mut millis: u64 = 0;
+    let mut fraction_digits = fraction.unwrap_or("").bytes();
+    for scale in [100, 10, 1] {
+        millis += fraction_digits.next().map_or(0, |b| u64::from(b - b'0')) * scale;
+    }
+    seconds.checked_mul(1000)?.checked_add(millis)
 }
 
 /// POST and return the body of a 2xx (see [`post_exchange`]).
@@ -340,20 +378,26 @@ fn echoes_credential(model: &str, credential: &str) -> bool {
         .any(|i| hay().skip(i).zip(needle()).filter(|(a, b)| a == b).count() == wanted)
 }
 
-/// Preflight: refuse a requested `model` that is not an audit-safe token or
-/// that would echo `credential`, without including either in the error.
-pub(crate) fn check_model_credential(model: &str, credential: &str) -> Result<(), ProviderError> {
-    if !audit_safe_model_id(model) {
-        return Err(ProviderError::Serde(
-            "requested model is not an audit-safe model id".into(),
-        ));
+/// Preflight of the resolved `model` before any transport or recorded
+/// authorization: it must be an audit-safe token and must not echo
+/// `credential` (when the driver has one). A refusal is
+/// [`ProviderError::ModelPinRefused`] when the request pins a model
+/// (`req.options.model_id`), else [`ProviderError::Unconfigured`] (the
+/// configured selector is unusable). Neither the model nor the credential
+/// appears in the error.
+pub(crate) fn validate_request_model(
+    req: &InferenceRequest,
+    model: &str,
+    credential: Option<&str>,
+) -> Result<(), ProviderError> {
+    if audit_safe_model_id(model) && !credential.is_some_and(|c| echoes_credential(model, c)) {
+        return Ok(());
     }
-    if echoes_credential(model, credential) {
-        return Err(ProviderError::Serde(
-            "requested model would echo the credential".into(),
-        ));
-    }
-    Ok(())
+    Err(if req.options.model_id.is_some() {
+        ProviderError::ModelPinRefused
+    } else {
+        ProviderError::Unconfigured
+    })
 }
 
 /// Drop the attributed model when it echoes `credential` (see

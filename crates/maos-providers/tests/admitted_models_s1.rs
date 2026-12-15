@@ -216,7 +216,7 @@ fn a_model_outside_the_admitted_set_is_refused_before_any_transport_call() {
         .complete(&request(Some("claude-3-haiku-20240307")))
         .expect_err("a retired model is not admitted");
     assert!(
-        matches!(&refusal, ProviderError::Serde(m) if m.contains("claude-3-haiku-20240307")),
+        matches!(&refusal, ProviderError::ModelPinRefused),
         "{refusal:?}"
     );
     assert_eq!(wire.calls(), 0, "no byte reached the transport");
@@ -252,7 +252,7 @@ fn gemini_keeps_its_single_model_rule_so_a_pin_must_equal_the_configured_model()
     let other = driver
         .complete(&request(Some("gemini-3.8-flash")))
         .expect_err("a different Gemini model is refused");
-    assert!(matches!(other, ProviderError::Serde(_)), "{other:?}");
+    assert!(matches!(other, ProviderError::ModelPinRefused), "{other:?}");
     assert_eq!(
         wire.calls(),
         1,

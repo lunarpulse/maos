@@ -224,23 +224,6 @@ impl InferencePortAdapter {
         }
     }
 
-    /// Parse `retry-after` value from provider response body. Accepts
-    /// integer seconds or a floating-point string. Returns `None` if
-    /// the header/value is absent or unparseable.
-    fn parse_retry_after_ms(body: &str) -> Option<u64> {
-        // The provider response body may contain a `retry-after` header
-        // value forwarded by the provider driver. We try to parse it as
-        // seconds first, then as a float.
-        let trimmed = body.trim();
-        if let Ok(secs) = trimmed.parse::<u64>() {
-            return Some(secs * 1000);
-        }
-        if let Ok(secs_f) = trimmed.parse::<f64>() {
-            return Some((secs_f * 1000.0) as u64);
-        }
-        None
-    }
-
     /// Access the capability registry as a `TokenIssuer` (for bench/test
     /// setup that needs to issue tokens). Returns the narrow trait so
     /// callers cannot access the full registry surface.
@@ -337,9 +320,14 @@ impl InferencePort for InferencePortAdapter {
 
         // Story 6.4 / AC4 — provider-side HTTP 429 maps to RateLimited frame
         // + error (does NOT double-decrement the bucket).
-        if let Err(ProviderError::ProviderRejected { status, body }) = &provider_result {
+        if let Err(ProviderError::ProviderRejected {
+            status,
+            retry_after_ms,
+            ..
+        }) = &provider_result
+        {
             if *status == 429 {
-                let retry_after_ms = Self::parse_retry_after_ms(body).unwrap_or(5000);
+                let retry_after_ms = retry_after_ms.unwrap_or(5000);
                 let invoking_spirit_id = format!("spirit:{}", req.spirit_pid);
                 let lineage = self.build_rate_limit_lineage(provider_id);
                 self.emit_rate_limited_frame(
@@ -358,20 +346,28 @@ impl InferencePort for InferencePortAdapter {
 
         let result = provider_result.map_err(|e| match e {
             ProviderError::Transport(msg) => InferenceError::ProviderTransport(msg),
-            ProviderError::ProviderRejected { status, body } => InferenceError::ProviderRejected {
-                status,
-                message: body,
-            },
+            ProviderError::ProviderRejected { status, body, .. } => {
+                InferenceError::ProviderRejected {
+                    status,
+                    message: body,
+                }
+            }
             ProviderError::Serde(msg) => InferenceError::MalformedResponse(msg),
             ProviderError::Unconfigured => InferenceError::Unconfigured,
+            ProviderError::ModelPinRefused => InferenceError::ModelPinRefused,
         });
         let duration_us = start.elapsed().as_micros() as u64;
 
         let served = result.as_ref().ok().map(|r| &r.provider_attribution);
         let actual_provider = served.map_or("unknown", |a| a.provider_id.as_str());
-        let model = served
-            .and_then(|a| a.model_id.as_deref())
-            .or(req.options.model_id.as_deref());
+        // A requested pin is never copied into the journaled intent on error.
+        let model = if result.is_err() {
+            None
+        } else {
+            served
+                .and_then(|a| a.model_id.as_deref())
+                .or(req.options.model_id.as_deref())
+        };
         let intent = format!(
             "infer:{provider_id}->{actual_provider}:{}",
             model.unwrap_or("default")
@@ -683,6 +679,7 @@ mod tests {
         let primary_503 = Arc::new(MockProviderErr(ProviderError::ProviderRejected {
             status: 503,
             body: "unavailable".into(),
+            retry_after_ms: None,
         }));
         let secondary_ok = Arc::new(MockProvider);
 
@@ -727,14 +724,18 @@ mod tests {
         fn complete(&self, _req: &InferenceRequest) -> Result<InferenceResponse, ProviderError> {
             Err(match &self.0 {
                 ProviderError::Transport(msg) => ProviderError::Transport(msg.clone()),
-                ProviderError::ProviderRejected { status, body } => {
-                    ProviderError::ProviderRejected {
-                        status: *status,
-                        body: body.clone(),
-                    }
-                }
+                ProviderError::ProviderRejected {
+                    status,
+                    body,
+                    retry_after_ms,
+                } => ProviderError::ProviderRejected {
+                    status: *status,
+                    body: body.clone(),
+                    retry_after_ms: *retry_after_ms,
+                },
                 ProviderError::Serde(msg) => ProviderError::Serde(msg.clone()),
                 ProviderError::Unconfigured => ProviderError::Unconfigured,
+                ProviderError::ModelPinRefused => ProviderError::ModelPinRefused,
             })
         }
     }

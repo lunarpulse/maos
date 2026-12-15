@@ -286,7 +286,7 @@ fn admitted_models_gates_the_recorded_path_too() {
     let w = Wire::new(&openai_body(Some("id-1"), Some("admitted")), None);
     let driver = AdmittedModels::new(openai(&w, false), vec!["admitted".into()]);
     let refused = driver.complete_recorded(&request(Some("other")));
-    assert!(matches!(refused, Err(ProviderError::Serde(_))));
+    assert!(matches!(refused, Err(ProviderError::ModelPinRefused)));
     assert_eq!(w.calls(), 0, "refused before any transport call");
     let r = driver
         .complete_recorded(&request(Some("admitted")))

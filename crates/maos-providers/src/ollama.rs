@@ -49,18 +49,14 @@ impl OllamaProvider {
 
     /// The single network exchange and parse shared by `complete` and
     /// `complete_recorded`; `response_header` is the header the exchange
-    /// carries back.
+    /// carries back and `model_id` is already validated by
+    /// `validate_request_model`.
     fn exchange(
         &self,
         req: &InferenceRequest,
+        model_id: &str,
         response_header: &str,
     ) -> Result<crate::provider::Wire, ProviderError> {
-        let model_id = self.model(req);
-        if !crate::provider::audit_safe_model_id(model_id) {
-            return Err(ProviderError::Serde(
-                "requested model is not an audit-safe model id".into(),
-            ));
-        }
         let body = build_ollama_request_body(req, model_id);
 
         let url = format!("{}/api/chat", self.endpoint_url);
@@ -90,12 +86,15 @@ impl Provider for OllamaProvider {
     }
 
     fn complete(&self, req: &InferenceRequest) -> Result<InferenceResponse, ProviderError> {
-        let wire = self.exchange(req, "retry-after")?;
-        crate::provider::finish_live(req, self.model(req), wire.response)
+        let model_id = self.model(req);
+        crate::provider::validate_request_model(req, model_id, None)?;
+        let wire = self.exchange(req, model_id, "retry-after")?;
+        crate::provider::finish_live(req, model_id, wire.response)
     }
 
     /// A safe configured endpoint; no further constraint on the request.
-    fn check_recording(&self, _req: &InferenceRequest) -> Result<(), ProviderError> {
+    fn check_recording(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
+        crate::provider::validate_request_model(req, self.model(req), None)?;
         crate::provider::validate_receipt_endpoint(&self.endpoint_url)
     }
 
@@ -107,8 +106,10 @@ impl Provider for OllamaProvider {
         &self,
         req: &InferenceRequest,
     ) -> Result<crate::provider::RecordedCompletion, ProviderError> {
-        self.check_recording(req)?;
-        let wire = self.exchange(req, "x-request-id")?;
+        let model_id = self.model(req);
+        crate::provider::validate_request_model(req, model_id, None)?;
+        crate::provider::validate_receipt_endpoint(&self.endpoint_url)?;
+        let wire = self.exchange(req, model_id, "x-request-id")?;
         // A repeated receipt field is the transport's to refuse (the collector's
         // `TimedHttp` reads it only when it occurs exactly once); this check
         // additionally refuses a blank or comma-joined value, and nothing of
@@ -122,7 +123,7 @@ impl Provider for OllamaProvider {
                 "response carries a duplicate or empty receipt header".into(),
             ));
         }
-        crate::provider::recorded(wire.response, self.model(req), wire.header.as_deref())
+        crate::provider::recorded(wire.response, model_id, wire.header.as_deref())
     }
 }
 

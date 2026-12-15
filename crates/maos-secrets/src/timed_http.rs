@@ -122,16 +122,22 @@ fn tls_with_roots(roots: rustls::RootCertStore) -> Arc<rustls::ClientConfig> {
     )
 }
 
-/// The receipt header a recorded completion binds to. Only this one is read
-/// with a cardinality check; every other header keeps first-field selection.
+/// The receipt header a recorded completion binds to. It is read with a
+/// cardinality check on every status.
 const RECEIPT_HEADER: &str = "x-request-id";
 
+/// The retry-delay header: read with a cardinality check on a 429 only.
+const RETRY_AFTER_HEADER: &str = "retry-after";
+
 /// The named response header: the first field, as ever. The receipt header
-/// alone must occur EXACTLY ONCE and decode, else it is absent (the caller
-/// refuses a missing receipt, so a repeated or unreadable one never records
-/// and no header text is echoed).
+/// (any status) and `retry-after` (on a 429 only) must occur EXACTLY ONCE and
+/// decode, else they are absent (the caller refuses a missing receipt, and a
+/// repeated or unreadable retry delay is never trusted; no header text is
+/// echoed).
 fn selected_header<'r>(response: &'r ureq::Response, name: &str) -> Option<&'r str> {
-    if name.eq_ignore_ascii_case(RECEIPT_HEADER) {
+    let singleton = name.eq_ignore_ascii_case(RECEIPT_HEADER)
+        || (response.status() == 429 && name.eq_ignore_ascii_case(RETRY_AFTER_HEADER));
+    if singleton {
         let count = response
             .headers_names()
             .iter()
@@ -837,6 +843,18 @@ mod tests {
         raw.extend_from_slice(b"\r\nX-Request-Id: req-2\r\n\r\nbody");
         let bad: ureq::Response = String::from_utf8_lossy(&raw).parse().unwrap();
         assert_eq!(selected_header(&bad, "x-request-id"), None);
+    }
+
+    #[test]
+    fn rate_limited_retry_after_has_one_unambiguous_field() {
+        let one = "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 7\r\n\r\nbody"
+            .parse()
+            .unwrap();
+        assert_eq!(selected_header(&one, "retry-after"), Some("7"));
+        let two = "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 0\r\nretry-after: 60\r\n\r\nbody"
+            .parse()
+            .unwrap();
+        assert_eq!(selected_header(&two, "retry-after"), None);
     }
 
     thread_local! {
