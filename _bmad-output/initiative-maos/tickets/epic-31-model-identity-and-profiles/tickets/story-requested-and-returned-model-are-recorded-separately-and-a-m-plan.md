@@ -3,7 +3,7 @@ title: 'Record requested and returned model identity independently'
 type: bugfix
 ticket: 1
 created: '2026-12-15'
-status: built
+status: done
 baseline_revision: 'c01a8c0d95b703a28a6d18c6b978f552fe33d947'
 route: full
 route_source: auto
@@ -104,13 +104,13 @@ Planted red (one plant): in `crates/maos-providers/src/provider.rs`, temporarily
 
 ## Auto Run Result
 
-Status: built
+Status: done
 
 - The drivers observe the real requested and returned model; unknown and substituted models refuse the answer. Serving and live evaluation keep validated usage in the journal; replay and strict receipt semantics are unchanged.
 - `maos-domain` carries the per-request observation; `maos-providers` validates wire identities; `maos-bin` journals and refuses after accounting; `maos-bench` connects live evaluators to that boundary without changing replay.
 - Three static review lenses and two trust-boundary rechecks. Corrections and the retained legacy kernel-intent limit are in Review Triage Log.
 - Final restored tree: focused `maos-providers` tests (115 passed, 3 ignored), `maos-bin` attribution/manifest/workflow/replay/evaluation tests plus the filtered `operator_plane_24` budget witness (94 passed), `git diff --check`, and `xtask check-ticket-tree` passed. No live provider call or spend.
-- Not landed or pushed; the final hosted matrix and `done` acceptance are not claimed.
+- Landed on `main` at `06e279be2ff5fa2dd903ac3724b0fd3373247d07`. [Hosted discipline, attempt 1](https://github.com/lunarpulse/maos/actions/runs/49486526483/attempts/1) passed at that exact revision: `workspace-test-suite`, `release-ready` and `aggregate` succeeded. Closed under the operator's instruction to accept only after green CI.
 
 ## Landing evidence
 
@@ -120,3 +120,4 @@ Status: built
 - The remaining failure was the documented `wasm_skill_authoring_20_8::signed::installed_signed_manifest_journals_verified_publisher_and_rejects_tamper`: the installed component declares a CPU/PID cap and cannot start without a writable delegated cgroup. The local cgroup mount is read-only. No prepush pass is claimed.
 - Decision (2026-12-15, operator): for 31.1 only, authorize the landing push despite the local cgroup substrate failure. Use the `main` push's hosted `discipline` run as the acceptance gate; do not start a separate branch run or close the ticket before it passes. No standing prepush exception.
 - After the operator separated local development from delegated-cgroup proof, the normal scoped `prepush --json` passed: exit 0 in 1,068 s with 48 passing checks and 6 explicit skips. The signed WASM witness is one local skip; scoped nextest passed, and the delegated hosted checks are unchanged. The one-time exception was not needed.
+- The closing commit changes only this plan, not source or CI configuration. It uses the landing SHA's hosted evidence and does not start a second full CI run for the status change.
