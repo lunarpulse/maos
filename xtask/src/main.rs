@@ -75,6 +75,7 @@ mod check_migration_merkle;
 pub mod check_mock_not_in_release;
 mod check_model_currency;
 mod model_profile_diff;
+mod model_profile_steward;
 // Story 20-12 — test-cost budget: the gates, the budget register and the
 // fixture builder that lets no test compile the tree.
 mod build_test_fixtures;
@@ -448,6 +449,29 @@ enum Commands {
         after_policy: std::path::PathBuf,
         #[arg(long)]
         expected_changes: std::path::PathBuf,
+    },
+    /// Offline steward check: a dated evidence note must cover every changed
+    /// resolved model fact between two reviewed snapshots; prints a report
+    /// that lists escalations and never approves anything.
+    #[command(name = "model-profile-steward")]
+    ModelProfileSteward {
+        #[arg(long)]
+        evidence: std::path::PathBuf,
+        #[arg(long)]
+        before: std::path::PathBuf,
+        #[arg(long)]
+        after: std::path::PathBuf,
+        #[arg(long)]
+        before_policy: std::path::PathBuf,
+        #[arg(long)]
+        after_policy: std::path::PathBuf,
+        #[arg(long)]
+        before_pricing: std::path::PathBuf,
+        #[arg(long)]
+        after_pricing: std::path::PathBuf,
+        /// Also write the report here; an existing file is never overwritten.
+        #[arg(long)]
+        report: Option<std::path::PathBuf>,
     },
     /// Story 20-12 AC2 — no test compiles the tree: every cargo/rustc/trybuild
     /// spawn under a workspace member's tests dir carries `// expensive: <reason>`
@@ -1427,6 +1451,25 @@ fn main() {
             &after_policy,
             &expected_changes,
         ),
+        Commands::ModelProfileSteward {
+            evidence,
+            before,
+            after,
+            before_policy,
+            after_policy,
+            before_pricing,
+            after_pricing,
+            report,
+        } => model_profile_steward::run(&model_profile_steward::Inputs {
+            evidence: &evidence,
+            before: &before,
+            after: &after,
+            before_policy: &before_policy,
+            after_policy: &after_policy,
+            before_pricing: &before_pricing,
+            after_pricing: &after_pricing,
+            report: report.as_deref(),
+        }),
         Commands::CheckTestCost {
             json,
             expensive_filter,

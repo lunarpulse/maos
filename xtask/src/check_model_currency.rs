@@ -87,6 +87,15 @@ impl Data {
                 .map(move |id| (provider.as_str(), id.get_ref().as_str()))
         })
     }
+
+    /// Every retired `(provider, id, replacement)` in provider then file order.
+    pub(crate) fn retired_entries(&self) -> impl Iterator<Item = (&str, &str, &str)> {
+        self.providers.iter().flat_map(|(provider, p)| {
+            p.retired
+                .iter()
+                .map(move |r| (provider.as_str(), r.id.as_str(), r.replacement.as_str()))
+        })
+    }
 }
 
 /// `replacement` is required (no serde default): a retired id with no guidance

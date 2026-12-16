@@ -29,13 +29,13 @@ struct Change {
     id: String,
 }
 
-fn read(path: &Path) -> Result<String, String> {
+pub(crate) fn read(path: &Path) -> Result<String, String> {
     std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Recursively order object keys so output bytes never depend on the
 /// serializer's map implementation or input order.
-fn canonical(value: Value) -> Value {
+pub(crate) fn canonical(value: Value) -> Value {
     match value {
         Value::Object(map) => {
             let mut keys: Vec<String> = map.keys().cloned().collect();
@@ -57,7 +57,7 @@ fn canonical(value: Value) -> Value {
 /// Terminal-safe diagnostic text: printable ASCII (including `:` separators
 /// and literal backslashes) is unchanged; control and non-ASCII characters are
 /// escaped as `\n`, `\u{1b}`, ... Idempotent on its own output.
-fn safe(text: &str) -> String {
+pub(crate) fn safe(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         if c.is_ascii() && !c.is_ascii_control() {
@@ -71,7 +71,7 @@ fn safe(text: &str) -> String {
 
 /// Pure-ASCII JSON: every non-ASCII char (only possible inside strings) becomes
 /// `\uXXXX`, using UTF-16 surrogate pairs above the BMP. Parsed values are unchanged.
-fn ascii_json(text: &str) -> String {
+pub(crate) fn ascii_json(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut units = [0u16; 2];
     for c in text.chars() {
@@ -86,7 +86,7 @@ fn ascii_json(text: &str) -> String {
     out
 }
 
-fn ident(provider: &str, id: &str) -> String {
+pub(crate) fn ident(provider: &str, id: &str) -> String {
     format!("{provider}:{id}")
 }
 
@@ -150,6 +150,71 @@ fn check_coherent(profiles: &ModelProfiles, policy: &Data, label: &str) -> Resul
     Ok(())
 }
 
+/// Both revisions parsed and cross-checked (defaults present and allowed).
+pub(crate) struct Snapshots {
+    pub(crate) before: ModelProfiles,
+    pub(crate) after: ModelProfiles,
+    pub(crate) before_data: Data,
+    pub(crate) after_data: Data,
+}
+
+/// One `(provider, id)` row of the stable union with both resolved sides.
+pub(crate) struct Row {
+    pub(crate) provider: String,
+    pub(crate) id: String,
+    pub(crate) before: Value,
+    pub(crate) after: Value,
+}
+
+pub(crate) fn load(
+    before_profiles: &Path,
+    after_profiles: &Path,
+    before_policy: &Path,
+    after_policy: &Path,
+) -> Result<Snapshots, String> {
+    let profiles = |path: &Path, label: &str| {
+        model_profiles::parse(&read(path)?).map_err(|e| format!("{label} profiles: {e}"))
+    };
+    let before = profiles(before_profiles, "before")?;
+    let after = profiles(after_profiles, "after")?;
+    let policy = |path: &Path, label: &str| {
+        parse_data(&read(path)?).map_err(|e| format!("{label} policy: {e}"))
+    };
+    let before_data = policy(before_policy, "before")?;
+    let after_data = policy(after_policy, "after")?;
+
+    check_coherent(&before, &before_data, "before")?;
+    check_coherent(&after, &after_data, "after")?;
+    Ok(Snapshots {
+        before,
+        after,
+        before_data,
+        after_data,
+    })
+}
+
+/// Every row of the stable union of both policies' allowed ids, in order.
+/// A row is changed when `before != after`.
+pub(crate) fn resolve_rows(snaps: &Snapshots) -> Result<Vec<Row>, String> {
+    let union: BTreeSet<(&str, &str)> = snaps
+        .before_data
+        .allowed_ids()
+        .chain(snaps.after_data.allowed_ids())
+        .collect();
+    let mut rows = Vec::with_capacity(union.len());
+    for (provider, id) in union {
+        let before = side(&snaps.before, &snaps.before_data, provider, id, "before")?;
+        let after = side(&snaps.after, &snaps.after_data, provider, id, "after")?;
+        rows.push(Row {
+            provider: provider.to_owned(),
+            id: id.to_owned(),
+            before,
+            after,
+        });
+    }
+    Ok(rows)
+}
+
 pub(crate) fn run(
     before_profiles: &Path,
     after_profiles: &Path,
@@ -174,19 +239,7 @@ fn run_unescaped(
     after_policy: &Path,
     expected_changes: &Path,
 ) -> Result<(), String> {
-    let load = |path: &Path, label: &str| {
-        model_profiles::parse(&read(path)?).map_err(|e| format!("{label} profiles: {e}"))
-    };
-    let before = load(before_profiles, "before")?;
-    let after = load(after_profiles, "after")?;
-    let policy = |path: &Path, label: &str| {
-        parse_data(&read(path)?).map_err(|e| format!("{label} policy: {e}"))
-    };
-    let before_data = policy(before_policy, "before")?;
-    let after_data = policy(after_policy, "after")?;
-
-    check_coherent(&before, &before_data, "before")?;
-    check_coherent(&after, &after_data, "after")?;
+    let snaps = load(before_profiles, after_profiles, before_policy, after_policy)?;
 
     let expected_text = read(expected_changes)?;
     let expected: Expected = toml::from_str(&expected_text)
@@ -202,19 +255,18 @@ fn run_unescaped(
         }
     }
 
-    let union: BTreeSet<(&str, &str)> = before_data
-        .allowed_ids()
-        .chain(after_data.allowed_ids())
-        .collect();
-    let mut rows = Vec::with_capacity(union.len());
+    let mut rows = Vec::new();
     let mut changed = BTreeSet::new();
-    for (provider, id) in union {
-        let b = side(&before, &before_data, provider, id, "before")?;
-        let a = side(&after, &after_data, provider, id, "after")?;
-        if a != b {
-            changed.insert((provider.to_owned(), id.to_owned()));
+    for row in resolve_rows(&snaps)? {
+        if row.after != row.before {
+            changed.insert((row.provider.clone(), row.id.clone()));
         }
-        rows.push(json!({ "provider": provider, "id": id, "before": b, "after": a }));
+        rows.push(json!({
+            "provider": row.provider,
+            "id": row.id,
+            "before": row.before,
+            "after": row.after,
+        }));
     }
 
     let name = |entries: std::collections::btree_set::Difference<'_, (String, String)>| {
