@@ -1,12 +1,6 @@
-# Reviewed capability data, not pin policy or pricing. S3a resolves these facts
-# only; it does not apply them to requests. Dates record public documentation
-# verification, not runtime probing.
+# Reviewed capability data, not pin policy or pricing. Dates record public
+# documentation verification, not runtime probing.
 schema = "maos.model-profiles/v2"
-
-# Compatibility data only (admits nothing): Anthropic ids that no family
-# profile covers keep omitting sampling. Base tokens; an optional trailing
-# eight-digit snapshot is matched at run time.
-legacy_anthropic_sampling_omissions = ["claude-mythos-5-2", "claude-mythos-5-1", "claude-mythos-5", "claude-mythos-preview"]
 
 [providers.anthropic]
 api_version = "2023-06-01"

@@ -114,7 +114,7 @@ impl Provider for GeminiProvider {
 
     fn complete(&self, req: &InferenceRequest) -> Result<InferenceResponse, ProviderError> {
         let model_id = self.model(req)?;
-        crate::provider::validate_request_model(req, model_id, Some(&self.api_key))?;
+        crate::provider::validate_request_model(req, "gemini", model_id, Some(&self.api_key))?;
         let wire = self.exchange(req, model_id)?;
         crate::provider::finish_live(req, model_id, wire.response)
     }
@@ -122,7 +122,7 @@ impl Provider for GeminiProvider {
     /// Only the configured model, and a safe configured endpoint.
     fn check_recording(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
         let model_id = self.model(req)?;
-        crate::provider::validate_request_model(req, model_id, Some(&self.api_key))?;
+        crate::provider::validate_request_model(req, "gemini", model_id, Some(&self.api_key))?;
         crate::provider::validate_receipt_endpoint(&self.endpoint_url)
     }
 
@@ -133,7 +133,7 @@ impl Provider for GeminiProvider {
         req: &InferenceRequest,
     ) -> Result<crate::provider::RecordedCompletion, ProviderError> {
         let model_id = self.model(req)?;
-        crate::provider::validate_request_model(req, model_id, Some(&self.api_key))?;
+        crate::provider::validate_request_model(req, "gemini", model_id, Some(&self.api_key))?;
         crate::provider::validate_receipt_endpoint(&self.endpoint_url)?;
         let wire = self.exchange(req, model_id)?;
         crate::provider::recorded(

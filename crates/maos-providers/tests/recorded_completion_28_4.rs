@@ -17,7 +17,14 @@ use serde_json::{json, Value};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-const MODEL: &str = "pin-model";
+// Each provider is pinned to a reviewed model from `xtask/model-profiles.toml`;
+// the wire guard rejects unreviewed selectors, so the former shared fake
+// `pin-model` is replaced per provider (served ids still equal the pin).
+const ANTHROPIC_MODEL: &str = "claude-haiku-5-5";
+const OPENAI_MODEL: &str = "gpt-4o-mini";
+const KIMI_MODEL: &str = "kimi-k3.1-pro";
+const GEMINI_MODEL: &str = "gemini-3.5-flash-lite";
+const OLLAMA_MODEL: &str = "llama3.1:8b";
 
 /// Serves one canned 200 reply; the receipt header is returned only when the
 /// driver asks for exactly `x-request-id` and the fake was given a value.
@@ -174,7 +181,13 @@ fn url() -> String {
 }
 
 fn anthropic(wire: &Arc<Wire>) -> AnthropicProvider {
-    AnthropicProvider::with_api_key(wire.clone(), url(), MODEL.into(), "test-key".into()).unwrap()
+    AnthropicProvider::with_api_key(
+        wire.clone(),
+        url(),
+        ANTHROPIC_MODEL.into(),
+        "test-key".into(),
+    )
+    .unwrap()
 }
 fn openai(wire: &Arc<Wire>, kimi: bool) -> OpenAiProvider {
     if kimi {
@@ -183,43 +196,49 @@ fn openai(wire: &Arc<Wire>, kimi: bool) -> OpenAiProvider {
             SecretKey::KimiApiKey,
             wire.clone(),
             url(),
-            MODEL.into(),
+            KIMI_MODEL.into(),
             Some(Arc::new(Store(SecretKey::KimiApiKey))),
         )
         .unwrap()
     } else {
-        OpenAiProvider::with_api_key(wire.clone(), url(), MODEL.into(), "test-key".into()).unwrap()
+        OpenAiProvider::with_api_key(wire.clone(), url(), OPENAI_MODEL.into(), "test-key".into())
+            .unwrap()
     }
 }
 fn gemini(wire: &Arc<Wire>) -> GeminiProvider {
-    GeminiProvider::with_api_key(wire.clone(), url(), MODEL.into(), "test-key".into()).unwrap()
+    GeminiProvider::with_api_key(wire.clone(), url(), GEMINI_MODEL.into(), "test-key".into())
+        .unwrap()
 }
 fn ollama(wire: &Arc<Wire>) -> OllamaProvider {
-    OllamaProvider::new(wire.clone(), url(), MODEL.into()).unwrap()
+    OllamaProvider::new(wire.clone(), url(), OLLAMA_MODEL.into()).unwrap()
 }
 
 #[test]
 fn body_ids_and_exact_served_model_are_recorded() {
-    let w = Wire::new(&anthropic_body(Some("msg_01A"), Some(MODEL)), None);
+    let w = Wire::new(
+        &anthropic_body(Some("msg_01A"), Some(ANTHROPIC_MODEL)),
+        None,
+    );
     let r = anthropic(&w).complete_recorded(&request(None)).unwrap();
     assert_eq!(r.receipt_id, "msg_01A");
     assert_eq!(
         r.response.provider_attribution.model_id.as_deref(),
-        Some(MODEL)
+        Some(ANTHROPIC_MODEL)
     );
     assert_eq!(r.response.text, "ok");
     assert_eq!(r.response.stop_reason, StopReason::StopSequence);
     assert_eq!(w.calls(), 1);
 
     for (kimi, provider_id) in [(false, "openai"), (true, "kimi")] {
-        let w = Wire::new(&openai_body(Some("chatcmpl-9"), Some(MODEL)), None);
+        let served = if kimi { KIMI_MODEL } else { OPENAI_MODEL };
+        let w = Wire::new(&openai_body(Some("chatcmpl-9"), Some(served)), None);
         let r = openai(&w, kimi).complete_recorded(&request(None)).unwrap();
         assert_eq!(r.receipt_id, "chatcmpl-9");
         assert_eq!(r.response.provider_attribution.provider_id, provider_id);
         assert_eq!(w.calls(), 1);
     }
 
-    let w = Wire::new(&gemini_body(Some("resp-Z_1"), Some(MODEL)), None);
+    let w = Wire::new(&gemini_body(Some("resp-Z_1"), Some(GEMINI_MODEL)), None);
     let r = gemini(&w).complete_recorded(&request(None)).unwrap();
     assert_eq!(r.receipt_id, "resp-Z_1");
     assert_eq!(w.calls(), 1);
@@ -227,12 +246,12 @@ fn body_ids_and_exact_served_model_are_recorded() {
 
 #[test]
 fn ollama_records_only_a_genuine_request_id_header() {
-    let w = Wire::new(&ollama_body(Some(MODEL)), Some("req-7f3a"));
+    let w = Wire::new(&ollama_body(Some(OLLAMA_MODEL)), Some("req-7f3a"));
     let r = ollama(&w).complete_recorded(&request(None)).unwrap();
     assert_eq!(r.receipt_id, "req-7f3a");
 
     // A plain Ollama sends no receipt: refused, never derived from the body.
-    let w = Wire::new(&ollama_body(Some(MODEL)), None);
+    let w = Wire::new(&ollama_body(Some(OLLAMA_MODEL)), None);
     assert!(matches!(
         ollama(&w).complete_recorded(&request(None)),
         Err(ProviderError::Serde(_))
@@ -245,7 +264,7 @@ fn ollama_records_only_a_genuine_request_id_header() {
 fn ollama_refuses_repeated_or_empty_request_id_headers() {
     // The transport comma-joins a repeated `x-request-id`; none may record.
     for header in ["req-1,req-2", "req-1,req-1", ",", ""] {
-        let w = Wire::new(&ollama_body(Some(MODEL)), Some(header));
+        let w = Wire::new(&ollama_body(Some(OLLAMA_MODEL)), Some(header));
         let err = ollama(&w).complete_recorded(&request(None)).unwrap_err();
         assert!(matches!(err, ProviderError::Serde(_)));
         assert!(!err.to_string().contains("req-"));
@@ -256,14 +275,19 @@ fn ollama_refuses_repeated_or_empty_request_id_headers() {
 fn missing_receipt_or_substituted_model_is_refused() {
     let bad_ids = [None, Some(""), Some("has space"), Some("wild*card")];
     for id in bad_ids {
-        let w = Wire::new(&openai_body(id, Some(MODEL)), None);
+        let w = Wire::new(&openai_body(id, Some(OPENAI_MODEL)), None);
         assert!(openai(&w, false).complete_recorded(&request(None)).is_err());
-        let w = Wire::new(&anthropic_body(id, Some(MODEL)), None);
+        let w = Wire::new(&anthropic_body(id, Some(ANTHROPIC_MODEL)), None);
         assert!(anthropic(&w).complete_recorded(&request(None)).is_err());
-        let w = Wire::new(&gemini_body(id, Some(MODEL)), None);
+        let w = Wire::new(&gemini_body(id, Some(GEMINI_MODEL)), None);
         assert!(gemini(&w).complete_recorded(&request(None)).is_err());
     }
-    for served in [None, Some("pin-model-20250101"), Some("other"), Some("")] {
+    for served in [
+        None,
+        Some("claude-haiku-5-5-20250101"),
+        Some("other"),
+        Some(""),
+    ] {
         let w = Wire::new(&anthropic_body(Some("a"), served), None);
         assert!(anthropic(&w).complete_recorded(&request(None)).is_err());
         let w = Wire::new(&openai_body(Some("a"), served), None);
@@ -274,7 +298,7 @@ fn missing_receipt_or_substituted_model_is_refused() {
         assert!(ollama(&w).complete_recorded(&request(None)).is_err());
     }
     // Ordinary completion does not require a receipt, but does require the model.
-    let w = Wire::new(&openai_body(None, Some(MODEL)), None);
+    let w = Wire::new(&openai_body(None, Some(OPENAI_MODEL)), None);
     assert_eq!(
         openai(&w, false).complete(&request(None)).unwrap().text,
         "ok"
@@ -283,13 +307,13 @@ fn missing_receipt_or_substituted_model_is_refused() {
 
 #[test]
 fn admitted_models_gates_the_recorded_path_too() {
-    let w = Wire::new(&openai_body(Some("id-1"), Some("admitted")), None);
-    let driver = AdmittedModels::new(openai(&w, false), vec!["admitted".into()]);
+    let w = Wire::new(&openai_body(Some("id-1"), Some(OPENAI_MODEL)), None);
+    let driver = AdmittedModels::new(openai(&w, false), vec![OPENAI_MODEL.into()]);
     let refused = driver.complete_recorded(&request(Some("other")));
     assert!(matches!(refused, Err(ProviderError::ModelPinRefused)));
     assert_eq!(w.calls(), 0, "refused before any transport call");
     let r = driver
-        .complete_recorded(&request(Some("admitted")))
+        .complete_recorded(&request(Some(OPENAI_MODEL)))
         .unwrap();
     assert_eq!(r.receipt_id, "id-1");
     assert_eq!(w.calls(), 1);
@@ -352,18 +376,33 @@ fn unsafe_endpoint_or_request_is_refused_before_any_call() {
         let w = Wire::new(&reply, Some("r"));
         let drivers: [Box<dyn Provider>; 4] = [
             Box::new(
-                AnthropicProvider::with_api_key(w.clone(), bad.into(), MODEL.into(), "k".into())
-                    .unwrap(),
+                AnthropicProvider::with_api_key(
+                    w.clone(),
+                    bad.into(),
+                    ANTHROPIC_MODEL.into(),
+                    "k".into(),
+                )
+                .unwrap(),
             ),
             Box::new(
-                OpenAiProvider::with_api_key(w.clone(), bad.into(), MODEL.into(), "k".into())
-                    .unwrap(),
+                OpenAiProvider::with_api_key(
+                    w.clone(),
+                    bad.into(),
+                    OPENAI_MODEL.into(),
+                    "k".into(),
+                )
+                .unwrap(),
             ),
             Box::new(
-                GeminiProvider::with_api_key(w.clone(), bad.into(), MODEL.into(), "k".into())
-                    .unwrap(),
+                GeminiProvider::with_api_key(
+                    w.clone(),
+                    bad.into(),
+                    GEMINI_MODEL.into(),
+                    "k".into(),
+                )
+                .unwrap(),
             ),
-            Box::new(OllamaProvider::new(w.clone(), bad.into(), MODEL.into()).unwrap()),
+            Box::new(OllamaProvider::new(w.clone(), bad.into(), OLLAMA_MODEL.into()).unwrap()),
         ];
         for d in &drivers {
             assert!(d.check_recording(&request(None)).is_err(), "{bad}");
@@ -374,7 +413,7 @@ fn unsafe_endpoint_or_request_is_refused_before_any_call() {
     // Safe endpoints (with port and path) pass the check.
     let w = Wire::new(&reply, None);
     let url = "http://localhost:11434/base".to_string();
-    let ok = OllamaProvider::new(w.clone(), url, MODEL.into()).unwrap();
+    let ok = OllamaProvider::new(w.clone(), url, OLLAMA_MODEL.into()).unwrap();
     assert!(ok.check_recording(&request(None)).is_ok());
     // Gemini records only its configured model.
     let w = Wire::new(&gemini_body(Some("a"), Some("other")), None);
@@ -384,9 +423,11 @@ fn unsafe_endpoint_or_request_is_refused_before_any_call() {
     assert!(g.complete_recorded(&request(Some("other"))).is_err());
     assert_eq!(w.calls(), 0);
     // Admitted gate runs first in `check_recording`.
-    let admitted = AdmittedModels::new(anthropic(&w), vec!["ok".into()]);
+    let admitted = AdmittedModels::new(anthropic(&w), vec![ANTHROPIC_MODEL.into()]);
     assert!(admitted.check_recording(&request(Some("no"))).is_err());
-    assert!(admitted.check_recording(&request(Some("ok"))).is_ok());
+    assert!(admitted
+        .check_recording(&request(Some(ANTHROPIC_MODEL)))
+        .is_ok());
 }
 
 #[test]
@@ -419,12 +460,20 @@ fn duplicate_attribution_members_are_refused_before_recording() {
         let cases: [(&str, Value, Option<&'static str>); 4] = [
             (
                 "anthropic",
-                anthropic_body(Some("msg_01A"), Some(MODEL)),
+                anthropic_body(Some("msg_01A"), Some(ANTHROPIC_MODEL)),
                 None,
             ),
-            ("openai", openai_body(Some("chatcmpl-9"), Some(MODEL)), None),
-            ("gemini", gemini_body(Some("resp-Z_1"), Some(MODEL)), None),
-            ("ollama", ollama_body(Some(MODEL)), Some("req-7f3a")),
+            (
+                "openai",
+                openai_body(Some("chatcmpl-9"), Some(OPENAI_MODEL)),
+                None,
+            ),
+            (
+                "gemini",
+                gemini_body(Some("resp-Z_1"), Some(GEMINI_MODEL)),
+                None,
+            ),
+            ("ollama", ollama_body(Some(OLLAMA_MODEL)), Some("req-7f3a")),
         ];
         for (name, body, header) in cases {
             let key = dup.split('"').nth(1).unwrap();
@@ -443,7 +492,7 @@ fn duplicate_attribution_members_are_refused_before_recording() {
     }
     // Nested duplicates are refused too; a clean body still records.
     let w = Wire::raw(
-        br#"{"id":"a","model":"pin-model","content":[{"type":"text","text":"ok","text":"no"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":2}}"#.to_vec(),
+        br#"{"id":"a","model":"claude-haiku-5-5","content":[{"type":"text","text":"ok","text":"no"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":2}}"#.to_vec(),
         None,
     );
     assert!(anthropic(&w).complete_recorded(&request(None)).is_err());

@@ -7,8 +7,11 @@ use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use maos_providers::model_profiles::{
-    check_default_syntax, ModelProfiles, ProfileDocument, ProfileError, PROFILE_TOML, SCHEMA,
+    check_default_syntax, ProfileDocument, ProfileError, PROFILE_TOML, SCHEMA,
 };
+
+/// Resolved-profile types the offline tools (currency gate, profile diff) read.
+pub use maos_providers::model_profiles::{ModelProfiles, ProfileSource};
 use maos_providers::ProviderError;
 use serde::de::IgnoredAny;
 use serde::Deserialize;

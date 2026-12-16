@@ -74,6 +74,7 @@ mod check_manifest_schema_version;
 mod check_migration_merkle;
 pub mod check_mock_not_in_release;
 mod check_model_currency;
+mod model_profile_diff;
 // Story 20-12 — test-cost budget: the gates, the budget register and the
 // fixture builder that lets no test compile the tree.
 mod build_test_fixtures;
@@ -433,6 +434,20 @@ enum Commands {
     CheckModelCurrency {
         #[arg(long)]
         json: bool,
+    },
+    /// Compare resolved model facts for two reviewed policy/profile snapshots.
+    #[command(name = "model-profile-diff")]
+    ModelProfileDiff {
+        #[arg(long)]
+        before: std::path::PathBuf,
+        #[arg(long)]
+        after: std::path::PathBuf,
+        #[arg(long)]
+        before_policy: std::path::PathBuf,
+        #[arg(long)]
+        after_policy: std::path::PathBuf,
+        #[arg(long)]
+        expected_changes: std::path::PathBuf,
     },
     /// Story 20-12 AC2 — no test compiles the tree: every cargo/rustc/trybuild
     /// spawn under a workspace member's tests dir carries `// expensive: <reason>`
@@ -1399,6 +1414,19 @@ fn main() {
             json,
         ),
         Commands::CheckModelCurrency { json } => check_model_currency::run(json),
+        Commands::ModelProfileDiff {
+            before,
+            after,
+            before_policy,
+            after_policy,
+            expected_changes,
+        } => model_profile_diff::run(
+            &before,
+            &after,
+            &before_policy,
+            &after_policy,
+            &expected_changes,
+        ),
         Commands::CheckTestCost {
             json,
             expensive_filter,

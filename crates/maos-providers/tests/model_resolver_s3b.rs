@@ -76,6 +76,52 @@ fn expected(model: &str, max_tokens: u32, extra: Value) -> Value {
     body
 }
 
+/// `complete`, `check_recording` and `complete_recorded` all refuse `req`
+/// (`ModelPinRefused` when it pins a model, else `Unconfigured` for an unusable
+/// configured default) without a single byte reaching the transport.
+fn assert_refused(default: &str, req: &InferenceRequest) {
+    let io = Arc::new(MockTransport {
+        recorded: Mutex::default(),
+        body: b"{}".to_vec(),
+        status: 200,
+    });
+    let driver = AnthropicProvider::with_api_key(
+        io.clone(),
+        "https://test.invalid".into(),
+        default.into(),
+        KEY.into(),
+    )
+    .expect("construct provider");
+    let pinned = req.options.model_id.is_some();
+    let model = req.options.model_id.as_deref().unwrap_or(default);
+    let errors = [
+        driver.complete(req).map(drop),
+        driver.check_recording(req),
+        driver.complete_recorded(req).map(drop),
+    ];
+    for error in errors {
+        let error = error.expect_err(model);
+        assert!(
+            if pinned {
+                matches!(error, ProviderError::ModelPinRefused)
+            } else {
+                matches!(error, ProviderError::Unconfigured)
+            },
+            "{model}: {error:?}"
+        );
+        let rendered = format!("{error:?}{error}");
+        assert!(
+            !rendered.contains(model) && !rendered.contains(KEY),
+            "{rendered}"
+        );
+    }
+    let sent = io.recorded.lock().unwrap();
+    assert!(
+        sent.url.is_empty() && sent.body.is_empty() && sent.headers.is_empty(),
+        "{model}: a refusal must not reach the transport"
+    );
+}
+
 #[test]
 fn haiku_and_sonnet_turn_thinking_off_and_drop_sampling() {
     for (model, kind) in [
@@ -124,9 +170,6 @@ fn dated_ids_resolve_by_exact_id_without_touching_neighbours() {
         ("claude-sonnet-5-6-20270101", Some("between_tools")),
         ("claude-haiku-5-6-20270101", Some("disabled")),
         ("claude-opus-4-7-20260416", None),
-        // The four Mythos bases keep their compatibility behaviour dated.
-        ("claude-mythos-5-2-20261001", None),
-        ("claude-mythos-5-20261001", None),
     ] {
         let extra = thinking.map_or(json!({}), |k| json!({ "thinking": { "type": k } }));
         assert_eq!(
@@ -146,8 +189,10 @@ fn dated_ids_resolve_by_exact_id_without_touching_neighbours() {
     );
 }
 
+/// An id no family grammar or exact entry covers has no profile, so the driver
+/// refuses it before any byte is sent; it is no longer passed through.
 #[test]
-fn unresolved_ids_keep_the_requested_temperature_and_no_thinking() {
+fn unresolved_ids_are_refused_before_any_byte_is_sent() {
     for model in [
         "some-unknown-model",
         "sonnet-5-5",
@@ -156,20 +201,36 @@ fn unresolved_ids_keep_the_requested_temperature_and_no_thinking() {
         "claude-sonnet-5-5-preview",
         "claude-sonnet-5-5-2026100",
         "claude-haiku-5-5-2026100x",
-        "claude-mythos-5-3",
-        "claude-mythos-5-3-20261001",
         "claude-newfamily-9-9",
     ] {
-        assert_eq!(
-            wire(model, 256, Some(0.25)),
-            expected(model, 256, json!({ "temperature": 0.25 })),
-            "{model}"
-        );
-        assert_eq!(
-            wire(model, 256, None),
-            expected(model, 256, json!({})),
-            "{model}"
-        );
+        assert_refused(DEFAULT, &request(Some(model), 256, Some(0.25)));
+        assert_refused(DEFAULT, &request(Some(model), 256, None));
+    }
+}
+
+/// The legacy Mythos compatibility fallback is gone: Mythos has no catalog
+/// profile and no allowed id, so every spelling is refused like any unknown.
+#[test]
+fn mythos_ids_are_refused_like_any_unknown_model() {
+    for model in [
+        "claude-mythos-5-2",
+        "claude-mythos-5-1",
+        "claude-mythos-5",
+        "claude-mythos-preview",
+        "claude-mythos-5-2-20261001",
+        "claude-mythos-5-20261001",
+        "claude-mythos-5-3",
+        "claude-mythos-5-3-20261001",
+    ] {
+        assert_refused(DEFAULT, &request(Some(model), 256, Some(0.25)));
+    }
+}
+
+/// An unusable configured default (no pin) is `Unconfigured`, never served.
+#[test]
+fn an_unresolvable_configured_default_is_unconfigured() {
+    for default in ["claude-mythos-5-2", "claude-haiku-4-4", "not-a-model"] {
+        assert_refused(default, &request(None, 256, Some(0.25)));
     }
 }
 
@@ -200,10 +261,10 @@ fn resolved_older_declared_models_have_the_same_shape_as_pass_through() {
 }
 
 /// Ids that match a family grammar but sit semantically below that family's
-/// baseline (`baseline_version`) select no row, so they are unresolved and
-/// pass through with the requested temperature and no `thinking`.
+/// baseline (`baseline_version`) select no row and are refused; a valid
+/// forward id of the same family (Fable 6) is still accepted.
 #[test]
-fn ids_below_the_family_baseline_are_unresolved_pass_through() {
+fn ids_below_the_family_baseline_are_refused() {
     for model in [
         // haiku baseline 4.5
         "claude-haiku-4-4",
@@ -219,17 +280,13 @@ fn ids_below_the_family_baseline_are_unresolved_pass_through() {
         // grammar mismatch (no family at all)
         "claude-3-haiku-20240307",
     ] {
-        assert_eq!(
-            wire(model, 256, Some(0.25)),
-            expected(model, 256, json!({ "temperature": 0.25 })),
-            "{model}"
-        );
-        assert_eq!(
-            wire(model, 256, None),
-            expected(model, 256, json!({})),
-            "{model}"
-        );
+        assert_refused(DEFAULT, &request(Some(model), 256, Some(0.25)));
+        assert_refused(DEFAULT, &request(Some(model), 256, None));
     }
+    assert_eq!(
+        wire("claude-fable-6", 256, Some(0.25)),
+        expected("claude-fable-6", 256, json!({}))
+    );
 }
 
 /// A future id inherits the newest boundary at or below its version and never
@@ -318,17 +375,36 @@ fn the_body_options_helper_agrees_with_the_wire_temperature() {
     for model in [
         "claude-sonnet-5-6",
         "claude-haiku-5-5-20261001",
-        "claude-mythos-5-2",
         "claude-opus-4-6",
-        "claude-mythos-5-3",
-        "some-unknown-model",
+        "claude-fable-6",
     ] {
         let on_wire = wire(model, 256, Some(0.25))
             .get("temperature")
             .map(|t| t.as_f64().unwrap());
         let helper = maos_providers::anthropic::resolve_body_options(model, Some(0.25))
+            .unwrap()
+            .unwrap_or_else(|| panic!("{model} resolves"))
             .temperature
             .map(f64::from);
         assert_eq!(helper, on_wire, "{model}");
+    }
+}
+
+/// The helper reports no options for exactly the ids the driver refuses.
+#[test]
+fn the_body_options_helper_is_none_for_every_refused_id() {
+    for model in [
+        "claude-mythos-5-2",
+        "claude-mythos-5-3",
+        "claude-haiku-4-4",
+        "claude-3-haiku-20240307",
+        "some-unknown-model",
+    ] {
+        assert_eq!(
+            maos_providers::anthropic::resolve_body_options(model, Some(0.25)).unwrap(),
+            None,
+            "{model}"
+        );
+        assert_refused(DEFAULT, &request(Some(model), 256, Some(0.25)));
     }
 }

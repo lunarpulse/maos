@@ -5,8 +5,8 @@
 //! v0.1-β ships the Anthropic driver (`complete` only). Streaming and
 //! multi-provider CI matrix ship in Story 5.5b.
 
-mod anthropic_wire;
 mod model_identity;
+mod model_wire;
 
 pub mod admitted;
 pub mod anthropic;

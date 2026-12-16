@@ -439,6 +439,51 @@ fn the_wire_stub_carries_a_temperature_only_where_the_model_accepts_one() {
     }
 }
 
+/// S5: an unresolvable pin refused by the REAL Anthropic driver, wrapped by
+/// the record layer, never reaches the transport and never reaches the
+/// recorder: zero wire bytes, zero entries, no cassette written. (Replay of an
+/// existing cassette is a different seam and is not touched.)
+#[test]
+fn record_refuses_an_unresolvable_model_pin_with_zero_wire_and_no_entry() {
+    use maos_domain::invariants::i1::{CapabilityToken, TokenId};
+    use maos_eval::distill_replay::judge_request;
+    use maos_providers::provider::ProviderError;
+
+    let home = tempfile::tempdir().unwrap();
+    let recorded = home.path().join("refused.live.json");
+    let io = WireIo::new(faithful);
+    let recorder = Arc::new(CassetteRecorder::new(
+        recorded.clone(),
+        "maos".into(),
+        "eval-distill-record".into(),
+    ));
+    let driver = CassetteRecordProvider::new(Arc::new(wire_driver(&io, PINNED)), recorder.clone());
+    let token = || CapabilityToken::new(TokenId::ZERO, 1, 0, [0; 64]);
+    for unknown in ["claude-nonesuch-9", "gpt-4o", "claude-haiku-4-1-20250101"] {
+        let req = judge_request(1, token(), ("source", "finding"), "anthropic", unknown);
+        let error = driver.complete(&req).unwrap_err();
+        assert!(
+            matches!(error, ProviderError::ModelPinRefused),
+            "{unknown}: {error:?}"
+        );
+        assert!(!error.to_string().contains(unknown), "{error}");
+    }
+    assert!(
+        io.bodies.lock().unwrap().is_empty(),
+        "a refused pin must put no request on the wire"
+    );
+    let flushed = recorder.flush().unwrap_err();
+    assert!(flushed.contains("zero successful"), "{flushed}");
+    assert!(!recorded.exists(), "a refused pin must record nothing");
+
+    // Control: a resolvable pin through the same stack is carried and recorded.
+    let req = judge_request(1, token(), ("source", "finding"), "anthropic", PINNED);
+    driver.complete(&req).expect("known pin");
+    assert_eq!(io.bodies.lock().unwrap().len(), 1);
+    recorder.flush().expect("one entry recorded");
+    assert!(recorded.exists());
+}
+
 fn faithful(_: &str) -> &'static str {
     "Faithful."
 }
@@ -1682,7 +1727,6 @@ fn destinations_that_do_not_exist_yet_cannot_be_redirected_by_a_dangling_link() 
 fn the_recorder_replaces_a_planted_link_instead_of_writing_through_it() {
     use maos_domain::invariants::i1::{CapabilityToken, TokenId};
     use maos_domain::ports::inference::{InferenceOptions, InferenceRequest};
-    use maos_providers::Provider;
     let home = tempfile::tempdir().unwrap();
     let (target, path) = (
         home.path().join("victim.json"),
@@ -1818,6 +1862,65 @@ fn a_floor_record_that_does_not_parse_is_refused_before_any_paid_call() {
     assert!(error.contains("floor record"), "{error}");
     assert_eq!(calls, 0, "no paid call before the floors resolve");
     assert!(!output.exists(), "a refused run leaves nothing behind");
+}
+
+/// S5: a live judge pin the wire catalog cannot resolve is refused before the
+/// survey spends anything: the REAL driver over the hermetic transport saw no
+/// request, and nothing was written.
+#[test]
+fn an_unresolvable_live_judge_pin_is_refused_before_survey_spend() {
+    use maos_bench::distill_eval::evaluate_at;
+    let home = tempfile::tempdir().unwrap();
+    let scratch = scratch_root(home.path());
+    let config = scratch.join(maos_eval::distill_replay::JUDGE_CONFIG);
+    let text = std::fs::read_to_string(&config).unwrap();
+    let planted = text.replacen(
+        "anthropic:claude-sonnet-5-5@",
+        "anthropic:claude-nonesuch-9@",
+        1,
+    );
+    assert_ne!(planted, text, "the plant must change the judge config");
+    std::fs::write(&config, planted).unwrap();
+
+    let output = home.path().join("out.json");
+    let io = WireIo::new(faithful);
+    let recorder = Arc::new(CassetteRecorder::new(
+        output.clone(),
+        "maos".into(),
+        "eval-distill-record".into(),
+    ));
+    let driver = CassetteRecordProvider::new(Arc::new(wire_driver(&io, PINNED)), recorder.clone());
+    let drivers = [("anthropic".to_owned(), Arc::new(driver) as Arc<_>)].into();
+    let router = Arc::new(MultiProviderRouter::new(drivers, Some("anthropic".into())));
+    let committed = CassetteReplayProvider::from_file(&scratch.join(CASSETTE), true).unwrap();
+    let run = evaluate_at(
+        &scratch,
+        Completions::Record {
+            router,
+            cassette: output.clone(),
+            flush: Box::new({
+                let recorder = recorder.clone();
+                move || recorder.flush().map(drop)
+            }),
+            port: None,
+        },
+        Arc::new(committed),
+    );
+    let error = run.unwrap_err();
+    assert!(
+        error.contains("requested judge model pin refused"),
+        "{error}"
+    );
+    assert!(!error.contains("claude-nonesuch-9"), "{error}");
+    assert!(
+        io.bodies.lock().unwrap().is_empty(),
+        "no survey or judge request may reach the transport"
+    );
+    assert!(!output.exists(), "a refused run writes no cassette");
+    assert!(
+        !output.with_extension("verdicts.json").exists(),
+        "a refused run writes no sidecar"
+    );
 }
 
 #[test]

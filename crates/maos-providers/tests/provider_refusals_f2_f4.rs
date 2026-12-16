@@ -12,7 +12,11 @@ use serde_json::{json, Value};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-const MODEL: &str = "test-model";
+// Reviewed selectors from `xtask/model-profiles.toml` (the wire guard rejects
+// unreviewed ids), one per provider that this file drives.
+const ANTHROPIC_MODEL: &str = "claude-haiku-5-5";
+const GEMINI_MODEL: &str = "gemini-3.5-flash-lite";
+const OLLAMA_MODEL: &str = "llama3.1:8b";
 const KEY: &str = "syntheticcredential123456789";
 const BODY: &str = "rate limit: retry in 999 seconds";
 
@@ -96,7 +100,7 @@ fn anthropic(wire: &Arc<Wire>) -> AnthropicProvider {
     AnthropicProvider::with_api_key(
         wire.clone(),
         "https://test.invalid".into(),
-        MODEL.into(),
+        ANTHROPIC_MODEL.into(),
         KEY.into(),
     )
     .unwrap()
@@ -105,14 +109,14 @@ fn gemini(wire: &Arc<Wire>) -> GeminiProvider {
     GeminiProvider::with_api_key(
         wire.clone(),
         "https://test.invalid".into(),
-        MODEL.into(),
+        GEMINI_MODEL.into(),
         KEY.into(),
     )
     .unwrap()
 }
 fn anthropic_body(content: Value) -> Vec<u8> {
     serde_json::to_vec(
-        &json!({"id":"response-123", "model":MODEL, "content":content,
+        &json!({"id":"response-123", "model":ANTHROPIC_MODEL, "content":content,
         "stop_reason":"end_turn", "usage":{"input_tokens":3,"output_tokens":5}}),
     )
     .unwrap()
@@ -134,14 +138,16 @@ fn admitted_gate_refuses_every_entry_point_before_transport() {
         None,
         None,
     );
-    let driver = AdmittedModels::new(anthropic(&wire), vec![MODEL.into()]);
+    let driver = AdmittedModels::new(anthropic(&wire), vec![ANTHROPIC_MODEL.into()]);
     let pin = "not-admitted-private-pin";
     let req = request(Some(pin));
     assert_pin(driver.complete(&req).unwrap_err(), pin);
     assert_pin(driver.check_recording(&req).unwrap_err(), pin);
     assert_pin(driver.complete_recorded(&req).unwrap_err(), pin);
     assert_eq!(wire.calls(), 0);
-    let accepted = driver.complete_recorded(&request(Some(MODEL))).unwrap();
+    let accepted = driver
+        .complete_recorded(&request(Some(ANTHROPIC_MODEL)))
+        .unwrap();
     assert_eq!(accepted.response.text, "ok");
     assert_eq!(accepted.receipt_id, "response-123");
     assert_eq!(wire.calls(), 1);
@@ -149,9 +155,11 @@ fn admitted_gate_refuses_every_entry_point_before_transport() {
 
 #[test]
 fn gemini_direct_pin_refusal_and_matching_controls() {
-    let body = serde_json::to_vec(&json!({"responseId":"response-123", "modelVersion":MODEL,
+    let body = serde_json::to_vec(
+        &json!({"responseId":"response-123", "modelVersion":GEMINI_MODEL,
         "candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"ok"}]}}],
-        "usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":5}}))
+        "usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":5}}),
+    )
     .unwrap();
     let wire = Wire::new(200, body, None, None);
     let driver = gemini(&wire);
@@ -162,7 +170,7 @@ fn gemini_direct_pin_refusal_and_matching_controls() {
         assert_pin(driver.complete_recorded(&req).unwrap_err(), pin);
     }
     assert_eq!(wire.calls(), 0);
-    let req = request(Some(MODEL));
+    let req = request(Some(GEMINI_MODEL));
     assert!(driver.check_recording(&req).is_ok());
     assert_eq!(driver.complete(&req).unwrap().text, "ok");
     assert_eq!(
@@ -236,7 +244,7 @@ fn anthropic_text_blocks_are_atomic_in_both_paths() {
             None,
         );
         let driver = anthropic(&wire);
-        let req = request(Some(MODEL));
+        let req = request(Some(ANTHROPIC_MODEL));
         assert!(matches!(
             driver.complete(&req),
             Err(ProviderError::Serde(_))
@@ -257,7 +265,7 @@ fn anthropic_text_blocks_are_atomic_in_both_paths() {
         None,
     );
     let driver = anthropic(&wire);
-    let req = request(Some(MODEL));
+    let req = request(Some(ANTHROPIC_MODEL));
     let ordinary = driver.complete(&req).unwrap();
     let recorded = driver.complete_recorded(&req).unwrap();
     assert_eq!(ordinary.text, "beforeafter");
@@ -300,7 +308,7 @@ fn retry_after_is_header_derived_and_body_is_unchanged() {
     ] {
         let wire = Wire::new(status, BODY.as_bytes().to_vec(), header, None);
         let driver = anthropic(&wire);
-        let req = request(Some(MODEL));
+        let req = request(Some(ANTHROPIC_MODEL));
         assert_rejection(driver.complete(&req).unwrap_err(), status, expected);
         assert_rejection(
             driver.complete_recorded(&req).unwrap_err(),
@@ -317,9 +325,13 @@ fn retry_after_is_header_derived_and_body_is_unchanged() {
 #[test]
 fn recorded_ollama_request_id_is_never_a_retry_hint() {
     let wire = Wire::new(429, BODY.as_bytes().to_vec(), Some("2"), Some("123"));
-    let driver =
-        OllamaProvider::new(wire.clone(), "https://test.invalid".into(), MODEL.into()).unwrap();
-    let req = request(Some(MODEL));
+    let driver = OllamaProvider::new(
+        wire.clone(),
+        "https://test.invalid".into(),
+        OLLAMA_MODEL.into(),
+    )
+    .unwrap();
+    let req = request(Some(OLLAMA_MODEL));
     assert_rejection(driver.complete(&req).unwrap_err(), 429, Some(2000));
     assert_rejection(driver.complete_recorded(&req).unwrap_err(), 429, None);
     assert_eq!(

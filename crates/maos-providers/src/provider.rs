@@ -370,19 +370,23 @@ fn echoes_credential(model: &str, credential: &str) -> bool {
 }
 
 /// Preflight of the resolved `model` before any transport or recorded
-/// authorization: it must be an audit-safe token and must not echo
-/// `credential` (when the driver has one). A refusal is
+/// authorization: it must be an audit-safe token, must not echo `credential`
+/// (when the driver has one), and must resolve to a wire policy for
+/// `provider`. Success returns that policy. A refusal is
 /// [`ProviderError::ModelPinRefused`] when the request pins a model
 /// (`req.options.model_id`), else [`ProviderError::Unconfigured`] (the
 /// configured selector is unusable). Neither the model nor the credential
 /// appears in the error.
 pub(crate) fn validate_request_model(
     req: &InferenceRequest,
+    provider: &str,
     model: &str,
     credential: Option<&str>,
-) -> Result<(), ProviderError> {
+) -> Result<crate::model_wire::WirePolicy, ProviderError> {
     if audit_safe_model_id(model) && !credential.is_some_and(|c| echoes_credential(model, c)) {
-        return Ok(());
+        if let Some(policy) = crate::model_wire::policy(provider, model)? {
+            return Ok(policy);
+        }
     }
     Err(if req.options.model_id.is_some() {
         ProviderError::ModelPinRefused

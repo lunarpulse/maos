@@ -536,6 +536,22 @@ fn run(
         } => (router, cassette, Some(flush), port),
     };
     let record = flush.is_some();
+    // Refuse an unresolved live judge before spending even on the survey.
+    // A historical cassette is not revalidated against today's wire catalog.
+    let live_judge_temperature = if record {
+        let requested = Some(scorer::JUDGE_TEMPERATURE);
+        Some(if provider == "anthropic" {
+            maos_providers::anthropic::resolve_body_options(&model, requested)
+                .map_err(|error| error.to_string())?
+                .ok_or("requested judge model pin refused")?
+                .temperature
+                .is_some()
+        } else {
+            requested.is_some()
+        })
+    } else {
+        None
+    };
     if let Some(repeat) = &judge_repeat {
         if !record && !offline {
             return Err("--judge-repeat needs the record mode's live router".into());
@@ -925,16 +941,7 @@ fn run(
     // Replay cannot recover the historical wire options from completions.
     // For a live judge, report the plan used by the driver, not whether the
     // vendor honored the parameter.
-    let temperature_applied = (record && judge_repeat_total > 0).then(|| {
-        let requested = Some(scorer::JUDGE_TEMPERATURE);
-        if provider == "anthropic" {
-            maos_providers::anthropic::resolve_body_options(&model, requested)
-                .temperature
-                .is_some()
-        } else {
-            requested.is_some()
-        }
-    });
+    let temperature_applied = live_judge_temperature.filter(|_| judge_repeat_total > 0);
     if record {
         let sidecar = scorer::verdicts_sidecar(&cassette);
         write_replacing(

@@ -186,9 +186,8 @@ pub struct ProfileDocument {
     pub families: BTreeMap<String, FamilyDoc>,
     #[serde(default)]
     pub models: Vec<ModelDoc>,
-    /// Compatibility data for the Anthropic wire projection: unique base
-    /// tokens (optional trailing eight-digit snapshot) that keep omitting
-    /// sampling when no profile covers the id. Admits nothing.
+    /// Historical snapshots validate this retired list before discarding it.
+    /// It has no effect on current model resolution or admission.
     #[serde(default)]
     pub legacy_anthropic_sampling_omissions: Vec<String>,
 }
@@ -236,7 +235,6 @@ pub struct ModelProfiles {
     default_models: BTreeMap<String, String>,
     families: BTreeMap<String, Family>,
     models: BTreeMap<String, BTreeMap<String, ModelEntry>>,
-    legacy_anthropic_sampling_omissions: Vec<String>,
 }
 
 fn parse_version(s: &str) -> Result<Version, String> {
@@ -354,15 +352,15 @@ impl ModelProfiles {
             return Err(format!("schema `{}` is not `{SCHEMA}`", doc.schema));
         }
 
+        // Historical snapshots still have to pass their input contract.
+        // These declarations are never projected or used for admission.
         let mut seen_legacy = BTreeSet::new();
         for token in &doc.legacy_anthropic_sampling_omissions {
             let ctx = format!("legacy_anthropic_sampling_omissions `{token}`");
             check_ident("legacy omission base", token).map_err(|e| format!("{ctx}: {e}"))?;
-            let b = token.as_bytes();
-            if b.len() > 8
-                && b[b.len() - 9] == b'-'
-                && b[b.len() - 8..].iter().all(u8::is_ascii_digit)
-            {
+            if token.rsplit_once('-').is_some_and(|(_, suffix)| {
+                suffix.len() == 8 && suffix.bytes().all(|b| b.is_ascii_digit())
+            }) {
                 return Err(format!("{ctx}: lists a dated id; list the base token"));
             }
             if !seen_legacy.insert(token.as_str()) {
@@ -427,16 +425,16 @@ impl ModelProfiles {
             default_models,
             families,
             models,
-            legacy_anthropic_sampling_omissions: doc.legacy_anthropic_sampling_omissions,
         })
     }
 
-    /// Deterministic inert JSON for the Anthropic wire projection: one
-    /// family per Anthropic family (grammar and ordered cumulative
-    /// boundaries), exact overlays by full id, and the legacy omission bases.
-    /// Consumed by the build script; `anthropic_wire` embeds the bytes and
+    /// Deterministic inert JSON for the runtime wire projection: every
+    /// validated family (provider, grammar, baseline; Anthropic families
+    /// also carry ordered cumulative wire boundaries) and every exact entry
+    /// by `(provider, id)` (Anthropic exact entries carry their wire policy).
+    /// Consumed by the build script; `model_wire` embeds the bytes and
     /// deserializes [`wire_data::Projection`] once.
-    pub(crate) fn render_anthropic_wire(&self) -> Result<Vec<u8>, serde_json::Error> {
+    pub(crate) fn render_wire(&self) -> Result<Vec<u8>, serde_json::Error> {
         let policy = |facts: &Facts| {
             let (sampling, thinking) = facts.wire_policy();
             wire_data::WirePolicy {
@@ -448,24 +446,32 @@ impl ModelProfiles {
             families: self
                 .families
                 .values()
-                .filter(|f| f.provider == "anthropic")
                 .map(|family| wire_data::Family {
+                    provider: family.provider.clone(),
                     grammar: family.grammar.clone(),
-                    boundaries: family
-                        .entries
-                        .iter()
-                        .map(|e| (e.version, policy(&e.state)))
-                        .collect(),
+                    baseline: family.baseline,
+                    boundaries: if family.provider == "anthropic" {
+                        family
+                            .entries
+                            .iter()
+                            .map(|e| (e.version, policy(&e.state)))
+                            .collect()
+                    } else {
+                        Vec::new()
+                    },
                 })
                 .collect(),
             exact: self
                 .models
-                .get("anthropic")
-                .into_iter()
-                .flatten()
-                .map(|(id, m)| (id.clone(), policy(&m.facts)))
+                .iter()
+                .flat_map(|(provider, models)| {
+                    models.iter().map(move |(id, m)| wire_data::Exact {
+                        provider: provider.clone(),
+                        id: id.clone(),
+                        policy: (provider == "anthropic").then(|| policy(&m.facts)),
+                    })
+                })
                 .collect(),
-            legacy_omit_sampling: self.legacy_anthropic_sampling_omissions.clone(),
         };
         serde_json::to_vec(&projection)
     }

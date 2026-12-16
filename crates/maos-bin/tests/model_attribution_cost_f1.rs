@@ -80,7 +80,7 @@ fn server(reply: Value) -> (String, thread::JoinHandle<(String, Value)>) {
 
 fn witness(provider: &str, returned: Option<&str>, observed: Option<&str>, record: bool) {
     let requested = if provider == "gemini" {
-        "gemini-2.5-flash"
+        "gemini-3.5-flash-lite"
     } else {
         "gpt-4o-mini"
     };
@@ -260,7 +260,7 @@ fn openai_model_identity_is_accounted_before_refusal() {
 #[test]
 fn gemini_model_identity_and_thought_tokens_are_accounted_before_refusal() {
     for (returned, observed) in [
-        (Some("gemini-2.5-flash"), Some("gemini-2.5-flash")),
+        (Some("gemini-3.5-flash-lite"), Some("gemini-3.5-flash-lite")),
         (Some("gemini-2.5-pro"), Some("gemini-2.5-pro")),
         (None, None),
     ] {

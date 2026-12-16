@@ -71,7 +71,7 @@ fn compatible_bad_key_refuses_before_transport() {
         SecretKey::KimiApiKey,
         io,
         "https://test.invalid".into(),
-        "model".into(),
+        "kimi-k3.1-pro".into(),
         Some(Arc::new(Store(
             SecretKey::KimiApiKey,
             "never-echo\u{1}".into(),

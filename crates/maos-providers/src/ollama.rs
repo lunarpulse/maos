@@ -102,14 +102,14 @@ impl Provider for OllamaProvider {
 
     fn complete(&self, req: &InferenceRequest) -> Result<InferenceResponse, ProviderError> {
         let model_id = self.model(req)?;
-        crate::provider::validate_request_model(req, model_id, None)?;
+        crate::provider::validate_request_model(req, "ollama", model_id, None)?;
         let wire = self.exchange(req, model_id, "retry-after")?;
         crate::provider::finish_live(req, model_id, wire.response)
     }
 
     /// A safe configured endpoint; no further constraint on the request.
     fn check_recording(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
-        crate::provider::validate_request_model(req, self.model(req)?, None)?;
+        crate::provider::validate_request_model(req, "ollama", self.model(req)?, None)?;
         crate::provider::validate_receipt_endpoint(&self.endpoint_url)
     }
 
@@ -122,7 +122,7 @@ impl Provider for OllamaProvider {
         req: &InferenceRequest,
     ) -> Result<crate::provider::RecordedCompletion, ProviderError> {
         let model_id = self.model(req)?;
-        crate::provider::validate_request_model(req, model_id, None)?;
+        crate::provider::validate_request_model(req, "ollama", model_id, None)?;
         crate::provider::validate_receipt_endpoint(&self.endpoint_url)?;
         let wire = self.exchange(req, model_id, "x-request-id")?;
         // A repeated receipt field is the transport's to refuse (the collector's

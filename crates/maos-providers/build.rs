@@ -1,5 +1,5 @@
-//! Projects the reviewed model-profile TOML into inert Anthropic wire
-//! data (`OUT_DIR/anthropic_wire.json`). Full validation stays on the
+//! Projects the reviewed model-profile TOML into inert wire
+//! data (`OUT_DIR/model_wire.json`). Full validation stays on the
 //! build host and in the offline audit; serving uses only the projection.
 
 #![allow(dead_code)]
@@ -23,12 +23,12 @@ fn main() {
     let rendered = toml::from_str::<ProfileDocument>(PROFILE_TOML)
         .map_err(|e| e.to_string())
         .and_then(|doc| ModelProfiles::validate(doc).map_err(|e| e.to_string()))
-        .and_then(|profiles| profiles.render_anthropic_wire().map_err(|e| e.to_string()))
+        .and_then(|profiles| profiles.render_wire().map_err(|e| e.to_string()))
         .unwrap_or_else(|e| {
             eprintln!("error: xtask/model-profiles.toml: {e}");
             process::exit(1);
         });
 
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));
-    fs::write(out.join("anthropic_wire.json"), rendered).expect("write anthropic_wire.json");
+    fs::write(out.join("model_wire.json"), rendered).expect("write model_wire.json");
 }

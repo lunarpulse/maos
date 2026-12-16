@@ -190,10 +190,7 @@ fn sampling_parameters_are_omitted_for_the_documented_models() {
         ("claude-fable-5-2", None),
         ("claude-fable-5-1", None),
         ("claude-fable-5", None),
-        ("claude-mythos-5-2", None),
-        ("claude-mythos-5-1", None),
-        ("claude-mythos-5", None),
-        ("claude-mythos-preview", None),
+        // Mythos has no catalog profile and is refused (see below).
         ("claude-opus-5-5", None),
         ("claude-opus-5", None),
         ("claude-opus-4-8", None),
@@ -228,17 +225,9 @@ fn older_models_keep_their_requested_temperature() {
     for model in [
         "claude-haiku-4-5-20251001",
         "claude-haiku-4-5",
-        "claude-3-haiku-20240307",
-        "claude-3-5-haiku-20241022",
-        "claude-sonnet-4-5-20250929",
         "claude-sonnet-4-6",
         "claude-opus-4-5-20251101",
         "claude-opus-4-6",
-        "some-unknown-model",
-        // Malformed or unmatched ids fall back to pass-through.
-        "claude-sonnet-5-5-preview",
-        "claude-mythos-5-3",
-        "sonnet-5-5",
     ] {
         let body = wire_body(&request(Some(model), 256, Some(0.25)));
         assert_eq!(body["temperature"], 0.25, "{model}");
@@ -250,6 +239,37 @@ fn older_models_keep_their_requested_temperature() {
     // No requested temperature, no temperature on the wire, on any model.
     let body = wire_body(&request(Some("claude-haiku-4-5-20251001"), 256, None));
     assert!(body.get("temperature").is_none());
+}
+
+/// Retired, below-baseline, malformed, unknown and Mythos ids have no profile:
+/// the driver refuses them before any byte is sent instead of passing the
+/// requested temperature through.
+#[test]
+fn unprofiled_models_are_refused_before_any_request() {
+    for model in [
+        "claude-3-haiku-20240307",
+        "claude-3-5-haiku-20241022",
+        "claude-sonnet-4-5-20250929",
+        "some-unknown-model",
+        "claude-sonnet-5-5-preview",
+        "sonnet-5-5",
+        "claude-mythos-5-2",
+        "claude-mythos-5-1",
+        "claude-mythos-5",
+        "claude-mythos-preview",
+        "claude-mythos-5-3",
+    ] {
+        let io = ok(json!([{ "type": "text", "text": "x" }]), model);
+        let error = driver(io.clone(), KEY)
+            .complete(&request(Some(model), 256, Some(0.25)))
+            .expect_err(model);
+        assert!(
+            matches!(error, ProviderError::ModelPinRefused),
+            "{model}: {error:?}"
+        );
+        let sent = io.recorded.lock().unwrap();
+        assert!(sent.url.is_empty() && sent.body.is_empty(), "{model}");
+    }
 }
 
 #[test]
