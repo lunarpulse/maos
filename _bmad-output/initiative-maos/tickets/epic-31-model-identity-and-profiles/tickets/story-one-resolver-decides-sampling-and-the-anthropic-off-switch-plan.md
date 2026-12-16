@@ -3,7 +3,7 @@ title: 'One resolver decides sampling and the Anthropic off switch'
 type: feature
 ticket: 4
 created: '2026-12-16'
-status: built
+status: done
 baseline_revision: 'cd764da241cb5cc03f941ea3a2e80e2d0430216f'
 route: full
 route_source: auto
@@ -55,7 +55,7 @@ deferred: []
 - [x] Capture and pin pre-cutover Anthropic bytes; validate all unchanged requests in `anthropic_5_5_live_leg_correction.rs`.
 - [x] Switch the body to the compiled profile and prove switches, inheritance, unknown fallback, and caps through transport in `model_resolver_s3b.rs`.
 - [x] Make prospective judge provenance share the wire plan, and prove live, historical, and report paths in `eval_distill_18_3.rs` and `spirit_eval_protocol_28_1.rs`.
-- [ ] Run focused tests, one planted negative, scoped prepush, and exact-SHA main CI before closing.
+- [x] Run focused tests, one planted negative, scoped prepush, and exact-SHA main CI before closing.
 
 ## Implementation Notes
 
@@ -95,7 +95,10 @@ deferred: []
 
 ## Auto Run Result
 
-Status: built
+Status: done
 
 - One audited, profile-backed plan controls Anthropic wire sampling and the off switch. The original admitted request bytes, endpoint, and model choices are preserved. Historical replay reports unknown temperature provenance without weakening archive identity or scoring checks.
-- Required local prepush and the exact `main` CI run remain before ticket closure.
+- Local `prepush` exited 0 in 1,116 s (50 checks passed, four documented skips). The lockfile edge selected the workspace test leg; it passed, including the workspace serializer mode. The unchanged composition gate and `cargo deny` passed.
+- The isolated branch fast-forwarded remote `main` to `4ab2b13d89669be853d3acb058f61766b43f7925`; the original checkout was left untouched because it carries local lockfile changes.
+- [Hosted discipline #49813189580, attempt 1](https://github.com/lunarpulse/maos/actions/runs/49813189580/attempts/1) passed on that exact SHA. Workspace, multi-tenant Loom, ship-gate completeness, release-ready and aggregate passed. The [container gate](https://github.com/lunarpulse/maos/actions/runs/49813189580/job/153520827134) measured 139,952,073 B against the unchanged 140,022,361 B cap (70,288 B headroom).
+- No hosted work-branch or PR jobs, live provider calls, or release/tag dispatches. This docs-only closure does not request another hosted run.
