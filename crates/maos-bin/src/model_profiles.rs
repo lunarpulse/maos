@@ -70,6 +70,9 @@ struct DefaultsDoc {
     #[serde(default)]
     #[allow(dead_code)]
     models: IgnoredAny,
+    #[serde(default)]
+    #[allow(dead_code)]
+    legacy_anthropic_sampling_omissions: IgnoredAny,
 }
 
 /// The provider keys of the full grammar stay accepted (so a typo is still

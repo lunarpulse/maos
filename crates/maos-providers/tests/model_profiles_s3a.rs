@@ -301,3 +301,125 @@ fn continuation_must_be_resolved_explicitly() {
         .remove("continuation");
     assert!(validate(doc).is_err());
 }
+
+#[test]
+fn more_than_256_grammar_positions_still_resolve_short_ids_with_real_facts() {
+    // 32 disjoint eight-byte tiers contribute 256 positions on their own.
+    let tiers: Vec<String> = (0..32).map(|i| format!("tier{i:04}")).collect();
+    assert!(tiers.iter().all(|t| t.len() == 8));
+    let mut doc = document();
+    let family = &mut doc["families"]["unit"];
+    family["grammar"] = json!("unit-{major}[-{minor}]-{tier}");
+    family["tiers"] = json!(tiers);
+    family["declares"] = json!(["unit-2-tier0000"]);
+    family["versions"][0]["declares"] = json!(["unit-2-1-tier0001"]);
+    family["versions"][1]["declares"] = json!(["unit-2-2-tier0002"]);
+    doc["providers"]["anthropic"]["default_model"] = json!("unit-2-tier0000");
+    doc["models"] = json!([]);
+    let profiles = validate(doc).unwrap();
+
+    let declared = profiles.resolve("anthropic", "unit-2-tier0000").unwrap();
+    assert_eq!(
+        declared.source,
+        ProfileSource::Declared {
+            entry: "unit@2.0".into()
+        }
+    );
+    assert_eq!(declared.verified, "2026-01-01");
+    assert_eq!(declared.facts["max_output_tokens"], 100);
+    assert_eq!(declared.facts["api_version"], "test-api-v1");
+    assert_eq!(declared.snapshot_date, None);
+
+    let inherited = profiles.resolve("anthropic", "unit-2-tier0031").unwrap();
+    assert_eq!(
+        inherited.source,
+        ProfileSource::Inherited {
+            from: "unit@2.0".into()
+        }
+    );
+    assert_eq!(inherited.facts, declared.facts);
+
+    let later = profiles.resolve("anthropic", "unit-2-2-tier0002").unwrap();
+    assert_eq!(
+        later.source,
+        ProfileSource::Declared {
+            entry: "unit@2.2".into()
+        }
+    );
+    assert_eq!(later.facts["max_output_tokens"], 200);
+    for invalid in ["unit-2-tier0032", "unit-2-tier000", "unit-2-tier00000"] {
+        assert!(profiles.resolve("anthropic", invalid).is_err(), "{invalid}");
+    }
+}
+
+#[test]
+fn emit_off_is_refused_for_non_anthropic_providers_whether_true_or_false() {
+    let non_anthropic = |emit: Option<bool>| {
+        let mut doc = document();
+        let provider = doc["providers"]["anthropic"].take();
+        doc["providers"] = json!({ "openai": provider });
+        doc["families"]["unit"]["provider"] = json!("openai");
+        doc["models"] = json!([]);
+        if let Some(emit) = emit {
+            doc["families"]["unit"]["thinking"]["emit_off"] = json!(emit);
+        }
+        validate(doc)
+    };
+    non_anthropic(None).expect("control: the same document without emit_off loads");
+    for emit in [false, true] {
+        let err = non_anthropic(Some(emit)).unwrap_err();
+        assert!(err.contains("emit_off"), "emit_off={emit}: {err}");
+    }
+
+    let mut anthropic = document();
+    anthropic["families"]["unit"]["thinking"]["emit_off"] = json!(false);
+    let profiles = validate(anthropic).unwrap();
+    assert_eq!(
+        profiles.resolve("anthropic", "unit-2-0").unwrap().facts["thinking"]["emit_off"],
+        false
+    );
+}
+
+#[test]
+fn emit_off_true_is_refused_only_when_the_known_default_effort_exceeds_the_switch_max() {
+    // The synthetic 2.2 layer drops the off switch (`none`), so a baseline
+    // `emit_off = true` must be switched back off there to stay coherent.
+    let emitting = || {
+        let mut doc = document();
+        doc["families"]["unit"]["thinking"]["emit_off"] = json!(true);
+        doc["families"]["unit"]["versions"][1]["thinking"]["emit_off"] = json!(false);
+        doc
+    };
+
+    // Known merged default (high) equals the switch max (high): accepted.
+    let profiles = validate(emitting()).unwrap();
+    for (id, emit) in [("unit-2-0", true), ("unit-2-1", true), ("unit-2-2", false)] {
+        let facts = profiles.resolve("anthropic", id).unwrap().facts;
+        assert_eq!(facts["thinking"]["emit_off"], emit, "{id}");
+    }
+
+    // Known default (low) below the switch max (high): accepted.
+    let mut below = emitting();
+    below["families"]["unit"]["effort"]["default"] = json!("low");
+    below["families"]["unit"]["versions"][1]["effort"] = json!({"default": "low"});
+    validate(below).unwrap();
+
+    // Known default (high) above the switch max (low): refused.
+    let mut above = emitting();
+    above["families"]["unit"]["thinking"]["off"]["max_effort"] = json!("low");
+    let err = validate(above).unwrap_err();
+    assert!(err.contains("exceeds the off switch"), "{err}");
+
+    // The same ceiling without emit_off is not a refusal: nothing is emitted.
+    let mut not_emitted = document();
+    not_emitted["families"]["unit"]["thinking"]["off"]["max_effort"] = json!("low");
+    validate(not_emitted).unwrap();
+
+    // A later version that lowers only the ceiling is judged against the
+    // default it inherits (high > low).
+    let mut inherited = emitting();
+    inherited["families"]["unit"]["versions"][0]["thinking"] =
+        json!({"off": {"kind": "guaranteed", "value": "disabled", "max_effort": "low"}});
+    let err = validate(inherited).unwrap_err();
+    assert!(err.contains("exceeds the off switch"), "{err}");
+}

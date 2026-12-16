@@ -3,6 +3,11 @@
 # verification, not runtime probing.
 schema = "maos.model-profiles/v2"
 
+# Compatibility data only (admits nothing): Anthropic ids that no family
+# profile covers keep omitting sampling. Base tokens; an optional trailing
+# eight-digit snapshot is matched at run time.
+legacy_anthropic_sampling_omissions = ["claude-mythos-5-2", "claude-mythos-5-1", "claude-mythos-5", "claude-mythos-preview"]
+
 [providers.anthropic]
 api_version = "2023-06-01"
 default_model = "claude-haiku-5-5"
@@ -99,7 +104,7 @@ verified = "2026-12-15"
 [[families.claude-sonnet.versions]]
 at = "5.5"
 declares = ["claude-sonnet-5-5"]
-thinking = { off = { kind = "up_front_only", value = "between_tools", max_effort = "high" } }
+thinking = { emit_off = true, off = { kind = "up_front_only", value = "between_tools", max_effort = "high" } }
 docs = ["https://platform.claude.com/docs/en/build-with-claude/thinking"]
 verified = "2026-12-15"
 
@@ -119,7 +124,7 @@ verified = "2026-12-15"
 at = "5.5"
 declares = ["claude-haiku-5-5"]
 sampling = "non-default-rejected"
-thinking = { default_on = true, off = { kind = "guaranteed", value = "disabled", max_effort = "high" } }
+thinking = { default_on = true, emit_off = true, off = { kind = "guaranteed", value = "disabled", max_effort = "high" } }
 max_output_tokens = 128000
 unset = ["reasoning_budget"]
 effort = { levels = ["low", "medium", "high", "xhigh", "max"], default = "medium" }

@@ -95,6 +95,9 @@ impl Continuation {
 #[serde(deny_unknown_fields)]
 pub struct ThinkingDoc {
     pub default_on: Option<bool>,
+    /// Anthropic only: send the existing `off.value` on the wire when
+    /// thinking is not wanted. Absent or `false` keeps the old body.
+    pub emit_off: Option<bool>,
     pub off: Option<OffDoc>,
 }
 
@@ -169,6 +172,7 @@ pub(super) struct Budget {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct Facts {
     default_on: Option<bool>,
+    emit_off: Option<bool>,
     off: Option<Off>,
     sampling: Option<Sampling>,
     max_output: Option<MaxOut>,
@@ -265,13 +269,17 @@ impl Patch {
         let mut set = Facts::default();
         if let Some(t) = doc.thinking {
             set.default_on = t.default_on;
+            set.emit_off = t.emit_off;
+            if t.emit_off.is_some() && provider != "anthropic" {
+                return Err("thinking.emit_off is allowed only for provider `anthropic`".into());
+            }
             set.off = t
                 .off
                 .as_ref()
                 .map(|o| off_from_doc(provider, o))
                 .transpose()?;
-            if t.default_on.is_none() && t.off.is_none() {
-                return Err("thinking names neither `default_on` nor `off`".into());
+            if t.default_on.is_none() && t.off.is_none() && t.emit_off.is_none() {
+                return Err("thinking names none of `default_on`, `off` or `emit_off`".into());
             }
         }
         set.sampling = doc.sampling;
@@ -412,6 +420,9 @@ impl Facts {
         if s.default_on.is_some() {
             self.default_on = s.default_on;
         }
+        if s.emit_off.is_some() {
+            self.emit_off = s.emit_off;
+        }
         if s.off.is_some() {
             self.off = s.off.clone(); // atomic variant replace
         }
@@ -450,6 +461,40 @@ impl Facts {
                     .into(),
             );
         }
+        if self.emit_off == Some(true)
+            && !matches!(
+                self.off,
+                Some(Off::Guaranteed { .. } | Off::UpFrontOnly { .. })
+            )
+        {
+            return Err(
+                "thinking.emit_off needs a `guaranteed` or `up_front_only` off value".into(),
+            );
+        }
+        if self.emit_off == Some(true) {
+            if let (
+                Some(
+                    Off::Guaranteed {
+                        max_effort: Some(ceiling),
+                        ..
+                    }
+                    | Off::UpFrontOnly {
+                        max_effort: Some(ceiling),
+                        ..
+                    },
+                ),
+                Some(default),
+            ) = (&self.off, self.effort_default)
+            {
+                if default > *ceiling {
+                    return Err(format!(
+                        "effort.default `{}` exceeds the off switch max_effort `{}` while thinking.emit_off is true",
+                        default.as_str(),
+                        ceiling.as_str()
+                    ));
+                }
+            }
+        }
         if self.sampling.is_none() {
             return Err("merged facts lack `sampling`".into());
         }
@@ -476,6 +521,22 @@ impl Facts {
         Ok(())
     }
 
+    /// Anthropic wire projection: whether `temperature` may be sent and the
+    /// off value to emit (`emit_off` with a usable off switch), if any.
+    pub(super) fn wire_policy(&self) -> (bool, Option<&str>) {
+        let sampling = matches!(
+            self.sampling,
+            Some(Sampling::Accepted | Sampling::AcceptedUnlessThinking | Sampling::Ignored)
+        );
+        let thinking = match (&self.off, self.emit_off) {
+            (Some(Off::Guaranteed { value, .. } | Off::UpFrontOnly { value, .. }), Some(true)) => {
+                Some(value.as_str())
+            }
+            _ => None,
+        };
+        (sampling, thinking)
+    }
+
     /// Stable JSON shape of the resolved facts. Absent optional facts are
     /// omitted, never null; `unknown` is serialized, never aliased.
     pub(super) fn to_json(&self) -> Value {
@@ -483,6 +544,9 @@ impl Facts {
         let mut thinking = Map::new();
         if let Some(on) = self.default_on {
             thinking.insert("default_on".into(), json!(on));
+        }
+        if let Some(emit) = self.emit_off {
+            thinking.insert("emit_off".into(), json!(emit));
         }
         if let Some(off) = &self.off {
             thinking.insert("off".into(), off_json(off));

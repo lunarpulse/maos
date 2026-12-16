@@ -167,41 +167,26 @@ impl Provider for AnthropicProvider {
     }
 }
 
-/// Models whose API rejects `temperature`/`top_p`/`top_k` with a 400: the
-/// thinking docs' "Sampling parameters" list, verbatim (Fable 5.2/5.1/5, Mythos
-/// 5.2/5.1/5/Preview, Opus 5.5/5/4.8/4.7, Sonnet 5.5/5, Haiku 5.5). Exact ids
-/// only (an optional `-YYYYMMDD` snapshot suffix aside): an id the docs do not
-/// list keeps the sampling parameters it is asked for, as before. A newly
-/// documented id MUST be added here when its docs are read.
-const NO_SAMPLING: &str = "claude-fable-5-2 claude-fable-5-1 claude-fable-5 claude-mythos-5-2 \
-    claude-mythos-5-1 claude-mythos-5 claude-mythos-preview claude-opus-5-5 claude-opus-5 \
-    claude-opus-4-8 claude-opus-4-7 claude-sonnet-5-5 claude-sonnet-5 claude-haiku-5-5";
-
-/// `model_id` without an optional trailing `-YYYYMMDD` snapshot date.
-fn base_id(model_id: &str) -> &str {
-    match model_id.rsplit_once('-') {
-        Some((base, date)) if date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()) => base,
-        _ => model_id,
-    }
+/// The sampling and thinking fields the Anthropic body carries for a model,
+/// from the reviewed model profiles. `temperature` is the requested value or
+/// `None` when the model rejects sampling parameters (callers recording a
+/// judge's provenance read it to stay truthful); `thinking` is the documented
+/// `thinking.type` that answers without up-front thinking.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AnthropicBodyOptions {
+    /// Temperature actually sent, if any.
+    pub temperature: Option<f32>,
+    /// `thinking.type` sent, if any.
+    pub thinking: Option<&'static str>,
 }
 
-/// Whether `model_id` accepts a `temperature`; `false` means the driver omits
-/// the requested value from the wire (callers recording a judge's provenance
-/// ask this to stay truthful).
-pub fn accepts_sampling(model_id: &str) -> bool {
-    !NO_SAMPLING.split(' ').any(|id| id == base_id(model_id))
-}
-
-/// The documented way to answer without up-front thinking, which would
-/// otherwise spend a short `max_tokens` before any text: Haiku 5.5 accepts
-/// `"disabled"` at `high` effort or below (default `medium`); Sonnet 5.5
-/// rejects it and takes `"between_tools"` instead (default effort `high`).
-/// Models that think by default and offer no switch are left alone.
-fn thinking_off(model_id: &str) -> Option<&'static str> {
-    match base_id(model_id) {
-        "claude-sonnet-5-5" => Some("between_tools"),
-        "claude-haiku-5-5" => Some("disabled"),
-        _ => None,
+/// Resolve what the request body carries for `model` given the requested
+/// `temperature`.
+pub fn resolve_body_options(model: &str, temperature: Option<f32>) -> AnthropicBodyOptions {
+    let policy = crate::anthropic_wire::policy(model);
+    AnthropicBodyOptions {
+        temperature: if policy.sampling { temperature } else { None },
+        thinking: policy.thinking,
     }
 }
 
@@ -214,10 +199,11 @@ fn build_request_body(req: &InferenceRequest, model_id: &str) -> serde_json::Val
             { "role": "user", "content": req.prompt }
         ]
     });
-    if let (Some(t), true) = (req.options.temperature, accepts_sampling(model_id)) {
+    let options = resolve_body_options(model_id, req.options.temperature);
+    if let Some(t) = options.temperature {
         body["temperature"] = serde_json::json!(t);
     }
-    if let Some(kind) = thinking_off(model_id) {
+    if let Some(kind) = options.thinking {
         body["thinking"] = serde_json::json!({ "type": kind });
     }
     body

@@ -13,7 +13,7 @@
 //! drivers do not consult it yet.
 //!
 //! Load-time guarantees (any violation is [`ProfileError::Invalid`]):
-//! * only providers in [`crate::PROVIDER_IDS`]; schema string exact;
+//! * only providers in [`crate::model_identity::PROVIDER_IDS`]; schema string exact;
 //! * grammars compile, are individually unambiguous, and no two families of
 //!   one provider share any id (exact language intersection);
 //! * baseline and every cumulative merge is complete; versions are strictly
@@ -26,8 +26,12 @@
 //! * every `default_model` is a well-formed id that resolves for its own
 //!   provider, else [`ProfileError::InvalidDefault`].
 
+#[path = "model_profiles/facts.rs"]
 mod facts;
-mod grammar;
+#[path = "model_profiles/grammar.rs"]
+pub(crate) mod grammar;
+#[path = "model_profiles/wire_data.rs"]
+pub(crate) mod wire_data;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -182,6 +186,11 @@ pub struct ProfileDocument {
     pub families: BTreeMap<String, FamilyDoc>,
     #[serde(default)]
     pub models: Vec<ModelDoc>,
+    /// Compatibility data for the Anthropic wire projection: unique base
+    /// tokens (optional trailing eight-digit snapshot) that keep omitting
+    /// sampling when no profile covers the id. Admits nothing.
+    #[serde(default)]
+    pub legacy_anthropic_sampling_omissions: Vec<String>,
 }
 
 type Version = (u32, u32);
@@ -227,6 +236,7 @@ pub struct ModelProfiles {
     default_models: BTreeMap<String, String>,
     families: BTreeMap<String, Family>,
     models: BTreeMap<String, BTreeMap<String, ModelEntry>>,
+    legacy_anthropic_sampling_omissions: Vec<String>,
 }
 
 fn parse_version(s: &str) -> Result<Version, String> {
@@ -245,12 +255,12 @@ fn fmt_version((major, minor): Version) -> String {
 }
 
 fn known_provider(p: &str) -> Result<(), String> {
-    if crate::PROVIDER_IDS.contains(&p) {
+    if crate::model_identity::PROVIDER_IDS.contains(&p) {
         Ok(())
     } else {
         Err(format!(
             "provider `{p}` is not one of {:?}",
-            crate::PROVIDER_IDS
+            crate::model_identity::PROVIDER_IDS
         ))
     }
 }
@@ -283,7 +293,7 @@ fn check_model_id(id: &str) -> Result<(), String> {
 /// Shared by full validation and the host's runtime projection.
 pub fn check_default_syntax(provider: &str, model: &str) -> Result<(), String> {
     known_provider(provider)?;
-    if crate::provider::audit_safe_model_id(model) {
+    if crate::model_identity::audit_safe_model_id(model) {
         Ok(())
     } else {
         Err("default model is not an audit-safe model id".into())
@@ -344,6 +354,22 @@ impl ModelProfiles {
             return Err(format!("schema `{}` is not `{SCHEMA}`", doc.schema));
         }
 
+        let mut seen_legacy = BTreeSet::new();
+        for token in &doc.legacy_anthropic_sampling_omissions {
+            let ctx = format!("legacy_anthropic_sampling_omissions `{token}`");
+            check_ident("legacy omission base", token).map_err(|e| format!("{ctx}: {e}"))?;
+            let b = token.as_bytes();
+            if b.len() > 8
+                && b[b.len() - 9] == b'-'
+                && b[b.len() - 8..].iter().all(u8::is_ascii_digit)
+            {
+                return Err(format!("{ctx}: lists a dated id; list the base token"));
+            }
+            if !seen_legacy.insert(token.as_str()) {
+                return Err(format!("{ctx}: listed twice"));
+            }
+        }
+
         let mut bases: BTreeMap<&str, Facts> = BTreeMap::new();
         let mut default_models = BTreeMap::new();
         for (p, d) in &doc.providers {
@@ -401,7 +427,47 @@ impl ModelProfiles {
             default_models,
             families,
             models,
+            legacy_anthropic_sampling_omissions: doc.legacy_anthropic_sampling_omissions,
         })
+    }
+
+    /// Deterministic inert JSON for the Anthropic wire projection: one
+    /// family per Anthropic family (grammar and ordered cumulative
+    /// boundaries), exact overlays by full id, and the legacy omission bases.
+    /// Consumed by the build script; `anthropic_wire` embeds the bytes and
+    /// deserializes [`wire_data::Projection`] once.
+    pub(crate) fn render_anthropic_wire(&self) -> Result<Vec<u8>, serde_json::Error> {
+        let policy = |facts: &Facts| {
+            let (sampling, thinking) = facts.wire_policy();
+            wire_data::WirePolicy {
+                sampling,
+                thinking: thinking.map(str::to_owned),
+            }
+        };
+        let projection = wire_data::Projection {
+            families: self
+                .families
+                .values()
+                .filter(|f| f.provider == "anthropic")
+                .map(|family| wire_data::Family {
+                    grammar: family.grammar.clone(),
+                    boundaries: family
+                        .entries
+                        .iter()
+                        .map(|e| (e.version, policy(&e.state)))
+                        .collect(),
+                })
+                .collect(),
+            exact: self
+                .models
+                .get("anthropic")
+                .into_iter()
+                .flatten()
+                .map(|(id, m)| (id.clone(), policy(&m.facts)))
+                .collect(),
+            legacy_omit_sampling: self.legacy_anthropic_sampling_omissions.clone(),
+        };
+        serde_json::to_vec(&projection)
     }
 
     fn build_family(name: &str, f: &FamilyDoc, base: Facts) -> Result<Family, String> {

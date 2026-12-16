@@ -13,7 +13,7 @@
 mod support;
 use maos_domain::invariants::i1::{CapabilityToken, TokenId};
 use maos_domain::ports::inference::{InferenceOptions, InferenceRequest, StopReason};
-use maos_providers::anthropic::accepts_sampling;
+
 use maos_providers::{AnthropicProvider, OpenAiProvider, Provider, ProviderError};
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
@@ -78,33 +78,148 @@ fn wire_body(req: &InferenceRequest) -> Value {
     serde_json::from_slice(&recorded.body).expect("request body is JSON")
 }
 
+// ---- S3b pre-cutover raw wire bytes (observed before the resolver cutover) ----
+// Fixture rows: `<label>\t<exact request body bytes>`. Labels:
+// `kind|model|max<N>[|t<temp>|tnone]`; `default` rows pin no model on the
+// request and use `model` as the provider's configured default.
+
+fn raw_wire(default_model: &str, req: &InferenceRequest) -> Vec<u8> {
+    let io = ok(
+        json!([{ "type": "text", "text": "faithful" }]),
+        req.options.model_id.as_deref().unwrap_or(default_model),
+    );
+    let driver = AnthropicProvider::with_api_key(
+        io.clone(),
+        "https://test.invalid".into(),
+        default_model.into(),
+        KEY.into(),
+    )
+    .expect("construct anthropic provider");
+    driver.complete(req).expect("complete");
+    let body = io.recorded.lock().unwrap().body.clone();
+    body
+}
+
 #[test]
-fn sampling_parameters_are_omitted_for_the_documented_models() {
-    for model in [
-        "claude-fable-5-2",
+fn pre_cutover_wire_bytes_are_unchanged() {
+    const HAIKU_4_5: &str = "claude-haiku-4-5-20251001";
+    // The workspace unifies `serde_json/preserve_order` on or off depending on
+    // the build; detect it independently of the driver under test with one
+    // two-key object whose insertion order differs from sorted order, then use
+    // the whole fixture checked in for that mode.
+    let probe = serde_json::to_string(&json!({"b": 1, "a": 2})).expect("probe serializes");
+    let fixture: &[u8] = match probe.as_str() {
+        r#"{"a":2,"b":1}"# => include_bytes!("fixtures/anthropic_s3b_pre_cutover.tsv"),
+        r#"{"b":1,"a":2}"# => {
+            include_bytes!("fixtures/anthropic_s3b_pre_cutover_insertion_order.tsv")
+        }
+        other => panic!("unexpected serde_json object order probe: {other}"),
+    };
+    assert!(fixture.ends_with(b"\n"));
+    let mut rows = 0;
+    let mut allowed_models: Vec<String> = Vec::new();
+    let mut labels: Vec<String> = Vec::new();
+    for line in fixture[..fixture.len() - 1].split(|b| *b == b'\n') {
+        let tab = line.iter().position(|b| *b == b'\t').expect("tab");
+        let label = std::str::from_utf8(&line[..tab]).expect("utf8 label");
+        let expected = &line[tab + 1..];
+        let mut parts = label.split('|');
+        let kind = parts.next().unwrap();
+        let model = parts.next().unwrap();
+        let max: u32 = parts
+            .next()
+            .unwrap()
+            .strip_prefix("max")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let temperature = match parts.next() {
+            None | Some("tnone") => None,
+            Some(t) => Some(t.strip_prefix('t').unwrap().parse::<f32>().unwrap()),
+        };
+        labels.push(label.to_owned());
+        if kind == "allowed" {
+            allowed_models.push(model.to_owned());
+        }
+        let (default, pinned) = if kind == "default" {
+            (model, None)
+        } else {
+            (HAIKU_4_5, Some(model))
+        };
+        let actual = raw_wire(default, &request(pinned, max, temperature));
+        assert_eq!(
+            String::from_utf8_lossy(&actual),
+            String::from_utf8_lossy(expected),
+            "{label}"
+        );
+        assert_eq!(actual, expected, "{label}");
+        rows += 1;
+    }
+    assert_eq!(rows, 32);
+    // The count alone would let a duplicate replace a unique row. Pin the
+    // `allowed` rows one-to-one, in order, to the baseline `[providers.anthropic]
+    // allowed` roster of xtask/model-currency.toml (a historical witness of the
+    // pre-cutover wire: later allowlist additions need no fixture change, and
+    // this test has no TOML parser to read the live list).
+    const BASELINE_ALLOWED: [&str; 14] = [
         "claude-fable-5-1",
         "claude-fable-5",
-        "claude-mythos-5-2",
-        "claude-mythos-5-1",
-        "claude-mythos-5",
-        "claude-mythos-preview",
         "claude-opus-5-5",
         "claude-opus-5",
         "claude-opus-4-8",
         "claude-opus-4-7",
+        "claude-opus-4-6",
+        "claude-opus-4-5-20251101",
         "claude-sonnet-5-5",
         "claude-sonnet-5",
+        "claude-sonnet-4-6",
         "claude-haiku-5-5",
+        "claude-haiku-4-5-20251001",
+        "claude-haiku-4-5",
+    ];
+    assert_eq!(allowed_models, BASELINE_ALLOWED);
+    let mut unique = labels.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(unique.len(), labels.len(), "duplicate fixture label");
+}
+
+#[test]
+fn sampling_parameters_are_omitted_for_the_documented_models() {
+    for (model, thinking) in [
+        ("claude-fable-5-2", None),
+        ("claude-fable-5-1", None),
+        ("claude-fable-5", None),
+        ("claude-mythos-5-2", None),
+        ("claude-mythos-5-1", None),
+        ("claude-mythos-5", None),
+        ("claude-mythos-preview", None),
+        ("claude-opus-5-5", None),
+        ("claude-opus-5", None),
+        ("claude-opus-4-8", None),
+        ("claude-opus-4-7", None),
+        ("claude-sonnet-5-5", Some("between_tools")),
+        ("claude-sonnet-5", None),
+        ("claude-haiku-5-5", Some("disabled")),
         // An optional `-YYYYMMDD` snapshot suffix is the same documented model.
-        "claude-sonnet-5-5-20261001",
-        "claude-opus-4-7-20260416",
+        ("claude-sonnet-5-5-20261001", Some("between_tools")),
+        ("claude-opus-4-7-20260416", None),
+        // Syntactically valid future family ids inherit the latest facts.
+        ("claude-sonnet-5-6", Some("between_tools")),
+        ("claude-sonnet-5-50", Some("between_tools")),
+        ("claude-haiku-5-6", Some("disabled")),
+        ("claude-opus-5-6", None),
+        ("claude-fable-6", None),
     ] {
-        assert!(!accepts_sampling(model), "{model}");
         let body = wire_body(&request(Some(model), 256, Some(0.0)));
         for param in ["temperature", "top_p", "top_k"] {
             assert!(body.get(param).is_none(), "{model} must not carry {param}");
         }
         assert_eq!(body["model"], model);
+        match thinking {
+            Some(kind) => assert_eq!(body["thinking"], json!({ "type": kind }), "{model}"),
+            None => assert!(body.get("thinking").is_none(), "{model}"),
+        }
     }
 }
 
@@ -120,17 +235,11 @@ fn older_models_keep_their_requested_temperature() {
         "claude-opus-4-5-20251101",
         "claude-opus-4-6",
         "some-unknown-model",
-        // Not in the docs' list: no extrapolation from a documented family.
-        "claude-sonnet-5-6",
+        // Malformed or unmatched ids fall back to pass-through.
         "claude-sonnet-5-5-preview",
-        "claude-sonnet-5-50",
-        "claude-haiku-5-6",
-        "claude-opus-5-6",
-        "claude-fable-6",
         "claude-mythos-5-3",
         "sonnet-5-5",
     ] {
-        assert!(accepts_sampling(model), "{model}");
         let body = wire_body(&request(Some(model), 256, Some(0.25)));
         assert_eq!(body["temperature"], 0.25, "{model}");
         assert!(

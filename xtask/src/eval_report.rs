@@ -2279,8 +2279,8 @@ fn rescore(args: &Args, run: &Loaded) -> Result<Value, String> {
     serde_json::from_str(&done.line).map_err(|e| format!("eval-report: re-derived line: {e}"))
 }
 
-/// Every reported value must be the re-derived one; only the recording's path
-/// (named differently from where it was archived) may differ.
+/// Compare the facts the recording can re-derive. Its archival path can
+/// differ, and legacy completions do not record the judge's wire temperature.
 fn same_as_derived(who: &str, reported: &Value, derived: &Value) -> Result<(), String> {
     let (Some(r), Some(d)) = (reported.as_object(), derived.as_object()) else {
         return Err(format!("eval-report: {who}: not a result object"));
@@ -2295,6 +2295,13 @@ fn same_as_derived(who: &str, reported: &Value, derived: &Value) -> Result<(), S
     }
     for key in keys(r) {
         if r[&key] != d[&key] {
+            // The one tolerated difference: a legacy cassette cannot re-derive
+            // the wire temperature (derived null), so the reported live-record
+            // boolean stands unverified. The reverse (reported null, derived
+            // bool) and every other field stay exact.
+            if key == "judge_temperature_applied" && r[&key].is_boolean() && d[&key].is_null() {
+                continue;
+            }
             return Err(format!(
                 "eval-report: {who}: `{key}` is not what its recording re-derives"
             ));
@@ -2555,7 +2562,16 @@ fn aggregate_inner(
                     "eval-report: `judge_prompt_sha256` is not 64 lowercase hex characters".into(),
                 );
             }
-            boolean(l, "judge_temperature_applied")?;
+            // A live plan reports a bool; a historical replay that cannot
+            // prove the per-request wire reports an explicit null.
+            if !matches!(
+                field(l, "judge_temperature_applied")?,
+                Value::Bool(_) | Value::Null
+            ) {
+                return Err(
+                    "eval-report: `judge_temperature_applied` is not a boolean or null".into(),
+                );
+            }
         }
         for key in [
             "judge_prompt_sha256",

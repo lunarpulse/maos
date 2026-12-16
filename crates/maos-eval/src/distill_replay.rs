@@ -59,9 +59,11 @@ pub fn judge_prompt(source: &str, finding: &str) -> String {
     format!("{JUDGE_PROMPT}\n\nSource claim: {source}\nDigest finding: {finding}")
 }
 
-/// The pinned judge's request for one finding: temperature 0, the wire
-/// `model` pinned in `options.model_id` (R3). `top_p`/`seed` are not Inference
-/// Port options.
+/// The pinned judge's temperature intent. The provider decides whether this
+/// reaches the wire; `top_p` and `seed` are not Inference Port options.
+pub const JUDGE_TEMPERATURE: f32 = 0.0;
+
+/// The pinned judge's request for one finding (R3).
 pub fn judge_request(
     pid: u32,
     token: CapabilityToken,
@@ -71,7 +73,7 @@ pub fn judge_request(
 ) -> InferenceRequest {
     let options = InferenceOptions {
         max_tokens: 8,
-        temperature: Some(0.0),
+        temperature: Some(JUDGE_TEMPERATURE),
         model_id: Some(model.to_owned()),
     };
     let prompt = judge_prompt(source, finding);
@@ -488,12 +490,14 @@ pub fn verdicts_sidecar(cassette: &std::path::Path) -> std::path::PathBuf {
 }
 
 /// The sidecar's bytes: the judge model, whether its pinned temperature was
-/// applied on the wire, the prompt's SHA-256 and every [`served_live`]
+/// chosen for the wire (`Some` only when this run made live judge calls;
+/// `null` when the run cannot know — a choice for the wire, never proof the
+/// vendor honored it), the prompt's SHA-256 and every [`served_live`]
 /// scenario's verdicts (scenario → claim_id → faithful).
 pub fn live_verdicts(
     facts: &[ScenarioFacts],
     model: &str,
-    temperature_applied: bool,
+    temperature_applied: Option<bool>,
 ) -> Result<String, String> {
     let verdicts: BTreeMap<&str, &BTreeMap<String, bool>> = facts
         .iter()

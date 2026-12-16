@@ -1997,6 +1997,10 @@ fn a_bound_batch_and_its_fixed_survey_reproduce_the_calibration() {
         .unwrap();
         assert!(run.failures.is_empty(), "{:?}", run.failures);
         let mut line: Value = serde_json::from_str(&run.line).unwrap();
+        // Replay cannot prove the historical wire temperature: it derives an
+        // explicit null, while the archived live producer line reports false.
+        assert_eq!(line["judge_temperature_applied"], Value::Null);
+        line["judge_temperature_applied"] = json!(false);
         line["cassette"] = json!(format!("{ARTIFACTS}/{name}"));
         line
     };
@@ -2088,6 +2092,8 @@ fn a_bound_batch_and_its_fixed_survey_reproduce_the_calibration() {
     )
     .unwrap();
     let mut line: Value = serde_json::from_str(&judgment.line).unwrap();
+    assert_eq!(line["judge_temperature_applied"], Value::Null);
+    line["judge_temperature_applied"] = json!(false);
     line["cassette"] = json!(format!("{ARTIFACTS}/{judge}"));
     line["judge_repeat"]["survey_cassette"] = json!(format!("{ARTIFACTS}/{survey}"));
     let result_rel = "eval-results/researcher.judge-only.json";
@@ -4788,7 +4794,21 @@ fn distill_repeats_share_their_models_and_judge_settings_but_may_hold_several_mo
         (
             "judge-temperature-typed",
             b(|l| l["judge_temperature_applied"] = json!("no")),
-            "`judge_temperature_applied` is not a boolean",
+            "`judge_temperature_applied` is not a boolean or null",
+        ),
+        (
+            "judge-temperature-null-vs-bool",
+            b(|l| l["judge_temperature_applied"] = json!(null)),
+            "disagree on `judge_temperature_applied`",
+        ),
+        (
+            "judge-temperature-missing",
+            b(|l| {
+                l.as_object_mut()
+                    .unwrap()
+                    .remove("judge_temperature_applied");
+            }),
+            "missing `judge_temperature_applied`",
         ),
     ] {
         let out = two_lines(&original, &original, name, &*edit);
@@ -4796,6 +4816,37 @@ fn distill_repeats_share_their_models_and_judge_settings_but_may_hold_several_mo
         assert!(stderr(&out).contains(needle), "{name}: {}", stderr(&out));
         assert!(out.stdout.is_empty(), "{name}");
     }
+}
+
+#[test]
+fn a_batch_of_null_judge_temperature_lines_aggregates_and_a_mixed_one_does_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let original: Value = serde_json::from_slice(
+        &std::fs::read(fixtures().join("distill-corpus-v0.live.json")).unwrap(),
+    )
+    .unwrap();
+    let line = distill_line(|l| l["judge_temperature_applied"] = json!(null));
+    let mut lines = vec![line.clone(), line];
+    for (i, l) in lines.iter_mut().enumerate() {
+        let mut c = original.clone();
+        c["repeat"] = json!(i);
+        let name = format!("distill-corpus-v0.live.{i}.json");
+        l["cassette_sha256"] = json!(write_cassette(dir.path(), &name, &c));
+        l["cassette"] = json!(format!("elsewhere/{name}"));
+    }
+    let results = write_lines(dir.path(), "results.jsonl", &lines);
+    let out = aggregate(&results, dir.path(), &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+
+    lines[1]["judge_temperature_applied"] = json!(false);
+    let results = write_lines(dir.path(), "mixed.jsonl", &lines);
+    let out = aggregate(&results, dir.path(), &[]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("disagree on `judge_temperature_applied`"),
+        "{}",
+        stderr(&out)
+    );
 }
 
 #[test]

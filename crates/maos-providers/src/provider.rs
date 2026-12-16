@@ -7,6 +7,8 @@
 
 use maos_domain::ports::inference::{InferenceRequest, InferenceResponse, ModelObservation};
 
+use crate::model_identity::audit_safe_model_id;
+
 /// One completion plus the vendor's own receipt for that exact wire exchange.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RecordedCompletion {
@@ -330,17 +332,6 @@ pub fn valid_vendor_receipt(id: &str) -> bool {
     (1..=256).contains(&id.len())
         && id.bytes().all(|b| (0x21..=0x7e).contains(&b) && b != b'*')
         && !fixture_marker(id)
-}
-
-/// Whether `id` is a bounded, audit-safe model token: 1..=256 bytes of ASCII
-/// letters, digits and `._:/-`, not URL-shaped (no `://`). Slashes (namespaces)
-/// and colons (Ollama tags) are kept. The length is checked before any scan.
-pub(crate) fn audit_safe_model_id(id: &str) -> bool {
-    (1..=256).contains(&id.len())
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._:/-".contains(&b))
-        && !id.contains("://")
 }
 
 /// The model id a reply names, only when it satisfies [`audit_safe_model_id`].

@@ -19,7 +19,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use maos_bench::distill_eval::{evaluate, DistillRun};
 use maos_bench::halt_eval::Completions;
@@ -27,8 +27,11 @@ use maos_bin::cassette_replay::{CassetteRecordProvider, CassetteRecorder, Casset
 use maos_domain::ports::inference::{
     InferenceRequest, InferenceResponse, ProviderAttribution, StopReason, TokenUsage,
 };
+use maos_domain::ports::io_subsystem::{HttpExchange, IoError};
+use maos_domain::ports::IoSubsystemPort;
 use maos_eval::distill_replay::{CASSETTE, JUDGE_PROMPT};
 use maos_kernel_core::inference::router::MultiProviderRouter;
+use maos_providers::Provider as _;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -124,6 +127,7 @@ fn the_committed_cassette_holds_all_five_floors_and_detects_every_control() {
     let out = eval(home.path(), &["--class", "researcher"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let line = line(&out);
+    assert_temperature_unknown(&line);
     assert_eq!(line["event"], "eval_distill");
     assert_eq!(line["prompt_version"], researcher::SYNTHESIS_PROMPT_VERSION);
     assert_eq!(
@@ -241,7 +245,17 @@ fn record(
     judge: fn(&str) -> &'static str,
     model_override: Option<(ReplyKind, &'static str)>,
 ) -> (Result<DistillRun, String>, PathBuf) {
-    let answers = committed()["entries"]
+    let stub = StubProvider {
+        answers: survey_answers(),
+        judge,
+        model_override,
+    };
+    record_through(dir, Arc::new(stub))
+}
+
+/// The surveys a compliant model answers, keyed by prompt hash.
+fn survey_answers() -> Vec<(String, String)> {
+    committed()["entries"]
         .as_array()
         .unwrap()
         .iter()
@@ -258,19 +272,130 @@ fn record(
             };
             (e["prompt_sha256"].as_str().unwrap().to_owned(), finding)
         })
-        .collect();
+        .collect()
+}
+
+const TEMPERATURE: &str = "judge_temperature_applied";
+
+/// The key is PRESENT and `null` (replay cannot know), not absent and not a
+/// boolean: `value[key]` alone would read an absent key as `null` too.
+fn assert_temperature_unknown(line: &Value) {
+    assert_eq!(
+        line.as_object().unwrap().get(TEMPERATURE),
+        Some(&Value::Null),
+        "{line}"
+    );
+}
+
+/// Hermetic Anthropic transport: no socket, no provider. It records the exact
+/// request bodies the real driver wrote and answers like a compliant model
+/// serving the model the BODY named (never a constant), so drift in the
+/// request cannot be hidden by the reply.
+struct WireIo {
+    answers: Vec<(String, String)>,
+    judge: fn(&str) -> &'static str,
+    bodies: Mutex<Vec<Value>>,
+}
+
+impl WireIo {
+    fn new(judge: fn(&str) -> &'static str) -> Arc<Self> {
+        Arc::new(Self {
+            answers: survey_answers(),
+            judge,
+            bodies: Mutex::default(),
+        })
+    }
+
+    /// The bodies of the judge's requests, in order.
+    fn judge_bodies(&self) -> Vec<Value> {
+        let bodies = self.bodies.lock().unwrap();
+        bodies
+            .iter()
+            .filter(|b| prompt_of(b).starts_with(JUDGE_PROMPT))
+            .cloned()
+            .collect()
+    }
+}
+
+fn prompt_of(body: &Value) -> &str {
+    body["messages"][0]["content"]
+        .as_str()
+        .expect("one user prompt")
+}
+
+impl IoSubsystemPort for WireIo {
+    fn http_get(&self, _: &str) -> Result<Vec<u8>, IoError> {
+        panic!("unexpected GET")
+    }
+
+    fn http_post(&self, _: &str, _: &[u8], _: &[(&str, &str)]) -> Result<Vec<u8>, IoError> {
+        panic!("the driver posts through the exchange")
+    }
+
+    fn http_post_exchange(
+        &self,
+        url: &str,
+        body: &[u8],
+        _: &[(&str, &str)],
+        _: &str,
+    ) -> Result<HttpExchange, IoError> {
+        assert_eq!(url, "https://test.invalid/v1/messages");
+        let body: Value = serde_json::from_slice(body).expect("request body is JSON");
+        let prompt = prompt_of(&body).to_owned();
+        let hash = format!("{:x}", Sha256::digest(prompt.as_bytes()));
+        let text = match self.answers.iter().find(|(h, _)| *h == hash) {
+            Some((_, text)) => text.clone(),
+            None if prompt.starts_with(JUDGE_PROMPT) => (self.judge)(&prompt).into(),
+            None => panic!("an unseeded prompt: {prompt}"),
+        };
+        let reply = serde_json::json!({
+            "id": "msg_hermetic",
+            "model": body["model"],
+            "content": [{ "type": "text", "text": text }],
+            "stop_reason": "end_turn",
+            "usage": { "input_tokens": 1, "output_tokens": 1 }
+        });
+        self.bodies.lock().unwrap().push(body);
+        Ok(HttpExchange {
+            status: 200,
+            body: serde_json::to_vec(&reply).unwrap(),
+            header: None,
+        })
+    }
+}
+
+fn wire_driver(io: &Arc<WireIo>, default_model: &str) -> maos_providers::AnthropicProvider {
+    maos_providers::AnthropicProvider::with_api_key(
+        io.clone(),
+        "https://test.invalid".into(),
+        default_model.into(),
+        "sk-ant-api03-HERMETIC-WIRE-KEY".into(),
+    )
+    .expect("construct anthropic provider")
+}
+
+/// [`record`] through the REAL Anthropic driver over [`WireIo`]: the request
+/// bytes are the ones the production serializer wrote.
+fn record_over_wire(
+    dir: &Path,
+    judge: fn(&str) -> &'static str,
+) -> (Result<DistillRun, String>, PathBuf, Arc<WireIo>) {
+    let io = WireIo::new(judge);
+    let (run, recorded) = record_through(dir, Arc::new(wire_driver(&io, PINNED)));
+    (run, recorded, io)
+}
+
+fn record_through(
+    dir: &Path,
+    inner: Arc<dyn maos_providers::Provider>,
+) -> (Result<DistillRun, String>, PathBuf) {
     let recorded = dir.join("distill-corpus-v0.live.json");
     let recorder = Arc::new(CassetteRecorder::new(
         recorded.clone(),
         "maos".into(),
         "eval-distill-record".into(),
     ));
-    let stub = StubProvider {
-        answers,
-        judge,
-        model_override,
-    };
-    let driver = CassetteRecordProvider::new(Arc::new(stub), recorder.clone());
+    let driver = CassetteRecordProvider::new(inner, recorder.clone());
     let drivers = [("anthropic".to_owned(), Arc::new(driver) as Arc<_>)].into();
     let router = Arc::new(MultiProviderRouter::new(drivers, Some("anthropic".into())));
     let committed = CassetteReplayProvider::from_file(&root().join(CASSETTE), true).unwrap();
@@ -289,6 +414,31 @@ fn record(
     (run, recorded)
 }
 
+/// The stub's control: the same transport DOES carry the pinned 0.0 for a
+/// model that accepts sampling, and omits the key (not `null`) for Sonnet 5.5,
+/// so the wire assertions above can fail on drift in either direction.
+#[test]
+fn the_wire_stub_carries_a_temperature_only_where_the_model_accepts_one() {
+    use maos_domain::invariants::i1::{CapabilityToken, TokenId};
+    use maos_eval::distill_replay::judge_request;
+
+    let token = || CapabilityToken::new(TokenId::ZERO, 1, 0, [0; 64]);
+    let io = WireIo::new(faithful);
+    for (model, sampling) in [("claude-haiku-4-5-20251001", true), (PINNED, false)] {
+        let req = judge_request(1, token(), ("source", "finding"), "anthropic", model);
+        wire_driver(&io, PINNED).complete(&req).expect("complete");
+        let body = io.judge_bodies().pop().unwrap();
+        assert_eq!(body["model"], model);
+        assert_eq!(body.get("temperature").is_some(), sampling, "{body}");
+        if sampling {
+            assert_eq!(body["temperature"].as_f64(), Some(0.0));
+            assert!(body.get("thinking").is_none());
+        } else {
+            assert!(!body.as_object().unwrap().contains_key("temperature"));
+        }
+    }
+}
+
 fn faithful(_: &str) -> &'static str {
     "Faithful."
 }
@@ -296,7 +446,7 @@ fn faithful(_: &str) -> &'static str {
 #[test]
 fn record_through_the_router_writes_a_live_cassette_and_sidecar_that_replay_green() {
     let home = tempfile::tempdir().unwrap();
-    let (run, recorded) = record(home.path(), faithful, None);
+    let (run, recorded, wire) = record_over_wire(home.path(), faithful);
     let run = run.unwrap();
     assert!(run.failures.is_empty(), "{:?}", run.failures);
     let line: Value = serde_json::from_str(&run.line).unwrap();
@@ -320,6 +470,25 @@ fn record_through_the_router_writes_a_live_cassette_and_sidecar_that_replay_gree
         line["judge_tokens_minted"], judge_calls,
         "one distinct token per judge call"
     );
+
+    // The judge requests as the Anthropic driver put them on the transport:
+    // the pinned model, the cap, no `temperature` key at all (absent, not
+    // null), and Sonnet 5.5's documented `between_tools` thinking switch.
+    let judge_bodies = wire.judge_bodies();
+    assert_eq!(judge_bodies.len() as u64, judge_calls);
+    for body in &judge_bodies {
+        assert_eq!(body["model"], PINNED);
+        assert_eq!(body["max_tokens"], 8);
+        assert!(!body.as_object().unwrap().contains_key("temperature"));
+        assert_eq!(
+            body["thinking"],
+            serde_json::json!({ "type": "between_tools" })
+        );
+    }
+    let on_wire = judge_bodies
+        .iter()
+        .all(|body| body.get("temperature").is_some());
+    assert!(!on_wire);
 
     let cassette = read_json(&recorded);
     assert_eq!(cassette["provenance"], "live-record");
@@ -355,9 +524,10 @@ fn record_through_the_router_writes_a_live_cassette_and_sidecar_that_replay_gree
     let sidecar = read_json(&home.path().join("distill-corpus-v0.live.verdicts.json"));
     assert_eq!(sidecar["judge_model"], PINNED);
     // `claude-sonnet-5-5` rejects `temperature`: the pinned 0.0 was requested
-    // but never applied, and both artifacts say so.
-    assert_eq!(sidecar["judge_temperature_applied"], false);
-    assert_eq!(line["judge_temperature_applied"], false);
+    // but the transport carried none (checked above on the wire), and both
+    // artifacts say so.
+    assert_eq!(sidecar.get(TEMPERATURE), Some(&Value::Bool(on_wire)));
+    assert_eq!(line.get(TEMPERATURE), Some(&Value::Bool(on_wire)));
     let prompt = format!("{:x}", Sha256::digest(JUDGE_PROMPT.as_bytes()));
     assert_eq!(sidecar["judge_prompt_sha256"], prompt.as_str());
     assert_eq!(sidecar["verdicts"]["rd01"]["rd01-c1"], true);
@@ -390,6 +560,7 @@ fn record_through_the_router_writes_a_live_cassette_and_sidecar_that_replay_gree
     );
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let replayed = self::line(&out);
+    assert_temperature_unknown(&replayed);
     assert_eq!(replayed["provenance"], "live-record");
     assert_eq!(replayed["pass"], true);
     assert_eq!(
@@ -418,8 +589,19 @@ fn record_through_the_router_writes_a_live_cassette_and_sidecar_that_replay_gree
     .unwrap();
     let mut rederived: Value = serde_json::from_str(&rederived.line).unwrap();
     let mut printed = line.clone();
+    // Replay cannot know the historical wire value: `null`, never inferred
+    // from today's profile; record printed what its transport carried.
+    assert_eq!(printed.get(TEMPERATURE), Some(&Value::Bool(on_wire)));
+    assert_temperature_unknown(&rederived);
+    assert_eq!(
+        printed.as_object().unwrap().keys().collect::<Vec<_>>(),
+        rederived.as_object().unwrap().keys().collect::<Vec<_>>(),
+        "the re-derived line keeps every key of the printed line"
+    );
     for line in [&mut printed, &mut rederived] {
-        line.as_object_mut().unwrap().remove("cassette");
+        let line = line.as_object_mut().unwrap();
+        line.remove("cassette");
+        line.remove(TEMPERATURE);
     }
     assert_eq!(printed, rederived);
 
@@ -467,6 +649,7 @@ fn a_live_recording_replays_beside_the_seed_only_by_explicit_cassette() {
     let out = eval(home.path(), &["--class", "researcher"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let default = line(&out);
+    assert_temperature_unknown(&default);
     assert_eq!(default["provenance"], "seed");
     assert_eq!(default["judge_provenance"], serde_json::json!(["seed"]));
     assert_eq!(default["completions_consumed"], seed_entries);
@@ -484,6 +667,7 @@ fn a_live_recording_replays_beside_the_seed_only_by_explicit_cassette() {
     );
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let explicit = line(&out);
+    assert_temperature_unknown(&explicit);
     assert_eq!(explicit["pass"], true);
     assert_eq!(explicit["provenance"], "live-record");
     assert_eq!(
@@ -662,6 +846,7 @@ fn a_live_record_replay_scores_the_recorded_judge_replies_not_the_frozen_verdict
     );
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
     let replayed = line(&out);
+    assert_temperature_unknown(&replayed);
     assert_eq!(replayed["pass"], false);
     assert!(
         replayed["score"]["metrics"]["faithfulness"]
@@ -1770,9 +1955,27 @@ fn replay_offline(r: &Repeat, k: usize, archive: &Path) -> Result<DistillRun, St
 fn a_recorded_judge_only_archive_replays_offline_to_the_recorded_line() {
     let home = tempfile::tempdir().unwrap();
     let r = judge_repeat(home.path(), 2, false, always_faithful());
-    let live = line_of(r.run.as_ref().unwrap());
-    let replayed = replay_offline(&r, 2, &r.output).unwrap();
-    assert_eq!(line_of(&replayed), live);
+    let mut live = line_of(r.run.as_ref().unwrap());
+    let mut replayed = line_of(&replay_offline(&r, 2, &r.output).unwrap());
+    // A live judge-only record made judge calls, so it reports a boolean (the
+    // router/transport leg is witnessed by the wire test above); the offline
+    // replay of its archive cannot know and says `null` — present, not absent.
+    assert_eq!(live.get(TEMPERATURE).and_then(Value::as_bool), Some(false));
+    let sidecar = read_json(&r.output.with_file_name(format!(
+        "{}.verdicts.json",
+        r.output.file_stem().unwrap().to_string_lossy()
+    )));
+    assert_eq!(sidecar.get(TEMPERATURE), Some(&Value::Bool(false)));
+    assert_temperature_unknown(&replayed);
+    assert_eq!(
+        live.as_object().unwrap().keys().collect::<Vec<_>>(),
+        replayed.as_object().unwrap().keys().collect::<Vec<_>>(),
+        "the offline line keeps every key of the recorded line"
+    );
+    for line in [&mut live, &mut replayed] {
+        line.as_object_mut().unwrap().remove(TEMPERATURE);
+    }
+    assert_eq!(replayed, live);
 }
 
 #[test]

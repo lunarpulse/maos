@@ -522,11 +522,6 @@ fn run(
     // manifest pins for its provider, as in production.
     let pinned = pinned_model(&caps.provider.complete, &provider);
     let survey_pin = pinned.as_deref().map(Arc::<str>::from);
-    // The pinned `temperature = 0.0` reaches the wire only if the judge's model
-    // accepts one (the Anthropic driver omits it for the 5.x families); the
-    // verdict sidecar and the report line say which, so the provenance is true.
-    let temperature_applied =
-        provider != "anthropic" || maos_providers::anthropic::accepts_sampling(&model);
     let route = |driver: Arc<dyn maos_providers::Provider>| {
         let drivers = BTreeMap::from([(provider.clone(), driver)]);
         Arc::new(MultiProviderRouter::new(drivers, Some(provider.clone())))
@@ -927,6 +922,19 @@ fn run(
             scorer::fully_consumed(json, served).map_err(|e| format!("{cassette:?}: {e}"))?;
         }
     }
+    // Replay cannot recover the historical wire options from completions.
+    // For a live judge, report the plan used by the driver, not whether the
+    // vendor honored the parameter.
+    let temperature_applied = (record && judge_repeat_total > 0).then(|| {
+        let requested = Some(scorer::JUDGE_TEMPERATURE);
+        if provider == "anthropic" {
+            maos_providers::anthropic::resolve_body_options(&model, requested)
+                .temperature
+                .is_some()
+        } else {
+            requested.is_some()
+        }
+    });
     if record {
         let sidecar = scorer::verdicts_sidecar(&cassette);
         write_replacing(
