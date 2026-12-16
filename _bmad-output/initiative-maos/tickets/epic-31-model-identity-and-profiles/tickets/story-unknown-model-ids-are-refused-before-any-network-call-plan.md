@@ -3,7 +3,7 @@ title: 'Unknown model ids are refused before any network call'
 type: feature
 ticket: 5
 created: '2026-12-16'
-status: built
+status: done
 baseline_revision: 'a20419f943993909e55be51e372f9776a5edb7c9'
 route: full
 route_source: auto
@@ -53,7 +53,7 @@ Refuse model selectors that do not resolve to a reviewed exact entry or an eligi
 - [x] Given unknown, cross-provider, and below-baseline selectors, prove zero requests through every live driver and live judge recording.
 - [x] Given valid exact/family selectors, preserve existing request golden bytes and prove forward inheritance, provenance, and rejection of a below-baseline exact overlay.
 - [x] Check deterministic diff, unexpected/stale declarations, invalid input, and policy add/remove.
-- [ ] Pass focused witnesses, one planted red, scoped prepush, and exact-SHA main CI.
+- [x] Pass focused witnesses, one planted red, scoped prepush, and exact-SHA main CI.
 
 ## Implementation Notes
 
@@ -77,14 +77,16 @@ Refuse model selectors that do not resolve to a reviewed exact entry or an eligi
 - Host/eval and kernel-boundary test targets affected by the change; release size comparison, scoped prepush, then one hosted main run.
 
 - Planted red: temporarily made the no-family/no-exact branch of `model_wire::policy` return the pass-through policy. `an_uncatalogued_or_below_baseline_pin_is_refused_by_every_driver_with_zero_io` failed with `anthropic: unexpected Ok(())` (exit 101, 15.46 s). Restored refusal in place.
-- Final focused run: 325 tests passed (176 provider, one insertion-order golden, 104 Host/eval, 11 kernel boundary, 33 currency and facts diff). Rebuilt the canonical `maosctl` fixture before the final Host tests. Formatting, whitespace, model currency (27 pins across 19 files), composition root, ticket tree, and the exact 29,349-line kernel pin passed. The real 31.4→31.5 diff returned 26 rows, zero unexpected changes, and zero missing declarations.
-- Local matched x86-64 release `maos`: 61,139,480 B, up 2,080 B from 31.4. No linked full profile validator, resolver, or grammar compiler in `nm`. Assuming other image bytes are held fixed projects 139,954,153 B against the unchanged cap (68,208 B headroom); hosted measurement remains authoritative.
+- Integrated focused run: 325 tests passed (176 provider, one insertion-order golden, 104 Host/eval, 11 kernel boundary, 33 currency and facts diff). Rebuilt the canonical `maosctl` fixture. The real 31.4→31.5 diff returned 26 rows, zero unexpected changes and zero missing declarations.
+- The first prepush rejected `expect` when decoding generated wire data. The runtime now caches a typed decode result, propagating a Serde build defect separately from an unknown selector. After this fix, 181 focused tests passed (86 provider, one insertion-order golden, 61 Host/eval, 33 currency and facts diff). The Serde gate passed without exemptions.
+- Final prepush passed in 1,148 s: 49 pass, 5 explicit skips. Included scoped nextest, kernel libtest, model currency (27 pins across 19 files), composition root, ticket tree and the exact 29,349-line kernel pin. An earlier normal-concurrency run missed two unrelated verifier timing bounds; both passed in isolation, then all scoped tests passed with `NEXTEST_TEST_THREADS=6`. No tests, timeouts, cgroup rules or gates were changed for the retry.
+- Final local x86-64 release `maos`: 61,147,368 B, up 9,968 B from 31.4. `nm` found no linked full profile validator, resolver or grammar compiler. Assuming other image bytes stay fixed projects 139,962,041 B against the unchanged cap (60,320 B headroom); hosted measurement remains authoritative.
 
 ## Auto Run Result
 
-Status: built
+Status: done
 
 - The five live provider identities refuse unknown or below-baseline selectors before either transport or recorded authorization. Historical replay and admitted request bytes were preserved. Operators can diff two reviewed profile/policy snapshots and gate the result by exact declared impact.
-- Required local prepush and exact main CI remain before closure.
-
-- First prepush: scoped nextest, kernel library and composition passed. The Serde gate rejected `expect` on the generated wire data decode. The runtime now caches a typed decode result and propagates a `Serde` build defect separately from an unknown model; an unreadable embedded projection cannot panic or reach transport. Neither the gate nor its exemptions changed.
+- Fast-forwarded only `main` to `8de5906fe5f6c97493c4770ce5c3f1afc4bc0b17`. [Exact main push CI, attempt 2](https://github.com/lunarpulse/maos/actions/runs/49853228938/attempts/2) passed the workspace suite, multi-tenant loom, container, ship-gate completeness, release-ready and aggregate. No branch or PR CI.
+- Attempt 1 failed the loom gate because the existing `spawned_swap_20_9` timeout witness unexpectedly completed a swap. The witness passed in final local prepush (6,032 scoped tests, zero failures) and in the second hosted attempt. One retry of the same main-push workflow retained same-attempt signed evidence; no new code push, gate bypass, or changes to that test.
+- The passing hosted container measured 139,954,277 B against 140,022,361 B (68,084 B headroom). The cap and kernel source pin were unchanged.
