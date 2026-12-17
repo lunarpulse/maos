@@ -8,7 +8,7 @@
 
 use maos_bin::model_profiles::parse;
 use maos_providers::model_profiles::{ModelProfiles, ProfileError, PROFILE_TOML};
-use maos_providers::request_plan::anthropic;
+use maos_providers::request_plan::{anthropic, thinking_default_on, PROFILE_VERIFIED};
 
 /// The family code (`opus`) of a `claude-<code>-{major}...` grammar.
 fn code(grammar: &str) -> &str {
@@ -155,6 +155,11 @@ fn assert_agrees(profiles: &ModelProfiles, model: &str, code: &str, ver: (u32, u
                 off["value"].as_str().unwrap().to_owned()
             });
             assert_eq!(plan.thinking_off.map(str::to_owned), expected, "{model}");
+            assert_eq!(
+                thinking_default_on(model),
+                profile.facts["thinking"]["default_on"].as_bool() == Some(true),
+                "{model}: thinking.default_on"
+            );
             true
         }
         (Err(ProfileError::UnknownModel(_)), None) => false,
@@ -222,6 +227,59 @@ fn the_projection_agrees_with_the_full_resolver_on_every_fact_the_driver_reads()
             "declared `{literal}` must resolve"
         );
     }
+}
+
+#[test]
+fn an_unresolved_id_does_not_think_by_default() {
+    for model in [
+        "",
+        "claude-fable-4",
+        "claude-haiku-4-0",
+        "claude-mythos-5",
+        "gpt-4o",
+    ] {
+        assert!(!thinking_default_on(model), "{model:?}");
+    }
+}
+
+/// The date `Applied` records for the Anthropic facts is the newest review of
+/// any Anthropic entry the projection mirrors.
+#[test]
+fn the_recorded_review_date_is_the_newest_anthropic_entry() {
+    let doc: toml::Table = PROFILE_TOML.parse().expect("profile TOML");
+    let mut newest = String::new();
+    let mut note = |entry: &toml::Value| {
+        let verified = entry["verified"]
+            .as_str()
+            .expect("verified date")
+            .to_owned();
+        newest = newest.clone().max(verified);
+    };
+    for (_, family) in doc["families"].as_table().expect("families") {
+        if family["provider"].as_str() != Some("anthropic") {
+            continue;
+        }
+        note(family);
+        for entry in family
+            .get("versions")
+            .and_then(toml::Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            note(entry);
+        }
+    }
+    for model in doc
+        .get("models")
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if model["provider"].as_str() == Some("anthropic") {
+            note(model);
+        }
+    }
+    assert_eq!(PROFILE_VERIFIED, newest);
 }
 
 #[test]

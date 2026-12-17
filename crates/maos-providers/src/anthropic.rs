@@ -7,8 +7,8 @@
 //! otherwise construction returns `ProviderError::Unconfigured`.
 
 use maos_domain::ports::inference::{
-    InferenceOptions, InferenceRequest, InferenceResponse, ProviderAttribution, StopReason,
-    TokenUsage,
+    AppliedParams, Degradation, Effort, InferenceOptions, InferenceRequest, InferenceResponse,
+    ProviderAttribution, StopReason, ThinkingApplied, TokenUsage,
 };
 use maos_domain::ports::{IoSubsystemPort, SecretKey, SecretStore};
 
@@ -103,7 +103,8 @@ impl AnthropicProvider {
         req: &InferenceRequest,
         model_id: &str,
     ) -> Result<crate::provider::Wire, ProviderError> {
-        let body = build_request_body(req, model_id);
+        let resolution = resolve(req, model_id)?;
+        let body = build_request_body(req, model_id, &resolution);
 
         let url = format!("{}/v1/messages", self.endpoint_url);
         // A non-2xx is a typed rejection carrying Anthropic's own
@@ -127,6 +128,8 @@ impl AnthropicProvider {
             response,
             json,
             header: reply.header,
+            applied: resolution.applied,
+            reasoning_tokens: None,
         })
     }
 }
@@ -140,17 +143,21 @@ impl Provider for AnthropicProvider {
         let model_id = self.model(req)?;
         crate::provider::validate_request_model("anthropic", req, model_id, Some(&self.api_key))?;
         let wire = self.exchange(req, model_id)?;
-        crate::provider::finish_live(req, model_id, wire.response)
+        crate::provider::finish_live(
+            req,
+            model_id,
+            wire.response,
+            wire.applied,
+            wire.reasoning_tokens,
+        )
     }
 
-    /// A safe configured endpoint; no further constraint on the request.
+    /// A safe configured endpoint and a reasoning intent the model can honor
+    /// (or degrade) as asked.
     fn check_recording(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
-        crate::provider::validate_request_model(
-            "anthropic",
-            req,
-            self.model(req)?,
-            Some(&self.api_key),
-        )?;
+        let model_id = self.model(req)?;
+        crate::provider::validate_request_model("anthropic", req, model_id, Some(&self.api_key))?;
+        resolve(req, model_id)?;
         crate::provider::validate_receipt_endpoint(&self.endpoint_url)
     }
 
@@ -182,8 +189,135 @@ pub fn temperature_applied(model_id: &str) -> bool {
     !crate::request_plan::anthropic(model_id).is_some_and(|plan| plan.omit_temperature)
 }
 
+/// The reviewed facts the two resolution steps read for one model id.
+#[derive(Debug, Clone, Copy)]
+struct Facts {
+    omit_temperature: bool,
+    thinking_off: Option<&'static str>,
+    thinking_default_on: bool,
+}
+
+impl Facts {
+    fn of(model_id: &str) -> Self {
+        let plan = crate::request_plan::anthropic(model_id);
+        Self {
+            omit_temperature: plan.is_some_and(|plan| plan.omit_temperature),
+            thinking_off: plan.and_then(|plan| plan.thinking_off),
+            thinking_default_on: crate::request_plan::thinking_default_on(model_id),
+        }
+    }
+}
+
+/// The thinking state a request resolves to, and what it costs.
+struct Thinking {
+    state: ThinkingApplied,
+    /// The `thinking.type` to send, when the state is reached by a switch.
+    off_switch: Option<&'static str>,
+    effort: Option<Effort>,
+    degradations: Vec<Degradation>,
+}
+
+/// Step one: the thinking state, from the requested effort and the model's
+/// facts. With no effort the model's own behavior stands: the off switch the
+/// driver has always sent for models that carry one, else the model default.
+fn resolve_thinking(effort: Option<Effort>, facts: Facts) -> Thinking {
+    let kept = |state, off_switch| Thinking {
+        state,
+        off_switch,
+        effort,
+        degradations: Vec::new(),
+    };
+    match effort {
+        None | Some(Effort::Off) => match facts.thinking_off {
+            Some(kind) => kept(ThinkingApplied::Off, Some(kind)),
+            None if facts.thinking_default_on && effort.is_some() => Thinking {
+                state: ThinkingApplied::On,
+                off_switch: None,
+                effort: None,
+                degradations: vec![Degradation::ThinkingOffUnavailable],
+            },
+            None if facts.thinking_default_on => kept(ThinkingApplied::On, None),
+            None => kept(ThinkingApplied::Off, None),
+        },
+        // Thinking asked on: the switch is left off the wire and a model that
+        // thinks by default does. The level itself has no wire field here.
+        Some(_) if facts.thinking_default_on => Thinking {
+            state: ThinkingApplied::On,
+            off_switch: None,
+            effort: None,
+            degradations: vec![Degradation::EffortNotCarried],
+        },
+        // The driver never sends the manual budget these models need.
+        Some(_) => Thinking {
+            state: ThinkingApplied::Off,
+            off_switch: None,
+            effort: None,
+            degradations: vec![Degradation::ThinkingOnUnavailable],
+        },
+    }
+}
+
+/// Step two, from the state step one reached: a model that rejects a
+/// non-default temperature, or any model with thinking on, takes none.
+fn resolve_sampling(
+    requested: Option<f32>,
+    thinking: ThinkingApplied,
+    facts: Facts,
+) -> (Option<f32>, Option<Degradation>) {
+    match requested {
+        None => (None, None),
+        Some(_) if facts.omit_temperature || thinking == ThinkingApplied::On => {
+            (None, Some(Degradation::SamplingNotSent))
+        }
+        Some(t) => (Some(t), None),
+    }
+}
+
+/// What the request goes out with, and the record of it.
+struct Resolution {
+    off_switch: Option<&'static str>,
+    temperature: Option<f32>,
+    applied: AppliedParams,
+}
+
+/// Resolve `req` for `model_id`: thinking first, then sampling from that
+/// state, refusing before any transport call when the intent says `Refuse`.
+fn resolve(req: &InferenceRequest, model_id: &str) -> Result<Resolution, ProviderError> {
+    resolve_with(req, model_id, Facts::of(model_id))
+}
+
+fn resolve_with(
+    req: &InferenceRequest,
+    model_id: &str,
+    facts: Facts,
+) -> Result<Resolution, ProviderError> {
+    let thinking = resolve_thinking(req.reasoning().effort, facts);
+    let (temperature, sampling) = resolve_sampling(req.options.temperature, thinking.state, facts);
+    let mut degradations = thinking.degradations;
+    degradations.extend(sampling);
+    crate::provider::refuse_unsatisfiable(req, model_id, &degradations)?;
+    Ok(Resolution {
+        off_switch: thinking.off_switch,
+        temperature,
+        applied: AppliedParams {
+            model: model_id.to_owned(),
+            effort: thinking.effort,
+            thinking: thinking.state,
+            greedy_applied: temperature == Some(0.0),
+            wire_output_cap: req.options.max_tokens,
+            degradations,
+            profile_source: crate::request_plan::PROFILE_SOURCE.into(),
+            profile_verified: Some(crate::request_plan::PROFILE_VERIFIED.into()),
+        },
+    })
+}
+
 /// Build the Anthropic Messages API request body.
-fn build_request_body(req: &InferenceRequest, model_id: &str) -> serde_json::Value {
+fn build_request_body(
+    req: &InferenceRequest,
+    model_id: &str,
+    resolution: &Resolution,
+) -> serde_json::Value {
     let mut body = serde_json::json!({
         "model": model_id,
         "max_tokens": req.options.max_tokens,
@@ -191,17 +325,13 @@ fn build_request_body(req: &InferenceRequest, model_id: &str) -> serde_json::Val
             { "role": "user", "content": req.prompt }
         ]
     });
-    let plan = crate::request_plan::anthropic(model_id);
-    if let (Some(t), false) = (
-        req.options.temperature,
-        plan.is_some_and(|plan| plan.omit_temperature),
-    ) {
+    if let Some(t) = resolution.temperature {
         body["temperature"] = serde_json::json!(t);
     }
     // The documented way to answer without up-front thinking, which would
     // otherwise spend a short `max_tokens` before any text. Models that think
     // by default and take no switch from this driver are left alone.
-    if let Some(kind) = plan.and_then(|plan| plan.thinking_off) {
+    if let Some(kind) = resolution.off_switch {
         body["thinking"] = serde_json::json!({ "type": kind });
     }
     body
@@ -287,6 +417,7 @@ fn is_model_token(model: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use maos_domain::ports::inference::{ReasoningIntent, Unsatisfiable};
     use maos_domain::ports::io_subsystem::IoError;
 
     /// Mock transport that returns canned bytes.
@@ -400,10 +531,223 @@ mod tests {
         )
     }
 
+    fn body_of(req: &InferenceRequest, model_id: &str) -> serde_json::Value {
+        build_request_body(req, model_id, &resolve(req, model_id).unwrap())
+    }
+
+    fn intent(effort: Option<Effort>, if_unsatisfiable: Unsatisfiable) -> ReasoningIntent {
+        ReasoningIntent {
+            effort,
+            if_unsatisfiable,
+        }
+    }
+
+    fn pinned(model: &str, temperature: Option<f32>, intent: ReasoningIntent) -> InferenceRequest {
+        let mut req = sample_request().with_reasoning(intent);
+        req.options.temperature = temperature;
+        req.options.model_id = Some(model.into());
+        req
+    }
+
+    fn reply_for(model: &str) -> serde_json::Value {
+        serde_json::json!({
+            "model": model,
+            "content": [{ "type": "text", "text": "ok" }],
+            "stop_reason": "end_turn",
+            "usage": { "input_tokens": 1, "output_tokens": 1 }
+        })
+    }
+
+    fn driver_on(transport: std::sync::Arc<dyn IoSubsystemPort>) -> AnthropicProvider {
+        AnthropicProvider::with_api_key(
+            transport,
+            "https://api.anthropic.com".into(),
+            "claude-haiku-4-5-20251001".into(),
+            "fake-key".into(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn thinking_aware_sampling_omits_the_temperature_a_model_rejects_and_records_it() {
+        use crate::provider::test_support::{captured, published, Canned};
+        let model = "claude-sonnet-5-5";
+        let transport = Canned::new(&reply_for(model));
+        let (req, slot) = captured(pinned(
+            model,
+            Some(0.0),
+            intent(Some(Effort::Off), Unsatisfiable::DegradeAndRecord),
+        ));
+        driver_on(transport.clone()).complete(&req).unwrap();
+        let body = &transport.bodies()[0];
+        assert!(
+            body.get("temperature").is_none(),
+            "{model}: temperature sent"
+        );
+        assert_eq!(
+            body["thinking"],
+            serde_json::json!({ "type": "between_tools" })
+        );
+        let applied = published(&slot);
+        assert_eq!(applied.degradations, vec![Degradation::SamplingNotSent]);
+        assert!(!applied.greedy_applied);
+        assert_eq!(applied.thinking, ThinkingApplied::Off);
+        assert_eq!(applied.effort, Some(Effort::Off));
+        assert_eq!(applied.wire_output_cap, 100);
+        assert_eq!(applied.profile_source, "xtask/model-profiles.toml");
+        assert_eq!(applied.profile_verified.as_deref(), Some("2026-12-15"));
+    }
+
+    #[test]
+    fn thinking_aware_sampling_is_refused_before_any_transport_call_under_refuse() {
+        use crate::provider::test_support::Canned;
+        let model = "claude-sonnet-5-5";
+        let transport = Canned::new(&reply_for(model));
+        let provider = driver_on(transport.clone());
+        let asked = pinned(
+            model,
+            Some(0.0),
+            intent(Some(Effort::Off), Unsatisfiable::Refuse),
+        );
+        for result in [
+            provider.complete(&asked).map(|_| ()),
+            provider.check_recording(&asked),
+        ] {
+            let Err(ProviderError::Serde(message)) = result else {
+                panic!("{model}: the sampling step must refuse under Refuse");
+            };
+            assert!(message.contains(model), "{message}");
+            assert!(message.contains("sampling_not_sent"), "{message}");
+            assert!(!message.contains("PROMPT-TEXT-MARKER"), "{message}");
+        }
+        assert_eq!(transport.calls(), 0, "refused before the transport");
+    }
+
+    #[test]
+    fn thinking_aware_sampling_default_intent_leaves_every_body_byte_identical() {
+        use serde_json::json;
+        let cases: [(&str, Option<f32>, serde_json::Value); 5] = [
+            (
+                "claude-sonnet-5-5",
+                Some(0.0),
+                json!({ "thinking": { "type": "between_tools" } }),
+            ),
+            (
+                "claude-haiku-5-5",
+                Some(0.3),
+                json!({ "thinking": { "type": "disabled" } }),
+            ),
+            (
+                "claude-haiku-4-5-20251001",
+                Some(0.5),
+                json!({ "temperature": 0.5 }),
+            ),
+            ("claude-opus-5", Some(0.0), json!({})),
+            ("claude-fable-5", None, json!({})),
+        ];
+        for (model, temperature, extra) in cases {
+            let mut expected = json!({
+                "model": model,
+                "max_tokens": 100,
+                "messages": [{ "role": "user", "content": "Hello, world!" }]
+            });
+            for (key, value) in extra.as_object().unwrap() {
+                expected[key] = value.clone();
+            }
+            let mut plain = sample_request();
+            plain.options.temperature = temperature;
+            let explicit = plain.clone().with_reasoning(ReasoningIntent::default());
+            assert_eq!(body_of(&plain, model), expected, "{model}");
+            assert_eq!(body_of(&explicit, model), expected, "{model}");
+        }
+    }
+
+    #[test]
+    fn thinking_aware_sampling_resolves_thinking_before_sampling() {
+        // A model that thinks by default and, by its own facts, accepts
+        // sampling: only thinking being on takes the temperature away.
+        let facts = Facts {
+            omit_temperature: false,
+            thinking_off: None,
+            thinking_default_on: true,
+        };
+        let req = sample_request().with_reasoning(intent(
+            Some(Effort::Medium),
+            Unsatisfiable::DegradeAndRecord,
+        ));
+        let mut req = req;
+        req.options.temperature = Some(0.0);
+        let resolution = resolve_with(&req, "synthetic-model", facts).unwrap();
+        assert_eq!(
+            resolution.temperature, None,
+            "synthetic-model: sampling must be decided from the resolved thinking state"
+        );
+        assert_eq!(resolution.applied.thinking, ThinkingApplied::On);
+        assert_eq!(
+            resolution.applied.degradations,
+            vec![Degradation::EffortNotCarried, Degradation::SamplingNotSent],
+            "synthetic-model: the thinking step is recorded before the sampling step"
+        );
+        // The same model with no thinking asked for keeps the caller's temperature.
+        let mut plain = sample_request();
+        plain.options.temperature = Some(0.0);
+        let facts_off = Facts {
+            thinking_default_on: false,
+            ..facts
+        };
+        let resolution = resolve_with(&plain, "synthetic-model", facts_off).unwrap();
+        assert_eq!(resolution.temperature, Some(0.0));
+        assert!(resolution.applied.greedy_applied);
+    }
+
+    #[test]
+    fn thinking_aware_sampling_records_the_effort_a_model_cannot_honor() {
+        // `claude-fable-5` thinks by default and has no off switch.
+        let mut off = pinned(
+            "claude-fable-5",
+            None,
+            intent(Some(Effort::Off), Unsatisfiable::DegradeAndRecord),
+        );
+        let resolution = resolve(&off, "claude-fable-5").unwrap();
+        assert_eq!(resolution.applied.thinking, ThinkingApplied::On);
+        assert_eq!(
+            resolution.applied.degradations,
+            vec![Degradation::ThinkingOffUnavailable]
+        );
+        assert!(resolution.off_switch.is_none());
+        off = off.with_reasoning(intent(Some(Effort::Off), Unsatisfiable::Refuse));
+        let Err(ProviderError::Serde(message)) = resolve(&off, "claude-fable-5").map(|_| ()) else {
+            panic!("claude-fable-5: an off request the model cannot honor must refuse");
+        };
+        assert!(message.contains("claude-fable-5") && message.contains("thinking_off_unavailable"));
+        // A model whose thinking the driver cannot enable, asked for effort.
+        let high = pinned(
+            "claude-haiku-4-5-20251001",
+            Some(0.5),
+            intent(Some(Effort::High), Unsatisfiable::DegradeAndRecord),
+        );
+        let resolution = resolve(&high, "claude-haiku-4-5-20251001").unwrap();
+        assert_eq!(resolution.applied.thinking, ThinkingApplied::Off);
+        assert_eq!(
+            resolution.applied.degradations,
+            vec![Degradation::ThinkingOnUnavailable]
+        );
+        assert_eq!(resolution.temperature, Some(0.5), "thinking stayed off");
+        // Thinking asked on, on a model that thinks by default: the switch is left off.
+        let on = pinned(
+            "claude-sonnet-5-5",
+            None,
+            intent(Some(Effort::High), Unsatisfiable::DegradeAndRecord),
+        );
+        let resolution = resolve(&on, "claude-sonnet-5-5").unwrap();
+        assert!(resolution.off_switch.is_none());
+        assert_eq!(resolution.applied.thinking, ThinkingApplied::On);
+    }
+
     #[test]
     fn request_body_has_expected_shape() {
         let req = sample_request();
-        let body = build_request_body(&req, "claude-haiku-4-5-20251001");
+        let body = body_of(&req, "claude-haiku-4-5-20251001");
         assert_eq!(body["model"], "claude-haiku-4-5-20251001");
         assert_eq!(body["max_tokens"], 100);
         assert_eq!(body["temperature"], 0.5);
@@ -483,7 +827,7 @@ mod tests {
         let mut req = sample_request();
         req.options.model_id = Some("claude-sonnet-5-5".into());
         assert_eq!(
-            build_request_body(&req, req.options.model_id.as_deref().unwrap())["model"],
+            body_of(&req, req.options.model_id.as_deref().unwrap())["model"],
             "claude-sonnet-5-5"
         );
         let resp = provider.complete(&req).unwrap();

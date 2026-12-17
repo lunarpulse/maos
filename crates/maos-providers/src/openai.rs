@@ -150,6 +150,7 @@ impl OpenAiProvider {
         req: &InferenceRequest,
         model_id: &str,
     ) -> Result<crate::provider::Wire, ProviderError> {
+        let applied = crate::provider::plain_applied(req, model_id)?;
         let body = build_openai_request_body(req, model_id);
 
         let url = format!("{}/v1/chat/completions", self.endpoint_url);
@@ -167,10 +168,17 @@ impl OpenAiProvider {
         let json = crate::provider::parse_body(&reply.body)?;
         let mut response = parse_openai_response(&json, &self.endpoint_url, self.provider_id)?;
         crate::provider::redact_model_credential(&mut response, &self.api_key);
+        let reasoning_tokens = crate::provider::reasoning_breakdown(
+            &json,
+            &["usage", "completion_tokens_details", "reasoning_tokens"],
+            response.usage.output_tokens,
+        )?;
         Ok(crate::provider::Wire {
             response,
             json,
             header: reply.header,
+            applied,
+            reasoning_tokens,
         })
     }
 }
@@ -189,17 +197,25 @@ impl Provider for OpenAiProvider {
             Some(&self.api_key),
         )?;
         let wire = self.exchange(req, model_id)?;
-        crate::provider::finish_live(req, model_id, wire.response)
+        crate::provider::finish_live(
+            req,
+            model_id,
+            wire.response,
+            wire.applied,
+            wire.reasoning_tokens,
+        )
     }
 
-    /// A safe configured endpoint; no further constraint on the request.
+    /// A safe configured endpoint and a reasoning intent the driver can record.
     fn check_recording(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
+        let model_id = self.model(req)?;
         crate::provider::validate_request_model(
             self.provider_id,
             req,
-            self.model(req)?,
+            model_id,
             Some(&self.api_key),
         )?;
+        crate::provider::plain_applied(req, model_id)?;
         crate::provider::validate_receipt_endpoint(&self.endpoint_url)
     }
 
@@ -519,5 +535,63 @@ mod tests {
         let req = sample_request();
         let resp = provider.complete(&req).expect("call should succeed");
         assert!(!resp.text.is_empty());
+    }
+
+    #[test]
+    fn thinking_aware_sampling_openai_records_an_effort_it_cannot_carry() {
+        use crate::provider::test_support::{captured, published, request, Canned};
+        use maos_domain::ports::inference::{
+            Degradation, Effort, ReasoningIntent, ThinkingApplied, Unsatisfiable,
+        };
+        let transport = Canned::new(
+            &serde_json::json!({"model":"gpt-4o-mini","choices":[{"message":{"content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1}}),
+        );
+        let provider = OpenAiProvider::with_api_key(
+            transport.clone(),
+            "https://api.openai.com".into(),
+            "gpt-4o-mini".into(),
+            "fake-key".into(),
+        )
+        .unwrap();
+        let options = || InferenceOptions {
+            max_tokens: 64,
+            temperature: Some(0.0),
+            model_id: None,
+        };
+        let asked = request(options()).with_reasoning(ReasoningIntent {
+            effort: Some(Effort::High),
+            if_unsatisfiable: Unsatisfiable::DegradeAndRecord,
+        });
+        let (req, slot) = captured(asked);
+        provider.complete(&req).unwrap();
+        let sent = &transport.bodies()[0];
+        assert_eq!(
+            sent["temperature"], 0.0,
+            "gpt-4o-mini: the wire keeps the caller's temperature"
+        );
+        assert!(sent.get("thinking").is_none() && sent.get("reasoning_effort").is_none());
+        let applied = published(&slot);
+        assert_eq!(applied.degradations, vec![Degradation::EffortNotCarried]);
+        assert_eq!(applied.thinking, ThinkingApplied::Unknown);
+        assert_eq!(applied.effort, None);
+        assert!(applied.greedy_applied);
+        assert_eq!(applied.profile_source, "none");
+
+        // Under `Refuse` the same request never reaches the transport.
+        let refused = request(options()).with_reasoning(ReasoningIntent {
+            effort: Some(Effort::High),
+            if_unsatisfiable: Unsatisfiable::Refuse,
+        });
+        for result in [
+            provider.complete(&refused).map(|_| ()),
+            provider.check_recording(&refused),
+        ] {
+            let Err(ProviderError::Serde(message)) = result else {
+                panic!("gpt-4o-mini: an effort it cannot carry must be refused under Refuse");
+            };
+            assert!(message.contains("gpt-4o-mini") && message.contains("effort_not_carried"));
+            assert!(!message.contains("PROMPT-TEXT-MARKER"), "{message}");
+        }
+        assert_eq!(transport.calls(), 1, "only the degrading request was sent");
     }
 }

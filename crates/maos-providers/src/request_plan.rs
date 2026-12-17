@@ -24,6 +24,13 @@
 //! is therefore an explicit, reviewed driver fact (Sonnet and Haiku from 5.5),
 //! pinned by the parity test, not inferred from `thinking.off`.
 
+/// The reviewed profile the facts below mirror, as recorded in `Applied`.
+pub const PROFILE_SOURCE: &str = "xtask/model-profiles.toml";
+
+/// The newest `verified` date over the Anthropic entries of
+/// [`PROFILE_SOURCE`]; the parity test in `maos-bin` pins it.
+pub const PROFILE_VERIFIED: &str = "2026-12-15";
+
 /// What the Anthropic driver puts on the wire for one resolved model id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RequestPlan {
@@ -141,6 +148,22 @@ fn parse(model_id: &str) -> Option<(&'static Family, (u32, u32))> {
         _ => return None,
     }
     Some((family, (major, minor.unwrap_or(0))))
+}
+
+/// Whether the model thinks before answering unless a request switches it
+/// off (`thinking.default_on`). `false` for an id the profile does not
+/// resolve. A projection like [`RequestPlan`]: Opus, Sonnet and Fable from 5.0
+/// and Haiku from 5.5.
+pub fn thinking_default_on(model_id: &str) -> bool {
+    let Some((family, version)) = parse(model_id) else {
+        return false;
+    };
+    anthropic(model_id).is_some()
+        && match family.name {
+            "opus" | "sonnet" | "fable" => version >= (5, 0),
+            "haiku" => version >= (5, 5),
+            _ => false,
+        }
 }
 
 /// The request plan for an Anthropic `model_id`, or `None` when the reviewed

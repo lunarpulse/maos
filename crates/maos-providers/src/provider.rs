@@ -6,7 +6,8 @@
 //! trait is pure request/response translation over an injected transport.
 
 use maos_domain::ports::inference::{
-    Applied, InferenceRequest, InferenceResponse, ModelObservation,
+    Applied, AppliedParams, Degradation, InferenceRequest, InferenceResponse, ModelObservation,
+    ThinkingApplied, Unsatisfiable,
 };
 
 /// One completion plus the vendor's own receipt for that exact wire exchange.
@@ -214,11 +215,90 @@ pub(crate) fn post_json(
 }
 
 /// What one parsed exchange yields: the response, its body (for the wire id
-/// and served model) and the requested response header.
+/// and served model), the requested response header, what the request was
+/// sent with and the reply's reasoning breakdown.
 pub(crate) struct Wire {
     pub(crate) response: InferenceResponse,
     pub(crate) json: serde_json::Value,
     pub(crate) header: Option<String>,
+    pub(crate) applied: AppliedParams,
+    pub(crate) reasoning_tokens: Option<u32>,
+}
+
+/// Refuse `req` when it asks to `Refuse` what cannot be honored, naming the
+/// model (already validated as audit-safe) and the fixed setting name, never
+/// any request text.
+pub(crate) fn refuse_unsatisfiable(
+    req: &InferenceRequest,
+    model: &str,
+    degradations: &[Degradation],
+) -> Result<(), ProviderError> {
+    match degradations.first() {
+        Some(first) if req.reasoning().if_unsatisfiable == Unsatisfiable::Refuse => {
+            Err(ProviderError::Serde(format!(
+                "reasoning intent unsatisfiable for model {model}: {}",
+                first.as_str()
+            )))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// What a driver with no reviewed reasoning facts sends: the request as
+/// built, with any effort it was asked for recorded as not carried (or
+/// refused under [`Unsatisfiable::Refuse`]).
+pub(crate) fn plain_applied(
+    req: &InferenceRequest,
+    model: &str,
+) -> Result<AppliedParams, ProviderError> {
+    let degradations: Vec<Degradation> = req
+        .reasoning()
+        .effort
+        .map(|_| Degradation::EffortNotCarried)
+        .into_iter()
+        .collect();
+    refuse_unsatisfiable(req, model, &degradations)?;
+    Ok(AppliedParams {
+        model: model.to_owned(),
+        effort: None,
+        thinking: ThinkingApplied::Unknown,
+        greedy_applied: req.options.temperature == Some(0.0),
+        wire_output_cap: req.options.max_tokens,
+        degradations,
+        profile_source: "none".into(),
+        profile_verified: None,
+    })
+}
+
+/// The reply's optional reasoning-token count at `path`, which sits inside
+/// `output_tokens` and is never added to it. Absent (or inside a `null`
+/// container) is `None`; a present value must be a `u32` integer no larger
+/// than `output_tokens`, else a typed refusal.
+pub(crate) fn reasoning_breakdown(
+    json: &serde_json::Value,
+    path: &[&str],
+    output_tokens: u32,
+) -> Result<Option<u32>, ProviderError> {
+    let key = path.join(".");
+    let mut node = json;
+    for (depth, part) in path.iter().enumerate() {
+        match node.get(part) {
+            None => return Ok(None),
+            Some(serde_json::Value::Null) if depth + 1 < path.len() => return Ok(None),
+            Some(next) => node = next,
+        }
+    }
+    let count = node
+        .as_u64()
+        .ok_or_else(|| ProviderError::Serde(format!("invalid {key}")))?;
+    let count =
+        u32::try_from(count).map_err(|_| ProviderError::Serde(format!("{key} exceeds u32")))?;
+    if count > output_tokens {
+        return Err(ProviderError::Serde(format!(
+            "{key} exceeds the output token count"
+        )));
+    }
+    Ok(Some(count))
 }
 
 /// Parse a 2xx exchange body into the wire JSON. A repeated member name in any
@@ -429,6 +509,8 @@ pub(crate) fn finish_live(
     req: &InferenceRequest,
     requested_model: &str,
     mut response: InferenceResponse,
+    applied: AppliedParams,
+    reasoning_tokens: Option<u32>,
 ) -> Result<InferenceResponse, ProviderError> {
     if req.captures_model_observation() {
         let matches = !requested_model.is_empty()
@@ -438,8 +520,8 @@ pub(crate) fn finish_live(
             requested_model: requested_model.to_owned(),
             usage: response.usage,
             returned_model: response.provider_attribution.model_id.clone(),
-            applied: Applied::NOT_CAPTURED,
-            reasoning_tokens: None,
+            applied: Applied::Recorded(applied),
+            reasoning_tokens,
         };
         if req.publish_model_observation(observation) {
             if !matches {
@@ -725,4 +807,144 @@ pub(crate) fn vendor_stop(reason: &str) -> maos_domain::ports::inference::StopRe
         }
         .into(),
     )
+}
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    use maos_domain::invariants::i1::{CapabilityToken, TokenId};
+    use maos_domain::ports::inference::{
+        Applied, AppliedParams, InferenceOptions, InferenceRequest, ModelObservation,
+    };
+    use maos_domain::ports::io_subsystem::IoError;
+    use maos_domain::ports::IoSubsystemPort;
+
+    /// Answers every POST with a canned body; counts calls and keeps the bodies.
+    pub(crate) struct Canned {
+        reply: Vec<u8>,
+        calls: AtomicUsize,
+        bodies: Mutex<Vec<serde_json::Value>>,
+    }
+
+    impl Canned {
+        pub(crate) fn new(reply: &serde_json::Value) -> Arc<Self> {
+            Arc::new(Self {
+                reply: serde_json::to_vec(reply).unwrap(),
+                calls: AtomicUsize::new(0),
+                bodies: Mutex::default(),
+            })
+        }
+
+        pub(crate) fn calls(&self) -> usize {
+            self.calls.load(Ordering::SeqCst)
+        }
+
+        pub(crate) fn bodies(&self) -> Vec<serde_json::Value> {
+            self.bodies.lock().unwrap().clone()
+        }
+    }
+
+    impl IoSubsystemPort for Canned {
+        fn http_get(&self, _url: &str) -> Result<Vec<u8>, IoError> {
+            unimplemented!()
+        }
+
+        fn http_post(
+            &self,
+            _url: &str,
+            body: &[u8],
+            _headers: &[(&str, &str)],
+        ) -> Result<Vec<u8>, IoError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.bodies
+                .lock()
+                .unwrap()
+                .push(serde_json::from_slice(body).unwrap());
+            Ok(self.reply.clone())
+        }
+    }
+
+    pub(crate) fn request(options: InferenceOptions) -> InferenceRequest {
+        InferenceRequest::new(
+            7,
+            CapabilityToken::new(TokenId::ZERO, 7, 0, [0; 64]),
+            "PROMPT-TEXT-MARKER".into(),
+            options,
+            None,
+            Vec::new(),
+        )
+    }
+
+    /// `req` with an empty capture slot installed, and the slot.
+    pub(crate) fn captured(
+        req: InferenceRequest,
+    ) -> (InferenceRequest, Arc<OnceLock<ModelObservation>>) {
+        let slot = Arc::new(OnceLock::new());
+        (req.with_model_observation(Arc::clone(&slot)), slot)
+    }
+
+    /// The `AppliedParams` a driver published into `slot`.
+    pub(crate) fn published(slot: &OnceLock<ModelObservation>) -> AppliedParams {
+        match &slot
+            .get()
+            .expect("the driver published an observation")
+            .applied
+        {
+            Applied::Recorded(params) => params.clone(),
+            other => panic!("expected a recorded Applied, got {other:?}"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod breakdown_tests {
+    use super::*;
+    use serde_json::json;
+
+    const PATH: [&str; 3] = ["usage", "completion_tokens_details", "reasoning_tokens"];
+
+    fn parsed(json: serde_json::Value) -> Result<Option<u32>, ProviderError> {
+        reasoning_breakdown(&json, &PATH, 80)
+    }
+
+    #[test]
+    fn reasoning_breakdown_is_none_when_the_reply_does_not_say() {
+        for reply in [
+            json!({}),
+            json!({"usage": {}}),
+            json!({"usage": {"completion_tokens_details": null}}),
+            json!({"usage": {"completion_tokens_details": {}}}),
+        ] {
+            assert_eq!(parsed(reply.clone()).unwrap(), None, "{reply}");
+        }
+    }
+
+    #[test]
+    fn reasoning_breakdown_is_the_reported_count_including_zero() {
+        for (count, expected) in [(0, 0), (50, 50), (80, 80)] {
+            let reply =
+                json!({"usage": {"completion_tokens_details": {"reasoning_tokens": count}}});
+            assert_eq!(parsed(reply).unwrap(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn reasoning_breakdown_refuses_a_present_value_that_is_not_a_plausible_count() {
+        for bad in [
+            json!(81),
+            json!(-1),
+            json!(1.5),
+            json!("50"),
+            json!(null),
+            json!(u64::from(u32::MAX) + 1),
+        ] {
+            let reply = json!({"usage": {"completion_tokens_details": {"reasoning_tokens": bad}}});
+            assert!(
+                matches!(parsed(reply.clone()), Err(ProviderError::Serde(_))),
+                "{reply}"
+            );
+        }
+    }
 }

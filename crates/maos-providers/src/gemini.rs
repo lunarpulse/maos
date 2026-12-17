@@ -81,6 +81,7 @@ impl GeminiProvider {
         req: &InferenceRequest,
         model_id: &str,
     ) -> Result<crate::provider::Wire, ProviderError> {
+        let applied = crate::provider::plain_applied(req, model_id)?;
         let body = build_request_body(req);
         let url = format!(
             "{}/v1beta/models/{}:generateContent",
@@ -99,10 +100,17 @@ impl GeminiProvider {
         let json = crate::provider::parse_body(&reply.body)?;
         let mut response = parse_response(&json, &self.endpoint_url)?;
         crate::provider::redact_model_credential(&mut response, &self.api_key);
+        let reasoning_tokens = crate::provider::reasoning_breakdown(
+            &json,
+            &["usageMetadata", "thoughtsTokenCount"],
+            response.usage.output_tokens,
+        )?;
         Ok(crate::provider::Wire {
             response,
             json,
             header: reply.header,
+            applied,
+            reasoning_tokens,
         })
     }
 }
@@ -116,13 +124,21 @@ impl Provider for GeminiProvider {
         let model_id = self.model(req)?;
         crate::provider::validate_request_model("gemini", req, model_id, Some(&self.api_key))?;
         let wire = self.exchange(req, model_id)?;
-        crate::provider::finish_live(req, model_id, wire.response)
+        crate::provider::finish_live(
+            req,
+            model_id,
+            wire.response,
+            wire.applied,
+            wire.reasoning_tokens,
+        )
     }
 
-    /// Only the configured model, and a safe configured endpoint.
+    /// Only the configured model, a reasoning intent the driver can record,
+    /// and a safe configured endpoint.
     fn check_recording(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
         let model_id = self.model(req)?;
         crate::provider::validate_request_model("gemini", req, model_id, Some(&self.api_key))?;
+        crate::provider::plain_applied(req, model_id)?;
         crate::provider::validate_receipt_endpoint(&self.endpoint_url)
     }
 
@@ -238,5 +254,73 @@ fn validate_model_id(model: &str) -> Result<(), ProviderError> {
         Err(ProviderError::Serde(
             "invalid Gemini model id syntax".into(),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use maos_domain::ports::inference::InferenceOptions;
+
+    #[test]
+    fn thinking_aware_sampling_gemini_records_an_effort_it_cannot_carry() {
+        use crate::provider::test_support::{captured, published, request, Canned};
+        use maos_domain::ports::inference::{
+            Degradation, Effort, ReasoningIntent, ThinkingApplied, Unsatisfiable,
+        };
+        let transport = Canned::new(
+            &serde_json::json!({"modelVersion":"gemini-3.5-flash-lite","candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":1}}),
+        );
+        let provider = GeminiProvider::with_api_key(
+            transport.clone(),
+            "https://generativelanguage.googleapis.com".into(),
+            "gemini-3.5-flash-lite".into(),
+            "fake-key".into(),
+        )
+        .unwrap();
+        let options = || InferenceOptions {
+            max_tokens: 64,
+            temperature: Some(0.0),
+            model_id: None,
+        };
+        let asked = request(options()).with_reasoning(ReasoningIntent {
+            effort: Some(Effort::High),
+            if_unsatisfiable: Unsatisfiable::DegradeAndRecord,
+        });
+        let (req, slot) = captured(asked);
+        provider.complete(&req).unwrap();
+        let sent = &transport.bodies()[0];
+        assert_eq!(
+            sent["generationConfig"]["temperature"], 0.0,
+            "gemini-3.5-flash-lite: the wire keeps the caller's temperature"
+        );
+        assert!(sent.get("thinking").is_none() && sent.get("reasoning_effort").is_none());
+        let applied = published(&slot);
+        assert_eq!(applied.degradations, vec![Degradation::EffortNotCarried]);
+        assert_eq!(applied.thinking, ThinkingApplied::Unknown);
+        assert_eq!(applied.effort, None);
+        assert!(applied.greedy_applied);
+        assert_eq!(applied.profile_source, "none");
+
+        // Under `Refuse` the same request never reaches the transport.
+        let refused = request(options()).with_reasoning(ReasoningIntent {
+            effort: Some(Effort::High),
+            if_unsatisfiable: Unsatisfiable::Refuse,
+        });
+        for result in [
+            provider.complete(&refused).map(|_| ()),
+            provider.check_recording(&refused),
+        ] {
+            let Err(ProviderError::Serde(message)) = result else {
+                panic!(
+                    "gemini-3.5-flash-lite: an effort it cannot carry must be refused under Refuse"
+                );
+            };
+            assert!(
+                message.contains("gemini-3.5-flash-lite") && message.contains("effort_not_carried")
+            );
+            assert!(!message.contains("PROMPT-TEXT-MARKER"), "{message}");
+        }
+        assert_eq!(transport.calls(), 1, "only the degrading request was sent");
     }
 }
