@@ -156,6 +156,8 @@ pub fn construct(
                 .first()
                 .map(|entry| maos_manifest::split_provider_pin(entry).0.to_owned())
                 .ok_or("cassette replay: the Spirit declares no provider")?;
+            // The recorded plan digests the pinned model, so replay binds the same pin.
+            let model = maos_manifest::pinned_model(declared, &provider);
             eprintln!(
                 "maos run: researcher cassette-replay inference wired ({})",
                 cassette.display()
@@ -163,7 +165,7 @@ pub fn construct(
             Ok(bind(
                 researcher,
                 Arc::new(replay),
-                (provider, None),
+                (provider, model),
                 seam,
                 pid_of,
                 host,

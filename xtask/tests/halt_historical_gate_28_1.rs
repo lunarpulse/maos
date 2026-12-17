@@ -571,6 +571,52 @@ fn a_recording_under_another_pin_is_refused_by_the_manifest_pin() {
     }
 }
 
+/// A well-formed v2 recording whose plan digests are not the ones the evaluator asks for
+/// is refused through xtask's own diagnostic: the replay driver, which runs in this
+/// process, prints nothing of its own before it.
+#[test]
+fn a_v2_recording_of_another_plan_is_refused_by_the_gate_alone() {
+    let e = evidence();
+    let base = e.dir.path().join("plan");
+    std::fs::create_dir_all(&base).unwrap();
+    let (ws, lines, _good) = good_in_scratch(&base, &e.bytes);
+
+    let mut cassette: Value = serde_json::from_slice(&e.bytes).unwrap();
+    cassette["schema_version"] = json!("maos.journey.cassette/v2");
+    for entry in cassette["entries"].as_array_mut().unwrap() {
+        entry["plan_sha256"] = json!("ab".repeat(32));
+        entry["applied"] = json!("unrecorded:not_captured");
+        entry["reasoning_tokens"] = Value::Null;
+    }
+    let rel = "crates/maos-journey-test/cassettes/j-butler/halt-corpus-v0.3.other-plan.json";
+    let bytes = cassette.to_string().into_bytes();
+    std::fs::write(ws.join(rel), &bytes).unwrap();
+    let mut line = lines[0].clone();
+    line["cassette"] = json!(rel);
+    line["cassette_sha256"] = json!(sha_of(&bytes));
+    let results = base.join("other-plan.results.jsonl");
+    write_lines(&results, &[line]);
+
+    let out = calibrate(&ws, ["--results", s(&results)]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(out.stdout.is_empty(), "no gate output");
+    let error = stderr(&out);
+    // The Spirit's own refusal comes first; the replay driver adds no line of its own
+    // before xtask's diagnostic, which is last.
+    let lines: Vec<&str> = error.lines().collect();
+    assert_eq!(lines.len(), 2, "{error}");
+    assert!(
+        lines[0].starts_with("butler: on_idle pass refused: "),
+        "{error}"
+    );
+    assert!(lines[1].starts_with("eval-report: "), "{error}");
+    for line in &lines {
+        assert!(line.contains("plan drift at seq 0"), "{error}");
+    }
+    assert!(lines[1].contains("does not re-derive"), "{error}");
+    assert!(!error.contains("CASSETTE STRICT ERROR"), "{error}");
+}
+
 #[test]
 fn the_same_content_under_another_hash_and_path_is_not_an_independent_repeat() {
     let e = evidence();

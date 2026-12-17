@@ -686,3 +686,83 @@ fn researcher_17_11_keyless_legacy_cassette_replays() {
         "stderr:\n{stderr}"
     );
 }
+
+/// The committed legacy cassette as a v2 recording of the Researcher's own requests:
+/// every entry's plan digest is the one a recording run would have written for
+/// `model` (the manifest's pin, or none). The Researcher asks greedily, with 256
+/// tokens for a synthesis and 2048 for the authored skill.
+fn recorded_v2_of_survey_distill(model: Option<&str>) -> serde_json::Value {
+    use maos_domain::invariants::i1::{CapabilityToken, TokenId};
+    use maos_domain::ports::inference::{InferenceOptions, InferenceRequest};
+    let path = format!(
+        "{}/crates/maos-journey-test/cassettes/j-researcher/survey-distill.json",
+        workspace_root()
+    );
+    let mut cassette: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    cassette["schema_version"] = "maos.journey.cassette/v2".into();
+    cassette["provenance"] = "live-record".into();
+    let entries = cassette["entries"].as_array_mut().unwrap();
+    assert_eq!(entries.len(), 4, "three syntheses and one authored skill");
+    for (index, entry) in entries.iter_mut().enumerate() {
+        let request = InferenceRequest::new(
+            0,
+            CapabilityToken::new(TokenId([0u8; 16]), 0, u64::MAX, [0u8; 64]),
+            String::new(),
+            InferenceOptions {
+                max_tokens: if index < 3 { 256 } else { 2048 },
+                temperature: Some(0.0),
+                model_id: model.map(str::to_owned),
+            },
+            None,
+            Vec::new(),
+        );
+        entry["plan_sha256"] = maos_bin::inference_plan::plan_sha256(&request)
+            .unwrap()
+            .into();
+        entry["applied"] = "unrecorded:not_captured".into();
+        entry["reasoning_tokens"] = serde_json::Value::Null;
+    }
+    cassette
+}
+
+/// A strict legacy replay of a v2 recording compares each entry's plan digest, the
+/// manifest's model pin included: the recorded run asked for the pinned model, so
+/// replay must bind it too. A recording that asked for another plan is refused.
+#[test]
+fn researcher_32_3_strict_legacy_replay_round_trips_a_v2_recording_and_refuses_drift() {
+    let home = isolated_data_home("32-3-legacy-v2");
+    let run = |name: &str, cassette: &serde_json::Value| {
+        let path = home.path.join(name);
+        std::fs::write(&path, serde_json::to_vec(cassette).unwrap()).unwrap();
+        keyless_researcher(
+            &["run", "spirits/researcher/manifest.toml", "--once"],
+            &home,
+        )
+        .env("MAOS_REPLAY_CASSETTE", path)
+        .env("MAOS_REPLAY_STRICT", "1")
+        .output()
+        .expect("failed to execute maos run researcher --once (legacy v2 cassette)")
+    };
+    let coverage = "maos: cassette plan coverage: recorded=4 unrecorded-v1=0 seed=0";
+
+    let manifest = std::fs::read_to_string(format!(
+        "{}/spirits/researcher/manifest.toml",
+        workspace_root()
+    ))
+    .unwrap();
+    assert!(manifest.contains("anthropic.claude-sonnet-5-5"));
+    let recorded = run(
+        "recorded.json",
+        &recorded_v2_of_survey_distill(Some("claude-sonnet-5-5")),
+    );
+    let stderr = String::from_utf8_lossy(&recorded.stderr);
+    assert!(recorded.status.success(), "stderr:\n{stderr}");
+    assert!(stderr.contains(coverage), "stderr:\n{stderr}");
+
+    let drifted = run("drifted.json", &recorded_v2_of_survey_distill(None));
+    let stderr = String::from_utf8_lossy(&drifted.stderr);
+    assert!(!drifted.status.success(), "stderr:\n{stderr}");
+    assert!(stderr.contains(coverage), "stderr:\n{stderr}");
+    assert!(stderr.contains("plan drift at seq 0"), "stderr:\n{stderr}");
+}

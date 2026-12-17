@@ -57,35 +57,46 @@ fn validate_corpus(paths: &[PathBuf]) -> Result<(), String> {
             .and_then(serde_json::Value::as_str)
         {
             Some("seed" | "live-record") => {}
-            value => {
+            _ => {
                 return Err(format!(
-                    "cassette {} has illegal provenance {value:?}",
+                    "cassette {} has illegal provenance",
                     path.display()
                 ));
             }
         }
-        match cassette
+        let schema = match cassette
             .get("schema_version")
             .and_then(serde_json::Value::as_str)
         {
-            Some(SCHEMA_V1) => {}
-            Some(SCHEMA_V2) => {
-                let entries = cassette
-                    .get("entries")
-                    .and_then(serde_json::Value::as_array)
-                    .map_or(&[][..], Vec::as_slice);
-                for (index, entry) in entries.iter().enumerate() {
-                    if let Some(key) = PLAN_KEYS.iter().find(|key| entry.get(**key).is_none()) {
-                        return Err(format!(
-                            "cassette {} entry {index} lacks the v2 plan key {key}",
-                            path.display()
-                        ));
-                    }
-                }
-            }
+            Some(schema @ (SCHEMA_V1 | SCHEMA_V2)) => schema,
             _ => {
                 return Err(format!(
                     "cassette {} has an unsupported schema_version",
+                    path.display()
+                ));
+            }
+        };
+        // An empty array is a cassette with no entries; an absent or mistyped one is not.
+        let Some(entries) = cassette
+            .get("entries")
+            .and_then(serde_json::Value::as_array)
+        else {
+            return Err(format!(
+                "cassette {} lacks an entries array",
+                path.display()
+            ));
+        };
+        for (index, entry) in entries.iter().enumerate() {
+            if schema == SCHEMA_V2 {
+                if let Some(key) = PLAN_KEYS.iter().find(|key| entry.get(**key).is_none()) {
+                    return Err(format!(
+                        "cassette {} entry {index} lacks the v2 plan key {key}",
+                        path.display()
+                    ));
+                }
+            } else if let Some(key) = PLAN_KEYS.iter().find(|key| entry.get(**key).is_some()) {
+                return Err(format!(
+                    "cassette {} entry {index} carries the v2 plan key {key} in a v1 file",
                     path.display()
                 ));
             }
@@ -122,6 +133,49 @@ fn corpus_gate_refuses_missing_and_illegal_provenance() {
         let error = validate_corpus(std::slice::from_ref(&path)).unwrap_err();
         assert!(error.contains("provenance"), "unexpected error: {error}");
     }
+    // The refusal names the file, never the value it found.
+    let error = validate_corpus(std::slice::from_ref(&path)).unwrap_err();
+    assert!(!error.contains("imported"), "{error}");
+}
+
+#[test]
+fn corpus_gate_refuses_an_absent_or_mistyped_entries_array_and_stray_plan_keys() {
+    for schema in [SCHEMA_V1, SCHEMA_V2] {
+        for entries in [
+            None,
+            Some(serde_json::Value::Null),
+            Some(serde_json::json!({})),
+            Some(serde_json::json!("entries")),
+        ] {
+            let mut cassette = serde_json::json!({"schema_version": schema, "provenance": "seed"});
+            if let Some(entries) = entries {
+                cassette["entries"] = entries;
+            }
+            let error = gate(&cassette).unwrap_err();
+            assert!(
+                error.contains("lacks an entries array"),
+                "{schema}: {error}"
+            );
+        }
+        // A present, empty array is a legal cassette.
+        gate(&serde_json::json!({"schema_version": schema, "provenance": "seed", "entries": []}))
+            .unwrap();
+    }
+    // A v1 entry carries none of the v2 keys the runtime reader refuses there.
+    for key in PLAN_KEYS {
+        let mut entry = serde_json::json!({"sequence": 0});
+        entry[key] = v2_entry()[key].clone();
+        let error = gate(&serde_json::json!({
+            "schema_version": SCHEMA_V1,
+            "provenance": "seed",
+            "entries": [serde_json::json!({"sequence": 0}), entry],
+        }))
+        .unwrap_err();
+        assert!(
+            error.contains("entry 1") && error.contains(&format!("plan key {key} in a v1 file")),
+            "{key}: {error}"
+        );
+    }
 }
 
 #[test]
@@ -140,7 +194,7 @@ fn corpus_gate_accepts_a_sidecar_only_beside_a_legal_cassette() {
     assert!(error.contains("no sibling cassette"), "{error}");
     std::fs::write(
         &cassette,
-        br#"{"schema_version":"maos.journey.cassette/v1","provenance":"live-record"}"#,
+        br#"{"schema_version":"maos.journey.cassette/v1","provenance":"live-record","entries":[]}"#,
     )
     .unwrap();
     validate_corpus(&[cassette.clone(), sidecar.clone()]).unwrap();
@@ -213,8 +267,19 @@ fn cassette_provenance_rejects_v2_missing_plan() {
     assert!(error.contains("illegal provenance"), "{error}");
 }
 
-/// Every committed cassette outside the evaluation fixtures: the journey corpus and the example
-/// workflows' tapes.
+/// Cassettes committed outside the journey corpus and the example workflows, listed by
+/// path so that neither a schema change nor a rename can take one out of the gate. The
+/// verdict sidecars and every other fixture beside them are not cassettes.
+const FIXTURE_CASSETTES: [&str; 5] = [
+    "xtask/tests/fixtures/eval-report/distill-corpus-v0.live.json",
+    "xtask/tests/fixtures/eval-report/halt-corpus-v0.3.live.json",
+    "spirits/butler/tests/fixtures/halt-corpus-v0.3.drift-blind.json",
+    "spirits/butler/tests/fixtures/halt-corpus-v0.3.precision-planted.json",
+    "spirits/orchestrator/tests/fixtures/halt-corpus-v0.1.miss-twin.json",
+];
+
+/// Every committed cassette: the journey corpus, the example workflows' tapes and the
+/// evaluation fixtures.
 fn committed_cassette_files() -> Vec<PathBuf> {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files: Vec<PathBuf> = cassette_paths(&manifest.join("cassettes"))
@@ -230,6 +295,11 @@ fn committed_cassette_files() -> Vec<PathBuf> {
         {
             files.push(path);
         }
+    }
+    for fixture in FIXTURE_CASSETTES {
+        let path = manifest.join("../..").join(fixture);
+        assert!(path.is_file(), "committed cassette {fixture} is missing");
+        files.push(path);
     }
     files.sort();
     files
@@ -269,10 +339,11 @@ fn check_v1_and_labeled(files: &[PathBuf]) -> Result<(), String> {
 fn committed_cassettes_stay_v1_and_labeled() {
     let files = committed_cassette_files();
     assert!(
-        files.len() >= 18,
+        files.len() >= 23,
         "committed cassette denominator unexpectedly shrank: {}",
         files.len()
     );
+    validate_corpus(&files).unwrap();
     check_v1_and_labeled(&files).unwrap();
 }
 

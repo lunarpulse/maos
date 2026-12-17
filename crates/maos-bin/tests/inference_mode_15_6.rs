@@ -315,7 +315,7 @@ fn record_provider_flushes_complete_v2_entry_to_requested_path() {
     // This request carried no capture slot, so the entry says the plan was not captured.
     assert_eq!(
         cassette["entries"][0]["plan_sha256"],
-        maos_bin::inference_plan::plan_sha256(&request("prompt"))
+        maos_bin::inference_plan::plan_sha256(&request("prompt")).unwrap()
     );
     assert_eq!(cassette["entries"][0]["applied"], "unrecorded:not_captured");
     assert_eq!(

@@ -986,9 +986,9 @@ fn run_eval(
     // any line or sidecar is emitted.
     let (completions, snapshot) = match (recorded, eval.replay_cassette()) {
         (None, Some(cassette)) => {
-            let bytes = match std::fs::read(&cassette) {
+            let bytes = match cassette_replay::read_cassette_bytes(&cassette) {
                 Ok(bytes) => bytes,
-                Err(error) => return eval_failed(format!("cassette read: {cassette:?}: {error}")),
+                Err(error) => return eval_failed(error),
             };
             match cassette_replay::CassetteReplayProvider::for_workflow_bytes(&cassette, &bytes) {
                 Ok((driver, digest)) => {
@@ -1062,9 +1062,18 @@ fn run_distill(
 fn run_distill_repeat(
     replay: Option<std::path::PathBuf>,
     recorded: Option<maos_bench::halt_eval::Completions>,
-    judge_repeat: Option<maos_bench::distill_eval::JudgeRepeat>,
+    judge_repeat: Option<(
+        maos_bench::distill_eval::JudgeRepeat,
+        Arc<cassette_replay::CassetteReplayProvider>,
+    )>,
     survey_digest: Option<String>,
 ) -> i32 {
+    // Every replay driver the run may consume, for the one coverage line it prints.
+    let mut drivers: Vec<Arc<cassette_replay::CassetteReplayProvider>> = Vec::new();
+    let judge_repeat = judge_repeat.map(|(repeat, survey)| {
+        drivers.push(survey);
+        repeat
+    });
     // One bounded byte snapshot feeds the strict (exact-binding) driver; the
     // evaluator reads the file for its own facts and its report, and the two
     // digests must agree before any line is emitted (a swap between the reads
@@ -1078,12 +1087,10 @@ fn run_distill_repeat(
             };
             match cassette_replay::CassetteReplayProvider::for_workflow_bytes(&cassette, &bytes) {
                 Ok((driver, digest)) => {
-                    eprintln!("{}", driver.plan_coverage());
+                    let driver = Arc::new(driver);
+                    drivers.push(Arc::clone(&driver));
                     (
-                        maos_bench::halt_eval::Completions::Replay {
-                            driver: Arc::new(driver),
-                            cassette,
-                        },
+                        maos_bench::halt_eval::Completions::Replay { driver, cassette },
                         Some(digest),
                     )
                 }
@@ -1099,7 +1106,19 @@ fn run_distill_repeat(
         Ok((driver, _)) => Arc::new(driver),
         Err(error) => return eval_failed(error),
     };
-    match maos_bench::distill_eval::evaluate_with_repeat(completions, committed, judge_repeat) {
+    drivers.push(Arc::clone(&committed));
+    let evaluated =
+        maos_bench::distill_eval::evaluate_with_repeat(completions, committed, judge_repeat);
+    // What the run consumed, summed over the drivers that served entries: the seed
+    // cassette serves the survey pass of a recording, and a seed replay never touches it.
+    let served = drivers
+        .iter()
+        .map(|driver| driver.served_plan_coverage())
+        .fold(cassette_replay::PlanCoverage::default(), |sum, next| {
+            sum + next
+        });
+    eprintln!("{served}");
+    match evaluated {
         Err(error) => eval_failed(error),
         Ok(run) => {
             if let Err(error) = maos_bench::distill_eval::check_report_digests(
@@ -4891,14 +4910,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             });
                         match built {
                             Ok((driver, digest, bytes)) => {
-                                eprintln!("{}", driver.plan_coverage());
+                                let driver = Arc::new(driver);
                                 (
                                     maos_bench::distill_eval::JudgeRepeat {
                                         k,
-                                        survey: Arc::new(driver),
+                                        survey: Arc::clone(&driver) as Arc<_>,
                                         survey_cassette: path,
                                         survey_snapshot: bytes.into(),
                                     },
+                                    driver,
                                     digest,
                                 )
                             }
@@ -4910,7 +4930,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     })
                 });
                 let (judge_repeat, survey_digest) = match judge_repeat {
-                    Some((repeat, digest)) => (Some(repeat), Some(digest)),
+                    Some((repeat, driver, digest)) => (Some((repeat, driver)), Some(digest)),
                     None => (None, None),
                 };
                 run_distill_repeat(None, Some(completions), judge_repeat, survey_digest)

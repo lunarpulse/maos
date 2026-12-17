@@ -2410,7 +2410,15 @@ fn same_as_derived(who: &str, reported: &Value, derived: &Value) -> Result<(), S
     // only that pair (the reported boolean, the derived object) is not
     // comparable, and only for a valid historical-to-current comparison.
     // Two historical sides compare their booleans.
-    judge_sampling_provenance(reported).map_err(|e| format!("{e} ({who})"))?;
+    // Only a line that carries a judge result is held to the form; a halt
+    // line has no judge fields on either side. A reported line without the
+    // record whose derivation has one is still refused.
+    let judged = |m: &Map<String, Value>| {
+        m.contains_key("judge_temperature_applied") || m.contains_key("judge_applied")
+    };
+    if judged(r) || judged(d) {
+        judge_sampling_provenance(reported).map_err(|e| format!("{e} ({who})"))?;
+    }
     let loosened =
         r.contains_key("judge_temperature_applied") && !d.contains_key("judge_temperature_applied");
     let keys = |m: &Map<String, Value>| -> BTreeSet<String> {
@@ -4475,5 +4483,18 @@ mod tests {
         ] {
             assert_eq!(utc_epoch(bad), None, "{bad}");
         }
+    }
+
+    /// A halt line has no judge fields and compares as exact evidence; a
+    /// judge line without a sampling record, or whose derivation has one the
+    /// report lacks, is refused.
+    #[test]
+    fn only_judge_lines_need_a_sampling_record() {
+        let halt = serde_json::json!({"kind": "halt", "n": 1});
+        assert_eq!(same_as_derived("halt", &halt, &halt), Ok(()));
+        let derived = serde_json::json!({"kind": "distill", "judge_applied": {}});
+        let reported = serde_json::json!({"kind": "distill"});
+        let err = same_as_derived("distill", &reported, &derived).unwrap_err();
+        assert!(err.contains("neither"), "{err}");
     }
 }

@@ -605,20 +605,44 @@ fn eval_distill_replays_v2_recording() {
         without_file_identity(line_v2),
         without_file_identity(line_v1)
     );
-    // Each replay says how many entries skipped the plan comparison.
-    assert!(
-        stderr(&out_v2).contains(&format!(
-            "cassette plan coverage: recorded={entries} unrecorded-v1=0 seed=0"
-        )),
-        "{}",
-        stderr(&out_v2)
+    // One line says how many entries each driver that served the run skipped the plan
+    // comparison on: the seed controls serve the first survey pass beside the recording.
+    let seeded = committed()["entries"].as_array().unwrap().len();
+    let coverage_lines = |out: &Output| -> Vec<String> {
+        stderr(out)
+            .lines()
+            .filter(|l| l.starts_with("maos: cassette plan coverage:"))
+            .map(str::to_owned)
+            .collect()
+    };
+    assert_eq!(
+        coverage_lines(&out_v2),
+        [format!(
+            "maos: cassette plan coverage: recorded={entries} unrecorded-v1=0 seed={seeded}"
+        )]
     );
-    assert!(
-        stderr(&out_v1).contains(&format!(
-            "cassette plan coverage: recorded=0 unrecorded-v1={entries} seed=0"
-        )),
-        "{}",
-        stderr(&out_v1)
+    assert_eq!(
+        coverage_lines(&out_v1),
+        [format!(
+            "maos: cassette plan coverage: recorded=0 unrecorded-v1={entries} seed={seeded}"
+        )]
+    );
+    // A seed replay is served by its own cassette alone; the unused controls driver adds nothing.
+    let seed_only = eval(
+        home.path(),
+        &[
+            "--class",
+            "researcher",
+            "--cassette",
+            &root().join(CASSETTE).display().to_string(),
+        ],
+    );
+    assert_eq!(seed_only.status.code(), Some(0), "{}", stderr(&seed_only));
+    assert_eq!(
+        coverage_lines(&seed_only),
+        [format!(
+            "maos: cassette plan coverage: recorded=0 unrecorded-v1=0 seed={seeded}"
+        )]
     );
 
     // The wildcard guard still fires on a v2 entry (its plan keys are intact).

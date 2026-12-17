@@ -97,7 +97,7 @@ fn a_wrong_typed_sampling_value_is_still_an_unapplied_setting_never_echoed() {
     const SECRET: &str = "sk-ant-PLANTED-0000";
     for key in ["temperature", "top_p", "seed"] {
         let line = format!("{key} = \"{SECRET}\"\n");
-        let report = check(key, &row("prefer-greedy", HASH, &line));
+        let report = check(&format!("typed-{key}"), &row("prefer-greedy", HASH, &line));
         let kinds: Vec<&str> = report.violations.iter().map(|v| v.kind.as_str()).collect();
         assert_eq!(kinds, ["unapplied_setting"], "{key}");
         assert_eq!(report.violations[0].detail, key);
