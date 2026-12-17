@@ -196,3 +196,49 @@ pub fn anthropic(model_id: &str) -> Option<RequestPlan> {
     let n = family.steps.partition_point(|step| step.at <= version);
     n.checked_sub(1).map(|i| family.steps[i].plan)
 }
+
+/// The newest `verified` date over the Kimi entries of [`PROFILE_SOURCE`]; the
+/// parity test in `maos-bin` pins it.
+pub const KIMI_PROFILE_VERIFIED: &str = "2026-12-15";
+
+/// The Chat field carrying the reasoning level for Kimi K3.1 Pro: reviewed in
+/// the adapter design (`reasoning-model-adapter-design-2026-11-13.md`, section
+/// 2.2, row "Kimi K3.1 Pro") from
+/// `https://platform.kimi.ai/docs/guide/kimi-k3-1-pro-quickstart.md`. The
+/// profile file carries the levels but not the wire names.
+pub const KIMI_EFFORT_FIELD: &str = "reasoning_effort";
+
+/// The Chat field capping output (reasoning included) for Kimi K3.1 Pro; same
+/// source as [`KIMI_EFFORT_FIELD`].
+pub const KIMI_OUTPUT_CAP_FIELD: &str = "max_completion_tokens";
+
+/// What the Kimi driver reads for one resolved model id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KimiPlan {
+    /// The `effort.levels` the model takes, spelled as on the wire.
+    pub effort_levels: &'static [&'static str],
+    /// `sampling = "fixed"`: the vendor fixes `temperature`, `top_p`, `n`,
+    /// `presence_penalty` and `frequency_penalty` and says to omit them.
+    pub fixed_sampling: bool,
+    /// `thinking.off` is anything but `kind = "none"`.
+    pub thinking_off_available: bool,
+    /// `thinking.default_on`.
+    pub thinking_default_on: bool,
+}
+
+const KIMI_PRO: KimiPlan = KimiPlan {
+    effort_levels: &["low", "high", "max"],
+    fixed_sampling: true,
+    thinking_off_available: false,
+    thinking_default_on: true,
+};
+
+/// The Kimi plan for `model_id`, or `None` when the reviewed profile does not
+/// resolve it. Resolution is the `kimi-k{major}[.{minor}]-pro` grammar of
+/// [`crate::known_models`], so the driver and the admitted-model check cannot
+/// disagree about which ids are Kimi models.
+pub fn kimi(model_id: &str) -> Option<KimiPlan> {
+    crate::known_models::check("kimi", model_id)
+        .is_ok()
+        .then_some(KIMI_PRO)
+}

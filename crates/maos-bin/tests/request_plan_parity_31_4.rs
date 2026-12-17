@@ -8,7 +8,9 @@
 
 use maos_bin::model_profiles::parse;
 use maos_providers::model_profiles::{ModelProfiles, ProfileError, PROFILE_TOML};
-use maos_providers::request_plan::{anthropic, thinking_default_on, PROFILE_VERIFIED};
+use maos_providers::request_plan::{
+    anthropic, kimi, thinking_default_on, KIMI_PROFILE_VERIFIED, PROFILE_VERIFIED,
+};
 
 /// The family code (`opus`) of a `claude-<code>-{major}...` grammar.
 fn code(grammar: &str) -> &str {
@@ -332,5 +334,126 @@ fn malformed_and_foreign_ids_resolve_nowhere() {
             "{model:?} unexpectedly resolves in the full resolver"
         );
         assert_eq!(anthropic(model), None, "{model:?}");
+    }
+}
+
+/// Compare the Kimi projection with the full resolver on `model`. Whether the
+/// id resolves is returned.
+fn assert_kimi_agrees(profiles: &ModelProfiles, model: &str) -> bool {
+    match (profiles.resolve("kimi", model), kimi(model)) {
+        (Ok(profile), Some(plan)) => {
+            let levels: Vec<&str> = profile.facts["effort"]["levels"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{model}: effort.levels"))
+                .iter()
+                .map(|level| level.as_str().expect("level"))
+                .collect();
+            assert_eq!(plan.effort_levels, levels.as_slice(), "{model}: levels");
+            assert_eq!(
+                plan.fixed_sampling,
+                profile.facts["sampling"].as_str() == Some("fixed"),
+                "{model}: sampling"
+            );
+            assert_eq!(
+                plan.thinking_off_available,
+                profile.facts["thinking"]["off"]["kind"].as_str() != Some("none"),
+                "{model}: thinking.off"
+            );
+            assert_eq!(
+                plan.thinking_default_on,
+                profile.facts["thinking"]["default_on"].as_bool() == Some(true),
+                "{model}: thinking.default_on"
+            );
+            assert_eq!(profile.verified, KIMI_PROFILE_VERIFIED, "{model}: verified");
+            true
+        }
+        (Err(ProfileError::UnknownModel(_)), None) => false,
+        (full, projected) => panic!("{model}: full {full:?} vs projection {projected:?}"),
+    }
+}
+
+#[test]
+fn kimi_plan_matches_the_reviewed_profile() {
+    let profiles = parse(PROFILE_TOML).expect("reviewed profile validates");
+    let doc: toml::Table = PROFILE_TOML.parse().expect("profile TOML");
+
+    let mut declared: Vec<String> = Vec::new();
+    let mut baseline = String::new();
+    for (_, family) in doc["families"].as_table().expect("families") {
+        if family["provider"].as_str() != Some("kimi") {
+            continue;
+        }
+        baseline = family["baseline_version"]
+            .as_str()
+            .expect("baseline")
+            .to_owned();
+        declared.extend(
+            family["declares"]
+                .as_array()
+                .expect("declares")
+                .iter()
+                .map(|id| id.as_str().expect("id").to_owned()),
+        );
+    }
+    for model in doc
+        .get("models")
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if model["provider"].as_str() == Some("kimi") {
+            declared.push(model["id"].as_str().expect("id").to_owned());
+        }
+    }
+    assert!(!declared.is_empty(), "the profile declares a Kimi model");
+    for id in &declared {
+        assert!(
+            assert_kimi_agrees(&profiles, id),
+            "declared `{id}` must resolve"
+        );
+    }
+
+    let (base_major, base_minor) = baseline.split_once('.').expect("baseline major.minor");
+    let (base_major, base_minor): (u32, u32) = (
+        base_major.parse().expect("major"),
+        base_minor.parse().expect("minor"),
+    );
+    let mut checked = 0usize;
+    let mut resolved = 0usize;
+    for major in [0, 1, 2, 3, 4, 5, 9, 10, 12, 99] {
+        for minor in [0, 1, 2, 9, 10, 50, 99] {
+            let mut spellings = vec![format!("kimi-k{major}.{minor}-pro")];
+            if minor == 0 {
+                spellings.push(format!("kimi-k{major}-pro"));
+            }
+            for model in spellings {
+                checked += 1;
+                let expected = (major, minor) >= (base_major, base_minor);
+                let got = assert_kimi_agrees(&profiles, &model);
+                assert_eq!(got, expected, "{model}: against the family baseline");
+                resolved += usize::from(got);
+            }
+        }
+    }
+    assert!(checked > 70 && resolved > 40, "{checked} / {resolved}");
+
+    for model in ["kimi-k3.2-pro", "kimi-k4-pro", "kimi-k3.1-pro"] {
+        assert!(assert_kimi_agrees(&profiles, model), "{model}");
+    }
+    for model in [
+        "",
+        "kimi-k3-pro",
+        "kimi-k3.1-pro-20261001",
+        "kimi-k3.1",
+        "kimi-k3.-pro",
+        "kimi-k.1-pro",
+        "kimi-k100-pro",
+        "kimi-k3.100-pro",
+        "Kimi-K3.1-Pro",
+        "kimi-k3.1-flash",
+        "moonshot-v1",
+        "gpt-4o",
+    ] {
+        assert!(!assert_kimi_agrees(&profiles, model), "{model:?}");
     }
 }
