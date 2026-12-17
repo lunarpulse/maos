@@ -62,5 +62,6 @@ No new dialect (Epic 33), no continuation bytes (Epic 34), no profile file or re
 ## Notes
 
 - Decision (2026-12-14, operator): file these slices; this epic waits for Epic 31's profile file and resolver (31.3, 31.4).
-- Open question: whether Mira and Nash need typed incomplete diagnostics beyond their existing empty-text refusals.
+- Open question (settled for 32.1 by the 2026-12-17 delegated decision below): whether Mira and Nash need typed incomplete diagnostics beyond their existing empty-text refusals.
 - Open question: whether historical Spirit archives stay readable as unrecorded or get a separately versioned migration (32.4).
+- Decision (2026-12-17, delegated for 32.1): zero kernel source. The measured kernel delta of the designed route (response fields, new error variants) is about 14-22 lines [INFERENCE] and changes the pinned hash of `inference/mod.rs`, so it is not taken; intent and `Applied` live in `maos-domain` (request side and the 31.1 observation slot), providers publish them, `ModelAttributionPort` journals them in its existing telemetry frame, and a thinking-only cap exhaustion is `Ok` with `MaxTokens` and empty text (no new `StopReason` or error variant). If a criterion cannot be met without kernel src, the story stops as `blocked on operator ruling for kernel exception`. Mira and Nash keep their existing empty-text refusals and wording (frozen replay evidence), with witness tests only. The attribution frame grows additive keys and keeps its v1 name. `hitl` is false for 32.1; the plan and done checkpoints stay on.
