@@ -1,0 +1,182 @@
+#![forbid(unsafe_code)]
+//! Story 31.4 (S3b) — one resolver decides the Anthropic sampling and
+//! thinking-off wire shape. Facts under test are the reviewed profile data
+//! (`xtask/model-profiles.toml`); `maos-bin`'s `request_plan_parity_31_4` checks
+//! the compact projection under test here against the full resolver.
+#[allow(dead_code)]
+#[path = "support/wire204.rs"]
+mod support;
+use maos_domain::invariants::i1::{CapabilityToken, TokenId};
+use maos_domain::ports::inference::{InferenceOptions, InferenceRequest};
+use maos_providers::anthropic::temperature_applied;
+use maos_providers::request_plan::{anthropic, RequestPlan};
+use maos_providers::{AnthropicProvider, Provider};
+use serde_json::{json, Value};
+use std::sync::{Arc, Mutex};
+use support::MockTransport;
+
+/// `(id, omit_temperature, thinking_off)` for every admitted id and every id of
+/// the old `NO_SAMPLING` list the profile covers (profile facts: `sampling`
+/// `non-default-rejected` omits, `accepted` and `accepted-unless-thinking`
+/// keep; the switch is what the driver has always sent).
+const RESOLVED: &[(&str, bool, Option<&str>)] = &[
+    // Admitted (`xtask/model-currency.toml`).
+    ("claude-fable-5-1", true, None),
+    ("claude-fable-5", true, None),
+    ("claude-opus-5-5", true, None),
+    ("claude-opus-5", true, None),
+    ("claude-opus-4-8", true, None),
+    ("claude-opus-4-7", true, None),
+    ("claude-opus-4-6", false, None),
+    ("claude-opus-4-5-20251101", false, None),
+    ("claude-sonnet-5-5", true, Some("between_tools")),
+    ("claude-sonnet-5", true, None),
+    ("claude-sonnet-4-6", false, None),
+    ("claude-haiku-5-5", true, Some("disabled")),
+    ("claude-haiku-4-5-20251001", false, None),
+    ("claude-haiku-4-5", false, None),
+    // Documented in the old stop-gap list but not admitted.
+    ("claude-fable-5-2", true, None),
+    // Snapshot spellings.
+    ("claude-sonnet-5-5-20261001", true, Some("between_tools")),
+    ("claude-haiku-5-5-20261001", true, Some("disabled")),
+    ("claude-opus-4-7-20260416", true, None),
+    ("claude-opus-5-20261001", true, None),
+];
+
+/// No family covers these, or they fall below the family baseline: keep the
+/// requested temperature and send no `thinking` until 31.5 refuses them.
+const UNRESOLVED: &[&str] = &[
+    "some-unknown-model",
+    "sonnet-5-5",
+    "claude-sonnet-5-5-preview",
+    "claude-sonnet-5-5-2026100",
+    "claude-sonnet-5-5-20261001-x",
+    "claude-sonnet-5-100",
+    "claude-sonnet-5-5-",
+    "claude-Sonnet-5-5",
+    "claude-sonnet-5-5 ",
+    "claude-sonnet-",
+    "claude-",
+    "",
+    // Below the family baselines (opus and haiku 4.5, sonnet 4.6).
+    "claude-sonnet-4-5-20250929",
+    "claude-opus-4-4",
+    "claude-haiku-4-0",
+    "claude-3-haiku-20240307",
+    "claude-3-5-haiku-20241022",
+    // No reviewed family: the old list omitted temperature for these (decided
+    // regression recorded in the 31.4 plan; none is admitted).
+    "claude-mythos-5-2",
+    "claude-mythos-5-1",
+    "claude-mythos-5",
+    "claude-mythos-preview",
+    "claude-mythos-5-3",
+];
+
+fn plan(omit_temperature: bool, thinking_off: Option<&'static str>) -> RequestPlan {
+    RequestPlan {
+        omit_temperature,
+        thinking_off,
+    }
+}
+
+fn wire_body(model: &str, temperature: Option<f32>) -> Value {
+    let body = json!({
+        "model": model,
+        "content": [{ "type": "text", "text": "ok" }],
+        "stop_reason": "end_turn",
+        "usage": { "input_tokens": 1, "output_tokens": 1 }
+    });
+    let io = Arc::new(MockTransport {
+        recorded: Mutex::default(),
+        body: serde_json::to_vec(&body).unwrap(),
+        status: 200,
+    });
+    let driver = AnthropicProvider::with_api_key(
+        io.clone(),
+        "https://test.invalid".into(),
+        "claude-haiku-4-5-20251001".into(),
+        "sk-ant-api03-RESOLVER-S3B-KEY".into(),
+    )
+    .expect("driver");
+    let req = InferenceRequest::new(
+        1,
+        CapabilityToken::new(TokenId::ZERO, 1, 0, [0; 64]),
+        "Answer with one word.".into(),
+        InferenceOptions {
+            max_tokens: 8,
+            temperature,
+            model_id: Some(model.into()),
+        },
+        None,
+        vec![],
+    );
+    driver.complete(&req).expect("complete");
+    let recorded = io.recorded.lock().unwrap();
+    serde_json::from_slice(&recorded.body).expect("JSON body")
+}
+
+#[test]
+fn profile_facts_decide_sampling_and_the_off_switch() {
+    for &(id, omit, switch) in RESOLVED {
+        assert_eq!(anthropic(id), Some(plan(omit, switch)), "{id}");
+    }
+}
+
+#[test]
+fn unresolved_ids_keep_the_requested_temperature_and_send_no_thinking() {
+    for id in UNRESOLVED {
+        assert_eq!(anthropic(id), None, "{id:?}");
+        assert!(temperature_applied(id), "{id:?}");
+        // The driver refuses an empty or space-bearing id before any request.
+        if id.is_empty() || id.contains(' ') {
+            continue;
+        }
+        let body = wire_body(id, Some(0.25));
+        assert_eq!(body["temperature"], 0.25, "{id:?}");
+        assert!(body.get("thinking").is_none(), "{id:?}");
+    }
+}
+
+#[test]
+fn the_provenance_bool_and_the_wire_body_come_from_one_resolution() {
+    for &(id, omit, switch) in RESOLVED {
+        assert_eq!(temperature_applied(id), !omit, "{id}");
+        let body = wire_body(id, Some(0.25));
+        assert_eq!(body.get("temperature").is_some(), !omit, "{id}");
+        assert_eq!(
+            body.get("thinking"),
+            switch.map(|kind| json!({ "type": kind })).as_ref(),
+            "{id}"
+        );
+        // Nothing requested, nothing sent, on every id.
+        assert!(wire_body(id, None).get("temperature").is_none(), "{id}");
+    }
+}
+
+#[test]
+fn a_family_version_boundary_flips_exactly_at_its_step() {
+    // sonnet: keep below 5.0, omit from 5.0, switch from 5.5.
+    assert_eq!(anthropic("claude-sonnet-4-6"), Some(plan(false, None)));
+    assert_eq!(anthropic("claude-sonnet-4-99"), Some(plan(false, None)));
+    assert_eq!(anthropic("claude-sonnet-5-0"), Some(plan(true, None)));
+    assert_eq!(anthropic("claude-sonnet-5-4"), Some(plan(true, None)));
+    assert_eq!(
+        anthropic("claude-sonnet-5-5"),
+        Some(plan(true, Some("between_tools")))
+    );
+    assert_eq!(
+        anthropic("claude-sonnet-6"),
+        Some(plan(true, Some("between_tools")))
+    );
+    // opus: keep until 4.7.
+    assert_eq!(anthropic("claude-opus-4-6"), Some(plan(false, None)));
+    assert_eq!(anthropic("claude-opus-4-7"), Some(plan(true, None)));
+    // haiku: switch from 5.5; 5.0-5.4 still the 4.5 facts.
+    assert_eq!(anthropic("claude-haiku-5-4"), Some(plan(false, None)));
+    assert_eq!(
+        anthropic("claude-haiku-5-5"),
+        Some(plan(true, Some("disabled")))
+    );
+}

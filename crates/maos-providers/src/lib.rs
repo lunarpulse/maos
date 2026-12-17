@@ -14,6 +14,7 @@ pub mod ollama;
 pub mod openai;
 pub mod provider;
 pub mod rate_limit; // Story 6.4 / NFR-Scale-4
+pub mod request_plan;
 
 pub use admitted::AdmittedModels;
 pub use anthropic::AnthropicProvider;

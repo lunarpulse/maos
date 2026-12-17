@@ -1,0 +1,152 @@
+//! Compact request-plan projection of the reviewed Anthropic profile facts
+//! (story 31.4).
+//!
+//! The Anthropic driver needs two wire decisions per model id: whether to omit
+//! `temperature`, and which `thinking` off switch (if any) to send. Both come
+//! from here, so the request builder and the judge's provenance
+//! (`judge_temperature_applied`) can never disagree.
+//!
+//! This is a projection of `xtask/model-profiles.toml`, not a second source of
+//! truth: this crate carries no TOML parser and linking the full profile
+//! resolver into the host overshot the container image cap (31.3), so the
+//! facts the driver reads are mirrored below. The `request_plan_parity_31_4`
+//! test in `maos-bin` checks this table against the full resolver for every
+//! declared id, every family version boundary and sampled future ids, so a
+//! reviewed fact changing without this table (or the reverse) is red.
+//!
+//! Resolution follows the profile's rules: the id must match a family grammar
+//! `claude-<family>-{major}[-{minor}][-{date8}]` (1-2 digit numbers, an
+//! optional exactly-eight-digit snapshot date), and the facts are those of the
+//! greatest version step at or below the id's version. An id no family covers,
+//! or one below its family baseline, is unresolved ([`anthropic`] is `None`).
+//!
+//! The profile does not say what the driver *sends*: Opus 5 and Sonnet 5 list a
+//! `guaranteed` off switch the wire has never carried. [`RequestPlan::thinking_off`]
+//! is therefore an explicit, reviewed driver fact (Sonnet and Haiku from 5.5),
+//! pinned by the parity test, not inferred from `thinking.off`.
+
+/// What the Anthropic driver puts on the wire for one resolved model id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RequestPlan {
+    /// The model rejects a non-default `temperature` (`sampling =
+    /// "non-default-rejected"`): the driver omits the requested value.
+    pub omit_temperature: bool,
+    /// The `thinking.type` the driver sends to answer without up-front
+    /// thinking, when it sends one.
+    pub thinking_off: Option<&'static str>,
+}
+
+/// The facts that take effect at `at` (major, minor) and persist until the
+/// next step of the same family.
+struct Step {
+    at: (u32, u32),
+    plan: RequestPlan,
+}
+
+struct Family {
+    name: &'static str,
+    /// Ascending; index 0 is the family baseline.
+    steps: &'static [Step],
+}
+
+const fn plan(omit_temperature: bool, thinking_off: Option<&'static str>) -> RequestPlan {
+    RequestPlan {
+        omit_temperature,
+        thinking_off,
+    }
+}
+
+const FAMILIES: &[Family] = &[
+    Family {
+        name: "opus",
+        steps: &[
+            Step {
+                at: (4, 5),
+                plan: plan(false, None),
+            },
+            Step {
+                at: (4, 7),
+                plan: plan(true, None),
+            },
+        ],
+    },
+    Family {
+        name: "sonnet",
+        steps: &[
+            Step {
+                at: (4, 6),
+                plan: plan(false, None),
+            },
+            Step {
+                at: (5, 0),
+                plan: plan(true, None),
+            },
+            Step {
+                at: (5, 5),
+                plan: plan(true, Some("between_tools")),
+            },
+        ],
+    },
+    Family {
+        name: "haiku",
+        steps: &[
+            Step {
+                at: (4, 5),
+                plan: plan(false, None),
+            },
+            Step {
+                at: (5, 5),
+                plan: plan(true, Some("disabled")),
+            },
+        ],
+    },
+    Family {
+        name: "fable",
+        steps: &[Step {
+            at: (5, 0),
+            plan: plan(true, None),
+        }],
+    },
+];
+
+/// One or two ASCII digits.
+fn number(part: &str) -> Option<u32> {
+    (matches!(part.len(), 1 | 2) && part.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| part.parse().ok())
+        .flatten()
+}
+
+fn is_date8(part: &str) -> bool {
+    part.len() == 8 && part.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// The family and `(major, minor)` of `claude-<family>-{major}[-{minor}][-{date8}]`.
+fn parse(model_id: &str) -> Option<(&'static Family, (u32, u32))> {
+    let (name, version) = model_id.strip_prefix("claude-")?.split_once('-')?;
+    let family = FAMILIES.iter().find(|f| f.name == name)?;
+    let mut parts = version.split('-').peekable();
+    let major = number(parts.next()?)?;
+    let minor = match parts.peek() {
+        Some(part) if part.len() <= 2 => {
+            let minor = number(part)?;
+            parts.next();
+            Some(minor)
+        }
+        _ => None,
+    };
+    match (parts.next(), parts.next()) {
+        (None, _) => {}
+        (Some(date), None) if is_date8(date) => {}
+        _ => return None,
+    }
+    Some((family, (major, minor.unwrap_or(0))))
+}
+
+/// The request plan for an Anthropic `model_id`, or `None` when the reviewed
+/// profile does not resolve it (the driver then keeps the requested
+/// `temperature` and sends no `thinking`, as before 31.4; refusal is 31.5).
+pub fn anthropic(model_id: &str) -> Option<RequestPlan> {
+    let (family, version) = parse(model_id)?;
+    let n = family.steps.partition_point(|step| step.at <= version);
+    n.checked_sub(1).map(|i| family.steps[i].plan)
+}

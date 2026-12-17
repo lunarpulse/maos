@@ -1,0 +1,223 @@
+#![forbid(unsafe_code)]
+//! Story 31.4 — the compact Anthropic request-plan projection the driver reads
+//! (`maos_providers::request_plan`) agrees with the full profile resolver over
+//! the reviewed file, for every declared id, every family version boundary,
+//! sampled future ids and malformed ids. The driver cannot parse TOML and the
+//! full resolver stays out of the runtime image, so this is the only place the
+//! two are compared.
+
+use maos_bin::model_profiles::parse;
+use maos_providers::model_profiles::{ProfileError, PROFILE_TOML};
+use maos_providers::request_plan::anthropic;
+
+/// The family code (`opus`) of a `claude-<code>-{major}...` grammar.
+fn code(grammar: &str) -> &str {
+    grammar
+        .strip_prefix("claude-")
+        .and_then(|rest| rest.split_once("-{major}"))
+        .map(|(code, _)| code)
+        .unwrap_or_else(|| panic!("unexpected Anthropic grammar {grammar}"))
+}
+
+struct Family {
+    code: String,
+    declares: Vec<String>,
+    /// Baseline and every `at` boundary.
+    boundaries: Vec<(u32, u32)>,
+}
+
+fn version(at: &str) -> (u32, u32) {
+    let (major, minor) = at.split_once('.').expect("M.m");
+    (major.parse().unwrap(), minor.parse().unwrap())
+}
+
+fn anthropic_families() -> Vec<Family> {
+    let doc: toml::Table = PROFILE_TOML.parse().expect("profile TOML");
+    let strings = |value: Option<&toml::Value>| -> Vec<String> {
+        value
+            .and_then(toml::Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .map(|v| v.as_str().expect("string").to_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let mut out = Vec::new();
+    for (_, family) in doc["families"].as_table().expect("families") {
+        if family["provider"].as_str() != Some("anthropic") {
+            continue;
+        }
+        let mut declares = strings(family.get("declares"));
+        let mut boundaries = vec![version(family["baseline_version"].as_str().unwrap())];
+        for entry in family
+            .get("versions")
+            .and_then(toml::Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            declares.extend(strings(entry.get("declares")));
+            boundaries.push(version(entry["at"].as_str().unwrap()));
+        }
+        out.push(Family {
+            code: code(family["grammar"].as_str().unwrap()).to_owned(),
+            declares,
+            boundaries,
+        });
+    }
+    out
+}
+
+/// The reviewed driver rule (31.4): the off switch reaches the wire only for
+/// Sonnet and Haiku from 5.5. The profile lists switches for Opus 5, Sonnet 5
+/// and others that the driver has never sent, so this is not derivable from
+/// `thinking.off`; changing it is a behavior change for Epic 32, not a
+/// projection edit.
+fn driver_sends_switch(code: &str, version: (u32, u32)) -> bool {
+    matches!(code, "sonnet" | "haiku") && version >= (5, 5)
+}
+
+fn id(code: &str, (major, minor): (u32, u32), spelling: u8, date: &str) -> String {
+    let base = match spelling {
+        0 => format!("claude-{code}-{major}"),
+        _ => format!("claude-{code}-{major}-{minor}"),
+    };
+    format!("{base}{date}")
+}
+
+#[test]
+fn the_projection_agrees_with_the_full_resolver_on_every_fact_the_driver_reads() {
+    let profiles = parse(PROFILE_TOML).expect("reviewed profile validates");
+    let families = anthropic_families();
+    assert_eq!(
+        families.len(),
+        4,
+        "a new Anthropic family must be added to the projection and to this test"
+    );
+
+    let mut checked = 0usize;
+    let mut resolved = 0usize;
+    for family in &families {
+        // Every version boundary, its predecessor, sampled future versions.
+        let mut versions: Vec<(u32, u32)> = Vec::new();
+        for &(major, minor) in &family.boundaries {
+            versions.push((major, minor));
+            if minor > 0 {
+                versions.push((major, minor - 1));
+            }
+            versions.push((major.saturating_sub(1), 0));
+            versions.push((major.saturating_sub(1), 9));
+            versions.push((major.saturating_sub(1), 99));
+        }
+        for major in [1, 2, 3, 4, 5, 6, 7, 9, 10, 12, 99] {
+            for minor in [0, 1, 4, 5, 6, 7, 9, 10, 50, 99] {
+                versions.push((major, minor));
+            }
+        }
+        versions.sort_unstable();
+        versions.dedup();
+
+        for ver in versions {
+            for spelling in [0u8, 1] {
+                if spelling == 0 && ver.1 != 0 {
+                    continue; // `claude-opus-5` means 5.0 only.
+                }
+                for date in ["", "-20261001", "-00000000"] {
+                    let model = id(&family.code, ver, spelling, date);
+                    checked += 1;
+                    match (profiles.resolve("anthropic", &model), anthropic(&model)) {
+                        (Ok(profile), Some(plan)) => {
+                            resolved += 1;
+                            let sampling = profile.facts["sampling"].as_str().unwrap();
+                            assert!(
+                                matches!(
+                                    sampling,
+                                    "accepted"
+                                        | "accepted-unless-thinking"
+                                        | "non-default-rejected"
+                                ),
+                                "{model}: sampling `{sampling}` has no reviewed driver rule"
+                            );
+                            assert_eq!(
+                                plan.omit_temperature,
+                                sampling == "non-default-rejected",
+                                "{model}"
+                            );
+                            let off = &profile.facts["thinking"]["off"];
+                            let expected = driver_sends_switch(&family.code, ver).then(|| {
+                                assert!(
+                                    matches!(
+                                        off["kind"].as_str(),
+                                        Some("guaranteed" | "up_front_only" | "near_off")
+                                    ),
+                                    "{model}: the driver sends a switch the profile does not have"
+                                );
+                                off["value"].as_str().unwrap().to_owned()
+                            });
+                            assert_eq!(plan.thinking_off.map(str::to_owned), expected, "{model}");
+                        }
+                        (Err(ProfileError::UnknownModel { .. }), None) => {}
+                        (full, projected) => {
+                            panic!("{model}: full {full:?} vs projection {projected:?}")
+                        }
+                    }
+                }
+            }
+        }
+
+        for declared in &family.declares {
+            assert!(
+                anthropic(declared).is_some(),
+                "declared `{declared}` must resolve in the projection"
+            );
+        }
+    }
+    assert!(checked > 1_000 && resolved > 400, "{checked} / {resolved}");
+}
+
+#[test]
+fn malformed_and_foreign_ids_resolve_nowhere() {
+    let profiles = parse(PROFILE_TOML).expect("reviewed profile validates");
+    for model in [
+        "",
+        "claude-",
+        "claude-opus",
+        "claude-opus-",
+        "claude-opus-5-",
+        "claude-opus--5",
+        "claude-opus-5-5-",
+        "claude-opus-5-5-5",
+        "claude-opus-5-5-2026100",
+        "claude-opus-5-5-202610011",
+        "claude-opus-5-5-20261001-1",
+        "claude-opus-5-20261001-20261001",
+        "claude-opus-5-100",
+        "claude-opus-100",
+        "claude-opus-+5",
+        "claude-opus-5-+5",
+        "claude-opus-5-５",
+        "claude-Opus-5",
+        "Claude-opus-5",
+        "claude-opus-5 ",
+        "claude-opus-5-preview",
+        "claude-opuss-5",
+        "claude-sonnet-5-5-preview",
+        "claude-3-haiku-20240307",
+        "claude-3-5-haiku-20241022",
+        "claude-mythos-5",
+        "claude-mythos-preview",
+        "sonnet-5-5",
+        "gpt-4o-mini",
+        "some-unknown-model",
+    ] {
+        assert!(
+            matches!(
+                profiles.resolve("anthropic", model),
+                Err(ProfileError::UnknownModel { .. })
+            ),
+            "{model:?} unexpectedly resolves in the full resolver"
+        );
+        assert_eq!(anthropic(model), None, "{model:?}");
+    }
+}

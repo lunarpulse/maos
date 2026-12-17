@@ -32,7 +32,7 @@
 # `temperature`, `top_p` and `top_k` return a 400 on Claude Sonnet 5.5 (thinking
 # docs, "Sampling parameters"). The Anthropic driver therefore OMITS the
 # requested `temperature = 0.0` for this model
-# (`maos_providers::anthropic::accepts_sampling`) and sends
+# (`maos_providers::anthropic::temperature_applied`) and sends
 # `thinking: {"type": "between_tools"}` so the 8-token verdict is text, not
 # thinking. `temperature = 0.0` stays the pinned REQUEST (and the
 # `check-judge-config` schema value); it is NOT applied on the wire. A live

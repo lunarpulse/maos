@@ -13,7 +13,7 @@
 mod support;
 use maos_domain::invariants::i1::{CapabilityToken, TokenId};
 use maos_domain::ports::inference::{InferenceOptions, InferenceRequest, StopReason};
-use maos_providers::anthropic::accepts_sampling;
+use maos_providers::anthropic::temperature_applied;
 use maos_providers::{AnthropicProvider, OpenAiProvider, Provider, ProviderError};
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
@@ -183,10 +183,6 @@ fn sampling_parameters_are_omitted_for_the_documented_models() {
         "claude-fable-5-2",
         "claude-fable-5-1",
         "claude-fable-5",
-        "claude-mythos-5-2",
-        "claude-mythos-5-1",
-        "claude-mythos-5",
-        "claude-mythos-preview",
         "claude-opus-5-5",
         "claude-opus-5",
         "claude-opus-4-8",
@@ -198,7 +194,7 @@ fn sampling_parameters_are_omitted_for_the_documented_models() {
         "claude-sonnet-5-5-20261001",
         "claude-opus-4-7-20260416",
     ] {
-        assert!(!accepts_sampling(model), "{model}");
+        assert!(!temperature_applied(model), "{model}");
         let body = wire_body(&request(Some(model), 256, Some(0.0)));
         for param in ["temperature", "top_p", "top_k"] {
             assert!(body.get(param).is_none(), "{model} must not carry {param}");
@@ -219,17 +215,18 @@ fn older_models_keep_their_requested_temperature() {
         "claude-opus-4-5-20251101",
         "claude-opus-4-6",
         "some-unknown-model",
-        // Not in the docs' list: no extrapolation from a documented family.
-        "claude-sonnet-5-6",
+        // No family grammar covers these ids (31.5 will refuse them).
         "claude-sonnet-5-5-preview",
-        "claude-sonnet-5-50",
-        "claude-haiku-5-6",
-        "claude-opus-5-6",
-        "claude-fable-6",
-        "claude-mythos-5-3",
         "sonnet-5-5",
+        // Mythos has no reviewed profile family (31.4 decided regression: the
+        // old exact-id list omitted temperature for these; none is admitted).
+        "claude-mythos-5-2",
+        "claude-mythos-5-1",
+        "claude-mythos-5",
+        "claude-mythos-preview",
+        "claude-mythos-5-3",
     ] {
-        assert!(accepts_sampling(model), "{model}");
+        assert!(temperature_applied(model), "{model}");
         let body = wire_body(&request(Some(model), 256, Some(0.25)));
         assert_eq!(body["temperature"], 0.25, "{model}");
         assert!(
@@ -240,6 +237,31 @@ fn older_models_keep_their_requested_temperature() {
     // No requested temperature, no temperature on the wire, on any model.
     let body = wire_body(&request(Some("claude-haiku-4-5-20251001"), 256, None));
     assert!(body.get("temperature").is_none());
+}
+
+#[test]
+fn ids_that_resolve_only_by_forward_inheritance_follow_the_family_facts() {
+    // Before 31.4 these kept their temperature because the stop-gap list was
+    // exact ids; the profile resolver inherits the family's newest facts to an
+    // undeclared later version, so a 5.6 or a future major follows its family
+    // (none is admitted, so no admitted body changes). The thinking switch is
+    // sent only by Sonnet and Haiku from 5.5, as for the declared ids.
+    for (model, switch) in [
+        ("claude-sonnet-5-6", Some("between_tools")),
+        ("claude-sonnet-5-50", Some("between_tools")),
+        ("claude-haiku-5-6", Some("disabled")),
+        ("claude-opus-5-6", None),
+        ("claude-fable-6", None),
+    ] {
+        assert!(!temperature_applied(model), "{model}");
+        let body = wire_body(&request(Some(model), 256, Some(0.25)));
+        assert!(body.get("temperature").is_none(), "{model}");
+        assert_eq!(
+            body.get("thinking"),
+            switch.map(|t| json!({ "type": t })).as_ref(),
+            "{model}"
+        );
+    }
 }
 
 #[test]

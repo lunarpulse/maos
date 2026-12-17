@@ -470,6 +470,12 @@ fn a_live_recording_replays_beside_the_seed_only_by_explicit_cassette() {
     assert_eq!(default["provenance"], "seed");
     assert_eq!(default["judge_provenance"], serde_json::json!(["seed"]));
     assert_eq!(default["completions_consumed"], seed_entries);
+    // 31.4 AC5: a replay is not new evidence. The provenance bool is the
+    // resolution of the pinned judge model under the current profile (the same
+    // answer the recording's sidecar carries), not read from the cassette.
+    let recorded_sidecar = read_json(&home.path().join("distill-corpus-v0.live.verdicts.json"));
+    assert_eq!(recorded_sidecar["judge_temperature_applied"], false);
+    assert_eq!(default["judge_temperature_applied"], false);
 
     // Explicit route: the recording, replayed after the seed's
     // completion-planted controls.
@@ -486,6 +492,7 @@ fn a_live_recording_replays_beside_the_seed_only_by_explicit_cassette() {
     let explicit = line(&out);
     assert_eq!(explicit["pass"], true);
     assert_eq!(explicit["provenance"], "live-record");
+    assert_eq!(explicit["judge_temperature_applied"], false);
     assert_eq!(
         explicit["judge_provenance"],
         serde_json::json!(["live-record", "seed"])

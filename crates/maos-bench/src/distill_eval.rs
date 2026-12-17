@@ -523,10 +523,12 @@ fn run(
     let pinned = pinned_model(&caps.provider.complete, &provider);
     let survey_pin = pinned.as_deref().map(Arc::<str>::from);
     // The pinned `temperature = 0.0` reaches the wire only if the judge's model
-    // accepts one (the Anthropic driver omits it for the 5.x families); the
-    // verdict sidecar and the report line say which, so the provenance is true.
+    // accepts one (the Anthropic driver omits it where the reviewed profile
+    // says a non-default value is rejected); the verdict sidecar and the report
+    // line say which, so the provenance is true. The answer comes from the
+    // driver's own request-plan resolution, never a separate model list.
     let temperature_applied =
-        provider != "anthropic" || maos_providers::anthropic::accepts_sampling(&model);
+        provider != "anthropic" || maos_providers::anthropic::temperature_applied(&model);
     let route = |driver: Arc<dyn maos_providers::Provider>| {
         let drivers = BTreeMap::from([(provider.clone(), driver)]);
         Arc::new(MultiProviderRouter::new(drivers, Some(provider.clone())))
