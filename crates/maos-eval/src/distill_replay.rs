@@ -59,9 +59,10 @@ pub fn judge_prompt(source: &str, finding: &str) -> String {
     format!("{JUDGE_PROMPT}\n\nSource claim: {source}\nDigest finding: {finding}")
 }
 
-/// The pinned judge's request for one finding: temperature 0, the wire
-/// `model` pinned in `options.model_id` (R3). `top_p`/`seed` are not Inference
-/// Port options.
+/// The pinned judge's request for one finding: it prefers greedy decoding
+/// (temperature 0, which a driver may be unable to send) and pins the wire
+/// `model` in `options.model_id` (R3). `top_p`/`seed` are not Inference Port
+/// options.
 pub fn judge_request(
     pid: u32,
     token: CapabilityToken,
@@ -111,11 +112,12 @@ pub struct JudgeConfig {
     pub judge: BTreeMap<String, JudgeRow>,
 }
 
-/// One pinned judge: `model = "<provider>:<model>@<version>"` and the SHA-256
-/// of its prompt.
+/// One pinned judge: `model = "<provider>:<model>@<version>"`, its determinism
+/// contract and the SHA-256 of its prompt.
 #[derive(Debug, Deserialize)]
 pub struct JudgeRow {
     pub model: String,
+    pub determinism: String,
     pub prompt_version_hash: String,
 }
 
@@ -135,6 +137,13 @@ impl JudgeConfig {
                  the judge prompt ({prompt}): the configured pin is stale",
                 row.prompt_version_hash
             ));
+        }
+        if row.determinism != "prefer-greedy" {
+            return Err(
+                "[judge.researcher-faithfulness] determinism is not \"prefer-greedy\", \
+                 the only contract the judge makes"
+                    .into(),
+            );
         }
         let pin = &row.model;
         pin.split_once(':')

@@ -62,8 +62,13 @@ pub struct JudgeConfig {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
 pub struct JudgeEntry {
     pub model: String,
-    pub temperature: f64,
-    pub top_p: f64,
+    pub determinism: String,
+    /// Not applied by the Inference Port; kept optional so a row that still
+    /// names one is refused by the gate with a typed violation.
+    #[serde(default)]
+    pub temperature: Option<f64>,
+    #[serde(default)]
+    pub top_p: Option<f64>,
     #[serde(default)]
     pub seed: Option<u64>,
     pub retry_budget: u32,

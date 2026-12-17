@@ -28,8 +28,8 @@ fn violation_judge_config_fails() {
         "expected 'NFR-Test-1 violation: judge' in stderr, got:\n{stderr}"
     );
     assert!(
-        stderr.contains("temperature=0.5"),
-        "expected temperature=0.5 in stderr, got:\n{stderr}"
+        stderr.contains("has a determinism other than \"prefer-greedy\""),
+        "expected the determinism violation in stderr, got:\n{stderr}"
     );
 }
 
@@ -57,6 +57,83 @@ fn clean_judge_config_passes() {
         stdout.contains("PASSED"),
         "expected PASSED in stdout, got:\n{stdout}"
     );
+}
+
+#[test]
+fn real_judge_config_passes() {
+    let output = xtask()
+        .args(["check-judge-config", "--json"])
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/.."))
+        .output()
+        .expect("xtask should run");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "stderr:\n{stderr}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["passed"], true, "{report}");
+    assert!(report["checked"].as_u64().unwrap() >= 1, "{report}");
+}
+
+/// The violation kinds the gate reports for `config`, run from the repo root.
+fn violation_kinds(config: &std::path::Path) -> Vec<(String, String)> {
+    let output = xtask()
+        .args(["check-judge-config", "--json", "--config"])
+        .arg(config)
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/.."))
+        .output()
+        .expect("xtask should run");
+    assert!(!output.status.success(), "a refused config exits non-zero");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    report["violations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| {
+            (
+                v["kind"].as_str().unwrap().to_owned(),
+                v["detail"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn an_otherwise_valid_real_config_is_refused_for_exactly_the_guard_it_breaks() {
+    let clean = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../tests/judge-config.toml"
+    ))
+    .unwrap();
+    let dir = std::env::temp_dir().join(format!("maos-judge-real-copy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, from, to, want) in [
+        (
+            "top-p",
+            "\ndeterminism = \"prefer-greedy\"\n",
+            "\ndeterminism = \"prefer-greedy\"\ntop_p = 1.0\n",
+            ("unapplied_setting", "top_p"),
+        ),
+        (
+            "determinism",
+            "\ndeterminism = \"prefer-greedy\"",
+            "\ndeterminism = \"greedy\"",
+            ("determinism", "not prefer-greedy"),
+        ),
+    ] {
+        let copy = clean.replacen(from, to, 1);
+        assert_ne!(
+            copy, clean,
+            "{name}: the copy differs from the clean config"
+        );
+        let path = dir.join(format!("{name}.toml"));
+        std::fs::write(&path, copy).unwrap();
+        assert_eq!(
+            violation_kinds(&path),
+            vec![(want.0.to_owned(), want.1.to_owned())],
+            "{name}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
