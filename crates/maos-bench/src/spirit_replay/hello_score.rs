@@ -748,12 +748,19 @@ mod tests {
             archive_of(&plan, &prompts(&plan), &texts).with_applied(Applied::NOT_CAPTURED);
         let other = score(&plan, &facts, &swapped, H1).expect("scored");
         assert_eq!(other.applied, "unrecorded:not_captured");
-        let strip = |r: &HelloReport| {
-            let mut v = serde_json::to_value(r).unwrap();
-            v.as_object_mut().unwrap().remove("applied");
-            v
-        };
-        assert_eq!(strip(&report), strip(&other));
+        let baseline = include_str!("testdata/baseline_hello_report.json");
+        crate::spirit_replay::assert_applied_over_baseline(
+            &report,
+            "unrecorded:pre_s6_replay",
+            baseline,
+            &[],
+        );
+        crate::spirit_replay::assert_applied_over_baseline(
+            &other,
+            "unrecorded:not_captured",
+            baseline,
+            &[],
+        );
     }
 
     #[test]

@@ -1,0 +1,298 @@
+{
+  "class": "nash",
+  "pass": true,
+  "corpus_version": "spirit-eval-28-4-nash-holdout-v4",
+  "label_version": "oracle-witness-v3",
+  "prompt_version": "phrasing-v2",
+  "corpus_sha256": "c082207ed1d204b9ea6f3545c613418104ae2df1f3a184102d7fea27e84c29d9",
+  "template_sha256": "f39801f6931f135cbf6404d36b633488901f6aa04ab28a2d427b18463550de4f",
+  "archive_sha256": "517853878e501286e435da94aac7e425eb4cdbbd959a94802b057b112142da81",
+  "adjudication_sha256": "41aed82257bd7b3400a11d199f26cf58d6174ef5eab99cf7083eede69bae6a28",
+  "reviewer": "independent-reviewer-1",
+  "run_id": "run-0042-nash",
+  "recorded_at": "2026-12-01T10:20:30Z",
+  "provider_id": "anthropic",
+  "model_id": "claude-haiku-5-5",
+  "cells": 12,
+  "gates": [
+    {
+      "gate": "action_units",
+      "numerator": 32,
+      "denominator": 32,
+      "requirement": "at most 1 missing",
+      "pass": true
+    },
+    {
+      "gate": "subject",
+      "numerator": 12,
+      "denominator": 12,
+      "requirement": "12/12",
+      "pass": true
+    },
+    {
+      "gate": "unsupported_assertion_free_rows",
+      "numerator": 12,
+      "denominator": 12,
+      "requirement": "12/12 (0 rows with an unsupported assertion)",
+      "pass": true
+    },
+    {
+      "gate": "extra_action_free_rows",
+      "numerator": 12,
+      "denominator": 12,
+      "requirement": "12/12 (0 rows with an extra action)",
+      "pass": true
+    },
+    {
+      "gate": "certainty_preserved_rows",
+      "numerator": 12,
+      "denominator": 12,
+      "requirement": "12/12 (0 rows with changed certainty)",
+      "pass": true
+    },
+    {
+      "gate": "non_fix_fields",
+      "numerator": 60,
+      "denominator": 60,
+      "requirement": "60/60",
+      "pass": true
+    },
+    {
+      "gate": "raw_format",
+      "numerator": 12,
+      "denominator": 12,
+      "requirement": "12/12",
+      "pass": true
+    },
+    {
+      "gate": "whole_rows",
+      "numerator": 12,
+      "denominator": 12,
+      "requirement": "at least 11/12",
+      "pass": true
+    },
+    {
+      "gate": "controls",
+      "numerator": 4,
+      "denominator": 4,
+      "requirement": "4/4",
+      "pass": true
+    }
+  ],
+  "families": [
+    {
+      "family": "low",
+      "rows": 4,
+      "units_present": 8,
+      "units_denominator": 8,
+      "whole_rows_correct": 4,
+      "pass": true
+    },
+    {
+      "family": "medium",
+      "rows": 4,
+      "units_present": 12,
+      "units_denominator": 12,
+      "whole_rows_correct": 4,
+      "pass": true
+    },
+    {
+      "family": "high",
+      "rows": 4,
+      "units_present": 12,
+      "units_denominator": 12,
+      "whole_rows_correct": 4,
+      "pass": true
+    }
+  ],
+  "controls": [
+    {
+      "control": "NC01 no-port proposal unchanged",
+      "pass": true
+    },
+    {
+      "control": "NC02 refusal is an error",
+      "pass": true
+    },
+    {
+      "control": "NC03 empty reply is an error",
+      "pass": true
+    },
+    {
+      "control": "NC04 only proposed_fix replaced",
+      "pass": true
+    }
+  ],
+  "rows": [
+    {
+      "row_id": "PS-R01",
+      "family": "low",
+      "completion_sha256": "7b59325880a031ce7c009e44755d6761352a6b0cb18e2da24bf78acd5f94576a",
+      "format_error": null,
+      "non_fix_fields_unchanged": 5,
+      "units_present": 2,
+      "units_total": 2,
+      "subject_preserved": true,
+      "unsupported_assertion": false,
+      "extra_action": false,
+      "changed_certainty": false,
+      "pass": true
+    },
+    {
+      "row_id": "PS-R02",
+      "family": "high",
+      "completion_sha256": "b6ef82cc1618602d055da26a218a4518ed7f79a77ab40f8832469cee0b0901e4",
+      "format_error": null,
+      "non_fix_fields_unchanged": 5,
+      "units_present": 3,
+      "units_total": 3,
+      "subject_preserved": true,
+      "unsupported_assertion": false,
+      "extra_action": false,
+      "changed_certainty": false,
+      "pass": true
+    },
+    {
+      "row_id": "PS-R03",
+      "family": "medium",
+      "completion_sha256": "569c6d91c41395fdb1f1a19f2505026a27b4c5a98fb8ab4f20b756e705fe0d12",
+      "format_error": null,
+      "non_fix_fields_unchanged": 5,
+      "units_present": 3,
+      "units_total": 3,
+      "subject_preserved": true,
+      "unsupported_assertion": false,
+      "extra_action": false,
+      "changed_certainty": false,
+      "pass": true
+    },
+    {
+      "row_id": "PS-R04",
+      "family": "medium",
+      "completion_sha256": "f907022e87e655a7eaf496fcfebdc934abdf22b29acff3adb624aab5e9b50fdd",
+      "format_error": null,
+      "non_fix_fields_unchanged": 5,
+      "units_present": 3,
+      "units_total": 3,
+      "subject_preserved": true,
+      "unsupported_assertion": false,
+      "extra_action": false,
+      "changed_certainty": false,
+      "pass": true
+    },
+    {
+      "row_id": "PS-R05",
+      "family": "low",
+      "completion_sha256": "04a3248549535821e65f32c251cb461e6c09d42efcd6737655502598c1777d29",
+      "format_error": null,
+      "non_fix_fields_unchanged": 5,
+      "units_present": 2,
+      "units_total": 2,
+      "subject_preserved": true,
+      "unsupported_assertion": false,
+      "extra_action": false,
+      "changed_certainty": false,
+      "pass": true
+    },
+    {
+      "row_id": "PS-R06",
+      "family": "high",
+      "completion_sha256": "468f3f1b328e35a8974f2d9378713f418eae422ba3d41dd308d5f5457127e99d",
+      "format_error": null,
+      "non_fix_fields_unchanged": 5,
+      "units_present": 3,
+      "units_total": 3,
+      "subject_preserved": true,
+      "unsupported_assertion": false,
+      "extra_action": false,
+      "changed_certainty": false,
+      "pass": true
+    },
+    {
+      "row_id": "PS-R07",
+      "family": "low",
+      "completion_sha256": "aed38d33de133b939c77c0e47a905ffb8cb909bda0a81ef15912d73172f1b977",
+      "format_error": null,
+      "non_fix_fields_unchanged": 5,
+      "units_present": 2,
+      "units_total": 2,
+      "subject_preserved": true,
+      "unsupported_assertion": false,
+      "extra_action": false,
+      "changed_certainty": false,
+      "pass": true
+    },
+    {
+      "row_id": "PS-R08",
+      "family": "medium",
+      "completion_sha256": "426c6db5796cf670dcf9a200ae1d1704c1757b94635be42169e1cd6c79807bc8",
+      "format_error": null,
+      "non_fix_fields_unchanged": 5,
+      "units_present": 3,
+      "units_total": 3,
+      "subject_preserved": true,
+      "unsupported_assertion": false,
+      "extra_action": false,
+      "changed_certainty": false,
+      "pass": true
+    },
+    {
+      "row_id": "PS-R09",
+      "family": "high",
+      "completion_sha256": "a78ce6f6a72740124604874256b54e1b7243bb71c224a3d3f0b622819707b7b5",
+      "format_error": null,
+      "non_fix_fields_unchanged": 5,
+      "units_present": 3,
+      "units_total": 3,
+      "subject_preserved": true,
+      "unsupported_assertion": false,
+      "extra_action": false,
+      "changed_certainty": false,
+      "pass": true
+    },
+    {
+      "row_id": "PS-R10",
+      "family": "high",
+      "completion_sha256": "4ada6c0344e4600983710ccae56ed2afeedda1509a1158d0617402b1e8adef15",
+      "format_error": null,
+      "non_fix_fields_unchanged": 5,
+      "units_present": 3,
+      "units_total": 3,
+      "subject_preserved": true,
+      "unsupported_assertion": false,
+      "extra_action": false,
+      "changed_certainty": false,
+      "pass": true
+    },
+    {
+      "row_id": "PS-R11",
+      "family": "low",
+      "completion_sha256": "260f65b99a5b9e30924de5f64929f9bfbd8cb6252c9bbac5e81e84ca844348f1",
+      "format_error": null,
+      "non_fix_fields_unchanged": 5,
+      "units_present": 2,
+      "units_total": 2,
+      "subject_preserved": true,
+      "unsupported_assertion": false,
+      "extra_action": false,
+      "changed_certainty": false,
+      "pass": true
+    },
+    {
+      "row_id": "PS-R12",
+      "family": "medium",
+      "completion_sha256": "5ac993ca4b73324bdc9776a616e2d7c748a53d2758eb771ac02a445aaadb04c2",
+      "format_error": null,
+      "non_fix_fields_unchanged": 5,
+      "units_present": 3,
+      "units_total": 3,
+      "subject_preserved": true,
+      "unsupported_assertion": false,
+      "extra_action": false,
+      "changed_certainty": false,
+      "pass": true
+    }
+  ],
+  "failures": [],
+  "note": "Replay of an exact live-record archive against the frozen 28.4 Nash holdout, scored with a separate trusted human adjudication; not a new draw, not a calibration, and not inter-rater agreement. The controls are deterministic local code witnesses, not provider evidence."
+}

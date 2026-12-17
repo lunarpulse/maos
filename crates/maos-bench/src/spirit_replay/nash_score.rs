@@ -952,12 +952,19 @@ mod tests {
         let other = score_archive(&plan, &rows, &swapped, &archive_sha, &adj_path, &adj_sha)
             .expect("scored");
         assert_eq!(other.applied, "unrecorded:not_captured");
-        let strip = |r: &NashReport| {
-            let mut v = serde_json::to_value(r).unwrap();
-            v.as_object_mut().unwrap().remove("applied");
-            v
-        };
-        assert_eq!(strip(&report), strip(&other));
+        let baseline = include_str!("testdata/baseline_nash_report.json");
+        crate::spirit_replay::assert_applied_over_baseline(
+            &report,
+            "unrecorded:pre_s6_replay",
+            baseline,
+            &[],
+        );
+        crate::spirit_replay::assert_applied_over_baseline(
+            &other,
+            "unrecorded:not_captured",
+            baseline,
+            &[],
+        );
     }
 
     #[test]

@@ -773,12 +773,19 @@ mod tests {
         let other =
             super::super::score_orchestrator(revision, &matrix.rows, &archive, &digest).unwrap();
         assert_eq!(other.applied, "unrecorded:not_captured");
-        let strip = |r: &super::super::OrchestratorReport| {
-            let mut v = serde_json::to_value(r).unwrap();
-            v.as_object_mut().unwrap().remove("applied");
-            v
-        };
-        assert_eq!(strip(&report), strip(&other));
+        let baseline = include_str!("testdata/baseline_orchestrator_report.json");
+        crate::spirit_replay::assert_applied_over_baseline(
+            &report,
+            "unrecorded:pre_s6_replay",
+            baseline,
+            &["archive_sha256", "recorded_at"],
+        );
+        crate::spirit_replay::assert_applied_over_baseline(
+            &other,
+            "unrecorded:not_captured",
+            baseline,
+            &["archive_sha256", "recorded_at"],
+        );
     }
 
     #[test]

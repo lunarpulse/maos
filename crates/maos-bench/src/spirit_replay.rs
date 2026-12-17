@@ -979,6 +979,31 @@ fn score_orchestrator(
     })
 }
 
+/// Assert `report` serializes with `applied` equal to `applied` and, once that key is removed,
+/// equals `baseline`: a report captured from the scorer before the label existed. The
+/// `volatile` keys must be present but are not compared (they vary per recording).
+#[cfg(test)]
+fn assert_applied_over_baseline<T: Serialize>(
+    report: &T,
+    applied: &str,
+    baseline: &str,
+    volatile: &[&str],
+) {
+    let mut value = serde_json::to_value(report).expect("serialize");
+    let object = value.as_object_mut().expect("report is an object");
+    assert_eq!(
+        object.remove("applied"),
+        Some(serde_json::Value::String(applied.to_owned())),
+        "serialized `applied`"
+    );
+    let mut expected: serde_json::Value = serde_json::from_str(baseline).expect("baseline parses");
+    for key in volatile {
+        assert!(object.remove(*key).is_some(), "report lacks `{key}`");
+        expected.as_object_mut().unwrap().remove(*key);
+    }
+    assert_eq!(value, expected, "report moved off the captured baseline");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
