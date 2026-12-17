@@ -991,13 +991,16 @@ fn run_eval(
                 Err(error) => return eval_failed(format!("cassette read: {cassette:?}: {error}")),
             };
             match cassette_replay::CassetteReplayProvider::for_workflow_bytes(&cassette, &bytes) {
-                Ok((driver, digest)) => (
-                    Some(Completions::Replay {
-                        driver: Arc::new(driver),
-                        cassette,
-                    }),
-                    Some(digest),
-                ),
+                Ok((driver, digest)) => {
+                    eprintln!("{}", driver.plan_coverage());
+                    (
+                        Some(Completions::Replay {
+                            driver: Arc::new(driver),
+                            cassette,
+                        }),
+                        Some(digest),
+                    )
+                }
                 Err(error) => return eval_failed(error),
             }
         }
@@ -1074,13 +1077,16 @@ fn run_distill_repeat(
                 Err(error) => return eval_failed(error),
             };
             match cassette_replay::CassetteReplayProvider::for_workflow_bytes(&cassette, &bytes) {
-                Ok((driver, digest)) => (
-                    maos_bench::halt_eval::Completions::Replay {
-                        driver: Arc::new(driver),
-                        cassette,
-                    },
-                    Some(digest),
-                ),
+                Ok((driver, digest)) => {
+                    eprintln!("{}", driver.plan_coverage());
+                    (
+                        maos_bench::halt_eval::Completions::Replay {
+                            driver: Arc::new(driver),
+                            cassette,
+                        },
+                        Some(digest),
+                    )
+                }
                 Err(error) => return eval_failed(error),
             }
         }
@@ -4786,6 +4792,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map_err(|error| {
                 format!("MAOS_INFERENCE_MODE=replay cassette initialization failed: {error}")
             })?;
+            eprintln!("{}", replay.plan_coverage());
             let replay: Arc<dyn maos_providers::Provider> = Arc::new(replay);
             for provider in providers_map.values_mut() {
                 *provider = Arc::clone(&replay);
@@ -4883,15 +4890,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 .map(|(driver, digest)| (driver, digest, bytes))
                             });
                         match built {
-                            Ok((driver, digest, bytes)) => (
-                                maos_bench::distill_eval::JudgeRepeat {
-                                    k,
-                                    survey: Arc::new(driver),
-                                    survey_cassette: path,
-                                    survey_snapshot: bytes.into(),
-                                },
-                                digest,
-                            ),
+                            Ok((driver, digest, bytes)) => {
+                                eprintln!("{}", driver.plan_coverage());
+                                (
+                                    maos_bench::distill_eval::JudgeRepeat {
+                                        k,
+                                        survey: Arc::new(driver),
+                                        survey_cassette: path,
+                                        survey_snapshot: bytes.into(),
+                                    },
+                                    digest,
+                                )
+                            }
                             Err(error) => {
                                 eprintln!("maos eval: {error}");
                                 std::process::exit(1);

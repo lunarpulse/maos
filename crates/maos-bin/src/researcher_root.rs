@@ -151,6 +151,7 @@ pub fn construct(
             // reroute and a keyless box still replays.
             let replay = crate::cassette_replay::CassetteReplayPort::from_file(cassette, *strict)
                 .map_err(|e| format!("cassette replay init failed: {e}"))?;
+            eprintln!("{}", replay.plan_coverage());
             let provider = declared
                 .first()
                 .map(|entry| maos_manifest::split_provider_pin(entry).0.to_owned())

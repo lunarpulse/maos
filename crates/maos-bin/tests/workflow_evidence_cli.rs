@@ -232,6 +232,31 @@ fn assert_finding(dir: &Path, plan: &Value, present: bool, terminal: &str) {
 }
 
 #[test]
+fn workflow_replay_says_how_many_entries_skip_the_plan_check() {
+    let temp = setup();
+    let dir = temp.path();
+    deploy(dir, "invoice-evidence.toml", "base.json");
+    let out = workflow(
+        dir,
+        "run",
+        ID,
+        example(PRESENT),
+        Some(&example(PRESENT_TAPE)),
+    );
+    assert!(out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let lines: Vec<_> = stderr
+        .lines()
+        .filter(|line| line.starts_with("maos: cassette plan coverage:"))
+        .collect();
+    assert_eq!(
+        lines,
+        ["maos: cassette plan coverage: recorded=0 unrecorded-v1=0 seed=1"],
+        "{stderr}"
+    );
+}
+
+#[test]
 fn approved_reroute_changes_only_the_missing_order_terminal() {
     let temp = setup();
     let dir = temp.path();

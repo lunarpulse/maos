@@ -136,9 +136,7 @@ impl CassetteReplayPort {
     pub fn from_file(path: &std::path::Path, strict: bool) -> Result<Self, String> {
         let data =
             std::fs::read_to_string(path).map_err(|e| format!("cassette read: {path:?}: {e}"))?;
-        let port = Self::parse(&data, strict, false)?;
-        eprintln!("{}", port.plan_coverage());
-        Ok(port)
+        Self::parse(&data, strict, false)
     }
 
     /// How many entries recorded their plan and how many skip the plan comparison.
@@ -401,8 +399,12 @@ impl CassetteReplayProvider {
             replay: CassetteReplayPort::parse(data, true, true)?,
             credential_fingerprint: cassette_fingerprint(path),
         };
-        eprintln!("{}", replay.replay.plan_coverage());
         Ok((replay, hex::encode(Sha256::digest(bytes))))
+    }
+
+    /// How many entries recorded their plan and how many skip the plan comparison.
+    pub fn plan_coverage(&self) -> PlanCoverage {
+        self.replay.plan_coverage()
     }
 }
 
