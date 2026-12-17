@@ -1,0 +1,696 @@
+{
+  "allowed": {
+    "anthropic": [
+      "claude-fable-5",
+      "claude-fable-5-1",
+      "claude-haiku-4-5",
+      "claude-haiku-4-5-20251001",
+      "claude-haiku-5-5",
+      "claude-opus-4-5-20251101",
+      "claude-opus-4-6",
+      "claude-opus-4-7",
+      "claude-opus-4-8",
+      "claude-opus-5",
+      "claude-opus-5-5",
+      "claude-sonnet-4-6",
+      "claude-sonnet-5",
+      "claude-sonnet-5-5"
+    ],
+    "gemini": [
+      "gemini-3.5-flash-lite"
+    ],
+    "kimi": [
+      "kimi-k3.1-pro"
+    ],
+    "ollama": [
+      "llama3.1:8b"
+    ],
+    "openai": [
+      "gpt-4o-mini",
+      "gpt-4o-mini-2024-07-18",
+      "gpt-5.6-luna",
+      "gpt-5.6-sol",
+      "gpt-5.6-terra",
+      "gpt-6-astra",
+      "gpt-6-luna",
+      "gpt-6-sol",
+      "gpt-6.1-sol"
+    ]
+  },
+  "defaults": {
+    "anthropic": "claude-haiku-5-5",
+    "gemini": "gemini-3.5-flash-lite",
+    "kimi": "kimi-k3.1-pro",
+    "ollama": "llama3.1:8b",
+    "openai": "gpt-4o-mini"
+  },
+  "pinned": {
+    "anthropic/claude-fable-5": {
+      "sampling": "non-default-rejected",
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "none"
+        }
+      }
+    },
+    "anthropic/claude-fable-5-1": {
+      "sampling": "non-default-rejected",
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "none"
+        }
+      }
+    },
+    "anthropic/claude-fable-5-2": {
+      "sampling": "non-default-rejected",
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "none"
+        }
+      }
+    },
+    "anthropic/claude-fable-6": {
+      "sampling": "non-default-rejected",
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "none"
+        }
+      }
+    },
+    "anthropic/claude-haiku-4-5": {
+      "sampling": "accepted-unless-thinking",
+      "thinking": {
+        "default_on": false,
+        "off": {
+          "kind": "guaranteed",
+          "value": "disabled"
+        }
+      }
+    },
+    "anthropic/claude-haiku-4-5-20251001": {
+      "sampling": "accepted-unless-thinking",
+      "thinking": {
+        "default_on": false,
+        "off": {
+          "kind": "guaranteed",
+          "value": "disabled"
+        }
+      }
+    },
+    "anthropic/claude-haiku-4-6": {
+      "sampling": "accepted-unless-thinking",
+      "thinking": {
+        "default_on": false,
+        "off": {
+          "kind": "guaranteed",
+          "value": "disabled"
+        }
+      }
+    },
+    "anthropic/claude-haiku-5": {
+      "sampling": "accepted-unless-thinking",
+      "thinking": {
+        "default_on": false,
+        "off": {
+          "kind": "guaranteed",
+          "value": "disabled"
+        }
+      }
+    },
+    "anthropic/claude-haiku-5-4": {
+      "sampling": "accepted-unless-thinking",
+      "thinking": {
+        "default_on": false,
+        "off": {
+          "kind": "guaranteed",
+          "value": "disabled"
+        }
+      }
+    },
+    "anthropic/claude-haiku-5-5": {
+      "sampling": "non-default-rejected",
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "guaranteed",
+          "value": "disabled",
+          "max_effort": "high"
+        }
+      }
+    },
+    "anthropic/claude-haiku-5-5-20261001": {
+      "sampling": "non-default-rejected",
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "guaranteed",
+          "value": "disabled",
+          "max_effort": "high"
+        }
+      }
+    },
+    "anthropic/claude-haiku-5-6": {
+      "sampling": "non-default-rejected",
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "guaranteed",
+          "value": "disabled",
+          "max_effort": "high"
+        }
+      }
+    },
+    "anthropic/claude-haiku-6": {
+      "sampling": "non-default-rejected",
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "guaranteed",
+          "value": "disabled",
+          "max_effort": "high"
+        }
+      }
+    },
+    "anthropic/claude-opus-4-5": {
+      "sampling": "accepted-unless-thinking",
+      "thinking": {
+        "default_on": false,
+        "off": {
+          "kind": "guaranteed",
+          "value": "disabled"
+        }
+      }
+    },
+    "anthropic/claude-opus-4-5-20251101": {
+      "sampling": "accepted-unless-thinking",
+      "thinking": {
+        "default_on": false,
+        "off": {
+          "kind": "guaranteed",
+          "value": "disabled"
+        }
+      }
+    },
+    "anthropic/claude-opus-4-6": {
+      "sampling": "accepted-unless-thinking",
+      "thinking": {
+        "default_on": false,
+        "off": {
+          "kind": "guaranteed",
+          "value": "disabled"
+        }
+      }
+    },
+    "anthropic/claude-opus-4-6-20260101": {
+      "sampling": "accepted-unless-thinking",
+      "thinking": {
+        "default_on": false,
+        "off": {
+          "kind": "guaranteed",
+          "value": "disabled"
+        }
+      }
+    },
+    "anthropic/claude-opus-4-7": {
+      "sampling": "non-default-rejected",
+      "thinking": {
+        "default_on": false,
+        "off": {
+          "kind": "guaranteed",
+          "value": "disabled"
+        }
+      }
+    },
+    "anthropic/claude-opus-4-8": {
+      "sampling": "non-default-rejected",
+      "thinking": {
+        "default_on": false,
+        "off": {
+          "kind": "guaranteed",
+          "value": "disabled"
+        }
+      }
+    },
+    "anthropic/claude-opus-4-9": {
+      "sampling": "non-default-rejected",
+      "thinking": {
+        "default_on": false,
+        "off": {
+          "kind": "guaranteed",
+          "value": "disabled"
+        }
+      }
+    },
+    "anthropic/claude-opus-5": {
+      "sampling": "non-default-rejected",
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "guaranteed",
+          "value": "disabled",
+          "max_effort": "high"
+        }
+      }
+    },
+    "anthropic/claude-opus-5-1": {
+      "sampling": "non-default-rejected",
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "guaranteed",
+          "value": "disabled",
+          "max_effort": "high"
+        }
+      }
+    },
+    "anthropic/claude-opus-5-4": {
+      "sampling": "non-default-rejected",
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "guaranteed",
+          "value": "disabled",
+          "max_effort": "high"
+        }
+      }
+    },
+    "anthropic/claude-opus-5-5": {
+      "sampling": "non-default-rejected",
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "none"
+        }
+      }
+    },
+    "anthropic/claude-opus-5-5-20261001": {
+      "sampling": "non-default-rejected",
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "none"
+        }
+      }
+    },
+    "anthropic/claude-opus-5-6": {
+      "sampling": "non-default-rejected",
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "none"
+        }
+      }
+    },
+    "anthropic/claude-opus-6": {
+      "sampling": "non-default-rejected",
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "none"
+        }
+      }
+    },
+    "anthropic/claude-opus-6-1": {
+      "sampling": "non-default-rejected",
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "none"
+        }
+      }
+    },
+    "anthropic/claude-sonnet-4-6": {
+      "sampling": "accepted-unless-thinking",
+      "thinking": {
+        "default_on": false,
+        "off": {
+          "kind": "guaranteed",
+          "value": "disabled"
+        }
+      }
+    },
+    "anthropic/claude-sonnet-4-7": {
+      "sampling": "accepted-unless-thinking",
+      "thinking": {
+        "default_on": false,
+        "off": {
+          "kind": "guaranteed",
+          "value": "disabled"
+        }
+      }
+    },
+    "anthropic/claude-sonnet-5": {
+      "sampling": "non-default-rejected",
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "guaranteed",
+          "value": "disabled"
+        }
+      }
+    },
+    "anthropic/claude-sonnet-5-4": {
+      "sampling": "non-default-rejected",
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "guaranteed",
+          "value": "disabled"
+        }
+      }
+    },
+    "anthropic/claude-sonnet-5-5": {
+      "sampling": "non-default-rejected",
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "up_front_only",
+          "value": "between_tools",
+          "max_effort": "high"
+        }
+      }
+    },
+    "anthropic/claude-sonnet-5-5-20261001": {
+      "sampling": "non-default-rejected",
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "up_front_only",
+          "value": "between_tools",
+          "max_effort": "high"
+        }
+      }
+    },
+    "anthropic/claude-sonnet-5-6": {
+      "sampling": "non-default-rejected",
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "up_front_only",
+          "value": "between_tools",
+          "max_effort": "high"
+        }
+      }
+    },
+    "anthropic/claude-sonnet-6": {
+      "sampling": "non-default-rejected",
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "up_front_only",
+          "value": "between_tools",
+          "max_effort": "high"
+        }
+      }
+    },
+    "gemini/gemini-3.5-flash-lite": {
+      "sampling": "ignored",
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "near_off",
+          "value": "minimal"
+        }
+      }
+    },
+    "gemini/gemini-3.6-flash-lite": {
+      "sampling": "ignored",
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "near_off",
+          "value": "minimal"
+        }
+      }
+    },
+    "gemini/gemini-4-flash-lite": {
+      "sampling": "ignored",
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "near_off",
+          "value": "minimal"
+        }
+      }
+    },
+    "kimi/kimi-k3.1-pro": {
+      "sampling": "fixed",
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "none"
+        }
+      }
+    },
+    "kimi/kimi-k3.2-pro": {
+      "sampling": "fixed",
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "none"
+        }
+      }
+    },
+    "kimi/kimi-k4-pro": {
+      "sampling": "fixed",
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "none"
+        }
+      }
+    },
+    "ollama/llama3.1:8b": {
+      "sampling": "accepted",
+      "thinking": {
+        "off": {
+          "kind": "unknown"
+        }
+      }
+    },
+    "openai/gpt-4o-mini": {
+      "sampling": "accepted",
+      "thinking": {
+        "default_on": false,
+        "off": {
+          "kind": "none"
+        }
+      }
+    },
+    "openai/gpt-4o-mini-2024-07-18": {
+      "sampling": "accepted",
+      "thinking": {
+        "default_on": false,
+        "off": {
+          "kind": "none"
+        }
+      }
+    },
+    "openai/gpt-5.6-luna": {
+      "sampling": "unknown",
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "guaranteed",
+          "value": "none"
+        }
+      }
+    },
+    "openai/gpt-5.6-sol": {
+      "sampling": "unknown",
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "guaranteed",
+          "value": "none"
+        }
+      }
+    },
+    "openai/gpt-5.6-terra": {
+      "sampling": "unknown",
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "guaranteed",
+          "value": "none"
+        }
+      }
+    },
+    "openai/gpt-5.7-sol": {
+      "sampling": "unknown",
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "guaranteed",
+          "value": "none"
+        }
+      }
+    },
+    "openai/gpt-5.7-terra": {
+      "sampling": "unknown",
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "guaranteed",
+          "value": "none"
+        }
+      }
+    },
+    "openai/gpt-6-astra": {
+      "sampling": "rejected-unless-effort-none",
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "none"
+        }
+      }
+    },
+    "openai/gpt-6-luna": {
+      "sampling": "rejected-unless-effort-none",
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "guaranteed",
+          "value": "none"
+        }
+      }
+    },
+    "openai/gpt-6-sol": {
+      "sampling": "rejected-unless-effort-none",
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "guaranteed",
+          "value": "none"
+        }
+      }
+    },
+    "openai/gpt-6-terra": {
+      "sampling": "unknown",
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "guaranteed",
+          "value": "none"
+        }
+      }
+    },
+    "openai/gpt-6.1-astra": {
+      "sampling": "rejected-unless-effort-none",
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "none"
+        }
+      }
+    },
+    "openai/gpt-6.1-luna": {
+      "sampling": "rejected-unless-effort-none",
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "guaranteed",
+          "value": "none"
+        }
+      }
+    },
+    "openai/gpt-6.1-sol": {
+      "sampling": "rejected-unless-effort-none",
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "none"
+        }
+      }
+    },
+    "openai/gpt-6.2-sol": {
+      "sampling": "rejected-unless-effort-none",
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "none"
+        }
+      }
+    },
+    "openai/gpt-7-astra": {
+      "sampling": "rejected-unless-effort-none",
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "none"
+        }
+      }
+    },
+    "openai/gpt-7-sol": {
+      "sampling": "rejected-unless-effort-none",
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "none"
+        }
+      }
+    }
+  },
+  "prices": {
+    "anthropic/claude-haiku-4-5-20251001": {
+      "input_price_micro_per_1k": 1000,
+      "output_price_micro_per_1k": 5000
+    },
+    "anthropic/claude-haiku-5-5": {
+      "input_price_micro_per_1k": 100,
+      "output_price_micro_per_1k": 500
+    },
+    "anthropic/claude-sonnet-5-5": {
+      "input_price_micro_per_1k": 2000,
+      "output_price_micro_per_1k": 10000
+    },
+    "gemini/gemini-3.5-flash-lite": {
+      "input_price_micro_per_1k": 300,
+      "output_price_micro_per_1k": 2500
+    },
+    "kimi/kimi-k3.1-pro": {
+      "input_price_micro_per_1k": 2000,
+      "output_price_micro_per_1k": 10000
+    },
+    "openai/gpt-4o-mini": {
+      "input_price_micro_per_1k": 150,
+      "output_price_micro_per_1k": 600
+    },
+    "openai/gpt-4o-mini-2024-07-18": {
+      "input_price_micro_per_1k": 150,
+      "output_price_micro_per_1k": 600
+    }
+  },
+  "retired": {
+    "anthropic": [
+      "claude-3-5-haiku-20241022",
+      "claude-3-5-sonnet-20240620",
+      "claude-3-5-sonnet-20241022",
+      "claude-3-7-sonnet-20250219",
+      "claude-3-haiku-20240307",
+      "claude-3-opus-20240229",
+      "claude-3-sonnet-20240229",
+      "claude-opus-4-1-20250805",
+      "claude-opus-4-20250514",
+      "claude-sonnet-4-20250514",
+      "claude-sonnet-4-5-20250929"
+    ],
+    "gemini": [],
+    "kimi": [
+      "kimi-k2.6",
+      "kimi-k2.7-code",
+      "kimi-k2.7-code-highspeed"
+    ],
+    "ollama": [],
+    "openai": [
+      "gpt-3.5-turbo",
+      "gpt-4",
+      "gpt-4-turbo",
+      "gpt-4.1-nano"
+    ]
+  }
+}

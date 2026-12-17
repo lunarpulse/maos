@@ -1,0 +1,79 @@
+# Runbook — the model-profile steward procedure
+
+What this covers: moving the reviewed model facts forward (`xtask/model-profiles.toml`, the allow-list and
+retirements in `xtask/model-currency.toml`, prices in `xtask/provider-pricing.toml`) without an undeclared
+change reaching the goldens. Code: `xtask/src/model_profile_steward.rs` over `xtask/src/model_profile_diff.rs`.
+Tests: `xtask/tests/model_profile_steward_s9.rs`, `xtask/tests/model_profile_diff_s3c.rs`.
+
+## What is and is not automated
+
+- Every step below is manual and done by a person. Collection is by hand: the tooling reads repo-local files
+  only, opens no socket and reads no clock.
+- Runtime model discovery is excluded. The runtime never asks a vendor which models exist.
+- The repository contains no scheduled job, CI wiring, network collection or spend for this procedure, and no
+  `xtask` subcommand runs it. An operator who later wants it on a schedule configures that job themselves and
+  runs the same steps, including the human approval in step 4; that is an operator decision outside this
+  runbook.
+
+## Procedure
+
+1. **Collect evidence by hand.** Fetch the vendor documentation or pricing pages and save the snapshot, or at
+   least the URL list, as `xtask/model-profile-evidence/<YYYY-MM-DD>-<provider>.toml`. The date is the day
+   you captured it and must match `captured`; the provider must be one `[providers.*]` in the profile.
+   The first evidence file creates the directory.
+
+   ```toml
+   provider = "anthropic"
+   captured = "2026-12-16"
+
+   [[source]]
+   url = "https://platform.claude.com/docs/en/about-claude/pricing"   # https only
+   snapshot = "docs/vendor-snapshots/anthropic-pricing-2026-12-16.html"  # optional; must exist in the repo
+   note = "price table"
+   ```
+
+2. **Edit the data.** Change `xtask/model-profiles.toml`, `xtask/model-currency.toml` and/or
+   `xtask/provider-pricing.toml`. If a profile step's `verified` date moves, set it to an evidence `captured`
+   date for that provider.
+
+3. **Declare each difference.** Differences the resolved-facts golden shows (a resolved id's facts, source or
+   `verified`; an id appearing, disappearing, or flipping between resolved and refused) go in
+   `xtask/model-profile-expected-changes.toml` (provider, id, kind, reason, reviewed) with an added
+   `evidence = "<evidence file stem>"`. Differences it cannot show go in
+   `xtask/model-profile-steward-changes.toml`: a provider `default_model` (`id = "default_model"`, category
+   `default`), a price row (`price`), an id added to `retired` or dropped from `allowed` (`retired`). Each
+   declares `from` and `to`, a `reason`, a `reviewed` date and the `evidence` stem. Evidence must belong to
+   the same provider and be captured on or before `reviewed`.
+
+4. **Escalations need a named human.** Run the audit (the steady-state test and the helper below both print
+   it). Each `escalate` finding states the provider, id, category and `to` text a decision must carry:
+   a changed provider default, a changed, added or removed price row, a changed `sampling` or `thinking`
+   fact (the pinned behavior and the Anthropic off switch), an id newly retired or dropped from `allowed`, an
+   id that flips from resolved to refused. Obtain the approval from a named person and have them append it to
+   `xtask/model-profile-steward-decisions.toml` (provider, id, category, `to`, `approver`, `approved`, `ref`).
+   `approved` must not precede the evidence date. Labels such as `auto`, `bot`, `ci`, `steward`, `tool`,
+   `agent`, `claude` and `omp` are not approvers. The tooling never writes this file and cannot prove the
+   approver is a person: the reviewer checks that. Everything else it classifies is `routine`, needing no
+   approver but still a declaration and evidence.
+
+5. **Regenerate.** Run the helper explicitly (it is `#[ignore]`d, so no default run executes it):
+
+   ```sh
+   cargo test --locked --offline -p xtask --test model_profile_steward_s9 -- --ignored steward_regenerate_real_tree
+   ```
+
+   It refuses, listing every finding and writing nothing, unless every difference is declared, every
+   declaration occurred, every evidence reference validates and every escalation is approved. Otherwise it
+   rewrites `xtask/model-profile-resolved.golden.json` and `xtask/model-profile-steward-baseline.json` together and
+   empties both declaration files down to their headers. The decision file and git history are the record.
+
+6. **Run the exits and open a review.**
+
+   ```sh
+   cargo test --locked --offline -p xtask --test model_profile_steward_s9
+   cargo test --locked --offline -p xtask --test model_profile_diff_s3c
+   cargo test --locked --offline -p xtask --test model_currency_gate
+   ```
+
+   The reviewer reads the diff of the data, the evidence files and the decision entries, and confirms each
+   approver is a real person.

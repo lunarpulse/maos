@@ -8,3 +8,4 @@
 # kind = "changed"          # added | removed | changed
 # reason = "why the reviewed facts moved"
 # reviewed = "2026-12-17"
+# evidence = "2026-12-16-anthropic"   # stem of xtask/model-profile-evidence/<stem>.toml

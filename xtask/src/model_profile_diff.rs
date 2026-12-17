@@ -71,15 +71,15 @@ pub struct Report {
     pub probed: usize,
 }
 
-fn read(root: &Path, rel: &str) -> Result<String, String> {
+pub fn read(root: &Path, rel: &str) -> Result<String, String> {
     std::fs::read_to_string(root.join(rel)).map_err(|e| format!("{rel}: {e}"))
 }
 
-fn table(text: &str, rel: &str) -> Result<toml::Table, String> {
+pub fn table(text: &str, rel: &str) -> Result<toml::Table, String> {
     text.parse().map_err(|e| format!("{rel}: {e}"))
 }
 
-fn strings(value: Option<&toml::Value>) -> Vec<String> {
+pub fn strings(value: Option<&toml::Value>) -> Vec<String> {
     value
         .and_then(toml::Value::as_array)
         .into_iter()
@@ -251,7 +251,7 @@ pub fn golden_text(resolved: &Resolved) -> String {
     text
 }
 
-fn read_golden(root: &Path) -> Result<Resolved, String> {
+pub fn read_golden(root: &Path) -> Result<Resolved, String> {
     serde_json::from_str(&read(root, GOLDEN)?).map_err(|e| format!("{GOLDEN}: {e}"))
 }
 

@@ -1,0 +1,13 @@
+# Declared differences the resolved-facts golden cannot show: a provider default
+# model, a price row, an id moving to or out of the retired list. Empty while
+# `model-profile-steward-baseline.json` matches the files. Each entry:
+#
+# [[change]]
+# provider = "anthropic"
+# id = "default_model"      # a model id for price and retired; `default_model` for default
+# category = "default"      # default | price | retired
+# from = "claude-haiku-5-5"
+# to = "claude-haiku-5-6"
+# reason = "why the reviewed value moved"
+# reviewed = "2026-12-17"
+# evidence = "2026-12-16-anthropic"   # stem of xtask/model-profile-evidence/<stem>.toml

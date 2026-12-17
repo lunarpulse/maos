@@ -18,6 +18,7 @@ pub mod check_mock_not_in_release;
 // the REAL `audit()` over planted trees (a parallel copy would prove nothing).
 pub mod check_model_currency;
 pub mod model_profile_diff;
+pub mod model_profile_steward;
 // Story 20-12 — the test-cost gates, exposed so their proven-red vectors in
 // `xtask/tests/` drive the REAL `audit` over planted trees and junit reports.
 pub mod check_test_budget;
