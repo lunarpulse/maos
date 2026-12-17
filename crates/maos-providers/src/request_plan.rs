@@ -81,6 +81,7 @@ const FAMILIES: &[Family] = &[
                 at: (5, 0),
                 plan: plan(true, None),
             },
+            // Sonnet 5.5 rejects `"disabled"` and takes `"between_tools"`.
             Step {
                 at: (5, 5),
                 plan: plan(true, Some("between_tools")),
@@ -94,6 +95,7 @@ const FAMILIES: &[Family] = &[
                 at: (4, 5),
                 plan: plan(false, None),
             },
+            // Haiku 5.5 accepts `"disabled"` at `high` effort or below.
             Step {
                 at: (5, 5),
                 plan: plan(true, Some("disabled")),
