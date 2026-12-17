@@ -10,9 +10,11 @@ covers = ["R1"]
 after = ["32.1", "32.3"]
 hitl = true
 risk = "high"
-unknown = "Blocked on a ruling that names the first consumer, provider and tool operation, and whether a binding mismatch fails the turn or starts a fresh one (recording a drop alone is not enough where the vendor requires the artifact). Account isolation needs a basis stronger than the 64-bit rate-bucket credential fingerprint. The kernel logs the request prompt: artifact bytes must never reach that field. Zero kernel growth unless ruled. Every new test target or filter named in verify is proposed by this story; an exit passes only when each filter runs at least one test, since cargo passes on zero matches."
+unknown = "Blocked on approved native tool-turn consumer and reviewed Anthropic tool wire: Butler's calendar list_events precedes its single inference call and is not a provider tool turn. Criterion 1 specifies operator clearance, offline wire evidence, and the separate zero-kernel-growth stop."
 references = ["_bmad-output/initiative-maos/tickets/epic-27-reasoning-model-adapter/preflight-post-ga-slices-2026-12-14.md"]
 refine = true
+refined = true
+done_checkpoint = true
 
 [[entry]]
 id = 2
