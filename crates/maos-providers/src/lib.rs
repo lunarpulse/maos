@@ -9,6 +9,7 @@ pub mod admitted;
 pub mod anthropic;
 pub mod fixture_replay;
 pub mod gemini;
+pub mod known_models;
 pub mod model_profiles;
 pub mod ollama;
 pub mod openai;

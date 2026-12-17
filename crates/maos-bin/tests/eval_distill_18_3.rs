@@ -527,11 +527,11 @@ fn a_live_recording_replays_beside_the_seed_only_by_explicit_cassette() {
     assert_eq!(std::fs::read(root().join(CASSETTE)).unwrap(), seed_bytes);
 }
 
-/// A judge model that is a valid Anthropic id but resolves to no reviewed
-/// family keeps the requested temperature on the wire, so both artifacts must
-/// report it applied.
+/// A judge model the reviewed profile does not resolve is refused before any
+/// judge or survey call: the run fails with the check's text, and neither a
+/// verdict sidecar nor a recording is produced.
 #[test]
-fn an_unresolvable_anthropic_judge_keeps_temperature_applied_true() {
+fn an_unresolvable_anthropic_judge_is_refused_before_any_call() {
     let home = tempfile::tempdir().unwrap();
     let scratch = scratch_root(home.path());
     let config = scratch.join(maos_eval::distill_replay::JUDGE_CONFIG);
@@ -548,14 +548,23 @@ fn an_unresolvable_anthropic_judge_keeps_temperature_applied_true() {
         "the made-up family has no reviewed profile"
     );
 
-    let (run, _) = record_in(&scratch, home.path(), faithful, None);
-    let run = run.unwrap();
-    assert!(run.failures.is_empty(), "{:?}", run.failures);
-    let line: Value = serde_json::from_str(&run.line).unwrap();
-    let sidecar = read_json(&home.path().join("distill-corpus-v0.live.verdicts.json"));
-    assert_eq!(sidecar["judge_model"], "claude-zephyr-5-5");
-    assert_eq!(sidecar["judge_temperature_applied"], true);
-    assert_eq!(line["judge_temperature_applied"], true);
+    let (run, recorded) = record_in(&scratch, home.path(), faithful, None);
+    let error = run.unwrap_err();
+    assert!(
+        error.contains(
+            "model `claude-zephyr-5-5` is not known to the reviewed profile \
+             xtask/model-profiles.toml for provider `anthropic`"
+        ),
+        "{error}"
+    );
+    assert!(
+        !home
+            .path()
+            .join("distill-corpus-v0.live.verdicts.json")
+            .exists(),
+        "no verdict sidecar for a refused judge"
+    );
+    assert!(!recorded.exists(), "no judge or survey call was recorded");
 }
 
 /// [`scratch_root`] (no ignored local evidence archive of the checkout) plus,

@@ -9,8 +9,10 @@
 //! Layers, lowest to highest: provider defaults, family baseline, version
 //! entries (strictly ascending breaking boundaries), exact `[[models]]`
 //! overlay. A `[[models]]` id that no family grammar matches is standalone
-//! (optionally `inherit = "<family>@<M.m>"`). Resolution is data only:
-//! drivers do not consult it yet.
+//! (optionally `inherit = "<family>@<M.m>"`). Resolution is data only: drivers
+//! do not call it, they ask the compact projection in [`crate::known_models`]
+//! whether an id resolves, and the host's parity test checks that projection
+//! against this resolver.
 //!
 //! Load-time guarantees (any violation is [`ProfileError::Invalid`]):
 //! * only providers in [`crate::PROVIDER_IDS`]; schema string exact;
@@ -39,6 +41,8 @@ pub use facts::{
 };
 use grammar::Grammar;
 
+use crate::known_models::UnknownModel;
+
 /// The reviewed profile file, embedded at build time.
 pub const PROFILE_TOML: &str = include_str!("../../../xtask/model-profiles.toml");
 
@@ -53,8 +57,8 @@ pub enum ProfileError {
     Invalid(String),
     /// No family grammar and no exact entry covers the id, or the id parses
     /// below its family baseline. Refused before any transport call.
-    #[error("unknown model `{id}` for provider `{provider}`")]
-    UnknownModel { provider: String, id: String },
+    #[error(transparent)]
+    UnknownModel(#[from] UnknownModel),
     /// `[providers.<provider>].default_model` is malformed or does not
     /// resolve; `detail` is the underlying failure.
     #[error("providers.{provider}.default_model `{model}`: {detail}")]
@@ -577,13 +581,9 @@ impl ModelProfiles {
             .map(|(p, m)| (p.as_str(), m.as_str()))
     }
 
-    /// Resolve `(provider, id)` to merged facts and provenance. Pure data;
-    /// no driver consults it yet.
+    /// Resolve `(provider, id)` to merged facts and provenance. Pure data.
     pub fn resolve(&self, provider: &str, id: &str) -> Result<ResolvedProfile, ProfileError> {
-        let unknown = || ProfileError::UnknownModel {
-            provider: provider.to_owned(),
-            id: id.to_owned(),
-        };
+        let unknown = || ProfileError::UnknownModel(UnknownModel::new(provider, id));
         let exact = self.models.get(provider).and_then(|m| m.get(id));
         let done = |facts: &Facts, source, verified: &str, snapshot_date| ResolvedProfile {
             provider: provider.to_owned(),

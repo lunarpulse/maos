@@ -490,6 +490,12 @@ fn run(
         .wire_model()
         .and_then(|model| Ok((model, judge_config.wire_provider()?)))
         .map_err(|e| format!("{}: {e}", scorer::JUDGE_CONFIG))?;
+    // The judge goes through the same driver check as any other request, but
+    // a replay never reaches a driver, and `judge_temperature_applied` below is
+    // computed before any call; an id the reviewed profile cannot resolve would
+    // otherwise be reported as if it had been served.
+    maos_providers::known_models::check(&judge_provider, &model)
+        .map_err(|e| format!("{}: {e}", scorer::JUDGE_CONFIG))?;
     // Story 28-3 (28.3 plan, preflight): everything knowable before a paid
     // call is resolved first — the floors (a bad record is an error, never a
     // silent fallback) and the corpus's structure — so an invalid run spends

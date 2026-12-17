@@ -28,7 +28,7 @@ use maos_kernel_core::telemetry::TelemetryStreamAdapter;
 use maos_providers::{AnthropicProvider, Provider, ProviderError};
 
 const PID: u32 = 7;
-const MODEL: &str = "claude-test";
+const MODEL: &str = "claude-haiku-5-5";
 const KEY: &str = "sk-ant-test-secret-long-enough";
 
 struct Crypto;
@@ -285,7 +285,7 @@ async fn missing_header_uses_default_not_body_delay() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn successful_fallback_does_not_emit_terminal_rate_limit() {
-    let success = r#"{"model":"claude-test","content":[{"type":"text","text":"fallback"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}"#;
+    let success = r#"{"model":"claude-haiku-5-5","content":[{"type":"text","text":"fallback"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}"#;
     let (inference, tl, iac, req, transport, provider) = rig(
         vec![
             exchange(429, r#"{"retry_after":9}"#, Some("2")),

@@ -138,14 +138,19 @@ impl Provider for AnthropicProvider {
 
     fn complete(&self, req: &InferenceRequest) -> Result<InferenceResponse, ProviderError> {
         let model_id = self.model(req)?;
-        crate::provider::validate_request_model(req, model_id, Some(&self.api_key))?;
+        crate::provider::validate_request_model("anthropic", req, model_id, Some(&self.api_key))?;
         let wire = self.exchange(req, model_id)?;
         crate::provider::finish_live(req, model_id, wire.response)
     }
 
     /// A safe configured endpoint; no further constraint on the request.
     fn check_recording(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
-        crate::provider::validate_request_model(req, self.model(req)?, Some(&self.api_key))?;
+        crate::provider::validate_request_model(
+            "anthropic",
+            req,
+            self.model(req)?,
+            Some(&self.api_key),
+        )?;
         crate::provider::validate_receipt_endpoint(&self.endpoint_url)
     }
 
@@ -156,7 +161,7 @@ impl Provider for AnthropicProvider {
         req: &InferenceRequest,
     ) -> Result<crate::provider::RecordedCompletion, ProviderError> {
         let model_id = self.model(req)?;
-        crate::provider::validate_request_model(req, model_id, Some(&self.api_key))?;
+        crate::provider::validate_request_model("anthropic", req, model_id, Some(&self.api_key))?;
         crate::provider::validate_receipt_endpoint(&self.endpoint_url)?;
         let wire = self.exchange(req, model_id)?;
         crate::provider::recorded(
@@ -171,7 +176,8 @@ impl Provider for AnthropicProvider {
 /// `false` means it omits the value (the model rejects a non-default one).
 /// Callers recording a judge's provenance ask this, so the answer always
 /// comes from the same resolution that builds the wire body. An id the
-/// reviewed profile does not resolve keeps the requested value.
+/// reviewed profile does not resolve reports `true`, but the driver refuses
+/// such an id before any request is built.
 pub fn temperature_applied(model_id: &str) -> bool {
     !crate::request_plan::anthropic(model_id).is_some_and(|plan| plan.omit_temperature)
 }
@@ -397,8 +403,8 @@ mod tests {
     #[test]
     fn request_body_has_expected_shape() {
         let req = sample_request();
-        let body = build_request_body(&req, "claude-3-haiku-20240307");
-        assert_eq!(body["model"], "claude-3-haiku-20240307");
+        let body = build_request_body(&req, "claude-haiku-4-5-20251001");
+        assert_eq!(body["model"], "claude-haiku-4-5-20251001");
         assert_eq!(body["max_tokens"], 100);
         assert_eq!(body["temperature"], 0.5);
         let messages = body["messages"].as_array().unwrap();
@@ -410,7 +416,7 @@ mod tests {
     #[test]
     fn parse_successful_response() {
         let json = serde_json::json!({
-            "model": "claude-3-haiku-20240307",
+            "model": "claude-haiku-4-5-20251001",
             "content": [{ "type": "text", "text": "Greetings!" }],
             "stop_reason": "end_turn",
             "usage": { "input_tokens": 5, "output_tokens": 10 }
@@ -426,7 +432,7 @@ mod tests {
     #[test]
     fn parse_max_tokens_stop_reason() {
         let json = serde_json::json!({
-            "model": "claude-3-haiku-20240307",
+            "model": "claude-haiku-4-5-20251001",
             "content": [{ "type": "text", "text": "truncated" }],
             "stop_reason": "max_tokens",
             "usage": { "input_tokens": 1, "output_tokens": 2 }
@@ -438,7 +444,7 @@ mod tests {
     #[test]
     fn provider_round_trip_with_mock_transport() {
         let response_json = serde_json::json!({
-            "model": "claude-3-haiku-20240307",
+            "model": "claude-haiku-4-5-20251001",
             "content": [{ "type": "text", "text": "Mock reply" }],
             "stop_reason": "end_turn",
             "usage": { "input_tokens": 3, "output_tokens": 4 }
@@ -448,7 +454,7 @@ mod tests {
         let provider = AnthropicProvider::with_api_key(
             transport,
             "https://api.anthropic.com".into(),
-            "claude-3-haiku-20240307".into(),
+            "claude-haiku-4-5-20251001".into(),
             "fake-key".into(),
         )
         .unwrap();
@@ -470,7 +476,7 @@ mod tests {
         let provider = AnthropicProvider::with_api_key(
             transport,
             "https://api.anthropic.com".into(),
-            "claude-3-haiku-20240307".into(),
+            "claude-haiku-4-5-20251001".into(),
             "fake-key".into(),
         )
         .unwrap();
@@ -487,7 +493,7 @@ mod tests {
         );
         // The configured model, as the API names it in its own response.
         let haiku = serde_json::json!({
-            "model": "claude-3-haiku-20240307",
+            "model": "claude-haiku-4-5-20251001",
             "content": [{ "type": "text", "text": "faithful" }],
             "stop_reason": "end_turn",
             "usage": { "input_tokens": 3, "output_tokens": 1 }
@@ -495,14 +501,14 @@ mod tests {
         let provider = AnthropicProvider::with_api_key(
             std::sync::Arc::new(MockTransport(serde_json::to_vec(&haiku).unwrap())),
             "https://api.anthropic.com".into(),
-            "claude-3-haiku-20240307".into(),
+            "claude-haiku-4-5-20251001".into(),
             "fake-key".into(),
         )
         .unwrap();
         let resp = provider.complete(&sample_request()).unwrap();
         assert_eq!(
             resp.provider_attribution.model_id.as_deref(),
-            Some("claude-3-haiku-20240307")
+            Some("claude-haiku-4-5-20251001")
         );
     }
 
@@ -512,7 +518,7 @@ mod tests {
         let result = AnthropicProvider::new(
             transport,
             "https://api.anthropic.com".into(),
-            "claude-3-haiku-20240307".into(),
+            "claude-haiku-4-5-20251001".into(),
             None,
         );
         assert!(matches!(result, Err(ProviderError::Unconfigured)));
@@ -527,7 +533,7 @@ mod tests {
     #[ignore = "requires live Anthropic API key + real transport (currently scaffold)"]
     fn anthropic_integration() {
         let response_json = serde_json::json!({
-            "model": "claude-3-haiku-20240307",
+            "model": "claude-haiku-4-5-20251001",
             "content": [{ "type": "text", "text": "Live reply placeholder" }],
             "stop_reason": "end_turn",
             "usage": { "input_tokens": 1, "output_tokens": 1 }
@@ -539,7 +545,7 @@ mod tests {
         let provider = AnthropicProvider::new(
             transport,
             "https://api.anthropic.com".into(),
-            "claude-3-haiku-20240307".into(),
+            "claude-haiku-4-5-20251001".into(),
             Some(std::sync::Arc::new(StaticSecretStore(key))),
         )
         .expect("MAOS_ANTHROPIC_API_KEY must be set");

@@ -111,7 +111,7 @@ const FAMILIES: &[Family] = &[
 ];
 
 /// One or two ASCII digits.
-fn number(part: &str) -> Option<u32> {
+pub(crate) fn number(part: &str) -> Option<u32> {
     (matches!(part.len(), 1 | 2) && part.bytes().all(|b| b.is_ascii_digit()))
         .then(|| part.parse().ok())
         .flatten()
@@ -144,9 +144,8 @@ fn parse(model_id: &str) -> Option<(&'static Family, (u32, u32))> {
 }
 
 /// The request plan for an Anthropic `model_id`, or `None` when the reviewed
-/// profile does not resolve it (the driver then keeps the requested
-/// `temperature` and sends no `thinking`; refusing such ids is a separate
-/// decision).
+/// profile does not resolve it. The driver refuses such an id before building
+/// a request, so a `None` here never reaches the wire.
 pub fn anthropic(model_id: &str) -> Option<RequestPlan> {
     let (family, version) = parse(model_id)?;
     let n = family.steps.partition_point(|step| step.at <= version);

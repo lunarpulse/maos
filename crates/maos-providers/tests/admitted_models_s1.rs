@@ -147,18 +147,29 @@ fn ollama_serves_and_attributes_the_requested_model_else_its_configured_one() {
         "prompt_eval_count": 1,
         "eval_count": 1
     }));
+    // The profile knows one Ollama model, so the pin overrides a configured
+    // default the profile does not know, and the default is served when it is
+    // the known one.
+    let unlisted_default = OllamaProvider::new(
+        wire.clone(),
+        "http://ollama.invalid".into(),
+        "qwen3:8b".into(),
+    )
+    .unwrap();
+    let pinned = unlisted_default
+        .complete(&request(Some("llama3.1:8b")))
+        .unwrap();
+    assert_eq!(wire.body()["model"], "llama3.1:8b");
+    assert_eq!(
+        pinned.provider_attribution.model_id.as_deref(),
+        Some("llama3.1:8b")
+    );
     let driver = OllamaProvider::new(
         wire.clone(),
         "http://ollama.invalid".into(),
         "llama3.1:8b".into(),
     )
     .unwrap();
-    let pinned = driver.complete(&request(Some("qwen3:8b"))).unwrap();
-    assert_eq!(wire.body()["model"], "qwen3:8b");
-    assert_eq!(
-        pinned.provider_attribution.model_id.as_deref(),
-        Some("qwen3:8b")
-    );
     driver.complete(&request(None)).unwrap();
     assert_eq!(wire.body()["model"], "llama3.1:8b");
 }
@@ -213,8 +224,8 @@ fn a_model_outside_the_admitted_set_is_refused_before_any_transport_call() {
             .to_vec(),
     );
     let refusal = driver
-        .complete(&request(Some("claude-3-haiku-20240307")))
-        .expect_err("a retired model is not admitted");
+        .complete(&request(Some("claude-opus-5-5")))
+        .expect_err("a known model outside the admitted set is not admitted");
     assert!(
         matches!(&refusal, ProviderError::ModelPinRefused),
         "{refusal:?}"

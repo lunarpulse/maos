@@ -12,9 +12,9 @@ use support::*;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 fn response(gemini: bool) -> Value {
     if gemini {
-        json!({"modelVersion":"model","candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":2}})
+        json!({"modelVersion":"gemini-3.5-flash-lite","candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":2}})
     } else {
-        json!({"model":"model","choices":[{"message":{"content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":2}})
+        json!({"model":"kimi-k3.1-pro","choices":[{"message":{"content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":2}})
     }
 }
 fn complete(
@@ -30,7 +30,7 @@ fn complete(
         GeminiProvider::with_api_key(
             io,
             "https://test.invalid".into(),
-            "model".into(),
+            "gemini-3.5-flash-lite".into(),
             "key".into(),
         )?
         .complete(&request())
@@ -40,7 +40,7 @@ fn complete(
             SecretKey::KimiApiKey,
             io,
             "https://test.invalid".into(),
-            "model".into(),
+            "kimi-k3.1-pro".into(),
             Some(Arc::new(Store(SecretKey::KimiApiKey, "key".into()))),
         )?
         .complete(&request())
@@ -101,7 +101,7 @@ fn model_override_cannot_escape_admitted_pin_f1() -> TestResult {
     let driver = GeminiProvider::with_api_key(
         io.clone(),
         "https://test.invalid".into(),
-        "model".into(),
+        "gemini-3.5-flash-lite".into(),
         "key".into(),
     )?;
     for model in [
@@ -241,7 +241,7 @@ fn vendor_errors_and_display_are_bounded_f5() -> TestResult {
     let driver = GeminiProvider::with_api_key(
         io,
         "https://test.invalid".into(),
-        "model".into(),
+        "gemini-3.5-flash-lite".into(),
         "gemini-test-key-0123456789".into(),
     )?;
     let Err(ProviderError::ProviderRejected {
@@ -273,7 +273,7 @@ fn vendor_errors_and_display_are_bounded_f5() -> TestResult {
     let driver = OpenAiProvider::with_api_key(
         Arc::new(ErrorTransport),
         "https://test.invalid".into(),
-        "model".into(),
+        "gpt-4o-mini".into(),
         "key".into(),
     )?;
     let Err(ProviderError::Transport(message)) = driver.complete(&request()) else {
@@ -328,16 +328,16 @@ fn direct_error_display_is_bounded_f5() {
 #[test]
 fn compatible_transport_errors_are_bounded_f5() -> TestResult {
     let mut checks = Vec::new();
-    for (id, key) in [
-        ("openai", SecretKey::OpenAiApiKey),
-        ("kimi", SecretKey::KimiApiKey),
+    for (id, key, model) in [
+        ("openai", SecretKey::OpenAiApiKey, "gpt-4o-mini"),
+        ("kimi", SecretKey::KimiApiKey, "kimi-k3.1-pro"),
     ] {
         let driver = OpenAiProvider::compatible(
             id,
             key,
             Arc::new(ErrorTransport),
             "https://test.invalid".into(),
-            "model".into(),
+            model.into(),
             Some(Arc::new(Store(key, "key".into()))),
         )?;
         let Err(ProviderError::Transport(message)) = driver.complete(&request()) else {

@@ -10,7 +10,7 @@ use maos_domain::invariants::i1::{CapabilityToken, TokenId};
 use maos_domain::ports::inference::{InferenceOptions, InferenceRequest};
 use maos_providers::anthropic::temperature_applied;
 use maos_providers::request_plan::{anthropic, RequestPlan};
-use maos_providers::{AnthropicProvider, Provider};
+use maos_providers::{AnthropicProvider, Provider, ProviderError};
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 use support::MockTransport;
@@ -45,9 +45,8 @@ const RESOLVED: &[(&str, bool, Option<&str>)] = &[
     ("claude-opus-5-20261001", true, None),
 ];
 
-/// No family covers these, or they fall below the family baseline: keep the
-/// requested temperature and send no `thinking` until a later decision refuses
-/// them.
+/// No family covers these, or they fall below the family baseline: there is no
+/// plan, and the driver refuses them before any request is built.
 const UNRESOLVED: &[&str] = &[
     "some-unknown-model",
     "sonnet-5-5",
@@ -67,8 +66,7 @@ const UNRESOLVED: &[&str] = &[
     "claude-haiku-4-0",
     "claude-3-haiku-20240307",
     "claude-3-5-haiku-20241022",
-    // No reviewed family: the old list omitted temperature for these (an
-    // accepted regression; none is admitted).
+    // No reviewed family, so none is served.
     "claude-mythos-5-2",
     "claude-mythos-5-1",
     "claude-mythos-5",
@@ -83,7 +81,11 @@ fn plan(omit_temperature: bool, thinking_off: Option<&'static str>) -> RequestPl
     }
 }
 
-fn wire_body(model: &str, temperature: Option<f32>) -> Value {
+/// Run one pinned `complete`: the transport it used and the driver's answer.
+fn complete(
+    model: &str,
+    temperature: Option<f32>,
+) -> (Arc<MockTransport>, Result<(), ProviderError>) {
     let body = json!({
         "model": model,
         "content": [{ "type": "text", "text": "ok" }],
@@ -114,7 +116,13 @@ fn wire_body(model: &str, temperature: Option<f32>) -> Value {
         None,
         vec![],
     );
-    driver.complete(&req).expect("complete");
+    let answer = driver.complete(&req).map(|_| ());
+    (io, answer)
+}
+
+fn wire_body(model: &str, temperature: Option<f32>) -> Value {
+    let (io, answer) = complete(model, temperature);
+    answer.expect("complete");
     let recorded = io.recorded.lock().unwrap();
     serde_json::from_slice(&recorded.body).expect("JSON body")
 }
@@ -127,17 +135,18 @@ fn profile_facts_decide_sampling_and_the_off_switch() {
 }
 
 #[test]
-fn unresolved_ids_keep_the_requested_temperature_and_send_no_thinking() {
+fn unresolved_ids_have_no_plan_and_the_driver_refuses_them_before_the_wire() {
     for id in UNRESOLVED {
         assert_eq!(anthropic(id), None, "{id:?}");
-        assert!(temperature_applied(id), "{id:?}");
-        // The driver refuses an empty or space-bearing id before any request.
-        if id.is_empty() || id.contains(' ') {
-            continue;
-        }
-        let body = wire_body(id, Some(0.25));
-        assert_eq!(body["temperature"], 0.25, "{id:?}");
-        assert!(body.get("thinking").is_none(), "{id:?}");
+        let (io, answer) = complete(id, Some(0.25));
+        assert!(
+            matches!(answer, Err(ProviderError::ModelPinRefused)),
+            "{id:?}: {answer:?}"
+        );
+        assert!(
+            io.recorded.lock().unwrap().url.is_empty(),
+            "{id:?} must not reach the transport"
+        );
     }
 }
 

@@ -83,7 +83,7 @@ fn non_success_status_remains_data() -> TestResult {
     let provider = GeminiProvider::with_api_key(
         io,
         "https://test.invalid".into(),
-        "model".into(),
+        "gemini-3.5-flash-lite".into(),
         "gemini-test-key-0123456789".into(),
     )?;
     // An error excerpt is rendered from the parsed JSON (compact, controls

@@ -182,14 +182,24 @@ impl Provider for OpenAiProvider {
 
     fn complete(&self, req: &InferenceRequest) -> Result<InferenceResponse, ProviderError> {
         let model_id = self.model(req)?;
-        crate::provider::validate_request_model(req, model_id, Some(&self.api_key))?;
+        crate::provider::validate_request_model(
+            self.provider_id,
+            req,
+            model_id,
+            Some(&self.api_key),
+        )?;
         let wire = self.exchange(req, model_id)?;
         crate::provider::finish_live(req, model_id, wire.response)
     }
 
     /// A safe configured endpoint; no further constraint on the request.
     fn check_recording(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
-        crate::provider::validate_request_model(req, self.model(req)?, Some(&self.api_key))?;
+        crate::provider::validate_request_model(
+            self.provider_id,
+            req,
+            self.model(req)?,
+            Some(&self.api_key),
+        )?;
         crate::provider::validate_receipt_endpoint(&self.endpoint_url)
     }
 
@@ -200,7 +210,12 @@ impl Provider for OpenAiProvider {
         req: &InferenceRequest,
     ) -> Result<crate::provider::RecordedCompletion, ProviderError> {
         let model_id = self.model(req)?;
-        crate::provider::validate_request_model(req, model_id, Some(&self.api_key))?;
+        crate::provider::validate_request_model(
+            self.provider_id,
+            req,
+            model_id,
+            Some(&self.api_key),
+        )?;
         crate::provider::validate_receipt_endpoint(&self.endpoint_url)?;
         let wire = self.exchange(req, model_id)?;
         crate::provider::recorded(

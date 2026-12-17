@@ -12,7 +12,9 @@ use serde_json::{json, Value};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-const MODEL: &str = "test-model";
+const MODEL: &str = "claude-haiku-5-5";
+const GEMINI_MODEL: &str = "gemini-3.5-flash-lite";
+const OLLAMA_MODEL: &str = "llama3.1:8b";
 const KEY: &str = "syntheticcredential123456789";
 const BODY: &str = "rate limit: retry in 999 seconds";
 
@@ -105,7 +107,7 @@ fn gemini(wire: &Arc<Wire>) -> GeminiProvider {
     GeminiProvider::with_api_key(
         wire.clone(),
         "https://test.invalid".into(),
-        MODEL.into(),
+        GEMINI_MODEL.into(),
         KEY.into(),
     )
     .unwrap()
@@ -149,9 +151,11 @@ fn admitted_gate_refuses_every_entry_point_before_transport() {
 
 #[test]
 fn gemini_direct_pin_refusal_and_matching_controls() {
-    let body = serde_json::to_vec(&json!({"responseId":"response-123", "modelVersion":MODEL,
+    let body = serde_json::to_vec(
+        &json!({"responseId":"response-123", "modelVersion":GEMINI_MODEL,
         "candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"ok"}]}}],
-        "usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":5}}))
+        "usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":5}}),
+    )
     .unwrap();
     let wire = Wire::new(200, body, None, None);
     let driver = gemini(&wire);
@@ -162,7 +166,7 @@ fn gemini_direct_pin_refusal_and_matching_controls() {
         assert_pin(driver.complete_recorded(&req).unwrap_err(), pin);
     }
     assert_eq!(wire.calls(), 0);
-    let req = request(Some(MODEL));
+    let req = request(Some(GEMINI_MODEL));
     assert!(driver.check_recording(&req).is_ok());
     assert_eq!(driver.complete(&req).unwrap().text, "ok");
     assert_eq!(
@@ -317,9 +321,13 @@ fn retry_after_is_header_derived_and_body_is_unchanged() {
 #[test]
 fn recorded_ollama_request_id_is_never_a_retry_hint() {
     let wire = Wire::new(429, BODY.as_bytes().to_vec(), Some("2"), Some("123"));
-    let driver =
-        OllamaProvider::new(wire.clone(), "https://test.invalid".into(), MODEL.into()).unwrap();
-    let req = request(Some(MODEL));
+    let driver = OllamaProvider::new(
+        wire.clone(),
+        "https://test.invalid".into(),
+        OLLAMA_MODEL.into(),
+    )
+    .unwrap();
+    let req = request(Some(OLLAMA_MODEL));
     assert_rejection(driver.complete(&req).unwrap_err(), 429, Some(2000));
     assert_rejection(driver.complete_recorded(&req).unwrap_err(), 429, None);
     assert_eq!(

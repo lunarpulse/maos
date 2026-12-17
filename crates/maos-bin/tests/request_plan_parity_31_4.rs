@@ -157,7 +157,7 @@ fn assert_agrees(profiles: &ModelProfiles, model: &str, code: &str, ver: (u32, u
             assert_eq!(plan.thinking_off.map(str::to_owned), expected, "{model}");
             true
         }
-        (Err(ProfileError::UnknownModel { .. }), None) => false,
+        (Err(ProfileError::UnknownModel(_)), None) => false,
         (full, projected) => {
             panic!("{model}: full {full:?} vs projection {projected:?}")
         }
@@ -262,7 +262,7 @@ fn malformed_and_foreign_ids_resolve_nowhere() {
         assert!(
             matches!(
                 profiles.resolve("anthropic", model),
-                Err(ProfileError::UnknownModel { .. })
+                Err(ProfileError::UnknownModel(_))
             ),
             "{model:?} unexpectedly resolves in the full resolver"
         );

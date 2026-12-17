@@ -47,6 +47,27 @@ impl Kind {
             Self::Ollama => "ollama",
         }
     }
+    /// A model the reviewed profile knows for this provider.
+    fn default_model(self) -> &'static str {
+        match self {
+            Self::Anthropic => "claude-haiku-5-5",
+            Self::OpenAi => "gpt-4o-mini",
+            Self::Kimi => "kimi-k3.1-pro",
+            Self::Gemini => "gemini-3.5-flash-lite",
+            Self::Ollama => "llama3.1:8b",
+        }
+    }
+    /// A known model other than [`Self::default_model`], where the profile
+    /// knows two (Gemini only serves its configured model, and the profile
+    /// lists one Ollama model).
+    fn pin_model(self) -> &'static str {
+        match self {
+            Self::Anthropic => "claude-sonnet-5-5",
+            Self::OpenAi => "gpt-4o-mini-2024-07-18",
+            Self::Kimi => "kimi-k3.2-pro",
+            Self::Gemini | Self::Ollama => self.default_model(),
+        }
+    }
     fn field(self) -> &'static str {
         if matches!(self, Self::Gemini) {
             "modelVersion"
@@ -167,12 +188,14 @@ fn request(pin: Option<&str>) -> InferenceRequest {
 #[test]
 fn exact_wire_identity_is_observed_for_defaults_and_pins() {
     for kind in KINDS {
-        for pin in [None, Some("pin-model")] {
-            // Gemini only permits a pin equal to its configured model.
-            let default = if matches!(kind, Kind::Gemini) && pin.is_some() {
-                "pin-model"
-            } else {
-                "default-model"
+        for pin in [None, Some(kind.pin_model())] {
+            // Gemini only permits a pin equal to its configured model; the
+            // profile lists one Ollama model, so its pin is served over a
+            // configured default the profile does not know.
+            let default = match (kind, pin) {
+                (Kind::Gemini, Some(pin)) => pin,
+                (Kind::Ollama, Some(_)) => "qwen3:8b",
+                _ => kind.default_model(),
             };
             let requested = pin.unwrap_or(default);
             let mut reply = kind.reply();
@@ -237,20 +260,20 @@ fn substituted_or_unusable_identity_refuses_without_capture_but_keeps_wire_usage
             }
             let wire = Wire::new(&reply);
             let error = kind
-                .driver(wire.clone(), "requested-model")
+                .driver(wire.clone(), kind.default_model())
                 .complete(&request(None))
                 .unwrap_err();
             assert!(
                 matches!(error, ProviderError::Serde(_)),
                 "{kind:?}: {error:?}"
             );
-            wire.assert_sent(kind, "requested-model");
+            wire.assert_sent(kind, kind.default_model());
 
             let wire = Wire::new(&reply);
             let slot = Arc::new(OnceLock::<ModelObservation>::new());
             let req = request(None).with_model_observation(slot.clone());
             let response = kind
-                .driver(wire.clone(), "requested-model")
+                .driver(wire.clone(), kind.default_model())
                 .complete(&req)
                 .expect("accounting-only response");
             assert_eq!(response.text, "", "{kind:?}: answer must not leak");
@@ -267,7 +290,7 @@ fn substituted_or_unusable_identity_refuses_without_capture_but_keeps_wire_usage
             );
             let observation = slot.get().expect("wire observation");
             assert_eq!(observation.provider_id, kind.id());
-            assert_eq!(observation.requested_model, "requested-model");
+            assert_eq!(observation.requested_model, kind.default_model());
             assert_eq!(observation.returned_model.as_deref(), expected, "{kind:?}");
             assert_eq!(
                 (
@@ -278,7 +301,7 @@ fn substituted_or_unusable_identity_refuses_without_capture_but_keeps_wire_usage
                 "{kind:?}"
             );
             assert!(!observation.matches());
-            wire.assert_sent(kind, "requested-model");
+            wire.assert_sent(kind, kind.default_model());
         }
     }
 }
@@ -302,7 +325,7 @@ fn an_already_filled_slot_cannot_turn_a_mismatch_into_success() {
         .unwrap();
         let req = request(None).with_model_observation(slot.clone());
         let error = kind
-            .driver(wire.clone(), "requested-model")
+            .driver(wire.clone(), kind.default_model())
             .complete(&req)
             .unwrap_err();
         assert!(
@@ -313,7 +336,7 @@ fn an_already_filled_slot_cannot_turn_a_mismatch_into_success() {
         assert_eq!(prior.provider_id, "prior");
         assert_eq!(prior.requested_model, "prior-request");
         assert_eq!(prior.returned_model.as_deref(), Some("prior-return"));
-        wire.assert_sent(kind, "requested-model");
+        wire.assert_sent(kind, kind.default_model());
     }
 }
 
@@ -336,7 +359,7 @@ fn requested_credential_echo_is_refused_before_exchange() {
 fn malformed_requested_model_is_refused_before_exchange() {
     for kind in KINDS {
         let wire = Wire::new(&kind.reply());
-        let driver = kind.driver(wire.clone(), "requested-model");
+        let driver = kind.driver(wire.clone(), kind.default_model());
         let slot = Arc::new(OnceLock::<ModelObservation>::new());
         let req = request(Some("bad model")).with_model_observation(slot.clone());
         assert!(
