@@ -8,8 +8,8 @@
 //! otherwise construction returns `ProviderError::Unconfigured`.
 
 use maos_domain::ports::inference::{
-    AppliedParams, Degradation, Effort, InferenceOptions, InferenceRequest, InferenceResponse,
-    ProviderAttribution, StopReason, ThinkingApplied, TokenUsage,
+    AppliedParams, Degradation, Effort, InferenceRequest, InferenceResponse, ProviderAttribution,
+    StopReason, ThinkingApplied, TokenUsage,
 };
 use maos_domain::ports::{IoSubsystemPort, SecretKey, SecretStore};
 
@@ -419,6 +419,7 @@ fn parse_openai_response(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use maos_domain::ports::inference::InferenceOptions;
     use maos_domain::ports::io_subsystem::IoError;
 
     struct MockTransport(Vec<u8>);

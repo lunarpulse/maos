@@ -1,4 +1,5 @@
-//! Compact request-plan projection of the reviewed Anthropic profile facts.
+//! Compact request-plan projections of the reviewed Anthropic and Kimi profile
+//! facts.
 //!
 //! The Anthropic driver needs two wire decisions per model id: whether to omit
 //! `temperature`, and which `thinking` off switch (if any) to send. Both come
@@ -25,6 +26,11 @@
 //! driver fact (Sonnet and Haiku from 5.5), pinned by the parity test, and
 //! [`RequestPlan::thinking_off_accepted`] separately records what the model
 //! accepts.
+//!
+//! The Kimi driver reads [`kimi`]: the effort levels, fixed sampling and
+//! always-on thinking of the `kimi-pro` family, resolved by the same grammar
+//! the admitted-model check uses, and checked against the full resolver by the
+//! same parity test.
 
 /// The reviewed profile the facts below mirror, as recorded in `Applied`.
 pub const PROFILE_SOURCE: &str = "xtask/model-profiles.toml";
