@@ -1225,8 +1225,10 @@ mod tests {
         );
         let plan = port.recorded_plan(0).unwrap();
         assert_eq!(plan.reasoning_tokens, Some(3));
-        assert_eq!(plan.applied["wire_output_cap"], 64);
-        assert_eq!(plan.applied["thinking"], "off");
+        assert_eq!(
+            plan.applied,
+            applied_json(&Applied::Recorded(CUT_OFF_PARAMS()))
+        );
 
         // Each change to what was asked is refused in strict mode, and the entry stays next.
         let mut drifted = vec![slotted("one", 0.5, 64), slotted("one", 0.0, 65)];
