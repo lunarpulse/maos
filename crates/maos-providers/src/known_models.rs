@@ -28,13 +28,54 @@ const PROFILE_FILE: &str = "xtask/model-profiles.toml";
 /// One type and one `Display` serve the full resolver
 /// ([`crate::model_profiles::ProfileError::UnknownModel`]) and the runtime
 /// check, so both word the refusal alike. The text names the provider, the id
-/// and the profile file and nothing else; an id that is not an audit-safe
-/// token (it may be a credential) is left out.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+/// and the profile file and nothing else. Both fields come from caller input
+/// that may be a mistyped credential, so each is printed only when it is safe:
+/// the provider only when it is one of [`crate::PROVIDER_IDS`], the id only
+/// when it is an audit-safe token that does not look like a credential (a
+/// well-known key prefix at the start of any `/`- or `:`-separated segment, a
+/// run of 32 or more alphanumerics, or more than 64 bytes). Anything else is
+/// replaced by a fixed placeholder, in `Display` and `Debug` alike.
+#[derive(Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{}", self.text())]
 pub struct UnknownModel {
     pub provider: String,
     pub id: String,
+}
+
+/// Credential prefixes that mark an id as secret-shaped.
+const KEY_PREFIXES: &[&str] = &["sk-", "AIza", "ghp_", "gho_", "github_pat_", "xox", "AKIA"];
+
+fn credential_shaped(id: &str) -> bool {
+    if id.len() > 64 {
+        return true;
+    }
+    if id
+        .split(['/', ':'])
+        .any(|segment| KEY_PREFIXES.iter().any(|p| segment.starts_with(p)))
+    {
+        return true;
+    }
+    let mut run = 0usize;
+    for byte in id.bytes() {
+        run = if byte.is_ascii_alphanumeric() {
+            run + 1
+        } else {
+            0
+        };
+        if run >= 32 {
+            return true;
+        }
+    }
+    false
+}
+
+impl std::fmt::Debug for UnknownModel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UnknownModel")
+            .field("provider", &self.shown_provider())
+            .field("id", &self.shown_id())
+            .finish()
+    }
 }
 
 impl UnknownModel {
@@ -45,17 +86,27 @@ impl UnknownModel {
         }
     }
 
-    fn text(&self) -> String {
-        if audit_safe_model_id(&self.id) {
-            format!(
-                "model `{}` is not known to the reviewed profile {PROFILE_FILE} for provider `{}`",
-                self.id, self.provider
-            )
+    fn shown_provider(&self) -> &str {
+        if crate::PROVIDER_IDS.contains(&self.provider.as_str()) {
+            &self.provider
         } else {
-            format!(
-                "the requested model is not known to the reviewed profile {PROFILE_FILE} for provider `{}`",
-                self.provider
-            )
+            "<unrecognized>"
+        }
+    }
+
+    fn shown_id(&self) -> Option<&str> {
+        (audit_safe_model_id(&self.id) && !credential_shaped(&self.id)).then_some(&self.id)
+    }
+
+    fn text(&self) -> String {
+        let provider = self.shown_provider();
+        match self.shown_id() {
+            Some(id) => format!(
+                "model `{id}` is not known to the reviewed profile {PROFILE_FILE} for provider `{provider}`"
+            ),
+            None => format!(
+                "the requested model is not known to the reviewed profile {PROFILE_FILE} for provider `{provider}`"
+            ),
         }
     }
 }
@@ -160,7 +211,7 @@ mod tests {
 
     #[test]
     fn a_credential_shaped_id_is_never_echoed() {
-        let key = "sk-ant-api03-secret key";
+        let key = "sk-ant-api03-AbCdEf0123456789";
         let text = check("anthropic", key).unwrap_err().to_string();
         assert_eq!(
             text,
@@ -168,6 +219,28 @@ mod tests {
              for provider `anthropic`"
         );
         assert!(!text.contains("sk-ant"));
+    }
+
+    #[test]
+    fn credential_shaped_provider_and_model_appear_in_neither_display_nor_debug() {
+        let provider = "sk-ant-api03-ProviderKey0123456789";
+        let model = "AIzaSyModelKey0123456789abcdefghij";
+        let err = check(provider, model).unwrap_err();
+        for text in [err.to_string(), format!("{err:?}")] {
+            assert!(!text.contains("sk-ant"), "{text}");
+            assert!(!text.contains("ProviderKey"), "{text}");
+            assert!(!text.contains("AIza"), "{text}");
+            assert!(!text.contains("ModelKey"), "{text}");
+        }
+        assert!(err.to_string().contains("<unrecognized>"));
+    }
+
+    #[test]
+    fn a_long_credential_without_a_known_prefix_is_not_echoed() {
+        let token = "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8";
+        let err = check("openai", token).unwrap_err();
+        assert!(!err.to_string().contains(token));
+        assert!(!format!("{err:?}").contains(token));
     }
 
     #[test]

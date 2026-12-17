@@ -105,7 +105,7 @@ fn model_override_cannot_escape_admitted_pin_f1() -> TestResult {
         "key".into(),
     )?;
     for model in [
-        "different",
+        "gemini-3.6-flash-lite",
         "model?key=secret",
         "model/other",
         "model#fragment",

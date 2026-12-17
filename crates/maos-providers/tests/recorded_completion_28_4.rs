@@ -279,15 +279,35 @@ fn missing_receipt_or_substituted_model_is_refused() {
         let w = Wire::new(&gemini_body(id, Some(GEMINI_MODEL)), None);
         assert!(gemini(&w).complete_recorded(&request(None)).is_err());
     }
-    for served in [None, Some("pin-model-20250101"), Some("other"), Some("")] {
-        let w = Wire::new(&anthropic_body(Some("a"), served), None);
+    // The dated extension is built from each driver's own requested id, so it
+    // is the exact-equality check (not an unrelated name) that refuses it.
+    let served_for = |requested: &str| {
+        [
+            None,
+            Some(format!("{requested}-20250101")),
+            Some("other".to_owned()),
+            Some(String::new()),
+        ]
+    };
+    for served in served_for(ANTHROPIC_MODEL) {
+        let w = Wire::new(&anthropic_body(Some("a"), served.as_deref()), None);
         assert!(anthropic(&w).complete_recorded(&request(None)).is_err());
-        let w = Wire::new(&openai_body(Some("a"), served), None);
+    }
+    for served in served_for(KIMI_MODEL) {
+        let w = Wire::new(&openai_body(Some("a"), served.as_deref()), None);
         assert!(openai(&w, true).complete_recorded(&request(None)).is_err());
-        let w = Wire::new(&gemini_body(Some("a"), served), None);
+    }
+    for served in served_for(GEMINI_MODEL) {
+        let w = Wire::new(&gemini_body(Some("a"), served.as_deref()), None);
         assert!(gemini(&w).complete_recorded(&request(None)).is_err());
-        let w = Wire::new(&ollama_body(served), Some("r"));
+    }
+    for served in served_for(OLLAMA_MODEL) {
+        let w = Wire::new(&ollama_body(served.as_deref()), Some("r"));
         assert!(ollama(&w).complete_recorded(&request(None)).is_err());
+    }
+    for served in served_for(OPENAI_MODEL) {
+        let w = Wire::new(&openai_body(Some("a"), served.as_deref()), None);
+        assert!(openai(&w, false).complete_recorded(&request(None)).is_err());
     }
     // Ordinary completion does not require a receipt, but does require the model.
     let w = Wire::new(&openai_body(None, Some(OPENAI_MODEL)), None);

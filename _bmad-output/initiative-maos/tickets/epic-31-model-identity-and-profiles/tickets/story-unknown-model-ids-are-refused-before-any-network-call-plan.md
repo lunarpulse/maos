@@ -89,6 +89,8 @@ deferred: []
   - `[low]` `[reject]` `temperature_applied` still answers `true` for an unresolved id — the driver refuses such an id before building a request and the judge preflight refuses it first; the doc now says so; changing the return type would touch every caller for no reachable state.
   - `[low]` `[reject]` `maos-bin` `model_profiles.rs` gains a re-export — needed so `xtask` names resolver results without a `Cargo.toml` change; no behavior.
 
+- Decision (2026-12-17, delegated): test-fixture-only exception for AC12: two model-id substitutions in crates/maos-kernel-core/tests/inference_error_mapping_f2.rs; kernel src, baseline and hash untouched
+
 ## Proof (planted reds)
 
 - Refusal (1 plant, `crates/maos-providers/src/provider.rs`, copy kept in `/tmp`): removed `&& crate::known_models::check(provider, model).is_ok()` from `validate_request_model`. Red in about 6 s including the rebuild: `known_models_s5` 3 failed, 3 passed, e.g. `Anthropic Complete pin "claude-3-haiku-20240307": Ok(())` and `Anthropic Complete default "claude-3-haiku-20240307": Ok(())`; mythos test also red. Restore: `cp` of the saved file, `git diff --stat` confirmed only the intended change; green in about 1 s (6 passed, later 7 with the wrapper witness).
@@ -104,3 +106,11 @@ Status: built
 - Verification (all with `env -u CI -u GITHUB_ACTIONS cargo test --locked --offline`): `admitted_models_s1` 6, `model_profiles_s3c` 4, `known_models_s5` 7, `known_models_parity_31_5` 4, `eval_distill_18_3` 43, `anthropic_5_5_live_leg_correction` 24 (31.4 goldens unchanged), `model_currency_gate` 21, `model_profile_diff_s3c` 6 passed. Whole `-p maos-providers`: 168 passed, 0 failed. Migrated: `model_attribution_cost_f1` 3, `request_plan_parity_31_4` 2, `manifest_model_pin_s1` 13, `residual_closure_29 ollama_receipt` 7, kernel-core `inference_error_mapping_f2` 5, `anthropic_error_body_live_leg` 6, `io_redaction_and_status_20_4` 8, `maos-bench` 141 passed. `cargo fmt --all --check` clean. `cargo clippy` on maos-providers, maos-bench, xtask, maos-bin (libs/bins) and the new/migrated test targets: no warning on added lines; remaining warnings and one `main.rs:6237` error are in untouched code. Not run: `cargo run -p xtask -- prepush`, hosted CI and hosted image measurement (no push in this run).
 - Residual risks: hosted image size is a local `nm` estimate only; Ollama models beyond `llama3.1:8b` now need a reviewed `[[models]]` entry when a driver is used directly.
 
+## Review fix round
+
+1. Credential echo (high): `UnknownModel` prints the provider only when it is a recognized provider id (else `<unrecognized>`) and the id only when audit-safe and not credential-shaped (key prefix at a segment start, 32+ alphanumeric run, over 64 bytes); `Debug` is manual and prints only what `Display` shows. Unit tests use key-shaped provider and model tokens and check `Display` and `Debug`.
+2. Diff target (high): `model_profile_diff_s3c` requires golden byte equality only when the expected-changes file (read via `expected`) is empty; nonempty-probe, refusal-count and deterministic-rendering checks always run.
+3. Major-boundary predecessors (medium): probes `gpt-5.99-astra` and `claude-fable-4-99` added, golden entries added by hand (refused, same text shape); `audit` now reports any family whose immediate baseline predecessor is not probed, with a test that removes each of the two probes.
+4. Migrated refusal tests (medium): admitted-gate test pins a known, unadmitted Anthropic id; Gemini pin tests use a different known Gemini model; the credential-echo test sets the credential equal to the driver's known model; the dated-extension control is `{requested}-20250101` per driver.
+5. Distill refusal test (medium): judge and survey drivers are counting tripwires, zero invocations asserted in record and replay mode.
+6. Kernel-boundary and fixture (medium): the delegated test-fixture exception is recorded above and in the story Notes; the retired Anthropic id in `spawned_scope_17_3c` is migrated to `claude-haiku-5-5` (env logic untouched). `inference_error_mapping_f2.rs` already carries the migrated id.

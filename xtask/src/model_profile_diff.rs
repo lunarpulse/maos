@@ -136,6 +136,60 @@ fn declared(profile: &toml::Table) -> BTreeSet<(String, String)> {
     out
 }
 
+/// The ids a family grammar spells for `(major, minor)`: with the minor, and
+/// without it when the minor is zero.
+fn spell(grammar: &str, major: u32, minor: u32) -> Vec<String> {
+    let base = grammar.replace("[-{date8}]", "");
+    let with = |minor_text: &str| {
+        base.replace("[-{minor}]", &format!("-{minor_text}"))
+            .replace("[.{minor}]", &format!(".{minor_text}"))
+            .replace("{major}", &major.to_string())
+    };
+    let without = base
+        .replace("[-{minor}]", "")
+        .replace("[.{minor}]", "")
+        .replace("{major}", &major.to_string());
+    let mut out = vec![with(&minor.to_string())];
+    if minor == 0 {
+        out.push(without);
+    }
+    out
+}
+
+/// For every family, the ids spelling the version just below its baseline.
+/// Minors take two digits, so the predecessor of `N.0` is `(N-1).99`, not
+/// `(N-1).9`.
+fn baseline_predecessors(profile: &toml::Table) -> Vec<(String, Vec<String>)> {
+    let mut out = Vec::new();
+    for family in profile
+        .get("families")
+        .and_then(toml::Value::as_table)
+        .into_iter()
+        .flat_map(|t| t.values())
+    {
+        let (Some(provider), Some(grammar), Some(baseline)) = (
+            family.get("provider").and_then(toml::Value::as_str),
+            family.get("grammar").and_then(toml::Value::as_str),
+            family.get("baseline_version").and_then(toml::Value::as_str),
+        ) else {
+            continue;
+        };
+        let Some((major, minor)) = baseline
+            .split_once('.')
+            .and_then(|(a, b)| Some((a.parse::<u32>().ok()?, b.parse::<u32>().ok()?)))
+        else {
+            continue;
+        };
+        let below = match (minor.checked_sub(1), major.checked_sub(1)) {
+            (Some(minor), _) => (major, minor),
+            (None, Some(major)) => (major, 99),
+            (None, None) => continue,
+        };
+        out.push((provider.to_owned(), spell(grammar, below.0, below.1)));
+    }
+    out
+}
+
 /// The probe set: the checked-in probes plus every allowed id.
 fn probe_set(root: &Path) -> Result<BTreeSet<(String, String)>, String> {
     let probes = table(&read(root, PROBES)?, PROBES)?;
@@ -287,6 +341,17 @@ pub fn audit(root: &Path) -> Result<Report, String> {
         report.findings.push(format!(
             "`{provider}/{id}` is declared by the profile but is not in {PROBES}"
         ));
+    }
+    for (provider, spellings) in baseline_predecessors(&profile) {
+        if !spellings
+            .iter()
+            .any(|id| probes.contains(&(provider.clone(), id.clone())))
+        {
+            report.findings.push(format!(
+                "`{provider}/{}` is the version just below a family baseline but is not in {PROBES}",
+                spellings[0]
+            ));
+        }
     }
     for change in &actual {
         if !declared_changes.contains(change) {

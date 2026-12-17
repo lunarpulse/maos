@@ -111,10 +111,17 @@ fn the_real_tree_matches_its_golden_with_nothing_declared() {
         assert!(expected(&root).unwrap().is_empty());
     }
     let resolved = render(&real_root()).unwrap();
+    if expected(&real_root()).unwrap().is_empty() {
+        assert_eq!(
+            golden_text(&resolved),
+            fs::read_to_string(real_root().join(GOLDEN)).unwrap(),
+            "the golden is the rendering of the current profile"
+        );
+    }
     assert_eq!(
-        golden_text(&resolved),
-        fs::read_to_string(real_root().join(GOLDEN)).unwrap(),
-        "the golden is the rendering of the current profile"
+        resolved,
+        render(&real_root()).unwrap(),
+        "rendering is deterministic"
     );
     let refused = resolved
         .values()
@@ -197,6 +204,24 @@ fn a_new_family_boundary_that_shifts_an_allowed_id_fails_naming_it() {
             .any(|f| f.contains("`anthropic/claude-opus-4-8`") && f.contains("unexpected")),
         "{findings:?}"
     );
+}
+
+#[test]
+fn the_version_just_below_a_family_baseline_must_be_probed() {
+    for (from, id) in [
+        ("\"gpt-5.99-astra\", ", "openai/gpt-5.99-astra"),
+        ("\"claude-fable-4-99\", ", "anthropic/claude-fable-4-99"),
+    ] {
+        let tree = Tree::real();
+        tree.plant(PROBES, from, "");
+        let findings = tree.findings();
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.contains(&format!("`{id}`")) && f.contains("just below")),
+            "{findings:?}"
+        );
+    }
 }
 
 #[test]

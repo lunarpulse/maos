@@ -62,3 +62,5 @@ No kernel edit, no new `ProviderError` or `InferenceError` variant, no new field
 - Decision (autonomous): the golden and the probe set are generated once from the profile as it stands, so the expected-changes file starts empty; regenerating them as part of a profile edit and the escalation procedure belong to 31.6.
 - Open risk to measure, not assume: the hosted image size with the extended projection (31.4's was never measured locally either). If it overruns the unchanged cap, record an operator image-budget ruling and stop; do not raise the cap.
 - Full review: risk-based, medium. Independently re-derive the list of driver entry points from a fresh grep and confirm each has a zero-call witness; re-run the planted reds for the refusal and the diff; confirm every migrated test still proves its original claim and that no known id's request bytes changed.
+
+- Decision (2026-12-17, delegated): test-fixture-only exception for AC12: two model-id substitutions in crates/maos-kernel-core/tests/inference_error_mapping_f2.rs; kernel src, baseline and hash untouched

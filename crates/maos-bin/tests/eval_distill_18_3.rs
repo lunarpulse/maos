@@ -548,15 +548,54 @@ fn an_unresolvable_anthropic_judge_is_refused_before_any_call() {
         "the made-up family has no reviewed profile"
     );
 
-    let (run, recorded) = record_in(&scratch, home.path(), faithful, None);
-    let error = run.unwrap_err();
-    assert!(
-        error.contains(
-            "model `claude-zephyr-5-5` is not known to the reviewed profile \
-             xtask/model-profiles.toml for provider `anthropic`"
-        ),
-        "{error}"
+    let refusal = "model `claude-zephyr-5-5` is not known to the reviewed profile \
+                   xtask/model-profiles.toml for provider `anthropic`";
+
+    // Record mode: the router's driver and the committed survey driver count
+    // every call that reaches them.
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let recorded = home.path().join("distill-corpus-v0.live.json");
+    let drivers = [(
+        "anthropic".to_owned(),
+        Arc::new(Tripwire(calls.clone())) as Arc<_>,
+    )]
+    .into();
+    let router = Arc::new(MultiProviderRouter::new(drivers, Some("anthropic".into())));
+    let error = maos_bench::distill_eval::evaluate_at(
+        &scratch,
+        Completions::Record {
+            router,
+            cassette: recorded.clone(),
+            flush: Box::new(|| Ok(())),
+            port: None,
+        },
+        Arc::new(Tripwire(calls.clone())),
+    )
+    .unwrap_err();
+    assert!(error.contains(refusal), "{error}");
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "record mode made no judge or survey call"
     );
+
+    // Replay mode: the same refusal, with the replay and survey drivers counted.
+    let error = maos_bench::distill_eval::evaluate_at(
+        &scratch,
+        Completions::Replay {
+            driver: Arc::new(Tripwire(calls.clone())),
+            cassette: home.path().join("never-read.json"),
+        },
+        Arc::new(Tripwire(calls.clone())),
+    )
+    .unwrap_err();
+    assert!(error.contains(refusal), "{error}");
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "replay mode made no judge or survey call"
+    );
+
     assert!(
         !home
             .path()
@@ -564,7 +603,25 @@ fn an_unresolvable_anthropic_judge_is_refused_before_any_call() {
             .exists(),
         "no verdict sidecar for a refused judge"
     );
-    assert!(!recorded.exists(), "no judge or survey call was recorded");
+    assert!(!recorded.exists(), "nothing was recorded");
+}
+
+/// Counts every call that reaches it, and fails it: any call at all is a
+/// judge or survey call the refusal should have prevented.
+struct Tripwire(Arc<std::sync::atomic::AtomicUsize>);
+
+impl maos_providers::Provider for Tripwire {
+    fn complete(
+        &self,
+        _req: &InferenceRequest,
+    ) -> Result<InferenceResponse, maos_providers::provider::ProviderError> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Err(maos_providers::provider::ProviderError::Unconfigured)
+    }
+
+    fn credential_fingerprint(&self) -> u64 {
+        0
+    }
 }
 
 /// [`scratch_root`] (no ignored local evidence archive of the checkout) plus,

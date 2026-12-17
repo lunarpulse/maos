@@ -291,7 +291,7 @@ fn manifest_with_sends(id: &str, form: &str, grant: bool, sends: Option<&[&str]>
     };
     let mut caps = String::new();
     if grant {
-        caps.push_str("\n[capabilities.required]\nprovider.complete = [\"anthropic.claude-3-haiku-20240307\"]\n[[capabilities.required.mcp.servers]]\nname = \"scope-tools\"\nallowed_tools = [\"search\"]\n");
+        caps.push_str("\n[capabilities.required]\nprovider.complete = [\"anthropic.claude-haiku-5-5\"]\n[[capabilities.required.mcp.servers]]\nname = \"scope-tools\"\nallowed_tools = [\"search\"]\n");
     }
     if let Some(sends) = sends {
         let list = sends

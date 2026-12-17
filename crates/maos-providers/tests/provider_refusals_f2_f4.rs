@@ -137,7 +137,9 @@ fn admitted_gate_refuses_every_entry_point_before_transport() {
         None,
     );
     let driver = AdmittedModels::new(anthropic(&wire), vec![MODEL.into()]);
-    let pin = "not-admitted-private-pin";
+    // A model the profile knows but the admitted list omits, so only the
+    // admission gate can refuse it.
+    let pin = "claude-sonnet-5-5";
     let req = request(Some(pin));
     assert_pin(driver.complete(&req).unwrap_err(), pin);
     assert_pin(driver.check_recording(&req).unwrap_err(), pin);
@@ -159,7 +161,9 @@ fn gemini_direct_pin_refusal_and_matching_controls() {
     .unwrap();
     let wire = Wire::new(200, body, None, None);
     let driver = gemini(&wire);
-    for pin in ["other-private-pin", "bad pin"] {
+    // A known model other than the configured one: only the configured-model
+    // equality can refuse it.
+    for pin in ["gemini-3.6-flash-lite", "bad pin"] {
         let req = request(Some(pin));
         assert_pin(driver.complete(&req).unwrap_err(), pin);
         assert_pin(driver.check_recording(&req).unwrap_err(), pin);
