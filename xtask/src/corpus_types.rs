@@ -62,15 +62,19 @@ pub struct JudgeConfig {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
 pub struct JudgeEntry {
     pub model: String,
-    pub determinism: String,
-    /// Not applied by the Inference Port; kept optional so a row that still
-    /// names one is refused by the gate with a typed violation.
+    /// Decoded as written (any type): the gate checks it, so a wrong-typed
+    /// value is a violation rather than a parse error quoting the input.
     #[serde(default)]
-    pub temperature: Option<f64>,
+    pub determinism: Option<toml::Value>,
+    /// Not applied by the Inference Port. Decoded presence-only, whatever the
+    /// value's type, so a row that still names one is refused by the gate with
+    /// a fixed violation and no part of the value is parsed or quoted.
     #[serde(default)]
-    pub top_p: Option<f64>,
+    pub temperature: Option<toml::Value>,
     #[serde(default)]
-    pub seed: Option<u64>,
+    pub top_p: Option<toml::Value>,
+    #[serde(default)]
+    pub seed: Option<toml::Value>,
     pub retry_budget: u32,
     pub prompt_version_hash: String,
     pub added_in_story: String,

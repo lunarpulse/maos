@@ -61,7 +61,7 @@ pub fn judge_prompt(source: &str, finding: &str) -> String {
 
 /// The pinned judge's request for one finding: it prefers greedy decoding
 /// (temperature 0, which a driver may be unable to send) and pins the wire
-/// `model` in `options.model_id` (R3). `top_p`/`seed` are not Inference Port
+/// `model` in `options.model_id`. `top_p`/`seed` are not Inference Port
 /// options.
 pub fn judge_request(
     pid: u32,
@@ -117,11 +117,107 @@ pub struct JudgeConfig {
 #[derive(Debug, Deserialize)]
 pub struct JudgeRow {
     pub model: String,
-    pub determinism: String,
+    /// `None` only in a row read by [`JudgeConfig::parse_historical`] as the
+    /// retired contract (see there); every other reader refuses it.
+    #[serde(default)]
+    pub determinism: Option<String>,
     pub prompt_version_hash: String,
+    #[serde(skip)]
+    historical: bool,
+}
+
+/// A setting read for its presence and, for the retired contract, its exact
+/// type; any other type is ignored without being rendered.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Setting {
+    Integer(i64),
+    Float(f64),
+    Other(serde::de::IgnoredAny),
+}
+
+/// One `[judge.<name>]` row as written, before the contract is applied.
+#[derive(Deserialize)]
+struct WrittenRow {
+    model: String,
+    #[serde(default)]
+    determinism: Option<String>,
+    prompt_version_hash: String,
+    #[serde(default)]
+    temperature: Option<Setting>,
+    #[serde(default)]
+    top_p: Option<Setting>,
+    #[serde(default)]
+    seed: Option<Setting>,
+}
+
+#[derive(Deserialize)]
+struct WrittenConfig {
+    judge: BTreeMap<String, WrittenRow>,
 }
 
 impl JudgeConfig {
+    /// The config a live judge call is admitted under: every row names
+    /// `determinism` and none names `temperature`, `top_p` or `seed`. The
+    /// check is by presence of the key, so the refusal never depends on (or
+    /// renders) its value.
+    pub fn parse_live<'de, D: serde::Deserializer<'de>>(config: D) -> Result<Self, D::Error> {
+        Self::admit(config, false)
+    }
+
+    /// The config an OFFLINE verification reads, so a retained config from
+    /// before the determinism contract still verifies its own recorded line.
+    /// A row is either the current contract (as [`Self::parse_live`]) or
+    /// exactly the retired one: no `determinism`, with `temperature = 0.0`,
+    /// `top_p = 1.0` and an integer `seed` all present. Never use this to
+    /// admit a live call.
+    pub fn parse_historical<'de, D: serde::Deserializer<'de>>(config: D) -> Result<Self, D::Error> {
+        Self::admit(config, true)
+    }
+
+    fn admit<'de, D: serde::Deserializer<'de>>(
+        config: D,
+        historical: bool,
+    ) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        // One fixed text per refusal: nothing of the input is carried into it.
+        let written = WrittenConfig::deserialize(config).map_err(|_| {
+            D::Error::custom(
+                "the judge config is not a [judge] table of rows with a `model` and a \
+                 `prompt_version_hash`",
+            )
+        })?;
+        let mut judge = BTreeMap::new();
+        for (name, row) in written.judge {
+            let retired = historical && row.determinism.is_none();
+            if retired {
+                let exact = matches!(row.temperature, Some(Setting::Float(t)) if t == 0.0)
+                    && matches!(row.top_p, Some(Setting::Float(p)) if p == 1.0)
+                    && matches!(row.seed, Some(Setting::Integer(_)));
+                if !exact {
+                    return Err(D::Error::custom(
+                        "a [judge] entry without `determinism` is not the retired judge contract",
+                    ));
+                }
+            } else if row.temperature.is_some() || row.top_p.is_some() || row.seed.is_some() {
+                return Err(D::Error::custom(
+                    "a [judge] entry sets `temperature`, `top_p` or `seed`, which are never \
+                     applied; the judge contract is determinism = \"prefer-greedy\" alone",
+                ));
+            }
+            judge.insert(
+                name,
+                JudgeRow {
+                    model: row.model,
+                    determinism: row.determinism,
+                    prompt_version_hash: row.prompt_version_hash,
+                    historical: retired,
+                },
+            );
+        }
+        Ok(Self { judge })
+    }
+
     /// `[judge.researcher-faithfulness]`'s wire model id — the one documented
     /// derivation: the part of `<provider>:<model>@<version>` between `:` and
     /// `@` (`anthropic:claude-sonnet-5-5@2026-10-25` → `claude-sonnet-5-5`).
@@ -138,7 +234,12 @@ impl JudgeConfig {
                 row.prompt_version_hash
             ));
         }
-        if row.determinism != "prefer-greedy" {
+        let contract = if row.historical {
+            row.determinism.is_none()
+        } else {
+            row.determinism.as_deref() == Some("prefer-greedy")
+        };
+        if !contract {
             return Err(
                 "[judge.researcher-faithfulness] determinism is not \"prefer-greedy\", \
                  the only contract the judge makes"
@@ -1833,6 +1934,69 @@ mod tests {
                 model_id: Some(model.into()),
             },
         }
+    }
+
+    fn judge_config_text(contract: &str) -> String {
+        format!(
+            "[judge.researcher-faithfulness]\nmodel = \"anthropic:claude-sonnet-5-5@2026-10-25\"\n\
+             {contract}retry_budget = 1\nprompt_version_hash = \"{}\"\n",
+            crate::onboarding_gate_corpus::sha256_hex(JUDGE_PROMPT.as_bytes())
+        )
+    }
+
+    fn live(text: &str) -> Result<JudgeConfig, String> {
+        JudgeConfig::parse_live(toml::Deserializer::new(text)).map_err(|e| e.to_string())
+    }
+
+    fn historical(text: &str) -> Result<JudgeConfig, String> {
+        JudgeConfig::parse_historical(toml::Deserializer::new(text)).map_err(|e| e.to_string())
+    }
+
+    const RETIRED: &str = "temperature = 0.0\ntop_p = 1.0\nseed = 1803\n";
+
+    #[test]
+    fn live_admission_refuses_a_sampling_key_beside_prefer_greedy_by_presence() {
+        for key in [
+            "seed = 7777123\n",
+            "temperature = 0.0\n",
+            "top_p = 1.0\n",
+            "seed = \"sk-ant-PLANTED\"\n",
+            "top_p = [\"sk-ant-PLANTED\"]\n",
+        ] {
+            let text = judge_config_text(&format!("determinism = \"prefer-greedy\"\n{key}"));
+            for error in [live(&text).unwrap_err(), historical(&text).unwrap_err()] {
+                assert!(error.contains("never applied"), "{key}: {error}");
+                assert!(!error.contains("7777123"), "{error}");
+                assert!(!error.contains("PLANTED"), "{error}");
+            }
+        }
+        let clean = judge_config_text("determinism = \"prefer-greedy\"\n");
+        assert_eq!(
+            live(&clean).unwrap().wire_model().unwrap(),
+            "claude-sonnet-5-5"
+        );
+    }
+
+    #[test]
+    fn only_the_offline_reader_accepts_the_exact_retired_contract() {
+        let retired = judge_config_text(RETIRED);
+        let error = live(&retired).unwrap_err();
+        assert!(error.contains("never applied"), "{error}");
+        let config = historical(&retired).unwrap();
+        assert_eq!(config.wire_model().unwrap(), "claude-sonnet-5-5");
+        // The retired contract is exact: a missing or different key is refused,
+        // and so is a row with no determinism and no sampling keys at all.
+        for text in [
+            judge_config_text("temperature = 0.0\ntop_p = 1.0\n"),
+            judge_config_text("temperature = 0.5\ntop_p = 1.0\nseed = 1803\n"),
+            judge_config_text(""),
+        ] {
+            assert!(historical(&text).is_err());
+        }
+        // Read directly (no admission), a row without determinism is no
+        // contract at all.
+        let bare: JudgeConfig = toml::from_str(&judge_config_text("")).unwrap();
+        assert!(bare.wire_model().unwrap_err().contains("determinism"));
     }
 
     #[test]

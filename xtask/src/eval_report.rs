@@ -517,7 +517,7 @@ fn judge_applied(l: &Value) -> Result<(), String> {
                 return bad("`greedy_applied` must be null when `state` is `mixed`");
             }
             let fits = match reason {
-                Some("mixed_values") => recorded == calls,
+                Some("mixed_values") => 2 <= calls && recorded == calls,
                 Some("mixed_recorded_and_unrecorded") => 0 < recorded && recorded < calls,
                 _ => return bad("`reason` is not a reason a `mixed` state can carry"),
             };
@@ -1792,7 +1792,9 @@ fn judge_model(args: &Args) -> Result<String, String> {
         "judge config",
     )?;
     let text = String::from_utf8(read(&path)?).map_err(|e| format!("eval-report: {e}"))?;
-    toml::from_str::<JudgeConfig>(&text)
+    // The offline reader: the config a retained batch names may predate the
+    // determinism contract.
+    JudgeConfig::parse_historical(toml::Deserializer::new(&text))
         .map_err(|e| e.to_string())
         .and_then(|config| config.wire_model())
         .map_err(|e| format!("eval-report: {}: {e}", path.display()))
@@ -2402,15 +2404,20 @@ fn same_as_derived(who: &str, reported: &Value, derived: &Value) -> Result<(), S
     let (Some(r), Some(d)) = (reported.as_object(), derived.as_object()) else {
         return Err(format!("eval-report: {who}: not a result object"));
     };
-    // A historical line's boolean was inferred from a model list before any
-    // call; the current build writes `judge_applied` instead, so that one
-    // pair is not comparable. Nothing else is loosened.
-    let historical = r.contains_key("judge_temperature_applied");
+    // The reported sampling record must be exactly one valid form before
+    // anything is compared. A historical boolean was inferred from a model
+    // list before any call; the current build writes `judge_applied`, so
+    // only that pair (the reported boolean, the derived object) is not
+    // comparable, and only for a valid historical-to-current comparison.
+    // Two historical sides compare their booleans.
+    judge_sampling_provenance(reported).map_err(|e| format!("{e} ({who})"))?;
+    let loosened =
+        r.contains_key("judge_temperature_applied") && !d.contains_key("judge_temperature_applied");
     let keys = |m: &Map<String, Value>| -> BTreeSet<String> {
         m.keys()
             .filter(|k| *k != "cassette")
             .filter(|k| {
-                !(historical && matches!(k.as_str(), "judge_temperature_applied" | "judge_applied"))
+                !(loosened && matches!(k.as_str(), "judge_temperature_applied" | "judge_applied"))
             })
             .cloned()
             .collect()

@@ -1286,6 +1286,22 @@ fn a_judge_repeat_reports_both_artifacts_each_with_its_own_digest() {
     assert_eq!(repeat["survey_cassette_sha256"], sha_of(&r.survey).as_str());
 }
 
+/// A repeat record counts every pass in the sidecar's `judge_applied.calls`
+/// and only the first pass of each finding in the line's `judge_calls`.
+#[test]
+fn a_repeat_record_counts_every_pass_in_the_sidecar_and_first_passes_in_the_line() {
+    let home = tempfile::tempdir().unwrap();
+    let r = judge_repeat(home.path(), 2, false, always_faithful());
+    let line: Value = serde_json::from_str(&r.run.unwrap().line).unwrap();
+    let sidecar = read_json(&maos_eval::distill_replay::verdicts_sidecar(&r.output));
+    let first_passes = line["judge_calls"].as_u64().unwrap();
+    assert!(first_passes > 1);
+    assert_eq!(line["judge_repeat"]["judge_calls"], 2 * first_passes);
+    assert_eq!(sidecar["judge_applied"]["calls"], 2 * first_passes);
+    assert_eq!(sidecar["judge_applied"]["recorded_calls"], 2 * first_passes);
+    assert_eq!(line["judge_applied"]["calls"], first_passes);
+}
+
 /// Finding 2 — the recorder would overwrite the source survey with judge-only
 /// replies: refused before any inference, the survey untouched.
 #[test]
@@ -1831,6 +1847,38 @@ fn record_at(scratch: &Path, output: &Path) -> (Result<DistillRun, String>, usiz
         Arc::new(committed),
     );
     (run, calls.load(std::sync::atomic::Ordering::SeqCst))
+}
+
+/// A sampling key beside `determinism = "prefer-greedy"` is refused by its
+/// presence before any call, with text that renders none of its value; the
+/// offline replay reader refuses it too (only the retired contract, which has
+/// no `determinism`, is read offline).
+#[test]
+fn a_sampling_key_beside_prefer_greedy_is_refused_before_any_call() {
+    for key in [
+        "seed = 7777123",
+        "temperature = 0.0",
+        "top_p = 1.0",
+        "seed = \"sk-ant-PLANTED\"",
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let scratch = scratch_root(home.path());
+        let config = scratch.join(maos_eval::distill_replay::JUDGE_CONFIG);
+        let text = std::fs::read_to_string(&config).unwrap();
+        let greedy = "\ndeterminism = \"prefer-greedy\"\n";
+        assert!(text.contains(greedy));
+        std::fs::write(&config, text.replace(greedy, &format!("{greedy}{key}\n"))).unwrap();
+        let output = home.path().join("out.json");
+        let (run, calls) = record_at(&scratch, &output);
+        let error = run.unwrap_err();
+        assert!(error.contains("never applied"), "{key}: {error}");
+        assert!(
+            !error.contains("7777123") && !error.contains("PLANTED"),
+            "{error}"
+        );
+        assert_eq!(calls, 0, "{key}: no call before the config is admitted");
+        assert!(!output.exists(), "{key}: nothing recorded");
+    }
 }
 
 #[test]
@@ -2414,9 +2462,35 @@ fn the_sidecar_records_what_the_driver_published_not_what_the_model_list_says() 
     assert_replayed_judge_applied(&line, calls);
 }
 
+/// A driver that publishes nothing is still held to the pin: a reply naming
+/// another model is refused and never recorded.
+#[test]
+fn an_unobserved_reply_from_another_model_is_refused_and_not_recorded() {
+    let home = tempfile::tempdir().unwrap();
+    let (run, recorded) = record_observing(
+        &root(),
+        home.path(),
+        faithful,
+        Some((ReplyKind::Judge, "claude-haiku-9")),
+        None,
+    );
+    assert!(run.is_err(), "a reply from another model is refused");
+    let cassette = read_json(&recorded);
+    assert!(cassette["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|e| e["response"]["provider_attribution"]["model_id"] != "claude-haiku-9"));
+}
+
 #[test]
 fn a_driver_that_publishes_nothing_leaves_the_sidecar_unrecorded_not_false() {
-    let (sidecar, line) = recorded_judge_applied(None);
+    let home = tempfile::tempdir().unwrap();
+    let (run, recorded) = record_observing(&root(), home.path(), faithful, None, None);
+    let run = run.unwrap();
+    assert!(run.failures.is_empty(), "{:?}", run.failures);
+    let sidecar = read_json(&home.path().join("distill-corpus-v0.live.verdicts.json"));
+    let line: Value = serde_json::from_str(&run.line).unwrap();
     let calls = line["judge_calls"].as_u64().unwrap();
     assert!(calls > 1);
     assert_eq!(
@@ -2431,4 +2505,20 @@ fn a_driver_that_publishes_nothing_leaves_the_sidecar_unrecorded_not_false() {
         })
     );
     assert_replayed_judge_applied(&line, calls);
+    // The reply the pin attributes is recorded although no observation was
+    // published, so the recording replays to the very line it was written with.
+    let out = eval(
+        home.path(),
+        &[
+            "--class",
+            "researcher",
+            "--cassette",
+            recorded.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let replayed = self::line(&out);
+    assert_eq!(replayed["judge_calls"], calls);
+    assert_eq!(replayed["pass"], true);
+    assert_replayed_judge_applied(&replayed, calls);
 }

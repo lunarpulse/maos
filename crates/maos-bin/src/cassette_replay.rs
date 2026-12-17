@@ -394,6 +394,21 @@ pub struct CassetteRecordPort {
     recorder: Arc<CassetteRecorder>,
 }
 
+/// Whether a successful reply may be recorded. A published observation decides
+/// (its returned model must be the requested one). A slot the driver left empty
+/// carries no attribution of its own, so the reply's own attribution must name
+/// the model the request pinned; a request without a slot is not held to it.
+fn attributed_to_pin(req: &InferenceRequest, response: &InferenceResponse) -> bool {
+    match req.model_observation() {
+        Some(seen) => seen.matches(),
+        None if req.captures_model_observation() => {
+            let pinned = req.options.model_id.as_deref();
+            pinned.is_some() && response.provider_attribution.model_id.as_deref() == pinned
+        }
+        None => true,
+    }
+}
+
 impl CassetteRecordPort {
     pub fn new(
         inner: Box<dyn InferencePort + Send + Sync>,
@@ -419,10 +434,7 @@ impl Drop for CassetteRecordPort {
 impl InferencePort for CassetteRecordPort {
     fn complete(&self, req: InferenceRequest) -> Result<InferenceResponse, InferenceError> {
         let response = self.inner.complete(req.clone())?;
-        if req
-            .model_observation()
-            .map_or(!req.captures_model_observation(), |seen| seen.matches())
-        {
+        if attributed_to_pin(&req, &response) {
             self.recorder.record(&req, &response);
         }
         Ok(response)
@@ -454,10 +466,7 @@ impl maos_providers::Provider for CassetteRecordProvider {
     ) -> Result<InferenceResponse, maos_providers::provider::ProviderError> {
         let response = self.inner.complete(req)?;
         // A captured pair that does not match is a refused reply, never a recorded success.
-        if req
-            .model_observation()
-            .map_or(!req.captures_model_observation(), |seen| seen.matches())
-        {
+        if attributed_to_pin(req, &response) {
             self.recorder.record(req, &response);
         }
         Ok(response)

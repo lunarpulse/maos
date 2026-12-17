@@ -83,6 +83,62 @@ fn a_sampling_key_is_an_unapplied_setting_named_and_never_echoed() {
     }
 }
 
+/// Every text and JSON rendering of a report.
+fn rendered(report: &Report) -> String {
+    let mut all = serde_json::to_string(report).unwrap();
+    for v in &report.violations {
+        all.push_str(&v.to_string());
+    }
+    all
+}
+
+#[test]
+fn a_wrong_typed_sampling_value_is_still_an_unapplied_setting_never_echoed() {
+    const SECRET: &str = "sk-ant-PLANTED-0000";
+    for key in ["temperature", "top_p", "seed"] {
+        let line = format!("{key} = \"{SECRET}\"\n");
+        let report = check(key, &row("prefer-greedy", HASH, &line));
+        let kinds: Vec<&str> = report.violations.iter().map(|v| v.kind.as_str()).collect();
+        assert_eq!(kinds, ["unapplied_setting"], "{key}");
+        assert_eq!(report.violations[0].detail, key);
+        assert!(!rendered(&report).contains(SECRET), "{key}");
+    }
+}
+
+#[test]
+fn a_wrong_typed_or_missing_determinism_is_a_violation_never_echoed() {
+    const SECRET: &str = "sk-ant-PLANTED-0000";
+    for text in [
+        format!(
+            "[judge.test]\nmodel = \"openai:gpt-4@2024-01-01\"\ndeterminism = [\"{SECRET}\"]\n\
+             retry_budget = 1\nprompt_version_hash = \"{HASH}\"\nadded_in_story = \"0.3\"\n"
+        ),
+        format!(
+            "[judge.test]\nmodel = \"openai:gpt-4@2024-01-01\"\n\
+             retry_budget = 1\nprompt_version_hash = \"{HASH}\"\nadded_in_story = \"0.3\"\n"
+        ),
+    ] {
+        let report = check("determinism-type", &text);
+        let kinds: Vec<&str> = report.violations.iter().map(|v| v.kind.as_str()).collect();
+        assert_eq!(kinds, ["determinism"]);
+        assert!(!rendered(&report).contains(SECRET));
+    }
+}
+
+#[test]
+fn the_sampling_violations_never_render_the_table_name() {
+    const NAME: &str = "sk-ant-PLANTED-name";
+    let text = format!(
+        "[judge.{NAME}]\nmodel = \"openai:gpt-4@2024-01-01\"\ndeterminism = \"sampled\"\n\
+         temperature = 0.0\nretry_budget = 1\nprompt_version_hash = \"{HASH}\"\n\
+         added_in_story = \"0.3\"\n"
+    );
+    let report = check("name", &text);
+    let kinds: Vec<&str> = report.violations.iter().map(|v| v.kind.as_str()).collect();
+    assert_eq!(kinds, ["determinism", "unapplied_setting"]);
+    assert!(!rendered(&report).contains(NAME));
+}
+
 #[test]
 fn bad_prompt_hash_format_fails() {
     let report = check("hash", &row("prefer-greedy", "short", ""));

@@ -429,12 +429,16 @@ pub fn evaluate(
 /// Caller precondition: the strict providers are built from the SAME bytes
 /// whose digests the caller checks against the line's `cassette_sha256`; this
 /// crate cannot bind a provider to its bytes without a dependency cycle.
+///
+/// With `Completions::Replay` the judge config is read by the offline reader,
+/// so a retained config of the retired judge contract verifies the line it was
+/// recorded under; with `Completions::Record` it is read as live admission is.
 pub fn evaluate_at(
     root: &Path,
     completions: Completions,
     committed: Arc<dyn maos_providers::Provider>,
 ) -> Result<DistillRun, String> {
-    run(root, completions, committed, None, false)
+    run(root, completions, committed, None, false, true)
 }
 
 /// `evaluate` with the judge-only repeat of D-28-3-03 A.
@@ -443,7 +447,14 @@ pub fn evaluate_with_repeat(
     committed: Arc<dyn maos_providers::Provider>,
     judge_repeat: Option<JudgeRepeat>,
 ) -> Result<DistillRun, String> {
-    run(Path::new("."), completions, committed, judge_repeat, false)
+    run(
+        Path::new("."),
+        completions,
+        committed,
+        judge_repeat,
+        false,
+        false,
+    )
 }
 
 /// Caller precondition (generic replay APIs, here and in `evaluate_at`): the
@@ -470,7 +481,7 @@ pub fn replay_judge_only_at(
         driver: judge,
         cassette: judge_cassette,
     };
-    run(root, completions, committed, Some(repeat), true)
+    run(root, completions, committed, Some(repeat), true, true)
 }
 
 fn run(
@@ -479,13 +490,26 @@ fn run(
     committed: Arc<dyn maos_providers::Provider>,
     judge_repeat: Option<JudgeRepeat>,
     offline: bool,
+    verification: bool,
 ) -> Result<DistillRun, String> {
     init_monotonic_base();
     let text = read_root_text(root, scorer::CORPUS, "corpus")
         .map_err(|e| format!("corpus {}: {e}", scorer::CORPUS))?;
     let rows: Vec<DistillRow<ClaimPayload>> = scorer::load_rows(&text)?;
+    // A verification that only replays recordings reads the config the line
+    // was recorded under, which may predate the determinism contract; anything
+    // that can reach a live judge is admitted under the current contract only.
+    let historical = verification && matches!(completions, Completions::Replay { .. });
     let judge_config = read_root_text(root, scorer::JUDGE_CONFIG, "judge config")
-        .and_then(|t| toml::from_str::<scorer::JudgeConfig>(&t).map_err(|e| e.to_string()))
+        .and_then(|t| {
+            let config = toml::Deserializer::new(&t);
+            if historical {
+                scorer::JudgeConfig::parse_historical(config)
+            } else {
+                scorer::JudgeConfig::parse_live(config)
+            }
+            .map_err(|e| e.to_string())
+        })
         .map_err(|e| format!("{}: {e}", scorer::JUDGE_CONFIG))?;
     let (model, judge_provider) = judge_config
         .wire_model()
@@ -926,6 +950,11 @@ fn run(
     if !failures.is_empty() {
         return Err(format!("structural failure: {}", failures.join("; ")));
     }
+    // Two denominators, both by design: the line's `judge_calls` is the first
+    // pass of each finding (`replies`, the replies the scoring and the
+    // cassette are built from), while the verdict sidecar's
+    // `judge_applied.calls` counts every call of every pass, one `Applied`
+    // each. With a single pass they are equal.
     let judge_calls = replies.len();
     let mut facts: Vec<ScenarioFacts> = facts.into_values().collect();
     scorer::apply_judge(&mut facts, replies, &provider, &model)?;

@@ -987,6 +987,34 @@ fn eval_report_judge_applied_refuses_everything_else() {
     }
 }
 
+/// Disagreeing recorded values need at least two recorded calls to disagree.
+#[test]
+fn eval_report_judge_applied_mixed_values_needs_two_calls() {
+    let dir = tempfile::tempdir().unwrap();
+    for (calls, accepted) in [(0u64, false), (1, false), (2, true)] {
+        let mut a = applied("mixed", Value::Null, json!("mixed_values"), calls);
+        a["calls"] = json!(calls);
+        let line = distill_line(|l| {
+            l.as_object_mut()
+                .unwrap()
+                .remove("judge_temperature_applied");
+            l["judge_applied"] = a.clone();
+            l["judge_calls"] = json!(calls);
+        });
+        let out = aggregate_pair(dir.path(), &format!("mixed-{calls}"), &line, &line);
+        if accepted {
+            assert_eq!(out.status.code(), Some(0), "{calls}: {}", stderr(&out));
+        } else {
+            assert_eq!(out.status.code(), Some(1), "{calls}: {}", stderr(&out));
+            assert!(
+                stderr(&out).contains("`reason` does not fit `recorded_calls` for a `mixed` state"),
+                "{calls}: {}",
+                stderr(&out)
+            );
+        }
+    }
+}
+
 #[test]
 fn eval_report_judge_applied_repeats_share_one_form_and_value() {
     let dir = tempfile::tempdir().unwrap();
@@ -2641,6 +2669,102 @@ fn a_bound_batch_and_its_fixed_survey_reproduce_the_calibration() {
         );
         assert!(out.stdout.is_empty(), "{name}: nothing is compared");
     }
+
+    // The reported sampling record is validated before it is compared, on the
+    // calibration path and on the promoting archive path alike: no tamper of
+    // it reads as the historical form that is exempt from comparison.
+    let honest_line = line.clone();
+    let honest_sha = floor.judge.result_sha256.clone();
+    let applied = honest_line["judge_applied"].clone();
+    let provenance_tampers: Vec<(&str, Box<dyn Fn(&mut Value)>, &str)> = vec![
+        (
+            "both keys",
+            Box::new(|l| l["judge_temperature_applied"] = json!(false)),
+            "carries both `judge_temperature_applied` and `judge_applied`",
+        ),
+        (
+            "neither key",
+            Box::new(|l| {
+                l.as_object_mut().unwrap().remove("judge_applied");
+            }),
+            "carries neither `judge_temperature_applied` nor `judge_applied`",
+        ),
+        (
+            "non-boolean historical field",
+            Box::new(|l| {
+                l.as_object_mut().unwrap().remove("judge_applied");
+                l["judge_temperature_applied"] = json!("false");
+            }),
+            "`judge_temperature_applied` is not a boolean",
+        ),
+        (
+            "tampered boolean",
+            Box::new(|l| {
+                l.as_object_mut().unwrap().remove("judge_applied");
+                l["judge_temperature_applied"] = json!(1);
+            }),
+            "`judge_temperature_applied` is not a boolean",
+        ),
+        (
+            "tampered applied object",
+            Box::new({
+                let applied = applied.clone();
+                move |l| {
+                    let mut bad = applied.clone();
+                    bad["state"] = json!("forged");
+                    l["judge_applied"] = bad;
+                }
+            }),
+            "`state` must be `recorded`, `mixed` or `unrecorded`",
+        ),
+    ];
+    for (what, edit, needle) in &provenance_tampers {
+        let mut forged = honest_line.clone();
+        edit(&mut forged);
+        write_lines(&results_dir, "researcher.judge-only.json", &[forged]);
+        let sha = digest(&std::fs::read(&judge_result).unwrap());
+        let mut bound = receipt.clone();
+        bound["result_sha256"] = json!(sha);
+        write_lines(
+            &results_dir,
+            "researcher.judge-only.dispatch.json",
+            &[bound],
+        );
+        floor.judge.result_sha256 = sha;
+        write_floor(&floor);
+        let out = xtask(&args);
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "calibrate {what}: {}",
+            stderr(&out)
+        );
+        assert!(
+            stderr(&out).contains(needle),
+            "calibrate {what}: {}",
+            stderr(&out)
+        );
+        let out = xtask(&archive_args);
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "archive {what}: {}",
+            stderr(&out)
+        );
+        assert!(
+            stderr(&out).contains(needle),
+            "archive {what}: {}",
+            stderr(&out)
+        );
+    }
+    write_lines(&results_dir, "researcher.judge-only.json", &[honest_line]);
+    write_lines(
+        &results_dir,
+        "researcher.judge-only.dispatch.json",
+        &[receipt.clone()],
+    );
+    floor.judge.result_sha256 = honest_sha;
+    write_floor(&floor);
 
     // Remove a measured disagreement from the aggregate and rebind its line
     // bytes; that matches the receipt but cannot replace an ordered replay.
@@ -6288,6 +6412,17 @@ fn a_local_record_batch_is_bound_calibrated_and_never_taken_for_hosted() {
             line
         })
         .collect();
+    // ... and it verifies under the configuration it was recorded under: the
+    // retired judge contract (sampling keys, no `determinism`) is read offline.
+    let config_file = root.join(d::JUDGE_CONFIG);
+    let current_config = std::fs::read_to_string(&config_file).unwrap();
+    let greedy = "\ndeterminism = \"prefer-greedy\"\n";
+    assert!(current_config.contains(greedy));
+    std::fs::write(
+        &config_file,
+        current_config.replace(greedy, "\ntemperature = 0.0\ntop_p = 1.0\nseed = 1803\n"),
+    )
+    .unwrap();
     let (old_results, old_dispatch) = rebind("historical", &historical, records.clone());
     let out = local(&old_results, &old_dispatch, &["--require-archive"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
@@ -6304,6 +6439,7 @@ fn a_local_record_batch_is_bound_calibrated_and_never_taken_for_hosted() {
         "a historical line with another key tampered",
         "run 1: `completions_consumed` is not what its recording re-derives",
     );
+    std::fs::write(&config_file, current_config).unwrap();
 
     // A dirty worktree is disclosed, never silently accepted for calibration
     // or promotion (every receipt consistently says so; nothing else changed).
