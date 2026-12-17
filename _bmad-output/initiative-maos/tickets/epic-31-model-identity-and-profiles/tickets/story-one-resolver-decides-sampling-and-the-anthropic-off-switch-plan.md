@@ -114,3 +114,10 @@ Status: built
 - `env -u CI -u GITHUB_ACTIONS cargo test --locked --offline -p maos-providers --test model_resolver_s3b` -- expected: pass, nonzero count
 - `env -u CI -u GITHUB_ACTIONS cargo test --locked --offline -p maos-bin --test eval_distill_18_3` -- expected: pass, nonzero count
 - `env -u CI -u GITHUB_ACTIONS cargo test --locked --offline -p maos-bin --test request_plan_parity_31_4` -- expected: pass, nonzero count
+
+## Review fix round
+
+- Parity test now compares the sampling decision and driver-sent off switch against the full resolver for every literal Anthropic declaration and every exact `[[models]]` entry (including `claude-opus-4-5-20251101` and `claude-haiku-4-5-20251001`), not only that they resolve.
+- `request_plan_parity_31_4` added to ticket 4's `verify` in `tickets.toml`.
+- Ticket refs and the obsolete list identifier removed from new source comments (`request_plan.rs`, `model_resolver_s3b.rs`, `anthropic_5_5_live_leg_correction.rs`, `eval_distill_18_3.rs`, the parity test).
+- New `an_unresolvable_anthropic_judge_keeps_temperature_applied_true` in `eval_distill_18_3.rs` covers an unresolvable Anthropic judge at the verdict-sidecar and result-line boundary; the record helper gained a workspace parameter for it.

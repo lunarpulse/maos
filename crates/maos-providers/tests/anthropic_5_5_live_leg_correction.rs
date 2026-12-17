@@ -92,7 +92,7 @@ fn wire_bytes(req: &InferenceRequest) -> Vec<u8> {
     recorded.body.clone()
 }
 
-/// Story 31.4 AC1 — one tab-separated line per case: model id, requested
+/// One tab-separated line per case: model id, requested
 /// temperature (`0.0`, `0.25` or `none`), `max_tokens`, then the exact body.
 /// Captured from the driver before the resolver cutover; never regenerated
 /// from newer code.
@@ -215,10 +215,10 @@ fn older_models_keep_their_requested_temperature() {
         "claude-opus-4-5-20251101",
         "claude-opus-4-6",
         "some-unknown-model",
-        // No family grammar covers these ids (31.5 will refuse them).
+        // No family grammar covers these ids (a later decision may refuse them).
         "claude-sonnet-5-5-preview",
         "sonnet-5-5",
-        // Mythos has no reviewed profile family (31.4 decided regression: the
+        // Mythos has no reviewed profile family (an accepted regression: the
         // old exact-id list omitted temperature for these; none is admitted).
         "claude-mythos-5-2",
         "claude-mythos-5-1",
@@ -241,8 +241,8 @@ fn older_models_keep_their_requested_temperature() {
 
 #[test]
 fn ids_that_resolve_only_by_forward_inheritance_follow_the_family_facts() {
-    // Before 31.4 these kept their temperature because the stop-gap list was
-    // exact ids; the profile resolver inherits the family's newest facts to an
+    // Before the profile resolver these kept their temperature because the
+    // stop-gap list was exact ids; it inherits the family's newest facts to an
     // undeclared later version, so a 5.6 or a future major follows its family
     // (none is admitted, so no admitted body changes). The thinking switch is
     // sent only by Sonnet and Haiku from 5.5, as for the declared ids.

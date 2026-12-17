@@ -241,6 +241,17 @@ fn record(
     judge: fn(&str) -> &'static str,
     model_override: Option<(ReplyKind, &'static str)>,
 ) -> (Result<DistillRun, String>, PathBuf) {
+    record_in(&root(), dir, judge, model_override)
+}
+
+/// [`record`] with the corpus, judge config and committed cassette read from
+/// `workspace`, so a test can pin a different judge model.
+fn record_in(
+    workspace: &Path,
+    dir: &Path,
+    judge: fn(&str) -> &'static str,
+    model_override: Option<(ReplyKind, &'static str)>,
+) -> (Result<DistillRun, String>, PathBuf) {
     let answers = committed()["entries"]
         .as_array()
         .unwrap()
@@ -273,11 +284,12 @@ fn record(
     let driver = CassetteRecordProvider::new(Arc::new(stub), recorder.clone());
     let drivers = [("anthropic".to_owned(), Arc::new(driver) as Arc<_>)].into();
     let router = Arc::new(MultiProviderRouter::new(drivers, Some("anthropic".into())));
-    let committed = CassetteReplayProvider::from_file(&root().join(CASSETTE), true).unwrap();
+    let committed = CassetteReplayProvider::from_file(&workspace.join(CASSETTE), true).unwrap();
 
     // The composition reads workspace-relative paths, like the verb.
     std::env::set_current_dir(root()).unwrap();
-    let run = evaluate(
+    let run = maos_bench::distill_eval::evaluate_at(
+        workspace,
         Completions::Record {
             router,
             cassette: recorded.clone(),
@@ -470,9 +482,9 @@ fn a_live_recording_replays_beside_the_seed_only_by_explicit_cassette() {
     assert_eq!(default["provenance"], "seed");
     assert_eq!(default["judge_provenance"], serde_json::json!(["seed"]));
     assert_eq!(default["completions_consumed"], seed_entries);
-    // 31.4 AC5: a replay is not new evidence. The provenance bool is the
-    // resolution of the pinned judge model under the current profile (the same
-    // answer the recording's sidecar carries), not read from the cassette.
+    // A replay is not new evidence. The provenance bool is the resolution of
+    // the pinned judge model under the current profile (the same answer the
+    // recording's sidecar carries), not read from the cassette.
     let recorded_sidecar = read_json(&home.path().join("distill-corpus-v0.live.verdicts.json"));
     assert_eq!(recorded_sidecar["judge_temperature_applied"], false);
     assert_eq!(default["judge_temperature_applied"], false);
@@ -513,6 +525,37 @@ fn a_live_recording_replays_beside_the_seed_only_by_explicit_cassette() {
 
     // Nothing touched the seed.
     assert_eq!(std::fs::read(root().join(CASSETTE)).unwrap(), seed_bytes);
+}
+
+/// A judge model that is a valid Anthropic id but resolves to no reviewed
+/// family keeps the requested temperature on the wire, so both artifacts must
+/// report it applied.
+#[test]
+fn an_unresolvable_anthropic_judge_keeps_temperature_applied_true() {
+    let home = tempfile::tempdir().unwrap();
+    let scratch = scratch_root(home.path());
+    let config = scratch.join(maos_eval::distill_replay::JUDGE_CONFIG);
+    let text = std::fs::read_to_string(&config).unwrap();
+    let pinned = format!("anthropic:{PINNED}@2026-10-25");
+    assert!(text.contains(&pinned), "the judge config pins {PINNED}");
+    std::fs::write(
+        &config,
+        text.replace(&pinned, "anthropic:claude-zephyr-5-5@2026-10-25"),
+    )
+    .unwrap();
+    assert!(
+        maos_providers::request_plan::anthropic("claude-zephyr-5-5").is_none(),
+        "the made-up family has no reviewed profile"
+    );
+
+    let (run, _) = record_in(&scratch, home.path(), faithful, None);
+    let run = run.unwrap();
+    assert!(run.failures.is_empty(), "{:?}", run.failures);
+    let line: Value = serde_json::from_str(&run.line).unwrap();
+    let sidecar = read_json(&home.path().join("distill-corpus-v0.live.verdicts.json"));
+    assert_eq!(sidecar["judge_model"], "claude-zephyr-5-5");
+    assert_eq!(sidecar["judge_temperature_applied"], true);
+    assert_eq!(line["judge_temperature_applied"], true);
 }
 
 /// [`scratch_root`] (no ignored local evidence archive of the checkout) plus,

@@ -1,13 +1,13 @@
 #![forbid(unsafe_code)]
-//! Story 31.4 — the compact Anthropic request-plan projection the driver reads
+//! The compact Anthropic request-plan projection the driver reads
 //! (`maos_providers::request_plan`) agrees with the full profile resolver over
-//! the reviewed file, for every declared id, every family version boundary,
-//! sampled future ids and malformed ids. The driver cannot parse TOML and the
-//! full resolver stays out of the runtime image, so this is the only place the
-//! two are compared.
+//! the reviewed file, for every declared id and exact `[[models]]` entry, every
+//! family version boundary, sampled future ids and malformed ids. The driver
+//! cannot parse TOML and the full resolver stays out of the runtime image, so
+//! this is the only place the two are compared.
 
 use maos_bin::model_profiles::parse;
-use maos_providers::model_profiles::{ProfileError, PROFILE_TOML};
+use maos_providers::model_profiles::{ModelProfiles, ProfileError, PROFILE_TOML};
 use maos_providers::request_plan::anthropic;
 
 /// The family code (`opus`) of a `claude-<code>-{major}...` grammar.
@@ -69,11 +69,11 @@ fn anthropic_families() -> Vec<Family> {
     out
 }
 
-/// The reviewed driver rule (31.4): the off switch reaches the wire only for
-/// Sonnet and Haiku from 5.5. The profile lists switches for Opus 5, Sonnet 5
-/// and others that the driver has never sent, so this is not derivable from
-/// `thinking.off`; changing it is a behavior change for Epic 32, not a
-/// projection edit.
+/// The reviewed driver rule: the off switch reaches the wire only for Sonnet
+/// and Haiku from 5.5. The profile lists switches for Opus 5, Sonnet 5 and
+/// others that the driver has never sent, so this is not derivable from
+/// `thinking.off`; changing it is a wire behavior change, not a projection
+/// edit.
 fn driver_sends_switch(code: &str, version: (u32, u32)) -> bool {
     matches!(code, "sonnet" | "haiku") && version >= (5, 5)
 }
@@ -84,6 +84,84 @@ fn id(code: &str, (major, minor): (u32, u32), spelling: u8, date: &str) -> Strin
         _ => format!("claude-{code}-{major}-{minor}"),
     };
     format!("{base}{date}")
+}
+
+/// Family code and version of a literal id (`claude-<code>-<major>[-<minor>]`
+/// with an optional eight-digit date).
+fn code_and_version(model: &str) -> (String, (u32, u32)) {
+    let rest = model
+        .strip_prefix("claude-")
+        .unwrap_or_else(|| panic!("`{model}` is not a Claude id"));
+    let (code, numbers) = rest
+        .split_once('-')
+        .unwrap_or_else(|| panic!("`{model}` has no version"));
+    let mut parts = numbers.split('-');
+    let major = parts.next().unwrap().parse().expect("major");
+    let minor = parts
+        .next()
+        .filter(|part| part.len() <= 2)
+        .map_or(0, |part| part.parse().expect("minor"));
+    (code.to_owned(), (major, minor))
+}
+
+/// Every literal Anthropic id the file lists: family and version `declares`
+/// plus exact `[[models]]` entries, which can override family facts.
+fn literal_ids() -> Vec<String> {
+    let doc: toml::Table = PROFILE_TOML.parse().expect("profile TOML");
+    let mut ids: Vec<String> = anthropic_families()
+        .into_iter()
+        .flat_map(|family| family.declares)
+        .collect();
+    for model in doc
+        .get("models")
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if model["provider"].as_str() == Some("anthropic") {
+            ids.push(model["id"].as_str().unwrap().to_owned());
+        }
+    }
+    ids
+}
+
+/// Compare the two resolvers on `model`: the sampling decision and the
+/// driver-sent off switch. Whether the id resolves is returned.
+fn assert_agrees(profiles: &ModelProfiles, model: &str, code: &str, ver: (u32, u32)) -> bool {
+    match (profiles.resolve("anthropic", model), anthropic(model)) {
+        (Ok(profile), Some(plan)) => {
+            let sampling = profile.facts["sampling"].as_str().unwrap();
+            assert!(
+                matches!(
+                    sampling,
+                    "accepted" | "accepted-unless-thinking" | "non-default-rejected"
+                ),
+                "{model}: sampling `{sampling}` has no reviewed driver rule"
+            );
+            assert_eq!(
+                plan.omit_temperature,
+                sampling == "non-default-rejected",
+                "{model}"
+            );
+            let off = &profile.facts["thinking"]["off"];
+            let expected = driver_sends_switch(code, ver).then(|| {
+                assert!(
+                    matches!(
+                        off["kind"].as_str(),
+                        Some("guaranteed" | "up_front_only" | "near_off")
+                    ),
+                    "{model}: the driver sends a switch the profile does not have"
+                );
+                off["value"].as_str().unwrap().to_owned()
+            });
+            assert_eq!(plan.thinking_off.map(str::to_owned), expected, "{model}");
+            true
+        }
+        (Err(ProfileError::UnknownModel { .. }), None) => false,
+        (full, projected) => {
+            panic!("{model}: full {full:?} vs projection {projected:?}")
+        }
+    }
 }
 
 #[test]
@@ -126,54 +204,24 @@ fn the_projection_agrees_with_the_full_resolver_on_every_fact_the_driver_reads()
                 for date in ["", "-20261001", "-00000000"] {
                     let model = id(&family.code, ver, spelling, date);
                     checked += 1;
-                    match (profiles.resolve("anthropic", &model), anthropic(&model)) {
-                        (Ok(profile), Some(plan)) => {
-                            resolved += 1;
-                            let sampling = profile.facts["sampling"].as_str().unwrap();
-                            assert!(
-                                matches!(
-                                    sampling,
-                                    "accepted"
-                                        | "accepted-unless-thinking"
-                                        | "non-default-rejected"
-                                ),
-                                "{model}: sampling `{sampling}` has no reviewed driver rule"
-                            );
-                            assert_eq!(
-                                plan.omit_temperature,
-                                sampling == "non-default-rejected",
-                                "{model}"
-                            );
-                            let off = &profile.facts["thinking"]["off"];
-                            let expected = driver_sends_switch(&family.code, ver).then(|| {
-                                assert!(
-                                    matches!(
-                                        off["kind"].as_str(),
-                                        Some("guaranteed" | "up_front_only" | "near_off")
-                                    ),
-                                    "{model}: the driver sends a switch the profile does not have"
-                                );
-                                off["value"].as_str().unwrap().to_owned()
-                            });
-                            assert_eq!(plan.thinking_off.map(str::to_owned), expected, "{model}");
-                        }
-                        (Err(ProfileError::UnknownModel { .. }), None) => {}
-                        (full, projected) => {
-                            panic!("{model}: full {full:?} vs projection {projected:?}")
-                        }
-                    }
+                    resolved += usize::from(assert_agrees(&profiles, &model, &family.code, ver));
                 }
             }
         }
-
-        for declared in &family.declares {
-            assert!(
-                anthropic(declared).is_some(),
-                "declared `{declared}` must resolve in the projection"
-            );
-        }
     }
     assert!(checked > 1_000 && resolved > 400, "{checked} / {resolved}");
+
+    let literals = literal_ids();
+    for required in ["claude-opus-4-5-20251101", "claude-haiku-4-5-20251001"] {
+        assert!(literals.iter().any(|id| id == required), "{required}");
+    }
+    for literal in &literals {
+        let (code, ver) = code_and_version(literal);
+        assert!(
+            assert_agrees(&profiles, literal, &code, ver),
+            "declared `{literal}` must resolve"
+        );
+    }
 }
 
 #[test]

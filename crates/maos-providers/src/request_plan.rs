@@ -1,5 +1,4 @@
-//! Compact request-plan projection of the reviewed Anthropic profile facts
-//! (story 31.4).
+//! Compact request-plan projection of the reviewed Anthropic profile facts.
 //!
 //! The Anthropic driver needs two wire decisions per model id: whether to omit
 //! `temperature`, and which `thinking` off switch (if any) to send. Both come
@@ -8,7 +7,7 @@
 //!
 //! This is a projection of `xtask/model-profiles.toml`, not a second source of
 //! truth: this crate carries no TOML parser and linking the full profile
-//! resolver into the host overshot the container image cap (31.3), so the
+//! resolver into the host overshot the container image cap, so the
 //! facts the driver reads are mirrored below. The `request_plan_parity_31_4`
 //! test in `maos-bin` checks this table against the full resolver for every
 //! declared id, every family version boundary and sampled future ids, so a
@@ -146,7 +145,8 @@ fn parse(model_id: &str) -> Option<(&'static Family, (u32, u32))> {
 
 /// The request plan for an Anthropic `model_id`, or `None` when the reviewed
 /// profile does not resolve it (the driver then keeps the requested
-/// `temperature` and sends no `thinking`, as before 31.4; refusal is 31.5).
+/// `temperature` and sends no `thinking`; refusing such ids is a separate
+/// decision).
 pub fn anthropic(model_id: &str) -> Option<RequestPlan> {
     let (family, version) = parse(model_id)?;
     let n = family.steps.partition_point(|step| step.at <= version);

@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! Story 31.4 (S3b) — one resolver decides the Anthropic sampling and
+//! One resolver decides the Anthropic sampling and
 //! thinking-off wire shape. Facts under test are the reviewed profile data
 //! (`xtask/model-profiles.toml`); `maos-bin`'s `request_plan_parity_31_4` checks
 //! the compact projection under test here against the full resolver.
@@ -16,9 +16,10 @@ use std::sync::{Arc, Mutex};
 use support::MockTransport;
 
 /// `(id, omit_temperature, thinking_off)` for every admitted id and every id of
-/// the old `NO_SAMPLING` list the profile covers (profile facts: `sampling`
-/// `non-default-rejected` omits, `accepted` and `accepted-unless-thinking`
-/// keep; the switch is what the driver has always sent).
+/// the earlier exact-id no-sampling list the profile covers (profile facts:
+/// `sampling` `non-default-rejected` omits, `accepted` and
+/// `accepted-unless-thinking` keep; the switch is what the driver has always
+/// sent).
 const RESOLVED: &[(&str, bool, Option<&str>)] = &[
     // Admitted (`xtask/model-currency.toml`).
     ("claude-fable-5-1", true, None),
@@ -45,7 +46,8 @@ const RESOLVED: &[(&str, bool, Option<&str>)] = &[
 ];
 
 /// No family covers these, or they fall below the family baseline: keep the
-/// requested temperature and send no `thinking` until 31.5 refuses them.
+/// requested temperature and send no `thinking` until a later decision refuses
+/// them.
 const UNRESOLVED: &[&str] = &[
     "some-unknown-model",
     "sonnet-5-5",
@@ -65,8 +67,8 @@ const UNRESOLVED: &[&str] = &[
     "claude-haiku-4-0",
     "claude-3-haiku-20240307",
     "claude-3-5-haiku-20241022",
-    // No reviewed family: the old list omitted temperature for these (decided
-    // regression recorded in the 31.4 plan; none is admitted).
+    // No reviewed family: the old list omitted temperature for these (an
+    // accepted regression; none is admitted).
     "claude-mythos-5-2",
     "claude-mythos-5-1",
     "claude-mythos-5",
