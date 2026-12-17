@@ -1,13 +1,19 @@
 # Append-only record of the named human approval each `escalate` change needs
 # before `model_profile_steward` will regenerate the golden. Nothing writes this
-# file but a person. An entry counts when provider, id, category and `to` equal
-# the item's, `approver` is a person (not auto, bot, ci, steward, tool, agent,
-# claude or omp) and `approved` is not before the evidence `captured` date.
+# file but a person. An entry counts when provider, id, category, `from` and `to`
+# equal the item's (so a decision approves one transition, never another one to
+# the same value), `approver` is a person and `approved` is not before the
+# evidence `captured` date. An approver is not a person when the name is empty,
+# is one of auto, bot, ci, steward, tool, agent, claude or omp, is the example
+# text `Full Name`, or contains bot, agent, ai, claude, gpt or assistant as a
+# whole word, in any case. That is a floor, not proof: the reviewer checks that
+# the approver is a real person.
 #
 # [[decision]]
 # provider = "anthropic"
 # id = "default_model"
 # category = "default"
+# from = "claude-haiku-5-5"
 # to = "claude-haiku-5-6"
 # approver = "Full Name"
 # approved = "2026-12-17"

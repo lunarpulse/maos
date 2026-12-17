@@ -15,7 +15,8 @@
 //! only ever read; nothing here can approve an escalation.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::LazyLock;
 
 use serde_json::{json, Value};
@@ -27,11 +28,19 @@ pub const BASELINE: &str = "xtask/model-profile-steward-baseline.json";
 pub const CHANGES: &str = "xtask/model-profile-steward-changes.toml";
 pub const DECISIONS: &str = "xtask/model-profile-steward-decisions.toml";
 pub const EVIDENCE_DIR: &str = "xtask/model-profile-evidence";
+const LOCK: &str = "xtask/.model-profile-steward.lock";
+
+/// The largest evidence file that is read.
+const MAX_EVIDENCE_BYTES: u64 = 256 * 1024;
 
 /// Approver labels that name a mechanism, not a person.
 const NOT_A_PERSON: [&str; 8] = [
     "auto", "bot", "ci", "steward", "tool", "agent", "claude", "omp",
 ];
+
+/// Words that mark an approver as a mechanism or the example text, wherever
+/// they appear in the name.
+const NOT_A_PERSON_WORDS: [&str; 6] = ["bot", "agent", "ai", "claude", "gpt", "assistant"];
 
 /// What kind of difference an item is. The first three are invisible to the
 /// golden and are declared in `CHANGES`; the rest are visible in it and are
@@ -133,8 +142,15 @@ pub fn valid_date(text: &str) -> bool {
 /// Parse without echoing the source: a toml error's `Display` quotes the
 /// offending line, which for steward-supplied files may carry anything.
 fn parse(text: &str, rel: &str) -> Result<toml::Table, String> {
-    text.parse::<toml::Table>()
-        .map_err(|e| format!("{rel}: {}", e.message()))
+    text.parse::<toml::Table>().map_err(|e| match e.span() {
+        Some(span) => {
+            let before = text.get(..span.start).unwrap_or_default();
+            let line = before.matches('\n').count() + 1;
+            let column = before.rsplit('\n').next().map_or(0, |l| l.chars().count()) + 1;
+            format!("{rel}: is not valid TOML at line {line}, column {column}")
+        }
+        None => format!("{rel}: is not valid TOML"),
+    })
 }
 
 fn field<'a>(entry: &'a toml::Value, name: &str) -> Option<&'a str> {
@@ -176,12 +192,21 @@ fn price_row(entry: &toml::Value, index: usize) -> Result<(String, Value), Strin
             .and_then(toml::Value::as_integer)
             .ok_or_else(|| missing(name))
     };
+    // The key is used verbatim: whitespace would make two spellings of one row.
+    let key = |name: &str| -> Result<String, String> {
+        let text = entry
+            .get(name)
+            .and_then(toml::Value::as_str)
+            .ok_or_else(|| missing(name))?;
+        if text.is_empty() || text.trim() != text {
+            return Err(format!(
+                "{PRICING}: entry {index} `{name}` is empty or has surrounding whitespace"
+            ));
+        }
+        Ok(text.to_owned())
+    };
     Ok((
-        format!(
-            "{}/{}",
-            field(entry, "provider").ok_or_else(|| missing("provider"))?,
-            field(entry, "model").ok_or_else(|| missing("model"))?
-        ),
+        format!("{}/{}", key("provider")?, key("model")?),
         json!({
             "input_price_micro_per_1k": price("input_price_micro_per_1k")?,
             "output_price_micro_per_1k": price("output_price_micro_per_1k")?,
@@ -204,10 +229,15 @@ fn snapshot(root: &Path, resolved: &Resolved) -> Result<Value, String> {
         .collect();
 
     let pricing = diff::table(&diff::read(root, PRICING)?, PRICING)?;
-    let prices = entries(&pricing, "entries")
-        .enumerate()
-        .map(|(i, entry)| price_row(entry, i))
-        .collect::<Result<BTreeMap<_, _>, _>>()?;
+    let mut prices = BTreeMap::new();
+    for (i, entry) in entries(&pricing, "entries").enumerate() {
+        let (key, row) = price_row(entry, i)?;
+        if prices.insert(key, row).is_some() {
+            return Err(format!(
+                "{PRICING}: entry {i} repeats the provider and model of an earlier entry"
+            ));
+        }
+    }
 
     let currency = diff::table(&diff::read(root, diff::CURRENCY)?, diff::CURRENCY)?;
     let mut allowed = BTreeMap::new();
@@ -267,7 +297,13 @@ pub fn baseline_text(root: &Path) -> Result<String, String> {
 }
 
 fn read_baseline(root: &Path) -> Result<Value, String> {
-    serde_json::from_str(&diff::read(root, BASELINE)?).map_err(|e| format!("{BASELINE}: {e}"))
+    serde_json::from_str(&diff::read(root, BASELINE)?).map_err(|e| {
+        format!(
+            "{BASELINE}: is not valid JSON at line {}, column {}",
+            e.line(),
+            e.column()
+        )
+    })
 }
 
 // ---------------------------------------------------------- classification
@@ -500,6 +536,39 @@ fn repo_local(path: &str) -> bool {
         && !path.is_empty()
 }
 
+/// A regular file that stays inside the repository after every symlink in its
+/// path is resolved.
+fn repo_file(root: &Path, rel: &str) -> bool {
+    let path = root.join(rel);
+    path.symlink_metadata().is_ok_and(|m| m.is_file())
+        && path
+            .canonicalize()
+            .ok()
+            .zip(root.canonicalize().ok())
+            .is_some_and(|(found, base)| found.starts_with(base))
+}
+
+/// `https://host[:port]` followed by anything but whitespace; the host is
+/// non-empty alphanumerics, `.` and `-`.
+fn https_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    if url.contains(char::is_whitespace) {
+        return false;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let (host, port) = match authority.split_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (authority, None),
+    };
+    host.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+        && port.is_none_or(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// Shape and dates of one evidence file; reasons name fields, never values.
 fn validate_evidence(
     root: &Path,
@@ -529,8 +598,7 @@ fn validate_evidence(
     }
     for (i, source) in sources.enumerate() {
         let url = field(source, "url").ok_or_else(|| format!("source {i} needs a `url`"))?;
-        let host = url.strip_prefix("https://").unwrap_or_default();
-        if host.is_empty() || host.starts_with('/') || url.contains(char::is_whitespace) {
+        if !https_url(url) {
             return Err(format!("source {i} `url` is not an https URL"));
         }
         if let Some(snapshot) = source.get("snapshot") {
@@ -538,7 +606,7 @@ fn validate_evidence(
                 .as_str()
                 .filter(|p| repo_local(p))
                 .ok_or_else(|| format!("source {i} `snapshot` is not a repo-local path"))?;
-            if !root.join(path).is_file() {
+            if !repo_file(root, path) {
                 return Err(format!(
                     "source {i} `snapshot` is not a file in the repository"
                 ));
@@ -554,31 +622,68 @@ fn validate_evidence(
     })
 }
 
-/// Every evidence file in the directory by stem. A missing directory is an
-/// empty set.
+/// The entries of the evidence directory, sorted by name. Only a missing
+/// directory is an empty set; one that resolves outside the repository is
+/// refused.
+fn evidence_entries(root: &Path) -> Result<Vec<std::fs::DirEntry>, String> {
+    let dir = root.join(EVIDENCE_DIR);
+    let read = match std::fs::read_dir(&dir) {
+        Ok(read) => read,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(_) => return Err(format!("{EVIDENCE_DIR}: could not be read")),
+    };
+    let inside = dir
+        .canonicalize()
+        .ok()
+        .zip(root.canonicalize().ok())
+        .is_some_and(|(found, base)| found.starts_with(base));
+    if !inside {
+        return Err(format!("{EVIDENCE_DIR}: resolves outside the repository"));
+    }
+    let mut entries = read
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| format!("{EVIDENCE_DIR}: could not be listed"))?;
+    entries.sort_by_key(std::fs::DirEntry::file_name);
+    Ok(entries)
+}
+
+/// One evidence file's text; the reason names the problem, never the content.
+fn read_evidence(path: &Path) -> Result<String, String> {
+    let meta = path
+        .symlink_metadata()
+        .map_err(|_| "could not be inspected".to_owned())?;
+    if !meta.is_file() {
+        return Err("is not a regular file".to_owned());
+    }
+    if meta.len() > MAX_EVIDENCE_BYTES {
+        return Err("is larger than 256 KiB".to_owned());
+    }
+    let bytes = std::fs::read(path).map_err(|_| "could not be read".to_owned())?;
+    String::from_utf8(bytes).map_err(|_| "is not UTF-8 text".to_owned())
+}
+
+/// Every evidence file in the directory by stem; a file that cannot be read as
+/// evidence is that entry's error, not an abort.
 fn load_evidence(
     root: &Path,
     providers: &BTreeSet<String>,
 ) -> Result<BTreeMap<String, Result<Evidence, String>>, String> {
-    let dir = root.join(EVIDENCE_DIR);
     let mut out = BTreeMap::new();
-    let Ok(read) = std::fs::read_dir(&dir) else {
-        return Ok(out);
-    };
-    for entry in read {
-        let path = entry.map_err(|e| format!("{EVIDENCE_DIR}: {e}"))?.path();
-        let Some(stem) = path
-            .extension()
-            .is_some_and(|e| e == "toml")
-            .then(|| path.file_stem().and_then(|s| s.to_str()))
-            .flatten()
-        else {
+    for (n, entry) in evidence_entries(root)?.iter().enumerate() {
+        let path = entry.path();
+        if path.extension().is_none_or(|e| e != "toml") {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            out.insert(
+                format!("<non-UTF-8 file name {n}>"),
+                Err("has a file name that is not UTF-8".to_owned()),
+            );
             continue;
         };
-        let text = std::fs::read_to_string(&path).map_err(|e| format!("{EVIDENCE_DIR}: {e}"))?;
         out.insert(
             stem.to_owned(),
-            validate_evidence(root, stem, &text, providers),
+            read_evidence(&path).and_then(|text| validate_evidence(root, stem, &text, providers)),
         );
     }
     Ok(out)
@@ -684,6 +789,7 @@ struct Decision {
     provider: String,
     id: String,
     category: String,
+    from: String,
     to: String,
     approver: String,
     approved: String,
@@ -691,7 +797,12 @@ struct Decision {
 
 fn is_person(approver: &str) -> bool {
     let label = approver.trim().to_ascii_lowercase();
-    !label.is_empty() && !NOT_A_PERSON.contains(&label.as_str())
+    !label.is_empty()
+        && label != "full name"
+        && !NOT_A_PERSON.contains(&label.as_str())
+        && !label
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|word| NOT_A_PERSON_WORDS.contains(&word))
 }
 
 fn decisions(root: &Path, findings: &mut Vec<String>) -> Result<Vec<Decision>, String> {
@@ -706,6 +817,7 @@ fn decisions(root: &Path, findings: &mut Vec<String>) -> Result<Vec<Decision>, S
                 provider: text("provider")?,
                 id: text("id")?,
                 category: text("category")?,
+                from: text("from")?,
                 to: text("to")?,
                 // An empty approver is kept so the refusal can say so.
                 approver: entry
@@ -718,7 +830,7 @@ fn decisions(root: &Path, findings: &mut Vec<String>) -> Result<Vec<Decision>, S
         match parsed {
             Some(decision) => out.push(decision),
             None => findings.push(format!(
-                "{DECISIONS}: decision {i} needs provider, id, category, to, approver, a YYYY-MM-DD `approved` and a `ref`"
+                "{DECISIONS}: decision {i} needs provider, id, category, from, to, approver, a YYYY-MM-DD `approved` and a `ref`"
             )),
         }
     }
@@ -769,6 +881,11 @@ pub fn audit(root: &Path) -> Result<Report, String> {
     }
     for (key, reviewed, stem) in &golden {
         let who = format!("{} change of `{key}`", diff::EXPECTED);
+        if !valid_date(reviewed) {
+            findings.push(format!(
+                "{who} has a `reviewed` that is not a calendar date YYYY-MM-DD"
+            ));
+        }
         check_evidence(
             &mut findings,
             &evidence,
@@ -849,6 +966,7 @@ pub fn audit(root: &Path) -> Result<Report, String> {
                 .and_then(|e| e.as_ref().ok())
                 .map(|e| e.captured.clone())
         });
+        // A decision approves one transition: the starting value is matched too.
         let candidates: Vec<&Decision> = recorded
             .iter()
             .filter(|d| {
@@ -856,34 +974,46 @@ pub fn audit(root: &Path) -> Result<Report, String> {
                     == (&i.provider, &i.id, i.category.name(), &i.to)
             })
             .collect();
-        let dated = |d: &Decision| captured.as_ref().is_none_or(|c| d.approved >= *c);
-        if candidates
+        let exact: Vec<&Decision> = candidates
             .iter()
-            .any(|d| is_person(&d.approver) && dated(d))
-        {
+            .copied()
+            .filter(|d| d.from == i.from)
+            .collect();
+        let dated = |d: &Decision| captured.as_ref().is_none_or(|c| d.approved >= *c);
+        if exact.iter().any(|d| is_person(&d.approver) && dated(d)) {
             continue;
         }
-        findings.push(match candidates.first() {
-            None => format!(
-                "escalate: {} change of `{}` to `{}` needs a decision in {DECISIONS} with provider `{}`, id `{}`, category `{}` and to `{}`, approved by a named person",
+        findings.push(if candidates.is_empty() {
+            format!(
+                "escalate: {} change of `{}` from `{}` to `{}` needs a decision in {DECISIONS} with provider `{}`, id `{}`, category `{}`, from `{}` and to `{}`, approved by a named person",
                 i.category.name(),
                 i.key(),
+                i.from,
                 i.to,
                 i.provider,
                 i.id,
                 i.category.name(),
+                i.from,
                 i.to
-            ),
-            Some(d) if !is_person(&d.approver) => format!(
+            )
+        } else if exact.is_empty() {
+            format!(
+                "escalate: the decision for the {} change of `{}` has a `from` that is not the change's starting value",
+                i.category.name(),
+                i.key()
+            )
+        } else if !exact.iter().any(|d| is_person(&d.approver)) {
+            format!(
                 "escalate: the decision for the {} change of `{}` has an approver that is empty or not a named person",
                 i.category.name(),
                 i.key()
-            ),
-            Some(_) => format!(
+            )
+        } else {
+            format!(
                 "escalate: the decision for the {} change of `{}` was approved before its evidence was captured",
                 i.category.name(),
                 i.key()
-            ),
+            )
         });
     }
 
@@ -892,63 +1022,221 @@ pub fn audit(root: &Path) -> Result<Report, String> {
 
 // -------------------------------------------------------------- regenerate
 
-/// Everything before the first table, so the explanatory header survives.
+/// The leading comment and blank lines, so the explanatory header survives.
+/// Everything from the first other line on is a declaration, however it is
+/// indented or written, and is dropped.
 fn emptied(text: &str) -> String {
-    let end = text
-        .lines()
-        .scan(0usize, |offset, line| {
-            let start = *offset;
-            *offset += line.len() + 1;
-            Some((start, line))
-        })
-        .find(|(_, line)| line.starts_with("[["))
-        .map_or(text.len(), |(start, _)| start);
-    let mut out = text[..end].trim_end().to_owned();
+    let mut end = 0;
+    for line in text.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        if !trimmed.is_empty() && !trimmed.starts_with('#') {
+            break;
+        }
+        end += line.len();
+    }
+    let mut out = text[..end].replace("\r\n", "\n").trim_end().to_owned();
     out.push('\n');
     out
 }
 
+/// The bytes of every input regeneration depends on, read once. Two reads that
+/// differ mean a file moved under the audit.
+#[derive(PartialEq, Eq)]
+struct Inputs {
+    surface: Vec<Vec<u8>>,
+    /// Name, length and (for a regular file within the cap) content of each
+    /// evidence entry.
+    evidence: Vec<(String, u64, Vec<u8>)>,
+}
+
+impl Inputs {
+    fn read(root: &Path) -> Result<Self, String> {
+        let surface = [
+            diff::PROFILE,
+            diff::CURRENCY,
+            diff::PROBES,
+            diff::GOLDEN,
+            diff::EXPECTED,
+            PRICING,
+            BASELINE,
+            CHANGES,
+            DECISIONS,
+        ]
+        .iter()
+        .map(|rel| std::fs::read(root.join(rel)).map_err(|_| format!("{rel}: could not be read")))
+        .collect::<Result<Vec<_>, _>>()?;
+        let evidence = evidence_entries(root)?
+            .iter()
+            .map(|entry| {
+                let path = entry.path();
+                let meta = path
+                    .symlink_metadata()
+                    .map_err(|_| format!("{EVIDENCE_DIR}: could not be inspected"))?;
+                let bytes = if meta.is_file() && meta.len() <= MAX_EVIDENCE_BYTES {
+                    std::fs::read(&path)
+                        .map_err(|_| format!("{EVIDENCE_DIR}: could not be read"))?
+                } else {
+                    Vec::new()
+                };
+                Ok((
+                    entry.file_name().to_string_lossy().into_owned(),
+                    meta.len(),
+                    bytes,
+                ))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        Ok(Self { surface, evidence })
+    }
+}
+
+/// The exclusive right to regenerate: a lock file next to the outputs that
+/// exists exactly as long as this value.
+struct Lock(PathBuf);
+
+impl Lock {
+    fn take(root: &Path) -> Result<Self, String> {
+        let path = root.join(LOCK);
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(_) => Ok(Self(path)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(format!(
+                "{LOCK}: another regeneration holds the lock; remove the file only if none is running"
+            )),
+            Err(_) => Err(format!("{LOCK}: the lock could not be created")),
+        }
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// A private directory for one run's staged files and backups, removed on drop
+/// unless a rollback failed and the backups are all that is left of the old
+/// files.
+struct Stage {
+    dir: PathBuf,
+    keep: bool,
+}
+
+impl Stage {
+    fn create(parent: &Path) -> Result<Self, String> {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        for _ in 0..100 {
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            let dir = parent.join(format!(".model-profile-steward-{}-{n}", std::process::id()));
+            match std::fs::create_dir(&dir) {
+                Ok(()) => return Ok(Self { dir, keep: false }),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(_) => break,
+            }
+        }
+        Err("a private staging directory could not be created".to_owned())
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.join(name)
+    }
+}
+
+impl Drop for Stage {
+    fn drop(&mut self) {
+        if !self.keep {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+}
+
+/// The new text of every file regeneration writes, computed from the current
+/// files without writing anything: the golden, the baseline and both
+/// declaration files emptied to their headers.
+pub fn outputs(root: &Path) -> Result<Vec<(&'static str, String)>, String> {
+    let resolved = diff::render(root)?;
+    Ok(vec![
+        (diff::GOLDEN, diff::golden_text(&resolved)),
+        (BASELINE, snapshot_text(&snapshot(root, &resolved)?)),
+        (diff::EXPECTED, emptied(&diff::read(root, diff::EXPECTED)?)),
+        (CHANGES, emptied(&diff::read(root, CHANGES)?)),
+    ])
+}
+
+/// Replace every file in `outputs` as one unit. All new texts are staged and
+/// every existing file is backed up before the first replacement; if any
+/// replacement fails, the ones already made are restored, so the files are
+/// either all new or all as they were. Callers hold the regeneration lock.
+pub fn install(root: &Path, outputs: &[(&str, String)]) -> Result<(), String> {
+    let Some(parent) = outputs.first().and_then(|(rel, _)| Path::new(rel).parent()) else {
+        return Ok(());
+    };
+    let mut stage = Stage::create(&root.join(parent))?;
+    for (n, (rel, text)) in outputs.iter().enumerate() {
+        std::fs::write(stage.path(&format!("new-{n}")), text)
+            .map_err(|_| format!("{rel}: could not be staged"))?;
+    }
+    let mut backed_up = Vec::new();
+    for (n, (rel, _)) in outputs.iter().enumerate() {
+        let target = root.join(rel);
+        let exists = target.symlink_metadata().is_ok_and(|m| m.is_file());
+        if exists {
+            std::fs::copy(&target, stage.path(&format!("old-{n}")))
+                .map_err(|_| format!("{rel}: could not be backed up"))?;
+        }
+        backed_up.push(exists);
+    }
+    for (n, (rel, _)) in outputs.iter().enumerate() {
+        if std::fs::rename(stage.path(&format!("new-{n}")), root.join(rel)).is_ok() {
+            continue;
+        }
+        let mut unrestored = 0;
+        for (m, (earlier, _)) in outputs.iter().enumerate().take(n) {
+            let target = root.join(earlier);
+            let restored = if backed_up[m] {
+                std::fs::rename(stage.path(&format!("old-{m}")), &target)
+            } else {
+                std::fs::remove_file(&target)
+            };
+            if restored.is_err() {
+                unrestored += 1;
+            }
+        }
+        if unrestored == 0 {
+            return Err(format!(
+                "{rel}: could not be replaced; the earlier replacements were restored"
+            ));
+        }
+        stage.keep = true;
+        return Err(format!(
+            "{rel}: could not be replaced and {unrestored} earlier replacement(s) could not be restored; the old files are backed up in {}",
+            stage.dir.display()
+        ));
+    }
+    Ok(())
+}
+
 /// Regenerate the golden and the steward baseline from the current files and
-/// reset both declaration files, but only when [`audit`] is clean. Every output
-/// is computed and staged before any is put in place, so a refusal or a failed
-/// stage leaves the tree untouched. The decision file is never written.
+/// reset both declaration files, but only when [`audit`] is clean. One run at a
+/// time holds a lock; the inputs are read before the audit and again just
+/// before installation, and any difference is a refusal; the outputs are
+/// installed all or nothing (see [`install`]). The decision file is never
+/// written.
 pub fn regenerate(root: &Path) -> Result<(), Vec<String>> {
-    let report = audit(root).map_err(|e| vec![e])?;
+    let one = |e: String| vec![e];
+    let _lock = Lock::take(root).map_err(one)?;
+    let seen = Inputs::read(root).map_err(one)?;
+    let report = audit(root).map_err(one)?;
     if !report.findings.is_empty() {
         return Err(report.findings);
     }
-    let write = |e: String| vec![e];
-    let resolved = diff::render(root).map_err(write)?;
-    let outputs = [
-        (diff::GOLDEN, diff::golden_text(&resolved)),
-        (
-            BASELINE,
-            snapshot_text(&snapshot(root, &resolved).map_err(write)?),
-        ),
-        (
-            diff::EXPECTED,
-            emptied(&diff::read(root, diff::EXPECTED).map_err(write)?),
-        ),
-        (CHANGES, emptied(&diff::read(root, CHANGES).map_err(write)?)),
-    ];
-
-    let staged = |rel: &str| root.join(format!("{rel}.regenerating"));
-    let discard = || {
-        for (rel, _) in &outputs {
-            let _ = std::fs::remove_file(staged(rel));
-        }
-    };
-    for (rel, text) in &outputs {
-        if let Err(e) = std::fs::write(staged(rel), text) {
-            discard();
-            return Err(vec![format!("{rel}: {e}")]);
-        }
+    let written = outputs(root).map_err(one)?;
+    if Inputs::read(root).map_err(one)? != seen {
+        return Err(vec![
+            "an input file changed while the audit ran; nothing was written".to_owned(),
+        ]);
     }
-    for (rel, _) in &outputs {
-        if let Err(e) = std::fs::rename(staged(rel), root.join(rel)) {
-            discard();
-            return Err(vec![format!("{rel}: {e}")]);
-        }
-    }
-    Ok(())
+    install(root, &written).map_err(one)
 }

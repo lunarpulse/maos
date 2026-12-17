@@ -45,27 +45,39 @@ Tests: `xtask/tests/model_profile_steward_s9.rs`, `xtask/tests/model_profile_dif
    declares `from` and `to`, a `reason`, a `reviewed` date and the `evidence` stem. Evidence must belong to
    the same provider and be captured on or before `reviewed`.
 
-4. **Escalations need a named human.** Run the audit (the steady-state test and the helper below both print
-   it). Each `escalate` finding states the provider, id, category and `to` text a decision must carry:
-   a changed provider default, a changed, added or removed price row, a changed `sampling` or `thinking`
-   fact (the pinned behavior and the Anthropic off switch), an id newly retired or dropped from `allowed`, an
-   id that flips from resolved to refused. Obtain the approval from a named person and have them append it to
-   `xtask/model-profile-steward-decisions.toml` (provider, id, category, `to`, `approver`, `approved`, `ref`).
-   `approved` must not precede the evidence date. Labels such as `auto`, `bot`, `ci`, `steward`, `tool`,
-   `agent`, `claude` and `omp` are not approvers. The tooling never writes this file and cannot prove the
-   approver is a person: the reviewer checks that. Everything else it classifies is `routine`, needing no
-   approver but still a declaration and evidence.
-
-5. **Regenerate.** Run the helper explicitly (it is `#[ignore]`d, so no default run executes it):
+4. **Audit, then get a named human for each escalation.** Run the read-only audit on the real tree; it
+   prints every finding and every classified item before anything else is judged, and writes nothing:
 
    ```sh
-   cargo test --locked --offline -p xtask --test model_profile_steward_s9 -- --ignored steward_regenerate_real_tree
+   cargo test --locked --offline -p xtask --test model_profile_steward_s9 -- steward_audit_real_tree --nocapture
+   ```
+
+   Each `escalate` finding states the provider, id, category, and the `from` and `to` text a decision must
+   carry: a changed provider default, a changed, added or removed price row, a changed `sampling` or
+   `thinking` fact (the pinned behavior and the Anthropic off switch), an id newly retired or dropped from
+   `allowed`, an id that flips from resolved to refused. Obtain the approval from a named person and have them
+   append it to `xtask/model-profile-steward-decisions.toml` (provider, id, category, `from`, `to`,
+   `approver`, `approved`, `ref`). A decision approves exactly one transition: its `from` must equal the
+   change's starting value, so a decision for A to B never approves C to B. `approved` must not precede the
+   evidence date. The tooling refuses an empty approver, the labels `auto`, `bot`, `ci`, `steward`, `tool`,
+   `agent`, `claude` and `omp`, the example text `Full Name`, and any name containing `bot`, `agent`, `ai`,
+   `claude`, `gpt` or `assistant` as a whole word. That is a floor only: the tooling never writes the file
+   and cannot prove the approver is a person, so human identity remains a reviewer check. Everything else it
+   classifies is `routine`, needing no approver but still a declaration and evidence.
+
+5. **Regenerate.** Run the write helper explicitly (it is `#[ignore]`d, so no default run executes it):
+
+   ```sh
+   cargo test --locked --offline -p xtask --test model_profile_steward_s9 -- --ignored steward_regenerate_real_tree --nocapture
    ```
 
    It refuses, listing every finding and writing nothing, unless every difference is declared, every
    declaration occurred, every evidence reference validates and every escalation is approved. Otherwise it
-   rewrites `xtask/model-profile-resolved.golden.json` and `xtask/model-profile-steward-baseline.json` together and
-   empties both declaration files down to their headers. The decision file and git history are the record.
+   rewrites `xtask/model-profile-resolved.golden.json` and `xtask/model-profile-steward-baseline.json` together,
+   empties both declaration files down to their leading comment header, prints each file it rewrote and passes.
+   The four files are replaced as one unit: a lock file next to them excludes a second run, the inputs are
+   re-read just before installing and any change refuses the run, and a failure while replacing restores the
+   files already replaced. The decision file and git history are the record.
 
 6. **Run the exits and open a review.**
 
