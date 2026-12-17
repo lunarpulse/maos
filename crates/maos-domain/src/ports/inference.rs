@@ -333,8 +333,14 @@ impl InferenceRequest {
     pub fn determinism(&self) -> Determinism {
         match self.options.temperature {
             None => Determinism::ProviderDefault,
-            Some(t) if t == 0.0 => Determinism::PreferGreedy,
-            Some(t) => Determinism::Explicit(t),
+            // `==` so that `-0.0` is greedy too, which a literal pattern would not be.
+            Some(t) => {
+                if t == 0.0 {
+                    Determinism::PreferGreedy
+                } else {
+                    Determinism::Explicit(t)
+                }
+            }
         }
     }
 

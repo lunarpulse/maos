@@ -7,8 +7,8 @@
 //! otherwise construction returns `ProviderError::Unconfigured`.
 
 use maos_domain::ports::inference::{
-    AppliedParams, Degradation, Effort, InferenceOptions, InferenceRequest, InferenceResponse,
-    ProviderAttribution, StopReason, ThinkingApplied, TokenUsage,
+    AppliedParams, Degradation, Effort, InferenceRequest, InferenceResponse, ProviderAttribution,
+    StopReason, ThinkingApplied, TokenUsage,
 };
 use maos_domain::ports::{IoSubsystemPort, SecretKey, SecretStore};
 
@@ -423,7 +423,7 @@ fn is_model_token(model: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use maos_domain::ports::inference::{ReasoningIntent, Unsatisfiable};
+    use maos_domain::ports::inference::{InferenceOptions, ReasoningIntent, Unsatisfiable};
     use maos_domain::ports::io_subsystem::IoError;
 
     /// Mock transport that returns canned bytes.
