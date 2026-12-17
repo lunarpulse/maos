@@ -1494,6 +1494,11 @@ mod tests {
         Applied::Unrecorded { why }
     }
 
+    /// A row of the truth table: name, the calls, the expected (state, greedy,
+    /// reason, calls, recorded) and the degradations.
+    type Shape = (&'static str, Value, Value, u64, u64);
+    type Row = (&'static str, Vec<Applied>, Shape, Vec<&'static str>);
+
     fn shape(a: &Value) -> (String, Value, Value, u64, u64) {
         (
             a["state"].as_str().unwrap().to_owned(),
@@ -1509,12 +1514,7 @@ mod tests {
         use Degradation::{EffortNotCarried, SamplingNotSent};
         let not_captured = || unrecorded(UnrecordedWhy::NotCaptured);
         let replayed = || unrecorded(UnrecordedWhy::PreS6Replay);
-        let rows: Vec<(
-            &str,
-            Vec<Applied>,
-            (&str, Value, Value, u64, u64),
-            Vec<&str>,
-        )> = vec![
+        let rows: Vec<Row> = vec![
             (
                 "no calls",
                 vec![],
