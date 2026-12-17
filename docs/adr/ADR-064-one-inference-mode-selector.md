@@ -51,11 +51,16 @@ operator configuration, and an empty provider map still installs
 satisfy the live predicate. The `ReplayLiveConflict` refusal protects the
 explicit replay-plus-`--live` contradiction.
 
-Cassettes retain schema version `maos.journey.cassette/v1`. Runtime replay is
-compatible with older v1 files that lack provenance and rejects a present
-illegal value. The checked-in corpus separately requires
-`provenance ∈ {seed, live-record}`, with a non-empty denominator enforced by
-CI; record output uses `live-record`.
+Committed cassettes keep schema version `maos.journey.cassette/v1`, byte for
+byte. New recordings are `maos.journey.cassette/v2`: each entry also carries
+the digest of the request's plan (reasoning intent, determinism, model, output
+cap), the `applied` record the provider reported and the optional
+reasoning-token breakdown. Runtime replay reads both. It compares the plan
+digest of v2 entries only, and says at load how many entries are `recorded`,
+`unrecorded-v1` or `seed`. Replay is compatible with older v1 files that lack
+provenance and rejects a present illegal value. The checked-in corpus
+separately requires `provenance ∈ {seed, live-record}`, with a non-empty
+denominator enforced by CI; record output uses `live-record`.
 
 ## Decision
 

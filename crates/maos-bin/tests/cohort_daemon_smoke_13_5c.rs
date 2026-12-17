@@ -1224,6 +1224,12 @@ fn composition_root_does_not_seed_manifest_scopes() {
         // Story 26.3 — the Worker egress usage meter. It writes cost frames and never seeds the
         // manifest-derived policy table.
         ("egress_usage.rs", include_str!("../src/egress_usage.rs")),
+        // The request's plan shapes and digest. Pure functions of the request; they never seed
+        // the manifest-derived policy table.
+        (
+            "inference_plan.rs",
+            include_str!("../src/inference_plan.rs"),
+        ),
         (
             "model_attribution.rs",
             include_str!("../src/model_attribution.rs"),
