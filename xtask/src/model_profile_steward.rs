@@ -727,7 +727,7 @@ fn decisions(root: &Path, findings: &mut Vec<String>) -> Result<Vec<Decision>, S
 
 // ------------------------------------------------------------------- audit
 
-/// The 31.5 findings plus the steward's: every difference declared with valid
+/// The resolved-facts diff findings plus the steward's: every difference declared with valid
 /// dated evidence, every declaration occurred, and every `escalate` item
 /// approved by a named human. Empty findings mean regeneration may proceed.
 pub fn audit(root: &Path) -> Result<Report, String> {
