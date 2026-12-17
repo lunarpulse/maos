@@ -116,6 +116,9 @@ pub mod host_config;
 /// integration tests execute the production lattice; an in-`src` test module
 /// would be budget-charged and CI-invisible.
 pub mod inference_mode;
+/// The request's plan as the journal and the journey cassette write it: intent and applied shapes
+/// and the plan digest, defined once.
+pub mod inference_plan;
 #[cfg(feature = "network")]
 pub mod installed_spirits;
 /// Story 20-9 — one pump dispatch as its spawned session's link sees it (started or dropped).

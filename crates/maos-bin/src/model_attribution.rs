@@ -11,9 +11,10 @@
 //! exact, present match fails closed with a non-retryable refusal. A kernel error
 //! (capability denial included) passes through unchanged, so denial precedence is untouched.
 
+use maos_bin::inference_plan::{applied_json, intent_json};
 use maos_domain::invariants::i3::FrameOrigin;
 use maos_domain::ports::inference::{
-    Applied, Determinism, InferenceError, InferencePort, InferenceRequest, InferenceResponse,
+    Determinism, InferenceError, InferencePort, InferenceRequest, InferenceResponse,
     ModelObservation, ReasoningIntent, TokenUsage,
 };
 use maos_kernel_core::iac::transparency_log::FrameKind;
@@ -81,40 +82,6 @@ impl<P> ModelAttributionPort<P> {
             data.to_string().as_bytes(),
             FrameOrigin::Kernel,
         );
-    }
-}
-
-/// The request's reasoning intent and determinism as journaled.
-fn intent_json((intent, determinism): (ReasoningIntent, Determinism)) -> serde_json::Value {
-    let (kind, temperature) = match determinism {
-        Determinism::ProviderDefault => ("provider_default", None),
-        Determinism::PreferGreedy => ("prefer_greedy", Some(0.0)),
-        // The shortest decimal of the `f32` the caller wrote, not its `f64` widening.
-        Determinism::Explicit(t) => ("explicit", t.to_string().parse::<f64>().ok()),
-    };
-    serde_json::json!({
-        "effort": intent.effort.map(|effort| effort.as_str()),
-        "if_unsatisfiable": intent.if_unsatisfiable.as_str(),
-        "determinism": { "kind": kind, "temperature": temperature },
-    })
-}
-
-/// What the driver applied as journaled: the record, or `"unrecorded:<why>"`.
-fn applied_json(applied: &Applied) -> serde_json::Value {
-    match applied {
-        Applied::Recorded(params) => serde_json::json!({
-            "model": params.model,
-            "effort": params.effort.map(|effort| effort.as_str()),
-            "thinking": params.thinking.as_str(),
-            "greedy_applied": params.greedy_applied,
-            "wire_output_cap": params.wire_output_cap,
-            "degradations": params.degradations.iter().map(|d| d.as_str()).collect::<Vec<_>>(),
-            "profile_source": params.profile_source,
-            "profile_verified": params.profile_verified,
-        }),
-        Applied::Unrecorded { why } => {
-            serde_json::Value::String(format!("unrecorded:{}", why.as_str()))
-        }
     }
 }
 

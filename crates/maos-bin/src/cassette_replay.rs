@@ -1,9 +1,53 @@
+use crate::inference_plan::plan_sha256;
 use maos_domain::ports::inference::{
     InferenceError, InferencePort, InferenceRequest, InferenceResponse, ProviderAttribution,
     StopReason, TokenUsage,
 };
 use sha2::{Digest, Sha256};
 use std::sync::{Arc, Mutex};
+
+const SCHEMA_V1: &str = "maos.journey.cassette/v1";
+const SCHEMA_V2: &str = "maos.journey.cassette/v2";
+const ZERO_HASH: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+
+/// Whether an entry's plan is compared on replay. A v1 entry never recorded one,
+/// so only a v1 entry skips the comparison, and the label says which kind it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PlanLabel {
+    Recorded,
+    UnrecordedV1,
+    Seed,
+}
+
+/// The plan a v2 entry recorded, exactly as read.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RecordedPlan {
+    /// Digest of the request's plan (see [`crate::inference_plan::plan_sha256`]); compared on replay.
+    pub plan_sha256: String,
+    /// What the driver reported applying, as recorded: an object or `"unrecorded:<why>"`.
+    /// Never compared and never republished to a replayed request.
+    pub applied: serde_json::Value,
+    /// The reasoning tokens inside the output count; `None` when the reply did not say.
+    pub reasoning_tokens: Option<u32>,
+}
+
+/// How many entries of a loaded cassette recorded their plan, and how many skip the comparison.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PlanCoverage {
+    pub recorded: usize,
+    pub unrecorded_v1: usize,
+    pub seed: usize,
+}
+
+impl std::fmt::Display for PlanCoverage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "maos: cassette plan coverage: recorded={} unrecorded-v1={} seed={}",
+            self.recorded, self.unrecorded_v1, self.seed
+        )
+    }
+}
 
 fn cassette_fingerprint(path: &std::path::Path) -> u64 {
     let digest = Sha256::digest(path.as_os_str().as_encoded_bytes());
@@ -24,13 +68,95 @@ struct CassetteEntry {
     prompt_sha256: String,
     prompt_len: usize,
     response: InferenceResponse,
+    label: PlanLabel,
+    plan: Option<RecordedPlan>,
+}
+
+/// The v2 plan keys of one entry, every one required: a missing key is not "unrecorded".
+/// A refusal names the entry and the key, never the value.
+fn read_recorded_plan(
+    i: usize,
+    entry: &serde_json::Value,
+    output_tokens: u32,
+) -> Result<RecordedPlan, String> {
+    let plan_sha256 = entry
+        .get("plan_sha256")
+        .and_then(|v| v.as_str())
+        .filter(|h| {
+            h.len() == 64
+                && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                && *h != ZERO_HASH
+        })
+        .ok_or_else(|| {
+            format!("cassette entry {i}: v2 requires plan_sha256 as 64 lowercase hex, not all zero")
+        })?
+        .to_string();
+    let applied = match entry.get("applied") {
+        Some(object) if object.is_object() => object.clone(),
+        Some(serde_json::Value::String(why))
+            if why.strip_prefix("unrecorded:").is_some_and(|why| {
+                !why.is_empty() && why.bytes().all(|b| matches!(b, b'a'..=b'z' | b'_'))
+            }) =>
+        {
+            serde_json::Value::String(why.clone())
+        }
+        _ => {
+            return Err(format!(
+                "cassette entry {i}: v2 requires applied as an object or \"unrecorded:<why>\""
+            ));
+        }
+    };
+    let reasoning_tokens = match entry.get("reasoning_tokens") {
+        Some(serde_json::Value::Null) => None,
+        Some(count) => Some(
+            count
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .filter(|n| *n <= output_tokens)
+                .ok_or_else(|| {
+                    format!(
+                        "cassette entry {i}: v2 requires reasoning_tokens as null or a count within the output tokens"
+                    )
+                })?,
+        ),
+        None => {
+            return Err(format!(
+                "cassette entry {i}: v2 requires reasoning_tokens (null when the reply did not say)"
+            ));
+        }
+    };
+    Ok(RecordedPlan {
+        plan_sha256,
+        applied,
+        reasoning_tokens,
+    })
 }
 
 impl CassetteReplayPort {
     pub fn from_file(path: &std::path::Path, strict: bool) -> Result<Self, String> {
         let data =
             std::fs::read_to_string(path).map_err(|e| format!("cassette read: {path:?}: {e}"))?;
-        Self::parse(&data, strict, false)
+        let port = Self::parse(&data, strict, false)?;
+        eprintln!("{}", port.plan_coverage());
+        Ok(port)
+    }
+
+    /// How many entries recorded their plan and how many skip the plan comparison.
+    pub fn plan_coverage(&self) -> PlanCoverage {
+        let mut coverage = PlanCoverage::default();
+        for entry in &self.entries {
+            match entry.label {
+                PlanLabel::Recorded => coverage.recorded += 1,
+                PlanLabel::UnrecordedV1 => coverage.unrecorded_v1 += 1,
+                PlanLabel::Seed => coverage.seed += 1,
+            }
+        }
+        coverage
+    }
+
+    /// The plan entry `index` recorded; `None` for a v1 entry or an index past the end.
+    pub fn recorded_plan(&self, index: usize) -> Option<&RecordedPlan> {
+        self.entries.get(index)?.plan.as_ref()
     }
 
     fn parse(data: &str, strict: bool, exact: bool) -> Result<Self, String> {
@@ -41,18 +167,24 @@ impl CassetteReplayPort {
             .get("schema_version")
             .and_then(|v| v.as_str())
             .unwrap_or("");
-        if schema != "maos.journey.cassette/v1" {
-            return Err(format!(
-                "cassette: unsupported schema_version '{schema}' (expected maos.journey.cassette/v1)"
-            ));
-        }
+        let v2 = match schema {
+            SCHEMA_V1 => false,
+            SCHEMA_V2 => true,
+            _ => {
+                return Err(format!(
+                    "cassette: unsupported schema_version (expected {SCHEMA_V1} or {SCHEMA_V2})"
+                ));
+            }
+        };
+        let mut seed = false;
         if let Some(provenance) = root.get("provenance") {
             match provenance.as_str() {
-                Some("seed" | "live-record") => {}
+                Some("seed") => seed = true,
+                Some("live-record") => {}
                 _ => {
-                    return Err(format!(
-                        "cassette: illegal provenance {provenance} (expected seed or live-record)"
-                    ));
+                    return Err(
+                        "cassette: illegal provenance (expected seed or live-record)".into(),
+                    );
                 }
             }
         }
@@ -138,6 +270,25 @@ impl CassetteReplayPort {
                     .and_then(|v| v.as_str())
                     .map(String::from),
             };
+            let (label, plan) = if v2 {
+                (
+                    PlanLabel::Recorded,
+                    Some(read_recorded_plan(i, e, usage.output_tokens)?),
+                )
+            } else {
+                if ["plan_sha256", "applied", "reasoning_tokens"]
+                    .iter()
+                    .any(|key| e.get(key).is_some())
+                {
+                    return Err(format!("cassette entry {i}: v1 entries carry no plan keys"));
+                }
+                let label = if seed {
+                    PlanLabel::Seed
+                } else {
+                    PlanLabel::UnrecordedV1
+                };
+                (label, None)
+            };
             entries.push(CassetteEntry {
                 prompt_sha256,
                 prompt_len,
@@ -147,6 +298,8 @@ impl CassetteReplayPort {
                     usage,
                     provider_attribution,
                 },
+                label,
+                plan,
             });
         }
 
@@ -175,7 +328,7 @@ impl CassetteReplayPort {
         let actual_hash = hex::encode(hasher.finalize());
         let actual_len = req.prompt.len();
 
-        if entry.prompt_sha256 != "0000000000000000000000000000000000000000000000000000000000000000"
+        if entry.prompt_sha256 != ZERO_HASH
             && (entry.prompt_sha256 != actual_hash || entry.prompt_len != actual_len)
         {
             let message = format!(
@@ -187,6 +340,22 @@ impl CassetteReplayPort {
                 return Err(message);
             }
             eprintln!("maos: CASSETTE DRIFT WARNING — {message}");
+        }
+
+        // A v1 entry recorded no plan, so there is nothing to compare.
+        if let Some(plan) = &entry.plan {
+            let actual_plan = plan_sha256(req);
+            if plan.plan_sha256 != actual_plan {
+                let message = format!(
+                    "cassette plan drift at seq {idx}: expected plan_sha256={}, got plan_sha256={actual_plan}",
+                    plan.plan_sha256
+                );
+                if self.strict {
+                    eprintln!("maos: CASSETTE STRICT ERROR — {message}");
+                    return Err(message);
+                }
+                eprintln!("maos: CASSETTE DRIFT WARNING — {message}");
+            }
         }
 
         *cursor = idx + 1;
@@ -232,6 +401,7 @@ impl CassetteReplayProvider {
             replay: CassetteReplayPort::parse(data, true, true)?,
             credential_fingerprint: cassette_fingerprint(path),
         };
+        eprintln!("{}", replay.replay.plan_coverage());
         Ok((replay, hex::encode(Sha256::digest(bytes))))
     }
 }
@@ -560,6 +730,310 @@ mod tests {
             None,
             vec![],
         )
+    }
+
+    fn write_cassette(cassette: &serde_json::Value) -> std::path::PathBuf {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("maos-cassette-v2-{}-{id}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("cassette.json");
+        std::fs::write(&path, serde_json::to_vec(cassette).unwrap()).unwrap();
+        path
+    }
+
+    fn prompt_sha(prompt: &str) -> String {
+        hex::encode(Sha256::digest(prompt.as_bytes()))
+    }
+
+    /// A v1 entry bound to `prompt`; `v2` adds the plan keys for `plan_of`.
+    fn entry(prompt: &str, plan_of: Option<&InferenceRequest>) -> serde_json::Value {
+        let mut entry = serde_json::json!({
+            "sequence": 0,
+            "prompt_sha256": prompt_sha(prompt),
+            "prompt_len": prompt.len(),
+            "response": {
+                "text": "answer",
+                "stop_reason": "max_tokens",
+                "usage": {"input_tokens": 5, "output_tokens": 8},
+                "provider_attribution": {
+                    "provider_id": "replay",
+                    "endpoint_url": "cassette://test",
+                    "model_id": "m"
+                }
+            }
+        });
+        if let Some(req) = plan_of {
+            entry["plan_sha256"] = plan_sha256(req).into();
+            entry["applied"] = "unrecorded:not_captured".into();
+            entry["reasoning_tokens"] = serde_json::Value::Null;
+        }
+        entry
+    }
+
+    fn cassette_of(
+        schema: &str,
+        provenance: Option<&str>,
+        entries: Vec<serde_json::Value>,
+    ) -> serde_json::Value {
+        let mut cassette = serde_json::json!({"schema_version": schema, "entries": entries});
+        if let Some(provenance) = provenance {
+            cassette["provenance"] = provenance.into();
+        }
+        cassette
+    }
+
+    fn warm(prompt: &str, temperature: f32) -> InferenceRequest {
+        let mut req = make_req(prompt);
+        req.options.temperature = Some(temperature);
+        req
+    }
+
+    #[test]
+    fn cassette_v2_reader_requires_every_plan_key_and_names_the_entry() {
+        let req = make_req("p");
+        let good = entry("p", Some(&req));
+        let build = |edit: &dyn Fn(&mut serde_json::Value)| {
+            let mut bad = good.clone();
+            edit(&mut bad);
+            CassetteReplayPort::from_file(
+                &write_cassette(&cassette_of(
+                    SCHEMA_V2,
+                    Some("live-record"),
+                    vec![good.clone(), bad],
+                )),
+                true,
+            )
+            .err()
+        };
+        assert!(CassetteReplayPort::from_file(
+            &write_cassette(&cassette_of(
+                SCHEMA_V2,
+                Some("live-record"),
+                vec![good.clone()]
+            )),
+            true
+        )
+        .is_ok());
+        let secret = "secret-value-never-echoed";
+        let cases: Vec<(&str, Box<dyn Fn(&mut serde_json::Value)>)> = vec![
+            (
+                "plan_sha256",
+                Box::new(|e| {
+                    e.as_object_mut().unwrap().remove("plan_sha256");
+                }),
+            ),
+            (
+                "plan_sha256",
+                Box::new(|e| e["plan_sha256"] = "0".repeat(64).into()),
+            ),
+            (
+                "plan_sha256",
+                Box::new(|e| e["plan_sha256"] = "A".repeat(64).into()),
+            ),
+            (
+                "plan_sha256",
+                Box::new(move |e| e["plan_sha256"] = secret.into()),
+            ),
+            (
+                "applied",
+                Box::new(|e| {
+                    e.as_object_mut().unwrap().remove("applied");
+                }),
+            ),
+            ("applied", Box::new(move |e| e["applied"] = secret.into())),
+            ("applied", Box::new(|e| e["applied"] = "unrecorded:".into())),
+            ("applied", Box::new(|e| e["applied"] = 3.into())),
+            (
+                "reasoning_tokens",
+                Box::new(|e| {
+                    e.as_object_mut().unwrap().remove("reasoning_tokens");
+                }),
+            ),
+            (
+                "reasoning_tokens",
+                Box::new(|e| e["reasoning_tokens"] = 9.into()),
+            ),
+            (
+                "reasoning_tokens",
+                Box::new(|e| e["reasoning_tokens"] = (-1).into()),
+            ),
+            (
+                "reasoning_tokens",
+                Box::new(|e| e["reasoning_tokens"] = (u64::from(u32::MAX) + 1).into()),
+            ),
+            (
+                "reasoning_tokens",
+                Box::new(move |e| e["reasoning_tokens"] = secret.into()),
+            ),
+        ];
+        for (key, edit) in &cases {
+            let error = build(edit.as_ref()).expect("a malformed v2 entry is refused");
+            assert!(
+                error.contains("entry 1") && error.contains(key),
+                "{key}: {error}"
+            );
+            assert!(!error.contains(secret), "{error}");
+        }
+        // The boundary values are accepted: zero and exactly the output count.
+        for count in [0, 8] {
+            let mut ok = good.clone();
+            ok["reasoning_tokens"] = count.into();
+            let port = CassetteReplayPort::from_file(
+                &write_cassette(&cassette_of(SCHEMA_V2, None, vec![ok])),
+                true,
+            )
+            .unwrap();
+            assert_eq!(port.recorded_plan(0).unwrap().reasoning_tokens, Some(count));
+        }
+    }
+
+    #[test]
+    fn cassette_v2_reader_refuses_plan_keys_on_a_v1_entry_and_unknown_schemas() {
+        let req = make_req("p");
+        for key in ["plan_sha256", "applied", "reasoning_tokens"] {
+            let mut e = entry("p", Some(&req));
+            let keep = e[key].clone();
+            let mut v1 = entry("p", None);
+            v1[key] = keep;
+            let error = CassetteReplayPort::from_file(
+                &write_cassette(&cassette_of(SCHEMA_V1, Some("seed"), vec![v1])),
+                true,
+            )
+            .err()
+            .expect("a v1 entry with a plan key is refused");
+            assert!(error.contains("entry 0") && error.contains("v1"), "{error}");
+        }
+        for schema in ["maos.journey.cassette/v3", "maos.journey.cassette/v0", ""] {
+            let error = CassetteReplayPort::from_file(
+                &write_cassette(&cassette_of(schema, None, vec![])),
+                true,
+            )
+            .err()
+            .unwrap();
+            assert!(error.contains("unsupported schema_version"), "{error}");
+        }
+    }
+
+    #[test]
+    fn cassette_v2_reader_keeps_the_recorded_plan_and_applies_the_prompt_checks() {
+        let req = make_req("p");
+        let mut e = entry("p", Some(&req));
+        e["applied"] = serde_json::json!({"model": "m", "greedy_applied": true});
+        e["reasoning_tokens"] = 3.into();
+        let path = write_cassette(&cassette_of(
+            SCHEMA_V2,
+            Some("live-record"),
+            vec![e.clone()],
+        ));
+        let port = CassetteReplayPort::from_file(&path, true).unwrap();
+        let plan = port.recorded_plan(0).unwrap();
+        assert_eq!(plan.plan_sha256, plan_sha256(&req));
+        assert_eq!(plan.applied, e["applied"]);
+        assert_eq!(plan.reasoning_tokens, Some(3));
+        assert!(port.recorded_plan(1).is_none());
+        // Replay serves the response and never republishes the recorded applied record.
+        let slot = Arc::new(std::sync::OnceLock::new());
+        let observed = req.clone().with_model_observation(Arc::clone(&slot));
+        assert_eq!(port.complete(observed).unwrap().text, "answer");
+        assert!(slot.get().is_none());
+        // The workflow reader keeps its exact-prompt rule for v2 entries.
+        let mut wildcard = e;
+        wildcard["prompt_sha256"] = "0".repeat(64).into();
+        let bytes =
+            serde_json::to_vec(&cassette_of(SCHEMA_V2, Some("live-record"), vec![wildcard]))
+                .unwrap();
+        let error = CassetteReplayProvider::for_workflow_bytes(std::path::Path::new("x"), &bytes)
+            .err()
+            .unwrap();
+        assert!(error.contains("exact prompt hash"), "{error}");
+    }
+
+    #[test]
+    fn cassette_v2_plan_drift_is_refused_strictly_without_advancing() {
+        let recorded = warm("p", 0.0);
+        let path = write_cassette(&cassette_of(
+            SCHEMA_V2,
+            Some("live-record"),
+            vec![entry("p", Some(&recorded))],
+        ));
+        let strict = CassetteReplayPort::from_file(&path, true).unwrap();
+        let error = strict.complete(warm("p", 0.5)).unwrap_err().to_string();
+        assert!(error.contains("plan drift at seq 0"), "{error}");
+        assert!(error.contains(&plan_sha256(&recorded)), "{error}");
+        assert!(error.contains(&plan_sha256(&warm("p", 0.5))), "{error}");
+        // The refusal left the cursor at the entry.
+        assert_eq!(strict.complete(recorded.clone()).unwrap().text, "answer");
+        // Non-strict serves a drifted plan, as it does a drifted prompt.
+        let lenient = CassetteReplayPort::from_file(&path, false).unwrap();
+        assert_eq!(lenient.complete(warm("p", 0.5)).unwrap().text, "answer");
+    }
+
+    #[test]
+    fn cassette_v2_unrecorded_history_skips_only_the_plan_comparison() {
+        for (provenance, label) in [
+            (Some("seed"), "seed"),
+            (Some("live-record"), "unrecorded-v1"),
+            (None, "unrecorded-v1"),
+        ] {
+            let path = write_cassette(&cassette_of(SCHEMA_V1, provenance, vec![entry("p", None)]));
+            let port = CassetteReplayPort::from_file(&path, true).unwrap();
+            let coverage = port.plan_coverage();
+            match label {
+                "seed" => assert_eq!(
+                    coverage,
+                    PlanCoverage {
+                        recorded: 0,
+                        unrecorded_v1: 0,
+                        seed: 1
+                    }
+                ),
+                _ => assert_eq!(
+                    coverage,
+                    PlanCoverage {
+                        recorded: 0,
+                        unrecorded_v1: 1,
+                        seed: 0
+                    }
+                ),
+            }
+            assert!(port.recorded_plan(0).is_none());
+            // A changed temperature is served; a changed prompt is still refused.
+            let changed_prompt = port.complete(make_req("other")).unwrap_err().to_string();
+            assert!(
+                changed_prompt.contains("cassette drift at seq 0"),
+                "{changed_prompt}"
+            );
+            assert_eq!(port.complete(warm("p", 0.9)).unwrap().text, "answer");
+        }
+    }
+
+    #[test]
+    fn cassette_v2_plan_coverage_counts_each_label_and_sums_to_the_entries() {
+        let req = make_req("p");
+        let three = |entries: &dyn Fn() -> serde_json::Value| vec![entries(), entries(), entries()];
+        let v2 = three(&|| entry("p", Some(&req)));
+        let v1 = three(&|| entry("p", None));
+        let coverage = |schema, provenance, entries: Vec<serde_json::Value>| {
+            CassetteReplayPort::from_file(
+                &write_cassette(&cassette_of(schema, provenance, entries)),
+                true,
+            )
+            .unwrap()
+            .plan_coverage()
+        };
+        let recorded = coverage(SCHEMA_V2, Some("live-record"), v2);
+        let unrecorded = coverage(SCHEMA_V1, Some("live-record"), v1.clone());
+        let seeded = coverage(SCHEMA_V1, Some("seed"), v1);
+        let total = |c: PlanCoverage| c.recorded + c.unrecorded_v1 + c.seed;
+        assert_eq!((recorded.recorded, total(recorded)), (3, 3));
+        assert_eq!((unrecorded.unrecorded_v1, total(unrecorded)), (3, 3));
+        assert_eq!((seeded.seed, total(seeded)), (3, 3));
+        assert_eq!(
+            seeded.to_string(),
+            "maos: cassette plan coverage: recorded=0 unrecorded-v1=0 seed=3"
+        );
     }
 
     #[test]
