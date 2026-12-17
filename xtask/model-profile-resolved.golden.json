@@ -1,0 +1,1764 @@
+{
+  "anthropic/claude-3-haiku-20240307": {
+    "result": "refused",
+    "refusal": "model `claude-3-haiku-20240307` is not known to the reviewed profile xtask/model-profiles.toml for provider `anthropic`"
+  },
+  "anthropic/claude-fable-4-9": {
+    "result": "refused",
+    "refusal": "model `claude-fable-4-9` is not known to the reviewed profile xtask/model-profiles.toml for provider `anthropic`"
+  },
+  "anthropic/claude-fable-5": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "none"
+        }
+      },
+      "sampling": "non-default-rejected",
+      "max_output_tokens": 128000,
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "default": "high"
+      },
+      "usage_reasoning_key": "output_tokens_details.thinking_tokens",
+      "continuation": "opaque-blocks",
+      "api_version": "2023-06-01"
+    },
+    "source": "declared:claude-fable@5.0",
+    "verified": "2026-12-15"
+  },
+  "anthropic/claude-fable-5-1": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "none"
+        }
+      },
+      "sampling": "non-default-rejected",
+      "max_output_tokens": 128000,
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "default": "high"
+      },
+      "usage_reasoning_key": "output_tokens_details.thinking_tokens",
+      "continuation": "opaque-blocks",
+      "api_version": "2023-06-01"
+    },
+    "source": "declared:claude-fable@5.0",
+    "verified": "2026-12-15"
+  },
+  "anthropic/claude-fable-5-2": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "none"
+        }
+      },
+      "sampling": "non-default-rejected",
+      "max_output_tokens": 128000,
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "default": "high"
+      },
+      "usage_reasoning_key": "output_tokens_details.thinking_tokens",
+      "continuation": "opaque-blocks",
+      "api_version": "2023-06-01"
+    },
+    "source": "inherited:claude-fable@5.0",
+    "verified": "2026-12-15"
+  },
+  "anthropic/claude-fable-6": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "none"
+        }
+      },
+      "sampling": "non-default-rejected",
+      "max_output_tokens": 128000,
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "default": "high"
+      },
+      "usage_reasoning_key": "output_tokens_details.thinking_tokens",
+      "continuation": "opaque-blocks",
+      "api_version": "2023-06-01"
+    },
+    "source": "inherited:claude-fable@5.0",
+    "verified": "2026-12-15"
+  },
+  "anthropic/claude-haiku-4-4": {
+    "result": "refused",
+    "refusal": "model `claude-haiku-4-4` is not known to the reviewed profile xtask/model-profiles.toml for provider `anthropic`"
+  },
+  "anthropic/claude-haiku-4-5": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": false,
+        "off": {
+          "kind": "guaranteed",
+          "value": "disabled"
+        }
+      },
+      "sampling": "accepted-unless-thinking",
+      "max_output_tokens": 64000,
+      "reasoning_budget": {
+        "kind": "manual",
+        "knob": "enabled.budget_tokens",
+        "strict": false
+      },
+      "usage_reasoning_key": "output_tokens_details.thinking_tokens",
+      "continuation": "opaque-blocks",
+      "api_version": "2023-06-01"
+    },
+    "source": "declared:claude-haiku@4.5",
+    "verified": "2026-12-15"
+  },
+  "anthropic/claude-haiku-4-5-20251001": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": false,
+        "off": {
+          "kind": "guaranteed",
+          "value": "disabled"
+        }
+      },
+      "sampling": "accepted-unless-thinking",
+      "max_output_tokens": 64000,
+      "reasoning_budget": {
+        "kind": "manual",
+        "knob": "enabled.budget_tokens",
+        "strict": false
+      },
+      "usage_reasoning_key": "output_tokens_details.thinking_tokens",
+      "continuation": "opaque-blocks",
+      "api_version": "2023-06-01"
+    },
+    "source": "declared:claude-haiku@4.5",
+    "verified": "2026-12-15"
+  },
+  "anthropic/claude-haiku-4-6": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": false,
+        "off": {
+          "kind": "guaranteed",
+          "value": "disabled"
+        }
+      },
+      "sampling": "accepted-unless-thinking",
+      "max_output_tokens": 64000,
+      "reasoning_budget": {
+        "kind": "manual",
+        "knob": "enabled.budget_tokens",
+        "strict": false
+      },
+      "usage_reasoning_key": "output_tokens_details.thinking_tokens",
+      "continuation": "opaque-blocks",
+      "api_version": "2023-06-01"
+    },
+    "source": "inherited:claude-haiku@4.5",
+    "verified": "2026-12-15"
+  },
+  "anthropic/claude-haiku-5": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": false,
+        "off": {
+          "kind": "guaranteed",
+          "value": "disabled"
+        }
+      },
+      "sampling": "accepted-unless-thinking",
+      "max_output_tokens": 64000,
+      "reasoning_budget": {
+        "kind": "manual",
+        "knob": "enabled.budget_tokens",
+        "strict": false
+      },
+      "usage_reasoning_key": "output_tokens_details.thinking_tokens",
+      "continuation": "opaque-blocks",
+      "api_version": "2023-06-01"
+    },
+    "source": "inherited:claude-haiku@4.5",
+    "verified": "2026-12-15"
+  },
+  "anthropic/claude-haiku-5-4": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": false,
+        "off": {
+          "kind": "guaranteed",
+          "value": "disabled"
+        }
+      },
+      "sampling": "accepted-unless-thinking",
+      "max_output_tokens": 64000,
+      "reasoning_budget": {
+        "kind": "manual",
+        "knob": "enabled.budget_tokens",
+        "strict": false
+      },
+      "usage_reasoning_key": "output_tokens_details.thinking_tokens",
+      "continuation": "opaque-blocks",
+      "api_version": "2023-06-01"
+    },
+    "source": "inherited:claude-haiku@4.5",
+    "verified": "2026-12-15"
+  },
+  "anthropic/claude-haiku-5-5": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "guaranteed",
+          "value": "disabled",
+          "max_effort": "high"
+        }
+      },
+      "sampling": "non-default-rejected",
+      "max_output_tokens": 128000,
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "default": "medium"
+      },
+      "usage_reasoning_key": "output_tokens_details.thinking_tokens",
+      "continuation": "opaque-blocks",
+      "api_version": "2023-06-01"
+    },
+    "source": "declared:claude-haiku@5.5",
+    "verified": "2026-12-15"
+  },
+  "anthropic/claude-haiku-5-5-20261001": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "guaranteed",
+          "value": "disabled",
+          "max_effort": "high"
+        }
+      },
+      "sampling": "non-default-rejected",
+      "max_output_tokens": 128000,
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "default": "medium"
+      },
+      "usage_reasoning_key": "output_tokens_details.thinking_tokens",
+      "continuation": "opaque-blocks",
+      "api_version": "2023-06-01"
+    },
+    "source": "inherited:claude-haiku@5.5",
+    "verified": "2026-12-15"
+  },
+  "anthropic/claude-haiku-5-6": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "guaranteed",
+          "value": "disabled",
+          "max_effort": "high"
+        }
+      },
+      "sampling": "non-default-rejected",
+      "max_output_tokens": 128000,
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "default": "medium"
+      },
+      "usage_reasoning_key": "output_tokens_details.thinking_tokens",
+      "continuation": "opaque-blocks",
+      "api_version": "2023-06-01"
+    },
+    "source": "inherited:claude-haiku@5.5",
+    "verified": "2026-12-15"
+  },
+  "anthropic/claude-haiku-6": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "guaranteed",
+          "value": "disabled",
+          "max_effort": "high"
+        }
+      },
+      "sampling": "non-default-rejected",
+      "max_output_tokens": 128000,
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "default": "medium"
+      },
+      "usage_reasoning_key": "output_tokens_details.thinking_tokens",
+      "continuation": "opaque-blocks",
+      "api_version": "2023-06-01"
+    },
+    "source": "inherited:claude-haiku@5.5",
+    "verified": "2026-12-15"
+  },
+  "anthropic/claude-mythos-5": {
+    "result": "refused",
+    "refusal": "model `claude-mythos-5` is not known to the reviewed profile xtask/model-profiles.toml for provider `anthropic`"
+  },
+  "anthropic/claude-mythos-5-1": {
+    "result": "refused",
+    "refusal": "model `claude-mythos-5-1` is not known to the reviewed profile xtask/model-profiles.toml for provider `anthropic`"
+  },
+  "anthropic/claude-mythos-preview": {
+    "result": "refused",
+    "refusal": "model `claude-mythos-preview` is not known to the reviewed profile xtask/model-profiles.toml for provider `anthropic`"
+  },
+  "anthropic/claude-opus-4-4": {
+    "result": "refused",
+    "refusal": "model `claude-opus-4-4` is not known to the reviewed profile xtask/model-profiles.toml for provider `anthropic`"
+  },
+  "anthropic/claude-opus-4-5": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": false,
+        "off": {
+          "kind": "guaranteed",
+          "value": "disabled"
+        }
+      },
+      "sampling": "accepted-unless-thinking",
+      "max_output_tokens": 64000,
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "default": "high"
+      },
+      "reasoning_budget": {
+        "kind": "manual",
+        "knob": "enabled.budget_tokens",
+        "strict": false
+      },
+      "usage_reasoning_key": "output_tokens_details.thinking_tokens",
+      "continuation": "opaque-blocks",
+      "api_version": "2023-06-01"
+    },
+    "source": "inherited:claude-opus@4.5",
+    "verified": "2026-12-15"
+  },
+  "anthropic/claude-opus-4-5-20251101": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": false,
+        "off": {
+          "kind": "guaranteed",
+          "value": "disabled"
+        }
+      },
+      "sampling": "accepted-unless-thinking",
+      "max_output_tokens": 64000,
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "default": "high"
+      },
+      "reasoning_budget": {
+        "kind": "manual",
+        "knob": "enabled.budget_tokens",
+        "strict": false
+      },
+      "usage_reasoning_key": "output_tokens_details.thinking_tokens",
+      "continuation": "opaque-blocks",
+      "api_version": "2023-06-01"
+    },
+    "source": "declared:claude-opus@4.5",
+    "verified": "2026-12-15"
+  },
+  "anthropic/claude-opus-4-6": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": false,
+        "off": {
+          "kind": "guaranteed",
+          "value": "disabled"
+        }
+      },
+      "sampling": "accepted-unless-thinking",
+      "max_output_tokens": 128000,
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "max"
+        ],
+        "default": "high"
+      },
+      "reasoning_budget": {
+        "kind": "manual",
+        "knob": "enabled.budget_tokens",
+        "strict": false
+      },
+      "usage_reasoning_key": "output_tokens_details.thinking_tokens",
+      "continuation": "opaque-blocks",
+      "api_version": "2023-06-01"
+    },
+    "source": "declared:claude-opus@4.6",
+    "verified": "2026-12-15"
+  },
+  "anthropic/claude-opus-4-6-20260101": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": false,
+        "off": {
+          "kind": "guaranteed",
+          "value": "disabled"
+        }
+      },
+      "sampling": "accepted-unless-thinking",
+      "max_output_tokens": 128000,
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "max"
+        ],
+        "default": "high"
+      },
+      "reasoning_budget": {
+        "kind": "manual",
+        "knob": "enabled.budget_tokens",
+        "strict": false
+      },
+      "usage_reasoning_key": "output_tokens_details.thinking_tokens",
+      "continuation": "opaque-blocks",
+      "api_version": "2023-06-01"
+    },
+    "source": "inherited:claude-opus@4.6",
+    "verified": "2026-12-15"
+  },
+  "anthropic/claude-opus-4-7": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": false,
+        "off": {
+          "kind": "guaranteed",
+          "value": "disabled"
+        }
+      },
+      "sampling": "non-default-rejected",
+      "max_output_tokens": 128000,
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "default": "high"
+      },
+      "usage_reasoning_key": "output_tokens_details.thinking_tokens",
+      "continuation": "opaque-blocks",
+      "api_version": "2023-06-01"
+    },
+    "source": "declared:claude-opus@4.7",
+    "verified": "2026-12-15"
+  },
+  "anthropic/claude-opus-4-8": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": false,
+        "off": {
+          "kind": "guaranteed",
+          "value": "disabled"
+        }
+      },
+      "sampling": "non-default-rejected",
+      "max_output_tokens": 128000,
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "default": "high"
+      },
+      "usage_reasoning_key": "output_tokens_details.thinking_tokens",
+      "continuation": "opaque-blocks",
+      "api_version": "2023-06-01"
+    },
+    "source": "declared:claude-opus@4.7",
+    "verified": "2026-12-15"
+  },
+  "anthropic/claude-opus-4-9": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": false,
+        "off": {
+          "kind": "guaranteed",
+          "value": "disabled"
+        }
+      },
+      "sampling": "non-default-rejected",
+      "max_output_tokens": 128000,
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "default": "high"
+      },
+      "usage_reasoning_key": "output_tokens_details.thinking_tokens",
+      "continuation": "opaque-blocks",
+      "api_version": "2023-06-01"
+    },
+    "source": "inherited:claude-opus@4.7",
+    "verified": "2026-12-15"
+  },
+  "anthropic/claude-opus-5": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "guaranteed",
+          "value": "disabled",
+          "max_effort": "high"
+        }
+      },
+      "sampling": "non-default-rejected",
+      "max_output_tokens": 128000,
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "default": "high"
+      },
+      "usage_reasoning_key": "output_tokens_details.thinking_tokens",
+      "continuation": "opaque-blocks",
+      "api_version": "2023-06-01"
+    },
+    "source": "declared:claude-opus@5.0",
+    "verified": "2026-12-15"
+  },
+  "anthropic/claude-opus-5-1": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "guaranteed",
+          "value": "disabled",
+          "max_effort": "high"
+        }
+      },
+      "sampling": "non-default-rejected",
+      "max_output_tokens": 128000,
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "default": "high"
+      },
+      "usage_reasoning_key": "output_tokens_details.thinking_tokens",
+      "continuation": "opaque-blocks",
+      "api_version": "2023-06-01"
+    },
+    "source": "inherited:claude-opus@5.0",
+    "verified": "2026-12-15"
+  },
+  "anthropic/claude-opus-5-4": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "guaranteed",
+          "value": "disabled",
+          "max_effort": "high"
+        }
+      },
+      "sampling": "non-default-rejected",
+      "max_output_tokens": 128000,
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "default": "high"
+      },
+      "usage_reasoning_key": "output_tokens_details.thinking_tokens",
+      "continuation": "opaque-blocks",
+      "api_version": "2023-06-01"
+    },
+    "source": "inherited:claude-opus@5.0",
+    "verified": "2026-12-15"
+  },
+  "anthropic/claude-opus-5-5": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "none"
+        }
+      },
+      "sampling": "non-default-rejected",
+      "max_output_tokens": 128000,
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "default": "medium"
+      },
+      "usage_reasoning_key": "output_tokens_details.thinking_tokens",
+      "continuation": "opaque-blocks",
+      "api_version": "2023-06-01"
+    },
+    "source": "declared:claude-opus@5.5",
+    "verified": "2026-12-15"
+  },
+  "anthropic/claude-opus-5-5-20261001": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "none"
+        }
+      },
+      "sampling": "non-default-rejected",
+      "max_output_tokens": 128000,
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "default": "medium"
+      },
+      "usage_reasoning_key": "output_tokens_details.thinking_tokens",
+      "continuation": "opaque-blocks",
+      "api_version": "2023-06-01"
+    },
+    "source": "inherited:claude-opus@5.5",
+    "verified": "2026-12-15"
+  },
+  "anthropic/claude-opus-5-6": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "none"
+        }
+      },
+      "sampling": "non-default-rejected",
+      "max_output_tokens": 128000,
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "default": "medium"
+      },
+      "usage_reasoning_key": "output_tokens_details.thinking_tokens",
+      "continuation": "opaque-blocks",
+      "api_version": "2023-06-01"
+    },
+    "source": "inherited:claude-opus@5.5",
+    "verified": "2026-12-15"
+  },
+  "anthropic/claude-opus-6": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "none"
+        }
+      },
+      "sampling": "non-default-rejected",
+      "max_output_tokens": 128000,
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "default": "medium"
+      },
+      "usage_reasoning_key": "output_tokens_details.thinking_tokens",
+      "continuation": "opaque-blocks",
+      "api_version": "2023-06-01"
+    },
+    "source": "inherited:claude-opus@5.5",
+    "verified": "2026-12-15"
+  },
+  "anthropic/claude-opus-6-1": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "none"
+        }
+      },
+      "sampling": "non-default-rejected",
+      "max_output_tokens": 128000,
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "default": "medium"
+      },
+      "usage_reasoning_key": "output_tokens_details.thinking_tokens",
+      "continuation": "opaque-blocks",
+      "api_version": "2023-06-01"
+    },
+    "source": "inherited:claude-opus@5.5",
+    "verified": "2026-12-15"
+  },
+  "anthropic/claude-sonnet-4-5": {
+    "result": "refused",
+    "refusal": "model `claude-sonnet-4-5` is not known to the reviewed profile xtask/model-profiles.toml for provider `anthropic`"
+  },
+  "anthropic/claude-sonnet-4-5-20250929": {
+    "result": "refused",
+    "refusal": "model `claude-sonnet-4-5-20250929` is not known to the reviewed profile xtask/model-profiles.toml for provider `anthropic`"
+  },
+  "anthropic/claude-sonnet-4-6": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": false,
+        "off": {
+          "kind": "guaranteed",
+          "value": "disabled"
+        }
+      },
+      "sampling": "accepted-unless-thinking",
+      "max_output_tokens": 128000,
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "max"
+        ],
+        "default": "high"
+      },
+      "reasoning_budget": {
+        "kind": "manual",
+        "knob": "enabled.budget_tokens",
+        "strict": false
+      },
+      "usage_reasoning_key": "output_tokens_details.thinking_tokens",
+      "continuation": "opaque-blocks",
+      "api_version": "2023-06-01"
+    },
+    "source": "declared:claude-sonnet@4.6",
+    "verified": "2026-12-15"
+  },
+  "anthropic/claude-sonnet-4-7": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": false,
+        "off": {
+          "kind": "guaranteed",
+          "value": "disabled"
+        }
+      },
+      "sampling": "accepted-unless-thinking",
+      "max_output_tokens": 128000,
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "max"
+        ],
+        "default": "high"
+      },
+      "reasoning_budget": {
+        "kind": "manual",
+        "knob": "enabled.budget_tokens",
+        "strict": false
+      },
+      "usage_reasoning_key": "output_tokens_details.thinking_tokens",
+      "continuation": "opaque-blocks",
+      "api_version": "2023-06-01"
+    },
+    "source": "inherited:claude-sonnet@4.6",
+    "verified": "2026-12-15"
+  },
+  "anthropic/claude-sonnet-5": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "guaranteed",
+          "value": "disabled"
+        }
+      },
+      "sampling": "non-default-rejected",
+      "max_output_tokens": 128000,
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "default": "high"
+      },
+      "usage_reasoning_key": "output_tokens_details.thinking_tokens",
+      "continuation": "opaque-blocks",
+      "api_version": "2023-06-01"
+    },
+    "source": "declared:claude-sonnet@5.0",
+    "verified": "2026-12-15"
+  },
+  "anthropic/claude-sonnet-5-4": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "guaranteed",
+          "value": "disabled"
+        }
+      },
+      "sampling": "non-default-rejected",
+      "max_output_tokens": 128000,
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "default": "high"
+      },
+      "usage_reasoning_key": "output_tokens_details.thinking_tokens",
+      "continuation": "opaque-blocks",
+      "api_version": "2023-06-01"
+    },
+    "source": "inherited:claude-sonnet@5.0",
+    "verified": "2026-12-15"
+  },
+  "anthropic/claude-sonnet-5-5": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "up_front_only",
+          "value": "between_tools",
+          "max_effort": "high"
+        }
+      },
+      "sampling": "non-default-rejected",
+      "max_output_tokens": 128000,
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "default": "high"
+      },
+      "usage_reasoning_key": "output_tokens_details.thinking_tokens",
+      "continuation": "opaque-blocks",
+      "api_version": "2023-06-01"
+    },
+    "source": "declared:claude-sonnet@5.5",
+    "verified": "2026-12-15"
+  },
+  "anthropic/claude-sonnet-5-5-20261001": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "up_front_only",
+          "value": "between_tools",
+          "max_effort": "high"
+        }
+      },
+      "sampling": "non-default-rejected",
+      "max_output_tokens": 128000,
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "default": "high"
+      },
+      "usage_reasoning_key": "output_tokens_details.thinking_tokens",
+      "continuation": "opaque-blocks",
+      "api_version": "2023-06-01"
+    },
+    "source": "inherited:claude-sonnet@5.5",
+    "verified": "2026-12-15"
+  },
+  "anthropic/claude-sonnet-5-5-preview": {
+    "result": "refused",
+    "refusal": "model `claude-sonnet-5-5-preview` is not known to the reviewed profile xtask/model-profiles.toml for provider `anthropic`"
+  },
+  "anthropic/claude-sonnet-5-6": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "up_front_only",
+          "value": "between_tools",
+          "max_effort": "high"
+        }
+      },
+      "sampling": "non-default-rejected",
+      "max_output_tokens": 128000,
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "default": "high"
+      },
+      "usage_reasoning_key": "output_tokens_details.thinking_tokens",
+      "continuation": "opaque-blocks",
+      "api_version": "2023-06-01"
+    },
+    "source": "inherited:claude-sonnet@5.5",
+    "verified": "2026-12-15"
+  },
+  "anthropic/claude-sonnet-6": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "up_front_only",
+          "value": "between_tools",
+          "max_effort": "high"
+        }
+      },
+      "sampling": "non-default-rejected",
+      "max_output_tokens": 128000,
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "default": "high"
+      },
+      "usage_reasoning_key": "output_tokens_details.thinking_tokens",
+      "continuation": "opaque-blocks",
+      "api_version": "2023-06-01"
+    },
+    "source": "inherited:claude-sonnet@5.5",
+    "verified": "2026-12-15"
+  },
+  "anthropic/claude-zephyr-5-5": {
+    "result": "refused",
+    "refusal": "model `claude-zephyr-5-5` is not known to the reviewed profile xtask/model-profiles.toml for provider `anthropic`"
+  },
+  "anthropic/sonnet-5-5": {
+    "result": "refused",
+    "refusal": "model `sonnet-5-5` is not known to the reviewed profile xtask/model-profiles.toml for provider `anthropic`"
+  },
+  "gemini/gemini-2.5-flash-lite": {
+    "result": "refused",
+    "refusal": "model `gemini-2.5-flash-lite` is not known to the reviewed profile xtask/model-profiles.toml for provider `gemini`"
+  },
+  "gemini/gemini-3.4-flash-lite": {
+    "result": "refused",
+    "refusal": "model `gemini-3.4-flash-lite` is not known to the reviewed profile xtask/model-profiles.toml for provider `gemini`"
+  },
+  "gemini/gemini-3.5-flash": {
+    "result": "refused",
+    "refusal": "model `gemini-3.5-flash` is not known to the reviewed profile xtask/model-profiles.toml for provider `gemini`"
+  },
+  "gemini/gemini-3.5-flash-lite": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "near_off",
+          "value": "minimal"
+        }
+      },
+      "sampling": "ignored",
+      "max_output_tokens": 65536,
+      "effort": {
+        "levels": [
+          "minimal",
+          "low",
+          "medium",
+          "high"
+        ],
+        "default": "minimal"
+      },
+      "usage_reasoning_key": "thoughtsTokenCount",
+      "continuation": "part-signatures"
+    },
+    "source": "declared:gemini-flash-lite@3.5",
+    "verified": "2026-12-15"
+  },
+  "gemini/gemini-3.6-flash-lite": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "near_off",
+          "value": "minimal"
+        }
+      },
+      "sampling": "ignored",
+      "max_output_tokens": 65536,
+      "effort": {
+        "levels": [
+          "minimal",
+          "low",
+          "medium",
+          "high"
+        ],
+        "default": "minimal"
+      },
+      "usage_reasoning_key": "thoughtsTokenCount",
+      "continuation": "part-signatures"
+    },
+    "source": "inherited:gemini-flash-lite@3.5",
+    "verified": "2026-12-15"
+  },
+  "gemini/gemini-4-flash-lite": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "near_off",
+          "value": "minimal"
+        }
+      },
+      "sampling": "ignored",
+      "max_output_tokens": 65536,
+      "effort": {
+        "levels": [
+          "minimal",
+          "low",
+          "medium",
+          "high"
+        ],
+        "default": "minimal"
+      },
+      "usage_reasoning_key": "thoughtsTokenCount",
+      "continuation": "part-signatures"
+    },
+    "source": "inherited:gemini-flash-lite@3.5",
+    "verified": "2026-12-15"
+  },
+  "kimi/kimi-k2.6": {
+    "result": "refused",
+    "refusal": "model `kimi-k2.6` is not known to the reviewed profile xtask/model-profiles.toml for provider `kimi`"
+  },
+  "kimi/kimi-k3-pro": {
+    "result": "refused",
+    "refusal": "model `kimi-k3-pro` is not known to the reviewed profile xtask/model-profiles.toml for provider `kimi`"
+  },
+  "kimi/kimi-k3.1-pro": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "none"
+        }
+      },
+      "sampling": "fixed",
+      "max_output_tokens": 1048576,
+      "effort": {
+        "levels": [
+          "low",
+          "high",
+          "max"
+        ],
+        "default": "max"
+      },
+      "usage_reasoning_key": "completion_tokens_details.reasoning_tokens",
+      "continuation": "full-assistant-message"
+    },
+    "source": "declared:kimi-pro@3.1",
+    "verified": "2026-12-15"
+  },
+  "kimi/kimi-k3.2-pro": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "none"
+        }
+      },
+      "sampling": "fixed",
+      "max_output_tokens": 1048576,
+      "effort": {
+        "levels": [
+          "low",
+          "high",
+          "max"
+        ],
+        "default": "max"
+      },
+      "usage_reasoning_key": "completion_tokens_details.reasoning_tokens",
+      "continuation": "full-assistant-message"
+    },
+    "source": "inherited:kimi-pro@3.1",
+    "verified": "2026-12-15"
+  },
+  "kimi/kimi-k4-pro": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "none"
+        }
+      },
+      "sampling": "fixed",
+      "max_output_tokens": 1048576,
+      "effort": {
+        "levels": [
+          "low",
+          "high",
+          "max"
+        ],
+        "default": "max"
+      },
+      "usage_reasoning_key": "completion_tokens_details.reasoning_tokens",
+      "continuation": "full-assistant-message"
+    },
+    "source": "inherited:kimi-pro@3.1",
+    "verified": "2026-12-15"
+  },
+  "ollama/llama3.1:70b": {
+    "result": "refused",
+    "refusal": "model `llama3.1:70b` is not known to the reviewed profile xtask/model-profiles.toml for provider `ollama`"
+  },
+  "ollama/llama3.1:8b": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "off": {
+          "kind": "unknown"
+        }
+      },
+      "sampling": "accepted",
+      "max_output_tokens": "runtime-configured",
+      "continuation": "none"
+    },
+    "source": "declared:models:llama3.1:8b",
+    "verified": "2026-12-15"
+  },
+  "ollama/qwen3:8b": {
+    "result": "refused",
+    "refusal": "model `qwen3:8b` is not known to the reviewed profile xtask/model-profiles.toml for provider `ollama`"
+  },
+  "openai/gpt-4": {
+    "result": "refused",
+    "refusal": "model `gpt-4` is not known to the reviewed profile xtask/model-profiles.toml for provider `openai`"
+  },
+  "openai/gpt-4o-mini": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": false,
+        "off": {
+          "kind": "none"
+        }
+      },
+      "sampling": "accepted",
+      "max_output_tokens": 16384,
+      "continuation": "none"
+    },
+    "source": "declared:models:gpt-4o-mini",
+    "verified": "2026-12-15"
+  },
+  "openai/gpt-4o-mini-2024-07-18": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": false,
+        "off": {
+          "kind": "none"
+        }
+      },
+      "sampling": "accepted",
+      "max_output_tokens": 16384,
+      "continuation": "none"
+    },
+    "source": "declared:models:gpt-4o-mini-2024-07-18",
+    "verified": "2026-12-15"
+  },
+  "openai/gpt-5.5-luna": {
+    "result": "refused",
+    "refusal": "model `gpt-5.5-luna` is not known to the reviewed profile xtask/model-profiles.toml for provider `openai`"
+  },
+  "openai/gpt-5.5-sol": {
+    "result": "refused",
+    "refusal": "model `gpt-5.5-sol` is not known to the reviewed profile xtask/model-profiles.toml for provider `openai`"
+  },
+  "openai/gpt-5.5-terra": {
+    "result": "refused",
+    "refusal": "model `gpt-5.5-terra` is not known to the reviewed profile xtask/model-profiles.toml for provider `openai`"
+  },
+  "openai/gpt-5.6-luna": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "guaranteed",
+          "value": "none"
+        }
+      },
+      "sampling": "unknown",
+      "max_output_tokens": 128000,
+      "effort": {
+        "levels": [
+          "none",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "default": "medium"
+      },
+      "usage_reasoning_key": "completion_tokens_details.reasoning_tokens",
+      "continuation": "none"
+    },
+    "source": "declared:gpt-luna@5.6",
+    "verified": "2026-12-15"
+  },
+  "openai/gpt-5.6-sol": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "guaranteed",
+          "value": "none"
+        }
+      },
+      "sampling": "unknown",
+      "max_output_tokens": 128000,
+      "effort": {
+        "levels": [
+          "none",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "default": "medium"
+      },
+      "usage_reasoning_key": "completion_tokens_details.reasoning_tokens",
+      "continuation": "none"
+    },
+    "source": "declared:gpt-sol@5.6",
+    "verified": "2026-12-15"
+  },
+  "openai/gpt-5.6-terra": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "guaranteed",
+          "value": "none"
+        }
+      },
+      "sampling": "unknown",
+      "max_output_tokens": 128000,
+      "effort": {
+        "levels": [
+          "none",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "default": "medium"
+      },
+      "usage_reasoning_key": "completion_tokens_details.reasoning_tokens",
+      "continuation": "none"
+    },
+    "source": "declared:gpt-terra@5.6",
+    "verified": "2026-12-15"
+  },
+  "openai/gpt-5.7-sol": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "guaranteed",
+          "value": "none"
+        }
+      },
+      "sampling": "unknown",
+      "max_output_tokens": 128000,
+      "effort": {
+        "levels": [
+          "none",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "default": "medium"
+      },
+      "usage_reasoning_key": "completion_tokens_details.reasoning_tokens",
+      "continuation": "none"
+    },
+    "source": "inherited:gpt-sol@5.6",
+    "verified": "2026-12-15"
+  },
+  "openai/gpt-5.7-terra": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "guaranteed",
+          "value": "none"
+        }
+      },
+      "sampling": "unknown",
+      "max_output_tokens": 128000,
+      "effort": {
+        "levels": [
+          "none",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "default": "medium"
+      },
+      "usage_reasoning_key": "completion_tokens_details.reasoning_tokens",
+      "continuation": "none"
+    },
+    "source": "inherited:gpt-terra@5.6",
+    "verified": "2026-12-15"
+  },
+  "openai/gpt-5.9-astra": {
+    "result": "refused",
+    "refusal": "model `gpt-5.9-astra` is not known to the reviewed profile xtask/model-profiles.toml for provider `openai`"
+  },
+  "openai/gpt-6-astra": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "none"
+        }
+      },
+      "sampling": "rejected-unless-effort-none",
+      "max_output_tokens": 128000,
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ]
+      },
+      "usage_reasoning_key": "completion_tokens_details.reasoning_tokens",
+      "continuation": "none"
+    },
+    "source": "declared:gpt-astra@6.0",
+    "verified": "2026-12-15"
+  },
+  "openai/gpt-6-luna": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "guaranteed",
+          "value": "none"
+        }
+      },
+      "sampling": "rejected-unless-effort-none",
+      "max_output_tokens": 128000,
+      "effort": {
+        "levels": [
+          "none",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "default": "medium"
+      },
+      "usage_reasoning_key": "completion_tokens_details.reasoning_tokens",
+      "continuation": "none"
+    },
+    "source": "declared:gpt-luna@6.0",
+    "verified": "2026-12-15"
+  },
+  "openai/gpt-6-sol": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "guaranteed",
+          "value": "none"
+        }
+      },
+      "sampling": "rejected-unless-effort-none",
+      "max_output_tokens": 128000,
+      "effort": {
+        "levels": [
+          "none",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "default": "medium"
+      },
+      "usage_reasoning_key": "completion_tokens_details.reasoning_tokens",
+      "continuation": "none"
+    },
+    "source": "declared:gpt-sol@6.0",
+    "verified": "2026-12-15"
+  },
+  "openai/gpt-6-terra": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "guaranteed",
+          "value": "none"
+        }
+      },
+      "sampling": "unknown",
+      "max_output_tokens": 128000,
+      "effort": {
+        "levels": [
+          "none",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "default": "medium"
+      },
+      "usage_reasoning_key": "completion_tokens_details.reasoning_tokens",
+      "continuation": "none"
+    },
+    "source": "inherited:gpt-terra@5.6",
+    "verified": "2026-12-15"
+  },
+  "openai/gpt-6.1-astra": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "none"
+        }
+      },
+      "sampling": "rejected-unless-effort-none",
+      "max_output_tokens": 128000,
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ]
+      },
+      "usage_reasoning_key": "completion_tokens_details.reasoning_tokens",
+      "continuation": "none"
+    },
+    "source": "inherited:gpt-astra@6.0",
+    "verified": "2026-12-15"
+  },
+  "openai/gpt-6.1-luna": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "guaranteed",
+          "value": "none"
+        }
+      },
+      "sampling": "rejected-unless-effort-none",
+      "max_output_tokens": 128000,
+      "effort": {
+        "levels": [
+          "none",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "default": "medium"
+      },
+      "usage_reasoning_key": "completion_tokens_details.reasoning_tokens",
+      "continuation": "none"
+    },
+    "source": "inherited:gpt-luna@6.0",
+    "verified": "2026-12-15"
+  },
+  "openai/gpt-6.1-sol": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "none"
+        }
+      },
+      "sampling": "rejected-unless-effort-none",
+      "max_output_tokens": 128000,
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "default": "medium"
+      },
+      "usage_reasoning_key": "completion_tokens_details.reasoning_tokens",
+      "continuation": "none"
+    },
+    "source": "declared:gpt-sol@6.1",
+    "verified": "2026-12-15"
+  },
+  "openai/gpt-6.2-sol": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "none"
+        }
+      },
+      "sampling": "rejected-unless-effort-none",
+      "max_output_tokens": 128000,
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "default": "medium"
+      },
+      "usage_reasoning_key": "completion_tokens_details.reasoning_tokens",
+      "continuation": "none"
+    },
+    "source": "inherited:gpt-sol@6.1",
+    "verified": "2026-12-15"
+  },
+  "openai/gpt-7-astra": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "none"
+        }
+      },
+      "sampling": "rejected-unless-effort-none",
+      "max_output_tokens": 128000,
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ]
+      },
+      "usage_reasoning_key": "completion_tokens_details.reasoning_tokens",
+      "continuation": "none"
+    },
+    "source": "inherited:gpt-astra@6.0",
+    "verified": "2026-12-15"
+  },
+  "openai/gpt-7-sol": {
+    "result": "resolved",
+    "facts": {
+      "thinking": {
+        "default_on": true,
+        "off": {
+          "kind": "none"
+        }
+      },
+      "sampling": "rejected-unless-effort-none",
+      "max_output_tokens": 128000,
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "default": "medium"
+      },
+      "usage_reasoning_key": "completion_tokens_details.reasoning_tokens",
+      "continuation": "none"
+    },
+    "source": "inherited:gpt-sol@6.1",
+    "verified": "2026-12-15"
+  }
+}

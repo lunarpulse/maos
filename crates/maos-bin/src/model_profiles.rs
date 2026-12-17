@@ -16,6 +16,11 @@ use serde::Deserialize;
 /// Provider ids supported by the composition root and audited by the gate.
 pub use maos_providers::PROVIDER_IDS;
 
+/// The resolver's result types, so the offline tools that call [`parse`] can
+/// name what they get back without linking this crate's provider dependency
+/// themselves.
+pub use maos_providers::model_profiles::{ProfileSource, ResolvedProfile};
+
 /// A malformed or inconsistent collection of reviewed profiles.
 #[derive(Debug, thiserror::Error)]
 pub enum LoadError {

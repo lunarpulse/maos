@@ -1,0 +1,10 @@
+# Declared differences between `model-profile-resolved.golden.json` and what the
+# reviewed profile resolves today. Empty while the golden matches the profile.
+# Each entry:
+#
+# [[change]]
+# provider = "anthropic"
+# id = "claude-opus-5-5"
+# kind = "changed"          # added | removed | changed
+# reason = "why the reviewed facts moved"
+# reviewed = "2026-12-17"
