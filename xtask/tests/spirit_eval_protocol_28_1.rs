@@ -4392,6 +4392,88 @@ fn only_a_live_record_cassette_the_line_agrees_with_makes_a_live_report() {
     }
 }
 
+/// `v1` as a v2 cassette: the schema string changed and every entry carries the three plan keys
+/// with deterministic values, nothing else touched.
+fn v2_fixture_from(v1: &Value) -> Value {
+    let mut cassette = v1.clone();
+    cassette["schema_version"] = json!("maos.journey.cassette/v2");
+    for (i, entry) in cassette["entries"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .enumerate()
+    {
+        entry["plan_sha256"] = json!(sha_of(format!("plan {i}").as_bytes()));
+        entry["applied"] = json!("unrecorded:not_captured");
+        entry["reasoning_tokens"] = Value::Null;
+    }
+    cassette
+}
+
+#[test]
+fn eval_report_reads_v2_cassette() {
+    // The halt report validates each entry's prompt binding; the distill fixture report has
+    // no per-entry guard to keep, so only its parity is asserted.
+    for (results, cassette_name, refuses_wildcard) in [
+        ("butler.k1.results.jsonl", CASSETTE, true),
+        (
+            "researcher.k1.results.jsonl",
+            "distill-corpus-v0.live.json",
+            false,
+        ),
+    ] {
+        let reference = aggregate(&fixtures().join(results), &fixtures(), &[]);
+        let v1: Value =
+            serde_json::from_slice(&std::fs::read(fixtures().join(cassette_name)).unwrap())
+                .unwrap();
+        let v2 = v2_fixture_from(&v1);
+        let dir = tempfile::tempdir().unwrap();
+        let report_over = |cassette: &Value| {
+            let sha = write_cassette(dir.path(), cassette_name, cassette);
+            let mut line = lines_of(results).remove(0);
+            line["cassette_sha256"] = json!(sha);
+            let path = write_lines(dir.path(), "results.jsonl", &[line]);
+            aggregate(&path, dir.path(), &[])
+        };
+
+        // The same report, line for line, over the v2 recording as over the archived v1 one;
+        // only the digest of the file it names differs.
+        let out = report_over(&v2);
+        assert_eq!(
+            out.status.code(),
+            reference.status.code(),
+            "{results}: {}",
+            stderr(&out)
+        );
+        let (mut got, mut want) = (json_of(&out), json_of(&reference));
+        for report in [&mut got, &mut want] {
+            for run in report["runs"].as_array_mut().unwrap() {
+                assert!(run
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("cassette_sha256")
+                    .is_some());
+            }
+        }
+        assert_eq!(got, want, "{results}");
+
+        if !refuses_wildcard {
+            continue;
+        }
+        // A v2 entry with a zero prompt hash is still a replay wildcard, refused as on v1.
+        let mut wildcard = v2.clone();
+        wildcard["entries"][0]["prompt_sha256"] = json!("0".repeat(64));
+        let out = report_over(&wildcard);
+        assert_eq!(out.status.code(), Some(1), "{results}: {}", stderr(&out));
+        assert!(
+            stderr(&out).contains("exact prompt hash"),
+            "{results}: {}",
+            stderr(&out)
+        );
+        assert!(out.stdout.is_empty(), "{results}");
+    }
+}
+
 /// A perfect (no false positive) Butler report, as JSON.
 fn perfect_report(dir: &Path) -> (PathBuf, Value) {
     let all_clear: Vec<(&str, bool)> = FALSE_POSITIVES.iter().map(|id| (*id, false)).collect();

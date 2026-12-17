@@ -90,7 +90,11 @@ fn surveyed() -> Vec<(String, Vec<String>)> {
 /// The recording is a live recording by the pinned model: survey completions
 /// first, then one judge reply per finding, every entry attributed to the pin.
 fn check_identity(cassette: &Value, pin: &str, findings: usize) -> Result<(), String> {
-    if cassette["schema_version"] != "maos.journey.cassette/v1" {
+    // A new recording is v2; the committed one is v1.
+    if !matches!(
+        cassette["schema_version"].as_str(),
+        Some("maos.journey.cassette/v1" | "maos.journey.cassette/v2")
+    ) {
         return Err(format!("schema_version {}", cassette["schema_version"]));
     }
     if cassette["provenance"] != "live-record" {
@@ -502,6 +506,14 @@ fn a_seed_recording_is_refused() {
     seeded["model_id"] = "hand-authored-seed".into();
     let err = check_identity(&seeded, &pin, n).unwrap_err();
     assert!(err.contains("the manifest pins"), "{err}");
+
+    // A re-recording is v2 and is the same identity; no other schema is.
+    let mut rerecorded = cassette();
+    rerecorded["schema_version"] = "maos.journey.cassette/v2".into();
+    check_identity(&rerecorded, &pin, n).unwrap();
+    rerecorded["schema_version"] = "maos.journey.cassette/v3".into();
+    let err = check_identity(&rerecorded, &pin, n).unwrap_err();
+    assert!(err.contains("schema_version"), "{err}");
 
     let mut other = cassette();
     other["entries"][3]["response"]["provider_attribution"]["model_id"] = "stub-model".into();

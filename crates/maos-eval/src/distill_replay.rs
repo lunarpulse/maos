@@ -1954,6 +1954,113 @@ mod tests {
 
     const RETIRED: &str = "temperature = 0.0\ntop_p = 1.0\nseed = 1803\n";
 
+    /// `v1` as a v2 cassette: the schema string changed and every entry carries the three plan
+    /// keys with deterministic values, nothing else touched.
+    fn v2_fixture_from(v1: &serde_json::Value) -> serde_json::Value {
+        let mut cassette = v1.clone();
+        cassette["schema_version"] = "maos.journey.cassette/v2".into();
+        for (i, entry) in cassette["entries"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .enumerate()
+        {
+            entry["plan_sha256"] =
+                crate::onboarding_gate_corpus::sha256_hex(format!("plan {i}").as_bytes()).into();
+            entry["applied"] = "unrecorded:not_captured".into();
+            entry["reasoning_tokens"] = serde_json::Value::Null;
+        }
+        cassette
+    }
+
+    /// A judge-only archive of two findings judged twice, built as v1: the result line, the
+    /// full survey recording (one survey entry, then the two judge prompts) and the judge output.
+    fn judge_archive(model: &str) -> (serde_json::Value, serde_json::Value, serde_json::Value) {
+        let hash = |what: &str| crate::onboarding_gate_corpus::sha256_hex(what.as_bytes());
+        let reply = |sequence: usize, prompt: &str| {
+            serde_json::json!({
+                "sequence": sequence,
+                "prompt_sha256": hash(prompt),
+                "prompt_len": prompt.len(),
+                "response": {
+                    "text": "faithful",
+                    "provider_attribution": {"provider_id": JUDGE_PROVIDER, "model_id": model},
+                },
+            })
+        };
+        let line = serde_json::json!({
+            "event": "eval_distill",
+            "judge_prompt_sha256": hash("judge template"),
+            "judge_repeat": {
+                "k": 2,
+                "judge_calls": 4,
+                "findings": {
+                    "c1": {"verdicts": [true, true]},
+                    "c2": {"verdicts": [true, true]},
+                },
+            },
+        });
+        let survey = serde_json::json!({
+            "provenance": "live-record",
+            "entries": [
+                {"sequence": 0, "prompt_sha256": hash("survey"), "prompt_len": 6, "response": {"text": "{}"}},
+                reply(1, "judge one"),
+                reply(2, "judge two"),
+            ],
+        });
+        let output = serde_json::json!({
+            "provenance": "live-record",
+            "entries": [
+                reply(0, "judge one"),
+                reply(1, "judge one"),
+                reply(2, "judge two"),
+                reply(3, "judge two"),
+            ],
+        });
+        (line, survey, output)
+    }
+
+    #[test]
+    fn distill_replay_reads_v2_cassette() {
+        // The committed promoted recording, read as v1 and as its v2 fixture.
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../maos-journey-test/cassettes/j-researcher/distill-corpus-v0.promoted.json");
+        let (_, v1) = read_cassette(&path).unwrap();
+        let v2 = v2_fixture_from(&v1);
+        let (_, parsed) = parse_cassette(&path, serde_json::to_vec(&v2).unwrap()).unwrap();
+        assert_eq!(parsed, v2);
+        assert_eq!(live_layout(&parsed), live_layout(&v1));
+        assert_eq!(check_recording(&parsed), check_recording(&v1));
+        assert_eq!(check_recording(&parsed), Ok(()));
+
+        // The judge replay and the survey order give the same answer over v2 as over v1.
+        let model = "claude-sonnet-5-5";
+        let (line, survey, output) = judge_archive(model);
+        let (survey_v2, output_v2) = (v2_fixture_from(&survey), v2_fixture_from(&output));
+        let counts = verify_judge_replay(&line, &output, None, JUDGE_PROVIDER, model).unwrap();
+        assert_eq!(
+            verify_judge_replay(&line, &output_v2, None, JUDGE_PROVIDER, model),
+            Ok(counts.clone())
+        );
+        assert_eq!(
+            verify_survey_judge_order(&survey_v2, &output_v2, &counts, JUDGE_PROVIDER, model),
+            Ok(())
+        );
+
+        // A malformed or zero prompt hash on a v2 entry is refused by the guard that refuses it
+        // on v1: the binding checks, not anything about the plan keys.
+        let mut malformed = output_v2.clone();
+        malformed["entries"][1]["prompt_sha256"] = "ABC".into();
+        let error =
+            verify_judge_replay(&line, &malformed, None, JUDGE_PROVIDER, model).unwrap_err();
+        assert!(error.contains("judge reply 1: no prompt_sha256"), "{error}");
+        let mut zero = output_v2;
+        zero["entries"][2]["prompt_sha256"] = "0".repeat(64).into();
+        let error = verify_survey_judge_order(&survey_v2, &zero, &counts, JUDGE_PROVIDER, model)
+            .unwrap_err();
+        assert!(error.contains("judge reply 2 is not bound"), "{error}");
+    }
+
     #[test]
     fn live_admission_refuses_a_sampling_key_beside_prefer_greedy_by_presence() {
         for key in [

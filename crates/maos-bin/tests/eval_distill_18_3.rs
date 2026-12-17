@@ -545,6 +545,127 @@ fn record_through_the_router_writes_a_live_cassette_and_sidecar_that_replay_gree
     assert!(stderr(&out).contains("unconsumed"), "{}", stderr(&out));
 }
 
+/// What the recorder wrote, as the v1 file it would have been before plan keys existed. A
+/// replay builds the requests whose plan digests a v2 entry must carry, so only a recording
+/// can say them; the twin is the same evidence without the three keys.
+fn v1_twin_of(recording: &Value) -> Value {
+    let mut twin = recording.clone();
+    twin["schema_version"] = "maos.journey.cassette/v1".into();
+    for entry in twin["entries"].as_array_mut().unwrap() {
+        let entry = entry.as_object_mut().unwrap();
+        for key in ["plan_sha256", "applied", "reasoning_tokens"] {
+            entry.remove(key).expect("a v2 entry carries the plan keys");
+        }
+    }
+    twin
+}
+
+/// The result line without the two keys that name the file it replayed.
+fn without_file_identity(mut line: Value) -> Value {
+    let line_object = line.as_object_mut().unwrap();
+    for key in ["cassette", "cassette_sha256"] {
+        line_object.remove(key);
+    }
+    line
+}
+
+#[test]
+fn eval_distill_replays_v2_recording() {
+    let home = tempfile::tempdir().unwrap();
+    let (run, recorded) = record(home.path(), faithful, None);
+    run.unwrap();
+    let v2 = read_json(&recorded);
+    assert_eq!(v2["schema_version"], "maos.journey.cassette/v2");
+    let entries = v2["entries"].as_array().unwrap().len();
+    let v1 = v1_twin_of(&v2);
+
+    let replay = |name: &str, cassette: &Value| {
+        let path = home.path().join(name);
+        std::fs::write(&path, serde_json::to_vec(cassette).unwrap()).unwrap();
+        eval(
+            home.path(),
+            &[
+                "--class",
+                "researcher",
+                "--cassette",
+                path.to_str().unwrap(),
+            ],
+        )
+    };
+    let out_v2 = replay("replay-v2.json", &v2);
+    let out_v1 = replay("replay-v1.json", &v1);
+    assert_eq!(out_v2.status.code(), Some(0), "{}", stderr(&out_v2));
+    assert_eq!(out_v1.status.code(), Some(0), "{}", stderr(&out_v1));
+    let (line_v2, line_v1) = (line(&out_v2), line(&out_v1));
+    assert_eq!(
+        line_v2["completions_consumed"],
+        line_v1["completions_consumed"]
+    );
+    assert_eq!(
+        without_file_identity(line_v2),
+        without_file_identity(line_v1)
+    );
+    // Each replay says how many entries skipped the plan comparison.
+    assert!(
+        stderr(&out_v2).contains(&format!(
+            "cassette plan coverage: recorded={entries} unrecorded-v1=0 seed=0"
+        )),
+        "{}",
+        stderr(&out_v2)
+    );
+    assert!(
+        stderr(&out_v1).contains(&format!(
+            "cassette plan coverage: recorded=0 unrecorded-v1={entries} seed=0"
+        )),
+        "{}",
+        stderr(&out_v1)
+    );
+
+    // The wildcard guard still fires on a v2 entry (its plan keys are intact).
+    let mut wildcard = v2.clone();
+    wildcard["entries"][0]["prompt_sha256"] = "0".repeat(64).into();
+    let out = replay("wildcard.json", &wildcard);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("entry 0: workflow replay requires an exact prompt hash"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[test]
+fn eval_distill_refuses_a_v2_recording_that_asks_for_another_plan() {
+    let home = tempfile::tempdir().unwrap();
+    let (run, recorded) = record(home.path(), faithful, None);
+    run.unwrap();
+    let mut drifted = read_json(&recorded);
+    let recorded_plan = drifted["entries"][0]["plan_sha256"].as_str().unwrap();
+    let other = if recorded_plan.starts_with('a') {
+        "b"
+    } else {
+        "a"
+    };
+    drifted["entries"][0]["plan_sha256"] = format!("{other}{}", &recorded_plan[1..]).into();
+    let path = home.path().join("drifted-plan.json");
+    std::fs::write(&path, serde_json::to_vec(&drifted).unwrap()).unwrap();
+    let out = eval(
+        home.path(),
+        &[
+            "--class",
+            "researcher",
+            "--cassette",
+            path.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("plan drift at seq"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(out.stdout.is_empty(), "no scored line for a drifted plan");
+}
+
 /// D-28-3-R1 B: a promoted live recording is committed BESIDE the seed
 /// (`distill-corpus-v0.promoted.json`), never over it. The seed stays the
 /// default replay and the completion-planted controls source; another
