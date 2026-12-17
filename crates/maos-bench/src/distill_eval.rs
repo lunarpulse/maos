@@ -18,13 +18,14 @@
 //! Scoring is `maos_eval::distill_replay`'s.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use maos_domain::invariants::i1::{IntentClass, Scope};
 use maos_domain::invariants::i3::FrameOrigin;
+use maos_domain::ports::inference::{Applied, UnrecordedWhy};
 use maos_domain::ports::{InferencePort, LogRecallPort};
 use maos_eval::distill_replay::{self as scorer, DistillRow, FindingFacts, ScenarioFacts};
 use maos_eval::distill_replay::{DistillFloorRecord, DistillFloors};
@@ -491,9 +492,8 @@ fn run(
         .and_then(|model| Ok((model, judge_config.wire_provider()?)))
         .map_err(|e| format!("{}: {e}", scorer::JUDGE_CONFIG))?;
     // The judge goes through the same driver check as any other request, but
-    // a replay never reaches a driver, and `judge_temperature_applied` below is
-    // computed before any call; an id the reviewed profile cannot resolve would
-    // otherwise be reported as if it had been served.
+    // a replay never reaches a driver; an id the reviewed profile cannot
+    // resolve would otherwise be reported as if it had been served.
     maos_providers::known_models::check(&judge_provider, &model)
         .map_err(|e| format!("{}: {e}", scorer::JUDGE_CONFIG))?;
     // Story 28-3 (28.3 plan, preflight): everything knowable before a paid
@@ -528,13 +528,6 @@ fn run(
     // manifest pins for its provider, as in production.
     let pinned = pinned_model(&caps.provider.complete, &provider);
     let survey_pin = pinned.as_deref().map(Arc::<str>::from);
-    // The pinned `temperature = 0.0` reaches the wire only if the judge's model
-    // accepts one (the Anthropic driver omits it where the reviewed profile
-    // says a non-default value is rejected); the verdict sidecar and the report
-    // line say which, so the provenance is true. The answer comes from the
-    // driver's own request-plan resolution, never a separate model list.
-    let temperature_applied =
-        provider != "anthropic" || maos_providers::anthropic::temperature_applied(&model);
     let route = |driver: Arc<dyn maos_providers::Provider>| {
         let drivers = BTreeMap::from([(provider.clone(), driver)]);
         Arc::new(MultiProviderRouter::new(drivers, Some(provider.clone())))
@@ -787,6 +780,10 @@ fn run(
     // judge was asked with, against the judge calls made.
     let mut judge_tokens = std::collections::HashSet::new();
     let mut judge_repeat_total = 0usize;
+    // What each judge call's driver reported applying, in call order; the
+    // verdict sidecar aggregates it. A driver that publishes nothing is
+    // `NOT_CAPTURED`, never a guess from the model.
+    let mut judge_applied_calls: Vec<Applied> = Vec::new();
     // Story 28-3 (D-28-3-03 A): per-finding judge verdicts over the repeats and
     // per-pass faithful totals (pass p = the p-th reply of every finding).
     let repeats = judge_repeat.as_ref().map_or(1, |repeat| repeat.k);
@@ -874,8 +871,14 @@ fn run(
                     let token = mint(EVAL_PID, &provider)?;
                     // Story 18-4 (BH-3 witness): one token per judge call.
                     judge_tokens.insert(token.token_id.0);
-                    let req = scorer::judge_request(EVAL_PID, token, pair, &provider, &model);
+                    let slot = Arc::new(OnceLock::new());
+                    let req = scorer::judge_request(EVAL_PID, token, pair, &provider, &model)
+                        .with_model_observation(Arc::clone(&slot));
                     let response = judge.complete(req).map_err(|e| format!("judge: {e}"))?;
+                    judge_applied_calls.push(
+                        slot.get()
+                            .map_or(Applied::NOT_CAPTURED, |o| o.applied.clone()),
+                    );
                     calls += 1;
                     judge_repeat_total += 1;
                     // Every reply — not only the first of a finding — must be
@@ -939,7 +942,7 @@ fn run(
         let sidecar = scorer::verdicts_sidecar(&cassette);
         write_replacing(
             &sidecar,
-            &scorer::live_verdicts(&facts, &model, temperature_applied)?,
+            &scorer::live_verdicts(&facts, &model, &judge_applied(&judge_applied_calls))?,
         )
         .map_err(|e| format!("verdicts sidecar {sidecar:?}: {e}"))?;
     }
@@ -1048,7 +1051,7 @@ fn run(
         "prompt_version": researcher::SYNTHESIS_PROMPT_VERSION,
         "prompt_template_sha256": sha256_hex(researcher::SYNTHESIS_PROMPT_TEMPLATE.as_bytes()),
         "judge_prompt_sha256": sha256_hex(scorer::JUDGE_PROMPT.as_bytes()),
-        "judge_temperature_applied": temperature_applied,
+        "judge_applied": replayed_judge_applied(judge_calls),
         "completions_consumed": calls,
         "judge_calls": judge_calls,
         "judge_tokens_minted": judge_tokens.len(),
@@ -1365,4 +1368,238 @@ fn check_judge_only_survey(
         }
     }
     Ok(())
+}
+
+/// One `judge_applied` object; the key set and rules are those `eval-report`
+/// validates.
+fn applied_object(
+    state: &str,
+    greedy: serde_json::Value,
+    reason: Option<&str>,
+    calls: usize,
+    recorded: usize,
+    degradations: &BTreeSet<&str>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "state": state,
+        "greedy_applied": greedy,
+        "reason": reason,
+        "calls": calls,
+        "recorded_calls": recorded,
+        "degradations": degradations,
+    })
+}
+
+/// What the judge's drivers reported applying over one run, from one `Applied`
+/// per call: every call recorded and equal is `recorded`; recorded calls that
+/// disagree, or only some recorded, is `mixed`; none recorded is `unrecorded`
+/// with the one reason every call shares (else `not_captured`). `null` is never
+/// `false`: a value nobody observed is never reported as a boolean.
+pub fn judge_applied(calls: &[Applied]) -> serde_json::Value {
+    let recorded: Vec<_> = calls
+        .iter()
+        .filter_map(|applied| match applied {
+            Applied::Recorded(params) => Some(params),
+            Applied::Unrecorded { .. } => None,
+        })
+        .collect();
+    let degradations: BTreeSet<&str> = recorded
+        .iter()
+        .flat_map(|params| params.degradations.iter().map(|d| d.as_str()))
+        .collect();
+    let (total, seen) = (calls.len(), recorded.len());
+    let null = serde_json::Value::Null;
+    if total == 0 {
+        return applied_object(
+            "unrecorded",
+            null,
+            Some("no_judge_calls"),
+            0,
+            0,
+            &degradations,
+        );
+    }
+    if seen == total {
+        let first = recorded[0].greedy_applied;
+        return if recorded.iter().all(|p| p.greedy_applied == first) {
+            applied_object("recorded", first.into(), None, total, seen, &degradations)
+        } else {
+            applied_object(
+                "mixed",
+                null,
+                Some("mixed_values"),
+                total,
+                seen,
+                &degradations,
+            )
+        };
+    }
+    if seen > 0 {
+        return applied_object(
+            "mixed",
+            null,
+            Some("mixed_recorded_and_unrecorded"),
+            total,
+            seen,
+            &degradations,
+        );
+    }
+    let why = |applied: &Applied| match applied {
+        Applied::Unrecorded { why } => Some(*why),
+        Applied::Recorded(_) => None,
+    };
+    let shared = why(&calls[0]).filter(|first| calls.iter().all(|a| why(a) == Some(*first)));
+    let reason = shared.unwrap_or(UnrecordedWhy::NotCaptured).as_str();
+    applied_object("unrecorded", null, Some(reason), total, 0, &degradations)
+}
+
+/// The result line's answer, derivable from its cassette alone: a cassette
+/// carries no applied record, so a run with judge calls was replayed from
+/// before one existed, and a run with none asked nothing.
+fn replayed_judge_applied(judge_calls: usize) -> serde_json::Value {
+    if judge_calls == 0 {
+        return judge_applied(&[]);
+    }
+    let reason = UnrecordedWhy::PreS6Replay.as_str();
+    applied_object(
+        "unrecorded",
+        serde_json::Value::Null,
+        Some(reason),
+        judge_calls,
+        0,
+        &BTreeSet::new(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use maos_domain::ports::inference::{AppliedParams, Degradation, ThinkingApplied};
+    use serde_json::{json, Value};
+
+    fn recorded(greedy: bool, degradations: &[Degradation]) -> Applied {
+        Applied::Recorded(AppliedParams {
+            model: "m".into(),
+            effort: None,
+            thinking: ThinkingApplied::Off,
+            greedy_applied: greedy,
+            wire_output_cap: 8,
+            degradations: degradations.to_vec(),
+            profile_source: "none".into(),
+            profile_verified: None,
+        })
+    }
+
+    fn unrecorded(why: UnrecordedWhy) -> Applied {
+        Applied::Unrecorded { why }
+    }
+
+    fn shape(a: &Value) -> (String, Value, Value, u64, u64) {
+        (
+            a["state"].as_str().unwrap().to_owned(),
+            a["greedy_applied"].clone(),
+            a["reason"].clone(),
+            a["calls"].as_u64().unwrap(),
+            a["recorded_calls"].as_u64().unwrap(),
+        )
+    }
+
+    #[test]
+    fn judge_applied_truth_table() {
+        use Degradation::{EffortNotCarried, SamplingNotSent};
+        let not_captured = || unrecorded(UnrecordedWhy::NotCaptured);
+        let replayed = || unrecorded(UnrecordedWhy::PreS6Replay);
+        let rows: Vec<(
+            &str,
+            Vec<Applied>,
+            (&str, Value, Value, u64, u64),
+            Vec<&str>,
+        )> = vec![
+            (
+                "no calls",
+                vec![],
+                ("unrecorded", Value::Null, json!("no_judge_calls"), 0, 0),
+                vec![],
+            ),
+            (
+                "all greedy",
+                vec![recorded(true, &[]), recorded(true, &[])],
+                ("recorded", json!(true), Value::Null, 2, 2),
+                vec![],
+            ),
+            (
+                "all not greedy, degradations are the sorted distinct union",
+                vec![
+                    recorded(false, &[SamplingNotSent]),
+                    recorded(false, &[SamplingNotSent, EffortNotCarried]),
+                ],
+                ("recorded", json!(false), Value::Null, 2, 2),
+                vec!["effort_not_carried", "sampling_not_sent"],
+            ),
+            (
+                "recorded calls disagree",
+                vec![recorded(true, &[]), recorded(false, &[SamplingNotSent])],
+                ("mixed", Value::Null, json!("mixed_values"), 2, 2),
+                vec!["sampling_not_sent"],
+            ),
+            (
+                "some recorded, some not",
+                vec![recorded(true, &[]), not_captured(), replayed()],
+                (
+                    "mixed",
+                    Value::Null,
+                    json!("mixed_recorded_and_unrecorded"),
+                    3,
+                    1,
+                ),
+                vec![],
+            ),
+            (
+                "none recorded, one shared reason",
+                vec![replayed(), replayed()],
+                ("unrecorded", Value::Null, json!("pre_s6_replay"), 2, 0),
+                vec![],
+            ),
+            (
+                "none recorded, reasons differ collapse to not_captured",
+                vec![replayed(), not_captured()],
+                ("unrecorded", Value::Null, json!("not_captured"), 2, 0),
+                vec![],
+            ),
+        ];
+        for (name, calls, want, degradations) in rows {
+            let got = judge_applied(&calls);
+            let (state, greedy, reason, total, seen) = want;
+            assert_eq!(
+                shape(&got),
+                (state.to_owned(), greedy, reason, total, seen),
+                "{name}"
+            );
+            assert_eq!(got["degradations"], json!(degradations), "{name}");
+        }
+    }
+
+    #[test]
+    fn judge_unrecorded_applied_is_null() {
+        let calls = vec![unrecorded(UnrecordedWhy::PreS6Replay); 3];
+        let got = judge_applied(&calls);
+        assert_eq!(
+            got,
+            json!({
+                "state": "unrecorded",
+                "greedy_applied": null,
+                "reason": "pre_s6_replay",
+                "calls": 3,
+                "recorded_calls": 0,
+                "degradations": [],
+            })
+        );
+        let text = got.to_string();
+        assert!(!text.contains("true") && !text.contains("false"), "{text}");
+        // The result line says the same for a run with judge calls, and says
+        // no call was made for one without.
+        assert_eq!(replayed_judge_applied(3), got);
+        assert_eq!(replayed_judge_applied(0)["reason"], "no_judge_calls");
+        assert_eq!(replayed_judge_applied(0)["state"], "unrecorded");
+    }
 }

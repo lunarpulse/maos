@@ -6255,6 +6255,56 @@ fn a_local_record_batch_is_bound_calibrated_and_never_taken_for_hosted() {
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert_eq!(json_of(&out)["evidence"]["class"], "local-record");
 
+    // The lines the current build writes carry `judge_applied` and no boolean.
+    for line in lines.iter() {
+        assert!(line.get("judge_temperature_applied").is_none());
+        assert_eq!(line["judge_applied"]["state"], "unrecorded");
+    }
+    // That value must be what the recording re-derives, under the promoting
+    // verification as in any other.
+    let mut reasoned = lines.to_vec();
+    for line in &mut reasoned {
+        assert_ne!(line["judge_applied"]["reason"], json!("not_captured"));
+        line["judge_applied"]["reason"] = json!("not_captured");
+    }
+    let (reasoned_results, reasoned_dispatch) = rebind("reasoned", &reasoned, records.clone());
+    refused(
+        &local(
+            &reasoned_results,
+            &reasoned_dispatch,
+            &["--require-archive"],
+        ),
+        "a judge_applied that is not the re-derived one",
+        "run 1: `judge_applied` is not what its recording re-derives",
+    );
+    // An archived line of the historical form still verifies: its boolean
+    // and the re-derived `judge_applied` are the only pair not compared.
+    let historical: Vec<Value> = lines
+        .iter()
+        .map(|line| {
+            let mut line = line.clone();
+            line.as_object_mut().unwrap().remove("judge_applied");
+            line["judge_temperature_applied"] = json!(false);
+            line
+        })
+        .collect();
+    let (old_results, old_dispatch) = rebind("historical", &historical, records.clone());
+    let out = local(&old_results, &old_dispatch, &["--require-archive"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    // ... but nothing else is loosened for it: another key still has to match.
+    let mut tampered = historical.clone();
+    for line in &mut tampered {
+        let was = line["completions_consumed"].clone();
+        line["completions_consumed"] = json!(was.as_u64().unwrap() + 1);
+        assert_ne!(line["completions_consumed"], was);
+    }
+    let (bad_results, bad_dispatch) = rebind("historical-tampered", &tampered, records.clone());
+    refused(
+        &local(&bad_results, &bad_dispatch, &["--require-archive"]),
+        "a historical line with another key tampered",
+        "run 1: `completions_consumed` is not what its recording re-derives",
+    );
+
     // A dirty worktree is disclosed, never silently accepted for calibration
     // or promotion (every receipt consistently says so; nothing else changed).
     let mut dirty = records.clone();

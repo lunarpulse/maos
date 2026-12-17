@@ -2,8 +2,8 @@
 //!
 //! The Anthropic driver needs two wire decisions per model id: whether to omit
 //! `temperature`, and which `thinking` off switch (if any) to send. Both come
-//! from here, so the request builder and the judge's provenance
-//! (`judge_temperature_applied`) can never disagree.
+//! from here, so the request builder and the applied record the driver publishes
+//! (`AppliedParams::greedy_applied`) can never disagree.
 //!
 //! This is a projection of `xtask/model-profiles.toml`, not a second source of
 //! truth: this crate carries no TOML parser and linking the full profile

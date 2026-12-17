@@ -25,7 +25,8 @@ use maos_bench::distill_eval::{evaluate, DistillRun};
 use maos_bench::halt_eval::Completions;
 use maos_bin::cassette_replay::{CassetteRecordProvider, CassetteRecorder, CassetteReplayProvider};
 use maos_domain::ports::inference::{
-    InferenceRequest, InferenceResponse, ProviderAttribution, StopReason, TokenUsage,
+    Applied, AppliedParams, Degradation, InferenceRequest, InferenceResponse, ModelObservation,
+    ProviderAttribution, StopReason, ThinkingApplied, TokenUsage,
 };
 use maos_eval::distill_replay::{CASSETTE, JUDGE_PROMPT};
 use maos_kernel_core::inference::router::MultiProviderRouter;
@@ -188,10 +189,44 @@ enum ReplyKind {
     Judge,
 }
 
+/// Publish what a driver reports applying on `req`'s capture slot (a no-op
+/// without one). The observation names the model the request asked for; the
+/// reply attribution the tests tamper with is checked by the bench itself.
+fn publish_applied(req: &InferenceRequest, greedy: bool) {
+    let requested = req.options.model_id.clone().unwrap_or_default();
+    req.publish_model_observation(ModelObservation {
+        provider_id: "anthropic".into(),
+        requested_model: requested.clone(),
+        returned_model: Some(requested.clone()),
+        usage: TokenUsage {
+            input_tokens: 1,
+            output_tokens: 1,
+        },
+        applied: Applied::Recorded(AppliedParams {
+            model: requested,
+            effort: None,
+            thinking: ThinkingApplied::Off,
+            greedy_applied: greedy,
+            wire_output_cap: req.options.max_tokens,
+            degradations: if greedy {
+                vec![]
+            } else {
+                vec![Degradation::SamplingNotSent]
+            },
+            profile_source: "none".into(),
+            profile_verified: None,
+        }),
+        reasoning_tokens: None,
+    });
+}
+
 struct StubProvider {
     answers: Vec<(String, String)>,
     judge: fn(&str) -> &'static str,
     model_override: Option<(ReplyKind, &'static str)>,
+    /// What the stub reports applying to a request that carries a capture
+    /// slot: `Some(greedy)` publishes a record, `None` publishes nothing.
+    publishes: Option<bool>,
 }
 
 impl maos_providers::Provider for StubProvider {
@@ -214,6 +249,9 @@ impl maos_providers::Provider for StubProvider {
             Some((reply, model)) if reply == kind => Some(model.to_owned()),
             _ => req.options.model_id.clone(),
         };
+        if let Some(greedy) = self.publishes {
+            publish_applied(req, greedy);
+        }
         Ok(InferenceResponse {
             text,
             stop_reason: StopReason::StopSequence,
@@ -252,6 +290,18 @@ fn record_in(
     judge: fn(&str) -> &'static str,
     model_override: Option<(ReplyKind, &'static str)>,
 ) -> (Result<DistillRun, String>, PathBuf) {
+    record_observing(workspace, dir, judge, model_override, Some(false))
+}
+
+/// [`record_in`] with what the stub driver reports applying (see
+/// [`StubProvider::publishes`]).
+fn record_observing(
+    workspace: &Path,
+    dir: &Path,
+    judge: fn(&str) -> &'static str,
+    model_override: Option<(ReplyKind, &'static str)>,
+    publishes: Option<bool>,
+) -> (Result<DistillRun, String>, PathBuf) {
     let answers = committed()["entries"]
         .as_array()
         .unwrap()
@@ -280,6 +330,7 @@ fn record_in(
         answers,
         judge,
         model_override,
+        publishes,
     };
     let driver = CassetteRecordProvider::new(Arc::new(stub), recorder.clone());
     let drivers = [("anthropic".to_owned(), Arc::new(driver) as Arc<_>)].into();
@@ -299,6 +350,40 @@ fn record_in(
         Arc::new(committed),
     );
     (run, recorded)
+}
+
+/// A result line never carries an observation: with judge calls it says its
+/// cassette has no applied record.
+fn assert_replayed_judge_applied(line: &Value, calls: u64) {
+    assert_eq!(line.get("judge_temperature_applied"), None);
+    assert_eq!(
+        line["judge_applied"],
+        serde_json::json!({
+            "state": "unrecorded",
+            "greedy_applied": null,
+            "reason": "pre_s6_replay",
+            "calls": calls,
+            "recorded_calls": 0,
+            "degradations": [],
+        })
+    );
+}
+
+/// A line whose run asked the judge nothing.
+fn assert_no_judge_calls(line: &Value) {
+    assert_eq!(line["judge_calls"], 0);
+    assert_eq!(line.get("judge_temperature_applied"), None);
+    assert_eq!(
+        line["judge_applied"],
+        serde_json::json!({
+            "state": "unrecorded",
+            "greedy_applied": null,
+            "reason": "no_judge_calls",
+            "calls": 0,
+            "recorded_calls": 0,
+            "degradations": [],
+        })
+    );
 }
 
 fn faithful(_: &str) -> &'static str {
@@ -366,10 +451,21 @@ fn record_through_the_router_writes_a_live_cassette_and_sidecar_that_replay_gree
 
     let sidecar = read_json(&home.path().join("distill-corpus-v0.live.verdicts.json"));
     assert_eq!(sidecar["judge_model"], PINNED);
-    // `claude-sonnet-5-5` rejects `temperature`: the pinned 0.0 was requested
-    // but never applied, and both artifacts say so.
-    assert_eq!(sidecar["judge_temperature_applied"], false);
-    assert_eq!(line["judge_temperature_applied"], false);
+    // What the sidecar says was applied is what the driver published for each
+    // call; the result line says only what its cassette can reproduce.
+    assert_eq!(sidecar.get("judge_temperature_applied"), None);
+    assert_eq!(line.get("judge_temperature_applied"), None);
+    let applied = &sidecar["judge_applied"];
+    assert_eq!(applied["state"], "recorded");
+    assert_eq!(applied["greedy_applied"], false);
+    assert_eq!(applied["reason"], Value::Null);
+    assert_eq!(applied["calls"], judge_calls);
+    assert_eq!(applied["recorded_calls"], judge_calls);
+    assert_eq!(
+        applied["degradations"],
+        serde_json::json!(["sampling_not_sent"])
+    );
+    assert_replayed_judge_applied(&line, judge_calls);
     let prompt = format!("{:x}", Sha256::digest(JUDGE_PROMPT.as_bytes()));
     assert_eq!(sidecar["judge_prompt_sha256"], prompt.as_str());
     assert_eq!(sidecar["verdicts"]["rd01"]["rd01-c1"], true);
@@ -482,12 +578,8 @@ fn a_live_recording_replays_beside_the_seed_only_by_explicit_cassette() {
     assert_eq!(default["provenance"], "seed");
     assert_eq!(default["judge_provenance"], serde_json::json!(["seed"]));
     assert_eq!(default["completions_consumed"], seed_entries);
-    // A replay is not new evidence. The provenance bool is the resolution of
-    // the pinned judge model under the current profile (the same answer the
-    // recording's sidecar carries), not read from the cassette.
-    let recorded_sidecar = read_json(&home.path().join("distill-corpus-v0.live.verdicts.json"));
-    assert_eq!(recorded_sidecar["judge_temperature_applied"], false);
-    assert_eq!(default["judge_temperature_applied"], false);
+    // A replay is not new evidence: the seed replay asked the judge nothing.
+    assert_no_judge_calls(&default);
 
     // Explicit route: the recording, replayed after the seed's
     // completion-planted controls.
@@ -504,7 +596,8 @@ fn a_live_recording_replays_beside_the_seed_only_by_explicit_cassette() {
     let explicit = line(&out);
     assert_eq!(explicit["pass"], true);
     assert_eq!(explicit["provenance"], "live-record");
-    assert_eq!(explicit["judge_temperature_applied"], false);
+    assert_replayed_judge_applied(&explicit, explicit["judge_calls"].as_u64().unwrap());
+    assert!(explicit["judge_calls"].as_u64().unwrap() > 0);
     assert_eq!(
         explicit["judge_provenance"],
         serde_json::json!(["live-record", "seed"])
@@ -613,8 +706,9 @@ struct Tripwire(Arc<std::sync::atomic::AtomicUsize>);
 impl maos_providers::Provider for Tripwire {
     fn complete(
         &self,
-        _req: &InferenceRequest,
+        req: &InferenceRequest,
     ) -> Result<InferenceResponse, maos_providers::provider::ProviderError> {
+        publish_applied(req, false);
         self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Err(maos_providers::provider::ProviderError::Unconfigured)
     }
@@ -849,6 +943,7 @@ impl maos_providers::Provider for FlippingJudge {
         &self,
         req: &InferenceRequest,
     ) -> Result<InferenceResponse, maos_providers::provider::ProviderError> {
+        publish_applied(req, false);
         let hash = format!("{:x}", Sha256::digest(req.prompt.as_bytes()));
         let text = match self.surveys.iter().find(|(h, _)| *h == hash) {
             Some((_, text)) => text.clone(),
@@ -1047,6 +1142,7 @@ impl maos_providers::Provider for ScriptedJudge {
         &self,
         req: &InferenceRequest,
     ) -> Result<InferenceResponse, maos_providers::provider::ProviderError> {
+        publish_applied(req, false);
         assert!(
             req.prompt.starts_with(JUDGE_PROMPT),
             "a judge-only repeat sends only judge prompts through the live router"
@@ -1630,6 +1726,7 @@ fn the_recorder_replaces_a_planted_link_instead_of_writing_through_it() {
         answers: vec![],
         judge: faithful,
         model_override: None,
+        publishes: None,
     };
     let driver = CassetteRecordProvider::new(Arc::new(stub), recorder.clone());
     let request = InferenceRequest::new(
@@ -2059,6 +2156,7 @@ fn record_tampered(dir: &Path, mutate: Mutate) -> (Result<DistillRun, String>, P
             answers,
             judge: faithful,
             model_override: None,
+            publishes: Some(false),
         },
         judge_calls: Arc::clone(&judge_calls),
         surveys: std::sync::atomic::AtomicUsize::new(0),
@@ -2287,4 +2385,50 @@ fn a_survey_replaced_after_the_snapshot_is_evaluated_from_the_snapshot() {
     assert_ne!(sha_of(&survey), original, "the swap changed the file");
     let line: Value = serde_json::from_str(&r.run.expect("scored from the snapshot").line).unwrap();
     assert_eq!(line["judge_repeat"]["survey_cassette_sha256"], original);
+}
+
+/// The sidecar and the line of a recording whose stub publishes `publishes`.
+fn recorded_judge_applied(publishes: Option<bool>) -> (Value, Value) {
+    let home = tempfile::tempdir().unwrap();
+    let (run, _) = record_observing(&root(), home.path(), faithful, None, publishes);
+    let run = run.unwrap();
+    assert!(run.failures.is_empty(), "{:?}", run.failures);
+    let sidecar = read_json(&home.path().join("distill-corpus-v0.live.verdicts.json"));
+    (sidecar, serde_json::from_str(&run.line).unwrap())
+}
+
+#[test]
+fn the_sidecar_records_what_the_driver_published_not_what_the_model_list_says() {
+    // `claude-sonnet-5-5` is a model the reviewed list says rejects sampling;
+    // a driver that reports greedy decoding applied is believed over the list.
+    let (sidecar, line) = recorded_judge_applied(Some(true));
+    let calls = line["judge_calls"].as_u64().unwrap();
+    assert_eq!(sidecar["judge_model"], PINNED);
+    assert_eq!(sidecar["judge_applied"]["state"], "recorded");
+    assert_eq!(sidecar["judge_applied"]["greedy_applied"], true);
+    assert_eq!(sidecar["judge_applied"]["calls"], calls);
+    assert_eq!(
+        sidecar["judge_applied"]["degradations"],
+        serde_json::json!([])
+    );
+    assert_replayed_judge_applied(&line, calls);
+}
+
+#[test]
+fn a_driver_that_publishes_nothing_leaves_the_sidecar_unrecorded_not_false() {
+    let (sidecar, line) = recorded_judge_applied(None);
+    let calls = line["judge_calls"].as_u64().unwrap();
+    assert!(calls > 1);
+    assert_eq!(
+        sidecar["judge_applied"],
+        serde_json::json!({
+            "state": "unrecorded",
+            "greedy_applied": null,
+            "reason": "not_captured",
+            "calls": calls,
+            "recorded_calls": 0,
+            "degradations": [],
+        })
+    );
+    assert_replayed_judge_applied(&line, calls);
 }

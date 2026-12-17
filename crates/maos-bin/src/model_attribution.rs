@@ -126,9 +126,15 @@ impl<P: InferencePort> InferencePort for ModelAttributionPort<P> {
         let slot = Arc::new(OnceLock::new());
         let (spirit_pid, token_id) = (req.spirit_pid, req.capability_token.token_id.0);
         let asked = (req.reasoning(), req.determinism());
+        // Installing the host's slot replaces the caller's, so a caller that
+        // asked for the observation is handed a copy once it has been read.
+        let caller = req.captures_model_observation().then(|| req.clone());
         let req = req.with_model_observation(Arc::clone(&slot));
         let result = self.inner.complete(req);
         let observation = slot.get();
+        if let (Some(caller), Some(observation)) = (&caller, observation) {
+            caller.publish_model_observation(observation.clone());
+        }
         match (result, observation) {
             (Ok(response), Some(observation)) => {
                 self.record(spirit_pid, token_id, observation, observation.usage, asked);

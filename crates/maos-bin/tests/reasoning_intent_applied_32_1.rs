@@ -10,15 +10,15 @@
 mod model_attribution;
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use maos_domain::cost::{CostDimension, CostFrameBody};
 use maos_domain::invariants::i1::{CapabilityToken, IntentClass, Scope, TokenId};
 use maos_domain::invariants::i9::SandboxTier;
 use maos_domain::ports::inference::{
-    Applied, Effort, InferenceError, InferenceOptions, InferencePort, InferenceRequest,
-    InferenceResponse, ModelObservation, ProviderAttribution, ReasoningIntent, StopReason,
-    TokenUsage, Unsatisfiable,
+    Applied, AppliedParams, Degradation, Effort, InferenceError, InferenceOptions, InferencePort,
+    InferenceRequest, InferenceResponse, ModelObservation, ProviderAttribution, ReasoningIntent,
+    StopReason, ThinkingApplied, TokenUsage, Unsatisfiable,
 };
 use maos_domain::ports::io_subsystem::IoError;
 use maos_domain::ports::IoSubsystemPort;
@@ -527,4 +527,84 @@ impl InferencePort for NoSlotAllowed {
             },
         })
     }
+}
+
+/// An inner port that publishes the observation it was built with and answers.
+struct Observing(ModelObservation);
+
+impl InferencePort for Observing {
+    fn complete(&self, req: InferenceRequest) -> Result<InferenceResponse, InferenceError> {
+        assert!(req.publish_model_observation(self.0.clone()));
+        Ok(InferenceResponse {
+            text: "t".into(),
+            stop_reason: StopReason::StopSequence,
+            usage: self.0.usage,
+            provider_attribution: ProviderAttribution {
+                provider_id: "stub".into(),
+                endpoint_url: "stub://".into(),
+                model_id: self.0.returned_model.clone(),
+            },
+        })
+    }
+}
+
+fn recorded_observation(returned: &str) -> ModelObservation {
+    ModelObservation {
+        provider_id: "stub".into(),
+        requested_model: "m".into(),
+        returned_model: Some(returned.into()),
+        usage: TokenUsage {
+            input_tokens: 1,
+            output_tokens: 2,
+        },
+        applied: Applied::Recorded(AppliedParams {
+            model: "m".into(),
+            effort: None,
+            thinking: ThinkingApplied::Off,
+            greedy_applied: false,
+            wire_output_cap: 64,
+            degradations: vec![Degradation::SamplingNotSent],
+            profile_source: "none".into(),
+            profile_verified: None,
+        }),
+        reasoning_tokens: None,
+    }
+}
+
+fn attribution_frames(log: &TransparencyLogAdapter) -> usize {
+    log.query_frames(FrameFilter {
+        kind: Some(FrameKind::TelemetryEvent),
+        ..Default::default()
+    })
+    .unwrap()
+    .len()
+}
+
+#[test]
+fn a_caller_installed_slot_receives_the_observation() {
+    let observed = recorded_observation("m");
+    let log = Arc::new(TransparencyLogAdapter::open_in_memory(35));
+    let host =
+        model_attribution::ModelAttributionPort::new(Observing(observed.clone()), Arc::clone(&log));
+    let slot = Arc::new(OnceLock::new());
+    host.complete(request().with_model_observation(Arc::clone(&slot)))
+        .unwrap();
+    assert_eq!(attribution_frames(&log), 1, "the frame is still journaled");
+    assert_eq!(slot.get(), Some(&observed));
+}
+
+#[test]
+fn a_caller_slot_receives_the_observation_of_a_refused_mismatch() {
+    let observed = recorded_observation("another-model");
+    let log = Arc::new(TransparencyLogAdapter::open_in_memory(36));
+    let host =
+        model_attribution::ModelAttributionPort::new(Observing(observed.clone()), Arc::clone(&log));
+    let slot = Arc::new(OnceLock::new());
+    let result = host.complete(request().with_model_observation(Arc::clone(&slot)));
+    assert!(
+        matches!(result, Err(InferenceError::MalformedResponse(_))),
+        "the answer of another model is refused"
+    );
+    assert_eq!(attribution_frames(&log), 1);
+    assert_eq!(slot.get(), Some(&observed));
 }

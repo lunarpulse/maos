@@ -410,20 +410,24 @@ pub fn judge_reply_verdict(
     provider: &str,
     model: &str,
 ) -> Result<bool, String> {
-    judge_text_verdict(
-        &response.text,
+    judge_attribution(
         Some(response.provider_attribution.provider_id.as_str()),
         response.provider_attribution.model_id.as_deref(),
         provider,
         model,
-    )
+    )?;
+    // A thinking-only reply cut off at the cap carries no text and no provider
+    // words: the typed reason is safe to show and says more than "not a word".
+    if let Some(incomplete) = response.incomplete().filter(|cut| !cut.has_text) {
+        return Err(format!("invalid judge verdict: {incomplete}"));
+    }
+    judge_verdict(&response.text)
 }
 
-/// The one decoder behind [`judge_reply_verdict`] and archive replay: a reply
-/// counts only when the serving provider (`attributed_provider`, absent or
-/// blank = unverified) is the pinned `provider`, the serving model
-/// (`attributed_model`) is the pinned `model` and `text` is one of the two
-/// words.
+/// The one decoder behind archive replay: a reply counts only when the serving
+/// provider (`attributed_provider`, absent or blank = unverified) is the
+/// pinned `provider`, the serving model (`attributed_model`) is the pinned
+/// `model` and `text` is one of the two words.
 pub fn judge_text_verdict(
     text: &str,
     attributed_provider: Option<&str>,
@@ -431,6 +435,17 @@ pub fn judge_text_verdict(
     provider: &str,
     model: &str,
 ) -> Result<bool, String> {
+    judge_attribution(attributed_provider, attributed_model, provider, model)?;
+    judge_verdict(text)
+}
+
+/// Refuse a reply the pinned provider and model did not serve.
+fn judge_attribution(
+    attributed_provider: Option<&str>,
+    attributed_model: Option<&str>,
+    provider: &str,
+    model: &str,
+) -> Result<(), String> {
     match attributed_provider {
         Some(attributed) if attributed == provider => {}
         Some(attributed) if !attributed.is_empty() => {
@@ -447,7 +462,7 @@ pub fn judge_text_verdict(
         }
     }
     match attributed_model {
-        Some(attributed) if attributed == model => judge_verdict(text),
+        Some(attributed) if attributed == model => Ok(()),
         Some(_) => Err(format!(
             "judge reply attribution error: serving model is not the pinned {model}"
         )),
@@ -487,13 +502,13 @@ pub fn verdicts_sidecar(cassette: &std::path::Path) -> std::path::PathBuf {
     cassette.with_file_name(format!("{stem}.verdicts.json"))
 }
 
-/// The sidecar's bytes: the judge model, whether its pinned temperature was
-/// applied on the wire, the prompt's SHA-256 and every [`served_live`]
-/// scenario's verdicts (scenario → claim_id → faithful).
+/// The sidecar's bytes: the judge model, what its drivers reported applying
+/// (`judge_applied`, the run's aggregate), the prompt's SHA-256 and every
+/// [`served_live`] scenario's verdicts (scenario → claim_id → faithful).
 pub fn live_verdicts(
     facts: &[ScenarioFacts],
     model: &str,
-    temperature_applied: bool,
+    judge_applied: &serde_json::Value,
 ) -> Result<String, String> {
     let verdicts: BTreeMap<&str, &BTreeMap<String, bool>> = facts
         .iter()
@@ -502,7 +517,7 @@ pub fn live_verdicts(
         .collect();
     serde_json::to_string_pretty(&serde_json::json!({
         "judge_model": model,
-        "judge_temperature_applied": temperature_applied,
+        "judge_applied": judge_applied,
         "judge_prompt_sha256": crate::onboarding_gate_corpus::sha256_hex(JUDGE_PROMPT.as_bytes()),
         "verdicts": verdicts,
     }))
@@ -1790,13 +1805,15 @@ pub fn claim_decisions(scenarios: &[ScenarioFacts]) -> Result<Vec<ClaimDecision>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use maos_domain::ports::inference::{ProviderAttribution, StopReason, TokenUsage};
+    use maos_domain::invariants::i1::TokenId;
+    use maos_domain::ports::inference::{
+        Determinism, ProviderAttribution, ReasoningIntent, StopReason, TokenUsage,
+    };
 
-    #[test]
-    fn judge_incomplete_empty_keeps_the_invalid_verdict_refusal() {
-        let cut_off = InferenceResponse {
-            text: String::new(),
-            stop_reason: StopReason::MaxTokens,
+    fn reply(stop_reason: StopReason, text: &str, model: &str) -> InferenceResponse {
+        InferenceResponse {
+            text: text.into(),
+            stop_reason,
             usage: TokenUsage {
                 input_tokens: 5,
                 output_tokens: 8,
@@ -1804,14 +1821,72 @@ mod tests {
             provider_attribution: ProviderAttribution {
                 provider_id: "anthropic".into(),
                 endpoint_url: "https://api.invalid".into(),
-                model_id: Some("claude-sonnet-5-5".into()),
+                model_id: Some(model.into()),
             },
-        };
-        let error = judge_reply_verdict(&cut_off, "anthropic", "claude-sonnet-5-5")
-            .expect_err("an empty cut-off reply is no verdict");
+        }
+    }
+
+    #[test]
+    fn judge_empty_incomplete_is_refused_with_reason() {
+        const MODEL: &str = "claude-sonnet-5-5";
+        let verdict = |r: &InferenceResponse| judge_reply_verdict(r, "anthropic", MODEL);
+        let cut_off = reply(StopReason::MaxTokens, "", MODEL);
+        assert_eq!(
+            verdict(&cut_off).unwrap_err(),
+            "invalid judge verdict: the answer was cut off by the output limit before any text was produced"
+        );
+        // A blank cut-off reply is the same: no text was produced.
+        assert_eq!(
+            verdict(&reply(StopReason::MaxTokens, " \n", MODEL)).unwrap_err(),
+            verdict(&cut_off).unwrap_err()
+        );
+        // The attribution checks come first and keep their wording.
+        assert_eq!(
+            verdict(&reply(StopReason::MaxTokens, "", "another-model")).unwrap_err(),
+            format!("judge reply attribution error: serving model is not the pinned {MODEL}")
+        );
+        // An empty reply that is complete keeps the generic refusal.
+        assert_eq!(
+            verdict(&reply(StopReason::StopSequence, "", MODEL)).unwrap_err(),
+            "invalid judge verdict: the reply is not exactly faithful/unfaithful"
+        );
+        // A cut-off reply that has a word decodes as that word; one that has
+        // other text is refused without echoing it.
+        assert_eq!(
+            verdict(&reply(StopReason::MaxTokens, "faithful", MODEL)),
+            Ok(true)
+        );
+        let secret = "sk-ant-planted-0000";
+        let error = verdict(&reply(StopReason::MaxTokens, secret, MODEL)).unwrap_err();
         assert_eq!(
             error,
             "invalid judge verdict: the reply is not exactly faithful/unfaithful"
         );
+        assert!(!error.contains(secret));
+    }
+
+    #[test]
+    fn judge_request_asks_prefer_greedy_and_nothing_else() {
+        let token = CapabilityToken::new(TokenId([1; 16]), 7, 0, [0; 64]);
+        let req = judge_request(
+            7,
+            token,
+            ("source", "finding"),
+            "anthropic",
+            "claude-sonnet-5-5",
+        );
+        assert_eq!(req.determinism(), Determinism::PreferGreedy);
+        assert_eq!(req.reasoning(), ReasoningIntent::default());
+        assert_eq!(
+            req.options,
+            InferenceOptions {
+                max_tokens: 8,
+                temperature: Some(0.0),
+                model_id: Some("claude-sonnet-5-5".into()),
+            }
+        );
+        assert_eq!(req.prompt, judge_prompt("source", "finding"));
+        assert_eq!(req.provider_id.as_deref(), Some("anthropic"));
+        assert!(req.fallback_provider_ids.is_empty());
     }
 }
