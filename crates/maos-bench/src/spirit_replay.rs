@@ -527,6 +527,8 @@ pub struct OrchestratorReport {
     pub archive_sha256: String,
     pub run_id: String,
     pub recorded_at: String,
+    /// What the provider applied, as the archive states it.
+    pub applied: String,
     pub cells: usize,
     pub pins: Vec<PinReport>,
     pub note: String,
@@ -916,8 +918,18 @@ fn replay_orchestrator_with(
             ))
         },
     )?;
-    let packet = packet_for(revision);
     let rows = &matrix_slot.get().expect("selected before reading").rows;
+    score_orchestrator(revision, rows, &archive, trusted_archive_sha256)
+}
+
+/// Score every cell of a verified archive and build the class report.
+fn score_orchestrator(
+    revision: AmbiguityPromptRevision,
+    rows: &[Row],
+    archive: &archive::Archive,
+    trusted_archive_sha256: &str,
+) -> Result<OrchestratorReport, String> {
+    let packet = packet_for(revision);
     if archive.len() != CELL_COUNT {
         return Err(format!(
             "archive has {} cells, expected {CELL_COUNT}",
@@ -960,6 +972,7 @@ fn replay_orchestrator_with(
         archive_sha256: trusted_archive_sha256.to_owned(),
         run_id: archive.run_id().to_owned(),
         recorded_at: archive.recorded_at().to_owned(),
+        applied: archive.applied().label(),
         cells: CELL_COUNT,
         pins,
         note: NOTE.to_owned(),

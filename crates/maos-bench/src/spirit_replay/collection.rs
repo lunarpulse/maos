@@ -703,6 +703,84 @@ mod tests {
         }
     }
 
+    /// The collected archive with cell `index` rewritten as a thinking-only cap
+    /// exhaustion (`max_tokens`, empty text), stored beside it with its digest.
+    fn with_capped_cell(path: &Path, index: usize) -> (PathBuf, String) {
+        let mut doc: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        doc["cells"][index]["completion"]["text"] = json!("");
+        doc["cells"][index]["completion"]["stop_reason"] = json!("max_tokens");
+        let bytes = serde_json::to_vec(&doc).unwrap();
+        let capped = path.with_file_name("capped.json");
+        std::fs::write(&capped, &bytes).unwrap();
+        (capped, sha256_hex(&bytes))
+    }
+
+    #[test]
+    fn empty_incomplete_cell_scores_wrong_not_fatal_for_orchestrator() {
+        let dir = private_tempdir();
+        let revision = super::super::COLLECTION_REVISION;
+        let (out, _) = collect(dir.path(), revision);
+        let pins = super::super::ORCHESTRATOR_PINS.len();
+        let (capped, digest) = with_capped_cell(&out, 0);
+        let super::super::ReplayReport::Orchestrator(report) =
+            super::super::replay("orchestrator", &capped, &digest)
+                .expect("a cut-off cell is scored, not refused")
+        else {
+            panic!("wrong report class");
+        };
+        assert!(!report.pass);
+        assert_eq!(report.pins.len(), pins);
+        // The cut-off cell is a malformed reply on its pin; the other pin is untouched.
+        assert_eq!(report.pins[0].valid_replies, 23);
+        assert_eq!(report.pins[1].valid_replies, 24);
+        assert_eq!(report.pins[0].counts.tp + report.pins[0].counts.fp, 23);
+        assert_eq!(
+            (report.pins[1].counts.tp, report.pins[1].counts.fp),
+            (12, 12)
+        );
+    }
+
+    #[test]
+    fn spirit_reports_label_applied_unrecorded() {
+        use maos_domain::ports::inference::Applied;
+        let dir = private_tempdir();
+        let revision = super::super::COLLECTION_REVISION;
+        let (out, digest) = collect(dir.path(), revision);
+        let super::super::ReplayReport::Orchestrator(report) =
+            super::super::replay("orchestrator", &out, &digest).unwrap()
+        else {
+            panic!("wrong report class");
+        };
+        assert_eq!(report.applied, "unrecorded:pre_s6_replay");
+
+        // The label follows what the archive reports, and nothing else moves with it.
+        let packet = super::super::packet_for(revision);
+        let matrix = super::super::Matrix::load(packet).unwrap();
+        let cells = matrix.cells().unwrap();
+        let expected = super::super::archive::Expected {
+            class: super::super::ORCHESTRATOR,
+            corpus_version: packet.corpus_version,
+            corpus_sha256: packet.sha256,
+            label_version: packet.label_version,
+            prompt_version: revision.version(),
+            template_sha256: super::super::template_pin(revision),
+            cells: &cells,
+        };
+        let archive = super::super::archive::read(&out, &expected, &digest)
+            .unwrap()
+            .with_applied(Applied::NOT_CAPTURED);
+        let other =
+            super::super::score_orchestrator(revision, &matrix.rows, &archive, &digest).unwrap();
+        assert_eq!(other.applied, "unrecorded:not_captured");
+        let strip = |r: &super::super::OrchestratorReport| {
+            let mut v = serde_json::to_value(r).unwrap();
+            v.as_object_mut().unwrap().remove("applied");
+            v
+        };
+        assert_eq!(strip(&report), strip(&other));
+    }
+
     #[test]
     fn historical_packets_and_foreign_cells_are_refused_for_a_new_collection() {
         use orchestrator::AmbiguityPromptRevision::{V1, V2, V3};

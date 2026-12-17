@@ -37,9 +37,7 @@ pub fn applied_json(applied: &Applied) -> serde_json::Value {
             "profile_source": params.profile_source,
             "profile_verified": params.profile_verified,
         }),
-        Applied::Unrecorded { why } => {
-            serde_json::Value::String(format!("unrecorded:{}", why.as_str()))
-        }
+        Applied::Unrecorded { .. } => serde_json::Value::String(applied.label()),
     }
 }
 

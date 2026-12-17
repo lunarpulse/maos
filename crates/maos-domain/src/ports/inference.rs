@@ -137,6 +137,15 @@ impl Applied {
     pub const NOT_CAPTURED: Self = Self::Unrecorded {
         why: UnrecordedWhy::NotCaptured,
     };
+
+    /// The one-line form journals and reports carry: `recorded`, or
+    /// `unrecorded:<why>`. The recorded parameters themselves are not part of it.
+    pub fn label(&self) -> String {
+        match self {
+            Self::Recorded(_) => "recorded".to_owned(),
+            Self::Unrecorded { why } => format!("unrecorded:{}", why.as_str()),
+        }
+    }
 }
 
 /// Why no [`AppliedParams`] exists.
@@ -522,6 +531,29 @@ mod tests {
                 model_id: None,
             },
         }
+    }
+
+    #[test]
+    fn applied_label_names_the_state_and_the_reason_only() {
+        assert_eq!(Applied::NOT_CAPTURED.label(), "unrecorded:not_captured");
+        assert_eq!(
+            Applied::Unrecorded {
+                why: UnrecordedWhy::PreS6Replay
+            }
+            .label(),
+            "unrecorded:pre_s6_replay"
+        );
+        let recorded = Applied::Recorded(AppliedParams {
+            model: "m-secret-model".into(),
+            effort: None,
+            thinking: ThinkingApplied::Unknown,
+            greedy_applied: false,
+            wire_output_cap: 8,
+            degradations: Vec::new(),
+            profile_source: "none".into(),
+            profile_verified: None,
+        });
+        assert_eq!(recorded.label(), "recorded");
     }
 
     #[test]

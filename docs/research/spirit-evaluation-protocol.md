@@ -119,6 +119,8 @@ Hello also requires five ordered `hello` entries with `row_id`, `caller_id`, `se
 
 Successful collection creates a new `maos.spirit-replay-archive.v1` file, with one upstream receipt and the exact rendered request hash, length, routing and options per cell. Stdout is a receipt naming the admission and archive digests, not a score. No overwrite, fallback or retry occurs. On failure the requested final archive is not created; earlier provider calls in that batch can still have incurred cost. Keep the archive, its receipt and the admission out of public history. Replay of an Orchestrator or Mira archive also runs and reports its deterministic controls (nine completion controls per Orchestrator pin; MC01–MC05 for Mira) separately from the quality denominators; every control must pass for the class to pass.
 
+Every replay report carries `applied`, the string `unrecorded:pre_s6_replay`: the v1 archive records the request side only (`max_tokens`, `temperature`, route, request digest), so what the provider applied (thinking state, effort, whether greedy decoding was honored) is not in the evidence. The recorded request `temperature` is what was asked, never a statement of what was applied, and no report treats it as a determinism claim. A completion cut off at `max_tokens` with no text is a recorded cell and scores as a wrong answer.
+
 ## 4. The result: `maos.eval.live/v1`
 
 `class`, `eval` (`halt`|`distill`), `provider`, `model_id`, `prompt_version` (the producer's version of the actual

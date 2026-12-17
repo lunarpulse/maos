@@ -521,3 +521,143 @@ fn untrusted_endpoint_urls_refused() {
     }
     assert!(mutated(|v| v["cells"][0]["served"]["receipt_id"] = json!("a b")).is_err());
 }
+
+fn synthetic_recorded(
+    c: &Cell<'_>,
+    stop: StopReason,
+    text: &str,
+) -> (InferenceRequest, InferenceResponse) {
+    let response = InferenceResponse {
+        text: text.into(),
+        stop_reason: stop,
+        usage: TokenUsage {
+            input_tokens: 7,
+            output_tokens: 3,
+        },
+        provider_attribution: ProviderAttribution {
+            provider_id: c.provider_id.into(),
+            endpoint_url: "https://api.example.test/v1".into(),
+            model_id: Some(c.model_id.into()),
+        },
+    };
+    (request_for(c), response)
+}
+
+/// The production writer's bytes for the four synthetic cells, with cell `capped`
+/// (when given) recorded as a thinking-only cap exhaustion.
+fn written_bytes(capped: Option<usize>) -> Vec<u8> {
+    let pairs: Vec<_> = CELLS
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            if capped == Some(i) {
+                synthetic_recorded(c, StopReason::MaxTokens, "")
+            } else {
+                synthetic_recorded(
+                    c,
+                    StopReason::StopSequence,
+                    &format!("answer {} {}", c.row_id, c.model_id),
+                )
+            }
+        })
+        .collect();
+    let receipts: Vec<String> = CELLS
+        .iter()
+        .map(|c| format!("rcpt-{}-{}", c.row_id, c.model_id))
+        .collect();
+    let recorded: Vec<Recorded<'_>> = pairs
+        .iter()
+        .zip(&receipts)
+        .map(|((request, response), receipt_id)| Recorded {
+            request,
+            response,
+            receipt_id,
+        })
+        .collect();
+    let mut out = Vec::new();
+    write(
+        &expected(),
+        "run-0042",
+        "2026-12-01T10:20:30Z",
+        &recorded,
+        &mut out,
+    )
+    .expect("production writer accepts the synthetic cells");
+    out
+}
+
+/// SHA-256 of the production writer's bytes for the synthetic cells: a change to
+/// the writer, the schema or any `Raw*` struct moves it.
+const WRITTEN_SHA256: &str = "e3ae49e4d5962e87ac58dc29b996f745ab7d73b300ad884cf8e45b21d7c329ee";
+
+#[test]
+fn historical_archive_bytes_round_trip_and_stay_trusted() {
+    let bytes = written_bytes(None);
+    assert_eq!(sha256_hex(&bytes), WRITTEN_SHA256);
+    let archive = read_bytes(&bytes, WRITTEN_SHA256).expect("trusted under its own digest");
+    assert_eq!(archive.len(), 4);
+    let text = String::from_utf8(bytes).expect("utf8");
+    assert!(
+        text.starts_with(r#"{"schema":"maos.spirit-replay-archive.v1","provenance":"live-record""#)
+    );
+}
+
+#[test]
+fn v1_refuses_a_recorded_plan_key_at_every_level() {
+    const PLANTED: &str = "planted-value-4d1c";
+    type Plant = fn(&mut Value, &str);
+    let levels: [(&str, Plant); 4] = [
+        ("archive", |v, k| v[k] = json!(PLANTED)),
+        ("cell", |v, k| v["cells"][0][k] = json!(PLANTED)),
+        ("request", |v, k| {
+            v["cells"][0]["request"][k] = json!(PLANTED)
+        }),
+        ("completion", |v, k| {
+            v["cells"][0]["completion"][k] = json!(PLANTED)
+        }),
+    ];
+    assert!(mutated(|_| {}).is_ok(), "the unplanted document reads");
+    for key in ["applied", "intent", "reasoning_tokens"] {
+        for (level, plant) in levels {
+            let err = err_of(mutated(|v| plant(v, key)));
+            let at = format!("{level}/{key}");
+            assert!(err.starts_with("archive schema: "), "{at}: {err}");
+            assert!(
+                err.contains(&format!("unknown field `{key}`")),
+                "{at}: {err}"
+            );
+            assert!(!err.contains(PLANTED), "{at}: {err}");
+        }
+    }
+}
+
+#[test]
+fn archive_reports_applied_as_unrecorded() {
+    let archive = try_read(&doc()).expect("reads");
+    assert_eq!(
+        archive.applied(),
+        &Applied::Unrecorded {
+            why: UnrecordedWhy::PreS6Replay
+        }
+    );
+    assert_eq!(archive.applied().label(), "unrecorded:pre_s6_replay");
+    let swapped = archive.with_applied(Applied::NOT_CAPTURED);
+    assert_eq!(swapped.applied().label(), "unrecorded:not_captured");
+}
+
+#[test]
+fn empty_incomplete_cell_scores_wrong_not_fatal_when_written_read_and_served() {
+    let bytes = written_bytes(Some(2));
+    let archive = read_bytes(&bytes, &sha256_hex(&bytes)).expect("a capped empty cell is accepted");
+    let r = archive
+        .port(2)
+        .unwrap()
+        .complete(request_for(&CELLS[2]))
+        .expect("served once");
+    assert_eq!(
+        (r.text.as_str(), r.stop_reason),
+        ("", StopReason::MaxTokens)
+    );
+    let port = archive.port(2).unwrap();
+    port.finish().expect("consumed exactly once");
+}

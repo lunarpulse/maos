@@ -78,6 +78,8 @@ pub struct HelloReport {
     pub archive_sha256: String,
     pub run_id: String,
     pub recorded_at: String,
+    /// What the provider applied, as the archive states it.
+    pub applied: String,
     pub cells: usize,
     pub pins: Vec<HelloPinReport>,
     pub whole_cases_correct: usize,
@@ -140,6 +142,7 @@ fn score(
         archive_sha256: archive_sha256.into(),
         run_id: archive.run_id().into(),
         recorded_at: archive.recorded_at().into(),
+        applied: archive.applied().label(),
         cells: archive.len(),
         pins,
         whole_cases_correct: whole,
@@ -707,7 +710,7 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_capped_completion_fails_its_pin_and_the_others_are_still_scored() {
+    fn empty_incomplete_cell_scores_wrong_not_fatal_for_hello() {
         let facts = facts();
         let plan = plan(&facts);
         let mut texts: Vec<String> = facts.iter().map(good_text).collect();
@@ -728,6 +731,29 @@ mod tests {
         for i in [0, 1, 3, 4] {
             assert!(report.pins[i].pass, "pin {i}");
         }
+    }
+
+    #[test]
+    fn spirit_reports_label_applied_unrecorded() {
+        use maos_domain::ports::inference::Applied;
+        let facts = facts();
+        let plan = plan(&facts);
+        let texts: Vec<String> = facts.iter().map(good_text).collect();
+        let archive = archive_of(&plan, &prompts(&plan), &texts);
+        let report = score(&plan, &facts, &archive, H1).expect("scored");
+        assert_eq!(report.applied, "unrecorded:pre_s6_replay");
+
+        // The label follows what the archive reports, and nothing else moves with it.
+        let swapped =
+            archive_of(&plan, &prompts(&plan), &texts).with_applied(Applied::NOT_CAPTURED);
+        let other = score(&plan, &facts, &swapped, H1).expect("scored");
+        assert_eq!(other.applied, "unrecorded:not_captured");
+        let strip = |r: &HelloReport| {
+            let mut v = serde_json::to_value(r).unwrap();
+            v.as_object_mut().unwrap().remove("applied");
+            v
+        };
+        assert_eq!(strip(&report), strip(&other));
     }
 
     #[test]
