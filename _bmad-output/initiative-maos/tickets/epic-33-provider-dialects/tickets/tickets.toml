@@ -19,14 +19,15 @@ id = 2
 type = "story"
 title = "Kimi reasoning is requested on Chat"
 description = "A Kimi pin is sent on Chat with max_completion_tokens and a supported reasoning effort, with fixed sampling parameters omitted."
-verify = "cargo test --locked --offline -p maos-providers --test kimi_round_trip_test kimi_reasoning_wire && cargo test --locked --offline -p maos-providers --test recorded_completion_28_4"
+verify = "cargo test --locked --offline -p maos-providers --test kimi_round_trip_test kimi_reasoning_wire && cargo test --locked --offline -p maos-providers --test kimi_round_trip_test kimi_body_delta_is_exactly_the_stated_one && cargo test --locked --offline -p maos-providers --test kimi_round_trip_test kimi_prior_bodies_are_pinned && cargo test --locked --offline -p maos-providers --test kimi_round_trip_test kimi_other_providers_keep_chat_bodies && cargo test --locked --offline -p maos-bin --test request_plan_parity_31_4 kimi_plan_matches_the_reviewed_profile && cargo test --locked --offline -p maos-providers --test recorded_completion_28_4 && cargo run --locked --offline -p xtask -- check-kernel-baseline"
 covers = ["R2"]
 after = ["32.1"]
 hitl = false
-risk = "low"
-unknown = "Validate the actual vendor field semantics at implementation time rather than inferring error subtypes from message text. Every new test target or filter named in verify is proposed by this story; an exit passes only when each filter runs at least one test, since cargo passes on zero matches."
+risk = "medium"
+unknown = "Field semantics come from checked-in reviewed documentation and profile data only (no network): a missing fact is a reviewed profile entry with an honest verified date citing the vendor URL already in the profile, otherwise the request is refused. Kimi default-intent bytes change by exactly the renamed cap and the omitted temperature, against goldens captured before the cutover. Every new test target or filter named in verify is proposed by this story; an exit passes only when each filter runs at least one test, since cargo passes on zero matches."
 references = ["_bmad-output/initiative-maos/tickets/epic-27-reasoning-model-adapter/preflight-post-ga-slices-2026-12-14.md"]
 refine = true
+refined = true
 
 [[entry]]
 id = 3
