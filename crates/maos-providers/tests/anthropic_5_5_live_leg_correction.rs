@@ -78,6 +78,105 @@ fn wire_body(req: &InferenceRequest) -> Value {
     serde_json::from_slice(&recorded.body).expect("request body is JSON")
 }
 
+/// The exact bytes the driver put on the wire for `req`.
+fn wire_bytes(req: &InferenceRequest) -> Vec<u8> {
+    let io = ok(
+        json!([{ "type": "text", "text": "faithful" }]),
+        req.options
+            .model_id
+            .as_deref()
+            .unwrap_or("claude-haiku-4-5-20251001"),
+    );
+    driver(io.clone(), KEY).complete(req).expect("complete");
+    let recorded = io.recorded.lock().unwrap();
+    recorded.body.clone()
+}
+
+/// Story 31.4 AC1 — one tab-separated line per case: model id, requested
+/// temperature (`0.0`, `0.25` or `none`), `max_tokens`, then the exact body.
+/// Captured from the driver before the resolver cutover; never regenerated
+/// from newer code.
+const GOLDENS: &str = include_str!("fixtures/anthropic_wire_goldens_31_4.txt");
+
+const TEMPERATURES: [(&str, Option<f32>); 3] =
+    [("0.0", Some(0.0)), ("0.25", Some(0.25)), ("none", None)];
+const MAX_TOKENS: [u32; 2] = [8, 32_000];
+
+/// Every id in the Anthropic `allowed` list of `xtask/model-currency.toml`,
+/// plus the `-YYYYMMDD` snapshot spelling of each undated documented id and
+/// the undated spelling of each dated one.
+fn admitted_cases() -> Vec<String> {
+    const CURRENCY: &str = include_str!("../../../xtask/model-currency.toml");
+    let section = CURRENCY
+        .split("[providers.anthropic]")
+        .nth(1)
+        .expect("anthropic provider section");
+    let list = section
+        .split("allowed = [")
+        .nth(1)
+        .and_then(|rest| rest.split(']').next())
+        .expect("anthropic allowed list");
+    let allowed: Vec<&str> = list.split('"').skip(1).step_by(2).collect();
+    assert!(allowed.len() >= 14, "{allowed:?}");
+    let mut ids: Vec<String> = Vec::new();
+    let mut add = |id: String| {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    };
+    for id in allowed {
+        add(id.to_owned());
+        match id.rsplit_once('-') {
+            Some((base, date)) if date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()) => {
+                add(base.to_owned());
+            }
+            _ => add(format!("{id}-20261001")),
+        }
+    }
+    ids
+}
+
+#[test]
+fn admitted_request_bodies_match_the_goldens_byte_for_byte() {
+    let mut expected: Vec<(String, &str, u32)> = Vec::new();
+    for id in admitted_cases() {
+        for (label, _) in TEMPERATURES {
+            for max_tokens in MAX_TOKENS {
+                expected.push((id.clone(), label, max_tokens));
+            }
+        }
+    }
+    let goldens: Vec<[&str; 4]> = GOLDENS
+        .lines()
+        .map(|line| {
+            let mut parts = line.splitn(4, '\t');
+            [(); 4].map(|()| parts.next().expect("four columns"))
+        })
+        .collect();
+    let keys: Vec<(String, &str, u32)> = goldens
+        .iter()
+        .map(|g| (g[0].to_owned(), g[1], g[2].parse().expect("max_tokens")))
+        .collect();
+    assert_eq!(
+        keys, expected,
+        "the golden set must be exactly the allowed list x temperatures x max_tokens"
+    );
+    for [id, label, max_tokens, body] in goldens {
+        let temperature = TEMPERATURES
+            .iter()
+            .find(|(l, _)| *l == label)
+            .expect("temperature label")
+            .1;
+        let req = request(Some(id), max_tokens.parse().unwrap(), temperature);
+        let wire = wire_bytes(&req);
+        assert_eq!(
+            String::from_utf8(wire).expect("utf-8 body"),
+            body,
+            "{id} t={label} max_tokens={max_tokens}"
+        );
+    }
+}
+
 #[test]
 fn sampling_parameters_are_omitted_for_the_documented_models() {
     for model in [
