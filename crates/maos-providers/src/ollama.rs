@@ -117,7 +117,9 @@ impl Provider for OllamaProvider {
     }
 
     fn check_intent(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
-        crate::provider::plain_applied(req, self.model(req)?).map(drop)
+        let model_id = self.model(req)?;
+        crate::provider::validate_request_model("ollama", req, model_id, None)?;
+        crate::provider::plain_applied(req, model_id).map(drop)
     }
 
     /// A safe configured endpoint and a reasoning intent the driver can record.
@@ -460,7 +462,7 @@ mod tests {
             let Err(ProviderError::Serde(message)) = result else {
                 panic!("llama3.1:8b: an effort it cannot carry must be refused under Refuse");
             };
-            assert!(message.contains("llama3.1:8b") && message.contains("effort_not_carried"));
+            assert!(!message.contains("llama3.1:8b") && message.contains("effort_not_carried"));
             assert!(!message.contains("PROMPT-TEXT-MARKER"), "{message}");
         }
         assert_eq!(transport.calls(), 1, "only the degrading request was sent");

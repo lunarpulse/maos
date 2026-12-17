@@ -153,7 +153,9 @@ impl Provider for AnthropicProvider {
     }
 
     fn check_intent(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
-        resolve(req, self.model(req)?).map(drop)
+        let model_id = self.model(req)?;
+        crate::provider::validate_request_model("anthropic", req, model_id, Some(&self.api_key))?;
+        resolve(req, model_id).map(drop)
     }
 
     /// A safe configured endpoint and a reasoning intent the model can honor
@@ -307,7 +309,7 @@ fn resolve_with(
     let (temperature, sampling) = resolve_sampling(req.options.temperature, thinking.state, facts);
     let mut degradations = thinking.degradations;
     degradations.extend(sampling);
-    crate::provider::refuse_unsatisfiable(req, model_id, &degradations)?;
+    crate::provider::refuse_unsatisfiable(req, &degradations)?;
     Ok(Resolution {
         off_switch: thinking.off_switch,
         temperature,
@@ -635,7 +637,7 @@ mod tests {
             let Err(ProviderError::Serde(message)) = result else {
                 panic!("{model}: the sampling step must refuse under Refuse");
             };
-            assert!(message.contains(model), "{message}");
+            assert!(!message.contains(model), "{message}");
             assert!(message.contains("sampling_not_sent"), "{message}");
             assert!(!message.contains("PROMPT-TEXT-MARKER"), "{message}");
         }
@@ -781,7 +783,9 @@ mod tests {
         let Err(ProviderError::Serde(message)) = resolve(&off, "claude-fable-5").map(|_| ()) else {
             panic!("claude-fable-5: an off request the model cannot honor must refuse");
         };
-        assert!(message.contains("claude-fable-5") && message.contains("thinking_off_unavailable"));
+        assert!(
+            !message.contains("claude-fable-5") && message.contains("thinking_off_unavailable")
+        );
         // A model whose thinking the driver cannot enable, asked for effort.
         let high = pinned(
             "claude-haiku-4-5-20251001",

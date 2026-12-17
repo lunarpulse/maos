@@ -69,6 +69,26 @@ struct Core {
     fenced: BTreeSet<String>,
 }
 
+/// A request resolved to its subject, model, price and liability; nothing is reserved yet.
+#[cfg(feature = "network")]
+pub struct Prepared {
+    pid: u32,
+    spirit: String,
+    initial: u64,
+    price: Price,
+    model: String,
+    liability: u64,
+}
+
+#[cfg(feature = "network")]
+impl Prepared {
+    /// The model the attempt is priced as.
+    #[must_use]
+    pub fn model(&self) -> &str {
+        &self.model
+    }
+}
+
 /// One admitted, durably reserved attempt.
 #[cfg(feature = "network")]
 pub struct Attempt {
@@ -200,6 +220,24 @@ impl BudgetControl {
         provider_id: &str,
         req: &InferenceRequest,
     ) -> Result<Option<Attempt>, ProviderError> {
+        self.prepare(provider_id, req)?
+            .map(|prepared| self.reserve(prepared))
+            .transpose()
+    }
+
+    /// Resolve the subject, the effective model, its price and the worst-case liability of
+    /// `req`, or refuse it. Nothing is written and no counter moves, so a request refused
+    /// here (or by the caller before [`Self::reserve`]) is never spend. `Ok(None)`: the
+    /// verified Spirit has no budget and the attempt is not metered.
+    ///
+    /// # Errors
+    /// A retriable `503` refusal carrying a stable code.
+    #[cfg(feature = "network")]
+    pub fn prepare(
+        &self,
+        provider_id: &str,
+        req: &InferenceRequest,
+    ) -> Result<Option<Prepared>, ProviderError> {
         let Some(resolver) = self.resolver.get() else {
             return Err(refused("budget_unavailable"));
         };
@@ -236,6 +274,31 @@ impl BudgetControl {
             .numerator(price.max_input_tokens, u64::from(req.options.max_tokens))
             .filter(|num| *num <= self.policy.max_attempt_num)
             .ok_or_else(|| refused("budget_liability"))?;
+        Ok(Some(Prepared {
+            pid,
+            spirit,
+            initial,
+            price,
+            model,
+            liability,
+        }))
+    }
+
+    /// Admit a prepared attempt: the window, halt, epoch and counter gates, then the ledger
+    /// reservation.
+    ///
+    /// # Errors
+    /// A retriable `503` refusal carrying a stable code; the driver must not be called.
+    #[cfg(feature = "network")]
+    pub fn reserve(&self, prepared: Prepared) -> Result<Attempt, ProviderError> {
+        let Prepared {
+            pid,
+            spirit,
+            initial,
+            price,
+            model,
+            liability,
+        } = prepared;
         let mut core = self.lock();
         let window = self.window();
         self.open_window(&window).map_err(refused)?;
@@ -264,12 +327,12 @@ impl BudgetControl {
             .map_err(|_| refused("budget_unavailable"))?;
         epoch.admitted += 1;
         epoch.outstanding += 1;
-        Ok(Some(Attempt {
+        Ok(Attempt {
             id,
             spirit,
             price,
             model,
-        }))
+        })
     }
 
     /// The last gate, immediately before the driver: the epoch must still be open (the clock may
@@ -293,17 +356,6 @@ impl BudgetControl {
         // An unwritable release leaves the reservation charged (never an unmetered attempt).
         let _ = self.log.budget_not_dispatched(&attempt.id);
         Err(refused("budget_epoch_closed"))
-    }
-
-    /// Release an attempt whose request the driver refused locally before any transport call:
-    /// it is recorded as NOT dispatched, never as spend.
-    #[cfg(feature = "network")]
-    pub fn release(&self, attempt: &Attempt) {
-        if let Some(epoch) = self.lock().epochs.get_mut(&attempt.spirit) {
-            epoch.outstanding = epoch.outstanding.saturating_sub(1);
-        }
-        // An unwritable release leaves the reservation charged (never an unmetered attempt).
-        let _ = self.log.budget_not_dispatched(&attempt.id);
     }
 
     /// Settle an attempt after the driver returned.
@@ -493,7 +545,7 @@ impl BudgetControl {
     }
 }
 
-/// A driver behind the budget gate: every attempt is admitted and reserved first.
+/// A driver behind the budget gate: every attempt is prepared, checked locally, then reserved.
 #[cfg(feature = "network")]
 pub struct GuardedProvider {
     id: String,
@@ -504,17 +556,16 @@ pub struct GuardedProvider {
 #[cfg(feature = "network")]
 impl Provider for GuardedProvider {
     fn complete(&self, req: &InferenceRequest) -> Result<InferenceResponse, ProviderError> {
-        let Some(attempt) = self.control.admit(&self.id, req)? else {
+        let Some(prepared) = self.control.prepare(&self.id, req)? else {
             return self.inner.complete(req);
         };
-        // The driver is called with the model the attempt was priced as.
+        // The driver is called with the model the attempt will be priced as.
         let mut pinned = req.clone();
-        pinned.options.model_id = Some(attempt.model.clone());
-        // An intent the driver refuses locally never reaches the wire, so it is not spend.
-        if let Err(refusal) = self.inner.check_intent(&pinned) {
-            self.control.release(&attempt);
-            return Err(refusal);
-        }
+        pinned.options.model_id = Some(prepared.model().to_owned());
+        // An intent the driver refuses locally never reaches the wire, so it is not spend and
+        // is refused before anything is reserved.
+        self.inner.check_intent(&pinned)?;
+        let attempt = self.control.reserve(prepared)?;
         self.control.before_dispatch(&attempt)?;
         let result = self.inner.complete(&pinned);
         // A reply from a model other than the one priced, or one that named none, is not

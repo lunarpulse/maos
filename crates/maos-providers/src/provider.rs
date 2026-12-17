@@ -233,18 +233,16 @@ pub(crate) struct Wire {
     pub(crate) reasoning_tokens: Option<u32>,
 }
 
-/// Refuse `req` when it asks to `Refuse` what cannot be honored, naming the
-/// model (already validated as audit-safe) and the fixed setting name, never
-/// any request text.
+/// Refuse `req` when it asks to `Refuse` what cannot be honored, naming only
+/// the fixed setting name, never the model or any request text.
 pub(crate) fn refuse_unsatisfiable(
     req: &InferenceRequest,
-    model: &str,
     degradations: &[Degradation],
 ) -> Result<(), ProviderError> {
     match degradations.first() {
         Some(first) if req.reasoning().if_unsatisfiable == Unsatisfiable::Refuse => {
             Err(ProviderError::Serde(format!(
-                "reasoning intent unsatisfiable for model {model}: {}",
+                "reasoning intent unsatisfiable: {}",
                 first.as_str()
             )))
         }
@@ -265,7 +263,7 @@ pub(crate) fn plain_applied(
         .map(|_| Degradation::EffortNotCarried)
         .into_iter()
         .collect();
-    refuse_unsatisfiable(req, model, &degradations)?;
+    refuse_unsatisfiable(req, &degradations)?;
     Ok(AppliedParams {
         model: model.to_owned(),
         effort: None,

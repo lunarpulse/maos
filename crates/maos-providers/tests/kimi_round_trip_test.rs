@@ -152,25 +152,79 @@ fn chat_reply(model: &str) -> Vec<u8> {
     .unwrap_or_default()
 }
 
-/// The exact bytes the driver sends for one case.
+/// The exact bytes the driver sends for one case, over exactly one POST.
 fn live_body(provider: &str, temperature: Option<f32>, effort: Option<Effort>) -> Res<Vec<u8>> {
     let model = if provider == "kimi" {
         KIMI_MODEL
     } else {
         OPENAI_MODEL
     };
-    let transport = Arc::new(MockTransport {
-        recorded: Mutex::default(),
-        body: chat_reply(model),
-        status: 200,
-    });
+    let transport = Counting::new(chat_reply(model));
     let driver = chat_driver(provider, transport.clone())?;
     driver.complete(&chat_request(temperature, effort))?;
-    let sent = transport
-        .recorded
-        .lock()
-        .map_err(|_| "recording poisoned")?;
-    Ok(sent.body.clone())
+    assert_eq!(transport.calls(), 1, "one POST per case");
+    let sent = transport.body.lock().map_err(|_| "recording poisoned")?;
+    Ok(sent.clone())
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// SHA-256 of each before-cutover golden file exactly as committed with the
+/// goldens (header line included), keyed by `<provider>_<case>`.
+const BEFORE_SHA256: [(&str, &str); 8] = [
+    (
+        "kimi_a_default_no_temperature",
+        "96fb95e03b63b391007734b7155945633e6f2fecce6981919460def34b3ec7d8",
+    ),
+    (
+        "kimi_b_default_temperature_0_25",
+        "d9bb9cffe8df1a5102340dc455013f1e742b605a458edca61c3ad2e1b428cf04",
+    ),
+    (
+        "kimi_c_default_temperature_0_0",
+        "c901886d8c979abc9a6ca1709b74ffe50eda8a8a748b59ca4c27ac70baf4216a",
+    ),
+    (
+        "kimi_d_effort_high_no_temperature",
+        "54a0194ebcc5bf98bc8076a4840d874bb23fa825d9eae78a2a851d3bc91a0212",
+    ),
+    (
+        "openai_a_default_no_temperature",
+        "dfffb4e17cb569046841eac23fe5b69dfb85a063420bf7bafd24c39ca40acb0f",
+    ),
+    (
+        "openai_b_default_temperature_0_25",
+        "43409d6913b01bcb9e91b000d8bc7d83dce7ba1c22bcc6b900070480f008b874",
+    ),
+    (
+        "openai_c_default_temperature_0_0",
+        "5e322cedd9ddcb7fd857725c89212758fd6572bc08440dd7080d5739f90ea312",
+    ),
+    (
+        "openai_d_effort_high_no_temperature",
+        "25c273d7f9c75c7ee519d64a24b78a7f7b4fb1fbc8268d811788042310f6a48e",
+    ),
+];
+
+/// The before-cutover builder no longer exists, so the before goldens are
+/// held to the bytes committed before the cutover by digest.
+#[test]
+fn before_goldens_are_the_committed_bytes() -> TestResult {
+    for (stem, digest) in BEFORE_SHA256 {
+        let bytes = std::fs::read(format!("tests/fixtures/kimi_chat_bodies/{stem}.txt"))?;
+        assert_eq!(
+            sha256_hex(&bytes),
+            digest,
+            "{stem}: a before golden changed"
+        );
+    }
+    Ok(())
 }
 
 /// A reviewed golden: its one header line and the body bytes after it.
@@ -410,7 +464,7 @@ fn kimi_reasoning_wire_refuse_makes_zero_calls() -> TestResult {
                 return Err(format!("{effort:?}/{temperature:?} was not refused").into());
             };
             assert!(
-                message.contains(KIMI_MODEL) && message.contains(reason),
+                !message.contains(KIMI_MODEL) && message.contains(reason),
                 "{message}"
             );
             assert!(!message.contains("kimi-secret") && !message.contains(PROMPT));
@@ -527,6 +581,69 @@ fn kimi_body_delta_is_exactly_the_stated_one() -> TestResult {
             format!("# case={case} provider=kimi model={KIMI_MODEL} cutover-base=a62c755c")
         );
         assert_eq!(live, after, "{case}: the reviewed after golden");
+    }
+    Ok(())
+}
+
+/// A credential that equals the configured model id with a request that
+/// would also be refused for its sampling or reasoning intent: every entry
+/// point gives the one model refusal, never echoes the credential, and never
+/// reaches the transport.
+#[test]
+fn a_credential_equal_to_the_model_is_refused_identically_without_transport() -> TestResult {
+    fn refusals(provider: &dyn Provider, req: &InferenceRequest) -> [String; 4] {
+        let text =
+            |r: Result<(), ProviderError>| r.err().map(|e| e.to_string()).unwrap_or_default();
+        [
+            text(provider.complete(req).map(drop)),
+            text(provider.check_intent(req)),
+            text(provider.check_recording(req)),
+            text(provider.complete_recorded(req).map(drop)),
+        ]
+    }
+
+    let kimi_transport = Counting::new(chat_reply(KIMI_MODEL));
+    let kimi = OpenAiProvider::compatible(
+        "kimi",
+        SecretKey::KimiApiKey,
+        kimi_transport.clone(),
+        "https://test.invalid".into(),
+        KIMI_MODEL.into(),
+        Some(Arc::new(Store(SecretKey::KimiApiKey, KIMI_MODEL.into()))),
+    )?;
+    let kimi_req = kimi_request(Some(0.25), None, Unsatisfiable::Refuse, None);
+
+    let gemini_model = "gemini-3.5-flash-lite";
+    let gemini_transport = Counting::new(Vec::new());
+    let gemini = maos_providers::GeminiProvider::with_api_key(
+        gemini_transport.clone(),
+        "https://test.invalid".into(),
+        gemini_model.into(),
+        gemini_model.into(),
+    )?;
+    let gemini_req = kimi_request(None, Some(Effort::High), Unsatisfiable::Refuse, None);
+
+    for (name, provider, req, credential, calls) in [
+        (
+            "kimi",
+            &kimi as &dyn Provider,
+            &kimi_req,
+            KIMI_MODEL,
+            &kimi_transport,
+        ),
+        (
+            "gemini",
+            &gemini as &dyn Provider,
+            &gemini_req,
+            gemini_model,
+            &gemini_transport,
+        ),
+    ] {
+        let all = refusals(provider, req);
+        assert!(!all[0].is_empty(), "{name}: the request was admitted");
+        assert!(all.iter().all(|r| *r == all[0]), "{name}: {all:?}");
+        assert!(all.iter().all(|r| !r.contains(credential)), "{name}");
+        assert_eq!(calls.calls(), 0, "{name}: the transport was reached");
     }
     Ok(())
 }

@@ -207,7 +207,14 @@ impl Provider for OpenAiProvider {
     }
 
     fn check_intent(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
-        resolve(self.provider_id, req, self.model(req)?).map(drop)
+        let model_id = self.model(req)?;
+        crate::provider::validate_request_model(
+            self.provider_id,
+            req,
+            model_id,
+            Some(&self.api_key),
+        )?;
+        resolve(self.provider_id, req, model_id).map(drop)
     }
 
     /// A safe configured endpoint and a reasoning intent the driver can record.
@@ -312,7 +319,7 @@ fn resolve_kimi(
         }
         sent => sent,
     };
-    crate::provider::refuse_unsatisfiable(req, model_id, &degradations)?;
+    crate::provider::refuse_unsatisfiable(req, &degradations)?;
     Ok(Resolution {
         dialect: Dialect::Kimi {
             reasoning_effort,
@@ -704,7 +711,7 @@ mod tests {
             let Err(ProviderError::Serde(message)) = result else {
                 panic!("gpt-4o-mini: an effort it cannot carry must be refused under Refuse");
             };
-            assert!(message.contains("gpt-4o-mini") && message.contains("effort_not_carried"));
+            assert!(!message.contains("gpt-4o-mini") && message.contains("effort_not_carried"));
             assert!(!message.contains("PROMPT-TEXT-MARKER"), "{message}");
         }
         assert_eq!(transport.calls(), 1, "only the degrading request was sent");

@@ -1296,14 +1296,15 @@ impl maos_domain::ports::IoSubsystemPort for Wire {
     }
 }
 
-/// A reasoning intent the driver refuses locally releases its reservation as not dispatched: no
-/// transport call and no spend. A malformed REPLY is different: the request was sent, so it stays
-/// charged at its reservation.
+/// A reasoning intent the driver refuses locally is refused before anything is reserved: no
+/// transport call, no spend, no ledger record and no admission consumed (the epoch has exactly
+/// one admission, still available afterwards). A malformed REPLY is different: the request was
+/// sent, so it stays charged at its reservation.
 #[test]
 fn a_locally_refused_reasoning_intent_is_not_spend_but_a_malformed_reply_is() {
     use maos_domain::ports::inference::{Effort, ReasoningIntent, Unsatisfiable};
     let policy = json!({
-        "version": 1, "delta_ms": 1000, "max_admissions": 4, "max_outstanding": 4,
+        "version": 1, "delta_ms": 1000, "max_admissions": 1, "max_outstanding": 1,
         "max_attempt_micro_usd": 1000,
         "prices": [{"provider":"local","model":"claude-fable-5","in_micro_per_1k":100,
                     "out_micro_per_1k":300,"max_input_tokens":1000,"default":true}],
@@ -1359,14 +1360,26 @@ fn a_locally_refused_reasoning_intent_is_not_spend_but_a_malformed_reply_is() {
     assert_eq!(spend(), 0, "a refused intent is not spend");
     assert_eq!(
         h.attempts(),
-        vec![("not_dispatched".to_owned(), 103_000, Some(0))]
+        vec![],
+        "a refused intent writes no reservation"
     );
 
-    // Control: a sendable request whose reply is malformed was dispatched, so it is charged.
+    // Repeated local refusals consume no admission.
+    for _ in 0..3 {
+        assert!(request(ReasoningIntent {
+            effort: Some(Effort::Off),
+            if_unsatisfiable: Unsatisfiable::Refuse,
+        })
+        .is_err());
+    }
+    assert_eq!(h.attempts(), vec![]);
+
+    // Control: with the epoch's one admission still available, a sendable request whose reply
+    // is malformed was dispatched, so it is charged.
     assert!(request(ReasoningIntent::default()).is_err());
     assert_eq!(wire.posts.load(Ordering::SeqCst), 1);
     assert_eq!(spend(), 103_000, "a malformed reply stays charged");
-    assert_eq!(h.attempts()[1], ("unknown".to_owned(), 103_000, None));
+    assert_eq!(h.attempts(), vec![("unknown".to_owned(), 103_000, None)]);
 }
 
 const DAY_NS: u64 = 86_400_000_000_000;
