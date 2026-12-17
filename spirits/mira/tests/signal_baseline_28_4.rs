@@ -163,6 +163,27 @@ impl InferencePort for AuthoredPort {
     }
 }
 
+/// A provider whose answer is cut off at the output cap before any text.
+struct CutOffPort;
+
+impl InferencePort for CutOffPort {
+    fn complete(&self, _request: InferenceRequest) -> Result<InferenceResponse, InferenceError> {
+        Ok(InferenceResponse {
+            text: String::new(),
+            stop_reason: StopReason::MaxTokens,
+            usage: TokenUsage {
+                input_tokens: 5,
+                output_tokens: 8,
+            },
+            provider_attribution: ProviderAttribution {
+                provider_id: "authored-fixture-not-a-provider-outcome".into(),
+                endpoint_url: "fake://authored".into(),
+                model_id: None,
+            },
+        })
+    }
+}
+
 #[derive(Default)]
 struct CountingMemory {
     records: Mutex<HashMap<String, String>>,
@@ -795,6 +816,15 @@ fn a_malformed_completion_surfaces_only_a_fixed_code_never_the_serde_diagnostic(
         assert_eq!(error, TaskError::Inference("signal_format_error".into()));
         assert!(!error.to_string().contains("LEAKED"), "{error}");
     }
+}
+
+#[test]
+fn mira_empty_incomplete_keeps_signal_format_error() {
+    let result = extract_signal("an incident", Some(&CutOffPort));
+    assert_eq!(
+        result.expect_err("an empty cut-off completion is an error"),
+        TaskError::Inference("signal_format_error".into())
+    );
 }
 
 // ───────────────── signal-v2 (production) and signal-v1 (historical) ─────────────────

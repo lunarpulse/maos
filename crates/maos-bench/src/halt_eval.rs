@@ -860,7 +860,9 @@ fn butler_pass(
         MailboxHandle(0),
     ));
     match butler.take_pass_error() {
-        Some(butler::ButlerError::Proposal(_)) => return Ok(None),
+        Some(butler::ButlerError::Proposal(_) | butler::ButlerError::IncompleteAnswer) => {
+            return Ok(None)
+        }
         Some(error) => return Err(format!("pass refused: {error}")),
         None => {}
     }
@@ -899,7 +901,10 @@ fn orchestrator_pass(
         .judge_ambiguity_for_evaluation(&section, revision)
     {
         Ok(judged) => judged,
-        Err(orchestrator::OrchestratorInferenceError::Completion(_)) => return Ok(None),
+        Err(
+            orchestrator::OrchestratorInferenceError::Completion(_)
+            | orchestrator::OrchestratorInferenceError::IncompleteAnswer,
+        ) => return Ok(None),
         Err(e) => return Err(format!("pass refused: {e}")),
     };
     Ok(Some(

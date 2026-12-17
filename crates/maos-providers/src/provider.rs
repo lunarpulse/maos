@@ -5,7 +5,9 @@
 //! the domain port carries capability/telemetry/audit concerns; the driver
 //! trait is pure request/response translation over an injected transport.
 
-use maos_domain::ports::inference::{InferenceRequest, InferenceResponse, ModelObservation};
+use maos_domain::ports::inference::{
+    Applied, InferenceRequest, InferenceResponse, ModelObservation,
+};
 
 /// One completion plus the vendor's own receipt for that exact wire exchange.
 #[derive(Debug, Clone, PartialEq)]
@@ -436,6 +438,8 @@ pub(crate) fn finish_live(
             requested_model: requested_model.to_owned(),
             usage: response.usage,
             returned_model: response.provider_attribution.model_id.clone(),
+            applied: Applied::NOT_CAPTURED,
+            reasoning_tokens: None,
         };
         if req.publish_model_observation(observation) {
             if !matches {

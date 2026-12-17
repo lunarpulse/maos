@@ -377,6 +377,45 @@ mod unit_tests {
         }
     }
 
+    /// Answers with an empty body cut off at the output cap.
+    struct CutOffPort;
+
+    impl InferencePort for CutOffPort {
+        fn complete(
+            &self,
+            _req: InferenceRequest,
+        ) -> Result<
+            maos_domain::ports::inference::InferenceResponse,
+            maos_domain::ports::inference::InferenceError,
+        > {
+            use maos_domain::ports::inference::{
+                InferenceResponse, ProviderAttribution, StopReason, TokenUsage,
+            };
+            Ok(InferenceResponse {
+                text: String::new(),
+                stop_reason: StopReason::MaxTokens,
+                usage: TokenUsage {
+                    input_tokens: 5,
+                    output_tokens: 8,
+                },
+                provider_attribution: ProviderAttribution {
+                    provider_id: "stub".into(),
+                    endpoint_url: "stub://".into(),
+                    model_id: None,
+                },
+            })
+        }
+    }
+
+    #[test]
+    fn nash_empty_incomplete_keeps_the_empty_refusal() {
+        let nash = Nash::default().with_inference_port(Arc::new(CutOffPort));
+        let error = nash
+            .architect_phrased(&advisory(0.9))
+            .expect_err("an empty cut-off completion is refused");
+        assert_eq!(error, "the completion was empty");
+    }
+
     #[test]
     fn high_severity_proposes_circuit_breaker() {
         let n = Nash::default();

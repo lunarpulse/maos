@@ -49,7 +49,7 @@ use maos_domain::approval_hold::HoldClock;
 use maos_domain::invariants::i1::{CapabilityToken, IntentClass, Scope};
 use maos_domain::invariants::i4::ApprovalDecision;
 use maos_domain::ports::inference::{
-    InferenceError, InferenceOptions, InferencePort, InferenceRequest, InferenceResponse,
+    Applied, InferenceError, InferenceOptions, InferencePort, InferenceRequest, InferenceResponse,
     ModelObservation, ProviderAttribution, StopReason, TokenUsage,
 };
 use maos_kernel_core::inference::router::MultiProviderRouter;
@@ -156,6 +156,8 @@ impl Provider for Local {
                     input_tokens: input,
                     output_tokens: output,
                 },
+                applied: Applied::NOT_CAPTURED,
+                reasoning_tokens: None,
             }));
         }
         match behavior {

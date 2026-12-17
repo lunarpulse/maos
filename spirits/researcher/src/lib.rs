@@ -383,6 +383,9 @@ pub enum ResearcherError {
     /// Story 18-3 (review EC-8) — a bound pass surveyed no claims (no
     /// scalar, no distillate).
     NoClaims,
+    /// The completion was cut off at the output limit before any text, after
+    /// its usage was reported.
+    IncompleteAnswer,
 }
 
 impl std::fmt::Display for ResearcherError {
@@ -397,6 +400,9 @@ impl std::fmt::Display for ResearcherError {
             ResearcherError::SkillAuthor(e) => write!(f, "skill authoring failed: {e}"),
             ResearcherError::McpSurvey(e) => write!(f, "MCP survey failed: {e}"),
             ResearcherError::NoClaims => write!(f, "the pass surveyed no claims"),
+            ResearcherError::IncompleteAnswer => {
+                write!(f, "the completion was cut off before any text")
+            }
         }
     }
 }
@@ -415,6 +421,7 @@ impl ResearcherError {
             Self::SkillAuthor(_) => "skill-authoring",
             Self::McpSurvey(_) => "mcp-survey",
             Self::NoClaims => "no-claims",
+            Self::IncompleteAnswer => "incomplete-answer",
         }
     }
 }
@@ -1387,6 +1394,9 @@ impl Researcher {
                 .lock()
                 .unwrap_or_else(|error| error.into_inner()) = Some(status);
         }
+        response
+            .text_or_incomplete()
+            .map_err(|_| ResearcherError::IncompleteAnswer)?;
         Ok(response.text)
     }
 
@@ -1913,6 +1923,85 @@ mod unit_tests {
             polarity,
             hedges: vec!["likely".into(), "uncertain".into()],
         }
+    }
+
+    /// A port whose one answer is cut off at the output cap with no text.
+    struct CutOffPort;
+
+    impl InferencePort for CutOffPort {
+        fn complete(
+            &self,
+            _req: InferenceRequest,
+        ) -> Result<maos_domain::ports::inference::InferenceResponse, InferenceError> {
+            use maos_domain::ports::inference::{
+                InferenceResponse, ProviderAttribution, StopReason, TokenUsage,
+            };
+            Ok(InferenceResponse {
+                text: String::new(),
+                stop_reason: StopReason::MaxTokens,
+                usage: TokenUsage {
+                    input_tokens: 5,
+                    output_tokens: 8,
+                },
+                provider_attribution: ProviderAttribution {
+                    provider_id: "stub".into(),
+                    endpoint_url: "stub://".into(),
+                    model_id: None,
+                },
+            })
+        }
+    }
+
+    #[derive(Default)]
+    struct ContextLog(Mutex<Vec<u32>>);
+
+    impl ContextBudgetPort for ContextLog {
+        fn report_context_used(
+            &self,
+            used_tokens: u32,
+        ) -> Result<ContextStatus, maos_domain::ports::context_budget::ContextReportError> {
+            self.0.lock().unwrap().push(used_tokens);
+            Ok(ContextStatus {
+                used: used_tokens,
+                window: 1_000,
+                level: maos_domain::ports::context_budget::ContextLevel::Within,
+                crossed: None,
+            })
+        }
+    }
+
+    #[test]
+    fn researcher_survey_rejects_empty_incomplete_after_usage() {
+        let context = Arc::new(ContextLog::default());
+        let binding = ResearcherInferenceBinding::per_pass(
+            "stub".into(),
+            Arc::new(|pid, _provider| {
+                Ok(CapabilityToken::new(
+                    maos_domain::invariants::i1::TokenId([3; 16]),
+                    pid,
+                    0,
+                    [0; 64],
+                ))
+            }),
+            Arc::new(|| Some(18)),
+        );
+        let researcher = Researcher::with_frames(vec![claim_frame(
+            0x41,
+            &claim("c", "t", 0.9, 0.9, true, false),
+        )])
+        .with_deferred_inference_port(Arc::new(CutOffPort), Arc::new(Mutex::new(Some(binding))))
+        .with_context_port(Arc::clone(&context) as Arc<dyn ContextBudgetPort>);
+        researcher.on_idle(&mut Ctx::mock());
+        assert!(matches!(
+            researcher.take_pass_error(),
+            Some(ResearcherError::IncompleteAnswer)
+        ));
+        assert_eq!(
+            *context.0.lock().unwrap(),
+            vec![13],
+            "the billed usage is reported before the answer is judged"
+        );
+        assert!(researcher.last_output().is_none());
     }
 
     #[test]

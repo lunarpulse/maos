@@ -7,7 +7,7 @@ mod support;
 
 use maos_domain::invariants::i1::{CapabilityToken, TokenId};
 use maos_domain::ports::inference::{
-    InferenceOptions, InferenceRequest, ModelObservation, TokenUsage,
+    Applied, InferenceOptions, InferenceRequest, ModelObservation, TokenUsage,
 };
 use maos_domain::ports::io_subsystem::{HttpExchange, IoError};
 use maos_domain::ports::{IoSubsystemPort, SecretKey};
@@ -324,6 +324,8 @@ fn an_already_filled_slot_cannot_turn_a_mismatch_into_success() {
                 input_tokens: 1,
                 output_tokens: 2,
             },
+            applied: Applied::NOT_CAPTURED,
+            reasoning_tokens: None,
         })
         .unwrap();
         let req = request(None).with_model_observation(slot.clone());

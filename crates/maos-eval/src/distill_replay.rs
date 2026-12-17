@@ -1786,3 +1786,32 @@ pub fn claim_decisions(scenarios: &[ScenarioFacts]) -> Result<Vec<ClaimDecision>
     }
     Ok(decisions)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use maos_domain::ports::inference::{ProviderAttribution, StopReason, TokenUsage};
+
+    #[test]
+    fn judge_incomplete_empty_keeps_the_invalid_verdict_refusal() {
+        let cut_off = InferenceResponse {
+            text: String::new(),
+            stop_reason: StopReason::MaxTokens,
+            usage: TokenUsage {
+                input_tokens: 5,
+                output_tokens: 8,
+            },
+            provider_attribution: ProviderAttribution {
+                provider_id: "anthropic".into(),
+                endpoint_url: "https://api.invalid".into(),
+                model_id: Some("claude-sonnet-5-5".into()),
+            },
+        };
+        let error = judge_reply_verdict(&cut_off, "anthropic", "claude-sonnet-5-5")
+            .expect_err("an empty cut-off reply is no verdict");
+        assert_eq!(
+            error,
+            "invalid judge verdict: the reply is not exactly faithful/unfaithful"
+        );
+    }
+}
