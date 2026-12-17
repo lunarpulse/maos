@@ -280,7 +280,7 @@ fn replay_provider_preserves_response_and_exhausts_strictly() {
 }
 
 #[test]
-fn record_provider_flushes_complete_v1_entry_to_requested_path() {
+fn record_provider_flushes_complete_v2_entry_to_requested_path() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("recorded.json");
     let recorder = Arc::new(CassetteRecorder::new(
@@ -309,9 +309,19 @@ fn record_provider_flushes_complete_v1_entry_to_requested_path() {
 
     let cassette: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    assert_eq!(cassette["schema_version"], "maos.journey.cassette/v1");
+    assert_eq!(cassette["schema_version"], "maos.journey.cassette/v2");
     assert_eq!(cassette["provenance"], "live-record");
     assert_eq!(cassette["entries"][0]["sequence"], 0);
+    // This request carried no capture slot, so the entry says the plan was not captured.
+    assert_eq!(
+        cassette["entries"][0]["plan_sha256"],
+        maos_bin::inference_plan::plan_sha256(&request("prompt"))
+    );
+    assert_eq!(cassette["entries"][0]["applied"], "unrecorded:not_captured");
+    assert_eq!(
+        cassette["entries"][0]["reasoning_tokens"],
+        serde_json::Value::Null
+    );
     assert_eq!(cassette["entries"][0]["prompt_len"], 6);
     assert_eq!(
         cassette["entries"][0]["prompt_sha256"],

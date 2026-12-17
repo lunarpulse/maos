@@ -1,7 +1,7 @@
-use crate::inference_plan::plan_sha256;
+use crate::inference_plan::{applied_json, plan_sha256};
 use maos_domain::ports::inference::{
-    InferenceError, InferencePort, InferenceRequest, InferenceResponse, ProviderAttribution,
-    StopReason, TokenUsage,
+    Applied, InferenceError, InferencePort, InferenceRequest, InferenceResponse,
+    ProviderAttribution, StopReason, TokenUsage,
 };
 use sha2::{Digest, Sha256};
 use std::sync::{Arc, Mutex};
@@ -462,12 +462,20 @@ impl CassetteRecorder {
         let mut hasher = Sha256::new();
         hasher.update(req.prompt.as_bytes());
         let prompt_sha256 = hex::encode(hasher.finalize());
+        // What the driver published for this exchange, or the truthful absence of it.
+        let (applied, reasoning_tokens) = match req.model_observation() {
+            Some(seen) => (applied_json(&seen.applied), seen.reasoning_tokens),
+            None => (applied_json(&Applied::NOT_CAPTURED), None),
+        };
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let sequence = state.entries.len();
         state.entries.push(serde_json::json!({
             "sequence": sequence,
             "prompt_sha256": prompt_sha256,
             "prompt_len": req.prompt.len(),
+            "plan_sha256": plan_sha256(req),
+            "applied": applied,
+            "reasoning_tokens": reasoning_tokens,
             "response": {
                 "text": response.text,
                 "stop_reason": match &response.stop_reason {
@@ -512,7 +520,7 @@ impl CassetteRecorder {
             .map(str::to_owned)
             .unwrap_or_else(|| "unattributed".into());
         let cassette = serde_json::json!({
-            "schema_version": "maos.journey.cassette/v1",
+            "schema_version": SCHEMA_V2,
             "provenance": "live-record",
             "recorded_at": chrono_stub(),
             "model_id": model_id,
@@ -1033,6 +1041,224 @@ mod tests {
         assert_eq!(
             seeded.to_string(),
             "maos: cassette plan coverage: recorded=0 unrecorded-v1=0 seed=3"
+        );
+    }
+
+    /// A driver that answers every request with a cut-off, empty reply (usage 5/8) and, when
+    /// `publishes`, reports what it applied and 3 reasoning tokens through the request's slot.
+    struct CutOffProvider {
+        publishes: bool,
+    }
+
+    const CUT_OFF_PARAMS: fn() -> maos_domain::ports::inference::AppliedParams =
+        || maos_domain::ports::inference::AppliedParams {
+            model: "m".into(),
+            effort: Some(maos_domain::ports::inference::Effort::Low),
+            thinking: maos_domain::ports::inference::ThinkingApplied::Off,
+            greedy_applied: true,
+            wire_output_cap: 64,
+            degradations: vec![maos_domain::ports::inference::Degradation::SamplingNotSent],
+            profile_source: "none".into(),
+            profile_verified: None,
+        };
+
+    impl maos_providers::Provider for CutOffProvider {
+        fn complete(
+            &self,
+            req: &InferenceRequest,
+        ) -> Result<InferenceResponse, maos_providers::provider::ProviderError> {
+            let usage = TokenUsage {
+                input_tokens: 5,
+                output_tokens: 8,
+            };
+            if self.publishes {
+                req.publish_model_observation(maos_domain::ports::inference::ModelObservation {
+                    provider_id: "anthropic".into(),
+                    requested_model: "m".into(),
+                    returned_model: Some("m".into()),
+                    usage,
+                    applied: Applied::Recorded(CUT_OFF_PARAMS()),
+                    reasoning_tokens: Some(3),
+                });
+            }
+            Ok(InferenceResponse {
+                text: String::new(),
+                stop_reason: StopReason::MaxTokens,
+                usage,
+                provider_attribution: ProviderAttribution {
+                    provider_id: "anthropic".into(),
+                    endpoint_url: "stub://local".into(),
+                    model_id: Some("m".into()),
+                },
+            })
+        }
+
+        fn credential_fingerprint(&self) -> u64 {
+            0
+        }
+    }
+
+    /// A request asking for `m` at `temperature` and `max_tokens`, with the host's slot installed.
+    fn slotted(prompt: &str, temperature: f32, max_tokens: u32) -> InferenceRequest {
+        let mut req = make_req(prompt).with_model_observation(Arc::default());
+        req.options.model_id = Some("m".into());
+        req.options.temperature = Some(temperature);
+        req.options.max_tokens = max_tokens;
+        req
+    }
+
+    fn recorded_file(
+        provider: CutOffProvider,
+        requests: &[InferenceRequest],
+    ) -> std::path::PathBuf {
+        let path = write_cassette(&serde_json::json!({}));
+        let recorder = Arc::new(CassetteRecorder::new(path.clone(), "s".into(), "t".into()));
+        let provider = CassetteRecordProvider::new(Arc::new(provider), Arc::clone(&recorder));
+        for req in requests {
+            maos_providers::Provider::complete(&provider, req).unwrap();
+        }
+        recorder.flush().unwrap();
+        path
+    }
+
+    #[test]
+    fn cassette_v2_records_applied_and_incomplete_stop() {
+        let published = slotted("one", 0.0, 64);
+        let unpublished = slotted("three", 0.0, 64);
+        let path = recorded_file(CutOffProvider { publishes: true }, &[published.clone()]);
+        let written: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(written["schema_version"], SCHEMA_V2);
+        assert_eq!(written["provenance"], "live-record");
+        let first = &written["entries"][0];
+        assert_eq!(first["plan_sha256"], plan_sha256(&published));
+        assert_eq!(
+            first["applied"],
+            serde_json::json!({
+                "model": "m",
+                "effort": "low",
+                "thinking": "off",
+                "greedy_applied": true,
+                "wire_output_cap": 64,
+                "degradations": ["sampling_not_sent"],
+                "profile_source": "none",
+                "profile_verified": null,
+            })
+        );
+        assert_eq!(first["reasoning_tokens"], 3);
+        // The cut-off answer is recorded as it came: empty text, its stop and its usage.
+        assert_eq!(first["response"]["text"], "");
+        assert_eq!(first["response"]["stop_reason"], "max_tokens");
+        assert_eq!(first["response"]["usage"]["input_tokens"], 5);
+        assert_eq!(first["response"]["usage"]["output_tokens"], 8);
+
+        // No slot, and a slot the driver never filled, are both written as not captured.
+        let path = recorded_file(
+            CutOffProvider { publishes: false },
+            &[make_req("two"), unpublished.clone()],
+        );
+        let written: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        for (i, entry) in written["entries"].as_array().unwrap().iter().enumerate() {
+            assert_eq!(entry["applied"], "unrecorded:not_captured", "entry {i}");
+            assert_eq!(
+                entry["reasoning_tokens"],
+                serde_json::Value::Null,
+                "entry {i}"
+            );
+        }
+        assert_eq!(
+            written["entries"][1]["plan_sha256"],
+            plan_sha256(&unpublished)
+        );
+    }
+
+    #[test]
+    fn cassette_v2_a_mismatched_observation_is_not_recorded() {
+        struct Mismatched;
+        impl maos_providers::Provider for Mismatched {
+            fn complete(
+                &self,
+                req: &InferenceRequest,
+            ) -> Result<InferenceResponse, maos_providers::provider::ProviderError> {
+                req.publish_model_observation(maos_domain::ports::inference::ModelObservation {
+                    provider_id: "anthropic".into(),
+                    requested_model: "m".into(),
+                    returned_model: Some("other".into()),
+                    usage: TokenUsage {
+                        input_tokens: 0,
+                        output_tokens: 0,
+                    },
+                    applied: Applied::NOT_CAPTURED,
+                    reasoning_tokens: None,
+                });
+                CutOffProvider { publishes: false }.complete(req)
+            }
+            fn credential_fingerprint(&self) -> u64 {
+                0
+            }
+        }
+        let recorder = Arc::new(CassetteRecorder::new(
+            write_cassette(&serde_json::json!({})),
+            "s".into(),
+            "t".into(),
+        ));
+        let provider = CassetteRecordProvider::new(Arc::new(Mismatched), Arc::clone(&recorder));
+        maos_providers::Provider::complete(&provider, &slotted("x", 0.0, 64)).unwrap();
+        assert!(recorder.flush().is_err(), "nothing was recorded");
+    }
+
+    #[test]
+    fn cassette_v2_round_trip_and_plan_drift() {
+        let asked = slotted("one", 0.0, 64);
+        let path = recorded_file(CutOffProvider { publishes: true }, &[asked.clone()]);
+        let port = CassetteReplayPort::from_file(&path, true).unwrap();
+        assert_eq!(
+            port.plan_coverage(),
+            PlanCoverage {
+                recorded: 1,
+                unrecorded_v1: 0,
+                seed: 0
+            }
+        );
+        let plan = port.recorded_plan(0).unwrap();
+        assert_eq!(plan.reasoning_tokens, Some(3));
+        assert_eq!(plan.applied["wire_output_cap"], 64);
+        assert_eq!(plan.applied["thinking"], "off");
+
+        // Each change to what was asked is refused in strict mode, and the entry stays next.
+        let mut drifted = vec![slotted("one", 0.5, 64), slotted("one", 0.0, 65)];
+        let mut model = asked.clone();
+        model.options.model_id = Some("n".into());
+        drifted.push(model);
+        drifted.push(asked.clone().with_reasoning(
+            maos_domain::ports::inference::ReasoningIntent {
+                effort: Some(maos_domain::ports::inference::Effort::High),
+                ..Default::default()
+            },
+        ));
+        for req in drifted {
+            let error = port.complete(req).unwrap_err().to_string();
+            assert!(error.contains("plan drift at seq 0"), "{error}");
+        }
+        // The unchanged request is served, identically to the original answer.
+        let replayed = port.complete(asked).unwrap();
+        assert_eq!(replayed.text, "");
+        assert_eq!(replayed.stop_reason, StopReason::MaxTokens);
+        assert_eq!(
+            replayed.usage,
+            TokenUsage {
+                input_tokens: 5,
+                output_tokens: 8
+            }
+        );
+        assert_eq!(
+            replayed.provider_attribution,
+            ProviderAttribution {
+                provider_id: "anthropic".into(),
+                endpoint_url: "stub://local".into(),
+                model_id: Some("m".into()),
+            }
         );
     }
 
