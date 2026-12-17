@@ -295,6 +295,17 @@ impl BudgetControl {
         Err(refused("budget_epoch_closed"))
     }
 
+    /// Release an attempt whose request the driver refused locally before any transport call:
+    /// it is recorded as NOT dispatched, never as spend.
+    #[cfg(feature = "network")]
+    pub fn release(&self, attempt: &Attempt) {
+        if let Some(epoch) = self.lock().epochs.get_mut(&attempt.spirit) {
+            epoch.outstanding = epoch.outstanding.saturating_sub(1);
+        }
+        // An unwritable release leaves the reservation charged (never an unmetered attempt).
+        let _ = self.log.budget_not_dispatched(&attempt.id);
+    }
+
     /// Settle an attempt after the driver returned.
     #[cfg(feature = "network")]
     pub fn settle(&self, attempt: Attempt, result: &Result<InferenceResponse, ProviderError>) {
@@ -496,10 +507,15 @@ impl Provider for GuardedProvider {
         let Some(attempt) = self.control.admit(&self.id, req)? else {
             return self.inner.complete(req);
         };
-        self.control.before_dispatch(&attempt)?;
         // The driver is called with the model the attempt was priced as.
         let mut pinned = req.clone();
         pinned.options.model_id = Some(attempt.model.clone());
+        // An intent the driver refuses locally never reaches the wire, so it is not spend.
+        if let Err(refusal) = self.inner.check_intent(&pinned) {
+            self.control.release(&attempt);
+            return Err(refusal);
+        }
+        self.control.before_dispatch(&attempt)?;
         let result = self.inner.complete(&pinned);
         // A reply from a model other than the one priced, or one that named none, is not
         // priced as the request: the attempt stays charged at its reservation.

@@ -152,6 +152,10 @@ impl Provider for AnthropicProvider {
         )
     }
 
+    fn check_intent(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
+        resolve(req, self.model(req)?).map(drop)
+    }
+
     /// A safe configured endpoint and a reasoning intent the model can honor
     /// (or degrade) as asked.
     fn check_recording(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
@@ -194,6 +198,7 @@ pub fn temperature_applied(model_id: &str) -> bool {
 struct Facts {
     omit_temperature: bool,
     thinking_off: Option<&'static str>,
+    thinking_off_accepted: Option<&'static str>,
     thinking_default_on: bool,
 }
 
@@ -203,6 +208,7 @@ impl Facts {
         Self {
             omit_temperature: plan.is_some_and(|plan| plan.omit_temperature),
             thinking_off: plan.and_then(|plan| plan.thinking_off),
+            thinking_off_accepted: plan.and_then(|plan| plan.thinking_off_accepted),
             thinking_default_on: crate::request_plan::thinking_default_on(model_id),
         }
     }
@@ -219,7 +225,8 @@ struct Thinking {
 
 /// Step one: the thinking state, from the requested effort and the model's
 /// facts. With no effort the model's own behavior stands: the off switch the
-/// driver has always sent for models that carry one, else the model default.
+/// driver sends by default for models that carry one, else the model default.
+/// An explicit `Off` also uses the switch the model is guaranteed to accept.
 fn resolve_thinking(effort: Option<Effort>, facts: Facts) -> Thinking {
     let kept = |state, off_switch| Thinking {
         state,
@@ -230,12 +237,17 @@ fn resolve_thinking(effort: Option<Effort>, facts: Facts) -> Thinking {
     match effort {
         None | Some(Effort::Off) => match facts.thinking_off {
             Some(kind) => kept(ThinkingApplied::Off, Some(kind)),
-            None if facts.thinking_default_on && effort.is_some() => Thinking {
-                state: ThinkingApplied::On,
-                off_switch: None,
-                effort: None,
-                degradations: vec![Degradation::ThinkingOffUnavailable],
-            },
+            None if facts.thinking_default_on && effort.is_some() => {
+                match facts.thinking_off_accepted {
+                    Some(kind) => kept(ThinkingApplied::Off, Some(kind)),
+                    None => Thinking {
+                        state: ThinkingApplied::On,
+                        off_switch: None,
+                        effort: None,
+                        degradations: vec![Degradation::ThinkingOffUnavailable],
+                    },
+                }
+            }
             None if facts.thinking_default_on => kept(ThinkingApplied::On, None),
             None => kept(ThinkingApplied::Off, None),
         },
@@ -610,11 +622,12 @@ mod tests {
         let model = "claude-sonnet-5-5";
         let transport = Canned::new(&reply_for(model));
         let provider = driver_on(transport.clone());
-        let asked = pinned(
+        let mut asked = pinned(
             model,
             Some(0.0),
             intent(Some(Effort::Off), Unsatisfiable::Refuse),
         );
+        asked.prompt = "PROMPT-TEXT-MARKER".into();
         for result in [
             provider.complete(&asked).map(|_| ()),
             provider.check_recording(&asked),
@@ -675,6 +688,7 @@ mod tests {
         let facts = Facts {
             omit_temperature: false,
             thinking_off: None,
+            thinking_off_accepted: None,
             thinking_default_on: true,
         };
         let req = sample_request().with_reasoning(intent(
@@ -704,6 +718,48 @@ mod tests {
         let resolution = resolve_with(&plain, "synthetic-model", facts_off).unwrap();
         assert_eq!(resolution.temperature, Some(0.0));
         assert!(resolution.applied.greedy_applied);
+    }
+
+    #[test]
+    fn an_explicit_off_uses_the_switch_a_model_is_guaranteed_to_accept() {
+        use crate::provider::test_support::{captured, published, Canned};
+        for model in ["claude-sonnet-5", "claude-opus-5"] {
+            let transport = Canned::new(&reply_for(model));
+            let (req, slot) = captured(pinned(
+                model,
+                None,
+                intent(Some(Effort::Off), Unsatisfiable::Refuse),
+            ));
+            driver_on(transport.clone()).complete(&req).unwrap();
+            assert_eq!(
+                transport.bodies()[0]["thinking"],
+                serde_json::json!({ "type": "disabled" }),
+                "{model}"
+            );
+            let applied = published(&slot);
+            assert_eq!(applied.thinking, ThinkingApplied::Off, "{model}");
+            assert!(applied.degradations.is_empty(), "{model}");
+        }
+        // Without an intent the same models send nothing, as before.
+        for model in ["claude-sonnet-5", "claude-opus-5"] {
+            assert!(
+                body_of(&sample_request(), model).get("thinking").is_none(),
+                "{model}"
+            );
+        }
+        // A model with no off switch still refuses.
+        let transport = Canned::new(&reply_for("claude-fable-5"));
+        let refused = pinned(
+            "claude-fable-5",
+            None,
+            intent(Some(Effort::Off), Unsatisfiable::Refuse),
+        );
+        let Err(ProviderError::Serde(message)) = driver_on(transport.clone()).complete(&refused)
+        else {
+            panic!("claude-fable-5 has no off switch");
+        };
+        assert!(message.contains("thinking_off_unavailable"), "{message}");
+        assert_eq!(transport.calls(), 0);
     }
 
     #[test]

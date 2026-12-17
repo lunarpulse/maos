@@ -36,6 +36,11 @@ impl<P: Provider> Provider for AdmittedModels<P> {
         self.inner.complete(req)
     }
 
+    fn check_intent(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
+        self.admit(req)?;
+        self.inner.check_intent(req)
+    }
+
     fn check_recording(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
         self.admit(req)?;
         self.inner.check_recording(req)

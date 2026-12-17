@@ -45,6 +45,14 @@ pub trait Provider: Send + Sync {
         ))
     }
 
+    /// Side-effect-free check that `req`'s reasoning intent can be honored as
+    /// asked by the model this driver would serve it with. A refusal here is
+    /// exactly the refusal `complete` raises before any transport call, so a
+    /// caller that reserves spend can decline first. The default accepts.
+    fn check_intent(&self, _req: &InferenceRequest) -> Result<(), ProviderError> {
+        Ok(())
+    }
+
     /// Verify, before any call, that this driver can record `req`: a safe
     /// configured receipt endpoint and every driver-specific request
     /// constraint. The default refuses; a driver that overrides

@@ -20,9 +20,11 @@
 //! or one below its family baseline, is unresolved ([`anthropic`] is `None`).
 //!
 //! The profile does not say what the driver *sends*: Opus 5 and Sonnet 5 list a
-//! `guaranteed` off switch the wire has never carried. [`RequestPlan::thinking_off`]
-//! is therefore an explicit, reviewed driver fact (Sonnet and Haiku from 5.5),
-//! pinned by the parity test, not inferred from `thinking.off`.
+//! `guaranteed` off switch the driver leaves off the wire unless a request asks
+//! for it. [`RequestPlan::thinking_off`] is therefore an explicit, reviewed
+//! driver fact (Sonnet and Haiku from 5.5), pinned by the parity test, and
+//! [`RequestPlan::thinking_off_accepted`] separately records what the model
+//! accepts.
 
 /// The reviewed profile the facts below mirror, as recorded in `Applied`.
 pub const PROFILE_SOURCE: &str = "xtask/model-profiles.toml";
@@ -40,6 +42,10 @@ pub struct RequestPlan {
     /// The `thinking.type` the driver sends to answer without up-front
     /// thinking, when it sends one.
     pub thinking_off: Option<&'static str>,
+    /// The `thinking.type` the model is guaranteed to accept as an off switch
+    /// (`thinking.off.kind = "guaranteed"`), whether or not the driver sends
+    /// it by default. Read only when a request explicitly asks for no thinking.
+    pub thinking_off_accepted: Option<&'static str>,
 }
 
 /// The facts that take effect at `at` (major, minor) and persist until the
@@ -55,12 +61,19 @@ struct Family {
     steps: &'static [Step],
 }
 
-const fn plan(omit_temperature: bool, thinking_off: Option<&'static str>) -> RequestPlan {
+const fn plan(
+    omit_temperature: bool,
+    thinking_off: Option<&'static str>,
+    thinking_off_accepted: Option<&'static str>,
+) -> RequestPlan {
     RequestPlan {
         omit_temperature,
         thinking_off,
+        thinking_off_accepted,
     }
 }
+
+const DISABLED: Option<&str> = Some("disabled");
 
 const FAMILIES: &[Family] = &[
     Family {
@@ -68,11 +81,20 @@ const FAMILIES: &[Family] = &[
         steps: &[
             Step {
                 at: (4, 5),
-                plan: plan(false, None),
+                plan: plan(false, None, DISABLED),
             },
             Step {
                 at: (4, 7),
-                plan: plan(true, None),
+                plan: plan(true, None, DISABLED),
+            },
+            Step {
+                at: (5, 0),
+                plan: plan(true, None, DISABLED),
+            },
+            // Opus 5.5 has no off switch.
+            Step {
+                at: (5, 5),
+                plan: plan(true, None, None),
             },
         ],
     },
@@ -81,16 +103,16 @@ const FAMILIES: &[Family] = &[
         steps: &[
             Step {
                 at: (4, 6),
-                plan: plan(false, None),
+                plan: plan(false, None, DISABLED),
             },
             Step {
                 at: (5, 0),
-                plan: plan(true, None),
+                plan: plan(true, None, DISABLED),
             },
             // Sonnet 5.5 rejects `"disabled"` and takes `"between_tools"`.
             Step {
                 at: (5, 5),
-                plan: plan(true, Some("between_tools")),
+                plan: plan(true, Some("between_tools"), None),
             },
         ],
     },
@@ -99,12 +121,12 @@ const FAMILIES: &[Family] = &[
         steps: &[
             Step {
                 at: (4, 5),
-                plan: plan(false, None),
+                plan: plan(false, None, DISABLED),
             },
             // Haiku 5.5 accepts `"disabled"` at `high` effort or below.
             Step {
                 at: (5, 5),
-                plan: plan(true, Some("disabled")),
+                plan: plan(true, DISABLED, DISABLED),
             },
         ],
     },
@@ -112,7 +134,7 @@ const FAMILIES: &[Family] = &[
         name: "fable",
         steps: &[Step {
             at: (5, 0),
-            plan: plan(true, None),
+            plan: plan(true, None, None),
         }],
     },
 ];

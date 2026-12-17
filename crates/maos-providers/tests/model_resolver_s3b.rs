@@ -18,8 +18,8 @@ use support::MockTransport;
 /// `(id, omit_temperature, thinking_off)` for every admitted id and every id of
 /// the earlier exact-id no-sampling list the profile covers (profile facts:
 /// `sampling` `non-default-rejected` omits, `accepted` and
-/// `accepted-unless-thinking` keep; the switch is what the driver has always
-/// sent).
+/// `accepted-unless-thinking` keep; the switch is what the driver sends by
+/// default).
 const RESOLVED: &[(&str, bool, Option<&str>)] = &[
     // Admitted (`xtask/model-currency.toml`).
     ("claude-fable-5-1", true, None),
@@ -78,7 +78,16 @@ fn plan(omit_temperature: bool, thinking_off: Option<&'static str>) -> RequestPl
     RequestPlan {
         omit_temperature,
         thinking_off,
+        thinking_off_accepted: None,
     }
+}
+
+/// The projection restricted to what the driver sends by default.
+fn sent(id: &str) -> Option<RequestPlan> {
+    anthropic(id).map(|plan| RequestPlan {
+        thinking_off_accepted: None,
+        ..plan
+    })
 }
 
 /// Run one pinned `complete`: the transport it used and the driver's answer.
@@ -130,7 +139,7 @@ fn wire_body(model: &str, temperature: Option<f32>) -> Value {
 #[test]
 fn profile_facts_decide_sampling_and_the_off_switch() {
     for &(id, omit, switch) in RESOLVED {
-        assert_eq!(anthropic(id), Some(plan(omit, switch)), "{id}");
+        assert_eq!(sent(id), Some(plan(omit, switch)), "{id}");
     }
 }
 
@@ -169,25 +178,22 @@ fn the_provenance_bool_and_the_wire_body_come_from_one_resolution() {
 #[test]
 fn a_family_version_boundary_flips_exactly_at_its_step() {
     // sonnet: keep below 5.0, omit from 5.0, switch from 5.5.
-    assert_eq!(anthropic("claude-sonnet-4-6"), Some(plan(false, None)));
-    assert_eq!(anthropic("claude-sonnet-4-99"), Some(plan(false, None)));
-    assert_eq!(anthropic("claude-sonnet-5-0"), Some(plan(true, None)));
-    assert_eq!(anthropic("claude-sonnet-5-4"), Some(plan(true, None)));
+    assert_eq!(sent("claude-sonnet-4-6"), Some(plan(false, None)));
+    assert_eq!(sent("claude-sonnet-4-99"), Some(plan(false, None)));
+    assert_eq!(sent("claude-sonnet-5-0"), Some(plan(true, None)));
+    assert_eq!(sent("claude-sonnet-5-4"), Some(plan(true, None)));
     assert_eq!(
-        anthropic("claude-sonnet-5-5"),
+        sent("claude-sonnet-5-5"),
         Some(plan(true, Some("between_tools")))
     );
     assert_eq!(
-        anthropic("claude-sonnet-6"),
+        sent("claude-sonnet-6"),
         Some(plan(true, Some("between_tools")))
     );
     // opus: keep until 4.7.
-    assert_eq!(anthropic("claude-opus-4-6"), Some(plan(false, None)));
-    assert_eq!(anthropic("claude-opus-4-7"), Some(plan(true, None)));
+    assert_eq!(sent("claude-opus-4-6"), Some(plan(false, None)));
+    assert_eq!(sent("claude-opus-4-7"), Some(plan(true, None)));
     // haiku: switch from 5.5; 5.0-5.4 still the 4.5 facts.
-    assert_eq!(anthropic("claude-haiku-5-4"), Some(plan(false, None)));
-    assert_eq!(
-        anthropic("claude-haiku-5-5"),
-        Some(plan(true, Some("disabled")))
-    );
+    assert_eq!(sent("claude-haiku-5-4"), Some(plan(false, None)));
+    assert_eq!(sent("claude-haiku-5-5"), Some(plan(true, Some("disabled"))));
 }

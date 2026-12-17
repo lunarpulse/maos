@@ -135,6 +135,10 @@ impl Provider for GeminiProvider {
 
     /// Only the configured model, a reasoning intent the driver can record,
     /// and a safe configured endpoint.
+    fn check_intent(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
+        crate::provider::plain_applied(req, self.model(req)?).map(drop)
+    }
+
     fn check_recording(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
         let model_id = self.model(req)?;
         crate::provider::validate_request_model("gemini", req, model_id, Some(&self.api_key))?;

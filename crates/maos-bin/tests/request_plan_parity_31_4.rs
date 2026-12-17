@@ -69,11 +69,11 @@ fn anthropic_families() -> Vec<Family> {
     out
 }
 
-/// The reviewed driver rule: the off switch reaches the wire only for Sonnet
-/// and Haiku from 5.5. The profile lists switches for Opus 5, Sonnet 5 and
-/// others that the driver has never sent, so this is not derivable from
-/// `thinking.off`; changing it is a wire behavior change, not a projection
-/// edit.
+/// The reviewed driver rule: the off switch reaches the wire by default only
+/// for Sonnet and Haiku from 5.5. The profile lists switches for Opus 5, Sonnet
+/// 5 and others that the driver sends only on an explicit request for no
+/// thinking, so this is not derivable from `thinking.off`; changing it is a
+/// wire behavior change, not a projection edit.
 fn driver_sends_switch(code: &str, version: (u32, u32)) -> bool {
     matches!(code, "sonnet" | "haiku") && version >= (5, 5)
 }
@@ -155,6 +155,13 @@ fn assert_agrees(profiles: &ModelProfiles, model: &str, code: &str, ver: (u32, u
                 off["value"].as_str().unwrap().to_owned()
             });
             assert_eq!(plan.thinking_off.map(str::to_owned), expected, "{model}");
+            let accepted = (off["kind"].as_str() == Some("guaranteed"))
+                .then(|| off["value"].as_str().unwrap().to_owned());
+            assert_eq!(
+                plan.thinking_off_accepted.map(str::to_owned),
+                accepted,
+                "{model}: the off switch the model accepts"
+            );
             assert_eq!(
                 thinking_default_on(model),
                 profile.facts["thinking"]["default_on"].as_bool() == Some(true),

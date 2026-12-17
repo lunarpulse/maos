@@ -212,6 +212,15 @@ struct Bud {
 
 impl Bud {
     fn new(p: Plane, policy_text: &str) -> Self {
+        Self::with_driver(p, policy_text, |local| local as Arc<dyn Provider>)
+    }
+
+    /// As [`Self::new`], with the guarded driver built from the scripted local one.
+    fn with_driver(
+        p: Plane,
+        policy_text: &str,
+        driver: impl FnOnce(Arc<Local>) -> Arc<dyn Provider>,
+    ) -> Self {
         let pid = p.scheduler.resolve_pid(SPIRIT).expect("pid");
         // hello-spirit also declares the `local` inference scope.
         p.world.policy.mutate(|inner| {
@@ -247,7 +256,7 @@ impl Bud {
             on_enter: StdMutex::default(),
         });
         let mut drivers: BTreeMap<String, Arc<dyn Provider>> =
-            BTreeMap::from([("local".to_owned(), local.clone() as Arc<dyn Provider>)]);
+            BTreeMap::from([("local".to_owned(), driver(local.clone()))]);
         guard_providers(&mut drivers, &ctl);
         let router = Arc::new(MultiProviderRouter::new(drivers, Some("local".into())));
         let port = Arc::new(InferencePortAdapter::new(
@@ -1263,6 +1272,101 @@ fn r5_expiry_between_reservation_and_dispatch_is_a_not_dispatched_row() {
         0,
         "nothing was dispatched, nothing is charged"
     );
+}
+
+/// A transport that counts POSTs and answers each with the current canned bytes.
+struct Wire {
+    posts: AtomicUsize,
+    reply: StdMutex<Vec<u8>>,
+}
+
+impl maos_domain::ports::IoSubsystemPort for Wire {
+    fn http_get(&self, _url: &str) -> Result<Vec<u8>, maos_domain::ports::io_subsystem::IoError> {
+        unimplemented!()
+    }
+
+    fn http_post(
+        &self,
+        _url: &str,
+        _body: &[u8],
+        _headers: &[(&str, &str)],
+    ) -> Result<Vec<u8>, maos_domain::ports::io_subsystem::IoError> {
+        self.posts.fetch_add(1, Ordering::SeqCst);
+        Ok(self.reply.lock().unwrap().clone())
+    }
+}
+
+/// A reasoning intent the driver refuses locally releases its reservation as not dispatched: no
+/// transport call and no spend. A malformed REPLY is different: the request was sent, so it stays
+/// charged at its reservation.
+#[test]
+fn a_locally_refused_reasoning_intent_is_not_spend_but_a_malformed_reply_is() {
+    use maos_domain::ports::inference::{Effort, ReasoningIntent, Unsatisfiable};
+    let policy = json!({
+        "version": 1, "delta_ms": 1000, "max_admissions": 4, "max_outstanding": 4,
+        "max_attempt_micro_usd": 1000,
+        "prices": [{"provider":"local","model":"claude-fable-5","in_micro_per_1k":100,
+                    "out_micro_per_1k":300,"max_input_tokens":1000,"default":true}],
+        "budgets": [{"spirit": SPIRIT, "limit_micro_usd": 100_000}],
+    })
+    .to_string();
+    let wire = Arc::new(Wire {
+        posts: AtomicUsize::new(0),
+        reply: StdMutex::new(b"not json".to_vec()),
+    });
+    let transport = Arc::clone(&wire);
+    let h = Bud::with_driver(Plane::sso(override_permit(&alice())), &policy, move |_| {
+        Arc::new(
+            maos_providers::AnthropicProvider::with_api_key(
+                transport,
+                "https://api.anthropic.com".into(),
+                "claude-fable-5".into(),
+                "fake-key".into(),
+            )
+            .unwrap(),
+        )
+    });
+    h.ctl.tick().unwrap();
+    let request = |intent: ReasoningIntent| {
+        let mut options = InferenceOptions::default();
+        options.max_tokens = 10;
+        h.port.complete(
+            InferenceRequest::new(
+                h.pid,
+                h.token.clone(),
+                "hello".into(),
+                options,
+                Some("local".into()),
+                vec![],
+            )
+            .with_reasoning(intent),
+        )
+    };
+    let spend = || {
+        h.p.world
+            .transparency_log
+            .budget_spend(SPIRIT, "2023-11")
+            .unwrap()
+    };
+
+    // `claude-fable-5` has no off switch: refused under `Refuse` before the wire.
+    assert!(request(ReasoningIntent {
+        effort: Some(Effort::Off),
+        if_unsatisfiable: Unsatisfiable::Refuse,
+    })
+    .is_err());
+    assert_eq!(wire.posts.load(Ordering::SeqCst), 0, "no transport call");
+    assert_eq!(spend(), 0, "a refused intent is not spend");
+    assert_eq!(
+        h.attempts(),
+        vec![("not_dispatched".to_owned(), 103_000, Some(0))]
+    );
+
+    // Control: a sendable request whose reply is malformed was dispatched, so it is charged.
+    assert!(request(ReasoningIntent::default()).is_err());
+    assert_eq!(wire.posts.load(Ordering::SeqCst), 1);
+    assert_eq!(spend(), 103_000, "a malformed reply stays charged");
+    assert_eq!(h.attempts()[1], ("unknown".to_owned(), 103_000, None));
 }
 
 const DAY_NS: u64 = 86_400_000_000_000;

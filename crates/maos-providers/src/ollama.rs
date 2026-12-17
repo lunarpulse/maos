@@ -116,6 +116,10 @@ impl Provider for OllamaProvider {
         )
     }
 
+    fn check_intent(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
+        crate::provider::plain_applied(req, self.model(req)?).map(drop)
+    }
+
     /// A safe configured endpoint and a reasoning intent the driver can record.
     fn check_recording(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
         let model_id = self.model(req)?;
