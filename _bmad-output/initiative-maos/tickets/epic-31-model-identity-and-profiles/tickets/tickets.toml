@@ -64,12 +64,11 @@ id = 5
 type = "story"
 title = "Unknown model ids are refused before any network call"
 description = "An id with no declared family and no exact entry, or below a family baseline, is refused with zero transport calls, and a deterministic resolved-facts diff names unexpected changes."
-verify = "cargo test --locked --offline -p maos-providers --test admitted_models_s1 && cargo test --locked --offline -p maos-providers --test model_profiles_s3c && cargo test --locked --offline -p xtask --test model_currency_gate && cargo test --locked --offline -p xtask --test model_profile_diff_s3c"
+verify = "cargo test --locked --offline -p maos-providers --test admitted_models_s1 && cargo test --locked --offline -p maos-providers --test model_profiles_s3c && cargo test --locked --offline -p maos-providers --test known_models_s5 && cargo test --locked --offline -p maos-bin --test known_models_parity_31_5 && cargo test --locked --offline -p maos-bin --test eval_distill_18_3 && cargo test --locked --offline -p maos-providers --test anthropic_5_5_live_leg_correction && cargo test --locked --offline -p xtask --test model_currency_gate && cargo test --locked --offline -p xtask --test model_profile_diff_s3c"
 covers = ["R5"]
 after = [3, 4]
-hitl = true
+hitl = false
 risk = "medium"
-unknown = "Ruling: whether an unknown model is a distinct public error (it needs an exhaustive kernel arm) or a provider-local refusal. Direct driver use and evaluation paths must be covered, not only admission. Forward inheritance deliberately changes today's unknown-model behavior. Every new test target or filter named in verify is proposed by this story; an exit passes only when each filter runs at least one test, since cargo passes on zero matches."
 references = ["_bmad-output/initiative-maos/tickets/epic-27-reasoning-model-adapter/preflight-post-ga-slices-2026-12-14.md"]
 refine = true
 
