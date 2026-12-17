@@ -827,7 +827,8 @@ mod tests {
         )
         .is_ok());
         let secret = "secret-value-never-echoed";
-        let cases: Vec<(&str, Box<dyn Fn(&mut serde_json::Value)>)> = vec![
+        type Edit = Box<dyn Fn(&mut serde_json::Value)>;
+        let cases: Vec<(&str, Edit)> = vec![
             (
                 "plan_sha256",
                 Box::new(|e| {
@@ -903,7 +904,7 @@ mod tests {
     fn cassette_v2_reader_refuses_plan_keys_on_a_v1_entry_and_unknown_schemas() {
         let req = make_req("p");
         for key in ["plan_sha256", "applied", "reasoning_tokens"] {
-            let mut e = entry("p", Some(&req));
+            let e = entry("p", Some(&req));
             let keep = e[key].clone();
             let mut v1 = entry("p", None);
             v1[key] = keep;
@@ -1127,7 +1128,10 @@ mod tests {
     fn cassette_v2_records_applied_and_incomplete_stop() {
         let published = slotted("one", 0.0, 64);
         let unpublished = slotted("three", 0.0, 64);
-        let path = recorded_file(CutOffProvider { publishes: true }, &[published.clone()]);
+        let path = recorded_file(
+            CutOffProvider { publishes: true },
+            std::slice::from_ref(&published),
+        );
         let written: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(written["schema_version"], SCHEMA_V2);
@@ -1213,7 +1217,10 @@ mod tests {
     #[test]
     fn cassette_v2_round_trip_and_plan_drift() {
         let asked = slotted("one", 0.0, 64);
-        let path = recorded_file(CutOffProvider { publishes: true }, &[asked.clone()]);
+        let path = recorded_file(
+            CutOffProvider { publishes: true },
+            std::slice::from_ref(&asked),
+        );
         let port = CassetteReplayPort::from_file(&path, true).unwrap();
         assert_eq!(
             port.plan_coverage(),
