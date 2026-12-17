@@ -442,12 +442,14 @@ impl Provider for WireProvider {
             usage: TokenUsage {
                 input_tokens: 3,
                 output_tokens: 5,
+                reasoning_tokens: None,
             },
             provider_attribution: ProviderAttribution {
                 provider_id: PROVIDER.into(),
                 endpoint_url: "http://wire-stub".into(),
                 model_id: None,
             },
+            applied: Default::default(),
         })
     }
 }

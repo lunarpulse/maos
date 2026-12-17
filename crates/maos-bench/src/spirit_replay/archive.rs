@@ -260,12 +260,14 @@ impl InferencePort for ReplayCell {
             usage: TokenUsage {
                 input_tokens: c.completion.input_tokens,
                 output_tokens: c.completion.output_tokens,
+                reasoning_tokens: None,
             },
             provider_attribution: ProviderAttribution {
                 provider_id: c.served.provider_id.clone(),
                 endpoint_url: c.served.endpoint_url.clone(),
                 model_id: Some(c.served.model_id.clone()),
             },
+            applied: Default::default(),
         })
     }
 }

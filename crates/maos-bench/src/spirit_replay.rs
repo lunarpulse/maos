@@ -465,12 +465,14 @@ impl InferencePort for ScriptedCompletion {
             usage: TokenUsage {
                 input_tokens: 1,
                 output_tokens: 1,
+                reasoning_tokens: None,
             },
             provider_attribution: ProviderAttribution {
                 provider_id: self.pin.0.to_owned(),
                 endpoint_url: "control://no-network".into(),
                 model_id: Some(self.pin.1.to_owned()),
             },
+            applied: Default::default(),
         })
     }
 }

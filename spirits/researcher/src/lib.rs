@@ -54,7 +54,9 @@ use maos_domain::memory::{
     RedistillPendingReason, RedistillRequest,
 };
 use maos_domain::ports::context_budget::{ContextBudgetPort, ContextStatus};
-use maos_domain::ports::inference::{InferenceError, InferenceOptions, InferenceRequest};
+use maos_domain::ports::inference::{
+    InferenceError, InferenceOptions, InferenceRequest, ReplyOutcome,
+};
 use maos_domain::ports::{DistillationPort, EpistemicScalarPort, InferencePort, LogRecallPort};
 use maos_spirit_sdk::ConsolidatePayload;
 use maos_spirit_sdk::{spirit, Ctx, Spirit};
@@ -383,6 +385,10 @@ pub enum ResearcherError {
     /// Story 18-3 (review EC-8) — a bound pass surveyed no claims (no
     /// scalar, no distillate).
     NoClaims,
+    /// Story 32.1 — a bound completion carried no text (`incomplete`: the
+    /// token cap was spent before any text, for example on thinking). Raised
+    /// after usage is reported; never a fallback to the source summary.
+    EmptyReply { incomplete: bool },
 }
 
 impl std::fmt::Display for ResearcherError {
@@ -397,6 +403,15 @@ impl std::fmt::Display for ResearcherError {
             ResearcherError::SkillAuthor(e) => write!(f, "skill authoring failed: {e}"),
             ResearcherError::McpSurvey(e) => write!(f, "MCP survey failed: {e}"),
             ResearcherError::NoClaims => write!(f, "the pass surveyed no claims"),
+            ResearcherError::EmptyReply { incomplete: true } => {
+                write!(
+                    f,
+                    "the completion was empty: the token cap was spent before any text"
+                )
+            }
+            ResearcherError::EmptyReply { incomplete: false } => {
+                write!(f, "the completion was empty")
+            }
         }
     }
 }
@@ -415,6 +430,8 @@ impl ResearcherError {
             Self::SkillAuthor(_) => "skill-authoring",
             Self::McpSurvey(_) => "mcp-survey",
             Self::NoClaims => "no-claims",
+            Self::EmptyReply { incomplete: false } => "empty-reply",
+            Self::EmptyReply { incomplete: true } => "empty-incomplete-reply",
         }
     }
 }
@@ -1325,7 +1342,7 @@ impl Researcher {
         frames: &[RecalledFrame],
     ) -> Result<SurveyOutput, ResearcherError> {
         self.survey_with(frames, |statement, hedges| {
-            let text = self.complete_bound(
+            let (text, outcome) = self.complete_reply(
                 live,
                 binding,
                 token,
@@ -1333,7 +1350,10 @@ impl Researcher {
                 synthesis_prompt(statement, hedges),
                 256,
             )?;
+            // A returned survey completion is consumed even when blank; only
+            // then is a blank reply refused.
             live.consumed.fetch_add(1, Ordering::SeqCst);
+            Self::refuse_blank(outcome)?;
             // Story 28-3 (D-28-3-04 C): the completion is one JSON object
             // `{"finding": string}`, read by the SAME strict decoder the eval
             // scorer counts format errors with (no missing, extra or
@@ -1352,7 +1372,9 @@ impl Researcher {
         })
     }
 
-    fn complete_bound(
+    /// The completion and its outcome, usage already reported; the caller
+    /// refuses a blank reply.
+    fn complete_reply(
         &self,
         live: &LiveInference,
         binding: &ResearcherInferenceBinding,
@@ -1360,7 +1382,7 @@ impl Researcher {
         pid: u32,
         prompt: String,
         max_tokens: u32,
-    ) -> Result<String, ResearcherError> {
+    ) -> Result<(String, ReplyOutcome), ResearcherError> {
         let request = InferenceRequest::new(
             pid,
             token.clone(),
@@ -1369,6 +1391,7 @@ impl Researcher {
                 max_tokens,
                 temperature: Some(0.0),
                 model_id: binding.model_id.clone(),
+                ..Default::default()
             },
             Some(binding.provider_id.clone()),
             Vec::new(),
@@ -1387,7 +1410,33 @@ impl Researcher {
                 .lock()
                 .unwrap_or_else(|error| error.into_inner()) = Some(status);
         }
-        Ok(response.text)
+        let outcome = response.outcome();
+        Ok((response.text, outcome))
+    }
+
+    /// Refuse a blank reply typed (its usage was already reported).
+    fn refuse_blank(outcome: ReplyOutcome) -> Result<(), ResearcherError> {
+        match outcome {
+            ReplyOutcome::Empty => Err(ResearcherError::EmptyReply { incomplete: false }),
+            ReplyOutcome::EmptyIncomplete => Err(ResearcherError::EmptyReply { incomplete: true }),
+            ReplyOutcome::Text | ReplyOutcome::PartialIncomplete => Ok(()),
+        }
+    }
+
+    /// Complete and refuse a blank reply, for callers that do not count the
+    /// completion (skill authoring).
+    fn complete_bound(
+        &self,
+        live: &LiveInference,
+        binding: &ResearcherInferenceBinding,
+        token: &CapabilityToken,
+        pid: u32,
+        prompt: String,
+        max_tokens: u32,
+    ) -> Result<String, ResearcherError> {
+        let (text, outcome) = self.complete_reply(live, binding, token, pid, prompt, max_tokens)?;
+        Self::refuse_blank(outcome)?;
+        Ok(text)
     }
 
     /// One bound pass: mint, input, model survey, scalar, distillate, then at
@@ -2418,13 +2467,140 @@ mod unit_tests {
                 usage: TokenUsage {
                     input_tokens: 1,
                     output_tokens: 1,
+                    reasoning_tokens: None,
                 },
                 provider_attribution: ProviderAttribution {
                     provider_id: "stub".into(),
                     endpoint_url: "stub://".into(),
                     model_id: None,
                 },
+                applied: Default::default(),
             })
+        }
+    }
+
+    struct ScriptedReply {
+        text: &'static str,
+        stop: maos_domain::ports::inference::StopReason,
+        log: Arc<Mutex<Vec<String>>>,
+    }
+    impl InferencePort for ScriptedReply {
+        fn complete(
+            &self,
+            _request: InferenceRequest,
+        ) -> Result<maos_domain::ports::inference::InferenceResponse, InferenceError> {
+            use maos_domain::ports::inference::{
+                InferenceResponse, ProviderAttribution, TokenUsage,
+            };
+            self.log.lock().unwrap().push("complete".into());
+            Ok(InferenceResponse {
+                text: self.text.into(),
+                stop_reason: self.stop.clone(),
+                usage: TokenUsage {
+                    input_tokens: 7,
+                    output_tokens: 5,
+                    reasoning_tokens: Some(5),
+                },
+                provider_attribution: ProviderAttribution {
+                    provider_id: "stub".into(),
+                    endpoint_url: "stub://".into(),
+                    model_id: None,
+                },
+                applied: Default::default(),
+            })
+        }
+    }
+
+    struct LoggingReporter(Arc<Mutex<Vec<String>>>);
+    impl ContextBudgetPort for LoggingReporter {
+        fn report_context_used(
+            &self,
+            used_tokens: u32,
+        ) -> Result<ContextStatus, maos_domain::ports::context_budget::ContextReportError> {
+            self.0.lock().unwrap().push(format!("report:{used_tokens}"));
+            Ok(ContextStatus {
+                used: used_tokens,
+                window: 1000,
+                level: maos_domain::ports::context_budget::ContextLevel::Within,
+                crossed: None,
+            })
+        }
+    }
+
+    fn scripted_researcher(
+        text: &'static str,
+        stop: maos_domain::ports::inference::StopReason,
+    ) -> (Researcher, Arc<Mutex<Vec<String>>>) {
+        use maos_domain::invariants::i1::TokenId;
+        let log: Arc<Mutex<Vec<String>>> = Arc::default();
+        let researcher = Researcher::new()
+            .with_inference_port(
+                Arc::new(ScriptedReply {
+                    text,
+                    stop,
+                    log: log.clone(),
+                }),
+                "stub",
+                CapabilityToken::new(TokenId([1; 16]), 42, u64::MAX, [0; 64]),
+                42,
+            )
+            .with_context_port(Arc::new(LoggingReporter(log.clone())));
+        (researcher, log)
+    }
+
+    #[test]
+    fn researcher_survey_rejects_empty_incomplete_after_usage() {
+        use maos_domain::ports::inference::StopReason;
+        let frame = claim_frame(0xB2, &claim("control", "t", 0.8, 0.9, true, false));
+        for (text, stop, incomplete) in [
+            ("", StopReason::MaxTokens, true),
+            (" \n", StopReason::MaxTokens, true),
+            ("", StopReason::StopSequence, false),
+        ] {
+            let (researcher, log) = scripted_researcher(text, stop);
+            let result = researcher.infer_survey(std::slice::from_ref(&frame));
+            assert!(
+                matches!(result, Err(ResearcherError::EmptyReply { incomplete: i }) if i == incomplete),
+                "{result:?}"
+            );
+            // Usage (7 + 5) is reported before the refusal; no fallback summary.
+            assert_eq!(*log.lock().unwrap(), ["complete", "report:12"]);
+            assert_eq!(researcher.last_context().map(|s| s.used), Some(12));
+            assert!(researcher.last_output().is_none());
+            // The returned blank survey completion is still counted.
+            assert_eq!(researcher.completions_consumed(), 1);
+        }
+    }
+
+    #[test]
+    fn survey_keeps_the_decode_fallback_for_nonblank_text() {
+        use maos_domain::ports::inference::StopReason;
+        let frame = claim_frame(0xB2, &claim("control", "t", 0.8, 0.9, true, false));
+        let source = claim("control", "t", 0.8, 0.9, true, false).statement;
+        for (text, stop, expected) in [
+            (
+                "not a finding object",
+                StopReason::StopSequence,
+                source.as_str(),
+            ),
+            ("{\"finding\":", StopReason::MaxTokens, source.as_str()),
+            (
+                r#"{"finding":"a model finding"}"#,
+                StopReason::StopSequence,
+                "a model finding",
+            ),
+        ] {
+            let (researcher, log) = scripted_researcher(text, stop);
+            let output = researcher
+                .infer_survey(std::slice::from_ref(&frame))
+                .expect("nonblank text keeps today's behavior");
+            let got: Vec<&str> = output
+                .findings
+                .iter()
+                .map(|f| f.statement.as_str())
+                .collect();
+            assert_eq!(got, [expected], "{text}");
+            assert_eq!(log.lock().unwrap()[..2], ["complete", "report:12"]);
         }
     }
 

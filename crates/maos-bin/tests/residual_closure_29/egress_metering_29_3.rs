@@ -1488,12 +1488,14 @@ impl Provider for Local {
             usage: TokenUsage {
                 input_tokens: 1000,
                 output_tokens: 1000,
+                reasoning_tokens: None,
             },
             provider_attribution: ProviderAttribution {
                 provider_id: "local".into(),
                 endpoint_url: "http://localhost".into(),
                 model_id: Some("m".into()),
             },
+            applied: Default::default(),
         })
     }
 }

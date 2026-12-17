@@ -71,6 +71,7 @@ fn request() -> InferenceRequest {
             max_tokens: 8,
             temperature: Some(0.0),
             model_id: Some("claude-sonnet-5-5".into()),
+            ..Default::default()
         },
         None,
         vec!["secondary".into()],
@@ -99,12 +100,14 @@ impl Provider for Secondary {
             usage: TokenUsage {
                 input_tokens: 1,
                 output_tokens: 1,
+                reasoning_tokens: None,
             },
             provider_attribution: ProviderAttribution {
                 provider_id: "secondary".into(),
                 endpoint_url: "http://secondary".into(),
                 model_id: None,
             },
+            applied: Default::default(),
         })
     }
 }

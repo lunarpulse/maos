@@ -864,6 +864,7 @@ impl GovernedInference {
                 model_id: Some(model.to_owned()),
                 temperature: Some(0.0),
                 max_tokens: 1024,
+                ..Default::default()
             },
             Some(provider.to_owned()),
             Vec::new(),

@@ -234,6 +234,7 @@ fn a_provider_driver_reports_a_redirect_as_rejected_with_its_status() {
             max_tokens: 8,
             temperature: Some(0.0),
             model_id: Some("claude-sonnet-5-5".into()),
+            ..Default::default()
         },
         None,
         vec![],

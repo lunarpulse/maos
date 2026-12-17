@@ -224,12 +224,14 @@ impl maos_providers::Provider for StubProvider {
             usage: TokenUsage {
                 input_tokens: 1,
                 output_tokens: 1,
+                reasoning_tokens: None,
             },
             provider_attribution: ProviderAttribution {
                 provider_id: "anthropic".into(),
                 endpoint_url: "stub://local".into(),
                 model_id,
             },
+            applied: Default::default(),
         })
     }
 
@@ -983,12 +985,14 @@ impl maos_providers::Provider for FlippingJudge {
             usage: TokenUsage {
                 input_tokens: 1,
                 output_tokens: 1,
+                reasoning_tokens: None,
             },
             provider_attribution: ProviderAttribution {
                 provider_id: "anthropic".into(),
                 endpoint_url: "stub://local".into(),
                 model_id: Some(PINNED.to_owned()),
             },
+            applied: Default::default(),
         })
     }
 
@@ -1173,12 +1177,14 @@ impl maos_providers::Provider for ScriptedJudge {
             usage: TokenUsage {
                 input_tokens: 1,
                 output_tokens: 1,
+                reasoning_tokens: None,
             },
             provider_attribution: ProviderAttribution {
                 provider_id: "anthropic".into(),
                 endpoint_url: "stub://local".into(),
                 model_id: Some(model.unwrap_or(PINNED).to_owned()),
             },
+            applied: Default::default(),
         })
     }
 
@@ -1753,6 +1759,7 @@ fn the_recorder_replaces_a_planted_link_instead_of_writing_through_it() {
             max_tokens: 8,
             temperature: None,
             model_id: Some(PINNED.into()),
+            ..Default::default()
         },
         None,
         vec![],
@@ -1791,12 +1798,14 @@ impl maos_providers::Provider for Counting {
             usage: TokenUsage {
                 input_tokens: 1,
                 output_tokens: 1,
+                reasoning_tokens: None,
             },
             provider_attribution: ProviderAttribution {
                 provider_id: "anthropic".into(),
                 endpoint_url: "stub://local".into(),
                 model_id: Some(PINNED.into()),
             },
+            applied: Default::default(),
         })
     }
 

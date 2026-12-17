@@ -70,12 +70,14 @@ impl InferencePort for Model {
             usage: TokenUsage {
                 input_tokens: 7,
                 output_tokens: 11,
+                reasoning_tokens: None,
             },
             provider_attribution: ProviderAttribution {
                 provider_id: "replay".into(),
                 endpoint_url: "test://authoring".into(),
                 model_id: None,
             },
+            applied: Default::default(),
         })
     }
 }
@@ -641,12 +643,14 @@ fn strict_seed_fixture_pins_real_prompts_for_author_then_admitted_base_proposal(
                     output_tokens: entry["response"]["usage"]["output_tokens"]
                         .as_u64()
                         .unwrap() as u32,
+                    reasoning_tokens: None,
                 },
                 provider_attribution: ProviderAttribution {
                     provider_id: "replay".into(),
                     endpoint_url: "cassette://j-researcher/skill-authoring-18-7".into(),
                     model_id: Some("hand-authored-seed".into()),
                 },
+                applied: Default::default(),
             })
         }
     }

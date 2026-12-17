@@ -517,12 +517,14 @@ mod tests {
                 usage: maos_domain::ports::inference::TokenUsage {
                     input_tokens: 1,
                     output_tokens: 2,
+                    reasoning_tokens: None,
                 },
                 provider_attribution: maos_domain::ports::inference::ProviderAttribution {
                     provider_id: "anthropic".into(),
                     endpoint_url: "http://mock".into(),
                     model_id: None,
                 },
+                applied: Default::default(),
             })
         }
     }

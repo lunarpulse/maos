@@ -198,6 +198,7 @@ fn request(model: &str) -> InferenceRequest {
             max_tokens: 64,
             temperature: None,
             model_id: Some(model.into()),
+            ..Default::default()
         },
         Some("ollama".into()),
         Vec::new(),
@@ -374,12 +375,14 @@ fn halted(id: &str, model: &str, endpoint: String, receipt: String) -> RecordedC
             usage: TokenUsage {
                 input_tokens: 9,
                 output_tokens: 3,
+                reasoning_tokens: None,
             },
             provider_attribution: ProviderAttribution {
                 provider_id: id.into(),
                 endpoint_url: endpoint,
                 model_id: Some(model.into()),
             },
+            applied: Default::default(),
         },
     }
 }

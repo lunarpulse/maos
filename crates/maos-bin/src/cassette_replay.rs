@@ -120,6 +120,7 @@ impl CassetteReplayPort {
                     .and_then(|u| u.get("output_tokens"))
                     .and_then(|v| v.as_u64())
                     .unwrap_or(0) as u32,
+                reasoning_tokens: None,
             };
             let attr_obj = resp.get("provider_attribution");
             let provider_attribution = ProviderAttribution {
@@ -146,6 +147,7 @@ impl CassetteReplayPort {
                     stop_reason,
                     usage,
                     provider_attribution,
+                    applied: Default::default(),
                 },
             });
         }

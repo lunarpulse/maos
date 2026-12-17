@@ -8,8 +8,7 @@
 //! otherwise construction returns `ProviderError::Unconfigured`.
 
 use maos_domain::ports::inference::{
-    InferenceOptions, InferenceRequest, InferenceResponse, ProviderAttribution, StopReason,
-    TokenUsage,
+    Applied, InferenceRequest, InferenceResponse, ProviderAttribution, StopReason, TokenUsage,
 };
 use maos_domain::ports::{IoSubsystemPort, SecretKey, SecretStore};
 
@@ -271,6 +270,11 @@ fn parse_openai_response(
     let usage = json.get("usage");
     let input_tokens = crate::provider::usage_count(usage, "prompt_tokens")?;
     let output_tokens = crate::provider::usage_count(usage, "completion_tokens")?;
+    let reasoning_tokens = crate::provider::usage_breakdown(
+        usage,
+        &["completion_tokens_details", "reasoning_tokens"],
+    )?;
+    crate::provider::check_breakdown_subset(reasoning_tokens, output_tokens)?;
 
     Ok(InferenceResponse {
         text: content.into(),
@@ -278,18 +282,21 @@ fn parse_openai_response(
         usage: TokenUsage {
             input_tokens,
             output_tokens,
+            reasoning_tokens,
         },
         provider_attribution: ProviderAttribution {
             provider_id: provider_id.into(),
             endpoint_url: endpoint_url.into(),
             model_id: crate::provider::returned_model(json.get("model")),
         },
+        applied: Applied::Unrecorded,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use maos_domain::ports::inference::InferenceOptions;
     use maos_domain::ports::io_subsystem::IoError;
 
     struct MockTransport(Vec<u8>);
@@ -396,6 +403,7 @@ mod tests {
                 max_tokens: 100,
                 temperature: Some(0.5),
                 model_id: None,
+                ..Default::default()
             },
             None,
             vec![],

@@ -8,8 +8,7 @@
 //! `http://localhost:11434`; override via `MAOS_OLLAMA_URL` env var.
 
 use maos_domain::ports::inference::{
-    InferenceOptions, InferenceRequest, InferenceResponse, ProviderAttribution, StopReason,
-    TokenUsage,
+    Applied, InferenceRequest, InferenceResponse, ProviderAttribution, StopReason, TokenUsage,
 };
 use maos_domain::ports::IoSubsystemPort;
 
@@ -196,12 +195,14 @@ fn parse_ollama_response(
         usage: TokenUsage {
             input_tokens,
             output_tokens,
+            reasoning_tokens: None,
         },
         provider_attribution: ProviderAttribution {
             provider_id: "ollama".into(),
             endpoint_url: endpoint_url.into(),
             model_id: crate::provider::returned_model(json.get("model")),
         },
+        applied: Applied::Unrecorded,
     })
 }
 
@@ -217,6 +218,7 @@ fn ollama_count(json: &serde_json::Value, key: &str) -> Result<u32, ProviderErro
 #[cfg(test)]
 mod tests {
     use super::*;
+    use maos_domain::ports::inference::InferenceOptions;
     use maos_domain::ports::io_subsystem::IoError;
 
     struct MockTransport(Vec<u8>);
@@ -249,6 +251,7 @@ mod tests {
                 max_tokens: 100,
                 temperature: Some(0.5),
                 model_id: None,
+                ..Default::default()
             },
             None,
             vec![],

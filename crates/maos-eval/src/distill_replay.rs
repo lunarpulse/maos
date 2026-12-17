@@ -75,6 +75,7 @@ pub fn judge_request(
         max_tokens: 8,
         temperature: Some(JUDGE_TEMPERATURE),
         model_id: Some(model.to_owned()),
+        ..Default::default()
     };
     let prompt = judge_prompt(source, finding);
     InferenceRequest::new(

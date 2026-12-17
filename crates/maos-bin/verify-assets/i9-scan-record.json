@@ -1,5 +1,5 @@
 {
-  "kernel_set_hash": "aad75377e93b4f1241cb7d88afc7ec5e4694a78c8de6fede619ef421d6c5d4d9",
+  "kernel_set_hash": "9cf713bcbc60f863757dd9ed94db8f3f481384801be6d585a00d832c9eee075a",
   "scans": [
     { "subject": "crates/maos-kernel-core (real kernel): persistent state outside the sanctioned holders, unregistered exemptions", "planted": 0, "reported": 0 },
     { "subject": "xtask/tests/fixtures/clean-i9 (clean control)", "planted": 0, "reported": 0 },

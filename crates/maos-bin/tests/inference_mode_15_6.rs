@@ -215,12 +215,14 @@ fn response(text: &str) -> InferenceResponse {
         usage: TokenUsage {
             input_tokens: 11,
             output_tokens: 13,
+            reasoning_tokens: None,
         },
         provider_attribution: ProviderAttribution {
             provider_id: "anthropic".into(),
             endpoint_url: "https://provider.test".into(),
             model_id: Some("fixture-model".into()),
         },
+        applied: Default::default(),
     }
 }
 

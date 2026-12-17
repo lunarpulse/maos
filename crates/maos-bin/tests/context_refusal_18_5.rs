@@ -176,12 +176,14 @@ impl InferencePort for Model {
             usage: TokenUsage {
                 input_tokens: 7_900,
                 output_tokens: 100,
+                reasoning_tokens: None,
             },
             provider_attribution: ProviderAttribution {
                 provider_id: self.provider.clone(),
                 endpoint_url: "fixture://context-refusal-18-5".into(),
                 model_id: None,
             },
+            applied: Default::default(),
         })
     }
 }

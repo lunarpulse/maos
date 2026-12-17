@@ -28,12 +28,14 @@ fn ok_response(provider: &str, text: &str) -> InferenceResponse {
         usage: TokenUsage {
             input_tokens: 10,
             output_tokens: 20,
+            reasoning_tokens: None,
         },
         provider_attribution: ProviderAttribution {
             provider_id: provider.into(),
             endpoint_url: format!("http://{provider}.test"),
             model_id: None,
         },
+        applied: Default::default(),
     }
 }
 

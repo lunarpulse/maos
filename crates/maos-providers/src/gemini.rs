@@ -8,7 +8,7 @@
 //! in transport errors).
 
 use maos_domain::ports::inference::{
-    InferenceRequest, InferenceResponse, ProviderAttribution, StopReason, TokenUsage,
+    Applied, InferenceRequest, InferenceResponse, ProviderAttribution, StopReason, TokenUsage,
 };
 use maos_domain::ports::{IoSubsystemPort, SecretKey, SecretStore};
 
@@ -192,18 +192,25 @@ fn parse_response(
         }
     };
     let usage = json.get("usageMetadata");
+    let input_tokens = crate::provider::usage_count(usage, "promptTokenCount")?;
+    let output_tokens = billed_output_tokens(usage)?;
+    // Informational subset of the billed total (already added once above).
+    let reasoning_tokens = crate::provider::usage_breakdown(usage, &["thoughtsTokenCount"])?;
+    crate::provider::check_breakdown_subset(reasoning_tokens, output_tokens)?;
     Ok(InferenceResponse {
         text,
         stop_reason,
         usage: TokenUsage {
-            input_tokens: crate::provider::usage_count(usage, "promptTokenCount")?,
-            output_tokens: billed_output_tokens(usage)?,
+            input_tokens,
+            output_tokens,
+            reasoning_tokens,
         },
         provider_attribution: ProviderAttribution {
             provider_id: "gemini".into(),
             endpoint_url: endpoint_url.into(),
             model_id: crate::provider::returned_model(json.get("modelVersion")),
         },
+        applied: Applied::Unrecorded,
     })
 }
 

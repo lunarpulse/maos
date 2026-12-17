@@ -91,6 +91,7 @@ fn request(model: Option<&str>) -> InferenceRequest {
             max_tokens: 42,
             temperature: None,
             model_id: model.map(str::to_owned),
+            ..Default::default()
         },
         None,
         vec![],

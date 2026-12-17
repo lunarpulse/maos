@@ -85,6 +85,7 @@ fn request(model: Option<&str>) -> InferenceRequest {
             max_tokens: 64,
             temperature: None,
             model_id: model.map(Into::into),
+            ..Default::default()
         },
         None,
         vec![],

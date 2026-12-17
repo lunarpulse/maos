@@ -342,12 +342,14 @@ impl InferencePort for Scripted {
                 usage: TokenUsage {
                     input_tokens: 1,
                     output_tokens: 1,
+                    reasoning_tokens: None,
                 },
                 provider_attribution: ProviderAttribution {
                     provider_id: provider.clone(),
                     endpoint_url: "control://no-network".into(),
                     model_id: Some(model.clone()),
                 },
+                applied: Default::default(),
             }),
         }
     }

@@ -700,6 +700,50 @@ pub fn usage_count(usage: Option<&serde_json::Value>, key: &str) -> Result<u32, 
     u32::try_from(count).map_err(|_| ProviderError::Serde(format!("usage.{key} exceeds u32")))
 }
 
+/// An optional vendor token breakdown at `path`: a missing leaf, or a missing
+/// or `null` parent object, is `None`; a present leaf (including `null`) must
+/// be a non-negative integer that fits `u32`, else refused as a malformed
+/// response like the billed counts.
+pub(crate) fn usage_breakdown(
+    usage: Option<&serde_json::Value>,
+    path: &[&str],
+) -> Result<Option<u32>, ProviderError> {
+    let name = || path.join(".");
+    let mut node = usage;
+    for key in path {
+        node = match node {
+            None | Some(serde_json::Value::Null) => return Ok(None),
+            Some(serde_json::Value::Object(map)) => map.get(*key),
+            Some(_) => return Err(ProviderError::Serde(format!("invalid usage.{}", name()))),
+        };
+    }
+    match node {
+        None => Ok(None),
+        Some(v) => {
+            let count = v.as_u64().ok_or_else(|| {
+                ProviderError::Serde(format!("missing or invalid usage.{}", name()))
+            })?;
+            u32::try_from(count)
+                .map(Some)
+                .map_err(|_| ProviderError::Serde(format!("usage.{} exceeds u32", name())))
+        }
+    }
+}
+
+/// A reasoning breakdown is a subset of the inclusive billed output total;
+/// one above it is a malformed response.
+pub(crate) fn check_breakdown_subset(
+    reasoning: Option<u32>,
+    output: u32,
+) -> Result<(), ProviderError> {
+    match reasoning {
+        Some(r) if r > output => Err(ProviderError::Serde(
+            "reasoning tokens exceed output tokens".into(),
+        )),
+        _ => Ok(()),
+    }
+}
+
 pub(crate) fn vendor_stop(reason: &str) -> maos_domain::ports::inference::StopReason {
     maos_domain::ports::inference::StopReason::ProviderStop(
         if reason.len() > 64 {

@@ -435,13 +435,7 @@ impl ModelProfiles {
     /// Consumed by the build script; `model_wire` embeds the bytes and
     /// deserializes [`wire_data::Projection`] once.
     pub(crate) fn render_wire(&self) -> Result<Vec<u8>, serde_json::Error> {
-        let policy = |facts: &Facts| {
-            let (sampling, thinking) = facts.wire_policy();
-            wire_data::WirePolicy {
-                sampling,
-                thinking: thinking.map(str::to_owned),
-            }
-        };
+        let policy = |facts: &Facts| facts.wire_policy();
         let projection = wire_data::Projection {
             families: self
                 .families

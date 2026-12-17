@@ -48,6 +48,7 @@ fn request(model: Option<&str>, max_tokens: u32, temperature: Option<f32>) -> In
             max_tokens,
             temperature,
             model_id: model.map(Into::into),
+            ..Default::default()
         },
         None,
         vec![],
@@ -320,14 +321,37 @@ fn a_thinking_first_response_parses_to_the_text() {
 }
 
 #[test]
-fn a_response_without_a_text_block_is_a_typed_error_naming_the_block_types() {
-    // `max_tokens` spent on thinking: the documented small-budget failure.
+fn a_thinking_only_reply_at_the_cap_is_ok_with_its_usage() {
+    // `max_tokens` spent on thinking: the documented small-budget outcome. The
+    // reply is accepted so the caller accounts for the tokens it cost.
     let body = json!({
+        "model": "claude-sonnet-5-5",
         "content": [
             { "type": "thinking", "thinking": "", "signature": "sig" },
             { "type": "redacted_thinking", "data": "opaque" }
         ],
         "stop_reason": "max_tokens",
+        "usage": { "input_tokens": 5, "output_tokens": 8 }
+    });
+    let response = driver(io(200, serde_json::to_vec(&body).unwrap()), KEY)
+        .complete(&request(Some("claude-sonnet-5-5"), 8, None))
+        .expect("thinking-only at the cap is Ok");
+    assert_eq!(response.text, "");
+    assert!(matches!(response.stop_reason, StopReason::MaxTokens));
+    assert_eq!(response.usage.input_tokens, 5);
+    assert_eq!(response.usage.output_tokens, 8);
+    assert_eq!(response.usage.reasoning_tokens, None);
+}
+
+#[test]
+fn a_response_without_a_text_block_is_a_typed_error_naming_the_block_types() {
+    // Thinking-only that was not cut by the cap is still malformed.
+    let body = json!({
+        "content": [
+            { "type": "thinking", "thinking": "", "signature": "sig" },
+            { "type": "redacted_thinking", "data": "opaque" }
+        ],
+        "stop_reason": "end_turn",
         "usage": { "input_tokens": 5, "output_tokens": 8 }
     });
     let error = driver(io(200, serde_json::to_vec(&body).unwrap()), KEY)
@@ -340,7 +364,7 @@ fn a_response_without_a_text_block_is_a_typed_error_naming_the_block_types() {
         "no text content block",
         "thinking",
         "redacted_thinking",
-        "max_tokens",
+        "end_turn",
     ] {
         assert!(message.contains(needle), "{needle} missing from {message}");
     }

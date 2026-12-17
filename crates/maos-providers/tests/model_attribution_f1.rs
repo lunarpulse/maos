@@ -180,6 +180,7 @@ fn request(pin: Option<&str>) -> InferenceRequest {
             max_tokens: 42,
             temperature: None,
             model_id: pin.map(str::to_owned),
+            ..Default::default()
         },
         None,
         vec![],
@@ -314,6 +315,7 @@ fn an_already_filled_slot_cannot_turn_a_mismatch_into_success() {
             usage: TokenUsage {
                 input_tokens: 1,
                 output_tokens: 2,
+                reasoning_tokens: None,
             },
         })
         .unwrap();

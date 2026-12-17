@@ -25,6 +25,7 @@ fn sample_request_from_fixture(prompt: &str, options: &serde_json::Value) -> Inf
                 .and_then(|v| v.as_f64())
                 .map(|f| f as f32),
             model_id: None,
+            ..Default::default()
         },
         None,
         vec![],
@@ -55,6 +56,7 @@ fn make_response(
             endpoint_url: "http://fixture".into(),
             model_id: None,
         },
+        applied: Default::default(),
     }
 }
 

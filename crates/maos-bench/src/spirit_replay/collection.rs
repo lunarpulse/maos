@@ -591,12 +591,14 @@ mod tests {
                     usage: TokenUsage {
                         input_tokens: 9,
                         output_tokens: 3,
+                        reasoning_tokens: None,
                     },
                     provider_attribution: ProviderAttribution {
                         provider_id: self.0.into(),
                         endpoint_url: format!("https://{}.invalid", self.0),
                         model_id: req.options.model_id.clone(),
                     },
+                    applied: Default::default(),
                 },
             })
         }

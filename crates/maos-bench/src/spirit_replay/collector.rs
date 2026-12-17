@@ -570,12 +570,14 @@ mod tests {
                     usage: TokenUsage {
                         input_tokens: 7,
                         output_tokens: 3,
+                        reasoning_tokens: None,
                     },
                     provider_attribution: ProviderAttribution {
                         provider_id: self.provider.clone(),
                         endpoint_url: self.endpoint.clone(),
                         model_id: Some(self.model.clone()),
                     },
+                    applied: Default::default(),
                 },
                 receipt_id,
             })
@@ -669,6 +671,7 @@ mod tests {
                     max_tokens: 64,
                     temperature: Some(0.0),
                     model_id: Some(model.into()),
+                    ..Default::default()
                 },
                 Some(provider.into()),
                 Vec::new(),

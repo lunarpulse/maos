@@ -7,8 +7,8 @@
 //! otherwise construction returns `ProviderError::Unconfigured`.
 
 use maos_domain::ports::inference::{
-    InferenceOptions, InferenceRequest, InferenceResponse, ProviderAttribution, StopReason,
-    TokenUsage,
+    Applied, AppliedSettings, Determinism, InferenceRequest, InferenceResponse,
+    ProviderAttribution, ReasoningIntent, SamplingApplied, StopReason, ThinkingApplied, TokenUsage,
 };
 use maos_domain::ports::{IoSubsystemPort, SecretKey, SecretStore};
 
@@ -105,7 +105,7 @@ impl AnthropicProvider {
         model_id: &str,
         policy: WirePolicy,
     ) -> Result<crate::provider::Wire, ProviderError> {
-        let body = build_request_body(req, model_id, policy);
+        let (body, applied) = build_request_body(req, model_id, policy);
 
         let url = format!("{}/v1/messages", self.endpoint_url);
         // A non-2xx is a typed rejection carrying Anthropic's own
@@ -124,6 +124,7 @@ impl AnthropicProvider {
 
         let json = crate::provider::parse_body(&reply.body)?;
         let mut response = parse_response(&json, &self.endpoint_url)?;
+        response.applied = Applied::Recorded(applied);
         crate::provider::redact_model_credential(&mut response, &self.api_key);
         Ok(crate::provider::Wire {
             response,
@@ -198,22 +199,69 @@ pub struct AnthropicBodyOptions {
 }
 
 /// Resolve what the request body carries for `model` given the requested
-/// `temperature`; `Ok(None)` when no profile covers `model`.
+/// `temperature` and default intent; `Ok(None)` when no profile covers `model`.
 pub fn resolve_body_options(
     model: &str,
     temperature: Option<f32>,
 ) -> Result<Option<AnthropicBodyOptions>, ProviderError> {
-    Ok(crate::model_wire::policy("anthropic", model)?
-        .map(|policy| body_options(policy, temperature)))
+    Ok(
+        crate::model_wire::policy("anthropic", model)?.map(|policy| {
+            body_options(
+                policy,
+                temperature,
+                ReasoningIntent::ProviderDefault,
+                Determinism::Unspecified,
+            )
+            .0
+        }),
+    )
 }
 
 /// The single policy-to-body conversion shared by the request path and
-/// [`resolve_body_options`].
-fn body_options(policy: WirePolicy, temperature: Option<f32>) -> AnthropicBodyOptions {
-    AnthropicBodyOptions {
-        temperature: if policy.sampling { temperature } else { None },
-        thinking: policy.thinking,
-    }
+/// [`resolve_body_options`], with the settings it records.
+///
+/// - `ReasoningIntent::Off` sends the model's documented off value when it has
+///   one (`Off`, or `Reduced` for an up-front-only switch); the default intent
+///   sends the profile's default-emitted off value, recorded the same way;
+///   `Low`/`Medium`/`High` leave native thinking alone (`Default`).
+/// - `PreferGreedy` without a temperature asks for `0.0`. A requested
+///   temperature is omitted when the model rejects sampling, or accepts it only
+///   while thinking is off and thinking is on (the model thinks by default and
+///   no off value goes on the wire).
+fn body_options(
+    policy: WirePolicy,
+    temperature: Option<f32>,
+    reasoning: ReasoningIntent,
+    determinism: Determinism,
+) -> (AnthropicBodyOptions, AppliedSettings) {
+    let switch = if reasoning == ReasoningIntent::Off
+        || (reasoning == ReasoningIntent::ProviderDefault && policy.thinking.is_some())
+    {
+        policy.off
+    } else {
+        None
+    };
+    let thinking_on = policy.default_on && switch.is_none_or(|(_, reduced)| reduced);
+    let requested = temperature.or((determinism == Determinism::PreferGreedy).then_some(0.0));
+    let sent =
+        requested.filter(|_| policy.sampling && !(policy.sampling_unless_thinking && thinking_on));
+    let options = AnthropicBodyOptions {
+        temperature: sent,
+        thinking: switch.map(|(value, _)| value),
+    };
+    let applied = AppliedSettings {
+        sampling: if sent.is_some() {
+            SamplingApplied::Sent
+        } else {
+            SamplingApplied::Omitted
+        },
+        thinking: match switch {
+            Some((_, true)) => ThinkingApplied::Reduced,
+            Some((_, false)) => ThinkingApplied::Off,
+            None => ThinkingApplied::Default,
+        },
+    };
+    (options, applied)
 }
 
 /// Build the Anthropic Messages API request body.
@@ -221,7 +269,7 @@ fn build_request_body(
     req: &InferenceRequest,
     model_id: &str,
     policy: WirePolicy,
-) -> serde_json::Value {
+) -> (serde_json::Value, AppliedSettings) {
     let mut body = serde_json::json!({
         "model": model_id,
         "max_tokens": req.options.max_tokens,
@@ -229,14 +277,19 @@ fn build_request_body(
             { "role": "user", "content": req.prompt }
         ]
     });
-    let options = body_options(policy, req.options.temperature);
+    let (options, applied) = body_options(
+        policy,
+        req.options.temperature,
+        req.options.reasoning,
+        req.options.determinism,
+    );
     if let Some(t) = options.temperature {
         body["temperature"] = serde_json::json!(t);
     }
     if let Some(kind) = options.thinking {
         body["thinking"] = serde_json::json!({ "type": kind });
     }
-    body
+    (body, applied)
 }
 
 /// Parse the Anthropic Messages API response into `InferenceResponse`.
@@ -244,7 +297,9 @@ fn build_request_body(
 /// The answer is the concatenation of the `text` blocks: models that think by
 /// default lead with `thinking` / `redacted_thinking` blocks, so position says
 /// nothing. A response with no `text` block (e.g. `max_tokens` spent on
-/// thinking) is a malformed response naming the block types it did carry.
+/// thinking) is a malformed response naming the block types it did carry,
+/// except thinking-only content cut by `max_tokens`: that is an `Ok` empty
+/// reply, so the caller accounts for the tokens it spent.
 fn parse_response(
     json: &serde_json::Value,
     endpoint_url: &str,
@@ -263,7 +318,15 @@ fn parse_response(
             None => return Err(ProviderError::Serde("malformed text content block".into())),
         }
     }
-    if texts.is_empty() {
+    let payload = |b: &serde_json::Value, key: &str| b.get(key).is_some_and(|v| v.is_string());
+    let thinking_only = !blocks.is_empty()
+        && blocks.iter().all(|b| match kind(b) {
+            "thinking" => payload(b, "thinking") && payload(b, "signature"),
+            "redacted_thinking" => payload(b, "data"),
+            _ => false,
+        });
+    let capped = json.get("stop_reason").and_then(|s| s.as_str()) == Some("max_tokens");
+    if texts.is_empty() && !(thinking_only && capped) {
         let seen: Vec<&str> = blocks.iter().map(kind).collect();
         let stop = &json["stop_reason"];
         let message = format!("no text content block (block types: {seen:?}, stop_reason: {stop})");
@@ -286,6 +349,9 @@ fn parse_response(
     let usage = json.get("usage");
     let input_tokens = crate::provider::usage_count(usage, "input_tokens")?;
     let output_tokens = crate::provider::usage_count(usage, "output_tokens")?;
+    let reasoning_tokens =
+        crate::provider::usage_breakdown(usage, &["output_tokens_details", "thinking_tokens"])?;
+    crate::provider::check_breakdown_subset(reasoning_tokens, output_tokens)?;
 
     // Attribute the call to the model the Messages API says SERVED it (the
     // response's `model`), by exact id and never the one asked for: absent or
@@ -299,12 +365,14 @@ fn parse_response(
         usage: TokenUsage {
             input_tokens,
             output_tokens,
+            reasoning_tokens,
         },
         provider_attribution: ProviderAttribution {
             provider_id: "anthropic".into(),
             endpoint_url: endpoint_url.into(),
             model_id: served,
         },
+        applied: Applied::Unrecorded,
     })
 }
 
@@ -319,6 +387,7 @@ fn is_model_token(model: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use maos_domain::ports::inference::InferenceOptions;
     use maos_domain::ports::io_subsystem::IoError;
 
     /// Mock transport that returns canned bytes.
@@ -426,6 +495,7 @@ mod tests {
                 max_tokens: 100,
                 temperature: Some(0.5),
                 model_id: None,
+                ..Default::default()
             },
             None,
             vec![],
@@ -438,7 +508,14 @@ mod tests {
         let policy = crate::model_wire::policy("anthropic", "claude-haiku-4-5")
             .unwrap()
             .unwrap();
-        let body = build_request_body(&req, "claude-haiku-4-5", policy);
+        let (body, applied) = build_request_body(&req, "claude-haiku-4-5", policy);
+        assert_eq!(
+            applied,
+            AppliedSettings {
+                sampling: SamplingApplied::Sent,
+                thinking: ThinkingApplied::Default,
+            }
+        );
         assert_eq!(body["model"], "claude-haiku-4-5");
         assert_eq!(body["max_tokens"], 100);
         assert_eq!(body["temperature"], 0.5);
@@ -524,7 +601,8 @@ mod tests {
                 crate::model_wire::policy("anthropic", "claude-sonnet-5-5")
                     .unwrap()
                     .unwrap()
-            )["model"],
+            )
+            .0["model"],
             "claude-sonnet-5-5"
         );
         let resp = provider.complete(&req).unwrap();
@@ -593,6 +671,312 @@ mod tests {
         let req = sample_request();
         let resp = provider.complete(&req).expect("call should succeed");
         assert!(!resp.text.is_empty());
+    }
+
+    fn policy_of(
+        sampling: bool,
+        unless_thinking: bool,
+        default_on: bool,
+        off: Option<(&'static str, bool)>,
+        emit: bool,
+    ) -> WirePolicy {
+        WirePolicy {
+            sampling,
+            thinking: if emit { off.map(|(v, _)| v) } else { None },
+            sampling_unless_thinking: unless_thinking,
+            default_on,
+            off,
+        }
+    }
+
+    fn settings(sampling: SamplingApplied, thinking: ThinkingApplied) -> AppliedSettings {
+        AppliedSettings { sampling, thinking }
+    }
+
+    fn body_for(
+        model: &str,
+        temperature: Option<f32>,
+        reasoning: ReasoningIntent,
+        determinism: Determinism,
+    ) -> (serde_json::Value, AppliedSettings) {
+        let mut req = sample_request();
+        req.options.temperature = temperature;
+        req.options.reasoning = reasoning;
+        req.options.determinism = determinism;
+        let policy = crate::model_wire::policy("anthropic", model)
+            .unwrap()
+            .unwrap();
+        build_request_body(&req, model, policy)
+    }
+
+    #[test]
+    fn thinking_aware_sampling() {
+        use Determinism::{PreferGreedy, Unspecified};
+        use ReasoningIntent::{High, Off, ProviderDefault};
+        use SamplingApplied::{Omitted, Sent};
+        use ThinkingApplied::{Default as Dflt, Off as Disabled, Reduced};
+
+        // Default intent changes nothing: a model that accepts sampling keeps
+        // the requested temperature and no thinking field.
+        let (body, applied) = body_for("claude-haiku-4-5", Some(0.5), ProviderDefault, Unspecified);
+        assert_eq!(body["temperature"], 0.5);
+        assert!(body.get("thinking").is_none());
+        assert_eq!(applied, settings(Sent, Dflt));
+        // Intent levels without a wire knob are recorded as the default.
+        let (body, applied) = body_for("claude-haiku-4-5", None, High, Unspecified);
+        assert!(body.get("temperature").is_none() && body.get("thinking").is_none());
+        assert_eq!(applied, settings(Omitted, Dflt));
+
+        // Greedy on a model that accepts sampling asks for temperature 0.
+        let (body, applied) = body_for("claude-haiku-4-5", None, ProviderDefault, PreferGreedy);
+        assert_eq!(body["temperature"], 0.0);
+        assert_eq!(applied, settings(Sent, Dflt));
+        // An explicit temperature wins over the greedy default.
+        let (body, _) = body_for(
+            "claude-haiku-4-5",
+            Some(0.25),
+            ProviderDefault,
+            PreferGreedy,
+        );
+        assert_eq!(body["temperature"], 0.25);
+
+        // A model that rejects sampling gets none, and says so.
+        let (body, applied) = body_for("claude-opus-5", Some(0.5), ProviderDefault, PreferGreedy);
+        assert!(body.get("temperature").is_none());
+        assert_eq!(applied, settings(Omitted, Dflt));
+
+        // Off maps to the documented off value where the model allows it.
+        let (body, applied) = body_for("claude-opus-5", None, Off, Unspecified);
+        assert_eq!(body["thinking"]["type"], "disabled");
+        assert_eq!(applied, settings(Omitted, Disabled));
+        let (body, applied) = body_for("claude-haiku-4-5", Some(0.5), Off, Unspecified);
+        assert_eq!(body["thinking"]["type"], "disabled");
+        assert_eq!(body["temperature"], 0.5);
+        assert_eq!(applied, settings(Sent, Disabled));
+        // The profile's default-emitted off value is recorded as sent.
+        let (body, applied) = body_for("claude-haiku-5-5", None, ProviderDefault, Unspecified);
+        assert_eq!(body["thinking"]["type"], "disabled");
+        assert_eq!(applied, settings(Omitted, Disabled));
+        // A limited switch is Reduced, never Off.
+        let (body, applied) = body_for("claude-sonnet-5-5", None, ProviderDefault, Unspecified);
+        assert_eq!(body["thinking"]["type"], "between_tools");
+        assert_eq!(applied, settings(Omitted, Reduced));
+        let (_, applied) = body_for("claude-sonnet-5-5", None, Off, Unspecified);
+        assert_eq!(applied, settings(Omitted, Reduced));
+        // Other intent levels leave native thinking alone, even where the
+        // profile emits an off value by default.
+        for level in [ReasoningIntent::Low, ReasoningIntent::Medium, High] {
+            for model in ["claude-haiku-5-5", "claude-sonnet-5-5"] {
+                let (body, applied) = body_for(model, None, level, Unspecified);
+                assert!(body.get("thinking").is_none(), "{model} {level:?}");
+                assert_eq!(applied, settings(Omitted, Dflt));
+            }
+        }
+        // No off switch: nothing is sent and nothing is claimed.
+        let (body, applied) = body_for("claude-opus-5-5", None, Off, Unspecified);
+        assert!(body.get("thinking").is_none());
+        assert_eq!(applied, settings(Omitted, Dflt));
+
+        // Sampling accepted only while thinking is off, on a model that thinks
+        // by default: greedy and explicit temperatures are omitted ...
+        let thinks = policy_of(true, true, true, Some(("disabled", false)), false);
+        let (options, applied) = body_options(thinks, Some(0.7), ProviderDefault, Unspecified);
+        assert_eq!(options.temperature, None);
+        assert_eq!(applied, settings(Omitted, Dflt));
+        let (options, applied) = body_options(thinks, None, ProviderDefault, PreferGreedy);
+        assert_eq!(options.temperature, None);
+        assert_eq!(applied, settings(Omitted, Dflt));
+        // ... unless thinking is switched off on the wire.
+        let (options, applied) = body_options(thinks, None, Off, PreferGreedy);
+        assert_eq!(options.temperature, Some(0.0));
+        assert_eq!(options.thinking, Some("disabled"));
+        assert_eq!(applied, settings(Sent, Disabled));
+        // A reduced switch still thinks, so sampling stays omitted.
+        let limited = policy_of(true, true, true, Some(("between_tools", true)), true);
+        let (options, applied) = body_options(limited, Some(0.7), ProviderDefault, Unspecified);
+        assert_eq!(options.temperature, None);
+        assert_eq!(applied, settings(Omitted, Reduced));
+        // A model that does not think by default keeps its temperature.
+        let quiet = policy_of(true, true, false, Some(("disabled", false)), false);
+        let (options, applied) = body_options(quiet, Some(0.7), ProviderDefault, Unspecified);
+        assert_eq!(options.temperature, Some(0.7));
+        assert_eq!(applied, settings(Sent, Dflt));
+    }
+
+    fn thinking_reply(kind: &str, stop: &str, usage: serde_json::Value) -> serde_json::Value {
+        let block = if kind == "redacted_thinking" {
+            serde_json::json!({ "type": "redacted_thinking", "data": "opaque" })
+        } else {
+            serde_json::json!({ "type": "thinking", "thinking": "hmm", "signature": "s" })
+        };
+        serde_json::json!({
+            "model": "claude-haiku-5-5",
+            "content": [block],
+            "stop_reason": stop,
+            "usage": usage
+        })
+    }
+
+    #[test]
+    fn thinking_only_incomplete_preserves_usage() {
+        use maos_domain::ports::inference::ReplyOutcome;
+        let url = "https://api.anthropic.com";
+        for kind in ["thinking", "redacted_thinking"] {
+            let json = thinking_reply(
+                kind,
+                "max_tokens",
+                serde_json::json!({
+                    "input_tokens": 11,
+                    "output_tokens": 64,
+                    "output_tokens_details": { "thinking_tokens": 60 }
+                }),
+            );
+            let resp = parse_response(&json, url).unwrap();
+            assert_eq!(resp.text, "");
+            assert_eq!(resp.stop_reason, StopReason::MaxTokens);
+            assert_eq!(
+                resp.usage,
+                TokenUsage {
+                    input_tokens: 11,
+                    output_tokens: 64,
+                    reasoning_tokens: Some(60)
+                }
+            );
+            assert_eq!(resp.outcome(), ReplyOutcome::EmptyIncomplete);
+            assert_eq!(resp.applied, Applied::Unrecorded);
+        }
+
+        // Absent breakdown is None; an explicit zero is Some(0).
+        let usage = |details: Option<serde_json::Value>| {
+            let mut u = serde_json::json!({ "input_tokens": 1, "output_tokens": 2 });
+            if let Some(d) = details {
+                u["output_tokens_details"] = d;
+            }
+            u
+        };
+        let absent =
+            parse_response(&thinking_reply("thinking", "max_tokens", usage(None)), url).unwrap();
+        assert_eq!(absent.usage.reasoning_tokens, None);
+        let empty_details = parse_response(
+            &thinking_reply("thinking", "max_tokens", usage(Some(serde_json::json!({})))),
+            url,
+        )
+        .unwrap();
+        assert_eq!(empty_details.usage.reasoning_tokens, None);
+        let zero = parse_response(
+            &thinking_reply(
+                "thinking",
+                "max_tokens",
+                usage(Some(serde_json::json!({ "thinking_tokens": 0 }))),
+            ),
+            url,
+        )
+        .unwrap();
+        assert_eq!(zero.usage.reasoning_tokens, Some(0));
+        assert_eq!(zero.usage.output_tokens, 2);
+
+        // A present but invalid breakdown is refused like the other counts.
+        for bad in [
+            serde_json::json!("7"),
+            serde_json::json!(-1),
+            serde_json::json!(1.5),
+            serde_json::json!(4_294_967_296_u64),
+        ] {
+            let json = thinking_reply(
+                "thinking",
+                "max_tokens",
+                usage(Some(serde_json::json!({ "thinking_tokens": bad }))),
+            );
+            assert!(
+                matches!(parse_response(&json, url), Err(ProviderError::Serde(_))),
+                "{bad}"
+            );
+        }
+        let json = thinking_reply(
+            "thinking",
+            "max_tokens",
+            usage(Some(serde_json::json!("x"))),
+        );
+        assert!(matches!(
+            parse_response(&json, url),
+            Err(ProviderError::Serde(_))
+        ));
+
+        // Thinking-only content is an error unless the cap was spent.
+        for stop in ["end_turn", "stop_sequence"] {
+            let json = thinking_reply("thinking", stop, usage(None));
+            assert!(
+                matches!(parse_response(&json, url), Err(ProviderError::Serde(_))),
+                "{stop}"
+            );
+        }
+        // A thinking block without its payload is not a thinking-only reply.
+        for block in [
+            serde_json::json!({ "type": "thinking", "signature": "s" }),
+            serde_json::json!({ "type": "thinking", "thinking": "hmm" }),
+            serde_json::json!({ "type": "thinking", "thinking": 1, "signature": "s" }),
+            serde_json::json!({ "type": "redacted_thinking" }),
+            serde_json::json!({ "type": "redacted_thinking", "data": null }),
+        ] {
+            let json = serde_json::json!({
+                "content": [block], "stop_reason": "max_tokens", "usage": usage(None)
+            });
+            assert!(
+                matches!(parse_response(&json, url), Err(ProviderError::Serde(_))),
+                "{block}"
+            );
+        }
+        // Malformed content stays an error at the cap.
+        for content in [
+            serde_json::json!("oops"),
+            serde_json::json!([]),
+            serde_json::json!([{ "type": "text" }]),
+            serde_json::json!([{ "type": "thinking" }, { "type": "text", "text": 3 }]),
+            serde_json::json!([{ "type": "tool_use" }]),
+        ] {
+            let json = serde_json::json!({
+                "content": content, "stop_reason": "max_tokens", "usage": usage(None)
+            });
+            assert!(
+                matches!(parse_response(&json, url), Err(ProviderError::Serde(_))),
+                "{content}"
+            );
+        }
+        let json = serde_json::json!({ "stop_reason": "max_tokens", "usage": usage(None) });
+        assert!(matches!(
+            parse_response(&json, url),
+            Err(ProviderError::Serde(m)) if m == "missing content array"
+        ));
+
+        // Partial text at the cap is unchanged.
+        let json = serde_json::json!({
+            "content": [
+                { "type": "thinking", "thinking": "hmm", "signature": "s" },
+                { "type": "text", "text": "par" }
+            ],
+            "stop_reason": "max_tokens",
+            "usage": usage(None)
+        });
+        let partial = parse_response(&json, url).unwrap();
+        assert_eq!(partial.text, "par");
+        assert_eq!(partial.outcome(), ReplyOutcome::PartialIncomplete);
+
+        // The live path returns the same Ok reply and records what it sent.
+        let reply = thinking_reply("thinking", "max_tokens", usage(None));
+        let provider = AnthropicProvider::with_api_key(
+            std::sync::Arc::new(MockTransport(serde_json::to_vec(&reply).unwrap())),
+            url.into(),
+            "claude-haiku-5-5".into(),
+            "fake-key".into(),
+        )
+        .unwrap();
+        let resp = provider.complete(&sample_request()).unwrap();
+        assert_eq!(resp.text, "");
+        assert_eq!(resp.usage.output_tokens, 2);
+        assert_eq!(
+            resp.applied,
+            Applied::Recorded(settings(SamplingApplied::Omitted, ThinkingApplied::Off))
+        );
     }
 
     #[test]

@@ -155,6 +155,7 @@ impl Provider for Local {
                 usage: TokenUsage {
                     input_tokens: input,
                     output_tokens: output,
+                    reasoning_tokens: None,
                 },
             }));
         }
@@ -171,12 +172,14 @@ impl Provider for Local {
                     usage: TokenUsage {
                         input_tokens: input,
                         output_tokens: output,
+                        reasoning_tokens: None,
                     },
                     provider_attribution: ProviderAttribution {
                         provider_id: "local".into(),
                         endpoint_url: "http://localhost".into(),
                         model_id: Some("m".into()),
                     },
+                    applied: Default::default(),
                 })
             }
         }

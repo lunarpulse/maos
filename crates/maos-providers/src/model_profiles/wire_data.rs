@@ -36,4 +36,18 @@ pub(crate) struct Exact {
 pub(crate) struct WirePolicy {
     pub(crate) sampling: bool,
     pub(crate) thinking: Option<String>,
+    /// Sampling is accepted only while thinking is off.
+    pub(crate) sampling_unless_thinking: bool,
+    /// The model thinks unless told not to.
+    pub(crate) default_on: bool,
+    /// The documented switch that limits or turns off thinking, if any.
+    pub(crate) off: Option<OffSwitch>,
+}
+
+/// A documented `thinking.type` that limits thinking.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct OffSwitch {
+    pub(crate) value: String,
+    /// The value limits thinking (up front only) instead of guaranteeing none.
+    pub(crate) reduced: bool,
 }

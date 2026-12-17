@@ -118,6 +118,7 @@ fn request_for(c: &Cell<'_>) -> InferenceRequest {
             max_tokens: 64,
             temperature: Some(0.0),
             model_id: Some(c.model_id.to_string()),
+            ..Default::default()
         },
         Some(c.provider_id.to_string()),
         Vec::new(),
@@ -139,7 +140,8 @@ fn positive_synthetic_archive_serves_each_cell_once_in_order() {
             r.usage,
             TokenUsage {
                 input_tokens: 7,
-                output_tokens: 3
+                output_tokens: 3,
+                reasoning_tokens: None,
             }
         );
         assert_eq!(r.provider_attribution.provider_id, c.provider_id);

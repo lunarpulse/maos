@@ -61,7 +61,9 @@ use maos_domain::invariants::i8::A2AIntent;
 use maos_domain::orchestrator::OrchestratorInstruction;
 use maos_domain::ports::context_budget::{ContextBudgetPort, ContextReportError, ContextStatus};
 use maos_domain::ports::epistemic_scalar::ScalarPortError;
-use maos_domain::ports::inference::{InferenceError, InferenceOptions, InferenceRequest};
+use maos_domain::ports::inference::{
+    InferenceError, InferenceOptions, InferenceRequest, ReplyOutcome,
+};
 use maos_domain::ports::{EpistemicScalarPort, InferencePort};
 use maos_spirit_abi::identity::{FrameKind, HostId, SpiritId, SpiritRole};
 use maos_spirit_sdk::{spirit, Ctx, Spirit};
@@ -141,6 +143,10 @@ pub enum OrchestratorInferenceError {
     Context(ContextReportError),
     /// The completion is not a `dispatch_ambiguity` judgement.
     Completion(String),
+    /// The reply carried no text although it was accounted: it stopped on its
+    /// own (`incomplete == false`) or spent the token cap, for example on
+    /// thinking (`incomplete == true`). Not a parse failure and never a default.
+    EmptyReply { incomplete: bool },
     /// Story 19-4 (D-19-4-01 A) — the root's scalar port refused the judged
     /// `dispatch_ambiguity` write (the kernel decided nothing).
     Scalar(ScalarPortError),
@@ -160,6 +166,13 @@ impl std::fmt::Display for OrchestratorInferenceError {
                 f,
                 "orchestrator inference: completion is not a {SCALAR_TAG_DISPATCH_AMBIGUITY} \
                  judgement: {reason}"
+            ),
+            Self::EmptyReply { incomplete: false } => {
+                f.write_str("orchestrator inference: the completion was empty (no judgement text)")
+            }
+            Self::EmptyReply { incomplete: true } => f.write_str(
+                "orchestrator inference: the completion was empty and incomplete (the token \
+                 cap was spent before any judgement text)",
             ),
             Self::Scalar(error) => {
                 write!(f, "orchestrator inference: scalar write refused: {error}")
@@ -527,6 +540,7 @@ impl Orchestrator {
                 max_tokens: AMBIGUITY_MAX_TOKENS,
                 temperature: Some(0.0),
                 model_id: binding.model_id.clone(),
+                ..Default::default()
             },
             Some(binding.provider_id.clone()),
             Vec::new(),
@@ -541,6 +555,15 @@ impl Orchestrator {
                 .report_context_used(usage.input_tokens.saturating_add(usage.output_tokens))
                 .map_err(OrchestratorInferenceError::Context)?;
             *self.last_context.lock().unwrap_or_else(|e| e.into_inner()) = Some(status);
+        }
+        match response.outcome() {
+            ReplyOutcome::Empty => {
+                return Err(OrchestratorInferenceError::EmptyReply { incomplete: false })
+            }
+            ReplyOutcome::EmptyIncomplete => {
+                return Err(OrchestratorInferenceError::EmptyReply { incomplete: true })
+            }
+            ReplyOutcome::Text | ReplyOutcome::PartialIncomplete => {}
         }
         let value = parse_ambiguity(&response.text)?;
         Ok((

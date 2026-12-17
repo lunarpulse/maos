@@ -98,12 +98,14 @@ impl InferencePort for FakePort {
                 usage: TokenUsage {
                     input_tokens: 1,
                     output_tokens: 1,
+                    reasoning_tokens: None,
                 },
                 provider_attribution: ProviderAttribution {
                     provider_id: provider.clone(),
                     endpoint_url: "fake://no-network".into(),
                     model_id: model.clone(),
                 },
+                applied: Default::default(),
             }),
         }
     }

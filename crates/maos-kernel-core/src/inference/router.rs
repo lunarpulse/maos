@@ -129,12 +129,14 @@ mod tests {
                     usage: TokenUsage {
                         input_tokens: 1,
                         output_tokens: 1,
+                        reasoning_tokens: None,
                     },
                     provider_attribution: ProviderAttribution {
                         provider_id: provider_id.into(),
                         endpoint_url: "http://mock".into(),
                         model_id: None,
                     },
+                    applied: Default::default(),
                 }),
                 call_count: AtomicUsize::new(0),
             }

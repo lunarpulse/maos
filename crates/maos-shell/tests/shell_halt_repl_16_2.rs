@@ -334,12 +334,14 @@ impl InferencePort for RecordingInference {
             usage: TokenUsage {
                 input_tokens: 1,
                 output_tokens: 1,
+                reasoning_tokens: None,
             },
             provider_attribution: ProviderAttribution {
                 provider_id: "mock".into(),
                 endpoint_url: "http://mock".into(),
                 model_id: None,
             },
+            applied: Default::default(),
         })
     }
 }

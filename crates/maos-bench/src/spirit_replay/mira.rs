@@ -441,12 +441,14 @@ impl InferencePort for ScriptedPort {
             usage: TokenUsage {
                 input_tokens: 1,
                 output_tokens: 1,
+                reasoning_tokens: None,
             },
             provider_attribution: ProviderAttribution {
                 provider_id: PIN.0.to_owned(),
                 endpoint_url: "control://no-network".into(),
                 model_id: Some(PIN.1.to_owned()),
             },
+            applied: Default::default(),
         })
     }
 }
@@ -1243,12 +1245,14 @@ mod tests {
                 usage: TokenUsage {
                     input_tokens: 10,
                     output_tokens: 5,
+                    reasoning_tokens: None,
                 },
                 provider_attribution: ProviderAttribution {
                     provider_id: PIN.0.to_owned(),
                     endpoint_url: "https://api.example.test/v1".to_owned(),
                     model_id: Some(PIN.1.to_owned()),
                 },
+                applied: Default::default(),
             })
         }
     }

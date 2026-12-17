@@ -294,12 +294,14 @@ impl InferencePort for ScriptedPort {
                 usage: TokenUsage {
                     input_tokens: 0,
                     output_tokens: 0,
+                    reasoning_tokens: None,
                 },
                 provider_attribution: ProviderAttribution {
                     provider_id: "control".into(),
                     endpoint_url: "control://local".into(),
                     model_id: None,
                 },
+                applied: Default::default(),
             }),
         }
     }
@@ -323,8 +325,12 @@ fn run_controls(row: &frozen::NashRecord) -> (Vec<NashControl>, Vec<String>) {
         .architect_phrased_with(&advisory, revision)
         .as_ref()
         == Ok(&det);
-    let nc02 = with(Err(())).err().is_some_and(|e| e.contains("refused"));
-    let nc03 = with(Ok("  \n ")).err().is_some_and(|e| e.contains("empty"));
+    let nc02 = with(Err(()))
+        .err()
+        .is_some_and(|e| e.to_string().contains("refused"));
+    let nc03 = with(Ok("  \n "))
+        .err()
+        .is_some_and(|e| e.to_string().contains("empty"));
     let nc04 = with(Ok(REPLY)).is_ok_and(|p| {
         p.proposed_fix == REPLY
             && p.proposed_fix != det.proposed_fix
@@ -456,7 +462,7 @@ pub(super) fn replay(
         let det = Nash::default().architect(&advisory);
         let (format_error, unchanged) = match &result {
             Ok(proposal) => (None, unchanged_fields(proposal, &det)),
-            Err(e) => (Some(e.clone()), 0),
+            Err(e) => (Some(e.to_string()), 0),
         };
         let valid = format_error.is_none();
         // A completion that is not a valid single-line recommendation yields no phrasing to
@@ -706,12 +712,14 @@ mod tests {
                         usage: TokenUsage {
                             input_tokens: 7,
                             output_tokens: 3,
+                            reasoning_tokens: None,
                         },
                         provider_attribution: ProviderAttribution {
                             provider_id: j.provider_id.clone(),
                             endpoint_url: "https://api.example.test/v1".into(),
                             model_id: Some(j.model_id.clone()),
                         },
+                        applied: Default::default(),
                     },
                     format!("rcpt-nash-{i}"),
                 )

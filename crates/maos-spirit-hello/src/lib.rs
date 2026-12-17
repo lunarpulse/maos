@@ -14,7 +14,7 @@ use std::fmt;
 
 use maos_domain::invariants::i1::CapabilityToken;
 use maos_domain::ports::inference::{
-    InferenceError, InferenceOptions, InferencePort, InferenceRequest,
+    InferenceError, InferenceOptions, InferencePort, InferenceRequest, ReplyOutcome,
 };
 use maos_spirit_abi::lifecycle::Spirit;
 
@@ -56,6 +56,9 @@ pub enum HelloError {
     InvalidDisclosure(String),
     /// Strict mode refused the served provider/model or the introduction text.
     StrictMismatch(String),
+    /// The reply carried no text: it stopped on its own (`incomplete == false`)
+    /// or spent the token cap first (`incomplete == true`). Ordinary turns only.
+    EmptyReply { incomplete: bool },
 }
 
 impl fmt::Display for HelloError {
@@ -65,6 +68,13 @@ impl fmt::Display for HelloError {
             Self::Ambiguous { tag, prompt } => write!(f, "[{tag}] {prompt}"),
             Self::InvalidDisclosure(m) => write!(f, "invalid disclosure: {m}"),
             Self::StrictMismatch(m) => write!(f, "strict introduction refused: {m}"),
+            Self::EmptyReply { incomplete: false } => {
+                f.write_str("the completion was empty (no introduction text)")
+            }
+            Self::EmptyReply { incomplete: true } => f.write_str(
+                "the completion was empty and incomplete (the token cap was spent before any \
+                 introduction text)",
+            ),
         }
     }
 }
@@ -332,6 +342,7 @@ fn request(
             max_tokens: 256,
             temperature: None,
             model_id: model.map(str::to_string),
+            ..Default::default()
         },
         provider.map(str::to_string),
         vec![],
@@ -346,7 +357,13 @@ fn run_prompt(
     disclosure: &HelloDisclosure,
 ) -> Result<HelloResponse, HelloError> {
     let introduction = match inference.complete(request(token, prompt, None, None)) {
-        Ok(resp) => resp.text,
+        Ok(resp) => match resp.outcome() {
+            ReplyOutcome::Empty => return Err(HelloError::EmptyReply { incomplete: false }),
+            ReplyOutcome::EmptyIncomplete => {
+                return Err(HelloError::EmptyReply { incomplete: true })
+            }
+            ReplyOutcome::Text | ReplyOutcome::PartialIncomplete => resp.text,
+        },
         Err(InferenceError::Unconfigured) => String::from(
             "Hello, I am the MAOS reference Spirit. \
                  Inference is unconfigured — set MAOS_ANTHROPIC_API_KEY \
@@ -480,12 +497,14 @@ mod tests {
                 usage: TokenUsage {
                     input_tokens: 10,
                     output_tokens: 50,
+                    reasoning_tokens: None,
                 },
                 provider_attribution: ProviderAttribution {
                     provider_id: "mock".into(),
                     endpoint_url: "http://mock".into(),
                     model_id: None,
                 },
+                applied: Default::default(),
             })
         }
     }
@@ -633,5 +652,54 @@ mod tests {
             .as_str()
             .expect("tier must be a string");
         assert_eq!(tier, "T0");
+    }
+
+    /// Answers one fixed reply with a chosen stop reason.
+    struct ScriptedReply {
+        text: &'static str,
+        stop: StopReason,
+    }
+
+    impl InferencePort for ScriptedReply {
+        fn complete(&self, _req: InferenceRequest) -> Result<InferenceResponse, InferenceError> {
+            Ok(InferenceResponse {
+                text: self.text.into(),
+                stop_reason: self.stop.clone(),
+                usage: TokenUsage {
+                    input_tokens: 10,
+                    output_tokens: 50,
+                    reasoning_tokens: None,
+                },
+                provider_attribution: ProviderAttribution {
+                    provider_id: "mock".into(),
+                    endpoint_url: "http://mock".into(),
+                    model_id: None,
+                },
+                applied: Default::default(),
+            })
+        }
+    }
+
+    #[test]
+    fn hello_empty_incomplete_is_an_error_not_an_empty_introduction() {
+        for (text, stop, incomplete) in [
+            ("", StopReason::MaxTokens, true),
+            (" \n", StopReason::MaxTokens, true),
+            ("", StopReason::StopSequence, false),
+        ] {
+            let port = ScriptedReply { text, stop };
+            let err = run(&port, zero_token(), "/tmp/t/transparency.sqlite").unwrap_err();
+            assert!(
+                matches!(&err, HelloError::EmptyReply { incomplete: i } if *i == incomplete),
+                "{text:?}: {err}"
+            );
+        }
+        // Partial text keeps today's behavior: it is the introduction.
+        let port = ScriptedReply {
+            text: "I am the",
+            stop: StopReason::MaxTokens,
+        };
+        let resp = run(&port, zero_token(), "/tmp/t/transparency.sqlite").unwrap();
+        assert_eq!(resp.introduction, "I am the");
     }
 }

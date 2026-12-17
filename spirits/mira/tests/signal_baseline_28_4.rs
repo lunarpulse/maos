@@ -151,12 +151,14 @@ impl InferencePort for AuthoredPort {
                 usage: TokenUsage {
                     input_tokens: 1,
                     output_tokens: 1,
+                    reasoning_tokens: None,
                 },
                 provider_attribution: ProviderAttribution {
                     provider_id: "authored-fixture-not-a-provider-outcome".into(),
                     endpoint_url: "fake://authored".into(),
                     model_id: None,
                 },
+                applied: Default::default(),
             }),
             Err(message) => Err(InferenceError::ProviderTransport(message.clone())),
         }

@@ -23,6 +23,7 @@ fn request(model: Option<&str>, max_tokens: u32, temperature: Option<f32>) -> In
             max_tokens,
             temperature,
             model_id: model.map(Into::into),
+            ..Default::default()
         },
         None,
         vec![],

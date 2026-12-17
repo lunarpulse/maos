@@ -1,12 +1,12 @@
 # Exact kernel pin: src_lines (physical, formatted), per-file digests and set_hash of crates/maos-kernel-core/src.
 # Regenerate with `xtask check-kernel-baseline --emit-pin` and `scripts/repin.py`; history is `git log -p`, not prose here.
-src_lines = 29349
+src_lines = 29353
 
 
 
 [kernel_src]
 root = "crates/maos-kernel-core/src"
-set_hash = "aad75377e93b4f1241cb7d88afc7ec5e4694a78c8de6fede619ef421d6c5d4d9"
+set_hash = "9cf713bcbc60f863757dd9ed94db8f3f481384801be6d585a00d832c9eee075a"
 
 [kernel_src.files]
 "api.rs" = "0bdfa5badb52e28d00022a5c61842679874e17054c9639c726817006a889b49f"
@@ -33,8 +33,8 @@ set_hash = "aad75377e93b4f1241cb7d88afc7ec5e4694a78c8de6fede619ef421d6c5d4d9"
 "hot_swap/saga.rs" = "81259c7b07376f4f41be6b7634d34667dcf94e2afe4d3413a55255ff0da40dc6"
 "hot_swap/state_codec.rs" = "8d1c62a7486582eb329b208bd4dca5280ac62d1462c89cdfb1d8691aaa3861dd"
 "iac.rs" = "18c0b4e562376fd5b6170fac0544bb3465c4fc452b46c702a8bc1c070d7a08bf"
-"inference/mod.rs" = "5df7b6fe441deea82bc6825d373a07dc6e62b73e2344ee2c7e7a618d900d44ef"
-"inference/router.rs" = "635b60de1793237a27991eaf00a35923c4f2ef937ee90a6016094315c80bd13c"
+"inference/mod.rs" = "5b50dc260edec86a5307aed25aa2bf3ac9a1cf77e0f2b12be3f3234025a4dec0"
+"inference/router.rs" = "20f7897aba60d1f44d2ffcd1f552a178acf3dfa852168a3640a864c333601246"
 "io/mod.rs" = "038effd54ca359295ddb140b8e2d0f07358cffb22ca28ca0e3aa25bc6420664e"
 "isolation/mod.rs" = "e6c54ed505f5f6fc9e07fe28ca239504dcdc02abae039f021dfaf17ecf047b24"
 "isolation/runner.rs" = "3b4890261b2116d91efe15a9e0369ad8e1544b056a5286826ab7ee87ead593ff"

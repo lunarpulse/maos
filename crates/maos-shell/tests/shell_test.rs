@@ -18,12 +18,14 @@ impl maos_domain::ports::inference::InferencePort for MockInference {
             usage: maos_domain::ports::inference::TokenUsage {
                 input_tokens: 1,
                 output_tokens: 1,
+                reasoning_tokens: None,
             },
             provider_attribution: maos_domain::ports::inference::ProviderAttribution {
                 provider_id: "mock".into(),
                 endpoint_url: "http://mock".into(),
                 model_id: None,
             },
+            applied: Default::default(),
         })
     }
 }

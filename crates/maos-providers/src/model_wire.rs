@@ -29,12 +29,22 @@ pub(crate) struct WirePolicy {
     /// The `thinking.type` that answers without up-front thinking; `None`
     /// leaves the field off the wire.
     pub(crate) thinking: Option<&'static str>,
+    /// Sampling is accepted only while thinking is off.
+    pub(crate) sampling_unless_thinking: bool,
+    /// The model thinks unless told not to.
+    pub(crate) default_on: bool,
+    /// The documented `thinking.type` that limits thinking and whether it only
+    /// reduces it (`true`) rather than guaranteeing none.
+    pub(crate) off: Option<(&'static str, bool)>,
 }
 
 /// Policy of providers without wire options.
 const PASS_THROUGH: WirePolicy = WirePolicy {
     sampling: true,
     thinking: None,
+    sampling_unless_thinking: false,
+    default_on: false,
+    off: None,
 };
 
 /// The compiler-emitted projection, deserialized once on first use.
@@ -46,6 +56,9 @@ fn from_data(data: &'static crate::model_profiles::wire_data::WirePolicy) -> Wir
     WirePolicy {
         sampling: data.sampling,
         thinking: data.thinking.as_deref(),
+        sampling_unless_thinking: data.sampling_unless_thinking,
+        default_on: data.default_on,
+        off: data.off.as_ref().map(|o| (o.value.as_str(), o.reduced)),
     }
 }
 

@@ -860,7 +860,9 @@ fn butler_pass(
         MailboxHandle(0),
     ));
     match butler.take_pass_error() {
-        Some(butler::ButlerError::Proposal(_)) => return Ok(None),
+        Some(butler::ButlerError::Proposal(_) | butler::ButlerError::EmptyReply { .. }) => {
+            return Ok(None)
+        }
         Some(error) => return Err(format!("pass refused: {error}")),
         None => {}
     }
@@ -899,7 +901,10 @@ fn orchestrator_pass(
         .judge_ambiguity_for_evaluation(&section, revision)
     {
         Ok(judged) => judged,
-        Err(orchestrator::OrchestratorInferenceError::Completion(_)) => return Ok(None),
+        Err(
+            orchestrator::OrchestratorInferenceError::Completion(_)
+            | orchestrator::OrchestratorInferenceError::EmptyReply { .. },
+        ) => return Ok(None),
         Err(e) => return Err(format!("pass refused: {e}")),
     };
     Ok(Some(
@@ -1282,12 +1287,14 @@ mod tests {
                 usage: maos_domain::ports::inference::TokenUsage {
                     input_tokens: 1,
                     output_tokens: 1,
+                    reasoning_tokens: None,
                 },
                 provider_attribution: maos_domain::ports::inference::ProviderAttribution {
                     provider_id: "stub".into(),
                     endpoint_url: "stub://".into(),
                     model_id: None,
                 },
+                applied: Default::default(),
             })
         }
     }

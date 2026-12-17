@@ -42,12 +42,14 @@ fn a_judge_reply_without_or_with_another_attribution_is_not_pinned_judge_evidenc
         usage: TokenUsage {
             input_tokens: 1,
             output_tokens: 1,
+            reasoning_tokens: None,
         },
         provider_attribution: ProviderAttribution {
             provider_id: "anthropic".into(),
             endpoint_url: "x".into(),
             model_id: model.map(Into::into),
         },
+        applied: Default::default(),
     };
     use maos_eval::distill_replay::judge_reply_verdict;
     assert_eq!(

@@ -144,6 +144,33 @@ impl InferenceRequest {
     }
 }
 
+/// How much thinking the caller wants from a reasoning model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ReasoningIntent {
+    /// No preference: the provider or profile default applies.
+    #[default]
+    ProviderDefault,
+    /// No thinking, where the model allows it.
+    Off,
+    /// A small thinking budget.
+    Low,
+    /// A moderate thinking budget.
+    Medium,
+    /// A large thinking budget.
+    High,
+}
+
+/// How deterministic the caller wants the reply to be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Determinism {
+    /// No preference.
+    #[default]
+    Unspecified,
+    /// Greedy decoding where the model allows it; otherwise degraded and
+    /// recorded in [`Applied`], never silent.
+    PreferGreedy,
+}
+
 /// Options controlling inference behavior.
 #[derive(Debug, Clone, PartialEq)]
 pub struct InferenceOptions {
@@ -153,6 +180,10 @@ pub struct InferenceOptions {
     pub temperature: Option<f32>,
     /// Model ID override. If `None`, the provider's default model is used.
     pub model_id: Option<String>,
+    /// Requested amount of thinking.
+    pub reasoning: ReasoningIntent,
+    /// Requested determinism.
+    pub determinism: Determinism,
 }
 
 impl Default for InferenceOptions {
@@ -161,8 +192,52 @@ impl Default for InferenceOptions {
             max_tokens: 1024,
             temperature: None,
             model_id: None,
+            reasoning: ReasoningIntent::ProviderDefault,
+            determinism: Determinism::Unspecified,
         }
     }
+}
+
+/// Whether the request's temperature reached the wire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SamplingApplied {
+    /// The requested temperature was sent.
+    Sent,
+    /// No sampling parameter was sent (not requested, or the model refuses it).
+    Omitted,
+}
+
+/// What the provider layer did about thinking.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThinkingApplied {
+    /// The vendor or profile default was left in place.
+    Default,
+    /// Thinking was switched off on the wire.
+    Off,
+    /// Thinking was limited on the wire (for example thinking only between
+    /// tool calls).
+    Reduced,
+}
+
+/// The settings a provider recorded for one exchange.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AppliedSettings {
+    /// Whether temperature reached the wire.
+    pub sampling: SamplingApplied,
+    /// What was done about thinking.
+    pub thinking: ThinkingApplied,
+}
+
+/// What a provider applied for one exchange. History and drivers that do not
+/// observe their own wire are `Unrecorded`; it is never guessed from a model
+/// list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Applied {
+    /// Nothing was recorded.
+    #[default]
+    Unrecorded,
+    /// The driver recorded exactly what it sent.
+    Recorded(AppliedSettings),
 }
 
 /// Response from a completion inference call.
@@ -176,6 +251,35 @@ pub struct InferenceResponse {
     pub usage: TokenUsage,
     /// Provider attribution for Transparency Log recording.
     pub provider_attribution: ProviderAttribution,
+    /// What the provider applied for this exchange.
+    pub applied: Applied,
+}
+
+/// What a caller can rely on in a reply's text, decided from the stop reason
+/// and the text alone. Callers act on it after accounting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplyOutcome {
+    /// Non-blank text from a reply that stopped on its own.
+    Text,
+    /// Blank text from a reply that stopped on its own.
+    Empty,
+    /// Blank text because the token cap was spent (for example on thinking).
+    EmptyIncomplete,
+    /// Non-blank text cut by the token cap.
+    PartialIncomplete,
+}
+
+impl InferenceResponse {
+    /// Classify this reply. Usage is already accounted by the time a caller asks.
+    pub fn outcome(&self) -> ReplyOutcome {
+        let blank = self.text.trim().is_empty();
+        match (&self.stop_reason, blank) {
+            (StopReason::MaxTokens, true) => ReplyOutcome::EmptyIncomplete,
+            (StopReason::MaxTokens, false) => ReplyOutcome::PartialIncomplete,
+            (_, true) => ReplyOutcome::Empty,
+            (_, false) => ReplyOutcome::Text,
+        }
+    }
 }
 
 /// Reason the LLM stopped generating.
@@ -194,8 +298,13 @@ pub enum StopReason {
 pub struct TokenUsage {
     /// Tokens in the prompt.
     pub input_tokens: u32,
-    /// Tokens in the generated response.
+    /// Tokens in the generated response: the billed total, which already
+    /// includes any reasoning tokens.
     pub output_tokens: u32,
+    /// The part of `output_tokens` the vendor reported as reasoning, when it
+    /// reports one. Informational: never added to `output_tokens` or billed
+    /// again.
+    pub reasoning_tokens: Option<u32>,
 }
 
 /// Attribution identifying which provider served the inference call.

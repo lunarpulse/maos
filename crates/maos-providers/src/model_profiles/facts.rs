@@ -521,20 +521,32 @@ impl Facts {
         Ok(())
     }
 
-    /// Anthropic wire projection: whether `temperature` may be sent and the
-    /// off value to emit (`emit_off` with a usable off switch), if any.
-    pub(super) fn wire_policy(&self) -> (bool, Option<&str>) {
+    /// Anthropic wire projection: whether `temperature` may be sent, the off
+    /// value to emit by default (`emit_off` with a usable off switch), and the
+    /// facts thinking-aware requests need.
+    pub(super) fn wire_policy(&self) -> super::wire_data::WirePolicy {
         let sampling = matches!(
             self.sampling,
             Some(Sampling::Accepted | Sampling::AcceptedUnlessThinking | Sampling::Ignored)
         );
-        let thinking = match (&self.off, self.emit_off) {
-            (Some(Off::Guaranteed { value, .. } | Off::UpFrontOnly { value, .. }), Some(true)) => {
-                Some(value.as_str())
-            }
+        let switch = match &self.off {
+            Some(Off::Guaranteed { value, .. }) => Some((value.as_str(), false)),
+            Some(Off::UpFrontOnly { value, .. }) => Some((value.as_str(), true)),
             _ => None,
         };
-        (sampling, thinking)
+        super::wire_data::WirePolicy {
+            sampling,
+            thinking: match (switch, self.emit_off) {
+                (Some((value, _)), Some(true)) => Some(value.to_owned()),
+                _ => None,
+            },
+            sampling_unless_thinking: self.sampling == Some(Sampling::AcceptedUnlessThinking),
+            default_on: self.default_on == Some(true),
+            off: switch.map(|(value, reduced)| super::wire_data::OffSwitch {
+                value: value.to_owned(),
+                reduced,
+            }),
+        }
     }
 
     /// Stable JSON shape of the resolved facts. Absent optional facts are

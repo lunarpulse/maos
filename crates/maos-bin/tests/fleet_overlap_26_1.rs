@@ -333,12 +333,14 @@ fn overlap_charges_owner() {
         usage: TokenUsage {
             input_tokens: 10,
             output_tokens: 10,
+            reasoning_tokens: None,
         },
         provider_attribution: ProviderAttribution {
             provider_id: "local".into(),
             endpoint_url: "http://localhost".into(),
             model_id: Some("m".into()),
         },
+        applied: Default::default(),
     };
     control.settle(held, &Ok(response));
     assert_eq!(
