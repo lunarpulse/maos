@@ -3,7 +3,7 @@ title: 'One resolver decides sampling and the Anthropic off switch'
 type: refactor
 ticket: '4'
 created: '2026-12-17'
-status: built
+status: done
 baseline_revision: '284196716668b8fa08847a1060e58a3076cc7dc9'
 route: full
 route_source: auto
