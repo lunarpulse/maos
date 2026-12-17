@@ -331,14 +331,38 @@ fn a_thinking_first_response_parses_to_the_text() {
 }
 
 #[test]
-fn a_response_without_a_text_block_is_a_typed_error_naming_the_block_types() {
-    // `max_tokens` spent on thinking: the documented small-budget failure.
+fn a_thinking_only_reply_cut_off_at_the_cap_is_an_incomplete_answer_with_its_usage() {
+    // `max_tokens` spent on thinking: the documented small-budget case. The
+    // exchange was billed, so the answer comes back with its usage and no text.
     let body = json!({
         "content": [
             { "type": "thinking", "thinking": "", "signature": "sig" },
             { "type": "redacted_thinking", "data": "opaque" }
         ],
+        "model": "claude-sonnet-5-5",
         "stop_reason": "max_tokens",
+        "usage": { "input_tokens": 5, "output_tokens": 8 }
+    });
+    let response = driver(io(200, serde_json::to_vec(&body).unwrap()), KEY)
+        .complete(&request(Some("claude-sonnet-5-5"), 8, None))
+        .expect("a cut-off thinking-only reply is an answer");
+    assert_eq!(response.text, "");
+    assert!(matches!(response.stop_reason, StopReason::MaxTokens));
+    assert_eq!(
+        (response.usage.input_tokens, response.usage.output_tokens),
+        (5, 8)
+    );
+}
+
+#[test]
+fn a_response_without_a_text_block_is_a_typed_error_naming_the_block_types() {
+    // A thinking-only reply that ended on its own has no answer to return.
+    let body = json!({
+        "content": [
+            { "type": "thinking", "thinking": "", "signature": "sig" },
+            { "type": "redacted_thinking", "data": "opaque" }
+        ],
+        "stop_reason": "end_turn",
         "usage": { "input_tokens": 5, "output_tokens": 8 }
     });
     let error = driver(io(200, serde_json::to_vec(&body).unwrap()), KEY)
@@ -351,7 +375,7 @@ fn a_response_without_a_text_block_is_a_typed_error_naming_the_block_types() {
         "no text content block",
         "thinking",
         "redacted_thinking",
-        "max_tokens",
+        "end_turn",
     ] {
         assert!(message.contains(needle), "{needle} missing from {message}");
     }

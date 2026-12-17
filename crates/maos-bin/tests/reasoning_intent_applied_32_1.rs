@@ -375,6 +375,46 @@ fn an_anthropic_model_that_rejects_sampling_journals_the_omission_with_its_revie
     );
 }
 
+#[test]
+fn a_thinking_only_reply_cut_off_at_the_cap_is_billed_and_journaled_with_no_text() {
+    let driver = |io: Arc<dyn IoSubsystemPort>| -> Arc<dyn Provider> {
+        Arc::new(
+            AnthropicProvider::with_api_key(
+                io,
+                "https://test.invalid".into(),
+                "claude-sonnet-5-5".into(),
+                "fixture-key".into(),
+            )
+            .unwrap(),
+        )
+    };
+    let reply = json!({"model": "claude-sonnet-5-5", "stop_reason": "max_tokens",
+        "content": [{"type": "thinking", "thinking": "", "signature": "sig"}],
+        "usage": {"input_tokens": 5, "output_tokens": 8}});
+    let run = exchange(
+        "anthropic",
+        driver,
+        reply,
+        InferenceOptions {
+            max_tokens: 8,
+            temperature: None,
+            model_id: None,
+        },
+        None,
+    );
+    let response = run.result.as_ref().expect("the exchange is an answer");
+    assert_eq!(response.text, "");
+    assert_eq!(response.incomplete().map(|i| i.has_text), Some(false));
+    assert_eq!(
+        run.billed_output(),
+        vec![8],
+        "the kernel billed the exchange"
+    );
+    let frame = run.attribution();
+    assert_eq!(frame["output_tokens"], 8);
+    assert_eq!(frame["matches"], true);
+}
+
 /// An inner port that publishes whatever observation it is told to.
 struct Publishing(Applied);
 

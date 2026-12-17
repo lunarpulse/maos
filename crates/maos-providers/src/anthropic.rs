@@ -341,8 +341,10 @@ fn build_request_body(
 ///
 /// The answer is the concatenation of the `text` blocks: models that think by
 /// default lead with `thinking` / `redacted_thinking` blocks, so position says
-/// nothing. A response with no `text` block (e.g. `max_tokens` spent on
-/// thinking) is a malformed response naming the block types it did carry.
+/// nothing. A response with no `text` block is a malformed response naming
+/// the block types it did carry, except one that carries only thinking blocks
+/// and stopped at `max_tokens`: that is a cut-off answer with no text, and its
+/// usage (which the host still bills) is returned with it.
 fn parse_response(
     json: &serde_json::Value,
     endpoint_url: &str,
@@ -361,7 +363,11 @@ fn parse_response(
             None => return Err(ProviderError::Serde("malformed text content block".into())),
         }
     }
-    if texts.is_empty() {
+    let thinking_only = !blocks.is_empty()
+        && blocks
+            .iter()
+            .all(|b| matches!(kind(b), "thinking" | "redacted_thinking"));
+    if texts.is_empty() && !(thinking_only && json["stop_reason"] == "max_tokens") {
         let seen: Vec<&str> = blocks.iter().map(kind).collect();
         let stop = &json["stop_reason"];
         let message = format!("no text content block (block types: {seen:?}, stop_reason: {stop})");
@@ -742,6 +748,115 @@ mod tests {
         let resolution = resolve(&on, "claude-sonnet-5-5").unwrap();
         assert!(resolution.off_switch.is_none());
         assert_eq!(resolution.applied.thinking, ThinkingApplied::On);
+    }
+
+    fn parsed(
+        content: serde_json::Value,
+        stop_reason: Option<&str>,
+    ) -> Result<InferenceResponse, ProviderError> {
+        let mut json = serde_json::json!({
+            "model": "claude-sonnet-5-5",
+            "content": content,
+            "usage": { "input_tokens": 5, "output_tokens": 8 }
+        });
+        if let Some(stop) = stop_reason {
+            json["stop_reason"] = stop.into();
+        }
+        parse_response(&json, "https://api.anthropic.com")
+    }
+
+    fn thinking_blocks() -> serde_json::Value {
+        serde_json::json!([
+            { "type": "thinking", "thinking": "", "signature": "sig" },
+            { "type": "redacted_thinking", "data": "opaque" }
+        ])
+    }
+
+    #[test]
+    fn thinking_only_incomplete_preserves_usage() {
+        let response = parsed(thinking_blocks(), Some("max_tokens")).unwrap();
+        assert_eq!(response.text, "");
+        assert_eq!(response.stop_reason, StopReason::MaxTokens);
+        assert_eq!(
+            response.usage,
+            TokenUsage {
+                input_tokens: 5,
+                output_tokens: 8
+            }
+        );
+        assert_eq!(
+            response.provider_attribution.model_id.as_deref(),
+            Some("claude-sonnet-5-5")
+        );
+        assert_eq!(response.incomplete().map(|i| i.has_text), Some(false));
+    }
+
+    #[test]
+    fn thinking_only_incomplete_preserves_usage_in_the_host_slot() {
+        use crate::provider::test_support::{captured, Canned};
+        let model = "claude-sonnet-5-5";
+        let reply = serde_json::json!({
+            "model": model,
+            "content": thinking_blocks(),
+            "stop_reason": "max_tokens",
+            "usage": { "input_tokens": 5, "output_tokens": 8 }
+        });
+        let transport = Canned::new(&reply);
+        let mut req = sample_request();
+        req.options.model_id = Some(model.into());
+        let (req, slot) = captured(req);
+        let response = driver_on(transport).complete(&req).unwrap();
+        assert_eq!(response.text, "");
+        let observed = slot.get().expect("published even with no text");
+        assert_eq!(
+            (observed.usage.input_tokens, observed.usage.output_tokens),
+            (5, 8)
+        );
+        assert!(observed.matches());
+    }
+
+    #[test]
+    fn thinking_only_incomplete_preserves_usage_only_for_max_tokens() {
+        // Every other text-less reply keeps its typed refusal.
+        let cases: [(serde_json::Value, Option<&str>); 5] = [
+            (thinking_blocks(), Some("end_turn")),
+            (thinking_blocks(), None),
+            (thinking_blocks(), Some("refusal")),
+            (serde_json::json!([]), Some("max_tokens")),
+            (
+                serde_json::json!([
+                    { "type": "thinking", "thinking": "", "signature": "sig" },
+                    { "type": "tool_use", "id": "t", "name": "n", "input": {} }
+                ]),
+                Some("max_tokens"),
+            ),
+        ];
+        for (content, stop) in cases {
+            let result = parsed(content.clone(), stop);
+            assert!(
+                matches!(result, Err(ProviderError::Serde(_))),
+                "{content} {stop:?}: {result:?}"
+            );
+        }
+        let missing = parse_response(
+            &serde_json::json!({ "stop_reason": "max_tokens",
+                "usage": { "input_tokens": 5, "output_tokens": 8 } }),
+            "https://api.anthropic.com",
+        );
+        assert!(matches!(missing, Err(ProviderError::Serde(_))));
+    }
+
+    #[test]
+    fn thinking_only_incomplete_preserves_usage_but_not_a_malformed_text_block() {
+        let content = serde_json::json!([
+            { "type": "thinking", "thinking": "", "signature": "sig" },
+            { "type": "text" }
+        ]);
+        let result = parsed(content, Some("max_tokens"));
+        assert!(
+            matches!(&result, Err(ProviderError::Serde(m)) if m.contains("malformed text")),
+            "{result:?}"
+        );
     }
 
     #[test]
