@@ -1,0 +1,2 @@
+# case=c_default_temperature_0_0 provider=kimi model=kimi-k3.1-pro cutover-base=a62c755c
+{"max_completion_tokens":42,"messages":[{"content":"Hello","role":"user"}],"model":"kimi-k3.1-pro"}

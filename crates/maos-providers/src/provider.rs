@@ -490,11 +490,17 @@ pub(crate) fn validate_request_model(
     {
         return Ok(());
     }
-    Err(if req.options.model_id.is_some() {
+    Err(refuse_model(req))
+}
+
+/// The refusal for a model the reviewed profile does not resolve: a pin the
+/// request supplied, else the unusable configured selector. It carries no id.
+pub(crate) fn refuse_model(req: &InferenceRequest) -> ProviderError {
+    if req.options.model_id.is_some() {
         ProviderError::ModelPinRefused
     } else {
         ProviderError::Unconfigured
-    })
+    }
 }
 
 /// Drop the attributed model when it echoes `credential` (see

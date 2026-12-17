@@ -8,8 +8,8 @@
 //! otherwise construction returns `ProviderError::Unconfigured`.
 
 use maos_domain::ports::inference::{
-    InferenceOptions, InferenceRequest, InferenceResponse, ProviderAttribution, StopReason,
-    TokenUsage,
+    AppliedParams, Degradation, Effort, InferenceOptions, InferenceRequest, InferenceResponse,
+    ProviderAttribution, StopReason, ThinkingApplied, TokenUsage,
 };
 use maos_domain::ports::{IoSubsystemPort, SecretKey, SecretStore};
 
@@ -150,8 +150,8 @@ impl OpenAiProvider {
         req: &InferenceRequest,
         model_id: &str,
     ) -> Result<crate::provider::Wire, ProviderError> {
-        let applied = crate::provider::plain_applied(req, model_id)?;
-        let body = build_openai_request_body(req, model_id);
+        let resolution = resolve(self.provider_id, req, model_id)?;
+        let body = build_openai_request_body(req, model_id, &resolution.dialect);
 
         let url = format!("{}/v1/chat/completions", self.endpoint_url);
         let reply = crate::provider::post_exchange(
@@ -177,7 +177,7 @@ impl OpenAiProvider {
             response,
             json,
             header: reply.header,
-            applied,
+            applied: resolution.applied,
             reasoning_tokens,
         })
     }
@@ -207,7 +207,7 @@ impl Provider for OpenAiProvider {
     }
 
     fn check_intent(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
-        crate::provider::plain_applied(req, self.model(req)?).map(drop)
+        resolve(self.provider_id, req, self.model(req)?).map(drop)
     }
 
     /// A safe configured endpoint and a reasoning intent the driver can record.
@@ -219,7 +219,7 @@ impl Provider for OpenAiProvider {
             model_id,
             Some(&self.api_key),
         )?;
-        crate::provider::plain_applied(req, model_id)?;
+        resolve(self.provider_id, req, model_id)?;
         crate::provider::validate_receipt_endpoint(&self.endpoint_url)
     }
 
@@ -246,16 +246,126 @@ impl Provider for OpenAiProvider {
     }
 }
 
-fn build_openai_request_body(req: &InferenceRequest, model_id: &str) -> serde_json::Value {
+/// The request shape a provider id is sent in.
+enum Dialect {
+    /// `max_tokens` and the caller's `temperature`, nothing else.
+    Plain,
+    /// Kimi K3.1 Pro: `max_completion_tokens`, the reviewed `reasoning_effort`
+    /// when the request carries a supported level, and no sampling parameter
+    /// the model fixes.
+    Kimi {
+        reasoning_effort: Option<&'static str>,
+        temperature: Option<f32>,
+    },
+}
+
+/// What the request goes out with, and the record of it.
+struct Resolution {
+    dialect: Dialect,
+    applied: AppliedParams,
+}
+
+/// Resolve `req` for `model_id`, refusing before any transport call when the
+/// intent says `Refuse` and cannot be honored.
+fn resolve(
+    provider_id: &str,
+    req: &InferenceRequest,
+    model_id: &str,
+) -> Result<Resolution, ProviderError> {
+    if provider_id != "kimi" {
+        return Ok(Resolution {
+            dialect: Dialect::Plain,
+            applied: crate::provider::plain_applied(req, model_id)?,
+        });
+    }
+    let plan =
+        crate::request_plan::kimi(model_id).ok_or_else(|| crate::provider::refuse_model(req))?;
+    resolve_kimi(req, model_id, &plan)
+}
+
+/// Thinking first, then sampling. An effort outside the model's reviewed
+/// levels is never mapped to a neighbor.
+fn resolve_kimi(
+    req: &InferenceRequest,
+    model_id: &str,
+    plan: &crate::request_plan::KimiPlan,
+) -> Result<Resolution, ProviderError> {
+    let mut degradations = Vec::new();
+    let (effort, reasoning_effort) = match req.reasoning().effort {
+        None => (None, None),
+        Some(Effort::Off) if !plan.thinking_off_available => {
+            degradations.push(Degradation::ThinkingOffUnavailable);
+            (None, None)
+        }
+        Some(asked) => match plan.effort_levels.iter().find(|l| **l == asked.as_str()) {
+            Some(level) => (Some(asked), Some(*level)),
+            None => {
+                degradations.push(Degradation::EffortNotCarried);
+                (None, None)
+            }
+        },
+    };
+    let temperature = match req.options.temperature {
+        Some(_) if plan.fixed_sampling => {
+            degradations.push(Degradation::SamplingNotSent);
+            None
+        }
+        sent => sent,
+    };
+    crate::provider::refuse_unsatisfiable(req, model_id, &degradations)?;
+    Ok(Resolution {
+        dialect: Dialect::Kimi {
+            reasoning_effort,
+            temperature,
+        },
+        applied: AppliedParams {
+            model: model_id.to_owned(),
+            effort,
+            thinking: if plan.thinking_default_on {
+                ThinkingApplied::On
+            } else {
+                ThinkingApplied::Unknown
+            },
+            greedy_applied: temperature == Some(0.0),
+            wire_output_cap: req.options.max_tokens,
+            degradations,
+            profile_source: crate::request_plan::PROFILE_SOURCE.into(),
+            profile_verified: Some(crate::request_plan::KIMI_PROFILE_VERIFIED.into()),
+        },
+    })
+}
+
+fn build_openai_request_body(
+    req: &InferenceRequest,
+    model_id: &str,
+    dialect: &Dialect,
+) -> serde_json::Value {
     let mut body = serde_json::json!({
         "model": model_id,
-        "max_tokens": req.options.max_tokens,
         "messages": [
             { "role": "user", "content": req.prompt }
         ]
     });
-    if let Some(t) = req.options.temperature {
-        body["temperature"] = serde_json::json!(t);
+    match dialect {
+        Dialect::Plain => {
+            body["max_tokens"] = serde_json::json!(req.options.max_tokens);
+            if let Some(t) = req.options.temperature {
+                body["temperature"] = serde_json::json!(t);
+            }
+        }
+        Dialect::Kimi {
+            reasoning_effort,
+            temperature,
+        } => {
+            body[crate::request_plan::KIMI_OUTPUT_CAP_FIELD] =
+                serde_json::json!(req.options.max_tokens);
+            if let Some(level) = reasoning_effort {
+                body[crate::request_plan::KIMI_EFFORT_FIELD] = serde_json::json!(level);
+            }
+            if let Some(t) = temperature {
+                body["temperature"] = serde_json::json!(t);
+            }
+        }
     }
     body
 }
@@ -424,7 +534,7 @@ mod tests {
     #[test]
     fn request_body_has_expected_shape() {
         let req = sample_request();
-        let body = build_openai_request_body(&req, "gpt-4o-mini");
+        let body = build_openai_request_body(&req, "gpt-4o-mini", &Dialect::Plain);
         assert_eq!(body["model"], "gpt-4o-mini");
         assert_eq!(body["max_tokens"], 100);
         assert_eq!(body["temperature"], 0.5);
