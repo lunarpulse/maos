@@ -244,6 +244,85 @@ fn isolation_a_credential_reload_with_a_colliding_fingerprint_cannot_use_the_sta
     assert_eq!(transport_a.posts(), 2);
 }
 
+/// A driver that reports a chosen rate-bucket fingerprint, whatever its credential.
+struct ForcedFingerprint(Arc<dyn Provider>, u64);
+
+impl Provider for ForcedFingerprint {
+    fn complete(
+        &self,
+        req: &InferenceRequest,
+    ) -> Result<maos_domain::ports::inference::InferenceResponse, ProviderError> {
+        self.0.complete(req)
+    }
+
+    fn check_intent(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
+        self.0.check_intent(req)
+    }
+
+    fn credential_fingerprint(&self) -> u64 {
+        self.1
+    }
+}
+
+#[test]
+fn isolation_a_rotated_credential_with_a_forced_fingerprint_collision_cannot_use_the_state() {
+    let world = World::new();
+    let transport_a = Counting::with(&[FIRST_REPLY]);
+    let transport_b = Counting::with(&[]);
+    let rotated = Arc::new(
+        maos_providers::AnthropicProvider::with_api_key(
+            transport_b.clone(),
+            ENDPOINT.into(),
+            "claude-haiku-5-5".into(),
+            "sk-ant-api03-ROTATED-0123456789abcdefghij".into(),
+        )
+        .unwrap(),
+    );
+    let (a, b) = (driver(&transport_a), rotated);
+    assert_ne!(a.credential_fingerprint(), b.credential_fingerprint());
+    let forced = 0x34_01;
+    let a = Arc::new(ForcedFingerprint(a, forced));
+    let b = Arc::new(ForcedFingerprint(b, forced));
+    assert_eq!(a.credential_fingerprint(), b.credential_fingerprint());
+    let (port_a, port_b) = (world.port(a), world.port(b));
+    let token = world.owned_token("alice", "task-1");
+    let tracer = world.tracer(Arc::clone(&port_a), Calendar::new(false));
+    let (sent, outcome) = first_turn(&port_a, &tracer, &token);
+    let req = resumed_request(&world, &token, &spec().prompt, &sent, &outcome);
+    assert_dropped(&port_b, req, "rotated credential");
+    assert_eq!(transport_b.posts(), 0);
+}
+
+#[test]
+fn isolation_a_mismatch_in_a_fallback_chain_is_refused_once_and_never_retried() {
+    let world = World::new();
+    let transport = Counting::with(&[FIRST_REPLY]);
+    let provider = driver(&transport);
+    let port = world.port(provider.clone());
+    let token = world.owned_token("alice", "task-1");
+    let tracer = world.tracer(Arc::clone(&port), Calendar::new(false));
+    let (sent, outcome) = first_turn(&port, &tracer, &token);
+    let router = MultiProviderRouter::new(
+        [("anthropic".to_owned(), provider as Arc<dyn Provider>)]
+            .into_iter()
+            .collect(),
+        Some("anthropic".into()),
+    );
+    let req = resumed_request(&world, &token, "another question", &sent, &outcome);
+    let error = router
+        .dispatch_with_fallback("anthropic", &["anthropic".to_owned()], &req)
+        .expect_err("a changed context is refused");
+    assert!(
+        matches!(&error, ProviderError::Serde(m) if m == "request refused: continuation binding_mismatch"),
+        "{error:?}"
+    );
+    assert_eq!(
+        transport.posts(),
+        1,
+        "the refusal is not a retriable failure"
+    );
+}
+
 #[test]
 fn isolation_another_principal_or_task_cannot_use_the_state() {
     let world = World::new();
