@@ -15,6 +15,8 @@ NOT captured from the vendor, and no live validation of any kind is claimed.
 - Request bodies (`*_request_body*.json`) are byte goldens of what the driver
   must send: compact JSON with sorted keys, no trailing newline, written by an
   independent script, not by the driver. Files are compared as bytes.
-- The model, `max_tokens`, the `disabled` thinking switch, `auto` tool choice,
-  the system prompt, the question and the single `list_events` tool match what
-  the native tracer sends through `InferencePort::complete`.
+- The model, `max_tokens`, `auto` tool choice, the system prompt, the question
+  and the single `list_events` tool match what the native tracer sends through
+  `InferencePort::complete`. The body has no `thinking` field: on a tool turn the
+  model keeps its own thinking, and the `disabled` switch a single-turn request
+  sends by default is not sent.

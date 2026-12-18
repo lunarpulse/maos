@@ -15,6 +15,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::invariants::i1::CapabilityToken;
+use crate::ports::continuation::ContinuationRequest;
 
 /// Inference Port — uniform LLM inference surface.
 ///
@@ -50,6 +51,10 @@ pub struct InferenceRequest {
     /// How much thinking the caller wants and what to do when a provider
     /// cannot give it. The default is the model's own behavior.
     reasoning: ReasoningIntent,
+    /// Host-installed continuation state of a tool turn, kept beside the
+    /// prompt and never inside it. Shared by clones; excluded from equality
+    /// and shown in `Debug` only as present.
+    continuation: Option<Arc<ContinuationRequest>>,
 }
 
 /// How much thinking a request asks for.
@@ -275,6 +280,7 @@ impl core::fmt::Debug for InferenceRequest {
             .field("fallback_provider_ids", &self.fallback_provider_ids)
             .field("model_observation", &self.model_observation.is_some())
             .field("reasoning", &self.reasoning)
+            .field("continuation", &self.continuation.is_some())
             .finish()
     }
 }
@@ -323,7 +329,21 @@ impl InferenceRequest {
             fallback_provider_ids,
             model_observation: None,
             reasoning: ReasoningIntent::default(),
+            continuation: None,
         }
+    }
+
+    /// Install the continuation state of a tool turn, replacing any previous
+    /// one. Clones made afterwards share it, and its outcome slot.
+    #[must_use]
+    pub fn with_continuation(mut self, continuation: ContinuationRequest) -> Self {
+        self.continuation = Some(Arc::new(continuation));
+        self
+    }
+
+    /// The continuation state, when this request carries one.
+    pub fn continuation(&self) -> Option<&ContinuationRequest> {
+        self.continuation.as_deref()
     }
 
     /// Ask for `intent` instead of the model default.

@@ -220,6 +220,7 @@ impl Provider for OpenAiProvider {
     }
 
     fn complete(&self, req: &InferenceRequest) -> Result<InferenceResponse, ProviderError> {
+        crate::anthropic_tool_turn::refuse_unsupported(req)?;
         let model_id = self.model(req)?;
         crate::provider::validate_request_model(
             self.provider_id,
@@ -238,6 +239,7 @@ impl Provider for OpenAiProvider {
     }
 
     fn check_intent(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
+        crate::anthropic_tool_turn::refuse_unsupported(req)?;
         let model_id = self.model(req)?;
         crate::provider::validate_request_model(
             self.provider_id,
@@ -250,6 +252,7 @@ impl Provider for OpenAiProvider {
 
     /// A safe configured endpoint and a reasoning intent the driver can record.
     fn check_recording(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
+        crate::anthropic_tool_turn::refuse_unsupported(req)?;
         let model_id = self.model(req)?;
         crate::provider::validate_request_model(
             self.provider_id,
@@ -268,6 +271,7 @@ impl Provider for OpenAiProvider {
         &self,
         req: &InferenceRequest,
     ) -> Result<crate::provider::RecordedCompletion, ProviderError> {
+        crate::anthropic_tool_turn::refuse_unsupported(req)?;
         let model_id = self.model(req)?;
         crate::provider::validate_request_model(
             self.provider_id,

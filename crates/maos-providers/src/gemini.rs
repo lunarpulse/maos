@@ -121,6 +121,7 @@ impl Provider for GeminiProvider {
     }
 
     fn complete(&self, req: &InferenceRequest) -> Result<InferenceResponse, ProviderError> {
+        crate::anthropic_tool_turn::refuse_unsupported(req)?;
         let model_id = self.model(req)?;
         crate::provider::validate_request_model("gemini", req, model_id, Some(&self.api_key))?;
         let wire = self.exchange(req, model_id)?;
@@ -136,12 +137,14 @@ impl Provider for GeminiProvider {
     /// Only the configured model, a reasoning intent the driver can record,
     /// and a safe configured endpoint.
     fn check_intent(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
+        crate::anthropic_tool_turn::refuse_unsupported(req)?;
         let model_id = self.model(req)?;
         crate::provider::validate_request_model("gemini", req, model_id, Some(&self.api_key))?;
         crate::provider::plain_applied(req, model_id).map(drop)
     }
 
     fn check_recording(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
+        crate::anthropic_tool_turn::refuse_unsupported(req)?;
         let model_id = self.model(req)?;
         crate::provider::validate_request_model("gemini", req, model_id, Some(&self.api_key))?;
         crate::provider::plain_applied(req, model_id)?;
@@ -154,6 +157,7 @@ impl Provider for GeminiProvider {
         &self,
         req: &InferenceRequest,
     ) -> Result<crate::provider::RecordedCompletion, ProviderError> {
+        crate::anthropic_tool_turn::refuse_unsupported(req)?;
         let model_id = self.model(req)?;
         crate::provider::validate_request_model("gemini", req, model_id, Some(&self.api_key))?;
         crate::provider::validate_receipt_endpoint(&self.endpoint_url)?;

@@ -41,6 +41,7 @@ impl FixtureReplayProvider {
 #[cfg(any(test, feature = "fixture_replay"))]
 impl Provider for FixtureReplayProvider {
     fn complete(&self, req: &InferenceRequest) -> Result<InferenceResponse, ProviderError> {
+        crate::anthropic_tool_turn::refuse_unsupported(req)?;
         self.calls.lock().unwrap().push(req.clone());
         let mut responses = self.responses.lock().unwrap();
         responses.pop_front().unwrap_or_else(|| {
@@ -86,6 +87,31 @@ mod tests {
             None,
             vec![],
         )
+    }
+
+    #[test]
+    fn a_request_carrying_a_continuation_is_refused_not_replayed_as_a_fresh_turn() {
+        use maos_domain::ports::continuation::{ContinuationRefusal, ContinuationRequest};
+        let provider = FixtureReplayProvider::new(vec![Ok(ok_response("r1"))]);
+        let req = sample_request().with_continuation(ContinuationRequest::first_turn(
+            None,
+            None,
+            Vec::new(),
+        ));
+        assert!(matches!(
+            provider.complete(&req),
+            Err(ProviderError::Serde(_))
+        ));
+        assert!(provider.recorded_calls().is_empty());
+        assert!(matches!(
+            req.continuation().and_then(ContinuationRequest::outcome),
+            Some(
+                maos_domain::ports::continuation::ContinuationOutcome::Refused(
+                    ContinuationRefusal::ProviderUnsupported
+                )
+            )
+        ));
+        assert_eq!(provider.complete(&sample_request()).unwrap().text, "r1");
     }
 
     #[test]

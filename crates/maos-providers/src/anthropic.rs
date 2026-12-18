@@ -6,6 +6,7 @@
 //! Secret-store-gated: the injected store must carry an Anthropic credential;
 //! otherwise construction returns `ProviderError::Unconfigured`.
 
+use maos_domain::ports::continuation::CredentialGeneration;
 use maos_domain::ports::inference::{
     AppliedParams, Degradation, Effort, InferenceRequest, InferenceResponse, ProviderAttribution,
     StopReason, ThinkingApplied, TokenUsage,
@@ -20,6 +21,10 @@ pub struct AnthropicProvider {
     endpoint_url: String,
     model_id: Option<String>,
     transport: std::sync::Arc<dyn IoSubsystemPort>,
+    /// Minted when this driver loads its credential: a continuation is bound
+    /// to the instance that issued it, not to the credential's bytes or to the
+    /// 64-bit rate-bucket fingerprint.
+    generation: Option<CredentialGeneration>,
 }
 
 impl AnthropicProvider {
@@ -79,6 +84,7 @@ impl AnthropicProvider {
             endpoint_url,
             model_id,
             transport,
+            generation: CredentialGeneration::mint(),
         })
     }
 }
@@ -104,7 +110,11 @@ impl AnthropicProvider {
         model_id: &str,
     ) -> Result<crate::provider::Wire, ProviderError> {
         let resolution = resolve(req, model_id)?;
-        let body = build_request_body(req, model_id, &resolution);
+        let vetted = self.vet_continuation(req, model_id, &resolution)?;
+        let mut body = build_request_body(req, model_id, &resolution);
+        if let Some((ctx, vetted)) = &vetted {
+            crate::anthropic_tool_turn::project(&mut body, ctx, vetted);
+        }
 
         let url = format!("{}/v1/messages", self.endpoint_url);
         // A non-2xx is a typed rejection carrying Anthropic's own
@@ -122,7 +132,12 @@ impl AnthropicProvider {
         )?;
 
         let json = crate::provider::parse_body(&reply.body)?;
-        let mut response = parse_response(&json, &self.endpoint_url)?;
+        let mut response = match &vetted {
+            Some((ctx, vetted)) => {
+                crate::anthropic_tool_turn::read_reply(&json, &self.endpoint_url, ctx, vetted)?
+            }
+            None => parse_response(&json, &self.endpoint_url)?,
+        };
         crate::provider::redact_model_credential(&mut response, &self.api_key);
         Ok(crate::provider::Wire {
             response,
@@ -131,6 +146,40 @@ impl AnthropicProvider {
             applied: resolution.applied,
             reasoning_tokens: None,
         })
+    }
+}
+
+impl AnthropicProvider {
+    /// The request's continuation state, vetted against this driver and the
+    /// resolved request; `None` for a request that carries none.
+    fn vet_continuation<'a>(
+        &self,
+        req: &'a InferenceRequest,
+        model_id: &str,
+        resolution: &Resolution,
+    ) -> Result<
+        Option<(
+            &'a maos_domain::ports::continuation::ContinuationRequest,
+            crate::anthropic_tool_turn::Vetted,
+        )>,
+        ProviderError,
+    > {
+        let Some(ctx) = req.continuation() else {
+            return Ok(None);
+        };
+        let driver = crate::anthropic_tool_turn::Driver {
+            endpoint: &self.endpoint_url,
+            generation: self.generation,
+        };
+        crate::anthropic_tool_turn::vet(
+            req,
+            ctx,
+            &driver,
+            model_id,
+            resolution.applied.thinking,
+            resolution.off_switch,
+        )
+        .map(|vetted| Some((ctx, vetted)))
     }
 }
 
@@ -155,12 +204,14 @@ impl Provider for AnthropicProvider {
     fn check_intent(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
         let model_id = self.model(req)?;
         crate::provider::validate_request_model("anthropic", req, model_id, Some(&self.api_key))?;
-        resolve(req, model_id).map(drop)
+        let resolution = resolve(req, model_id)?;
+        self.vet_continuation(req, model_id, &resolution).map(drop)
     }
 
     /// A safe configured endpoint and a reasoning intent the model can honor
     /// (or degrade) as asked.
     fn check_recording(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
+        crate::anthropic_tool_turn::refuse_recording(req)?;
         let model_id = self.model(req)?;
         crate::provider::validate_request_model("anthropic", req, model_id, Some(&self.api_key))?;
         resolve(req, model_id)?;
@@ -173,6 +224,7 @@ impl Provider for AnthropicProvider {
         &self,
         req: &InferenceRequest,
     ) -> Result<crate::provider::RecordedCompletion, ProviderError> {
+        crate::anthropic_tool_turn::refuse_recording(req)?;
         let model_id = self.model(req)?;
         crate::provider::validate_request_model("anthropic", req, model_id, Some(&self.api_key))?;
         crate::provider::validate_receipt_endpoint(&self.endpoint_url)?;
@@ -291,6 +343,17 @@ fn resolve_with(
     model_id: &str,
     facts: Facts,
 ) -> Result<Resolution, ProviderError> {
+    // A tool turn keeps the model's own thinking: with no effort asked, the
+    // off switch a single-turn request sends by default is left off the wire,
+    // so a reply may carry the signed thinking the next request sends back.
+    let facts = if req.continuation().is_some() {
+        Facts {
+            thinking_off: None,
+            ..facts
+        }
+    } else {
+        facts
+    };
     let thinking = resolve_thinking(req.reasoning().effort, facts);
     let mut degradations = thinking.degradations;
     degradations.extend(resolve_sampling(req.options.temperature));
@@ -408,7 +471,7 @@ fn parse_response(
 }
 
 /// An Anthropic model id: `[A-Za-z0-9._-]{1,128}`.
-fn is_model_token(model: &str) -> bool {
+pub(crate) fn is_model_token(model: &str) -> bool {
     (1..=128).contains(&model.len())
         && model
             .bytes()

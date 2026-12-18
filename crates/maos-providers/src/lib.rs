@@ -7,6 +7,7 @@
 
 pub mod admitted;
 pub mod anthropic;
+mod anthropic_tool_turn;
 pub mod fixture_replay;
 pub mod gemini;
 pub mod known_models;
