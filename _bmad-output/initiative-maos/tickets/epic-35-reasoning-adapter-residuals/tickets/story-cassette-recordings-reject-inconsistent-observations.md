@@ -31,6 +31,7 @@ No raw artifact loss, unsafe diagnostic echoes, kernel source change, dependency
 
 ```sh
 cargo test --locked --offline -p maos-bin --lib cassette_inconsistent_observation
+cargo test --locked --offline -p maos-bin --test operator_plane_24 a_recording_provider_refuses
 cargo test --locked --offline -p maos-bin --lib
 cargo test --locked --offline -p maos-bin
 cargo run --locked --offline -p xtask -- check-kernel-baseline

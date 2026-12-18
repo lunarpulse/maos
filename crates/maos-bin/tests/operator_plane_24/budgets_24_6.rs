@@ -2183,8 +2183,10 @@ fn a_recording_provider_refuses_the_drivers_intent_before_a_reservation() {
     });
     h.ctl.tick().unwrap();
     let request = |intent: ReasoningIntent| {
-        let mut options = InferenceOptions::default();
-        options.max_tokens = 10;
+        let options = InferenceOptions {
+            max_tokens: 10,
+            ..Default::default()
+        };
         h.port.complete(
             InferenceRequest::new(
                 h.pid,

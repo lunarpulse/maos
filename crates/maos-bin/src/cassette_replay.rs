@@ -14,6 +14,8 @@ const ZERO_HASH: &str = "0000000000000000000000000000000000000000000000000000000
 pub const MAX_CASSETTE_BYTES: u64 = 64 * 1024 * 1024;
 /// The largest `applied` record an entry may carry, in compact JSON bytes.
 const MAX_APPLIED_BYTES: usize = 4096;
+/// The fixed refusal for a reply whose observation the reader could not reopen.
+const INCONSISTENT_OBSERVATION: &str = "cassette record refused: inconsistent observation";
 
 /// A cassette file's bytes, refused past [`MAX_CASSETTE_BYTES`].
 pub fn read_cassette_bytes(path: &std::path::Path) -> Result<Vec<u8>, String> {
@@ -639,7 +641,14 @@ impl CassetteRecorder {
         }
     }
 
-    fn record(&self, req: &InferenceRequest, plan: String, response: &InferenceResponse) {
+    /// Append one successful exchange, or refuse it: an entry the reader would
+    /// reject is never kept, so every recording reopens as written.
+    fn record(
+        &self,
+        req: &InferenceRequest,
+        plan: String,
+        response: &InferenceResponse,
+    ) -> Result<(), &'static str> {
         let mut hasher = Sha256::new();
         hasher.update(req.prompt.as_bytes());
         let prompt_sha256 = hex::encode(hasher.finalize());
@@ -650,7 +659,7 @@ impl CassetteRecorder {
         };
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let sequence = state.entries.len();
-        state.entries.push(serde_json::json!({
+        let entry = serde_json::json!({
             "sequence": sequence,
             "prompt_sha256": prompt_sha256,
             "prompt_len": req.prompt.len(),
@@ -674,7 +683,11 @@ impl CassetteRecorder {
                     "model_id": response.provider_attribution.model_id,
                 },
             },
-        }));
+        });
+        read_recorded_plan(sequence, &entry, response.usage.output_tokens)
+            .map_err(|_| INCONSISTENT_OBSERVATION)?;
+        state.entries.push(entry);
+        Ok(())
     }
 
     pub fn flush(&self) -> Result<FlushOutcome, String> {
@@ -798,7 +811,9 @@ impl InferencePort for CassetteRecordPort {
         let plan = plan_sha256(&req).map_err(|m| InferenceError::MalformedResponse(m.into()))?;
         let response = self.inner.complete(req.clone())?;
         if attributed_to_pin(&req, &response) {
-            self.recorder.record(&req, plan, &response);
+            self.recorder
+                .record(&req, plan, &response)
+                .map_err(|m| InferenceError::MalformedResponse(m.into()))?;
         }
         Ok(response)
     }
@@ -835,7 +850,9 @@ impl maos_providers::Provider for CassetteRecordProvider {
         let response = self.inner.complete(req)?;
         // A captured pair that does not match is a refused reply, never a recorded success.
         if attributed_to_pin(req, &response) {
-            self.recorder.record(req, plan, &response);
+            self.recorder
+                .record(req, plan, &response)
+                .map_err(|m| maos_providers::provider::ProviderError::Serde(m.into()))?;
         }
         Ok(response)
     }
@@ -845,7 +862,11 @@ impl maos_providers::Provider for CassetteRecordProvider {
         req: &InferenceRequest,
     ) -> Result<(), maos_providers::provider::ProviderError> {
         refuse_continuation(req, ContinuationRefusal::RecordingUnsupported)
-            .map_err(maos_providers::provider::ProviderError::Serde)
+            .map_err(maos_providers::provider::ProviderError::Serde)?;
+        plan_sha256(req).map_err(|m| maos_providers::provider::ProviderError::Serde(m.into()))?;
+        // What the recorded driver would refuse before its transport is refused here too,
+        // so a caller that reserves spend can decline first.
+        self.inner.check_intent(req)
     }
 
     fn credential_fingerprint(&self) -> u64 {
@@ -1681,5 +1702,225 @@ mod tests {
             }
         );
         assert_eq!(port.plan_coverage().recorded, 2);
+    }
+
+    /// A driver that answers every request with the same 8-token reply and publishes the
+    /// given reasoning count and profile source through the request's slot.
+    struct Observing {
+        reasoning: Option<u32>,
+        profile_source: String,
+        refuses_intent: bool,
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl Observing {
+        fn new(reasoning: Option<u32>) -> Self {
+            Self {
+                reasoning,
+                profile_source: "none".into(),
+                refuses_intent: false,
+                calls: std::sync::atomic::AtomicUsize::new(0),
+            }
+        }
+
+        fn calls(&self) -> usize {
+            self.calls.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        fn reply(&self, req: &InferenceRequest) -> InferenceResponse {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let usage = TokenUsage {
+                input_tokens: 5,
+                output_tokens: 8,
+            };
+            let mut applied = CUT_OFF_PARAMS();
+            applied.profile_source = self.profile_source.clone();
+            req.publish_model_observation(maos_domain::ports::inference::ModelObservation {
+                provider_id: "anthropic".into(),
+                requested_model: "m".into(),
+                returned_model: Some("m".into()),
+                usage,
+                applied: Applied::Recorded(applied),
+                reasoning_tokens: self.reasoning,
+            });
+            InferenceResponse {
+                text: "answer".into(),
+                stop_reason: StopReason::StopSequence,
+                usage,
+                provider_attribution: ProviderAttribution {
+                    provider_id: "anthropic".into(),
+                    endpoint_url: "stub://local".into(),
+                    model_id: Some("m".into()),
+                },
+            }
+        }
+    }
+
+    impl maos_providers::Provider for Observing {
+        fn complete(
+            &self,
+            req: &InferenceRequest,
+        ) -> Result<InferenceResponse, maos_providers::provider::ProviderError> {
+            Ok(self.reply(req))
+        }
+
+        fn check_intent(
+            &self,
+            _: &InferenceRequest,
+        ) -> Result<(), maos_providers::provider::ProviderError> {
+            if self.refuses_intent {
+                return Err(maos_providers::provider::ProviderError::Serde(
+                    "driver refused".into(),
+                ));
+            }
+            Ok(())
+        }
+
+        fn credential_fingerprint(&self) -> u64 {
+            7
+        }
+    }
+
+    impl InferencePort for Observing {
+        fn complete(&self, req: InferenceRequest) -> Result<InferenceResponse, InferenceError> {
+            Ok(self.reply(&req))
+        }
+    }
+
+    fn recorder_at(path: &std::path::Path) -> Arc<CassetteRecorder> {
+        Arc::new(CassetteRecorder::new(
+            path.to_path_buf(),
+            "s".into(),
+            "t".into(),
+        ))
+    }
+
+    #[test]
+    fn cassette_inconsistent_observation_round_trips_each_valid_count() {
+        // The reply bills 8 output tokens.
+        for count in [None, Some(0), Some(3), Some(8)] {
+            let path = write_cassette(&serde_json::json!({}));
+            let recorder = recorder_at(&path);
+            let provider =
+                CassetteRecordProvider::new(Arc::new(Observing::new(count)), Arc::clone(&recorder));
+            maos_providers::Provider::complete(&provider, &slotted("one", 0.0, 64)).unwrap();
+            recorder.flush().unwrap();
+            let port = CassetteReplayPort::from_file(&path, true).unwrap();
+            let plan = port.recorded_plan(0).unwrap();
+            assert_eq!(plan.reasoning_tokens, count);
+            assert_eq!(
+                port.complete(slotted("one", 0.0, 64)).unwrap().text,
+                "answer"
+            );
+        }
+    }
+
+    #[test]
+    fn cassette_inconsistent_observation_is_refused_without_touching_the_recording() {
+        let secret = "reasoning-secret-marker";
+        let mut oversize = Observing::new(Some(3));
+        oversize.profile_source = secret.repeat(400);
+        let drivers: Vec<(&str, Observing)> = vec![
+            ("reasoning above output", Observing::new(Some(9))),
+            ("applied above its bound", oversize),
+        ];
+        for (label, bad) in drivers {
+            let path = write_cassette(&serde_json::json!({}));
+            let recorder = recorder_at(&path);
+            let good = CassetteRecordProvider::new(
+                Arc::new(Observing::new(Some(8))),
+                Arc::clone(&recorder),
+            );
+            maos_providers::Provider::complete(&good, &slotted("one", 0.0, 64)).unwrap();
+            assert_eq!(
+                recorder.flush().unwrap(),
+                FlushOutcome::Written { entries: 1 }
+            );
+            let kept = std::fs::read(&path).unwrap();
+
+            let provider = CassetteRecordProvider::new(Arc::new(bad), Arc::clone(&recorder));
+            let error = maos_providers::Provider::complete(&provider, &slotted("two", 0.0, 64))
+                .unwrap_err()
+                .to_string();
+            assert_eq!(
+                error,
+                format!("serde: {INCONSISTENT_OBSERVATION}"),
+                "{label}"
+            );
+            assert!(!error.contains(secret), "{label}");
+            // Nothing was appended, so there is nothing new to write and the file is intact.
+            assert_eq!(
+                recorder.flush().unwrap(),
+                FlushOutcome::AlreadyFlushed { entries: 1 },
+                "{label}"
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), kept, "{label}");
+            // The reader serves the one recorded entry, then reports exhaustion.
+            let port = CassetteReplayPort::from_file(&path, true).unwrap();
+            assert_eq!(
+                port.complete(slotted("one", 0.0, 64)).unwrap().text,
+                "answer"
+            );
+            assert!(port
+                .complete(slotted("two", 0.0, 64))
+                .unwrap_err()
+                .to_string()
+                .contains("exhausted"));
+        }
+    }
+
+    #[test]
+    fn cassette_inconsistent_observation_is_refused_on_the_port_path_too() {
+        let path = write_cassette(&serde_json::json!({}));
+        let recorder = recorder_at(&path);
+        let port = CassetteRecordPort {
+            inner: Box::new(Observing::new(Some(9))),
+            recorder: Arc::clone(&recorder),
+        };
+        let error = port.complete(slotted("one", 0.0, 64)).unwrap_err();
+        assert!(
+            matches!(&error, InferenceError::MalformedResponse(m) if m == INCONSISTENT_OBSERVATION),
+            "{error:?}"
+        );
+        assert!(recorder.flush().is_err(), "nothing was recorded");
+    }
+
+    #[test]
+    fn cassette_inconsistent_observation_recording_refuses_intent_before_the_driver() {
+        let path = write_cassette(&serde_json::json!({}));
+        let recorder = recorder_at(&path);
+        let mut refusing = Observing::new(None);
+        refusing.refuses_intent = true;
+        let refusing = Arc::new(refusing);
+        let accepting = Arc::new(Observing::new(None));
+        let (a, b) = (
+            CassetteRecordProvider::new(refusing.clone(), Arc::clone(&recorder)),
+            CassetteRecordProvider::new(accepting.clone(), Arc::clone(&recorder)),
+        );
+        // Providers recording to one file share a fingerprint, which grants no authority.
+        assert_eq!(
+            maos_providers::Provider::credential_fingerprint(&a),
+            maos_providers::Provider::credential_fingerprint(&b)
+        );
+        let req = slotted("one", 0.0, 64);
+        let error = maos_providers::Provider::check_intent(&a, &req)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(error, "serde: driver refused");
+        assert!(maos_providers::Provider::check_intent(&b, &req).is_ok());
+        // A plan that cannot be written exactly is refused here, before the driver is asked.
+        let mut non_finite = slotted("one", 0.0, 64);
+        non_finite.options.temperature = Some(f32::NAN);
+        let error = maos_providers::Provider::check_intent(&b, &non_finite)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(crate::inference_plan::NON_FINITE_TEMPERATURE));
+        // A driver that cannot record a request is never asked to complete it.
+        for provider in [&a, &b] {
+            assert!(maos_providers::Provider::check_recording(provider, &req).is_err());
+            assert!(maos_providers::Provider::complete_recorded(provider, &req).is_err());
+        }
+        assert_eq!((refusing.calls(), accepting.calls()), (0, 0));
+        assert!(recorder.flush().is_err(), "nothing was recorded");
     }
 }
