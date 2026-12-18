@@ -3,21 +3,42 @@ title: 'The first tool turn keeps its continuation state'
 type: feature
 ticket: 1
 created: '2026-12-18'
-status: in-progress
+status: built
 baseline_revision: 'df1f652b0024985ba67d36120cdf7f59725c0298'
 route: full
 route_source: auto
 risk: high
-review: ''
-review_source: ''
-lenses_ran: []
+review: quick
+review_source: pinned
+lenses_ran: [quick]
 review_loop_iteration: 0
-followup_review_recommended: false
+followup_review_recommended: true
 context:
   - _bmad-output/initiative-maos/tickets/epic-34-continuations/evidence/anthropic-tool-turn-wire-2026-12-18.md
   - _bmad-output/initiative-maos/tickets/epic-34-continuations/epic-34-continuations.md
 warnings: [oversized]
-deferred: []
+deferred:
+  - summary: >-
+      The system prompt, the tool definitions and the tool results of a tool turn reach the provider without appearing in the kernel-journaled prompt, which is the question alone.
+    evidence: |-
+      The kernel adapter journals `req.prompt` only and no kernel change is delegated; the artifact bytes are meant to stay out of that journal, but these three non-opaque inputs are not journaled either. A human decision at the done checkpoint is needed: accept, or authorize a kernel or host-side journaling step.
+    location: >-
+      crates/maos-kernel-core/src/inference/mod.rs:375 (not edited)
+    severity: medium
+  - summary: >-
+      The held artifact is the reply's `content` re-serialized from parsed JSON, not the reply's raw bytes.
+    evidence: |-
+      The reviewed note says the vendor compares parsed JSON, not key order, and the `serde_json` `raw_value` feature would be a new feature. A number a parser rounds (an integer beyond u64 in a tool input) would be altered. Unverified: only a live capture would settle it.
+    location: >-
+      crates/maos-providers/src/anthropic_tool_turn.rs (read_reply)
+    severity: low (unverified)
+  - summary: >-
+      Only one tool round is supported: a reply that asks for tools again after the results were sent is refused.
+    evidence: |-
+      The story's tracer completes one tool turn; chaining needs a prefix that includes the earlier artifact and results, which the binding does not yet carry.
+    location: >-
+      crates/maos-providers/src/anthropic_tool_turn.rs (read_reply, ToolLoop)
+    severity: low
 ---
 
 <intent-contract>
@@ -63,12 +84,12 @@ deferred: []
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] Plan and evidence inventory committed before any fixture or production edit
-- [ ] Before-goldens of every admitted Anthropic body captured on the unchanged tree, SHA-pinned, committed; synthetic fixtures and byte goldens committed before the cutover
-- [ ] Domain continuation types; driver binding, projection and reply reading; per-driver refusals
-- [ ] Tracer, registry authority, digest-only replay, budget liability, cassette providers
-- [ ] Round-trip, binding, isolation, secrecy, replay and parity tests; verify registration in `tickets.toml`
-- [ ] Planted reds, whole suites against the build-start baseline, kernel proof
+- [x] Plan and evidence inventory committed before any fixture or production edit
+- [x] Before-goldens of every admitted Anthropic body captured on the unchanged tree, SHA-pinned, committed; synthetic fixtures and byte goldens committed before the cutover
+- [x] Domain continuation types; driver binding, projection and reply reading; per-driver refusals
+- [x] Tracer, registry authority, digest-only replay, budget liability, cassette providers
+- [x] Round-trip, binding, isolation, secrecy, replay and parity tests; verify registration in `tickets.toml`
+- [x] Planted reds, whole suites against the build-start baseline, kernel proof
 
 **Acceptance Criteria:**
 - Given the story's six criteria, when the verify commands and whole suites run, then every filter executes at least one test, no red is new against the build-start HEAD, and the kernel diff is empty.
@@ -101,9 +122,63 @@ Scope of the tool turn: exactly the twelve served ids; the parity test compares 
 
 Baseline at df1f652b (whole suites): xtask 1399, maos-providers 230, maos-domain 420, maos-bench 161, maos-eval 131, maos-bin 2020 passed with 10 failed tests in the four known red binaries, maos-journey-test 151.
 
+
+Run notes (observed). No subagent tool exists in this run, so the Quick lens was run sequentially by the builder. The git worktree's commit hook rebuilds a graph on each commit; no tracked file changes from it.
+
+Design as built:
+- `maos-domain` `ports/continuation.rs` (additive): `ContinuationRequest` installed with `InferenceRequest::with_continuation`, shared by clones, excluded from equality, shown in `Debug` only as present; `HeldContinuation` (bytes readable by the issuing driver, `Debug` shows kind, digest, length, no `Serialize`); `OwnerAuthority` (host resolver from a verified token to principal and task; the request's pid plays no part); `CredentialGeneration` (128 random bits minted per driver instance); `ContinuationOutcome` (`ToolUse`, `Completed`, `Dropped`, `Refused`) with fixed refusal names.
+- `maos-providers` `anthropic_tool_turn.rs`: `BindingParts` digest over provider, endpoint, model, resolved thinking and switch, version, generation, principal, task, pid, prompt, system, ordered tools; the held binding adds the artifact's kind, digest and length; `vet` refuses before any transport; `project` writes `system`, `tools`, `tool_choice: auto`, then the held content unchanged and one `tool_result` per call; `read_reply` publishes the outcome. A tool turn omits the single-turn `thinking` switch (the omitted shape), an explicit Off intent still sends `disabled`.
+- Every other driver (OpenAI, Gemini, Kimi, Ollama), the fixture replay driver, the cassette record and replay providers and recorded completion refuse a continuation before any transport; the recorded entry points of the Anthropic driver refuse it as unrecordable.
+- `maos-bin`: `continuation_tracer.rs` (registry-backed owner authority using `recheck` and the root-bound principal and task only, never the write-target proxy), `continuation_replay.rs` (in-memory, strict, digest-only), continuation bytes counted in the guard's input bound.
+
+The goldens of the new request bodies were revised once, before the cutover was committed, when a re-read of the 33.3 inventory showed the story selects the omitted shape (`O`) for `claude-haiku-5-5`, not the `disabled` switch. The before-goldens of every admitted existing body (325 lines) were not touched.
+
+Baseline at df1f652b and after (whole suites, `--no-fail-fast`): xtask 1399 / 1399; maos-providers 230 / 248; maos-domain 420 / 424; maos-bench 161 / 161; maos-eval 131 / 131; maos-bin 2020 passed, 10 failed / 2040 passed, 10 failed, the same ten failed tests (list saved and diffed empty against the baseline list), all in the four known red binaries `crypto_real_boot_20_13`, `directed_task_22_4`, `spawned_scope_17_3c` and `wasm_skill_authoring_20_8`; maos-journey-test 151 / 151. The first whole maos-bin run after the change showed 21 extra reds: `operator_plane_24` ran against a `maosctl` older than the changed domain crate (rebuilt, 103 passed) and `cohort_daemon_smoke_13_5c` counts the `src/*.rs` roster (migrated, below); neither is a product defect.
+
+Verify exits (each ran at least one test): `continuation_s8 tool_turn_round_trip` 7; `continuation_s8 binding_mismatch_is_recorded` 7; `continuation_replay_s8` 6; `continuation_isolation_s8` 12; `-p maos-providers --lib anthropic_tool_turn` 3; `--lib fixture_replay` 5; `-p maos-domain --lib continuation` 4; `request_plan_parity_31_4` 10; `operator_plane_24 a_continuation_the_driver_refuses` 1; `check-kernel-baseline` PASSED (29349 lines, 89 files, pinned 29349).
+
+Migrated tests and why: `cohort_daemon_smoke_13_5c::composition_root_does_not_seed_manifest_scopes` counts every `maos-bin/src/*.rs` file, so the roster gained `continuation_tracer.rs` and `continuation_replay.rs` (81 to 83). Nothing else was migrated; no existing assertion pinned a contract this change moves.
+
+Planted reds (real tree; each plant copied the file aside, edited in place, ran the narrow test, restored with `cp`, confirmed `git diff --stat` empty and the green re-run; columns: plant, red tests, touch / red / restore / green wall-clock, first red test):
+
+| plant | red | wall-clock | first red |
+|---|---|---|---|
+| order | 3 | 0.0s / 1.1s / 0.0s / 0.5s | tool_turn_round_trip_a_failed_operation_is_an_error_result |
+| binding-system | 1 | 0.0s / 0.5s / 0.0s / 0.5s | binding_mismatch_is_recorded_for_every_component_before_any_transport |
+| binding-principal-task | 1 | 0.0s / 9.4s / 0.0s / 8.0s | isolation_another_principal_or_task_cannot_use_the_state |
+| binding-generation | 1 | 0.0s / 5.5s / 0.0s / 5.4s | isolation_a_credential_reload_with_a_colliding_fingerprint_cannot_use_the_state |
+| replay-only-accepted | 1 | 0.0s / 6.4s / 0.0s / 7.6s | replay_only_stand_ins_are_refused_by_every_live_path_before_the_wire |
+| debug-derive-held | 1 | 0.0s / 10.6s / 0.0s / 8.2s | secrecy_the_artifact_reaches_no_sink_but_the_wire |
+| tracer-prompt-leak | 1 | 0.0s / 4.9s / 0.0s / 4.4s | secrecy_the_artifact_reaches_no_sink_but_the_wire |
+| default-body-changed | 1 | 0.0s / 1.4s / 0.0s / 0.5s | tool_turn_round_trip_leaves_every_request_without_a_continuation_byte_identical |
+| thinking-switch-sent | 4 | 0.0s / 0.5s / 0.0s / 0.5s | tool_turn_round_trip_keeps_the_model_thinking_unless_off_is_asked |
+| guard-order | 1 | 0.0s / 5.8s / 0.0s / 4.9s | budgets_24_6::a_continuation_the_driver_refuses_is_refused_before_a_reservation |
+| liability-prompt-only | 1 | 0.0s / 4.9s / 0.0s / 5.1s | budgets_24_6::a_continuation_the_driver_refuses_is_refused_before_a_reservation |
+| other-driver-carries | 1 | 0.0s / 0.7s / 0.0s / 0.5s | binding_mismatch_is_recorded_by_every_driver_that_cannot_carry_a_continuation |
+| cassette-records | 1 | 0.0s / 6.8s / 0.0s / 6.3s | a_cassette_cannot_record_or_replay_a_continuation_and_stays_untouched |
+| replay-cursor-advances | 1 | 0.0s / 5.9s / 0.0s / 4.9s | replay_a_changed_digest_or_bound_plan_fails_strictly_without_advancing |
+| owner-token-unchecked | 1 | 0.0s / 0.6s / 0.0s / 0.5s | binding_mismatch_is_recorded_without_an_authenticated_owner_of_this_request |
+
+Plants in words: `order` reverses the held content on the wire; `binding-system` drops the system prompt from the digest; `binding-principal-task` drops principal and task; `binding-generation` drops the credential generation; `replay-only-accepted` lets a stand-in past the replay check; `debug-derive-held` makes `Debug` print the artifact; `tracer-prompt-leak` appends the artifact to the resumed prompt; `default-body-changed` adds `tool_choice` to every body; `thinking-switch-sent` sends the single-turn switch on a tool turn; `guard-order` drops `check_intent` from the guard (reservation before refusal); `liability-prompt-only` counts only the prompt; `other-driver-carries` lets Ollama run a continuation; `cassette-records` lets the record provider forward one; `replay-cursor-advances` advances the cursor on drift; `owner-token-unchecked` accepts an owner of another token. One mutation per criterion was the default; the extras each have no other test that falsifies the named bug (15 plants, all red, all restored). `tracer-prompt-leak` is red because the changed prompt breaks the binding, which is the intended protection; the journal scan itself is proven sensitive by `secrecy_the_journal_scan_sees_a_marker_in_the_logged_prompt`.
+
+Proofs: `git diff --stat df1f652b..HEAD -- crates/maos-kernel-core xtask/kernel-core-baseline.toml` is empty; `check-kernel-baseline` PASSED; `git diff --stat df1f652b..HEAD` over `anthropic_wire_goldens_31_4.txt`, `anthropic_wire_before_33_3.txt`, `anthropic_wire_after_33_3.txt`, `kimi_chat_bodies`, `openai_wire_before_33_1.txt`, `openai_wire_after_33_1.txt`, `crates/maos-journey-test`, `spirits`, `examples`, `templates`, `xtask` is empty (committed cassettes, Spirit archives, v2 plan digests and prior goldens are byte-unchanged); live default bodies equal `anthropic_wire_before_34_1.txt` line for line (324 cases, SHA-256 `6a37d36703c2519b7a97aafea8deff34c67b361bbd84461b9d35807dd6f6db66` pinned in the test) and that capture equals the 33.3 after-set data lines; rustfmt `--check` clean for maos-domain, maos-providers, maos-bin, xtask; clippy on the touched crates (lints capped to warnings) shows nothing on added lines (the `ollama.rs:11` import and `budget_control.rs:52,98` warnings are in the baseline).
+
+Consumers of new types: `ContinuationOutcome` and `ContinuationRefusal` are new and non-exhaustive, read only by the tracer (wildcard arm), the replay harness (wildcard arm) and tests; `Applied`, `Degradation`, `UnrecordedWhy` and the cassette schemas gained nothing, so no existing consumer match changed. Zero-kernel: no kernel match arm was added; refusals reach the kernel as `ProviderError::Serde` with fixed text.
+
 ## Plan Change Log
 
 ## Review Triage Log
+
+### 2026-12-18 - Review pass
+- verdicts: 7 findings - high 1, medium 3, low 2, false 0, maybe-false 1
+- findings:
+  - `[high]` `[patch]` The first tool turn sent the single-turn `disabled` switch for `claude-haiku-5-5`, but the story selects the omitted-thinking shape so signed thinking can occur - a tool turn now omits the switch (explicit Off still sends it); fixtures, goldens and a shape test updated; planted `thinking-switch-sent` is red.
+  - `[medium]` `[patch]` Fallback-chain coverage had only the unsupported-driver case - added `isolation_a_mismatch_in_a_fallback_chain_is_refused_once_and_never_retried`.
+  - `[medium]` `[patch]` The colliding-fingerprint proof used identical credential bytes only - added a rotated credential forced to the same fingerprint, refused all the same.
+  - `[medium]` `[patch]` The secrecy test did not run the whole tracer turn or prove its journal scan can see a marker - added both.
+  - `[low]` `[reject]` `input_bytes` renders each tool schema to a string on every admission - tools are bounded (128) and small; caching would add state for no observed cost.
+  - `[low]` `[reject]` `HeldContinuation::bytes` is public - the issuing driver in another crate must read it; the type has no `Serialize` and a redacted `Debug`, and the secrecy test plants a leak through it (`debug-derive-held`) and is red.
+  - `[maybe-false]` `[defer]` Artifact bytes are re-serialized from parsed JSON - see `deferred`; only a live capture would settle it.
 
 ## Design Notes
 
@@ -111,4 +186,24 @@ The continuation context rides beside the prompt, shared by clones, with a once-
 
 ## Verification
 
-**Commands:** see `tickets.toml` entry 1 `verify`; whole suites and kernel proof recorded in the run result.
+**Commands:**
+- `cargo test --locked --offline -p maos-providers --test continuation_s8 tool_turn_round_trip` -- 7 passed
+- `cargo test --locked --offline -p maos-providers --test continuation_s8 binding_mismatch_is_recorded` -- 7 passed
+- `cargo test --locked --offline -p maos-bin --test continuation_replay_s8` -- 6 passed
+- `cargo test --locked --offline -p maos-bin --test continuation_isolation_s8` -- 12 passed
+- `cargo test --locked --offline -p maos-providers --lib anthropic_tool_turn` -- 3 passed; `--lib fixture_replay` -- 5 passed
+- `cargo test --locked --offline -p maos-domain --lib continuation` -- 4 passed
+- `cargo test --locked --offline -p maos-bin --test request_plan_parity_31_4` -- 10 passed
+- `cargo test --locked --offline -p maos-bin --test operator_plane_24 a_continuation_the_driver_refuses` -- 1 passed
+- `cargo run --locked --offline -p xtask -- check-kernel-baseline` -- PASSED
+
+## Auto Run Result
+
+Status: built
+
+- Summary: A native read-only `list_events` tracer completes an Anthropic client-tool turn through `InferencePort::complete`: the first reply's opaque content (signed and redacted thinking, text, tool use) is held in memory beside the prompt, bound to its whole context (prefix, system, ordered tools, provider, endpoint, model, resolved thinking, version, driver credential generation, authenticated principal, task and pid), and sent back unchanged and in order with one matched result per call. Any difference drops the artifact and refuses the dependent turn before the budget reservation and the transport; replay keeps only kind, digest and length; every other driver, cassette recorder and replayer refuses a continuation. Zero kernel lines.
+- Files changed: `crates/maos-domain/src/ports/{continuation,inference,mod}.rs`; `crates/maos-providers/src/{anthropic,anthropic_tool_turn,openai,gemini,ollama,fixture_replay,lib}.rs`; `crates/maos-bin/src/{continuation_tracer,continuation_replay,budget_control,cassette_replay,lib}.rs`; tests `continuation_s8`, `continuation_isolation_s8`, `continuation_replay_s8`, `request_plan_parity_31_4`, `operator_plane_24/budgets_24_6`, `cohort_daemon_smoke_13_5c`, shared `support/continuation_world.rs`; fixtures `anthropic_wire_before_34_1.txt` and `fixtures/continuation/`; the ticket entry's `verify` and the story's exits.
+- Review: Quick lens run sequentially by the builder (no subagent tool): 4 patched (1 high, 3 medium), 3 deferred or recorded, 2 rejected (reasons above).
+- Follow-up review recommendation: true. This pass patched one high (the omitted-thinking shape) and three medium findings, and no independent reviewer has traced authenticated ownership, artifact flow and the logged outputs; the unverified risk is that the synthetic fixtures, not a vendor capture, are the only evidence of the reply shapes.
+- Verification: see Implementation Notes (verify exits with counts, whole suites against the build-start HEAD, 15 planted reds, kernel and byte proofs).
+- Residual risks: the done checkpoint needs the operator's acceptance after an independent trace (hard `done_checkpoint`, `hitl`); the three deferred items above, notably that the system prompt, tools and tool results are not in the kernel-journaled prompt; `stub_scenes::deadlines_kill_is_bounded_and_verdict_is_shared` did not fail in either whole run.
