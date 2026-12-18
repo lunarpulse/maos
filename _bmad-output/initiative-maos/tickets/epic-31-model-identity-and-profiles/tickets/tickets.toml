@@ -84,3 +84,17 @@ hitl = false
 risk = "low"
 references = ["_bmad-output/initiative-maos/tickets/epic-27-reasoning-model-adapter/preflight-post-ga-slices-2026-12-14.md"]
 refine = true
+
+[[entry]]
+id = 7
+type = "story"
+title = "Migrate the OpenAI default without rewriting evaluation evidence"
+description = "Move the OpenAI profile and shipped live-use defaults to a reviewed served Sol model, preserving historical holdout and replay evidence; a named human must approve the default transition before regeneration."
+verify = "cargo test --locked --offline -p maos-bin --test openai_default_migration_31_7 && cargo test --locked --offline -p maos-providers --test openai_round_trip_test && cargo test --locked --offline -p xtask --test model_currency_gate && cargo test --locked --offline -p xtask --test model_profile_steward_s9 && cargo test --locked --offline -p maos-bin --test eval_distill_18_3 && cargo test --locked --offline -p maos-bin --test residual_closure_29"
+covers = ["R3", "R5", "R6"]
+after = [1, 2, 3, 4, 5, 6]
+hitl = true
+risk = "high"
+refine = true
+plan_checkpoint = true
+done_checkpoint = true
