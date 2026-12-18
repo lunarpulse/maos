@@ -847,51 +847,44 @@ fn an_unresolvable_anthropic_judge_is_refused_before_any_call() {
     assert!(!recorded.exists(), "nothing was recorded");
 }
 
-/// A judge the sent API version does not serve (a dated snapshot) is refused before the surveys
-/// that precede the first judge call are paid for: the survey and judge calls are counted
-/// separately and both are zero. A replay of a recording never reaches a driver and does not
-/// depend on what the current version serves.
-#[test]
-fn a_judge_the_sent_version_does_not_serve_is_refused_before_any_survey() {
+/// Counts judge and survey calls separately; every call fails.
+struct Split {
+    surveys: Arc<std::sync::atomic::AtomicUsize>,
+    judges: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl maos_providers::Provider for Split {
+    fn complete(
+        &self,
+        req: &InferenceRequest,
+    ) -> Result<InferenceResponse, maos_providers::provider::ProviderError> {
+        let counter = if req.prompt.starts_with(JUDGE_PROMPT) {
+            &self.judges
+        } else {
+            &self.surveys
+        };
+        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Err(maos_providers::provider::ProviderError::Unconfigured)
+    }
+
+    fn credential_fingerprint(&self) -> u64 {
+        0
+    }
+}
+
+/// Run a live evaluation whose judge is `provider:model` and require the preflight refusal:
+/// no survey is paid for, no judge call is made and nothing is recorded. Returns the scratch
+/// root for a follow-up replay.
+fn refused_live_judge(home: &Path, provider: &str, model: &str, pinned: &str) -> PathBuf {
     use std::sync::atomic::{AtomicUsize, Ordering};
-    struct Split {
-        surveys: Arc<AtomicUsize>,
-        judges: Arc<AtomicUsize>,
-    }
-    impl maos_providers::Provider for Split {
-        fn complete(
-            &self,
-            req: &InferenceRequest,
-        ) -> Result<InferenceResponse, maos_providers::provider::ProviderError> {
-            let counter = if req.prompt.starts_with(JUDGE_PROMPT) {
-                &self.judges
-            } else {
-                &self.surveys
-            };
-            counter.fetch_add(1, Ordering::SeqCst);
-            Err(maos_providers::provider::ProviderError::Unconfigured)
-        }
-
-        fn credential_fingerprint(&self) -> u64 {
-            0
-        }
-    }
-
-    let dated = "claude-haiku-4-5-20251001";
-    assert!(
-        maos_providers::known_models::check("anthropic", dated).is_ok()
-            && !maos_providers::request_plan::serviceable("anthropic", dated),
-        "a known id the sent version does not serve"
-    );
-    let home = tempfile::tempdir().unwrap();
-    let scratch = scratch_root(home.path());
+    let scratch = scratch_root(home);
     let config = scratch.join(maos_eval::distill_replay::JUDGE_CONFIG);
     let text = std::fs::read_to_string(&config).unwrap();
-    let pinned = format!("anthropic:{PINNED}@2026-10-25");
+    let pinned = format!("anthropic:{pinned}@2026-10-25");
     assert!(text.contains(&pinned));
     std::fs::write(
         &config,
-        text.replace(&pinned, &format!("anthropic:{dated}@2026-10-25")),
+        text.replace(&pinned, &format!("{provider}:{model}@2026-10-25")),
     )
     .unwrap();
 
@@ -900,9 +893,9 @@ fn a_judge_the_sent_version_does_not_serve_is_refused_before_any_survey() {
         surveys: surveys.clone(),
         judges: judges.clone(),
     };
-    let drivers = [("anthropic".to_owned(), Arc::new(split()) as Arc<_>)].into();
-    let router = Arc::new(MultiProviderRouter::new(drivers, Some("anthropic".into())));
-    let recorded = home.path().join("distill-corpus-v0.live.json");
+    let drivers = [(provider.to_owned(), Arc::new(split()) as Arc<_>)].into();
+    let router = Arc::new(MultiProviderRouter::new(drivers, Some(provider.into())));
+    let recorded = home.join("distill-corpus-v0.live.json");
     let error = maos_bench::distill_eval::evaluate_at(
         &scratch,
         Completions::Record {
@@ -919,12 +912,29 @@ fn a_judge_the_sent_version_does_not_serve_is_refused_before_any_survey() {
         "{error}"
     );
     assert!(
-        !error.contains(dated),
+        !error.contains(model),
         "the refusal names no model: {error}"
     );
     assert_eq!(surveys.load(Ordering::SeqCst), 0, "no survey was paid for");
     assert_eq!(judges.load(Ordering::SeqCst), 0, "no judge call was made");
     assert!(!recorded.exists(), "nothing was recorded");
+    scratch
+}
+
+/// A judge the sent API version does not serve (a dated snapshot) is refused before the surveys
+/// that precede the first judge call are paid for: the survey and judge calls are counted
+/// separately and both are zero. A replay of a recording never reaches a driver and does not
+/// depend on what the current version serves.
+#[test]
+fn a_judge_the_sent_version_does_not_serve_is_refused_before_any_survey() {
+    let dated = "claude-haiku-4-5-20251001";
+    assert!(
+        maos_providers::known_models::check("anthropic", dated).is_ok()
+            && !maos_providers::request_plan::serviceable("anthropic", dated),
+        "a known id the sent version does not serve"
+    );
+    let home = tempfile::tempdir().unwrap();
+    let scratch = refused_live_judge(home.path(), "anthropic", dated, PINNED);
 
     // The committed seed replays under the same config: no driver, no refusal.
     let seed = CassetteReplayProvider::from_file(&scratch.join(CASSETTE), true).unwrap();
@@ -938,6 +948,26 @@ fn a_judge_the_sent_version_does_not_serve_is_refused_before_any_survey() {
     )
     .unwrap();
     assert!(replayed.failures.is_empty(), "{:?}", replayed.failures);
+}
+
+/// The same refusal for an OpenAI judge: a Sol version the profile does not send through
+/// Responses is known to the profile yet served by no request shape, so a live evaluation of it
+/// stops before any survey.
+#[test]
+fn a_judge_sol_version_the_openai_driver_does_not_select_is_refused_before_any_survey() {
+    for model in ["gpt-6.2-sol", "gpt-6.0-sol"] {
+        assert!(
+            maos_providers::known_models::check("openai", model).is_ok()
+                && !maos_providers::request_plan::serviceable("openai", model),
+            "{model}: a known id the driver does not serve"
+        );
+        let home = tempfile::tempdir().unwrap();
+        refused_live_judge(home.path(), "openai", model, PINNED);
+    }
+    assert!(maos_providers::request_plan::serviceable(
+        "openai",
+        "gpt-6-sol"
+    ));
 }
 
 /// Counts every call that reaches it, and fails it: any call at all is a
