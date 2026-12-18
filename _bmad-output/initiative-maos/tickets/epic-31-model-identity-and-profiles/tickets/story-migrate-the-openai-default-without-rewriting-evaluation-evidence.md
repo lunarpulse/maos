@@ -63,3 +63,5 @@ Each target below is registered in the entry; the first is a proposed new nonzer
 - `cargo test --locked --offline -p xtask --test model_profile_diff_s3c`
 - `cargo test --locked --offline -p maos-bin --test eval_distill_18_3`
 - `cargo test --locked --offline -p maos-bin --test residual_closure_29`
+
+- Decision D6 (2026-12-18, operator): Myoungki Jung approved, under his name and dated 2026-12-18, exactly these three additional steward rows named in D5, and no others: `openai / gpt-6-luna / price / absent → input=200 output=750` (micro-USD per 1k), `openai / gpt-6-luna / sampling / rejected-unless-effort-none → omitted`, and `openai / gpt-6.1-luna / sampling / rejected-unless-effort-none → omitted`. The build writes them with approver `Myoungki Jung`, `approved = "2026-12-18"` after the evidence capture. If the steward's actual diff demands any other escalation, the build stops at the steward gate and reports the exact rows; it never invents an approval.
