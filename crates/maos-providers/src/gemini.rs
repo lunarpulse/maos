@@ -144,6 +144,12 @@ impl GeminiProvider {
             ("x-goog-api-key", self.api_key.as_str()),
             ("content-type", "application/json"),
         ];
+        // The one exchange of a continuation context is claimed where it is
+        // dispatched: only the claimant sends and publishes.
+        let mut claim = match &vetted {
+            Some((ctx, _)) => Some(crate::tool_turn::claim(ctx)?),
+            None => None,
+        };
         // A tool turn sends private state the vendor's message may quote, so
         // its rejection keeps the status and the validated retry delay only.
         let reply = match &vetted {
@@ -163,27 +169,43 @@ impl GeminiProvider {
                 "retry-after",
             )?,
         };
-        let json = crate::provider::parse_body(&reply.body)?;
-        let response = match &vetted {
-            Some((ctx, vetted)) => crate::gemini_tool_turn::read_reply(
-                &reply.body,
-                &json,
-                &self.endpoint_url,
-                ctx,
-                vetted,
-            )?
-            .settle(ctx, model_id, &self.api_key),
+        if let Some(claim) = claim.as_mut() {
+            claim.spent();
+        }
+        let json = match &vetted {
+            Some((ctx, _)) => crate::tool_turn::parse_reply(&reply.body, ctx)?,
+            None => crate::provider::parse_body(&reply.body)?,
+        };
+        const BREAKDOWN: &[&str] = &["usageMetadata", "thoughtsTokenCount"];
+        let (response, reasoning_tokens) = match &vetted {
+            Some((ctx, vetted)) => {
+                let staged = crate::gemini_tool_turn::read_reply(
+                    &reply.body,
+                    &json,
+                    &self.endpoint_url,
+                    vetted,
+                )?;
+                // Every fallible metadata check precedes publication: a failed
+                // exchange leaves no usable handle.
+                let reasoning_tokens =
+                    crate::provider::reasoning_breakdown(&json, BREAKDOWN, staged.output_tokens())
+                        .map_err(|error| crate::tool_turn::Staged::reject(ctx, error))?;
+                (
+                    staged.settle(ctx, model_id, &self.api_key)?,
+                    reasoning_tokens,
+                )
+            }
             None => {
                 let mut response = parse_response(&json, &self.endpoint_url)?;
                 crate::provider::redact_model_credential(&mut response, &self.api_key);
-                response
+                let reasoning_tokens = crate::provider::reasoning_breakdown(
+                    &json,
+                    BREAKDOWN,
+                    response.usage.output_tokens,
+                )?;
+                (response, reasoning_tokens)
             }
         };
-        let reasoning_tokens = crate::provider::reasoning_breakdown(
-            &json,
-            &["usageMetadata", "thoughtsTokenCount"],
-            response.usage.output_tokens,
-        )?;
         Ok(crate::provider::Wire {
             response,
             json,

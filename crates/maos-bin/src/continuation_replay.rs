@@ -16,8 +16,8 @@
 use std::sync::{Arc, Mutex};
 
 use maos_domain::ports::continuation::{
-    ContinuationEvidence, ContinuationOutcome, ContinuationRefusal, ContinuationRequest,
-    HeldContinuation, ToolCall,
+    ContinuationEvidence, ContinuationOutcome, ContinuationOwner, ContinuationRefusal,
+    ContinuationRequest, HeldContinuation, OwnerAuthority, ToolCall,
 };
 use maos_domain::ports::inference::{
     InferenceError, InferencePort, InferenceRequest, InferenceResponse,
@@ -38,8 +38,10 @@ enum Recorded {
         calls: Vec<ToolCall>,
         held: ContinuationEvidence,
     },
-    Completed,
-    /// A billable reply the driver refused as a turn (cut off, a second tool round).
+    /// The final answer, with the evidence of the artifact kept beside it, when one was.
+    Completed(Option<ContinuationEvidence>),
+    /// A billable reply the driver refused as a turn (cut off, a second tool round, an artifact
+    /// that could not be kept whole).
     Refused(ContinuationRefusal),
 }
 
@@ -73,7 +75,7 @@ impl ReplayEntry {
         };
         let (outcome, produced, refusal) = match &self.outcome {
             Recorded::ToolUse { held: evidence, .. } => ("tool_use", Some(held(evidence)), None),
-            Recorded::Completed => ("completed", None, None),
+            Recorded::Completed(kept) => ("completed", kept.as_ref().map(held), None),
             Recorded::Refused(why) => ("refused", None, Some(why.as_str())),
         };
         serde_json::json!({
@@ -114,21 +116,20 @@ fn context_sha256(ctx: &ContinuationRequest) -> String {
     hex_sha256(canonical.to_string().as_bytes())
 }
 
-/// The digest of who an exchange belongs to: the provider the request names, the pid and the
-/// authenticated principal and task of its owner. `None` for a request with no owner.
-fn owner_sha256(req: &InferenceRequest, ctx: &ContinuationRequest) -> Option<String> {
-    let owner = ctx.owner()?;
+/// The digest of who an exchange belongs to: the provider the request names, and the pid,
+/// principal and task of its authenticated owner.
+fn owner_sha256(req: &InferenceRequest, owner: &ContinuationOwner) -> String {
     let mut hasher = Sha256::new();
     for part in [
         req.provider_id.as_deref().unwrap_or("").as_bytes(),
-        &req.spirit_pid.to_be_bytes(),
+        &owner.spirit_pid().to_be_bytes(),
         owner.principal().as_bytes(),
         owner.task().as_bytes(),
     ] {
         hasher.update((part.len() as u64).to_be_bytes());
         hasher.update(part);
     }
-    Some(hex::encode(hasher.finalize()))
+    hex::encode(hasher.finalize())
 }
 
 /// The bytes an entry retains beyond digests: the response text and the call arguments.
@@ -145,12 +146,18 @@ fn retained_bytes(calls: &[ToolCall], response: &InferenceResponse) -> usize {
 /// outcome this harness does not know, or more retained text than an entry may hold.
 fn entry_of(sent: &InferenceRequest, response: &InferenceResponse) -> Option<ReplayEntry> {
     let ctx = sent.continuation()?;
+    // The owner is the bearer of the request's own token, and the pid the request names is its.
+    let owner = ctx.owner().filter(|owner| {
+        owner.is_bearer_of(&sent.capability_token) && owner.spirit_pid() == sent.spirit_pid
+    })?;
     let outcome = match ctx.outcome()? {
         ContinuationOutcome::ToolUse { calls, held } => Recorded::ToolUse {
             calls: calls.clone(),
             held: held.evidence(),
         },
-        ContinuationOutcome::Completed => Recorded::Completed,
+        ContinuationOutcome::Completed => {
+            Recorded::Completed(ctx.completion().map(HeldContinuation::evidence))
+        }
         ContinuationOutcome::Refused(why) => Recorded::Refused(*why),
         _ => return None,
     };
@@ -165,18 +172,29 @@ fn entry_of(sent: &InferenceRequest, response: &InferenceResponse) -> Option<Rep
         prompt_sha256: hex_sha256(sent.prompt.as_bytes()),
         plan_sha256: plan_sha256(sent).ok()?,
         context_sha256: context_sha256(ctx),
-        owner_sha256: owner_sha256(sent, ctx)?,
+        owner_sha256: owner_sha256(sent, owner),
         sent: ctx.held().map(HeldContinuation::evidence),
         outcome,
         response: response.clone(),
     })
 }
 
+/// The exchanges of one record generation.
 #[derive(Default)]
 struct Record {
     entries: Vec<ReplayEntry>,
+    /// Exchanges reserved and not yet recorded: they count against the limit.
+    pending: usize,
     /// An exchange went through that the record could not keep whole.
     incomplete: bool,
+}
+
+#[derive(Default)]
+struct State {
+    /// Bumped each time a record is handed over; an exchange reserved in an earlier generation
+    /// never enters a later one.
+    generation: u64,
+    record: Record,
 }
 
 /// The record is not the whole turn: an exchange it could not keep went through, so replaying it
@@ -187,24 +205,33 @@ pub struct RecordIncomplete;
 /// Records the exchanges that pass through `inner`, as evidence only.
 pub struct ContinuationRecorder {
     inner: Arc<dyn InferencePort + Send + Sync>,
-    record: Mutex<Record>,
+    state: Mutex<State>,
 }
 
 impl ContinuationRecorder {
     pub fn new(inner: Arc<dyn InferencePort + Send + Sync>) -> Self {
         Self {
             inner,
-            record: Mutex::new(Record::default()),
+            state: Mutex::new(State::default()),
         }
     }
 
-    /// Hand over the recorded exchanges, oldest first, and start an empty record.
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Hand over the recorded exchanges, oldest first, and start an empty record. An exchange
+    /// still in flight belongs to the record handed over, which is then incomplete: it never
+    /// lands in the next one.
     ///
     /// # Errors
-    /// [`RecordIncomplete`] when an exchange went through that could not be kept.
+    /// [`RecordIncomplete`] when an exchange went through that could not be kept, or one is
+    /// still in flight.
     pub fn finish(&self) -> Result<Vec<ReplayEntry>, RecordIncomplete> {
-        let record = std::mem::take(&mut *self.record.lock().unwrap_or_else(|e| e.into_inner()));
-        if record.incomplete {
+        let mut state = self.state();
+        state.generation += 1;
+        let record = std::mem::take(&mut state.record);
+        if record.incomplete || record.pending > 0 {
             Err(RecordIncomplete)
         } else {
             Ok(record.entries)
@@ -214,43 +241,53 @@ impl ContinuationRecorder {
 
 impl InferencePort for ContinuationRecorder {
     fn complete(&self, req: InferenceRequest) -> Result<InferenceResponse, InferenceError> {
-        // A full record refuses before the exchange is spent.
-        if self
-            .record
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entries
-            .len()
-            >= MAX_ENTRIES
-        {
-            return Err(InferenceError::MalformedResponse(
-                "continuation recorder: full".into(),
-            ));
-        }
+        // The entry is reserved before the exchange is spent, under the same lock that counts
+        // the entries, so concurrent callers cannot exceed the limit.
+        let generation = {
+            let mut state = self.state();
+            if state.record.entries.len() + state.record.pending >= MAX_ENTRIES {
+                return Err(InferenceError::MalformedResponse(
+                    "continuation recorder: full".into(),
+                ));
+            }
+            state.record.pending += 1;
+            state.generation
+        };
         let sent = req.clone();
-        let response = self.inner.complete(req)?;
-        let entry = entry_of(&sent, &response);
-        let mut record = self.record.lock().unwrap_or_else(|e| e.into_inner());
-        match entry {
-            Some(entry) => record.entries.push(entry),
-            // Billable, returned, and not kept: the record says so instead of going quiet.
-            None => record.incomplete = true,
+        let result = self.inner.complete(req);
+        let entry = result
+            .as_ref()
+            .ok()
+            .map(|response| entry_of(&sent, response));
+        let mut state = self.state();
+        if state.generation == generation {
+            state.record.pending -= 1;
+            match entry {
+                Some(Some(entry)) => state.record.entries.push(entry),
+                // Billable, returned, and not kept: the record says so instead of going quiet.
+                Some(None) => state.record.incomplete = true,
+                // The exchange failed: nothing was spent and the reservation is released.
+                None => {}
+            }
         }
-        Ok(response)
+        result
     }
 }
 
-/// Serves recorded exchanges in order, strictly.
+/// Serves recorded exchanges in order, strictly. A request is served only to the owner the
+/// host's authority authenticates for its token.
 pub struct ContinuationReplayPort {
     entries: Vec<ReplayEntry>,
     cursor: Mutex<usize>,
+    authority: OwnerAuthority,
 }
 
 impl ContinuationReplayPort {
-    pub fn new(entries: Vec<ReplayEntry>) -> Self {
+    pub fn new(entries: Vec<ReplayEntry>, authority: OwnerAuthority) -> Self {
         Self {
             entries,
             cursor: Mutex::new(0),
+            authority,
         }
     }
 
@@ -269,6 +306,17 @@ impl InferencePort for ContinuationReplayPort {
         let Some(ctx) = req.continuation() else {
             return Err(InferenceError::MalformedResponse(
                 "continuation replay: the request carries no continuation".into(),
+            ));
+        };
+        // The presented token is authenticated here, not taken from the request: the owner the
+        // request carries must be its bearer's, and the pid it names that owner's.
+        let Some(owner) = self
+            .authority
+            .owner_of(&req.capability_token)
+            .filter(|owner| ctx.owner() == Some(owner) && owner.spirit_pid() == req.spirit_pid)
+        else {
+            return Err(InferenceError::MalformedResponse(
+                "continuation replay: the request's owner is not authenticated".into(),
             ));
         };
         let mut cursor = self.cursor.lock().unwrap_or_else(|e| e.into_inner());
@@ -292,15 +340,22 @@ impl InferencePort for ContinuationReplayPort {
         if entry.sent != ctx.held().map(HeldContinuation::evidence) {
             return Err(drift(seq, "continuation evidence"));
         }
-        if owner_sha256(&req, ctx).as_deref() != Some(entry.owner_sha256.as_str()) {
+        if owner_sha256(&req, &owner) != entry.owner_sha256 {
             return Err(drift(seq, "owner"));
+        }
+        // A context answers once: an answered one is neither served nor advanced.
+        if ctx.outcome().is_some() {
+            return Err(drift(seq, "context already answered"));
+        }
+        if let Recorded::Completed(Some(kept)) = &entry.outcome {
+            ctx.publish_completion(HeldContinuation::replay_only(*kept));
         }
         let published = ctx.publish(match &entry.outcome {
             Recorded::ToolUse { calls, held } => ContinuationOutcome::ToolUse {
                 calls: calls.clone(),
                 held: HeldContinuation::replay_only(*held),
             },
-            Recorded::Completed => ContinuationOutcome::Completed,
+            Recorded::Completed(_) => ContinuationOutcome::Completed,
             Recorded::Refused(why) => ContinuationOutcome::Refused(*why),
         });
         // A context answers once: an already-answered one is neither served nor advanced.

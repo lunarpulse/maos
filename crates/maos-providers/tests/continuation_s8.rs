@@ -29,7 +29,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 const KEY: &str = "sk-ant-api03-CONTINUATION-TEST-KEY-0123456789";
-const ENDPOINT: &str = "https://test.invalid";
+const ENDPOINT: &str = "https://api.anthropic.com";
 const MODEL: &str = "claude-haiku-5-5";
 const MARKER: &str = "ARTIFACT-MARKER-7f3a";
 
@@ -656,7 +656,7 @@ fn binding_mismatch_is_recorded_for_a_changed_endpoint_and_a_reloaded_credential
         reloaded.credential_fingerprint(),
         provider.credential_fingerprint()
     );
-    let other_endpoint = driver_at(&transport, "https://other.invalid", KEY);
+    let other_endpoint = driver_at(&transport, "https://api.anthropic.com/", KEY);
     let rotated = driver_at(
         &transport,
         ENDPOINT,

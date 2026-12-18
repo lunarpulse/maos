@@ -24,7 +24,7 @@ use crate::tool_turn::{hold, raw_is, raw_member, refuse, Calls, Staged, Surface,
 const KIND: ContinuationKind = ContinuationKind::AnthropicAssistantContent;
 
 fn schema_ok(schema: &Value) -> bool {
-    schema.is_object()
+    schema.is_object() && crate::tool_turn::required_entries_distinct(schema)
 }
 
 pub(crate) fn surface<'a>(

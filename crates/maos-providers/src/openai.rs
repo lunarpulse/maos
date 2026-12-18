@@ -263,6 +263,12 @@ impl OpenAiProvider {
             ("Authorization", authorization.as_str()),
             ("content-type", "application/json"),
         ];
+        // The one exchange of a continuation context is claimed where it is
+        // dispatched: only the claimant sends and publishes.
+        let mut claim = match &vetted {
+            Some((ctx, _)) => Some(crate::tool_turn::claim(ctx)?),
+            None => None,
+        };
         // A tool turn sends private state the vendor's message may quote, so
         // its rejection keeps the status and the validated retry delay only.
         let reply = match &vetted {
@@ -302,27 +308,46 @@ impl OpenAiProvider {
             }
             other => other,
         })?;
+        if let Some(claim) = claim.as_mut() {
+            claim.spent();
+        }
 
-        let json = crate::provider::parse_body(&reply.body)?;
-        let response = match &vetted {
-            Some((ctx, vetted)) => match &resolution.dialect {
-                Dialect::Responses { .. } => crate::openai_tool_turn::read_reply(
-                    &reply.body,
-                    &json,
-                    &self.endpoint_url,
-                    self.provider_id,
-                    ctx,
-                    vetted,
-                )?,
-                _ => crate::kimi_tool_turn::read_reply(
-                    &reply.body,
-                    &json,
-                    &self.endpoint_url,
-                    ctx,
-                    vetted,
-                )?,
+        let json = match &vetted {
+            Some((ctx, _)) => crate::tool_turn::parse_reply(&reply.body, ctx)?,
+            None => crate::provider::parse_body(&reply.body)?,
+        };
+        let breakdown: &[&str] = if responses {
+            &["usage", "output_tokens_details", "reasoning_tokens"]
+        } else {
+            &["usage", "completion_tokens_details", "reasoning_tokens"]
+        };
+        let (response, reasoning_tokens) = match &vetted {
+            Some((ctx, vetted)) => {
+                let staged = match &resolution.dialect {
+                    Dialect::Responses { .. } => crate::openai_tool_turn::read_reply(
+                        &reply.body,
+                        &json,
+                        &self.endpoint_url,
+                        self.provider_id,
+                        vetted,
+                    )?,
+                    _ => crate::kimi_tool_turn::read_reply(
+                        &reply.body,
+                        &json,
+                        &self.endpoint_url,
+                        vetted,
+                    )?,
+                };
+                // Every fallible metadata check precedes publication: a failed
+                // exchange leaves no usable handle.
+                let reasoning_tokens =
+                    crate::provider::reasoning_breakdown(&json, breakdown, staged.output_tokens())
+                        .map_err(|error| crate::tool_turn::Staged::reject(ctx, error))?;
+                (
+                    staged.settle(ctx, model_id, &self.api_key)?,
+                    reasoning_tokens,
+                )
             }
-            .settle(ctx, model_id, &self.api_key),
             None => {
                 let mut response = if responses {
                     parse_responses_response(&json, &self.endpoint_url, self.provider_id)?
@@ -330,18 +355,14 @@ impl OpenAiProvider {
                     parse_openai_response(&json, &self.endpoint_url, self.provider_id)?
                 };
                 crate::provider::redact_model_credential(&mut response, &self.api_key);
-                response
+                let reasoning_tokens = crate::provider::reasoning_breakdown(
+                    &json,
+                    breakdown,
+                    response.usage.output_tokens,
+                )?;
+                (response, reasoning_tokens)
             }
         };
-        let reasoning_tokens = crate::provider::reasoning_breakdown(
-            &json,
-            if responses {
-                &["usage", "output_tokens_details", "reasoning_tokens"]
-            } else {
-                &["usage", "completion_tokens_details", "reasoning_tokens"]
-            },
-            response.usage.output_tokens,
-        )?;
         Ok(crate::provider::Wire {
             response,
             json,

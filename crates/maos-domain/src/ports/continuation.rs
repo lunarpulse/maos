@@ -13,6 +13,7 @@
 //! principal or task itself.
 
 extern crate alloc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use alloc::string::String;
@@ -266,6 +267,7 @@ pub struct HeldContinuation {
     evidence: ContinuationEvidence,
     binding: [u8; 32],
     replay_only: bool,
+    completion: bool,
 }
 
 impl HeldContinuation {
@@ -277,6 +279,16 @@ impl HeldContinuation {
             bytes,
             binding,
             replay_only: false,
+            completion: false,
+        }
+    }
+
+    /// The artifact of a final reply: kept beside the answer under `binding`,
+    /// never resumable. No driver accepts it as the state of a tool turn.
+    pub fn completion(kind: ContinuationKind, bytes: Vec<u8>, binding: [u8; 32]) -> Self {
+        Self {
+            completion: true,
+            ..Self::new(kind, bytes, binding)
         }
     }
 
@@ -289,6 +301,7 @@ impl HeldContinuation {
             evidence,
             binding: [0u8; 32],
             replay_only: true,
+            completion: false,
         }
     }
 
@@ -306,6 +319,11 @@ impl HeldContinuation {
 
     pub fn is_replay_only(&self) -> bool {
         self.replay_only
+    }
+
+    /// Whether this is the artifact of a final reply, which no driver resumes.
+    pub fn is_completion(&self) -> bool {
+        self.completion
     }
 
     /// The artifact bytes, for the issuing driver's wire projection only.
@@ -410,6 +428,32 @@ pub struct ContinuationRequest {
     tools: Vec<ToolDefinition>,
     resume: Option<Resume>,
     outcome: OnceLock<ContinuationOutcome>,
+    completion: OnceLock<HeldContinuation>,
+    claimed: AtomicBool,
+}
+
+/// The right to spend this context's one exchange, held by the driver that
+/// dispatches it. A claim dropped before the exchange was spent releases the
+/// context for another attempt; one [kept](Self::spent) never does.
+pub struct ContinuationClaim<'a> {
+    request: &'a ContinuationRequest,
+    spent: bool,
+}
+
+impl ContinuationClaim<'_> {
+    /// The exchange was sent and answered: the context stays claimed whatever
+    /// happens to the reply.
+    pub fn spent(&mut self) {
+        self.spent = true;
+    }
+}
+
+impl Drop for ContinuationClaim<'_> {
+    fn drop(&mut self) {
+        if !self.spent && self.request.outcome.get().is_none() {
+            self.request.claimed.store(false, Ordering::Release);
+        }
+    }
 }
 
 struct Resume {
@@ -430,6 +474,8 @@ impl ContinuationRequest {
             tools,
             resume: None,
             outcome: OnceLock::new(),
+            completion: OnceLock::new(),
+            claimed: AtomicBool::new(false),
         }
     }
 
@@ -447,6 +493,8 @@ impl ContinuationRequest {
             tools,
             resume: Some(Resume { held, results }),
             outcome: OnceLock::new(),
+            completion: OnceLock::new(),
+            claimed: AtomicBool::new(false),
         }
     }
 
@@ -506,6 +554,34 @@ impl ContinuationRequest {
     /// Publish the driver's answer. `true` only for the first.
     pub fn publish(&self, outcome: ContinuationOutcome) -> bool {
         self.outcome.set(outcome).is_ok()
+    }
+
+    /// The artifact of a final reply, when the vendor returned state worth
+    /// keeping beside the answer. Never resumable.
+    pub fn completion(&self) -> Option<&HeldContinuation> {
+        self.completion.get()
+    }
+
+    /// Publish the artifact of a final reply, before the `Completed` outcome.
+    /// `true` only for the first.
+    pub fn publish_completion(&self, held: HeldContinuation) -> bool {
+        self.completion.set(held).is_ok()
+    }
+
+    /// Claim this context's one exchange at the moment it is dispatched: `Some`
+    /// for exactly one caller while the context is unanswered and unclaimed.
+    /// Only the claimant sends and publishes.
+    pub fn claim(&self) -> Option<ContinuationClaim<'_>> {
+        if self.outcome.get().is_some() {
+            return None;
+        }
+        self.claimed
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| ContinuationClaim {
+                request: self,
+                spent: false,
+            })
     }
 }
 
@@ -705,6 +781,42 @@ mod tests {
             assert_eq!(stand_in.kind(), kind);
             assert!(stand_in.is_replay_only() && stand_in.bytes().is_empty());
         }
+    }
+
+    #[test]
+    fn one_claim_wins_and_an_unspent_claim_is_released() {
+        let ctx = ContinuationRequest::first_turn(None, None, Vec::new());
+        let first = ctx.claim().expect("first claim");
+        assert!(ctx.claim().is_none(), "a second claim while one is held");
+        drop(first);
+        let mut again = ctx.claim().expect("an unspent claim is released");
+        again.spent();
+        drop(again);
+        assert!(ctx.claim().is_none(), "a spent exchange is never reclaimed");
+
+        let answered = ContinuationRequest::first_turn(None, None, Vec::new());
+        assert!(answered.publish(ContinuationOutcome::Completed));
+        assert!(answered.claim().is_none(), "an answered context");
+    }
+
+    #[test]
+    fn a_completion_artifact_is_published_once_and_never_resumable_evidence() {
+        let ctx = ContinuationRequest::first_turn(None, None, Vec::new());
+        let held = HeldContinuation::completion(
+            ContinuationKind::GeminiModelContent,
+            b"COMPLETION-SECRET".to_vec(),
+            [5; 32],
+        );
+        assert!(held.is_completion() && !held.is_replay_only());
+        assert!(
+            !HeldContinuation::new(ContinuationKind::GeminiModelContent, Vec::new(), [0; 32])
+                .is_completion()
+        );
+        assert!(!format!("{held:?}").contains("SECRET"));
+        assert!(ctx.completion().is_none());
+        assert!(ctx.publish_completion(held.clone()));
+        assert!(!ctx.publish_completion(held));
+        assert_eq!(ctx.completion().map(|h| h.evidence().len), Some(17));
     }
 
     #[test]

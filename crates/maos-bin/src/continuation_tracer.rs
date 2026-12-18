@@ -19,8 +19,8 @@ use std::sync::Arc;
 use maos_domain::invariants::i1::CapabilityToken;
 use maos_domain::ports::continuation::{
     AuthenticatedScope, ContinuationEvidence, ContinuationOutcome, ContinuationOwner,
-    ContinuationRefusal, ContinuationRequest, OwnerAuthority, ToolCall, ToolDefinition, ToolResult,
-    MAX_RESULT_BYTES,
+    ContinuationRefusal, ContinuationRequest, HeldContinuation, OwnerAuthority, ToolCall,
+    ToolDefinition, ToolResult, MAX_RESULT_BYTES,
 };
 use maos_domain::ports::inference::{
     InferenceError, InferenceOptions, InferencePort, InferenceRequest,
@@ -95,6 +95,9 @@ pub struct TurnReport {
     pub calls: Vec<String>,
     /// What the held vendor state was, as the journal may know it.
     pub held: ContinuationEvidence,
+    /// The state the vendor returned beside the final answer, when it returned any (a signed
+    /// final reply): as the journal may know it. It is never sent back.
+    pub completion: Option<ContinuationEvidence>,
 }
 
 /// Why a tool turn did not complete.
@@ -254,6 +257,10 @@ impl Tracer {
             answer,
             calls: calls.iter().map(operation_label).collect(),
             held: held.evidence(),
+            completion: sent
+                .continuation()
+                .and_then(ContinuationRequest::completion)
+                .map(HeldContinuation::evidence),
         })
     }
 

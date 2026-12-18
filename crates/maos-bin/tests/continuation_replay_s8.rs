@@ -65,6 +65,32 @@ fn offline_tracer(port: Arc<ContinuationReplayPort>) -> Tracer {
     offline_tracer_for(port, "alice", "task-1")
 }
 
+/// An authority that names `(principal, task)` for any token the host presents.
+fn replay_authority(principal: &'static str, task: &'static str) -> OwnerAuthority {
+    OwnerAuthority::new(move |_| {
+        Some(maos_domain::ports::continuation::AuthenticatedScope {
+            principal: principal.into(),
+            task: task.into(),
+        })
+    })
+}
+
+/// A replay port that authenticates owners as `(principal, task)`.
+fn replay_port_for(
+    entries: Vec<ReplayEntry>,
+    principal: &'static str,
+    task: &'static str,
+) -> Arc<ContinuationReplayPort> {
+    Arc::new(ContinuationReplayPort::new(
+        entries,
+        replay_authority(principal, task),
+    ))
+}
+
+fn replay_port(entries: Vec<ReplayEntry>) -> Arc<ContinuationReplayPort> {
+    replay_port_for(entries, "alice", "task-1")
+}
+
 /// A replay tracer whose authority names `(principal, task)`: a recording is released only to the
 /// owner it was recorded for.
 fn offline_tracer_for(
@@ -72,20 +98,18 @@ fn offline_tracer_for(
     principal: &'static str,
     task: &'static str,
 ) -> Tracer {
-    let authority = OwnerAuthority::new(move |_| {
-        Some(maos_domain::ports::continuation::AuthenticatedScope {
-            principal: principal.into(),
-            task: task.into(),
-        })
-    });
-    Tracer::new(port, authority, Calendar::new(false))
+    Tracer::new(
+        port,
+        replay_authority(principal, task),
+        Calendar::new(false),
+    )
 }
 
 #[test]
 fn replay_serves_the_recorded_turn_offline_and_matches_the_live_report() {
     let recorded = record_a_live_turn();
     assert_eq!(recorded.entries.len(), 2);
-    let port = Arc::new(ContinuationReplayPort::new(recorded.entries.clone()));
+    let port = replay_port(recorded.entries.clone());
     let token = maos_domain::invariants::i1::CapabilityToken::new(
         maos_domain::invariants::i1::TokenId([3; 16]),
         PID,
@@ -131,7 +155,7 @@ fn replay_evidence_is_kind_digest_and_length_only() {
 }
 
 fn first_of(entries: &[ReplayEntry]) -> (Arc<ContinuationReplayPort>, Tracer, InferenceRequest) {
-    let port = Arc::new(ContinuationReplayPort::new(entries.to_vec()));
+    let port = replay_port(entries.to_vec());
     let tracer = offline_tracer(Arc::clone(&port));
     let token = maos_domain::invariants::i1::CapabilityToken::new(
         maos_domain::invariants::i1::TokenId([3; 16]),
@@ -425,7 +449,7 @@ fn replay_releases_a_recording_only_to_the_owner_and_provider_it_belongs_to() {
         ("another principal", "bob", "task-1"),
         ("another task", "alice", "task-2"),
     ] {
-        let port = Arc::new(ContinuationReplayPort::new(recorded.entries.clone()));
+        let port = replay_port_for(recorded.entries.clone(), principal, task);
         let error = offline_tracer_for(Arc::clone(&port), principal, task)
             .run(&spec(), &replay_token())
             .expect_err(label);
@@ -437,7 +461,7 @@ fn replay_releases_a_recording_only_to_the_owner_and_provider_it_belongs_to() {
         assert_eq!(port.served(), 0, "{label}");
     }
     // Another provider key is another recording; so is another Spirit.
-    let port = Arc::new(ContinuationReplayPort::new(recorded.entries.clone()));
+    let port = replay_port(recorded.entries.clone());
     let tracer = offline_tracer(Arc::clone(&port));
     let mut other_provider = spec();
     other_provider.provider_id = Some("another".into());
@@ -452,7 +476,7 @@ fn replay_releases_a_recording_only_to_the_owner_and_provider_it_belongs_to() {
     other_pid.spirit_pid = PID + 1;
     assert_eq!(
         drift_of(port.complete(other_pid)),
-        "continuation replay drift at seq 0: owner"
+        "continuation replay: the request's owner is not authenticated"
     );
     assert_eq!(port.served(), 0);
     // A request with no authenticated owner is never served.
@@ -513,7 +537,7 @@ fn replay_a_refused_but_billable_exchange_is_recorded_and_reproduced() {
         assert_eq!(last["outcome"], "refused", "{label}");
         assert_eq!(last["refusal"], expected.as_str(), "{label}");
 
-        let port = Arc::new(ContinuationReplayPort::new(entries));
+        let port = replay_port(entries);
         let replayed = offline_tracer(Arc::clone(&port))
             .run(&spec(), &replay_token())
             .expect_err(label);
@@ -598,4 +622,155 @@ fn replay_a_recorder_is_bounded_and_hands_its_record_over() {
         .run(&spec(), &token)
         .expect("the live turn still completes");
     assert!(matches!(recorder.finish(), Err(RecordIncomplete)));
+}
+
+const NOT_AUTHENTICATED: &str = "continuation replay: the request's owner is not authenticated";
+
+#[test]
+fn replay_authenticates_the_presented_token_and_refuses_an_impersonated_pid() {
+    let recorded = record_a_live_turn();
+    let port = replay_port(recorded.entries.clone());
+    let tracer = offline_tracer(Arc::clone(&port));
+    // A valid owner of the same principal and task with another pid, whose request names the
+    // recorded pid: neither the cursor nor the context moves.
+    let other = maos_domain::invariants::i1::CapabilityToken::new(
+        maos_domain::invariants::i1::TokenId([4; 16]),
+        PID + 1,
+        0,
+        [0; 64],
+    );
+    let mut impersonating = tracer.first_request(&spec(), &other).unwrap();
+    impersonating.spirit_pid = PID;
+    assert_eq!(
+        drift_of(port.complete(impersonating.clone())),
+        NOT_AUTHENTICATED
+    );
+    assert!(impersonating
+        .continuation()
+        .and_then(ContinuationRequest::outcome)
+        .is_none());
+    // An owner that is not the bearer of the token the request presents.
+    let mut swapped = tracer.first_request(&spec(), &replay_token()).unwrap();
+    swapped.capability_token = other;
+    assert_eq!(drift_of(port.complete(swapped.clone())), NOT_AUTHENTICATED);
+    assert!(swapped
+        .continuation()
+        .and_then(ContinuationRequest::outcome)
+        .is_none());
+    assert_eq!(port.served(), 0);
+    // The owner the host authenticates is still served.
+    let genuine = tracer.first_request(&spec(), &replay_token()).unwrap();
+    port.complete(genuine).expect("the recorded owner");
+    assert_eq!(port.served(), 1);
+}
+
+/// A port that holds every exchange in flight until released.
+#[derive(Default)]
+struct Gated {
+    entered: std::sync::atomic::AtomicUsize,
+    release: std::sync::atomic::AtomicBool,
+}
+
+impl Gated {
+    fn entered(&self) -> usize {
+        self.entered.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn release(&self) {
+        self.release
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl InferencePort for Gated {
+    fn complete(
+        &self,
+        _: InferenceRequest,
+    ) -> Result<maos_domain::ports::inference::InferenceResponse, InferenceError> {
+        self.entered
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        while !self.release.load(std::sync::atomic::Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        Ok(maos_domain::ports::inference::InferenceResponse {
+            text: "answer".into(),
+            stop_reason: maos_domain::ports::inference::StopReason::StopSequence,
+            usage: maos_domain::ports::inference::TokenUsage {
+                input_tokens: 1,
+                output_tokens: 1,
+            },
+            provider_attribution: maos_domain::ports::inference::ProviderAttribution {
+                provider_id: "test".into(),
+                endpoint_url: "https://example.test".into(),
+                model_id: Some("m".into()),
+            },
+        })
+    }
+}
+
+fn plain_request() -> InferenceRequest {
+    InferenceRequest::new(
+        PID,
+        replay_token(),
+        "question".into(),
+        maos_domain::ports::inference::InferenceOptions {
+            max_tokens: 16,
+            ..Default::default()
+        },
+        None,
+        vec![],
+    )
+}
+
+fn wait_until(what: &str, condition: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !condition() {
+        assert!(std::time::Instant::now() < deadline, "timed out: {what}");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn replay_a_recorder_reserves_its_entries_before_the_exchange_is_spent() {
+    let gate = Arc::new(Gated::default());
+    let recorder = Arc::new(ContinuationRecorder::new(gate.clone()));
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let mut workers = Vec::new();
+    for _ in 0..5 {
+        let (recorder, sender) = (Arc::clone(&recorder), sender.clone());
+        workers.push(std::thread::spawn(move || {
+            let outcome = recorder.complete(plain_request());
+            sender.send(outcome.is_err()).unwrap();
+        }));
+    }
+    // While two exchanges are in flight, the other three are refused at once.
+    for _ in 0..3 {
+        assert!(receiver
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .expect("a refusal"));
+    }
+    wait_until("two exchanges in flight", || gate.entered() == 2);
+    assert_eq!(gate.entered(), 2, "no third exchange was spent");
+    gate.release();
+    for worker in workers {
+        worker.join().unwrap();
+    }
+    assert_eq!(gate.entered(), 2);
+}
+
+#[test]
+fn replay_a_record_is_not_handed_over_while_an_exchange_is_in_flight() {
+    let gate = Arc::new(Gated::default());
+    let recorder = Arc::new(ContinuationRecorder::new(gate.clone()));
+    let worker = {
+        let recorder = Arc::clone(&recorder);
+        std::thread::spawn(move || recorder.complete(plain_request()).is_ok())
+    };
+    wait_until("one exchange in flight", || gate.entered() == 1);
+    // The record it belongs to is handed over incomplete, never as a whole turn.
+    assert!(matches!(recorder.finish(), Err(RecordIncomplete)));
+    gate.release();
+    assert!(worker.join().unwrap(), "the exchange itself is not failed");
+    // It does not land in the record that began after the hand-over.
+    assert!(recorder.finish().expect("a clean record").is_empty());
 }

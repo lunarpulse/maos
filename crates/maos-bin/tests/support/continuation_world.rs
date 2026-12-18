@@ -32,7 +32,7 @@ use serde_json::{json, Value};
 
 pub const PID: u32 = 7;
 pub const KEY: &str = "sk-ant-api03-ISOLATION-TEST-KEY-0123456789";
-pub const ENDPOINT: &str = "https://test.invalid";
+pub const ENDPOINT: &str = "https://api.anthropic.com";
 pub const MARKER: &str = "ARTIFACT-MARKER-5d21";
 
 pub const FIRST_REPLY: &str =
@@ -464,8 +464,17 @@ impl Vendor {
         }
     }
 
+    /// The vendor's own plain https origin: the only one a tool turn is carried on.
+    pub fn endpoint(self) -> &'static str {
+        match self {
+            Vendor::OpenAi => "https://api.openai.com",
+            Vendor::Gemini => "https://generativelanguage.googleapis.com",
+            Vendor::Kimi => "https://api.moonshot.ai",
+        }
+    }
+
     pub fn driver(self, transport: &Arc<Counting>) -> Arc<dyn Provider> {
-        self.driver_with(transport, ENDPOINT, self.key())
+        self.driver_with(transport, self.endpoint(), self.key())
     }
 
     /// The turn of this vendor: no system prompt, since none of these wires has a

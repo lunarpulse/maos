@@ -7,7 +7,9 @@
 //! the original input item, the artifact's items unchanged and in order, then
 //! one `function_call_output` per call, matched by `call_id` in call order.
 //! No item is required: a reply with no reasoning item is as valid as one
-//! with it. Every refusal precedes the transport and carries fixed text only.
+//! with it; a present one needs its `id` and a `summary` array (which may be
+//! empty), and `encrypted_content` stays optional. Every refusal precedes the
+//! transport and carries fixed text only.
 //!
 //! Reviewed facts (note `openai-responses-continuation-2026-12-18.md`; vendor
 //! guides at developers.openai.com/api/docs/guides/{function-calling,reasoning,
@@ -17,12 +19,18 @@
 //! the original input and every output item in order, results matched by
 //! `call_id`; row 4 `store:false` and no response id; row 6 parallel calls,
 //! kept in call order; row 7 no vendor item limit is documented, so the limits
-//! here are local. The notes document no place for a system prompt, so a
-//! request carrying one is refused rather than guessed at.
+//! here are local. The tool schema is sent as declared with `strict` omitted:
+//! the note's strict-schema detail documents normalization on omission and a
+//! possible non-strict fallback, not equivalence to strict mode, so only the
+//! documented JSON Schema subset is admitted and no strictness is claimed. The
+//! notes document no place for a system prompt, so a request carrying one is
+//! refused rather than guessed at.
+
+use std::collections::HashSet;
 
 use maos_domain::ports::continuation::{
     ContinuationKind, ContinuationOutcome, ContinuationRefusal, ContinuationRequest, ToolCall,
-    MAX_CALL_INPUT_BYTES, MAX_TURN_BLOCKS,
+    MAX_TURN_BLOCKS,
 };
 use maos_domain::ports::inference::{
     InferenceResponse, ProviderAttribution, StopReason, TokenUsage,
@@ -31,7 +39,7 @@ use serde_json::{json, Value};
 
 use crate::provider::ProviderError;
 use crate::tool_turn::{
-    hold, json_schema_ok, raw_inner, raw_is, raw_member, refuse, write_json, Calls, Staged,
+    call_arguments, hold, json_schema_ok, raw_inner, raw_is, raw_member, write_json, Calls, Staged,
     Surface, Vetted, MAX_CONTENT_BYTES,
 };
 
@@ -72,12 +80,13 @@ fn read_items(items: &[Value]) -> Result<Reply, ContinuationRefusal> {
     }
     let mut text = String::new();
     let mut calls = Calls::default();
+    let mut reasoning_ids = HashSet::new();
     for item in items {
         let str_of = |key: &str| item.get(key).and_then(Value::as_str);
         match str_of("type") {
             Some("reasoning") => {
-                str_of("id").ok_or(ContinuationRefusal::Malformed)?;
-                if item.get("summary").is_some_and(|s| !s.is_array()) {
+                let id = str_of("id").ok_or(ContinuationRefusal::Malformed)?;
+                if !reasoning_ids.insert(id) || !item.get("summary").is_some_and(Value::is_array) {
                     return Err(ContinuationRefusal::Malformed);
                 }
                 if item
@@ -93,12 +102,7 @@ fn read_items(items: &[Value]) -> Result<Reply, ContinuationRefusal> {
                 else {
                     return Err(ContinuationRefusal::Malformed);
                 };
-                if arguments.len() > MAX_CALL_INPUT_BYTES {
-                    return Err(ContinuationRefusal::Malformed);
-                }
-                let input: Value =
-                    serde_json::from_str(arguments).map_err(|_| ContinuationRefusal::Malformed)?;
-                calls.push(call_id, name, &input)?;
+                calls.push(call_id, name, &call_arguments(arguments)?)?;
             }
             Some("message") => {
                 if str_of("role") != Some("assistant") {
@@ -221,10 +225,8 @@ pub(crate) fn read_reply(
     json: &Value,
     endpoint_url: &str,
     provider_id: &str,
-    ctx: &ContinuationRequest,
     vetted: &Vetted,
 ) -> Result<Staged, ProviderError> {
-    let malformed = || refuse(ctx, ContinuationRefusal::Malformed);
     let usage = json.get("usage");
     let input_tokens = crate::provider::usage_count(usage, "input_tokens")?;
     let output_tokens = crate::provider::usage_count(usage, "output_tokens")?;
@@ -242,6 +244,19 @@ pub(crate) fn read_reply(
             model_id: served.clone(),
         },
     };
+    // Usage is read; whatever the artifact turns out to be, the exchange is
+    // billable and a refusal keeps that usage.
+    let refused = |why| Staged::refused(response(String::new(), StopReason::MaxTokens), why);
+    staged(body, json, vetted, &response).or_else(|why| Ok(refused(why)))
+}
+
+fn staged(
+    body: &[u8],
+    json: &Value,
+    vetted: &Vetted,
+    response: &dyn Fn(String, StopReason) -> InferenceResponse,
+) -> Result<Staged, ContinuationRefusal> {
+    let malformed = || ContinuationRefusal::Malformed;
     let items = json.get("output").and_then(Value::as_array);
     match json.get("status").and_then(Value::as_str) {
         Some("incomplete") => {
@@ -274,7 +289,7 @@ pub(crate) fn read_reply(
             let raw = raw_member(body, "output")
                 .filter(|raw| raw.len() <= MAX_CONTENT_BYTES)
                 .ok_or_else(malformed)?;
-            let reply = read_items(items).map_err(|why| refuse(ctx, why))?;
+            let reply = read_items(items)?;
             if reply.calls.is_empty() {
                 if reply.text.is_empty() {
                     return Err(malformed());

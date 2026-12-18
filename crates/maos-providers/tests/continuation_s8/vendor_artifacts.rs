@@ -17,7 +17,8 @@ use maos_domain::ports::{
 use maos_providers::{GeminiProvider, OllamaProvider, OpenAiProvider, Provider};
 use sha2::{Digest, Sha256};
 
-pub const ENDPOINT: &str = "https://test.invalid";
+/// Anthropic's own origin, and an endpoint for the drivers that carry no tool turn.
+pub const ENDPOINT: &str = "https://api.anthropic.com";
 
 pub struct Sent {
     pub url: String,
@@ -31,6 +32,8 @@ pub struct Posts {
     replies: Mutex<VecDeque<(u16, String, Option<String>)>>,
     pub sent: Mutex<Vec<Sent>>,
     posts: AtomicUsize,
+    /// While set, a POST is held in flight before it is answered.
+    hold: std::sync::atomic::AtomicBool,
 }
 
 impl Posts {
@@ -48,7 +51,13 @@ impl Posts {
             replies: Mutex::new(replies.into()),
             sent: Mutex::default(),
             posts: AtomicUsize::new(0),
+            hold: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    /// Hold every POST in flight (or release them).
+    pub fn hold(&self, on: bool) {
+        self.hold.store(on, Ordering::SeqCst);
     }
 
     pub fn posts(&self) -> usize {
@@ -91,6 +100,9 @@ impl IoSubsystemPort for Posts {
                 .collect(),
             body: body.to_vec(),
         });
+        while self.hold.load(Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
         let (status, body, header) = self
             .replies
             .lock()
@@ -130,9 +142,18 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
+/// The origin the default-body goldens were captured against: ordinary requests carry no
+/// continuation, so no origin rule applies to them.
+const GOLDEN_ENDPOINT: &str = "https://test.invalid";
+
 pub fn openai(transport: &Arc<Posts>, model: &str, key: &str) -> OpenAiProvider {
-    OpenAiProvider::with_api_key(transport.clone(), ENDPOINT.into(), model.into(), key.into())
-        .expect("openai driver")
+    OpenAiProvider::with_api_key(
+        transport.clone(),
+        GOLDEN_ENDPOINT.into(),
+        model.into(),
+        key.into(),
+    )
+    .expect("openai driver")
 }
 
 pub fn kimi(transport: &Arc<Posts>, model: &str, key: &str) -> OpenAiProvider {
@@ -140,7 +161,7 @@ pub fn kimi(transport: &Arc<Posts>, model: &str, key: &str) -> OpenAiProvider {
         "kimi",
         SecretKey::KimiApiKey,
         transport.clone(),
-        ENDPOINT.into(),
+        GOLDEN_ENDPOINT.into(),
         model.into(),
         Some(Arc::new(KeyStore(key.into()))),
     )
@@ -148,12 +169,18 @@ pub fn kimi(transport: &Arc<Posts>, model: &str, key: &str) -> OpenAiProvider {
 }
 
 pub fn gemini(transport: &Arc<Posts>, model: &str, key: &str) -> GeminiProvider {
-    GeminiProvider::with_api_key(transport.clone(), ENDPOINT.into(), model.into(), key.into())
-        .expect("gemini driver")
+    GeminiProvider::with_api_key(
+        transport.clone(),
+        GOLDEN_ENDPOINT.into(),
+        model.into(),
+        key.into(),
+    )
+    .expect("gemini driver")
 }
 
 pub fn ollama(transport: &Arc<Posts>, model: &str) -> OllamaProvider {
-    OllamaProvider::new(transport.clone(), ENDPOINT.into(), model.into()).expect("ollama driver")
+    OllamaProvider::new(transport.clone(), GOLDEN_ENDPOINT.into(), model.into())
+        .expect("ollama driver")
 }
 
 // ---------------------------------------------------------------------------
@@ -286,7 +313,7 @@ use maos_domain::ports::inference::StopReason;
 use maos_providers::{AnthropicProvider, ProviderError};
 use serde_json::{json, Value};
 
-use super::{calls_and_held, events_result, outcome, refusal_of, token, Turn};
+use super::{calls_and_held, events_result, list_events, outcome, refusal_of, token, Turn};
 
 macro_rules! fx {
     ($dir:literal, $file:literal) => {
@@ -331,6 +358,15 @@ impl V {
             V::OpenAi => "sk-OPENAI-CONTINUATION-KEY-0123456789",
             V::Gemini => "AIzaGEMINI-CONTINUATION-KEY-0123456789",
             V::Kimi => "sk-KIMI-CONTINUATION-KEY-0123456789",
+        }
+    }
+
+    /// The vendor's own plain https origin: the only one a tool turn is carried on.
+    fn endpoint(self) -> &'static str {
+        match self {
+            V::OpenAi => "https://api.openai.com",
+            V::Gemini => "https://generativelanguage.googleapis.com",
+            V::Kimi => "https://api.moonshot.ai",
         }
     }
 
@@ -387,7 +423,7 @@ impl V {
     }
 
     fn driver(self, transport: &Arc<Posts>) -> Box<dyn Provider> {
-        self.driver_at(transport, ENDPOINT, self.key())
+        self.driver_at(transport, self.endpoint(), self.key())
     }
 
     fn first_reply(self) -> &'static str {
@@ -449,9 +485,12 @@ impl V {
 
     fn url(self) -> String {
         match self {
-            V::OpenAi => format!("{ENDPOINT}/v1/responses"),
-            V::Gemini => format!("{ENDPOINT}/v1beta/models/gemini-3.5-flash-lite:generateContent"),
-            V::Kimi => format!("{ENDPOINT}/v1/chat/completions"),
+            V::OpenAi => format!("{}/v1/responses", self.endpoint()),
+            V::Gemini => format!(
+                "{}/v1beta/models/gemini-3.5-flash-lite:generateContent",
+                self.endpoint()
+            ),
+            V::Kimi => format!("{}/v1/chat/completions", self.endpoint()),
         }
     }
 
@@ -585,6 +624,20 @@ impl V {
                 push("reasoning without id", &|r| {
                     r["output"][0].as_object_mut().unwrap().remove("id");
                 });
+                push("reasoning without summary", &|r| {
+                    r["output"][0].as_object_mut().unwrap().remove("summary");
+                });
+                push("reasoning summary not a list", &|r| {
+                    r["output"][0]["summary"] = json!("short")
+                });
+                push("duplicate reasoning id", &|r| {
+                    let item = r["output"][0].clone();
+                    r["output"].as_array_mut().unwrap().push(item);
+                });
+                push("arguments with a repeated member", &|r| {
+                    r["output"][1]["arguments"] =
+                        json!(r#"{"start":"a","start":"b","end":"2026-12-20T00:00:00Z"}"#)
+                });
                 push("encrypted content not text", &|r| {
                     r["output"][0]["encrypted_content"] = json!(7)
                 });
@@ -659,6 +712,15 @@ impl V {
                 push("signature not text", &|r| {
                     r["candidates"][0]["content"]["parts"][0]["thoughtSignature"] = json!(3)
                 });
+                push("call without args", &|r| {
+                    r["candidates"][0]["content"]["parts"][0]["functionCall"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("args");
+                });
+                push("args not an object", &|r| {
+                    r["candidates"][0]["content"]["parts"][0]["functionCall"]["args"] = json!([])
+                });
             }
             V::Kimi => {
                 push("user role", &|r| {
@@ -680,6 +742,10 @@ impl V {
                 push("arguments not an object", &|r| {
                     r["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"] =
                         json!("3")
+                });
+                push("arguments with a repeated member", &|r| {
+                    r["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"] =
+                        json!(r#"{"start":"a","start":"b","end":"2026-12-20T00:00:00Z"}"#)
                 });
                 push("duplicate call id", &|r| {
                     let call = r["choices"][0]["message"]["tool_calls"][0].clone();
@@ -885,8 +951,8 @@ fn vendor_artifacts_need_no_reasoning_and_keep_a_final_signature_when_returned()
         transport.body(1),
         fx!("kimi", "second_request_body_no_reasoning.json")
     );
-    // Gemini: a final signature is preserved when it comes back and is not
-    // required when it does not.
+    // Gemini: a final signature is kept, as the bytes the driver delivered, when it comes back
+    // and is not required when it does not.
     for (reply, signed) in [
         (fx!("gemini", "final_reply.json"), true),
         (fx!("gemini", "final_reply_no_signature.json"), false),
@@ -899,7 +965,50 @@ fn vendor_artifacts_need_no_reasoning_and_keep_a_final_signature_when_returned()
         let answer = provider.complete(&second).expect("final reply");
         assert_eq!(answer.text, "You have a standup at 09:30.");
         assert!(matches!(outcome(&second), ContinuationOutcome::Completed));
-        assert_eq!(reply.contains("thoughtSignature"), signed);
+        let kept = second
+            .continuation()
+            .and_then(ContinuationRequest::completion);
+        if !signed {
+            assert!(
+                kept.is_none(),
+                "no signature was returned, none is invented"
+            );
+            continue;
+        }
+        let kept = kept.expect("the signed final content is kept");
+        let reply_json: Value = serde_json::from_str(reply).unwrap();
+        let content = &reply_json["candidates"][0]["content"];
+        assert_eq!(kept.kind(), ContinuationKind::GeminiModelContent);
+        assert!(kept.is_completion() && !kept.is_replay_only());
+        // The delivered bytes are the reply's own content slice, signature included.
+        assert_eq!(
+            serde_json::from_slice::<Value>(kept.bytes()).unwrap(),
+            *content
+        );
+        assert!(String::from_utf8_lossy(kept.bytes())
+            .contains("SYNTHETIC-PLACEHOLDER-FINAL-SIGNATURE-NOT-A-VENDOR-VALUE"));
+        assert!(
+            reply
+                .as_bytes()
+                .windows(kept.bytes().len())
+                .any(|w| w == kept.bytes()),
+            "the bytes are the reply's own"
+        );
+        let shown = format!("{kept:?} {:?}", second.continuation());
+        assert!(!shown.contains("SYNTHETIC-PLACEHOLDER"), "{shown}");
+
+        // It is never resumable: presented as the state of a tool turn it is dropped before
+        // the wire, whoever presents it.
+        let again = turn.resumed(kept, results_of(&calls));
+        assert_eq!(
+            refusal_of(provider.check_intent(&again)),
+            "request refused: continuation binding_mismatch"
+        );
+        assert!(matches!(
+            outcome(&again),
+            ContinuationOutcome::Dropped(ContinuationRefusal::BindingMismatch)
+        ));
+        assert_eq!(transport.posts(), 2);
     }
 }
 
@@ -1017,21 +1126,47 @@ fn vendor_artifacts_refuse_replies_they_cannot_keep_whole() {
             let transport = Posts::with(&[&reply]);
             let provider = v.driver(&transport);
             let first = v.turn().first();
-            assert!(provider.complete(&first).is_err(), "{} {label}", v.name());
+            let result = provider.complete(&first);
             let published = first.continuation().and_then(ContinuationRequest::outcome);
-            assert!(
-                matches!(
-                    published,
-                    Some(ContinuationOutcome::Refused(ContinuationRefusal::Malformed)) | None
-                ),
-                "{} {label}: {published:?}",
-                v.name()
-            );
             assert!(
                 !matches!(published, Some(ContinuationOutcome::ToolUse { .. })),
                 "{} {label}",
                 v.name()
             );
+            if label == "usage missing" {
+                // Nothing trustworthy to bill: a typed error and no handle.
+                assert!(result.is_err(), "{} {label}", v.name());
+                assert!(
+                    matches!(
+                        published,
+                        Some(ContinuationOutcome::Refused(ContinuationRefusal::Malformed)) | None
+                    ),
+                    "{} {label}: {published:?}",
+                    v.name()
+                );
+                continue;
+            }
+            // A parsed reply with usage is billable: it comes back with its usage, no text, no
+            // calls and no handle, and says why it was refused.
+            let response = result.unwrap_or_else(|_| panic!("{} {label}: not billable", v.name()));
+            assert_eq!(response.usage.input_tokens, 11, "{} {label}", v.name());
+            assert!(response.usage.output_tokens > 0, "{} {label}", v.name());
+            assert!(response.text.is_empty(), "{} {label}", v.name());
+            assert_eq!(
+                response.stop_reason,
+                StopReason::ProviderStop("continuation_refused".into()),
+                "{} {label}",
+                v.name()
+            );
+            assert!(
+                matches!(
+                    published,
+                    Some(ContinuationOutcome::Refused(ContinuationRefusal::Malformed))
+                ),
+                "{} {label}: {published:?}",
+                v.name()
+            );
+            assert_eq!(transport.posts(), 1, "{} {label}", v.name());
         }
     }
 }
@@ -1073,6 +1208,26 @@ fn vendor_artifacts_a_second_tool_round_is_refused() {
     }
 }
 
+/// A reply the driver refused as a turn but whose usage it read: billable, with no text, calls or
+/// handle, and a published refusal.
+fn billable_refusal(
+    label: &str,
+    result: Result<maos_domain::ports::inference::InferenceResponse, ProviderError>,
+    req: &InferenceRequest,
+) {
+    let response = result.unwrap_or_else(|e| panic!("{label}: not billable: {e}"));
+    assert_eq!(response.usage.input_tokens, 11, "{label}");
+    assert!(response.usage.output_tokens > 0, "{label}");
+    assert!(response.text.is_empty(), "{label}");
+    assert!(
+        matches!(
+            outcome(req),
+            ContinuationOutcome::Refused(ContinuationRefusal::Malformed)
+        ),
+        "{label}"
+    );
+}
+
 #[test]
 fn vendor_artifacts_refuse_a_reply_over_the_turn_limits_and_keep_one_at_them() {
     let max_arg = |v: V| {
@@ -1096,19 +1251,8 @@ fn vendor_artifacts_refuse_a_reply_over_the_turn_limits_and_keep_one_at_them() {
             }
             let transport = Posts::with(&[&reply]);
             let first = v.turn().first();
-            assert!(
-                v.driver(&transport).complete(&first).is_err(),
-                "{} {label}",
-                v.name()
-            );
-            assert!(
-                matches!(
-                    outcome(&first),
-                    ContinuationOutcome::Refused(ContinuationRefusal::Malformed)
-                ),
-                "{} {label}",
-                v.name()
-            );
+            let result = v.driver(&transport).complete(&first);
+            billable_refusal(&format!("{} {label}", v.name()), result, &first);
         }
         // At the limits the same shapes are a turn.
         let at: Vec<(&str, String, usize)> = vec![
@@ -1141,6 +1285,26 @@ fn vendor_artifacts_refuse_a_reply_over_the_turn_limits_and_keep_one_at_them() {
             V::Kimi => huge["choices"][0]["message"]["reasoning_content"] = json!(pad),
         }
         let transport = Posts::with(&[&huge.to_string()]);
+        let first = v.turn().first();
+        let result = v.driver(&transport).complete(&first);
+        billable_refusal(&format!("{} artifact over 1 MiB", v.name()), result, &first);
+
+        // A reply past the envelope is refused before any value is built, so it has no usage.
+        let mut vast = huge.clone();
+        match v {
+            V::OpenAi => {
+                vast["output"][0]["encrypted_content"] = json!("x".repeat(2 * 1024 * 1024))
+            }
+            V::Gemini => {
+                vast["candidates"][0]["content"]["parts"][0]["thoughtSignature"] =
+                    json!("x".repeat(2 * 1024 * 1024))
+            }
+            V::Kimi => {
+                vast["choices"][0]["message"]["reasoning_content"] =
+                    json!("x".repeat(2 * 1024 * 1024))
+            }
+        }
+        let transport = Posts::with(&[&vast.to_string()]);
         let first = v.turn().first();
         assert!(
             v.driver(&transport).complete(&first).is_err(),
@@ -1202,31 +1366,37 @@ fn vendor_artifacts_unsupported_surfaces_are_refused_before_the_wire() {
         (
             "chat model on the openai identity",
             V::OpenAi,
-            Box::new(|t| V::OpenAi.driver_for(t, ENDPOINT, "gpt-4o-mini", V::OpenAi.key())),
+            Box::new(|t| {
+                V::OpenAi.driver_for(t, V::OpenAi.endpoint(), "gpt-4o-mini", V::OpenAi.key())
+            }),
             Box::new(|_| {}),
         ),
         (
             "undeclared sol version",
             V::OpenAi,
-            Box::new(|t| V::OpenAi.driver_for(t, ENDPOINT, "gpt-6.2-sol", V::OpenAi.key())),
+            Box::new(|t| {
+                V::OpenAi.driver_for(t, V::OpenAi.endpoint(), "gpt-6.2-sol", V::OpenAi.key())
+            }),
             Box::new(|_| {}),
         ),
         (
             "kimi pin on the openai identity",
             V::OpenAi,
-            Box::new(|t| V::OpenAi.driver_for(t, ENDPOINT, "kimi-k3.1-pro", V::OpenAi.key())),
+            Box::new(|t| {
+                V::OpenAi.driver_for(t, V::OpenAi.endpoint(), "kimi-k3.1-pro", V::OpenAi.key())
+            }),
             Box::new(|_| {}),
         ),
         (
             "sol pin on the kimi identity",
             V::Kimi,
-            Box::new(|t| V::Kimi.driver_for(t, ENDPOINT, "gpt-6-sol", V::Kimi.key())),
+            Box::new(|t| V::Kimi.driver_for(t, V::Kimi.endpoint(), "gpt-6-sol", V::Kimi.key())),
             Box::new(|_| {}),
         ),
         (
             "other kimi pin",
             V::Kimi,
-            Box::new(|t| V::Kimi.driver_for(t, ENDPOINT, "kimi-k3-pro", V::Kimi.key())),
+            Box::new(|t| V::Kimi.driver_for(t, V::Kimi.endpoint(), "kimi-k3-pro", V::Kimi.key())),
             Box::new(|_| {}),
         ),
         (
@@ -1244,13 +1414,21 @@ fn vendor_artifacts_unsupported_surfaces_are_refused_before_the_wire() {
         (
             "gemini endpoint with a path",
             V::Gemini,
-            Box::new(|t| V::Gemini.driver_at(t, "https://test.invalid/v1", V::Gemini.key())),
+            Box::new(|t| {
+                V::Gemini.driver_at(
+                    t,
+                    "https://generativelanguage.googleapis.com/v1",
+                    V::Gemini.key(),
+                )
+            }),
             Box::new(|_| {}),
         ),
         (
             "other gemini model",
             V::Gemini,
-            Box::new(|t| V::Gemini.driver_for(t, ENDPOINT, "gemini-3.5-flash", V::Gemini.key())),
+            Box::new(|t| {
+                V::Gemini.driver_for(t, V::Gemini.endpoint(), "gemini-3.5-flash", V::Gemini.key())
+            }),
             Box::new(|_| {}),
         ),
         (
@@ -1276,7 +1454,7 @@ fn vendor_artifacts_unsupported_surfaces_are_refused_before_the_wire() {
         (
             "plain http endpoint",
             V::OpenAi,
-            Box::new(|t| V::OpenAi.driver_at(t, "http://test.invalid", V::OpenAi.key())),
+            Box::new(|t| V::OpenAi.driver_at(t, "http://api.openai.com", V::OpenAi.key())),
             Box::new(|_| {}),
         ),
     ];
@@ -1482,9 +1660,9 @@ fn vendor_artifacts_binding_mismatch_is_recorded_for_another_driver_credential_e
             reloaded.credential_fingerprint(),
             provider.credential_fingerprint()
         );
-        let other_endpoint = v.driver_at(&transport, "https://other.invalid", v.key());
+        let other_endpoint = v.driver_at(&transport, &format!("{}/", v.endpoint()), v.key());
         let rotated_key = format!("{}-ROTATED", v.key());
-        let rotated = v.driver_at(&transport, ENDPOINT, &rotated_key);
+        let rotated = v.driver_at(&transport, v.endpoint(), &rotated_key);
         for (label, other) in [
             ("reloaded", &reloaded),
             ("endpoint", &other_endpoint),
@@ -2305,4 +2483,366 @@ fn vendor_artifacts_a_model_pin_equal_to_the_credential_is_refused_before_the_wi
 
 fn outcome_of(req: &InferenceRequest) -> Option<&ContinuationOutcome> {
     req.continuation().and_then(ContinuationRequest::outcome)
+}
+
+// ---------------------------------------------------------------------------
+// Publication, tool resolution, origins, concurrency and the reply envelope.
+
+type Rig = (&'static str, Arc<Posts>, Box<dyn Provider>, Turn);
+
+/// A driver of every kind that carries a tool turn, Anthropic included, over a transport that
+/// answers with that kind's first reply and then its final one. `origin` replaces the vendor's
+/// own.
+fn rigs_at(origin: Option<&str>) -> Vec<Rig> {
+    let mut rigs: Vec<Rig> = Vec::new();
+    for v in VENDORS {
+        let transport = Posts::with(&[v.first_reply(), v.final_reply()]);
+        let provider = v.driver_at(&transport, origin.unwrap_or(v.endpoint()), v.key());
+        rigs.push((v.name(), transport, provider, v.turn()));
+    }
+    let transport = Posts::with(&[super::FIRST_REPLY, super::FINAL_REPLY]);
+    let provider: Box<dyn Provider> = Box::new(
+        AnthropicProvider::with_api_key(
+            transport.clone(),
+            origin.unwrap_or(ENDPOINT).into(),
+            "claude-haiku-5-5".into(),
+            super::KEY.into(),
+        )
+        .unwrap(),
+    );
+    rigs.push(("anthropic", transport, provider, Turn::new()));
+    rigs
+}
+
+#[test]
+fn vendor_artifacts_an_invalid_usage_breakdown_publishes_no_handle() {
+    for v in VENDORS {
+        let mut reply = v.reply_json();
+        match v {
+            V::OpenAi => reply["usage"]["output_tokens_details"] = json!({"reasoning_tokens": 999}),
+            V::Kimi => {
+                reply["usage"]["completion_tokens_details"] = json!({"reasoning_tokens": 999})
+            }
+            V::Gemini => reply["usageMetadata"]["thoughtsTokenCount"] = json!("many"),
+        }
+        let transport = Posts::with(&[&reply.to_string()]);
+        let provider = v.driver(&transport);
+        let first = v.turn().first();
+        // A native caller holding a clone of the request is what a published handle would reach.
+        let clone = first.clone();
+        assert!(provider.complete(&first).is_err(), "{}", v.name());
+        for req in [&first, &clone] {
+            let published = req.continuation().and_then(ContinuationRequest::outcome);
+            assert!(
+                !matches!(published, Some(ContinuationOutcome::ToolUse { .. })),
+                "{}: a failed exchange left a handle",
+                v.name()
+            );
+            if v != V::Gemini {
+                assert!(
+                    matches!(
+                        published,
+                        Some(ContinuationOutcome::Refused(ContinuationRefusal::Malformed))
+                    ),
+                    "{}: {published:?}",
+                    v.name()
+                );
+            }
+        }
+        assert_eq!(transport.posts(), 1);
+    }
+}
+
+#[test]
+fn vendor_artifacts_a_resumed_turn_whose_tools_cannot_be_resolved_drops_its_artifact() {
+    let unsupported = ToolDefinition {
+        name: "list_events".into(),
+        description: "d".into(),
+        input_schema: json!({"type": "object",
+            "properties": {"start": {"$ref": "#/definitions/start"}}}),
+    };
+    let repeated_required = ToolDefinition {
+        name: "list_events".into(),
+        description: "d".into(),
+        input_schema: json!({"type": "object",
+            "properties": {"start": {"type": "string"}}, "required": ["start", "start"]}),
+    };
+    let candidates: Vec<(&str, Vec<ToolDefinition>)> = vec![
+        ("every tool removed", vec![]),
+        ("an unsupported schema", vec![unsupported]),
+        ("a repeated required entry", vec![repeated_required]),
+        ("a repeated name", vec![list_events(), list_events()]),
+    ];
+    for (name, transport, provider, turn) in rigs_at(None) {
+        let (calls, held) = start(V::OpenAi, &turn, &transport, &*provider);
+        for (label, tools) in &candidates {
+            // Anthropic admits any schema object; only the wires with a documented subset refuse
+            // a reference.
+            if name == "anthropic" && *label == "an unsupported schema" {
+                continue;
+            }
+            let mut changed = turn.clone();
+            changed.tools = tools.clone();
+            // The artifact presented against tools that cannot be resolved is dropped.
+            for entry in ["check_intent", "complete"] {
+                let req = changed.resumed(&held, results_of(&calls));
+                let result = match entry {
+                    "check_intent" => provider.check_intent(&req),
+                    _ => provider.complete(&req).map(drop),
+                };
+                assert_eq!(
+                    refusal_of(result),
+                    "request refused: continuation binding_mismatch",
+                    "{name} {label} {entry}"
+                );
+                assert!(
+                    matches!(
+                        outcome(&req),
+                        ContinuationOutcome::Dropped(ContinuationRefusal::BindingMismatch)
+                    ),
+                    "{name} {label} {entry}: {:?}",
+                    outcome(&req)
+                );
+            }
+            // The same declaration on a first turn is an invalid declaration, not a drop.
+            let first = changed.first();
+            let checked = provider.check_intent(&first);
+            assert!(
+                checked.is_err(),
+                "{name} {label}: a first turn with unusable tools was admitted"
+            );
+            assert_eq!(
+                refusal_of(checked),
+                "request refused: continuation malformed",
+                "{name} {label}"
+            );
+            assert!(
+                matches!(
+                    outcome(&first),
+                    ContinuationOutcome::Refused(ContinuationRefusal::Malformed)
+                ),
+                "{name} {label}"
+            );
+        }
+        assert_eq!(transport.posts(), 1, "{name}: nothing was sent");
+    }
+}
+
+#[test]
+fn vendor_artifacts_a_tool_turn_is_carried_only_on_the_vendors_own_origin() {
+    for origin in [
+        "https://test.invalid",
+        "https://api.example.invalid",
+        "https://example.com",
+        "http://localhost:8080",
+    ] {
+        for (name, transport, provider, turn) in rigs_at(Some(origin)) {
+            for entry in ["check_intent", "complete"] {
+                let req = turn.first();
+                let result = match entry {
+                    "check_intent" => provider.check_intent(&req),
+                    _ => provider.complete(&req).map(drop),
+                };
+                assert_eq!(
+                    refusal_of(result),
+                    "request refused: continuation provider_unsupported",
+                    "{name} {origin} {entry}"
+                );
+                assert!(
+                    matches!(
+                        outcome(&req),
+                        ContinuationOutcome::Refused(ContinuationRefusal::ProviderUnsupported)
+                    ),
+                    "{name} {origin} {entry}"
+                );
+            }
+            assert_eq!(transport.posts(), 0, "{name} {origin}: nothing was sent");
+        }
+    }
+    // Ordinary requests are not tool turns: they keep going to the configured endpoint.
+    let transport = Posts::with(&[V::Kimi.final_reply()]);
+    let provider = V::Kimi.driver_at(&transport, "https://test.invalid", V::Kimi.key());
+    let plain = V::Kimi.turn().base();
+    provider.complete(&plain).expect("an ordinary request");
+    assert_eq!(transport.url(0), "https://test.invalid/v1/chat/completions");
+}
+
+#[test]
+fn vendor_artifacts_two_clones_of_one_context_spend_one_exchange() {
+    for (name, transport, provider, turn) in rigs_at(None) {
+        let provider: Arc<dyn Provider> = Arc::from(provider);
+        let first = turn.first();
+        let clone = first.clone();
+        transport.hold(true);
+        let worker = {
+            let provider = Arc::clone(&provider);
+            std::thread::spawn(move || provider.complete(&first).map(drop))
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while transport.posts() == 0 {
+            assert!(std::time::Instant::now() < deadline, "{name}: no POST");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        // The second clone is refused at dispatch while the first is in flight: it comes back
+        // at once, where a second exchange would be held in flight beside the first.
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let rival = {
+            let (provider, clone) = (Arc::clone(&provider), clone.clone());
+            std::thread::spawn(move || {
+                sender.send(provider.complete(&clone).map(drop)).ok();
+            })
+        };
+        let refused = receiver.recv_timeout(std::time::Duration::from_secs(2));
+        let posts = transport.posts();
+        transport.hold(false);
+        rival.join().unwrap();
+        let refused =
+            refused.unwrap_or_else(|_| panic!("{name}: a second exchange was dispatched"));
+        assert!(
+            refused
+                .expect_err("a second exchange")
+                .to_string()
+                .contains("already answered"),
+            "{name}"
+        );
+        assert_eq!(posts, 1, "{name}: one exchange spent");
+        worker.join().unwrap().expect("the claimant completes");
+        assert_eq!(transport.posts(), 1, "{name}");
+        let (calls, _) = calls_and_held(&clone);
+        assert_eq!(calls.len(), 1, "{name}: the claimant's calls are published");
+        // An answered context is not sent again.
+        assert!(provider.complete(&clone).is_err(), "{name}");
+        assert_eq!(transport.posts(), 1, "{name}");
+    }
+}
+
+#[test]
+fn vendor_artifacts_a_reply_past_the_envelope_is_refused_before_it_is_built() {
+    // Many small values within the byte limit, and nesting within the parser's own limit: the
+    // envelope refuses them with the fixed refusal published, which a parse error would not.
+    let cardinality = format!("{{\"x\":[{}[]]}}", "[],".repeat(70_000));
+    let depth = format!("{{\"x\":{}0{}}}", "[".repeat(80), "]".repeat(80));
+    for body in [cardinality, depth] {
+        for (name, transport, provider, turn) in rigs_at(None) {
+            let transport_reply = Posts::with(&[&body]);
+            drop(transport);
+            let provider = {
+                // The same driver kind, over the hostile reply.
+                let _ = provider;
+                match name {
+                    "openai" => V::OpenAi.driver(&transport_reply),
+                    "gemini" => V::Gemini.driver(&transport_reply),
+                    "kimi" => V::Kimi.driver(&transport_reply),
+                    _ => Box::new(
+                        AnthropicProvider::with_api_key(
+                            transport_reply.clone(),
+                            ENDPOINT.into(),
+                            "claude-haiku-5-5".into(),
+                            super::KEY.into(),
+                        )
+                        .unwrap(),
+                    ) as Box<dyn Provider>,
+                }
+            };
+            let first = turn.first();
+            assert!(provider.complete(&first).is_err(), "{name}");
+            assert!(
+                matches!(
+                    outcome(&first),
+                    ContinuationOutcome::Refused(ContinuationRefusal::Malformed)
+                ),
+                "{name}: {:?}",
+                outcome(&first)
+            );
+        }
+    }
+}
+
+#[test]
+fn vendor_artifacts_the_openai_tool_is_sent_as_declared_without_a_strictness_claim() {
+    let transport = Posts::with(&[V::OpenAi.first_reply()]);
+    let provider = V::OpenAi.driver(&transport);
+    let turn = V::OpenAi.turn();
+    provider.complete(&turn.first()).expect("first turn");
+    let sent: Value = serde_json::from_str(&transport.body(0)).unwrap();
+    let tool = &sent["tools"][0];
+    assert_eq!(tool["parameters"], turn.tools[0].input_schema);
+    assert!(tool.get("strict").is_none(), "{tool}");
+    assert!(!transport.body(0).contains("\"strict\""));
+    // A schema outside the documented subset is refused, never normalized.
+    let mut open = turn.clone();
+    open.tools[0].input_schema["additionalProperties"] = json!("yes");
+    assert_eq!(
+        refusal_of(provider.check_intent(&open.first())),
+        "request refused: continuation malformed"
+    );
+}
+
+#[test]
+fn vendor_artifacts_a_model_pin_equal_to_the_anthropic_credential_is_refused_without_echo() {
+    let transport = Posts::with(&[]);
+    let provider = AnthropicProvider::with_api_key(
+        transport.clone(),
+        ENDPOINT.into(),
+        "claude-haiku-5-5".into(),
+        super::KEY.into(),
+    )
+    .unwrap();
+    let mut turn = Turn::new();
+    turn.model = Some(super::KEY.to_owned());
+    for entry in [
+        "complete",
+        "check_intent",
+        "complete_recorded",
+        "check_recording",
+    ] {
+        let req = turn.first();
+        let result = match entry {
+            "complete" => provider.complete(&req).map(drop),
+            "check_intent" => provider.check_intent(&req),
+            "complete_recorded" => provider.complete_recorded(&req).map(drop),
+            _ => provider.check_recording(&req),
+        };
+        let error = result.expect_err(entry);
+        let shown = format!("{error:?} {error} {:?}", outcome_of(&req));
+        assert!(!shown.contains(super::KEY), "{entry}: {shown}");
+    }
+    assert_eq!(transport.posts(), 0);
+}
+
+#[test]
+fn vendor_artifacts_an_answer_that_cannot_be_published_is_a_failure_not_a_success() {
+    for (name, transport, provider, turn) in rigs_at(None) {
+        let provider: Arc<dyn Provider> = Arc::from(provider);
+        let first = turn.first();
+        let ctx_holder = first.clone();
+        transport.hold(true);
+        let worker = {
+            let provider = Arc::clone(&provider);
+            std::thread::spawn(move || provider.complete(&first).map(drop))
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while transport.posts() == 0 {
+            assert!(std::time::Instant::now() < deadline, "{name}: no POST");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        // Another holder of the same context answers it while the exchange is in flight.
+        assert!(ctx_holder
+            .continuation()
+            .unwrap()
+            .publish(ContinuationOutcome::Refused(ContinuationRefusal::Malformed)));
+        transport.hold(false);
+        let result = worker.join().unwrap();
+        assert!(
+            result.is_err(),
+            "{name}: a reply paired with another's outcome was reported as a success"
+        );
+        assert!(
+            matches!(
+                outcome(&ctx_holder),
+                ContinuationOutcome::Refused(ContinuationRefusal::Malformed)
+            ),
+            "{name}: the earlier answer stands"
+        );
+    }
 }

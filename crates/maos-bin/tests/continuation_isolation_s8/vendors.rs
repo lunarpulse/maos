@@ -258,7 +258,7 @@ fn vendor_isolation_a_reloaded_or_rotated_credential_with_a_colliding_fingerprin
         );
         let rotated = v.driver_with(
             &transport_b,
-            ENDPOINT,
+            v.endpoint(),
             &format!("{}-ROTATED-0123456789", v.key()),
         );
         assert_ne!(a.credential_fingerprint(), rotated.credential_fingerprint());
@@ -724,4 +724,101 @@ fn vendor_isolation_ollama_refuses_any_continuation_and_serves_ordinary_requests
     );
     assert_eq!(port.complete(ordinary).expect("served").text, "hello");
     assert_eq!(transport.posts(), 1);
+}
+
+/// `reply` of `v` with `edit` applied.
+fn edited_reply(v: Vendor, edit: impl Fn(&mut Value)) -> String {
+    let mut reply: Value = serde_json::from_str(v.first_reply()).unwrap();
+    edit(&mut reply);
+    reply.to_string()
+}
+
+#[test]
+fn vendor_isolation_a_call_the_driver_cannot_keep_whole_runs_no_operation() {
+    let repeated = r#"{"start":"2026-12-19T00:00:00Z","start":"2026-12-25T00:00:00Z","end":"2026-12-26T00:00:00Z"}"#;
+    let cases: Vec<(&str, Vendor, String)> = vec![
+        (
+            "gemini call without args",
+            Vendor::Gemini,
+            edited_reply(Vendor::Gemini, |r| {
+                r["candidates"][0]["content"]["parts"][0]["functionCall"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("args");
+            }),
+        ),
+        (
+            "openai arguments with a repeated member",
+            Vendor::OpenAi,
+            edited_reply(Vendor::OpenAi, |r| {
+                r["output"][1]["arguments"] = json!(repeated)
+            }),
+        ),
+        (
+            "kimi arguments with a repeated member",
+            Vendor::Kimi,
+            edited_reply(Vendor::Kimi, |r| {
+                r["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"] =
+                    json!(repeated)
+            }),
+        ),
+    ];
+    for (label, v, reply) in cases {
+        let world = World::new();
+        let transport = Counting::with(&[&reply]);
+        let calendar = Calendar::new(false);
+        let tracer = world.tracer(
+            world.port_as(v.id(), v.driver(&transport)),
+            Arc::clone(&calendar),
+        );
+        let token = world.owned_token_for(v.id(), "alice", "task-1");
+        let error = tracer.run(&v.spec(), &token).expect_err(label);
+        assert!(
+            matches!(&error, maos_bin::continuation_tracer::TracerError::Refused(why)
+                if *why == ContinuationRefusal::Malformed),
+            "{label}: {error:?}"
+        );
+        assert!(calendar.queries().is_empty(), "{label}: an operation ran");
+        assert_eq!(transport.posts(), 1, "{label}");
+    }
+}
+
+#[test]
+fn vendor_isolation_a_signed_final_reply_keeps_its_signature_as_evidence_beside_the_answer() {
+    let world = World::new();
+    let v = Vendor::Gemini;
+    let transport = Counting::with(&[v.first_reply(), v.final_reply()]);
+    let tracer = world.tracer(
+        world.port_as(v.id(), v.driver(&transport)),
+        Calendar::new(false),
+    );
+    let token = world.owned_token_for(v.id(), "alice", "task-1");
+    let report = tracer.run(&v.spec(), &token).expect("the turn");
+    let kept = report.completion.expect("the final signature is kept");
+    assert_eq!(kept.kind, v.kind());
+    let reply: Value = serde_json::from_str(v.final_reply()).unwrap();
+    let content = reply["candidates"][0]["content"].to_string();
+    assert!(
+        kept.len > 0 && kept.len >= content.len() - 8,
+        "{}",
+        kept.len
+    );
+    assert_ne!(
+        kept, report.held,
+        "the final content is not the tool turn's state"
+    );
+
+    // An unsigned final reply keeps nothing.
+    let transport = Counting::with(&[
+        v.first_reply(),
+        include_str!(
+            "../../../maos-providers/tests/fixtures/continuation/gemini/final_reply_no_signature.json"
+        ),
+    ]);
+    let tracer = world.tracer(
+        world.port_as(v.id(), v.driver(&transport)),
+        Calendar::new(false),
+    );
+    let report = tracer.run(&v.spec(), &token).expect("the turn");
+    assert!(report.completion.is_none());
 }

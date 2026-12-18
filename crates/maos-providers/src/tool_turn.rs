@@ -10,11 +10,12 @@
 use std::collections::HashSet;
 
 use maos_domain::ports::continuation::{
-    ContinuationEvidence, ContinuationKind, ContinuationOutcome, ContinuationRefusal,
-    ContinuationRequest, CredentialGeneration, HeldContinuation, ToolCall, ToolDefinition,
-    ToolResult, MAX_CALL_INPUT_BYTES, MAX_RESULT_BYTES, MAX_TURN_CALLS, MAX_TURN_RESULT_BYTES,
+    ContinuationClaim, ContinuationEvidence, ContinuationKind, ContinuationOutcome,
+    ContinuationRefusal, ContinuationRequest, CredentialGeneration, HeldContinuation, ToolCall,
+    ToolDefinition, ToolResult, MAX_CALL_INPUT_BYTES, MAX_RESULT_BYTES, MAX_TURN_CALLS,
+    MAX_TURN_RESULT_BYTES,
 };
-use maos_domain::ports::inference::{InferenceRequest, InferenceResponse};
+use maos_domain::ports::inference::{InferenceRequest, InferenceResponse, StopReason};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -25,6 +26,15 @@ const MAX_NAME: usize = 64;
 const MAX_ID: usize = 128;
 /// The most bytes of one reply's artifact the driver keeps and sends back.
 pub(crate) const MAX_CONTENT_BYTES: usize = 1024 * 1024;
+/// The most bytes of one reply body a tool turn parses: the artifact limit and
+/// room for the envelope around it (ids, usage, model).
+const MAX_REPLY_BYTES: usize = MAX_CONTENT_BYTES + 64 * 1024;
+/// The most JSON values (containers and elements) one reply may hold.
+const MAX_REPLY_VALUES: usize = 64 * 1024;
+/// The deepest nesting one reply may hold.
+const MAX_REPLY_DEPTH: usize = 64;
+/// The stop reason of a billable reply the driver refused as a turn.
+pub(crate) const REFUSED_STOP: &str = "continuation_refused";
 
 /// Everything an artifact is bound to, apart from its own bytes.
 #[derive(Clone, Copy)]
@@ -147,6 +157,75 @@ pub(crate) fn refuse_recording(req: &InferenceRequest) -> Result<(), ProviderErr
     }
 }
 
+/// Whether `body` is within the continuation envelope: bounded bytes, nesting
+/// and number of values. Measured on the raw bytes in one pass without
+/// building anything, so a reply cannot expand into more heap than a turn is
+/// allowed before it is refused.
+pub(crate) fn within_envelope(body: &[u8]) -> bool {
+    if body.len() > MAX_REPLY_BYTES {
+        return false;
+    }
+    let (mut depth, mut values, mut i) = (0usize, 0usize, 0usize);
+    while let Some(&byte) = body.get(i) {
+        match byte {
+            b'"' => match skip_string(body, i) {
+                Some(end) => {
+                    i = end;
+                    continue;
+                }
+                None => return false,
+            },
+            b'{' | b'[' => {
+                depth += 1;
+                values += 1;
+                if depth > MAX_REPLY_DEPTH {
+                    return false;
+                }
+            }
+            b'}' | b']' => depth = depth.saturating_sub(1),
+            b',' => values += 1,
+            _ => {}
+        }
+        if values > MAX_REPLY_VALUES {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Parse the reply body of a tool turn: within the envelope first, then
+/// without repeated member names. A reply outside the envelope is refused
+/// before any value is built, so no usage is read from it.
+pub(crate) fn parse_reply(body: &[u8], ctx: &ContinuationRequest) -> Result<Value, ProviderError> {
+    if !within_envelope(body) {
+        return Err(refuse(ctx, ContinuationRefusal::Malformed));
+    }
+    crate::provider::parse_body(body)
+}
+
+/// The arguments of one function call a vendor sent as a string: within the
+/// per-call limit, one JSON object without repeated member names. The string
+/// itself stays the artifact's own bytes for replay; only this reading is
+/// what the host executes.
+pub(crate) fn call_arguments(arguments: &str) -> Result<Value, ContinuationRefusal> {
+    if arguments.len() > MAX_CALL_INPUT_BYTES {
+        return Err(ContinuationRefusal::Malformed);
+    }
+    match crate::provider::parse_body(arguments.as_bytes()) {
+        Ok(value) if value.is_object() => Ok(value),
+        _ => Err(ContinuationRefusal::Malformed),
+    }
+}
+
+/// The one exchange of `ctx`, claimed at the moment it is dispatched; a
+/// context that was answered or is already being answered is refused.
+pub(crate) fn claim(ctx: &ContinuationRequest) -> Result<ContinuationClaim<'_>, ProviderError> {
+    ctx.claim().ok_or_else(|| {
+        ProviderError::Serde("request refused: continuation already answered".into())
+    })
+}
+
 /// A resumed turn whose binding cannot be resolved (an unusable model, a
 /// reasoning setting the model refuses) discards its artifact and says so with
 /// a fixed typed drop, besides the refusal the caller gets.
@@ -200,9 +279,10 @@ impl Calls {
         if self.calls.len() >= MAX_TURN_CALLS || !self.ids.insert(id.to_owned()) {
             return Err(ContinuationRefusal::Malformed);
         }
-        match serde_json::to_vec(input) {
-            Ok(rendered) if rendered.len() <= MAX_CALL_INPUT_BYTES => {}
-            _ => return Err(ContinuationRefusal::Malformed),
+        // Measured while rendering into a sink that stops at the limit: the
+        // argument is copied only once it is admitted.
+        if serde_json::to_writer(Limit(0), input).is_err() {
+            return Err(ContinuationRefusal::Malformed);
         }
         self.calls.push(ToolCall {
             id: id.to_owned(),
@@ -214,6 +294,23 @@ impl Calls {
 
     pub(crate) fn into_vec(self) -> Vec<ToolCall> {
         self.calls
+    }
+}
+
+/// A sink that counts what is written and fails past [`MAX_CALL_INPUT_BYTES`].
+struct Limit(usize);
+
+impl std::io::Write for Limit {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 += buf.len();
+        if self.0 > MAX_CALL_INPUT_BYTES {
+            return Err(std::io::ErrorKind::OutOfMemory.into());
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
     }
 }
 
@@ -267,16 +364,21 @@ pub(crate) fn vet(
         .ok_or_else(|| refuse(ctx, ContinuationRefusal::GenerationUnavailable))?;
     let malformed = || refuse(ctx, ContinuationRefusal::Malformed);
     let tools = ctx.tools();
-    if tools.is_empty() || tools.len() > MAX_TOOLS {
-        return Err(malformed());
-    }
-    for (i, tool) in tools.iter().enumerate() {
-        if !valid_name(&tool.name)
-            || !(surface.schema_ok)(&tool.input_schema)
-            || tools[..i].iter().any(|earlier| earlier.name == tool.name)
-        {
-            return Err(malformed());
-        }
+    let usable = !tools.is_empty()
+        && tools.len() <= MAX_TOOLS
+        && tools.iter().enumerate().all(|(i, tool)| {
+            valid_name(&tool.name)
+                && (surface.schema_ok)(&tool.input_schema)
+                && !tools[..i].iter().any(|earlier| earlier.name == tool.name)
+        });
+    if !usable {
+        // An artifact presented against tools that cannot be resolved is
+        // dropped; an invalid declaration on a first turn is malformed.
+        return Err(if ctx.held().is_some() {
+            refuse(ctx, ContinuationRefusal::BindingMismatch)
+        } else {
+            malformed()
+        });
     }
     let context = BindingParts {
         provider: surface.provider,
@@ -309,6 +411,9 @@ pub(crate) fn vet(
     };
     if held.is_replay_only() {
         return Err(refuse(ctx, ContinuationRefusal::ReplayOnly));
+    }
+    if held.is_completion() {
+        return Err(refuse(ctx, ContinuationRefusal::BindingMismatch));
     }
     if held.kind() != surface.kind || held.binding() != &binding(&context, &held.evidence()) {
         return Err(refuse(ctx, ContinuationRefusal::BindingMismatch));
@@ -366,11 +471,36 @@ pub(crate) fn hold(kind: ContinuationKind, raw: &[u8], vetted: &Vetted) -> HeldC
 pub(crate) struct Staged {
     response: InferenceResponse,
     outcome: ContinuationOutcome,
+    completion: Option<HeldContinuation>,
 }
 
 impl Staged {
     pub(crate) fn new(response: InferenceResponse, outcome: ContinuationOutcome) -> Self {
-        Self { response, outcome }
+        Self {
+            response,
+            outcome,
+            completion: None,
+        }
+    }
+
+    /// A reply whose usage was read but whose artifact could not be kept
+    /// whole: billable, with no text, no calls and no handle.
+    pub(crate) fn refused(mut response: InferenceResponse, why: ContinuationRefusal) -> Self {
+        response.text.clear();
+        response.stop_reason = StopReason::ProviderStop(REFUSED_STOP.into());
+        Self::new(response, ContinuationOutcome::Refused(why))
+    }
+
+    /// Keep the artifact of a final reply beside its answer.
+    pub(crate) fn with_completion(mut self, held: HeldContinuation) -> Self {
+        self.completion = Some(held);
+        self
+    }
+
+    /// The output tokens the reply reports, for the checks that must pass
+    /// before anything is published.
+    pub(crate) fn output_tokens(&self) -> u32 {
+        self.response.usage.output_tokens
     }
 
     /// Check the served model against `requested` and publish. Only an exact
@@ -384,15 +514,20 @@ impl Staged {
         ctx: &ContinuationRequest,
         requested: &str,
         credential: &str,
-    ) -> InferenceResponse {
+    ) -> Result<InferenceResponse, ProviderError> {
         let Self {
             mut response,
             outcome,
+            completion,
         } = self;
         crate::provider::redact_model_credential(&mut response, credential);
         let served = response.provider_attribution.model_id.as_deref();
-        if served == Some(requested) {
-            ctx.publish(outcome);
+        let published = if served == Some(requested) {
+            // The artifact of a final reply is visible before its outcome is.
+            if let Some(held) = completion {
+                ctx.publish_completion(held);
+            }
+            ctx.publish(outcome)
         } else {
             let why = if served.is_none() {
                 ContinuationRefusal::ReturnedModelMissing
@@ -400,9 +535,24 @@ impl Staged {
                 ContinuationRefusal::ReturnedModelMismatch
             };
             response.provider_attribution.model_id = None;
-            ctx.publish(ContinuationOutcome::Refused(why));
+            ctx.publish(ContinuationOutcome::Refused(why))
+        };
+        // The exchange was claimed for this call alone: an answer that cannot
+        // be published is a failure, never a success paired with another's.
+        if published {
+            Ok(response)
+        } else {
+            Err(ProviderError::Serde(
+                "request refused: continuation already answered".into(),
+            ))
         }
-        response
+    }
+
+    /// Fail an exchange whose reply was read but whose metadata is not valid,
+    /// leaving a fixed refusal and no handle for the host.
+    pub(crate) fn reject(ctx: &ContinuationRequest, error: ProviderError) -> ProviderError {
+        ctx.publish(ContinuationOutcome::Refused(ContinuationRefusal::Malformed));
+        error
     }
 }
 
@@ -540,17 +690,13 @@ pub(crate) fn https_origin(endpoint: &str) -> bool {
     path.is_empty() && crate::provider::validate_receipt_endpoint(endpoint).is_ok()
 }
 
-/// Whether `endpoint` is the plain https origin of the vendor host `host`, or a
-/// reserved `.invalid` origin, which resolves nowhere and so cannot be a live
-/// compatible endpoint. Any other origin, a port or a path is not the vendor's.
+/// Whether `endpoint` is the plain https origin of the vendor host `host`. Any
+/// other origin, a port or a path is not the vendor's.
 pub(crate) fn vendor_origin(endpoint: &str, host: &str) -> bool {
-    if !https_origin(endpoint) {
-        return false;
-    }
-    let authority = endpoint["https://".len()..]
-        .trim_end_matches('/')
-        .to_ascii_lowercase();
-    authority == host || authority.ends_with(".invalid")
+    https_origin(endpoint)
+        && endpoint["https://".len()..]
+            .trim_end_matches('/')
+            .eq_ignore_ascii_case(host)
 }
 
 /// The deepest nesting of a tool's input schema the drivers admit.
@@ -638,7 +784,11 @@ fn schema_node_ok(node: &Value, extra: &[&str], depth: usize) -> bool {
                 name.as_str()
                     .is_some_and(|name| properties.is_some_and(|p| p.contains_key(name)))
             });
-            if !all_properties {
+            let distinct = names
+                .iter()
+                .enumerate()
+                .all(|(i, name)| !names[..i].contains(name));
+            if !all_properties || !distinct {
                 return false;
             }
         }
@@ -654,6 +804,25 @@ fn schema_node_ok(node: &Value, extra: &[&str], depth: usize) -> bool {
         Some(_) => return false,
     }
     true
+}
+
+/// Whether no `required` array anywhere in `node` names a property twice: a repeated entry is
+/// not a valid JSON Schema, whatever else a wire admits.
+pub(crate) fn required_entries_distinct(node: &Value) -> bool {
+    match node {
+        Value::Object(map) => map.iter().all(|(key, value)| {
+            let distinct = match (key.as_str(), value) {
+                ("required", Value::Array(names)) => names
+                    .iter()
+                    .enumerate()
+                    .all(|(i, name)| !names[..i].contains(name)),
+                _ => true,
+            };
+            distinct && required_entries_distinct(value)
+        }),
+        Value::Array(items) => items.iter().all(required_entries_distinct),
+        _ => true,
+    }
 }
 
 /// Write `value` as compact JSON into `out`.
@@ -919,6 +1088,7 @@ mod tests {
             json!({"type": "object", "properties": {"a": {"type": "null"}}}),
             json!({"type": "object", "properties": {"a": {"$ref": "#"}}}),
             json!({"type": "object", "required": ["missing"]}),
+            json!({"type": "object", "properties": {"a": {"type": "string"}}, "required": ["a", "a"]}),
             json!({"type": "object", "properties": [], }),
             json!({"type": "object", "additionalProperties": false}),
             json!({"type": "object", "properties": {"a": {"type": "array", "items": 3}}}),
@@ -939,17 +1109,15 @@ mod tests {
     }
 
     #[test]
-    fn only_the_vendors_own_plain_origin_or_a_reserved_invalid_one_is_a_vendor_origin() {
+    fn only_the_vendors_own_plain_origin_is_a_vendor_origin() {
         let host = "api.example.com";
-        for ok in [
-            "https://api.example.com",
-            "https://API.example.com/",
-            "https://test.invalid",
-            "https://a.b.invalid",
-        ] {
+        for ok in ["https://api.example.com", "https://API.example.com/"] {
             assert!(vendor_origin(ok, host), "{ok}");
         }
         for refused in [
+            "https://test.invalid",
+            "https://a.b.invalid",
+            "https://api.example.com.invalid",
             "http://api.example.com",
             "https://api.example.com:8443",
             "https://api.example.com/v1",
@@ -962,6 +1130,62 @@ mod tests {
         ] {
             assert!(!vendor_origin(refused, host), "{refused}");
         }
+    }
+
+    #[test]
+    fn a_repeated_required_entry_is_refused_wherever_it_nests() {
+        assert!(required_entries_distinct(
+            &json!({"type": "object", "required": ["a", "b"]})
+        ));
+        assert!(!required_entries_distinct(
+            &json!({"type": "object", "required": ["a", "a"]})
+        ));
+        assert!(!required_entries_distinct(
+            &json!({"type": "object", "properties": {"p": {"type": "object", "required": ["x", "x"]}}})
+        ));
+    }
+
+    #[test]
+    fn the_reply_envelope_is_measured_on_the_bytes_before_anything_is_built() {
+        assert!(within_envelope(br#"{"a":[1,2,{"b":"]]]]"}],"c":"\"[["}"#));
+        // Bytes, nesting and cardinality each have a limit of their own.
+        assert!(!within_envelope(&vec![b' '; MAX_REPLY_BYTES + 1]));
+        let deep = format!(
+            "{}0{}",
+            "[".repeat(MAX_REPLY_DEPTH + 1),
+            "]".repeat(MAX_REPLY_DEPTH + 1)
+        );
+        assert!(!within_envelope(deep.as_bytes()));
+        let shallow = format!(
+            "{}0{}",
+            "[".repeat(MAX_REPLY_DEPTH),
+            "]".repeat(MAX_REPLY_DEPTH)
+        );
+        assert!(within_envelope(shallow.as_bytes()));
+        let many = format!("[{}0]", "[],".repeat(MAX_REPLY_VALUES));
+        assert!(!within_envelope(many.as_bytes()));
+        // A string that never ends is not a document the scan can follow.
+        assert!(!within_envelope(br#"{"a":"unterminated"#));
+    }
+
+    #[test]
+    fn call_arguments_are_one_object_without_a_repeated_member() {
+        assert!(call_arguments(r#"{"a":1,"b":{"c":2}}"#).is_ok());
+        for refused in [
+            r#"{"a":1,"a":2}"#,
+            r#"{"a":{"b":1,"b":2}}"#,
+            "[]",
+            "3",
+            "{",
+            r#"{"a":1} {"b":2}"#,
+        ] {
+            assert!(call_arguments(refused).is_err(), "{refused}");
+        }
+        assert!(call_arguments(&format!(
+            r#"{{"a":"{}"}}"#,
+            "x".repeat(MAX_CALL_INPUT_BYTES)
+        ))
+        .is_err());
     }
 
     #[test]

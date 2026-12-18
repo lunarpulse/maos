@@ -55,7 +55,7 @@ fn first_for(
     v: Vendor,
     entries: &[ReplayEntry],
 ) -> (Arc<ContinuationReplayPort>, InferenceRequest) {
-    let port = Arc::new(ContinuationReplayPort::new(entries.to_vec()));
+    let port = replay_port(entries.to_vec());
     let tracer = offline_tracer(Arc::clone(&port));
     let first = tracer.first_request(&v.spec(), &replay_token()).unwrap();
     (port, first)
@@ -67,7 +67,7 @@ fn vendor_replay_serves_the_recorded_turn_offline_and_matches_the_live_report() 
         let recorded = recorded_turn(v);
         assert_eq!(recorded.entries.len(), 2, "{}", v.id());
         assert_eq!(recorded.report.held.kind, v.kind());
-        let port = Arc::new(ContinuationReplayPort::new(recorded.entries.clone()));
+        let port = replay_port(recorded.entries.clone());
         let report = offline_tracer(Arc::clone(&port))
             .run(&v.spec(), &replay_token())
             .expect("the replayed turn");
@@ -240,7 +240,7 @@ fn vendor_replay_releases_a_recording_only_to_its_owner_provider_and_pid() {
             ("another principal", "bob", "task-1"),
             ("another task", "alice", "task-2"),
         ] {
-            let port = Arc::new(ContinuationReplayPort::new(recorded.entries.clone()));
+            let port = replay_port_for(recorded.entries.clone(), principal, task);
             let error = offline_tracer_for(Arc::clone(&port), principal, task)
                 .run(&v.spec(), &replay_token())
                 .expect_err(label);
@@ -252,7 +252,7 @@ fn vendor_replay_releases_a_recording_only_to_its_owner_provider_and_pid() {
             );
             assert_eq!(port.served(), 0);
         }
-        let port = Arc::new(ContinuationReplayPort::new(recorded.entries.clone()));
+        let port = replay_port(recorded.entries.clone());
         let tracer = offline_tracer(Arc::clone(&port));
         let mut other_provider = v.spec();
         other_provider.provider_id = Some("another".into());
@@ -267,7 +267,7 @@ fn vendor_replay_releases_a_recording_only_to_its_owner_provider_and_pid() {
         other_pid.spirit_pid = PID + 1;
         assert_eq!(
             drift_of(port.complete(other_pid)),
-            "continuation replay drift at seq 0: owner"
+            "continuation replay: the request's owner is not authenticated"
         );
         assert_eq!(port.served(), 0);
     }
@@ -402,7 +402,7 @@ fn vendor_replay_a_billable_refused_exchange_is_recorded_and_reproduced() {
             let last = entries.last().unwrap().evidence_json();
             assert_eq!(last["outcome"], "refused");
             assert_eq!(last["refusal"], expected.as_str());
-            let port = Arc::new(ContinuationReplayPort::new(entries));
+            let port = replay_port(entries);
             let replayed = offline_tracer(Arc::clone(&port))
                 .run(&v.spec(), &replay_token())
                 .expect_err(label);
@@ -479,4 +479,90 @@ fn vendor_replay_a_cassette_cannot_record_or_replay_a_continuation_of_any_kind()
         );
         assert_eq!(std::fs::read(&committed).unwrap(), before);
     }
+}
+
+#[test]
+fn vendor_replay_a_turn_the_driver_could_not_keep_whole_is_billable_recorded_and_reproduced() {
+    let repeated = r#"{"start":"a","start":"b","end":"c"}"#;
+    for v in VENDORS {
+        let world = World::new();
+        let mut reply: Value = serde_json::from_str(v.first_reply()).unwrap();
+        match v {
+            Vendor::OpenAi => reply["output"][1]["arguments"] = json!(repeated),
+            Vendor::Gemini => {
+                reply["candidates"][0]["content"]["parts"][0]["functionCall"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("args");
+            }
+            Vendor::Kimi => {
+                reply["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"] =
+                    json!(repeated)
+            }
+        }
+        let transport = Counting::with(&[&reply.to_string()]);
+        let recorder = Arc::new(ContinuationRecorder::new(
+            world.port_as(v.id(), v.driver(&transport)),
+        ));
+        let tracer = Tracer::new(
+            recorder.clone(),
+            registry_authority(Arc::clone(&world.registry)),
+            Calendar::new(false),
+        );
+        let token = world.owned_token_for(v.id(), "alice", "task-1");
+        let request = tracer.first_request(&v.spec(), &token).unwrap();
+        // The recorder keeps the exchange: it was spent and billable, not an error.
+        let live = recorder
+            .complete(request.clone())
+            .expect("a billable reply");
+        assert_eq!(live.usage.input_tokens, 11, "{}", v.id());
+        assert!(live.usage.output_tokens > 0, "{}", v.id());
+        assert!(live.text.is_empty(), "{}", v.id());
+        let entries = recorder.finish().expect("a whole record");
+        assert_eq!(entries.len(), 1, "{}", v.id());
+        let evidence = entries[0].evidence_json();
+        assert_eq!(evidence["outcome"], "refused");
+        assert_eq!(evidence["refusal"], "malformed");
+        assert_eq!(evidence["produced"], Value::Null);
+        // Replay reproduces the billable reply, usage included, with no handle.
+        let port = replay_port(entries);
+        let replayed_request = offline_tracer(Arc::clone(&port))
+            .first_request(&v.spec(), &replay_token())
+            .unwrap();
+        let replayed = port
+            .complete(replayed_request.clone())
+            .expect("the recorded reply");
+        assert_eq!(replayed.usage, live.usage, "{}", v.id());
+        assert!(matches!(
+            replayed_request
+                .continuation()
+                .and_then(ContinuationRequest::outcome),
+            Some(ContinuationOutcome::Refused(ContinuationRefusal::Malformed))
+        ));
+    }
+}
+
+#[test]
+fn vendor_replay_a_signed_final_reply_is_recorded_as_evidence_only_and_reproduced() {
+    let v = Vendor::Gemini;
+    let recorded = recorded_turn(v);
+    let kept = recorded
+        .report
+        .completion
+        .expect("the final signature is kept");
+    let last = recorded.entries[1].evidence_json();
+    assert_eq!(last["outcome"], "completed");
+    assert_eq!(last["produced"]["kind"], v.kind().as_str());
+    assert_eq!(last["produced"]["sha256"], kept.digest_hex());
+    assert_eq!(last["produced"]["len"], kept.len);
+    let shown = format!("{:?} {last}", recorded.entries[1]);
+    assert!(!shown.contains("SYNTHETIC-PLACEHOLDER"), "{shown}");
+    let port = replay_port(recorded.entries.clone());
+    let report = offline_tracer(Arc::clone(&port))
+        .run(&v.spec(), &replay_token())
+        .expect("the replayed turn");
+    assert_eq!(
+        report, recorded.report,
+        "replay reproduces the signed final"
+    );
 }

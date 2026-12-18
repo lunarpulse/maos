@@ -90,6 +90,19 @@ impl AnthropicProvider {
 }
 
 impl AnthropicProvider {
+    /// A request carrying continuation state is carried only on Anthropic's own
+    /// plain https origin: the key and the turn's private state go nowhere
+    /// else. Any other origin is refused before anything else is judged.
+    fn gate(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
+        if req.continuation().is_none()
+            || crate::tool_turn::vendor_origin(&self.endpoint_url, "api.anthropic.com")
+        {
+            Ok(())
+        } else {
+            crate::tool_turn::refuse_unsupported(req)
+        }
+    }
+
     /// Story 18-3 (R3): a request pinning `options.model_id` (the eval
     /// judge) is served — and attributed — by that model; else the
     /// configured default. No pin and no default is `Unconfigured`.
@@ -122,6 +135,12 @@ impl AnthropicProvider {
             ("anthropic-version", crate::request_plan::API_VERSION),
             ("content-type", "application/json"),
         ];
+        // The one exchange of a continuation context is claimed where it is
+        // dispatched: only the claimant sends and publishes.
+        let mut claim = match &vetted {
+            Some((ctx, _)) => Some(crate::tool_turn::claim(ctx)?),
+            None => None,
+        };
         // A non-2xx is a typed rejection carrying Anthropic's own
         // `{"type":"error","error":{"type","message"}}` — never a bare status.
         // A tool turn sends private state the vendor's message may quote, so
@@ -144,7 +163,13 @@ impl AnthropicProvider {
             )?,
         };
 
-        let json = crate::provider::parse_body(&reply.body)?;
+        if let Some(claim) = claim.as_mut() {
+            claim.spent();
+        }
+        let json = match &vetted {
+            Some((ctx, _)) => crate::tool_turn::parse_reply(&reply.body, ctx)?,
+            None => crate::provider::parse_body(&reply.body)?,
+        };
         let response = match &vetted {
             Some((ctx, vetted)) => crate::anthropic_tool_turn::read_reply(
                 &reply.body,
@@ -153,7 +178,7 @@ impl AnthropicProvider {
                 ctx,
                 vetted,
             )?
-            .settle(ctx, model_id, &self.api_key),
+            .settle(ctx, model_id, &self.api_key)?,
             None => {
                 let mut response = parse_response(&json, &self.endpoint_url)?;
                 crate::provider::redact_model_credential(&mut response, &self.api_key);
@@ -213,6 +238,7 @@ impl Provider for AnthropicProvider {
     }
 
     fn complete(&self, req: &InferenceRequest) -> Result<InferenceResponse, ProviderError> {
+        self.gate(req)?;
         let model_id = crate::tool_turn::unresolved(req, self.model(req))?;
         crate::tool_turn::unresolved(
             req,
@@ -234,6 +260,7 @@ impl Provider for AnthropicProvider {
     }
 
     fn check_intent(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
+        self.gate(req)?;
         let model_id = crate::tool_turn::unresolved(req, self.model(req))?;
         crate::tool_turn::unresolved(
             req,

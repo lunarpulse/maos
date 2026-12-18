@@ -19,7 +19,6 @@
 
 use maos_domain::ports::continuation::{
     ContinuationKind, ContinuationOutcome, ContinuationRefusal, ContinuationRequest, ToolCall,
-    MAX_CALL_INPUT_BYTES,
 };
 use maos_domain::ports::inference::{
     InferenceResponse, ProviderAttribution, StopReason, TokenUsage,
@@ -28,7 +27,7 @@ use serde_json::{json, Value};
 
 use crate::provider::ProviderError;
 use crate::tool_turn::{
-    hold, json_schema_ok, raw_first, raw_is, raw_member, refuse, write_json, Calls, Staged,
+    call_arguments, hold, json_schema_ok, raw_first, raw_is, raw_member, write_json, Calls, Staged,
     Surface, Vetted, MAX_CONTENT_BYTES,
 };
 
@@ -92,12 +91,7 @@ fn read_message(message: &Value) -> Result<Reply, ContinuationRefusal> {
                 ) else {
                     return Err(ContinuationRefusal::Malformed);
                 };
-                if arguments.len() > MAX_CALL_INPUT_BYTES {
-                    return Err(ContinuationRefusal::Malformed);
-                }
-                let input: Value =
-                    serde_json::from_str(arguments).map_err(|_| ContinuationRefusal::Malformed)?;
-                calls.push(id, name, &input)?;
+                calls.push(id, name, &call_arguments(arguments)?)?;
             }
         }
         Some(_) => return Err(ContinuationRefusal::Malformed),
@@ -200,17 +194,8 @@ pub(crate) fn read_reply(
     body: &[u8],
     json: &Value,
     endpoint_url: &str,
-    ctx: &ContinuationRequest,
     vetted: &Vetted,
 ) -> Result<Staged, ProviderError> {
-    let malformed = || refuse(ctx, ContinuationRefusal::Malformed);
-    let choices = json
-        .get("choices")
-        .and_then(Value::as_array)
-        .filter(|choices| choices.len() == 1)
-        .ok_or_else(malformed)?;
-    let choice = &choices[0];
-    let message = choice.get("message").ok_or_else(malformed)?;
     let usage = json.get("usage");
     let input_tokens = crate::provider::usage_count(usage, "prompt_tokens")?;
     let output_tokens = crate::provider::usage_count(usage, "completion_tokens")?;
@@ -228,6 +213,26 @@ pub(crate) fn read_reply(
             model_id: served.clone(),
         },
     };
+    // Usage is read; whatever the artifact turns out to be, the exchange is
+    // billable and a refusal keeps that usage.
+    let refused = |why| Staged::refused(response(String::new(), StopReason::MaxTokens), why);
+    staged(body, json, vetted, &response).or_else(|why| Ok(refused(why)))
+}
+
+fn staged(
+    body: &[u8],
+    json: &Value,
+    vetted: &Vetted,
+    response: &dyn Fn(String, StopReason) -> InferenceResponse,
+) -> Result<Staged, ContinuationRefusal> {
+    let malformed = || ContinuationRefusal::Malformed;
+    let choices = json
+        .get("choices")
+        .and_then(Value::as_array)
+        .filter(|choices| choices.len() == 1)
+        .ok_or_else(malformed)?;
+    let choice = &choices[0];
+    let message = choice.get("message").ok_or_else(malformed)?;
     match choice.get("finish_reason").and_then(Value::as_str) {
         Some("length") => {
             // A cut-off reply keeps its usage; the message may be unfinished.
@@ -242,7 +247,7 @@ pub(crate) fn read_reply(
             ))
         }
         Some("stop") => {
-            let reply = read_message(message).map_err(|why| refuse(ctx, why))?;
+            let reply = read_message(message)?;
             if !reply.calls.is_empty() {
                 return Err(malformed());
             }
@@ -252,7 +257,13 @@ pub(crate) fn read_reply(
             ))
         }
         Some("tool_calls") => {
-            let reply = read_message(message).map_err(|why| refuse(ctx, why))?;
+            // The message is measured on its raw bytes before it is read.
+            let raw = raw_member(body, "choices")
+                .and_then(raw_first)
+                .and_then(|choice| raw_member(choice, "message"))
+                .filter(|raw| raw.len() <= MAX_CONTENT_BYTES)
+                .ok_or_else(malformed)?;
+            let reply = read_message(message)?;
             if reply.calls.is_empty() {
                 return Err(malformed());
             }
@@ -263,11 +274,6 @@ pub(crate) fn read_reply(
                     ContinuationOutcome::Refused(ContinuationRefusal::ToolLoop),
                 ));
             }
-            let raw = raw_member(body, "choices")
-                .and_then(raw_first)
-                .and_then(|choice| raw_member(choice, "message"))
-                .filter(|raw| raw.len() <= MAX_CONTENT_BYTES)
-                .ok_or_else(malformed)?;
             // The slice is what the parse above read; anything else is refused.
             if !raw_is(raw, Some(message)) {
                 return Err(malformed());

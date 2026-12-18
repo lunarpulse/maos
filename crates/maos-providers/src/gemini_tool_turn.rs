@@ -7,8 +7,10 @@
 //! content, the artifact unchanged, then one user content of
 //! `functionResponse` parts matching each call's id and name in call order.
 //! The first function-call part must carry a signature; parallel calls are
-//! contiguous. A final signature is kept when returned and never required.
-//! Every refusal precedes the transport and carries fixed text only.
+//! contiguous; a call needs its documented `args` object. A final signature is
+//! kept when returned, as an owner-bound completion artifact no driver resumes,
+//! and never required. Every refusal precedes the transport and carries fixed
+//! text only.
 //!
 //! Reviewed facts (note `gemini-signed-parts-2026-12-18.md`; vendor guides at
 //! aistudio.google.com/docs/{function-calling,thought-signatures,thinking}):
@@ -22,8 +24,8 @@
 //! refused rather than guessed at.
 
 use maos_domain::ports::continuation::{
-    ContinuationKind, ContinuationOutcome, ContinuationRefusal, ContinuationRequest, ToolCall,
-    MAX_TURN_BLOCKS,
+    ContinuationEvidence, ContinuationKind, ContinuationOutcome, ContinuationRefusal,
+    ContinuationRequest, HeldContinuation, ToolCall, MAX_TURN_BLOCKS,
 };
 use maos_domain::ports::inference::{
     InferenceResponse, ProviderAttribution, StopReason, TokenUsage,
@@ -32,7 +34,7 @@ use serde_json::{json, Value};
 
 use crate::provider::ProviderError;
 use crate::tool_turn::{
-    hold, json_schema_ok, raw_first, raw_is, raw_member, refuse, write_json, Calls, Staged,
+    binding, hold, json_schema_ok, raw_first, raw_is, raw_member, write_json, Calls, Staged,
     Surface, Vetted, MAX_CONTENT_BYTES,
 };
 
@@ -67,6 +69,8 @@ pub(crate) fn developer_endpoint(endpoint: &str) -> bool {
 struct Reply {
     text: String,
     calls: Vec<ToolCall>,
+    /// Whether any part carries a thought signature.
+    signed: bool,
 }
 
 /// Read the model `content`: parts that are text (optionally a thought
@@ -86,6 +90,7 @@ fn read_content(content: &Value) -> Result<Reply, ContinuationRefusal> {
     let mut calls = Calls::default();
     let mut seen_call = false;
     let mut call_run_ended = false;
+    let mut signed = false;
     for part in parts {
         let map = part.as_object().ok_or(ContinuationRefusal::Malformed)?;
         if !map.keys().all(|key| {
@@ -101,6 +106,7 @@ fn read_content(content: &Value) -> Result<Reply, ContinuationRefusal> {
             Some(Value::String(signature)) if !signature.is_empty() => Some(signature),
             Some(_) => return Err(ContinuationRefusal::Malformed),
         };
+        signed |= signature.is_some();
         let thought = match map.get("thought") {
             None => false,
             Some(Value::Bool(flag)) => *flag,
@@ -119,8 +125,8 @@ fn read_content(content: &Value) -> Result<Reply, ContinuationRefusal> {
                 let (Some(id), Some(name)) = (str_of("id"), str_of("name")) else {
                     return Err(ContinuationRefusal::Malformed);
                 };
-                let args = call.get("args").cloned().unwrap_or_else(|| json!({}));
-                calls.push(id, name, &args)?;
+                let args = call.get("args").ok_or(ContinuationRefusal::Malformed)?;
+                calls.push(id, name, args)?;
             }
             (None, Some(Value::String(chunk))) => {
                 if seen_call {
@@ -136,6 +142,7 @@ fn read_content(content: &Value) -> Result<Reply, ContinuationRefusal> {
     Ok(Reply {
         text,
         calls: calls.into_vec(),
+        signed,
     })
 }
 
@@ -235,15 +242,8 @@ pub(crate) fn read_reply(
     body: &[u8],
     json: &Value,
     endpoint_url: &str,
-    ctx: &ContinuationRequest,
     vetted: &Vetted,
 ) -> Result<Staged, ProviderError> {
-    let malformed = || refuse(ctx, ContinuationRefusal::Malformed);
-    let candidate = json
-        .get("candidates")
-        .and_then(Value::as_array)
-        .and_then(|candidates| candidates.first())
-        .ok_or_else(malformed)?;
     let usage = json.get("usageMetadata");
     let input_tokens = crate::provider::usage_count(usage, "promptTokenCount")?;
     let output_tokens = crate::gemini::billed_output_tokens(usage)?;
@@ -260,6 +260,31 @@ pub(crate) fn read_reply(
             endpoint_url: endpoint_url.into(),
             model_id: served.clone(),
         },
+    };
+    // Usage is read; whatever the artifact turns out to be, the exchange is
+    // billable and a refusal keeps that usage.
+    let refused = |why| Staged::refused(response(String::new(), StopReason::MaxTokens), why);
+    staged(body, json, vetted, &response).or_else(|why| Ok(refused(why)))
+}
+
+fn staged(
+    body: &[u8],
+    json: &Value,
+    vetted: &Vetted,
+    response: &dyn Fn(String, StopReason) -> InferenceResponse,
+) -> Result<Staged, ContinuationRefusal> {
+    let malformed = || ContinuationRefusal::Malformed;
+    let candidate = json
+        .get("candidates")
+        .and_then(Value::as_array)
+        .and_then(|candidates| candidates.first())
+        .ok_or_else(malformed)?;
+    let content_slice = || {
+        raw_member(body, "candidates")
+            .and_then(raw_first)
+            .and_then(|candidate| raw_member(candidate, "content"))
+            .filter(|raw| raw.len() <= MAX_CONTENT_BYTES)
+            .ok_or_else(malformed)
     };
     match candidate.get("finishReason").and_then(Value::as_str) {
         Some("MAX_TOKENS") => {
@@ -280,12 +305,27 @@ pub(crate) fn read_reply(
         }
         Some("STOP") => {
             let content = candidate.get("content").ok_or_else(malformed)?;
-            let reply = read_content(content).map_err(|why| refuse(ctx, why))?;
+            // The content is measured on its raw bytes before it is read.
+            let raw = content_slice()?;
+            let reply = read_content(content)?;
             if reply.calls.is_empty() {
-                return Ok(Staged::new(
+                let staged = Staged::new(
                     response(reply.text, StopReason::StopSequence),
                     ContinuationOutcome::Completed,
-                ));
+                );
+                if !reply.signed {
+                    return Ok(staged);
+                }
+                // A final signature is kept beside the answer, never resumable.
+                if !raw_is(raw, Some(content)) {
+                    return Err(malformed());
+                }
+                let evidence = ContinuationEvidence::of(KIND, raw);
+                return Ok(staged.with_completion(HeldContinuation::completion(
+                    KIND,
+                    raw.to_vec(),
+                    binding(&vetted.context, &evidence),
+                )));
             }
             let stop = StopReason::ProviderStop("tool_use".into());
             if vetted.resumed {
@@ -294,11 +334,6 @@ pub(crate) fn read_reply(
                     ContinuationOutcome::Refused(ContinuationRefusal::ToolLoop),
                 ));
             }
-            let raw = raw_member(body, "candidates")
-                .and_then(raw_first)
-                .and_then(|candidate| raw_member(candidate, "content"))
-                .filter(|raw| raw.len() <= MAX_CONTENT_BYTES)
-                .ok_or_else(malformed)?;
             // The slice is what the parse above read; anything else is refused.
             if !raw_is(raw, Some(content)) {
                 return Err(malformed());
