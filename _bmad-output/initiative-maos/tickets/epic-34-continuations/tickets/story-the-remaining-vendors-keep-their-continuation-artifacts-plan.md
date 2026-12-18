@@ -3,16 +3,16 @@ title: 'The remaining vendors keep their continuation artifacts'
 type: feature
 ticket: 2
 created: '2026-12-18'
-status: in-progress
+status: built
 baseline_revision: '10d0b482815ae1c032c03c4932bb3e924d52af1a'
 route: full
 route_source: auto
 risk: medium
-review: ''
-review_source: ''
-lenses_ran: []
+review: quick
+review_source: pinned
+lenses_ran: [quick]
 review_loop_iteration: 0
-followup_review_recommended: false
+followup_review_recommended: true
 context:
   - _bmad-output/initiative-maos/tickets/epic-34-continuations/evidence/openai-responses-continuation-2026-12-18.md
   - _bmad-output/initiative-maos/tickets/epic-34-continuations/evidence/gemini-signed-parts-2026-12-18.md
@@ -21,7 +21,36 @@ context:
   - _bmad-output/initiative-maos/tickets/epic-34-continuations/tickets/story-the-first-tool-turn-keeps-its-continuation-state-plan.md
   - _bmad-output/initiative-maos/tickets/epic-34-continuations/epic-34-continuations.md
 warnings: [oversized]
-deferred: []
+deferred:
+  - summary: >-
+      OpenAI Responses, Gemini and Kimi tool turns refuse a system prompt: none of the reviewed notes documents where a system prompt goes on these wires for a tool turn.
+    evidence: |-
+      The three notes' rows and Not found lists say nothing about `instructions`, `systemInstruction` or a system message for these turns; the story's acceptance criteria also list `system` as a binding component. A system prompt is bound into the context digest and refused as `malformed` before any POST, never guessed at. A reviewed note row per wire (and the matching profile fact) would lift it.
+    location: >-
+      crates/maos-providers/src/tool_turn.rs (Surface::carries_system), openai_tool_turn.rs, gemini_tool_turn.rs, kimi_tool_turn.rs
+    severity: medium
+  - summary: >-
+      Call and tool-use ids are admitted only as 1 to 128 ASCII letters, digits, `_` and `-`; a vendor id with other characters would be refused.
+    evidence: |-
+      The notes show only synthetic ids (`call_example`, `call-1`, `weather_1`) and say Gemini 3 returns a unique id; none states the id alphabet. Only a live capture would settle it (unverified).
+    location: >-
+      crates/maos-providers/src/tool_turn.rs:valid_id
+    severity: low (unverified)
+  - summary: >-
+      "Compatible endpoints are refused" is implemented as the vendor's own plain https origin (or a reserved `.invalid` test origin) under the vendor's own identity and one pin; a different https origin that speaks the same wire is refused, a DNS-level alias of the vendor is not detectable.
+    evidence: |-
+      The story's wording leaves the compatibility test open; the notes name only the Moonshot, OpenAI and Gemini Developer origins. The `.invalid` allowance exists so hermetic tests can run; it resolves nowhere.
+    location: >-
+      crates/maos-providers/src/tool_turn.rs:vendor_origin
+    severity: low
+  - summary: >-
+      The system prompt, tool definitions and tool results of a tool turn still reach the provider without appearing in the kernel-journaled prompt (carried over from the first tool turn).
+    evidence: |-
+      Unchanged by this ticket: the kernel adapter journals the prompt only and no kernel change is delegated; digest-only replay is not a full audit transcript.
+    location: >-
+      crates/maos-kernel-core/src/inference/mod.rs (not edited)
+    severity: medium
+
 ---
 
 <intent-contract>
@@ -66,14 +95,14 @@ deferred: []
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] Plan, evidence inventory and measured baseline committed before any fixture or production edit
-- [ ] Before-goldens of every admitted default body (OpenAI Responses and Chat, Kimi, Gemini, Ollama) captured on the unchanged tree, SHA-pinned, committed
-- [ ] Anthropic regression cases (redacted and absent thinking, parallel calls, second round) and shared module extraction
-- [ ] OpenAI Responses vendor
-- [ ] Gemini Developer vendor
-- [ ] Kimi vendor and Ollama refusal
-- [ ] Cross-vendor isolation, replay, guard order, secrecy, parity (capability table against the profile), steward decision rows
-- [ ] Planted reds, whole suites against the build-start HEAD, kernel proof, verify registration
+- [x] Plan, evidence inventory and measured baseline committed before any fixture or production edit
+- [x] Before-goldens of every admitted default body (OpenAI Responses and Chat, Kimi, Gemini, Ollama) captured on the unchanged tree, SHA-pinned, committed
+- [x] Anthropic regression cases (redacted and absent thinking, parallel calls, second round) and shared module extraction
+- [x] OpenAI Responses vendor
+- [x] Gemini Developer vendor
+- [x] Kimi vendor and Ollama refusal
+- [x] Cross-vendor isolation, replay, guard order, secrecy, parity (capability table against the profile), steward decision rows
+- [x] Planted reds, whole suites against the build-start HEAD, kernel proof, verify registration
 
 **Acceptance Criteria:**
 - Given the story's nine criteria, when the verify commands and whole suites run, then every filter executes at least one test, no red is new against the build-start HEAD, and the kernel diff is empty.
@@ -148,9 +177,113 @@ Whole suites at build-start HEAD `10d0b482` (`cargo test --locked --offline --no
 
 Before-goldens (captured on the unchanged drivers, committed before any wire change): `crates/maos-providers/tests/fixtures/vendor_default_wire_before_34_2.txt`, 240 default bodies (OpenAI Responses for the three Sol pins and Chat for `gpt-4o-mini`, Kimi, Gemini, Ollama; temperature none/0.0/0.25, effort default/off/low/high, three output caps each), SHA-256 `dbc52d15c9a03dcf28d9c5f9ede15ce67f335758c278ab6a940abd5047287161`. The existing 31.4/33.1/33.2/33.3/34.1 goldens stay as they are.
 
+
+### Run notes (observed)
+
+No subagent tool exists in this run: implementation and the Quick review lens were run sequentially by the builder. The `commit` namespace of this harness is bound to the main worktree, so commits were made with `git` in this worktree; each commit triggers a graph-rebuild hook that changes no tracked file.
+
+Commits (in order): `aa8ba286` plan, evidence inventory, baseline and default-body before-goldens (before any wire change); `b63d5fa9` shared module, three vendors, drivers, capability table, profile fact, fixtures and provider tests; `d0bcf3a5` bin isolation, replay, budget-spy, parity tests, verify registration; `34098e26` derived after-goldens and credential-collision test; `0bc1298a` vendor-origin rule; the closing plan commit.
+
+Design as built:
+- `maos-domain` `ports/continuation.rs`: three more `ContinuationKind` variants (`openai_output_items`, `gemini_model_content`, `kimi_assistant_message`); nothing else of the domain changed.
+- `maos-providers` `tool_turn.rs` (new, shared): the context digest, owner and generation checks, tool-list checks (documented JSON Schema subset per wire), per-result and per-turn result limits, refusal publication (a presented artifact is dropped, not merely refused), the staged outcome settled only on an exact served-model match, and the scanner that locates an artifact slice in a reply body. `anthropic_tool_turn.rs` is now the Anthropic wire only; `openai_tool_turn.rs`, `gemini_tool_turn.rs`, `kimi_tool_turn.rs` read a reply into calls while locating the artifact slice, check a held artifact against the results, and splice the held bytes into the resumed request.
+- Drivers: `openai.rs` carries a tool turn for the three Sol pins (Responses, `openai` identity, `api.openai.com`) and `kimi-k3.1-pro` (Chat Completions, `kimi` identity, `api.moonshot.ai`); `gemini.rs` for `gemini-3.5-flash-lite` on the Developer origin; every other pin, identity or origin, and Ollama, refuse with `provider_unsupported` before any transport, in all four entry points; recording entry points refuse with `recording_unsupported`. A continuation POST keeps status and validated retry delay only.
+- `request_plan.rs`: `continuation_kind` and `continuation_table`, the runtime capability table the drivers' gates and the parity test share.
+- Profile: `[families.gpt-sol] continuation = "opaque-items"` with the note rows (rows 2 and 3, retrieval date 2026-12-18) and two added source URLs in the profile and its evidence file; the six resolved Sol ids' declared changes went through the steward (`steward_audit_real_tree` then `steward_regenerate_real_tree`); the golden changed by six `continuation` lines; the steward classifies a `continuation` change as routine, so no decision row was required and none was written. An exact `[[models]]` entry on a family id can no longer state a different `continuation` than its family (load error).
+- Defaults: no non-continuation byte changed (240-line default before-golden, SHA-256 `dbc52d15c9a03dcf28d9c5f9ede15ce67f335758c278ab6a940abd5047287161`, compared line for line); the 31.4, 33.1, 33.2, 33.3 and 34.1 goldens, the committed cassettes and Spirit archives are byte-unchanged (`git diff --stat 10d0b482..HEAD` over them is empty). After-goldens (first, second and non-canonical second request per vendor) are derived from the named before-golden lines by the stated deltas in `vendor_artifacts_after_goldens_are_derived_from_the_before_goldens_by_the_stated_delta`, and the nine files are SHA-256 pinned there.
+
+Decisions and interpretations: D1 pins and surfaces as listed; D2 Anthropic one round with parallel calls, second round `ToolLoop`; D3 full output history, no response id, `include` of encrypted reasoning sent as the guide documents, no reasoning required; D4 Developer origin only, first-call signature required; D5 whole Kimi message, Ollama refuses; D6 binding on host identity and driver generation; D7 the 34.1 bounds per kind (blocks 64, calls 8, 16 KiB arguments, 1 MiB artifact, 32 KiB per result, 256 KiB all results; a per-result bound is now also enforced at the driver); D9 synthetic fixtures; D10 exact returned-model matching. A system prompt is refused on the three new wires (deferred above). Tool schemas are admitted only in the documented JSON Schema subset; OpenAI `strict` is omitted (the guide documents normalization on omission).
+
+Migrated tests and why: `continuation_s8::binding_mismatch_is_recorded_by_every_driver_that_cannot_carry_a_continuation` pinned Gemini `gemini-3.5-flash-lite` as a driver that carries nothing, a contract this change moves; its Gemini entry now uses an unserved model. The four binding and scanner unit tests of `anthropic_tool_turn` moved to `tool_turn::tests` with the code they cover (one is extended to name the artifact kind). `operator_plane_24::budgets_24_6::a_continuation_the_driver_refuses_is_refused_before_a_reservation` became a helper run once per kind (its Anthropic test keeps its name); the cassette and fixture-replay tests gained a stand-in of every kind. Nothing else was migrated.
+
+Consumers of the new variants: `ContinuationKind` is `#[non_exhaustive]`; its only readers are `as_str` (domain), the vendor modules, `request_plan::continuation_kind`, the replay harness (`as_str` only) and tests; `grep -rn ContinuationKind crates xtask` lists 15 files, none in `maos-kernel-core`. No `ContinuationOutcome`/`ContinuationRefusal` variant was added. `git diff --stat 10d0b482..HEAD -- crates/maos-kernel-core xtask/kernel-core-baseline.toml` is empty and `check-kernel-baseline` is PASSED at 29349 lines / 89 files.
+
+Verify exits (final tree; each ran at least one test): `continuation_s8 vendor_artifacts` 23; `tool_turn_round_trip` 12; `binding_mismatch_is_recorded` 11; `continuation_replay_s8` 17; `continuation_isolation_s8` 28; `--lib fixture_replay` 7; domain `--lib continuation` 7; `request_plan_parity_31_4` 12; `operator_plane_24 a_continuation_the_driver_refuses` 4; `a_cassette_provider_refuses` 1; `cohort_daemon_smoke_13_5c composition_root_does_not_seed_manifest_scopes` 1; `--lib tool_turn` 10; `model_profiles_s3a an_exact_overlay_cannot_change_the_continuation` 1; xtask `model_profile_steward_s9` 18; `model_profile_diff_s3c` 7; `check-kernel-baseline` PASSED.
+
+Whole suites on the final tree (`--no-fail-fast`, after `cargo build -p maos-bin -p maos-cli`) against build-start HEAD `10d0b482`: xtask 1399 / 1399; maos-providers 258 / 288; maos-domain 426 / 427; maos-bench 161 / 161; maos-eval 131 / 131; maos-bin 2051 passed + 10 failed / 2073 passed + 10 failed (the same ten tests of the four known red binaries; `comm` of the two failed-test lists is empty both ways); maos-journey-test 151 / 151. An intermediate whole run showed `stub_scenes::deadlines_kill_is_bounded_and_verdict_is_shared` red once (known flaky timing test of `worker_terminal_facts_17_7`; three reruns of that binary: 36 passed, one other timing test red, 36 passed) and it did not fail in the final run. `cargo fmt --all -- --check` is clean; clippy over `maos-providers`, `maos-domain` and `maos-bin` (all targets, capped to warn) shows nothing on added lines (pre-existing warnings: `ollama.rs` unused import, `post_json`, the `facts.rs` leap-year lints, the orchestrator-buffer lints).
+
+Planted reds (real tree; each plant edited the file in place, ran the narrowest covering test, restored the file with `cp` from a copy taken first, confirmed `git diff --stat` empty, re-ran green). Columns: plant, tests red, first red test, wall-clock touch / red / restore / green. Plants in words: `raw-bytes-reencoded` holds a reserialized artifact; `order-*` write the results before the artifact; `result-order-unchecked` accepts any result order; `binding-drops-*` remove one component from the context digest; `binding-drops-kind` removes the artifact kind from its binding; `model-staging-published-early` publishes a handle before the served-model check; `replay-stand-in-accepted` lets a replay-only handle through; `rejection-excerpt-kept-*` keep the vendor body for a continuation POST; `*-limit-removed` remove a bound; `gemini-signature-not-required`, `gemini-interleaving-allowed` relax the Gemini reply rules; `kimi-any-pin-carries`, `openai-chat-models-carry`, `vertex-endpoint-allowed`, `foreign-origin-carries`, `system-prompt-carried`, `schema-reference-admitted` widen what is carried; `recording-not-refused-openai` lets a recording through; `unsupported-presented-not-dropped` and `cassette-keeps-handle` keep a presented artifact; `capability-table-gemini-missing` removes a table row; `overlay-continuation-conflict-allowed` drops the load rule; `*-default-body-changed` change a default body; `*-gate-skipped-in-check-intent` removes the vet from the preflight (guard order); `replay-evidence-unchecked` drops the replay evidence comparison; `revoke-unchecked` drops the owner recheck; `held-debug-shows-bytes` makes `Debug` print the artifact; `refusal-echoes-the-pinned-model` echoes the pinned id; `credential-redaction-removed` stops redacting an echoed credential.
+
+| plant | red | first red test | wall-clock |
+|---|---|---|---|
+| raw-bytes-reencoded | 1 | vendor_artifacts_keep_the_reply_bytes_exactly | 0.0s / 0.8s / 0.0s / 0.6s |
+| order-openai-results-first | 1 | vendor_artifacts_round_trip_sends_the_goldens_and_returns_the_final_answer | 0.0s / 0.6s / 0.0s / 0.6s |
+| order-gemini-results-first | 1 | vendor_artifacts_round_trip_sends_the_goldens_and_returns_the_final_answer | 0.0s / 0.6s / 0.0s / 0.8s |
+| order-kimi-results-first | 1 | vendor_artifacts_round_trip_sends_the_goldens_and_returns_the_final_answer | 0.0s / 0.8s / 0.0s / 0.6s |
+| result-order-unchecked | 1 | vendor_artifacts_parallel_calls_are_matched_in_order | 0.0s / 0.6s / 0.0s / 0.6s |
+| binding-drops-principal-task | 1 | vendor_artifacts_binding_mismatch_is_recorded_for_every_component_before_any_transport | 0.0s / 1.0s / 0.0s / 0.8s |
+| binding-drops-generation | 1 | vendor_artifacts_binding_mismatch_is_recorded_for_another_driver_credential_endpoint_and_vendor | 0.0s / 0.6s / 0.0s / 0.6s |
+| binding-drops-model | 1 | vendor_artifacts_binding_mismatch_is_recorded_for_every_component_before_any_transport | 0.0s / 0.7s / 0.0s / 0.7s |
+| binding-drops-setting | 1 | vendor_artifacts_binding_mismatch_is_recorded_for_every_component_before_any_transport | 0.0s / 0.7s / 0.0s / 0.7s |
+| binding-drops-endpoint | 1 | each_binding_component_alone_changes_the_context_digest | 0.0s / 0.9s / 0.0s / 0.6s |
+| binding-drops-tools | 1 | vendor_artifacts_binding_mismatch_is_recorded_for_every_component_before_any_transport | 0.0s / 0.7s / 0.0s / 0.7s |
+| binding-drops-system | 1 | vendor_artifacts_binding_mismatch_is_recorded_for_every_component_before_any_transport | 0.0s / 0.6s / 0.0s / 0.6s |
+| binding-drops-pid | 1 | vendor_artifacts_binding_mismatch_is_recorded_for_every_component_before_any_transport | 0.0s / 0.6s / 0.0s / 0.6s |
+| binding-drops-kind | 1 | a_binding_depends_on_the_artifact_kind_bytes_and_their_order | 0.0s / 0.5s / 0.0s / 0.5s |
+| model-staging-published-early | 1 | vendor_artifacts_a_served_model_other_than_the_requested_publishes_no_handle | 0.0s / 0.6s / 0.0s / 0.6s |
+| replay-stand-in-accepted | 1 | vendor_artifacts_replay_stand_ins_tampered_bytes_and_answered_contexts_are_refused | 0.0s / 0.6s / 0.0s / 0.8s |
+| rejection-excerpt-kept-openai | 1 | vendor_artifacts_a_rejection_of_a_resumed_request_keeps_no_vendor_text | 0.0s / 0.7s / 0.0s / 0.7s |
+| rejection-excerpt-kept-gemini | 1 | vendor_artifacts_a_rejection_of_a_resumed_request_keeps_no_vendor_text | 0.0s / 0.6s / 0.0s / 0.6s |
+| call-limit-removed | 1 | vendor_artifacts_refuse_a_reply_over_the_turn_limits_and_keep_one_at_them | 0.0s / 0.6s / 0.0s / 0.7s |
+| duplicate-id-unchecked | 1 | vendor_artifacts_refuse_replies_they_cannot_keep_whole | 0.0s / 0.6s / 0.0s / 0.6s |
+| argument-limit-removed | 1 | vendor_artifacts_refuse_a_reply_over_the_turn_limits_and_keep_one_at_them | 0.0s / 0.7s / 0.0s / 0.7s |
+| per-result-limit-removed | 1 | vendor_artifacts_refuse_a_reply_over_the_turn_limits_and_keep_one_at_them | 0.0s / 0.6s / 0.0s / 0.7s |
+| artifact-limit-removed-openai | 1 | vendor_artifacts_refuse_a_reply_over_the_turn_limits_and_keep_one_at_them | 0.0s / 0.7s / 0.0s / 0.7s |
+| block-limit-removed-openai | 1 | vendor_artifacts_refuse_a_reply_over_the_turn_limits_and_keep_one_at_them | 0.0s / 0.6s / 0.0s / 0.7s |
+| gemini-signature-not-required | 1 | vendor_artifacts_refuse_replies_they_cannot_keep_whole | 0.0s / 0.7s / 0.0s / 0.7s |
+| gemini-interleaving-allowed | 1 | vendor_artifacts_refuse_replies_they_cannot_keep_whole | 0.0s / 0.6s / 0.0s / 0.6s |
+| kimi-any-pin-carries | 1 | vendor_artifacts_unsupported_surfaces_are_refused_before_the_wire | 0.0s / 0.6s / 0.0s / 0.6s |
+| openai-chat-models-carry | 1 | vendor_artifacts_unsupported_surfaces_are_refused_before_the_wire | 0.0s / 0.6s / 0.0s / 0.6s |
+| vertex-endpoint-allowed | 1 | vendor_artifacts_unsupported_surfaces_are_refused_before_the_wire | 0.0s / 1.0s / 0.0s / 0.8s |
+| system-prompt-carried | 1 | vendor_artifacts_unsupported_surfaces_are_refused_before_the_wire | 0.0s / 0.6s / 0.0s / 0.7s |
+| schema-reference-admitted | 1 | vendor_artifacts_unsupported_surfaces_are_refused_before_the_wire | 0.0s / 0.7s / 0.0s / 0.6s |
+| recording-not-refused-openai | 1 | vendor_artifacts_every_driver_path_refuses_an_invalid_continuation_before_the_wire | 0.0s / 0.6s / 0.0s / 0.6s |
+| unsupported-presented-not-dropped | 1 | a_held_artifact_of_every_kind_is_dropped_not_replayed_as_a_fresh_turn | 0.0s / 0.5s / 0.0s / 0.7s |
+| capability-table-gemini-missing | 1 | the_continuation_capability_table_equals_the_flattened_profile_declaration | 0.0s / 10.9s / 0.0s / 4.9s |
+| overlay-continuation-conflict-allowed | 1 | an_exact_overlay_cannot_change_the_continuation_its_family_declares | 0.0s / 0.6s / 0.0s / 0.6s |
+| sol-default-body-changed | 1 | vendor_artifacts_default_bodies_are_byte_identical_to_the_before_goldens | 0.0s / 0.6s / 0.0s / 0.6s |
+| gemini-default-body-changed | 1 | vendor_artifacts_default_bodies_are_byte_identical_to_the_before_goldens | 0.0s / 0.7s / 0.0s / 0.6s |
+| kimi-default-body-changed | 1 | vendor_artifacts_default_bodies_are_byte_identical_to_the_before_goldens | 0.0s / 0.6s / 0.0s / 0.6s |
+| openai-gate-skipped-in-check-intent | 1 | a_continuation_the_driver_refuses_is_refused_before_a_reservation_for_openai_output_items | 0.0s / 9.2s / 0.0s / 8.5s |
+| gemini-gate-skipped-in-check-intent | 1 | a_continuation_the_driver_refuses_is_refused_before_a_reservation_for_gemini_model_content | 0.0s / 5.9s / 0.0s / 6.3s |
+| cassette-keeps-handle | 1 | a_cassette_provider_refuses_a_continuation_before_a_reservation | 0.0s / 6.4s / 0.0s / 6.3s |
+| replay-evidence-unchecked | 1 | vendor_replay_a_changed_digest_plan_or_context_fails_strictly_without_advancing | 0.0s / 7.4s / 0.0s / 9.8s |
+| revoke-unchecked | 1 | vendor_isolation_a_token_revoked_while_the_model_answers_runs_no_operation | 0.0s / 6.4s / 0.0s / 5.1s |
+| held-debug-shows-bytes | 1 | vendor_artifacts_secrecy_no_marker_reaches_an_error_a_debug_rendering_or_the_outcome | 0.0s / 1.7s / 0.0s / 1.7s |
+| credential-redaction-removed | 1 | vendor_artifacts_a_served_model_other_than_the_requested_publishes_no_handle | 0.0s / 0.7s / 0.0s / 0.7s |
+| refusal-echoes-the-pinned-model | 1 | vendor_artifacts_a_model_pin_equal_to_the_credential_is_refused_before_the_wire_without_echo | 0.0s / 0.9s / 0.0s / 0.7s |
+
+Two plants first showed no red and were corrected, not dropped: `binding-drops-endpoint` and `binding-drops-kind` cannot be seen through a driver (a new driver instance always differs in generation, and the provider is also bound), so their reds are the unit tests of the shared module. `held-debug-shows-bytes` first used a byte-array rendering that a text scan cannot see; the plant that prints the bytes as text is red. `gate-open-credential-pin` stays green because `validate_request_model` refuses a pin equal to the credential one layer deeper; the test is a guard for the new gate, and `refusal-echoes-the-pinned-model` shows it red when the gate echoes.
+
+Proofs: the kernel diff is empty and the baseline passes (above); the committed cassettes (`crates/maos-journey-test`), Spirit archives, `examples`, `templates` and every earlier golden are byte-identical to `10d0b482`; live default bodies equal the before-golden line for line; `crates/maos-bin/src` has one changed file (`cassette_replay.rs`, seven lines) and no new file, so the `src/*.rs` roster test is unchanged.
+
 ## Plan Change Log
 
 ## Review Triage Log
+
+### 2026-12-18 - Review pass
+- verdicts: 9 findings - high 0, medium 4, low 4, false 0, maybe-false 1
+- findings (the Quick lens was run sequentially by the builder; no independent reviewer):
+  - `[medium]` `[patch]` Recording entry points of a driver that cannot carry the pin answered `recording_unsupported` instead of the unsupported refusal - the gate runs first; `binding_mismatch_is_recorded_by_every_driver_that_cannot_carry_a_continuation` migrated; planted `recording-not-refused-openai` is red.
+  - `[medium]` `[patch]` A held artifact that reached a driver, fixture provider or cassette provider that cannot carry it was refused but not dropped - now `Dropped(provider_unsupported)`; fixture and cassette tests per kind; planted `unsupported-presented-not-dropped` and `cassette-keeps-handle` are red.
+  - `[medium]` `[patch]` "Compatible endpoints are refused" admitted any https origin - tool turns need the vendor's own origin (or a reserved `.invalid` one); unit test and `vendor_artifacts_unsupported_surfaces_...`; planted `foreign-origin-carries` is red.
+  - `[low]` `[patch]` A per-result byte bound existed only in the tracer - the driver now enforces it too (all kinds, Anthropic included); `per-result-limit-removed` is red.
+  - `[low]` `[reject]` `continuation_table` allocates a vector - it is called only by the parity test and holds 17 rows.
+  - `[low]` `[reject]` Gemini's resolved thinking cannot be varied in a binding test - the driver sends no thinking configuration, so the component is constant; the applied thinking state is still bound.
+  - `[low]` `[reject]` OpenAI tool `strict` is omitted - the guide documents normalization on omission (note Details, strict schema), and the permissive subset is checked locally.
+  - `[medium]` `[defer]` No system prompt on the three new wires - see `deferred`.
+  - `[maybe-false]` `[defer]` The id alphabet is local policy - see `deferred`; only a live capture would settle it.
+
+## Auto Run Result
+
+Status: built
+
+- Summary: OpenAI Responses output items (three Sol pins), Gemini signed parts (`gemini-3.5-flash-lite`, Developer origin) and Kimi full assistant messages (`kimi-k3.1-pro`) now keep their reply's own artifact bytes through the inference port beside the prompt, bound to the host-authenticated owner, token-derived pid, driver generation and the whole request context, and sent back unchanged with matched results in the documented order; the Anthropic tool turn runs on the shared module with its goldens and behavior unchanged; Ollama and every other pin, identity or origin refuse any continuation before the transport. A returned model other than the requested one mints no handle and shows no returned text in a frame; a vendor rejection keeps only its status and validated retry delay; replay keeps kind, digest and length; the runtime capability table equals the flattened profile for every declared id; `gpt-sol` declares `opaque-items` through the steward. Zero kernel lines.
+- Files changed: `crates/maos-domain/src/ports/continuation.rs`; `crates/maos-providers/src/{tool_turn,openai_tool_turn,gemini_tool_turn,kimi_tool_turn}.rs` (new), `anthropic_tool_turn.rs`, `anthropic.rs`, `openai.rs`, `gemini.rs`, `ollama.rs`, `fixture_replay.rs`, `request_plan.rs`, `model_profiles.rs`, `model_profiles/facts.rs`, `lib.rs`; `crates/maos-bin/src/cassette_replay.rs`; `xtask/model-profiles.toml`, its evidence file and resolved golden; tests `continuation_s8` (+ `continuation_s8/vendor_artifacts.rs`), `model_profiles_s3a`, `continuation_isolation_s8` and `continuation_replay_s8` (+ `vendors.rs` each), `request_plan_parity_31_4`, `operator_plane_24/budgets_24_6`, `support/continuation_world.rs`; fixtures `vendor_default_wire_before_34_2.txt` and `continuation/{openai,gemini,kimi}/`; `docs/runbooks/model-profile-steward.md`; the entry's `verify` and the story's exits.
+- Review: the Quick lens run sequentially by the builder (no subagent tool): 4 patches (3 medium, 1 low), 3 rejected with reasons above, 2 deferred.
+- Follow-up review recommendation: true. This pass patched three medium findings (recording gate order, dropping a presented artifact at a driver that cannot carry it, the vendor-origin rule) and no independent reviewer has traced ownership, artifact flow and every logged sink for the three new vendors; the unverified risk is that the documented-shape synthetic replies, not vendor captures, are the only evidence of reply shapes and id alphabets.
+- Verification: see Implementation Notes (verify exits with counts, whole suites against `10d0b482`, planted reds, proofs).
+- Residual risks: acceptance of the medium-risk ticket needs the operator's decision at the done checkpoint; the deferred items above, notably that a system prompt is refused on three wires until a reviewed note documents its place and that the system prompt, tools and results are not in the kernel-journaled prompt; real vendors may return ids or item shapes the notes do not show, which the driver refuses rather than guesses; `fixture_replay`-feature budget test `a_fixture_replay_provider_refuses_a_continuation_before_a_reservation` was run once with `--features fixture_replay` (1 passed) and is not in the verify list because the default build does not compile it in.
 
 ## Design Notes
 
@@ -158,4 +291,14 @@ One module owns what the four vendors share: the context digest, owner and gener
 
 ## Verification
 
-**Commands:** recorded under `## Auto Run Result` after the last edit.
+**Commands:**
+- `cargo test --locked --offline -p maos-providers --test continuation_s8 vendor_artifacts` -- 23 passed (plus `tool_turn_round_trip` 12 and `binding_mismatch_is_recorded` 11)
+- `cargo test --locked --offline -p maos-bin --test continuation_replay_s8` -- 17 passed; `--test continuation_isolation_s8` -- 28 passed
+- `cargo test --locked --offline -p maos-providers --lib fixture_replay` -- 7 passed; `--lib tool_turn` -- 10 passed
+- `cargo test --locked --offline -p maos-domain --lib continuation` -- 7 passed
+- `cargo test --locked --offline -p maos-bin --test request_plan_parity_31_4` -- 12 passed
+- `cargo test --locked --offline -p maos-bin --test operator_plane_24 a_continuation_the_driver_refuses` -- 4 passed; `a_cassette_provider_refuses` -- 1 passed
+- `cargo test --locked --offline -p maos-bin --test cohort_daemon_smoke_13_5c composition_root_does_not_seed_manifest_scopes` -- 1 passed
+- `cargo test --locked --offline -p maos-providers --test model_profiles_s3a an_exact_overlay_cannot_change_the_continuation` -- 1 passed
+- `cargo test --locked --offline -p xtask --test model_profile_steward_s9` -- 18 passed; `--test model_profile_diff_s3c` -- 7 passed
+- `cargo run --locked --offline -p xtask -- check-kernel-baseline` -- PASSED (29349 lines, 89 files)
