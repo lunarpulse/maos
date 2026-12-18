@@ -882,3 +882,141 @@ fn live_report_separates_hook_deadline_from_unrelated_failures() {
     let unknown: Box<dyn std::error::Error> = "unrouted package outcome".into();
     assert_eq!(report_error(unknown.as_ref()), "unknown outcome");
 }
+
+// ---- call-token lifetime and drain bound (ticket 1.5) ---------------------------------------
+//
+// The shipped timing is a 30 s hook deadline, a 120 s drain and a 150 s call token. A debug
+// `maos` reads a test-only override file that can only shorten the deadline and the drain, so
+// these tests run the same code on a 2 s deadline and a 6 s drain: the token must live
+// `HOOK + DRAIN` = 8 s. The pre-fix 60 s token, which was twice the 30 s deadline, scales to
+// 4 s here and would expire before the 6 s answer below.
+
+// The shipped 30 s / 120 s / 150 s values and the lifetime of the token `maos` actually mints
+// are pinned by the unit test `workflow::call_token_tests` in `src/workflow.rs`.
+
+/// A release `maos` ignores the override file: the 6 s answer is well inside the shipped 30 s
+/// hook deadline, so nothing abstains. (Runs only under `cargo test --release`; the debug
+/// tests below prove the override works where it is compiled in.)
+#[cfg(not(debug_assertions))]
+#[test]
+fn a_release_binary_ignores_the_timing_override_file() {
+    let fx = Fixture::new("catalog-live.toml");
+    let timing = json!({"hook_deadline_secs": 2, "drain_secs": 6});
+    fs::write(
+        fx.dir().join("maos/workflow-call-timing.test.json"),
+        timing.to_string(),
+    )
+    .unwrap();
+    let seen = AtomicUsize::new(0);
+    let fake = Fake::start(Duration::ZERO, move |body| {
+        if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+            thread::sleep(Duration::from_secs(6));
+        }
+        right(body)
+    });
+    let out = fx.compare_live(&fake, &[], Some("6"));
+    assert!(out.status.success(), "{out:?}");
+    let report = report(&out).expect("a complete report");
+    assert_eq!(report["plans"]["baseline"]["abstained"], 0, "{report}");
+}
+
+#[cfg(debug_assertions)]
+mod timed {
+    use super::*;
+    const HOOK_SECS: u64 = 2;
+    const DRAIN_SECS: u64 = 6;
+    const TIMING_FILE: &str = "maos/workflow-call-timing.test.json";
+
+    fn set_timing(fx: &Fixture, hook: u64, drain: u64) {
+        let timing = json!({"hook_deadline_secs": hook, "drain_secs": drain});
+        fs::write(fx.dir().join(TIMING_FILE), timing.to_string()).unwrap();
+    }
+
+    /// The first request is answered correctly after `delay`; every later one at once.
+    fn slow_first(delay: Duration) -> impl Fn(&str) -> Reply + Send + 'static {
+        let requests = AtomicUsize::new(0);
+        move |body| {
+            if requests.fetch_add(1, Ordering::SeqCst) == 0 {
+                thread::sleep(delay);
+            }
+            right(body)
+        }
+    }
+
+    #[test]
+    fn a_slow_but_settled_answer_abstains_and_the_token_outlives_it() {
+        let fx = Fixture::new("catalog-live.toml");
+        set_timing(&fx, HOOK_SECS, DRAIN_SECS);
+        // Past the 2 s deadline, inside the 6 s drain, and past the pre-fix 4 s token.
+        let fake = Fake::start(Duration::ZERO, slow_first(Duration::from_secs(6)));
+
+        let out = fx.compare_live(&fake, &[], Some("6"));
+        assert!(
+            out.status.success(),
+            "a settled call is no governance abort: {out:?}"
+        );
+        let text = String::from_utf8_lossy(&out.stderr).to_lowercase();
+        assert!(
+            !text.contains("denied") && !text.contains("did not settle"),
+            "{out:?}"
+        );
+        let report = report(&out).expect("a complete report");
+        assert_eq!(fake.calls(), 6);
+
+        // Every case is reported, on both sides.
+        let cases = report["cases"].as_array().unwrap();
+        let ids: Vec<_> = cases.iter().map(|c| c["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, IDS);
+        for case in cases {
+            for side in ["baseline", "candidate"] {
+                assert_eq!(case[side]["runs"], 1, "{case}");
+            }
+        }
+
+        // Only the delayed run abstained, with the fixed diagnostic; its call is still counted.
+        let first = &report["cases"][0]["baseline"];
+        assert_eq!(
+            col(first, "error"),
+            json!(["hook deadline exceeded"]),
+            "{first}"
+        );
+        // The abandoned call's late answer is still metered: 3 calls of (11, 7) tokens per plan.
+        assert_plan(&report["plans"]["baseline"], [3, 2, 0, 1], (33, 21), true);
+        assert_plan(&report["plans"]["candidate"], [3, 3, 3, 0], (33, 21), true);
+        for side in ["baseline", "candidate"] {
+            assert_eq!(report["plans"][side]["calls"], 3, "{side}");
+        }
+        // The answer really arrived after the deadline, so the token had to outlive it.
+        let latency = report["plans"]["baseline"]["latency_ms_max"]
+            .as_u64()
+            .unwrap();
+        assert!(latency >= 5_500, "answer came after {latency} ms");
+        let stdout = String::from_utf8_lossy(&out.stdout).to_lowercase();
+        assert!(!stdout.contains("denied"), "{out:?}");
+    }
+
+    #[test]
+    fn an_answer_after_the_drain_aborts_with_no_report() {
+        let fx = Fixture::new("catalog-live.toml");
+        set_timing(&fx, HOOK_SECS, DRAIN_SECS);
+        // The hook is abandoned at 2 s and the drain ends at 8 s: this answer comes at 11 s.
+        let fake = Fake::start(Duration::ZERO, slow_first(Duration::from_secs(11)));
+
+        // Had the run waited for the 11 s answer it would have settled and printed a report.
+        let out = fx.compare_live(&fake, &[], Some("6"));
+        assert_refused(&out, "an inference call did not settle");
+        assert_eq!(fake.calls(), 1);
+    }
+
+    #[test]
+    fn the_test_override_can_only_shorten_the_shipped_timing() {
+        let fx = Fixture::new("catalog-live.toml");
+        let fake = Fake::start(Duration::ZERO, right);
+        for (hook, drain) in [(31, 6), (2, 121), (0, 6), (2, 0)] {
+            set_timing(&fx, hook, drain);
+            let out = fx.compare_live(&fake, &[], Some("6"));
+            assert_refused(&out, "may only shorten the shipped timing");
+        }
+        assert_eq!(fake.calls(), 0);
+    }
+}
