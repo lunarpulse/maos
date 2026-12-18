@@ -60,6 +60,10 @@ pub mod collective_digest_producer;
 pub mod collective_governance;
 /// Story 24.5 — the operator door's seam to the producer (ungated, cohort-free).
 pub mod collective_read_port;
+/// Digest-only replay of a provider tool turn.
+pub mod continuation_replay;
+/// The native consumer of a provider tool turn and its registry-backed owner authority.
+pub mod continuation_tracer;
 #[cfg(feature = "network")]
 pub mod cross_team_consent;
 #[cfg(feature = "network")]

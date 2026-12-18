@@ -1,0 +1,315 @@
+#![allow(dead_code)]
+//! Shared harness of the continuation tests: the real kernel Inference Port
+//! over the real Anthropic driver and a counting transport, with documented-shape
+//! synthetic replies (see `crates/maos-providers/tests/fixtures/continuation/README.md`).
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use maos_bin::continuation_tracer::{registry_authority, EventSource, Tracer, TurnSpec};
+use maos_domain::cost::CostScope;
+use maos_domain::invariants::i1::{CapabilityToken, IntentClass, Scope};
+use maos_domain::invariants::i9::SandboxTier;
+use maos_domain::ports::crypto::{CryptoError, CryptoProvider};
+use maos_domain::ports::io_subsystem::{HttpExchange, IoError};
+use maos_domain::ports::IoSubsystemPort;
+use maos_kernel_core::capability::cap_audit;
+use maos_kernel_core::capability::cap_policy::{
+    decision::TrustTier, ManifestCapabilityScope, PolicyTable, PolicyTableInner,
+};
+use maos_kernel_core::capability::cap_quota::CapQuotaTracker;
+use maos_kernel_core::capability::cap_tokens::{init_monotonic_base, Ed25519SigningKey};
+use maos_kernel_core::capability::{CapabilityRegistryAdapter, WorkingMemoryStore};
+use maos_kernel_core::iac::transparency_log::TransparencyLogAdapter;
+use maos_kernel_core::inference::router::MultiProviderRouter;
+use maos_kernel_core::inference::InferencePortAdapter;
+use maos_kernel_core::telemetry::iac_rt::IacRtMetrics;
+use maos_kernel_core::telemetry::TelemetryStreamAdapter;
+use maos_providers::{AnthropicProvider, Provider};
+use serde_json::{json, Value};
+
+pub const PID: u32 = 7;
+pub const KEY: &str = "sk-ant-api03-ISOLATION-TEST-KEY-0123456789";
+pub const ENDPOINT: &str = "https://test.invalid";
+pub const MARKER: &str = "ARTIFACT-MARKER-5d21";
+
+pub const FIRST_REPLY: &str =
+    include_str!("../../../maos-providers/tests/fixtures/continuation/first_reply.json");
+pub const FIRST_REPLY_NO_THINKING: &str = include_str!(
+    "../../../maos-providers/tests/fixtures/continuation/first_reply_no_thinking.json"
+);
+pub const FINAL_REPLY: &str =
+    include_str!("../../../maos-providers/tests/fixtures/continuation/final_reply.json");
+pub const FIRST_BODY: &str =
+    include_str!("../../../maos-providers/tests/fixtures/continuation/first_request_body.json");
+pub const SECOND_BODY: &str =
+    include_str!("../../../maos-providers/tests/fixtures/continuation/second_request_body.json");
+pub const SECOND_BODY_ERROR: &str = include_str!(
+    "../../../maos-providers/tests/fixtures/continuation/second_request_body_error.json"
+);
+pub const SECOND_BODY_NO_THINKING: &str = include_str!(
+    "../../../maos-providers/tests/fixtures/continuation/second_request_body_no_thinking.json"
+);
+
+pub struct MockCrypto;
+
+impl CryptoProvider for MockCrypto {
+    fn verify_signature(&self, _: &[u8], _: &[u8], _: &[u8]) -> Result<(), CryptoError> {
+        Ok(())
+    }
+    fn seal_for_export(
+        &self,
+        _: &[u8],
+        _: &[u8],
+        _: &[u8],
+        p: &[u8],
+    ) -> Result<Vec<u8>, CryptoError> {
+        Ok(p.to_vec())
+    }
+    fn sign_capability_token(&self, _: &[u8], token_bytes: &[u8]) -> Result<Vec<u8>, CryptoError> {
+        let mut sig = [0u8; 64];
+        for (i, b) in token_bytes.iter().enumerate() {
+            sig[i % 64] ^= *b;
+        }
+        Ok(sig.to_vec())
+    }
+}
+
+/// Answers each POST with the next canned `(status, body)` and keeps what was sent.
+pub struct Counting {
+    pub replies: Mutex<VecDeque<(u16, String)>>,
+    pub bodies: Mutex<Vec<String>>,
+    pub posts: AtomicUsize,
+}
+
+impl Counting {
+    pub fn with(replies: &[&str]) -> Arc<Self> {
+        Arc::new(Self {
+            replies: Mutex::new(replies.iter().map(|r| (200, (*r).to_owned())).collect()),
+            bodies: Mutex::default(),
+            posts: AtomicUsize::new(0),
+        })
+    }
+
+    pub fn posts(&self) -> usize {
+        self.posts.load(Ordering::SeqCst)
+    }
+
+    pub fn body(&self, index: usize) -> String {
+        self.bodies.lock().unwrap()[index].clone()
+    }
+}
+
+impl IoSubsystemPort for Counting {
+    fn http_get(&self, _: &str) -> Result<Vec<u8>, IoError> {
+        panic!("unexpected GET")
+    }
+    fn http_post(&self, _: &str, _: &[u8], _: &[(&str, &str)]) -> Result<Vec<u8>, IoError> {
+        panic!("the driver posts through the exchange")
+    }
+    fn http_post_exchange(
+        &self,
+        _: &str,
+        body: &[u8],
+        _: &[(&str, &str)],
+        _: &str,
+    ) -> Result<HttpExchange, IoError> {
+        self.posts.fetch_add(1, Ordering::SeqCst);
+        self.bodies
+            .lock()
+            .unwrap()
+            .push(String::from_utf8(body.to_vec()).expect("utf-8"));
+        let (status, reply) = self
+            .replies
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("a canned reply for every POST");
+        Ok(HttpExchange {
+            status,
+            body: reply.into_bytes(),
+            header: None,
+        })
+    }
+}
+
+/// A read-only calendar the tracer's operation runs against.
+pub struct Calendar {
+    pub queries: Mutex<Vec<Value>>,
+    pub fail: bool,
+}
+
+impl Calendar {
+    pub fn new(fail: bool) -> Arc<Self> {
+        Arc::new(Self {
+            queries: Mutex::default(),
+            fail,
+        })
+    }
+
+    pub fn queries(&self) -> Vec<Value> {
+        self.queries.lock().unwrap().clone()
+    }
+}
+
+impl EventSource for Calendar {
+    fn list_events(&self, query: &Value) -> Result<Value, String> {
+        self.queries.lock().unwrap().push(query.clone());
+        if self.fail {
+            return Err("calendar unavailable".into());
+        }
+        let (Some(start), Some(end)) = (query["start"].as_str(), query["end"].as_str()) else {
+            return Err("start and end are required".into());
+        };
+        let events = [
+            ("2026-12-19T09:30:00Z", "2026-12-19T10:00:00Z", "Standup"),
+            ("2026-12-21T09:00:00Z", "2026-12-21T10:00:00Z", "Planning"),
+        ];
+        let matching: Vec<Value> = events
+            .iter()
+            .filter(|(s, _, _)| *s >= start && *s < end)
+            .map(|(s, e, t)| json!({"end": e, "start": s, "title": t}))
+            .collect();
+        Ok(json!({ "events": matching }))
+    }
+}
+
+pub struct World {
+    pub registry: Arc<CapabilityRegistryAdapter>,
+    pub log: Arc<TransparencyLogAdapter>,
+    pub dir: tempfile::TempDir,
+}
+
+impl World {
+    pub fn new() -> Self {
+        init_monotonic_base();
+        let policy = Arc::new(PolicyTable::new());
+        let mut inner = PolicyTableInner::default();
+        inner.manifest_scopes.insert(
+            PID,
+            ManifestCapabilityScope {
+                scopes: vec![Scope::ProviderInfer {
+                    provider: "anthropic".into(),
+                }],
+                declared_tier: SandboxTier(0),
+                trust_tier: TrustTier::Verified,
+            },
+        );
+        policy.update(inner);
+        let (audit_tx, mut audit_rx) = cap_audit::channel();
+        std::thread::spawn(move || while audit_rx.blocking_recv().is_some() {});
+        let registry = Arc::new(CapabilityRegistryAdapter::new(
+            Arc::new(MockCrypto) as Arc<dyn CryptoProvider>,
+            Ed25519SigningKey::new([0u8; 32]),
+            0xDEAD_BEEF,
+            policy,
+            audit_tx,
+            CapQuotaTracker::new(),
+            Arc::new(WorkingMemoryStore::new()),
+            Arc::new(TelemetryStreamAdapter::default()),
+        ));
+        let dir = tempfile::tempdir().unwrap();
+        let log = Arc::new(
+            TransparencyLogAdapter::open(&dir.path().join("transparency.sqlite"), 0x34_01).unwrap(),
+        );
+        Self { registry, log, dir }
+    }
+
+    /// A port over `driver` registered as `anthropic`, sharing this world's registry and log.
+    pub fn port(&self, driver: Arc<dyn Provider>) -> Arc<InferencePortAdapter> {
+        let router = Arc::new(MultiProviderRouter::new(
+            [("anthropic".to_owned(), driver)].into_iter().collect(),
+            Some("anthropic".into()),
+        ));
+        Arc::new(InferencePortAdapter::new(
+            router,
+            Arc::clone(&self.registry),
+            Arc::clone(&self.log),
+            Arc::new(IacRtMetrics::new()),
+        ))
+    }
+
+    /// A token for the Spirit whose root-bound scope is `(principal, task)`.
+    pub fn token(&self, scope: CostScope) -> CapabilityToken {
+        let token = self
+            .registry
+            .issue_with_mediation(
+                PID,
+                Scope::ProviderInfer {
+                    provider: "anthropic".into(),
+                },
+                300,
+                [0u8; 32],
+                IntentClass::Standard,
+            )
+            .expect("the declared scope is issuable");
+        assert!(self.registry.bind_cost_scope(&token.token_id, scope));
+        token
+    }
+
+    pub fn owned_token(&self, principal: &str, task: &str) -> CapabilityToken {
+        self.token(CostScope {
+            session_principal: Some(principal.into()),
+            task_ref: Some(task.into()),
+        })
+    }
+
+    pub fn tracer(&self, port: Arc<InferencePortAdapter>, calendar: Arc<Calendar>) -> Tracer {
+        Tracer::new(
+            port,
+            registry_authority(Arc::clone(&self.registry)),
+            calendar,
+        )
+    }
+
+    /// Every byte the transparency log wrote to disk, database and journal files.
+    pub fn log_bytes(&self) -> Vec<u8> {
+        let mut all = Vec::new();
+        for entry in std::fs::read_dir(self.dir.path()).unwrap() {
+            all.extend(std::fs::read(entry.unwrap().path()).unwrap());
+        }
+        all
+    }
+}
+
+pub fn driver(transport: &Arc<Counting>) -> Arc<AnthropicProvider> {
+    Arc::new(
+        AnthropicProvider::with_api_key(
+            transport.clone(),
+            ENDPOINT.into(),
+            "claude-haiku-5-5".into(),
+            KEY.into(),
+        )
+        .unwrap(),
+    )
+}
+
+pub fn spec() -> TurnSpec {
+    TurnSpec {
+        system: Some(
+            "You are a calendar assistant. Read the calendar with list_events and never invent \
+             events."
+                .into(),
+        ),
+        prompt: "What is on my calendar for 2026-12-19?".into(),
+        provider_id: Some("anthropic".into()),
+        model_id: None,
+        max_tokens: 1024,
+    }
+}
+
+/// The two bodies are the same JSON. Key order is the build's business here
+/// (this crate links `serde_json` with ordered maps); the byte goldens are
+/// checked in `maos-providers`.
+pub fn assert_same_json(sent: &str, golden: &str) {
+    let sent: Value = serde_json::from_str(sent).expect("the sent body is JSON");
+    let golden: Value = serde_json::from_str(golden).expect("the golden is JSON");
+    assert_eq!(sent, golden);
+}
+
+pub fn contains(haystack: &[u8], needle: &str) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle.as_bytes())
+}

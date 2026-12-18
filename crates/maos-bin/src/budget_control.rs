@@ -267,7 +267,12 @@ impl BudgetControl {
             .ok_or_else(|| refused("budget_unpriced"))?;
         // Worst case: the model's enforced input ceiling plus every output token the request
         // allows. A token is at least one byte, so a longer prompt exceeds the ceiling.
-        if req.prompt.len() as u64 > price.max_input_tokens {
+        // The continuation state is provider input beside the prompt.
+        let input_bytes = (req.prompt.len() as u64).saturating_add(req.continuation().map_or(
+            0,
+            maos_domain::ports::continuation::ContinuationRequest::input_bytes,
+        ));
+        if input_bytes > price.max_input_tokens {
             return Err(refused("budget_liability"));
         }
         let liability = price

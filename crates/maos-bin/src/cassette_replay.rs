@@ -1,4 +1,5 @@
 use crate::inference_plan::{applied_json, plan_sha256};
+use maos_domain::ports::continuation::{ContinuationOutcome, ContinuationRefusal};
 use maos_domain::ports::inference::{
     Applied, AppliedParams, Degradation, Effort, InferenceError, InferencePort, InferenceRequest,
     InferenceResponse, ProviderAttribution, StopReason, ThinkingApplied, TokenUsage, UnrecordedWhy,
@@ -27,6 +28,17 @@ pub fn read_cassette_bytes(path: &std::path::Path) -> Result<Vec<u8>, String> {
         ));
     }
     Ok(bytes)
+}
+
+/// A cassette keeps neither the bytes nor the binding of a continuation, so a
+/// request that carries one is refused before anything is recorded, and is never
+/// answered from a recording as if it began a fresh turn.
+fn refuse_continuation(req: &InferenceRequest, why: ContinuationRefusal) -> Result<(), String> {
+    let Some(ctx) = req.continuation() else {
+        return Ok(());
+    };
+    ctx.publish(ContinuationOutcome::Refused(why));
+    Err(format!("cassette refused: continuation {}", why.as_str()))
 }
 
 /// A recorded hash as it may be shown: only a well-formed one, never a supplied string.
@@ -454,6 +466,7 @@ impl CassetteReplayPort {
     }
 
     fn complete_ref(&self, req: &InferenceRequest) -> Result<InferenceResponse, String> {
+        refuse_continuation(req, ContinuationRefusal::ProviderUnsupported)?;
         let mut cursor = self.cursor.lock().unwrap_or_else(|e| e.into_inner());
         let idx = *cursor;
         if idx >= self.entries.len() {
@@ -766,6 +779,8 @@ impl Drop for CassetteRecordPort {
 
 impl InferencePort for CassetteRecordPort {
     fn complete(&self, req: InferenceRequest) -> Result<InferenceResponse, InferenceError> {
+        refuse_continuation(&req, ContinuationRefusal::RecordingUnsupported)
+            .map_err(InferenceError::MalformedResponse)?;
         // A plan that cannot be written exactly is refused before any call is spent.
         let plan = plan_sha256(&req).map_err(|m| InferenceError::MalformedResponse(m.into()))?;
         let response = self.inner.complete(req.clone())?;
@@ -799,6 +814,8 @@ impl maos_providers::Provider for CassetteRecordProvider {
         &self,
         req: &InferenceRequest,
     ) -> Result<InferenceResponse, maos_providers::provider::ProviderError> {
+        refuse_continuation(req, ContinuationRefusal::RecordingUnsupported)
+            .map_err(maos_providers::provider::ProviderError::Serde)?;
         // A plan that cannot be written exactly is refused before any call is spent.
         let plan = plan_sha256(req)
             .map_err(|m| maos_providers::provider::ProviderError::Serde(m.into()))?;

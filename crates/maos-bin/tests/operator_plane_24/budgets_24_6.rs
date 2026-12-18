@@ -1502,6 +1502,177 @@ fn a_request_the_sent_api_version_cannot_serve_is_refused_before_a_reservation()
     assert_eq!(spend(), 103_000);
 }
 
+/// A continuation the driver refuses is refused before anything is reserved, like any local
+/// refusal: a context that no longer matches the held artifact, no authenticated owner, a replay
+/// stand-in. The refusals below are the DRIVER's own (a budget refusal would be a 503 code), and
+/// none makes a transport call, adds a ledger attempt or spends. The continuation's own bytes
+/// count toward the input ceiling, so an oversized context is refused by the budget instead.
+#[test]
+fn a_continuation_the_driver_refuses_is_refused_before_a_reservation() {
+    use maos_domain::ports::continuation::{
+        AuthenticatedScope, ContinuationOutcome, ContinuationRefusal, ContinuationRequest,
+        HeldContinuation, OwnerAuthority, ToolDefinition, ToolResult,
+    };
+    let policy = json!({
+        "version": 1, "delta_ms": 1000, "max_admissions": 8, "max_outstanding": 4,
+        "max_attempt_micro_usd": 50_000,
+        "prices": [{"provider":"local","model":"claude-haiku-5-5","in_micro_per_1k":100,
+                    "out_micro_per_1k":300,"max_input_tokens":1000,"default":true}],
+        "budgets": [{"spirit": SPIRIT, "limit_micro_usd": 1_000_000}],
+    })
+    .to_string();
+    let wire = Arc::new(Wire {
+        posts: AtomicUsize::new(0),
+        reply: StdMutex::new(
+            include_bytes!("../../../maos-providers/tests/fixtures/continuation/first_reply.json")
+                .to_vec(),
+        ),
+    });
+    let transport = Arc::clone(&wire);
+    let h = Bud::with_driver(Plane::sso(override_permit(&alice())), &policy, move |_| {
+        Arc::new(
+            maos_providers::AnthropicProvider::with_api_key(
+                transport,
+                "https://api.anthropic.com".into(),
+                "claude-haiku-5-5".into(),
+                "fake-key".into(),
+            )
+            .unwrap(),
+        )
+    });
+    h.ctl.tick().unwrap();
+    let spend = || {
+        h.p.world
+            .transparency_log
+            .budget_spend(SPIRIT, "2023-11")
+            .unwrap()
+    };
+    let authority = OwnerAuthority::new(|_| {
+        Some(AuthenticatedScope {
+            principal: "alice".into(),
+            task: "task-1".into(),
+        })
+    });
+    let tool = ToolDefinition {
+        name: "list_events".into(),
+        description: "List events.".into(),
+        input_schema: json!({"type": "object"}),
+    };
+    let build = |prompt: &str, ctx: ContinuationRequest| {
+        InferenceRequest::new(
+            h.pid,
+            h.token.clone(),
+            prompt.into(),
+            InferenceOptions {
+                max_tokens: 100,
+                ..Default::default()
+            },
+            Some("local".into()),
+            vec![],
+        )
+        .with_continuation(ctx)
+    };
+    let first = |prompt: &str, owner: bool, system: Option<String>| {
+        build(
+            prompt,
+            ContinuationRequest::first_turn(
+                owner.then(|| authority.owner_of(&h.token)).flatten(),
+                system,
+                vec![tool.clone()],
+            ),
+        )
+    };
+
+    // The control: a matching first turn is dispatched, priced and settled once.
+    let sent = first("question", true, None);
+    h.port.complete(sent.clone()).expect("the first turn");
+    let ContinuationOutcome::ToolUse { calls, held } = sent
+        .continuation()
+        .and_then(ContinuationRequest::outcome)
+        .cloned()
+        .expect("outcome")
+    else {
+        panic!("expected a tool use");
+    };
+    assert_eq!(wire.posts.load(Ordering::SeqCst), 1);
+    let (posts, spent, attempts) = (1, spend(), h.attempts());
+    assert_eq!(attempts.len(), 1);
+
+    let results = || {
+        vec![ToolResult {
+            tool_use_id: calls[0].id.clone(),
+            content: "{}".into(),
+            is_error: false,
+        }]
+    };
+    let resumed = |prompt: &str, owner: bool, held: &HeldContinuation| {
+        build(
+            prompt,
+            ContinuationRequest::resumed(
+                owner.then(|| authority.owner_of(&h.token)).flatten(),
+                None,
+                vec![tool.clone()],
+                held.clone(),
+                results(),
+            ),
+        )
+    };
+    let driver_refusal =
+        |result: Result<InferenceResponse, InferenceError>, expected: &str| match result {
+            Err(InferenceError::MalformedResponse(message)) => assert_eq!(message, expected),
+            other => panic!("expected the driver's refusal {expected}, got {other:?}"),
+        };
+    for _ in 0..2 {
+        driver_refusal(
+            h.port.complete(resumed("another question", true, &held)),
+            "request refused: continuation binding_mismatch",
+        );
+        driver_refusal(
+            h.port.complete(resumed("question", false, &held)),
+            "request refused: continuation owner_missing",
+        );
+        driver_refusal(
+            h.port.complete(resumed(
+                "question",
+                true,
+                &HeldContinuation::replay_only(held.evidence()),
+            )),
+            "request refused: continuation replay_only",
+        );
+        let refused = resumed("another question", true, &held);
+        let _ = h.port.complete(refused.clone());
+        assert!(matches!(
+            refused
+                .continuation()
+                .and_then(ContinuationRequest::outcome),
+            Some(ContinuationOutcome::Dropped(
+                ContinuationRefusal::BindingMismatch
+            ))
+        ));
+    }
+    assert_eq!(
+        wire.posts.load(Ordering::SeqCst),
+        posts,
+        "no transport call"
+    );
+    assert_eq!(spend(), spent, "a refused continuation is not spend");
+    assert_eq!(
+        h.attempts(),
+        attempts,
+        "a refused continuation writes no reservation"
+    );
+
+    // The context counts as input: this one fits the prompt bound alone and not with its
+    // system prompt, so the budget refuses it before the driver is reached.
+    h.refused_with(
+        h.port
+            .complete(first("question", true, Some("s".repeat(2_000)))),
+        "budget_liability",
+    );
+    assert_eq!(wire.posts.load(Ordering::SeqCst), posts);
+    assert_eq!(h.attempts(), attempts);
+}
+
 /// What the OpenAI Responses request cannot carry is refused before anything is reserved, like
 /// any local refusal: an output cap under the Responses minimum, a requested temperature or an
 /// effort the model has no level for under `Refuse`, and a Sol version the profile does not

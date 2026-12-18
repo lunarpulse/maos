@@ -586,6 +586,126 @@ fn the_served_set_and_its_shapes_match_the_reviewed_profile() {
     assert_eq!(table, declaration);
 }
 
+/// A transport that must never be reached: admission is decided before any request.
+struct NoWire;
+
+impl maos_domain::ports::IoSubsystemPort for NoWire {
+    fn http_get(&self, _: &str) -> Result<Vec<u8>, maos_domain::ports::io_subsystem::IoError> {
+        panic!("admission reached the transport")
+    }
+
+    fn http_post(
+        &self,
+        _: &str,
+        _: &[u8],
+        _: &[(&str, &str)],
+    ) -> Result<Vec<u8>, maos_domain::ports::io_subsystem::IoError> {
+        panic!("admission reached the transport")
+    }
+}
+
+/// The tool turn is carried for exactly the ids the full resolver serves on the sent version:
+/// every declared id, every family boundary spelling and sampled later versions, dated and
+/// undated. An id the profile does not serve is never admitted, whatever its grammar matches.
+#[test]
+fn the_tool_turn_is_admitted_for_exactly_the_ids_the_full_resolver_serves() {
+    use maos_domain::invariants::i1::{CapabilityToken, TokenId};
+    use maos_domain::ports::continuation::{
+        AuthenticatedScope, ContinuationRequest, OwnerAuthority, ToolDefinition,
+    };
+    use maos_domain::ports::inference::{InferenceOptions, InferenceRequest};
+    use maos_providers::{AnthropicProvider, Provider};
+
+    let profiles = parse(PROFILE_TOML).expect("reviewed profile validates");
+    let token = CapabilityToken::new(TokenId([1; 16]), 7, 0, [0; 64]);
+    let owner = OwnerAuthority::new(|_| {
+        Some(AuthenticatedScope {
+            principal: "p".into(),
+            task: "t".into(),
+        })
+    })
+    .owner_of(&token)
+    .expect("owner");
+    let driver = AnthropicProvider::with_api_key(
+        std::sync::Arc::new(NoWire),
+        "https://test.invalid".into(),
+        "claude-haiku-5-5".into(),
+        "sk-ant-api03-PARITY-0123456789".into(),
+    )
+    .expect("driver");
+    let admitted = |model: &str| {
+        let request = InferenceRequest::new(
+            7,
+            token.clone(),
+            "q".into(),
+            InferenceOptions {
+                max_tokens: 64,
+                temperature: None,
+                model_id: Some(model.to_owned()),
+            },
+            None,
+            vec![],
+        )
+        .with_continuation(ContinuationRequest::first_turn(
+            Some(owner.clone()),
+            None,
+            vec![ToolDefinition {
+                name: "list_events".into(),
+                description: "d".into(),
+                input_schema: serde_json::json!({"type": "object"}),
+            }],
+        ));
+        driver.check_intent(&request).is_ok()
+    };
+
+    let mut ids = literal_ids();
+    for family in anthropic_families() {
+        for &(major, minor) in &family.boundaries {
+            for ver in [
+                (major, minor),
+                (major, minor + 1),
+                (major + 1, 0),
+                (major - 1, 9),
+            ] {
+                for spelling in [0u8, 1] {
+                    for date in ["", "-20261001"] {
+                        ids.push(id(&family.code, ver, spelling, date));
+                    }
+                }
+            }
+        }
+    }
+    ids.extend(
+        [
+            "claude-opus-6",
+            "claude-sonnet-5-6",
+            "claude-fable-5-2",
+            "claude-fable-5-1-20261001",
+        ]
+        .map(str::to_owned),
+    );
+    ids.sort();
+    ids.dedup();
+    let mut admitted_ids = Vec::new();
+    for model in &ids {
+        let served = matches!(
+            profiles.resolve("anthropic", model),
+            Ok(profile) if profile.facts.get("served_api_version") == Some(&serde_json::json!(API_VERSION))
+        );
+        assert_eq!(admitted(model), served, "{model}");
+        if served {
+            admitted_ids.push(model.clone());
+        }
+    }
+    let mut table: Vec<String> = served_table()
+        .iter()
+        .map(|(id, _)| (*id).to_owned())
+        .collect();
+    table.sort();
+    assert_eq!(admitted_ids, table, "every served id and only those");
+    assert!(ids.len() > 80, "{}", ids.len());
+}
+
 fn toml_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
     for entry in std::fs::read_dir(dir).expect("directory") {
         let path = entry.expect("entry").path();
