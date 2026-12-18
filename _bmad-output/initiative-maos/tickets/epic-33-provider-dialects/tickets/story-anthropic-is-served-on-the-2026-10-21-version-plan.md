@@ -3,21 +3,28 @@ title: 'Anthropic is served on the 2026-10-21 version'
 type: feature
 ticket: 3
 created: '2026-12-18'
-status: in-progress
+status: built
 baseline_revision: 'c545952bdec509356d72a5db036baa39839ee47f'
 route: full
 route_source: auto
 risk: medium
-review: ''
-review_source: ''
-lenses_ran: []
+review: quick
+review_source: pinned
+lenses_ran: [quick]
 review_loop_iteration: 0
-followup_review_recommended: false
+followup_review_recommended: true
 context:
   - _bmad-output/initiative-maos/tickets/epic-33-provider-dialects/evidence/anthropic-version-2026-10-21-2026-12-18.md
   - _bmad-output/initiative-maos/tickets/epic-33-provider-dialects/epic-33-provider-dialects.md
 warnings: [oversized]
-deferred: []
+deferred:
+  - summary: >-
+      `stub_scenes::deadlines_kill_is_bounded_and_verdict_is_shared` failed once in the whole maos-bin run and passed twice alone.
+    evidence: |-
+      Not in the build-start red list; asserts a `<kill>` call inside a timing window (worker_terminal_facts_17_7/stub_scenes.rs:277) and does not touch the Anthropic path. A repeat of the whole suite on a quiet host would settle it.
+    location: >-
+      crates/maos-bin/tests/worker_terminal_facts_17_7/stub_scenes.rs:277
+    severity: low (unverified)
 ---
 
 <intent-contract>
@@ -59,12 +66,12 @@ deferred: []
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] Evidence inventory and plan committed before any fixture, profile, header or production edit
-- [ ] Before-goldens captured on the unchanged tree, SHA-pinned, committed; after-goldens derived and committed
-- [ ] Profile fact, projection, driver cutover, parity test
-- [ ] Goldens, delta, refusal, provenance and regression tests; migrate superseded tests
-- [ ] User-facing evaluation note and steward runbook entry
-- [ ] Planted reds, whole suites against baseline, kernel proof
+- [x] Evidence inventory and plan committed before any fixture, profile, header or production edit
+- [x] Before-goldens captured on the unchanged tree, SHA-pinned, committed; after-goldens derived and committed
+- [x] Profile fact, projection, driver cutover, parity test
+- [x] Goldens, delta, refusal, provenance and regression tests; migrate superseded tests
+- [x] User-facing evaluation note and steward runbook entry
+- [x] Planted reds, whole suites against baseline, kernel proof
 
 **Acceptance Criteria:**
 - Given the story's six criteria, when the verify commands and whole suites run, then every filter executes at least one test and no red is new against the build-start HEAD.
@@ -90,9 +97,36 @@ Evidence inventory (before any fixture, profile, header or production edit). Not
 
 Rulings applied: Fable 5.2 and undated Opus 4.5 are named by the note but are not in the story's inventory table and the story says no new model is added, so they are refused; the two dated declared ids are refused (dated snapshot not established). Twelve ids are served.
 
+
+Run notes (observed):
+- Baseline at c545952bdec509356d72a5db036baa39839ee47f: xtask 1399 passed, maos-providers 200, maos-bench 161, maos-eval 131, maos-bin 2008 passed with 10 failed tests in the four known red binaries (`crypto_real_boot_20_13`, `directed_task_22_4`, `spawned_scope_17_3c`, `wasm_skill_authoring_20_8`); list saved and compared.
+- After (c3bcf1c2 less the last two test-only commits, whole suites): xtask 1399, maos-providers 206 (208 at HEAD), maos-bench 161, maos-eval 131, maos-bin 2010 passed; the same 10 reds plus one timing test (`stub_scenes::deadlines_kill_is_bounded_and_verdict_is_shared`) that passed twice alone (deferred, unrelated).
+- Design: the profile gains a layer fact `served = { api_version, ids }` (not merged, not inherited); the loader checks it against the provider `api_version` and the layer's `declares`; resolved ids it names carry `served_api_version`. The driver's compact table (`request_plan::SERVED`, ceilings from `max_output_tokens`) is pinned to it by the parity test, including an exhaustive spelling scan. Twelve ids are served; dated snapshots, Fable 5.2, undated Opus 4.5, later undeclared versions and every other grammar match are refused with the existing sanitized model refusal; a cap outside `1..=ceiling` or a requested temperature under `Refuse` is refused with fixed text. No enum or error variant was added, so no consumer or kernel arm changed.
+- `RequestPlan::omit_temperature` and `anthropic::temperature_applied` were removed: sampling is omitted for every served id, so neither carries a decision any more (callers were tests only).
+- Golden evidence: before-set `anthropic_wire_before_33_3.txt` (378 cases, 14 declared ids x 3 temperatures x 3 intents x 3 caps, header and body) captured on c545952b through a counting transport and pinned by SHA-256 together with the earlier `anthropic_wire_goldens_31_4.txt` (162 cases); the after-set was derived from the before-set with an independent script (header flip, deletion of `temperature`/`top_p`/`top_k`; 324 cases kept, 54 dated-id cases have no after line), diffed (only the 54 removed lines and the header comment differ outside the stated delta) and committed before the cutover. Live bytes equal the after-set line for line; the earlier set is checked by structural delta (72 served cases) and refusal (90 cases).
+- Steward: evidence file `xtask/model-profile-evidence/2026-12-18-anthropic.toml`; 36 routine fact changes were declared, the golden regenerated and the declaration file emptied again. No escalation (no sampling or thinking fact moved in the profile).
+- Unchanged by this run: kernel source and baseline (proof below), committed cassettes, Spirit archives, `kimi_chat_bodies/*`, `anthropic_wire_goldens_31_4.txt` (digest-pinned).
+
+Migrated tests and why:
+- `anthropic_5_5_live_leg_correction`: the earlier byte-golden test pinned the old header and 4.x temperature, so it became the delta-or-refused check; `sampling_parameters_are_omitted...` now covers served ids only; `older_models_keep_their_requested_temperature` and the forward-inheritance test pinned the superseded contract and were replaced by the served-table tests; the configured default and the quoted header example moved to the served spelling and the sent version.
+- `model_resolver_s3b`: the omit flag became the served flag. `known_models_s5`: Anthropic grammar-only ids are no longer served by the driver. `error_body_rejection_live_leg` and the driver unit tests: dated configured default became `claude-haiku-4-5`. `request_plan_parity_31_4`: sampling parity replaced by served and shape parity. `reasoning_intent_applied_32_1`: `profile_verified` follows the reviewed date. `model_profile_diff_s3c`: its planted tree also trims the served ids the layer declares.
+
+Planted reds (real tree, restored from a copy; plant / red / restore wall-clock): sampling reintroduced (0s/2s/0s, 5 reds), thinking type changed (0s/1s/0s, 3), cap changed (0s/1s/0s, 6), greedy claimed (0s/1s/0s, 1), header reverted (0s/2s/0s, 3), cap refusal skipped (0s/1s/0s, 1), served table gained an id (0s/6s/0s, parity red after the exhaustive scan was added; the first version stayed green and was strengthened), judge provenance greedy claim (0s/5s/0s, 1), preflight skipped so refusal follows the reservation (0s/12s/0s, 2), credential check dropped from the preflight (0s/~2s/0s, 1), switch gains a budget field (0s/~2s/0s, 5), served check removed (0s/~2s/0s, 4). Each restore was confirmed with an empty `git diff --stat`.
+
+Proofs: `git diff --stat c545952b..HEAD -- crates/maos-kernel-core xtask/kernel-core-baseline.toml` is empty; `check-kernel-baseline` PASSED (29349 lines, 89 files, pinned 29349); `git diff --stat c545952b..HEAD -- crates/maos-providers/tests/fixtures/kimi_chat_bodies crates/maos-providers/tests/fixtures/anthropic_wire_goldens_31_4.txt crates/maos-journey-test spirits` is empty. rustfmt `--check` clean for maos-providers, maos-bin and xtask; clippy (lints capped to warnings because of a baseline deny in `maos-bin/src/purge.rs`) shows nothing on added lines after one fix.
+
 ## Plan Change Log
 
 ## Review Triage Log
+
+### 2026-12-18 - Review pass
+- verdicts: 5 findings - high 0, medium 2, low 2, false 0, maybe-false 1
+- findings:
+  - `[medium]` `[patch]` The served-table drift check sampled only declared and boundary ids, so a table entry for an unlisted id (a planted `claude-fable-5-2`) stayed green - the exhaustive spelling scan was added and the plant is now red.
+  - `[medium]` `[patch]` No test pinned the thinking shapes a served model can be sent, nor the refusal of an unserved configured default - `thinking_shapes_stay_inside_the_covered_table` and `an_unserved_configured_default_is_refused_before_the_wire` were added and planted.
+  - `[low]` `[patch]` Added comments and a test name carried ticket references and chronology - rewritten; the new profile and runbook text names none.
+  - `[low]` `[patch]` A new budget test used field assignment after `Default::default()` (clippy) - rewritten as struct initialization.
+  - `[maybe-false]` `[defer]` One timing test in maos-bin failed once in the whole run - see `deferred`.
 
 ## Design Notes
 
@@ -101,4 +135,20 @@ Coverage is the exact declared undated ids of the note's matrix (12 ids); everyt
 ## Verification
 
 **Commands:**
-- the story's `verify` line -- expected: every filter runs at least one test, exit 0
+- `cargo test --locked --offline -p maos-providers --test anthropic_5_5_live_leg_correction anthropic_version_2026_10_21` -- 8 passed
+- `... anthropic_2026_goldens` -- 3 passed
+- `cargo test --locked --offline -p maos-providers --test recorded_completion_28_4` -- 10 passed
+- `cargo test --locked --offline -p maos-bin --test eval_distill_18_3 judge_applied` -- 1 passed
+- `cargo test --locked --offline -p maos-bin --test request_plan_parity_31_4` -- 6 passed
+- `cargo run --locked --offline -p xtask -- check-kernel-baseline` -- PASSED
+
+## Auto Run Result
+
+Status: built
+
+- Summary: Anthropic is served on `anthropic-version: 2026-10-21` for twelve exact ids; `temperature`, `top_p` and `top_k` are never sent and a requested temperature is recorded as `sampling_not_sent` with `greedy_applied=false`; every other id, an out-of-range cap and a temperature under `Refuse` are refused before transport and before the budget reservation on all four entry points. A profile `served` layer fact (with the note's source URLs and `verified = "2026-12-18"`) carries the coverage; judge provenance and the evaluation comparability note follow.
+- Files changed: `xtask/model-profiles.toml` (version, `served` layers), `crates/maos-providers/src/{model_profiles.rs,model_profiles/facts.rs,request_plan.rs,anthropic.rs}`, golden and evidence data under `xtask/` and `crates/maos-providers/tests/fixtures/`, the provider, bin and xtask tests listed above, `docs/research/spirit-evaluation-protocol.md`, `docs/runbooks/model-profile-steward.md`.
+- Review: quick lens run by the builder (no subagent tool): 4 patched (2 medium, 2 low), 1 deferred, 0 rejected.
+- Follow-up review recommended: true - two medium findings were patched in-run and no independent reviewer has read the profile loader change or the served-table mirror.
+- Verification: see Verification and Implementation Notes; baseline and whole-suite comparison recorded there.
+- Residual risks: whole maos-bin was not re-run after the last two test-only commits (their binaries and the verify commands were); the deferred timing test.
