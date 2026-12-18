@@ -623,7 +623,16 @@ impl maos_providers::Provider for CassetteReplayProvider {
         req: &InferenceRequest,
     ) -> Result<(), maos_providers::provider::ProviderError> {
         // Known drift and exhaustion are refused here, before a guard reserves anything for a
-        // request that `complete` would refuse without usage.
+        // request that `complete` would refuse without usage. A newly submitted request for a
+        // model the profile sends through Responses is also refused when its output cap lies
+        // outside that route's range; recorded entries are never revalidated.
+        if req.options.model_id.as_deref().is_some_and(|model| {
+            !maos_providers::request_plan::responses_cap_served(model, req.options.max_tokens)
+        }) {
+            return Err(maos_providers::provider::ProviderError::Serde(
+                "request refused: the output cap is outside the range its route serves".into(),
+            ));
+        }
         self.replay
             .preflight(req)
             .map_err(maos_providers::provider::ProviderError::Serde)

@@ -18,6 +18,13 @@ const MAX_LIMIT: u64 = 1_000_000_000_000;
 const MAX_INPUT_TOKENS: u64 = 100_000_000;
 const MAX_POLICY_BYTES: u64 = 256 * 1024;
 
+/// `(provider, model, input, output)` micro-USD per 1,000 tokens: the lowest rate a policy
+/// may carry for a model whose reviewed price row bounds what a dispatch can cost (the row in
+/// `xtask/provider-pricing.toml`, covering the dearest documented input charge the request can
+/// incur). An installer may price more conservatively, never lower, and never at zero. Only
+/// models listed here are floored: a model with no reviewed row keeps whatever its policy says.
+pub const REVIEWED_PRICE_FLOORS: &[(&str, &str, u64, u64)] = &[("openai", "gpt-6-luna", 500, 750)];
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawPolicy {
@@ -131,6 +138,16 @@ impl BudgetPolicy {
             }
             if !(1..=MAX_INPUT_TOKENS).contains(&price.max_input_tokens) {
                 return Err("budget policy max_input_tokens is out of range".into());
+            }
+            if REVIEWED_PRICE_FLOORS
+                .iter()
+                .any(|&(provider, model, input, output)| {
+                    provider == price.provider
+                        && model == price.model
+                        && (price.in_micro_per_1k < input || price.out_micro_per_1k < output)
+                })
+            {
+                return Err("budget policy prices a reviewed model below its reviewed rate".into());
             }
             let value = Price {
                 in_per_1k: price.in_micro_per_1k,

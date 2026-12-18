@@ -169,10 +169,18 @@ fn price_rows() -> BTreeMap<String, (u64, u64)> {
         .collect()
 }
 
+/// The reviewed row carries the dearest documented text input charge (a long
+/// context 12h cache write) and the long output rate; the budget policy floor
+/// is that same row.
 #[test]
-fn luna_is_priced_at_the_long_standard_rate_and_history_keeps_its_prices() {
+fn luna_is_priced_at_the_reviewed_bound_and_history_keeps_its_prices() {
     let rows = price_rows();
-    assert_eq!(rows[LUNA], (200, 750));
+    assert_eq!(rows[LUNA], (500, 750));
+    let floor = maos_bin::budget_policy::REVIEWED_PRICE_FLOORS
+        .iter()
+        .find(|(provider, model, ..)| (*provider, *model) == ("openai", LUNA))
+        .expect("a floor for the reviewed row");
+    assert_eq!((floor.2, floor.3), rows[LUNA]);
     assert_eq!(rows[OLD_DEFAULT], (150, 600));
     assert_eq!(rows[SNAPSHOT], (150, 600));
 }
@@ -256,7 +264,7 @@ fn historical_identities_and_evidence_bytes_are_unchanged() {
     assert!(currency.contains("2027-01-14") && currency.contains("2026-10-14"));
 }
 
-/// SHA-256 of the committed historical evidence, as of the build start.
+/// SHA-256 of the committed historical evidence the migration must not touch.
 const HISTORICAL: &[(&str, &str)] = &[
     (
         "tests/fixtures/spirit-eval-28-4/hello.json",
@@ -290,11 +298,19 @@ impl HoldClock for Fixed {
     }
 }
 
-/// Counts every POST and answers with a Responses reply naming `reply_model`.
+/// What the scripted vendor answers with: a status, a body and a `retry-after` value.
+type Scripted = (u16, String, Option<String>);
+
+/// Counts every POST, remembers the last URL and body, and answers with a reply
+/// naming `reply_model` in the shape of the route it was posted to; an armed
+/// `rejection` answers every POST instead.
 struct Wire {
     posts: AtomicUsize,
     reply_model: Mutex<String>,
     last_url: Mutex<String>,
+    last_body: Mutex<Vec<u8>>,
+    usage: Mutex<serde_json::Value>,
+    rejection: Mutex<Option<Scripted>>,
 }
 
 impl Wire {
@@ -303,10 +319,23 @@ impl Wire {
             posts: AtomicUsize::new(0),
             reply_model: Mutex::new(reply_model.into()),
             last_url: Mutex::default(),
+            last_body: Mutex::default(),
+            usage: Mutex::new(json!({"input_tokens": 100, "output_tokens": 50})),
+            rejection: Mutex::default(),
         })
     }
     fn posts(&self) -> usize {
         self.posts.load(Ordering::SeqCst)
+    }
+    fn set_usage(&self, usage: serde_json::Value) {
+        *self.usage.lock().unwrap() = usage;
+    }
+    fn reject(&self, status: u16, body: &str, retry_after: Option<&str>) {
+        *self.rejection.lock().unwrap() =
+            Some((status, body.to_owned(), retry_after.map(str::to_owned)));
+    }
+    fn body(&self) -> serde_json::Value {
+        serde_json::from_slice(&self.last_body.lock().unwrap()).expect("a JSON request body")
     }
 }
 
@@ -320,24 +349,43 @@ impl IoSubsystemPort for Wire {
     fn http_post_exchange(
         &self,
         url: &str,
-        _: &[u8],
+        body: &[u8],
         _: &[(&str, &str)],
         _: &str,
     ) -> Result<HttpExchange, IoError> {
         self.posts.fetch_add(1, Ordering::SeqCst);
         *self.last_url.lock().unwrap() = url.to_owned();
+        *self.last_body.lock().unwrap() = body.to_vec();
+        if let Some((status, text, retry_after)) = self.rejection.lock().unwrap().clone() {
+            return Ok(HttpExchange {
+                status,
+                body: text.into_bytes(),
+                header: retry_after,
+            });
+        }
         let model = self.reply_model.lock().unwrap().clone();
-        Ok(HttpExchange {
-            status: 200,
-            body: serde_json::to_vec(&json!({
+        let usage = self.usage.lock().unwrap().clone();
+        let reply = if url.ends_with("/v1/responses") {
+            json!({
                 "id": "resp_1",
                 "model": model,
                 "status": "completed",
                 "output": [{"type": "message", "role": "assistant",
                             "content": [{"type": "output_text", "text": "ok"}]}],
-                "usage": {"input_tokens": 100, "output_tokens": 50}
-            }))
-            .unwrap(),
+                "usage": usage
+            })
+        } else {
+            json!({
+                "id": "chatcmpl_1",
+                "model": model,
+                "choices": [{"index": 0, "finish_reason": "stop",
+                             "message": {"role": "assistant", "content": "ok"}}],
+                "usage": usage
+            })
+        };
+        Ok(HttpExchange {
+            status: 200,
+            body: serde_json::to_vec(&reply).unwrap(),
             header: None,
         })
     }
@@ -363,7 +411,7 @@ impl Rig {
                     "version": 1, "delta_ms": 1000, "max_admissions": 20, "max_outstanding": 20,
                     "max_attempt_micro_usd": 1_000_000_000u64,
                     "prices": [
-                        {"provider": "openai", "model": LUNA, "in_micro_per_1k": 200,
+                        {"provider": "openai", "model": LUNA, "in_micro_per_1k": 500,
                          "out_micro_per_1k": 750, "max_input_tokens": 20_000, "default": true},
                         {"provider": "openai", "model": OLD_DEFAULT, "in_micro_per_1k": 150,
                          "out_micro_per_1k": 600, "max_input_tokens": 20_000}
@@ -610,4 +658,310 @@ fn luna_effort_levels_are_exact() {
     });
     assert!(rig.guarded.complete(&asked).is_err());
     assert_eq!((wire.posts(), rig.reservations()), (0, 0));
+}
+
+// ---------------------------------------------------------------------------
+// Dialect-dependent facts of each Luna version against its driver route.
+
+/// The usage object every route's reply carries: the reasoning count of each
+/// dialect sits under its own key, with a different value, so the key the driver
+/// reads is observable.
+fn marked_usage() -> serde_json::Value {
+    json!({
+        "input_tokens": 100, "output_tokens": 50,
+        "prompt_tokens": 100, "completion_tokens": 50,
+        "output_tokens_details": {"reasoning_tokens": 11},
+        "completion_tokens_details": {"reasoning_tokens": 13},
+    })
+}
+
+/// What the resolved profile says about each Luna id is what its driver route
+/// does: the endpoint, whether the sampling value is sent, the key the reasoning
+/// count is read from, whether a tool turn is carried, and the effort levels
+/// carried on the wire. The exact 6.0 id is sent through Responses; 6.1 keeps its
+/// Chat request, so it inherits none of the Responses facts.
+#[test]
+fn the_resolved_facts_of_each_luna_version_are_what_its_driver_route_does() {
+    let profiles = parse(PROFILE_TOML).expect("profile");
+    for (id, through_responses) in [(LUNA, true), ("gpt-6.1-luna", false)] {
+        let facts = profiles.resolve("openai", id).expect("resolves").facts;
+        let wire = Wire::new(id);
+        wire.set_usage(marked_usage());
+        let driver = luna_driver(&wire, KEY);
+
+        let slot = Arc::default();
+        let asked =
+            request(Some(id), 64, Some(0.25), false).with_model_observation(Arc::clone(&slot));
+        driver
+            .complete(&asked)
+            .unwrap_or_else(|e| panic!("{id}: {e:?}"));
+
+        // Endpoint and dialect.
+        let url = wire.last_url.lock().unwrap().clone();
+        let says_responses = facts.get("dialect").is_some_and(|d| d == "responses");
+        assert_eq!(
+            url.ends_with("/v1/responses"),
+            says_responses,
+            "{id}: {url}"
+        );
+        assert_eq!(says_responses, through_responses, "{id}");
+        assert_eq!(responses(id).is_some(), through_responses, "{id}");
+
+        // Sampling: `omitted` is exactly "the value is not sent".
+        let body = wire.body();
+        assert_eq!(
+            body.get("temperature").is_some(),
+            facts["sampling"] != "omitted",
+            "{id}: sampling fact {} against body",
+            facts["sampling"]
+        );
+        if !through_responses {
+            assert_eq!(body["temperature"], json!(0.25), "{id}");
+        }
+
+        // Usage key: the observed reasoning count is the one under the fact's key.
+        let key = facts["usage_reasoning_key"].as_str().expect("usage key");
+        let marked = key
+            .split('.')
+            .try_fold(&marked_usage(), |value, part| value.get(part))
+            .and_then(serde_json::Value::as_u64)
+            .expect("the marked usage carries the fact's key");
+        let seen = slot.get().expect("the driver published its observation");
+        assert_eq!(seen.reasoning_tokens, Some(marked as u32), "{id}: {key}");
+
+        // Continuation: a tool turn is carried exactly where the fact says.
+        assert_eq!(
+            continuation_kind("openai", id).is_some(),
+            facts["continuation"] != "none",
+            "{id}: continuation fact {}",
+            facts["continuation"]
+        );
+
+        // Effort: Responses carries every level the fact lists, as the fact
+        // spells it; Chat carries no reasoning field at all.
+        let levels = facts["effort"]["levels"].as_array().expect("levels");
+        if through_responses {
+            let plan = responses(id).unwrap();
+            assert_eq!(
+                plan.effort_levels,
+                levels
+                    .iter()
+                    .map(|l| l.as_str().unwrap())
+                    .collect::<Vec<_>>()
+                    .as_slice(),
+                "{id}"
+            );
+            let high = request(Some(id), 64, None, false).with_reasoning(ReasoningIntent {
+                effort: Some(Effort::High),
+                if_unsatisfiable: Unsatisfiable::Refuse,
+            });
+            driver.complete(&high).expect("a listed level");
+            assert_eq!(wire.body()["reasoning"]["effort"], "high", "{id}");
+        } else {
+            assert!(
+                body.get("reasoning").is_none() && body.get("reasoning_effort").is_none(),
+                "{id}: Chat carried an effort"
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Cache writes, rejection bodies and the budget policy floor.
+
+/// Automatic cache writes are part of the reply's input count (billed once, at
+/// the write rate, not as a surcharge): the driver reads the reply's input and
+/// output counts, neither drops nor adds the write count, and the guard settles
+/// exactly those counts at the reviewed row. The request carries no caching
+/// parameter and no retention, so no 12h lifetime is ever asked for.
+#[test]
+fn cache_writes_inside_the_input_count_are_neither_dropped_nor_double_counted() {
+    let plain = json!({"input_tokens": 1000, "output_tokens": 50});
+    let writing = json!({
+        "input_tokens": 1000, "output_tokens": 50,
+        "input_tokens_details": {
+            "cached_tokens": 0,
+            "cache_write_tokens": 600,
+            "cache_write_tokens_details": {"ttl_30m_tokens": 0, "ttl_12h_tokens": 600},
+        },
+        "output_tokens_details": {"reasoning_tokens": 20},
+    });
+    let mut spends = Vec::new();
+    for usage in [plain, writing] {
+        let wire = Wire::new(LUNA);
+        wire.set_usage(usage);
+        let rig = Rig::new(luna_driver(&wire, KEY));
+        let slot = Arc::default();
+        let reply = rig
+            .guarded
+            .complete(&request(None, 64, None, false).with_model_observation(Arc::clone(&slot)))
+            .expect("served");
+        assert_eq!(
+            (reply.usage.input_tokens, reply.usage.output_tokens),
+            (1000, 50)
+        );
+        let seen = slot.get().expect("observation");
+        assert_eq!(
+            (seen.usage.input_tokens, seen.usage.output_tokens),
+            (1000, 50)
+        );
+        // The settled spend is the reply's counts at the reviewed row, nothing more.
+        let (input, output) = price_rows()[LUNA];
+        assert_eq!(
+            rig.spend(),
+            u128::from(1000 * input + 50 * output),
+            "settled at something other than the reply's counts"
+        );
+        spends.push(rig.spend());
+
+        // The body asks for no caching option, retention or service tier.
+        let body = wire.body();
+        let mut keys: Vec<_> = body.as_object().unwrap().keys().cloned().collect();
+        keys.sort();
+        assert_eq!(keys, ["input", "max_output_tokens", "model", "store"]);
+        assert_eq!(body["store"], false);
+    }
+    assert_eq!(spends[0], spends[1]);
+}
+
+/// A rejection of an ordinary Responses request keeps the status and the
+/// validated retry delay and nothing the vendor wrote, for every non-success
+/// status, for the Luna default and the Sol models alike.
+#[test]
+fn a_responses_rejection_withholds_the_vendor_body_for_every_status() {
+    const MARKER: &str = "ZEBRA-VENDOR-MARKER acct_42 model gpt-6-luna prompt Answer-with";
+    for model in [LUNA, "gpt-6-sol", "gpt-5.6-sol", "gpt-6.1-sol"] {
+        for status in [400u16, 401, 403, 404, 422, 429, 500, 503] {
+            let wire = Wire::new(model);
+            wire.reject(
+                status,
+                &format!("{{\"error\":{{\"message\":\"{MARKER}\"}}}}"),
+                (status == 429).then_some("7"),
+            );
+            let driver = OpenAiProvider::with_api_key(
+                wire.clone(),
+                "https://api.openai.com".into(),
+                model.into(),
+                KEY.into(),
+            )
+            .expect("driver");
+            let refused = driver.complete(&request(None, 64, None, false));
+            let Err(ProviderError::ProviderRejected {
+                status: kept,
+                body,
+                retry_after_ms,
+            }) = &refused
+            else {
+                panic!("{model} {status}: {refused:?}");
+            };
+            assert_eq!(*kept, status);
+            for text in [body.clone(), format!("{refused:?}")] {
+                assert!(
+                    !text.contains("ZEBRA")
+                        && !text.contains("acct_42")
+                        && !text.contains("Answer"),
+                    "{model} {status}: {text}"
+                );
+            }
+            assert_eq!(
+                *retry_after_ms,
+                (status == 429).then_some(7000),
+                "{model} {status}"
+            );
+        }
+    }
+}
+
+/// A policy that prices the reviewed model below its reviewed row is refused when
+/// it is loaded, so no guard exists to dispatch under it; a more conservative
+/// row loads; a model without a reviewed row keeps whatever its policy says.
+#[test]
+fn a_policy_pricing_luna_below_the_reviewed_row_cannot_reach_dispatch() {
+    let policy = |model: &str, input: u64, output: u64| {
+        BudgetPolicy::parse(
+            &json!({
+                "version": 1, "delta_ms": 1000, "max_admissions": 20, "max_outstanding": 20,
+                "max_attempt_micro_usd": 1_000_000_000u64,
+                "prices": [{"provider": "openai", "model": model, "in_micro_per_1k": input,
+                            "out_micro_per_1k": output, "max_input_tokens": 20_000,
+                            "default": true}],
+                "budgets": [{"spirit": SPIRIT, "limit_micro_usd": 100_000_000_000u64}],
+            })
+            .to_string(),
+        )
+    };
+    let wire = Wire::new(LUNA);
+    for (input, output) in [
+        (0, 0),
+        (0, 750),
+        (500, 0),
+        (200, 750),
+        (499, 750),
+        (500, 749),
+    ] {
+        let refused = policy(LUNA, input, output);
+        assert!(refused.is_err(), "{input}/{output} was accepted");
+        let message = refused.err().unwrap();
+        assert!(!message.contains(LUNA), "{message}");
+    }
+    // No guard can be built over a refused policy, so the transport is untouched.
+    assert_eq!(wire.posts(), 0);
+    for (input, output) in [(500, 750), (600, 750), (500, 2000)] {
+        policy(LUNA, input, output).unwrap_or_else(|e| panic!("{input}/{output}: {e}"));
+    }
+    policy(OLD_DEFAULT, 150, 600).expect("a model without a reviewed floor");
+    policy("gpt-6-sol", 1, 1).expect("a model without a reviewed floor");
+}
+
+// ---------------------------------------------------------------------------
+// Budgeted replay refuses an unservable cap before it reserves.
+
+/// Serve a fresh replay of the committed cassette until it refuses, returning how
+/// many entries it served; `first` runs against the fresh replay before the loop.
+fn served_until_refused(first: impl FnOnce(&Rig)) -> (usize, i64) {
+    let cassette = root().join("crates/maos-journey-test/cassettes/j0/shell-intro.json");
+    let replay = maos_bin::cassette_replay::CassetteReplayProvider::from_file(&cassette, true)
+        .expect("committed cassette");
+    let rig = Rig::new(Arc::new(replay));
+    first(&rig);
+    let mut served = 0usize;
+    while rig
+        .guarded
+        .complete(&request(Some(LUNA), 64, None, false))
+        .is_ok()
+    {
+        served += 1;
+        assert!(served < 50, "the recording never ran out");
+    }
+    (served, rig.reservations())
+}
+
+/// A request below the Responses minimum is refused by the replay provider at
+/// preflight, with an entry available: no reservation row is written and the
+/// cursor does not move, so a valid request is then served from the very entry
+/// the refused one would have taken.
+#[test]
+fn a_budgeted_replay_refuses_a_cap_below_the_minimum_before_reserving() {
+    let (entries, rows) = served_until_refused(|_| {});
+    assert!(entries >= 1);
+    assert_eq!(rows, entries as i64, "one reservation per served entry");
+
+    let (after_refusals, rows_after) = served_until_refused(|rig| {
+        for cap in [1u32, 8, 15, 128_001] {
+            for pinned in [None, Some(LUNA)] {
+                let refused = rig.guarded.complete(&request(pinned, cap, None, false));
+                assert!(
+                    matches!(refused, Err(ProviderError::Serde(_))),
+                    "cap {cap}: {refused:?}"
+                );
+                assert_eq!(rig.reservations(), 0, "cap {cap} reserved");
+                assert_eq!(rig.spend(), 0, "cap {cap} spent");
+            }
+        }
+    });
+    assert_eq!(
+        after_refusals, entries,
+        "a refused request moved the cursor"
+    );
+    assert_eq!(rows_after, rows);
 }

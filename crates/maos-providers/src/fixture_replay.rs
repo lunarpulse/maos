@@ -38,6 +38,23 @@ impl FixtureReplayProvider {
     }
 }
 
+/// A newly submitted request for a model the profile sends through Responses is
+/// refused when its output cap lies outside that route's range, before anything
+/// is consumed or reserved.
+#[cfg(any(test, feature = "fixture_replay"))]
+fn refuse_unservable_cap(req: &InferenceRequest) -> Result<(), ProviderError> {
+    match req.options.model_id.as_deref() {
+        Some(model)
+            if !crate::request_plan::responses_cap_served(model, req.options.max_tokens) =>
+        {
+            Err(ProviderError::Serde(
+                "request refused: the output cap is outside the range its route serves".into(),
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
 #[cfg(any(test, feature = "fixture_replay"))]
 impl Provider for FixtureReplayProvider {
     fn complete(&self, req: &InferenceRequest) -> Result<InferenceResponse, ProviderError> {
@@ -50,7 +67,8 @@ impl Provider for FixtureReplayProvider {
     }
 
     fn check_intent(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
-        crate::tool_turn::refuse_unsupported(req)
+        crate::tool_turn::refuse_unsupported(req)?;
+        refuse_unservable_cap(req)
     }
 }
 
@@ -229,5 +247,29 @@ mod tests {
         let req = sample_request();
         let err = provider.complete(&req).unwrap_err();
         assert!(matches!(err, ProviderError::Unconfigured));
+    }
+
+    #[test]
+    fn a_cap_outside_the_responses_range_is_refused_at_preflight_and_consumes_no_entry() {
+        let provider = FixtureReplayProvider::new(vec![Ok(ok_response("r1"))]);
+        let asking = |model: &str, cap: u32| {
+            let mut req = sample_request();
+            req.options.model_id = Some(model.into());
+            req.options.max_tokens = cap;
+            req
+        };
+        for cap in [1, 8, 15, 128_001] {
+            let refused = provider.check_intent(&asking("gpt-6-luna", cap));
+            assert!(matches!(refused, Err(ProviderError::Serde(_))), "{cap}");
+        }
+        assert!(provider.recorded_calls().is_empty());
+        // A model not sent through Responses is not judged against that range.
+        provider
+            .check_intent(&asking("gpt-4o-mini", 8))
+            .expect("not a Responses id");
+        // The valid control is served from the entry nothing consumed.
+        let control = asking("gpt-6-luna", 16);
+        provider.check_intent(&control).expect("the minimum");
+        assert_eq!(provider.complete(&control).unwrap().text, "r1");
     }
 }

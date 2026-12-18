@@ -1870,10 +1870,14 @@ fn vendor_artifacts_a_rejection_of_a_resumed_request_keeps_no_vendor_text() {
                 other => panic!("expected a rejection, got {other:?}"),
             }
         }
-        // A request without a continuation keeps its bounded excerpt.
+        // A request without a continuation keeps its bounded excerpt, except on
+        // the Responses route, which never keeps vendor prose.
         let transport = Posts::scripted(vec![(503, quoted.clone(), None)]);
         let plain = v.driver(&transport).complete(&v.turn().base());
         match plain {
+            Err(ProviderError::ProviderRejected { body, .. }) if v == V::OpenAi => {
+                assert!(!body.contains("the request quoted"), "{}: {body}", v.name());
+            }
             Err(ProviderError::ProviderRejected { body, .. }) => {
                 assert!(body.contains("the request quoted"), "{}: {body}", v.name());
             }

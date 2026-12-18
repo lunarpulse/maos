@@ -1543,7 +1543,7 @@
           "value": "none"
         }
       },
-      "sampling": "omitted",
+      "sampling": "rejected-unless-effort-none",
       "max_output_tokens": 128000,
       "effort": {
         "levels": [
@@ -1556,12 +1556,11 @@
         ],
         "default": "medium"
       },
-      "usage_reasoning_key": "output_tokens_details.reasoning_tokens",
-      "continuation": "opaque-items",
-      "dialect": "responses"
+      "usage_reasoning_key": "completion_tokens_details.reasoning_tokens",
+      "continuation": "none"
     },
     "source": "declared:gpt-luna@6.0",
-    "verified": "2026-12-18"
+    "verified": "2026-12-15"
   },
   "openai/gpt-6-sol": {
     "result": "resolved",
@@ -1658,7 +1657,7 @@
           "value": "none"
         }
       },
-      "sampling": "omitted",
+      "sampling": "rejected-unless-effort-none",
       "max_output_tokens": 128000,
       "effort": {
         "levels": [
@@ -1671,11 +1670,11 @@
         ],
         "default": "medium"
       },
-      "usage_reasoning_key": "output_tokens_details.reasoning_tokens",
-      "continuation": "opaque-items"
+      "usage_reasoning_key": "completion_tokens_details.reasoning_tokens",
+      "continuation": "none"
     },
     "source": "inherited:gpt-luna@6.0",
-    "verified": "2026-12-18"
+    "verified": "2026-12-15"
   },
   "openai/gpt-6.1-sol": {
     "result": "resolved",

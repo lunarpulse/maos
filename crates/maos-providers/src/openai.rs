@@ -289,6 +289,18 @@ impl OpenAiProvider {
                     crate::provider::Rejection::StatusOnly,
                 )
             }
+            None if responses => {
+                let bytes =
+                    serde_json::to_vec(&body).map_err(|e| ProviderError::Serde(e.to_string()))?;
+                crate::provider::post_exchange_bytes(
+                    &*self.transport,
+                    &url,
+                    &bytes,
+                    &headers,
+                    "retry-after",
+                    crate::provider::Rejection::StatusOnly,
+                )
+            }
             None => crate::provider::post_exchange(
                 &*self.transport,
                 &url,
@@ -298,13 +310,19 @@ impl OpenAiProvider {
             ),
         }
         .map_err(|error| match error {
-            // The 400 body of a Responses request is vendor prose that may
-            // quote the request; only the status is kept.
-            ProviderError::ProviderRejected { status: 400, .. } if responses => {
+            // The rejection body of a Responses request is vendor prose that
+            // may quote the request, the model or the account, for every
+            // non-success status; only the status and the validated retry
+            // delay are kept.
+            ProviderError::ProviderRejected {
+                status,
+                retry_after_ms,
+                ..
+            } if responses && (vetted.is_none() || status == 400) => {
                 ProviderError::ProviderRejected {
-                    status: 400,
+                    status,
                     body: RESPONSES_REJECTION_BODY.into(),
-                    retry_after_ms: None,
+                    retry_after_ms,
                 }
             }
             other => other,
@@ -488,7 +506,7 @@ enum Dialect {
     },
 }
 
-/// The body of a Responses HTTP 400 rejection: nothing the vendor wrote.
+/// The body of a Responses rejection that keeps no excerpt: nothing the vendor wrote.
 const RESPONSES_REJECTION_BODY: &str = "the provider rejected the request (details withheld)";
 
 /// What the request goes out with, and the record of it.

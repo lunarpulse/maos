@@ -100,12 +100,16 @@ pub fn serviceable(provider: &str, model_id: &str) -> bool {
 /// refusal asks without a transport.
 pub fn serviceable_at(provider: &str, model_id: &str, max_tokens: u32) -> bool {
     serviceable(provider, model_id)
-        && match (provider, responses(model_id)) {
-            ("openai", Some(plan)) => {
-                (RESPONSES_MIN_OUTPUT_TOKENS..=plan.max_output_tokens).contains(&max_tokens)
-            }
-            _ => true,
-        }
+        && (provider != "openai" || responses_cap_served(model_id, max_tokens))
+}
+
+/// Whether `max_tokens` lies within the Responses range of `model_id`; true for
+/// an id the profile does not send through Responses. A replay of recorded
+/// evidence asks only this, never whether the driver would serve the id.
+pub fn responses_cap_served(model_id: &str, max_tokens: u32) -> bool {
+    responses(model_id).is_none_or(|plan| {
+        (RESPONSES_MIN_OUTPUT_TOKENS..=plan.max_output_tokens).contains(&max_tokens)
+    })
 }
 
 /// The largest `max_tokens` a request may carry to `model_id` on

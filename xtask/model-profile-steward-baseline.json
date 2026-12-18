@@ -42,7 +42,7 @@
     "gemini": "gemini-3.5-flash-lite",
     "kimi": "kimi-k3.1-pro",
     "ollama": "llama3.1:8b",
-    "openai": "gpt-6-luna"
+    "openai": "gpt-4o-mini"
   },
   "pinned": {
     "anthropic/claude-fable-5": {
@@ -550,7 +550,7 @@
       }
     },
     "openai/gpt-6-luna": {
-      "sampling": "omitted",
+      "sampling": "rejected-unless-effort-none",
       "thinking": {
         "default_on": true,
         "off": {
@@ -589,7 +589,7 @@
       }
     },
     "openai/gpt-6.1-luna": {
-      "sampling": "omitted",
+      "sampling": "rejected-unless-effort-none",
       "thinking": {
         "default_on": true,
         "off": {
@@ -663,10 +663,6 @@
     "openai/gpt-4o-mini-2024-07-18": {
       "input_price_micro_per_1k": 150,
       "output_price_micro_per_1k": 600
-    },
-    "openai/gpt-6-luna": {
-      "input_price_micro_per_1k": 200,
-      "output_price_micro_per_1k": 750
     }
   },
   "retired": {

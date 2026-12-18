@@ -152,7 +152,7 @@ fn responses_driver(model: &str, io: Arc<dyn IoSubsystemPort>) -> OpenAiProvider
 }
 
 /// A Responses HTTP 400 is the existing typed rejection with status 400 and a
-/// fixed body: whatever the vendor wrote, including text that quotes the
+/// fixed body, like every other non-success status: whatever the vendor wrote, including text that quotes the
 /// model, the prompt or the credential, and whatever its shape, never reaches
 /// the error. Chat requests keep the vendor excerpt
 /// (`openai_400_surfaces_the_api_error_body`).
@@ -197,20 +197,18 @@ fn responses_400_is_a_fixed_generic_rejection() {
     }
 }
 
-/// Only 400 is generic: every other status keeps its status and the bounded,
-/// credential-checked vendor excerpt, so the router's retry policy is unchanged,
-/// and a credential the vendor echoes is still withheld.
+/// Every non-success status is generic: the status stays, so the router's retry
+/// policy is unchanged, and the vendor's prose never does.
 #[test]
-fn responses_other_statuses_keep_their_excerpt_and_status() {
-    let body = r#"{"error":{"message":"slow down","type":"rate_limit_error"}}"#;
+fn responses_other_statuses_keep_their_status_but_never_the_vendor_text() {
+    let body = r#"{"error":{"message":"slow down gpt-6-sol Hello","type":"rate_limit_error"}}"#;
     for status in [401u16, 403, 404, 422, 429, 500, 502, 503] {
         let driver = responses_driver("gpt-6-sol", io(status, body));
-        let (got, excerpt) = rejection(driver.complete(&request()));
+        let (got, text) = rejection(driver.complete(&request()));
         assert_eq!(got, status);
-        assert!(excerpt.contains("slow down"), "{status}: {excerpt}");
+        assert_eq!(text, "the provider rejected the request (details withheld)");
     }
     let echoed = format!(r#"{{"error":{{"message":"key {RESPONSES_CREDENTIAL}"}}}}"#);
-    let (_, excerpt) =
-        rejection(responses_driver("gpt-6-sol", io(401, &echoed)).complete(&request()));
-    assert!(!excerpt.contains(RESPONSES_CREDENTIAL), "{excerpt}");
+    let (_, text) = rejection(responses_driver("gpt-6-sol", io(401, &echoed)).complete(&request()));
+    assert!(!text.contains(RESPONSES_CREDENTIAL), "{text}");
 }
