@@ -25,6 +25,8 @@
 //!   entry's provenance wins);
 //! * an exact entry parsing below its family baseline is refused (no escape);
 //! * every entry has `https` docs and a real `verified` date;
+//! * a layer's `served` names the provider's own `api_version` and only ids
+//!   that layer declares (the exact ids reviewed against that version);
 //! * every `default_model` is a well-formed id that resolves for its own
 //!   provider, else [`ProfileError::InvalidDefault`].
 
@@ -115,6 +117,7 @@ macro_rules! entry_doc {
             #[serde(default)]
             pub docs: Vec<String>,
             pub verified: Option<String>,
+            pub served: Option<ServedDoc>,
         }
 
         impl $name {
@@ -132,6 +135,18 @@ macro_rules! entry_doc {
             }
         }
     };
+}
+
+/// `served = { api_version, ids }` on a family layer: the exact ids of that
+/// layer's `declares` whose reviewed facts were checked against the provider
+/// API version `api_version`. It is not a merged fact and is never inherited:
+/// an id the list omits (a dated snapshot, a later undeclared version) is not
+/// served on that version.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServedDoc {
+    pub api_version: String,
+    pub ids: Vec<String>,
 }
 
 entry_doc! {
@@ -200,6 +215,8 @@ struct Entry {
     /// Newest `verified` among the contributing layers.
     verified: String,
     declares: BTreeSet<String>,
+    /// The API version this layer's `served` ids were reviewed against.
+    served: Option<(String, BTreeSet<String>)>,
 }
 
 #[derive(Debug)]
@@ -320,6 +337,36 @@ fn check_meta(docs: &[String], verified: &Option<String>) -> Result<String, Stri
     }
 }
 
+/// A layer's `served` list, checked against the provider's `api_version` and
+/// the ids the same layer declares.
+fn check_served(
+    served: Option<&ServedDoc>,
+    declares: &[String],
+    provider_api_version: Option<&str>,
+) -> Result<Option<(String, BTreeSet<String>)>, String> {
+    let Some(served) = served else {
+        return Ok(None);
+    };
+    if provider_api_version != Some(served.api_version.as_str()) {
+        return Err("`served.api_version` must equal the provider's `api_version`".into());
+    }
+    let mut ids = BTreeSet::new();
+    for id in &served.ids {
+        if !declares.contains(id) {
+            return Err(format!(
+                "`served` lists `{id}`, which this layer does not declare"
+            ));
+        }
+        if !ids.insert(id.clone()) {
+            return Err(format!("`served` lists `{id}` twice"));
+        }
+    }
+    if ids.is_empty() {
+        return Err("`served` lists no id".into());
+    }
+    Ok(Some((served.api_version.clone(), ids)))
+}
+
 fn newest(a: &str, b: &str) -> String {
     // ISO dates order lexicographically.
     (if a >= b { a } else { b }).to_owned()
@@ -437,6 +484,8 @@ impl ModelProfiles {
             state: state.clone(),
             verified: verified.clone(),
             declares: BTreeSet::new(),
+            served: check_served(f.served.as_ref(), &f.declares, state.api_version())
+                .map_err(|e| format!("baseline: {e}"))?,
         }];
         let mut declared: Vec<&[String]> = vec![&f.declares[..]];
 
@@ -463,12 +512,15 @@ impl ModelProfiles {
                     entries[entries.len() - 1].label
                 ));
             }
+            let served = check_served(v.served.as_ref(), &v.declares, state.api_version())
+                .map_err(|e| format!("{ctx}: {e}"))?;
             entries.push(Entry {
                 version: at,
                 label: label(at),
                 state: state.clone(),
                 verified: verified.clone(),
                 declares: BTreeSet::new(),
+                served,
             });
             declared.push(&v.declares);
         }
@@ -513,6 +565,9 @@ impl ModelProfiles {
         check_model_id(&m.id)?;
         if !m.declares.is_empty() {
             return Err("an exact entry declares its own id; `declares` is not allowed".into());
+        }
+        if m.served.is_some() {
+            return Err("`served` is only for family layers".into());
         }
         let own = check_meta(&m.docs, &m.verified)?;
         let patch = Patch::from_doc(&m.provider, &m.layer())?;
@@ -625,7 +680,13 @@ impl ModelProfiles {
                         from: entry.label.clone(),
                     }
                 };
-                Ok(done(&entry.state, source, &entry.verified, caps.date8))
+                let mut resolved = done(&entry.state, source, &entry.verified, caps.date8);
+                if let Some((api_version, ids)) = &entry.served {
+                    if ids.contains(id) {
+                        resolved.facts["served_api_version"] = serde_json::json!(api_version);
+                    }
+                }
+                Ok(resolved)
             }
             None => match exact {
                 Some(model) => Ok(done(&model.facts, exact_source(), &model.verified, None)),

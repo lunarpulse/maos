@@ -121,6 +121,8 @@ Successful collection creates a new `maos.spirit-replay-archive.v1` file, with o
 
 Every replay report carries `applied`, the string `unrecorded:pre_s6_replay`: the v1 archive records the request side only (`max_tokens`, `temperature`, route, request digest), so what the provider applied (thinking state, effort, whether greedy decoding was honored) is not in the evidence. The recorded request `temperature` is what was asked, never a statement of what was applied, and no report treats it as a determinism claim. A completion cut off at `max_tokens` with no text is a recorded cell and scores as a wrong answer.
 
+**Evaluations across the Anthropic API version change are not sampling-comparable.** The Anthropic driver now sends `anthropic-version: 2026-10-21`, which removes `temperature`, `top_p` and `top_k` for every model. A judge or survey that requests temperature 0 is no longer sent that value: the request goes out with the vendor's documented default temperature of 1.0 (no numeric default for `top_p` or `top_k` is assumed), so the recorded sidecar's `judge_applied` reports `greedy_applied: false` and the degradation `sampling_not_sent` for such a judge. An evaluation recorded before the change was sent the requested temperature on the 4.x models and is not comparable with one recorded after it; compare an evaluation with another only when their `judge_applied` records agree. Archives and cassettes recorded earlier keep their bytes and their `unrecorded` applied state; nothing is inferred for them.
+
 ## 4. The result: `maos.eval.live/v1`
 
 `class`, `eval` (`halt`|`distill`), `provider`, `model_id`, `prompt_version` (the producer's version of the actual

@@ -1,0 +1,14 @@
+provider = "anthropic"
+captured = "2026-12-18"
+
+[[source]]
+url = "https://platform.claude.com/docs/en/api/versioning"
+note = "API version history: 2026-10-21 removes temperature, top_p and top_k on every model"
+
+[[source]]
+url = "https://platform.claude.com/docs/en/api/migration-2026-10-21"
+note = "Migration guide: sampling parameters rejected even at their default value; omitted temperature defaults to 1.0"
+
+[[source]]
+url = "https://platform.claude.com/docs/en/build-with-claude/thinking"
+note = "Per-model thinking matrix, output ceilings and the high-effort bound on the off switches"

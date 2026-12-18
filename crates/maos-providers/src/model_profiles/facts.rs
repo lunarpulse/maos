@@ -382,6 +382,11 @@ impl Facts {
         })
     }
 
+    /// The provider-level `api_version` this merge started from.
+    pub(super) fn api_version(&self) -> Option<&str> {
+        self.api_version.as_deref()
+    }
+
     fn has(&self, field: Field) -> bool {
         match field {
             Field::Effort => self.effort_levels.is_some() || self.effort_default.is_some(),

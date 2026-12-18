@@ -15,6 +15,19 @@ Tests: `xtask/tests/model_profile_steward_s9.rs`, `xtask/tests/model_profile_dif
   runs the same steps, including the human approval in step 4; that is an operator decision outside this
   runbook.
 
+## The `served` fact
+
+A family layer may carry `served = { api_version = "<version>", ids = [...] }`: the exact ids of that layer's
+`declares` whose reviewed facts were checked against the provider API version the driver sends. It is not merged
+or inherited, so a dated snapshot, a later undeclared version and any id the evidence does not name are not
+served on that version, whatever family grammar matches them. The loader refuses a `served` whose
+`api_version` differs from `[providers.<p>].api_version` or that lists an id the layer does not declare, and a
+resolved id it names carries `served_api_version` in its facts. The Anthropic driver refuses an id that is not
+served, and a `max_tokens` outside `1..=max_output_tokens`, before any transport call; its compact table
+(`crates/maos-providers/src/request_plan.rs`) is pinned to this fact by
+`crates/maos-bin/tests/request_plan_parity_31_4.rs`. Changing the version means new evidence, new `served`
+lists with their own `docs` and `verified`, and the same declaration and approval steps below.
+
 ## Procedure
 
 1. **Collect evidence by hand.** Fetch the vendor documentation or pricing pages and save the snapshot, or at

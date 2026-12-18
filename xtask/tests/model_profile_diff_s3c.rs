@@ -192,6 +192,12 @@ fn a_new_family_boundary_that_shifts_an_allowed_id_fails_naming_it() {
         "declares = [\"claude-opus-4-7\", \"claude-opus-4-8\"]",
         "declares = [\"claude-opus-4-7\"]",
     );
+    // The layer's served ids stay within what it declares.
+    tree.plant(
+        PROFILE,
+        "ids = [\"claude-opus-4-7\", \"claude-opus-4-8\"]",
+        "ids = [\"claude-opus-4-7\"]",
+    );
     tree.plant(
         PROFILE,
         "[[families.claude-opus.versions]]\nat = \"5.0\"",

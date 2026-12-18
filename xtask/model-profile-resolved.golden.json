@@ -34,10 +34,11 @@
       },
       "usage_reasoning_key": "output_tokens_details.thinking_tokens",
       "continuation": "opaque-blocks",
-      "api_version": "2023-06-01"
+      "api_version": "2026-10-21",
+      "served_api_version": "2026-10-21"
     },
     "source": "declared:claude-fable@5.0",
-    "verified": "2026-12-15"
+    "verified": "2026-12-18"
   },
   "anthropic/claude-fable-5-1": {
     "result": "resolved",
@@ -62,10 +63,11 @@
       },
       "usage_reasoning_key": "output_tokens_details.thinking_tokens",
       "continuation": "opaque-blocks",
-      "api_version": "2023-06-01"
+      "api_version": "2026-10-21",
+      "served_api_version": "2026-10-21"
     },
     "source": "declared:claude-fable@5.0",
-    "verified": "2026-12-15"
+    "verified": "2026-12-18"
   },
   "anthropic/claude-fable-5-2": {
     "result": "resolved",
@@ -90,10 +92,10 @@
       },
       "usage_reasoning_key": "output_tokens_details.thinking_tokens",
       "continuation": "opaque-blocks",
-      "api_version": "2023-06-01"
+      "api_version": "2026-10-21"
     },
     "source": "inherited:claude-fable@5.0",
-    "verified": "2026-12-15"
+    "verified": "2026-12-18"
   },
   "anthropic/claude-fable-6": {
     "result": "resolved",
@@ -118,10 +120,10 @@
       },
       "usage_reasoning_key": "output_tokens_details.thinking_tokens",
       "continuation": "opaque-blocks",
-      "api_version": "2023-06-01"
+      "api_version": "2026-10-21"
     },
     "source": "inherited:claude-fable@5.0",
-    "verified": "2026-12-15"
+    "verified": "2026-12-18"
   },
   "anthropic/claude-haiku-4-4": {
     "result": "refused",
@@ -146,10 +148,11 @@
       },
       "usage_reasoning_key": "output_tokens_details.thinking_tokens",
       "continuation": "opaque-blocks",
-      "api_version": "2023-06-01"
+      "api_version": "2026-10-21",
+      "served_api_version": "2026-10-21"
     },
     "source": "declared:claude-haiku@4.5",
-    "verified": "2026-12-15"
+    "verified": "2026-12-18"
   },
   "anthropic/claude-haiku-4-5-20251001": {
     "result": "resolved",
@@ -170,10 +173,10 @@
       },
       "usage_reasoning_key": "output_tokens_details.thinking_tokens",
       "continuation": "opaque-blocks",
-      "api_version": "2023-06-01"
+      "api_version": "2026-10-21"
     },
     "source": "declared:claude-haiku@4.5",
-    "verified": "2026-12-15"
+    "verified": "2026-12-18"
   },
   "anthropic/claude-haiku-4-6": {
     "result": "resolved",
@@ -194,10 +197,10 @@
       },
       "usage_reasoning_key": "output_tokens_details.thinking_tokens",
       "continuation": "opaque-blocks",
-      "api_version": "2023-06-01"
+      "api_version": "2026-10-21"
     },
     "source": "inherited:claude-haiku@4.5",
-    "verified": "2026-12-15"
+    "verified": "2026-12-18"
   },
   "anthropic/claude-haiku-5": {
     "result": "resolved",
@@ -218,10 +221,10 @@
       },
       "usage_reasoning_key": "output_tokens_details.thinking_tokens",
       "continuation": "opaque-blocks",
-      "api_version": "2023-06-01"
+      "api_version": "2026-10-21"
     },
     "source": "inherited:claude-haiku@4.5",
-    "verified": "2026-12-15"
+    "verified": "2026-12-18"
   },
   "anthropic/claude-haiku-5-4": {
     "result": "resolved",
@@ -242,10 +245,10 @@
       },
       "usage_reasoning_key": "output_tokens_details.thinking_tokens",
       "continuation": "opaque-blocks",
-      "api_version": "2023-06-01"
+      "api_version": "2026-10-21"
     },
     "source": "inherited:claude-haiku@4.5",
-    "verified": "2026-12-15"
+    "verified": "2026-12-18"
   },
   "anthropic/claude-haiku-5-5": {
     "result": "resolved",
@@ -272,10 +275,11 @@
       },
       "usage_reasoning_key": "output_tokens_details.thinking_tokens",
       "continuation": "opaque-blocks",
-      "api_version": "2023-06-01"
+      "api_version": "2026-10-21",
+      "served_api_version": "2026-10-21"
     },
     "source": "declared:claude-haiku@5.5",
-    "verified": "2026-12-15"
+    "verified": "2026-12-18"
   },
   "anthropic/claude-haiku-5-5-20261001": {
     "result": "resolved",
@@ -302,10 +306,10 @@
       },
       "usage_reasoning_key": "output_tokens_details.thinking_tokens",
       "continuation": "opaque-blocks",
-      "api_version": "2023-06-01"
+      "api_version": "2026-10-21"
     },
     "source": "inherited:claude-haiku@5.5",
-    "verified": "2026-12-15"
+    "verified": "2026-12-18"
   },
   "anthropic/claude-haiku-5-6": {
     "result": "resolved",
@@ -332,10 +336,10 @@
       },
       "usage_reasoning_key": "output_tokens_details.thinking_tokens",
       "continuation": "opaque-blocks",
-      "api_version": "2023-06-01"
+      "api_version": "2026-10-21"
     },
     "source": "inherited:claude-haiku@5.5",
-    "verified": "2026-12-15"
+    "verified": "2026-12-18"
   },
   "anthropic/claude-haiku-6": {
     "result": "resolved",
@@ -362,10 +366,10 @@
       },
       "usage_reasoning_key": "output_tokens_details.thinking_tokens",
       "continuation": "opaque-blocks",
-      "api_version": "2023-06-01"
+      "api_version": "2026-10-21"
     },
     "source": "inherited:claude-haiku@5.5",
-    "verified": "2026-12-15"
+    "verified": "2026-12-18"
   },
   "anthropic/claude-mythos-5": {
     "result": "refused",
@@ -410,7 +414,7 @@
       },
       "usage_reasoning_key": "output_tokens_details.thinking_tokens",
       "continuation": "opaque-blocks",
-      "api_version": "2023-06-01"
+      "api_version": "2026-10-21"
     },
     "source": "inherited:claude-opus@4.5",
     "verified": "2026-12-15"
@@ -442,7 +446,7 @@
       },
       "usage_reasoning_key": "output_tokens_details.thinking_tokens",
       "continuation": "opaque-blocks",
-      "api_version": "2023-06-01"
+      "api_version": "2026-10-21"
     },
     "source": "declared:claude-opus@4.5",
     "verified": "2026-12-15"
@@ -475,10 +479,11 @@
       },
       "usage_reasoning_key": "output_tokens_details.thinking_tokens",
       "continuation": "opaque-blocks",
-      "api_version": "2023-06-01"
+      "api_version": "2026-10-21",
+      "served_api_version": "2026-10-21"
     },
     "source": "declared:claude-opus@4.6",
-    "verified": "2026-12-15"
+    "verified": "2026-12-18"
   },
   "anthropic/claude-opus-4-6-20260101": {
     "result": "resolved",
@@ -508,10 +513,10 @@
       },
       "usage_reasoning_key": "output_tokens_details.thinking_tokens",
       "continuation": "opaque-blocks",
-      "api_version": "2023-06-01"
+      "api_version": "2026-10-21"
     },
     "source": "inherited:claude-opus@4.6",
-    "verified": "2026-12-15"
+    "verified": "2026-12-18"
   },
   "anthropic/claude-opus-4-7": {
     "result": "resolved",
@@ -537,10 +542,11 @@
       },
       "usage_reasoning_key": "output_tokens_details.thinking_tokens",
       "continuation": "opaque-blocks",
-      "api_version": "2023-06-01"
+      "api_version": "2026-10-21",
+      "served_api_version": "2026-10-21"
     },
     "source": "declared:claude-opus@4.7",
-    "verified": "2026-12-15"
+    "verified": "2026-12-18"
   },
   "anthropic/claude-opus-4-8": {
     "result": "resolved",
@@ -566,10 +572,11 @@
       },
       "usage_reasoning_key": "output_tokens_details.thinking_tokens",
       "continuation": "opaque-blocks",
-      "api_version": "2023-06-01"
+      "api_version": "2026-10-21",
+      "served_api_version": "2026-10-21"
     },
     "source": "declared:claude-opus@4.7",
-    "verified": "2026-12-15"
+    "verified": "2026-12-18"
   },
   "anthropic/claude-opus-4-9": {
     "result": "resolved",
@@ -595,10 +602,10 @@
       },
       "usage_reasoning_key": "output_tokens_details.thinking_tokens",
       "continuation": "opaque-blocks",
-      "api_version": "2023-06-01"
+      "api_version": "2026-10-21"
     },
     "source": "inherited:claude-opus@4.7",
-    "verified": "2026-12-15"
+    "verified": "2026-12-18"
   },
   "anthropic/claude-opus-5": {
     "result": "resolved",
@@ -625,10 +632,11 @@
       },
       "usage_reasoning_key": "output_tokens_details.thinking_tokens",
       "continuation": "opaque-blocks",
-      "api_version": "2023-06-01"
+      "api_version": "2026-10-21",
+      "served_api_version": "2026-10-21"
     },
     "source": "declared:claude-opus@5.0",
-    "verified": "2026-12-15"
+    "verified": "2026-12-18"
   },
   "anthropic/claude-opus-5-1": {
     "result": "resolved",
@@ -655,10 +663,10 @@
       },
       "usage_reasoning_key": "output_tokens_details.thinking_tokens",
       "continuation": "opaque-blocks",
-      "api_version": "2023-06-01"
+      "api_version": "2026-10-21"
     },
     "source": "inherited:claude-opus@5.0",
-    "verified": "2026-12-15"
+    "verified": "2026-12-18"
   },
   "anthropic/claude-opus-5-4": {
     "result": "resolved",
@@ -685,10 +693,10 @@
       },
       "usage_reasoning_key": "output_tokens_details.thinking_tokens",
       "continuation": "opaque-blocks",
-      "api_version": "2023-06-01"
+      "api_version": "2026-10-21"
     },
     "source": "inherited:claude-opus@5.0",
-    "verified": "2026-12-15"
+    "verified": "2026-12-18"
   },
   "anthropic/claude-opus-5-5": {
     "result": "resolved",
@@ -713,10 +721,11 @@
       },
       "usage_reasoning_key": "output_tokens_details.thinking_tokens",
       "continuation": "opaque-blocks",
-      "api_version": "2023-06-01"
+      "api_version": "2026-10-21",
+      "served_api_version": "2026-10-21"
     },
     "source": "declared:claude-opus@5.5",
-    "verified": "2026-12-15"
+    "verified": "2026-12-18"
   },
   "anthropic/claude-opus-5-5-20261001": {
     "result": "resolved",
@@ -741,10 +750,10 @@
       },
       "usage_reasoning_key": "output_tokens_details.thinking_tokens",
       "continuation": "opaque-blocks",
-      "api_version": "2023-06-01"
+      "api_version": "2026-10-21"
     },
     "source": "inherited:claude-opus@5.5",
-    "verified": "2026-12-15"
+    "verified": "2026-12-18"
   },
   "anthropic/claude-opus-5-6": {
     "result": "resolved",
@@ -769,10 +778,10 @@
       },
       "usage_reasoning_key": "output_tokens_details.thinking_tokens",
       "continuation": "opaque-blocks",
-      "api_version": "2023-06-01"
+      "api_version": "2026-10-21"
     },
     "source": "inherited:claude-opus@5.5",
-    "verified": "2026-12-15"
+    "verified": "2026-12-18"
   },
   "anthropic/claude-opus-6": {
     "result": "resolved",
@@ -797,10 +806,10 @@
       },
       "usage_reasoning_key": "output_tokens_details.thinking_tokens",
       "continuation": "opaque-blocks",
-      "api_version": "2023-06-01"
+      "api_version": "2026-10-21"
     },
     "source": "inherited:claude-opus@5.5",
-    "verified": "2026-12-15"
+    "verified": "2026-12-18"
   },
   "anthropic/claude-opus-6-1": {
     "result": "resolved",
@@ -825,10 +834,10 @@
       },
       "usage_reasoning_key": "output_tokens_details.thinking_tokens",
       "continuation": "opaque-blocks",
-      "api_version": "2023-06-01"
+      "api_version": "2026-10-21"
     },
     "source": "inherited:claude-opus@5.5",
-    "verified": "2026-12-15"
+    "verified": "2026-12-18"
   },
   "anthropic/claude-sonnet-4-5": {
     "result": "refused",
@@ -866,10 +875,11 @@
       },
       "usage_reasoning_key": "output_tokens_details.thinking_tokens",
       "continuation": "opaque-blocks",
-      "api_version": "2023-06-01"
+      "api_version": "2026-10-21",
+      "served_api_version": "2026-10-21"
     },
     "source": "declared:claude-sonnet@4.6",
-    "verified": "2026-12-15"
+    "verified": "2026-12-18"
   },
   "anthropic/claude-sonnet-4-7": {
     "result": "resolved",
@@ -899,10 +909,10 @@
       },
       "usage_reasoning_key": "output_tokens_details.thinking_tokens",
       "continuation": "opaque-blocks",
-      "api_version": "2023-06-01"
+      "api_version": "2026-10-21"
     },
     "source": "inherited:claude-sonnet@4.6",
-    "verified": "2026-12-15"
+    "verified": "2026-12-18"
   },
   "anthropic/claude-sonnet-5": {
     "result": "resolved",
@@ -928,10 +938,11 @@
       },
       "usage_reasoning_key": "output_tokens_details.thinking_tokens",
       "continuation": "opaque-blocks",
-      "api_version": "2023-06-01"
+      "api_version": "2026-10-21",
+      "served_api_version": "2026-10-21"
     },
     "source": "declared:claude-sonnet@5.0",
-    "verified": "2026-12-15"
+    "verified": "2026-12-18"
   },
   "anthropic/claude-sonnet-5-4": {
     "result": "resolved",
@@ -957,10 +968,10 @@
       },
       "usage_reasoning_key": "output_tokens_details.thinking_tokens",
       "continuation": "opaque-blocks",
-      "api_version": "2023-06-01"
+      "api_version": "2026-10-21"
     },
     "source": "inherited:claude-sonnet@5.0",
-    "verified": "2026-12-15"
+    "verified": "2026-12-18"
   },
   "anthropic/claude-sonnet-5-5": {
     "result": "resolved",
@@ -987,10 +998,11 @@
       },
       "usage_reasoning_key": "output_tokens_details.thinking_tokens",
       "continuation": "opaque-blocks",
-      "api_version": "2023-06-01"
+      "api_version": "2026-10-21",
+      "served_api_version": "2026-10-21"
     },
     "source": "declared:claude-sonnet@5.5",
-    "verified": "2026-12-15"
+    "verified": "2026-12-18"
   },
   "anthropic/claude-sonnet-5-5-20261001": {
     "result": "resolved",
@@ -1017,10 +1029,10 @@
       },
       "usage_reasoning_key": "output_tokens_details.thinking_tokens",
       "continuation": "opaque-blocks",
-      "api_version": "2023-06-01"
+      "api_version": "2026-10-21"
     },
     "source": "inherited:claude-sonnet@5.5",
-    "verified": "2026-12-15"
+    "verified": "2026-12-18"
   },
   "anthropic/claude-sonnet-5-5-preview": {
     "result": "refused",
@@ -1051,10 +1063,10 @@
       },
       "usage_reasoning_key": "output_tokens_details.thinking_tokens",
       "continuation": "opaque-blocks",
-      "api_version": "2023-06-01"
+      "api_version": "2026-10-21"
     },
     "source": "inherited:claude-sonnet@5.5",
-    "verified": "2026-12-15"
+    "verified": "2026-12-18"
   },
   "anthropic/claude-sonnet-6": {
     "result": "resolved",
@@ -1081,10 +1093,10 @@
       },
       "usage_reasoning_key": "output_tokens_details.thinking_tokens",
       "continuation": "opaque-blocks",
-      "api_version": "2023-06-01"
+      "api_version": "2026-10-21"
     },
     "source": "inherited:claude-sonnet@5.5",
-    "verified": "2026-12-15"
+    "verified": "2026-12-18"
   },
   "anthropic/claude-zephyr-5-5": {
     "result": "refused",
