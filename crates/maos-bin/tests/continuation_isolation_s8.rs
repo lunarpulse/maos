@@ -272,11 +272,73 @@ impl Provider for ForcedFingerprint {
     }
 }
 
+/// A fixed clock inside one price-book window.
+struct FixedClock;
+
+impl maos_domain::approval_hold::HoldClock for FixedClock {
+    fn mono_ns(&self) -> u64 {
+        0
+    }
+    fn wall_ns(&self) -> u64 {
+        // 2023-11 (UTC).
+        1_700_000_000_000_000_000
+    }
+}
+
+const BUDGET_SPIRIT: &str = "budgeted-spirit";
+const BUDGET_WINDOW: &str = "2023-11";
+
+/// `driver` behind the production budget guard of a Spirit with a roomy budget, over this
+/// world's ledger. Returns the guarded driver and the window's spend.
+fn budget_guarded(
+    world: &World,
+    driver: Arc<dyn Provider>,
+) -> (Arc<dyn Provider>, impl Fn() -> i64 + '_) {
+    use maos_bin::budget_control::{guard_providers, BudgetControl, Resolver};
+    use maos_bin::budget_deny::DenyPublisher;
+    use maos_bin::budget_policy::BudgetPolicy;
+    let policy = Arc::new(
+        BudgetPolicy::parse(
+            &json!({
+                "version": 1, "delta_ms": 1000, "max_admissions": 1, "max_outstanding": 1,
+                "max_attempt_micro_usd": 1_000_000,
+                "prices": [{"provider": "anthropic", "model": "claude-haiku-5-5",
+                            "in_micro_per_1k": 100, "out_micro_per_1k": 300,
+                            "max_input_tokens": 20_000, "default": true}],
+                "budgets": [{"spirit": BUDGET_SPIRIT, "limit_micro_usd": 100_000_000}],
+            })
+            .to_string(),
+        )
+        .expect("a valid policy"),
+    );
+    let control = BudgetControl::open(
+        policy,
+        Arc::clone(&world.log),
+        Arc::new(FixedClock),
+        1,
+        Arc::new(maos_kernel_core::capability::cap_policy::PolicyTable::new()),
+        Arc::new(DenyPublisher::default()),
+    )
+    .expect("open the ledger");
+    control.set_resolver(Resolver {
+        instance_of: Box::new(|pid| (pid == PID).then(|| (BUDGET_SPIRIT.to_owned(), 1))),
+        pid_of: Box::new(|spirit| (spirit == BUDGET_SPIRIT).then_some(PID)),
+    });
+    control.tick().expect("open the epoch");
+    let mut drivers = std::collections::BTreeMap::from([("anthropic".to_owned(), driver)]);
+    guard_providers(&mut drivers, &control);
+    let guarded = drivers.remove("anthropic").unwrap();
+    let log = Arc::clone(&world.log);
+    (guarded, move || {
+        i64::try_from(log.budget_spend(BUDGET_SPIRIT, BUDGET_WINDOW).unwrap()).unwrap()
+    })
+}
+
 #[test]
 fn isolation_a_rotated_credential_with_a_forced_fingerprint_collision_cannot_use_the_state() {
     let world = World::new();
     let transport_a = Counting::with(&[FIRST_REPLY]);
-    let transport_b = Counting::with(&[]);
+    let transport_b = Counting::with(&[FINAL_REPLY]);
     let rotated = Arc::new(
         maos_providers::AnthropicProvider::with_api_key(
             transport_b.clone(),
@@ -292,13 +354,32 @@ fn isolation_a_rotated_credential_with_a_forced_fingerprint_collision_cannot_use
     let a = Arc::new(ForcedFingerprint(a, forced));
     let b = Arc::new(ForcedFingerprint(b, forced));
     assert_eq!(a.credential_fingerprint(), b.credential_fingerprint());
-    let (port_a, port_b) = (world.port(a), world.port(b));
+    let (guarded_b, spend) = budget_guarded(&world, b);
+    let (port_a, port_b) = (world.port(a), world.port(guarded_b));
     let token = world.owned_token("alice", "task-1");
     let tracer = world.tracer(Arc::clone(&port_a), Calendar::new(false));
     let (sent, outcome) = first_turn(&port_a, &tracer, &token);
     let req = resumed_request(&world, &token, &spec().prompt, &sent, &outcome);
     assert_dropped(&port_b, req, "rotated credential");
     assert_eq!(transport_b.posts(), 0);
+    assert_eq!(spend(), 0, "a dropped continuation writes no reservation");
+
+    // Control: the guard reserves and dispatches a request the driver can send.
+    let plain = InferenceRequest::new(
+        PID,
+        token.clone(),
+        "a plain question".into(),
+        maos_domain::ports::inference::InferenceOptions {
+            max_tokens: 64,
+            temperature: None,
+            model_id: None,
+        },
+        Some("anthropic".into()),
+        vec![],
+    );
+    port_b.complete(plain).expect("a sendable request");
+    assert_eq!(transport_b.posts(), 1);
+    assert!(spend() > 0, "the dispatched request is reserved");
 }
 
 #[test]

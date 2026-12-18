@@ -70,3 +70,12 @@ Status: built
 - Follow-up review recommendation: false (no high patched, fewer than two medium).
 - Verification: `--lib cassette_inconsistent_observation` 4 passed; `--test operator_plane_24 a_recording_provider_refuses` 1 passed; `-p maos-bin --lib` 146 passed; `-p maos-bin` whole suite 2055 passed, 45 failed in 12 test targets, all a subset of the 19 targets that failed in the earlier run at build start and all from missing staged fixtures, a missing cgroup mode variable, or spawned children (including the known `crypto_real_boot_20_13`, `directed_task_22_4`, `spawned_scope_17_3c`, `wasm_skill_authoring_20_8`); `check-kernel-baseline` PASSED (29349 lines, pinned 29349); kernel diff since baseline empty.
 - Residual risks: the build-start comparison run overlapped a first source edit, so the baseline is the known-red list plus the failure causes above rather than a clean pre-change run.
+
+## Review fix round
+
+| Finding | Fix | Test | Planted red |
+|---|---|---|---|
+| P2: the budget-spy test accepted any error | the refusal must be `InferenceError::MalformedResponse` with exactly `reasoning intent unsatisfiable: thinking_off_unavailable` | `operator_plane_24 a_recording_provider_refuses_the_drivers_intent_before_a_reservation` | driver refusal text changed -> red (left `reasoning intent refused: ...`); restored by `cp`, `cmp` clean |
+| P2: failing targets compared, not tests | left to the whole-suite comparison by test name against a clean baseline worktree, done by the orchestrator | n/a | n/a |
+
+Verification: `operator_plane_24 a_recording_provider_refuses` 1 passed.

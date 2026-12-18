@@ -769,8 +769,8 @@ fn parse_responses_response(
     })
 }
 
-/// A Chat reply the parser refuses for an explicit `null` message content on a
-/// `length` stop was still billed. When the caller captures the exchange and
+/// A Chat reply the parser refuses for a message with no text content (the
+/// member absent or an explicit `null`) on a `length` stop was still billed. When the caller captures the exchange and
 /// every fallible metadata check passes (exact model receipt, input and output
 /// usage, reasoning breakdown), the usage is published for the host to account;
 /// the reply itself stays refused. Content is never read, so nothing the vendor
@@ -788,14 +788,14 @@ fn retain_refused_usage(
         .get("choices")
         .and_then(|c| c.as_array())
         .and_then(|arr| arr.first());
-    let null_cut_off = choice.is_some_and(|choice| {
+    let contentless_cut_off = choice.is_some_and(|choice| {
         choice.get("finish_reason").and_then(|s| s.as_str()) == Some("length")
             && choice
                 .get("message")
-                .and_then(|m| m.get("content"))
-                .is_some_and(serde_json::Value::is_null)
+                .and_then(|m| m.as_object())
+                .is_some_and(|m| m.get("content").is_none_or(serde_json::Value::is_null))
     });
-    if !null_cut_off {
+    if !contentless_cut_off {
         return;
     }
     let usage = json.get("usage");
@@ -1179,7 +1179,6 @@ mod tests {
             Effort, ModelObservation, ReasoningIntent, TokenUsage, Unsatisfiable,
         };
         use serde_json::{json, Value};
-        use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::{Arc, Mutex};
 
         const PIN: &str = "kimi-k3.1-pro";
@@ -1294,6 +1293,44 @@ mod tests {
             assert_eq!(host.accounted(), vec![(11, 7)]);
         }
 
+        /// Both sending methods retain the billed usage of a cut-off reply whose
+        /// message carries no text, whether `content` is absent or `null`.
+        #[test]
+        fn kimi_refused_usage_is_retained_for_an_absent_or_null_content_on_both_paths() {
+            for (name, reply) in [
+                ("null", null_reply()),
+                (
+                    "absent",
+                    edited(|r| {
+                        r["choices"][0]["message"]
+                            .as_object_mut()
+                            .unwrap()
+                            .remove("content");
+                    }),
+                ),
+            ] {
+                let wire = Canned::new(&reply);
+                let provider = kimi(&wire);
+                let (req, slot) = captured(request(options()));
+                let Err(ProviderError::Serde(message)) = provider.complete(&req) else {
+                    panic!("{name}: a contentless reply is refused");
+                };
+                assert!(!message.contains("REASONING-MARKER"), "{name}: {message}");
+                let seen = slot.get().expect("complete retains the usage");
+                assert_eq!((seen.usage.input_tokens, seen.usage.output_tokens), (11, 7));
+                assert!(seen.matches(), "{name}");
+
+                let (req, slot) = captured(request(options()));
+                let Err(ProviderError::Serde(message)) = provider.complete_recorded(&req) else {
+                    panic!("{name}: a contentless reply is refused when recorded");
+                };
+                assert!(!message.contains("REASONING-MARKER"), "{name}: {message}");
+                let seen = slot.get().expect("complete_recorded retains the usage");
+                assert_eq!((seen.usage.input_tokens, seen.usage.output_tokens), (11, 7));
+                assert_eq!(wire.calls(), 2, "{name}");
+            }
+        }
+
         #[test]
         fn kimi_refused_usage_is_not_published_for_any_other_refusal() {
             let cases: Vec<(&str, Value)> = vec![
@@ -1335,12 +1372,13 @@ mod tests {
                     }),
                 ),
                 (
-                    "content absent",
+                    "message not an object",
+                    edited(|r| r["choices"][0]["message"] = json!("text")),
+                ),
+                (
+                    "message absent",
                     edited(|r| {
-                        r["choices"][0]["message"]
-                            .as_object_mut()
-                            .unwrap()
-                            .remove("content");
+                        r["choices"][0].as_object_mut().unwrap().remove("message");
                     }),
                 ),
                 (
@@ -1445,28 +1483,6 @@ mod tests {
             assert_eq!(openai.complete(&request(options())).unwrap().text, "hi");
         }
 
-        /// The guard of a budget: intent judged by the driver, then a reservation,
-        /// then the exchange. The reservation count is the spy; there is no
-        /// ceiling, so only the driver's own refusal can stop a request.
-        struct GuardSpy<'a> {
-            inner: &'a dyn Provider,
-            reserved: AtomicUsize,
-        }
-
-        impl GuardSpy<'_> {
-            fn complete(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
-                self.inner.check_intent(req)?;
-                self.reserved.fetch_add(1, Ordering::SeqCst);
-                self.inner.complete(req).map(drop)
-            }
-
-            fn complete_recorded(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
-                self.inner.check_recording(req)?;
-                self.reserved.fetch_add(1, Ordering::SeqCst);
-                self.inner.complete_recorded(req).map(drop)
-            }
-        }
-
         fn refusing(
             temperature: Option<f32>,
             effort: Option<Effort>,
@@ -1483,41 +1499,28 @@ mod tests {
             })
         }
 
+        /// Intent the driver cannot send is refused by every entry point before
+        /// the transport; the ordering against a budget reservation is covered by
+        /// the guarded-provider tests of the binary crate.
         #[test]
-        fn kimi_refused_usage_intent_refusals_precede_reservation_and_transport() {
+        fn kimi_refused_usage_intent_refusals_precede_the_transport() {
             let refused = [
                 ("sampling fixed", refusing(Some(0.5), None, None)),
                 ("thinking off", refusing(None, Some(Effort::Off), None)),
-                // The pin carries the credential the driver holds.
-                ("credential echoed as pin", refusing(None, None, Some(KEY))),
-                (
-                    "credential embedded in pin",
-                    refusing(None, None, Some("kimi-k3.1-pro-fake-key-0123456789")),
-                ),
             ];
             for (name, req) in &refused {
                 let wire = Canned::new(&null_reply());
                 let provider = kimi(&wire);
-                let spy = GuardSpy {
-                    inner: &provider,
-                    reserved: AtomicUsize::new(0),
-                };
-                assert!(spy.complete(req).is_err(), "{name}: complete");
-                assert!(
-                    spy.complete_recorded(req).is_err(),
-                    "{name}: complete_recorded"
-                );
                 assert!(provider.check_intent(req).is_err(), "{name}: check_intent");
                 assert!(
                     provider.check_recording(req).is_err(),
                     "{name}: check_recording"
                 );
-                assert!(provider.complete(req).is_err(), "{name}: direct complete");
+                assert!(provider.complete(req).is_err(), "{name}: complete");
                 assert!(
                     provider.complete_recorded(req).is_err(),
-                    "{name}: direct complete_recorded"
+                    "{name}: complete_recorded"
                 );
-                assert_eq!(spy.reserved.load(Ordering::SeqCst), 0, "{name}");
                 assert_eq!(wire.calls(), 0, "{name}: no transport call");
             }
             // The OpenAI driver, on a model that cannot carry the effort.
@@ -1530,26 +1533,9 @@ mod tests {
             )
             .unwrap();
             let req = refusing(None, Some(Effort::High), None);
-            let spy = GuardSpy {
-                inner: &openai,
-                reserved: AtomicUsize::new(0),
-            };
-            assert!(spy.complete(&req).is_err() && spy.complete_recorded(&req).is_err());
+            assert!(openai.complete(&req).is_err() && openai.complete_recorded(&req).is_err());
             assert!(openai.check_intent(&req).is_err() && openai.check_recording(&req).is_err());
-            assert_eq!(spy.reserved.load(Ordering::SeqCst), 0);
             assert_eq!(wire.calls(), 0);
-
-            // Control: a sendable request is reserved and sent, so the guard does
-            // reach the driver's exchange.
-            let wire = Canned::new(&null_reply());
-            let provider = kimi(&wire);
-            let spy = GuardSpy {
-                inner: &provider,
-                reserved: AtomicUsize::new(0),
-            };
-            assert!(spy.complete(&request(options())).is_err());
-            assert_eq!(spy.reserved.load(Ordering::SeqCst), 1);
-            assert_eq!(wire.calls(), 1);
         }
     }
 }

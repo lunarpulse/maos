@@ -34,6 +34,7 @@ cargo test --locked --offline -p maos-providers --lib kimi_refused_usage
 cargo test --locked --offline -p maos-providers --lib
 cargo test --locked --offline -p maos-providers
 cargo test --locked --offline -p maos-bin --test operator_plane_24 kimi_refused_usage
+cargo test --locked --offline -p maos-bin --test continuation_isolation_s8 forced_fingerprint_collision
 cargo test --locked --offline -p maos-bin
 cargo run --locked --offline -p xtask -- check-kernel-baseline
 ```

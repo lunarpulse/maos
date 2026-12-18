@@ -2201,11 +2201,16 @@ fn a_recording_provider_refuses_the_drivers_intent_before_a_reservation() {
     };
     // `claude-fable-5` has no off switch: refused under `Refuse` before the wire.
     for _ in 0..3 {
-        assert!(request(ReasoningIntent {
+        match request(ReasoningIntent {
             effort: Some(Effort::Off),
             if_unsatisfiable: Unsatisfiable::Refuse,
-        })
-        .is_err());
+        }) {
+            Err(InferenceError::MalformedResponse(message)) => assert_eq!(
+                message,
+                "reasoning intent unsatisfiable: thinking_off_unavailable"
+            ),
+            other => panic!("expected the driver's refusal, got {other:?}"),
+        }
     }
     assert_eq!(wire.posts.load(Ordering::SeqCst), 0, "no transport call");
     assert_eq!(h.attempts(), vec![], "no reservation was written");
@@ -2467,10 +2472,10 @@ fn a_responses_output_cap_above_the_model_maximum_is_refused_before_a_reservatio
 
 /// A Kimi Chat reply cut off with a null content is refused as malformed, yet its validated usage
 /// reaches the host through the capture slot exactly as a counting host would read it, and the
-/// request stays charged at its reservation (the refusal never settles it lower). A reply whose
-/// model receipt differs publishes nothing.
+/// request is settled at the actual cost of that validated usage. A reply whose model receipt
+/// differs publishes nothing and stays charged at its reservation.
 #[test]
-fn kimi_refused_usage_is_visible_to_the_host_and_stays_charged_at_the_reservation() {
+fn kimi_refused_usage_is_visible_to_the_host_and_settles_at_its_actual_cost() {
     // 64 output tokens reserve 1000 * 100 + 64 * 300 per price unit.
     let reserved = 100_000 + 64 * 300;
     let reply = |model: &str| {
@@ -2502,7 +2507,7 @@ fn kimi_refused_usage_is_visible_to_the_host_and_stays_charged_at_the_reservatio
                     transport,
                     "https://api.moonshot.ai".into(),
                     "kimi-k3.1-pro".into(),
-                    Some(Arc::new(KimiKey)),
+                    Some(Arc::new(KimiKey("fake-kimi-key-0123456789"))),
                 )
                 .unwrap(),
             )
@@ -2541,23 +2546,114 @@ fn kimi_refused_usage_is_visible_to_the_host_and_stays_charged_at_the_reservatio
         assert_eq!(attempts.len(), 1, "{returned}");
         let (state, held, settled) = &attempts[0];
         assert_eq!(*held, reserved, "{returned}");
+        // A validated reply from the priced model is billed for its usage; one from another
+        // model stays charged at the reservation.
+        let charged = if published {
+            11 * 100 + 30 * 300
+        } else {
+            reserved
+        };
         assert_eq!(
             settled.unwrap_or(*held),
-            reserved,
-            "{returned}: charged at the reservation ({state})"
+            charged,
+            "{returned}: charged amount ({state})"
+        );
+        assert_eq!(
+            *settled,
+            published.then_some(charged),
+            "{returned}: settled amount"
         );
     }
 }
 
-/// The Kimi credential store of [`kimi_refused_usage_is_visible_to_the_host_and_stays_charged_at_the_reservation`].
-struct KimiKey;
+/// A pin the driver refuses because it equals the credential it holds is refused behind the real
+/// budget guard before anything is reserved, although the pin is a known model with a price: the
+/// driver's typed refusal, no attempt row, no transport call and no admission consumed (the
+/// epoch's one admission still serves the sendable control).
+#[test]
+fn kimi_refused_usage_a_pin_equal_to_the_credential_is_refused_before_a_reservation() {
+    let policy = json!({
+        "version": 1, "delta_ms": 1000, "max_admissions": 1, "max_outstanding": 1,
+        "max_attempt_micro_usd": 50_000,
+        "prices": [{"provider":"local","model":"kimi-k3.1-pro","in_micro_per_1k":100,
+                    "out_micro_per_1k":300,"max_input_tokens":1000,"default":true},
+                   {"provider":"local","model":"kimi-k3.2-pro","in_micro_per_1k":100,
+                    "out_micro_per_1k":300,"max_input_tokens":1000}],
+        "budgets": [{"spirit": SPIRIT, "limit_micro_usd": 100_000}],
+    })
+    .to_string();
+    let wire = Arc::new(Wire {
+        posts: AtomicUsize::new(0),
+        reply: StdMutex::new(
+            serde_json::to_vec(&json!({
+                "model": "kimi-k3.1-pro",
+                "choices": [{ "message": { "content": null }, "finish_reason": "length" }],
+                "usage": { "prompt_tokens": 11, "completion_tokens": 30 },
+            }))
+            .unwrap(),
+        ),
+    });
+    let transport = Arc::clone(&wire);
+    let h = Bud::with_driver(Plane::sso(override_permit(&alice())), &policy, move |_| {
+        Arc::new(
+            maos_providers::OpenAiProvider::compatible(
+                "kimi",
+                maos_domain::ports::SecretKey::KimiApiKey,
+                transport,
+                "https://api.moonshot.ai".into(),
+                "kimi-k3.1-pro".into(),
+                Some(Arc::new(KimiKey("kimi-k3.2-pro"))),
+            )
+            .unwrap(),
+        )
+    });
+    h.ctl.tick().unwrap();
+    let request = |model: Option<&str>| {
+        h.port.complete(InferenceRequest::new(
+            h.pid,
+            h.token.clone(),
+            "hello".into(),
+            InferenceOptions {
+                max_tokens: 64,
+                temperature: None,
+                model_id: model.map(str::to_owned),
+            },
+            Some("local".into()),
+            vec![],
+        ))
+    };
+    for _ in 0..3 {
+        let result = request(Some("kimi-k3.2-pro"));
+        assert!(
+            matches!(result, Err(InferenceError::ModelPinRefused)),
+            "{result:?}"
+        );
+    }
+    assert_eq!(wire.posts.load(Ordering::SeqCst), 0, "no transport call");
+    assert_eq!(h.attempts(), vec![], "a refused pin writes no reservation");
+
+    // Control: the one admission is still available for a sendable request.
+    let result = request(None);
+    assert!(
+        matches!(result, Err(InferenceError::MalformedResponse(_))),
+        "{result:?}"
+    );
+    assert_eq!(wire.posts.load(Ordering::SeqCst), 1);
+    assert_eq!(h.attempts().len(), 1);
+}
+
+#[path = "anthropic_tool_budget_35_6.rs"]
+mod anthropic_tool_budget_35_6;
+
+/// The Kimi credential store of [`kimi_refused_usage_is_visible_to_the_host_and_settles_at_its_actual_cost`].
+struct KimiKey(&'static str);
 
 impl maos_domain::ports::SecretStore for KimiKey {
     fn get(
         &self,
         _key: maos_domain::ports::SecretKey,
     ) -> Result<Option<String>, maos_domain::ports::SecretStoreError> {
-        Ok(Some("fake-kimi-key-0123456789".into()))
+        Ok(Some(self.0.into()))
     }
     fn put(
         &self,
@@ -2804,4 +2900,110 @@ fn r12_the_rationale_is_persisted_as_a_reference_only() {
     let rows = h.approvals();
     assert_eq!(rows[0].intent, rationale_ref(secret));
     assert!(!h.p.everything().contains(secret));
+}
+
+/// An effort level the Anthropic driver has no wire encoding for is refused under `Refuse` before
+/// anything is reserved, through the real driver and through a recording wrapped around it: no
+/// POST, no ledger record, no admission consumed. The ceiling is far above any reservation, so the
+/// refusal observed is the driver's own, and the exact message names the degradation that could
+/// not be honored. A request that degrades instead is dispatched and charged once.
+#[test]
+fn anthropic_effort_truth_a_level_the_wire_cannot_carry_is_refused_before_a_reservation() {
+    use maos_bin::cassette_replay::{CassetteRecordProvider, CassetteRecorder};
+    use maos_domain::ports::inference::{Effort, ReasoningIntent, Unsatisfiable};
+    let policy = json!({
+        "version": 1, "delta_ms": 1000, "max_admissions": 1, "max_outstanding": 4,
+        "max_attempt_micro_usd": 50_000,
+        "prices": [{"provider":"local","model":"claude-haiku-4-5","in_micro_per_1k":100,
+                    "out_micro_per_1k":300,"max_input_tokens":1000,"default":true},
+                   {"provider":"local","model":"claude-sonnet-5-5","in_micro_per_1k":100,
+                    "out_micro_per_1k":300,"max_input_tokens":1000}],
+        "budgets": [{"spirit": SPIRIT, "limit_micro_usd": 1_000_000}],
+    })
+    .to_string();
+    // The first model cannot think on a request this driver builds; the second thinks by default.
+    let pins = [
+        ("claude-haiku-4-5", "thinking_on_unavailable"),
+        ("claude-sonnet-5-5", "effort_not_carried"),
+    ];
+    let levels = [
+        Effort::Minimal,
+        Effort::Low,
+        Effort::Medium,
+        Effort::High,
+        Effort::XHigh,
+        Effort::Max,
+    ];
+    for recording in [false, true] {
+        let wire = Arc::new(Wire {
+            posts: AtomicUsize::new(0),
+            reply: StdMutex::new(b"not json".to_vec()),
+        });
+        let transport = Arc::clone(&wire);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("recording.json");
+        let h = Bud::with_driver(Plane::sso(override_permit(&alice())), &policy, move |_| {
+            let inner = Arc::new(
+                maos_providers::AnthropicProvider::with_api_key(
+                    transport,
+                    "https://api.anthropic.com".into(),
+                    "claude-haiku-4-5".into(),
+                    "fake-key".into(),
+                )
+                .unwrap(),
+            );
+            if recording {
+                let recorder = Arc::new(CassetteRecorder::new(path, "spirit".into(), "s".into()));
+                Arc::new(CassetteRecordProvider::new(inner, recorder)) as Arc<dyn Provider>
+            } else {
+                inner as Arc<dyn Provider>
+            }
+        });
+        h.ctl.tick().unwrap();
+        let request = |model: &str, effort: Effort, if_unsatisfiable: Unsatisfiable| {
+            h.port.complete(
+                InferenceRequest::new(
+                    h.pid,
+                    h.token.clone(),
+                    "hello".into(),
+                    InferenceOptions {
+                        max_tokens: 10,
+                        model_id: Some(model.to_owned()),
+                        ..Default::default()
+                    },
+                    Some("local".into()),
+                    vec![],
+                )
+                .with_reasoning(ReasoningIntent {
+                    effort: Some(effort),
+                    if_unsatisfiable,
+                }),
+            )
+        };
+        for (model, degradation) in pins {
+            for effort in levels {
+                match request(model, effort, Unsatisfiable::Refuse) {
+                    Err(InferenceError::MalformedResponse(message)) => assert_eq!(
+                        message,
+                        format!("reasoning intent unsatisfiable: {degradation}"),
+                        "{model} {effort:?} recording={recording}"
+                    ),
+                    other => {
+                        panic!("{model} {effort:?}: expected the driver's refusal, got {other:?}")
+                    }
+                }
+            }
+        }
+        assert_eq!(wire.posts.load(Ordering::SeqCst), 0, "no transport call");
+        assert_eq!(h.attempts(), vec![], "no reservation was written");
+        // The epoch's one admission survived: the degrading control is dispatched and charged.
+        assert!(request(
+            "claude-sonnet-5-5",
+            Effort::High,
+            Unsatisfiable::DegradeAndRecord
+        )
+        .is_err());
+        assert_eq!(wire.posts.load(Ordering::SeqCst), 1);
+        assert_eq!(h.attempts().len(), 1);
+    }
 }

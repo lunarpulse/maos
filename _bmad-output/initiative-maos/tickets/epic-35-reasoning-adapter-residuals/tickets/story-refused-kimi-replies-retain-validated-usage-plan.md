@@ -65,7 +65,7 @@ deferred: []
 
 - Route full by the line estimate; the harness has no subagent tool, so the plan was implemented and reviewed in the main session.
 - `openai.rs`: on a parse refusal under the Kimi dialect, `retain_refused_usage` publishes the exchange observation (exact model receipt, validated usage, validated reasoning breakdown, recorded applied params) only for `content: null` with `finish_reason: length` and an installed empty capture slot. The refusal stays `ProviderError::Serde`; success paths, wire bodies and the tool-turn path (which already keeps usage on refusals) are unchanged.
-- Host accounting: `ModelAttributionPort` journals the observation usage once on `Err` with a published observation; `settle` keeps an `Err` charged at its reservation (unchanged semantics).
+- Host accounting: `ModelAttributionPort` journals the observation usage once on `Err` with a published observation; `GuardedProvider` settles an `Err` whose observation matches the priced model at that validated usage; a mismatched receipt stays charged at its reservation.
 - No variant added, so no consumer arms. Kernel source untouched. `tests/fixtures`, cassettes and archives untouched; round-trip golden tests green.
 - Guard order audited on `complete`, `check_intent`, `check_recording`, `complete_recorded` of the Kimi and OpenAI drivers: zero POSTs and zero reservations for sampling, thinking-off, effort and credential-echo refusals. The fixture replay provider and replay ports have no transport; their preflight is unchanged and pinned by `a_continuation_is_refused_at_preflight_so_a_guard_reserves_nothing`.
 - Tests: six `kimi_refused_usage_*` lib tests; one maos-bin witness through the real budget guard and ledger.
@@ -100,4 +100,14 @@ Status: built
 - Review: one quick lens, run sequentially in the main session (no subagent tool); 3 low findings, all rejected with reasons above; 0 patched, 0 deferred.
 - Follow-up review recommended: false (nothing patched).
 - Verification: `-p maos-providers --lib kimi_refused_usage` 6 passed; `--lib` 77 passed, 3 ignored; whole `-p maos-providers` all binaries green; `-p maos-bin --test operator_plane_24 kimi_refused_usage` 1 passed; whole `-p maos-bin`: first run had 141 reds from missing staged fixtures; after `xtask build-test-fixtures` the 19 red binaries were rerun: only `spawned_scope_17_3c` (7) and `wasm_skill_authoring_20_8` (1) remain, both known baseline reds; `check-kernel-baseline` PASSED (29349 lines, 89 files); clippy on openai.rs clean.
-- Residual risks: null content on `length` is not claimed as vendor behavior; the budget ledger still charges a refused reply at its reservation, not at actual usage.
+- Residual risks: contentless (absent or null) content on `length` is not claimed as vendor behavior.
+
+## Review fix round
+
+| Finding | Fix | Test | Planted red |
+|---|---|---|---|
+| High: a validated refused reply stays charged at the full reservation | `GuardedProvider` settles an error result at the usage of the observation published for this attempt when it matches the priced model (`BudgetControl::settle_usage`); a mismatched receipt keeps the reservation; no new error variant, kernel untouched | `operator_plane_24 kimi_refused_usage_is_visible_to_the_host_and_settles_at_its_actual_cost`: matching reply settles at 10,100, mismatched stays 119,200 | settlement arm removed -> red (`charged amount`: 119200 vs 10100) |
+| High: `length` reply with `content` omitted loses usage | usage retained for a `message` object with `content` absent or null; non-null content and a non-object message stay plain refusals | `kimi_refused_usage_is_retained_for_an_absent_or_null_content_on_both_paths` (`complete` and `complete_recorded`); matrix gains non-object and absent message | require explicit null again -> red (`complete retains the usage`) |
+| Medium: ordering proof lived in a test double | double removed; production-guard test with a known, priced pin equal to the credential: typed `ModelPinRefused`, no attempt row, zero POSTs, then a sendable control; forced fingerprint-collision test now runs behind the production guard and asserts zero spend then a reserved control | `operator_plane_24 kimi_refused_usage_a_pin_equal_to_the_credential_is_refused_before_a_reservation`; `continuation_isolation_s8 forced_fingerprint_collision` | reserve before `check_intent` in `GuardedProvider` -> both red (spend 2,307,200 vs 0) |
+
+Verification: `-p maos-providers` whole 92 lib passed (3 ignored) and every integration binary green; `operator_plane_24 kimi_refused_usage` 2 passed; `continuation_isolation_s8 forced_fingerprint_collision` 1 passed; `check-kernel-baseline` PASSED (29349). Whole `-p maos-bin` is compared by test name by the orchestrator.

@@ -422,13 +422,24 @@ impl BudgetControl {
     /// Settle an attempt after the driver returned.
     #[cfg(feature = "network")]
     pub fn settle(&self, attempt: Attempt, result: &Result<InferenceResponse, ProviderError>) {
+        let usage = result.as_ref().ok().map(|resp| &resp.usage);
+        self.settle_usage(attempt, usage);
+    }
+
+    /// Settle an attempt at the usage of a validated reply (`None`: the reservation stays charged).
+    #[cfg(feature = "network")]
+    fn settle_usage(
+        &self,
+        attempt: Attempt,
+        usage: Option<&maos_domain::ports::inference::TokenUsage>,
+    ) {
         if let Some(epoch) = self.lock().epochs.get_mut(&attempt.spirit) {
             epoch.outstanding = epoch.outstanding.saturating_sub(1);
         }
-        let actual = result.as_ref().ok().and_then(|resp| {
+        let actual = usage.and_then(|usage| {
             attempt.price.numerator(
-                u64::from(resp.usage.input_tokens),
-                u64::from(resp.usage.output_tokens),
+                u64::from(usage.input_tokens),
+                u64::from(usage.output_tokens),
             )
         });
         // A settlement that cannot be written leaves the reservation charged.
@@ -639,15 +650,15 @@ impl Provider for GuardedProvider {
         self.control.before_dispatch(&attempt)?;
         let result = self.inner.complete(&pinned);
         // A reply from a model other than the one priced, or one that named none, is not
-        // priced as the request: the attempt stays charged at its reservation.
-        if pinned
-            .model_observation()
-            .is_some_and(|seen| !seen.matches())
-        {
-            self.control
-                .settle(attempt, &Err(refused("model attribution not priced")));
-        } else {
-            self.control.settle(attempt, &result);
+        // priced as the request: the attempt stays charged at its reservation. A refused reply
+        // whose observation validated against the priced model was billed for exactly its
+        // validated usage.
+        match pinned.model_observation() {
+            Some(seen) if !seen.matches() => self
+                .control
+                .settle(attempt, &Err(refused("model attribution not priced"))),
+            Some(seen) if result.is_err() => self.control.settle_usage(attempt, Some(&seen.usage)),
+            _ => self.control.settle(attempt, &result),
         }
         result
     }
