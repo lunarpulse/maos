@@ -376,10 +376,19 @@ fn secrecy_the_artifact_reaches_no_sink_but_the_wire() {
     reply["content"][0]["thinking"] = json!(MARKER);
     reply["content"][0]["signature"] = json!(MARKER);
     reply["content"][1]["data"] = json!(MARKER);
-    let transport = Counting::with(&[&reply.to_string(), FINAL_REPLY]);
+    let transport = Counting::with(&[
+        &reply.to_string(),
+        FINAL_REPLY,
+        &reply.to_string(),
+        FINAL_REPLY,
+    ]);
     let port = world.port(driver(&transport));
     let tracer = world.tracer(Arc::clone(&port), Calendar::new(false));
     let token = world.owned_token("alice", "task-1");
+
+    // The whole turn through the tracer, whose report is a sink too.
+    let report = tracer.run(&spec(), PID, &token).expect("the whole turn");
+    assert_eq!(transport.posts(), 2);
 
     // The turn, then a refused one over the same held state.
     let (sent, outcome) = first_turn(&port, &tracer, &token);
@@ -393,6 +402,7 @@ fn secrecy_the_artifact_reaches_no_sink_but_the_wire() {
     let accepted = resumed_request(&world, &token, &spec().prompt, &sent, &outcome);
     let completed = port.complete(accepted.clone()).expect("second turn");
     let response = &completed;
+    assert_eq!(transport.posts(), 4);
 
     // Positive controls: the marker is in the held bytes and on the second wire
     // request, and the scan below does read the journaled prompt.
@@ -421,9 +431,30 @@ fn secrecy_the_artifact_reaches_no_sink_but_the_wire() {
             format!("{:?} {:?}", sent.continuation(), accepted.continuation()),
         ),
         ("calls", format!("{calls:?}")),
+        ("tracer report", format!("{report:?}")),
     ];
     for (name, text) in sinks {
         assert!(!text.contains(MARKER), "the artifact reached {name}");
         assert!(!text.contains(KEY), "the credential reached {name}");
     }
+}
+
+/// The journal scan is not blind: a marker in the prompt, the one text the
+/// kernel journals, is found by it.
+#[test]
+fn secrecy_the_journal_scan_sees_a_marker_in_the_logged_prompt() {
+    let world = World::new();
+    let transport = Counting::with(&[FINAL_REPLY]);
+    let port = world.port(driver(&transport));
+    let token = world.owned_token("alice", "task-1");
+    let req = InferenceRequest::new(
+        PID,
+        token,
+        format!("a question carrying {MARKER}"),
+        Default::default(),
+        Some("anthropic".into()),
+        vec![],
+    );
+    port.complete(req).expect("an ordinary request");
+    assert!(contains(&world.log_bytes(), MARKER));
 }
