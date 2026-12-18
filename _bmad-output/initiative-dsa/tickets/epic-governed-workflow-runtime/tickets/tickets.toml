@@ -47,3 +47,16 @@ after = [3]
 hitl = false
 risk = "high"
 refine = true
+
+[[entry]]
+id = 5
+type = "story"
+title = "Pin the call-token lifetime and drain bound with a regression test"
+description = "A committed test proves that a slow but settled provider answer yields an abstention and a complete report, and an unsettled call fails closed with no report. The drain and token lifetime are injectable for the test, so it needs no 65 s or 160 s waits."
+verify = "Shorten the token lifetime below the hook deadline plus the drain, or shorten the drain below the delayed answer: the test fails. With the shipped 30 s, 120 s and 150 s values, behavior is unchanged."
+covers = ["R4"]
+after = [4]
+hitl = false
+risk = "medium"
+references = ["_bmad-output/initiative-dsa/tickets/epic-governed-workflow-runtime/epic-governed-workflow-runtime-retrospective.md", "examples/workflows/README.md"]
+refine = true

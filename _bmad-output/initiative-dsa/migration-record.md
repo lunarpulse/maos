@@ -6,7 +6,7 @@ Imported into the BMad Method 7.1.0 repo store as a separate initiative. Sources
 
 | Ticket | Scope | Closure witness |
 |---|---|---|
-| 1.1 | Local topology and governed evidence handoff | [PR #24](https://github.com/lunarpulse/maos/pull/24), `ea8c51b6`; [PR #25](https://github.com/lunarpulse/maos/pull/25), `de16fa0a`, dependency gate and guard coverage; [hosted proof](https://github.com/lunarpulse/maos/actions/runs/44618174893). |
+| 1.1 | Local topology and governed evidence handoff | [PR #25](https://github.com/lunarpulse/maos/pull/25), `de16fa0a`, dependency gate only (landed first); [PR #24](https://github.com/lunarpulse/maos/pull/24), `ea8c51b6`, topology runtime and the manifest scope-guard extension; [hosted proof](https://github.com/lunarpulse/maos/actions/runs/44618174893). |
 | 1.2 | Baseline/candidate evaluation before activation | [PR #26](https://github.com/lunarpulse/maos/pull/26), `25536dec`; [CI](https://github.com/lunarpulse/maos/actions/runs/44904813136). |
 | 1.3 | Bounded live comparison and replay scoring control | [PR #30](https://github.com/lunarpulse/maos/pull/30), `562ab03e`; five live CLI tests against a fake Ollama endpoint through the real driver; 12-case public replay control, not live-quality proof. |
 | 1.4 | Inference call TTL covers the drain window | [PR #42](https://github.com/lunarpulse/maos/pull/42), `2398d248`; 65s delayed-response report with abstention, 160s fail-closed result; [post-merge `main` CI](https://github.com/lunarpulse/maos/actions/runs/46194360131), 124/124 jobs passed. |
