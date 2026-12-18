@@ -160,7 +160,7 @@ The story requires a human review of the captured before-fixture before the prof
 - (b) Under the operator's instruction of 2026-12-18 (best judgment on missing evidence) it was replaced by an independent reviewer's recomputation: the before-fixture SHA-256 is `73ca1a4af17dc6dd2794f506a621ef86293730a387c6660c9a2449a2129cb26f`, matching the pin, and the after-file reconstructs byte-for-byte from the before rows by the stated delta (54 admitted Sol rows; 27 below-minimum rows omitted; 81 unchanged mini/Kimi rows retained).
 - (c) The ordering exception is acknowledged: the profile cutover was committed after before-capture without a recorded approval.
 - (d) The six delegated decision rows approve sampling transitions only; they do not approve the fixture or the cutover.
-- (e) The operator must ratify (a) through (d). Ratification: not given.
+- (e) The operator must ratify (a) through (d). Ratification: given 2026-12-18 by the operator (Myoungki Jung) on the orchestrator's request: the independent recomputation in (b) stands in for the human fixture review, the ordering exception in (c) is accepted, and the delegated sampling decision rows in (d) are approved under the operator's name in `xtask/model-profile-steward-decisions.toml`. The human review itself was still not performed before cutover; this is an accepted exception, not a retroactive review.
 
 ## Plan Change Log
 
