@@ -1,0 +1,103 @@
+---
+epic: epic-32-reasoning-intent-and-replay
+date: 2026-12-18
+verdict: rejected
+criteria: declared
+headless: true
+---
+
+# Reasoning intent, Applied and replay — retrospective
+
+## Epic summary
+
+[The epic](epic-32-reasoning-intent-and-replay.md) declares R1–R4 and a Done-when requiring every story exit to pass, truthful caller/replay observations, and this retrospective. `tickets.py status` reports all four stories `done`/`done`; none is merely built or unfinished (`pending_tickets = []`). `find` resolved each story and plan; the [ticket registry](tickets/tickets.toml) retains the descriptions and verify commands. There are no epic companion or run folders. The orchestrator session is unavailable; process evidence is limited to the four plans' review/fix and auto-run sections, their commits, and repository evidence; individual-session motivation cannot be independently reconstructed.
+
+| Ticket and requirement | Story and plan | Baseline range (non-overlapping, end exclusive of next baseline) | Implementation commits and evidence |
+|---|---|---|---|
+| 32.1 intent and caller outcomes, R1 | [story](tickets/story-reasoning-intent-and-applied-reach-every-caller.md), [plan](tickets/story-reasoning-intent-and-applied-reach-every-caller-plan.md) | `efba6463..dc2446d9` | `a9050e68`, `aefe7e0d`, `8330a3dd`; review `38c040af`. Domain types, four drivers and host slot, caller tests in `reasoning_intent_applied_32_1.rs`; plan records four required planted-red categories and nonzero verification counts. |
+| 32.2 judge provenance, R2 | [story](tickets/story-the-judge-and-evaluation-reports-record-what-was-applied.md), [plan](tickets/story-the-judge-and-evaluation-reports-record-what-was-applied-plan.md) | `dc2446d9..8f9174a2` | `278abf39`, `92e3892f`, `42dd4e76`; review `8f9174a2`. `distill_eval`, `distill_replay`, `model_attribution`, `eval_report`, config gate and integration tests; planted reds and verification in plan. |
+| 32.3 cassette plan digest, R3 | [story](tickets/story-journey-cassettes-record-the-applied-plan.md), [plan](tickets/story-journey-cassettes-record-the-applied-plan-plan.md) | `8f9174a2..0accffed` | `6f49fef4`, `15309ddd`, `6e99e18c`; review `0accffed`. `inference_plan.rs`, `cassette_replay.rs` and family-consumer witnesses; ten planted reds and review-round plants in plan. |
+| 32.4 Spirit archives, R4 | [story](tickets/story-spirit-replay-archives-keep-truthful-unrecorded-semantics.md), [plan](tickets/story-spirit-replay-archives-keep-truthful-unrecorded-semantics-plan.md) | `0accffed..c9ee0f63` | `4fb96ade`, review `c9ee0f63`: archive reader, four reports, baseline comparison fixtures, archive and scorer witnesses; plan records four red/green categories plus scorer-specific red. |
+
+The `git_evidence.py` pre-pass was run once per range with the corresponding story ID. All four baseline ancestors were checked against HEAD. The final endpoint is inferred from the last epic-specific review commit, not a recorded baseline; the first range includes later-story refinement at `dc2446d9`, so range attribution is not exclusive ticket authorship. Subsequent shared-code fixes were inspected separately through current HEAD, notably `a53e067d`. The source of each test command, its landing counts and planted-red details is the respective plan; this retro did not repeat the mutations or commands. Deferred entries are reconciled against later review sections and current code below, not treated as automatically current.
+
+## Findings
+
+### Spec-to-implementation and cross-ticket seams
+
+**F1 — high, fix now: repeat-mode denominator differs from the ticket's explicit contract.** [32.2 criterion 4](tickets/story-the-judge-and-evaluation-reports-record-what-was-applied.md) requires the sidecar `calls == judge_calls` of the run. [Current `distill_eval.rs:985–1008](../../../../crates/maos-bench/src/distill_eval.rs#L985) says the line counts first-pass findings but the sidecar counts every pass; the [32.2 review fix round](tickets/story-the-judge-and-evaluation-reports-record-what-was-applied-plan.md#review-fix-round) explicitly tests and documents this existing discrepancy. A repeat run therefore violates the stated equality, even though each count has a defensible interpretation. Owner: evaluation maintainer plus product owner; either reconcile the contract with explicitly named denominators and consumers or change the implementation, with human approval. Prevention: review repeat cases against the actual acceptance text, not only the intended single-pass example.
+
+**F2 — medium, fix now: review-round legacy replay witness is absent from the ticket exit.** The 32.3 review found legacy replay did not bind the manifest pin; `0accffed` fixed it and [the new witness](../../../../crates/maos-bin/tests/researcher_8_14c.rs#L733) asserts both a matching v2 recording and drift refusal. [Entry 3 verify](tickets/tickets.toml) does not name `researcher_8_14c` (nor a command running that whole target). The local review evidence is useful, but the ticket's future exit will not exercise this regression. Owner: ticket-store maintainer. Prevention: every review-added boundary test must be registered in a nonzero exit.
+
+**F3 — medium, defer pending operator decision: scope and provenance changed after the original plan.** [32.2 criterion 5](tickets/story-the-judge-and-evaluation-reports-record-what-was-applied.md) originally required even live result lines to say unrecorded; [32.3 plan deferral](tickets/story-journey-cassettes-record-the-applied-plan-plan.md#review-triage-log) also recorded v2 replay as `pre_s6_replay`. Later `a53e067d` changed both: [current code](../../../../crates/maos-bench/src/distill_eval.rs#L1012) uses observed live values or recorded v2 values, with v1 unrecorded. This closes the earlier live-observation and v2-replay provenance gap, but is a **D-row** against the earlier ticket wording, not proof that the earlier plan's deferral remains open. Reconcile 32.2/32.3 specifications with the new behavior and ensure result-line derivation and sidecar denominators remain distinct. Prevention: cross-epic change logs must close superseded deferrals explicitly.
+
+**F4 — medium, defer for ratification: delegated profile decisions are not human approval.** The shared resolver on which reasoning requests depend has [steward decision rows](../../../../xtask/model-profile-steward-decisions.toml#L28) bearing `operator-delegated (orchestrator ruling, operator instruction 2026-12-18)`; many explicitly say the human operator must ratify. These are process evidence, not human signatures. Assign the operator to ratify or replace them, including later rows lacking the suffix, and record actual disposition. Prevention: distinguish delegated execution from required human approval in the gate.
+
+**F5 — low, defer: an inconsistent observation can create an unreadable v2 recording.** The [32.3 plan's deferred entry](tickets/story-journey-cassettes-record-the-applied-plan-plan.md) identifies a published reasoning-token count above output usage as one such case. The [shared provider parser](../../../../crates/maos-providers/src/provider.rs#L327) checks real driver values; the writer/reader contract is nevertheless not independently established for a nonconforming publisher. This is a bounded, unverified extension-point risk, not evidence that an admitted driver currently produces such a file. Owner: cassette maintainer; either validate before writing or document and test the publishing invariant. Prevention: test invariants at producer/consumer boundaries.
+
+**F6 — low, defer: level-specific Anthropic effort may degrade to on/off.** [32.1 plan](tickets/story-reasoning-intent-and-applied-reach-every-caller-plan.md#review-triage-log) records `effort_not_carried` instead of claiming a wire effort. Owner: provider/profile maintainer; add reviewed profile facts and exhaustive parity before carrying levels, or explicitly retain the degradation. Prevention: make capability granularity and degradation a reviewed profile contract.
+
+**F7 — medium, defer: baseline and flaky tests limit landing evidence.** [32.3 verification](tickets/story-journey-cassettes-record-the-applied-plan-plan.md#verification) records ten baseline-equal failures across four maos-bin targets, four baseline failures in `halt_historical_gate_28_1`, and a racy xtask gate; [32.4 auto result](tickets/story-spirit-replay-archives-keep-truthful-unrecorded-semantics-plan.md#auto-run-result) records a separate load-sensitive failure. Baseline equality is useful attribution, not proof these paths are healthy. Owner: test infrastructure; fix or explicitly quarantine with accountable owners without suppressing regressions. Prevention: maintain independently reproducible baseline controls.
+
+### Architecture, duplication, and size
+
+The pre-pass over the four ranges reports no Cargo manifest or lockfile changes; changed crates are domain, providers, bin, eval, bench, journey-test and spirit-hello, plus five Spirit trees and xtask. The module-level delta includes new `maos-bin/src/inference_plan.rs` (shared digest and serialization) and the observation slot joining provider, host, judge and recorder. This is an import/file-level review, not a complete dependency-cycle graph. `git diff --stat efba6463..HEAD -- crates/maos-kernel-core xtask/kernel-core-baseline.toml` was empty: kernel delta **0**. Recorded frozen corpus and archive proofs are in the 32.3 and 32.4 plans; a current diff of frozen paths showed only `examples/workflows/README.md`, not cassette bytes.
+
+**F8 — low, defer: cassette replay has become a large integration concentration.** The pre-pass ranked `cassette_replay.rs` at +994/−48 within 32.3; `wc -l` before the epic/current HEAD was 604/1685. Other current/baseline sizes: Anthropic 1252/627, distill evaluation 1665/1368, distill replay 2175/1788. These totals include tests, and later epics contribute: size alone is not a defect or proof of a god class. The recorder, strict parser, provider adapter and tests share the cassette file ([plan code map](tickets/story-journey-cassettes-record-the-applied-plan-plan.md#code-map)); consider splitting along these responsibilities when next changed. Prevention: review aggregate size and responsibilities, not only per-ticket churn.
+
+Duplication/pattern map: the 31.4 projection is shared by 32.1 Anthropic resolution, while 33's dialect drivers extend the same provider boundary; 32.3 deliberately moves frame/cassette JSON into `inference_plan`, and 32.4 moves the label renderer into domain for archive and cassette use ([32.3 implementation notes](tickets/story-journey-cassettes-record-the-applied-plan-plan.md#implementation-notes), [32.4 code map](tickets/story-spirit-replay-archives-keep-truthful-unrecorded-semantics-plan.md#code-map)). This reduces renderer duplication; it is not evidence of full driver parity. `tool_turn.rs` is outside the epic diff; continuations and raw-wire semantics from 34 were not exhaustively reviewed. The steward is a shared profile governance seam, not an epic-32 implementation module.
+
+### Verification and recurring defect classes
+
+The original 32.2 `--lib check_judge_config` exit ran zero tests, but the [review fix round](tickets/story-the-judge-and-evaluation-reports-record-what-was-applied-plan.md#review-fix-round) changed registry entry 2 to `--bin xtask` and reports ten tests; do not carry the stale deferred row forward as still open. 32.1/32.3/32.4 registered exits and planted-red tables are in their linked plans and registry. F2 is a separate unregistered review regression target. Counts are builder-reported, not independently rerun.
+
+- Reservation-before-refusal occurred: [32.1 review](tickets/story-reasoning-intent-and-applied-reach-every-caller-plan.md#review-fix-round) reports a real-driver zero-POST/zero-spend control and release fix `38c040af`; malformed-response charging was separately checked. Cap-liability masking: no independent exhaustive check here; the reported witness explicitly distinguishes the local refusal from malformed response.
+- Exhaustive versus sampled parity: 32.1 says the off-switch projection is compared against every model id, not merely samples; later `a53e067d` reports exhaustive served-table parity. This retro did not independently enumerate the table.
+- Untrusted echo: 32.1 review records a prompt-marker plant, 32.2 review records fixed-text and table-name tests, and 32.3 review records malformed digest/provenance redaction. Credential and model-ID policy is shared with 31.5, whose [review plan](../epic-31-model-identity-and-profiles/tickets/story-unknown-model-ids-are-refused-before-any-network-call-plan.md#review-fix-round) records credential-shaped tests; no general sanitization audit was done.
+- Live evaluation marked unobserved occurred and was later fixed by `a53e067d` (F3). Unservable configurations paying for upstream steps and shipped pins newly refused were addressed in the same later commit and `df1f652b`; their full coverage belongs to epic 33, not a clean assertion here.
+- Raw versus re-serialized bytes: cassette and archive historical-byte preservation is witnessed in the 32.3/32.4 plans, including a pinned synthetic archive digest; raw continuation bytes are outside this epic and not independently examined. Synthetic v2 fixtures are explicitly identified in [32.3 implementation notes](tickets/story-journey-cassettes-record-the-applied-plan-plan.md#implementation-notes); they are not vendor captures. Human review of 33.1 vendor fixtures remains a separate open ratification item, not evidence for this epic.
+- Chronology/ticket-ref comments: 32.2 review reports removing diagnostic references, but [current distill evaluation](../../../../crates/maos-bench/src/distill_eval.rs#L1032) retains a historical story comment; no exhaustive chronology audit. Steward delegated approvers remain open (F4). Baseline reds and flakiness: F7.
+
+### Diff-scope lenses
+
+The `bmad-review` skill was invoked and its configured adversarial, edge-case and verification-gap instructions loaded. Independent subagent execution was unavailable to this worker; review was therefore **inline and narrowed**, not a full-lens pass: the `32.1→32.2` observation-slot seam, `32.2→32.3` record/replay provenance and repeat denominators, `32.3→32.4` unrecorded archive boundary, registered exits, and later provider-review fixes. Adversarial findings are F1–F4; edge conditions are F1, F3 and F5; verification gaps are F2 and F7. The full 75-file diff, every changed callsite, provider dialect, and every touched test were not exhaustively traced. No claim of a clean full review is made.
+
+## Behavior verification
+
+No runtime end-to-end flow or targeted test was run in this retrospective; therefore no independent pass counts or runtime observations are asserted. The plans report offline stub-router recording/replay, planted reds and target counts; these are historical evidence, not this review's execution. No live call or spend was made. The `git_evidence.py` pre-pass, baseline ancestor checks, kernel diff, and file-size measurements were run; they are static evidence, not behavior verification. The recorded exit lists at their landing revisions remain unverified independently in this run, and the cross-epic current composition is narrowed accordingly.
+
+## Previous-retro follow-through
+
+The previous epic's [retrospective](../epic-31-model-identity-and-profiles/epic-31-model-identity-and-profiles-retrospective.md) existed when inspected but was an in-progress skeleton with an empty Action items section; there were no written items to follow through on at that point. This is not evidence of no prior outstanding work. Independently visible carry-over: the [31.4 plan](../epic-31-model-identity-and-profiles/tickets/story-one-resolver-decides-sampling-and-the-anthropic-off-switch-plan.md) defers the hosted image-size measurement; no evidence of its completion was found in this narrowed review. The steward approvals cited in F4 require human ratification. No claim is made about actions subsequently added by the concurrent reviewer.
+
+## Action items
+
+All proposed, not applied:
+
+1. **Evaluation maintainer + product owner:** resolve the repeat sidecar/line denominator contract, update the tests and reconcile 32.2 AC4 (F1).
+2. **Ticket-store maintainer:** register the 32.3 strict legacy replay integration target in its verify exit and enforce nonzero counts (F2).
+3. **Product owner + evaluation maintainer:** reconcile the later observed-live and v2-replay result-line behavior with 32.2/32.3, including offline derivation (F3).
+4. **Human operator:** ratify or replace delegated steward decision rows and separately complete the 33.1 fixture review (F4; fixture review is cross-epic).
+5. **Provider and cassette maintainers:** decide and test the malformed published-count invariant and the effort-level degradation path (F5–F6).
+6. **Test infrastructure owner:** remediate or accountably quarantine the recorded baseline reds and flakes; independently measure the hosted image cap (F7 and previous-retro carry-over).
+7. **Engineering lead:** assess cassette module separation and require registered seam witnesses in future reviews (F2, F8).
+
+## Decision records
+
+- **Proposed, not approved or written:** zero-kernel request intent and per-call observation slot, using attribution rather than response fields. Source: [32.1 intent contract and implementation notes](tickets/story-reasoning-intent-and-applied-reach-every-caller-plan.md#intent), commits `a9050e68`, `aefe7e0d`. The stated trade-off is preservation of the kernel pin and existing exhaustive types, at the cost of an explicitly unrecorded no-slot path. Check existing ADRs for overlap before filing.
+- **Proposed, not approved or written:** judge sidecar observation versus offline-reproducible result provenance, revised for v2 and live lines. Source: [32.2 design](tickets/story-the-judge-and-evaluation-reports-record-what-was-applied.md#notes), `92e3892f`, later `a53e067d`; the plan explains offline re-derivation, while F3 requires the later change be reconciled first.
+- The decision to preserve v1 cassette bytes and version new recordings is already recorded in [ADR-064](../../../../docs/adr/ADR-064-one-inference-mode-selector.md#L54); no duplicate is proposed. Archive v1 preservation is in the [32.4 intent contract](tickets/story-spirit-replay-archives-keep-truthful-unrecorded-semantics-plan.md#intent), commit `4fb96ade`; evaluate whether the existing ADR is sufficient before another record.
+
+## Acceptance verdict
+
+**rejected** — declared criteria, machine decision, not a human override. All tickets are finished, so the unfinished-ticket fail-safe does not force rejection. The explicit 32.2 sidecar equality criterion is contradicted in repeat mode (F1), and no human has approved reconciling it; thus this epic is **not accepted** on the declared story criteria. The plans report nonzero exit evidence and red/green plants, while F2, F3, F4, F7 and the absent independent runtime check limit confidence. The retrospective itself satisfies the epic's documentation requirement; it does not close the epic or ratify delegated decisions.
+
+## Open questions
+
+- Should repeat sidecar counts reflect all calls while the result-line field counts first passes, and if so what schema/documentation makes both denominators unambiguous?
+- Does the operator ratify the delegated profile decisions and the later cross-epic changes to provenance? Who will supply the missing human fixture review?
+- What are the hosted image-size result and the disposition of the known-red/flaky tests? Is the reasoning-token publishing invariant enforced for every non-driver publisher?
+
+## Assumptions
+
+Headless selection resolves the explicit epic slug to this folder; status returned no unfinished tickets. The machine verdict is rejected without human override because F1 conflicts with the declared acceptance criterion, not because of unfinished work. The last implementation endpoint `c9ee0f63` is inferred; later shared-code changes are considered separately. The previous retro's empty skeleton at inspection time is treated as unavailable for substantive follow-through, not as a completed clean review. F1–F8 dispositions and the seven action items are proposals; no user approved them. Both decision-record proposals are unapproved and no ADR was written. Operator-delegated language is not presumed to be human ratification. Plans and commit messages are evidence of reported checks, not a substitute for missing orchestrator logs or independently exercised behavior.
