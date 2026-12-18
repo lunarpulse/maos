@@ -7,7 +7,9 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use maos_bin::continuation_tracer::{registry_authority, EventSource, Tracer, TurnSpec};
+use maos_bin::continuation_tracer::{
+    registry_authority, EventSource, EventSourceError, Tracer, TurnSpec,
+};
 use maos_domain::cost::CostScope;
 use maos_domain::invariants::i1::{CapabilityToken, IntentClass, Scope};
 use maos_domain::invariants::i9::SandboxTier;
@@ -166,16 +168,20 @@ impl Calendar {
 }
 
 impl EventSource for Calendar {
-    fn list_events_as(&self, owner: &ContinuationOwner, query: &Value) -> Result<Value, String> {
+    fn list_events_as(
+        &self,
+        owner: &ContinuationOwner,
+        query: &Value,
+    ) -> Result<Value, EventSourceError> {
         if !is_calendar_owner(owner) {
-            return Err("not authorized".into());
+            return Err(EventSourceError::NotAuthorized);
         }
         self.queries.lock().unwrap().push(query.clone());
         if self.fail {
-            return Err("calendar unavailable".into());
+            return Err(EventSourceError::Unavailable);
         }
         let (Some(start), Some(end)) = (query["start"].as_str(), query["end"].as_str()) else {
-            return Err("start and end are required".into());
+            return Err(EventSourceError::InvalidQuery);
         };
         let events = [
             ("2026-12-19T09:30:00Z", "2026-12-19T10:00:00Z", "Standup"),

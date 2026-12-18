@@ -295,17 +295,67 @@ mod tests {
             assert!(check(provider, id).is_ok());
         }
         for f in families {
-            let (major, minor) = f.baseline;
-            let at = |major: u32, minor: u32| format!("{}{major}.{minor}{}", f.prefix, f.suffix);
-            assert!(check(f.provider, &at(major, minor)).is_ok());
-            assert!(check(f.provider, &at(major, minor + 1)).is_ok());
-            assert!(check(f.provider, &at(major + 1, 0)).is_ok());
-            let below = if minor > 0 {
-                at(major, minor - 1)
-            } else {
-                at(major - 1, 99)
-            };
-            assert!(check(f.provider, &below).is_err());
+            let at =
+                |(major, minor): (u32, u32)| format!("{}{major}.{minor}{}", f.prefix, f.suffix);
+            let probes = neighbours(f.baseline);
+            assert!(check(f.provider, &at(f.baseline)).is_ok());
+            for above in probes.above {
+                assert!(check(f.provider, &at(above)).is_ok());
+            }
+            if let Some(below) = probes.below {
+                assert!(check(f.provider, &at(below)).is_err());
+            }
+        }
+    }
+
+    /// The probes around a baseline: the versions that must resolve and the one that must not.
+    struct Neighbours {
+        above: Vec<(u32, u32)>,
+        below: Option<(u32, u32)>,
+    }
+
+    /// Versions are two-digit pairs, so they form the index space `major * 100 + minor` over
+    /// `0..=9999`. The successor, the next major's first version and the predecessor are
+    /// computed there; a neighbour past either end does not exist and is not probed.
+    fn neighbours((major, minor): (u32, u32)) -> Neighbours {
+        const LAST: u32 = 99 * 100 + 99;
+        let index = major * 100 + minor;
+        let version = |i: u32| (i / 100, i % 100);
+        let mut above = Vec::new();
+        for i in [index + 1, (major + 1) * 100] {
+            if i <= LAST && !above.contains(&version(i)) {
+                above.push(version(i));
+            }
+        }
+        Neighbours {
+            above,
+            below: index.checked_sub(1).map(version),
+        }
+    }
+
+    #[test]
+    fn inventory_probes_stay_inside_the_version_grammar() {
+        let below_everything = neighbours((0, 0));
+        assert_eq!(below_everything.below, None);
+        assert_eq!(below_everything.above, [(0, 1), (1, 0)]);
+
+        let top = neighbours((99, 99));
+        assert_eq!(top.below, Some((99, 98)));
+        assert!(top.above.is_empty());
+
+        let minor_edge = neighbours((5, 99));
+        assert_eq!(minor_edge.above, [(6, 0)]);
+        assert_eq!(minor_edge.below, Some((5, 98)));
+
+        let major_edge = neighbours((99, 0));
+        assert_eq!(major_edge.above, [(99, 1)]);
+        assert_eq!(major_edge.below, Some((98, 99)));
+
+        for baseline in [(0, 0), (0, 99), (99, 0), (99, 99), (5, 6), (5, 0)] {
+            let probes = neighbours(baseline);
+            for (major, minor) in probes.above.iter().chain(&probes.below) {
+                assert!(*major <= 99 && *minor <= 99, "{baseline:?}");
+            }
         }
     }
 

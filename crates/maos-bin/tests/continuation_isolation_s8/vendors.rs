@@ -456,9 +456,9 @@ fn vendor_isolation_a_reply_over_the_call_limit_runs_no_operation_and_a_large_re
                 &self,
                 owner: &maos_domain::ports::continuation::ContinuationOwner,
                 _: &Value,
-            ) -> Result<Value, String> {
+            ) -> Result<Value, EventSourceError> {
                 if !is_calendar_owner(owner) {
-                    return Err("not authorized".into());
+                    return Err(EventSourceError::NotAuthorized);
                 }
                 Ok(json!({ "events": "x".repeat(40 * 1024) }))
             }

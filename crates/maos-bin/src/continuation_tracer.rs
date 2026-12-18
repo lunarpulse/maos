@@ -35,6 +35,49 @@ pub const LIST_EVENTS: &str = "list_events";
 /// Every source decides, at the read itself, whether the authenticated owner may see what it
 /// holds: there is no owner-agnostic entry point. A source with a single owner checks its
 /// configured owner; it never ignores the argument.
+///
+/// The one required method is the only entry point, so a source that implements nothing, or
+/// only an owner-agnostic read, does not compile:
+///
+/// ```compile_fail
+/// use maos_bin::continuation_tracer::EventSource;
+///
+/// struct Silent;
+/// impl EventSource for Silent {}
+/// ```
+///
+/// ```compile_fail
+/// use maos_bin::continuation_tracer::EventSource;
+///
+/// struct Legacy;
+/// impl EventSource for Legacy {
+///     fn list_events(
+///         &self,
+///         _query: &serde_json::Value,
+///     ) -> Result<serde_json::Value, String> {
+///         Ok(serde_json::json!({ "events": [] }))
+///     }
+/// }
+/// ```
+///
+/// The same source with the owner-aware method compiles, so the two failures above are
+/// the missing method and nothing else:
+///
+/// ```
+/// use maos_bin::continuation_tracer::{EventSource, EventSourceError};
+/// use maos_domain::ports::continuation::ContinuationOwner;
+///
+/// struct Refusing;
+/// impl EventSource for Refusing {
+///     fn list_events_as(
+///         &self,
+///         _owner: &ContinuationOwner,
+///         _query: &serde_json::Value,
+///     ) -> Result<serde_json::Value, EventSourceError> {
+///         Err(EventSourceError::NotAuthorized)
+///     }
+/// }
+/// ```
 pub trait EventSource: Send + Sync {
     /// The events matching `query` that `owner` is authorized to read, as the JSON the model
     /// reads, or the failure the model is told about. The tracer has just authenticated
@@ -42,14 +85,41 @@ pub trait EventSource: Send + Sync {
     /// recognize before it reads anything.
     ///
     /// # Errors
-    /// A fixed failure message, sent back to the model as an error result. It never carries
-    /// the owner, the query or anything the source holds.
+    /// One [`EventSourceError`] kind. The tracer tells the model the kind's fixed message; a
+    /// source cannot put the owner, the query or anything it holds into the next request.
     fn list_events_as(
         &self,
         owner: &ContinuationOwner,
         query: &serde_json::Value,
-    ) -> Result<serde_json::Value, String>;
+    ) -> Result<serde_json::Value, EventSourceError>;
 }
+
+/// Why an [`EventSource`] could not answer. The kinds are closed and carry no data: the text
+/// the model is told is chosen by the tracer from the kind alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EventSourceError {
+    /// The owner may not read what the source holds.
+    NotAuthorized,
+    /// The source could not be read.
+    Unavailable,
+    /// The query lacks what the source needs to answer.
+    InvalidQuery,
+}
+
+impl EventSourceError {
+    /// The fixed text the model is told for this kind.
+    #[must_use]
+    pub const fn wire_text(self) -> &'static str {
+        match self {
+            Self::NotAuthorized => "not authorized",
+            Self::Unavailable => "calendar unavailable",
+            Self::InvalidQuery => "start and end are required",
+        }
+    }
+}
+
+/// What the model is told for a call that names an operation the host does not offer.
+const UNKNOWN_TOOL: &str = "unknown tool";
 
 /// The owner authority backed by the kernel's capability registry: a token the
 /// registry verifies, with the session principal and the task the root bound to
@@ -278,8 +348,9 @@ impl Tracer {
             self.events
                 .list_events_as(owner, &call.input)
                 .map(|value| value.to_string())
+                .map_err(EventSourceError::wire_text)
         } else {
-            Err("unknown tool".to_owned())
+            Err(UNKNOWN_TOOL)
         };
         Ok(match outcome {
             Ok(content) if content.len() <= MAX_RESULT_BYTES => ToolResult {
@@ -294,11 +365,7 @@ impl Tracer {
             },
             Err(message) => ToolResult {
                 tool_use_id: call.id.clone(),
-                content: if message.len() <= MAX_RESULT_BYTES {
-                    message
-                } else {
-                    "operation failed".to_owned()
-                },
+                content: message.to_owned(),
                 is_error: true,
             },
         })

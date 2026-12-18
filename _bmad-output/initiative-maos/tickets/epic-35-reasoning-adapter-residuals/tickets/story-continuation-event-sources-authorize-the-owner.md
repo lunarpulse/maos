@@ -31,6 +31,7 @@ No new multi-tenant source, multi-round feature, audit digest or live call. No n
 
 ```sh
 cargo test --locked --offline -p maos-bin --test continuation_isolation_s8 owner_source_authorization
+cargo test --locked --offline -p maos-bin --doc continuation_tracer
 cargo test --locked --offline -p maos-bin --lib
 cargo test --locked --offline -p maos-bin
 cargo run --locked --offline -p xtask -- check-kernel-baseline

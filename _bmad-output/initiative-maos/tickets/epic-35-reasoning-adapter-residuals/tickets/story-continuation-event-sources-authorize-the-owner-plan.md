@@ -40,7 +40,8 @@ Oneshot: about 60 changed source lines in one file plus the migrated and new tes
 ## Verification
 
 **Commands:**
-- `cargo test --locked --offline -p maos-bin --test continuation_isolation_s8 owner_source_authorization` -- expected: 4 tests pass
+- `cargo test --locked --offline -p maos-bin --test continuation_isolation_s8 owner_source_authorization` -- expected: 5 tests pass
+- `cargo test --locked --offline -p maos-bin --doc continuation_tracer` -- expected: 3 doc tests pass (two compile-fail, one positive)
 - `cargo test --locked --offline -p maos-bin --lib` -- expected: 146 pass
 - `cargo test --locked --offline -p maos-bin` -- expected: only environment reds (stale fixtures, missing cgroup mode, spawned children) and a sibling ticket's in-progress target
 - `cargo run --locked --offline -p xtask -- check-kernel-baseline` -- expected: exit 0
@@ -71,4 +72,13 @@ Status: built
 - Review: 1 finding, deferred (see log).
 - Follow-up review recommendation: false.
 - Verification: filter 4 passed; `--test continuation_isolation_s8` 34 passed; `--test continuation_replay_s8` 22 passed; `--lib` 146 passed; `-p maos-bin` 2096 passed, 16 failed in 7 targets, none touching continuations: `crypto_provider_20_13`, `crypto_real_boot_20_13`, `crypto_real_shell_20_13`, `assertion_scope_23_2` (stale fixture binary), `spawned_scope_17_3c` (missing `MAOS_17_2_CGROUP_MODE`), `wasm_skill_authoring_20_8`, `worker_terminal_facts_17_7` (T3 sandbox setup), plus `anthropic_effort_truth_35_3` (sibling ticket 35.3, in progress); `check-kernel-baseline` PASSED (29349); `cargo fmt --all --check` exit 0; kernel diff since baseline empty.
-- Residual risks: the baseline comparison is by failure cause, not a clean pre-change run, because sibling builders edit the worktree concurrently.
+- Residual risks: the whole-`maos-bin` failing-test-name comparison against a clean baseline is in `epic-35-reasoning-adapter-residuals/evidence/maos-bin-baseline-comparison-2026-12-18.md`.
+
+## Review fix round 2
+
+Measured: filter 5 passed; `--doc continuation_tracer` 3 passed; `continuation_isolation_s8` 35 passed; `continuation_replay_s8` 22 passed. The whole-`maos-bin` failing-test-name comparison is in `epic-35-reasoning-adapter-residuals/evidence/maos-bin-baseline-comparison-2026-12-18.md`.
+
+| Finding | Fix | Test | Planted red |
+|---|---|---|---|
+| Source error was a free-form `String` forwarded to the model | `EventSourceError` (`NotAuthorized`, `Unavailable`, `InvalidQuery`), closed and data-free; the tracer tells the model `wire_text()` of the kind, `unknown tool` for an unknown call; every implementer migrated (`Calendar`, `OwnerEvents`, `Revoking`, both `Huge`) | `owner_source_authorization_a_source_failure_reaches_the_model_only_as_its_fixed_text` (exhaustive kind match; each kind's text equals the earlier fixed string; each kind through tracer, driver and transport) | `Unavailable` text altered: that test red (1 failed, 4 passed) |
+| An owner-agnostic source must not be able to implement the trait | doc tests on `EventSource`: an empty impl and a legacy `list_events`-only impl are `compile_fail`; the same source with `list_events_as` compiles. `maos-bin` has a lib target, and the doc tests ran (3 passed); `compile_fail` proves only that compilation fails, not why, so the positive twin shows nothing else in the snippet is wrong | the three doc tests | default body added to `list_events_as`: the empty-impl compile-fail doc test red (1 failed, 2 passed) |

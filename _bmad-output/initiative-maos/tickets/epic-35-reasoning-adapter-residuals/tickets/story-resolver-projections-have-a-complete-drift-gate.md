@@ -31,6 +31,8 @@ No new profile facts, default, price or retirement decisions; no new dependencie
 
 ```sh
 cargo test --locked --offline -p maos-bin --test request_plan_parity_31_4
+cargo test --locked --offline -p maos-bin --test request_plan_parity_31_4 a_row_mismatch_reports_ordinal_and_field_names_not_values
+cargo test --locked --offline -p maos-providers --lib inventory_probes_stay_inside_the_version_grammar
 cargo test --locked --offline -p maos-bin --lib
 cargo test --locked --offline -p maos-bin
 cargo test --locked --offline -p maos-providers

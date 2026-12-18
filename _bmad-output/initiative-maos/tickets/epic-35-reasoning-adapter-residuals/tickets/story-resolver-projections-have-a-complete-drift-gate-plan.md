@@ -104,6 +104,8 @@ Row (normalized, both sides): resolves, served cap, driver-sent and accepted off
 
 **Commands:**
 - `cargo test --locked --offline -p maos-bin --test request_plan_parity_31_4` -- expected: all pass, nonzero count
+- `cargo test --locked --offline -p maos-bin --test request_plan_parity_31_4 a_row_mismatch_reports_ordinal_and_field_names_not_values` -- expected: 1 passed
+- `cargo test --locked --offline -p maos-providers --lib inventory_probes_stay_inside_the_version_grammar` -- expected: 1 passed
 - `cargo test --locked --offline -p maos-bin --lib`
 - `cargo test --locked --offline -p maos-bin`
 - `cargo test --locked --offline -p maos-providers`
@@ -123,3 +125,12 @@ Files touched: `crates/maos-bin/tests/request_plan_parity_31_4.rs`, `crates/maos
 | P2 baseline | recorded by the orchestrator, see Verification | n/a | n/a |
 
 Accessor drift: `known_models::tests::the_inventory_mirrors_what_admission_decides` checks every listed exact id and each family's baseline and its predecessor against `check`.
+
+## Review fix round 2
+
+Measured: parity target 18 passed; `maos-providers` lib `known_models` 8 passed. The whole-`maos-bin` failing-test-name comparison against a clean baseline is in `epic-35-reasoning-adapter-residuals/evidence/maos-bin-baseline-comparison-2026-12-18.md`.
+
+| Finding | Fix | Test | Planted red |
+|---|---|---|---|
+| Drift diagnostics print raw facts through `assert_eq!` on `Row` `Debug` | every row comparison in the partition, date, neighbour and constancy checks goes through `assert_rows_equal`, which reports the context, the probe ordinal and the differing field names only | `a_row_mismatch_reports_ordinal_and_field_names_not_values` (changed off-switch string and effort level never appear) | report built from the rows' `Debug`: that test red (1 failed) |
+| Inventory mirror probes leave the version grammar (minor 100 after `*.99`, major underflow at `0.0`) | `neighbours` computes successor, next major and predecessor in the index space `0..=9999` and skips nonexistent ones | `inventory_probes_stay_inside_the_version_grammar` (baselines `0.0`, `99.99`, `5.99`, `99.0`), `the_inventory_mirrors_what_admission_decides` uses it | index space widened past `99.99`: edge test red (1 failed). The mutated line is in the test module's helper, the only place the probes are computed. |

@@ -17,7 +17,7 @@ mod world;
 use std::sync::Arc;
 
 use maos_bin::continuation_tracer::{
-    registry_authority, Tracer, TracerError, TurnSpec, LIST_EVENTS,
+    registry_authority, EventSourceError, Tracer, TracerError, TurnSpec, LIST_EVENTS,
 };
 use maos_domain::cost::CostScope;
 use maos_domain::invariants::i1::{CapabilityToken, IntentClass, Scope};
@@ -705,9 +705,13 @@ fn isolation_the_owner_is_checked_before_each_operation_and_handed_to_the_source
         seen: std::sync::Mutex<Vec<(String, String)>>,
     }
     impl EventSource for Revoking {
-        fn list_events_as(&self, owner: &ContinuationOwner, _: &Value) -> Result<Value, String> {
+        fn list_events_as(
+            &self,
+            owner: &ContinuationOwner,
+            _: &Value,
+        ) -> Result<Value, EventSourceError> {
             if !is_calendar_owner(owner) {
-                return Err("not authorized".into());
+                return Err(EventSourceError::NotAuthorized);
             }
             self.seen
                 .lock()
@@ -785,7 +789,7 @@ impl maos_bin::continuation_tracer::EventSource for OwnerEvents {
         &self,
         owner: &maos_domain::ports::continuation::ContinuationOwner,
         query: &Value,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, EventSourceError> {
         let (principal, task) = (owner.principal().to_owned(), owner.task().to_owned());
         let mut grants = self.grants.lock().unwrap();
         let granted = grants.contains(&(principal.clone(), task.clone()));
@@ -794,10 +798,10 @@ impl maos_bin::continuation_tracer::EventSource for OwnerEvents {
             .unwrap()
             .push((principal.clone(), task.clone(), granted));
         if !granted {
-            return Err("not authorized".into());
+            return Err(EventSourceError::NotAuthorized);
         }
         let (Some(start), Some(end)) = (query["start"].as_str(), query["end"].as_str()) else {
-            return Err("start and end are required".into());
+            return Err(EventSourceError::InvalidQuery);
         };
         let mine: Vec<Value> = self
             .events
@@ -899,6 +903,58 @@ fn owner_source_authorization_an_owner_the_source_does_not_recognize_gets_nothin
 }
 
 #[test]
+fn owner_source_authorization_a_source_failure_reaches_the_model_only_as_its_fixed_text() {
+    // The wire text is a function of the kind alone (an exhaustive match: a new kind must be
+    // listed here), and equals the text the model has always been told.
+    for (kind, text) in [
+        (EventSourceError::NotAuthorized, "not authorized"),
+        (EventSourceError::Unavailable, "calendar unavailable"),
+        (EventSourceError::InvalidQuery, "start and end are required"),
+    ] {
+        match kind {
+            EventSourceError::NotAuthorized
+            | EventSourceError::Unavailable
+            | EventSourceError::InvalidQuery => {}
+        }
+        assert_eq!(kind.wire_text(), text);
+    }
+
+    // Through the real tracer, driver and transport: each kind arrives as exactly its text,
+    // beside the owner's marker nowhere.
+    struct Failing(EventSourceError);
+    impl maos_bin::continuation_tracer::EventSource for Failing {
+        fn list_events_as(
+            &self,
+            _: &maos_domain::ports::continuation::ContinuationOwner,
+            _: &Value,
+        ) -> Result<Value, EventSourceError> {
+            Err(self.0)
+        }
+    }
+    for kind in [
+        EventSourceError::NotAuthorized,
+        EventSourceError::Unavailable,
+        EventSourceError::InvalidQuery,
+    ] {
+        let world = World::new();
+        let transport = Counting::with(&[FIRST_REPLY, FINAL_REPLY]);
+        let tracer = Tracer::new(
+            world.port(driver(&transport)),
+            registry_authority(Arc::clone(&world.registry)),
+            Arc::new(Failing(kind)),
+        );
+        let token = world.owned_token("alice", "task-1");
+        tracer
+            .run(&spec(), &token)
+            .expect("the model is told the read failed");
+        let second: Value = serde_json::from_str(&transport.body(1)).unwrap();
+        let result = &second["messages"][2]["content"][0];
+        assert_eq!(result["is_error"], true);
+        assert_eq!(result["content"], kind.wire_text());
+    }
+}
+
+#[test]
 fn owner_source_authorization_a_grant_withdrawn_at_the_source_refuses_the_next_read() {
     let world = World::new();
     let source = OwnerEvents::new(&[("alice", "task-1"), ("bob", "task-1")], true);
@@ -980,9 +1036,13 @@ fn tracer_tells_the_model_an_oversized_result_failed_and_never_sends_it() {
     use maos_domain::ports::continuation::ContinuationOwner;
     struct Huge;
     impl EventSource for Huge {
-        fn list_events_as(&self, owner: &ContinuationOwner, _: &Value) -> Result<Value, String> {
+        fn list_events_as(
+            &self,
+            owner: &ContinuationOwner,
+            _: &Value,
+        ) -> Result<Value, EventSourceError> {
             if !is_calendar_owner(owner) {
-                return Err("not authorized".into());
+                return Err(EventSourceError::NotAuthorized);
             }
             Ok(json!({ "events": "e".repeat(maos_domain::ports::continuation::MAX_RESULT_BYTES) }))
         }

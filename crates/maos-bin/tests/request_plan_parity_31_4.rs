@@ -1700,6 +1700,21 @@ fn tables() -> &'static (Table, Table, usize) {
     })
 }
 
+/// What a failed row comparison may say: where it happened and which fields differ,
+/// never a fact's value (an off-switch string, an effort level, a cap).
+fn row_mismatch(context: &str, ordinal: u32, left: &Row, right: &Row) -> Option<String> {
+    let fields = left.differing(right);
+    (!fields.is_empty()).then(|| format!("{context} #{ordinal}: differs in {}", fields.join(",")))
+}
+
+/// Equality of two rows whose failure reports the probe ordinal and the differing field
+/// names only.
+fn assert_rows_equal(context: &str, ordinal: u32, left: &Row, right: &Row) {
+    if let Some(report) = row_mismatch(context, ordinal, left, right) {
+        panic!("{report}");
+    }
+}
+
 /// Rows only the full table has (`missing`), only the compact table has
 /// (`added`), and rows both have that differ (`altered`). Each report names
 /// the kind, the row's ordinal in its own table (both tables are ordered by
@@ -1981,13 +1996,12 @@ fn the_version_partitions_derived_from_both_implementations_are_the_reviewed_bou
             {
                 let (first_full, full) = (&full, &full[index as usize]);
                 let compact = &compact[index as usize];
-                assert_eq!(full, compact, "{} at {:?}", grammar.family, at_index(index));
-                assert_eq!(
+                assert_rows_equal(&grammar.family, index, full, compact);
+                assert_rows_equal(
+                    &format!("{}: not constant over its interval", grammar.family),
+                    index,
                     full,
                     &first_full[lo as usize],
-                    "{} at {:?}: not constant over its interval",
-                    grammar.family,
-                    at_index(index)
                 );
             }
             partitions += 1;
@@ -2075,19 +2089,31 @@ fn single_edit_malformed_neighbours_of_every_boundary_resolve_alike() {
             assert!(reference.resolves);
             for date in ["00000000", "99999999", "20260230", "19700101"] {
                 let id = grammar.spell(base, false, Some(date));
-                assert_eq!(
-                    full_row(&profiles, &declared, &grammar.provider, &id),
-                    reference
+                assert_rows_equal(
+                    &format!("{}: a date", grammar.family),
+                    0,
+                    &full_row(&profiles, &declared, &grammar.provider, &id),
+                    &reference,
                 );
-                assert_eq!(compact_row(&grammar.provider, &id), reference);
+                assert_rows_equal(
+                    &format!("{}: a date (compact)", grammar.family),
+                    0,
+                    &compact_row(&grammar.provider, &id),
+                    &reference,
+                );
             }
         }
-        for id in &probes {
+        for (ordinal, id) in probes.iter().enumerate() {
             let (full, compact) = (
                 full_row(&profiles, &declared, &grammar.provider, id),
                 compact_row(&grammar.provider, id),
             );
-            assert_eq!(full, compact, "{}: a malformed neighbour", grammar.family);
+            assert_rows_equal(
+                &format!("{}: a malformed neighbour", grammar.family),
+                u32::try_from(ordinal).expect("ordinal"),
+                &full,
+                &compact,
+            );
             checked += 1;
             resolved += usize::from(full.resolves);
         }
@@ -2097,6 +2123,35 @@ fn single_edit_malformed_neighbours_of_every_boundary_resolve_alike() {
         resolved > 100 && resolved < checked / 4,
         "{resolved} / {checked}"
     );
+}
+
+/// A failed row comparison names the probe and the differing fields and prints no fact: a
+/// changed off-switch string or effort level never reaches the report.
+#[test]
+fn a_row_mismatch_reports_ordinal_and_field_names_not_values() {
+    let base = Row {
+        resolves: true,
+        off_sent: Some("OFFSWITCH-SENTINEL-A".into()),
+        efforts: Some(vec!["LEVEL-SENTINEL-A".into()]),
+        ..Row::default()
+    };
+    let changed = Row {
+        off_sent: Some("OFFSWITCH-SENTINEL-B".into()),
+        efforts: Some(vec!["LEVEL-SENTINEL-B".into()]),
+        ..base.clone()
+    };
+    let report = row_mismatch("grammar", 7, &base, &changed).expect("rows differ");
+    assert_eq!(report, "grammar #7: differs in off_sent,efforts");
+    assert!(!report.contains("SENTINEL"), "{report}");
+    assert!(row_mismatch("grammar", 7, &base, &base).is_none());
+    let panicked = std::panic::catch_unwind(|| assert_rows_equal("grammar", 7, &base, &changed))
+        .expect_err("a difference panics");
+    let text = panicked
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| panicked.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+        .expect("panic text");
+    assert_eq!(text, report);
 }
 
 /// The gate reports each kind of drift, from either side: a row only one table
