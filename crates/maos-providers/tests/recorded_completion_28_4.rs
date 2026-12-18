@@ -515,3 +515,181 @@ fn duplicate_attribution_members_are_refused_before_recording() {
     );
     assert!(anthropic(&w).complete_recorded(&request(None)).is_err());
 }
+
+const SOL_MODELS: [&str; 3] = ["gpt-5.6-sol", "gpt-6-sol", "gpt-6.1-sol"];
+
+/// A valid Responses reply: completed, or cut off at the output cap, with the
+/// receipt and the served model as given (`None` leaves the member out).
+fn responses_body(cut_off: bool, id: Option<&str>, model: Option<&str>) -> Value {
+    let mut v = json!({
+        "status": if cut_off { "incomplete" } else { "completed" },
+        "output": [
+            {"type": "reasoning", "summary": []},
+            {"type": "message", "role": "assistant",
+             "content": [{"type": "output_text", "text": "ok"}]}
+        ],
+        "usage": {"input_tokens": 1, "output_tokens": 2}
+    });
+    if cut_off {
+        v["incomplete_details"] = json!({"reason": "max_output_tokens"});
+    }
+    if let Some(id) = id {
+        v["id"] = json!(id);
+    }
+    if let Some(model) = model {
+        v["model"] = json!(model);
+    }
+    v
+}
+
+fn sol(wire: &Arc<Wire>, model: &str) -> OpenAiProvider {
+    OpenAiProvider::with_api_key(wire.clone(), url(), model.into(), "test-key".into()).unwrap()
+}
+
+/// A Responses completion is recorded under its body `id`, which needs no
+/// `resp_` prefix, and a served model equal to the requested pin; the cut-off
+/// outcome records too, with its stop reason.
+#[test]
+fn responses_recorded_body_id_and_exact_served_model() {
+    for model in SOL_MODELS {
+        for (cut_off, id) in [
+            (false, "resp_68af4030"),
+            (false, "rcpt-7"),
+            (true, "A_b.c-9"),
+        ] {
+            let w = Wire::new(&responses_body(cut_off, Some(id), Some(model)), None);
+            let r = sol(&w, model).complete_recorded(&request(None)).unwrap();
+            assert_eq!(r.receipt_id, id);
+            assert_eq!(r.response.text, "ok");
+            assert_eq!(
+                r.response.stop_reason,
+                if cut_off {
+                    StopReason::MaxTokens
+                } else {
+                    StopReason::StopSequence
+                }
+            );
+            assert_eq!(
+                r.response.provider_attribution.model_id.as_deref(),
+                Some(model)
+            );
+            assert_eq!(w.calls(), 1);
+            assert_eq!(w.sent_models(), [model]);
+        }
+    }
+}
+
+/// Each guard is checked alone: the rest of the reply is valid, so only the
+/// guard under test can refuse it, and the reply is still an answer to
+/// `complete` where the guard is recording-only.
+#[test]
+fn responses_recorded_each_negative_guard_refuses_alone() {
+    let long = "x".repeat(257);
+    for model in SOL_MODELS {
+        let receipts: [(&str, Value); 8] = [
+            ("empty", json!("")),
+            ("space", json!("has space")),
+            ("wildcard", json!("wild*card")),
+            ("fixture marker", json!("fixture-resp-1")),
+            ("seed marker", json!("seed-resp-1")),
+            ("too long", json!(long)),
+            ("number", json!(7)),
+            ("null", Value::Null),
+        ];
+        for (name, id) in receipts {
+            let mut body = responses_body(false, Some("ok"), Some(model));
+            body["id"] = id;
+            let w = Wire::new(&body, None);
+            assert!(
+                matches!(
+                    sol(&w, model).complete_recorded(&request(None)),
+                    Err(ProviderError::Serde(_))
+                ),
+                "{model}: {name} receipt accepted"
+            );
+            assert_eq!(w.calls(), 1);
+            assert_eq!(sol(&w, model).complete(&request(None)).unwrap().text, "ok");
+        }
+        let w = Wire::new(&responses_body(false, None, Some(model)), None);
+        assert!(sol(&w, model).complete_recorded(&request(None)).is_err());
+
+        let served = [
+            None,
+            Some(format!("{model}-20250101")),
+            Some("gpt-5.6".to_owned()),
+            Some("gpt-4o-mini".to_owned()),
+            Some(String::new()),
+            Some(model.to_uppercase()),
+        ];
+        for served in served {
+            for cut_off in [false, true] {
+                let w = Wire::new(&responses_body(cut_off, Some("a"), served.as_deref()), None);
+                assert!(
+                    sol(&w, model).complete_recorded(&request(None)).is_err(),
+                    "{model}: served {served:?} accepted"
+                );
+                assert_eq!(w.calls(), 1);
+                assert_eq!(w.sent_models(), [model], "the request kept the pin");
+            }
+        }
+    }
+}
+
+#[test]
+fn responses_recorded_duplicate_members_are_refused() {
+    for model in SOL_MODELS {
+        for dup in [r#""model":"other-model""#, r#""id":"conflict""#] {
+            let body = responses_body(false, Some("resp-1"), Some(model));
+            let w = Wire::raw(with_leading_duplicate(&body, dup), None);
+            assert!(
+                sol(&w, model).complete_recorded(&request(None)).is_err(),
+                "{model}: accepted duplicate {dup}"
+            );
+        }
+        // A duplicate anywhere else in the reply is refused as well.
+        let text = serde_json::to_string(&responses_body(false, Some("resp-1"), Some(model)))
+            .unwrap()
+            .replace(r#""text":"ok""#, r#""text":"ok","text":"no""#);
+        let w = Wire::raw(text.into_bytes(), None);
+        assert!(sol(&w, model).complete_recorded(&request(None)).is_err());
+    }
+}
+
+/// The recording preflight refuses an unsafe endpoint, an unreviewed Sol
+/// version and an id outside the admitted set before any request.
+#[test]
+fn responses_recorded_preflight_refuses_before_any_call() {
+    let reply = responses_body(false, Some("a"), Some("gpt-6-sol"));
+    for bad in [
+        "https://test.invalid?key=secret",
+        "ftp://test.invalid",
+        "https://fixture.example",
+    ] {
+        let w = Wire::new(&reply, None);
+        let driver =
+            OpenAiProvider::with_api_key(w.clone(), bad.into(), "gpt-6-sol".into(), "k".into())
+                .unwrap();
+        assert!(driver.check_recording(&request(None)).is_err(), "{bad}");
+        assert!(driver.complete_recorded(&request(None)).is_err(), "{bad}");
+        assert_eq!(w.calls(), 0, "{bad}");
+    }
+    let w = Wire::new(&reply, None);
+    let driver = sol(&w, "gpt-6-sol");
+    for refused in ["gpt-6.2-sol", "gpt-6.0-sol"] {
+        assert!(matches!(
+            driver.check_recording(&request(Some(refused))),
+            Err(ProviderError::ModelPinRefused)
+        ));
+        assert!(matches!(
+            driver.complete_recorded(&request(Some(refused))),
+            Err(ProviderError::ModelPinRefused)
+        ));
+    }
+    let admitted = AdmittedModels::new(sol(&w, "gpt-6-sol"), vec!["gpt-6-sol".into()]);
+    assert!(matches!(
+        admitted.complete_recorded(&request(Some("gpt-5.6-sol"))),
+        Err(ProviderError::ModelPinRefused)
+    ));
+    assert_eq!(w.calls(), 0);
+    assert!(admitted.complete_recorded(&request(None)).is_ok());
+}

@@ -1,8 +1,10 @@
-//! OpenAI Chat Completions API provider driver.
+//! OpenAI provider driver.
 //!
 //! Translates `InferenceRequest` / `InferenceResponse` to/from the OpenAI
-//! REST wire format (`POST /v1/chat/completions`). The OpenAI JSON shapes
-//! never escape this module.
+//! REST wire formats: Chat Completions (`POST /v1/chat/completions`) for every
+//! id except the reviewed `gpt-sol` versions, which are sent through Responses
+//! (`POST /v1/responses`) with API response storage disabled. The OpenAI JSON
+//! shapes never escape this module.
 //!
 //! Secret-store-gated: the injected store must carry an OpenAI credential;
 //! otherwise construction returns `ProviderError::Unconfigured`.
@@ -152,8 +154,17 @@ impl OpenAiProvider {
     ) -> Result<crate::provider::Wire, ProviderError> {
         let resolution = resolve(self.provider_id, req, model_id)?;
         let body = build_openai_request_body(req, model_id, &resolution.dialect);
+        let responses = matches!(resolution.dialect, Dialect::Responses { .. });
 
-        let url = format!("{}/v1/chat/completions", self.endpoint_url);
+        let url = format!(
+            "{}{}",
+            self.endpoint_url,
+            if responses {
+                crate::request_plan::RESPONSES_PATH
+            } else {
+                "/v1/chat/completions"
+            }
+        );
         let reply = crate::provider::post_exchange(
             &*self.transport,
             &url,
@@ -163,14 +174,34 @@ impl OpenAiProvider {
                 ("content-type", "application/json"),
             ],
             "retry-after",
-        )?;
+        )
+        .map_err(|error| match error {
+            // The 400 body of a Responses request is vendor prose that may
+            // quote the request; only the status is kept.
+            ProviderError::ProviderRejected { status: 400, .. } if responses => {
+                ProviderError::ProviderRejected {
+                    status: 400,
+                    body: RESPONSES_REJECTION_BODY.into(),
+                    retry_after_ms: None,
+                }
+            }
+            other => other,
+        })?;
 
         let json = crate::provider::parse_body(&reply.body)?;
-        let mut response = parse_openai_response(&json, &self.endpoint_url, self.provider_id)?;
+        let mut response = if responses {
+            parse_responses_response(&json, &self.endpoint_url, self.provider_id)?
+        } else {
+            parse_openai_response(&json, &self.endpoint_url, self.provider_id)?
+        };
         crate::provider::redact_model_credential(&mut response, &self.api_key);
         let reasoning_tokens = crate::provider::reasoning_breakdown(
             &json,
-            &["usage", "completion_tokens_details", "reasoning_tokens"],
+            if responses {
+                &["usage", "output_tokens_details", "reasoning_tokens"]
+            } else {
+                &["usage", "completion_tokens_details", "reasoning_tokens"]
+            },
             response.usage.output_tokens,
         )?;
         Ok(crate::provider::Wire {
@@ -230,8 +261,9 @@ impl Provider for OpenAiProvider {
         crate::provider::validate_receipt_endpoint(&self.endpoint_url)
     }
 
-    /// Receipt: the Chat Completions body `id`; the body `model` must equal
-    /// the requested pin exactly (also for Kimi, which shares this driver).
+    /// Receipt: the Chat Completions or Responses body `id`; the body `model`
+    /// must equal the requested pin exactly (also for Kimi, which shares this
+    /// driver).
     fn complete_recorded(
         &self,
         req: &InferenceRequest,
@@ -264,7 +296,17 @@ enum Dialect {
         reasoning_effort: Option<&'static str>,
         temperature: Option<f32>,
     },
+    /// A reviewed `gpt-sol` id: one stateless Responses request with a string
+    /// `input`, `max_output_tokens`, `store:false`, the reviewed
+    /// `reasoning.effort` when the request carries a supported level, and no
+    /// sampling parameter.
+    Responses {
+        reasoning_effort: Option<&'static str>,
+    },
 }
+
+/// The body of a Responses HTTP 400 rejection: nothing the vendor wrote.
+const RESPONSES_REJECTION_BODY: &str = "the provider rejected the request (details withheld)";
 
 /// What the request goes out with, and the record of it.
 struct Resolution {
@@ -279,15 +321,91 @@ fn resolve(
     req: &InferenceRequest,
     model_id: &str,
 ) -> Result<Resolution, ProviderError> {
-    if provider_id != "kimi" {
-        return Ok(Resolution {
-            dialect: Dialect::Plain,
-            applied: crate::provider::plain_applied(req, model_id)?,
-        });
+    match provider_id {
+        "kimi" => {
+            let plan = crate::request_plan::kimi(model_id)
+                .ok_or_else(|| crate::provider::refuse_model(req))?;
+            resolve_kimi(req, model_id, &plan)
+        }
+        "openai" => match crate::request_plan::responses(model_id) {
+            Some(plan) => resolve_responses(req, model_id, &plan),
+            // A Sol version the profile does not select is neither sent
+            // through Responses nor promoted to Chat.
+            None if crate::known_models::is_sol(model_id) => {
+                Err(crate::provider::refuse_model(req))
+            }
+            None => resolve_plain(req, model_id),
+        },
+        _ => resolve_plain(req, model_id),
     }
-    let plan =
-        crate::request_plan::kimi(model_id).ok_or_else(|| crate::provider::refuse_model(req))?;
-    resolve_kimi(req, model_id, &plan)
+}
+
+fn resolve_plain(req: &InferenceRequest, model_id: &str) -> Result<Resolution, ProviderError> {
+    Ok(Resolution {
+        dialect: Dialect::Plain,
+        applied: crate::provider::plain_applied(req, model_id)?,
+    })
+}
+
+/// The output cap first, then thinking, then sampling: a model never sees a
+/// neighbor of the level it was asked for, and no sampling parameter is sent.
+fn resolve_responses(
+    req: &InferenceRequest,
+    model_id: &str,
+    plan: &crate::request_plan::ResponsesPlan,
+) -> Result<Resolution, ProviderError> {
+    if req.options.max_tokens < crate::request_plan::RESPONSES_MIN_OUTPUT_TOKENS {
+        return Err(ProviderError::Serde(
+            "request refused: the output cap is below the Responses minimum".into(),
+        ));
+    }
+    let mut degradations = Vec::new();
+    let (effort, reasoning_effort, thinking) = match req.reasoning().effort {
+        None => (None, None, ThinkingApplied::On),
+        Some(asked) => {
+            let wire = if asked == Effort::Off {
+                "none"
+            } else {
+                asked.as_str()
+            };
+            match plan.effort_levels.iter().find(|level| **level == wire) {
+                Some(level) => (
+                    Some(asked),
+                    Some(*level),
+                    if asked == Effort::Off {
+                        ThinkingApplied::Off
+                    } else {
+                        ThinkingApplied::On
+                    },
+                ),
+                None => {
+                    degradations.push(if asked == Effort::Off {
+                        Degradation::ThinkingOffUnavailable
+                    } else {
+                        Degradation::EffortNotCarried
+                    });
+                    (None, None, ThinkingApplied::On)
+                }
+            }
+        }
+    };
+    if req.options.temperature.is_some() {
+        degradations.push(Degradation::SamplingNotSent);
+    }
+    crate::provider::refuse_unsatisfiable(req, &degradations)?;
+    Ok(Resolution {
+        dialect: Dialect::Responses { reasoning_effort },
+        applied: AppliedParams {
+            model: model_id.to_owned(),
+            effort,
+            thinking,
+            greedy_applied: false,
+            wire_output_cap: req.options.max_tokens,
+            degradations,
+            profile_source: crate::request_plan::PROFILE_SOURCE.into(),
+            profile_verified: Some(crate::request_plan::RESPONSES_PROFILE_VERIFIED.into()),
+        },
+    })
 }
 
 /// Thinking first, then sampling. An effort outside the model's reviewed
@@ -347,6 +465,18 @@ fn build_openai_request_body(
     model_id: &str,
     dialect: &Dialect,
 ) -> serde_json::Value {
+    if let Dialect::Responses { reasoning_effort } = dialect {
+        let mut body = serde_json::json!({
+            "model": model_id,
+            "input": req.prompt,
+            "max_output_tokens": req.options.max_tokens,
+            "store": false,
+        });
+        if let Some(level) = reasoning_effort {
+            body["reasoning"] = serde_json::json!({ "effort": level });
+        }
+        return body;
+    }
     let mut body = serde_json::json!({
         "model": model_id,
         "messages": [
@@ -373,8 +503,83 @@ fn build_openai_request_body(
                 body["temperature"] = serde_json::json!(t);
             }
         }
+        Dialect::Responses { .. } => {}
     }
     body
+}
+
+/// Parse a Responses reply. Only `completed`, and `incomplete` for the output
+/// cap, are answers; the usage is required of both, and a cut-off reply with
+/// no visible text is an answer too. The text is that of the `output_text`
+/// parts of the message items in whatever order the reply lists them; reasoning
+/// items are never read. Nothing the vendor wrote is put in an error.
+fn parse_responses_response(
+    json: &serde_json::Value,
+    endpoint_url: &str,
+    provider_id: &str,
+) -> Result<InferenceResponse, ProviderError> {
+    let malformed = |what: &str| ProviderError::Serde(format!("malformed Responses reply: {what}"));
+    let (stop_reason, cut_off) = match json.get("status").and_then(|s| s.as_str()) {
+        Some("completed") => (StopReason::StopSequence, false),
+        Some("incomplete") => {
+            let reason = json
+                .get("incomplete_details")
+                .and_then(|d| d.get("reason"))
+                .and_then(|r| r.as_str());
+            if reason != Some("max_output_tokens") {
+                return Err(malformed("incomplete reason"));
+            }
+            (StopReason::MaxTokens, true)
+        }
+        _ => return Err(malformed("status")),
+    };
+
+    let items = match json.get("output") {
+        Some(serde_json::Value::Array(items)) => items.as_slice(),
+        None | Some(serde_json::Value::Null) if cut_off => &[],
+        _ => return Err(malformed("output")),
+    };
+    let mut texts: Vec<&str> = Vec::new();
+    for item in items
+        .iter()
+        .filter(|item| item.get("type").and_then(|t| t.as_str()) == Some("message"))
+    {
+        let parts = match item.get("content") {
+            Some(serde_json::Value::Array(parts)) => parts.as_slice(),
+            None | Some(serde_json::Value::Null) => &[],
+            Some(_) => return Err(malformed("message content")),
+        };
+        for part in parts
+            .iter()
+            .filter(|part| part.get("type").and_then(|t| t.as_str()) == Some("output_text"))
+        {
+            match part.get("text").and_then(|t| t.as_str()) {
+                Some(text) => texts.push(text),
+                None => return Err(malformed("output text")),
+            }
+        }
+    }
+    if texts.is_empty() && !cut_off {
+        return Err(malformed("no output text"));
+    }
+
+    let usage = json.get("usage");
+    let input_tokens = crate::provider::usage_count(usage, "input_tokens")?;
+    let output_tokens = crate::provider::usage_count(usage, "output_tokens")?;
+
+    Ok(InferenceResponse {
+        text: texts.concat(),
+        stop_reason,
+        usage: TokenUsage {
+            input_tokens,
+            output_tokens,
+        },
+        provider_attribution: ProviderAttribution {
+            provider_id: provider_id.into(),
+            endpoint_url: endpoint_url.into(),
+            model_id: crate::provider::returned_model(json.get("model")),
+        },
+    })
 }
 
 fn parse_openai_response(

@@ -1,5 +1,5 @@
-//! Compact request-plan projections of the reviewed Anthropic and Kimi profile
-//! facts.
+//! Compact request-plan projections of the reviewed Anthropic, OpenAI Responses
+//! and Kimi profile facts.
 //!
 //! The Anthropic driver needs three wire decisions per model id: whether the
 //! id is served on the API version the driver sends, the output cap range it
@@ -28,6 +28,13 @@
 //! driver fact (Sonnet and Haiku from 5.5), pinned by the parity test, and
 //! [`RequestPlan::thinking_off_accepted`] separately records what the model
 //! accepts.
+//!
+//! The OpenAI driver sends exactly the ids of [`responses_table`] through the
+//! Responses dialect: the `gpt-sol` versions the profile's `dialect` layers
+//! name. The table is a projection of those layers, compared with them entry
+//! for entry by the same parity test; an id of the Sol grammar that the table
+//! omits (a later version, for instance) is not served at all, never sent
+//! through Chat.
 //!
 //! The Kimi driver reads [`kimi`]: the effort levels, fixed sampling and
 //! always-on thinking of the `kimi-pro` family, resolved by the same grammar
@@ -78,7 +85,11 @@ pub fn served_table() -> &'static [(&'static str, u32)] {
 /// before a refusal asks without a transport; the driver refuses the same ids
 /// before its request.
 pub fn serviceable(provider: &str, model_id: &str) -> bool {
-    provider != "anthropic" || served_output_cap(model_id).is_some()
+    match provider {
+        "anthropic" => served_output_cap(model_id).is_some(),
+        "openai" => !crate::known_models::is_sol(model_id) || responses(model_id).is_some(),
+        _ => true,
+    }
 }
 
 /// The largest `max_tokens` a request may carry to `model_id` on
@@ -281,4 +292,52 @@ pub fn kimi(model_id: &str) -> Option<KimiPlan> {
     crate::known_models::check("kimi", model_id)
         .is_ok()
         .then_some(KIMI_PRO)
+}
+
+/// The newest `verified` date over the `gpt-sol` entries of [`PROFILE_SOURCE`];
+/// the parity test in `maos-bin` pins it.
+pub const RESPONSES_PROFILE_VERIFIED: &str = "2026-12-18";
+
+/// The smallest `max_output_tokens` the Responses reference accepts. A lower
+/// cap is refused before the request, never raised.
+pub const RESPONSES_MIN_OUTPUT_TOKENS: u32 = 16;
+
+/// The Responses request path, appended to the configured endpoint.
+pub const RESPONSES_PATH: &str = "/v1/responses";
+
+/// What the OpenAI driver reads for one id it sends through Responses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResponsesPlan {
+    /// The `effort.levels` the model takes as `reasoning.effort`, spelled as on
+    /// the wire. `none` is the way to answer without up-front thinking.
+    pub effort_levels: &'static [&'static str],
+}
+
+const SOL_EFFORTS: ResponsesPlan = ResponsesPlan {
+    effort_levels: &["none", "low", "medium", "high", "xhigh", "max"],
+};
+
+const SOL_6_1_EFFORTS: ResponsesPlan = ResponsesPlan {
+    effort_levels: &["low", "medium", "high", "xhigh", "max"],
+};
+
+/// Every id the profile sends through Responses, in declaration order: the
+/// `gpt-sol` ids its `dialect` layers name. Nothing else is sent there.
+const RESPONSES: &[(&str, ResponsesPlan)] = &[
+    ("gpt-5.6-sol", SOL_EFFORTS),
+    ("gpt-6-sol", SOL_EFFORTS),
+    ("gpt-6.1-sol", SOL_6_1_EFFORTS),
+];
+
+/// The complete Responses table: what [`responses`] searches and nothing else.
+pub fn responses_table() -> &'static [(&'static str, ResponsesPlan)] {
+    RESPONSES
+}
+
+/// The Responses plan for `model_id`, or `None` when the profile does not send
+/// it through Responses.
+pub fn responses(model_id: &str) -> Option<ResponsesPlan> {
+    RESPONSES
+        .iter()
+        .find_map(|(id, plan)| (*id == model_id).then_some(*plan))
 }

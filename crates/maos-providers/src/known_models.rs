@@ -171,6 +171,15 @@ impl Family {
     }
 }
 
+/// Whether `model_id` is spelled as a `gpt-sol` id of any version: the family
+/// whose reviewed ids the OpenAI driver sends through Responses.
+pub(crate) fn is_sol(model_id: &str) -> bool {
+    FAMILIES
+        .iter()
+        .filter(|family| family.provider == "openai" && family.suffix == "-sol")
+        .any(|family| family.parse(model_id).is_some())
+}
+
 fn is_known(provider: &str, model_id: &str) -> bool {
     if provider == "anthropic" {
         return crate::request_plan::anthropic(model_id).is_some();
