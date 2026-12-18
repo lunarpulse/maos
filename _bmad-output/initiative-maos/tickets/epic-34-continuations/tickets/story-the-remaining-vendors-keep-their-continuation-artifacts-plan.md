@@ -3,7 +3,7 @@ title: 'The remaining vendors keep their continuation artifacts'
 type: feature
 ticket: 2
 created: '2026-12-18'
-status: built
+status: done
 baseline_revision: '10d0b482815ae1c032c03c4932bb3e924d52af1a'
 route: full
 route_source: auto
