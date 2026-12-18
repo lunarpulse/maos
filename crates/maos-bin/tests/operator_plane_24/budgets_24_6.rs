@@ -1416,9 +1416,11 @@ fn a_request_the_sent_api_version_cannot_serve_is_refused_before_a_reservation()
     });
     h.ctl.tick().unwrap();
     let request = |max_tokens: u32, temperature: Option<f32>, if_unsatisfiable: Unsatisfiable| {
-        let mut options = InferenceOptions::default();
-        options.max_tokens = max_tokens;
-        options.temperature = temperature;
+        let options = InferenceOptions {
+            max_tokens,
+            temperature,
+            ..Default::default()
+        };
         h.port.complete(
             InferenceRequest::new(
                 h.pid,

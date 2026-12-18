@@ -169,10 +169,10 @@ fn without_sampling(before: &str) -> String {
     value.to_string()
 }
 
-/// Every golden of the 31.4 set: a served id is sent as the golden minus its
+/// Every golden of the earlier request-plan set: a served id is sent as the golden minus its
 /// sampling keys under the new header; any other id is refused before the wire.
 #[test]
-fn anthropic_2026_goldens_31_4_cases_follow_the_stated_delta_or_are_refused() {
+fn anthropic_2026_goldens_earlier_cases_follow_the_stated_delta_or_are_refused() {
     let mut served = 0usize;
     let mut refused = 0usize;
     for line in GOLDENS.lines() {
@@ -209,7 +209,7 @@ fn anthropic_2026_goldens_31_4_cases_follow_the_stated_delta_or_are_refused() {
     assert_eq!((served, refused), (72, 90));
 }
 
-/// The 33.3 before-set against the committed after-set: the after file is the
+/// The before-set against the committed after-set: the after file is the
 /// before file with the header flipped and the sampling keys deleted, line for
 /// line, and the live driver sends exactly those bytes. Cases whose model is
 /// not served have no after line and are refused with no request sent.
@@ -930,9 +930,9 @@ fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
-/// SHA-256 of each pre-cutover golden file exactly as committed. The builder
-/// that produced these bytes no longer exists after the cutover, so they are
-/// held by digest and never regenerated.
+/// SHA-256 of each before golden file exactly as committed. The builder that
+/// produced these bytes is gone, so they are held by digest and never
+/// regenerated.
 const BEFORE_SHA256: [(&str, &str); 2] = [
     (
         "anthropic_wire_goldens_31_4.txt",
@@ -1277,4 +1277,94 @@ fn anthropic_version_2026_10_21_response_parsing_is_unchanged() {
         .expect("reply"),
     );
     assert!(driver(other, KEY).complete(&req).is_err());
+}
+
+/// The thinking field a request to each served model can carry: the shapes
+/// the reviewed matrix covers for the driver's tool-free single turn. Nothing
+/// else (no budget, no display, no adaptive or enabled type) is ever sent.
+fn covered_thinking(model: &str) -> &'static [Option<&'static str>] {
+    match model {
+        "claude-opus-5-5" | "claude-fable-5" | "claude-fable-5-1" => &[None],
+        "claude-sonnet-5-5" => &[None, Some("between_tools")],
+        _ => &[None, Some("disabled")],
+    }
+}
+
+#[test]
+fn anthropic_version_2026_10_21_thinking_shapes_stay_inside_the_covered_table() {
+    let efforts = [
+        None,
+        Some(Effort::Off),
+        Some(Effort::Minimal),
+        Some(Effort::Low),
+        Some(Effort::Medium),
+        Some(Effort::High),
+        Some(Effort::XHigh),
+        Some(Effort::Max),
+    ];
+    let mut sent_shapes = 0usize;
+    for model in SERVED {
+        for effort in efforts {
+            for if_unsatisfiable in [Unsatisfiable::Refuse, Unsatisfiable::DegradeAndRecord] {
+                let transport = counting(model);
+                let driver = recording_driver(&transport, KEY);
+                let req = pinned(model, 256, None, effort, if_unsatisfiable);
+                let checked = driver.check_intent(&req);
+                let result = driver.complete(&req);
+                match result {
+                    Ok(_) => {
+                        checked.expect("a request that is sent passes the preflight");
+                        let body: Value =
+                            serde_json::from_slice(&transport.sent().body).expect("JSON");
+                        let shape = body.get("thinking").map(|thinking| {
+                            let kind = thinking["type"].as_str().expect("a type");
+                            assert_eq!(
+                                thinking.as_object().map(|map| map.len()),
+                                Some(1),
+                                "{model}: the switch carries no other field"
+                            );
+                            kind.to_owned()
+                        });
+                        assert!(
+                            covered_thinking(model).contains(&shape.as_deref()),
+                            "{model} {effort:?}: {shape:?}"
+                        );
+                        sent_shapes += 1;
+                    }
+                    Err(refused) => {
+                        assert!(checked.is_err(), "{model} {effort:?}");
+                        assert_eq!(if_unsatisfiable, Unsatisfiable::Refuse, "{model}");
+                        assert!(
+                            matches!(&refused, ProviderError::Serde(m) if m.contains("thinking_")
+                                || m.contains("effort_not_carried")),
+                            "{model} {effort:?}: {refused:?}"
+                        );
+                        assert_eq!(transport.calls(), 0, "{model} {effort:?}");
+                    }
+                }
+            }
+        }
+    }
+    assert!(sent_shapes > 100, "{sent_shapes}");
+}
+
+#[test]
+fn anthropic_version_2026_10_21_an_unserved_configured_default_is_refused_before_the_wire() {
+    let transport = counting("claude-haiku-4-5-20251001");
+    let driver = AnthropicProvider::with_api_key(
+        transport.clone(),
+        "https://test.invalid".into(),
+        "claude-haiku-4-5-20251001".into(),
+        KEY.into(),
+    )
+    .expect("driver");
+    let mut req = request(None, 256, None);
+    req.prompt = PROMPT.into();
+    for result in entry_points(&driver, &req) {
+        assert!(
+            matches!(result, Err(ProviderError::Unconfigured)),
+            "{result:?}"
+        );
+    }
+    assert_eq!(transport.calls(), 0);
 }
