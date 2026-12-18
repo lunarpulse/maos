@@ -775,3 +775,35 @@ fn non_json_error_pages_stay_readable() {
     let text = readable(LONG, "<html>502 Bad Gateway</html>");
     assert_eq!(text, "<html>502 Bad Gateway</html>");
 }
+
+// ---- Request goldens: header and body bytes, pinned before the version cutover ----
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// SHA-256 of each pre-cutover golden file exactly as committed. The builder
+/// that produced these bytes no longer exists after the cutover, so they are
+/// held by digest and never regenerated.
+const BEFORE_SHA256: [(&str, &str); 2] = [
+    (
+        "anthropic_wire_goldens_31_4.txt",
+        "e98e6e1d892fa785ad9e6b6dade3865b020f68b0952ace1678915f1d9b736802",
+    ),
+    (
+        "anthropic_wire_before_33_3.txt",
+        "8a133a90811a624e5131a0eae1dfe3b69bd5367dfb68d21d692bf48c9a886e8e",
+    ),
+];
+
+#[test]
+fn anthropic_2026_goldens_before_files_are_the_committed_bytes() {
+    for (name, digest) in BEFORE_SHA256 {
+        let bytes = std::fs::read(format!("tests/fixtures/{name}")).expect("golden file");
+        assert_eq!(sha256_hex(&bytes), digest, "{name}: a before golden changed");
+    }
+}
