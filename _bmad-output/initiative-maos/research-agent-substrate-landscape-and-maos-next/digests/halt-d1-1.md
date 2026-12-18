@@ -1,0 +1,63 @@
+# Digest: remote halt, human input, and abstention — deepen round 1
+
+## Findings
+
+### A2A
+- [a2a] (LB) A2A v1.0.1 identifies `input-required` and `auth-required` as interrupted states and `completed`, `canceled`, `rejected`, and `failed` as terminal; a terminal task cannot be restarted, and a related refinement starts a new task in the same context. | source: https://a2a-protocol.org/v1.0.1/topics/life-of-a-task/ | publisher: A2A Project / Linux Foundation | pub: undated | accessed: 2026-12-18 | confidence: high | class: standard
+- [a2a] `input-required` can request clarification when artifact selection or context is ambiguous or insufficient; this conveys missing input but does not itself identify an evidence- or confidence-based abstention subtype. | source: https://a2a-protocol.org/v1.0.1/topics/life-of-a-task/ | publisher: A2A Project / Linux Foundation | pub: undated | accessed: 2026-12-18 | confidence: high | class: standard
+
+### MCP 2026-07-28
+- [mcp] (LB) Multi Round-Trip Requests replace server-initiated request delivery: an `InputRequiredResult` has `resultType: "input_required"` and `inputRequests`; the client retries the original request with `inputResponses`; clients must treat an omitted resultType from an earlier-protocol server as `complete`. | source: https://modelcontextprotocol.io/specification/2026-07-28/changelog | publisher: Model Context Protocol | pub: 2026-07-28 | accessed: 2026-12-18 | confidence: high | class: standard
+- [mcp] Elicitation remains supported through an `elicitation/create` request inside the input-required result: form mode gathers structured data, whereas URL mode keeps sensitive interactions outside the client; clients must offer decline and cancel, and servers must not ask for secrets through form mode. | source: https://modelcontextprotocol.io/specification/2026-07-28/client/elicitation | publisher: Model Context Protocol | pub: 2026-07-28 | accessed: 2026-12-18 | confidence: high | class: standard
+- [mcp] (LB) The negotiated `io.modelcontextprotocol/tasks` extension supports asynchronous `tools/call` handles with `working`, `input_required`, `completed`, `failed`, and `cancelled` states; `tasks/get` retrieves state, `tasks/update` supplies pending inputs, and `tasks/cancel` cancels. | source: https://tasks.extensions.modelcontextprotocol.io/specification/2026-07-28/tasks | publisher: Model Context Protocol | pub: 2026-07-28 | accessed: 2026-12-18 | confidence: high | class: standard
+- [mcp] A completed task can contain a tool result with `isError: true`; `failed` is reserved for JSON-RPC execution errors, so task completion alone does not establish that the tool succeeded. | source: https://tasks.extensions.modelcontextprotocol.io/specification/2026-07-28/tasks | publisher: Model Context Protocol | pub: 2026-07-28 | accessed: 2026-12-18 | confidence: high | class: standard
+- [mcp] The server must not return a task handle without the client's extension capability; if it cannot service the request otherwise, it returns `-32021` Missing Required Client Capability. | source: https://tasks.extensions.modelcontextprotocol.io/specification/2026-07-28/tasks | publisher: Model Context Protocol | pub: 2026-07-28 | accessed: 2026-12-18 | confidence: high | class: standard
+- [mcp] The revision moves experimental tasks out of core, removes blocking `tasks/result`, `tasks/list`, URL elicitation completion notifications and `elicitationId`, and deprecates Roots, Sampling, Logging, the legacy HTTP+SSE transport, selected sampling context values, and OAuth dynamic client registration; deprecated features remain functional during their deprecation window. | source: https://modelcontextprotocol.io/specification/2026-07-28/changelog | publisher: Model Context Protocol | pub: 2026-07-28 | accessed: 2026-12-18 | confidence: high | class: standard
+
+### Agent Client Protocol
+- [acp] ACP v1's `session/prompt` turn can call `session/request_permission` before a tool call and returns its `stopReason` after the agent has finished the turn; cancellation is separately signaled by `session/cancel`. | source: https://agentclientprotocol.com/protocol/v1/prompt-turn | publisher: Agent Client Protocol | pub: undated | accessed: 2026-12-18 | confidence: high | class: standard
+- [acp] (LB) ACP v2 is Preview, not frozen: its `session/prompt` response acknowledges acceptance rather than ending the turn, and foreground `state_update` reports `running`, `idle`, `requires_action`, or `unknown` with stop reasons; session-scoped elicitation follows the `requires_action` contract. | source: https://agentclientprotocol.com/protocol/v2/migration | publisher: Agent Client Protocol | pub: undated | accessed: 2026-12-18 | confidence: high | class: standard
+- [acp] In ACP v2, `refusal` reports that the agent refused to continue; this is not specified here as a distinct evidence- or confidence-based abstention outcome. | source: https://agentclientprotocol.com/protocol/v2/migration | publisher: Agent Client Protocol | pub: undated | accessed: 2026-12-18 | confidence: medium | class: standard
+
+### Model and SDK primitives
+- [sdk] Anthropic Messages stop reasons are `end_turn` (natural completion), `max_tokens`, `stop_sequence`, `tool_use`, `pause_turn` (server-tool loop iteration limit), `refusal`, and `model_context_window_exceeded`; `end_turn` can coexist with an asynchronously running tool. | source: https://platform.claude.com/docs/en/build-with-claude/handling-stop-reasons | publisher: Anthropic | pub: undated | accessed: 2026-12-18 | confidence: high | class: features
+- [sdk] (LB) OpenAI Agents SDK tool approval surfaces `ToolApprovalItem` entries in `RunResult.interruptions`; the application converts to `RunState`, approves or rejects, and resumes with `Runner.run`, including nested-agent approvals. | source: https://openai.github.io/openai-agents-python/human_in_the_loop/ | publisher: OpenAI | pub: undated | accessed: 2026-12-18 | confidence: high | class: features
+- [sdk] LangGraph `interrupt(value)` pauses with a caller-visible JSON-serializable payload and checkpoint; `Command(resume=...)` resumes the same thread, restarting the interrupted node from its beginning, so pre-interrupt code runs again. | source: https://docs.langchain.com/oss/python/langgraph/interrupts | publisher: LangChain | pub: undated | accessed: 2026-12-18 | confidence: high | class: features
+- [sdk] An AWS sample describes Google ADK `LongRunningFunctionTool` returning a pending approval and the client subsequently resuming the same user/session/invocation with a function response; its ADK snippet was not version-tested. | source: https://aws-samples.github.io/sample-ac-central/docs/patterns/human-in-the-loop | publisher: AWS Samples | pub: undated | accessed: 2026-12-18 | confidence: medium | class: features
+- [sdk] AWS Samples describes AgentCore Gateway MCP elicitation as a synchronous in-tool confirmation, requiring response streaming; durable human waits are instead illustrated using adjacent Step Functions task-token or Lambda Durable Functions callbacks, not claimed as AgentCore-native runtime suspension. | source: https://aws-samples.github.io/sample-ac-central/docs/patterns/human-in-the-loop | publisher: AWS Samples | pub: undated | accessed: 2026-12-18 | confidence: medium | class: features
+
+### Agent abstention
+- [abstention] (LB) A primary paper defines `ABSTAIN` as a terminal decision not to proceed under the current information state, distinct from `ANSWER` and information-gathering `ACT`; its evaluation counts a clarification request as abstention and ends that episode. | source: https://arxiv.org/html/2606.28733v2 | publisher: Luo, Wen and Wang / arXiv | pub: 2026-11-05 | accessed: 2026-12-18 | confidence: high | class: features
+- [abstention] The paper evaluates more than 28,000 instructions across shopping, terminal and QA settings; on held-out WebShop abstention instances, its `convolve` context-playbook method reports Llama-3.3-70B timely abstention recall increasing from 26.7% to 57.4%, with 101 held-out abstention examples and 20 training trajectories. | source: https://arxiv.org/html/2606.28733v2 | publisher: Luo, Wen and Wang / arXiv | pub: 2026-11-05 | accessed: 2026-12-18 | confidence: high | class: features
+- [abstention] The paper reports recall at interaction budgets and over-abstention on solvable examples; its research action model and evaluation do not establish a shipped interoperable runtime outcome or production precision and recall. | source: https://arxiv.org/html/2606.28733v2 | publisher: Luo, Wen and Wang / arXiv | pub: 2026-11-05 | accessed: 2026-12-18 | confidence: high | class: features
+
+## Contradictions
+- A2A regards `input-required` as an interrupted state from which the task can proceed after client input, whereas the agentic-abstention paper counts clarification as terminal `ABSTAIN` in its benchmark: these describe different lifecycle models, not interchangeable wire outcomes (https://a2a-protocol.org/v1.0.1/topics/life-of-a-task/; https://arxiv.org/html/2606.28733v2).
+- MCP's completed task includes tool-level `isError: true`, whereas its `failed` state denotes a JSON-RPC error; interpreting completed as domain success contradicts the extension (https://tasks.extensions.modelcontextprotocol.io/specification/2026-07-28/tasks).
+- AgentCore sample documentation describes session-correlated synchronous gateway elicitation using `Mcp-Session-Id`, whereas the MCP 2026-07-28 changelog removes protocol-level sessions and changes elicitation delivery; the sample must not be assumed to implement that revision (https://aws-samples.github.io/sample-ac-central/docs/patterns/human-in-the-loop; https://modelcontextprotocol.io/specification/2026-07-28/changelog).
+
+## Leads
+- The A2A normative specification at https://a2a-protocol.org/v1.0.1/specification/ was retrieved but its long output was truncated before the relevant sections: examine §4.1.3, §3.2.5, and §4.6 for the complete exact enum, semantic descriptions, required-extension handling and metadata compatibility.
+- ACP v1 complete stop reasons and its permission response options require inspection of the schema; v2's stop-reason migration should also be checked in full rather than assuming v1 semantics.
+- The paper identifies concurrent AgentAbstain research; inspect its primary paper for precision and recall if further source budget becomes available.
+
+## Looked for, not found
+- Searches for agent abstention and the inspected protocol and framework sources did not establish a shipped runtime or gateway with a named uncertainty/evidence-based abstention outcome distinct from refusal and tool approval, nor production precision-and-recall figures for such an outcome. This is a bounded search, not evidence that no such product exists.
+- Separate OpenAI Responses API interruption semantics, exact A2A extension fallback behavior, and a complete ACP v1 stop-reason list were not verified within the source budget.
+
+## Sources read
+
+Publication dates marked undated have no visible publication or last-updated date in the retrieved page; versioned URL/revision dates, page copyright, and retrieval on 2026-12-18 are the available date evidence, not proof of a last update. The 2026-07-28 MCP revision is older than the three-month feature/standard freshness bar and is therefore stale for current-status claims; it remains direct evidence for that explicitly requested revision. Undated feature and standard pages have unverified freshness.
+
+1. https://a2a-protocol.org/v1.0.1/specification/ — A2A Project / Linux Foundation — undated.
+2. https://modelcontextprotocol.io/specification/2026-07-28/changelog — Model Context Protocol — 2026-07-28.
+3. https://tasks.extensions.modelcontextprotocol.io/specification/2026-07-28/tasks — Model Context Protocol — 2026-07-28.
+4. https://modelcontextprotocol.io/specification/2026-07-28/client/elicitation — Model Context Protocol — 2026-07-28.
+5. https://a2a-protocol.org/v1.0.1/topics/life-of-a-task/ — A2A Project / Linux Foundation — undated.
+6. https://agentclientprotocol.com/protocol/v1/prompt-turn — Agent Client Protocol — undated.
+7. https://agentclientprotocol.com/protocol/v2/migration — Agent Client Protocol — undated.
+8. https://platform.claude.com/docs/en/build-with-claude/handling-stop-reasons — Anthropic — undated.
+9. https://openai.github.io/openai-agents-python/human_in_the_loop/ — OpenAI — undated.
+10. https://arxiv.org/html/2606.28733v2 — Luo, Wen and Wang / arXiv — 2026-11-05.
+11. https://aws-samples.github.io/sample-ac-central/docs/patterns/human-in-the-loop — AWS Samples — undated.
+12. https://docs.langchain.com/oss/python/langgraph/interrupts — LangChain — undated.

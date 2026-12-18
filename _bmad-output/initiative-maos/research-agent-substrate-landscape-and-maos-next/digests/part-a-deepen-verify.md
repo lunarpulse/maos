@@ -1,0 +1,12 @@
+- **ref=[901] — verified** — `xtask/kloc.toml:1-6 (kernel envelope) @ acabbc49`; `README.md:169-171 (constitutional governance) @ acabbc49`; `xtask/src/kloc_check.rs:324-346 (kloc_check_with_tokei) @ acabbc49`.
+- **ref=[902] — verified** — `crates/maos-iac/src/adapter.rs:1130-1131,1177-1209,1224-1238 (deliver_typed_inner) @ acabbc49`.
+- **ref=[903] — verified** — `crates/maos-iac/src/adapter/transparency_log.rs:631-646 (SCHEMA_SQL) @ acabbc49`; `crates/maos-audit/src/segment.rs:266-271,274-328 (seal_segment and sign_manifest) @ acabbc49`.
+- **ref=[904] — verified** — `crates/maos-audit/src/segment.rs:320-328 (sign_manifest) @ acabbc49`; `schemas/audit-bundle.schema.json:96-109 (signature_block) @ acabbc49`; `schemas/trajectory.schema.json:70-83 (signature_block) @ acabbc49`.
+- **ref=[905] — verified** — `crates/maos-audit/src/replay/runner.rs:12-21,33-93 (TraceFrame and replay) @ acabbc49`; `docs/adr/ADR-028-replay-determinism-trace-shape.md:24-29 (Context) @ acabbc49`.
+- **ref=[906] — verified** — `crates/maos-cli/src/subcommands.rs:5257-5321 (audit_replay) @ acabbc49`.
+- **ref=[907] — verified** — `crates/maos-bin/src/directed_task.rs:389-415 (Live and SpiritSlot) @ acabbc49`; `crates/maos-bin/src/directed_task.rs:1311-1325 (TaskLog::write_accepted) @ acabbc49`.
+- **ref=[908] — verified** — `crates/maos-bin/src/directed_task.rs:1504-1560 (TaskLog::read_back) @ acabbc49`.
+- **ref=[909] — verified** — `crates/maos-kernel-core/src/journal/mod.rs:79,144-157,177-195 (JournalAdapter::open and append_transition) @ acabbc49`.
+- **ref=[910] — verified** — `crates/maos-bin/src/directed_task.rs:747-817 (accept_as) @ acabbc49`.
+- **ref=[911] — disputed** — Intake journals before delivery, and the boot scan does not re-execute work. However, it does **not** record an obligation for every assignment without an outcome: legacy or unresolvable bindings and foreign row collisions can remain unresolved. `crates/maos-bin/src/delegation.rs:825-855 (accept_inbound) @ acabbc49`; `crates/maos-bin/src/delegation.rs:1734-1743,1753-1803,1902-1928 (reconcile_inbound_orphans and classify_inbound) @ acabbc49`.
+- **ref=[912] — verified** — A crash between the separate writes can leave an accepted row without a key row, allowing a retry to create another task. The first task has not yet been queued at that point. `crates/maos-bin/src/directed_task.rs:747-763,882-944 (accept_as) @ acabbc49`.
