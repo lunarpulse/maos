@@ -620,7 +620,7 @@ fn a_cassette_replay_refuses_before_a_reservation_when_it_cannot_serve() {
     let before = std::fs::read(&cassette).unwrap();
     let replay = maos_bin::cassette_replay::CassetteReplayProvider::from_file(&cassette, true)
         .expect("committed cassette");
-    let rig = Rig::new(Arc::new(replay));
+    let rig = Rig::new(routed(replay, "openai"));
     let mut served = 0usize;
     let refused = loop {
         let spent = rig.spend();
@@ -683,7 +683,11 @@ fn marked_usage() -> serde_json::Value {
 #[test]
 fn the_resolved_facts_of_each_luna_version_are_what_its_driver_route_does() {
     let profiles = parse(PROFILE_TOML).expect("profile");
-    for (id, through_responses) in [(LUNA, true), ("gpt-6.1-luna", false)] {
+    for (id, through_responses) in [
+        (LUNA, true),
+        ("gpt-6.1-luna", false),
+        ("gpt-6.0-luna", false),
+    ] {
         let facts = profiles.resolve("openai", id).expect("resolves").facts;
         let wire = Wire::new(id);
         wire.set_usage(marked_usage());
@@ -763,6 +767,38 @@ fn the_resolved_facts_of_each_luna_version_are_what_its_driver_route_does() {
                 "{id}: Chat carried an effort"
             );
         }
+    }
+}
+
+/// Every spelling of 6.0 the grammar accepts other than the declared id is sent
+/// through Chat, so it resolves to the Chat facts and none of the Responses facts.
+#[test]
+fn every_other_spelling_of_the_6_0_luna_id_resolves_to_the_chat_facts() {
+    let profiles = parse(PROFILE_TOML).expect("profile");
+    let chat = profiles
+        .resolve("openai", "gpt-6.1-luna")
+        .expect("6.1")
+        .facts;
+    for id in [
+        "gpt-6.0-luna",
+        "gpt-06-luna",
+        "gpt-6.00-luna",
+        "gpt-06.0-luna",
+        "gpt-06.00-luna",
+    ] {
+        let facts = profiles.resolve("openai", id).expect(id).facts;
+        assert!(facts.get("dialect").is_none(), "{id}");
+        for key in ["sampling", "usage_reasoning_key", "continuation"] {
+            assert_eq!(facts[key], chat[key], "{id}: {key}");
+        }
+        assert_eq!(facts["continuation"], "none", "{id}");
+        assert_eq!(
+            facts["usage_reasoning_key"], "completion_tokens_details.reasoning_tokens",
+            "{id}"
+        );
+        assert_ne!(facts["sampling"], "omitted", "{id}");
+        assert!(responses(id).is_none(), "{id}");
+        assert!(continuation_kind("openai", id).is_none(), "{id}");
     }
 }
 
@@ -916,13 +952,28 @@ fn a_policy_pricing_luna_below_the_reviewed_row_cannot_reach_dispatch() {
 // ---------------------------------------------------------------------------
 // Budgeted replay refuses an unservable cap before it reserves.
 
+/// The committed cassette replay installed under the provider key `provider`, as the
+/// binary installs it under every key.
+fn routed(
+    replay: maos_bin::cassette_replay::CassetteReplayProvider,
+    provider: &str,
+) -> Arc<dyn Provider> {
+    Arc::new(maos_bin::cassette_replay::RoutedReplay::new(
+        Arc::new(replay),
+        provider,
+    ))
+}
+
+fn committed_replay() -> maos_bin::cassette_replay::CassetteReplayProvider {
+    let cassette = root().join("crates/maos-journey-test/cassettes/j0/shell-intro.json");
+    maos_bin::cassette_replay::CassetteReplayProvider::from_file(&cassette, true)
+        .expect("committed cassette")
+}
+
 /// Serve a fresh replay of the committed cassette until it refuses, returning how
 /// many entries it served; `first` runs against the fresh replay before the loop.
 fn served_until_refused(first: impl FnOnce(&Rig)) -> (usize, i64) {
-    let cassette = root().join("crates/maos-journey-test/cassettes/j0/shell-intro.json");
-    let replay = maos_bin::cassette_replay::CassetteReplayProvider::from_file(&cassette, true)
-        .expect("committed cassette");
-    let rig = Rig::new(Arc::new(replay));
+    let rig = Rig::new(routed(committed_replay(), "openai"));
     first(&rig);
     let mut served = 0usize;
     while rig
@@ -964,4 +1015,81 @@ fn a_budgeted_replay_refuses_a_cap_below_the_minimum_before_reserving() {
         "a refused request moved the cursor"
     );
     assert_eq!(rows_after, rows);
+}
+
+/// A first turn or a held continuation presented to a budgeted Luna replay with an
+/// unservable cap still gets its typed unsupported-provider outcome, not a cap
+/// error that leaves the outcome unset.
+#[test]
+fn a_continuation_on_a_budgeted_replay_keeps_its_typed_refusal_before_the_cap() {
+    use maos_domain::ports::continuation::{
+        ContinuationOutcome, ContinuationRefusal, ContinuationRequest,
+    };
+    for cap in [8u32, 64] {
+        let rig = Rig::new(routed(committed_replay(), "openai"));
+        let asking = request(Some(LUNA), cap, None, false)
+            .with_continuation(ContinuationRequest::first_turn(None, None, Vec::new()));
+        assert!(rig.guarded.complete(&asking).is_err());
+        assert!(
+            matches!(
+                asking.continuation().and_then(ContinuationRequest::outcome),
+                Some(ContinuationOutcome::Refused(
+                    ContinuationRefusal::ProviderUnsupported
+                ))
+            ),
+            "cap {cap}"
+        );
+        assert_eq!(rig.reservations(), 0, "cap {cap}");
+    }
+}
+
+/// The Responses minimum belongs to the OpenAI route: the same model spelling
+/// installed under another provider key is not refused by it.
+#[test]
+fn the_responses_minimum_applies_to_the_openai_route_only() {
+    let eight = request(Some(LUNA), 8, None, false);
+    let openai = routed(committed_replay(), "openai");
+    assert!(matches!(
+        openai.check_intent(&eight),
+        Err(ProviderError::Serde(_))
+    ));
+    for other in ["ollama", "anthropic", "gemini", "kimi"] {
+        let replay = routed(committed_replay(), other);
+        replay
+            .check_intent(&eight)
+            .unwrap_or_else(|e| panic!("{other}: {e:?}"));
+        replay
+            .complete(&eight)
+            .unwrap_or_else(|e| panic!("{other}: {e:?}"));
+    }
+}
+
+/// An unbudgeted subject dispatches straight to the replay: a new request whose
+/// cap the route cannot serve is refused before the cursor moves, so the entry is
+/// still there for the valid request that follows.
+#[test]
+fn a_direct_replay_dispatch_refuses_an_unservable_cap_before_the_cursor_moves() {
+    let drain = |replay: &Arc<dyn Provider>| {
+        let mut served = 0usize;
+        while replay
+            .complete(&request(Some(LUNA), 64, None, false))
+            .is_ok()
+        {
+            served += 1;
+            assert!(served < 50);
+        }
+        served
+    };
+    let entries = drain(&routed(committed_replay(), "openai"));
+    assert!(entries >= 1);
+    let replay = routed(committed_replay(), "openai");
+    for cap in [1u32, 8, 15, 128_001] {
+        let refused = replay.complete(&request(Some(LUNA), cap, None, false));
+        assert!(matches!(refused, Err(ProviderError::Serde(_))), "{cap}");
+    }
+    assert_eq!(
+        drain(&replay),
+        entries,
+        "a refused request moved the cursor"
+    );
 }

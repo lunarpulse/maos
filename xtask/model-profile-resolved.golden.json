@@ -1674,7 +1674,7 @@
       "usage_reasoning_key": "completion_tokens_details.reasoning_tokens",
       "continuation": "none"
     },
-    "source": "inherited:gpt-luna@6.1",
+    "source": "inherited:gpt-luna@6.0",
     "verified": "2026-12-18"
   },
   "openai/gpt-6.1-sol": {

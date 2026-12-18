@@ -157,11 +157,19 @@ pub struct ServedDoc {
 /// is not a merged fact and is never inherited, so a later undeclared version
 /// is not selected whatever the family grammar matches. Only `responses` on an
 /// OpenAI family exists; every other id keeps the provider's Chat dialect.
+///
+/// `sampling`, `usage_reasoning_key` and `continuation` here are the facts that
+/// hold only for the Responses request: they overlay the layer's facts for the
+/// listed ids and are never seen by any other id the layer's version range
+/// covers, whatever its spelling.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DialectDoc {
     pub name: String,
     pub ids: Vec<String>,
+    pub sampling: Option<Sampling>,
+    pub usage_reasoning_key: Option<String>,
+    pub continuation: Option<Continuation>,
 }
 
 entry_doc! {
@@ -234,6 +242,8 @@ struct Entry {
     served: Option<(String, BTreeSet<String>)>,
     /// The ids this layer sends in the `responses` dialect.
     responses: BTreeSet<String>,
+    /// The state those ids resolve to when the dialect overlays facts.
+    responses_state: Option<Facts>,
 }
 
 #[derive(Debug)]
@@ -382,6 +392,38 @@ fn check_served(
         return Err("`served` lists no id".into());
     }
     Ok(Some((served.api_version.clone(), ids)))
+}
+
+/// The state the `responses` ids of a layer resolve to: the layer's state with
+/// the dialect's own facts applied; `None` when the dialect carries none.
+fn responses_overlay(
+    dialect: Option<&DialectDoc>,
+    provider: &str,
+    state: &Facts,
+) -> Result<Option<Facts>, String> {
+    let Some(d) = dialect else {
+        return Ok(None);
+    };
+    if d.sampling.is_none() && d.usage_reasoning_key.is_none() && d.continuation.is_none() {
+        return Ok(None);
+    }
+    let patch = Patch::from_doc(
+        provider,
+        &LayerDoc {
+            thinking: None,
+            sampling: d.sampling,
+            max_output_tokens: None,
+            effort: None,
+            reasoning_budget: None,
+            usage_reasoning_key: d.usage_reasoning_key.as_deref(),
+            continuation: d.continuation,
+            unset: &[],
+        },
+    )?;
+    let mut overlaid = state.clone();
+    overlaid.apply(&patch)?;
+    overlaid.check_complete()?;
+    Ok(Some(overlaid))
 }
 
 /// A layer's `dialect` list: the `responses` dialect of an OpenAI family,
@@ -535,6 +577,8 @@ impl ModelProfiles {
                 .map_err(|e| format!("baseline: {e}"))?,
             responses: check_dialect(f.dialect.as_ref(), &f.declares, &f.provider)
                 .map_err(|e| format!("baseline: {e}"))?,
+            responses_state: responses_overlay(f.dialect.as_ref(), &f.provider, &state)
+                .map_err(|e| format!("baseline: {e}"))?,
         }];
         let mut declared: Vec<&[String]> = vec![&f.declares[..]];
 
@@ -565,6 +609,8 @@ impl ModelProfiles {
                 .map_err(|e| format!("{ctx}: {e}"))?;
             let responses = check_dialect(v.dialect.as_ref(), &v.declares, &f.provider)
                 .map_err(|e| format!("{ctx}: {e}"))?;
+            let responses_state = responses_overlay(v.dialect.as_ref(), &f.provider, &state)
+                .map_err(|e| format!("{ctx}: {e}"))?;
             entries.push(Entry {
                 version: at,
                 label: label(at),
@@ -573,6 +619,7 @@ impl ModelProfiles {
                 declares: BTreeSet::new(),
                 served,
                 responses,
+                responses_state,
             });
             declared.push(&v.declares);
         }
@@ -754,7 +801,11 @@ impl ModelProfiles {
                         from: entry.label.clone(),
                     }
                 };
-                let mut resolved = done(&entry.state, source, &entry.verified, caps.date8);
+                let facts = match &entry.responses_state {
+                    Some(overlaid) if entry.responses.contains(id) => overlaid,
+                    _ => &entry.state,
+                };
+                let mut resolved = done(facts, source, &entry.verified, caps.date8);
                 if let Some((api_version, ids)) = &entry.served {
                     if ids.contains(id) {
                         resolved.facts["served_api_version"] = serde_json::json!(api_version);

@@ -623,16 +623,7 @@ impl maos_providers::Provider for CassetteReplayProvider {
         req: &InferenceRequest,
     ) -> Result<(), maos_providers::provider::ProviderError> {
         // Known drift and exhaustion are refused here, before a guard reserves anything for a
-        // request that `complete` would refuse without usage. A newly submitted request for a
-        // model the profile sends through Responses is also refused when its output cap lies
-        // outside that route's range; recorded entries are never revalidated.
-        if req.options.model_id.as_deref().is_some_and(|model| {
-            !maos_providers::request_plan::responses_cap_served(model, req.options.max_tokens)
-        }) {
-            return Err(maos_providers::provider::ProviderError::Serde(
-                "request refused: the output cap is outside the range its route serves".into(),
-            ));
-        }
+        // request that `complete` would refuse without usage.
         self.replay
             .preflight(req)
             .map_err(maos_providers::provider::ProviderError::Serde)
@@ -644,6 +635,74 @@ impl maos_providers::Provider for CassetteReplayProvider {
 
     fn recorded_applied(&self) -> Option<Vec<Applied>> {
         Some(self.replay.recorded_applied())
+    }
+}
+
+/// One replay installed under one provider key. Every key shares the one cassette and its
+/// cursor; the key is what says which route a new request would take, so only here is the
+/// route's output-cap range applied: before the cursor moves and before a guard reserves.
+/// The continuation refusal is published first, so its typed outcome is never replaced by a
+/// cap error. Recorded entries are never judged against the current profile.
+pub struct RoutedReplay {
+    replay: Arc<CassetteReplayProvider>,
+    provider: String,
+}
+
+impl RoutedReplay {
+    #[must_use]
+    pub fn new(replay: Arc<CassetteReplayProvider>, provider: &str) -> Self {
+        Self {
+            replay,
+            provider: provider.to_owned(),
+        }
+    }
+
+    fn incoming(
+        &self,
+        req: &InferenceRequest,
+    ) -> Result<(), maos_providers::provider::ProviderError> {
+        refuse_continuation(req, ContinuationRefusal::ProviderUnsupported)
+            .map_err(maos_providers::provider::ProviderError::Serde)?;
+        match req.options.model_id.as_deref() {
+            Some(model)
+                if !maos_providers::request_plan::cap_served(
+                    &self.provider,
+                    model,
+                    req.options.max_tokens,
+                ) =>
+            {
+                Err(maos_providers::provider::ProviderError::Serde(
+                    "request refused: the output cap is outside the range its route serves".into(),
+                ))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+impl maos_providers::Provider for RoutedReplay {
+    fn complete(
+        &self,
+        req: &InferenceRequest,
+    ) -> Result<InferenceResponse, maos_providers::provider::ProviderError> {
+        self.incoming(req)?;
+        self.replay.complete(req)
+    }
+
+    fn check_intent(
+        &self,
+        req: &InferenceRequest,
+    ) -> Result<(), maos_providers::provider::ProviderError> {
+        self.incoming(req)?;
+        self.replay.check_intent(req)
+    }
+
+    fn credential_fingerprint(&self) -> u64 {
+        self.replay.credential_fingerprint()
+    }
+
+    fn recorded_applied(&self) -> Option<Vec<Applied>> {
+        self.replay.recorded_applied()
     }
 }
 

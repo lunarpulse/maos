@@ -4812,9 +4812,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 format!("MAOS_INFERENCE_MODE=replay cassette initialization failed: {error}")
             })?;
             eprintln!("{}", replay.plan_coverage());
-            let replay: Arc<dyn maos_providers::Provider> = Arc::new(replay);
-            for provider in providers_map.values_mut() {
-                *provider = Arc::clone(&replay);
+            let replay = Arc::new(replay);
+            let routed = |id: &str| -> Arc<dyn maos_providers::Provider> {
+                Arc::new(cassette_replay::RoutedReplay::new(Arc::clone(&replay), id))
+            };
+            for (id, provider) in providers_map.iter_mut() {
+                *provider = routed(id);
             }
             // Story 18-1 (D-18-1-02 A) — replay contacts no provider, so the
             // driver also answers every id the kernel interns; a Spirit's
@@ -4823,7 +4826,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             for id in maos_providers::PROVIDER_IDS {
                 providers_map
                     .entry(id.to_owned())
-                    .or_insert_with(|| Arc::clone(&replay));
+                    .or_insert_with(|| routed(id));
             }
         }
         ResolvedInferenceMode::Record { cassette } => {

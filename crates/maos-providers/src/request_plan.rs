@@ -99,13 +99,19 @@ pub fn serviceable(provider: &str, model_id: &str) -> bool {
 /// range, the one other question a caller that must not spend before a
 /// refusal asks without a transport.
 pub fn serviceable_at(provider: &str, model_id: &str, max_tokens: u32) -> bool {
-    serviceable(provider, model_id)
-        && (provider != "openai" || responses_cap_served(model_id, max_tokens))
+    serviceable(provider, model_id) && cap_served(provider, model_id, max_tokens)
+}
+
+/// Whether `max_tokens` is within the range the route `provider` sends `model_id`
+/// through: only the OpenAI Responses route has a minimum, so the same model
+/// spelling under another provider is not judged by it. A replay of recorded
+/// evidence asks only this about a new request, never about a stored entry.
+pub fn cap_served(provider: &str, model_id: &str, max_tokens: u32) -> bool {
+    provider != "openai" || responses_cap_served(model_id, max_tokens)
 }
 
 /// Whether `max_tokens` lies within the Responses range of `model_id`; true for
-/// an id the profile does not send through Responses. A replay of recorded
-/// evidence asks only this, never whether the driver would serve the id.
+/// an id the profile does not send through Responses.
 pub fn responses_cap_served(model_id: &str, max_tokens: u32) -> bool {
     responses(model_id).is_none_or(|plan| {
         (RESPONSES_MIN_OUTPUT_TOKENS..=plan.max_output_tokens).contains(&max_tokens)

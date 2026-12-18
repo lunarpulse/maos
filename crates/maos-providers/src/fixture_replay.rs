@@ -20,6 +20,7 @@ use maos_domain::ports::inference::{InferenceRequest, InferenceResponse};
 pub struct FixtureReplayProvider {
     responses: std::sync::Mutex<VecDeque<Result<InferenceResponse, ProviderError>>>,
     calls: std::sync::Mutex<Vec<InferenceRequest>>,
+    route: Option<String>,
 }
 
 #[cfg(any(test, feature = "fixture_replay"))]
@@ -29,7 +30,16 @@ impl FixtureReplayProvider {
         Self {
             responses: std::sync::Mutex::new(responses.into_iter().collect()),
             calls: std::sync::Mutex::new(Vec::new()),
+            route: None,
         }
+    }
+
+    /// Name the provider route this replay stands in for, so a new request is
+    /// judged against that route's output-cap range.
+    #[must_use]
+    pub fn for_provider(mut self, provider: &str) -> Self {
+        self.route = Some(provider.to_owned());
+        self
     }
 
     /// Return a snapshot of all recorded requests.
@@ -38,14 +48,15 @@ impl FixtureReplayProvider {
     }
 }
 
-/// A newly submitted request for a model the profile sends through Responses is
-/// refused when its output cap lies outside that route's range, before anything
-/// is consumed or reserved.
+/// A newly submitted request for a model the OpenAI route sends through
+/// Responses is refused when its output cap lies outside that route's range,
+/// before anything is consumed or reserved. A replay that was not given the
+/// route it stands in for judges nothing.
 #[cfg(any(test, feature = "fixture_replay"))]
-fn refuse_unservable_cap(req: &InferenceRequest) -> Result<(), ProviderError> {
-    match req.options.model_id.as_deref() {
-        Some(model)
-            if !crate::request_plan::responses_cap_served(model, req.options.max_tokens) =>
+fn refuse_unservable_cap(route: Option<&str>, req: &InferenceRequest) -> Result<(), ProviderError> {
+    match (route, req.options.model_id.as_deref()) {
+        (Some(provider), Some(model))
+            if !crate::request_plan::cap_served(provider, model, req.options.max_tokens) =>
         {
             Err(ProviderError::Serde(
                 "request refused: the output cap is outside the range its route serves".into(),
@@ -59,6 +70,7 @@ fn refuse_unservable_cap(req: &InferenceRequest) -> Result<(), ProviderError> {
 impl Provider for FixtureReplayProvider {
     fn complete(&self, req: &InferenceRequest) -> Result<InferenceResponse, ProviderError> {
         crate::tool_turn::refuse_unsupported(req)?;
+        refuse_unservable_cap(self.route.as_deref(), req)?;
         self.calls.lock().unwrap().push(req.clone());
         let mut responses = self.responses.lock().unwrap();
         responses.pop_front().unwrap_or_else(|| {
@@ -68,7 +80,7 @@ impl Provider for FixtureReplayProvider {
 
     fn check_intent(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
         crate::tool_turn::refuse_unsupported(req)?;
-        refuse_unservable_cap(req)
+        refuse_unservable_cap(self.route.as_deref(), req)
     }
 }
 
@@ -251,7 +263,8 @@ mod tests {
 
     #[test]
     fn a_cap_outside_the_responses_range_is_refused_at_preflight_and_consumes_no_entry() {
-        let provider = FixtureReplayProvider::new(vec![Ok(ok_response("r1"))]);
+        let provider =
+            FixtureReplayProvider::new(vec![Ok(ok_response("r1"))]).for_provider("openai");
         let asking = |model: &str, cap: u32| {
             let mut req = sample_request();
             req.options.model_id = Some(model.into());
@@ -262,7 +275,18 @@ mod tests {
             let refused = provider.check_intent(&asking("gpt-6-luna", cap));
             assert!(matches!(refused, Err(ProviderError::Serde(_))), "{cap}");
         }
+        // Dispatch refuses the same new request without consuming the entry.
+        for cap in [1, 8, 15, 128_001] {
+            let refused = provider.complete(&asking("gpt-6-luna", cap));
+            assert!(matches!(refused, Err(ProviderError::Serde(_))), "{cap}");
+        }
         assert!(provider.recorded_calls().is_empty());
+        // The same spelling under another route is not judged by the minimum.
+        let other = FixtureReplayProvider::new(vec![Ok(ok_response("o1"))]).for_provider("ollama");
+        other
+            .check_intent(&asking("gpt-6-luna", 8))
+            .expect("not the OpenAI route");
+        assert_eq!(other.complete(&asking("gpt-6-luna", 8)).unwrap().text, "o1");
         // A model not sent through Responses is not judged against that range.
         provider
             .check_intent(&asking("gpt-4o-mini", 8))
