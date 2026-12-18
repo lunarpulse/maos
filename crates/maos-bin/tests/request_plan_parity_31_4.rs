@@ -530,7 +530,25 @@ fn the_served_set_and_its_shapes_match_the_reviewed_profile() {
     ];
     expected.sort_unstable();
     assert_eq!(served, expected);
-    for id in &served {
-        assert!(served_output_cap(id).is_some(), "{id}");
+    // No id outside the list is served, over every spelling of every family
+    // and version the grammar admits (a table entry the profile lacks is red).
+    let mut found: Vec<String> = Vec::new();
+    for family in ["opus", "sonnet", "haiku", "fable", "mythos"] {
+        for major in 0..=12u32 {
+            for minor in 0..=99u32 {
+                for date in ["", "-20251101", "-20261001"] {
+                    for model in [
+                        format!("claude-{family}-{major}-{minor}{date}"),
+                        format!("claude-{family}-{major}{date}"),
+                    ] {
+                        if served_output_cap(&model).is_some() && !found.contains(&model) {
+                            found.push(model);
+                        }
+                    }
+                }
+            }
+        }
     }
+    found.sort();
+    assert_eq!(found, served);
 }
