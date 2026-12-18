@@ -8,6 +8,9 @@
 //! README.md`): they prove how the driver treats such a reply, not that a model
 //! emits it, and no live validation is claimed.
 
+#[path = "continuation_s8/vendor_artifacts.rs"]
+mod vendor_artifacts;
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
