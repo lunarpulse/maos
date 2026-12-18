@@ -3,7 +3,7 @@ title: 'Anthropic effort levels remain truthful'
 type: bugfix
 ticket: '3'
 created: '2026-12-18'
-status: built
+status: done
 baseline_revision: '8643549e419de933ac828550e3d0f034a8744d5a'
 route: full
 route_source: auto

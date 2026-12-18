@@ -3,7 +3,7 @@ title: 'Refused Kimi replies retain validated usage'
 type: bugfix
 ticket: '1'
 created: '2026-12-18'
-status: built
+status: done
 baseline_revision: 'e64da496a96c6bac0985e26ac9c4795c4198f5bd'
 route: full
 route_source: auto

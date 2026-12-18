@@ -3,7 +3,7 @@ title: 'Cassette recordings reject inconsistent observations'
 type: bugfix
 ticket: '2'
 created: '2026-12-18'
-status: built
+status: done
 baseline_revision: 'e64da496a96c6bac0985e26ac9c4795c4198f5bd'
 route: oneshot
 route_source: auto
