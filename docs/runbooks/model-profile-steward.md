@@ -28,6 +28,32 @@ served, and a `max_tokens` outside `1..=max_output_tokens`, before any transport
 `crates/maos-bin/tests/request_plan_parity_31_4.rs`. Changing the version means new evidence, new `served`
 lists with their own `docs` and `verified`, and the same declaration and approval steps below.
 
+## The `dialect` fact
+
+An OpenAI family layer may carry `dialect = { name = "responses", ids = [...] }`: the exact ids of that layer's
+`declares` the driver sends through the Responses API (`POST /v1/responses`, one stateless request with a string
+`input`, `max_output_tokens` of at least 16 and `store:false`) instead of Chat Completions. Like `served`, it is
+not merged or inherited, so a later undeclared version and any spelling the list omits are not selected, and an
+exact `[[models]]` entry for a listed id is refused at load. A resolved id it names carries `dialect =
+"responses"` in its facts. The driver refuses a `gpt-sol` id the list omits before any transport call, never
+sending it through Chat; every other OpenAI id keeps its Chat request byte for byte. The compact table
+(`crates/maos-providers/src/request_plan.rs`) is pinned to this fact by `responses_plan_matches_reviewed_profile` in
+`crates/maos-bin/tests/request_plan_parity_31_4.rs`, which compares it with the flattened declaration entry for
+entry. Selecting another version means new evidence, a new `dialect` list with its own `docs` and `verified`, and
+the declaration and approval steps below.
+
+For those ids `sampling` is `omitted`: the driver sends no `temperature` or `top_p`, whatever the vendor accepts.
+It is a reviewed request policy (the vendor's own statement, kept in the profile comment, covers GPT-6 and says
+nothing about GPT-5.6), so a requested value is recorded as not sent, or refused before the request under
+`Refuse`. Their `usage_reasoning_key` is the Responses path `output_tokens_details.reasoning_tokens`.
+
+`store:false` disables API response storage. It is not a zero-retention claim: OpenAI's data-controls guide
+(retrieved 2026-12-18) says abuse-monitoring logs may contain prompts and responses and are by default retained for
+up to 30 days, and that Responses prompt caching may keep encrypted key/value state for up to 24 hours. The Responses
+vendor facts above are those of `_bmad-output/initiative-maos/tickets/epic-33-provider-dialects/evidence/openai-responses-wire-2026-12-18.md`;
+the fail-closed choices around the facts it could not find (exact echo of the served model, no `resp_` prefix rule,
+usage required on a cut-off reply, a fixed body for every 400) are application policy, not vendor guarantees.
+
 ## Procedure
 
 1. **Collect evidence by hand.** Fetch the vendor documentation or pricing pages and save the snapshot, or at

@@ -501,7 +501,7 @@
       }
     },
     "openai/gpt-5.6-sol": {
-      "sampling": "unknown",
+      "sampling": "omitted",
       "thinking": {
         "default_on": true,
         "off": {
@@ -521,7 +521,7 @@
       }
     },
     "openai/gpt-5.7-sol": {
-      "sampling": "unknown",
+      "sampling": "omitted",
       "thinking": {
         "default_on": true,
         "off": {
@@ -560,7 +560,7 @@
       }
     },
     "openai/gpt-6-sol": {
-      "sampling": "rejected-unless-effort-none",
+      "sampling": "omitted",
       "thinking": {
         "default_on": true,
         "off": {
@@ -599,7 +599,7 @@
       }
     },
     "openai/gpt-6.1-sol": {
-      "sampling": "rejected-unless-effort-none",
+      "sampling": "omitted",
       "thinking": {
         "default_on": true,
         "off": {
@@ -608,7 +608,7 @@
       }
     },
     "openai/gpt-6.2-sol": {
-      "sampling": "rejected-unless-effort-none",
+      "sampling": "omitted",
       "thinking": {
         "default_on": true,
         "off": {
@@ -626,7 +626,7 @@
       }
     },
     "openai/gpt-7-sol": {
-      "sampling": "rejected-unless-effort-none",
+      "sampling": "omitted",
       "thinking": {
         "default_on": true,
         "off": {

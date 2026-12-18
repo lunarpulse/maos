@@ -27,6 +27,8 @@
 //! * every entry has `https` docs and a real `verified` date;
 //! * a layer's `served` names the provider's own `api_version` and only ids
 //!   that layer declares (the exact ids reviewed against that version);
+//! * a layer's `dialect` is `responses` on an OpenAI family and names only ids
+//!   that layer declares; an exact entry for such an id is refused;
 //! * every `default_model` is a well-formed id that resolves for its own
 //!   provider, else [`ProfileError::InvalidDefault`].
 
@@ -118,6 +120,7 @@ macro_rules! entry_doc {
             pub docs: Vec<String>,
             pub verified: Option<String>,
             pub served: Option<ServedDoc>,
+            pub dialect: Option<DialectDoc>,
         }
 
         impl $name {
@@ -146,6 +149,18 @@ macro_rules! entry_doc {
 #[serde(deny_unknown_fields)]
 pub struct ServedDoc {
     pub api_version: String,
+    pub ids: Vec<String>,
+}
+
+/// `dialect = { name, ids }` on a family layer: the exact ids of that layer's
+/// `declares` the driver sends in the named request dialect. Like `served` it
+/// is not a merged fact and is never inherited, so a later undeclared version
+/// is not selected whatever the family grammar matches. Only `responses` on an
+/// OpenAI family exists; every other id keeps the provider's Chat dialect.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DialectDoc {
+    pub name: String,
     pub ids: Vec<String>,
 }
 
@@ -217,6 +232,8 @@ struct Entry {
     declares: BTreeSet<String>,
     /// The API version this layer's `served` ids were reviewed against.
     served: Option<(String, BTreeSet<String>)>,
+    /// The ids this layer sends in the `responses` dialect.
+    responses: BTreeSet<String>,
 }
 
 #[derive(Debug)]
@@ -367,6 +384,36 @@ fn check_served(
     Ok(Some((served.api_version.clone(), ids)))
 }
 
+/// A layer's `dialect` list: the `responses` dialect of an OpenAI family,
+/// naming only ids the same layer declares.
+fn check_dialect(
+    dialect: Option<&DialectDoc>,
+    declares: &[String],
+    provider: &str,
+) -> Result<BTreeSet<String>, String> {
+    let Some(dialect) = dialect else {
+        return Ok(BTreeSet::new());
+    };
+    if dialect.name != "responses" || provider != "openai" {
+        return Err("`dialect.name` is only `responses`, on an OpenAI family".into());
+    }
+    let mut ids = BTreeSet::new();
+    for id in &dialect.ids {
+        if !declares.contains(id) {
+            return Err(format!(
+                "`dialect` lists `{id}`, which this layer does not declare"
+            ));
+        }
+        if !ids.insert(id.clone()) {
+            return Err(format!("`dialect` lists `{id}` twice"));
+        }
+    }
+    if ids.is_empty() {
+        return Err("`dialect` lists no id".into());
+    }
+    Ok(ids)
+}
+
 fn newest(a: &str, b: &str) -> String {
     // ISO dates order lexicographically.
     (if a >= b { a } else { b }).to_owned()
@@ -486,6 +533,8 @@ impl ModelProfiles {
             declares: BTreeSet::new(),
             served: check_served(f.served.as_ref(), &f.declares, state.api_version())
                 .map_err(|e| format!("baseline: {e}"))?,
+            responses: check_dialect(f.dialect.as_ref(), &f.declares, &f.provider)
+                .map_err(|e| format!("baseline: {e}"))?,
         }];
         let mut declared: Vec<&[String]> = vec![&f.declares[..]];
 
@@ -514,6 +563,8 @@ impl ModelProfiles {
             }
             let served = check_served(v.served.as_ref(), &v.declares, state.api_version())
                 .map_err(|e| format!("{ctx}: {e}"))?;
+            let responses = check_dialect(v.dialect.as_ref(), &v.declares, &f.provider)
+                .map_err(|e| format!("{ctx}: {e}"))?;
             entries.push(Entry {
                 version: at,
                 label: label(at),
@@ -521,6 +572,7 @@ impl ModelProfiles {
                 verified: verified.clone(),
                 declares: BTreeSet::new(),
                 served,
+                responses,
             });
             declared.push(&v.declares);
         }
@@ -566,8 +618,8 @@ impl ModelProfiles {
         if !m.declares.is_empty() {
             return Err("an exact entry declares its own id; `declares` is not allowed".into());
         }
-        if m.served.is_some() {
-            return Err("`served` is only for family layers".into());
+        if m.served.is_some() || m.dialect.is_some() {
+            return Err("`served` and `dialect` are only for family layers".into());
         }
         let own = check_meta(&m.docs, &m.verified)?;
         let patch = Patch::from_doc(&m.provider, &m.layer())?;
@@ -598,6 +650,12 @@ impl ModelProfiles {
             }) {
                 return Err(
                     "this id is listed as served by its family; an exact entry would drop the served fact"
+                        .into(),
+                );
+            }
+            if fam.entries.iter().any(|e| e.responses.contains(&m.id)) {
+                return Err(
+                    "this id is selected for a dialect by its family; an exact entry would drop the dialect fact"
                         .into(),
                 );
             }
@@ -695,6 +753,9 @@ impl ModelProfiles {
                     if ids.contains(id) {
                         resolved.facts["served_api_version"] = serde_json::json!(api_version);
                     }
+                }
+                if entry.responses.contains(id) {
+                    resolved.facts["dialect"] = serde_json::json!("responses");
                 }
                 Ok(resolved)
             }

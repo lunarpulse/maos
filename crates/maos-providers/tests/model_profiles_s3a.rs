@@ -326,3 +326,105 @@ fn an_exact_overlay_cannot_shadow_an_id_its_family_lists_as_served() {
         .get("served_api_version")
         .is_none());
 }
+
+// A synthetic OpenAI family with one declared id per layer.
+fn openai_document() -> Value {
+    json!({
+        "schema": "maos.model-profiles/v2",
+        "providers": {"openai": {"default_model": "unit-2-sol", "continuation": "none"}},
+        "families": {
+            "unit": {
+                "provider": "openai",
+                "grammar": "unit-{major}[.{minor}]-sol",
+                "baseline_version": "2.0",
+                "declares": ["unit-2-sol"],
+                "docs": ["https://example.org/baseline"],
+                "verified": "2026-01-01",
+                "sampling": "omitted",
+                "max_output_tokens": 100,
+                "thinking": {"default_on": true, "off": {"kind": "none"}},
+                "effort": {"levels": ["low", "high"], "default": "high"},
+                "dialect": {"name": "responses", "ids": ["unit-2-sol"]},
+                "versions": [
+                    {"at": "2.1", "declares": ["unit-2.1-sol"], "docs": ["https://example.org/21"], "verified": "2026-02-01", "max_output_tokens": 200}
+                ]
+            }
+        },
+        "models": []
+    })
+}
+
+#[test]
+fn a_dialect_layer_marks_only_its_listed_ids_and_is_never_inherited() {
+    let profiles = validate(openai_document()).unwrap();
+    let listed = profiles.resolve("openai", "unit-2-sol").unwrap();
+    assert_eq!(listed.facts["dialect"], "responses");
+    // Declared by a later layer that lists nothing, and inherited by an
+    // undeclared later version: neither is selected.
+    for id in ["unit-2.1-sol", "unit-2.2-sol", "unit-3-sol"] {
+        let resolved = profiles.resolve("openai", id).unwrap();
+        assert!(resolved.facts.get("dialect").is_none(), "{id}");
+    }
+}
+
+#[test]
+fn a_dialect_layer_is_refused_unless_it_is_responses_on_openai_and_lists_declared_ids() {
+    let refuse = |edit: &dyn Fn(&mut Value), needle: &str| {
+        let mut doc = openai_document();
+        edit(&mut doc);
+        let error = validate(doc).unwrap_err();
+        assert!(error.contains(needle), "{error}");
+    };
+    refuse(
+        &|d| d["families"]["unit"]["dialect"]["name"] = json!("chat"),
+        "`dialect.name` is only `responses`",
+    );
+    refuse(
+        &|d| d["families"]["unit"]["dialect"]["ids"] = json!(["unit-2.1-sol"]),
+        "which this layer does not declare",
+    );
+    refuse(
+        &|d| d["families"]["unit"]["dialect"]["ids"] = json!(["unit-2-sol", "unit-2-sol"]),
+        "twice",
+    );
+    refuse(
+        &|d| d["families"]["unit"]["dialect"]["ids"] = json!([]),
+        "lists no id",
+    );
+    // The provider must be OpenAI: the same layer on another provider is refused.
+    let mut doc = document();
+    doc["families"]["unit"]["dialect"] = json!({"name": "responses", "ids": ["unit-2-0"]});
+    let error = validate(doc).unwrap_err();
+    assert!(error.contains("on an OpenAI family"), "{error}");
+}
+
+#[test]
+fn an_exact_overlay_cannot_shadow_an_id_its_family_selects_for_a_dialect() {
+    let overlay = |id: &str| json!({"provider": "openai", "id": id, "docs": ["https://example.org/exact"], "verified": "2026-04-01", "max_output_tokens": 50});
+    let mut doc = openai_document();
+    doc["models"] = json!([overlay("unit-2-sol")]);
+    let error = validate(doc).unwrap_err();
+    assert!(error.contains("dialect"), "{error}");
+
+    // An id the family does not list stays overlayable, and the listed one stays marked.
+    let mut doc = openai_document();
+    doc["models"] = json!([overlay("unit-2.1-sol")]);
+    let profiles = validate(doc).unwrap();
+    assert_eq!(
+        profiles.resolve("openai", "unit-2.1-sol").unwrap().facts["max_output_tokens"],
+        50
+    );
+    assert_eq!(
+        profiles.resolve("openai", "unit-2-sol").unwrap().facts["dialect"],
+        "responses"
+    );
+
+    // An exact entry cannot carry the list itself.
+    let mut doc = openai_document();
+    let mut own = overlay("unit-2.1-sol");
+    own["dialect"] = json!({"name": "responses", "ids": ["unit-2.1-sol"]});
+    doc["models"] = json!([own]);
+    assert!(validate(doc)
+        .unwrap_err()
+        .contains("only for family layers"));
+}

@@ -1392,7 +1392,7 @@
           "value": "none"
         }
       },
-      "sampling": "unknown",
+      "sampling": "omitted",
       "max_output_tokens": 128000,
       "effort": {
         "levels": [
@@ -1405,11 +1405,12 @@
         ],
         "default": "medium"
       },
-      "usage_reasoning_key": "completion_tokens_details.reasoning_tokens",
-      "continuation": "none"
+      "usage_reasoning_key": "output_tokens_details.reasoning_tokens",
+      "continuation": "none",
+      "dialect": "responses"
     },
     "source": "declared:gpt-sol@5.6",
-    "verified": "2026-12-15"
+    "verified": "2026-12-18"
   },
   "openai/gpt-5.6-terra": {
     "result": "resolved",
@@ -1450,7 +1451,7 @@
           "value": "none"
         }
       },
-      "sampling": "unknown",
+      "sampling": "omitted",
       "max_output_tokens": 128000,
       "effort": {
         "levels": [
@@ -1463,11 +1464,11 @@
         ],
         "default": "medium"
       },
-      "usage_reasoning_key": "completion_tokens_details.reasoning_tokens",
+      "usage_reasoning_key": "output_tokens_details.reasoning_tokens",
       "continuation": "none"
     },
     "source": "inherited:gpt-sol@5.6",
-    "verified": "2026-12-15"
+    "verified": "2026-12-18"
   },
   "openai/gpt-5.7-terra": {
     "result": "resolved",
@@ -1571,7 +1572,7 @@
           "value": "none"
         }
       },
-      "sampling": "rejected-unless-effort-none",
+      "sampling": "omitted",
       "max_output_tokens": 128000,
       "effort": {
         "levels": [
@@ -1584,11 +1585,12 @@
         ],
         "default": "medium"
       },
-      "usage_reasoning_key": "completion_tokens_details.reasoning_tokens",
-      "continuation": "none"
+      "usage_reasoning_key": "output_tokens_details.reasoning_tokens",
+      "continuation": "none",
+      "dialect": "responses"
     },
-    "source": "declared:gpt-sol@6.0",
-    "verified": "2026-12-15"
+    "source": "declared:gpt-sol@5.6",
+    "verified": "2026-12-18"
   },
   "openai/gpt-6-terra": {
     "result": "resolved",
@@ -1683,7 +1685,7 @@
           "kind": "none"
         }
       },
-      "sampling": "rejected-unless-effort-none",
+      "sampling": "omitted",
       "max_output_tokens": 128000,
       "effort": {
         "levels": [
@@ -1695,11 +1697,12 @@
         ],
         "default": "medium"
       },
-      "usage_reasoning_key": "completion_tokens_details.reasoning_tokens",
-      "continuation": "none"
+      "usage_reasoning_key": "output_tokens_details.reasoning_tokens",
+      "continuation": "none",
+      "dialect": "responses"
     },
     "source": "declared:gpt-sol@6.1",
-    "verified": "2026-12-15"
+    "verified": "2026-12-18"
   },
   "openai/gpt-6.2-sol": {
     "result": "resolved",
@@ -1710,7 +1713,7 @@
           "kind": "none"
         }
       },
-      "sampling": "rejected-unless-effort-none",
+      "sampling": "omitted",
       "max_output_tokens": 128000,
       "effort": {
         "levels": [
@@ -1722,11 +1725,11 @@
         ],
         "default": "medium"
       },
-      "usage_reasoning_key": "completion_tokens_details.reasoning_tokens",
+      "usage_reasoning_key": "output_tokens_details.reasoning_tokens",
       "continuation": "none"
     },
     "source": "inherited:gpt-sol@6.1",
-    "verified": "2026-12-15"
+    "verified": "2026-12-18"
   },
   "openai/gpt-7-astra": {
     "result": "resolved",
@@ -1763,7 +1766,7 @@
           "kind": "none"
         }
       },
-      "sampling": "rejected-unless-effort-none",
+      "sampling": "omitted",
       "max_output_tokens": 128000,
       "effort": {
         "levels": [
@@ -1775,10 +1778,10 @@
         ],
         "default": "medium"
       },
-      "usage_reasoning_key": "completion_tokens_details.reasoning_tokens",
+      "usage_reasoning_key": "output_tokens_details.reasoning_tokens",
       "continuation": "none"
     },
     "source": "inherited:gpt-sol@6.1",
-    "verified": "2026-12-15"
+    "verified": "2026-12-18"
   }
 }

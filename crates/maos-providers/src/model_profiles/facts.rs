@@ -53,6 +53,11 @@ pub enum Sampling {
     /// own default applies. States the effective behavior on that version, not
     /// the vendor's behavior on an earlier one.
     Removed,
+    /// The driver sends no sampling parameter for this model on the request
+    /// dialect it uses, whatever the vendor accepts: a reviewed request policy,
+    /// not a statement about the vendor's behavior. A requested value is
+    /// recorded as not sent.
+    Omitted,
     /// Primary documentation does not confirm the semantics. Distinct from
     /// every other variant; never to be read as accepted or rejected.
     Unknown,
@@ -68,6 +73,7 @@ impl Sampling {
             Sampling::Fixed => "fixed",
             Sampling::Ignored => "ignored",
             Sampling::Removed => "removed",
+            Sampling::Omitted => "omitted",
             Sampling::Unknown => "unknown",
         }
     }

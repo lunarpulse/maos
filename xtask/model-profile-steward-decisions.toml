@@ -378,3 +378,63 @@ to = "removed"
 approver = "operator-delegated (orchestrator ruling, operator instruction 2026-12-18); the human operator must ratify"
 approved = "2026-12-18"
 ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "openai"
+id = "gpt-5.6-sol"
+category = "sampling"
+from = "unknown"
+to = "omitted"
+approver = "operator-delegated (orchestrator ruling, operator instruction 2026-12-18); the human operator must ratify"
+approved = "2026-12-18"
+ref = "33.1 decision D6: evidence note epic-33 evidence openai-responses-wire-2026-12-18.md (Not found 4) and xtask/model-profile-evidence/2026-12-18-openai.toml"
+
+[[decision]]
+provider = "openai"
+id = "gpt-5.7-sol"
+category = "sampling"
+from = "unknown"
+to = "omitted"
+approver = "operator-delegated (orchestrator ruling, operator instruction 2026-12-18); the human operator must ratify"
+approved = "2026-12-18"
+ref = "33.1 decision D6: evidence note epic-33 evidence openai-responses-wire-2026-12-18.md (Not found 4) and xtask/model-profile-evidence/2026-12-18-openai.toml"
+
+[[decision]]
+provider = "openai"
+id = "gpt-6-sol"
+category = "sampling"
+from = "rejected-unless-effort-none"
+to = "omitted"
+approver = "operator-delegated (orchestrator ruling, operator instruction 2026-12-18); the human operator must ratify"
+approved = "2026-12-18"
+ref = "33.1 decision D6: evidence note epic-33 evidence openai-responses-wire-2026-12-18.md (Not found 4) and xtask/model-profile-evidence/2026-12-18-openai.toml"
+
+[[decision]]
+provider = "openai"
+id = "gpt-6.1-sol"
+category = "sampling"
+from = "rejected-unless-effort-none"
+to = "omitted"
+approver = "operator-delegated (orchestrator ruling, operator instruction 2026-12-18); the human operator must ratify"
+approved = "2026-12-18"
+ref = "33.1 decision D6: evidence note epic-33 evidence openai-responses-wire-2026-12-18.md (Not found 4) and xtask/model-profile-evidence/2026-12-18-openai.toml"
+
+[[decision]]
+provider = "openai"
+id = "gpt-6.2-sol"
+category = "sampling"
+from = "rejected-unless-effort-none"
+to = "omitted"
+approver = "operator-delegated (orchestrator ruling, operator instruction 2026-12-18); the human operator must ratify"
+approved = "2026-12-18"
+ref = "33.1 decision D6: evidence note epic-33 evidence openai-responses-wire-2026-12-18.md (Not found 4) and xtask/model-profile-evidence/2026-12-18-openai.toml"
+
+[[decision]]
+provider = "openai"
+id = "gpt-7-sol"
+category = "sampling"
+from = "rejected-unless-effort-none"
+to = "omitted"
+approver = "operator-delegated (orchestrator ruling, operator instruction 2026-12-18); the human operator must ratify"
+approved = "2026-12-18"
+ref = "33.1 decision D6: evidence note epic-33 evidence openai-responses-wire-2026-12-18.md (Not found 4) and xtask/model-profile-evidence/2026-12-18-openai.toml"

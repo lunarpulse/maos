@@ -15,7 +15,7 @@ continuation = "opaque-blocks"
 
 [providers.openai]
 default_model = "gpt-4o-mini"
-# Chat Completions, not the Responses API's output_tokens_details.
+# Chat Completions; the `gpt-sol` family overrides it for Responses.
 usage_reasoning_key = "completion_tokens_details.reasoning_tokens"
 continuation = "none"
 
@@ -151,33 +151,42 @@ served = { api_version = "2026-10-21", ids = ["claude-fable-5", "claude-fable-5-
 docs = ["https://platform.claude.com/docs/en/build-with-claude/thinking", "https://platform.claude.com/docs/en/build-with-claude/effort", "https://platform.claude.com/docs/en/models/overview", "https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks", "https://platform.claude.com/docs/en/api/versioning", "https://platform.claude.com/docs/en/api/migration-2026-10-21"]
 verified = "2026-12-18"
 
+# The three Sol versions below are sent through the Responses API with
+# `store:false` (the `dialect` list); every other OpenAI id stays on Chat.
+# `store:false` disables API response storage, not abuse-monitoring logs
+# (retained up to 30 days by default) or the prompt-cache state a request may
+# leave (up to 24 hours): it is not a zero-retention claim. Source for all
+# Responses facts and these retention limits, retrieved 2026-12-18:
+# https://developers.openai.com/api/docs/guides/your-data
 [families.gpt-sol]
 provider = "openai"
 grammar = "gpt-{major}[.{minor}]-sol"
 baseline_version = "5.6"
-declares = ["gpt-5.6-sol"]
-# GPT-5.6's model and guide pages do not establish sampling compatibility.
-sampling = "unknown"
+declares = ["gpt-5.6-sol", "gpt-6-sol"]
+dialect = { name = "responses", ids = ["gpt-5.6-sol", "gpt-6-sol"] }
+# The driver sends no `temperature` or `top_p`. The vendor says to remove them
+# from GPT-6 requests when reasoning effort is not `none`; GPT-5.6 sampling
+# compatibility is not documented, so it is not assumed (the model page and
+# guide are silent). The fact states what the driver sends, not what the vendor
+# accepts.
+sampling = "omitted"
 thinking = { default_on = true, off = { kind = "guaranteed", value = "none" } }
 max_output_tokens = 128000
 effort = { levels = ["none", "low", "medium", "high", "xhigh", "max"], default = "medium" }
-docs = ["https://developers.openai.com/api/docs/models/gpt-5.6-sol", "https://developers.openai.com/api/docs/guides/latest-model/gpt-5.6"]
-verified = "2026-12-15"
-
-[[families.gpt-sol.versions]]
-at = "6.0"
-sampling = "rejected-unless-effort-none"
-declares = ["gpt-6-sol"]
-docs = ["https://developers.openai.com/api/docs/models/gpt-6-sol", "https://developers.openai.com/api/docs/guides/latest-model/gpt-6-astra"]
-verified = "2026-12-15"
+# Responses reports reasoning tokens inside `output_tokens`, under
+# `output_tokens_details`.
+usage_reasoning_key = "output_tokens_details.reasoning_tokens"
+docs = ["https://developers.openai.com/api/docs/models/gpt-5.6-sol", "https://developers.openai.com/api/docs/guides/latest-model/gpt-5.6", "https://developers.openai.com/api/docs/models/gpt-6-sol", "https://developers.openai.com/api/docs/guides/latest-model/gpt-6-astra", "https://developers.openai.com/api/docs/guides/reasoning", "https://developers.openai.com/api/reference/resources/responses/methods/create", "https://developers.openai.com/api/docs/guides/migrate-to-responses", "https://developers.openai.com/api/docs/guides/your-data"]
+verified = "2026-12-18"
 
 [[families.gpt-sol.versions]]
 at = "6.1"
 declares = ["gpt-6.1-sol"]
+dialect = { name = "responses", ids = ["gpt-6.1-sol"] }
 thinking = { off = { kind = "none" } }
 effort = { levels = ["low", "medium", "high", "xhigh", "max"] }
-docs = ["https://developers.openai.com/api/docs/models/gpt-6.1-sol", "https://developers.openai.com/api/docs/guides/latest-model/gpt-6-astra"]
-verified = "2026-12-15"
+docs = ["https://developers.openai.com/api/docs/models/gpt-6.1-sol", "https://developers.openai.com/api/docs/guides/latest-model/gpt-6-astra", "https://developers.openai.com/api/docs/guides/reasoning", "https://developers.openai.com/api/reference/resources/responses/methods/create"]
+verified = "2026-12-18"
 
 [families.gpt-terra]
 provider = "openai"

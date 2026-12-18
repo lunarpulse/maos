@@ -1,0 +1,34 @@
+provider = "openai"
+captured = "2026-12-18"
+
+[[source]]
+url = "https://developers.openai.com/api/docs/models/gpt-5.6-sol"
+note = "GPT-5.6 Sol card: Chat Completions and Responses both supported; reasoning.effort none through max; 128,000 max output tokens"
+
+[[source]]
+url = "https://developers.openai.com/api/docs/models/gpt-6-sol"
+note = "GPT-6 Sol card: Chat Completions and Responses both supported; reasoning.effort none through max"
+
+[[source]]
+url = "https://developers.openai.com/api/docs/models/gpt-6.1-sol"
+note = "GPT-6.1 Sol card: Chat Completions and Responses both supported; reasoning.effort low through max, no none"
+
+[[source]]
+url = "https://developers.openai.com/api/docs/guides/latest-model/gpt-6-astra"
+note = "GPT-6 migration guide: remove temperature, top_p and top_logprobs when reasoning effort is not none"
+
+[[source]]
+url = "https://developers.openai.com/api/docs/guides/reasoning"
+note = "Reasoning guide: reasoning object shape, incomplete status with max_output_tokens reason, reasoning tokens billed as output tokens"
+
+[[source]]
+url = "https://developers.openai.com/api/reference/resources/responses/methods/create"
+note = "Create reference: input string or items, max_output_tokens minimum 16, store, status, usage and output_tokens_details"
+
+[[source]]
+url = "https://developers.openai.com/api/docs/guides/migrate-to-responses"
+note = "Migration guide: POST /v1/responses, output items, store false"
+
+[[source]]
+url = "https://developers.openai.com/api/docs/guides/your-data"
+note = "Data controls: store false is not zero retention; abuse-monitoring logs up to 30 days, prompt-cache state up to 24 hours"
