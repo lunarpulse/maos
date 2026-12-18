@@ -454,10 +454,10 @@ provider = "openai"
 id = "gpt-6-luna"
 category = "price"
 from = "absent"
-to = "input=200 output=750"
+to = "input=500 output=750"
 approver = "Myoungki Jung"
 approved = "2026-12-18"
-ref = "operator ruling 2026-12-18: conservative long standard text rate; evidence note xtask/model-profile-evidence/2026-12-18-openai.toml"
+ref = "operator ruling 2026-12-18 after the cache-write billing evidence: input covers the long-context 12h cache write, output is the long standard rate; evidence note xtask/model-profile-evidence/2026-12-18-openai.toml"
 
 [[decision]]
 provider = "openai"

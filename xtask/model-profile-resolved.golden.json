@@ -1543,7 +1543,7 @@
           "value": "none"
         }
       },
-      "sampling": "rejected-unless-effort-none",
+      "sampling": "omitted",
       "max_output_tokens": 128000,
       "effort": {
         "levels": [
@@ -1556,11 +1556,12 @@
         ],
         "default": "medium"
       },
-      "usage_reasoning_key": "completion_tokens_details.reasoning_tokens",
-      "continuation": "none"
+      "usage_reasoning_key": "output_tokens_details.reasoning_tokens",
+      "continuation": "opaque-items",
+      "dialect": "responses"
     },
     "source": "declared:gpt-luna@6.0",
-    "verified": "2026-12-15"
+    "verified": "2026-12-18"
   },
   "openai/gpt-6-sol": {
     "result": "resolved",
@@ -1673,8 +1674,8 @@
       "usage_reasoning_key": "completion_tokens_details.reasoning_tokens",
       "continuation": "none"
     },
-    "source": "inherited:gpt-luna@6.0",
-    "verified": "2026-12-15"
+    "source": "inherited:gpt-luna@6.1",
+    "verified": "2026-12-18"
   },
   "openai/gpt-6.1-sol": {
     "result": "resolved",

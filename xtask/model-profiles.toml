@@ -228,8 +228,10 @@ verified = "2026-12-15"
 # snapshot, so none is declared. The driver sends no `temperature` or `top_p`
 # (the vendor says to remove them when reasoning effort is not `none`; neither
 # an HTTP status nor acceptance at `none` is documented), so `sampling` states
-# what is sent, not what the vendor accepts. A later Luna version inherits these
-# facts but is not listed in `dialect`, so it keeps its Chat request. Sources,
+# what is sent, not what the vendor accepts. The facts that depend on the
+# Responses request (sampling, usage key, continuation) hold for the exact id
+# the `dialect` names only: the 6.1 layer below restates the Chat facts a later
+# Luna version keeps, so no version inherits the Responses facts. Sources,
 # retrieved 2026-12-18:
 # https://developers.openai.com/api/docs/models/gpt-6-luna
 # https://developers.openai.com/api/docs/guides/latest-model/gpt-6-astra
@@ -243,6 +245,18 @@ usage_reasoning_key = "output_tokens_details.reasoning_tokens"
 continuation = "opaque-items"
 docs = ["https://developers.openai.com/api/docs/models/gpt-6-luna", "https://developers.openai.com/api/docs/guides/latest-model/gpt-6-astra", "https://developers.openai.com/api/docs/guides/reasoning", "https://developers.openai.com/api/reference/resources/responses/methods/create", "https://developers.openai.com/api/docs/guides/migrate-to-responses", "https://developers.openai.com/api/docs/guides/your-data", "https://developers.openai.com/api/docs/guides/conversation-state"]
 verified = "2026-12-18"
+
+# A later Luna version is not listed in `dialect`: it keeps its Chat request, so
+# its dialect-dependent facts are the Chat ones (the temperature a request
+# carries is forwarded, reasoning tokens are reported under
+# `completion_tokens_details`, and the Chat driver carries no tool turn).
+[[families.gpt-luna.versions]]
+at = "6.1"
+sampling = "rejected-unless-effort-none"
+usage_reasoning_key = "completion_tokens_details.reasoning_tokens"
+continuation = "none"
+docs = ["https://developers.openai.com/api/docs/models/gpt-6-luna", "https://developers.openai.com/api/docs/guides/latest-model/gpt-6-astra"]
+verified = "2026-12-15"
 
 [families.gpt-astra]
 provider = "openai"
