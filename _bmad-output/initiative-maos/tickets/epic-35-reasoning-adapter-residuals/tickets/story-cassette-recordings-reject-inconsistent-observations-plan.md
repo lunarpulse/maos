@@ -60,6 +60,17 @@ Count: 2 (one per fix; the valid-count round trip passes before and after by des
 - P1 recorder validation: delete the `read_recorded_plan(...)` check in `CassetteRecorder::record`. Red: `cassette_inconsistent_observation_is_refused_without_touching_the_recording` and `..._on_the_port_path_too` (2 failed, 2 passed). Touch-to-red 4 s; restored with `cp` of the saved copy, `cmp` identical; green 3 s.
 - P2 wrapper delegation: replace `self.inner.check_intent(req)` with `Ok(())` in `CassetteRecordProvider::check_intent`. Red: `..._recording_refuses_intent_before_the_driver` (unit) and `budgets_24_6::a_recording_provider_refuses_the_drivers_intent_before_a_reservation` (left `[("unknown", 103000, None)]`, right `[]`). Red 3 s unit, 7 s spy; restored by `cp`; green 7 s.
 
+### Planted reds for the round-trip test
+
+Test: `cassette_replay::tests::cassette_inconsistent_observation_round_trips_each_valid_count` (`-p maos-bin --lib cassette_inconsistent_observation_round_trips`). Each mutation was applied to `crates/maos-bin/src/cassette_replay.rs` from a `cp` backup, the test run, then restored by `cp`; `cmp` against the backup identical; the unmutated test green (1 passed) after the last restore. No test change was needed.
+
+| Case | Production mutation | Red (failing assertion) | Restore verified |
+|---|---|---|---|
+| none | `CassetteRecorder::record` writes `seen.reasoning_tokens.unwrap_or(0)` (absent count recorded as 0) | `assert_eq!(plan.reasoning_tokens, count)` at the `None` iteration (line 1935) | `cmp` identical |
+| 0 | `record` drops a zero count (`.filter(\|n\| *n != 0)`) | `assert_eq!(plan.reasoning_tokens, count)` at the `Some(0)` iteration (line 1935) | `cmp` identical |
+| less than output | `read_recorded_plan` accepts only 0 or counts at/above output (`*n == 0 \|\| *n >= output_tokens`) | `complete(...).unwrap()` at the `Some(3)` iteration: `cassette record refused: inconsistent observation` (line 1931) | `cmp` identical |
+| equal to output | `read_recorded_plan` bound made strict (`*n < output_tokens`) | `complete(...).unwrap()` at the `Some(8)` iteration (`Some(3)` passed first): same refusal (line 1931) | `cmp` identical |
+
 ## Auto Run Result
 
 Status: built
@@ -79,3 +90,7 @@ Status: built
 | P2: failing targets compared, not tests | left to the whole-suite comparison by test name against a clean baseline worktree, done by the orchestrator | n/a | n/a |
 
 Verification: `operator_plane_24 a_recording_provider_refuses` 1 passed.
+
+## Operator decisions (2026-12-18)
+
+The operator (Myoungki Jung) accepts the replay concurrency limit as a known limit (two identical requests racing for a cassette's last entry can leave the loser a virtual ledger charge; no vendor spend), recorded in the 35.3 plan's `## Review fix round 3`, and accepts every ticket of epic 35 as done.
