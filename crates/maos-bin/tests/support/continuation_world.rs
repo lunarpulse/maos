@@ -14,6 +14,7 @@ use maos_domain::invariants::i9::SandboxTier;
 use maos_domain::ports::crypto::{CryptoError, CryptoProvider};
 use maos_domain::ports::io_subsystem::{HttpExchange, IoError};
 use maos_domain::ports::IoSubsystemPort;
+use maos_domain::ports::SecretKey;
 use maos_kernel_core::capability::cap_audit;
 use maos_kernel_core::capability::cap_policy::{
     decision::TrustTier, ManifestCapabilityScope, PolicyTable, PolicyTableInner,
@@ -26,7 +27,7 @@ use maos_kernel_core::inference::router::MultiProviderRouter;
 use maos_kernel_core::inference::InferencePortAdapter;
 use maos_kernel_core::telemetry::iac_rt::IacRtMetrics;
 use maos_kernel_core::telemetry::TelemetryStreamAdapter;
-use maos_providers::{AnthropicProvider, Provider};
+use maos_providers::{AnthropicProvider, GeminiProvider, OpenAiProvider, Provider};
 use serde_json::{json, Value};
 
 pub const PID: u32 = 7;
@@ -189,9 +190,12 @@ impl World {
         inner.manifest_scopes.insert(
             PID,
             ManifestCapabilityScope {
-                scopes: vec![Scope::ProviderInfer {
-                    provider: "anthropic".into(),
-                }],
+                scopes: ["anthropic", "openai", "gemini", "kimi", "ollama"]
+                    .into_iter()
+                    .map(|provider| Scope::ProviderInfer {
+                        provider: provider.into(),
+                    })
+                    .collect(),
                 declared_tier: SandboxTier(0),
                 trust_tier: TrustTier::Verified,
             },
@@ -218,9 +222,14 @@ impl World {
 
     /// A port over `driver` registered as `anthropic`, sharing this world's registry and log.
     pub fn port(&self, driver: Arc<dyn Provider>) -> Arc<InferencePortAdapter> {
+        self.port_as("anthropic", driver)
+    }
+
+    /// A port over `driver` registered as `id`, sharing this world's registry and log.
+    pub fn port_as(&self, id: &str, driver: Arc<dyn Provider>) -> Arc<InferencePortAdapter> {
         let router = Arc::new(MultiProviderRouter::new(
-            [("anthropic".to_owned(), driver)].into_iter().collect(),
-            Some("anthropic".into()),
+            [(id.to_owned(), driver)].into_iter().collect(),
+            Some(id.into()),
         ));
         Arc::new(InferencePortAdapter::new(
             router,
@@ -232,12 +241,17 @@ impl World {
 
     /// A token for the Spirit whose root-bound scope is `(principal, task)`.
     pub fn token(&self, scope: CostScope) -> CapabilityToken {
+        self.token_for("anthropic", scope)
+    }
+
+    /// A token for `provider` whose root-bound scope is `scope`.
+    pub fn token_for(&self, provider: &str, scope: CostScope) -> CapabilityToken {
         let token = self
             .registry
             .issue_with_mediation(
                 PID,
                 Scope::ProviderInfer {
-                    provider: "anthropic".into(),
+                    provider: provider.into(),
                 },
                 300,
                 [0u8; 32],
@@ -253,6 +267,16 @@ impl World {
             session_principal: Some(principal.into()),
             task_ref: Some(task.into()),
         })
+    }
+
+    pub fn owned_token_for(&self, provider: &str, principal: &str, task: &str) -> CapabilityToken {
+        self.token_for(
+            provider,
+            CostScope {
+                session_principal: Some(principal.into()),
+                task_ref: Some(task.into()),
+            },
+        )
     }
 
     pub fn tracer(&self, port: Arc<InferencePortAdapter>, calendar: Arc<Calendar>) -> Tracer {
@@ -312,4 +336,166 @@ pub fn contains(haystack: &[u8], needle: &str) -> bool {
     haystack
         .windows(needle.len())
         .any(|window| window == needle.as_bytes())
+}
+
+/// One vendor that carries a tool turn, with its documented-shape synthetic replies.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Vendor {
+    OpenAi,
+    Gemini,
+    Kimi,
+}
+
+pub const VENDORS: [Vendor; 3] = [Vendor::OpenAi, Vendor::Gemini, Vendor::Kimi];
+
+macro_rules! fx {
+    ($dir:literal, $file:literal) => {
+        include_str!(concat!(
+            "../../../maos-providers/tests/fixtures/continuation/",
+            $dir,
+            "/",
+            $file
+        ))
+    };
+}
+
+impl Vendor {
+    pub fn id(self) -> &'static str {
+        match self {
+            Vendor::OpenAi => "openai",
+            Vendor::Gemini => "gemini",
+            Vendor::Kimi => "kimi",
+        }
+    }
+
+    pub fn model(self) -> &'static str {
+        match self {
+            Vendor::OpenAi => "gpt-6-sol",
+            Vendor::Gemini => "gemini-3.5-flash-lite",
+            Vendor::Kimi => "kimi-k3.1-pro",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Vendor::OpenAi => "sk-OPENAI-ISOLATION-KEY-0123456789",
+            Vendor::Gemini => "AIzaGEMINI-ISOLATION-KEY-0123456789",
+            Vendor::Kimi => "sk-KIMI-ISOLATION-KEY-0123456789",
+        }
+    }
+
+    pub fn kind(self) -> maos_domain::ports::continuation::ContinuationKind {
+        use maos_domain::ports::continuation::ContinuationKind as K;
+        match self {
+            Vendor::OpenAi => K::OpenAiOutputItems,
+            Vendor::Gemini => K::GeminiModelContent,
+            Vendor::Kimi => K::KimiAssistantMessage,
+        }
+    }
+
+    pub fn first_reply(self) -> &'static str {
+        match self {
+            Vendor::OpenAi => fx!("openai", "first_reply.json"),
+            Vendor::Gemini => fx!("gemini", "first_reply.json"),
+            Vendor::Kimi => fx!("kimi", "first_reply.json"),
+        }
+    }
+
+    pub fn final_reply(self) -> &'static str {
+        match self {
+            Vendor::OpenAi => fx!("openai", "final_reply.json"),
+            Vendor::Gemini => fx!("gemini", "final_reply.json"),
+            Vendor::Kimi => fx!("kimi", "final_reply.json"),
+        }
+    }
+
+    pub fn first_body(self) -> &'static str {
+        match self {
+            Vendor::OpenAi => fx!("openai", "first_request_body.json"),
+            Vendor::Gemini => fx!("gemini", "first_request_body.json"),
+            Vendor::Kimi => fx!("kimi", "first_request_body.json"),
+        }
+    }
+
+    pub fn second_body(self) -> &'static str {
+        match self {
+            Vendor::OpenAi => fx!("openai", "second_request_body.json"),
+            Vendor::Gemini => fx!("gemini", "second_request_body.json"),
+            Vendor::Kimi => fx!("kimi", "second_request_body.json"),
+        }
+    }
+
+    pub fn driver_with(
+        self,
+        transport: &Arc<Counting>,
+        endpoint: &str,
+        key: &str,
+    ) -> Arc<dyn Provider> {
+        match self {
+            Vendor::OpenAi => Arc::new(
+                OpenAiProvider::with_api_key(
+                    transport.clone(),
+                    endpoint.into(),
+                    self.model().into(),
+                    key.into(),
+                )
+                .unwrap(),
+            ),
+            Vendor::Gemini => Arc::new(
+                GeminiProvider::with_api_key(
+                    transport.clone(),
+                    endpoint.into(),
+                    self.model().into(),
+                    key.into(),
+                )
+                .unwrap(),
+            ),
+            Vendor::Kimi => Arc::new(
+                OpenAiProvider::compatible(
+                    "kimi",
+                    SecretKey::KimiApiKey,
+                    transport.clone(),
+                    endpoint.into(),
+                    self.model().into(),
+                    Some(Arc::new(KeyStore(key.into()))),
+                )
+                .unwrap(),
+            ),
+        }
+    }
+
+    pub fn driver(self, transport: &Arc<Counting>) -> Arc<dyn Provider> {
+        self.driver_with(transport, ENDPOINT, self.key())
+    }
+
+    /// The turn of this vendor: no system prompt, since none of these wires has a
+    /// documented place for one.
+    pub fn spec(self) -> TurnSpec {
+        TurnSpec {
+            system: None,
+            provider_id: Some(self.id().into()),
+            ..spec()
+        }
+    }
+}
+
+/// A secret store holding one value for any key.
+pub struct KeyStore(pub String);
+
+impl maos_domain::ports::SecretStore for KeyStore {
+    fn get(&self, _: SecretKey) -> Result<Option<String>, maos_domain::ports::SecretStoreError> {
+        Ok(Some(self.0.clone()))
+    }
+    fn put(&self, _: SecretKey, _: &str) -> Result<(), maos_domain::ports::SecretStoreError> {
+        Ok(())
+    }
+    fn delete(
+        &self,
+        _: SecretKey,
+    ) -> Result<maos_domain::ports::SecretDeleteStatus, maos_domain::ports::SecretStoreError> {
+        Ok(maos_domain::ports::SecretDeleteStatus::Absent)
+    }
+    fn is_healthy(&self) -> bool {
+        true
+    }
 }

@@ -1507,8 +1507,12 @@ fn a_request_the_sent_api_version_cannot_serve_is_refused_before_a_reservation()
 /// stand-in. The refusals below are the DRIVER's own (a budget refusal would be a 503 code), and
 /// none makes a transport call, adds a ledger attempt or spends. The continuation's own bytes
 /// count toward the input ceiling, so an oversized context is refused by the budget instead.
-#[test]
-fn a_continuation_the_driver_refuses_is_refused_before_a_reservation() {
+fn driver_refuses_a_continuation(
+    model: &str,
+    reply: &[u8],
+    carries_system: bool,
+    make: impl FnOnce(Arc<Wire>) -> Arc<dyn Provider>,
+) {
     use maos_domain::ports::continuation::{
         AuthenticatedScope, ContinuationOutcome, ContinuationRefusal, ContinuationRequest,
         HeldContinuation, OwnerAuthority, ToolDefinition, ToolResult,
@@ -1516,29 +1520,18 @@ fn a_continuation_the_driver_refuses_is_refused_before_a_reservation() {
     let policy = json!({
         "version": 1, "delta_ms": 1000, "max_admissions": 8, "max_outstanding": 4,
         "max_attempt_micro_usd": 50_000,
-        "prices": [{"provider":"local","model":"claude-haiku-5-5","in_micro_per_1k":100,
+        "prices": [{"provider":"local","model":model,"in_micro_per_1k":100,
                     "out_micro_per_1k":300,"max_input_tokens":1000,"default":true}],
         "budgets": [{"spirit": SPIRIT, "limit_micro_usd": 1_000_000}],
     })
     .to_string();
     let wire = Arc::new(Wire {
         posts: AtomicUsize::new(0),
-        reply: StdMutex::new(
-            include_bytes!("../../../maos-providers/tests/fixtures/continuation/first_reply.json")
-                .to_vec(),
-        ),
+        reply: StdMutex::new(reply.to_vec()),
     });
     let transport = Arc::clone(&wire);
     let h = Bud::with_driver(Plane::sso(override_permit(&alice())), &policy, move |_| {
-        Arc::new(
-            maos_providers::AnthropicProvider::with_api_key(
-                transport,
-                "https://api.anthropic.com".into(),
-                "claude-haiku-5-5".into(),
-                "fake-key".into(),
-            )
-            .unwrap(),
-        )
+        make(transport)
     });
     h.ctl.tick().unwrap();
     let spend = || {
@@ -1664,9 +1657,30 @@ fn a_continuation_the_driver_refuses_is_refused_before_a_reservation() {
 
     // The context counts as input: this one fits the prompt bound alone and not with its
     // system prompt, so the budget refuses it before the driver is reached.
+    // A wire with no place for a system prompt carries the same weight in a tool description.
+    let heavy = |tools: Vec<ToolDefinition>| {
+        (
+            carries_system.then(|| "s".repeat(2_000)),
+            if carries_system {
+                tools
+            } else {
+                vec![ToolDefinition {
+                    description: "d".repeat(2_000),
+                    ..tools[0].clone()
+                }]
+            },
+        )
+    };
+    let (heavy_system, heavy_tools) = heavy(vec![tool.clone()]);
     h.refused_with(
-        h.port
-            .complete(first("question", true, Some("s".repeat(2_000)))),
+        h.port.complete(build(
+            "question",
+            ContinuationRequest::first_turn(
+                authority.owner_of(&h.token),
+                heavy_system.clone(),
+                heavy_tools.clone(),
+            ),
+        )),
         "budget_liability",
     );
     assert_eq!(wire.posts.load(Ordering::SeqCst), posts);
@@ -1696,8 +1710,8 @@ fn a_continuation_the_driver_refuses_is_refused_before_a_reservation() {
         "question",
         ContinuationRequest::resumed(
             authority.owner_of(&h.token),
-            Some("s".repeat(2_000)),
-            vec![tool.clone()],
+            heavy_system,
+            heavy_tools,
             HeldContinuation::replay_only(mismatched),
             results(),
         ),
@@ -1706,6 +1720,133 @@ fn a_continuation_the_driver_refuses_is_refused_before_a_reservation() {
     assert_eq!(wire.posts.load(Ordering::SeqCst), posts);
     assert_eq!(h.attempts(), attempts);
     assert_eq!(spend(), spent);
+}
+
+/// Every artifact kind a continuation can name.
+const ALL_KINDS: [maos_domain::ports::continuation::ContinuationKind; 4] = {
+    use maos_domain::ports::continuation::ContinuationKind as K;
+    [
+        K::AnthropicAssistantContent,
+        K::OpenAiOutputItems,
+        K::GeminiModelContent,
+        K::KimiAssistantMessage,
+    ]
+};
+
+/// The Anthropic kind.
+#[test]
+fn a_continuation_the_driver_refuses_is_refused_before_a_reservation() {
+    driver_refuses_a_continuation(
+        "claude-haiku-5-5",
+        include_bytes!("../../../maos-providers/tests/fixtures/continuation/first_reply.json"),
+        true,
+        |transport| {
+            Arc::new(
+                maos_providers::AnthropicProvider::with_api_key(
+                    transport,
+                    "https://api.anthropic.com".into(),
+                    "claude-haiku-5-5".into(),
+                    "fake-key".into(),
+                )
+                .unwrap(),
+            )
+        },
+    );
+}
+
+/// The OpenAI Responses kind.
+#[test]
+fn a_continuation_the_driver_refuses_is_refused_before_a_reservation_for_openai_output_items() {
+    driver_refuses_a_continuation(
+        "gpt-6-sol",
+        include_bytes!(
+            "../../../maos-providers/tests/fixtures/continuation/openai/first_reply.json"
+        ),
+        false,
+        |transport| {
+            Arc::new(
+                maos_providers::OpenAiProvider::with_api_key(
+                    transport,
+                    "https://api.openai.com".into(),
+                    "gpt-6-sol".into(),
+                    "sk-fake-key-0123456789".into(),
+                )
+                .unwrap(),
+            )
+        },
+    );
+}
+
+/// The Gemini kind.
+#[test]
+fn a_continuation_the_driver_refuses_is_refused_before_a_reservation_for_gemini_model_content() {
+    driver_refuses_a_continuation(
+        "gemini-3.5-flash-lite",
+        include_bytes!(
+            "../../../maos-providers/tests/fixtures/continuation/gemini/first_reply.json"
+        ),
+        false,
+        |transport| {
+            Arc::new(
+                maos_providers::GeminiProvider::with_api_key(
+                    transport,
+                    "https://generativelanguage.googleapis.com".into(),
+                    "gemini-3.5-flash-lite".into(),
+                    "AIza-fake-key-0123456789".into(),
+                )
+                .unwrap(),
+            )
+        },
+    );
+}
+
+/// The Kimi kind.
+#[test]
+fn a_continuation_the_driver_refuses_is_refused_before_a_reservation_for_kimi_messages() {
+    struct Store;
+    impl maos_domain::ports::SecretStore for Store {
+        fn get(
+            &self,
+            _: maos_domain::ports::SecretKey,
+        ) -> Result<Option<String>, maos_domain::ports::SecretStoreError> {
+            Ok(Some("sk-fake-kimi-key-0123456789".into()))
+        }
+        fn put(
+            &self,
+            _: maos_domain::ports::SecretKey,
+            _: &str,
+        ) -> Result<(), maos_domain::ports::SecretStoreError> {
+            Ok(())
+        }
+        fn delete(
+            &self,
+            _: maos_domain::ports::SecretKey,
+        ) -> Result<maos_domain::ports::SecretDeleteStatus, maos_domain::ports::SecretStoreError>
+        {
+            Ok(maos_domain::ports::SecretDeleteStatus::Absent)
+        }
+        fn is_healthy(&self) -> bool {
+            true
+        }
+    }
+    driver_refuses_a_continuation(
+        "kimi-k3.1-pro",
+        include_bytes!("../../../maos-providers/tests/fixtures/continuation/kimi/first_reply.json"),
+        false,
+        |transport| {
+            Arc::new(
+                maos_providers::OpenAiProvider::compatible(
+                    "kimi",
+                    maos_domain::ports::SecretKey::KimiApiKey,
+                    transport,
+                    "https://api.moonshot.ai".into(),
+                    "kimi-k3.1-pro".into(),
+                    Some(Arc::new(Store)),
+                )
+                .unwrap(),
+            )
+        },
+    );
 }
 
 /// A continuation the cassette providers cannot carry is refused at the guard's preflight, before
@@ -1718,8 +1859,8 @@ fn a_cassette_provider_refuses_a_continuation_before_a_reservation() {
         CassetteRecordProvider, CassetteRecorder, CassetteReplayProvider,
     };
     use maos_domain::ports::continuation::{
-        AuthenticatedScope, ContinuationOutcome, ContinuationRefusal, ContinuationRequest,
-        OwnerAuthority, ToolDefinition,
+        AuthenticatedScope, ContinuationEvidence, ContinuationOutcome, ContinuationRefusal,
+        ContinuationRequest, HeldContinuation, OwnerAuthority, ToolDefinition,
     };
     let policy = json!({
         "version": 1, "delta_ms": 1000, "max_admissions": 1, "max_outstanding": 4,
@@ -1836,6 +1977,45 @@ fn a_cassette_provider_refuses_a_continuation_before_a_reservation() {
                 ))
             ));
         }
+        // A stand-in of every artifact kind is refused the same way.
+        for kind in ALL_KINDS {
+            let held = HeldContinuation::replay_only(ContinuationEvidence::of(kind, b"x"));
+            let req = InferenceRequest::new(
+                h.pid,
+                h.token.clone(),
+                "question".into(),
+                InferenceOptions {
+                    max_tokens: 100,
+                    ..Default::default()
+                },
+                Some("local".into()),
+                vec![],
+            )
+            .with_continuation(ContinuationRequest::resumed(
+                authority.owner_of(&h.token),
+                None,
+                vec![tool.clone()],
+                held,
+                vec![],
+            ));
+            let sent = req.clone();
+            match h.port.complete(req) {
+                Err(InferenceError::MalformedResponse(message)) => {
+                    assert_eq!(message, expected, "{label} {kind:?}")
+                }
+                other => panic!("{label} {kind:?}: expected the refusal, got {other:?}"),
+            }
+            assert!(
+                matches!(
+                    sent.continuation().and_then(ContinuationRequest::outcome),
+                    Some(ContinuationOutcome::Dropped(
+                        ContinuationRefusal::ProviderUnsupported
+                            | ContinuationRefusal::RecordingUnsupported
+                    ))
+                ),
+                "{label} {kind:?}: the presented artifact is dropped"
+            );
+        }
         assert_eq!(spend(), spent, "{label}: not spend");
         assert_eq!(
             h.attempts(),
@@ -1866,7 +2046,8 @@ fn a_cassette_provider_refuses_a_continuation_before_a_reservation() {
 #[test]
 fn a_fixture_replay_provider_refuses_a_continuation_before_a_reservation() {
     use maos_domain::ports::continuation::{
-        AuthenticatedScope, ContinuationRequest, OwnerAuthority, ToolDefinition,
+        AuthenticatedScope, ContinuationEvidence, ContinuationRequest, HeldContinuation,
+        OwnerAuthority, ToolDefinition,
     };
     use maos_providers::fixture_replay::FixtureReplayProvider;
     let policy = json!({
@@ -1919,6 +2100,40 @@ fn a_fixture_replay_provider_refuses_a_continuation_before_a_reservation() {
                 )
             }
             other => panic!("expected the fixture provider's refusal, got {other:?}"),
+        }
+    }
+    // A stand-in of every artifact kind is refused the same way.
+    for kind in ALL_KINDS {
+        let req = InferenceRequest::new(
+            h.pid,
+            h.token.clone(),
+            "question".into(),
+            InferenceOptions {
+                max_tokens: 100,
+                ..Default::default()
+            },
+            Some("local".into()),
+            vec![],
+        )
+        .with_continuation(ContinuationRequest::resumed(
+            authority.owner_of(&h.token),
+            None,
+            vec![ToolDefinition {
+                name: "list_events".into(),
+                description: "List events.".into(),
+                input_schema: json!({"type": "object"}),
+            }],
+            HeldContinuation::replay_only(ContinuationEvidence::of(kind, b"x")),
+            vec![],
+        ));
+        match h.port.complete(req) {
+            Err(InferenceError::MalformedResponse(message)) => {
+                assert_eq!(
+                    message, "request refused: continuation provider_unsupported",
+                    "{kind:?}"
+                )
+            }
+            other => panic!("{kind:?}: expected the fixture provider's refusal, got {other:?}"),
         }
     }
     assert_eq!(h.attempts(), attempts, "no reservation was written");

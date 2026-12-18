@@ -29,6 +29,9 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use world::*;
 
+#[path = "continuation_replay_s8/vendors.rs"]
+mod vendors;
+
 /// A live turn recorded as evidence, with the marker planted in the artifact.
 struct Recorded {
     entries: Vec<ReplayEntry>,

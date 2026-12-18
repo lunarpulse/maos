@@ -2104,3 +2104,131 @@ fn vendor_artifacts_gemini_keeps_every_signature_of_the_reply_including_a_traili
     }
     assert!(sent.contains(std::str::from_utf8(held.bytes()).unwrap()));
 }
+
+/// SHA-256 of each after-golden request body exactly as committed: the first request, the
+/// second request and the second request of the non-canonical reply, per vendor.
+const AFTER_GOLDEN_SHA256: [(&str, [&str; 3]); 3] = [
+    (
+        "openai",
+        [
+            "6ad91ecbd47fa7e9cf715396abbdc9da5594c1d5c58b0de6a9389cf13261cc09",
+            "89da2181f4cae4e46f32f909eb7b894a51d1209d5e75a2c44d09771493270b8d",
+            "639bf0c7018aeff0ccedbeba564e42dd64ecadb9365d50b784b964fb100e9979",
+        ],
+    ),
+    (
+        "gemini",
+        [
+            "aaba686ef85cb23a5d3d7746cb139d2eb8d2bb28e23c2935d09c6f883c9f80b1",
+            "61c6e4940787f1504c8ab0dd8808b80cd4ce936c4b0db913e5902d57c84be542",
+            "05040428601c76609a51cde7d11f2ac431247035cd56b9134151b4cecb3148b5",
+        ],
+    ),
+    (
+        "kimi",
+        [
+            "10491ed3b553943dd0bb3bedff5753ab8132077b50f81e71cd78f44ad548c01c",
+            "d8c043ebcc116cef9550eac167d4e26dcc9b9abf2fab13fc9c510729cd1b7251",
+            "102678cd08e77550405c13fc5e2bb1f6a9b24977a4e451d7ede63c7e9583850e",
+        ],
+    ),
+];
+
+/// The before-golden line of `provider`/`id` with no temperature, the default effort and `cap`.
+fn before_body(provider: &str, id: &str, cap: u32) -> Value {
+    let wanted = format!("{provider}\t{id}\tnone\tdefault\t{cap}\t");
+    let line = DEFAULT_GOLDENS
+        .lines()
+        .find(|line| line.starts_with(&wanted))
+        .unwrap_or_else(|| panic!("no before-golden for {wanted:?}"));
+    let body = line.rsplit('\t').next().unwrap();
+    serde_json::from_str(body).unwrap()
+}
+
+/// Each after-golden is its named before-golden plus one stated delta, and each file is the
+/// bytes that were pinned. The deltas:
+///
+/// - OpenAI (`openai gpt-6-sol none default 4096`): `input` becomes the list of one user item,
+///   `max_output_tokens` becomes 1024, and `tools`, `tool_choice:"auto"` and `include` are added;
+///   the second request appends the first reply's output items and one `function_call_output`.
+/// - Gemini (`gemini gemini-3.5-flash-lite none default 1024`): the question replaces the default
+///   prompt, and `tools` and `toolConfig` are added; the second request inserts the model
+///   content and one user content of `functionResponse` parts.
+/// - Kimi (`kimi kimi-k3.1-pro none default 1024`): the question replaces the default prompt,
+///   and `tools` and `tool_choice:"auto"` are added; the second request inserts the assistant
+///   message and one tool message.
+#[test]
+fn vendor_artifacts_after_goldens_are_derived_from_the_before_goldens_by_the_stated_delta() {
+    assert_eq!(
+        sha256_hex(DEFAULT_GOLDENS.as_bytes()),
+        DEFAULT_GOLDENS_SHA256
+    );
+    let question = "What is on my calendar for 2026-12-19?";
+    let tool = json!({
+        "name": "list_events",
+        "description": "List the calendar events between two times. Read only.",
+        "parameters": {"type": "object", "properties": {
+            "start": {"type": "string", "description": "Inclusive start, RFC 3339."},
+            "end": {"type": "string", "description": "Exclusive end, RFC 3339."}},
+            "required": ["start", "end"]},
+    });
+    let result = r#"{"events":[{"end":"2026-12-19T10:00:00Z","start":"2026-12-19T09:30:00Z","title":"Standup"}]}"#;
+    for v in VENDORS {
+        let reply = v.reply_json();
+        let (first, second) = match v {
+            V::OpenAi => {
+                let mut first = before_body("openai", "gpt-6-sol", 4096);
+                first["input"] = json!([{"role": "user", "content": question}]);
+                first["max_output_tokens"] = json!(1024);
+                first["tools"] = json!([{"type": "function", "name": tool["name"],
+                    "description": tool["description"], "parameters": tool["parameters"]}]);
+                first["tool_choice"] = json!("auto");
+                first["include"] = json!(["reasoning.encrypted_content"]);
+                let mut second = first.clone();
+                let items = second["input"].as_array_mut().unwrap();
+                items.extend(reply["output"].as_array().unwrap().iter().cloned());
+                items.push(json!({"type": "function_call_output",
+                    "call_id": v.call_id(1), "output": result}));
+                (first, second)
+            }
+            V::Gemini => {
+                let mut first = before_body("gemini", "gemini-3.5-flash-lite", 1024);
+                first["contents"][0]["parts"][0]["text"] = json!(question);
+                first["tools"] = json!([{"functionDeclarations": [tool.clone()]}]);
+                first["toolConfig"] = json!({"functionCallingConfig": {"mode": "AUTO"}});
+                let mut second = first.clone();
+                let contents = second["contents"].as_array_mut().unwrap();
+                contents.push(reply["candidates"][0]["content"].clone());
+                contents.push(json!({"role": "user", "parts": [{"functionResponse": {
+                    "name": "list_events", "id": v.call_id(1), "response": {"result": result}}}]}));
+                (first, second)
+            }
+            V::Kimi => {
+                let mut first = before_body("kimi", "kimi-k3.1-pro", 1024);
+                first["messages"][0]["content"] = json!(question);
+                first["tools"] = json!([{"type": "function", "function": tool.clone()}]);
+                first["tool_choice"] = json!("auto");
+                let mut second = first.clone();
+                let messages = second["messages"].as_array_mut().unwrap();
+                messages.push(reply["choices"][0]["message"].clone());
+                messages
+                    .push(json!({"role": "tool", "tool_call_id": v.call_id(1), "content": result}));
+                (first, second)
+            }
+        };
+        let parse = |text: &str| serde_json::from_str::<Value>(text).unwrap();
+        assert_eq!(parse(v.first_body()), first, "{} first", v.name());
+        assert_eq!(parse(v.second_body()), second, "{} second", v.name());
+        let (_, shas) = AFTER_GOLDEN_SHA256
+            .iter()
+            .find(|(name, _)| *name == v.name())
+            .unwrap();
+        for (text, sha) in [
+            (v.first_body(), shas[0]),
+            (v.second_body(), shas[1]),
+            (v.noncanonical_body(), shas[2]),
+        ] {
+            assert_eq!(sha256_hex(text.as_bytes()), sha, "{}", v.name());
+        }
+    }
+}

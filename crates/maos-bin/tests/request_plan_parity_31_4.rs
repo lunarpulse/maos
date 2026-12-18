@@ -9,9 +9,10 @@
 use maos_bin::model_profiles::parse;
 use maos_providers::model_profiles::{ModelProfiles, ProfileError, PROFILE_TOML};
 use maos_providers::request_plan::{
-    anthropic, kimi, responses, responses_table, served_output_cap, served_table, serviceable,
-    thinking_default_on, API_VERSION, KIMI_PROFILE_VERIFIED, PROFILE_VERIFIED,
-    RESPONSES_MIN_OUTPUT_TOKENS, RESPONSES_PROFILE_VERIFIED,
+    anthropic, continuation_kind, continuation_table, kimi, responses, responses_table,
+    served_output_cap, served_table, serviceable, thinking_default_on, API_VERSION,
+    KIMI_PROFILE_VERIFIED, PROFILE_VERIFIED, RESPONSES_MIN_OUTPUT_TOKENS,
+    RESPONSES_PROFILE_VERIFIED,
 };
 
 /// The family code (`opus`) of a `claude-<code>-{major}...` grammar.
@@ -1084,4 +1085,202 @@ fn every_shipped_openai_pin_is_served_by_the_driver() {
         }
     }
     assert!(seen >= 3, "the scan must find the shipped pins: {seen}");
+}
+
+/// Every id the profile declares, per provider: family and version `declares` plus exact
+/// `[[models]]` entries, flattened from the file as written (not through the resolver).
+fn declared_ids_by_provider(doc: &toml::Table) -> std::collections::BTreeSet<(String, String)> {
+    let mut out = std::collections::BTreeSet::new();
+    for (_, family) in doc["families"].as_table().expect("families") {
+        let provider = family["provider"].as_str().expect("provider");
+        let layers = std::iter::once(family).chain(
+            family
+                .get("versions")
+                .and_then(toml::Value::as_array)
+                .into_iter()
+                .flatten(),
+        );
+        for layer in layers {
+            for id in layer
+                .get("declares")
+                .and_then(toml::Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                out.insert((provider.to_owned(), id.as_str().expect("id").to_owned()));
+            }
+        }
+    }
+    for model in doc["models"].as_array().expect("models") {
+        out.insert((
+            model["provider"].as_str().expect("provider").to_owned(),
+            model["id"].as_str().expect("id").to_owned(),
+        ));
+    }
+    out
+}
+
+/// What the flattened declaration says a driver carries for one resolved id: the artifact kind
+/// the profile names, where the id is also one the driver is sent (served on the sent version,
+/// selected for Responses, or the one reviewed pin).
+fn declared_capability(
+    profiles: &ModelProfiles,
+    provider: &str,
+    id: &str,
+) -> Option<maos_domain::ports::continuation::ContinuationKind> {
+    use maos_domain::ports::continuation::ContinuationKind as Kind;
+    let profile = profiles.resolve(provider, id).ok()?;
+    let fact = profile.facts.get("continuation")?.as_str()?;
+    match (provider, fact) {
+        ("anthropic", "opaque-blocks") => profile
+            .facts
+            .get("served_api_version")
+            .is_some_and(|version| version == API_VERSION)
+            .then_some(Kind::AnthropicAssistantContent),
+        ("openai", "opaque-items") => (profile.facts.get("dialect")
+            == Some(&serde_json::json!("responses")))
+        .then_some(Kind::OpenAiOutputItems),
+        ("gemini", "part-signatures") => Some(Kind::GeminiModelContent),
+        ("kimi", "full-assistant-message") => Some(Kind::KimiAssistantMessage),
+        (_, "none") => None,
+        other => panic!("{id}: a continuation fact no driver reads: {other:?}"),
+    }
+}
+
+/// The complete runtime capability table equals the flattened profile declaration: the same
+/// rows, no extra, none missing, every unsupported combination included, and every other
+/// spelling of every family carries none.
+#[test]
+fn the_continuation_capability_table_equals_the_flattened_profile_declaration() {
+    use std::collections::BTreeSet;
+    let doc: toml::Table = PROFILE_TOML.parse().expect("profile TOML");
+    let profiles = parse(PROFILE_TOML).expect("reviewed profile validates");
+    let declared = declared_ids_by_provider(&doc);
+    assert!(declared.len() >= 24, "{}", declared.len());
+
+    let mut expected = BTreeSet::new();
+    let mut unsupported = 0usize;
+    for (provider, id) in &declared {
+        let capability = declared_capability(&profiles, provider, id);
+        assert_eq!(
+            continuation_kind(provider, id),
+            capability,
+            "{provider}/{id}: the driver and the profile disagree"
+        );
+        match capability {
+            Some(kind) => {
+                expected.insert((provider.clone(), id.clone(), kind.as_str()));
+            }
+            None => unsupported += 1,
+        }
+    }
+    let table: BTreeSet<(String, String, &str)> = continuation_table()
+        .into_iter()
+        .map(|(provider, id, kind)| (provider.to_owned(), id.to_owned(), kind.as_str()))
+        .collect();
+    assert_eq!(
+        continuation_table().len(),
+        table.len(),
+        "a row is listed twice"
+    );
+    assert_eq!(
+        table, expected,
+        "the runtime table differs from the declaration"
+    );
+    // Twelve served Anthropic ids, three Sol pins, one Gemini pin, one Kimi pin.
+    assert_eq!(table.len(), 17);
+    assert!(unsupported >= 8, "{unsupported}");
+
+    // Declared ids that the profile says carry a continuation but no driver serves: the combinations
+    // the table must show as unsupported.
+    for (provider, id) in [
+        ("anthropic", "claude-opus-4-5-20251101"),
+        ("anthropic", "claude-haiku-4-5-20251001"),
+        ("openai", "gpt-5.7-sol"),
+        ("openai", "gpt-6.2-sol"),
+    ] {
+        assert!(
+            continuation_kind(provider, id).is_none(),
+            "{provider}/{id} is not served"
+        );
+    }
+    // Every undeclared spelling carries none: grids of family spellings per provider.
+    let mut probes: Vec<(&str, String)> = Vec::new();
+    for id in openai_probes(&doc) {
+        probes.push(("openai", id));
+    }
+    for family in ["opus", "sonnet", "haiku", "fable", "unknown"] {
+        for major in [3, 4, 5, 6, 9] {
+            for minor in [0, 1, 5, 6, 8, 9] {
+                probes.push(("anthropic", format!("claude-{family}-{major}-{minor}")));
+                probes.push((
+                    "anthropic",
+                    format!("claude-{family}-{major}-{minor}-20261001"),
+                ));
+            }
+            probes.push(("anthropic", format!("claude-{family}-{major}")));
+        }
+    }
+    for major in [2, 3, 4, 9] {
+        for minor in [0, 1, 5, 6, 9] {
+            probes.push(("gemini", format!("gemini-{major}.{minor}-flash-lite")));
+            probes.push(("gemini", format!("gemini-{major}.{minor}-flash")));
+            probes.push(("gemini", format!("gemini-{major}.{minor}-pro")));
+            probes.push(("kimi", format!("kimi-k{major}.{minor}-pro")));
+        }
+        probes.push(("kimi", format!("kimi-k{major}-pro")));
+    }
+    for odd in [
+        "",
+        "gemini-3.5-flash-lite ",
+        "GEMINI-3.5-FLASH-LITE",
+        "kimi-k3.1-pro-0711",
+    ] {
+        probes.push(("gemini", odd.to_owned()));
+        probes.push(("kimi", odd.to_owned()));
+    }
+    for provider in ["ollama", "unknown-provider"] {
+        for id in ["llama3.1:8b", "qwen3", "gpt-6-sol", "claude-haiku-5-5", ""] {
+            probes.push((provider, id.to_owned()));
+        }
+    }
+    let (mut carried, mut refused) = (0usize, 0usize);
+    for (provider, id) in &probes {
+        let runtime = continuation_kind(provider, id);
+        let wanted = expected
+            .iter()
+            .find(|(p, i, _)| p == provider && i == id)
+            .map(|(_, _, kind)| *kind);
+        assert_eq!(runtime.map(|k| k.as_str()), wanted, "{provider}/{id:?}");
+        if runtime.is_some() {
+            carried += 1;
+        } else {
+            refused += 1;
+        }
+    }
+    assert!(carried >= 3 && refused >= 300, "{carried} / {refused}");
+    // Ollama declares no artifact kind at all.
+    for (provider, id) in declared.iter().filter(|(p, _)| p == "ollama") {
+        assert_eq!(continuation_kind(provider, id), None, "{id}");
+        assert_eq!(
+            profiles.resolve(provider, id).unwrap().facts["continuation"],
+            "none"
+        );
+    }
+}
+
+/// The three drivers' reviewed pins are the table's pins, and every id the driver sends
+/// through a tool turn is one it already sends for a single turn.
+#[test]
+fn the_continuation_pins_are_served_pins() {
+    for (provider, id, _) in continuation_table() {
+        assert!(serviceable(provider, id), "{provider}/{id} is not served");
+    }
+    assert_eq!(
+        (
+            maos_providers::request_plan::GEMINI_TOOL_TURN_MODEL,
+            maos_providers::request_plan::KIMI_TOOL_TURN_MODEL
+        ),
+        ("gemini-3.5-flash-lite", "kimi-k3.1-pro")
+    );
 }

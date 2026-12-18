@@ -16,7 +16,9 @@ mod world;
 
 use std::sync::Arc;
 
-use maos_bin::continuation_tracer::{registry_authority, Tracer, TracerError, LIST_EVENTS};
+use maos_bin::continuation_tracer::{
+    registry_authority, Tracer, TracerError, TurnSpec, LIST_EVENTS,
+};
 use maos_domain::cost::CostScope;
 use maos_domain::invariants::i1::{CapabilityToken, IntentClass, Scope};
 use maos_domain::ports::continuation::{
@@ -31,6 +33,9 @@ use maos_kernel_core::inference::InferencePortAdapter;
 use maos_providers::{OllamaProvider, Provider, ProviderError};
 use serde_json::{json, Value};
 use world::*;
+
+#[path = "continuation_isolation_s8/vendors.rs"]
+mod vendors;
 
 #[test]
 fn tracer_completes_a_tool_turn_and_runs_the_real_operation() {
