@@ -18,4 +18,4 @@ Failing tests are the identical set of 8 names at both revisions; the set differ
 - `resource_downgrade_strict_cpu_pid_and_failed_t2_spawns_emit_no_row`
 - `signed::installed_signed_manifest_journals_verified_publisher_and_rejects_tamper`
 
-These are the known environment-dependent reds (the `crypto_real_boot_20_13`, `spawned_scope_17_3c`, `wasm_skill_authoring_20_8` and `directed_task_22_4` targets and their siblings). Earlier builder reports of 16 to 139 failing tests came from stale fixture binaries and a half-built target directory while builders ran concurrently; after `build-test-fixtures` the failing set is these 8 at both revisions. A baseline taken from a second worktree sharing the target directory was discarded as contaminated.
+These 8 are environment-dependent reds present before any epic-35 or 31.7 change: the resource-downgrade and tier-2 spawn tests (they need cgroup and sandbox support not configured here) and one signed-manifest installation test. Neither set contains a test of a model, price, pin or continuation.
