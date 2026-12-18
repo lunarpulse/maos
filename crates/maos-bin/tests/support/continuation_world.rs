@@ -11,6 +11,7 @@ use maos_bin::continuation_tracer::{registry_authority, EventSource, Tracer, Tur
 use maos_domain::cost::CostScope;
 use maos_domain::invariants::i1::{CapabilityToken, IntentClass, Scope};
 use maos_domain::invariants::i9::SandboxTier;
+use maos_domain::ports::continuation::ContinuationOwner;
 use maos_domain::ports::crypto::{CryptoError, CryptoProvider};
 use maos_domain::ports::io_subsystem::{HttpExchange, IoError};
 use maos_domain::ports::IoSubsystemPort;
@@ -135,7 +136,17 @@ impl IoSubsystemPort for Counting {
     }
 }
 
-/// A read-only calendar the tracer's operation runs against.
+/// The one owner a [`Calendar`] serves.
+pub const CALENDAR_PRINCIPAL: &str = "alice";
+pub const CALENDAR_TASK: &str = "task-1";
+
+/// Whether `owner` is the one the single-owner test sources are configured for.
+pub fn is_calendar_owner(owner: &ContinuationOwner) -> bool {
+    owner.principal() == CALENDAR_PRINCIPAL && owner.task() == CALENDAR_TASK
+}
+
+/// A read-only calendar the tracer's operation runs against. It has one configured owner and
+/// refuses every other before it records or reads anything.
 pub struct Calendar {
     pub queries: Mutex<Vec<Value>>,
     pub fail: bool,
@@ -155,7 +166,10 @@ impl Calendar {
 }
 
 impl EventSource for Calendar {
-    fn list_events(&self, query: &Value) -> Result<Value, String> {
+    fn list_events_as(&self, owner: &ContinuationOwner, query: &Value) -> Result<Value, String> {
+        if !is_calendar_owner(owner) {
+            return Err("not authorized".into());
+        }
         self.queries.lock().unwrap().push(query.clone());
         if self.fail {
             return Err("calendar unavailable".into());

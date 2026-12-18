@@ -705,10 +705,10 @@ fn isolation_the_owner_is_checked_before_each_operation_and_handed_to_the_source
         seen: std::sync::Mutex<Vec<(String, String)>>,
     }
     impl EventSource for Revoking {
-        fn list_events(&self, _: &Value) -> Result<Value, String> {
-            panic!("the owner-aware entry point is the one the tracer calls")
-        }
         fn list_events_as(&self, owner: &ContinuationOwner, _: &Value) -> Result<Value, String> {
+            if !is_calendar_owner(owner) {
+                return Err("not authorized".into());
+            }
             self.seen
                 .lock()
                 .unwrap()
@@ -743,6 +743,215 @@ fn isolation_the_owner_is_checked_before_each_operation_and_handed_to_the_source
     assert_eq!(transport.posts(), 1);
 }
 
+/// A source holding the events of several owners. It authorizes the owner at each read against
+/// its own grants, which it can withdraw; it reads nothing for an owner it does not recognize.
+struct OwnerEvents {
+    events: Vec<((&'static str, &'static str), &'static str, &'static str)>,
+    grants: std::sync::Mutex<Vec<(String, String)>>,
+    /// Withdraw the first owner's grant once its first read has been served.
+    withdraw_after_first_read: bool,
+    reads: std::sync::Mutex<Vec<(String, String, bool)>>,
+}
+
+const ALICE_EVENT: &str = "ALICE-ONLY-EVENT-5a1f";
+const BOB_EVENT: &str = "BOB-ONLY-EVENT-93c2";
+
+impl OwnerEvents {
+    fn new(granted: &[(&str, &str)], withdraw_after_first_read: bool) -> Arc<Self> {
+        Arc::new(Self {
+            events: vec![
+                (("alice", "task-1"), "2026-12-19T09:30:00Z", ALICE_EVENT),
+                (("bob", "task-1"), "2026-12-19T14:00:00Z", BOB_EVENT),
+            ],
+            grants: std::sync::Mutex::new(
+                granted
+                    .iter()
+                    .map(|(p, t)| ((*p).to_owned(), (*t).to_owned()))
+                    .collect(),
+            ),
+            withdraw_after_first_read,
+            reads: Default::default(),
+        })
+    }
+
+    /// (principal, task, served) for each read, in order.
+    fn reads(&self) -> Vec<(String, String, bool)> {
+        self.reads.lock().unwrap().clone()
+    }
+}
+
+impl maos_bin::continuation_tracer::EventSource for OwnerEvents {
+    fn list_events_as(
+        &self,
+        owner: &maos_domain::ports::continuation::ContinuationOwner,
+        query: &Value,
+    ) -> Result<Value, String> {
+        let (principal, task) = (owner.principal().to_owned(), owner.task().to_owned());
+        let mut grants = self.grants.lock().unwrap();
+        let granted = grants.contains(&(principal.clone(), task.clone()));
+        self.reads
+            .lock()
+            .unwrap()
+            .push((principal.clone(), task.clone(), granted));
+        if !granted {
+            return Err("not authorized".into());
+        }
+        let (Some(start), Some(end)) = (query["start"].as_str(), query["end"].as_str()) else {
+            return Err("start and end are required".into());
+        };
+        let mine: Vec<Value> = self
+            .events
+            .iter()
+            .filter(|((p, t), s, _)| *p == principal && *t == task && *s >= start && *s < end)
+            .map(|(_, s, title)| json!({ "start": s, "title": title }))
+            .collect();
+        if self.withdraw_after_first_read {
+            grants.clear();
+        }
+        Ok(json!({ "events": mine }))
+    }
+}
+
+fn two_call_reply() -> String {
+    let mut two: Value = serde_json::from_str(FIRST_REPLY).unwrap();
+    let mut second_call = two["content"][3].clone();
+    second_call["id"] = json!("toolu_synthetic_02");
+    two["content"].as_array_mut().unwrap().push(second_call);
+    two.to_string()
+}
+
+#[test]
+fn owner_source_authorization_two_owners_each_reach_the_model_with_only_their_events() {
+    let world = World::new();
+    let source = OwnerEvents::new(&[("alice", "task-1"), ("bob", "task-1")], false);
+    for (principal, own, other) in [
+        ("alice", ALICE_EVENT, BOB_EVENT),
+        ("bob", BOB_EVENT, ALICE_EVENT),
+    ] {
+        let transport = Counting::with(&[FIRST_REPLY, FINAL_REPLY]);
+        let tracer = Tracer::new(
+            world.port(driver(&transport)),
+            registry_authority(Arc::clone(&world.registry)),
+            Arc::clone(&source) as Arc<dyn maos_bin::continuation_tracer::EventSource>,
+        );
+        let token = world.owned_token(principal, "task-1");
+        tracer.run(&spec(), &token).expect("the turn completes");
+        assert_eq!(transport.posts(), 2, "{principal}");
+        let second = transport.body(1);
+        assert!(
+            second.contains(own),
+            "{principal}: own event reached the model"
+        );
+        assert!(
+            !second.contains(other),
+            "{principal}: another owner's event reached the model"
+        );
+        assert!(!transport.body(0).contains(other), "{principal}");
+    }
+    assert_eq!(
+        source.reads(),
+        [
+            ("alice".to_owned(), "task-1".to_owned(), true),
+            ("bob".to_owned(), "task-1".to_owned(), true)
+        ],
+        "one read per owner, each as that owner"
+    );
+}
+
+#[test]
+fn owner_source_authorization_an_owner_the_source_does_not_recognize_gets_nothing() {
+    let world = World::new();
+    let source = OwnerEvents::new(&[("alice", "task-1"), ("bob", "task-1")], false);
+    let transport = Counting::with(&[FIRST_REPLY, FINAL_REPLY]);
+    let tracer = Tracer::new(
+        world.port(driver(&transport)),
+        registry_authority(Arc::clone(&world.registry)),
+        Arc::clone(&source) as Arc<dyn maos_bin::continuation_tracer::EventSource>,
+    );
+    // Authenticated by the registry, but unknown to the source.
+    let token = world.owned_token("carol", "task-1");
+    tracer
+        .run(&spec(), &token)
+        .expect("the model is told the read failed");
+    let second = transport.body(1);
+    assert!(!second.contains(ALICE_EVENT) && !second.contains(BOB_EVENT));
+    let second: Value = serde_json::from_str(&second).unwrap();
+    let result = &second["messages"][2]["content"][0];
+    assert_eq!(result["is_error"], true);
+    assert_eq!(result["content"], "not authorized");
+    assert_eq!(
+        source.reads(),
+        [("carol".to_owned(), "task-1".to_owned(), false)]
+    );
+
+    // An owner whose registry token is unknown reaches neither the source nor the wire.
+    let transport = Counting::with(&[FIRST_REPLY, FINAL_REPLY]);
+    let tracer = Tracer::new(
+        world.port(driver(&transport)),
+        registry_authority(Arc::clone(&world.registry)),
+        Arc::clone(&source) as Arc<dyn maos_bin::continuation_tracer::EventSource>,
+    );
+    let unbound = world.token(CostScope::default());
+    let error = tracer.run(&spec(), &unbound).expect_err("no owner");
+    assert!(matches!(error, TracerError::Unauthenticated), "{error:?}");
+    assert_eq!(transport.posts(), 0);
+    assert_eq!(source.reads().len(), 1, "the source was not read");
+}
+
+#[test]
+fn owner_source_authorization_a_grant_withdrawn_at_the_source_refuses_the_next_read() {
+    let world = World::new();
+    let source = OwnerEvents::new(&[("alice", "task-1"), ("bob", "task-1")], true);
+    let transport = Counting::with(&[&two_call_reply(), FINAL_REPLY]);
+    let tracer = Tracer::new(
+        world.port(driver(&transport)),
+        registry_authority(Arc::clone(&world.registry)),
+        Arc::clone(&source) as Arc<dyn maos_bin::continuation_tracer::EventSource>,
+    );
+    // The registry still authenticates alice for both calls; only the source decides.
+    let token = world.owned_token("alice", "task-1");
+    tracer.run(&spec(), &token).expect("the turn completes");
+    let second = transport.body(1);
+    assert!(!second.contains(BOB_EVENT));
+    assert_eq!(
+        second.matches(ALICE_EVENT).count(),
+        1,
+        "served once, then refused"
+    );
+    let second: Value = serde_json::from_str(&second).unwrap();
+    let results = &second["messages"][2]["content"];
+    assert_ne!(results[0]["is_error"], true, "the first read was served");
+    assert_eq!(results[1]["is_error"], true);
+    assert_eq!(results[1]["content"], "not authorized");
+    assert_eq!(
+        source.reads(),
+        [
+            ("alice".to_owned(), "task-1".to_owned(), true),
+            ("alice".to_owned(), "task-1".to_owned(), false)
+        ]
+    );
+}
+
+#[test]
+fn owner_source_authorization_a_single_owner_source_checks_its_configured_owner() {
+    let world = World::new();
+    let transport = Counting::with(&[FIRST_REPLY, FINAL_REPLY]);
+    let calendar = Calendar::new(false);
+    let tracer = world.tracer(world.port(driver(&transport)), Arc::clone(&calendar));
+    let token = world.owned_token("bob", "task-1");
+    tracer
+        .run(&spec(), &token)
+        .expect("the model is told the read failed");
+    let second: Value = serde_json::from_str(&transport.body(1)).unwrap();
+    let result = &second["messages"][2]["content"][0];
+    assert_eq!(result["is_error"], true);
+    assert_eq!(result["content"], "not authorized");
+    assert!(
+        calendar.queries().is_empty(),
+        "nothing was read for another owner"
+    );
+}
+
 #[test]
 fn tracer_refuses_a_reply_that_asks_for_too_many_operations_before_running_any() {
     let world = World::new();
@@ -768,9 +977,13 @@ fn tracer_refuses_a_reply_that_asks_for_too_many_operations_before_running_any()
 #[test]
 fn tracer_tells_the_model_an_oversized_result_failed_and_never_sends_it() {
     use maos_bin::continuation_tracer::EventSource;
+    use maos_domain::ports::continuation::ContinuationOwner;
     struct Huge;
     impl EventSource for Huge {
-        fn list_events(&self, _: &Value) -> Result<Value, String> {
+        fn list_events_as(&self, owner: &ContinuationOwner, _: &Value) -> Result<Value, String> {
+            if !is_calendar_owner(owner) {
+                return Err("not authorized".into());
+            }
             Ok(json!({ "events": "e".repeat(maos_domain::ports::continuation::MAX_RESULT_BYTES) }))
         }
     }

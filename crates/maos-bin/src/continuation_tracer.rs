@@ -31,27 +31,24 @@ use maos_kernel_core::capability::CapabilityRegistryAdapter;
 pub const LIST_EVENTS: &str = "list_events";
 
 /// A read-only source of calendar events.
+///
+/// Every source decides, at the read itself, whether the authenticated owner may see what it
+/// holds: there is no owner-agnostic entry point. A source with a single owner checks its
+/// configured owner; it never ignores the argument.
 pub trait EventSource: Send + Sync {
-    /// The events matching `query`, as the JSON the model reads, or the
-    /// failure the model is told about.
+    /// The events matching `query` that `owner` is authorized to read, as the JSON the model
+    /// reads, or the failure the model is told about. The tracer has just authenticated
+    /// `owner`; the source still makes its own decision and refuses an owner it does not
+    /// recognize before it reads anything.
     ///
     /// # Errors
-    /// A fixed failure message, sent back to the model as an error result.
-    fn list_events(&self, query: &serde_json::Value) -> Result<serde_json::Value, String>;
-
-    /// As [`Self::list_events`], for work done on behalf of `owner`, whom the tracer has just
-    /// authenticated. A source that enforces authorization at the read itself overrides this;
-    /// the default ignores the owner.
-    ///
-    /// # Errors
-    /// A fixed failure message, sent back to the model as an error result.
+    /// A fixed failure message, sent back to the model as an error result. It never carries
+    /// the owner, the query or anything the source holds.
     fn list_events_as(
         &self,
-        _owner: &ContinuationOwner,
+        owner: &ContinuationOwner,
         query: &serde_json::Value,
-    ) -> Result<serde_json::Value, String> {
-        self.list_events(query)
-    }
+    ) -> Result<serde_json::Value, String>;
 }
 
 /// The owner authority backed by the kernel's capability registry: a token the
@@ -223,10 +220,7 @@ impl Tracer {
         // call here is within the limits; the owner is re-authenticated before each one.
         let mut results = Vec::with_capacity(calls.len());
         for call in &calls {
-            if self.authority.owner_of(token).as_ref() != Some(&owner) {
-                return Err(TracerError::Revoked);
-            }
-            results.push(self.answer(&owner, call));
+            results.push(self.answer(token, &owner, call)?);
         }
         if self.authority.owner_of(token).as_ref() != Some(&owner) {
             return Err(TracerError::Revoked);
@@ -264,10 +258,22 @@ impl Tracer {
         })
     }
 
-    /// Run the operation a call names, or say it is unknown. A failure is the
-    /// result the model is told about, not the turn's failure; a result over the per-result
-    /// limit is told as a failure, never sent.
-    fn answer(&self, owner: &ContinuationOwner, call: &ToolCall) -> ToolResult {
+    /// Run the operation a call names, or say it is unknown. The owner is authenticated again
+    /// immediately before the source is read. A failure is the result the model is told about,
+    /// not the turn's failure; a result over the per-result limit is told as a failure, never
+    /// sent.
+    ///
+    /// # Errors
+    /// [`TracerError::Revoked`] when `owner` is no longer the token's authenticated owner.
+    fn answer(
+        &self,
+        token: &CapabilityToken,
+        owner: &ContinuationOwner,
+        call: &ToolCall,
+    ) -> Result<ToolResult, TracerError> {
+        if self.authority.owner_of(token).as_ref() != Some(owner) {
+            return Err(TracerError::Revoked);
+        }
         let outcome = if call.name == LIST_EVENTS {
             self.events
                 .list_events_as(owner, &call.input)
@@ -275,7 +281,7 @@ impl Tracer {
         } else {
             Err("unknown tool".to_owned())
         };
-        match outcome {
+        Ok(match outcome {
             Ok(content) if content.len() <= MAX_RESULT_BYTES => ToolResult {
                 tool_use_id: call.id.clone(),
                 content,
@@ -295,7 +301,7 @@ impl Tracer {
                 },
                 is_error: true,
             },
-        }
+        })
     }
 }
 
