@@ -1,7 +1,7 @@
 ---
 epic: epic-33-provider-dialects
 date: 2026-12-18
-verdict: rejected
+verdict: accepted-with-open-items
 criteria: declared
 headless: true
 ---
@@ -9,6 +9,21 @@ headless: true
 # Provider dialects retrospective
 
 ## Rerun
+
+### Second rerun — 2026-12-18
+
+Triggered by the operator decisions in `84a099e2` and the epic 31 evidence and reconciliation in `5f683fb7`. Previous verdict **rejected**; new machine verdict **accepted-with-open-items**. The complete inventory `ae7a8be5..5f683fb7` contains those two commits; historical implementation ranges below remain unchanged. All three ticket rows remain done/done, with no pending tickets. This rerun inspected the actual changes, plans and current parser, not just commit subjects; no runtime tests or live calls were run.
+
+- **F1, high — unchanged, accepted exception:** [33.1 plan](tickets/story-openai-is-served-through-responses-with-no-server-side-storage-plan.md#operator-ratification-required) records the named operator's specific substitution and ordering exception. It does not make an unperformed human review occur; it is a human decision on that gate.
+- **F2, medium — remains closed:** [steward decisions](../../../../xtask/model-profile-steward-decisions.toml) record the operator's ratification of the 42 rows. This does not ratify unrelated decisions.
+- **F3, medium — open, deferred to provider owner:** [Kimi plan](tickets/story-kimi-reasoning-is-requested-on-chat-plan.md#implementation-notes) rules the null-content case out of scope; [current parser](../../../../crates/maos-providers/src/openai.rs#L763) still rejects null before reading `finish_reason` or usage. The [later tool-turn evidence](../epic-34-continuations/tickets/story-the-remaining-vendors-keep-their-continuation-artifacts-plan.md#implementation-notes) describes nullable content and `length` separately, not an actual capped single-turn null-content reply with usage. The risk is conditional; no actual zero charge is established. Obtain evidence and decide the bounded handling without substituting reasoning for content.
+- **F4, medium — closed as a decision, limitations remain:** the [34.2 operator ratification](../epic-34-continuations/tickets/story-the-remaining-vendors-keep-their-continuation-artifacts-plan.md#operator-ratification-2026-12-18) expressly accepts D11's refusal of system prompts on OpenAI, Gemini and Kimi tool turns and that ticket's effective-request audit limitation. The [34.1 exception](../epic-34-continuations/tickets/story-the-first-tool-turn-keeps-its-continuation-state-plan.md#operator-exception-2026-12-18) accepts its system-prompt, tool-definition and tool-result journal limitation. These are human decisions, not implemented audit coverage or proof of vendor interoperability; continuation is outside this epic.
+- **F5, low — open, deferred to test-infrastructure owner:** the [Anthropic timing observation](tickets/story-anthropic-is-served-on-the-2026-10-21-version-plan.md#implementation-notes) and [Responses telemetry observation](tickets/story-openai-is-served-through-responses-with-no-server-side-storage-plan.md) still lack controlled baseline attribution. The [31 re-verification](../epic-31-model-identity-and-profiles/evidence/landing-exits-2026-12-18.md#limits) explicitly did not run baseline-red/flaky tests; it does not resolve these observations. Neither is established as a provider regression.
+- **F6, high — closed by specific exception:** [33.3's description and boundary](tickets/story-anthropic-is-served-on-the-2026-10-21-version.md#boundaries-and-stop-conditions) require a person to review the independent golden diff before cutover. The [operator exception](tickets/story-anthropic-is-served-on-the-2026-10-21-version-plan.md#operator-exception-2026-12-18) explicitly waives the separate pre-cutover person review for this ticket and substitutes the independent recomputation and evidence review. The named operator's decision addresses this particular gate, including its timing; it does not assert that a person performed that review, that the recomputation was a human approval, or that vendor behavior was live-validated.
+
+F3 and F5 are named, role-owned, low/medium deferred items, not epic Done-when gates. Their owners are proposed roles, not confirmed individual assignments. The exception decisions resolve the human-gate blockers without erasing their historical limitations.
+
+### First rerun — 2026-12-18
 
 2026-12-18, triggered by operator ratification `e68f2f59` and the 32.2 fix `d94a8852`. Previous verdict **rejected**; new verdict **rejected**. These commits are the complete `e321d25f..d94a8852` log; the original epic implementation ranges below remain cut at their historical endpoints, not extended to include later unrelated work.
 
@@ -34,7 +49,7 @@ headless: true
 
 The range pre-pass used `git_evidence.py` once for each stated range with the respective story reference; all baselines are on the mainline and each range has zero merges. Range endpoints follow build order rather than ticket order; the final cut is inferred from the last epic review fix, not a recorded terminal baseline. Epic 34 subsequently changed shared providers, so comparisons to current `HEAD` are labeled separately. The entry `find` output exposes empty description/verify after pull; [tickets.toml](tickets/tickets.toml) retains the original registration and the stories hold the expanded criteria. No run folders or companion files are declared. Orchestrator session logs are unavailable; process observations below are limited to plans, evidence notes and named commits, not reconstructed discussions.
 
-The following sections preserve first-run evidence; the Rerun section above supersedes stale first-run statements about pending ratification and records the new F6.
+The following sections preserve first-run evidence; the second Rerun above supersedes historical dispositions and statements about pending ratification or unresolved F6.
 ## Findings
 
 ### Spec reconciliation and adversarial lens
@@ -42,7 +57,7 @@ The following sections preserve first-run evidence; the Rerun section above supe
 - **F1 — High, changed:** human review was bypassed but the operator accepted the specific exception; see Rerun for evidence, limits and prevention.
 - **F2 — Medium, closed:** 36 Anthropic and six OpenAI steward rows were ratified; see Rerun for evidence and prevention.
 - **F3 — Medium, conditional: a Kimi capped reply with explicit null content loses usable usage.** [Kimi plan deferred item and Review Triage](tickets/story-kimi-reasoning-is-requested-on-chat-plan.md#review-triage-log) and [`parse_openai_response`](../../../../crates/maos-providers/src/openai.rs) show the parser requires a string before reading finish reason or usage. Empty string works; whether Kimi emits null at `length` is unestablished. This predates the change and is not evidence of a real vendor response or necessarily a zero charge. **Disposition:** defer pending vendor evidence and a scoped Kimi-only handling decision; preserve receipt validation and never substitute reasoning content. Prevention: inventory null/empty metering cases against vendor evidence before dialect changes.
-- **F4 — Medium, boundary/open decision: later continuation work narrows service and audit.** [34.2 review fix round](../epic-34-continuations/tickets/story-the-remaining-vendors-keep-their-continuation-artifacts-plan.md#review-fix-round) records a system prompt refused on OpenAI, Gemini and Kimi tool turns as an operator ratification item, and notes the kernel journal lacks the effective request's tool definitions/results. [34.1 review fix round](../epic-34-continuations/tickets/story-the-first-tool-turn-keeps-its-continuation-state-plan.md#review-fix-round) retains an analogous audit limitation. These are not failures of epic 33's explicitly tool-free scope; they limit cross-epic claims. **Disposition:** defer to continuation owner/operator, with explicit acceptance or remediation and no claim of full request audit. Prevention: make boundary contract and D-row scope changes explicit before closure.
+- **F4 — Medium, boundary/decision accepted: later continuation work narrows service and audit.** [34.2 review fix round](../epic-34-continuations/tickets/story-the-remaining-vendors-keep-their-continuation-artifacts-plan.md#review-fix-round) records a system prompt refused on OpenAI, Gemini and Kimi tool turns as an operator ratification item, and notes the kernel journal lacks the effective request's tool definitions/results. [34.1 review fix round](../epic-34-continuations/tickets/story-the-first-tool-turn-keeps-its-continuation-state-plan.md#review-fix-round) retains an analogous audit limitation. These are not failures of epic 33's explicitly tool-free scope; they limit cross-epic claims. **Disposition:** defer to continuation owner/operator, with explicit acceptance or remediation and no claim of full request audit. Prevention: make boundary contract and D-row scope changes explicit before closure.
 - **F5 — Low: baseline and timing evidence is not uniformly clean.** [33.3 Implementation Notes](tickets/story-anthropic-is-served-on-the-2026-10-21-version-plan.md#implementation-notes) records ten baseline-equal failures and one newly observed timing failure that passed twice alone. [33.1 plan deferred](tickets/story-openai-is-served-through-responses-with-no-server-side-storage-plan.md) records a different telemetry timing failure, passing isolated and twice at target level, with baseline causality unverified. **Disposition:** defer to test-infrastructure owner; isolate/reproduce under controlled conditions without labeling either as a proven provider regression. Prevention: keep a named baseline and require nonzero test counts.
 
 ### Requirement-to-implementation reconciliation
@@ -91,6 +106,16 @@ These exercise fake transport, not an end-to-end running application or a vendor
 
 ## Previous-retro follow-through
 
+Second-rerun update against [epic 32's current action items](../epic-32-reasoning-intent-and-replay/epic-32-reasoning-intent-and-replay-retrospective.md#action-items):
+1. Product owner and evaluation maintainer — reconcile observed-live and v2 replay behavior with 32.2 criterion 5: **human deviation accepted**, specifically in the [32.2 operator ratification](../epic-32-reasoning-intent-and-replay/tickets/story-the-judge-and-evaluation-reports-record-what-was-applied-plan.md#operator-ratification-2026-12-18); this accepts the deviation rather than changing the original criterion.
+2. Provider and cassette maintainers — decide and test malformed published-count invariant and effort degradation: **no evidence found** of both decisions and tests; the [32.3 triage](../epic-32-reasoning-intent-and-replay/tickets/story-journey-cassettes-record-the-applied-plan-plan.md#review-triage-log) and [32.1 triage](../epic-32-reasoning-intent-and-replay/tickets/story-reasoning-intent-and-applied-reach-every-caller-plan.md#review-triage-log) remain the cited limits.
+3. Test infrastructure owner — remediate or accountably quarantine baseline reds and flakes and measure hosted image cap: **partial**, [31 exit evidence](../epic-31-model-identity-and-profiles/evidence/landing-exits-2026-12-18.md#limits) explicitly excludes the baseline-red/flaky tests and exact-revision hosted image measurement; no full remediation found.
+4. Engineering lead — assess cassette module separation and retain registered seam witnesses: **partial**, the [32.3 registry](../epic-32-reasoning-intent-and-replay/tickets/tickets.toml) registers the legacy replay witness; no evidence of the module assessment or general requirement found.
+
+For epic 31 carry-overs, the [31.4 story reconciliation](../epic-31-model-identity-and-profiles/tickets/story-one-resolver-decides-sampling-and-the-anthropic-off-switch.md#reconciliation-2026-12-18) now records the forward-inheritance discrepancy, and [landing-exit evidence](../epic-31-model-identity-and-profiles/evidence/landing-exits-2026-12-18.md) covers the final steward fix at revision `84a099e2`, but not hosted image measurement or all baseline reds. The [31.3 retirement item](../epic-31-model-identity-and-profiles/tickets/story-a-reviewed-profile-file-carries-the-provider-default-models-plan.md#open-item-accepted-at-epic-close-2026-12-18) is an orchestrator ruling explicitly awaiting operator confirmation, not operator approval. No new evidence was found for the remaining previous-retro carry-overs listed below.
+
+The prior rerun's follow-through, retained as historical context:
+
 The [previous epic 32 retrospective](../epic-32-reasoning-intent-and-replay/epic-32-reasoning-intent-and-replay-retrospective.md#action-items) now exists; its seven proposed actions were checked:
 1. **Evaluation maintainer + product owner — repeat denominator:** `d94a8852` changes [`distill_eval.rs`](../../../../crates/maos-bench/src/distill_eval.rs) to aggregate first passes in the sidecar; [`eval_distill_18_3.rs`](../../../../crates/maos-bin/tests/eval_distill_18_3.rs) asserts record and offline replay equality at repeat counts 2 and 3. No test was rerun here.
 2. **Ticket-store maintainer — strict legacy replay verify:** registered in the [32.3 entry](../epic-32-reasoning-intent-and-replay/tickets/tickets.toml) by `d94a8852`; general nonzero enforcement is not established.
@@ -106,10 +131,10 @@ The previous 32 retrospective's own follow-through recorded the 31 action sectio
 
 All are proposals, not applied or assigned to a named individual:
 
-1. **Operator and provider owner — evidence/decision, F6:** locate and record the person who reviewed the Anthropic before/after golden diff before cutover, or request a specific operator decision about the missing evidence and ordering.
+1. **Engineering lead — prevention, F6:** preserve the explicit operator exception and require a recorded named-human checkpoint or a specific exception before future cutovers. The instance is accepted as excepted; no retrospective person review is claimed.
 2. **Engineering lead — prevention, F1–F2:** require recorded named-human approval of fixtures and steward escalations at the gate; do not treat independent recomputation or a delegated label as a human review.
 3. **Provider owner — evidence then remediation, F3:** establish whether Kimi `length` can contain null content with usage; if supported, implement/test only that case preserving usage, receipt checks and secrecy; otherwise document a bounded refusal policy.
-4. **Continuation and audit owners — spec reconciliation, F4:** present 34.2's three-wire system-prompt refusal and both effective-request journal gaps to the operator for explicit acceptance or remediation; do not represent digest-only replay as a full audit transcript.
+4. **Continuation and audit owners — prevention, F4:** preserve the operator-accepted three-wire refusal and audit limitations in service and audit claims; do not represent digest-only replay as a full audit transcript.
 5. **Test-infrastructure owner — process, F5:** investigate the two timing observations with isolated baseline comparisons and track the four baseline-red targets separately; enforce nonzero verify counts and guard-specific negative tests in subsequent stories.
 
 ## Decision records
@@ -121,18 +146,18 @@ Proposed only; user approval was not given and no ADR file was written. Check fo
 
 ## Acceptance verdict
 
-**rejected** — declared criteria. All tickets are done, so the unfinished-ticket fail-safe does not apply. The operator accepted the specific 33.1 exception (F1), but this did not perform the review; 42 steward rows were ratified (F2). Separately, the 33.3 person-review requirement is not evidenced or excepted (F6). The 33.1 decision does not authorize substituting for 33.3. Thus the required review is not demonstrated and the machine verdict remains rejected. F3–F5 remain open. No general human acceptance of the epic is recorded.
+**accepted-with-open-items** — declared criteria, machine decision. All three tickets are finished; the plans report the recorded landing exits and this retrospective exists. The operator accepted distinct specific exceptions for the 33.1 and 33.3 review checkpoints (F1 and F6), without retroactively performing the person reviews, and ratified the steward rows (F2). The operator also accepted the separate continuation limitations (F4). F3 (medium, provider owner) and F5 (low, test-infrastructure owner) remain deferred and tracked in the Rerun and action items; neither is a Done-when gate. This is not a general human acceptance or an assertion of live vendor validation, full-suite reruns, or resolved baseline flakes.
 
 ## Open questions
 
-- Where is the 33.3 pre-cutover person-review record, or what specific disposition does the operator give that gap?
+- The 33.3 person review was not established; the operator excepted it as described above. How should future reviews prevent recurrence?
 - Does the reviewed Kimi contract permit null content on a capped reply, and if so how should actual usage be preserved?
-- Will the operator accept 34.2's system-prompt narrowing and the effective-request audit gaps, or require additional work?
+- The operator accepted 34.2's system-prompt narrowing and the recorded audit gaps in 34.1 and 34.2; when will supported system-prompt wire evidence or stronger audit coverage become available?
 - The complete filter chain, vendor interoperability, historical process discussions, independent exhaustive diff review, and actual running-system behavior remain unobserved in this retrospective.
 
 ## Assumptions
 
 - The explicit headless slug resolves to this epic; `status` is authoritative for ticket completion, not human approval. No pending ticket was inferred.
 - `df1f652b` is the last epic-specific implementation/review commit; `d676611f` records shared done status. Later continuation work is separately attributed.
-- Machine verdict is rejected because the distinct 33.3 person-review checkpoint is not evidenced or excepted, not because unfinished tickets exist. The 33.1 exception is accepted only to its explicit scope.
+- Machine verdict is accepted-with-open-items because the distinct 33.1 and 33.3 gates have specific operator exceptions and the remaining F3 and F5 are deferred non-gate risks; no unfinished tickets exist. Neither exception is treated as a performed person review or general epic approval.
 - Each of the five action items and both ADR candidates is proposed without human approval; role owners are suggested, not confirmed assignments. No decision location or ticket was modified.
