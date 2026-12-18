@@ -1619,6 +1619,139 @@ fn a_request_the_responses_dialect_cannot_carry_is_refused_before_a_reservation(
     assert_eq!(spend(), 106_000);
 }
 
+/// One Responses request through the budget guard with `reply` on the wire: the driver is the
+/// OpenAI one on a priced Sol pin, the epoch has one admission. Returns the call's result, the
+/// transport call count and the ledger rows `(state, reserved, settled)`.
+fn responses_exchange(
+    reply: serde_json::Value,
+    max_tokens: u32,
+) -> (
+    Result<InferenceResponse, InferenceError>,
+    usize,
+    Vec<(String, i64, Option<i64>)>,
+) {
+    let policy = json!({
+        "version": 1, "delta_ms": 1000, "max_admissions": 1, "max_outstanding": 1,
+        "max_attempt_micro_usd": 50_000,
+        "prices": [{"provider":"local","model":"gpt-6.1-sol","in_micro_per_1k":100,
+                    "out_micro_per_1k":300,"max_input_tokens":1000,"default":true}],
+        "budgets": [{"spirit": SPIRIT, "limit_micro_usd": 100_000}],
+    })
+    .to_string();
+    let wire = Arc::new(Wire {
+        posts: AtomicUsize::new(0),
+        reply: StdMutex::new(serde_json::to_vec(&reply).unwrap()),
+    });
+    let transport = Arc::clone(&wire);
+    let h = Bud::with_driver(Plane::sso(override_permit(&alice())), &policy, move |_| {
+        Arc::new(
+            maos_providers::OpenAiProvider::with_api_key(
+                transport,
+                "https://api.openai.com".into(),
+                "gpt-6.1-sol".into(),
+                "fake-key".into(),
+            )
+            .unwrap(),
+        )
+    });
+    h.ctl.tick().unwrap();
+    let options = InferenceOptions {
+        max_tokens,
+        temperature: None,
+        model_id: None,
+    };
+    let result = h.port.complete(InferenceRequest::new(
+        h.pid,
+        h.token.clone(),
+        "hello".into(),
+        options,
+        Some("local".into()),
+        vec![],
+    ));
+    (result, wire.posts.load(Ordering::SeqCst), h.attempts())
+}
+
+fn cut_off(usage: Option<serde_json::Value>) -> serde_json::Value {
+    let mut reply = json!({
+        "id": "resp-cut", "model": "gpt-6.1-sol", "status": "incomplete",
+        "incomplete_details": { "reason": "max_output_tokens" },
+        "output": [{ "type": "message", "role": "assistant",
+                    "content": [{ "type": "output_text", "text": "Hel" }] }],
+    });
+    if let Some(usage) = usage {
+        reply["usage"] = usage;
+    }
+    reply
+}
+
+/// A cut-off Responses reply with no usable usage is a malformed reply, so the request stays
+/// charged at its full reservation; the same reply with valid usage settles at the actual charge,
+/// which differs from the reservation.
+#[test]
+fn a_cut_off_responses_reply_without_usage_keeps_the_full_reservation() {
+    // 64 output tokens reserve 1000 * 100 + 64 * 300 per price unit.
+    let reserved = 100_000 + 64 * 300;
+    for (name, usage) in [
+        ("absent usage", None),
+        ("null usage", Some(serde_json::Value::Null)),
+    ] {
+        let (result, posts, attempts) = responses_exchange(cut_off(usage), 64);
+        assert!(
+            matches!(result, Err(InferenceError::MalformedResponse(_))),
+            "{name}: {result:?}"
+        );
+        assert_eq!(posts, 1, "{name}");
+        assert_eq!(attempts.len(), 1, "{name}");
+        let (state, held, settled) = &attempts[0];
+        assert_eq!(*held, reserved, "{name}");
+        assert_eq!(
+            settled.unwrap_or(*held),
+            reserved,
+            "{name}: charged at the reservation ({state})"
+        );
+    }
+    let (result, posts, attempts) = responses_exchange(
+        cut_off(Some(json!({ "input_tokens": 11, "output_tokens": 30 }))),
+        64,
+    );
+    result.expect("a cut-off reply with usage is an answer");
+    assert_eq!(posts, 1);
+    assert_eq!(attempts.len(), 1);
+    assert_eq!(attempts[0].1, reserved);
+    assert_eq!(
+        attempts[0].2,
+        Some(11 * 100 + 30 * 300),
+        "the actual charge"
+    );
+}
+
+/// The Responses output cap has a ceiling: one above it is refused by the driver before a
+/// reservation (no transport call, no spend, no ledger row), the ceiling itself is sent and, as
+/// a dispatched request with a malformed reply, charged at its reservation. The budget ceilings
+/// here are high enough that only the driver can refuse.
+#[test]
+fn a_responses_output_cap_above_the_model_maximum_is_refused_before_a_reservation() {
+    let (result, posts, attempts) = responses_exchange(json!({}), 128_001);
+    match result {
+        Err(InferenceError::MalformedResponse(message)) => assert_eq!(
+            message,
+            "request refused: the output cap is above the model's maximum"
+        ),
+        other => panic!("expected the driver's refusal, got {other:?}"),
+    }
+    assert_eq!(posts, 0, "no transport call");
+    assert_eq!(attempts, vec![], "a refused request writes no reservation");
+
+    let (result, posts, attempts) = responses_exchange(json!({}), 128_000);
+    assert!(
+        matches!(result, Err(InferenceError::MalformedResponse(_))),
+        "{result:?}"
+    );
+    assert_eq!(posts, 1, "the ceiling itself is sent");
+    assert_eq!(attempts.len(), 1);
+    assert_eq!(attempts[0].1, 100_000 + 128_000 * 300);
+}
+
 const DAY_NS: u64 = 86_400_000_000_000;
 
 /// R6 — time going backwards across a month is refused at the tick and at admission, and a

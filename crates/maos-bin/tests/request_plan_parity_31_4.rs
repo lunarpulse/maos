@@ -11,7 +11,7 @@ use maos_providers::model_profiles::{ModelProfiles, ProfileError, PROFILE_TOML};
 use maos_providers::request_plan::{
     anthropic, kimi, responses, responses_table, served_output_cap, served_table, serviceable,
     thinking_default_on, API_VERSION, KIMI_PROFILE_VERIFIED, PROFILE_VERIFIED,
-    RESPONSES_PROFILE_VERIFIED,
+    RESPONSES_MIN_OUTPUT_TOKENS, RESPONSES_PROFILE_VERIFIED,
 };
 
 /// The family code (`opus`) of a `claude-<code>-{major}...` grammar.
@@ -829,8 +829,13 @@ fn responses_plan_matches_reviewed_profile() {
             off["kind"] == "guaranteed" && off["value"] == "none",
             "{id}: none is the off switch exactly where the model takes it"
         );
+        assert_eq!(
+            profile.facts["max_output_tokens"].as_u64(),
+            Some(u64::from(plan.max_output_tokens)),
+            "{id}: output ceiling"
+        );
         assert!(
-            profile.facts["max_output_tokens"].as_u64() >= Some(16),
+            plan.max_output_tokens >= RESPONSES_MIN_OUTPUT_TOKENS,
             "{id}: the cap range must hold the Responses minimum"
         );
         assert!(profile.snapshot_date.is_none(), "{id}");

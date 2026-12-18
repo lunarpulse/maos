@@ -97,7 +97,7 @@ Files changed: `crates/maos-providers/src/{openai,request_plan,known_models,mode
 
 Migrated tests: none. No existing test needed its expectation changed.
 
-Planted reds (21 mutations, each in place on a clean committed file, red shown, restored with `git checkout -- <file>`, `git diff --stat` empty, green rerun; red/green wall-clock 0.3-11.5 s each, incremental builds):
+Planted reds (22 mutations, each in place on a clean committed file, red shown, restored with `git checkout -- <file>`, `git diff --stat` empty, green rerun; red/green wall-clock 0.3-11.5 s each, incremental builds):
 
 | Plant | File | Red test |
 |---|---|---|
@@ -152,6 +152,16 @@ Note: `evidence/openai-responses-wire-2026-12-18.md` (vendor sources retrieved 2
 | HTTP 400 | HTTP 400 body and statuses | partial | fixed generic body (D11; Not found 5) |
 | Retention | Retention qualification | yes | runbook and profile comment (D12) |
 
+## Operator ratification required
+
+The story requires a human review of the captured before-fixture before the profile cutover. This section records what happened instead; no approval below has been given.
+
+- (a) The human fixture review was NOT performed by a human. The build ran inventory, then before-fixture capture, then profile cutover, and no approval tied to the captured bytes was recorded.
+- (b) Under the operator's instruction of 2026-12-18 (best judgment on missing evidence) it was replaced by an independent reviewer's recomputation: the before-fixture SHA-256 is `73ca1a4af17dc6dd2794f506a621ef86293730a387c6660c9a2449a2129cb26f`, matching the pin, and the after-file reconstructs byte-for-byte from the before rows by the stated delta (54 admitted Sol rows; 27 below-minimum rows omitted; 81 unchanged mini/Kimi rows retained).
+- (c) The ordering exception is acknowledged: the profile cutover was committed after before-capture without a recorded approval.
+- (d) The six delegated decision rows approve sampling transitions only; they do not approve the fixture or the cutover.
+- (e) The operator must ratify (a) through (d). Ratification: not given.
+
 ## Plan Change Log
 
 ## Review Triage Log
@@ -187,3 +197,16 @@ Review: quick lens run sequentially (no subagent tool); 5 findings, 1 patched (m
 Verification: every exit of the entry's `verify` (now 15 test exits and `check-kernel-baseline`) exits 0 and runs at least one test (counts in the final report: 1, 7, 3, 1, 9, 14, 1, 2, 1, 1, 1, 1, 18, 7, 21 passed; kernel baseline 29349 lines, delta 0); whole suites and planted reds as recorded above; `check-ticket-tree`, `check-serde-error-handling` and rustfmt clean.
 
 Residual risks: the vendor facts the evidence note could not find (exact echo of the served model, `resp_` format, usage on every cut-off reply, GPT-5.6 sampling compatibility, a normative 400 envelope) are fail-closed application policies; a legitimate alias echo or a cut-off reply without usage is refused and a cut-off reply without usage keeps the reservation charge. The operator still has to ratify the six delegated steward decision rows. No live call was made.
+
+## Review fix round
+
+Findings of the independent review, and what changed:
+
+- High - output ceiling. The driver projection (`ResponsesPlan`) now carries `max_output_tokens` (128,000, the profile's resolved fact for all three selected ids; the existing profile entry already cites the model pages, so no profile fact was added and the resolved golden did not move). `check_intent`, `check_recording`, `complete` and `complete_recorded` refuse a larger cap with a fixed message before any reservation or transport call; the cap is never lowered. The parity test compares the maximum exactly against the flattened profile for every selected id. `responses_store_false_cap_ceiling` (driver, 128,000 sent / 128,001 refused on all four entry points, both `Unsatisfiable` modes) and `a_responses_output_cap_above_the_model_maximum_is_refused_before_a_reservation` (budget guard on a priced pin, ceilings high enough that only the driver can refuse: no POST, no spend, no ledger row; 128,000 dispatched and charged at its reservation).
+- Medium - reasoning breakdown container. `reasoning_breakdown` now refuses a present, non-null container that is not an object (string, number, array) as a malformed reply naming only the fixed key; absent and `null` stay absent. The malformed-container cases sit next to the malformed-count case and run on both completion paths.
+- Medium - conservative charge. `a_cut_off_responses_reply_without_usage_keeps_the_full_reservation` sends valid `incomplete`/`max_output_tokens` Responses bodies through the budget guard: usage absent and usage null leave the ledger row at the full reservation; a valid-usage control settles at its actual charge, which differs from the reservation.
+- Mutation count: the table above lists 22 rows, not 21.
+- Judge. A live Sol judge cannot execute: the judge request's output cap is eight tokens (`JUDGE_MAX_TOKENS`, `maos-eval` `distill_replay.rs`), below the Responses minimum of 16. Before this round the preflight (`maos-bench` `distill_eval.rs`) admitted a selected Sol judge and its first judge call would have failed after the surveys were paid for. It now refuses a live (record-mode) Sol judge before any survey with a fixed message about the judge's output cap (`serviceable_at`); a replay never reaches a driver and is unaffected. A Sol judge is therefore not supported, and nothing reports it as supported. `a_selected_sol_judge_is_refused_before_any_survey_for_its_output_cap` counts survey and judge calls separately (both zero, nothing recorded) for all three selected ids.
+- Boundary: the human fixture review is not retroactively satisfied; see "Operator ratification required".
+- Registered in the entry's `verify` and the story's verify line: `operator_plane_24 a_cut_off_responses_reply_without_usage`, `operator_plane_24 a_responses_output_cap_above_the_model_maximum`, `eval_distill_18_3 a_selected_sol_judge`.
+- Planted reds (each restored from a backup, `git diff --stat` unchanged after): ceiling check disabled (`responses_store_false_cap_ceiling`, the budget ceiling test); absent usage settled as zero (`a_cut_off_responses_reply_without_usage_keeps_the_full_reservation`); non-object container accepted as absent (`responses_incomplete_without_valid_usage_is_malformed`); judge cap preflight disabled (`a_selected_sol_judge_is_refused_before_any_survey_for_its_output_cap`).

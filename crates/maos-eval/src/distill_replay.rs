@@ -59,6 +59,9 @@ pub fn judge_prompt(source: &str, finding: &str) -> String {
     format!("{JUDGE_PROMPT}\n\nSource claim: {source}\nDigest finding: {finding}")
 }
 
+/// The output cap of every judge request: enough for the one-word verdict.
+pub const JUDGE_MAX_TOKENS: u32 = 8;
+
 /// The pinned judge's request for one finding: it prefers greedy decoding
 /// (temperature 0, which a driver may be unable to send) and pins the wire
 /// `model` in `options.model_id`. `top_p`/`seed` are not Inference Port
@@ -71,7 +74,7 @@ pub fn judge_request(
     model: &str,
 ) -> InferenceRequest {
     let options = InferenceOptions {
-        max_tokens: 8,
+        max_tokens: JUDGE_MAX_TOKENS,
         temperature: Some(0.0),
         model_id: Some(model.to_owned()),
     };

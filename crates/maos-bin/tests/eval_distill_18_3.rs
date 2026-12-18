@@ -872,10 +872,19 @@ impl maos_providers::Provider for Split {
     }
 }
 
+const NOT_SERVED: &str = "the judge model is not served on the API version";
+const CAP_OUTSIDE: &str = "the judge's output cap is outside the range";
+
 /// Run a live evaluation whose judge is `provider:model` and require the preflight refusal:
 /// no survey is paid for, no judge call is made and nothing is recorded. Returns the scratch
 /// root for a follow-up replay.
-fn refused_live_judge(home: &Path, provider: &str, model: &str, pinned: &str) -> PathBuf {
+fn refused_live_judge(
+    home: &Path,
+    provider: &str,
+    model: &str,
+    pinned: &str,
+    refusal: &str,
+) -> PathBuf {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let scratch = scratch_root(home);
     let config = scratch.join(maos_eval::distill_replay::JUDGE_CONFIG);
@@ -907,10 +916,7 @@ fn refused_live_judge(home: &Path, provider: &str, model: &str, pinned: &str) ->
         Arc::new(split()),
     )
     .unwrap_err();
-    assert!(
-        error.contains("the judge model is not served on the API version"),
-        "{error}"
-    );
+    assert!(error.contains(refusal), "{error}");
     assert!(
         !error.contains(model),
         "the refusal names no model: {error}"
@@ -934,7 +940,7 @@ fn a_judge_the_sent_version_does_not_serve_is_refused_before_any_survey() {
         "a known id the sent version does not serve"
     );
     let home = tempfile::tempdir().unwrap();
-    let scratch = refused_live_judge(home.path(), "anthropic", dated, PINNED);
+    let scratch = refused_live_judge(home.path(), "anthropic", dated, PINNED, NOT_SERVED);
 
     // The committed seed replays under the same config: no driver, no refusal.
     let seed = CassetteReplayProvider::from_file(&scratch.join(CASSETTE), true).unwrap();
@@ -962,12 +968,34 @@ fn a_judge_sol_version_the_openai_driver_does_not_select_is_refused_before_any_s
             "{model}: a known id the driver does not serve"
         );
         let home = tempfile::tempdir().unwrap();
-        refused_live_judge(home.path(), "openai", model, PINNED);
+        refused_live_judge(home.path(), "openai", model, PINNED, NOT_SERVED);
     }
     assert!(maos_providers::request_plan::serviceable(
         "openai",
         "gpt-6-sol"
     ));
+}
+
+/// A live Sol judge is not supported: its fixed eight-token verdict cap is below the
+/// Responses minimum, so a driver would refuse its first call. The preflight refuses it before
+/// any survey is paid for (survey and judge calls counted separately, both zero), and the cap
+/// is the only reason: the ids are served otherwise.
+#[test]
+fn a_selected_sol_judge_is_refused_before_any_survey_for_its_output_cap() {
+    assert!(maos_eval::distill_replay::JUDGE_MAX_TOKENS < 16);
+    for model in ["gpt-5.6-sol", "gpt-6-sol", "gpt-6.1-sol"] {
+        assert!(
+            maos_providers::request_plan::serviceable("openai", model)
+                && !maos_providers::request_plan::serviceable_at(
+                    "openai",
+                    model,
+                    maos_eval::distill_replay::JUDGE_MAX_TOKENS
+                ),
+            "{model}"
+        );
+        let home = tempfile::tempdir().unwrap();
+        refused_live_judge(home.path(), "openai", model, PINNED, CAP_OUTSIDE);
+    }
 }
 
 /// Counts every call that reaches it, and fails it: any call at all is a

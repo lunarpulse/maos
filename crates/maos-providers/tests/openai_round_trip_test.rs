@@ -1023,6 +1023,12 @@ fn responses_incomplete_without_valid_usage_is_malformed() {
         usage(4, 4, Some(5)),
         serde_json::json!({ "input_tokens": 4, "output_tokens": 4,
             "output_tokens_details": { "reasoning_tokens": "2" } }),
+        serde_json::json!({ "input_tokens": 4, "output_tokens": 4,
+            "output_tokens_details": "invalid" }),
+        serde_json::json!({ "input_tokens": 4, "output_tokens": 4,
+            "output_tokens_details": 7 }),
+        serde_json::json!({ "input_tokens": 4, "output_tokens": 4,
+            "output_tokens_details": [] }),
     ];
     for (index, bad) in bad_usages.iter().enumerate() {
         let mut cut = incomplete(model, serde_json::json!([message("Hel")]), bad.clone());
@@ -1046,6 +1052,41 @@ fn responses_incomplete_without_valid_usage_is_malformed() {
                 };
                 assert!(!message.contains(model), "{message}");
             }
+        }
+    }
+}
+
+/// The largest cap is the profile's maximum: 128,000 is sent as it is and 128,001 is refused by
+/// every entry point before the wire, never lowered.
+#[test]
+fn responses_store_false_cap_ceiling() {
+    for model in SOL {
+        for if_unsatisfiable in [Unsatisfiable::DegradeAndRecord, Unsatisfiable::Refuse] {
+            let transport = Counting::new(200, bytes(&completed(model, "resp-a", "ok")));
+            let provider = driver("openai", model, transport.clone());
+            let high = request(None, 128_001, None, None, if_unsatisfiable);
+            let results = [
+                provider.complete(&high).map(drop),
+                provider.check_intent(&high),
+                provider.check_recording(&high),
+                provider.complete_recorded(&high).map(drop),
+            ];
+            for result in results {
+                let Err(ProviderError::Serde(message)) = result else {
+                    panic!("{model}: cap 128001 must be refused");
+                };
+                assert!(
+                    !message.contains(model) && !message.contains(PROMPT),
+                    "{message}"
+                );
+            }
+            assert_eq!(transport.calls(), 0, "{model}: cap 128001 reached the wire");
+            provider
+                .complete(&request(None, 128_000, None, None, if_unsatisfiable))
+                .expect("cap 128000");
+            let body: serde_json::Value =
+                serde_json::from_slice(&transport.sent().body).expect("json");
+            assert_eq!(body["max_output_tokens"], 128_000);
         }
     }
 }

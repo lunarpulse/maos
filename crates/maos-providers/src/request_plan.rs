@@ -92,6 +92,20 @@ pub fn serviceable(provider: &str, model_id: &str) -> bool {
     }
 }
 
+/// [`serviceable`] for a request that carries `max_tokens`: an id the driver
+/// sends through Responses also needs the cap to lie within the Responses
+/// range, the one other question a caller that must not spend before a
+/// refusal asks without a transport.
+pub fn serviceable_at(provider: &str, model_id: &str, max_tokens: u32) -> bool {
+    serviceable(provider, model_id)
+        && match (provider, responses(model_id)) {
+            ("openai", Some(plan)) => {
+                (RESPONSES_MIN_OUTPUT_TOKENS..=plan.max_output_tokens).contains(&max_tokens)
+            }
+            _ => true,
+        }
+}
+
 /// The largest `max_tokens` a request may carry to `model_id` on
 /// [`API_VERSION`], or `None` when the id is not served on it. A request needs
 /// at least one output token.
@@ -311,14 +325,19 @@ pub struct ResponsesPlan {
     /// The `effort.levels` the model takes as `reasoning.effort`, spelled as on
     /// the wire. `none` is the way to answer without up-front thinking.
     pub effort_levels: &'static [&'static str],
+    /// The largest `max_output_tokens` the model takes. A larger cap is
+    /// refused before the request, never lowered.
+    pub max_output_tokens: u32,
 }
 
 const SOL_EFFORTS: ResponsesPlan = ResponsesPlan {
     effort_levels: &["none", "low", "medium", "high", "xhigh", "max"],
+    max_output_tokens: 128_000,
 };
 
 const SOL_6_1_EFFORTS: ResponsesPlan = ResponsesPlan {
     effort_levels: &["low", "medium", "high", "xhigh", "max"],
+    max_output_tokens: 128_000,
 };
 
 /// Every id the profile sends through Responses, in declaration order: the

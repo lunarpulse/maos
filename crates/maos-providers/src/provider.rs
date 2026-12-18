@@ -286,7 +286,8 @@ pub(crate) fn plain_applied(
 
 /// The reply's optional reasoning-token count at `path`, which sits inside
 /// `output_tokens` and is never added to it. Absent (or inside a `null`
-/// container) is `None`; a present value must be a `u32` integer no larger
+/// container) is `None`; a present container that is not an object is a typed
+/// refusal; a present value must be a `u32` integer no larger
 /// than `output_tokens`, else a typed refusal.
 pub(crate) fn reasoning_breakdown(
     json: &serde_json::Value,
@@ -297,9 +298,12 @@ pub(crate) fn reasoning_breakdown(
     let mut node = json;
     for (depth, part) in path.iter().enumerate() {
         match node.get(part) {
-            None => return Ok(None),
+            None if node.is_object() => return Ok(None),
             Some(serde_json::Value::Null) if depth + 1 < path.len() => return Ok(None),
             Some(next) => node = next,
+            // A present container that is not an object is malformed, not
+            // absent; the value is never quoted.
+            None => return Err(ProviderError::Serde(format!("invalid {key}"))),
         }
     }
     let count = node

@@ -533,6 +533,21 @@ fn run(
             scorer::JUDGE_CONFIG
         ));
     }
+    // The judge's fixed output cap must be one the driver can send for its
+    // id: a Responses-served judge takes no cap that small, so its first call
+    // would fail after the surveys were paid for.
+    if matches!(completions, Completions::Record { .. })
+        && !maos_providers::request_plan::serviceable_at(
+            &judge_provider,
+            &model,
+            scorer::JUDGE_MAX_TOKENS,
+        )
+    {
+        return Err(format!(
+            "{}: the judge's output cap is outside the range its provider driver sends for the judge model",
+            scorer::JUDGE_CONFIG
+        ));
+    }
     // Story 28-3 (28.3 plan, preflight): everything knowable before a paid
     // call is resolved first — the floors (a bad record is an error, never a
     // silent fallback) and the corpus's structure — so an invalid run spends

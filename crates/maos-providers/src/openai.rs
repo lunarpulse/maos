@@ -359,6 +359,11 @@ fn resolve_responses(
             "request refused: the output cap is below the Responses minimum".into(),
         ));
     }
+    if req.options.max_tokens > plan.max_output_tokens {
+        return Err(ProviderError::Serde(
+            "request refused: the output cap is above the model's maximum".into(),
+        ));
+    }
     let mut degradations = Vec::new();
     let (effort, reasoning_effort, thinking) = match req.reasoning().effort {
         None => (None, None, ThinkingApplied::On),
