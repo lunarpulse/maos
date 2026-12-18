@@ -186,7 +186,7 @@ fn resolve_revision(
 /// The production manifest's declared pins, which the strict evaluation's
 /// provider scopes and halt policy come from; not the evaluation pins.
 const ORCHESTRATOR_PRODUCTION_PINS: [(&str, &str); 2] =
-    [("anthropic", "claude-haiku-5-5"), ("openai", "gpt-4o-mini")];
+    [("anthropic", "claude-haiku-5-5"), ("openai", "gpt-6-luna")];
 /// The evaluation pins, in matrix order: requested and served exactly.
 const ORCHESTRATOR_PINS: [(&str, &str); 2] = ORCHESTRATOR_HOLDOUT_PINS;
 /// Known families, in first-appearance order.

@@ -316,7 +316,7 @@ fn the_researchers_sonnet_pin_reaches_the_wire_not_the_provider_default() {
     let gated = gate(RESEARCHER);
     assert_eq!(
         declared_pins(&gated),
-        ["anthropic.claude-sonnet-5-5", "openai.gpt-4o-mini"]
+        ["anthropic.claude-sonnet-5-5", "openai.gpt-6-luna"]
     );
     let (rig, result) = research(&gated);
     result.expect("the survey completes");
@@ -370,7 +370,7 @@ fn a_haiku_pinned_butler_carries_haiku_and_a_provider_only_orchestrator_the_defa
 
     // Orchestrator declared provider-only: served the provider default.
     let provider_only = ORCHESTRATOR.replace(
-        r#"provider.complete = ["anthropic.claude-haiku-5-5", "openai.gpt-4o-mini"]"#,
+        r#"provider.complete = ["anthropic.claude-haiku-5-5", "openai.gpt-6-luna"]"#,
         r#"provider.complete = ["anthropic"]"#,
     );
     assert_ne!(provider_only, ORCHESTRATOR, "the manifest line moved");

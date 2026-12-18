@@ -121,6 +121,10 @@ allowed = [
     "gpt-5.6-sol",
     "gpt-5.6-terra",
     "gpt-5.6-luna",
+    # The vendor shuts both gpt-4o-mini ids down on 2027-01-14 (standard API,
+    # notice 2026-10-14; recommended replacement gpt-6-luna). They stay
+    # allowed only as historical identities; the shutdown is a vendor
+    # schedule, not a promise about the live service.
     "gpt-4o-mini",
     "gpt-4o-mini-2024-07-18",   # dated snapshot: the 28.4 Orchestrator holdout's exact pin
 ]

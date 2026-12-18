@@ -14,8 +14,9 @@ usage_reasoning_key = "output_tokens_details.thinking_tokens"
 continuation = "opaque-blocks"
 
 [providers.openai]
-default_model = "gpt-4o-mini"
-# Chat Completions; the `gpt-sol` family overrides it for Responses.
+default_model = "gpt-6-luna"
+# Chat Completions; the `gpt-sol` family and the `gpt-luna` 6.0 layer override
+# it for Responses.
 usage_reasoning_key = "completion_tokens_details.reasoning_tokens"
 continuation = "none"
 
@@ -222,12 +223,26 @@ effort = { levels = ["none", "low", "medium", "high", "xhigh", "max"], default =
 docs = ["https://developers.openai.com/api/docs/models/gpt-5.6-luna", "https://developers.openai.com/api/docs/guides/latest-model/gpt-5.6"]
 verified = "2026-12-15"
 
+# The 6.0 layer is the OpenAI default. The exact id `gpt-6-luna` is sent through
+# Responses with `store:false`, like the Sol ids; the card lists no dated
+# snapshot, so none is declared. The driver sends no `temperature` or `top_p`
+# (the vendor says to remove them when reasoning effort is not `none`; neither
+# an HTTP status nor acceptance at `none` is documented), so `sampling` states
+# what is sent, not what the vendor accepts. A later Luna version inherits these
+# facts but is not listed in `dialect`, so it keeps its Chat request. Sources,
+# retrieved 2026-12-18:
+# https://developers.openai.com/api/docs/models/gpt-6-luna
+# https://developers.openai.com/api/docs/guides/latest-model/gpt-6-astra
+# `store:false` is not a zero-retention claim (see the `gpt-sol` family).
 [[families.gpt-luna.versions]]
 at = "6.0"
-sampling = "rejected-unless-effort-none"
 declares = ["gpt-6-luna"]
-docs = ["https://developers.openai.com/api/docs/models/gpt-6-luna", "https://developers.openai.com/api/docs/guides/latest-model/gpt-6-astra"]
-verified = "2026-12-15"
+dialect = { name = "responses", ids = ["gpt-6-luna"] }
+sampling = "omitted"
+usage_reasoning_key = "output_tokens_details.reasoning_tokens"
+continuation = "opaque-items"
+docs = ["https://developers.openai.com/api/docs/models/gpt-6-luna", "https://developers.openai.com/api/docs/guides/latest-model/gpt-6-astra", "https://developers.openai.com/api/docs/guides/reasoning", "https://developers.openai.com/api/reference/resources/responses/methods/create", "https://developers.openai.com/api/docs/guides/migrate-to-responses", "https://developers.openai.com/api/docs/guides/your-data", "https://developers.openai.com/api/docs/guides/conversation-state"]
+verified = "2026-12-18"
 
 [families.gpt-astra]
 provider = "openai"

@@ -20471,7 +20471,7 @@ mod provider_config_review {
             ),
             (
                 "openai",
-                "/v1/chat/completions",
+                "/v1/responses",
                 Box::new(OpenAiProvider::with_api_key(
                     io.clone(),
                     crate::OPENAI_ENDPOINT.into(),

@@ -2,7 +2,8 @@
 //!
 //! Translates `InferenceRequest` / `InferenceResponse` to/from the OpenAI
 //! REST wire formats: Chat Completions (`POST /v1/chat/completions`) for every
-//! id except the reviewed `gpt-sol` versions, which are sent through Responses
+//! id except the reviewed Responses ids (the `gpt-sol` versions and one Luna
+//! id), which are sent through Responses
 //! (`POST /v1/responses`) with API response storage disabled. The OpenAI JSON
 //! shapes never escape this module.
 //!
@@ -142,7 +143,7 @@ impl OpenAiProvider {
 
 impl OpenAiProvider {
     /// Whether this driver carries a tool turn for `model_id`: the reviewed
-    /// Sol pins through Responses on the `openai` identity and the one Kimi
+    /// Responses pins on the `openai` identity and the one Kimi
     /// pin through Chat Completions on the `kimi` identity, each on the
     /// vendor's own plain https origin. Every other pin, identity or compatible
     /// endpoint carries none.
@@ -478,7 +479,7 @@ enum Dialect {
         reasoning_effort: Option<&'static str>,
         temperature: Option<f32>,
     },
-    /// A reviewed `gpt-sol` id: one stateless Responses request with a string
+    /// A reviewed Responses id: one stateless Responses request with a string
     /// `input`, `max_output_tokens`, `store:false`, the reviewed
     /// `reasoning.effort` when the request carries a supported level, and no
     /// sampling parameter.

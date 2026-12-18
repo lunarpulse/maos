@@ -38,6 +38,25 @@ model = "gpt-4o-mini-2024-07-18"
 input_price_micro_per_1k = 150
 output_price_micro_per_1k = 600
 
+# gpt-6-luna: standard text rates, retrieved 2026-12-18
+# (https://developers.openai.com/api/docs/models/gpt-6-luna and
+# https://developers.openai.com/api/docs/pricing). The vendor charges 100 in / 500
+# out for a request of up to 272,000 input tokens (cached included) and 200 in /
+# 750 out for ALL input and output of a request above that. This book has one row
+# per (provider, model), so the row carries the long rate and over-prices short
+# requests (2x on input, 1.5x on output) instead of under-pricing long ones.
+# Reasoning tokens are part of the output count and are billed once. The row
+# cannot express cached input (20), cache writes (125 / 250 short, 250 / 500
+# long), Batch, Flex, Fast (2x) or regional (+10%) charges: the request body the
+# driver sends carries only the model, input, output cap, reasoning effort and
+# `store:false`, so it asks for none of them, but spend on any of them is not
+# covered by this row.
+[[entries]]
+provider = "openai"
+model = "gpt-6-luna"
+input_price_micro_per_1k = 200
+output_price_micro_per_1k = 750
+
 [[entries]]
 provider = "anthropic"
 model = "claude-sonnet-5-5"

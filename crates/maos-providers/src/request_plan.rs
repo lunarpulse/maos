@@ -31,11 +31,12 @@
 //! accepts.
 //!
 //! The OpenAI driver sends exactly the ids of [`responses_table`] through the
-//! Responses dialect: the `gpt-sol` versions the profile's `dialect` layers
-//! name. The table is a projection of those layers, compared with them entry
-//! for entry by the same parity test; an id of the Sol grammar that the table
-//! omits (a later version, for instance) is not served at all, never sent
-//! through Chat.
+//! Responses dialect: the `gpt-sol` versions and the Luna 6.0 id the profile's
+//! `dialect` layers name. The table is a projection of those layers, compared
+//! with them entry for entry by the same parity test; an id of the Sol grammar
+//! that the table omits (a later version, for instance) is not served at all,
+//! never sent through Chat, while every other id the table omits keeps its
+//! Chat request.
 //!
 //! The Kimi driver reads [`kimi`]: the effort levels, fixed sampling and
 //! always-on thinking of the `kimi-pro` family, resolved by the same grammar
@@ -406,8 +407,8 @@ pub fn kimi(model_id: &str) -> Option<KimiPlan> {
         .then_some(KIMI_PRO)
 }
 
-/// The newest `verified` date over the `gpt-sol` entries of [`PROFILE_SOURCE`];
-/// the parity test in `maos-bin` pins it.
+/// The newest `verified` date over the entries of [`PROFILE_SOURCE`] that name
+/// a `dialect`; the parity test in `maos-bin` pins it.
 pub const RESPONSES_PROFILE_VERIFIED: &str = "2026-12-18";
 
 /// The smallest `max_output_tokens` the Responses reference accepts. A lower
@@ -428,22 +429,25 @@ pub struct ResponsesPlan {
     pub max_output_tokens: u32,
 }
 
-const SOL_EFFORTS: ResponsesPlan = ResponsesPlan {
+/// A model whose levels run from `none` (answer without up-front thinking).
+const EFFORTS_FROM_NONE: ResponsesPlan = ResponsesPlan {
     effort_levels: &["none", "low", "medium", "high", "xhigh", "max"],
     max_output_tokens: 128_000,
 };
 
-const SOL_6_1_EFFORTS: ResponsesPlan = ResponsesPlan {
+/// A model that always thinks: its lowest level is `low`.
+const EFFORTS_FROM_LOW: ResponsesPlan = ResponsesPlan {
     effort_levels: &["low", "medium", "high", "xhigh", "max"],
     max_output_tokens: 128_000,
 };
 
 /// Every id the profile sends through Responses, in declaration order: the
-/// `gpt-sol` ids its `dialect` layers name. Nothing else is sent there.
+/// ids its `dialect` layers name. Nothing else is sent there.
 const RESPONSES: &[(&str, ResponsesPlan)] = &[
-    ("gpt-5.6-sol", SOL_EFFORTS),
-    ("gpt-6-sol", SOL_EFFORTS),
-    ("gpt-6.1-sol", SOL_6_1_EFFORTS),
+    ("gpt-5.6-sol", EFFORTS_FROM_NONE),
+    ("gpt-6-sol", EFFORTS_FROM_NONE),
+    ("gpt-6.1-sol", EFFORTS_FROM_LOW),
+    ("gpt-6-luna", EFFORTS_FROM_NONE),
 ];
 
 /// The complete Responses table: what [`responses`] searches and nothing else.

@@ -976,14 +976,14 @@ fn a_judge_sol_version_the_openai_driver_does_not_select_is_refused_before_any_s
     ));
 }
 
-/// A live Sol judge is not supported: its fixed eight-token verdict cap is below the
-/// Responses minimum, so a driver would refuse its first call. The preflight refuses it before
+/// A live Responses judge (a Sol id or the Luna default) is not supported: its fixed
+/// eight-token verdict cap is below the Responses minimum, so a driver would refuse its first call. The preflight refuses it before
 /// any survey is paid for (survey and judge calls counted separately, both zero), and the cap
 /// is the only reason: the ids are served otherwise.
 #[test]
 fn a_selected_sol_judge_is_refused_before_any_survey_for_its_output_cap() {
     assert!(maos_eval::distill_replay::JUDGE_MAX_TOKENS < 16);
-    for model in ["gpt-5.6-sol", "gpt-6-sol", "gpt-6.1-sol"] {
+    for model in ["gpt-5.6-sol", "gpt-6-sol", "gpt-6.1-sol", "gpt-6-luna"] {
         assert!(
             maos_providers::request_plan::serviceable("openai", model)
                 && !maos_providers::request_plan::serviceable_at(

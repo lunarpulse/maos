@@ -36,10 +36,12 @@ An OpenAI family layer may carry `dialect = { name = "responses", ids = [...] }`
 not merged or inherited, so a later undeclared version and any spelling the list omits are not selected, and an
 exact `[[models]]` entry for a listed id is refused at load. A resolved id it names carries `dialect =
 "responses"` in its facts. The driver refuses a `gpt-sol` id the list omits before any transport call, never
-sending it through Chat; every other OpenAI id keeps its Chat request byte for byte. The compact table
+sending it through Chat; every other OpenAI id keeps its Chat request byte for byte, a Luna version
+the layer does not list included. The compact table
 (`crates/maos-providers/src/request_plan.rs`) is pinned to this fact by `responses_plan_matches_reviewed_profile` in
 `crates/maos-bin/tests/request_plan_parity_31_4.rs`, which compares it with the flattened declaration entry for
-entry. Selecting another version means new evidence, a new `dialect` list with its own `docs` and `verified`, and
+entry. The Luna 6.0 layer lists `gpt-6-luna` (the OpenAI default); later Luna versions inherit its facts but are not
+listed, so they stay on Chat. Selecting another version means new evidence, a new `dialect` list with its own `docs` and `verified`, and
 the declaration and approval steps below.
 
 For those ids `sampling` is `omitted`: the driver sends no `temperature` or `top_p`, whatever the vendor accepts.

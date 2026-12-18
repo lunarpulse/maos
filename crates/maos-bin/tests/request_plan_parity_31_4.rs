@@ -925,7 +925,10 @@ fn responses_plan_matches_reviewed_profile() {
         "the runtime table and the profile declaration differ in size"
     );
     assert_eq!(table, declaration);
-    assert_eq!(declaration, ["gpt-5.6-sol", "gpt-6-sol", "gpt-6.1-sol"]);
+    assert_eq!(
+        declaration,
+        ["gpt-5.6-sol", "gpt-6-luna", "gpt-6-sol", "gpt-6.1-sol"]
+    );
 
     let mut newest = String::new();
     for (id, plan) in responses_table() {
@@ -1003,13 +1006,13 @@ fn responses_plan_matches_reviewed_profile() {
             Err(other) => panic!("{id:?}: {other:?}"),
         }
     }
-    assert_eq!(selected, 3);
+    assert_eq!(selected, 4);
     assert!(
         unserved >= 8 && chat >= 20 && unresolved >= 80,
         "{selected} / {unserved} / {chat} / {unresolved} of {}",
         probes.len()
     );
-    // The negative cases that matter: a version beyond the reviewed three, an
+    // The negative cases that matter: a Sol version beyond the reviewed three, an
     // alias spelling of one of them and the neighbors on Chat.
     for id in ["gpt-6.2-sol", "gpt-7-sol", "gpt-6.0-sol", "gpt-5.7-sol"] {
         assert!(profiles.resolve("openai", id).is_ok(), "{id}");
@@ -1023,6 +1026,9 @@ fn responses_plan_matches_reviewed_profile() {
         "gpt-4o-mini-2024-07-18",
         "gpt-5.6-terra",
         "gpt-6-astra",
+        "gpt-5.6-luna",
+        "gpt-6.1-luna",
+        "gpt-6.2-luna",
     ] {
         assert!(responses(id).is_none() && serviceable("openai", id), "{id}");
     }
@@ -1187,8 +1193,8 @@ fn the_continuation_capability_table_equals_the_flattened_profile_declaration() 
         table, expected,
         "the runtime table differs from the declaration"
     );
-    // Twelve served Anthropic ids, three Sol pins, one Gemini pin, one Kimi pin.
-    assert_eq!(table.len(), 17);
+    // Twelve served Anthropic ids, three Sol pins and one Luna pin, one Gemini pin, one Kimi pin.
+    assert_eq!(table.len(), 18);
     assert!(unsupported >= 8, "{unsupported}");
 
     // Declared ids that the profile says carry a continuation but no driver serves: the combinations
@@ -1816,7 +1822,7 @@ fn the_complete_normalized_tables_agree_over_the_whole_grammar_space() {
         .filter(|row| row.continuation.is_some())
         .count();
     assert!(unserved > 1_000, "{unserved}");
-    assert_eq!(carried, 17, "the continuation rows of the declaration");
+    assert_eq!(carried, 18, "the continuation rows of the declaration");
     let served = full.values().filter(|row| row.served_cap.is_some()).count();
     assert_eq!(served, served_table().len());
     assert_eq!(

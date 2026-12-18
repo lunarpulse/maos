@@ -376,6 +376,8 @@ fn responses_prior_bodies_are_pinned() {
 }
 
 const SOL: [&str; 3] = ["gpt-5.6-sol", "gpt-6-sol", "gpt-6.1-sol"];
+/// Every id the driver sends through Responses.
+const RESPONSES_IDS: [&str; 4] = ["gpt-5.6-sol", "gpt-6-sol", "gpt-6.1-sol", "gpt-6-luna"];
 const AFTER: &str = "tests/fixtures/openai_wire_after_33_1.txt";
 
 /// A completed Responses reply: a reasoning item, then the answer.
@@ -555,6 +557,7 @@ fn responses_store_false_effort_is_exact_per_version() {
         ("gpt-5.6-sol", true),
         ("gpt-6-sol", true),
         ("gpt-6.1-sol", false),
+        ("gpt-6-luna", true),
     ] {
         for effort in efforts {
             let wire = match effort {
@@ -654,7 +657,7 @@ fn responses_store_false_effort_is_exact_per_version() {
             }
         }
     }
-    assert_eq!((sent, refused), (21, 4));
+    assert_eq!((sent, refused), (28, 5));
 }
 
 /// No sampling parameter is ever sent, whatever the temperature and effort;
@@ -663,7 +666,7 @@ fn responses_store_false_effort_is_exact_per_version() {
 #[test]
 fn responses_store_false_sampling_is_never_sent() {
     use maos_domain::ports::inference::Degradation;
-    for model in SOL {
+    for model in RESPONSES_IDS {
         for temperature in [None, Some(0.0), Some(0.25), Some(1.0)] {
             for effort in [None, Some(Effort::Off), Some(Effort::High)] {
                 let transport = Counting::new(200, bytes(&completed(model, "resp-a", "ok")));
@@ -723,7 +726,7 @@ fn responses_store_false_sampling_is_never_sent() {
 /// wire, never raised, and 16 is sent as it is; the same holds under `Refuse`.
 #[test]
 fn responses_store_false_cap_boundary() {
-    for model in SOL {
+    for model in RESPONSES_IDS {
         for if_unsatisfiable in [Unsatisfiable::DegradeAndRecord, Unsatisfiable::Refuse] {
             let transport = Counting::new(200, bytes(&completed(model, "resp-a", "ok")));
             let provider = driver("openai", model, transport.clone());
@@ -806,7 +809,7 @@ fn responses_store_false_unselected_sol_ids_are_refused_before_the_wire() {
 /// selected Sol id and for one the profile does not select.
 #[test]
 fn responses_store_false_credential_equal_to_a_model_id_is_refused_first() {
-    for model in ["gpt-5.6-sol", "gpt-6.2-sol"] {
+    for model in ["gpt-5.6-sol", "gpt-6.2-sol", "gpt-6-luna"] {
         let transport = Counting::new(200, bytes(&completed(model, "resp-a", "ok")));
         let provider = OpenAiProvider::with_api_key(
             transport.clone(),
@@ -835,7 +838,7 @@ fn responses_store_false_credential_equal_to_a_model_id_is_refused_first() {
 /// bearer credential in the header only.
 #[test]
 fn responses_store_false_request_shape() {
-    for model in SOL {
+    for model in RESPONSES_IDS {
         let transport = Counting::new(200, bytes(&completed(model, "resp-a", "ok")));
         let provider = OpenAiProvider::with_api_key(
             transport.clone(),
@@ -969,7 +972,7 @@ fn responses_incomplete_keeps_usage_and_partial_or_empty_text() {
             "",
         ),
     ];
-    for model in SOL {
+    for model in RESPONSES_IDS {
         for (name, output, text) in &cases {
             let reply = incomplete(model, output.clone(), usage(9, 64, Some(60)));
             let (live, reasoning, recorded) = answers(model, &reply);
@@ -1060,7 +1063,7 @@ fn responses_incomplete_without_valid_usage_is_malformed() {
 /// every entry point before the wire, never lowered.
 #[test]
 fn responses_store_false_cap_ceiling() {
-    for model in SOL {
+    for model in RESPONSES_IDS {
         for if_unsatisfiable in [Unsatisfiable::DegradeAndRecord, Unsatisfiable::Refuse] {
             let transport = Counting::new(200, bytes(&completed(model, "resp-a", "ok")));
             let provider = driver("openai", model, transport.clone());
@@ -1204,5 +1207,216 @@ fn responses_incomplete_other_outcomes_are_malformed_replies() {
                 "{name}: {message}"
             );
         }
+    }
+}
+
+const LUNA_BEFORE: &str = "tests/fixtures/openai_luna_wire_before_31_7.txt";
+const LUNA_AFTER: &str = "tests/fixtures/openai_luna_wire_after_31_7.txt";
+
+/// SHA-256 of the default-route before-goldens exactly as committed (header
+/// included).
+const LUNA_BEFORE_SHA256: &str = "a1c32296db0f086ca99288658ad8f89427f690d2d5b297e563f5bb463dbc8134";
+
+const LUNA: &str = "gpt-6-luna";
+
+fn luna_request(row: &Row<'_>, slot: bool) -> InferenceRequest {
+    let req = request(
+        None,
+        row.cap,
+        case_temperature(row.temperature),
+        case_effort(row.effort),
+        Unsatisfiable::DegradeAndRecord,
+    );
+    if slot {
+        req.with_model_observation(Arc::default())
+    } else {
+        req
+    }
+}
+
+/// The before goldens are held to their committed digest and equal the Chat
+/// shape the unchanged driver built; every id that is not selected for Responses
+/// (the retiring default, the Luna 5.6 and 6.1 ids) is sent exactly those
+/// bytes by the live driver, and the Luna 6.0 id is no longer.
+#[test]
+fn luna_default_route_prior_bodies_are_pinned_and_unselected_ids_keep_them() {
+    let bytes = std::fs::read(LUNA_BEFORE).expect("before goldens");
+    assert_eq!(
+        sha256_hex(&bytes),
+        LUNA_BEFORE_SHA256,
+        "a before golden changed"
+    );
+    let text = String::from_utf8(bytes).expect("utf-8");
+    assert!(text
+        .lines()
+        .next()
+        .expect("header")
+        .contains("capture revision ebd11ca519aaed3af34203d5c6c772a1172960a3"));
+    let all = rows(&text);
+    assert_eq!(all.len(), 216);
+    let (mut kept, mut moved) = (0usize, 0usize);
+    for row in &all {
+        let mut old = serde_json::json!({
+            "messages": [{ "role": "user", "content": PROMPT }],
+            "model": row.model,
+            "max_tokens": row.cap,
+        });
+        if let Some(t) = case_temperature(row.temperature) {
+            old["temperature"] = serde_json::json!(t);
+        }
+        assert_eq!(row.path, "/v1/chat/completions", "{}", row.model);
+        assert_eq!(row.body, old.to_string(), "{} {}", row.model, row.cap);
+        let transport = Counting::new(200, chat_reply(row.model));
+        let result =
+            driver("openai", row.model, transport.clone()).complete(&luna_request(row, false));
+        if row.model == LUNA {
+            // Selected for Responses now: its Chat bytes are gone.
+            if result.is_ok() {
+                assert_ne!(transport.sent().url, format!("{ENDPOINT}{}", row.path));
+            }
+            moved += 1;
+            continue;
+        }
+        result.expect("served");
+        assert_eq!(transport.calls(), 1, "{}", row.model);
+        let sent = transport.sent();
+        assert_eq!(sent.url, format!("{ENDPOINT}{}", row.path));
+        assert_eq!(
+            String::from_utf8(sent.body).expect("utf-8"),
+            row.body,
+            "{} {} {} {}: the Chat body changed",
+            row.model,
+            row.temperature,
+            row.effort,
+            row.cap
+        );
+        kept += 1;
+    }
+    assert_eq!((kept, moved), (162, 54));
+}
+
+/// The after file is the before file with the Responses delta applied to the
+/// Luna 6.0 id and nothing else; the live driver sends exactly those bytes over
+/// one POST on both completion paths, and a cap outside 16..=128000 is refused
+/// by every entry point with no request.
+#[test]
+fn luna_default_route_after_bytes_follow_the_stated_delta() {
+    let before = std::fs::read_to_string(LUNA_BEFORE).expect("before goldens");
+    let after = std::fs::read_to_string(LUNA_AFTER).expect("after goldens");
+    let mut expected = after.lines();
+    assert!(
+        expected
+            .next()
+            .expect("header")
+            .contains(LUNA_BEFORE_SHA256),
+        "the after file names its source"
+    );
+    let (mut sent_cases, mut refused_cases) = (0usize, 0usize);
+    for row in rows(&before) {
+        if row.model != LUNA {
+            continue;
+        }
+        if !(16..=128_000).contains(&row.cap) {
+            for path in [
+                "complete",
+                "check_intent",
+                "check_recording",
+                "complete_recorded",
+            ] {
+                let transport = Counting::new(200, bytes(&completed(LUNA, "resp-a", "ok")));
+                let provider = driver("openai", LUNA, transport.clone());
+                let req = luna_request(&row, false);
+                let refused = match path {
+                    "complete" => provider.complete(&req).map(drop),
+                    "check_intent" => provider.check_intent(&req),
+                    "check_recording" => provider.check_recording(&req),
+                    _ => provider.complete_recorded(&req).map(drop),
+                };
+                assert!(
+                    matches!(refused, Err(ProviderError::Serde(_))),
+                    "cap {} {path}: {refused:?}",
+                    row.cap
+                );
+                assert_eq!(transport.calls(), 0, "{path} reached the transport");
+            }
+            refused_cases += 1;
+            continue;
+        }
+        let effort = match row.effort {
+            "high" => Some("high"),
+            "off" => Some("none"),
+            _ => None,
+        };
+        let derived = [
+            row.provider,
+            row.model,
+            row.temperature,
+            row.effort,
+            &row.cap.to_string(),
+            "/v1/responses",
+            &responses_body_of(row.body, effort),
+        ]
+        .join("\t");
+        assert_eq!(expected.next(), Some(derived.as_str()), "cap {}", row.cap);
+        for recorded in [false, true] {
+            let transport = Counting::new(200, bytes(&completed(LUNA, "resp-a", "ok")));
+            let provider = driver("openai", LUNA, transport.clone());
+            if recorded {
+                provider
+                    .complete_recorded(&luna_request(&row, false))
+                    .expect("recorded");
+            } else {
+                provider
+                    .complete(&luna_request(&row, true))
+                    .expect("served");
+            }
+            assert_eq!(transport.calls(), 1);
+            let sent = transport.sent();
+            let live = [
+                row.provider,
+                row.model,
+                row.temperature,
+                row.effort,
+                &row.cap.to_string(),
+                sent.url.strip_prefix(ENDPOINT).expect("endpoint"),
+                &String::from_utf8(sent.body).expect("utf-8"),
+            ]
+            .join("\t");
+            assert_eq!(live, derived, "recorded={recorded}");
+        }
+        sent_cases += 1;
+    }
+    assert_eq!(expected.next(), None, "the after file has extra lines");
+    assert_eq!((sent_cases, refused_cases), (27, 27));
+}
+
+/// The observation reports the requested id and what the reply itself
+/// returned, never an echo the reply did not carry: a reply that names another
+/// model or none is published as that, for the guard to settle.
+#[test]
+fn luna_observation_reports_requested_and_returned_models_as_observed() {
+    for (reply_model, returned) in [("gpt-6-sol", Some("gpt-6-sol")), (LUNA, Some(LUNA))] {
+        let transport = Counting::new(200, bytes(&completed(reply_model, "resp-a", "ok")));
+        let slot = Arc::default();
+        driver("openai", LUNA, transport.clone())
+            .complete(
+                &request(None, 64, None, None, Unsatisfiable::DegradeAndRecord)
+                    .with_model_observation(Arc::clone(&slot)),
+            )
+            .expect("served");
+        let seen = slot.get().expect("published");
+        assert_eq!(seen.requested_model, LUNA);
+        assert_eq!(seen.returned_model.as_deref(), returned);
+    }
+    let mut unnamed = completed(LUNA, "resp-a", "ok");
+    unnamed.as_object_mut().expect("object").remove("model");
+    let transport = Counting::new(200, bytes(&unnamed));
+    let slot = Arc::default();
+    let served = driver("openai", LUNA, transport).complete(
+        &request(None, 64, None, None, Unsatisfiable::DegradeAndRecord)
+            .with_model_observation(Arc::clone(&slot)),
+    );
+    if served.is_ok() {
+        assert_eq!(slot.get().expect("published").returned_model, None);
     }
 }

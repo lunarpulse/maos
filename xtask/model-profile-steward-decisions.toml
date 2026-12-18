@@ -438,3 +438,43 @@ to = "omitted"
 approver = "Myoungki Jung (operator; ratified 2026-12-18 after delegated ruling)"
 approved = "2026-12-18"
 ref = "33.1 decision D6: evidence note epic-33 evidence openai-responses-wire-2026-12-18.md (Not found 4) and xtask/model-profile-evidence/2026-12-18-openai.toml"
+
+[[decision]]
+provider = "openai"
+id = "default_model"
+category = "default"
+from = "gpt-4o-mini"
+to = "gpt-6-luna"
+approver = "Myoungki Jung"
+approved = "2026-12-18"
+ref = "operator ruling 2026-12-18: replace the retiring default with the vendor's recommended replacement; evidence note xtask/model-profile-evidence/2026-12-18-openai.toml"
+
+[[decision]]
+provider = "openai"
+id = "gpt-6-luna"
+category = "price"
+from = "absent"
+to = "input=200 output=750"
+approver = "Myoungki Jung"
+approved = "2026-12-18"
+ref = "operator ruling 2026-12-18: conservative long standard text rate; evidence note xtask/model-profile-evidence/2026-12-18-openai.toml"
+
+[[decision]]
+provider = "openai"
+id = "gpt-6-luna"
+category = "sampling"
+from = "rejected-unless-effort-none"
+to = "omitted"
+approver = "Myoungki Jung"
+approved = "2026-12-18"
+ref = "operator ruling 2026-12-18: the driver sends no sampling parameter; evidence note xtask/model-profile-evidence/2026-12-18-openai.toml"
+
+[[decision]]
+provider = "openai"
+id = "gpt-6.1-luna"
+category = "sampling"
+from = "rejected-unless-effort-none"
+to = "omitted"
+approver = "Myoungki Jung"
+approved = "2026-12-18"
+ref = "operator ruling 2026-12-18: inherited from the 6.0 layer; evidence note xtask/model-profile-evidence/2026-12-18-openai.toml"
