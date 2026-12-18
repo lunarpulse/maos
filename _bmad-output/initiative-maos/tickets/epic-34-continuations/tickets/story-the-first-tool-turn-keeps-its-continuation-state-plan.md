@@ -3,7 +3,7 @@ title: 'The first tool turn keeps its continuation state'
 type: feature
 ticket: 1
 created: '2026-12-18'
-status: built
+status: done
 baseline_revision: 'df1f652b0024985ba67d36120cdf7f59725c0298'
 route: full
 route_source: auto

@@ -3,7 +3,7 @@ title: 'OpenAI is served through Responses with no server-side storage'
 type: feature
 ticket: 1
 created: '2026-12-18'
-status: built
+status: done
 baseline_revision: '405d5384ea15294321e3332b16567d4654b03d62'
 route: full
 route_source: auto
