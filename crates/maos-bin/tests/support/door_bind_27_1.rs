@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex};
 
 const NONCE: u64 = 27_1;
 const ORCHESTRATOR: &str = include_str!("../../../../spirits/orchestrator/manifest.toml");
-const BOTH: &str = r#"provider.complete = ["anthropic.claude-haiku-5-5", "openai.gpt-4o-mini"]"#;
+const BOTH: &str = r#"provider.complete = ["anthropic.claude-haiku-5-5", "openai.gpt-6-luna"]"#;
 const ANTHROPIC_ONLY: &str = r#"provider.complete = ["anthropic.claude-haiku-5-5"]"#;
 
 struct NoPort;

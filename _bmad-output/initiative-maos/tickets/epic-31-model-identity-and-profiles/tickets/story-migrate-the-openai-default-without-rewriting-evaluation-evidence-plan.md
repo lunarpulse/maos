@@ -1,7 +1,7 @@
 ---
 title: 'Migrate the OpenAI default without rewriting evaluation evidence'
 type: feature
-ticket: '31.7'
+ticket: 7
 created: '2026-12-18'
 status: ready-for-dev
 baseline_revision: 'ebd11ca519aaed3af34203d5c6c772a1172960a3'

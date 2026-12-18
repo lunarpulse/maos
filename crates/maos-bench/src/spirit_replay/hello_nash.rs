@@ -239,6 +239,10 @@ pub(super) struct HelloFact {
     pub(super) resolver_evidence: String,
 }
 
+/// Live manifest pins whose frozen hello evidence was recorded under the id they
+/// replaced: `(live pin, recorded pin)`.
+const HELLO_REPLACED_PINS: [(&str, &str); 1] = [("openai.gpt-6-luna", "openai.gpt-4o-mini")];
+
 /// Check pins, template and corpus, then project the five records.
 fn load_hello() -> Result<Vec<HelloRecord>, String> {
     if sha256_hex(HELLO_FIXTURE.as_bytes()) != HELLO_FIXTURE_SHA256 {
@@ -254,7 +258,13 @@ fn load_hello() -> Result<Vec<HelloRecord>, String> {
         return Err(format!("hello needs {HELLO_ROWS} rows and pins"));
     }
     for (rec, pin) in packet.records.iter().zip(&pins) {
-        if &rec.input.requested_route != pin {
+        // The frozen evidence keeps the identity it was recorded under; the live
+        // manifest names the id that replaced it.
+        let recorded = HELLO_REPLACED_PINS
+            .iter()
+            .find_map(|(live, was)| (live == pin).then_some(*was))
+            .unwrap_or(pin);
+        if rec.input.requested_route != recorded {
             return Err(format!(
                 "hello row `{}` route is not manifest pin `{pin}`",
                 rec.id
