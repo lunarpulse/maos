@@ -336,6 +336,9 @@ struct Thinking {
 /// facts. With no effort the model's own behavior stands: the off switch the
 /// driver sends by default for models that carry one, else the model default.
 /// An explicit `Off` also uses the switch the model is guaranteed to accept.
+/// No other level has a reviewed wire encoding on the API version the driver
+/// sends, so none is ever recorded as applied: the request is sent without
+/// one and the record says so, next to the thinking state it actually has.
 fn resolve_thinking(effort: Option<Effort>, facts: Facts) -> Thinking {
     let kept = |state, off_switch| Thinking {
         state,
@@ -368,12 +371,16 @@ fn resolve_thinking(effort: Option<Effort>, facts: Facts) -> Thinking {
             effort: None,
             degradations: vec![Degradation::EffortNotCarried],
         },
-        // The driver never sends the manual budget these models need.
+        // The driver never sends the manual budget these models need, so the
+        // thinking stays off and the level is carried by nothing either.
         Some(_) => Thinking {
             state: ThinkingApplied::Off,
             off_switch: None,
             effort: None,
-            degradations: vec![Degradation::ThinkingOnUnavailable],
+            degradations: vec![
+                Degradation::ThinkingOnUnavailable,
+                Degradation::EffortNotCarried,
+            ],
         },
     }
 }
@@ -902,6 +909,7 @@ mod tests {
             resolution.applied.degradations,
             vec![
                 Degradation::ThinkingOnUnavailable,
+                Degradation::EffortNotCarried,
                 Degradation::SamplingNotSent
             ]
         );
@@ -914,6 +922,405 @@ mod tests {
         let resolution = resolve(&on, "claude-sonnet-5-5").unwrap();
         assert!(resolution.off_switch.is_none());
         assert_eq!(resolution.applied.thinking, ThinkingApplied::On);
+    }
+
+    /// The reviewed thinking facts of every served pin, written out from the
+    /// evidence matrix rather than read from the tables under test.
+    struct Pin {
+        id: &'static str,
+        /// Thinks before answering unless a request says otherwise.
+        thinks_by_default: bool,
+        /// The off switch the driver sends when a request names no effort.
+        sent_by_default: Option<&'static str>,
+        /// The off switch the model is guaranteed to accept when asked off.
+        accepted: Option<&'static str>,
+    }
+
+    const PINS: [Pin; 12] = [
+        Pin::of("claude-fable-5", true, None, None),
+        Pin::of("claude-fable-5-1", true, None, None),
+        Pin::of("claude-opus-4-6", false, None, Some("disabled")),
+        Pin::of("claude-opus-4-7", false, None, Some("disabled")),
+        Pin::of("claude-opus-4-8", false, None, Some("disabled")),
+        Pin::of("claude-opus-5", true, None, Some("disabled")),
+        Pin::of("claude-opus-5-5", true, None, None),
+        Pin::of("claude-sonnet-4-6", false, None, Some("disabled")),
+        Pin::of("claude-sonnet-5", true, None, Some("disabled")),
+        Pin::of("claude-sonnet-5-5", true, Some("between_tools"), None),
+        Pin::of("claude-haiku-4-5", false, None, Some("disabled")),
+        Pin::of("claude-haiku-5-5", true, Some("disabled"), Some("disabled")),
+    ];
+
+    impl Pin {
+        const fn of(
+            id: &'static str,
+            thinks_by_default: bool,
+            sent_by_default: Option<&'static str>,
+            accepted: Option<&'static str>,
+        ) -> Self {
+            Self {
+                id,
+                thinks_by_default,
+                sent_by_default,
+                accepted,
+            }
+        }
+
+        /// What a request for `effort` resolves to on this pin: the
+        /// `thinking.type` on the wire, and the applied record. A level other
+        /// than off has no reviewed wire encoding, so it is never applied.
+        fn expected(
+            &self,
+            effort: Option<Effort>,
+            cap: u32,
+        ) -> (Option<&'static str>, AppliedParams) {
+            let (switch, thinking, applied_effort, degradations) = match effort {
+                None => match self.sent_by_default {
+                    Some(kind) => (Some(kind), ThinkingApplied::Off, None, vec![]),
+                    None if self.thinks_by_default => (None, ThinkingApplied::On, None, vec![]),
+                    None => (None, ThinkingApplied::Off, None, vec![]),
+                },
+                Some(Effort::Off) => match self.sent_by_default.or(self.accepted) {
+                    Some(kind) if self.sent_by_default.is_some() || self.thinks_by_default => {
+                        (Some(kind), ThinkingApplied::Off, Some(Effort::Off), vec![])
+                    }
+                    _ if self.thinks_by_default => (
+                        None,
+                        ThinkingApplied::On,
+                        None,
+                        vec![Degradation::ThinkingOffUnavailable],
+                    ),
+                    _ => (None, ThinkingApplied::Off, Some(Effort::Off), vec![]),
+                },
+                Some(_) if self.thinks_by_default => (
+                    None,
+                    ThinkingApplied::On,
+                    None,
+                    vec![Degradation::EffortNotCarried],
+                ),
+                Some(_) => (
+                    None,
+                    ThinkingApplied::Off,
+                    None,
+                    vec![
+                        Degradation::ThinkingOnUnavailable,
+                        Degradation::EffortNotCarried,
+                    ],
+                ),
+            };
+            let applied = AppliedParams {
+                model: self.id.into(),
+                effort: applied_effort,
+                thinking,
+                greedy_applied: false,
+                wire_output_cap: cap,
+                degradations,
+                profile_source: "xtask/model-profiles.toml".into(),
+                profile_verified: Some("2026-12-18".into()),
+            };
+            (switch, applied)
+        }
+    }
+
+    const EFFORTS: [Option<Effort>; 8] = [
+        None,
+        Some(Effort::Off),
+        Some(Effort::Minimal),
+        Some(Effort::Low),
+        Some(Effort::Medium),
+        Some(Effort::High),
+        Some(Effort::XHigh),
+        Some(Effort::Max),
+    ];
+    const POLICIES: [Unsatisfiable; 2] = [Unsatisfiable::Refuse, Unsatisfiable::DegradeAndRecord];
+
+    /// A reply the recording path accepts: it carries a vendor receipt id.
+    fn receipted_reply(model: &str) -> serde_json::Value {
+        let mut reply = reply_for(model);
+        reply["id"] = "msg_01ABCdef".into();
+        reply
+    }
+
+    /// The guard of a budget: the driver judges intent, then a reservation is
+    /// written, then the exchange. The reservation count is the spy, and there
+    /// is no ceiling, so only the driver's own refusal can stop a request.
+    struct GuardSpy<'a> {
+        inner: &'a dyn Provider,
+        reserved: std::sync::atomic::AtomicUsize,
+    }
+
+    impl<'a> GuardSpy<'a> {
+        fn over(inner: &'a dyn Provider) -> Self {
+            Self {
+                inner,
+                reserved: std::sync::atomic::AtomicUsize::new(0),
+            }
+        }
+
+        fn reservations(&self) -> usize {
+            self.reserved.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        fn complete(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
+            self.inner.check_intent(req)?;
+            self.reserved
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.inner.complete(req).map(drop)
+        }
+
+        fn complete_recorded(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
+            self.inner.check_recording(req)?;
+            self.reserved
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.inner.complete_recorded(req).map(drop)
+        }
+    }
+
+    fn refusal_text(result: Result<(), ProviderError>, context: &str) -> String {
+        match result {
+            Err(ProviderError::Serde(message)) => message,
+            other => panic!("{context}: expected a typed refusal, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn anthropic_effort_truth_table_is_complete_for_every_served_pin_level_and_policy() {
+        use crate::provider::test_support::{captured, published, Canned};
+        // The hand-written table names exactly the served pins.
+        let served: Vec<&str> = crate::request_plan::served_table()
+            .iter()
+            .map(|(id, _)| *id)
+            .collect();
+        let named: Vec<&str> = PINS.iter().map(|pin| pin.id).collect();
+        assert_eq!(named, served, "every served pin has a row, in order");
+
+        let (mut sent, mut refused) = (0usize, 0usize);
+        for pin in &PINS {
+            for effort in EFFORTS {
+                for policy in POLICIES {
+                    let case = format!("{} {effort:?} {policy:?}", pin.id);
+                    let (switch, expected) = pin.expected(effort, 100);
+                    let transport = Canned::new(&receipted_reply(pin.id));
+                    let provider = driver_on(transport.clone());
+                    let spy = GuardSpy::over(&provider);
+                    let (req, slot) = captured(pinned(pin.id, None, intent(effort, policy)));
+                    // The recording path is guarded the same way.
+                    let recorded = pinned(pin.id, None, intent(effort, policy));
+
+                    if policy == Unsatisfiable::Refuse && !expected.degradations.is_empty() {
+                        let first = expected.degradations[0].as_str();
+                        let wanted = format!("reasoning intent unsatisfiable: {first}");
+                        for (path, result) in [
+                            ("complete", spy.complete(&req)),
+                            ("complete_recorded", spy.complete_recorded(&recorded)),
+                            ("direct complete", provider.complete(&req).map(drop)),
+                            (
+                                "direct complete_recorded",
+                                provider.complete_recorded(&recorded).map(drop),
+                            ),
+                            ("check_intent", provider.check_intent(&req)),
+                            ("check_recording", provider.check_recording(&recorded)),
+                        ] {
+                            let message = refusal_text(result, &format!("{case} {path}"));
+                            assert_eq!(message, wanted, "{case} {path}");
+                            assert!(!message.contains(pin.id), "{case} {path}");
+                            assert!(!message.contains("fake-key"), "{case} {path}");
+                            assert!(!message.contains("PROMPT"), "{case} {path}");
+                        }
+                        assert_eq!(spy.reservations(), 0, "{case}: reserved before refusing");
+                        assert_eq!(transport.calls(), 0, "{case}: transport reached");
+                        assert!(slot.get().is_none(), "{case}");
+                        refused += 1;
+                        continue;
+                    }
+
+                    provider.check_intent(&req).expect(&case);
+                    provider.check_recording(&recorded).expect(&case);
+                    spy.complete(&req).expect(&case);
+                    spy.complete_recorded(&recorded).expect(&case);
+                    assert_eq!(spy.reservations(), 2, "{case}");
+                    let bodies = transport.bodies();
+                    assert_eq!(bodies.len(), 2, "{case}");
+                    let mut wire = serde_json::json!({
+                        "model": pin.id,
+                        "max_tokens": 100,
+                        "messages": [{ "role": "user", "content": "Hello, world!" }]
+                    });
+                    if let Some(kind) = switch {
+                        wire["thinking"] = serde_json::json!({ "type": kind });
+                    }
+                    for body in &bodies {
+                        assert_eq!(body, &wire, "{case}: no level reaches the wire");
+                    }
+                    assert_eq!(published(&slot), expected, "{case}");
+                    assert!(slot.get().unwrap().matches(), "{case}");
+                    if effort.is_some_and(|level| level != Effort::Off) {
+                        assert_eq!(expected.effort, None, "{case}: a level was claimed");
+                        assert!(
+                            expected
+                                .degradations
+                                .contains(&Degradation::EffortNotCarried),
+                            "{case}"
+                        );
+                    }
+                    sent += 1;
+                }
+            }
+        }
+        // 12 pins x 8 requests x 2 policies, each case judged one way or the other.
+        assert_eq!(sent + refused, 12 * 8 * 2);
+        assert!(refused > 0 && sent > 0, "{sent} sent, {refused} refused");
+    }
+
+    #[test]
+    fn anthropic_effort_truth_unservable_configurations_are_refused_before_any_paid_step() {
+        use crate::provider::test_support::Canned;
+        let mut ids: Vec<String> = PINS
+            .iter()
+            .map(|pin| format!("{}-20261001", pin.id))
+            .collect();
+        ids.extend(
+            [
+                "claude-opus-5-6",
+                "claude-sonnet-5-6",
+                "claude-haiku-5",
+                "claude-haiku-5-6",
+                "claude-fable-5-2",
+                "claude-opus-4-5",
+                "claude-sonnet-4-5",
+                "claude-unknown-9",
+            ]
+            .map(String::from),
+        );
+        let mut checked = 0usize;
+        for id in &ids {
+            assert!(!crate::request_plan::serviceable("anthropic", id), "{id}");
+            for effort in EFFORTS {
+                for policy in POLICIES {
+                    let transport = Canned::new(&receipted_reply(id));
+                    let provider = driver_on(transport.clone());
+                    let spy = GuardSpy::over(&provider);
+                    let req = pinned(id, None, intent(effort, policy));
+                    for (path, result) in [
+                        ("complete", spy.complete(&req)),
+                        ("complete_recorded", spy.complete_recorded(&req)),
+                        ("check_intent", provider.check_intent(&req)),
+                        ("check_recording", provider.check_recording(&req)),
+                    ] {
+                        assert!(
+                            matches!(result, Err(ProviderError::ModelPinRefused)),
+                            "{id} {effort:?} {policy:?} {path}: {result:?}"
+                        );
+                    }
+                    assert_eq!(spy.reservations(), 0, "{id}");
+                    assert_eq!(transport.calls(), 0, "{id}");
+                    checked += 1;
+                }
+            }
+        }
+        assert_eq!(checked, ids.len() * 8 * 2);
+        // A served pin with a cap outside its served range is refused the same way.
+        for pin in &PINS {
+            let ceiling = crate::request_plan::served_output_cap(pin.id).unwrap();
+            for cap in [0, ceiling + 1] {
+                for effort in EFFORTS {
+                    let transport = Canned::new(&receipted_reply(pin.id));
+                    let provider = driver_on(transport.clone());
+                    let spy = GuardSpy::over(&provider);
+                    let mut req = pinned(pin.id, None, intent(effort, Unsatisfiable::Refuse));
+                    req.options.max_tokens = cap;
+                    let message = refusal_text(spy.complete(&req), pin.id);
+                    assert!(message.contains("output cap"), "{message}");
+                    assert!(!message.contains(pin.id), "{message}");
+                    assert_eq!(spy.reservations(), 0, "{} {cap}", pin.id);
+                    assert_eq!(transport.calls(), 0, "{} {cap}", pin.id);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn anthropic_effort_truth_a_credential_that_collides_with_the_pin_is_refused_first() {
+        use crate::provider::test_support::Canned;
+        // The credential is itself a served id: the pin it collides with is
+        // refused for any effort, and nothing of either is echoed.
+        let key = "claude-sonnet-5-5";
+        for effort in EFFORTS {
+            for policy in POLICIES {
+                let transport = Canned::new(&receipted_reply(key));
+                let provider = AnthropicProvider::with_api_key(
+                    transport.clone(),
+                    "https://api.anthropic.com".into(),
+                    "claude-haiku-4-5".into(),
+                    key.into(),
+                )
+                .unwrap();
+                let spy = GuardSpy::over(&provider);
+                let req = pinned(key, None, intent(effort, policy));
+                for (path, result) in [
+                    ("complete", spy.complete(&req)),
+                    ("complete_recorded", spy.complete_recorded(&req)),
+                    ("check_intent", provider.check_intent(&req)),
+                    ("check_recording", provider.check_recording(&req)),
+                ] {
+                    let error = result.expect_err(path);
+                    assert!(
+                        matches!(error, ProviderError::ModelPinRefused),
+                        "{effort:?} {policy:?} {path}: {error:?}"
+                    );
+                    assert!(!format!("{error:?}{error}").contains(key), "{path}");
+                }
+                assert_eq!(spy.reservations(), 0, "{effort:?} {policy:?}");
+                assert_eq!(transport.calls(), 0, "{effort:?} {policy:?}");
+            }
+        }
+        // Control: a credential that does not collide is served, so the same
+        // guard does reach the driver's exchange and the refusals above are
+        // the collision's.
+        let transport = Canned::new(&receipted_reply("claude-sonnet-5-5"));
+        let provider = driver_on(transport.clone());
+        let spy = GuardSpy::over(&provider);
+        let req = pinned(
+            "claude-sonnet-5-5",
+            None,
+            intent(Some(Effort::Medium), Unsatisfiable::DegradeAndRecord),
+        );
+        spy.complete(&req).unwrap();
+        assert_eq!((spy.reservations(), transport.calls()), (1, 1));
+    }
+
+    #[test]
+    fn anthropic_effort_truth_a_fixture_replay_stand_in_claims_no_level() {
+        use crate::fixture_replay::FixtureReplayProvider;
+        use crate::provider::test_support::captured;
+        for effort in EFFORTS {
+            let canned = InferenceResponse {
+                text: "canned".into(),
+                stop_reason: StopReason::StopSequence,
+                usage: TokenUsage {
+                    input_tokens: 1,
+                    output_tokens: 1,
+                },
+                provider_attribution: ProviderAttribution {
+                    provider_id: "anthropic".into(),
+                    endpoint_url: "stub://local".into(),
+                    model_id: Some("claude-sonnet-5-5".into()),
+                },
+            };
+            let fixture = FixtureReplayProvider::new(vec![Ok(canned)]);
+            let spy = GuardSpy::over(&fixture);
+            let (req, slot) = captured(pinned(
+                "claude-sonnet-5-5",
+                None,
+                intent(effort, Unsatisfiable::Refuse),
+            ));
+            spy.complete(&req).unwrap();
+            assert_eq!(spy.reservations(), 1, "{effort:?}");
+            // A stand-in has no wire and records no applied setting: it never
+            // reports a level as sent.
+            assert!(slot.get().is_none(), "{effort:?}");
+            assert_eq!(fixture.recorded_calls().len(), 1);
+        }
     }
 
     fn parsed(

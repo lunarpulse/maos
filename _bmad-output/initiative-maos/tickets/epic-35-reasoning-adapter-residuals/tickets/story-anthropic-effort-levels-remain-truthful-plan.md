@@ -1,0 +1,114 @@
+---
+title: 'Anthropic effort levels remain truthful'
+type: bugfix
+ticket: '3'
+created: '2026-12-18'
+status: built
+baseline_revision: '8643549e419de933ac828550e3d0f034a8744d5a'
+route: full
+route_source: auto
+risk: medium
+review: quick
+review_source: pinned
+lenses_ran: [quick]
+review_loop_iteration: 0
+followup_review_recommended: false
+context: []
+warnings: []
+deferred:
+  - summary: "A cassette replay provider cannot judge a request before its cursor reaches the entry, so a request the recording does not hold is refused at `complete` (plan drift), after a guard's reservation. Pre-existing, stateful by design, not caused by this change."
+    evidence: "crates/maos-bin/src/cassette_replay.rs `CassetteReplayProvider::check_intent` refuses continuations only; replay has no transport, so nothing is spent on a vendor."
+    severity: unverified-medium
+---
+
+<intent-contract>
+
+## Intent
+
+**Problem:** The Anthropic driver already sends no effort level, but a model that cannot think on the request this driver builds recorded only `thinking_on_unavailable` for a requested level, so Applied never said the level itself was not carried, and no test pinned the outcome of every level, pin and policy.
+
+**Approach:** Record `effort_not_carried` next to `thinking_on_unavailable` (after it, so the strict refusal text is unchanged), and pin the whole table (every served pin, every effort request, both policies) through the real driver, the recording wrapper, a guard spy and the real budget guard.
+
+## Boundaries & Constraints
+
+**Always:** No level other than off is ever recorded as applied; wire bytes of every request are unchanged; refusals precede the guard's reservation and any transport call on `complete`, `complete_recorded`, `check_intent` and `check_recording`; no model id, credential or prompt in a refusal.
+
+**Never:** Guess an effort wire field (the reviewed evidence names none); change a default, price or pinned profile; add an enum or outcome variant; touch kernel source, baseline, cassettes, Spirit archives, goldens, dependencies, WIT or CI; ticket refs or chronology in comments. Siblings 35.5 and 35.6 own other files, 35.6 owns `anthropic_tool_turn.rs`.
+
+## I/O & Edge-Case Matrix
+
+| Scenario | Input / State | Expected Output / Behavior | Error Handling |
+|----------|--------------|---------------------------|----------------|
+| Level, model thinks by default | minimal..max, degrade | thinking on, effort none, `[effort_not_carried]`, no `thinking` field | none |
+| Level, model cannot think | minimal..max, degrade | thinking off, effort none, `[thinking_on_unavailable, effort_not_carried]` | none |
+| Level, strict | same, refuse | refused with the first degradation, zero POST, zero reservations | typed `Serde` |
+| Off / none | as before | switch, applied effort and bytes unchanged | as before |
+| Unserved id or cap | dated, later, below baseline, cap 0 or above ceiling | refused before reservation and transport | `ModelPinRefused` / cap refusal |
+| Credential equals the pin | key equal to a served id | refused first, nothing echoed | `ModelPinRefused` |
+
+</intent-contract>
+
+## Code Map
+
+- `crates/maos-providers/src/anthropic.rs` -- `resolve_thinking` (the one production change), `resolve_with`, driver paths; tests `anthropic_effort_truth_*`.
+- `crates/maos-providers/src/request_plan.rs` -- served table and step facts, read only; complete compact-versus-full equality is the `request_plan_parity_31_4` gate.
+- `crates/maos-bin/tests/anthropic_effort_truth_35_3.rs` -- new: recording through the real driver, reopen, replay, drift, refusals.
+- `crates/maos-bin/tests/operator_plane_24/budgets_24_6.rs` -- new test through the real budget guard and ledger.
+- `crates/maos-providers/tests/fixtures/anthropic_wire_goldens_31_4.txt` -- committed default-byte goldens, read only.
+
+## Tasks & Acceptance
+
+**Execution:**
+- [x] `crates/maos-providers/src/anthropic.rs` -- record `effort_not_carried` for a level on a model that cannot think; table, unservable, credential-collision and fixture-stand-in tests
+- [x] `crates/maos-bin/tests/anthropic_effort_truth_35_3.rs` -- cassette record/replay with counting transport
+- [x] `crates/maos-bin/tests/operator_plane_24/budgets_24_6.rs` -- real driver and recording wrapper under the real guard
+- [x] story Verification and entry `verify` register the new commands
+
+**Acceptance Criteria:**
+- Given AC1-AC4 of the story, when the listed commands run, then each passes and each fails with its fix planted out.
+
+## Implementation Notes
+
+- Route full by the line estimate; no subagent tool, so the plan was implemented and reviewed in the main session.
+- Evidence: the reviewed Anthropic note names no effort wire field for the version the driver sends (the profile lists supported levels, not an encoding), so per D1 no level reaches the wire. Before this change a model that cannot think recorded only `thinking_on_unavailable`; now `effort_not_carried` follows it. The first degradation, hence every strict refusal text, is unchanged.
+- No wire byte changes, so no before/after goldens were needed: `anthropic_wire_goldens_31_4.txt` SHA-256 `e98e6e1d892fa785ad9e6b6dade3865b020f68b0952ace1678915f1d9b736802` before and after; the table test additionally asserts the exact body of every served pin for every request (`{model, max_tokens, messages}` plus at most the one reviewed switch). Delta for an explicit level: none.
+- No enum or outcome variant added; consumers of `Degradation` (host journal, cassette reader, bench) take names only and their suites pass. Zero kernel arms; `check-kernel-baseline` passes at 29349 lines.
+- Table completeness: the lib test names exactly `served_table()` in order (a new served pin without a row is red); the hand-written facts come from the evidence matrix, not from the tables under test. Compact-versus-full resolver equality stays in `request_plan_parity_31_4` (17 pass).
+- Refusal ordering audited on `complete`, `complete_recorded`, `check_intent`, `check_recording` for 12 pins x 8 requests x 2 policies, plus unserved ids, out-of-range caps and a credential equal to a served id, all through a counting transport and a guard spy that reserves between `check_intent` and the exchange. Replay providers (fixture, cassette) have no wire and judge nothing about a level: the fixture stand-in publishes no applied record; a recording reopens with the recorded degradations and serves only its own request.
+- Planted reds (each restored with `cp` from a copy and `cmp` confirmed; 6 plants, 2-24 s each including incremental rebuild): drop `effort_not_carried` from the cannot-think branch -> lib table red and maos-bin recording test red; claim the level in the thinks-by-default branch -> table red; `check_intent` skips resolution -> lib table and unservable tests red, maos-bin refusal test red, budget-guard test red.
+- A transient lib failure appeared once while sibling builders were editing `anthropic_tool_turn.rs` and `known_models.rs`; two reruns and the whole crate were green.
+
+## Plan Change Log
+
+## Review Triage Log
+
+### 2026-12-18 — Review pass
+- verdicts: 3 findings — high 0, medium 0, low 2, false 0, maybe-false 1
+- findings:
+  - `[low]` `[reject]` the test table mirrors production branching for off requests — its facts are typed from the evidence matrix and an independent default-on/switch row per pin; a mirror of the branching is the contract being pinned, and a changed production fact is red.
+  - `[low]` `[reject]` the recording wrapper has no `check_recording` override — it is not a driver and never answers that preflight; the wrapped driver is covered directly.
+  - `[maybe-false]` `[defer]` replay drift is detected at `complete`, after a guard's reservation — pre-existing and stateful by design; severity would be medium if a replaying guard charged real spend, unverified; settle by reading what a guard charges for a replay provider.
+
+## Design Notes
+
+A level has no reviewed wire field, so `effort` in Applied stays `None` for every level except off. Off keeps `Some(Off)` because the switch (or the model's own off default) is what the wire carries.
+
+## Verification
+
+**Commands:**
+- `cargo test --locked --offline -p maos-providers --lib anthropic_effort_truth` -- 4 pass
+- `cargo test --locked --offline -p maos-providers --lib` / `-p maos-providers` -- all green (92 lib, 3 ignored)
+- `cargo test --locked --offline -p maos-bin --test anthropic_effort_truth_35_3` -- 2 pass
+- `cargo test --locked --offline -p maos-bin --test operator_plane_24 anthropic_effort_truth` -- 1 pass (rebuild `maos-bin`/`maos-cli` first); whole target 114 pass
+- `cargo run --locked --offline -p xtask -- check-kernel-baseline` -- exit 0
+
+## Auto Run Result
+
+Status: built
+
+- Summary: a requested effort level is never recorded as applied; a model that cannot think now records `effort_not_carried` after `thinking_on_unavailable`; the whole pin x level x policy table is pinned through the real driver, a recording wrapper, a guard spy and the real budget guard.
+- Files: `crates/maos-providers/src/anthropic.rs`, `crates/maos-bin/tests/anthropic_effort_truth_35_3.rs`, `crates/maos-bin/tests/operator_plane_24/budgets_24_6.rs`, story Verification, entry `verify`, this plan.
+- Review: one quick lens, run sequentially in the main session (no subagent tool); 3 findings (2 low rejected, 1 maybe-false deferred).
+- Follow-up review recommended: false.
+- Verification: maos-providers lib 92 passed / 3 ignored; whole crate green; maos-bin `anthropic_effort_truth_35_3` 2 passed; `operator_plane_24` 114 passed; `reasoning_intent_applied_32_1` 12; `request_plan_parity_31_4` 17; maos-bin lib 146; maos-bench lib 157; `directed_task_22_4` 11 passed; known baseline reds reproduced unchanged: `crypto_real_boot_20_13` (1), `spawned_scope_17_3c` (7), `wasm_skill_authoring_20_8` (1); `check-kernel-baseline` PASSED; `cargo fmt --all --check` clean.
+- Residual risks: a vendor effort wire field, once reviewed, would need its own encoding and table rows.

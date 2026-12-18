@@ -33,6 +33,9 @@ No default/price/pinned-profile change without a separately approved named-human
 cargo test --locked --offline -p maos-providers --lib anthropic_effort_truth
 cargo test --locked --offline -p maos-providers --lib
 cargo test --locked --offline -p maos-providers
+cargo test --locked --offline -p maos-bin --test anthropic_effort_truth_35_3
+cargo test --locked --offline -p maos-bin --test operator_plane_24 anthropic_effort_truth
+cargo test --locked --offline -p maos-bin --test operator_plane_24
 cargo run --locked --offline -p xtask -- check-kernel-baseline
 ```
 The named new filter must execute at least one test covering every level and both policies; all test commands require nonzero counts. Plant a red per consumer-visible fix, compare every touched-crate full suite with baseline, and register further touched-crate commands in both entry verify and here. Parent lists known reds and flakes.
