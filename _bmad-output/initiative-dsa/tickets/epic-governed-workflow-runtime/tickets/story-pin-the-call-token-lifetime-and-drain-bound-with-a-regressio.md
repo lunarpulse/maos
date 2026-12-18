@@ -6,7 +6,7 @@ parent: epic-governed-workflow-runtime
 covers: [R4]
 sources: ["_bmad-output/initiative-dsa/tickets/epic-governed-workflow-runtime/epic-governed-workflow-runtime-retrospective.md","examples/workflows/README.md"]
 after: [4]
-refined: false
+refined: true
 hitl: false
 risk: medium
 ---
@@ -62,6 +62,7 @@ Ticket 1.4 fixed the token lifetime but landed no test; its 65 s and 160 s resul
 
 ## Notes
 
-- Unknown: whether the dispatcher exposes its 30 s hook deadline as a constant. If it does, derive the token lifetime from it instead of the literal in `maos-bin` (retrospective F3); if it does not, leave the literal and say so in the plan.
+- Decision: 2026-12-18, the operator approved criteria 1-5 as written; the ticket stays in this epic and covers R4.
+- Open question: does the dispatcher expose its 30 s hook deadline as a constant? If so, derive the token lifetime from it instead of the literal in `maos-bin` (retrospective F3); if not, leave the literal and say so in the plan. Answered during the work; it does not gate the start.
 - Check beyond the criteria (risk is medium because it touches the capability lifetime): run the new test against the pre-fix 60 s token and confirm it fails.
 - Risk reason: a wrong change here weakens a governance lifetime, but the work is test-led and the shipped values are pinned by criterion 5.
