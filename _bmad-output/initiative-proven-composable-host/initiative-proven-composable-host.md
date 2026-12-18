@@ -61,7 +61,7 @@ An operator who runs a self-hosted Host for an audited team can defend what the 
 - Out: first-outside-user measurements and listings; workload identity and delegation chains; a microVM tier, disconnected-first operation, memory provenance, a regulatory evidence pack and a stand-alone gateway.
 - Never: a MAOS-only receipt format; per-row post-quantum signatures; the signed log used as the task journal; a MAOS-run marketplace or visual builder; checked invariants presented as a selling point.
 - Touch point: `README.md` kernel line figure — stale at 22,143, corrected outside any epic; owner: operator (spine SQ-2).
-- Touch point: the project's operator ruling record — receives the 2026-12-18 kernel ruling before the first story that grows the kernel; owner: operator (PRD OQ-6, spine SQ-6).
+- Touch point: `docs/adr/ADR-069-kernel-core-envelope-through-v1.md` — receives the 2026-12-18 kernel ruling as a dated amendment with a decisions record, before the first story that grows the kernel; owner: operator (PRD OQ-6, spine SQ-6).
 - Touch point: release `v1.2.0` — carries the audit v2 schemas and the single manifest and WIT bump; owner: the operator's release process (spine AD-6).
 - Must not change: the log is written before delivery; payloads stay redacted out of the signed log; `ABI_VERSION` stays 1; evidence bundles already issued stay verifiable.
 - Tracer path: E35's outbound slice lets E38 host a foreign agent under policy, E39 lets an outside caller reach it, E36 and E37 make the run verifiable, and that one run is the first real case for OKR-3.
@@ -82,11 +82,13 @@ An operator who runs a self-hosted Host for an audited team can defend what the 
 - Decision (operator 2026-12-18): kernel growth is approved past the alarm with paired size-optimisation work, net zero per epic (C9, spine AD-1).
 - Decision (operator 2026-12-18): PRD OQ-7, OQ-8 and OQ-12 and the algorithm half of OQ-10 are settled by spine AD-4, AD-5, AD-6 and AD-2; storage stays on SQLite with Turso as a spike (AD-8).
 - Decision (operator 2026-12-18): the PRD, spine and effort assessment were moved into this container from `initiative-maos/`; `initiative-maos` stays the active initiative while E31 to E34 are in flight.
+- Decision (operator 2026-12-18, PRD OQ-6, spine SQ-6): the kernel ruling is recorded as a dated amendment to ADR-069 with a decisions record; every story that grows the kernel brings its own delta to zero or below in the same story by re-homing or removing kernel production code, and compaction in place does not count.
+- Decision (operator 2026-12-18, spine SQ-4): one release of warning; in v1.2.0 an unbudgeted Spirit starts with a warning and a log row with the refusal off by default, and the release after v1.2.0 refuses by default.
+- Decision (operator 2026-12-18, spine SQ-5): CLI Workers' provider spend is held to a budget at the egress proxy, not only observed; the budget precondition holds unchanged for the first-party cast and for Spirits started by `maos run`.
+- Decision (operator 2026-12-18, PRD OQ-4): for E35, OKR-1 Passable is the outbound, operator and metering holes and Good is its five holes; the initiative's Good reads once E43 closes the two idempotency holes.
 - Assumption: each epic's `risk` is a best guess from the effort assessment's confidence ratings until the epic is sliced.
 - Assumption: a native Spirit's run on a real Host counts as the real case for OKR-2 at E36's exit; the foreign-agent bundle is verified at E40's exit.
 - Open question: setup time has never been measured, so the counter-metric "hardening must not lengthen setup" has no baseline until E44's first timed run; E35 to E38 cannot show non-regression before then.
-- Open question: how the 2026-12-18 kernel ruling is recorded and what counts as size-optimisation work per story (PRD OQ-6, spine SQ-6); E35, E38, E41 and E42 wait before their first story that grows the kernel.
-- Open question: after E35 an existing Host with an unbudgeted Spirit refuses to start it; hard refusal at upgrade or one release of warning, and whether the budget rule is wrong for any Spirit class (spine SQ-4, SQ-5); E35 waits.
 - Open question: whether `v1.2.0` carries both the audit v2 schemas and the manifest bump (spine SQ-3), and which witness to test against (PRD OQ-10); E37 waits.
 - Open question: which cloud registry first, and whether to wait for ACP v2 to freeze (PRD OQ-13); E40 and E38 wait.
 - Open question: who the "users" are that judge real cases while outside users are out of scope (PRD OQ-14); OKR-3's grading at E40's exit waits.
