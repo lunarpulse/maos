@@ -1,7 +1,7 @@
 ---
 epic: epic-31-model-identity-and-profiles
 date: 2026-12-18
-verdict: rejected
+verdict: accepted-with-open-items
 criteria: declared
 headless: true
 ---
@@ -10,7 +10,7 @@ headless: true
 
 ## Epic summary
 
-The [epic](epic-31-model-identity-and-profiles.md#requirements) requires trustworthy requested/returned identity, typed refusals, reviewed profiles and defaults, a common sampling resolver, pre-transport rejection of unknown models, and a human-governed offline steward. Its Done when also requires hermetic story exits and closure of Epic 27 F1–F5. Current ticket-store status: 31.1–31.6 **done**, 31.7 **built** / state review; `pending_tickets: []` under the retrospective machine rubric, which treats built as finished. Operator acceptance of 31.7 as **done is still pending**. The six-row inventory below is historical; the current seventh row and evidence are in [Third rerun](#third-rerun--2026-12-18).
+The [epic](epic-31-model-identity-and-profiles.md#requirements) requires trustworthy requested/returned identity, typed refusals, reviewed profiles and defaults, a common sampling resolver, pre-transport rejection of unknown models, and a human-governed offline steward. Its Done when also requires hermetic story exits and closure of Epic 27 F1–F5. Current ticket-store status: 31.1–31.7 **done**; `pending_tickets: []`. The six-row inventory below is historical; the seventh row and evidence are in [Third rerun](#third-rerun--2026-12-18), and the latest dispositions are in [Fourth rerun](#fourth-rerun--2026-12-18).
 
 ### Inventory and attributed changes
 
@@ -90,7 +90,7 @@ The [Epic 27 retrospective](../epic-27-reasoning-model-adapter/epic-27-reasoning
 
 ## Action items
 
-The following actions are **proposed**, not applied; completed portions and current scope are noted:
+The following are historical proposals, not applied; the current actions are in [Fourth rerun](#fourth-rerun--2026-12-18).
 
 1. **Operator and steward reviewer:** completed for the 42 recorded sampling rows by [ratification](../../../../xtask/model-profile-steward-decisions.toml) (`e68f2f59`); maintain a human identity check for future escalations (F1). This does not make a retirement migration decision (F2).
 2. **Release/verification owner and operator:** locate original 31.6 final-fix landing exits with revision and limits, or decide explicitly whether to accept the later re-verification as an exception to the landing requirement. Separately obtain or explicitly disposition 31.4 hosted image evidence (F3).
@@ -155,19 +155,36 @@ The [first independent code and security review](tickets/story-migrate-the-opena
 
 **Proposed current actions:** (1) replay owner fix F7 or seek a specific operator exception; (2) replay/budget owner and operator resolve F8; (3) pricing owner and operator explicitly disposition F9; (4) release owner capture or disposition F3 image evidence; (5) steward maintainer track F6 and evaluation operator track F10. These are proposals, not executed decisions. The decision-record proposals above remain proposals; none was approved or written in this rerun.
 
+### Fourth rerun — 2026-12-18
+
+Trigger: the explicit [31.7 operator decisions](tickets/story-migrate-the-openai-default-without-rewriting-evaluation-evidence-plan.md#operator-decisions-2026-12-18) in `fa81be46` and the done status in `3b183642`. Previous verdict **rejected**; new machine verdict **accepted-with-open-items**. Inspected the actual diffs, not just their subjects, the current ticket-store status, and the sources below. All seven tickets report `done` / state `done`; `pending_tickets: []`. No new end-to-end exercise, test, hosted job, live call or spend was performed for this rerun. Earlier behavior-check scope remains as recorded above.
+
+- **F1, high — remains closed** for the ratified decisions, not for future escalations; see [decision rows](../../../../xtask/model-profile-steward-decisions.toml).
+- **F2, medium — remains closed** for the default decision, with historical holdout recalibration separately tracked in F10; see [migration story decisions](tickets/story-migrate-the-openai-default-without-rewriting-evaluation-evidence.md#notes) and [profile](../../../../xtask/model-profiles.toml).
+- **F3, medium — partly closed, partly open/deferred.** The [31.6 operator exception](tickets/story-the-model-profile-steward-procedure-plan.md#operator-exception-2026-12-18) substitutes the documented [nonzero re-verification](evidence/landing-exits-2026-12-18.md) for the original landing timing; it does not claim a hosted image measurement. The same evidence explicitly says hosted CI, image size and prepush were not run. The [31.4 criterion 7](tickets/story-one-resolver-decides-sampling-and-the-anthropic-off-switch.md#acceptance-criteria) permits the parity-checked compact projection instead of the full resolver; it does not make a measured image mandatory in that alternative. The [31.4 plan](tickets/story-one-resolver-decides-sampling-and-the-anthropic-off-switch-plan.md#review-triage-log) nevertheless records measurement as necessary to settle the cap risk. This is unverified release evidence, not proof of a cap overrun or a waived image result. **Owner:** release/verification owner. **Disposition:** defer; obtain an exact-revision hosted image measurement and disposition any overrun. **Prevention:** retain final-revision artifact and gate results.
+- **F4, medium — remains closed** for the reviewed sampled-domain gap, not all possible future grammars; [parity tests](../../../../crates/maos-bin/tests/request_plan_parity_31_4.rs) and [35.4 plan](../epic-35-reasoning-adapter-residuals/tickets/story-resolver-projections-have-a-complete-drift-gate-plan.md#review-fix-round) remain the scoped evidence.
+- **F5, low — remains closed** by the [story reconciliation](tickets/story-one-resolver-decides-sampling-and-the-anthropic-off-switch.md#reconciliation-2026-12-18).
+- **F6, low — still open/deferred.** [Steward implementation](../../../../xtask/src/model_profile_steward.rs) still combines policy, evidence and installation; size alone does not prove a bug. **Owner:** steward maintainer. Consider separating responsibilities on substantive changes while preserving negative witnesses.
+- **F7, medium — closed as a scoped exception, not a code fix.** [Fixture replay](../../../../crates/maos-providers/src/fixture_replay.rs) still initializes `route: None`, and the cap check only applies with route and model. The [operator decision](tickets/story-migrate-the-openai-default-without-rewriting-evaluation-evidence-plan.md#operator-decisions-2026-12-18) expressly accepts checks on routes installed by the main binary and no cap check for external workflow and evaluation helpers. This changes the former all-replay-path obligation; it does not claim unrouted replays now enforce it. **Prevention:** make route context explicit in future replay boundary contracts.
+- **F8, medium — closed as an accepted limit, not repaired.** The [review record](tickets/story-migrate-the-openai-default-without-rewriting-evaluation-evidence-plan.md#review-fix-round) describes the concurrent last-entry race and possible virtual ledger charge; the [operator](tickets/story-migrate-the-openai-default-without-rewriting-evaluation-evidence-plan.md#operator-decisions-2026-12-18) specifically accepts it. There is no vendor spend in this described replay case. **Prevention:** assess preflight and cursor consumption together under concurrency.
+- **F9, medium — closed as accepted cost-envelope residuals, not universal pricing coverage.** The [operator decision](tickets/story-migrate-the-openai-default-without-rewriting-evaluation-evidence-plan.md#operator-decisions-2026-12-18) explicitly accepts the Luna-only floor, excluded Batch/Flex/Fast and regional charges, and unknown effect of `store:false` on cache writes; it states the 500/750 row bounds standard input and output. The [pricing witnesses](../../../../crates/maos-bin/tests/openai_default_migration_31_7.rs) and [cache-write capture](evidence/openai-luna-cache-write-billing-2026-12-18.md) support only their stated scope. **Prevention:** tie approved rates to explicit billing assumptions.
+- **F10, low — still open/deferred.** [31.7's review](tickets/story-migrate-the-openai-default-without-rewriting-evaluation-evidence-plan.md#review-fix-round) refuses new collection of the historical Hello packet while preserving replay; recalibration requires a separate spend decision. **Owner:** evaluation operator. Keep historical data distinguished from a current evaluation.
+
+**Current proposed actions:** release/verification owner obtain or explicitly disposition the F3 hosted image evidence; steward maintainer track F6; evaluation operator track F10. These are proposals, not new approvals or executed work. The operator-accepted F7–F9 limitations remain recorded above; future process lessons are not assignments to modify the accepted scope. No decision record was written.
+
 ## Acceptance verdict
 
-**rejected** — declared criteria, headless machine decision without a human acceptance override. Six stories are done and 31.7 is built, which satisfies the machine finishedness rule, but operator acceptance of 31.7 as done remains pending. The explicit 31.6 exception resolves the former landing blocker; the 31.7 story's all-replay-path cap criterion is not met for unrouted installations and no operator exception is recorded (F7). F8–F10 and F3's image evidence also remain open as scoped above. Neither a retrospective nor a steward price approval substitutes for the missing operator decisions.
+**accepted-with-open-items** — declared criteria, headless machine verdict. All seven tickets are done. The [31.6 exception](tickets/story-the-model-profile-steward-procedure-plan.md#operator-exception-2026-12-18) resolves the landing-timing gate and the [31.7 operator decision](tickets/story-migrate-the-openai-default-without-rewriting-evaluation-evidence-plan.md#operator-decisions-2026-12-18) expressly accepts the previously blocking unrouted replay scope. F3's image evidence remains unmeasured; F6 and F10 remain deferred. These named, owned items are not outstanding declared Done-when gates. This is not a claim of a measured image, a universal pricing bound, or end-to-end verification.
 
 ## Open questions
 
-- Will the operator approve a specifically scoped exception for unrouted replays, or will their cap-check contract be met (F7)? Will the operator explicitly accept the concurrent virtual charge and the pricing-envelope limits (F8–F9)?
+- What exact hosted image artifact will establish whether the compact projection fits the unchanged cap (F3)?
 - Is hosted 31.4 image evidence or Epic 30's exact-landing release evidence available elsewhere (F3)?
 - The 33.1 fixture was not reviewed by a human; the [operator accepted an exception](../epic-33-provider-dialects/tickets/story-openai-is-served-through-responses-with-no-server-side-storage-plan.md#operator-ratification-required), not a retroactive review. The 34.1 audit gaps and 34.2 system-prompt refusal remain separate cross-epic items.
 
 ## Assumptions
 
-- Headless selection resolves `epic-31-model-identity-and-profiles` to this folder; 31.7 is built and `pending_tickets` is empty under the skill's built-is-finished rule, not a claim of operator done acceptance.
-- The machine verdict is **rejected** without a human override because F7 conflicts with the 31.7 all-replay-path criterion. The operator exception replaces the 31.6 landing evidence obligation; it does not authorize the other limits.
+- Headless selection resolves `epic-31-model-identity-and-profiles` to this folder; all seven tickets are done and `pending_tickets` is empty.
+- The machine verdict is **accepted-with-open-items** on the explicitly recorded operator exceptions and accepted residuals, not an invented blanket approval. The exact hosted image evidence remains unverified.
 - The current actions and decision records are proposed for their stated owners, not authorized work or approved ADRs. The 31.6 and 31.7 range ends are inferred; later shared-code changes are attributed only where cited.
 - Prior recorded tests are attributed to their stated revisions. This rerun ran no tests or end-to-end provider behavior. Missing session logs limit process analysis; no team discussion was held.
