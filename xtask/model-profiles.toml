@@ -176,7 +176,15 @@ effort = { levels = ["none", "low", "medium", "high", "xhigh", "max"], default =
 # Responses reports reasoning tokens inside `output_tokens`, under
 # `output_tokens_details`.
 usage_reasoning_key = "output_tokens_details.reasoning_tokens"
-docs = ["https://developers.openai.com/api/docs/models/gpt-5.6-sol", "https://developers.openai.com/api/docs/guides/latest-model/gpt-5.6", "https://developers.openai.com/api/docs/models/gpt-6-sol", "https://developers.openai.com/api/docs/guides/latest-model/gpt-6-astra", "https://developers.openai.com/api/docs/guides/reasoning", "https://developers.openai.com/api/reference/resources/responses/methods/create", "https://developers.openai.com/api/docs/guides/migrate-to-responses", "https://developers.openai.com/api/docs/guides/your-data"]
+# Stateless Responses carry reasoning state as the reply's own output items
+# (retrieved 2026-12-18): "For stateless reasoning-model requests, preserve every
+# item in the response's `output` array" (conversation-state guide) and "include
+# the original input and all output items ... Keep those items in their original
+# order and append new items" (reasoning guide, keeping reasoning items in
+# context). Reviewed note: epic-34 evidence openai-responses-continuation-2026-12-18.md,
+# rows 2 and 3.
+continuation = "opaque-items"
+docs = ["https://developers.openai.com/api/docs/models/gpt-5.6-sol", "https://developers.openai.com/api/docs/guides/latest-model/gpt-5.6", "https://developers.openai.com/api/docs/models/gpt-6-sol", "https://developers.openai.com/api/docs/guides/latest-model/gpt-6-astra", "https://developers.openai.com/api/docs/guides/reasoning", "https://developers.openai.com/api/reference/resources/responses/methods/create", "https://developers.openai.com/api/docs/guides/migrate-to-responses", "https://developers.openai.com/api/docs/guides/your-data", "https://developers.openai.com/api/docs/guides/function-calling", "https://developers.openai.com/api/docs/guides/conversation-state"]
 verified = "2026-12-18"
 
 [[families.gpt-sol.versions]]

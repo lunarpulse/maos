@@ -1,0 +1,4 @@
+{"candidates":[ {"index":0, "finishReason":"STOP", "content":{ "parts":[ {"thoughtSignature":"SYNTHETIC-PLACEHOLDER-SIGNATURE-NOT-A-VENDOR-VALUE", "text":"I will read your \u0063alendar \u00e9\u2603 for that day.", "thought":true},
+  {"thoughtSignature" : "SYNTHETIC-PLACEHOLDER-SIGNATURE-NOT-A-VENDOR-VALUE", "functionCall":{"name":"list_events", "id":"call-synthetic-01", "args":{"start":"2026-12-19T00:00:00Z","big":18446744073709551617,"end":"2026-12-20T00:00:00Z","ratio":1.0e0}}} ],
+  "role" : "model" }} ],
+ "usageMetadata":{"candidatesTokenCount":7,"promptTokenCount":11,"thoughtsTokenCount":3,"totalTokenCount":21}, "modelVersion":"gemini-3.5-flash-lite", "responseId":"resp-synthetic-01"}

@@ -428,3 +428,39 @@ fn an_exact_overlay_cannot_shadow_an_id_its_family_selects_for_a_dialect() {
         .unwrap_err()
         .contains("only for family layers"));
 }
+
+#[test]
+fn an_exact_overlay_cannot_change_the_continuation_its_family_declares() {
+    // Unit family: continuation `none` from the provider.
+    let overlay = |continuation: &str| {
+        let mut doc = document();
+        doc["models"] = json!([{
+            "provider": "anthropic", "id": "unit-2-1-20260101",
+            "docs": ["https://example.org/exact"], "verified": "2026-04-01",
+            "continuation": continuation
+        }]);
+        doc
+    };
+    let error = validate(overlay("opaque-blocks")).unwrap_err();
+    assert!(error.contains("`continuation`"), "{error}");
+    // The same kind restates the declaration and is harmless.
+    let profiles = validate(overlay("none")).unwrap();
+    assert_eq!(
+        profiles
+            .resolve("anthropic", "unit-2-1-20260101")
+            .unwrap()
+            .facts["continuation"],
+        "none"
+    );
+    // A standalone model has no family fact to conflict with and may declare its own.
+    let mut doc = document();
+    doc["models"][2]["continuation"] = json!("opaque-blocks");
+    assert_eq!(
+        validate(doc)
+            .unwrap()
+            .resolve("anthropic", "standalone")
+            .unwrap()
+            .facts["continuation"],
+        "opaque-blocks"
+    );
+}

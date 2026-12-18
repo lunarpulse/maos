@@ -1406,7 +1406,7 @@
         "default": "medium"
       },
       "usage_reasoning_key": "output_tokens_details.reasoning_tokens",
-      "continuation": "none",
+      "continuation": "opaque-items",
       "dialect": "responses"
     },
     "source": "declared:gpt-sol@5.6",
@@ -1465,7 +1465,7 @@
         "default": "medium"
       },
       "usage_reasoning_key": "output_tokens_details.reasoning_tokens",
-      "continuation": "none"
+      "continuation": "opaque-items"
     },
     "source": "inherited:gpt-sol@5.6",
     "verified": "2026-12-18"
@@ -1586,7 +1586,7 @@
         "default": "medium"
       },
       "usage_reasoning_key": "output_tokens_details.reasoning_tokens",
-      "continuation": "none",
+      "continuation": "opaque-items",
       "dialect": "responses"
     },
     "source": "declared:gpt-sol@5.6",
@@ -1698,7 +1698,7 @@
         "default": "medium"
       },
       "usage_reasoning_key": "output_tokens_details.reasoning_tokens",
-      "continuation": "none",
+      "continuation": "opaque-items",
       "dialect": "responses"
     },
     "source": "declared:gpt-sol@6.1",
@@ -1726,7 +1726,7 @@
         "default": "medium"
       },
       "usage_reasoning_key": "output_tokens_details.reasoning_tokens",
-      "continuation": "none"
+      "continuation": "opaque-items"
     },
     "source": "inherited:gpt-sol@6.1",
     "verified": "2026-12-18"
@@ -1779,7 +1779,7 @@
         "default": "medium"
       },
       "usage_reasoning_key": "output_tokens_details.reasoning_tokens",
-      "continuation": "none"
+      "continuation": "opaque-items"
     },
     "source": "inherited:gpt-sol@6.1",
     "verified": "2026-12-18"

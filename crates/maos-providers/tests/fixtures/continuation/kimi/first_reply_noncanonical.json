@@ -1,0 +1,4 @@
+{"id":"cmpl-synthetic-01", "object":"chat.completion", "model":"kimi-k3.1-pro",
+ "choices":[ {"finish_reason":"tool_calls", "index":0, "message":{ "tool_calls":[ {"function":{"arguments":"{\"start\":\"2026-12-19T00:00:00Z\",\"end\":\"2026-12-20T00:00:00Z\"}","name":"list_events"}, "type":"function", "id":"weather_synthetic_01", "counter":18446744073709551617} ],
+  "role" : "assistant", "reasoning_content":"I should read \u0074he calendar \u00e9\u2603.", "content":null }} ],
+ "usage":{"completion_tokens":7,"completion_tokens_details":{"reasoning_tokens":3},"prompt_tokens":11,"total_tokens":18}}

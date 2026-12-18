@@ -109,7 +109,7 @@ impl AnthropicProvider {
         req: &InferenceRequest,
         model_id: &str,
     ) -> Result<crate::provider::Wire, ProviderError> {
-        let resolution = unresolved(req, resolve(req, model_id))?;
+        let resolution = crate::tool_turn::unresolved(req, resolve(req, model_id))?;
         let vetted = self.vet_continuation(req, model_id, &resolution)?;
         let mut body = build_request_body(req, model_id, &resolution);
         if let Some((ctx, vetted)) = &vetted {
@@ -170,25 +170,6 @@ impl AnthropicProvider {
     }
 }
 
-/// A resumed turn whose binding cannot be resolved (an unusable model, a
-/// reasoning setting the model refuses) discards its artifact and says so with
-/// a fixed typed drop, besides the refusal the caller gets.
-fn unresolved<T>(
-    req: &InferenceRequest,
-    result: Result<T, ProviderError>,
-) -> Result<T, ProviderError> {
-    if result.is_err() {
-        if let Some(ctx) = req.continuation().filter(|ctx| ctx.held().is_some()) {
-            ctx.publish(
-                maos_domain::ports::continuation::ContinuationOutcome::Dropped(
-                    maos_domain::ports::continuation::ContinuationRefusal::BindingMismatch,
-                ),
-            );
-        }
-    }
-    result
-}
-
 impl AnthropicProvider {
     /// The request's continuation state, vetted against this driver and the
     /// resolved request; `None` for a request that carries none.
@@ -200,24 +181,27 @@ impl AnthropicProvider {
     ) -> Result<
         Option<(
             &'a maos_domain::ports::continuation::ContinuationRequest,
-            crate::anthropic_tool_turn::Vetted,
+            crate::tool_turn::Vetted,
         )>,
         ProviderError,
     > {
         let Some(ctx) = req.continuation() else {
             return Ok(None);
         };
-        let driver = crate::anthropic_tool_turn::Driver {
+        let driver = crate::tool_turn::Driver {
             endpoint: &self.endpoint_url,
             generation: self.generation,
         };
-        crate::anthropic_tool_turn::vet(
+        crate::tool_turn::vet(
             req,
             ctx,
             &driver,
-            model_id,
-            resolution.applied.thinking,
-            resolution.off_switch,
+            &crate::anthropic_tool_turn::surface(
+                model_id,
+                resolution.applied.thinking,
+                resolution.off_switch,
+            ),
+            crate::anthropic_tool_turn::held_calls,
         )
         .map(|vetted| Some((ctx, vetted)))
     }
@@ -229,8 +213,8 @@ impl Provider for AnthropicProvider {
     }
 
     fn complete(&self, req: &InferenceRequest) -> Result<InferenceResponse, ProviderError> {
-        let model_id = unresolved(req, self.model(req))?;
-        unresolved(
+        let model_id = crate::tool_turn::unresolved(req, self.model(req))?;
+        crate::tool_turn::unresolved(
             req,
             crate::provider::validate_request_model(
                 "anthropic",
@@ -250,8 +234,8 @@ impl Provider for AnthropicProvider {
     }
 
     fn check_intent(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
-        let model_id = unresolved(req, self.model(req))?;
-        unresolved(
+        let model_id = crate::tool_turn::unresolved(req, self.model(req))?;
+        crate::tool_turn::unresolved(
             req,
             crate::provider::validate_request_model(
                 "anthropic",
@@ -260,14 +244,14 @@ impl Provider for AnthropicProvider {
                 Some(&self.api_key),
             ),
         )?;
-        let resolution = unresolved(req, resolve(req, model_id))?;
+        let resolution = crate::tool_turn::unresolved(req, resolve(req, model_id))?;
         self.vet_continuation(req, model_id, &resolution).map(drop)
     }
 
     /// A safe configured endpoint and a reasoning intent the model can honor
     /// (or degrade) as asked.
     fn check_recording(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
-        crate::anthropic_tool_turn::refuse_recording(req)?;
+        crate::tool_turn::refuse_recording(req)?;
         let model_id = self.model(req)?;
         crate::provider::validate_request_model("anthropic", req, model_id, Some(&self.api_key))?;
         resolve(req, model_id)?;
@@ -280,7 +264,7 @@ impl Provider for AnthropicProvider {
         &self,
         req: &InferenceRequest,
     ) -> Result<crate::provider::RecordedCompletion, ProviderError> {
-        crate::anthropic_tool_turn::refuse_recording(req)?;
+        crate::tool_turn::refuse_recording(req)?;
         let model_id = self.model(req)?;
         crate::provider::validate_request_model("anthropic", req, model_id, Some(&self.api_key))?;
         crate::provider::validate_receipt_endpoint(&self.endpoint_url)?;

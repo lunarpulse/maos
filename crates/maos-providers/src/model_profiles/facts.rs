@@ -394,6 +394,15 @@ impl Facts {
         })
     }
 
+    /// Whether `patch` sets a continuation kind other than the one these merged
+    /// facts already carry.
+    pub(super) fn continuation_differs_from(&self, patch: &Patch) -> bool {
+        patch
+            .set
+            .continuation
+            .is_some_and(|kind| self.continuation != Some(kind))
+    }
+
     /// The provider-level `api_version` this merge started from.
     pub(super) fn api_version(&self) -> Option<&str> {
         self.api_version.as_deref()

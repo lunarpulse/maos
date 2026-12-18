@@ -659,6 +659,12 @@ impl ModelProfiles {
                         .into(),
                 );
             }
+            if entry.state.continuation_differs_from(&patch) {
+                return Err(
+                    "an exact entry on a family id cannot change the `continuation` fact its family declares"
+                        .into(),
+                );
+            }
             (entry.state.clone(), entry.verified.clone())
         } else if let Some(target) = &m.inherit {
             let (fname, ver) = target

@@ -41,7 +41,7 @@ impl FixtureReplayProvider {
 #[cfg(any(test, feature = "fixture_replay"))]
 impl Provider for FixtureReplayProvider {
     fn complete(&self, req: &InferenceRequest) -> Result<InferenceResponse, ProviderError> {
-        crate::anthropic_tool_turn::refuse_unsupported(req)?;
+        crate::tool_turn::refuse_unsupported(req)?;
         self.calls.lock().unwrap().push(req.clone());
         let mut responses = self.responses.lock().unwrap();
         responses.pop_front().unwrap_or_else(|| {
@@ -50,7 +50,7 @@ impl Provider for FixtureReplayProvider {
     }
 
     fn check_intent(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
-        crate::anthropic_tool_turn::refuse_unsupported(req)
+        crate::tool_turn::refuse_unsupported(req)
     }
 }
 
@@ -143,6 +143,54 @@ mod tests {
         assert!(provider.recorded_calls().is_empty());
         assert!(provider.check_intent(&sample_request()).is_ok());
         assert_eq!(provider.complete(&sample_request()).unwrap().text, "r1");
+    }
+
+    #[test]
+    fn a_held_artifact_of_every_kind_is_dropped_not_replayed_as_a_fresh_turn() {
+        use maos_domain::ports::continuation::{
+            ContinuationEvidence, ContinuationKind, ContinuationOutcome, ContinuationRefusal,
+            ContinuationRequest, HeldContinuation,
+        };
+        for kind in [
+            ContinuationKind::AnthropicAssistantContent,
+            ContinuationKind::OpenAiOutputItems,
+            ContinuationKind::GeminiModelContent,
+            ContinuationKind::KimiAssistantMessage,
+        ] {
+            let provider = FixtureReplayProvider::new(vec![Ok(ok_response("r1"))]);
+            for entry in ["check_intent", "complete"] {
+                let req = sample_request().with_continuation(ContinuationRequest::resumed(
+                    None,
+                    None,
+                    Vec::new(),
+                    HeldContinuation::replay_only(ContinuationEvidence::of(kind, b"x")),
+                    Vec::new(),
+                ));
+                let result = if entry == "complete" {
+                    provider.complete(&req).map(drop)
+                } else {
+                    provider.check_intent(&req)
+                };
+                assert!(
+                    matches!(
+                        result,
+                        Err(ProviderError::Serde(m)) if m == "request refused: continuation provider_unsupported"
+                    ),
+                    "{kind:?} {entry}"
+                );
+                assert!(
+                    matches!(
+                        req.continuation().and_then(ContinuationRequest::outcome),
+                        Some(ContinuationOutcome::Dropped(
+                            ContinuationRefusal::ProviderUnsupported
+                        ))
+                    ),
+                    "{kind:?} {entry}"
+                );
+            }
+            assert!(provider.recorded_calls().is_empty(), "{kind:?}");
+            assert_eq!(provider.complete(&sample_request()).unwrap().text, "r1");
+        }
     }
 
     #[test]

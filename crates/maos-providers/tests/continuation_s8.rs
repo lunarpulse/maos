@@ -842,7 +842,7 @@ fn binding_mismatch_is_recorded_by_every_driver_that_cannot_carry_a_continuation
                 GeminiProvider::with_api_key(
                     transport.clone(),
                     ENDPOINT.into(),
-                    "gemini-3.5-flash-lite".into(),
+                    "gemini-3.5-flash".into(),
                     "AIza-test-0123456789".into(),
                 )
                 .unwrap(),

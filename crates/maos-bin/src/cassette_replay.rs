@@ -37,7 +37,12 @@ fn refuse_continuation(req: &InferenceRequest, why: ContinuationRefusal) -> Resu
     let Some(ctx) = req.continuation() else {
         return Ok(());
     };
-    ctx.publish(ContinuationOutcome::Refused(why));
+    // A presented artifact is discarded, not merely left unused.
+    ctx.publish(if ctx.held().is_some() {
+        ContinuationOutcome::Dropped(why)
+    } else {
+        ContinuationOutcome::Refused(why)
+    });
     Err(format!("cassette refused: continuation {}", why.as_str()))
 }
 

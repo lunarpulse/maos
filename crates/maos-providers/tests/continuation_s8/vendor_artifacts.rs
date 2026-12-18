@@ -35,7 +35,12 @@ pub struct Posts {
 
 impl Posts {
     pub fn with(replies: &[&str]) -> Arc<Self> {
-        Self::scripted(replies.iter().map(|r| (200, (*r).to_owned(), None)).collect())
+        Self::scripted(
+            replies
+                .iter()
+                .map(|r| (200, (*r).to_owned(), None))
+                .collect(),
+        )
     }
 
     pub fn scripted(replies: Vec<(u16, String, Option<String>)>) -> Arc<Self> {
@@ -193,7 +198,12 @@ fn default_lines() -> Vec<String> {
     }
     cases.push(("openai", "chat", "gpt-4o-mini", vec![1, 1024, 16_384]));
     cases.push(("kimi", "chat", "kimi-k3.1-pro", vec![1024, 131_072]));
-    cases.push(("gemini", "generate", "gemini-3.5-flash-lite", vec![1, 1024, 65_536]));
+    cases.push((
+        "gemini",
+        "generate",
+        "gemini-3.5-flash-lite",
+        vec![1, 1024, 65_536],
+    ));
     cases.push(("ollama", "chat", "llama3.1:8b", vec![1, 1024, 8192]));
     let mut lines = Vec::new();
     for (provider, dialect, id, caps) in cases {
@@ -202,9 +212,13 @@ fn default_lines() -> Vec<String> {
                 for &cap in &caps {
                     let transport = Posts::with(&[&default_reply(provider, dialect, id)]);
                     let driver: Box<dyn Provider> = match provider {
-                        "openai" => Box::new(openai(&transport, id, "sk-DEFAULT-WIRE-KEY-0123456789")),
+                        "openai" => {
+                            Box::new(openai(&transport, id, "sk-DEFAULT-WIRE-KEY-0123456789"))
+                        }
                         "kimi" => Box::new(kimi(&transport, id, "sk-DEFAULT-WIRE-KEY-0123456789")),
-                        "gemini" => Box::new(gemini(&transport, id, "AIzaDEFAULT-WIRE-KEY-0123456789")),
+                        "gemini" => {
+                            Box::new(gemini(&transport, id, "AIzaDEFAULT-WIRE-KEY-0123456789"))
+                        }
                         _ => Box::new(ollama(&transport, id)),
                     };
                     let req = InferenceRequest::new(
@@ -230,7 +244,9 @@ fn default_lines() -> Vec<String> {
                             transport.url(0),
                             transport.body(0)
                         ),
-                        Err(_) => format!("{provider}\t{id}\t{temperature}\t{label}\t{cap}\trefused"),
+                        Err(_) => {
+                            format!("{provider}\t{id}\t{temperature}\t{label}\t{cap}\trefused")
+                        }
                     };
                     lines.push(line);
                 }
@@ -244,7 +260,10 @@ const DEFAULT_GOLDENS_HEADER: &str = "# default (non-continuation) wire before-g
 
 #[test]
 fn vendor_artifacts_default_bodies_are_byte_identical_to_the_before_goldens() {
-    assert_eq!(sha256_hex(DEFAULT_GOLDENS.as_bytes()), DEFAULT_GOLDENS_SHA256);
+    assert_eq!(
+        sha256_hex(DEFAULT_GOLDENS.as_bytes()),
+        DEFAULT_GOLDENS_SHA256
+    );
     let live = default_lines();
     let mut golden = DEFAULT_GOLDENS.lines();
     assert_eq!(golden.next(), Some(DEFAULT_GOLDENS_HEADER));
@@ -254,4 +273,1834 @@ fn vendor_artifacts_default_bodies_are_byte_identical_to_the_before_goldens() {
         assert_eq!(live, golden);
     }
     assert_eq!(live.len(), 240);
+}
+
+// ---------------------------------------------------------------------------
+// The vendors that carry a tool turn.
+
+use maos_domain::ports::continuation::{
+    ContinuationKind, ContinuationOutcome, ContinuationRefusal, ContinuationRequest,
+    HeldContinuation, ToolCall, ToolDefinition, ToolResult,
+};
+use maos_domain::ports::inference::StopReason;
+use maos_providers::{AnthropicProvider, ProviderError};
+use serde_json::{json, Value};
+
+use super::{calls_and_held, events_result, outcome, refusal_of, token, Turn};
+
+macro_rules! fx {
+    ($dir:literal, $file:literal) => {
+        include_str!(concat!("../fixtures/continuation/", $dir, "/", $file))
+    };
+}
+
+/// One way of changing a component of a turn.
+type Change = Box<dyn Fn(&mut Turn)>;
+
+/// Builds a driver over a transport.
+type Build = Box<dyn Fn(&Arc<Posts>) -> Box<dyn Provider>>;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum V {
+    OpenAi,
+    Gemini,
+    Kimi,
+}
+
+const VENDORS: [V; 3] = [V::OpenAi, V::Gemini, V::Kimi];
+
+impl V {
+    fn name(self) -> &'static str {
+        match self {
+            V::OpenAi => "openai",
+            V::Gemini => "gemini",
+            V::Kimi => "kimi",
+        }
+    }
+
+    fn model(self) -> &'static str {
+        match self {
+            V::OpenAi => "gpt-6-sol",
+            V::Gemini => "gemini-3.5-flash-lite",
+            V::Kimi => "kimi-k3.1-pro",
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            V::OpenAi => "sk-OPENAI-CONTINUATION-KEY-0123456789",
+            V::Gemini => "AIzaGEMINI-CONTINUATION-KEY-0123456789",
+            V::Kimi => "sk-KIMI-CONTINUATION-KEY-0123456789",
+        }
+    }
+
+    fn kind(self) -> ContinuationKind {
+        match self {
+            V::OpenAi => ContinuationKind::OpenAiOutputItems,
+            V::Gemini => ContinuationKind::GeminiModelContent,
+            V::Kimi => ContinuationKind::KimiAssistantMessage,
+        }
+    }
+
+    fn driver_at(self, transport: &Arc<Posts>, endpoint: &str, key: &str) -> Box<dyn Provider> {
+        self.driver_for(transport, endpoint, self.model(), key)
+    }
+
+    fn driver_for(
+        self,
+        transport: &Arc<Posts>,
+        endpoint: &str,
+        model: &str,
+        key: &str,
+    ) -> Box<dyn Provider> {
+        match self {
+            V::OpenAi => Box::new(
+                OpenAiProvider::with_api_key(
+                    transport.clone(),
+                    endpoint.into(),
+                    model.into(),
+                    key.into(),
+                )
+                .unwrap(),
+            ),
+            V::Gemini => Box::new(
+                GeminiProvider::with_api_key(
+                    transport.clone(),
+                    endpoint.into(),
+                    model.into(),
+                    key.into(),
+                )
+                .unwrap(),
+            ),
+            V::Kimi => Box::new(
+                OpenAiProvider::compatible(
+                    "kimi",
+                    SecretKey::KimiApiKey,
+                    transport.clone(),
+                    endpoint.into(),
+                    model.into(),
+                    Some(Arc::new(KeyStore(key.into()))),
+                )
+                .unwrap(),
+            ),
+        }
+    }
+
+    fn driver(self, transport: &Arc<Posts>) -> Box<dyn Provider> {
+        self.driver_at(transport, ENDPOINT, self.key())
+    }
+
+    fn first_reply(self) -> &'static str {
+        match self {
+            V::OpenAi => fx!("openai", "first_reply.json"),
+            V::Gemini => fx!("gemini", "first_reply.json"),
+            V::Kimi => fx!("kimi", "first_reply.json"),
+        }
+    }
+
+    fn final_reply(self) -> &'static str {
+        match self {
+            V::OpenAi => fx!("openai", "final_reply.json"),
+            V::Gemini => fx!("gemini", "final_reply.json"),
+            V::Kimi => fx!("kimi", "final_reply.json"),
+        }
+    }
+
+    fn first_body(self) -> &'static str {
+        match self {
+            V::OpenAi => fx!("openai", "first_request_body.json"),
+            V::Gemini => fx!("gemini", "first_request_body.json"),
+            V::Kimi => fx!("kimi", "first_request_body.json"),
+        }
+    }
+
+    fn second_body(self) -> &'static str {
+        match self {
+            V::OpenAi => fx!("openai", "second_request_body.json"),
+            V::Gemini => fx!("gemini", "second_request_body.json"),
+            V::Kimi => fx!("kimi", "second_request_body.json"),
+        }
+    }
+
+    fn noncanonical_reply(self) -> &'static str {
+        match self {
+            V::OpenAi => fx!("openai", "first_reply_noncanonical.json"),
+            V::Gemini => fx!("gemini", "first_reply_noncanonical.json"),
+            V::Kimi => fx!("kimi", "first_reply_noncanonical.json"),
+        }
+    }
+
+    fn noncanonical_body(self) -> &'static str {
+        match self {
+            V::OpenAi => fx!("openai", "second_request_body_noncanonical.json"),
+            V::Gemini => fx!("gemini", "second_request_body_noncanonical.json"),
+            V::Kimi => fx!("kimi", "second_request_body_noncanonical.json"),
+        }
+    }
+
+    /// The artifact of the non-canonical reply, byte for byte.
+    fn noncanonical_artifact(self) -> &'static str {
+        match self {
+            V::OpenAi => fx!("openai", "output_noncanonical.txt"),
+            V::Gemini => fx!("gemini", "content_noncanonical.txt"),
+            V::Kimi => fx!("kimi", "message_noncanonical.txt"),
+        }
+    }
+
+    fn url(self) -> String {
+        match self {
+            V::OpenAi => format!("{ENDPOINT}/v1/responses"),
+            V::Gemini => format!("{ENDPOINT}/v1beta/models/gemini-3.5-flash-lite:generateContent"),
+            V::Kimi => format!("{ENDPOINT}/v1/chat/completions"),
+        }
+    }
+
+    fn auth_header(self) -> (&'static str, String) {
+        match self {
+            V::Gemini => ("x-goog-api-key", self.key().to_owned()),
+            _ => ("Authorization", format!("Bearer {}", self.key())),
+        }
+    }
+
+    fn call_id(self, n: usize) -> String {
+        match self {
+            V::OpenAi => format!("call_synthetic_{n:02}"),
+            V::Gemini => format!("call-synthetic-{n:02}"),
+            V::Kimi => format!("weather_synthetic_{n:02}"),
+        }
+    }
+
+    /// The turn every vendor test starts from: no system prompt, since none of
+    /// these wires has a documented place for one.
+    fn turn(self) -> Turn {
+        let mut turn = Turn::new();
+        turn.system = None;
+        turn
+    }
+
+    fn reply_json(self) -> Value {
+        serde_json::from_str(self.first_reply()).unwrap()
+    }
+
+    /// A reply asking for `calls` tool calls, each with `pad` extra bytes of
+    /// argument, behind `blocks` extra non-call blocks where the wire has them.
+    fn calls_reply(self, calls: usize, pad: usize, blocks: usize) -> String {
+        let args = |n: usize| {
+            json!({"start": "2026-12-19T00:00:00Z", "end": "2026-12-20T00:00:00Z",
+                   "pad": "p".repeat(pad), "n": n})
+        };
+        let mut reply = self.reply_json();
+        match self {
+            V::OpenAi => {
+                let mut items = vec![reply["output"][0].clone()];
+                items.extend(
+                    (1..blocks).map(
+                        |i| json!({"type": "reasoning", "id": format!("rs_{i}"), "summary": []}),
+                    ),
+                );
+                items.extend((1..=calls).map(|n| {
+                    json!({"type": "function_call", "id": format!("fc_{n}"),
+                           "call_id": self.call_id(n), "name": "list_events",
+                           "arguments": args(n).to_string()})
+                }));
+                reply["output"] = Value::Array(items);
+            }
+            V::Gemini => {
+                let signature =
+                    reply["candidates"][0]["content"]["parts"][0]["thoughtSignature"].clone();
+                let mut parts: Vec<Value> = (0..blocks)
+                    .map(|_| json!({"text": "t", "thought": true}))
+                    .collect();
+                parts.extend((1..=calls).map(|n| {
+                    let mut part = json!({"functionCall": {"name": "list_events",
+                        "id": self.call_id(n), "args": args(n)}});
+                    if n == 1 {
+                        part["thoughtSignature"] = signature.clone();
+                    }
+                    part
+                }));
+                reply["candidates"][0]["content"]["parts"] = Value::Array(parts);
+            }
+            V::Kimi => {
+                reply["choices"][0]["message"]["tool_calls"] = Value::Array(
+                    (1..=calls)
+                        .map(|n| {
+                            json!({"id": self.call_id(n), "type": "function",
+                                   "function": {"name": "list_events", "arguments": args(n).to_string()}})
+                        })
+                        .collect(),
+                );
+            }
+        }
+        reply.to_string()
+    }
+
+    /// `reply` with the served model replaced, or removed.
+    fn with_model(self, model: Option<&str>) -> String {
+        let mut reply = self.reply_json();
+        let key = if self == V::Gemini {
+            "modelVersion"
+        } else {
+            "model"
+        };
+        match model {
+            Some(model) => reply[key] = json!(model),
+            None => {
+                reply.as_object_mut().unwrap().remove(key);
+            }
+        }
+        reply.to_string()
+    }
+
+    /// Replies the vendor's wire cannot keep whole, with their labels.
+    fn malformed_replies(self) -> Vec<(&'static str, String)> {
+        let base = self.reply_json();
+        let mut out: Vec<(&'static str, String)> = Vec::new();
+        let mut push = |label, edit: &dyn Fn(&mut Value)| {
+            let mut reply = base.clone();
+            edit(&mut reply);
+            out.push((label, reply.to_string()));
+        };
+        match self {
+            V::OpenAi => {
+                push("unknown item", &|r| {
+                    r["output"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({"type": "web_search_call"}))
+                });
+                push("call without id", &|r| {
+                    r["output"][1].as_object_mut().unwrap().remove("call_id");
+                });
+                push("duplicate call id", &|r| {
+                    let call = r["output"][1].clone();
+                    r["output"].as_array_mut().unwrap().push(call);
+                });
+                push("arguments not an object", &|r| {
+                    r["output"][1]["arguments"] = json!("[]")
+                });
+                push("arguments not json", &|r| {
+                    r["output"][1]["arguments"] = json!("{")
+                });
+                push("reasoning without id", &|r| {
+                    r["output"][0].as_object_mut().unwrap().remove("id");
+                });
+                push("encrypted content not text", &|r| {
+                    r["output"][0]["encrypted_content"] = json!(7)
+                });
+                push("refusal part", &|r| {
+                    r["output"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({"type": "message", "role": "assistant",
+                        "content": [{"type": "refusal", "refusal": "no"}]}))
+                });
+                push("failed status", &|r| r["status"] = json!("failed"));
+                push("no items", &|r| r["output"] = json!([]));
+                push("name not a tool name", &|r| {
+                    r["output"][1]["name"] = json!("list events")
+                });
+                push("usage missing", &|r| {
+                    r.as_object_mut().unwrap().remove("usage");
+                });
+            }
+            V::Gemini => {
+                push("first call without signature", &|r| {
+                    r["candidates"][0]["content"]["parts"][0]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("thoughtSignature");
+                });
+                push("empty signature", &|r| {
+                    r["candidates"][0]["content"]["parts"][0]["thoughtSignature"] = json!("")
+                });
+                push("interleaved call", &|r| {
+                    let parts = r["candidates"][0]["content"]["parts"]
+                        .as_array_mut()
+                        .unwrap();
+                    let call = parts[0].clone();
+                    let mut second = call.clone();
+                    second["functionCall"]["id"] = json!("call-synthetic-02");
+                    parts.push(json!({"text": "between"}));
+                    parts.push(second);
+                });
+                push("user role", &|r| {
+                    r["candidates"][0]["content"]["role"] = json!("user")
+                });
+                push("unknown part", &|r| {
+                    r["candidates"][0]["content"]["parts"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({"inlineData": {"mimeType": "image/png", "data": "AA=="}}))
+                });
+                push("call without id", &|r| {
+                    r["candidates"][0]["content"]["parts"][0]["functionCall"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("id");
+                });
+                push("call that is a thought", &|r| {
+                    r["candidates"][0]["content"]["parts"][0]["thought"] = json!(true)
+                });
+                push("call and text in one part", &|r| {
+                    r["candidates"][0]["content"]["parts"][0]["text"] = json!("both")
+                });
+                push("duplicate call id", &|r| {
+                    let call = r["candidates"][0]["content"]["parts"][0].clone();
+                    r["candidates"][0]["content"]["parts"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(call);
+                });
+                push("safety stop", &|r| {
+                    r["candidates"][0]["finishReason"] = json!("SAFETY")
+                });
+                push("no candidates", &|r| r["candidates"] = json!([]));
+                push("signature not text", &|r| {
+                    r["candidates"][0]["content"]["parts"][0]["thoughtSignature"] = json!(3)
+                });
+            }
+            V::Kimi => {
+                push("user role", &|r| {
+                    r["choices"][0]["message"]["role"] = json!("user")
+                });
+                push("call type", &|r| {
+                    r["choices"][0]["message"]["tool_calls"][0]["type"] = json!("custom")
+                });
+                push("tool_calls without calls", &|r| {
+                    r["choices"][0]["message"]["tool_calls"] = json!([])
+                });
+                push("stop with calls", &|r| {
+                    r["choices"][0]["finish_reason"] = json!("stop")
+                });
+                push("two choices", &|r| {
+                    let choice = r["choices"][0].clone();
+                    r["choices"].as_array_mut().unwrap().push(choice);
+                });
+                push("arguments not an object", &|r| {
+                    r["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"] =
+                        json!("3")
+                });
+                push("duplicate call id", &|r| {
+                    let call = r["choices"][0]["message"]["tool_calls"][0].clone();
+                    r["choices"][0]["message"]["tool_calls"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(call);
+                });
+                push("content not text", &|r| {
+                    r["choices"][0]["message"]["content"] = json!(5)
+                });
+                push("reasoning not text", &|r| {
+                    r["choices"][0]["message"]["reasoning_content"] = json!({})
+                });
+                push("filtered", &|r| {
+                    r["choices"][0]["finish_reason"] = json!("content_filter")
+                });
+                push("call without id", &|r| {
+                    r["choices"][0]["message"]["tool_calls"][0]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("id");
+                });
+                push("usage missing", &|r| {
+                    r.as_object_mut().unwrap().remove("usage");
+                });
+            }
+        }
+        out
+    }
+
+    /// A reply cut off at the output cap, with usage and a half-written call.
+    fn capped_reply(self) -> String {
+        let mut reply = self.reply_json();
+        match self {
+            V::OpenAi => {
+                reply["status"] = json!("incomplete");
+                reply["incomplete_details"] = json!({"reason": "max_output_tokens"});
+                reply["output"][1]["arguments"] = json!("{\"start\":\"2026-1");
+            }
+            V::Gemini => reply["candidates"][0]["finishReason"] = json!("MAX_TOKENS"),
+            V::Kimi => {
+                reply["choices"][0]["finish_reason"] = json!("length");
+                reply["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"] =
+                    json!("{\"start\":\"2026-1");
+            }
+        }
+        reply.to_string()
+    }
+
+    /// The changes of one turn component that only this vendor can make.
+    fn own_changes(self) -> Vec<(&'static str, Change)> {
+        match self {
+            V::OpenAi => vec![
+                (
+                    "model",
+                    Box::new(|t: &mut Turn| t.model = Some("gpt-5.6-sol".into())),
+                ),
+                (
+                    "thinking setting",
+                    Box::new(|t: &mut Turn| t.effort = Some(Effort::High)),
+                ),
+            ],
+            V::Kimi => vec![(
+                "thinking setting",
+                Box::new(|t: &mut Turn| t.effort = Some(Effort::High)),
+            )],
+            V::Gemini => vec![],
+        }
+    }
+}
+
+/// The first request of `turn` answered, giving its calls and held artifact.
+fn start(
+    v: V,
+    turn: &Turn,
+    transport: &Arc<Posts>,
+    provider: &dyn Provider,
+) -> (Vec<ToolCall>, HeldContinuation) {
+    let first = turn.first();
+    provider
+        .complete(&first)
+        .unwrap_or_else(|e| panic!("{}: {e}", v.name()));
+    assert_eq!(transport.posts(), 1);
+    calls_and_held(&first)
+}
+
+fn results_of(calls: &[ToolCall]) -> Vec<ToolResult> {
+    calls.iter().map(events_result).collect()
+}
+
+#[test]
+fn vendor_artifacts_round_trip_sends_the_goldens_and_returns_the_final_answer() {
+    for v in VENDORS {
+        let transport = Posts::with(&[v.first_reply(), v.final_reply()]);
+        let provider = v.driver(&transport);
+        let turn = v.turn();
+        let first = turn.first();
+        let reply = provider.complete(&first).expect("first turn");
+        assert_eq!(transport.body(0), v.first_body(), "{}", v.name());
+        assert_eq!(transport.url(0), v.url(), "{}", v.name());
+        let (name, value) = v.auth_header();
+        assert!(
+            transport.headers(0).contains(&(name.to_owned(), value)),
+            "{}",
+            v.name()
+        );
+        let (calls, held) = calls_and_held(&first);
+        assert_eq!(calls.len(), 1, "{}", v.name());
+        assert_eq!(calls[0].id, v.call_id(1));
+        assert_eq!(calls[0].name, "list_events");
+        assert_eq!(calls[0].input["start"], "2026-12-19T00:00:00Z");
+        assert_eq!(held.kind(), v.kind());
+        assert!(!held.is_replay_only());
+        assert_eq!(
+            reply.stop_reason,
+            StopReason::ProviderStop("tool_use".into())
+        );
+        assert_eq!(
+            reply.provider_attribution.model_id.as_deref(),
+            Some(v.model())
+        );
+        assert_eq!(
+            (reply.usage.input_tokens, reply.usage.output_tokens),
+            (11, if v == V::Gemini { 10 } else { 7 })
+        );
+
+        let second = turn.resumed(&held, results_of(&calls));
+        let answer = provider.complete(&second).expect("second turn");
+        assert_eq!(transport.body(1), v.second_body(), "{}", v.name());
+        assert_eq!(answer.text, "You have a standup at 09:30.");
+        assert!(matches!(outcome(&second), ContinuationOutcome::Completed));
+        assert_eq!(transport.posts(), 2);
+    }
+}
+
+#[test]
+fn vendor_artifacts_keep_the_reply_bytes_exactly() {
+    // Whitespace, member order, `\u` escapes, an exponent and an integer past
+    // u64 in a member the driver does not read: the held bytes and the second
+    // request carry the artifact exactly as the vendor sent it.
+    for v in VENDORS {
+        let transport = Posts::with(&[v.noncanonical_reply(), v.final_reply()]);
+        let provider = v.driver(&transport);
+        let turn = v.turn();
+        let (calls, held) = start(v, &turn, &transport, &*provider);
+        assert_eq!(
+            held.bytes(),
+            v.noncanonical_artifact().as_bytes(),
+            "{}",
+            v.name()
+        );
+        assert_eq!(
+            held.evidence().digest_hex(),
+            sha256_hex(v.noncanonical_artifact().as_bytes())
+        );
+        assert_eq!(held.evidence().len, v.noncanonical_artifact().len());
+        provider
+            .complete(&turn.resumed(&held, results_of(&calls)))
+            .expect("second turn");
+        assert_eq!(transport.body(1), v.noncanonical_body(), "{}", v.name());
+        let artifact = v.noncanonical_artifact();
+        // The items of an OpenAI output array are spliced into `input`, so its
+        // brackets are not part of the request.
+        let needle = if v == V::OpenAi {
+            &artifact[1..artifact.len() - 1]
+        } else {
+            artifact
+        };
+        assert!(transport.body(1).contains(needle), "{}", v.name());
+    }
+}
+
+#[test]
+fn vendor_artifacts_need_no_reasoning_and_keep_a_final_signature_when_returned() {
+    // OpenAI: no reasoning item is required where none was returned.
+    let transport = Posts::with(&[
+        fx!("openai", "first_reply_no_reasoning.json"),
+        fx!("openai", "final_reply.json"),
+    ]);
+    let provider = V::OpenAi.driver(&transport);
+    let turn = V::OpenAi.turn();
+    let (calls, held) = start(V::OpenAi, &turn, &transport, &*provider);
+    provider
+        .complete(&turn.resumed(&held, results_of(&calls)))
+        .unwrap();
+    assert_eq!(
+        transport.body(1),
+        fx!("openai", "second_request_body_no_reasoning.json")
+    );
+    // Kimi: neither reasoning content nor text content is assumed.
+    let transport = Posts::with(&[
+        fx!("kimi", "first_reply_no_reasoning.json"),
+        fx!("kimi", "final_reply.json"),
+    ]);
+    let provider = V::Kimi.driver(&transport);
+    let turn = V::Kimi.turn();
+    let (calls, held) = start(V::Kimi, &turn, &transport, &*provider);
+    provider
+        .complete(&turn.resumed(&held, results_of(&calls)))
+        .unwrap();
+    assert_eq!(
+        transport.body(1),
+        fx!("kimi", "second_request_body_no_reasoning.json")
+    );
+    // Gemini: a final signature is preserved when it comes back and is not
+    // required when it does not.
+    for (reply, signed) in [
+        (fx!("gemini", "final_reply.json"), true),
+        (fx!("gemini", "final_reply_no_signature.json"), false),
+    ] {
+        let transport = Posts::with(&[V::Gemini.first_reply(), reply]);
+        let provider = V::Gemini.driver(&transport);
+        let turn = V::Gemini.turn();
+        let (calls, held) = start(V::Gemini, &turn, &transport, &*provider);
+        let second = turn.resumed(&held, results_of(&calls));
+        let answer = provider.complete(&second).expect("final reply");
+        assert_eq!(answer.text, "You have a standup at 09:30.");
+        assert!(matches!(outcome(&second), ContinuationOutcome::Completed));
+        assert_eq!(reply.contains("thoughtSignature"), signed);
+    }
+}
+
+#[test]
+fn vendor_artifacts_parallel_calls_are_matched_in_order() {
+    for v in VENDORS {
+        let transport = Posts::with(&[&v.calls_reply(2, 0, 1), v.final_reply()]);
+        let provider = v.driver(&transport);
+        let turn = v.turn();
+        let (calls, held) = start(v, &turn, &transport, &*provider);
+        assert_eq!(
+            calls.iter().map(|c| c.id.clone()).collect::<Vec<_>>(),
+            vec![v.call_id(1), v.call_id(2)],
+            "{}",
+            v.name()
+        );
+        provider
+            .complete(&turn.resumed(&held, results_of(&calls)))
+            .expect("matched results");
+        let sent: Value = serde_json::from_str(&transport.body(1)).unwrap();
+        let results: Vec<String> = match v {
+            V::OpenAi => sent["input"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|i| i["type"] == "function_call_output")
+                .map(|i| i["call_id"].as_str().unwrap().to_owned())
+                .collect(),
+            V::Gemini => sent["contents"][2]["parts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| p["functionResponse"]["id"].as_str().unwrap().to_owned())
+                .collect(),
+            V::Kimi => sent["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|m| m["role"] == "tool")
+                .map(|m| m["tool_call_id"].as_str().unwrap().to_owned())
+                .collect(),
+        };
+        assert_eq!(results, vec![v.call_id(1), v.call_id(2)], "{}", v.name());
+        if v == V::Gemini {
+            // Both calls precede the results, and the names travel with them.
+            let names: Vec<&str> = sent["contents"][2]["parts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| p["functionResponse"]["name"].as_str().unwrap())
+                .collect();
+            assert_eq!(names, ["list_events", "list_events"]);
+        }
+
+        // Missing, extra, duplicate, reordered and foreign results are refused
+        // before the wire, and the artifact is dropped from no one's hands.
+        let posts = transport.posts();
+        let r = |n: usize| ToolResult {
+            tool_use_id: v.call_id(n),
+            content: "ok".into(),
+            is_error: false,
+        };
+        let cases: Vec<(&str, Vec<ToolResult>)> = vec![
+            ("missing", vec![r(1)]),
+            ("none", vec![]),
+            ("extra", vec![r(1), r(2), r(3)]),
+            ("duplicate", vec![r(1), r(1)]),
+            ("reordered", vec![r(2), r(1)]),
+            ("foreign", vec![r(1), r(9)]),
+        ];
+        for (label, results) in cases {
+            let req = turn.resumed(&held, results);
+            assert_eq!(
+                refusal_of(provider.complete(&req).map(drop)),
+                "request refused: continuation result_mismatch",
+                "{} {label}",
+                v.name()
+            );
+            assert!(matches!(
+                outcome(&req),
+                ContinuationOutcome::Refused(ContinuationRefusal::ResultMismatch)
+            ));
+        }
+        assert_eq!(transport.posts(), posts, "{}", v.name());
+    }
+}
+
+#[test]
+fn vendor_artifacts_a_failed_operation_is_an_error_result() {
+    for v in VENDORS {
+        let transport = Posts::with(&[v.first_reply(), v.final_reply()]);
+        let provider = v.driver(&transport);
+        let turn = v.turn();
+        let (calls, held) = start(v, &turn, &transport, &*provider);
+        let failed = ToolResult {
+            tool_use_id: calls[0].id.clone(),
+            content: "the calendar is unavailable".into(),
+            is_error: true,
+        };
+        provider
+            .complete(&turn.resumed(&held, vec![failed]))
+            .expect("the turn still completes");
+        let sent = transport.body(1);
+        assert!(sent.contains("the calendar is unavailable"), "{}", v.name());
+        if v == V::Gemini {
+            assert!(sent.contains(r#""response":{"error":"the calendar is unavailable"}"#));
+        }
+    }
+}
+
+#[test]
+fn vendor_artifacts_refuse_replies_they_cannot_keep_whole() {
+    for v in VENDORS {
+        for (label, reply) in v.malformed_replies() {
+            let transport = Posts::with(&[&reply]);
+            let provider = v.driver(&transport);
+            let first = v.turn().first();
+            assert!(provider.complete(&first).is_err(), "{} {label}", v.name());
+            let published = first.continuation().and_then(ContinuationRequest::outcome);
+            assert!(
+                matches!(
+                    published,
+                    Some(ContinuationOutcome::Refused(ContinuationRefusal::Malformed)) | None
+                ),
+                "{} {label}: {published:?}",
+                v.name()
+            );
+            assert!(
+                !matches!(published, Some(ContinuationOutcome::ToolUse { .. })),
+                "{} {label}",
+                v.name()
+            );
+        }
+    }
+}
+
+#[test]
+fn vendor_artifacts_a_capped_reply_is_billable_and_never_a_completed_turn() {
+    for v in VENDORS {
+        let transport = Posts::with(&[&v.capped_reply()]);
+        let provider = v.driver(&transport);
+        let first = v.turn().first();
+        let reply = provider.complete(&first).expect("a billable reply");
+        assert_eq!(reply.stop_reason, StopReason::MaxTokens, "{}", v.name());
+        assert_eq!(reply.usage.input_tokens, 11);
+        assert!(matches!(
+            outcome(&first),
+            ContinuationOutcome::Refused(ContinuationRefusal::OutputCapped)
+        ));
+    }
+}
+
+#[test]
+fn vendor_artifacts_a_second_tool_round_is_refused() {
+    for v in VENDORS {
+        let transport = Posts::with(&[v.first_reply(), v.first_reply()]);
+        let provider = v.driver(&transport);
+        let turn = v.turn();
+        let (calls, held) = start(v, &turn, &transport, &*provider);
+        let second = turn.resumed(&held, results_of(&calls));
+        let reply = provider.complete(&second).expect("a billable reply");
+        assert_eq!(reply.usage.input_tokens, 11);
+        assert!(
+            matches!(
+                outcome(&second),
+                ContinuationOutcome::Refused(ContinuationRefusal::ToolLoop)
+            ),
+            "{}",
+            v.name()
+        );
+    }
+}
+
+#[test]
+fn vendor_artifacts_refuse_a_reply_over_the_turn_limits_and_keep_one_at_them() {
+    let max_arg = |v: V| {
+        // The argument object renders to exactly 16 KiB when padded so.
+        let base = json!({"start": "2026-12-19T00:00:00Z", "end": "2026-12-20T00:00:00Z",
+                          "pad": "", "n": 1})
+        .to_string()
+        .len();
+        let _ = v;
+        16 * 1024 - base
+    };
+    for v in VENDORS {
+        let over: Vec<(&str, String)> = vec![
+            ("nine calls", v.calls_reply(9, 0, 1)),
+            ("argument over 16 KiB", v.calls_reply(1, max_arg(v) + 1, 1)),
+            ("sixty-five blocks", v.calls_reply(1, 0, 64)),
+        ];
+        for (label, reply) in over {
+            if v == V::Kimi && label == "sixty-five blocks" {
+                continue; // a Kimi message has no block list; its calls are bounded at eight
+            }
+            let transport = Posts::with(&[&reply]);
+            let first = v.turn().first();
+            assert!(
+                v.driver(&transport).complete(&first).is_err(),
+                "{} {label}",
+                v.name()
+            );
+            assert!(
+                matches!(
+                    outcome(&first),
+                    ContinuationOutcome::Refused(ContinuationRefusal::Malformed)
+                ),
+                "{} {label}",
+                v.name()
+            );
+        }
+        // At the limits the same shapes are a turn.
+        let at: Vec<(&str, String, usize)> = vec![
+            ("eight calls", v.calls_reply(8, 0, 1), 8),
+            ("argument of 16 KiB", v.calls_reply(1, max_arg(v), 1), 1),
+            ("sixty-four blocks", v.calls_reply(1, 0, 63), 1),
+        ];
+        for (label, reply, expected) in at {
+            let transport = Posts::with(&[&reply]);
+            let first = v.turn().first();
+            v.driver(&transport)
+                .complete(&first)
+                .unwrap_or_else(|e| panic!("{} {label}: {e}", v.name()));
+            assert_eq!(
+                calls_and_held(&first).0.len(),
+                expected,
+                "{} {label}",
+                v.name()
+            );
+        }
+
+        // The artifact itself is bounded at 1 MiB.
+        let mut huge = v.reply_json();
+        let pad = "x".repeat(1024 * 1024);
+        match v {
+            V::OpenAi => huge["output"][0]["encrypted_content"] = json!(pad),
+            V::Gemini => {
+                huge["candidates"][0]["content"]["parts"][0]["thoughtSignature"] = json!(pad)
+            }
+            V::Kimi => huge["choices"][0]["message"]["reasoning_content"] = json!(pad),
+        }
+        let transport = Posts::with(&[&huge.to_string()]);
+        let first = v.turn().first();
+        assert!(
+            v.driver(&transport).complete(&first).is_err(),
+            "{}",
+            v.name()
+        );
+        assert!(matches!(
+            outcome(&first),
+            ContinuationOutcome::Refused(ContinuationRefusal::Malformed)
+        ));
+
+        // Results: 32 KiB each is a turn, one more byte is refused before the wire.
+        let transport = Posts::with(&[v.first_reply()]);
+        let provider = v.driver(&transport);
+        let turn = v.turn();
+        let (calls, held) = start(v, &turn, &transport, &*provider);
+        let sized = |n: usize| ToolResult {
+            content: "r".repeat(n),
+            ..events_result(&calls[0])
+        };
+        provider
+            .check_intent(&turn.resumed(&held, vec![sized(32 * 1024)]))
+            .expect("a result at the limit");
+        let req = turn.resumed(&held, vec![sized(32 * 1024 + 1)]);
+        assert_eq!(
+            refusal_of(provider.check_intent(&req)),
+            "request refused: continuation malformed",
+            "{}",
+            v.name()
+        );
+        assert_eq!(transport.posts(), 1);
+    }
+    // All results of a turn together: eight at 32 KiB exceed 256 KiB with their ids.
+    for v in [V::OpenAi, V::Gemini, V::Kimi] {
+        let transport = Posts::with(&[&v.calls_reply(8, 0, 1)]);
+        let provider = v.driver(&transport);
+        let turn = v.turn();
+        let (calls, held) = start(v, &turn, &transport, &*provider);
+        let big: Vec<ToolResult> = calls
+            .iter()
+            .map(|call| ToolResult {
+                content: "r".repeat(32 * 1024),
+                ..events_result(call)
+            })
+            .collect();
+        assert_eq!(
+            refusal_of(provider.check_intent(&turn.resumed(&held, big))),
+            "request refused: continuation malformed",
+            "{}",
+            v.name()
+        );
+    }
+}
+
+#[test]
+fn vendor_artifacts_unsupported_surfaces_are_refused_before_the_wire() {
+    // A pin, identity, endpoint, schema or system prompt no note documents.
+    let cases: Vec<(&str, V, Build, Change)> = vec![
+        (
+            "chat model on the openai identity",
+            V::OpenAi,
+            Box::new(|t| V::OpenAi.driver_for(t, ENDPOINT, "gpt-4o-mini", V::OpenAi.key())),
+            Box::new(|_| {}),
+        ),
+        (
+            "undeclared sol version",
+            V::OpenAi,
+            Box::new(|t| V::OpenAi.driver_for(t, ENDPOINT, "gpt-6.2-sol", V::OpenAi.key())),
+            Box::new(|_| {}),
+        ),
+        (
+            "other kimi pin",
+            V::Kimi,
+            Box::new(|t| V::Kimi.driver_for(t, ENDPOINT, "kimi-k3-pro", V::Kimi.key())),
+            Box::new(|_| {}),
+        ),
+        (
+            "vertex endpoint",
+            V::Gemini,
+            Box::new(|t| {
+                V::Gemini.driver_at(
+                    t,
+                    "https://us-central1-aiplatform.googleapis.com",
+                    V::Gemini.key(),
+                )
+            }),
+            Box::new(|_| {}),
+        ),
+        (
+            "gemini endpoint with a path",
+            V::Gemini,
+            Box::new(|t| V::Gemini.driver_at(t, "https://test.invalid/v1", V::Gemini.key())),
+            Box::new(|_| {}),
+        ),
+        (
+            "other gemini model",
+            V::Gemini,
+            Box::new(|t| V::Gemini.driver_for(t, ENDPOINT, "gemini-3.5-flash", V::Gemini.key())),
+            Box::new(|_| {}),
+        ),
+        (
+            "plain http endpoint",
+            V::OpenAi,
+            Box::new(|t| V::OpenAi.driver_at(t, "http://test.invalid", V::OpenAi.key())),
+            Box::new(|_| {}),
+        ),
+    ];
+    for (label, v, build, change) in cases {
+        let transport = Posts::with(&[]);
+        let provider = build(&transport);
+        let mut turn = v.turn();
+        change(&mut turn);
+        for entry in [
+            "complete",
+            "check_intent",
+            "complete_recorded",
+            "check_recording",
+        ] {
+            let req = turn.first();
+            let result = match entry {
+                "complete" => provider.complete(&req).map(drop),
+                "check_intent" => provider.check_intent(&req),
+                "complete_recorded" => provider.complete_recorded(&req).map(drop),
+                _ => provider.check_recording(&req),
+            };
+            assert_eq!(
+                refusal_of(result),
+                "request refused: continuation provider_unsupported",
+                "{label} {entry}"
+            );
+            assert!(matches!(
+                outcome(&req),
+                ContinuationOutcome::Refused(ContinuationRefusal::ProviderUnsupported)
+            ));
+        }
+        assert_eq!(transport.posts(), 0, "{label}");
+    }
+
+    // A tool schema no wire documents, and a system prompt none of these wires
+    // has a place for, are malformed before any POST.
+    let schemas: Vec<(&str, Value)> = vec![
+        (
+            "reference",
+            json!({"type": "object", "properties": {"a": {"$ref": "#/defs/a"}}}),
+        ),
+        ("combinator", json!({"type": "object", "oneOf": []})),
+        ("not an object", json!({"type": "string"})),
+        (
+            "unknown type",
+            json!({"type": "object", "properties": {"a": {"type": "null"}}}),
+        ),
+        (
+            "required but unlisted",
+            json!({"type": "object", "required": ["x"]}),
+        ),
+    ];
+    for v in VENDORS {
+        for (label, schema) in &schemas {
+            let transport = Posts::with(&[]);
+            let provider = v.driver(&transport);
+            let mut turn = v.turn();
+            turn.tools[0].input_schema = schema.clone();
+            let req = turn.first();
+            assert_eq!(
+                refusal_of(provider.complete(&req).map(drop)),
+                "request refused: continuation malformed",
+                "{} {label}",
+                v.name()
+            );
+            assert_eq!(transport.posts(), 0);
+        }
+        let transport = Posts::with(&[]);
+        let provider = v.driver(&transport);
+        let mut turn = v.turn();
+        turn.system = Some("a system prompt".into());
+        let req = turn.first();
+        assert_eq!(
+            refusal_of(provider.complete(&req).map(drop)),
+            "request refused: continuation malformed",
+            "{} system",
+            v.name()
+        );
+        assert_eq!(transport.posts(), 0);
+    }
+    // The additional keys a wire documents are admitted on that wire only.
+    let transport = Posts::with(&[V::OpenAi.first_reply()]);
+    let mut turn = V::OpenAi.turn();
+    turn.tools[0].input_schema =
+        json!({"type": "object", "properties": {}, "additionalProperties": false});
+    V::OpenAi
+        .driver(&transport)
+        .complete(&turn.first())
+        .expect("the documented key is admitted");
+    let transport = Posts::with(&[V::Gemini.first_reply()]);
+    let mut turn = V::Gemini.turn();
+    turn.tools[0].input_schema =
+        json!({"type": "object", "properties": {}, "additionalProperties": false});
+    assert!(V::Gemini
+        .driver(&transport)
+        .complete(&turn.first())
+        .is_err());
+    assert_eq!(transport.posts(), 0);
+}
+
+#[test]
+fn vendor_artifacts_binding_mismatch_is_recorded_for_every_component_before_any_transport() {
+    for v in VENDORS {
+        let transport = Posts::with(&[v.first_reply()]);
+        let provider = v.driver(&transport);
+        let turn = v.turn();
+        let (calls, held) = start(v, &turn, &transport, &*provider);
+        let results = || results_of(&calls);
+        provider
+            .check_intent(&turn.resumed(&held, results()))
+            .expect("an unchanged context is accepted");
+
+        let mut changes: Vec<(&str, Change)> = vec![
+            ("prompt", Box::new(|t| t.prompt.push_str(" and tomorrow"))),
+            (
+                "system",
+                Box::new(|t| t.system = Some("another system".into())),
+            ),
+            (
+                "tool schema",
+                Box::new(|t| t.tools[0].input_schema = json!({"type": "object"})),
+            ),
+            (
+                "tool description",
+                Box::new(|t| t.tools[0].description.push('!')),
+            ),
+            (
+                "tool added",
+                Box::new(|t| {
+                    t.tools.push(ToolDefinition {
+                        name: "list_tasks".into(),
+                        description: "List open tasks.".into(),
+                        input_schema: json!({"type": "object", "properties": {}}),
+                    })
+                }),
+            ),
+            (
+                "tool order",
+                Box::new(|t| {
+                    t.tools.push(ToolDefinition {
+                        name: "list_tasks".into(),
+                        description: "List open tasks.".into(),
+                        input_schema: json!({"type": "object", "properties": {}}),
+                    });
+                    t.tools.reverse();
+                }),
+            ),
+            ("principal", Box::new(|t| t.principal = "bob")),
+            ("task", Box::new(|t| t.task = "task-2")),
+            ("spirit pid", Box::new(|t| t.token = token(1, 8))),
+        ];
+        changes.extend(v.own_changes());
+        for (label, change) in changes {
+            let mut changed = turn.clone();
+            change(&mut changed);
+            let req = changed.resumed(&held, results());
+            assert_eq!(
+                refusal_of(provider.check_intent(&req)),
+                "request refused: continuation binding_mismatch",
+                "{} {label}",
+                v.name()
+            );
+            assert!(
+                matches!(
+                    outcome(&req),
+                    ContinuationOutcome::Dropped(ContinuationRefusal::BindingMismatch)
+                ),
+                "{} {label}: {:?}",
+                v.name(),
+                outcome(&req)
+            );
+            let direct = changed.resumed(&held, results());
+            let message = refusal_of(provider.complete(&direct).map(drop));
+            assert_eq!(message, "request refused: continuation binding_mismatch");
+            for fixed in [v.model(), v.key(), "alice", "bob", "task-1"] {
+                assert!(!message.contains(fixed), "{} {label}: {message}", v.name());
+            }
+        }
+        assert_eq!(
+            transport.posts(),
+            1,
+            "{}: no changed context reached the wire",
+            v.name()
+        );
+    }
+}
+
+#[test]
+fn vendor_artifacts_binding_mismatch_is_recorded_for_another_driver_credential_endpoint_and_vendor()
+{
+    for v in VENDORS {
+        let transport = Posts::with(&[v.first_reply()]);
+        let provider = v.driver(&transport);
+        let turn = v.turn();
+        let (calls, held) = start(v, &turn, &transport, &*provider);
+        let resumed = || turn.resumed(&held, results_of(&calls));
+
+        // The same credential bytes on a new instance collide on the rate
+        // fingerprint and differ in generation; a rotated credential is forced to
+        // collide as well by identical fingerprints being irrelevant to the bind.
+        let reloaded = v.driver(&transport);
+        assert_eq!(
+            reloaded.credential_fingerprint(),
+            provider.credential_fingerprint()
+        );
+        let other_endpoint = v.driver_at(&transport, "https://other.invalid", v.key());
+        let rotated_key = format!("{}-ROTATED", v.key());
+        let rotated = v.driver_at(&transport, ENDPOINT, &rotated_key);
+        for (label, other) in [
+            ("reloaded", &reloaded),
+            ("endpoint", &other_endpoint),
+            ("rotated", &rotated),
+        ] {
+            let req = resumed();
+            assert_eq!(
+                refusal_of(other.check_intent(&req)),
+                "request refused: continuation binding_mismatch",
+                "{} {label}",
+                v.name()
+            );
+            assert!(matches!(
+                outcome(&req),
+                ContinuationOutcome::Dropped(ContinuationRefusal::BindingMismatch)
+            ));
+            assert!(other.complete(&resumed()).is_err(), "{} {label}", v.name());
+        }
+        assert_eq!(transport.posts(), 1);
+        provider
+            .check_intent(&resumed())
+            .expect("the issuing driver accepts it");
+
+        // Another vendor's driver, and the Anthropic driver, never accept it.
+        for w in VENDORS.into_iter().filter(|w| *w != v) {
+            let other = w.driver(&transport);
+            let req = resumed();
+            assert!(
+                other.check_intent(&req).is_err(),
+                "{} -> {}",
+                v.name(),
+                w.name()
+            );
+            assert!(
+                matches!(
+                    outcome(&req),
+                    ContinuationOutcome::Dropped(
+                        ContinuationRefusal::BindingMismatch
+                            | ContinuationRefusal::ProviderUnsupported
+                    )
+                ),
+                "{} -> {}: {:?}",
+                v.name(),
+                w.name(),
+                outcome(&req)
+            );
+        }
+        let anthropic = AnthropicProvider::with_api_key(
+            transport.clone(),
+            ENDPOINT.into(),
+            "claude-haiku-5-5".into(),
+            "sk-ant-api03-CONTINUATION-TEST-KEY-0123456789".into(),
+        )
+        .unwrap();
+        let req = resumed();
+        assert_eq!(
+            refusal_of(anthropic.check_intent(&req)),
+            "request refused: continuation binding_mismatch"
+        );
+        assert_eq!(transport.posts(), 1);
+    }
+
+    // Every vendor's artifact is refused by the other kinds' drivers in the same way
+    // when the Anthropic artifact reaches a vendor driver.
+    let transport = Posts::with(&[super::FIRST_REPLY]);
+    let anthropic = AnthropicProvider::with_api_key(
+        transport.clone(),
+        ENDPOINT.into(),
+        "claude-haiku-5-5".into(),
+        super::KEY.into(),
+    )
+    .unwrap();
+    let turn = V::OpenAi.turn();
+    let first = turn.first();
+    anthropic.complete(&first).expect("anthropic first turn");
+    let (calls, held) = calls_and_held(&first);
+    for v in VENDORS {
+        let req = v.turn().resumed(&held, results_of(&calls));
+        assert!(
+            v.driver(&transport).check_intent(&req).is_err(),
+            "{}",
+            v.name()
+        );
+        assert!(matches!(
+            outcome(&req),
+            ContinuationOutcome::Dropped(ContinuationRefusal::BindingMismatch)
+        ));
+    }
+}
+
+#[test]
+fn vendor_artifacts_replay_stand_ins_tampered_bytes_and_answered_contexts_are_refused() {
+    for v in VENDORS {
+        let transport = Posts::with(&[v.first_reply(), v.final_reply()]);
+        let provider = v.driver(&transport);
+        let turn = v.turn();
+        let (calls, held) = start(v, &turn, &transport, &*provider);
+        // A stand-in made from evidence alone never reaches the wire.
+        let stand_in = HeldContinuation::replay_only(held.evidence());
+        for entry in ["complete", "check_intent"] {
+            let req = turn.resumed(&stand_in, results_of(&calls));
+            let result = if entry == "complete" {
+                provider.complete(&req).map(drop)
+            } else {
+                provider.check_intent(&req)
+            };
+            assert_eq!(
+                refusal_of(result),
+                "request refused: continuation replay_only",
+                "{} {entry}",
+                v.name()
+            );
+            assert!(matches!(
+                outcome(&req),
+                ContinuationOutcome::Dropped(ContinuationRefusal::ReplayOnly)
+            ));
+        }
+        // The same binding over other bytes is not the artifact it was issued for.
+        let tampered = HeldContinuation::new(
+            v.kind(),
+            held.bytes().iter().rev().copied().collect(),
+            *held.binding(),
+        );
+        let req = turn.resumed(&tampered, results_of(&calls));
+        assert!(provider.check_intent(&req).is_err());
+        assert!(matches!(
+            outcome(&req),
+            ContinuationOutcome::Dropped(ContinuationRefusal::BindingMismatch)
+        ));
+        assert_eq!(transport.posts(), 1);
+        // A context answers once; sent again it is refused without a second POST.
+        let second = turn.resumed(&held, results_of(&calls));
+        provider.complete(&second).expect("answered");
+        assert_eq!(transport.posts(), 2);
+        assert!(provider.complete(&second).is_err(), "{}", v.name());
+        assert_eq!(transport.posts(), 2);
+    }
+}
+
+#[test]
+fn vendor_artifacts_a_rejection_of_a_resumed_request_keeps_no_vendor_text() {
+    let canaries = ["CANARY-INPUT-2b", "CANARY-RESULT-3c", "CANARY-SIGNATURE-4d"];
+    let quoted = format!(
+        "the request quoted {} {} {}",
+        canaries[0], canaries[1], canaries[2]
+    );
+    for v in VENDORS {
+        let mut first_reply = v.reply_json();
+        match v {
+            V::OpenAi => {
+                first_reply["output"][0]["encrypted_content"] = json!(canaries[2]);
+                first_reply["output"][1]["arguments"] =
+                    json!(json!({"start": canaries[0], "end": "e"}).to_string());
+            }
+            V::Gemini => {
+                first_reply["candidates"][0]["content"]["parts"][0]["thoughtSignature"] =
+                    json!(canaries[2]);
+                first_reply["candidates"][0]["content"]["parts"][0]["functionCall"]["args"]
+                    ["start"] = json!(canaries[0]);
+            }
+            V::Kimi => {
+                first_reply["choices"][0]["message"]["reasoning_content"] = json!(canaries[2]);
+                first_reply["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"] =
+                    json!(json!({"start": canaries[0], "end": "e"}).to_string());
+            }
+        }
+        for (status, header, expected_retry) in [
+            (400, None, None),
+            (429, Some("2".to_owned()), Some(2000)),
+            (429, Some("soon".to_owned()), None),
+            (503, None, None),
+        ] {
+            let transport = Posts::scripted(vec![
+                (200, first_reply.to_string(), None),
+                (status, quoted.clone(), header),
+            ]);
+            let provider = v.driver(&transport);
+            let turn = v.turn();
+            let (calls, held) = start(v, &turn, &transport, &*provider);
+            let result = ToolResult {
+                content: canaries[1].into(),
+                ..events_result(&calls[0])
+            };
+            let error = provider
+                .complete(&turn.resumed(&held, vec![result]))
+                .expect_err("rejected");
+            let shown = format!("{error:?} {error}");
+            for canary in canaries {
+                assert!(!shown.contains(canary), "{} {status}: {shown}", v.name());
+            }
+            match error {
+                ProviderError::ProviderRejected {
+                    status: seen,
+                    body,
+                    retry_after_ms,
+                } => {
+                    assert_eq!(seen, status);
+                    assert!(
+                        body.starts_with("[body withheld")
+                            || body.starts_with("the provider rejected"),
+                        "{body}"
+                    );
+                    assert_eq!(retry_after_ms, expected_retry, "{} {status}", v.name());
+                }
+                other => panic!("expected a rejection, got {other:?}"),
+            }
+        }
+        // A request without a continuation keeps its bounded excerpt.
+        let transport = Posts::scripted(vec![(503, quoted.clone(), None)]);
+        let plain = v.driver(&transport).complete(&v.turn().base());
+        match plain {
+            Err(ProviderError::ProviderRejected { body, .. }) => {
+                assert!(body.contains("the request quoted"), "{}: {body}", v.name());
+            }
+            other => panic!("{}: expected a rejection, got {other:?}", v.name()),
+        }
+    }
+}
+
+#[test]
+fn vendor_artifacts_a_served_model_other_than_the_requested_publishes_no_handle() {
+    use maos_domain::ports::inference::ModelObservation;
+    for v in VENDORS {
+        let cases = [
+            (
+                "another model",
+                v.with_model(Some("other-model-MARKER-9z")),
+                ContinuationRefusal::ReturnedModelMismatch,
+            ),
+            (
+                "no model",
+                v.with_model(None),
+                ContinuationRefusal::ReturnedModelMissing,
+            ),
+            (
+                "an alias spelling",
+                v.with_model(Some(&format!("{}-0001", v.model()))),
+                ContinuationRefusal::ReturnedModelMismatch,
+            ),
+            (
+                "an echoed credential",
+                v.with_model(Some(v.key())),
+                ContinuationRefusal::ReturnedModelMissing,
+            ),
+        ];
+        for (label, reply, expected) in cases {
+            // Without a capture slot the exchange fails and no handle exists.
+            let transport = Posts::with(&[&reply]);
+            let first = v.turn().first();
+            assert!(
+                v.driver(&transport).complete(&first).is_err(),
+                "{} {label}",
+                v.name()
+            );
+            assert!(
+                matches!(outcome(&first), ContinuationOutcome::Refused(why) if *why == expected),
+                "{} {label}: {:?}",
+                v.name(),
+                outcome(&first)
+            );
+            // With the host's capture slot the reply is returned for accounting: its
+            // usage is kept, its text withheld, and nothing names the returned model.
+            let transport = Posts::with(&[&reply]);
+            let slot = Arc::new(std::sync::OnceLock::<ModelObservation>::new());
+            let first = v.turn().first().with_model_observation(Arc::clone(&slot));
+            let response = v
+                .driver(&transport)
+                .complete(&first)
+                .unwrap_or_else(|e| panic!("{} {label}: {e}", v.name()));
+            assert!(response.text.is_empty(), "{} {label}", v.name());
+            assert_eq!(response.usage.input_tokens, 11, "usage is kept");
+            let seen = slot.get().expect("observation");
+            assert_eq!(seen.requested_model, v.model());
+            assert_eq!(seen.returned_model, None, "{} {label}", v.name());
+            assert_eq!(response.provider_attribution.model_id, None, "{label}");
+            assert!(
+                matches!(outcome(&first), ContinuationOutcome::Refused(why) if *why == expected),
+                "{} {label}",
+                v.name()
+            );
+            let shown = format!("{response:?} {seen:?} {:?}", outcome(&first));
+            assert!(
+                !shown.contains("MARKER-9z") && !shown.contains(v.key()),
+                "{} {label}: {shown}",
+                v.name()
+            );
+        }
+        // The control: the requested model publishes the handle.
+        let transport = Posts::with(&[v.first_reply()]);
+        let first = v.turn().first();
+        v.driver(&transport)
+            .complete(&first)
+            .expect("matching model");
+        assert!(matches!(
+            outcome(&first),
+            ContinuationOutcome::ToolUse { .. }
+        ));
+
+        // A final answer from another model is not a completed turn either.
+        let mut other: Value = serde_json::from_str(v.final_reply()).unwrap();
+        let key = if v == V::Gemini {
+            "modelVersion"
+        } else {
+            "model"
+        };
+        other[key] = json!("other-model-MARKER-9z");
+        let transport = Posts::with(&[v.first_reply(), &other.to_string()]);
+        let provider = v.driver(&transport);
+        let turn = v.turn();
+        let (calls, held) = start(v, &turn, &transport, &*provider);
+        let second = turn.resumed(&held, results_of(&calls));
+        assert!(provider.complete(&second).is_err());
+        assert!(matches!(
+            outcome(&second),
+            ContinuationOutcome::Refused(ContinuationRefusal::ReturnedModelMismatch)
+        ));
+    }
+}
+
+#[test]
+fn vendor_artifacts_secrecy_no_marker_reaches_an_error_a_debug_rendering_or_the_outcome() {
+    const MARKERS: [&str; 4] = [
+        "ARTIFACT-MARKER-7f3a",
+        "ARGUMENT-MARKER-1c2d",
+        "RESULT-MARKER-5e6f",
+        "REJECTION-MARKER-8a9b",
+    ];
+    for v in VENDORS {
+        let mut reply = v.reply_json();
+        match v {
+            V::OpenAi => {
+                reply["output"][0]["encrypted_content"] = json!(MARKERS[0]);
+                reply["output"][0]["id"] = json!(MARKERS[0]);
+                reply["output"][1]["arguments"] =
+                    json!(json!({"start": MARKERS[1], "end": "e"}).to_string());
+            }
+            V::Gemini => {
+                reply["candidates"][0]["content"]["parts"][0]["thoughtSignature"] =
+                    json!(MARKERS[0]);
+                reply["candidates"][0]["content"]["parts"][0]["functionCall"]["args"]["start"] =
+                    json!(MARKERS[1]);
+            }
+            V::Kimi => {
+                reply["choices"][0]["message"]["reasoning_content"] = json!(MARKERS[0]);
+                reply["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"] =
+                    json!(json!({"start": MARKERS[1], "end": "e"}).to_string());
+            }
+        }
+        let transport = Posts::scripted(vec![
+            (200, reply.to_string(), None),
+            (400, format!("rejected: {}", MARKERS[3]), None),
+        ]);
+        let provider = v.driver(&transport);
+        let mut turn = v.turn();
+        turn.prompt = "a question".into();
+        let first = turn.first();
+        let response = provider.complete(&first).expect("first turn");
+        let (calls, held) = calls_and_held(&first);
+        let result = ToolResult {
+            content: MARKERS[2].into(),
+            ..events_result(&calls[0])
+        };
+        let resumed = turn.resumed(&held, vec![result.clone()]);
+        let error = provider.complete(&resumed).expect_err("rejected");
+        // A refusal of a changed context.
+        let mut other = turn.clone();
+        other.principal = "mallory";
+        let refused = other.resumed(&held, vec![result.clone()]);
+        let refusal = provider.complete(&refused).expect_err("dropped");
+        let sinks = [
+            format!("{response:?}"),
+            format!("{error:?} {error}"),
+            format!("{refusal:?} {refusal}"),
+            format!("{:?}", outcome(&first)),
+            format!("{:?}", outcome(&refused)),
+            format!("{held:?}"),
+            format!("{calls:?}"),
+            format!("{result:?}"),
+            format!("{first:?}"),
+            format!("{resumed:?}"),
+            format!("{:?}", turn.tools),
+        ];
+        for (i, sink) in sinks.iter().enumerate() {
+            for marker in MARKERS {
+                assert!(
+                    !sink.contains(marker),
+                    "{} sink {i} leaks {marker}",
+                    v.name()
+                );
+            }
+        }
+        // The wire carried them (the test sees them there), and only there.
+        assert!(transport.body(1).contains(MARKERS[0]));
+        assert!(transport.body(1).contains(MARKERS[2]));
+    }
+}
+
+#[test]
+fn vendor_artifacts_ollama_has_no_artifact_kind_and_ordinary_requests_stay_served() {
+    let transport = Posts::with(&[&default_reply("ollama", "chat", "llama3.1:8b")]);
+    let provider = ollama(&transport, "llama3.1:8b");
+    let turn = V::OpenAi.turn();
+    // A first turn and a resumed turn carrying any held artifact are both refused.
+    let held = HeldContinuation::new(
+        ContinuationKind::KimiAssistantMessage,
+        b"{}".to_vec(),
+        [0; 32],
+    );
+    for (label, req) in [
+        ("first", turn.first()),
+        ("resumed", turn.resumed(&held, vec![])),
+    ] {
+        for entry in [
+            "complete",
+            "check_intent",
+            "complete_recorded",
+            "check_recording",
+        ] {
+            let result = match entry {
+                "complete" => provider.complete(&req).map(drop),
+                "check_intent" => provider.check_intent(&req),
+                "complete_recorded" => provider.complete_recorded(&req).map(drop),
+                _ => provider.check_recording(&req),
+            };
+            assert_eq!(
+                refusal_of(result),
+                "request refused: continuation provider_unsupported",
+                "{label} {entry}"
+            );
+        }
+    }
+    assert_eq!(transport.posts(), 0, "no transport call");
+    // A request without a continuation is served as before.
+    let reply = provider
+        .complete(&turn.base())
+        .expect("an ordinary request");
+    assert_eq!(reply.text, "faithful");
+    assert_eq!(transport.posts(), 1);
+}
+
+#[test]
+fn vendor_artifacts_every_driver_path_refuses_an_invalid_continuation_before_the_wire() {
+    for v in VENDORS {
+        let transport = Posts::with(&[]);
+        let provider = v.driver(&transport);
+        let turn = v.turn();
+        // No authenticated owner, a malformed tool list, and results with no artifact.
+        type Build = Box<dyn Fn() -> InferenceRequest>;
+        let owner = turn.owner();
+        let base = turn.clone();
+        let unowned: Build = Box::new({
+            let base = base.clone();
+            move || {
+                base.base()
+                    .with_continuation(ContinuationRequest::first_turn(
+                        None,
+                        None,
+                        vec![super::list_events()],
+                    ))
+            }
+        });
+        let no_tools: Build = Box::new({
+            let (base, owner) = (base.clone(), owner.clone());
+            move || {
+                base.base()
+                    .with_continuation(ContinuationRequest::first_turn(owner.clone(), None, vec![]))
+            }
+        });
+        let kind = v.kind();
+        let stand_in: Build = Box::new({
+            let (base, owner) = (base.clone(), owner.clone());
+            move || {
+                base.base().with_continuation(ContinuationRequest::resumed(
+                    owner.clone(),
+                    None,
+                    vec![super::list_events()],
+                    HeldContinuation::replay_only(
+                        maos_domain::ports::continuation::ContinuationEvidence::of(kind, b"x"),
+                    ),
+                    vec![],
+                ))
+            }
+        });
+        for (label, build, expected) in [
+            ("unowned", &unowned, "owner_missing"),
+            ("no tools", &no_tools, "malformed"),
+            ("stand-in", &stand_in, "replay_only"),
+        ] {
+            for entry in ["complete", "check_intent"] {
+                let req = build();
+                let result = if entry == "complete" {
+                    provider.complete(&req).map(drop)
+                } else {
+                    provider.check_intent(&req)
+                };
+                assert!(
+                    refusal_of(result).ends_with(expected),
+                    "{} {label} {entry}",
+                    v.name()
+                );
+            }
+            for entry in ["complete_recorded", "check_recording"] {
+                let req = build();
+                let result = if entry == "complete_recorded" {
+                    provider.complete_recorded(&req).map(drop)
+                } else {
+                    provider.check_recording(&req)
+                };
+                assert_eq!(
+                    refusal_of(result),
+                    "request refused: continuation recording_unsupported",
+                    "{} {label} {entry}",
+                    v.name()
+                );
+            }
+        }
+        assert_eq!(transport.posts(), 0, "{}", v.name());
+    }
+}
+
+#[test]
+fn vendor_artifacts_anthropic_keeps_signed_redacted_and_absent_thinking_and_parallel_calls_on_the_selected_version(
+) {
+    let tool_use = |n: usize| {
+        json!({"type": "tool_use", "id": format!("toolu_synthetic_{n:02}"), "name": "list_events",
+               "input": {"start": "2026-12-19T00:00:00Z", "end": "2026-12-20T00:00:00Z", "n": n}})
+    };
+    let signed = json!({"type": "thinking", "thinking": "",
+        "signature": "SYNTHETIC-PLACEHOLDER-SIGNATURE-NOT-A-VENDOR-VALUE"});
+    let redacted = json!({"type": "redacted_thinking",
+        "data": "SYNTHETIC-PLACEHOLDER-REDACTED-NOT-A-VENDOR-VALUE"});
+    let text = json!({"type": "text", "text": "I will read your calendar."});
+    let reply_of = |content: &Vec<Value>, stop: &str| {
+        json!({"id": "msg_synthetic", "model": "claude-haiku-5-5", "content": content,
+               "stop_reason": stop, "usage": {"input_tokens": 11, "output_tokens": 7}})
+        .to_string()
+    };
+    let cases: Vec<(&str, Vec<Value>)> = vec![
+        (
+            "signed, redacted and parallel",
+            vec![
+                signed.clone(),
+                redacted.clone(),
+                text.clone(),
+                tool_use(1),
+                tool_use(2),
+            ],
+        ),
+        ("signed only", vec![signed.clone(), tool_use(1)]),
+        (
+            "redacted only",
+            vec![redacted.clone(), tool_use(1), tool_use(2)],
+        ),
+        ("no thinking", vec![text.clone(), tool_use(1), tool_use(2)]),
+    ];
+    for (label, content) in cases {
+        let transport = Posts::with(&[
+            &reply_of(&content, "tool_use"),
+            &json!({"id": "m2", "model": "claude-haiku-5-5",
+                    "content": [{"type": "text", "text": "done"}], "stop_reason": "end_turn",
+                    "usage": {"input_tokens": 1, "output_tokens": 1}})
+            .to_string(),
+        ]);
+        let provider = AnthropicProvider::with_api_key(
+            transport.clone(),
+            ENDPOINT.into(),
+            "claude-haiku-5-5".into(),
+            super::KEY.into(),
+        )
+        .unwrap();
+        let turn = Turn::new();
+        let (calls, held) = start(V::OpenAi, &turn, &transport, &provider);
+        assert_eq!(held.kind(), ContinuationKind::AnthropicAssistantContent);
+        let artifact = serde_json::to_string(&content).unwrap();
+        assert_eq!(held.bytes(), artifact.as_bytes(), "{label}");
+        let second = turn.resumed(&held, results_of(&calls));
+        provider.complete(&second).expect(label);
+        let sent = transport.body(1);
+        // The artifact is the assistant message unchanged, then the results first, in order.
+        assert!(
+            sent.contains(&format!(
+                "{{\"content\":{artifact},\"role\":\"assistant\"}}"
+            )),
+            "{label}"
+        );
+        let results: Value = serde_json::from_str(&sent).unwrap();
+        let ids: Vec<&str> = results["messages"][2]["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|block| block["tool_use_id"].as_str().unwrap())
+            .collect();
+        let wanted: Vec<String> = (1..=calls.len())
+            .map(|n| format!("toolu_synthetic_{n:02}"))
+            .collect();
+        assert_eq!(ids, wanted, "{label}");
+        assert_eq!(
+            transport
+                .headers(1)
+                .iter()
+                .find(|(name, _)| name == "anthropic-version")
+                .map(|(_, value)| value.as_str()),
+            Some("2026-10-21"),
+            "{label}: only the selected version is sent"
+        );
+        assert!(matches!(outcome(&second), ContinuationOutcome::Completed));
+        // A second tool round is a typed refusal, never a new round.
+        let transport = Posts::with(&[
+            &reply_of(&content, "tool_use"),
+            &reply_of(&content, "tool_use"),
+        ]);
+        let provider = AnthropicProvider::with_api_key(
+            transport.clone(),
+            ENDPOINT.into(),
+            "claude-haiku-5-5".into(),
+            super::KEY.into(),
+        )
+        .unwrap();
+        let (calls, held) = start(V::OpenAi, &turn, &transport, &provider);
+        let again = turn.resumed(&held, results_of(&calls));
+        provider.complete(&again).expect("a billable reply");
+        assert!(matches!(
+            outcome(&again),
+            ContinuationOutcome::Refused(ContinuationRefusal::ToolLoop)
+        ));
+    }
+}
+
+#[test]
+fn vendor_artifacts_gemini_keeps_every_signature_of_the_reply_including_a_trailing_one() {
+    let mut reply = V::Gemini.reply_json();
+    reply["candidates"][0]["content"]["parts"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"text": "I will check.", "thoughtSignature": "SYNTHETIC-FINAL-SIGNATURE-NOT-A-VENDOR-VALUE"}));
+    let transport = Posts::with(&[&reply.to_string(), V::Gemini.final_reply()]);
+    let provider = V::Gemini.driver(&transport);
+    let turn = V::Gemini.turn();
+    let (calls, held) = start(V::Gemini, &turn, &transport, &*provider);
+    provider
+        .complete(&turn.resumed(&held, results_of(&calls)))
+        .unwrap();
+    let sent = transport.body(1);
+    for signature in [
+        "SYNTHETIC-PLACEHOLDER-SIGNATURE-NOT-A-VENDOR-VALUE",
+        "SYNTHETIC-FINAL-SIGNATURE-NOT-A-VENDOR-VALUE",
+    ] {
+        assert!(sent.contains(signature), "{signature}");
+    }
+    assert!(sent.contains(std::str::from_utf8(held.bytes()).unwrap()));
 }

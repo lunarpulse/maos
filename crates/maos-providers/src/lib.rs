@@ -10,13 +10,17 @@ pub mod anthropic;
 mod anthropic_tool_turn;
 pub mod fixture_replay;
 pub mod gemini;
+mod gemini_tool_turn;
+mod kimi_tool_turn;
 pub mod known_models;
 pub mod model_profiles;
 pub mod ollama;
 pub mod openai;
+mod openai_tool_turn;
 pub mod provider;
 pub mod rate_limit; // Story 6.4 / NFR-Scale-4
 pub mod request_plan;
+mod tool_turn;
 
 pub use admitted::AdmittedModels;
 pub use anthropic::AnthropicProvider;

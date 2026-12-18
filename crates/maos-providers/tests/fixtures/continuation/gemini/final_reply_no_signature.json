@@ -1,0 +1,1 @@
+{"candidates":[{"content":{"parts":[{"text":"You have a standup at 09:30."}],"role":"model"},"finishReason":"STOP","index":0}],"modelVersion":"gemini-3.5-flash-lite","responseId":"resp-synthetic-01","usageMetadata":{"candidatesTokenCount":7,"promptTokenCount":11,"thoughtsTokenCount":3,"totalTokenCount":21}}

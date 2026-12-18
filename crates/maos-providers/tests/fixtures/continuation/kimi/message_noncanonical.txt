@@ -1,0 +1,2 @@
+{ "tool_calls":[ {"function":{"arguments":"{\"start\":\"2026-12-19T00:00:00Z\",\"end\":\"2026-12-20T00:00:00Z\"}","name":"list_events"}, "type":"function", "id":"weather_synthetic_01", "counter":18446744073709551617} ],
+  "role" : "assistant", "reasoning_content":"I should read \u0074he calendar \u00e9\u2603.", "content":null }

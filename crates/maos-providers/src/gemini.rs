@@ -7,6 +7,7 @@
 //! `x-goog-api-key` header, never in the URL (the URL is journaled and echoed
 //! in transport errors).
 
+use maos_domain::ports::continuation::{ContinuationRequest, CredentialGeneration};
 use maos_domain::ports::inference::{
     InferenceRequest, InferenceResponse, ProviderAttribution, StopReason, TokenUsage,
 };
@@ -20,6 +21,10 @@ pub struct GeminiProvider {
     endpoint_url: String,
     model_id: String,
     transport: std::sync::Arc<dyn IoSubsystemPort>,
+    /// Minted when this driver loads its credential: a continuation is bound
+    /// to the instance that issued it, not to the credential's bytes or to the
+    /// 64-bit rate-bucket fingerprint.
+    generation: Option<CredentialGeneration>,
 }
 
 impl GeminiProvider {
@@ -56,11 +61,54 @@ impl GeminiProvider {
             endpoint_url,
             model_id,
             transport,
+            generation: CredentialGeneration::mint(),
         })
     }
 }
 
 impl GeminiProvider {
+    /// A request carrying continuation state goes only to the one model and
+    /// the Developer API origin this driver carries it for; anything else is
+    /// refused before anything else is judged, never sent as a fresh turn.
+    fn gate(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
+        if req.continuation().is_none() {
+            return Ok(());
+        }
+        let model = req.options.model_id.as_deref().unwrap_or(&self.model_id);
+        if crate::request_plan::continuation_kind("gemini", model).is_some()
+            && crate::gemini_tool_turn::developer_endpoint(&self.endpoint_url)
+        {
+            Ok(())
+        } else {
+            crate::tool_turn::refuse_unsupported(req)
+        }
+    }
+
+    /// The request's continuation state, vetted against this driver and the
+    /// resolved request; `None` for a request that carries none.
+    fn vet_continuation<'a>(
+        &self,
+        req: &'a InferenceRequest,
+        model_id: &str,
+        applied: &maos_domain::ports::inference::AppliedParams,
+    ) -> Result<Option<(&'a ContinuationRequest, crate::tool_turn::Vetted)>, ProviderError> {
+        let Some(ctx) = req.continuation() else {
+            return Ok(None);
+        };
+        let driver = crate::tool_turn::Driver {
+            endpoint: &self.endpoint_url,
+            generation: self.generation,
+        };
+        crate::tool_turn::vet(
+            req,
+            ctx,
+            &driver,
+            &crate::gemini_tool_turn::surface(model_id, applied.thinking.as_str()),
+            crate::gemini_tool_turn::held_calls,
+        )
+        .map(|vetted| Some((ctx, vetted)))
+    }
+
     /// 20-4 review F1 (operator-adjudicated, kept by S1/Q6): the id is a URL
     /// path segment, so a request may name only the admitted model — a
     /// Gemini manifest pin must equal the configured model.
@@ -81,25 +129,56 @@ impl GeminiProvider {
         req: &InferenceRequest,
         model_id: &str,
     ) -> Result<crate::provider::Wire, ProviderError> {
-        let applied = crate::provider::plain_applied(req, model_id)?;
-        let body = build_request_body(req);
+        let applied =
+            crate::tool_turn::unresolved(req, crate::provider::plain_applied(req, model_id))?;
+        let vetted = self.vet_continuation(req, model_id, &applied)?;
+        let mut body = build_request_body(req);
+        if let Some((ctx, vetted)) = &vetted {
+            crate::gemini_tool_turn::project(&mut body, ctx, vetted, &req.prompt);
+        }
         let url = format!(
             "{}/v1beta/models/{}:generateContent",
             self.endpoint_url, model_id
         );
-        let reply = crate::provider::post_exchange(
-            &*self.transport,
-            &url,
-            &body,
-            &[
-                ("x-goog-api-key", &self.api_key),
-                ("content-type", "application/json"),
-            ],
-            "retry-after",
-        )?;
+        let headers = [
+            ("x-goog-api-key", self.api_key.as_str()),
+            ("content-type", "application/json"),
+        ];
+        // A tool turn sends private state the vendor's message may quote, so
+        // its rejection keeps the status and the validated retry delay only.
+        let reply = match &vetted {
+            Some((ctx, vetted)) => crate::provider::post_exchange_bytes(
+                &*self.transport,
+                &url,
+                &crate::gemini_tool_turn::encode(&body, ctx, vetted)?,
+                &headers,
+                "retry-after",
+                crate::provider::Rejection::StatusOnly,
+            )?,
+            None => crate::provider::post_exchange(
+                &*self.transport,
+                &url,
+                &body,
+                &headers,
+                "retry-after",
+            )?,
+        };
         let json = crate::provider::parse_body(&reply.body)?;
-        let mut response = parse_response(&json, &self.endpoint_url)?;
-        crate::provider::redact_model_credential(&mut response, &self.api_key);
+        let response = match &vetted {
+            Some((ctx, vetted)) => crate::gemini_tool_turn::read_reply(
+                &reply.body,
+                &json,
+                &self.endpoint_url,
+                ctx,
+                vetted,
+            )?
+            .settle(ctx, model_id, &self.api_key),
+            None => {
+                let mut response = parse_response(&json, &self.endpoint_url)?;
+                crate::provider::redact_model_credential(&mut response, &self.api_key);
+                response
+            }
+        };
         let reasoning_tokens = crate::provider::reasoning_breakdown(
             &json,
             &["usageMetadata", "thoughtsTokenCount"],
@@ -121,9 +200,12 @@ impl Provider for GeminiProvider {
     }
 
     fn complete(&self, req: &InferenceRequest) -> Result<InferenceResponse, ProviderError> {
-        crate::anthropic_tool_turn::refuse_unsupported(req)?;
-        let model_id = self.model(req)?;
-        crate::provider::validate_request_model("gemini", req, model_id, Some(&self.api_key))?;
+        self.gate(req)?;
+        let model_id = crate::tool_turn::unresolved(req, self.model(req))?;
+        crate::tool_turn::unresolved(
+            req,
+            crate::provider::validate_request_model("gemini", req, model_id, Some(&self.api_key)),
+        )?;
         let wire = self.exchange(req, model_id)?;
         crate::provider::finish_live(
             req,
@@ -137,14 +219,20 @@ impl Provider for GeminiProvider {
     /// Only the configured model, a reasoning intent the driver can record,
     /// and a safe configured endpoint.
     fn check_intent(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
-        crate::anthropic_tool_turn::refuse_unsupported(req)?;
-        let model_id = self.model(req)?;
-        crate::provider::validate_request_model("gemini", req, model_id, Some(&self.api_key))?;
-        crate::provider::plain_applied(req, model_id).map(drop)
+        self.gate(req)?;
+        let model_id = crate::tool_turn::unresolved(req, self.model(req))?;
+        crate::tool_turn::unresolved(
+            req,
+            crate::provider::validate_request_model("gemini", req, model_id, Some(&self.api_key)),
+        )?;
+        let applied =
+            crate::tool_turn::unresolved(req, crate::provider::plain_applied(req, model_id))?;
+        self.vet_continuation(req, model_id, &applied).map(drop)
     }
 
     fn check_recording(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
-        crate::anthropic_tool_turn::refuse_unsupported(req)?;
+        self.gate(req)?;
+        crate::tool_turn::refuse_recording(req)?;
         let model_id = self.model(req)?;
         crate::provider::validate_request_model("gemini", req, model_id, Some(&self.api_key))?;
         crate::provider::plain_applied(req, model_id)?;
@@ -157,7 +245,8 @@ impl Provider for GeminiProvider {
         &self,
         req: &InferenceRequest,
     ) -> Result<crate::provider::RecordedCompletion, ProviderError> {
-        crate::anthropic_tool_turn::refuse_unsupported(req)?;
+        self.gate(req)?;
+        crate::tool_turn::refuse_recording(req)?;
         let model_id = self.model(req)?;
         crate::provider::validate_request_model("gemini", req, model_id, Some(&self.api_key))?;
         crate::provider::validate_receipt_endpoint(&self.endpoint_url)?;
@@ -241,7 +330,9 @@ fn parse_response(
 /// model produced no thoughts (non-thinking models, thinking off), so an absent
 /// field counts 0; a field that IS present must be a `u32` integer, never
 /// silently treated as 0. The sum is overflow-checked.
-fn billed_output_tokens(usage: Option<&serde_json::Value>) -> Result<u32, ProviderError> {
+pub(crate) fn billed_output_tokens(
+    usage: Option<&serde_json::Value>,
+) -> Result<u32, ProviderError> {
     let candidates = crate::provider::usage_count(usage, "candidatesTokenCount")?;
     let thoughts = if usage.and_then(|u| u.get("thoughtsTokenCount")).is_none() {
         0

@@ -104,7 +104,7 @@ impl Provider for OllamaProvider {
     }
 
     fn complete(&self, req: &InferenceRequest) -> Result<InferenceResponse, ProviderError> {
-        crate::anthropic_tool_turn::refuse_unsupported(req)?;
+        crate::tool_turn::refuse_unsupported(req)?;
         let model_id = self.model(req)?;
         crate::provider::validate_request_model("ollama", req, model_id, None)?;
         let wire = self.exchange(req, model_id, "retry-after")?;
@@ -118,7 +118,7 @@ impl Provider for OllamaProvider {
     }
 
     fn check_intent(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
-        crate::anthropic_tool_turn::refuse_unsupported(req)?;
+        crate::tool_turn::refuse_unsupported(req)?;
         let model_id = self.model(req)?;
         crate::provider::validate_request_model("ollama", req, model_id, None)?;
         crate::provider::plain_applied(req, model_id).map(drop)
@@ -126,7 +126,7 @@ impl Provider for OllamaProvider {
 
     /// A safe configured endpoint and a reasoning intent the driver can record.
     fn check_recording(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
-        crate::anthropic_tool_turn::refuse_unsupported(req)?;
+        crate::tool_turn::refuse_unsupported(req)?;
         let model_id = self.model(req)?;
         crate::provider::validate_request_model("ollama", req, model_id, None)?;
         crate::provider::plain_applied(req, model_id)?;
@@ -141,7 +141,7 @@ impl Provider for OllamaProvider {
         &self,
         req: &InferenceRequest,
     ) -> Result<crate::provider::RecordedCompletion, ProviderError> {
-        crate::anthropic_tool_turn::refuse_unsupported(req)?;
+        crate::tool_turn::refuse_unsupported(req)?;
         let model_id = self.model(req)?;
         crate::provider::validate_request_model("ollama", req, model_id, None)?;
         crate::provider::validate_receipt_endpoint(&self.endpoint_url)?;

@@ -262,6 +262,60 @@ pub fn anthropic(model_id: &str) -> Option<RequestPlan> {
     n.checked_sub(1).map(|i| family.steps[i].plan)
 }
 
+/// The one Kimi pin that carries a tool turn: the model the reviewed note
+/// covers (`kimi-assistant-message-continuation-2026-12-18.md`, rows 1-6). Any
+/// other pin of the family is served for single turns only.
+pub const KIMI_TOOL_TURN_MODEL: &str = "kimi-k3.1-pro";
+
+/// The one Gemini model that carries a tool turn: the Developer API model the
+/// reviewed note covers (`gemini-signed-parts-2026-12-18.md`, rows 1-7).
+pub const GEMINI_TOOL_TURN_MODEL: &str = "gemini-3.5-flash-lite";
+
+/// The artifact kind a tool turn on `provider` carries for `model_id`, or
+/// `None` when the driver carries none: the one question every driver's
+/// continuation gate and the profile parity test ask. Anthropic carries it for
+/// exactly the ids served on [`API_VERSION`], OpenAI for the ids sent through
+/// Responses, Gemini and Kimi for their one reviewed pin each; Ollama and every
+/// other id carry none.
+pub fn continuation_kind(
+    provider: &str,
+    model_id: &str,
+) -> Option<maos_domain::ports::continuation::ContinuationKind> {
+    use maos_domain::ports::continuation::ContinuationKind as Kind;
+    match provider {
+        "anthropic" => served_output_cap(model_id).map(|_| Kind::AnthropicAssistantContent),
+        "openai" => responses(model_id).map(|_| Kind::OpenAiOutputItems),
+        "gemini" => (model_id == GEMINI_TOOL_TURN_MODEL).then_some(Kind::GeminiModelContent),
+        "kimi" => (model_id == KIMI_TOOL_TURN_MODEL).then_some(Kind::KimiAssistantMessage),
+        _ => None,
+    }
+}
+
+/// The complete continuation capability table, `(provider, id, kind)`, one row
+/// per id that [`continuation_kind`] answers with a kind, in provider order.
+/// The `request_plan_parity_31_4` test compares it with the flattened profile
+/// declaration.
+pub fn continuation_table() -> Vec<(
+    &'static str,
+    &'static str,
+    maos_domain::ports::continuation::ContinuationKind,
+)> {
+    let mut rows = Vec::new();
+    for (id, _) in served_table() {
+        rows.extend(continuation_kind("anthropic", id).map(|kind| ("anthropic", *id, kind)));
+    }
+    for (id, _) in responses_table() {
+        rows.extend(continuation_kind("openai", id).map(|kind| ("openai", *id, kind)));
+    }
+    for (provider, id) in [
+        ("gemini", GEMINI_TOOL_TURN_MODEL),
+        ("kimi", KIMI_TOOL_TURN_MODEL),
+    ] {
+        rows.extend(continuation_kind(provider, id).map(|kind| (provider, id, kind)));
+    }
+    rows
+}
+
 /// The newest `verified` date over the Kimi entries of [`PROFILE_SOURCE`]; the
 /// parity test in `maos-bin` pins it.
 pub const KIMI_PROFILE_VERIFIED: &str = "2026-12-15";

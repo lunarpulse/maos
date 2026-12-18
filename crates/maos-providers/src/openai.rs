@@ -9,6 +9,9 @@
 //! Secret-store-gated: the injected store must carry an OpenAI credential;
 //! otherwise construction returns `ProviderError::Unconfigured`.
 
+use maos_domain::ports::continuation::{
+    ContinuationRefusal, ContinuationRequest, CredentialGeneration,
+};
 use maos_domain::ports::inference::{
     AppliedParams, Degradation, Effort, InferenceRequest, InferenceResponse, ProviderAttribution,
     StopReason, ThinkingApplied, TokenUsage,
@@ -24,6 +27,10 @@ pub struct OpenAiProvider {
     endpoint_url: String,
     model_id: Option<String>,
     transport: std::sync::Arc<dyn IoSubsystemPort>,
+    /// Minted when this driver loads its credential: a continuation is bound
+    /// to the instance that issued it, not to the credential's bytes or to the
+    /// 64-bit rate-bucket fingerprint.
+    generation: Option<CredentialGeneration>,
 }
 
 impl OpenAiProvider {
@@ -128,11 +135,82 @@ impl OpenAiProvider {
             endpoint_url,
             model_id,
             transport,
+            generation: CredentialGeneration::mint(),
         })
     }
 }
 
 impl OpenAiProvider {
+    /// Whether this driver carries a tool turn for `model_id`: the reviewed
+    /// Sol pins through Responses on the `openai` identity and the one Kimi
+    /// pin through Chat Completions on the `kimi` identity, each on a plain
+    /// https origin. Every other pin, identity or compatible endpoint carries
+    /// none.
+    fn carries_continuation(&self, model_id: &str) -> bool {
+        crate::request_plan::continuation_kind(self.provider_id, model_id).is_some()
+            && crate::tool_turn::https_origin(&self.endpoint_url)
+    }
+
+    /// A request carrying continuation state goes only to a model this driver
+    /// carries it for; any other is refused before anything else is judged,
+    /// never sent as a fresh turn.
+    fn gate(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
+        if req.continuation().is_none() {
+            return Ok(());
+        }
+        let model = req.options.model_id.as_deref().or(self.model_id.as_deref());
+        if model.is_some_and(|model| self.carries_continuation(model)) {
+            Ok(())
+        } else {
+            crate::tool_turn::refuse_unsupported(req)
+        }
+    }
+
+    /// The request's continuation state, vetted against this driver and the
+    /// resolved request; `None` for a request that carries none.
+    fn vet_continuation<'a>(
+        &self,
+        req: &'a InferenceRequest,
+        model_id: &str,
+        resolution: &Resolution,
+    ) -> Result<Option<(&'a ContinuationRequest, crate::tool_turn::Vetted)>, ProviderError> {
+        let Some(ctx) = req.continuation() else {
+            return Ok(None);
+        };
+        let driver = crate::tool_turn::Driver {
+            endpoint: &self.endpoint_url,
+            generation: self.generation,
+        };
+        let thinking = resolution.applied.thinking.as_str();
+        let vetted = match &resolution.dialect {
+            Dialect::Responses { reasoning_effort } => crate::tool_turn::vet(
+                req,
+                ctx,
+                &driver,
+                &crate::openai_tool_turn::surface(
+                    model_id,
+                    thinking,
+                    reasoning_effort.unwrap_or(""),
+                ),
+                crate::openai_tool_turn::held_calls,
+            ),
+            Dialect::Kimi {
+                reasoning_effort, ..
+            } => crate::tool_turn::vet(
+                req,
+                ctx,
+                &driver,
+                &crate::kimi_tool_turn::surface(model_id, thinking, reasoning_effort.unwrap_or("")),
+                crate::kimi_tool_turn::held_calls,
+            ),
+            Dialect::Plain => Err(crate::tool_turn::refuse(
+                ctx,
+                ContinuationRefusal::ProviderUnsupported,
+            )),
+        };
+        vetted.map(|vetted| Some((ctx, vetted)))
+    }
+
     /// S1: an admitted pin (the request's `model_id`) is served — and
     /// attributed — by that model; else the configured default. No pin and
     /// no default is `Unconfigured`.
@@ -152,9 +230,19 @@ impl OpenAiProvider {
         req: &InferenceRequest,
         model_id: &str,
     ) -> Result<crate::provider::Wire, ProviderError> {
-        let resolution = resolve(self.provider_id, req, model_id)?;
-        let body = build_openai_request_body(req, model_id, &resolution.dialect);
+        let resolution =
+            crate::tool_turn::unresolved(req, resolve(self.provider_id, req, model_id))?;
+        let vetted = self.vet_continuation(req, model_id, &resolution)?;
+        let mut body = build_openai_request_body(req, model_id, &resolution.dialect);
         let responses = matches!(resolution.dialect, Dialect::Responses { .. });
+        if let Some((ctx, vetted)) = &vetted {
+            match &resolution.dialect {
+                Dialect::Responses { .. } => {
+                    crate::openai_tool_turn::project(&mut body, ctx, vetted, &req.prompt);
+                }
+                _ => crate::kimi_tool_turn::project(&mut body, ctx, vetted, &req.prompt),
+            }
+        }
 
         let url = format!(
             "{}{}",
@@ -165,16 +253,38 @@ impl OpenAiProvider {
                 "/v1/chat/completions"
             }
         );
-        let reply = crate::provider::post_exchange(
-            &*self.transport,
-            &url,
-            &body,
-            &[
-                ("Authorization", &format!("Bearer {}", self.api_key)),
-                ("content-type", "application/json"),
-            ],
-            "retry-after",
-        )
+        let authorization = format!("Bearer {}", self.api_key);
+        let headers = [
+            ("Authorization", authorization.as_str()),
+            ("content-type", "application/json"),
+        ];
+        // A tool turn sends private state the vendor's message may quote, so
+        // its rejection keeps the status and the validated retry delay only.
+        let reply = match &vetted {
+            Some((ctx, vetted)) => {
+                let bytes = match &resolution.dialect {
+                    Dialect::Responses { .. } => {
+                        crate::openai_tool_turn::encode(&body, ctx, vetted)?
+                    }
+                    _ => crate::kimi_tool_turn::encode(&body, ctx, vetted)?,
+                };
+                crate::provider::post_exchange_bytes(
+                    &*self.transport,
+                    &url,
+                    &bytes,
+                    &headers,
+                    "retry-after",
+                    crate::provider::Rejection::StatusOnly,
+                )
+            }
+            None => crate::provider::post_exchange(
+                &*self.transport,
+                &url,
+                &body,
+                &headers,
+                "retry-after",
+            ),
+        }
         .map_err(|error| match error {
             // The 400 body of a Responses request is vendor prose that may
             // quote the request; only the status is kept.
@@ -189,12 +299,35 @@ impl OpenAiProvider {
         })?;
 
         let json = crate::provider::parse_body(&reply.body)?;
-        let mut response = if responses {
-            parse_responses_response(&json, &self.endpoint_url, self.provider_id)?
-        } else {
-            parse_openai_response(&json, &self.endpoint_url, self.provider_id)?
+        let response = match &vetted {
+            Some((ctx, vetted)) => match &resolution.dialect {
+                Dialect::Responses { .. } => crate::openai_tool_turn::read_reply(
+                    &reply.body,
+                    &json,
+                    &self.endpoint_url,
+                    self.provider_id,
+                    ctx,
+                    vetted,
+                )?,
+                _ => crate::kimi_tool_turn::read_reply(
+                    &reply.body,
+                    &json,
+                    &self.endpoint_url,
+                    ctx,
+                    vetted,
+                )?,
+            }
+            .settle(ctx, model_id, &self.api_key),
+            None => {
+                let mut response = if responses {
+                    parse_responses_response(&json, &self.endpoint_url, self.provider_id)?
+                } else {
+                    parse_openai_response(&json, &self.endpoint_url, self.provider_id)?
+                };
+                crate::provider::redact_model_credential(&mut response, &self.api_key);
+                response
+            }
         };
-        crate::provider::redact_model_credential(&mut response, &self.api_key);
         let reasoning_tokens = crate::provider::reasoning_breakdown(
             &json,
             if responses {
@@ -220,13 +353,16 @@ impl Provider for OpenAiProvider {
     }
 
     fn complete(&self, req: &InferenceRequest) -> Result<InferenceResponse, ProviderError> {
-        crate::anthropic_tool_turn::refuse_unsupported(req)?;
+        self.gate(req)?;
         let model_id = self.model(req)?;
-        crate::provider::validate_request_model(
-            self.provider_id,
+        crate::tool_turn::unresolved(
             req,
-            model_id,
-            Some(&self.api_key),
+            crate::provider::validate_request_model(
+                self.provider_id,
+                req,
+                model_id,
+                Some(&self.api_key),
+            ),
         )?;
         let wire = self.exchange(req, model_id)?;
         crate::provider::finish_live(
@@ -239,20 +375,26 @@ impl Provider for OpenAiProvider {
     }
 
     fn check_intent(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
-        crate::anthropic_tool_turn::refuse_unsupported(req)?;
+        self.gate(req)?;
         let model_id = self.model(req)?;
-        crate::provider::validate_request_model(
-            self.provider_id,
+        crate::tool_turn::unresolved(
             req,
-            model_id,
-            Some(&self.api_key),
+            crate::provider::validate_request_model(
+                self.provider_id,
+                req,
+                model_id,
+                Some(&self.api_key),
+            ),
         )?;
-        resolve(self.provider_id, req, model_id).map(drop)
+        let resolution =
+            crate::tool_turn::unresolved(req, resolve(self.provider_id, req, model_id))?;
+        self.vet_continuation(req, model_id, &resolution).map(drop)
     }
 
     /// A safe configured endpoint and a reasoning intent the driver can record.
     fn check_recording(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
-        crate::anthropic_tool_turn::refuse_unsupported(req)?;
+        self.gate(req)?;
+        crate::tool_turn::refuse_recording(req)?;
         let model_id = self.model(req)?;
         crate::provider::validate_request_model(
             self.provider_id,
@@ -271,7 +413,8 @@ impl Provider for OpenAiProvider {
         &self,
         req: &InferenceRequest,
     ) -> Result<crate::provider::RecordedCompletion, ProviderError> {
-        crate::anthropic_tool_turn::refuse_unsupported(req)?;
+        self.gate(req)?;
+        crate::tool_turn::refuse_recording(req)?;
         let model_id = self.model(req)?;
         crate::provider::validate_request_model(
             self.provider_id,

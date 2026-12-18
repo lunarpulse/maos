@@ -37,3 +37,35 @@ NOT captured from the vendor, and no live validation of any kind is claimed.
   (`18446744073709551617`). `second_request_body_noncanonical.json` is the request that
   must contain that array byte for byte; it is the primary second request with the array
   text substituted by an independent script.
+
+## Vendor fixtures: `openai/`, `gemini/`, `kimi/`
+
+Documented-shape synthetics, NOT vendor captures, built from
+`_bmad-output/initiative-maos/tickets/epic-34-continuations/evidence/` (the OpenAI Responses,
+Gemini Developer API and Kimi Chat Completions notes, retrieved 2026-12-18). No live validation
+of any kind is claimed.
+
+- Every signature, ciphertext, id and text is a placeholder (`SYNTHETIC-PLACEHOLDER-...-NOT-A-VENDOR-VALUE`,
+  `*_synthetic_*`): no model produced them and no vendor would accept them. A reply here does not prove
+  that the model emits reasoning, a signature or this call; replies without them have their own files.
+- `first_reply.json` and `final_reply.json` are what a driver is fed; compact JSON with sorted keys.
+  `*_request_body*.json` are byte goldens of what the driver must send, written by an independent
+  script, not by the driver, and compared as bytes.
+- `first_reply_noncanonical.json` carries the artifact with extra whitespace, a newline, a different
+  member order, `\u` escapes, an exponent and an integer beyond `u64` (`18446744073709551617`) in a
+  member the driver never reads. The artifact's exact text is `output_noncanonical.txt`,
+  `content_noncanonical.txt` or `message_noncanonical.txt`; `second_request_body_noncanonical.json` is the
+  request that must contain it byte for byte (OpenAI: the items between the array brackets).
+- The model, output cap, tool and question match what the native tracer sends. None of these wires has a
+  documented place for a system prompt in the reviewed notes, so none of the requests carries one.
+- OpenAI: `gpt-6-sol` through `POST /v1/responses`, `store:false`, no response id, `tool_choice:"auto"`,
+  `include:["reasoning.encrypted_content"]`; `first_reply_no_reasoning.json` shows that no reasoning item is required.
+- Gemini: `gemini-3.5-flash-lite` through the Developer `v1beta` `generateContent`; the first function-call part
+  carries a placeholder `thoughtSignature`; `final_reply.json` carries a final signature and
+  `final_reply_no_signature.json` shows none is required.
+- Kimi: `kimi-k3.1-pro` through `POST /v1/chat/completions`; `first_reply_no_reasoning.json` has a null
+  `content` and no `reasoning_content`.
+
+`vendor_default_wire_before_34_2.txt` is not a fixture of these replies: it is the capture of the default
+(no continuation) request body of every vendor, taken on the unchanged drivers, pinned by SHA-256 in
+`continuation_s8/vendor_artifacts.rs`, and never edited.

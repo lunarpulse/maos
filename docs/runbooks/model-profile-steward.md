@@ -54,6 +54,22 @@ vendor facts above are those of `_bmad-output/initiative-maos/tickets/epic-33-pr
 the fail-closed choices around the facts it could not find (exact echo of the served model, no `resp_` prefix rule,
 usage required on a cut-off reply, a fixed body for every 400) are application policy, not vendor guarantees.
 
+## The `continuation` fact
+
+`continuation` says how reasoning or tool state must be carried between turns of one conversation:
+`opaque-blocks` (Anthropic), `opaque-items` (OpenAI Sol through Responses), `part-signatures` (Gemini),
+`full-assistant-message` (Kimi) or `none`. It is a fact about the family, not a promise that the driver
+sends a tool turn for every id that carries it. The driver's own table
+(`maos_providers::request_plan::continuation_kind` and `continuation_table`) names the ids a tool turn is
+sent for (the Anthropic ids served on the sent version, the three Sol ids selected for Responses, and one
+pin each for Gemini and Kimi), and `the_continuation_capability_table_equals_the_flattened_profile_declaration`
+in `crates/maos-bin/tests/request_plan_parity_31_4.rs` compares that table with the flattened declaration
+for every declared id and a grid of undeclared spellings, so changing either side alone is red. An exact
+`[[models]]` entry on a family id cannot state a different `continuation` than its family declares; the load
+refuses it. Changing the fact means new evidence, a declared change per resolved id and the steps below; the
+evidence is the reviewed note of epic 34 (`openai-responses-continuation-2026-12-18.md` rows 2 and 3 for
+Sol), retrieved 2026-12-18. These are vendor documentation facts, not live validations.
+
 ## Procedure
 
 1. **Collect evidence by hand.** Fetch the vendor documentation or pricing pages and save the snapshot, or at

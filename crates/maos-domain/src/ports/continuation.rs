@@ -39,6 +39,15 @@ pub enum ContinuationKind {
     /// The ordered content blocks of one Anthropic assistant reply: signed and
     /// redacted thinking, text and tool use.
     AnthropicAssistantContent,
+    /// The ordered `output` items of one OpenAI Responses reply: reasoning with
+    /// its encrypted content when returned, function calls and messages.
+    OpenAiOutputItems,
+    /// The model `content` of one Gemini reply: its ordered parts with every
+    /// thought signature.
+    GeminiModelContent,
+    /// The assistant `message` of one Kimi Chat Completions reply, with its
+    /// reasoning content and tool calls.
+    KimiAssistantMessage,
 }
 
 impl ContinuationKind {
@@ -46,6 +55,9 @@ impl ContinuationKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::AnthropicAssistantContent => "anthropic_assistant_content",
+            Self::OpenAiOutputItems => "openai_output_items",
+            Self::GeminiModelContent => "gemini_model_content",
+            Self::KimiAssistantMessage => "kimi_assistant_message",
         }
     }
 }
@@ -650,6 +662,49 @@ mod tests {
             }],
         );
         assert_eq!(stand_in.input_bytes(), u64::MAX);
+    }
+
+    const ALL_KINDS: [ContinuationKind; 4] = [
+        ContinuationKind::AnthropicAssistantContent,
+        ContinuationKind::OpenAiOutputItems,
+        ContinuationKind::GeminiModelContent,
+        ContinuationKind::KimiAssistantMessage,
+    ];
+
+    /// Every artifact kind has its own fixed name, and evidence names only kind, digest and
+    /// length of its bytes, whatever the kind.
+    #[test]
+    fn every_kind_has_a_fixed_distinct_name_and_shows_evidence_never_bytes() {
+        let names: alloc::vec::Vec<&str> = ALL_KINDS.iter().map(|kind| kind.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "anthropic_assistant_content",
+                "openai_output_items",
+                "gemini_model_content",
+                "kimi_assistant_message",
+            ]
+        );
+        for kind in ALL_KINDS {
+            let held = HeldContinuation::new(kind, b"KIND-SECRET-BYTES".to_vec(), [3; 32]);
+            let evidence = held.evidence();
+            assert_eq!((evidence.kind, evidence.len), (kind, 17));
+            let shown = format!("{held:?} {evidence} {evidence:?}");
+            assert!(!shown.contains("SECRET"), "{kind:?}: {shown}");
+            assert!(shown.contains(kind.as_str()) || shown.contains(&format!("{kind:?}")));
+            // The same bytes under another kind are different evidence.
+            for other in ALL_KINDS.into_iter().filter(|other| *other != kind) {
+                assert_ne!(
+                    evidence,
+                    ContinuationEvidence::of(other, b"KIND-SECRET-BYTES"),
+                    "{kind:?} / {other:?}"
+                );
+            }
+            // A stand-in keeps the kind and holds no bytes.
+            let stand_in = HeldContinuation::replay_only(evidence);
+            assert_eq!(stand_in.kind(), kind);
+            assert!(stand_in.is_replay_only() && stand_in.bytes().is_empty());
+        }
     }
 
     #[test]
