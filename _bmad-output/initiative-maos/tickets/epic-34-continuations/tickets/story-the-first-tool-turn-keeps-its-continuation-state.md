@@ -39,14 +39,18 @@ A native tracer completes an Anthropic client-tool turn through the inference re
 
 ## Verification exits
 
-Proposed targets, not run during refinement; each filter must run at least one test:
+Each filter must run at least one test:
 
 ```sh
 cargo test --locked --offline -p maos-providers --test continuation_s8 tool_turn_round_trip
 cargo test --locked --offline -p maos-providers --test continuation_s8 binding_mismatch_is_recorded
 cargo test --locked --offline -p maos-bin --test continuation_replay_s8
 cargo test --locked --offline -p maos-bin --test continuation_isolation_s8
+cargo test --locked --offline -p maos-providers --lib anthropic_tool_turn
+cargo test --locked --offline -p maos-providers --lib fixture_replay
+cargo test --locked --offline -p maos-domain --lib continuation
 cargo test --locked --offline -p maos-bin --test request_plan_parity_31_4
+cargo test --locked --offline -p maos-bin --test operator_plane_24 a_continuation_the_driver_refuses
 cargo run --locked --offline -p xtask -- check-kernel-baseline
 ```
 

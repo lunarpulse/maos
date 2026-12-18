@@ -87,7 +87,7 @@ Evidence inventory (before any fixture or production edit). Note = `evidence/ant
 | Row 4 interleaving, cap, redaction | `redacted_thinking` carried unchanged; `max_tokens` stop is not a completed turn |
 | Row 5 setting/model change | whole binding compared; mismatch drops and refuses (local policy, not a vendor claim) |
 | Row 6 version header | `anthropic-version: 2026-10-21` (profile), no `temperature`/`top_p`/`top_k` |
-| Choice controls | `auto` only; adaptive thinking never added; haiku-5-5 default sends its `disabled` switch as 33.3 admits |
+| Choice controls | `auto` only; adaptive thinking never added; the tool turn uses 33.3's omitted shape (no `thinking` field) for haiku-5-5, an explicit Off intent still sends `disabled` |
 | Preserve, don't reconstruct | artifact bytes from the reply, sent back untouched; changed artifact or order changes the digest and the binding |
 | Ordering and errors | results first, immediately after the assistant message; no other message between |
 | Thinking can be absent | a reply without thinking is valid |
