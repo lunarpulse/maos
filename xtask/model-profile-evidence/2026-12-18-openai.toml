@@ -40,3 +40,19 @@ note = "Function calling guide (reviewed note openai-responses-continuation-2026
 [[source]]
 url = "https://developers.openai.com/api/docs/guides/conversation-state"
 note = "Conversation state guide (reviewed note openai-responses-continuation-2026-12-18 row 3 and Details, HTTP state): for stateless reasoning-model requests preserve every item of the response output array, store false with full history; retrieved 2026-12-18"
+
+[[source]]
+url = "https://developers.openai.com/api/docs/models/gpt-6-luna"
+note = "GPT-6 Luna card: “Model ID: `gpt-6-luna`”; “Default snapshot: `gpt-6-luna`” and no dated snapshot listed; Chat Completions and Responses both “Supported”; “Chat Completions supports function calling only with `reasoning_effort` set to `none`”; “128,000 max output tokens”; “`reasoning.effort` supports `none`, `low`, `medium` (default), `high`, `xhigh`, and `max`”; short standard “Input … $0.1”, “Cached input … $0.01”, “Output … $0.5” per 1M tokens; “Batch and Flex are priced at 50% of Standard rates. Fast mode is priced at 2x the applicable rates”; “Regional processing adds a 10% premium where available”; retrieved 2026-12-18"
+
+[[source]]
+url = "https://developers.openai.com/api/docs/pricing"
+note = "Pricing table: “up to 272,000 input tokens, including cached input”; “Above 272,000 input tokens, Long rates apply to all input and output tokens in that request.” gpt-6-luna standard text long input $0.20, cached input $0.02, output $0.75 per 1M tokens; cache writes short 30m/12h $0.125/$0.25 and long $0.25/$0.50 per 1M tokens; retrieved 2026-12-18"
+
+[[source]]
+url = "https://developers.openai.com/api/docs/deprecations"
+note = "Deprecations table: “Jan 14, 2027” shutdown for “gpt-4o-mini, gpt-4o-mini-2024-07-18”, status “Deprecated”, recommended replacement “gpt-6-luna”, notice “Oct 14, 2026”; gpt-6-luna appears only as a replacement and no affected-model row names it (absence is not an account-specific serviceability guarantee); retrieved 2026-12-18"
+
+[[source]]
+url = "https://developers.openai.com/api/docs/guides/structured-outputs"
+note = "Structured Outputs constrains completed, non-refusal model output to a supplied JSON Schema; applications must handle refusals, incomplete responses and API errors; no Luna-specific JSON mode statement found; retrieved 2026-12-18"
