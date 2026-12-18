@@ -13,8 +13,8 @@ use maos_domain::ports::continuation::{
     ContinuationRefusal, ContinuationRequest, CredentialGeneration,
 };
 use maos_domain::ports::inference::{
-    AppliedParams, Degradation, Effort, InferenceRequest, InferenceResponse, ProviderAttribution,
-    StopReason, ThinkingApplied, TokenUsage,
+    Applied, AppliedParams, Degradation, Effort, InferenceRequest, InferenceResponse,
+    ModelObservation, ProviderAttribution, StopReason, ThinkingApplied, TokenUsage,
 };
 use maos_domain::ports::{IoSubsystemPort, SecretKey, SecretStore};
 
@@ -349,10 +349,19 @@ impl OpenAiProvider {
                 )
             }
             None => {
-                let mut response = if responses {
-                    parse_responses_response(&json, &self.endpoint_url, self.provider_id)?
+                let parsed = if responses {
+                    parse_responses_response(&json, &self.endpoint_url, self.provider_id)
                 } else {
-                    parse_openai_response(&json, &self.endpoint_url, self.provider_id)?
+                    parse_openai_response(&json, &self.endpoint_url, self.provider_id)
+                };
+                let mut response = match parsed {
+                    Ok(response) => response,
+                    Err(error) => {
+                        if matches!(resolution.dialect, Dialect::Kimi { .. }) {
+                            retain_refused_usage(req, model_id, &resolution.applied, &json);
+                        }
+                        return Err(error);
+                    }
                 };
                 crate::provider::redact_model_credential(&mut response, &self.api_key);
                 let reasoning_tokens = crate::provider::reasoning_breakdown(
@@ -760,6 +769,66 @@ fn parse_responses_response(
     })
 }
 
+/// A Chat reply the parser refuses for an explicit `null` message content on a
+/// `length` stop was still billed. When the caller captures the exchange and
+/// every fallible metadata check passes (exact model receipt, input and output
+/// usage, reasoning breakdown), the usage is published for the host to account;
+/// the reply itself stays refused. Content is never read, so nothing the vendor
+/// wrote reaches the observation, and anything else is left as the plain refusal.
+fn retain_refused_usage(
+    req: &InferenceRequest,
+    model_id: &str,
+    applied: &AppliedParams,
+    json: &serde_json::Value,
+) {
+    if !req.captures_model_observation() {
+        return;
+    }
+    let choice = json
+        .get("choices")
+        .and_then(|c| c.as_array())
+        .and_then(|arr| arr.first());
+    let null_cut_off = choice.is_some_and(|choice| {
+        choice.get("finish_reason").and_then(|s| s.as_str()) == Some("length")
+            && choice
+                .get("message")
+                .and_then(|m| m.get("content"))
+                .is_some_and(serde_json::Value::is_null)
+    });
+    if !null_cut_off {
+        return;
+    }
+    let usage = json.get("usage");
+    let (Ok(input_tokens), Ok(output_tokens)) = (
+        crate::provider::usage_count(usage, "prompt_tokens"),
+        crate::provider::usage_count(usage, "completion_tokens"),
+    ) else {
+        return;
+    };
+    let returned_model = crate::provider::returned_model(json.get("model"));
+    if returned_model.as_deref() != Some(model_id) {
+        return;
+    }
+    let Ok(reasoning_tokens) = crate::provider::reasoning_breakdown(
+        json,
+        &["usage", "completion_tokens_details", "reasoning_tokens"],
+        output_tokens,
+    ) else {
+        return;
+    };
+    req.publish_model_observation(ModelObservation {
+        provider_id: "kimi".into(),
+        requested_model: model_id.to_owned(),
+        returned_model,
+        usage: TokenUsage {
+            input_tokens,
+            output_tokens,
+        },
+        applied: Applied::Recorded(applied.clone()),
+        reasoning_tokens,
+    });
+}
+
 fn parse_openai_response(
     json: &serde_json::Value,
     endpoint_url: &str,
@@ -1098,5 +1167,389 @@ mod tests {
             assert!(!message.contains("PROMPT-TEXT-MARKER"), "{message}");
         }
         assert_eq!(transport.calls(), 1, "only the degrading request was sent");
+    }
+
+    /// Synthetic documented-shape replies: an explicit null content on a cut-off
+    /// Kimi Chat reply. None of these is a capture and none claims the vendor
+    /// sends this shape.
+    mod kimi_refused_usage {
+        use super::*;
+        use crate::provider::test_support::{captured, request, Canned};
+        use maos_domain::ports::inference::{
+            Effort, ModelObservation, ReasoningIntent, TokenUsage, Unsatisfiable,
+        };
+        use serde_json::{json, Value};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Mutex};
+
+        const PIN: &str = "kimi-k3.1-pro";
+        const KEY: &str = "fake-key-0123456789";
+
+        fn kimi(wire: &Arc<Canned>) -> OpenAiProvider {
+            OpenAiProvider::compatible(
+                "kimi",
+                SecretKey::KimiApiKey,
+                wire.clone(),
+                "https://api.moonshot.ai".into(),
+                PIN.into(),
+                Some(Arc::new(StaticSecretStore(KEY.into()))),
+            )
+            .unwrap()
+        }
+
+        fn options() -> InferenceOptions {
+            InferenceOptions {
+                max_tokens: 64,
+                temperature: None,
+                model_id: None,
+            }
+        }
+
+        fn null_reply() -> Value {
+            json!({
+                "model": PIN,
+                "choices": [{
+                    "message": { "content": null, "reasoning_content": "REASONING-MARKER" },
+                    "finish_reason": "length"
+                }],
+                "usage": { "prompt_tokens": 11, "completion_tokens": 7 }
+            })
+        }
+
+        fn edited(edit: impl FnOnce(&mut Value)) -> Value {
+            let mut reply = null_reply();
+            edit(&mut reply);
+            reply
+        }
+
+        /// The host side of one exchange: a fresh capture slot per call, and the
+        /// usage of whatever the driver published accounted once.
+        #[derive(Default)]
+        struct CountingHost {
+            accounted: Mutex<Vec<(u32, u32)>>,
+        }
+
+        impl CountingHost {
+            fn complete(
+                &self,
+                provider: &dyn Provider,
+                req: InferenceRequest,
+            ) -> (
+                Result<InferenceResponse, ProviderError>,
+                Option<ModelObservation>,
+            ) {
+                let (req, slot) = captured(req);
+                let result = provider.complete(&req);
+                let observation = slot.get().cloned();
+                if let Some(seen) = &observation {
+                    let TokenUsage {
+                        input_tokens,
+                        output_tokens,
+                    } = seen.usage;
+                    self.accounted
+                        .lock()
+                        .unwrap()
+                        .push((input_tokens, output_tokens));
+                }
+                (result, observation)
+            }
+
+            fn accounted(&self) -> Vec<(u32, u32)> {
+                self.accounted.lock().unwrap().clone()
+            }
+        }
+
+        #[test]
+        fn kimi_refused_usage_is_accounted_once_and_the_reply_stays_refused() {
+            let wire = Canned::new(&null_reply());
+            let provider = kimi(&wire);
+            let host = CountingHost::default();
+            let (result, observation) = host.complete(&provider, request(options()));
+            let Err(ProviderError::Serde(message)) = result else {
+                panic!("a null-content reply is refused, never an answer");
+            };
+            assert!(!message.contains("REASONING-MARKER"), "{message}");
+            assert_eq!(wire.calls(), 1);
+            assert_eq!(host.accounted(), vec![(11, 7)]);
+            let observation = observation.expect("billed usage is published");
+            assert!(observation.matches());
+            assert_eq!(observation.provider_id, "kimi");
+            assert_eq!(observation.requested_model, PIN);
+            assert_eq!(observation.reasoning_tokens, None);
+            assert!(
+                matches!(&observation.applied, Applied::Recorded(applied) if applied.model == PIN)
+            );
+        }
+
+        #[test]
+        fn kimi_refused_usage_keeps_a_valid_reasoning_breakdown() {
+            let reply = edited(|reply| {
+                reply["usage"]["completion_tokens_details"] = json!({ "reasoning_tokens": 3 });
+            });
+            let wire = Canned::new(&reply);
+            let host = CountingHost::default();
+            let (result, observation) = host.complete(&kimi(&wire), request(options()));
+            assert!(matches!(result, Err(ProviderError::Serde(_))));
+            assert_eq!(observation.unwrap().reasoning_tokens, Some(3));
+            assert_eq!(host.accounted(), vec![(11, 7)]);
+        }
+
+        #[test]
+        fn kimi_refused_usage_is_not_published_for_any_other_refusal() {
+            let cases: Vec<(&str, Value)> = vec![
+                (
+                    "usage absent",
+                    edited(|r| drop(r.as_object_mut().unwrap().remove("usage"))),
+                ),
+                (
+                    "input tokens absent",
+                    edited(|r| {
+                        r["usage"].as_object_mut().unwrap().remove("prompt_tokens");
+                    }),
+                ),
+                (
+                    "output tokens absent",
+                    edited(|r| {
+                        r["usage"]
+                            .as_object_mut()
+                            .unwrap()
+                            .remove("completion_tokens");
+                    }),
+                ),
+                (
+                    "output tokens negative",
+                    edited(|r| r["usage"]["completion_tokens"] = json!(-1)),
+                ),
+                (
+                    "model absent",
+                    edited(|r| drop(r.as_object_mut().unwrap().remove("model"))),
+                ),
+                (
+                    "model mismatched",
+                    edited(|r| r["model"] = json!("kimi-k3.2-pro")),
+                ),
+                (
+                    "breakdown above output",
+                    edited(|r| {
+                        r["usage"]["completion_tokens_details"] = json!({ "reasoning_tokens": 99 });
+                    }),
+                ),
+                (
+                    "content absent",
+                    edited(|r| {
+                        r["choices"][0]["message"]
+                            .as_object_mut()
+                            .unwrap()
+                            .remove("content");
+                    }),
+                ),
+                (
+                    "content not a string",
+                    edited(|r| r["choices"][0]["message"]["content"] = json!(5)),
+                ),
+                (
+                    "stop with null",
+                    edited(|r| r["choices"][0]["finish_reason"] = json!("stop")),
+                ),
+                (
+                    "finish absent",
+                    edited(|r| {
+                        r["choices"][0]
+                            .as_object_mut()
+                            .unwrap()
+                            .remove("finish_reason");
+                    }),
+                ),
+                ("no choices", edited(|r| r["choices"] = json!([]))),
+            ];
+            for (name, reply) in cases {
+                let wire = Canned::new(&reply);
+                let provider = kimi(&wire);
+                let host = CountingHost::default();
+                let (result, observation) = host.complete(&provider, request(options()));
+                assert!(matches!(result, Err(ProviderError::Serde(_))), "{name}");
+                assert!(observation.is_none(), "{name}");
+                assert_eq!(host.accounted(), vec![], "{name}");
+                assert_eq!(wire.calls(), 1, "{name}");
+                // Without a capture slot the same reply is the same refusal.
+                assert!(
+                    matches!(
+                        provider.complete(&request(options())),
+                        Err(ProviderError::Serde(_))
+                    ),
+                    "{name}"
+                );
+            }
+        }
+
+        #[test]
+        fn kimi_refused_usage_does_not_reach_another_identity_or_a_slotless_caller() {
+            let wire = Canned::new(&edited(|r| r["model"] = json!("gpt-4o-mini")));
+            let openai = OpenAiProvider::with_api_key(
+                wire.clone(),
+                "https://api.openai.com".into(),
+                "gpt-4o-mini".into(),
+                KEY.into(),
+            )
+            .unwrap();
+            let host = CountingHost::default();
+            let (result, observation) = host.complete(&openai, request(options()));
+            assert!(matches!(result, Err(ProviderError::Serde(_))));
+            assert!(observation.is_none());
+            assert_eq!(host.accounted(), vec![]);
+
+            let wire = Canned::new(&null_reply());
+            assert!(matches!(
+                kimi(&wire).complete(&request(options())),
+                Err(ProviderError::Serde(_))
+            ));
+        }
+
+        #[test]
+        fn kimi_refused_usage_leaves_accepted_shapes_unchanged() {
+            let host = CountingHost::default();
+            for (content, stop, expected) in [
+                (json!(""), "length", StopReason::MaxTokens),
+                (json!("answer"), "stop", StopReason::StopSequence),
+                (json!("cut"), "length", StopReason::MaxTokens),
+            ] {
+                let reply = edited(|r| {
+                    r["choices"][0]["message"]["content"] = content.clone();
+                    r["choices"][0]["finish_reason"] = json!(stop);
+                });
+                let wire = Canned::new(&reply);
+                let (result, observation) = host.complete(&kimi(&wire), request(options()));
+                let response = result.expect("an accepted shape stays an answer");
+                assert_eq!(response.text, content.as_str().unwrap());
+                assert_eq!(response.stop_reason, expected);
+                assert_eq!(
+                    (response.usage.input_tokens, response.usage.output_tokens),
+                    (11, 7)
+                );
+                assert!(observation.unwrap().matches());
+            }
+            assert_eq!(host.accounted(), vec![(11, 7); 3]);
+
+            let wire = Canned::new(&json!({
+                "model": "gpt-4o-mini",
+                "choices": [{ "message": { "content": "hi" }, "finish_reason": "stop" }],
+                "usage": { "prompt_tokens": 2, "completion_tokens": 3 }
+            }));
+            let openai = OpenAiProvider::with_api_key(
+                wire,
+                "https://api.openai.com".into(),
+                "gpt-4o-mini".into(),
+                KEY.into(),
+            )
+            .unwrap();
+            assert_eq!(openai.complete(&request(options())).unwrap().text, "hi");
+        }
+
+        /// The guard of a budget: intent judged by the driver, then a reservation,
+        /// then the exchange. The reservation count is the spy; there is no
+        /// ceiling, so only the driver's own refusal can stop a request.
+        struct GuardSpy<'a> {
+            inner: &'a dyn Provider,
+            reserved: AtomicUsize,
+        }
+
+        impl GuardSpy<'_> {
+            fn complete(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
+                self.inner.check_intent(req)?;
+                self.reserved.fetch_add(1, Ordering::SeqCst);
+                self.inner.complete(req).map(drop)
+            }
+
+            fn complete_recorded(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
+                self.inner.check_recording(req)?;
+                self.reserved.fetch_add(1, Ordering::SeqCst);
+                self.inner.complete_recorded(req).map(drop)
+            }
+        }
+
+        fn refusing(
+            temperature: Option<f32>,
+            effort: Option<Effort>,
+            pin: Option<&str>,
+        ) -> InferenceRequest {
+            request(InferenceOptions {
+                max_tokens: 64,
+                temperature,
+                model_id: pin.map(str::to_owned),
+            })
+            .with_reasoning(ReasoningIntent {
+                effort,
+                if_unsatisfiable: Unsatisfiable::Refuse,
+            })
+        }
+
+        #[test]
+        fn kimi_refused_usage_intent_refusals_precede_reservation_and_transport() {
+            let refused = [
+                ("sampling fixed", refusing(Some(0.5), None, None)),
+                ("thinking off", refusing(None, Some(Effort::Off), None)),
+                // The pin carries the credential the driver holds.
+                ("credential echoed as pin", refusing(None, None, Some(KEY))),
+                (
+                    "credential embedded in pin",
+                    refusing(None, None, Some("kimi-k3.1-pro-fake-key-0123456789")),
+                ),
+            ];
+            for (name, req) in &refused {
+                let wire = Canned::new(&null_reply());
+                let provider = kimi(&wire);
+                let spy = GuardSpy {
+                    inner: &provider,
+                    reserved: AtomicUsize::new(0),
+                };
+                assert!(spy.complete(req).is_err(), "{name}: complete");
+                assert!(
+                    spy.complete_recorded(req).is_err(),
+                    "{name}: complete_recorded"
+                );
+                assert!(provider.check_intent(req).is_err(), "{name}: check_intent");
+                assert!(
+                    provider.check_recording(req).is_err(),
+                    "{name}: check_recording"
+                );
+                assert!(provider.complete(req).is_err(), "{name}: direct complete");
+                assert!(
+                    provider.complete_recorded(req).is_err(),
+                    "{name}: direct complete_recorded"
+                );
+                assert_eq!(spy.reserved.load(Ordering::SeqCst), 0, "{name}");
+                assert_eq!(wire.calls(), 0, "{name}: no transport call");
+            }
+            // The OpenAI driver, on a model that cannot carry the effort.
+            let wire = Canned::new(&null_reply());
+            let openai = OpenAiProvider::with_api_key(
+                wire.clone(),
+                "https://api.openai.com".into(),
+                "gpt-4o-mini".into(),
+                KEY.into(),
+            )
+            .unwrap();
+            let req = refusing(None, Some(Effort::High), None);
+            let spy = GuardSpy {
+                inner: &openai,
+                reserved: AtomicUsize::new(0),
+            };
+            assert!(spy.complete(&req).is_err() && spy.complete_recorded(&req).is_err());
+            assert!(openai.check_intent(&req).is_err() && openai.check_recording(&req).is_err());
+            assert_eq!(spy.reserved.load(Ordering::SeqCst), 0);
+            assert_eq!(wire.calls(), 0);
+
+            // Control: a sendable request is reserved and sent, so the guard does
+            // reach the driver's exchange.
+            let wire = Canned::new(&null_reply());
+            let provider = kimi(&wire);
+            let spy = GuardSpy {
+                inner: &provider,
+                reserved: AtomicUsize::new(0),
+            };
+            assert!(spy.complete(&request(options())).is_err());
+            assert_eq!(spy.reserved.load(Ordering::SeqCst), 1);
+            assert_eq!(wire.calls(), 1);
+        }
     }
 }

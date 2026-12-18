@@ -1,0 +1,103 @@
+---
+title: 'Refused Kimi replies retain validated usage'
+type: bugfix
+ticket: '1'
+created: '2026-12-18'
+status: built
+baseline_revision: 'e64da496a96c6bac0985e26ac9c4795c4198f5bd'
+route: full
+route_source: auto
+risk: high
+review: quick
+review_source: pinned
+lenses_ran: [quick]
+review_loop_iteration: 0
+followup_review_recommended: false
+context: []
+warnings: []
+deferred: []
+---
+
+<intent-contract>
+
+## Intent
+
+**Problem:** A Kimi Chat reply cut off with an explicit `null` message content is refused by the shared Chat parser before usage is read, so a billable exchange leaves no usage with the host.
+
+**Approach:** For the Kimi dialect only, when the refused reply is `finish_reason: length`, `content: null`, names exactly the requested model and carries valid usage (and a valid reasoning breakdown), publish the exchange observation (usage included) into the request's capture slot and still return the typed `Serde` refusal. Reply text is never produced and `reasoning_content` is never read.
+
+## Boundaries & Constraints
+
+**Always:** Refusal stays `ProviderError::Serde` with a fixed message; the observation is published only when every fallible reply metadata check has passed; request-side behavior and all default wire bytes are unchanged; guard order prepare -> check_intent -> reserve holds on every driver path.
+
+**Never:** Treat null content as a valid answer; retain usage for a mismatched/absent returned model, invalid/missing usage, absent content key, non-`length` stop, or non-Kimi identity; change `""` handling (still an accepted answer); touch kernel source, baseline, cassettes, Spirit archives, goldens, dependencies; add error/outcome variants; ticket refs, ids, credentials or reply bytes in comments or diagnostics. Sibling stories 35.3 (Anthropic effort) and 35.6 (Anthropic tool replies) own `anthropic*.rs`.
+
+## I/O & Edge-Case Matrix
+
+| Scenario | Input / State | Expected Output / Behavior | Error Handling |
+|----------|--------------|---------------------------|----------------|
+| Billed refusal | Kimi, slot installed, `content:null`, `length`, exact model, valid usage | Observation published once with that usage and matching model; no text returned | `Serde` refusal |
+| No slot | same, no capture slot | no publication | `Serde` refusal |
+| Bad metadata | usage missing/invalid, model absent/mismatched, bad reasoning breakdown | nothing published | `Serde` refusal |
+| Other shapes | content key absent, `stop`/other finish with null, OpenAI identity | nothing published | `Serde` refusal |
+| Accepted shapes | `""` with `length`, ordinary Kimi/OpenAI replies | unchanged answers | none |
+| Intent refusal | Refuse intent, credential-echo pin, on all four driver paths | zero POSTs, zero reservations through a guard spy | typed refusal |
+
+</intent-contract>
+
+## Code Map
+
+- `crates/maos-providers/src/openai.rs` -- `exchange` (non-continuation branch) and `parse_openai_response`; the only production file changed.
+- `crates/maos-providers/src/provider.rs` -- `finish_live` publication pattern, `returned_model`, `redact_model_credential`, `reasoning_breakdown`, `test_support`; reused, unchanged.
+- `crates/maos-bin/src/model_attribution.rs` -- host: on `Err` with a published observation it journals the usage frame exactly once; `budget_control.rs::settle` keeps an `Err` charged at its reservation. Unchanged.
+- `crates/maos-bin/tests/operator_plane_24/budgets_24_6.rs` -- real `GuardedProvider` plus ledger harness; gains a Kimi witness.
+
+## Tasks & Acceptance
+
+**Execution:**
+- [x] `crates/maos-providers/src/openai.rs` -- retain refused-null usage under the capture slot; `kimi_refused_usage_*` lib tests incl. counting host and guard-order spy
+- [x] `crates/maos-bin/tests/operator_plane_24/budgets_24_6.rs` -- Kimi null reply through the real budget guard: one POST, charged at reservation
+
+**Acceptance Criteria:**
+- Given the AC1-AC4 of the story, when the listed tests run, then each passes and each fails with its fix planted out.
+
+## Implementation Notes
+
+- Route full by the line estimate; the harness has no subagent tool, so the plan was implemented and reviewed in the main session.
+- `openai.rs`: on a parse refusal under the Kimi dialect, `retain_refused_usage` publishes the exchange observation (exact model receipt, validated usage, validated reasoning breakdown, recorded applied params) only for `content: null` with `finish_reason: length` and an installed empty capture slot. The refusal stays `ProviderError::Serde`; success paths, wire bodies and the tool-turn path (which already keeps usage on refusals) are unchanged.
+- Host accounting: `ModelAttributionPort` journals the observation usage once on `Err` with a published observation; `settle` keeps an `Err` charged at its reservation (unchanged semantics).
+- No variant added, so no consumer arms. Kernel source untouched. `tests/fixtures`, cassettes and archives untouched; round-trip golden tests green.
+- Guard order audited on `complete`, `check_intent`, `check_recording`, `complete_recorded` of the Kimi and OpenAI drivers: zero POSTs and zero reservations for sampling, thinking-off, effort and credential-echo refusals. The fixture replay provider and replay ports have no transport; their preflight is unchanged and pinned by `a_continuation_is_refused_at_preflight_so_a_guard_reserves_nothing`.
+- Tests: six `kimi_refused_usage_*` lib tests; one maos-bin witness through the real budget guard and ledger.
+- Planted reds (restored with `cp` from a clean copy, `cmp` confirmed; 9 plants, about 10 s each incremental): remove the retain call -> accounted-once and breakdown tests red; drop the model-receipt check -> not-published matrix red; drop the null/length shape check -> matrix red; reserve before `check_intent` in the spy -> intent-refusal test red; drop the Kimi-dialect gate -> other-identity test red; refuse `""` content -> accepted-shapes test red; drop breakdown validation -> breakdown and matrix red; remove the retain call -> maos-bin witness red.
+
+## Plan Change Log
+
+## Review Triage Log
+
+### 2026-12-18 — Review pass
+- verdicts: 3 findings — high 0, medium 0, low 3, false 0, maybe-false 0
+- findings:
+  - `[low]` `[reject]` `retain_refused_usage` hardcodes the `kimi` provider id — it is only reachable under `Dialect::Kimi`, which `resolve` yields only for the `kimi` identity; passing it would add a parameter with no caller that differs.
+  - `[low]` `[reject]` Credential collision control is a pin echoing the credential, not a rate-bucket fingerprint collision — the fingerprint collision concerns continuation isolation (pinned elsewhere); the pre-transport refusal path here keys on the model echo check.
+  - `[low]` `[reject]` Replay providers are not exercised with counting transports — they have no transport; their preflight is unchanged and already pinned by existing tests.
+
+## Verification
+
+**Commands:**
+- `cargo test --locked --offline -p maos-providers --lib kimi_refused_usage` -- expected: >=1 test, pass
+- `cargo test --locked --offline -p maos-providers --lib` / `-p maos-providers` -- pass vs baseline
+- `cargo test --locked --offline -p maos-bin --test operator_plane_24 kimi_refused_usage` -- >=1 test, pass (rebuild bins first)
+- `cargo test --locked --offline -p maos-bin` -- whole suite, compare reds with baseline
+- `cargo run --locked --offline -p xtask -- check-kernel-baseline` -- exit 0
+
+## Auto Run Result
+
+Status: built
+
+- Summary: a Kimi Chat reply cut off with `content: null`, exact model receipt and valid usage is still refused (`ProviderError::Serde`), and its validated usage is published to the host's capture slot so it is journaled once; reservation semantics are unchanged.
+- Files: `crates/maos-providers/src/openai.rs` (retain call, helper, six `kimi_refused_usage_*` tests), `crates/maos-bin/tests/operator_plane_24/budgets_24_6.rs` (real budget guard witness), the story's Verification, the entry's `verify`, this plan.
+- Review: one quick lens, run sequentially in the main session (no subagent tool); 3 low findings, all rejected with reasons above; 0 patched, 0 deferred.
+- Follow-up review recommended: false (nothing patched).
+- Verification: `-p maos-providers --lib kimi_refused_usage` 6 passed; `--lib` 77 passed, 3 ignored; whole `-p maos-providers` all binaries green; `-p maos-bin --test operator_plane_24 kimi_refused_usage` 1 passed; whole `-p maos-bin`: first run had 141 reds from missing staged fixtures; after `xtask build-test-fixtures` the 19 red binaries were rerun: only `spawned_scope_17_3c` (7) and `wasm_skill_authoring_20_8` (1) remain, both known baseline reds; `check-kernel-baseline` PASSED (29349 lines, 89 files); clippy on openai.rs clean.
+- Residual risks: null content on `length` is not claimed as vendor behavior; the budget ledger still charges a refused reply at its reservation, not at actual usage.

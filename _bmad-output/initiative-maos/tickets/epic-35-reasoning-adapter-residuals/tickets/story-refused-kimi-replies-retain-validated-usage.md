@@ -33,6 +33,8 @@ No vendor-validity claim for null content, no new dependency/feature/WIT/CI or p
 cargo test --locked --offline -p maos-providers --lib kimi_refused_usage
 cargo test --locked --offline -p maos-providers --lib
 cargo test --locked --offline -p maos-providers
+cargo test --locked --offline -p maos-bin --test operator_plane_24 kimi_refused_usage
+cargo test --locked --offline -p maos-bin
 cargo run --locked --offline -p xtask -- check-kernel-baseline
 ```
 The new named filter must include a host-visible accounting witness and execute at least one test; unfiltered commands must also execute tests. Plant a red for each new test's fix; record counts and compare all touched-crate suites with their pre-change baseline, including the known reds/flakes in the parent. Add all additional touched-crate suite commands to this section and the entry's `verify` before building.

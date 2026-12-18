@@ -2140,6 +2140,79 @@ fn a_fixture_replay_provider_refuses_a_continuation_before_a_reservation() {
     assert!(fixture.recorded_calls().is_empty());
 }
 
+/// A recording wrapped around a live driver refuses what that driver would refuse before anything
+/// is reserved: the guard asks the recording wrapper, so a wrapper that answered for itself alone
+/// would let the reservation be written and the admission consumed for a call that never happens.
+/// The policy ceiling is high enough that the cap liability cannot refuse first, so the refusal
+/// observed is the driver's own.
+#[test]
+fn a_recording_provider_refuses_the_drivers_intent_before_a_reservation() {
+    use maos_bin::cassette_replay::{CassetteRecordProvider, CassetteRecorder};
+    use maos_domain::ports::inference::{Effort, ReasoningIntent, Unsatisfiable};
+    let policy = json!({
+        "version": 1, "delta_ms": 1000, "max_admissions": 1, "max_outstanding": 4,
+        "max_attempt_micro_usd": 50_000,
+        "prices": [{"provider":"local","model":"claude-fable-5","in_micro_per_1k":100,
+                    "out_micro_per_1k":300,"max_input_tokens":1000,"default":true}],
+        "budgets": [{"spirit": SPIRIT, "limit_micro_usd": 1_000_000}],
+    })
+    .to_string();
+    let wire = Arc::new(Wire {
+        posts: AtomicUsize::new(0),
+        reply: StdMutex::new(b"not json".to_vec()),
+    });
+    let transport = Arc::clone(&wire);
+    let dir = tempfile::tempdir().unwrap();
+    let recording = dir.path().join("recording.json");
+    let h = Bud::with_driver(Plane::sso(override_permit(&alice())), &policy, move |_| {
+        let inner = Arc::new(
+            maos_providers::AnthropicProvider::with_api_key(
+                transport,
+                "https://api.anthropic.com".into(),
+                "claude-fable-5".into(),
+                "fake-key".into(),
+            )
+            .unwrap(),
+        );
+        let recorder = Arc::new(CassetteRecorder::new(
+            recording,
+            "spirit".into(),
+            "s".into(),
+        ));
+        Arc::new(CassetteRecordProvider::new(inner, recorder)) as Arc<dyn Provider>
+    });
+    h.ctl.tick().unwrap();
+    let request = |intent: ReasoningIntent| {
+        let mut options = InferenceOptions::default();
+        options.max_tokens = 10;
+        h.port.complete(
+            InferenceRequest::new(
+                h.pid,
+                h.token.clone(),
+                "hello".into(),
+                options,
+                Some("local".into()),
+                vec![],
+            )
+            .with_reasoning(intent),
+        )
+    };
+    // `claude-fable-5` has no off switch: refused under `Refuse` before the wire.
+    for _ in 0..3 {
+        assert!(request(ReasoningIntent {
+            effort: Some(Effort::Off),
+            if_unsatisfiable: Unsatisfiable::Refuse,
+        })
+        .is_err());
+    }
+    assert_eq!(wire.posts.load(Ordering::SeqCst), 0, "no transport call");
+    assert_eq!(h.attempts(), vec![], "no reservation was written");
+    // The epoch's one admission survived: the sendable control is dispatched and charged.
+    assert!(request(ReasoningIntent::default()).is_err());
+    assert_eq!(wire.posts.load(Ordering::SeqCst), 1);
+    assert_eq!(h.attempts().len(), 1);
+}
+
 /// What the OpenAI Responses request cannot carry is refused before anything is reserved, like
 /// any local refusal: an output cap under the Responses minimum, a requested temperature or an
 /// effort the model has no level for under `Refuse`, and a Sol version the profile does not
@@ -2388,6 +2461,118 @@ fn a_responses_output_cap_above_the_model_maximum_is_refused_before_a_reservatio
     assert_eq!(posts, 1, "the ceiling itself is sent");
     assert_eq!(attempts.len(), 1);
     assert_eq!(attempts[0].1, 100_000 + 128_000 * 300);
+}
+
+/// A Kimi Chat reply cut off with a null content is refused as malformed, yet its validated usage
+/// reaches the host through the capture slot exactly as a counting host would read it, and the
+/// request stays charged at its reservation (the refusal never settles it lower). A reply whose
+/// model receipt differs publishes nothing.
+#[test]
+fn kimi_refused_usage_is_visible_to_the_host_and_stays_charged_at_the_reservation() {
+    // 64 output tokens reserve 1000 * 100 + 64 * 300 per price unit.
+    let reserved = 100_000 + 64 * 300;
+    let reply = |model: &str| {
+        json!({
+            "model": model,
+            "choices": [{ "message": { "content": null }, "finish_reason": "length" }],
+            "usage": { "prompt_tokens": 11, "completion_tokens": 30 },
+        })
+    };
+    for (returned, published) in [("kimi-k3.1-pro", true), ("kimi-k3.2-pro", false)] {
+        let policy = json!({
+            "version": 1, "delta_ms": 1000, "max_admissions": 1, "max_outstanding": 1,
+            "max_attempt_micro_usd": 50_000,
+            "prices": [{"provider":"local","model":"kimi-k3.1-pro","in_micro_per_1k":100,
+                        "out_micro_per_1k":300,"max_input_tokens":1000,"default":true}],
+            "budgets": [{"spirit": SPIRIT, "limit_micro_usd": 100_000}],
+        })
+        .to_string();
+        let wire = Arc::new(Wire {
+            posts: AtomicUsize::new(0),
+            reply: StdMutex::new(serde_json::to_vec(&reply(returned)).unwrap()),
+        });
+        let transport = Arc::clone(&wire);
+        let h = Bud::with_driver(Plane::sso(override_permit(&alice())), &policy, move |_| {
+            Arc::new(
+                maos_providers::OpenAiProvider::compatible(
+                    "kimi",
+                    maos_domain::ports::SecretKey::KimiApiKey,
+                    transport,
+                    "https://api.moonshot.ai".into(),
+                    "kimi-k3.1-pro".into(),
+                    Some(Arc::new(KimiKey)),
+                )
+                .unwrap(),
+            )
+        });
+        h.ctl.tick().unwrap();
+        let slot = Arc::new(std::sync::OnceLock::new());
+        let result = h.port.complete(
+            InferenceRequest::new(
+                h.pid,
+                h.token.clone(),
+                "hello".into(),
+                InferenceOptions {
+                    max_tokens: 64,
+                    temperature: None,
+                    model_id: None,
+                },
+                Some("local".into()),
+                vec![],
+            )
+            .with_model_observation(Arc::clone(&slot)),
+        );
+        assert!(
+            matches!(result, Err(InferenceError::MalformedResponse(_))),
+            "{returned}: {result:?}"
+        );
+        assert_eq!(wire.posts.load(Ordering::SeqCst), 1, "{returned}");
+        let seen = slot.get().map(|seen| {
+            (
+                seen.usage.input_tokens,
+                seen.usage.output_tokens,
+                seen.matches(),
+            )
+        });
+        assert_eq!(seen, published.then_some((11, 30, true)), "{returned}");
+        let attempts = h.attempts();
+        assert_eq!(attempts.len(), 1, "{returned}");
+        let (state, held, settled) = &attempts[0];
+        assert_eq!(*held, reserved, "{returned}");
+        assert_eq!(
+            settled.unwrap_or(*held),
+            reserved,
+            "{returned}: charged at the reservation ({state})"
+        );
+    }
+}
+
+/// The Kimi credential store of [`kimi_refused_usage_is_visible_to_the_host_and_stays_charged_at_the_reservation`].
+struct KimiKey;
+
+impl maos_domain::ports::SecretStore for KimiKey {
+    fn get(
+        &self,
+        _key: maos_domain::ports::SecretKey,
+    ) -> Result<Option<String>, maos_domain::ports::SecretStoreError> {
+        Ok(Some("fake-kimi-key-0123456789".into()))
+    }
+    fn put(
+        &self,
+        _key: maos_domain::ports::SecretKey,
+        _value: &str,
+    ) -> Result<(), maos_domain::ports::SecretStoreError> {
+        unimplemented!()
+    }
+    fn delete(
+        &self,
+        _key: maos_domain::ports::SecretKey,
+    ) -> Result<maos_domain::ports::SecretDeleteStatus, maos_domain::ports::SecretStoreError> {
+        unimplemented!()
+    }
+    fn is_healthy(&self) -> bool {
+        true
+    }
 }
 
 const DAY_NS: u64 = 86_400_000_000_000;
