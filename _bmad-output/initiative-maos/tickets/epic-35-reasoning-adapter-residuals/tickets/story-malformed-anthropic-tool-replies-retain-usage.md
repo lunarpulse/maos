@@ -33,6 +33,8 @@ No unsupported vendor claims, new dependency/feature/WIT/CI, live spend or kerne
 cargo test --locked --offline -p maos-providers --lib anthropic_malformed_usage
 cargo test --locked --offline -p maos-providers --lib
 cargo test --locked --offline -p maos-providers
+cargo test --locked --offline -p maos-bin --test operator_plane_24 anthropic_malformed_tool_reply
+cargo test --locked --offline -p maos-bin
 cargo run --locked --offline -p xtask -- check-kernel-baseline
 ```
 The new filter must include at least one driver-to-accounting malformed-reply witness; all test commands require nonzero counts. Plant a red per new consumer-visible fix and compare complete touched-crate suites to baseline with the parent's known reds/flakes. Add all additional touched-crate suite commands to both entry verify and this section.

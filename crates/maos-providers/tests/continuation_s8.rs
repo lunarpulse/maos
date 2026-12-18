@@ -523,8 +523,19 @@ fn tool_turn_round_trip_refuses_replies_it_cannot_keep_whole() {
     for (label, reply, expected) in cases {
         let transport = Counting::with(&[&reply]);
         let first = Turn::new().first();
-        let result = driver(&transport).complete(&first);
-        assert!(result.is_err(), "{label}: {result:?}");
+        // The reply was billed: it comes back with its usage, no text, no calls and no
+        // handle, and says why it was refused.
+        let reply = driver(&transport)
+            .complete(&first)
+            .unwrap_or_else(|e| panic!("{label}: not billable: {e}"));
+        assert_eq!(reply.usage.input_tokens, 120, "{label}");
+        assert_eq!(reply.usage.output_tokens, 64, "{label}");
+        assert!(reply.text.is_empty(), "{label}");
+        assert_eq!(
+            reply.stop_reason,
+            StopReason::ProviderStop("continuation_refused".into()),
+            "{label}"
+        );
         assert!(
             matches!(outcome(&first), ContinuationOutcome::Refused(why) if *why == expected),
             "{label}: {:?}",
@@ -1101,7 +1112,11 @@ fn tool_turn_round_trip_refuses_a_reply_over_the_turn_limits_before_any_call() {
     for (label, reply) in cases {
         let transport = Counting::with(&[&reply]);
         let first = Turn::new().first();
-        assert!(driver(&transport).complete(&first).is_err(), "{label}");
+        let billed = driver(&transport)
+            .complete(&first)
+            .unwrap_or_else(|e| panic!("{label}: not billable: {e}"));
+        assert_eq!(billed.usage.input_tokens, 1, "{label}");
+        assert!(billed.text.is_empty(), "{label}");
         assert!(
             matches!(
                 outcome(&first),
