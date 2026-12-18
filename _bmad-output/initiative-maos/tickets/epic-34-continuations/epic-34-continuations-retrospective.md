@@ -1,7 +1,7 @@
 ---
 epic: epic-34-continuations
 date: 2026-12-18
-verdict: rejected
+verdict: accepted-with-open-items
 criteria: declared
 headless: true
 ---
@@ -16,7 +16,26 @@ Inventory: [ticket entries](tickets/tickets.toml), [34.1 story](tickets/story-th
 
 ## Rerun
 
-On 2026-12-18 this headless rerun was triggered by operator ratification and the 32.2 repeat-denominator fix. Previous verdict: **rejected**; new verdict: **rejected**. The following dispositions supersede the historical descriptions below:
+### Second rerun — 2026-12-18
+
+Triggered by the operator's recorded exceptions and ratifications and the subsequent epic 31 landing-exit evidence. Previous verdict: **rejected**; new verdict: **accepted-with-open-items**. This table supersedes the first rerun and historical findings; accepted limitations are not evidence of remediation.
+
+| Finding | Current disposition |
+|---|---|
+| 1, high | **Closed by explicit exception.** [34.1 criterion 6](tickets/story-the-first-tool-turn-keeps-its-continuation-state.md#acceptance-criteria) separately requires an independent trace and human acceptance. The [operator exception](tickets/story-the-first-tool-turn-keeps-its-continuation-state-plan.md#operator-exception-2026-12-18), committed in `84a099e2`, explicitly excepts the separate trace and records Myoungki Jung's acceptance after the review summary. It is a human decision on this specific gate, not evidence the trace happened. |
+| 2, high | **Remains closed by exception.** [33.1 plan item (e)](../epic-33-provider-dialects/tickets/story-openai-is-served-through-responses-with-no-server-side-storage-plan.md#operator-ratification-required) accepts independent recomputation and the ordering exception; it does not retroactively perform the human fixture review. |
+| 3, medium | **Closed by ratification.** [34.2 story](tickets/story-the-remaining-vendors-keep-their-continuation-artifacts.md#operator-ratification-2026-12-18) and [plan](tickets/story-the-remaining-vendors-keep-their-continuation-artifacts-plan.md#operator-ratification-2026-12-18) explicitly ratify D11 and criterion 10. [`tool_turn.rs`](../../../../crates/maos-providers/src/tool_turn.rs) still refuses unsupported system surfaces; ratification accepts this narrowing, not delivery of those prompts. |
+| 4, medium | **Changed: limitation accepted, risk remains tracked.** The operator accepts the effective-request audit limitation in both [34.1](tickets/story-the-first-tool-turn-keeps-its-continuation-state-plan.md#operator-exception-2026-12-18) and [34.2](tickets/story-the-remaining-vendors-keep-their-continuation-artifacts-plan.md#operator-ratification-2026-12-18). The missing digest and operation label are not implemented. Security architect should reassess audit requirements before adoption; acceptance is not an audit transcript. |
+| 5, medium | **Remains closed.** The [42 steward rows](../../../../xtask/model-profile-steward-decisions.toml) name Myoungki Jung's ratification; [33.1 plan item (e)](../epic-33-provider-dialects/tickets/story-openai-is-served-through-responses-with-no-server-side-storage-plan.md#operator-ratification-required) confirms the related decision. |
+| 6, medium | **Changed: synthetic evidence accepted, interoperability remains open.** Both [34.1 exception](tickets/story-the-first-tool-turn-keeps-its-continuation-state-plan.md#operator-exception-2026-12-18) and [34.2 ratification](tickets/story-the-remaining-vendors-keep-their-continuation-artifacts-plan.md#operator-ratification-2026-12-18) accept synthetic-only fixtures. They do not establish live signatures, actual vendor interoperability, or the admitted ID alphabet; provider owner retains that evidence task before a live claim. |
+| 7, low | **Still open, deferred.** The [one-round boundary](tickets/story-the-remaining-vendors-keep-their-continuation-artifacts.md#boundaries) and owner-ignoring [`EventSource::list_events_as`](../../../../crates/maos-bin/src/continuation_tracer.rs) remain; consumer owner must require source-side authorization before multi-tenant adoption and separately design multi-round support. |
+| 8, low | **Still open, deferred.** The [34.1 exception](tickets/story-the-first-tool-turn-keeps-its-continuation-state-plan.md#operator-exception-2026-12-18) accepts the recorded baseline-red tests, but does not repair them; [34.2 plan](tickets/story-the-remaining-vendors-keep-their-continuation-artifacts-plan.md#baseline) records ten matching failures and a timing observation. Test owners retain investigation. |
+
+Inventory refresh: `git log 7403dbef..5f683fb7` contains `62c74b72`, `ae7a8be5`, `84a099e2`, and `5f683fb7`. The first two are sibling retrospectives; the third records the specific operator decisions above and the 33.3 and 32.2 decisions; the fourth adds [31 landing-exit evidence](../epic-31-model-identity-and-profiles/evidence/landing-exits-2026-12-18.md) and 31.3/31.4 records. Inspection of the patches shows no continuation code change. Historical implementation ranges remain `df1f652b..10d0b482` and `10d0b482..6c006534`, not extended to these documentation commits. The landing-exit evidence reports runs at `84a099e2`, not original 31 landings; it explicitly excludes baseline-red targets. Current status lists both 34 tickets done, `pending_tickets: []`. No tests, live calls or runtime flows were run in this rerun.
+
+### First rerun — 2026-12-18
+
+On 2026-12-18 this headless rerun was triggered by operator ratification and the 32.2 repeat-denominator fix. Previous verdict: **rejected**; new verdict: **rejected**. Its dispositions are historical; the second rerun above is authoritative:
 
 | Prior finding | Current disposition and checked evidence |
 |---|---|
@@ -33,7 +52,7 @@ Inventory refresh: `git log e321d25f..d94a8852` contains `e68f2f59` and `d94a885
 
 ## Findings
 
-The numbered findings below preserve the first run's evidence and preventive lessons; the Rerun table above is authoritative for current dispositions. Original severity counts: **2 high, 4 medium, 2 low**.
+The numbered findings below preserve the first run's evidence and preventive lessons; the second rerun table above is authoritative for current dispositions. Original severity counts: **2 high, 4 medium, 2 low**.
 
 ### Spec reconciliation and acceptance
 
@@ -68,6 +87,15 @@ No tests, live provider calls, or end-to-end behavior were executed by this revi
 
 The previous [33 retrospective](../epic-33-provider-dialects/epic-33-provider-dialects-retrospective.md) is now complete. Its action items and previously noted carryovers were checked against current evidence:
 
+Current follow-through additionally checks all actions in the latest [33 retrospective](../epic-33-provider-dialects/epic-33-provider-dialects-retrospective.md#action-items), including its new 33.3 gate:
+- **Operator and provider owner — locate 33.3 pre-cutover reviewer or seek a specific decision:** [33.3 operator exception](../epic-33-provider-dialects/tickets/story-anthropic-is-served-on-the-2026-10-21-version-plan.md#operator-exception-2026-12-18), `84a099e2`, accepts the missing separate person review and ordering; no review is claimed.
+- **Engineering lead — require named-human fixture and steward approvals:** individual exceptions and steward ratification are recorded, but no evidence found of a general preventive gate.
+- **Provider owner — establish whether Kimi `length` can contain null content with usage, then address it:** no evidence found; [33.2 plan](../epic-33-provider-dialects/tickets/story-kimi-reasoning-is-requested-on-chat-plan.md) records the conditional risk.
+- **Continuation and audit owners — present D11 and effective-request gaps for decision:** landed as the specific [34.1 exception](tickets/story-the-first-tool-turn-keeps-its-continuation-state-plan.md#operator-exception-2026-12-18) and [34.2 ratification](tickets/story-the-remaining-vendors-keep-their-continuation-artifacts-plan.md#operator-ratification-2026-12-18); no audit remediation is implied.
+- **Test-infrastructure owner — investigate timing and baseline reds, enforce nonzero and guard-specific tests:** [31 landing exits](../epic-31-model-identity-and-profiles/evidence/landing-exits-2026-12-18.md) report nonzero counts at `84a099e2` but exclude baseline-red/flaky targets; no evidence found of general enforcement or full remediation.
+- Prior 32 carryovers: the [32.2 plan ratification](../epic-32-reasoning-intent-and-replay/tickets/story-the-judge-and-evaluation-reports-record-what-was-applied-plan.md#operator-ratification-2026-12-18) accepts the criterion 5 deviation, while `d94a8852` fixed the repeat denominator and registered the 32.3 witness; no evidence found of a general nonzero gate, 32.1 transport resolution, malformed-count decision, module assessment or hosted-image measurement. Prior 31 carryovers: [landing evidence](../epic-31-model-identity-and-profiles/evidence/landing-exits-2026-12-18.md) covers exits and 31.6 final fix at a later revision, not original landing or hosted image; [31.3 plan](../epic-31-model-identity-and-profiles/tickets/story-the-model-profile-carries-the-provider-default-models-plan.md#open-item-accepted-at-epic-close) records the unmigrated OpenAI default as an orchestrator ruling awaiting operator confirmation, not operator approval.
+
+The following is the historical first-rerun follow-through; the current decisions above supersede its item 4:
 1. **Operator — examine the Responses fixture and ratify or reject the ordering exception:** landed as an accepted substitution and ordering exception, not a human fixture review, in [33.1 plan item (e)](../epic-33-provider-dialects/tickets/story-openai-is-served-through-responses-with-no-server-side-storage-plan.md#operator-ratification-required), `e68f2f59`.
 2. **Operator and profile steward — ratify or reject the 36 Anthropic and six OpenAI sampling decisions:** landed in the [42 steward rows](../../../../xtask/model-profile-steward-decisions.toml), `e68f2f59`.
 3. **Provider owner — establish whether Kimi `length` can contain null content with usage and resolve it:** no evidence found that it landed; the conditional issue remains in the [33.2 plan](../epic-33-provider-dialects/tickets/story-kimi-reasoning-is-requested-on-chat-plan.md) and is not resolved by continuation-only tests.
@@ -80,25 +108,24 @@ The earlier 33 follow-through section also identified [32.1's deferred Anthropic
 
 All are proposals, not applied changes.
 
-1. **Independent reviewer / operator:** obtain and record the required independent trace of ownership, artifact flow, refusal and persisted/logged outputs, or an explicit human exception to that separate criterion. The operator has already accepted 34.1 as done; do not represent that acceptance as the trace (finding 1).
-2. **Operator and product owner:** ratify D11's system-prompt refusal, or commission vendor-specific documentation, first/resumed byte tests and implementation before reconciling the story (finding 3).
-3. **Security architect:** decide and specify versioned effective-request digest and trusted operation label without storing secret contents (finding 4).
-4. **Provider owner:** obtain authorized vendor-specific evidence and reassess ID alphabet and signature interoperability; retain synthetic labeling until then (finding 6).
-5. **Consumer owner:** require source-side per-owner authorization for any multi-tenant event source and separately specify multi-round continuation (finding 7).
-6. **Test owners:** isolate the ten known baseline failures and timing flake; preserve exact failure lists and enforce nonzero verification filters (finding 8).
+1. **Security architect:** reassess whether adoption needs a versioned effective-request digest and trusted operation label without storing secret contents; the current limitation is accepted, not repaired (finding 4).
+2. **Provider owner:** obtain authorized vendor-specific evidence and reassess ID alphabet and signature interoperability before claiming live interoperability; retain synthetic labeling (finding 6).
+3. **Consumer owner:** require source-side per-owner authorization for any multi-tenant event source and separately specify multi-round continuation (finding 7).
+4. **Test owners:** isolate the ten known baseline failures and timing flake; preserve exact failure lists and enforce nonzero verification filters (finding 8).
+5. **Engineering lead:** preserve explicit named human checkpoint decisions and exceptions rather than treating independent code review as a trace or ratification (findings 1–3).
 
 ## Decision records
 
-Proposed only, not approved and no files written: (1) `adr-continuation-binding-and-memory-only-artifacts.md`, from [34.1 intent and review](tickets/story-the-first-tool-turn-keeps-its-continuation-state-plan.md), commits `bd324f45`, `5b13812c`: host-authenticated owner and per-driver credential generation, exact binding, drop/refuse, raw in-memory artifacts and digest-only replay trade persistence and availability for isolation and secrecy. (2) `adr-continuation-vendor-scope.md`, from [34.2 intent and D11](tickets/story-the-remaining-vendors-keep-their-continuation-artifacts.md), commit `f2708396`: exact documented vendor surfaces, one round and refusal of unverified system-prompt projections trade broad compatibility for evidence-bound behavior. D11 itself still requires operator ratification; neither proposal is an approval.
+Proposed only, not approved and no files written: (1) `adr-continuation-binding-and-memory-only-artifacts.md`, from [34.1 intent and review](tickets/story-the-first-tool-turn-keeps-its-continuation-state-plan.md), commits `bd324f45`, `5b13812c`: host-authenticated owner and per-driver credential generation, exact binding, drop/refuse, raw in-memory artifacts and digest-only replay trade persistence and availability for isolation and secrecy. (2) `adr-continuation-vendor-scope.md`, from [34.2 intent and D11](tickets/story-the-remaining-vendors-keep-their-continuation-artifacts.md), commit `f2708396`: exact documented vendor surfaces, one round and refusal of unverified system-prompt projections trade broad compatibility for evidence-bound behavior. D11 is ratified; that ratification is not approval of either proposed ADR.
 
 ## Acceptance verdict
 
-**rejected** — declared criteria. Both tickets are done and the operator has accepted 34.1 as done, a human decision on that checkpoint; the store flag and plan do not record that instruction or prove the separately required independent trace. The trace has no evidenced completion or explicit waiver, so that criterion remains blocking. The 33.1 fixture-ordering exception and all 42 delegated steward decisions are now ratified, without pretending the human fixture review happened. D11 remains an unratified material narrowing of 34.2; it is also blocking until ratified or reconciled. The audit gap, synthetic-only validation, authorization/one-round boundaries and known-red baseline remain open. This machine verdict is not an override of the operator's 34.1 acceptance or an epic-level human verdict; it does not change ticket status.
+**accepted-with-open-items** — declared criteria. Both tickets are done, the [epic](epic-34-continuations.md#done-when) specifies hermetic landing exits, and the plans report nonzero exits at landing; the retrospective is recorded here. The operator explicitly excepted the separate 34.1 trace while recording human checkpoint acceptance and ratified 34.2 D11; neither act performs the missing trace or adds system-prompt support. The 33.1 fixture exception and 33.3 person-review exception address their respective gates, and the steward rows are ratified. No remaining finding is an unmet Done-when gate: the audit limitation is accepted but remains a tracked medium risk; live interoperability and ID evidence remain medium, and authorization/round limits and baseline failures remain low. These items have proposed role owners above. This is a machine verdict, not an epic-level human approval, and it changes no ticket status.
 
 ## Open questions
 
-Will an independent reviewer complete the 34.1 trace, or will the operator explicitly accept its absence? Will the operator ratify D11? Is effective-request audit evidence required before a real consumer uses this interface? Can authorized vendor captures establish the admitted IDs and signed-round-trip compatibility?
+Is effective-request audit evidence required before a real consumer uses this interface? Can authorized vendor captures establish the admitted IDs and signed-round-trip compatibility? Who will repair the baseline failures and timing flake, and what authorization and multi-round contract will a future consumer need?
 
 ## Assumptions
 
-Headless invocation selects `epic-34-continuations`; status establishes no pending tickets. The operator's session instruction is treated as a 34.1 acceptance decision, not as evidence of a separate independent trace or a waiver of it. The 33.1 substitution is accepted but does not retroactively perform human review. The rejection and remaining actions and ADRs are proposals without an epic-level human override; no decision record was approved or written. The endpoint `6c006534` is inferred from the final epic done commit; neighboring 34.2 preparation inside 34.1's range is not attributed to 34.1.
+Headless invocation selects `epic-34-continuations`; status establishes no pending tickets. The operator's explicit exception is treated as a decision on the separate 34.1 trace, not evidence that it was performed. The 33.1 and 33.3 exceptions do not retroactively perform human reviews. The accepted-with-open-items machine verdict is not an epic-level human approval; all five action items and both ADRs are proposed, role owners are suggested rather than confirmed, and no decision record was approved or written. The endpoint `6c006534` is inferred from the final epic done commit; neighboring 34.2 preparation inside 34.1's range is not attributed to 34.1.
