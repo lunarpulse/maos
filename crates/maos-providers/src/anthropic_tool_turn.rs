@@ -857,32 +857,6 @@ mod tests {
             assert_eq!(host.accounted(), vec![(120, 64)]);
         }
 
-        /// The guard of a budget: intent judged by the driver, then a reservation,
-        /// then the exchange. The reservation count is the spy; there is no
-        /// ceiling, so only the driver's own refusal can stop a request.
-        struct GuardSpy<'a> {
-            inner: &'a dyn Provider,
-            reserved: AtomicUsize,
-        }
-
-        impl GuardSpy<'_> {
-            fn complete(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
-                self.inner.check_intent(req)?;
-                self.reserved.fetch_add(1, Ordering::SeqCst);
-                self.inner.complete(req).map(drop)
-            }
-
-            fn complete_recorded(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
-                self.inner.check_recording(req)?;
-                self.reserved.fetch_add(1, Ordering::SeqCst);
-                self.inner.complete_recorded(req).map(drop)
-            }
-
-            fn reserved(&self) -> usize {
-                self.reserved.load(Ordering::SeqCst)
-            }
-        }
-
         fn refusing(
             max_tokens: u32,
             temperature: Option<f32>,
@@ -903,7 +877,8 @@ mod tests {
         }
 
         #[test]
-        fn anthropic_malformed_usage_intent_refusals_precede_reservation_and_transport() {
+        fn anthropic_malformed_usage_intent_refusals_are_the_drivers_own_and_never_reach_transport()
+        {
             let embedded = format!("{MODEL}-{KEY}");
             let refused: Vec<(&str, InferenceRequest)> = vec![
                 ("sampling fixed", refusing(1024, Some(0.5), None, None)),
@@ -921,30 +896,20 @@ mod tests {
             for (name, req) in &refused {
                 let wire = Canned::new(&reply());
                 let provider = driver(&wire);
-                let spy = GuardSpy {
-                    inner: &provider,
-                    reserved: AtomicUsize::new(0),
-                };
-                assert!(spy.complete(req).is_err(), "{name}: complete");
+                assert!(provider.check_intent(req).is_err(), "{name}: check_intent");
+                assert!(provider.complete(req).is_err(), "{name}: complete");
                 assert!(
-                    spy.complete_recorded(req).is_err(),
+                    provider.complete_recorded(req).is_err(),
                     "{name}: complete_recorded"
                 );
-                assert!(provider.check_intent(req).is_err(), "{name}: check_intent");
-                assert!(provider.complete(req).is_err(), "{name}: direct complete");
-                assert_eq!(spy.reserved(), 0, "{name}");
                 assert_eq!(wire.calls(), 0, "{name}: no transport call");
             }
 
             // A tool turn presented to an origin that is not the vendor's.
             let wire = Canned::new(&reply());
             let foreign = driver_at(&wire, "https://llm.example.test", KEY);
-            let spy = GuardSpy {
-                inner: &foreign,
-                reserved: AtomicUsize::new(0),
-            };
-            assert!(spy.complete(&first()).is_err());
-            assert_eq!(spy.reserved(), 0);
+            assert!(foreign.check_intent(&first()).is_err());
+            assert!(foreign.complete(&first()).is_err());
             assert_eq!(wire.calls(), 0);
 
             // A held artifact presented to a driver that loaded the same
@@ -986,13 +951,9 @@ mod tests {
                         .collect(),
                 ))
             };
-            let spy = GuardSpy {
-                inner: &reloaded,
-                reserved: AtomicUsize::new(0),
-            };
             let req = resumed();
-            assert!(spy.complete(&req).is_err());
-            assert_eq!(spy.reserved(), 0);
+            assert!(reloaded.check_intent(&req).is_err());
+            assert!(reloaded.complete(&req).is_err());
             assert_eq!(wire.calls(), 1, "only the issuing exchange was sent");
             assert!(matches!(
                 published(&req),
@@ -1002,36 +963,30 @@ mod tests {
             ));
 
             // Controls: the issuing driver accepts the same turn, and a
-            // sendable request is reserved and sent, so the spy does reach the
-            // driver's own exchange.
-            let spy = GuardSpy {
-                inner: &issuer,
-                reserved: AtomicUsize::new(0),
-            };
-            spy.complete(&resumed()).expect("the issuer accepts it");
-            assert_eq!((spy.reserved(), wire.calls()), (1, 2));
+            // sendable request is judged acceptable and sent, so the refusals
+            // above are the driver's own judgment. (Their order against a
+            // budget reservation is proved through the real guard in
+            // `maos-bin`.)
+            issuer
+                .check_intent(&resumed())
+                .expect("the issuer accepts it");
+            issuer.complete(&resumed()).expect("the issuer sends it");
+            assert_eq!(wire.calls(), 2);
             let wire = Canned::new(&reply());
             let provider = driver(&wire);
-            let spy = GuardSpy {
-                inner: &provider,
-                reserved: AtomicUsize::new(0),
-            };
-            spy.complete(&first()).expect("a sendable turn");
-            assert_eq!((spy.reserved(), wire.calls()), (1, 1));
+            provider.check_intent(&first()).expect("a sendable turn");
+            provider.complete(&first()).expect("a sendable turn");
+            assert_eq!(wire.calls(), 1);
         }
 
         #[test]
-        fn anthropic_malformed_usage_replay_stand_ins_refuse_a_tool_turn_before_reservation() {
+        fn anthropic_malformed_usage_replay_stand_ins_refuse_a_tool_turn() {
             use crate::fixture_replay::FixtureReplayProvider;
             let provider = FixtureReplayProvider::new(Vec::new());
-            let spy = GuardSpy {
-                inner: &provider,
-                reserved: AtomicUsize::new(0),
-            };
             let req = first();
-            assert!(spy.complete(&req).is_err());
-            assert!(spy.complete_recorded(&first()).is_err());
-            assert_eq!(spy.reserved(), 0);
+            assert!(provider.check_intent(&req).is_err());
+            assert!(provider.complete(&req).is_err());
+            assert!(provider.complete_recorded(&first()).is_err());
             assert!(matches!(
                 published(&req),
                 Some(ContinuationOutcome::Refused(

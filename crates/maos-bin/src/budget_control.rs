@@ -633,7 +633,8 @@ impl Provider for GuardedProvider {
         };
         // The driver is called with the model the attempt will be priced as.
         let mut pinned = req.clone();
-        pinned.options.model_id = Some(resolved.model().to_owned());
+        let resolved_model = resolved.model().to_owned();
+        pinned.options.model_id = Some(resolved_model.clone());
         // An intent the driver refuses locally never reaches the wire, so it is not spend and
         // is refused before anything is reserved. A request carrying a continuation is judged
         // by its driver first, so an invalid handle is dropped with its typed reason rather
@@ -648,17 +649,37 @@ impl Provider for GuardedProvider {
         };
         let attempt = self.control.reserve(prepared)?;
         self.control.before_dispatch(&attempt)?;
+        // A caller that asked for the observation gets a private slot for THIS dispatch, so
+        // what is settled is what this attempt's reply published and never an earlier
+        // exchange's receipt left in a shared slot. The caller's slot is filled afterwards.
+        let captured = req.model_observation().is_some() || req.captures_model_observation();
+        let private = captured.then(|| Arc::new(OnceLock::new()));
+        if let Some(slot) = &private {
+            pinned = pinned.with_model_observation(Arc::clone(slot));
+        }
         let result = self.inner.complete(&pinned);
-        // A reply from a model other than the one priced, or one that named none, is not
-        // priced as the request: the attempt stays charged at its reservation. A refused reply
-        // whose observation validated against the priced model was billed for exactly its
-        // validated usage.
-        match pinned.model_observation() {
-            Some(seen) if !seen.matches() => self
-                .control
-                .settle(attempt, &Err(refused("model attribution not priced"))),
-            Some(seen) if result.is_err() => self.control.settle_usage(attempt, Some(&seen.usage)),
+        let seen = private.as_ref().and_then(|slot| slot.get());
+        // A reply from a model other than the one priced (requested or returned), or one that
+        // named none, is not priced as the request: the attempt stays charged at its
+        // reservation. A refused reply whose observation validated against the priced model
+        // was billed for exactly its validated usage; a refusal that published nothing keeps
+        // its reservation.
+        let priced = resolved_model.as_str();
+        match seen {
+            Some(seen)
+                if seen.requested_model != priced
+                    || seen.returned_model.as_deref() != Some(priced) =>
+            {
+                self.control
+                    .settle(attempt, &Err(refused("model attribution not priced")));
+            }
+            Some(seen) if result.is_err() => {
+                self.control.settle_usage(attempt, Some(&seen.usage));
+            }
             _ => self.control.settle(attempt, &result),
+        }
+        if let Some(seen) = seen {
+            req.publish_model_observation(seen.clone());
         }
         result
     }

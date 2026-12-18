@@ -71,7 +71,7 @@ deferred: []
 - Host accounting: a matched observation is settled by the budget guard at the validated usage (11 in / 30 out priced 10 100 against a 119 200 reservation); a reply without valid usage stays charged at its reservation. Observed in the maos-bin witness.
 - No variant added; consumers of `ContinuationOutcome`/`ContinuationRefusal` outside providers (`continuation_tracer`, `continuation_replay`, `cassette_replay`, `model_attribution`) read the published outcome or the observation, not the response stop, and have no new arm. Kernel source untouched (`check-kernel-baseline` pass). Fixtures, cassettes, archives and goldens untouched; default request goldens pass unchanged.
 - Guard order audited on `complete`, `check_intent`, `check_recording`, `complete_recorded` of the Anthropic driver, the fixture replay provider, and the recording wrapper behind the real guard; cassette replay's own refusals are covered by the existing `continuation_replay_s8` suite (green). The colliding-fingerprint control is a reloaded driver with the identical credential presented with another instance's artifact.
-- Planted reds (restored with `cp` from a clean copy, `cmp` confirmed, each about 2-9 s incremental, 4 plants): P1 refuse instead of billing (`Err(refuse(..))`) -> 3 lib tests red; P2 `Staged::reject` -> bare error -> bills-nothing test red; P3 reserve before `check_intent` in the spy -> 2 lib tests red; P4 as P1 against the real guard -> 2 maos-bin witnesses red.
+- Planted reds (restored with `cp` from a clean copy, `cmp` confirmed, each about 2-9 s incremental, 4 plants): P1 refuse instead of billing (`Err(refuse(..))`) -> 3 lib tests red; P2 `Staged::reject` -> bare error -> bills-nothing test red; P3 reserve before `check_intent` in the spy (superseded: the order is now proved through the real guard, see Review fix round 2); P4 as P1 against the real guard -> 2 maos-bin witnesses red.
 
 ## Plan Change Log
 
@@ -90,7 +90,7 @@ deferred: []
 - `cargo test --locked --offline -p maos-providers --lib anthropic_malformed_usage` -- 9 passed
 - `cargo test --locked --offline -p maos-providers --lib` -- 92 passed, 3 ignored; `-p maos-providers` all binaries green (continuation_s8 52 passed)
 - `cargo test --locked --offline -p maos-bin --test operator_plane_24 anthropic_malformed_tool_reply` -- 4 passed (rebuild bins first)
-- `cargo test --locked --offline -p maos-bin` -- first run 6 red targets; after `xtask build-test-fixtures` only `spawned_scope_17_3c` (MAOS_17_2_CGROUP_MODE unset) and `wasm_skill_authoring_20_8` remain, both known baseline reds; `worker_terminal_facts_17_7` flaked once and passed on rerun
+- `cargo test --locked --offline -p maos-bin` -- whole-suite failing test names are compared with the baseline in the failing-test-name baseline comparison in `epic-35-reasoning-adapter-residuals/evidence/maos-bin-baseline-comparison-2026-12-18.md`
 - `cargo run --locked --offline -p xtask -- check-kernel-baseline` -- exit 0, PASSED
 
 ## Auto Run Result
@@ -102,3 +102,14 @@ Status: built
 - Review: one quick lens run sequentially in the main session (no subagent tool); 3 low findings, all rejected with reasons above.
 - Follow-up review recommended: false (nothing patched after review).
 - Residual risks: a reply from another model still returns usage to the host with no model named (shared settlement); budget settlement keys on the observation match.
+
+## Review fix round 2
+
+| Finding | Fix | Test | Planted red |
+|---|---|---|---|
+| High: error settlement read a slot shared with the caller, so a later attempt that published nothing was charged at an earlier reply's cost | `GuardedProvider` gives every metered dispatch whose request carries an observation slot a fresh private slot, settles a refused reply at its usage only when that observation's requested and returned model both equal the PRICED pin, otherwise keeps the reservation, and forwards the observation to the caller's slot after settling; a request without a slot is dispatched unchanged | `operator_plane_24 anthropic_malformed_tool_reply_each_dispatch_settles_on_its_own_observation`: billed first reply (10,100), then an unusable reply on the same slot stays at its 119,200 reservation; a reply from another model stays at 119,200; a request with no slot is dispatched unchanged and billed for its usage | settlement reads the shared request slot again -> that test red (and its Kimi twin) |
+| Medium: the credential-pin witness never reached the driver (`budget_unpriced` first) | the synthetic credential is a served, explicitly priced model; a pin equal to it (tool turn) and a priced pin containing it (single turn) must both be `InferenceError::ModelPinRefused`, with zero POST, zero reservation and a sendable control; case labels only, no pin printed | `operator_plane_24 anthropic_malformed_tool_reply_credential_pins_are_refused_before_a_reservation` | credential check removed from `validate_request_model` -> red |
+| Medium: the ordering proof lived in `GuardSpy` | `GuardSpy` and its reservation counter removed; provider tests keep only the driver's own refusals; the real `GuardedProvider` is exercised with priced, within-budget requests (fixed sampling, cap below range, foreign origin) and the recording wrapper (`RecordingUnsupported` named in the error and the published outcome) | `operator_plane_24 anthropic_malformed_tool_reply_intent_refusals_precede_the_real_guards_reservation`, `..._a_recording_refuses_the_turn_before_a_reservation`; lib `anthropic_malformed_usage_intent_refusals_are_the_drivers_own_and_never_reach_transport` | `check_intent` moved after `reserve` in `GuardedProvider` -> 4 witnesses red |
+| Medium: baseline compared by target | whole-`maos-bin` failing test names are compared in the failing-test-name baseline comparison in `epic-35-reasoning-adapter-residuals/evidence/maos-bin-baseline-comparison-2026-12-18.md`; this plan no longer carries a by-target claim | n/a | n/a |
+
+No new filter: the new tests are selected by the registered `anthropic_malformed_tool_reply` (6 tests) and `anthropic_malformed_usage` (9 tests) filters. Verification: `-p maos-bin --test operator_plane_24 anthropic_malformed_tool_reply kimi_refused_usage` 9 passed (6 + 3); `-p maos-providers` whole green (93 lib passed, 3 ignored).

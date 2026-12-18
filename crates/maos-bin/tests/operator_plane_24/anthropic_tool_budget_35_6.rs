@@ -14,24 +14,38 @@ use maos_domain::ports::continuation::{
     AuthenticatedScope, ContinuationOutcome, ContinuationRefusal, ContinuationRequest,
     OwnerAuthority, ToolDefinition,
 };
-use maos_domain::ports::inference::{ModelObservation, StopReason};
+use maos_domain::ports::inference::{ModelObservation, ReasoningIntent, StopReason, Unsatisfiable};
 
 const KEY: &str = "sk-ant-api03-BUDGET-WITNESS-KEY-0123456789";
 
-fn policy() -> String {
+const DEFAULT_MODEL: &str = "claude-haiku-5-5";
+
+/// A policy pricing the default model and `extra` explicitly, admitting `admissions` attempts.
+fn policy_for(extra: &[&str], admissions: u32) -> String {
+    let prices: Vec<serde_json::Value> = std::iter::once(DEFAULT_MODEL)
+        .chain(extra.iter().copied())
+        .map(|model| {
+            json!({"provider":"local","model":model,"in_micro_per_1k":100,
+                   "out_micro_per_1k":300,"max_input_tokens":1000,
+                   "default": model == DEFAULT_MODEL})
+        })
+        .collect();
     json!({
-        "version": 1, "delta_ms": 1000, "max_admissions": 1, "max_outstanding": 1,
+        "version": 1, "delta_ms": 1000, "max_admissions": admissions, "max_outstanding": 1,
         "max_attempt_micro_usd": 50_000,
-        "prices": [{"provider":"local","model":"claude-haiku-5-5","in_micro_per_1k":100,
-                    "out_micro_per_1k":300,"max_input_tokens":1000,"default":true}],
+        "prices": prices,
         "budgets": [{"spirit": SPIRIT, "limit_micro_usd": 100_000}],
     })
     .to_string()
 }
 
-fn reply(usage: serde_json::Value) -> Vec<u8> {
+fn policy() -> String {
+    policy_for(&[], 1)
+}
+
+fn reply_of(model: &str, usage: serde_json::Value) -> Vec<u8> {
     serde_json::to_vec(&json!({
-        "id": "msg_synthetic", "model": "claude-haiku-5-5",
+        "id": "msg_synthetic", "model": model,
         "content": [],
         "stop_reason": "tool_use",
         "usage": usage,
@@ -39,23 +53,29 @@ fn reply(usage: serde_json::Value) -> Vec<u8> {
     .unwrap()
 }
 
-/// A guarded Anthropic driver over a counting transport answering with `bytes`.
-fn rig(bytes: Vec<u8>) -> (Bud, Arc<Wire>) {
+fn reply(usage: serde_json::Value) -> Vec<u8> {
+    reply_of(DEFAULT_MODEL, usage)
+}
+
+/// A guarded Anthropic driver holding `key` over a counting transport answering with `bytes`,
+/// under `policy_text`.
+fn rig_with(bytes: Vec<u8>, key: &str, policy_text: &str) -> (Bud, Arc<Wire>) {
     let wire = Arc::new(Wire {
         posts: AtomicUsize::new(0),
         reply: StdMutex::new(bytes),
     });
     let transport = Arc::clone(&wire);
+    let key = key.to_owned();
     let h = Bud::with_driver(
         Plane::sso(override_permit(&alice())),
-        &policy(),
+        policy_text,
         move |_| {
             Arc::new(
                 maos_providers::AnthropicProvider::with_api_key(
                     transport,
                     "https://api.anthropic.com".into(),
-                    "claude-haiku-5-5".into(),
-                    KEY.into(),
+                    DEFAULT_MODEL.into(),
+                    key,
                 )
                 .unwrap(),
             )
@@ -65,9 +85,25 @@ fn rig(bytes: Vec<u8>) -> (Bud, Arc<Wire>) {
     (h, wire)
 }
 
+/// A guarded Anthropic driver over a counting transport answering with `bytes`.
+fn rig(bytes: Vec<u8>) -> (Bud, Arc<Wire>) {
+    rig_with(bytes, KEY, &policy())
+}
+
 /// A first tool turn of 64 output tokens owned by the bearer of the harness token.
 fn tool_turn(
     h: &Bud,
+    pin: Option<&str>,
+    slot: Option<&Arc<std::sync::OnceLock<ModelObservation>>>,
+) -> InferenceRequest {
+    shaped_turn(h, 64, None, pin, slot)
+}
+
+/// A first tool turn with an explicit output cap and sampling temperature.
+fn shaped_turn(
+    h: &Bud,
+    max_tokens: u32,
+    temperature: Option<f32>,
     pin: Option<&str>,
     slot: Option<&Arc<std::sync::OnceLock<ModelObservation>>>,
 ) -> InferenceRequest {
@@ -83,8 +119,8 @@ fn tool_turn(
         h.token.clone(),
         "hello".into(),
         InferenceOptions {
-            max_tokens: 64,
-            temperature: None,
+            max_tokens,
+            temperature,
             model_id: pin.map(str::to_owned),
         },
         Some("local".into()),
@@ -174,30 +210,206 @@ fn anthropic_malformed_tool_reply_without_usage_bills_nothing_and_stays_reserved
     }
 }
 
-/// A pin that is the driver's own credential is refused by the driver behind the guard: no
-/// attempt row, no POST, and no admission consumed, so the epoch's one admission still serves the
-/// sendable control.
+/// A pin that is the driver's own credential is refused by the driver behind the real guard,
+/// although it is a known model with an explicit price (so the budget resolves it and only the
+/// driver's credential check can refuse): the driver's typed refusal, no attempt row, no POST,
+/// and no admission consumed, so the epoch's one admission still serves the sendable control.
 #[test]
 fn anthropic_malformed_tool_reply_credential_pins_are_refused_before_a_reservation() {
-    let (h, wire) = rig(reply(json!({"input_tokens": 11, "output_tokens": 30})));
-    for pin in [
-        KEY,
-        "claude-haiku-5-5-sk-ant-api03-BUDGET-WITNESS-KEY-0123456789",
-    ] {
+    // (case, tool turn?, credential the driver holds, pin the request carries, priced models).
+    // A tool turn is carried only by the served models, so the containment case is a single turn.
+    let cases: [(&str, bool, &str, &str, &[&str]); 2] = [
+        (
+            "pin equals credential",
+            true,
+            "claude-sonnet-5-5",
+            "claude-sonnet-5-5",
+            &["claude-sonnet-5-5"],
+        ),
+        (
+            "pin contains credential",
+            false,
+            "claude-haiku-4-5",
+            "claude-haiku-4-5-20251001",
+            &["claude-haiku-4-5", "claude-haiku-4-5-20251001"],
+        ),
+    ];
+    for (case, tool, credential, pin, priced) in cases {
+        let (h, wire) = rig_with(
+            reply(json!({"input_tokens": 11, "output_tokens": 30})),
+            credential,
+            &policy_for(priced, 1),
+        );
+        let turn = |pin: Option<&str>| {
+            if tool {
+                tool_turn(&h, pin, None)
+            } else {
+                InferenceRequest::new(
+                    h.pid,
+                    h.token.clone(),
+                    "hello".into(),
+                    InferenceOptions {
+                        max_tokens: 64,
+                        temperature: None,
+                        model_id: pin.map(str::to_owned),
+                    },
+                    Some("local".into()),
+                    vec![],
+                )
+            }
+        };
         for _ in 0..3 {
-            let sent = tool_turn(&h, Some(pin), None);
-            assert!(h.port.complete(sent).is_err(), "{pin}");
+            let result = h.port.complete(turn(Some(pin)));
+            assert!(
+                matches!(result, Err(InferenceError::ModelPinRefused)),
+                "{case}: {result:?}"
+            );
         }
-    }
-    assert_eq!(wire.posts.load(Ordering::SeqCst), 0, "no transport call");
-    assert_eq!(h.attempts(), vec![], "a refused pin writes no reservation");
+        assert_eq!(
+            wire.posts.load(Ordering::SeqCst),
+            0,
+            "{case}: no transport call"
+        );
+        assert_eq!(
+            h.attempts(),
+            vec![],
+            "{case}: a refused pin writes no reservation"
+        );
 
-    let sent = tool_turn(&h, None, None);
+        // The sendable control reaches the wire (the stub's tool-use reply is only an answer to
+        // a tool turn).
+        let control = h.port.complete(turn(None));
+        assert!(!tool || control.is_ok(), "{case}: {control:?}");
+        assert_eq!(wire.posts.load(Ordering::SeqCst), 1, "{case}");
+        assert_eq!(h.attempts().len(), 1, "{case}");
+    }
+}
+
+/// The driver's intent refusals are judged BEFORE the guard reserves, through the real guard
+/// with a priced, within-budget request: no attempt row and no POST for each, and the one
+/// admission still serves the sendable control. A guard that reserved first would leave a row.
+#[test]
+fn anthropic_malformed_tool_reply_intent_refusals_precede_the_real_guards_reservation() {
+    for (case, max_tokens, temperature) in [
+        ("sampling fixed", 64, Some(0.5)),
+        ("cap below the range", 0, None),
+    ] {
+        let (h, wire) = rig(reply(json!({"input_tokens": 11, "output_tokens": 30})));
+        for _ in 0..3 {
+            let sent = shaped_turn(&h, max_tokens, temperature, None, None).with_reasoning(
+                ReasoningIntent {
+                    effort: None,
+                    if_unsatisfiable: Unsatisfiable::Refuse,
+                },
+            );
+            assert!(h.port.complete(sent).is_err(), "{case}");
+        }
+        assert_eq!(
+            wire.posts.load(Ordering::SeqCst),
+            0,
+            "{case}: no transport call"
+        );
+        assert_eq!(h.attempts(), vec![], "{case}: refused before a reservation");
+        h.port
+            .complete(tool_turn(&h, None, None))
+            .unwrap_or_else(|_| panic!("{case}: the control is sent"));
+        assert_eq!(wire.posts.load(Ordering::SeqCst), 1, "{case}");
+        assert_eq!(h.attempts().len(), 1, "{case}");
+    }
+
+    // A tool turn presented to an origin that is not the vendor's.
+    let wire = Arc::new(Wire {
+        posts: AtomicUsize::new(0),
+        reply: StdMutex::new(reply(json!({"input_tokens": 11, "output_tokens": 30}))),
+    });
+    let transport = Arc::clone(&wire);
+    let h = Bud::with_driver(
+        Plane::sso(override_permit(&alice())),
+        &policy(),
+        move |_| {
+            Arc::new(
+                maos_providers::AnthropicProvider::with_api_key(
+                    transport,
+                    "https://llm.example.test".into(),
+                    DEFAULT_MODEL.into(),
+                    KEY.into(),
+                )
+                .unwrap(),
+            )
+        },
+    );
+    h.ctl.tick().unwrap();
+    for _ in 0..3 {
+        assert!(h.port.complete(tool_turn(&h, None, None)).is_err());
+    }
+    assert_eq!(
+        wire.posts.load(Ordering::SeqCst),
+        0,
+        "foreign origin: no POST"
+    );
+    assert_eq!(h.attempts(), vec![], "foreign origin: no reservation");
+}
+
+/// Two dispatches that share one observation slot are each settled by their OWN reply: a cheap
+/// first reply fills the slot, then a second reply that errors without publishing is charged at
+/// its full reservation and never at the first reply's cost; a reply from another model stays at
+/// its reservation too, and a request carrying no slot is passed through unchanged.
+#[test]
+fn anthropic_malformed_tool_reply_each_dispatch_settles_on_its_own_observation() {
+    let valid = || reply(json!({"input_tokens": 11, "output_tokens": 30}));
+    let policy_text = policy_for(&[], 2);
+
+    // Billed first, then an unusable second reply on the same slot.
+    let (h, wire) = rig_with(valid(), KEY, &policy_text);
+    let slot = Arc::new(std::sync::OnceLock::new());
     h.port
-        .complete(sent)
-        .expect("the control is sent and billed");
+        .complete(tool_turn(&h, None, Some(&slot)))
+        .expect("a billed reply");
+    *wire.reply.lock().unwrap() = reply(json!({}));
+    let second = h.port.complete(tool_turn(&h, None, Some(&slot)));
+    assert!(
+        matches!(second, Err(InferenceError::MalformedResponse(_))),
+        "{second:?}"
+    );
+    let attempts = h.attempts();
+    assert_eq!(attempts.len(), 2);
+    assert_eq!(attempts[0].2, Some(ACTUAL), "the first reply's own usage");
+    assert_eq!(
+        (attempts[1].1, attempts[1].2),
+        (RESERVED, None),
+        "the second attempt stays at its reservation"
+    );
+
+    // A reply from another model than the priced one stays at the reservation.
+    let (h, _wire) = rig_with(
+        reply_of(
+            "claude-haiku-4-5",
+            json!({"input_tokens": 11, "output_tokens": 30}),
+        ),
+        KEY,
+        &policy_text,
+    );
+    let slot = Arc::new(std::sync::OnceLock::new());
+    let _ = h.port.complete(tool_turn(&h, None, Some(&slot)));
+    let attempts = h.attempts();
+    assert_eq!(attempts.len(), 1);
+    assert_eq!(
+        attempts[0].2.unwrap_or(attempts[0].1),
+        RESERVED,
+        "a mismatched receipt is not priced as the request"
+    );
+
+    // No slot installed (a replay passes the request on unchanged): the driver sees no capture,
+    // no observation exists, and the reply is billed for the usage it carries.
+    let (h, wire) = rig_with(valid(), KEY, &policy_text);
+    let sent = tool_turn(&h, None, None);
+    assert!(!sent.captures_model_observation());
+    h.port.complete(sent.clone()).expect("a billed reply");
     assert_eq!(wire.posts.load(Ordering::SeqCst), 1);
-    assert_eq!(h.attempts().len(), 1);
+    assert!(sent.model_observation().is_none());
+    let attempts = h.attempts();
+    assert_eq!(attempts.len(), 1);
+    assert_eq!((attempts[0].1, attempts[0].2), (RESERVED, Some(ACTUAL)));
 }
 
 /// A recording wrapped around the Anthropic driver cannot keep a tool turn, so it refuses one
@@ -233,7 +445,13 @@ fn anthropic_malformed_tool_reply_a_recording_refuses_the_turn_before_a_reservat
     h.ctl.tick().unwrap();
     for _ in 0..3 {
         let sent = tool_turn(&h, None, None);
-        assert!(h.port.complete(sent.clone()).is_err());
+        let result = h.port.complete(sent.clone());
+        let refusal = ContinuationRefusal::RecordingUnsupported.as_str();
+        assert!(
+            matches!(&result, Err(error) if format!("{error:?}").contains(refusal)),
+            "the refusal names the recording, not another check: {}",
+            result.is_ok()
+        );
         assert!(matches!(
             published(&sent),
             Some(ContinuationOutcome::Refused(

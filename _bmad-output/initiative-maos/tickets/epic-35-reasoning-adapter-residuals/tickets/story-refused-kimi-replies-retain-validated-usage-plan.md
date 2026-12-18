@@ -86,9 +86,9 @@ deferred: []
 
 **Commands:**
 - `cargo test --locked --offline -p maos-providers --lib kimi_refused_usage` -- expected: >=1 test, pass
-- `cargo test --locked --offline -p maos-providers --lib` / `-p maos-providers` -- pass vs baseline
+- `cargo test --locked --offline -p maos-providers --lib` / `-p maos-providers` -- pass
 - `cargo test --locked --offline -p maos-bin --test operator_plane_24 kimi_refused_usage` -- >=1 test, pass (rebuild bins first)
-- `cargo test --locked --offline -p maos-bin` -- whole suite, compare reds with baseline
+- `cargo test --locked --offline -p maos-bin` -- whole suite; failing test names are compared in the failing-test-name baseline comparison in `epic-35-reasoning-adapter-residuals/evidence/maos-bin-baseline-comparison-2026-12-18.md`
 - `cargo run --locked --offline -p xtask -- check-kernel-baseline` -- exit 0
 
 ## Auto Run Result
@@ -99,7 +99,7 @@ Status: built
 - Files: `crates/maos-providers/src/openai.rs` (retain call, helper, six `kimi_refused_usage_*` tests), `crates/maos-bin/tests/operator_plane_24/budgets_24_6.rs` (real budget guard witness), the story's Verification, the entry's `verify`, this plan.
 - Review: one quick lens, run sequentially in the main session (no subagent tool); 3 low findings, all rejected with reasons above; 0 patched, 0 deferred.
 - Follow-up review recommended: false (nothing patched).
-- Verification: `-p maos-providers --lib kimi_refused_usage` 6 passed; `--lib` 77 passed, 3 ignored; whole `-p maos-providers` all binaries green; `-p maos-bin --test operator_plane_24 kimi_refused_usage` 1 passed; whole `-p maos-bin`: first run had 141 reds from missing staged fixtures; after `xtask build-test-fixtures` the 19 red binaries were rerun: only `spawned_scope_17_3c` (7) and `wasm_skill_authoring_20_8` (1) remain, both known baseline reds; `check-kernel-baseline` PASSED (29349 lines, 89 files); clippy on openai.rs clean.
+- Verification: `-p maos-providers --lib kimi_refused_usage` 6 passed; `--lib` 77 passed, 3 ignored; whole `-p maos-providers` all binaries green; `-p maos-bin --test operator_plane_24 kimi_refused_usage` 1 passed; whole `-p maos-bin` is compared by failing test name in the failing-test-name baseline comparison in `epic-35-reasoning-adapter-residuals/evidence/maos-bin-baseline-comparison-2026-12-18.md`; `check-kernel-baseline` PASSED (29349 lines, 89 files); clippy on openai.rs clean.
 - Residual risks: contentless (absent or null) content on `length` is not claimed as vendor behavior.
 
 ## Review fix round
@@ -111,3 +111,12 @@ Status: built
 | Medium: ordering proof lived in a test double | double removed; production-guard test with a known, priced pin equal to the credential: typed `ModelPinRefused`, no attempt row, zero POSTs, then a sendable control; forced fingerprint-collision test now runs behind the production guard and asserts zero spend then a reserved control | `operator_plane_24 kimi_refused_usage_a_pin_equal_to_the_credential_is_refused_before_a_reservation`; `continuation_isolation_s8 forced_fingerprint_collision` | reserve before `check_intent` in `GuardedProvider` -> both red (spend 2,307,200 vs 0) |
 
 Verification: `-p maos-providers` whole 92 lib passed (3 ignored) and every integration binary green; `operator_plane_24 kimi_refused_usage` 2 passed; `continuation_isolation_s8 forced_fingerprint_collision` 1 passed; `check-kernel-baseline` PASSED (29349). Whole `-p maos-bin` is compared by test name by the orchestrator.
+
+## Review fix round 2
+
+| Finding | Fix | Test | Planted red |
+|---|---|---|---|
+| High: the guard's error settlement trusted a receipt-vs-receipt match on a slot shared with the caller | each metered dispatch with a slot gets a private slot; a refused reply settles at validated usage only when the observation's requested and returned model equal the PRICED pin, otherwise at the reservation; the caller's slot is filled afterwards; a request with no slot is dispatched unchanged | `operator_plane_24 kimi_refused_usage_each_dispatch_settles_on_its_own_observation`: first reply settles at 10,100, a second reply that publishes nothing on the same slot stays at 119,200, a slotless request stays at 119,200 with no observation; the exact-model (10,100) and mismatched (119,200) cases of `kimi_refused_usage_is_visible_to_the_host_and_settles_at_its_actual_cost` still hold | settlement reads the shared request slot again -> red |
+| Medium: baseline compared by target | pointer to the failing-test-name baseline comparison in `epic-35-reasoning-adapter-residuals/evidence/maos-bin-baseline-comparison-2026-12-18.md` | n/a | n/a |
+
+No new filter: the new test is selected by the registered `kimi_refused_usage` filter (3 `operator_plane_24` tests). Verification: `-p maos-bin --test operator_plane_24 kimi_refused_usage` 3 passed; `continuation_isolation_s8 forced_fingerprint_collision` 1 passed; `-p maos-providers` whole green.
