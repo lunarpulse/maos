@@ -1,9 +1,7 @@
 ---
 title: "Anthropic is served on the 2026-10-21 version"
 ticket: 3
-status: blocked
-blocked_at: "2026-12-17"
-blocked_reason: "blocked on operator ruling: vendor facts for 2026-10-21 not in reviewed material"
+status: ready-for-dev
 ---
 
 ## Auto Run Result

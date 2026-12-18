@@ -3,7 +3,7 @@ title: "The first tool turn keeps its continuation state"
 ticket: 1
 status: blocked
 blocked_at: "2026-12-17"
-blocked_reason: "blocked on approved native tool-turn consumer and reviewed Anthropic tool wire"
+blocked_reason: "waiting on 33.3 to be built, reviewed and accepted done; then mark ready-for-dev"
 ---
 
 ## Auto Run Result
