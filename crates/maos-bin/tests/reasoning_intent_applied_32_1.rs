@@ -371,7 +371,7 @@ fn an_anthropic_model_that_rejects_sampling_journals_the_omission_with_its_revie
         json!({"model": "claude-sonnet-5-5", "effort": "off", "thinking": "off",
             "greedy_applied": false, "wire_output_cap": 64,
             "degradations": ["sampling_not_sent"],
-            "profile_source": "xtask/model-profiles.toml", "profile_verified": "2026-12-15"})
+            "profile_source": "xtask/model-profiles.toml", "profile_verified": "2026-12-18"})
     );
 }
 

@@ -115,7 +115,7 @@ impl AnthropicProvider {
             &body,
             &[
                 ("x-api-key", &self.api_key),
-                ("anthropic-version", "2023-06-01"),
+                ("anthropic-version", crate::request_plan::API_VERSION),
                 ("content-type", "application/json"),
             ],
             "retry-after",
@@ -185,20 +185,9 @@ impl Provider for AnthropicProvider {
     }
 }
 
-/// Whether the driver sends the requested `temperature` for `model_id`;
-/// `false` means it omits the value (the model rejects a non-default one).
-/// Callers recording a judge's provenance ask this, so the answer always
-/// comes from the same resolution that builds the wire body. An id the
-/// reviewed profile does not resolve reports `true`, but the driver refuses
-/// such an id before any request is built.
-pub fn temperature_applied(model_id: &str) -> bool {
-    !crate::request_plan::anthropic(model_id).is_some_and(|plan| plan.omit_temperature)
-}
-
 /// The reviewed facts the two resolution steps read for one model id.
 #[derive(Debug, Clone, Copy)]
 struct Facts {
-    omit_temperature: bool,
     thinking_off: Option<&'static str>,
     thinking_off_accepted: Option<&'static str>,
     thinking_default_on: bool,
@@ -208,7 +197,6 @@ impl Facts {
     fn of(model_id: &str) -> Self {
         let plan = crate::request_plan::anthropic(model_id);
         Self {
-            omit_temperature: plan.is_some_and(|plan| plan.omit_temperature),
             thinking_off: plan.and_then(|plan| plan.thinking_off),
             thinking_off_accepted: plan.and_then(|plan| plan.thinking_off_accepted),
             thinking_default_on: crate::request_plan::thinking_default_on(model_id),
@@ -271,32 +259,30 @@ fn resolve_thinking(effort: Option<Effort>, facts: Facts) -> Thinking {
     }
 }
 
-/// Step two, from the state step one reached: a model that rejects a
-/// non-default temperature, or any model with thinking on, takes none.
-fn resolve_sampling(
-    requested: Option<f32>,
-    thinking: ThinkingApplied,
-    facts: Facts,
-) -> (Option<f32>, Option<Degradation>) {
-    match requested {
-        None => (None, None),
-        Some(_) if facts.omit_temperature || thinking == ThinkingApplied::On => {
-            (None, Some(Degradation::SamplingNotSent))
-        }
-        Some(t) => (Some(t), None),
-    }
+/// Step two: the API version the driver sends removes `temperature`, `top_p`
+/// and `top_k` for every model, so a requested temperature is never sent and
+/// is recorded as not sent. A request that names none has nothing to degrade.
+fn resolve_sampling(requested: Option<f32>) -> Option<Degradation> {
+    requested.map(|_| Degradation::SamplingNotSent)
 }
 
 /// What the request goes out with, and the record of it.
 struct Resolution {
     off_switch: Option<&'static str>,
-    temperature: Option<f32>,
     applied: AppliedParams,
 }
 
-/// Resolve `req` for `model_id`: thinking first, then sampling from that
-/// state, refusing before any transport call when the intent says `Refuse`.
+/// Resolve `req` for `model_id`: the id and output cap must be served on the
+/// API version the driver sends; then thinking, then sampling. Every refusal
+/// precedes any transport call and carries no id, credential or request text.
 fn resolve(req: &InferenceRequest, model_id: &str) -> Result<Resolution, ProviderError> {
+    let ceiling = crate::request_plan::served_output_cap(model_id)
+        .ok_or_else(|| crate::provider::refuse_model(req))?;
+    if !(1..=ceiling).contains(&req.options.max_tokens) {
+        return Err(ProviderError::Serde(
+            "request refused: the output cap is outside the served range".into(),
+        ));
+    }
     resolve_with(req, model_id, Facts::of(model_id))
 }
 
@@ -306,18 +292,16 @@ fn resolve_with(
     facts: Facts,
 ) -> Result<Resolution, ProviderError> {
     let thinking = resolve_thinking(req.reasoning().effort, facts);
-    let (temperature, sampling) = resolve_sampling(req.options.temperature, thinking.state, facts);
     let mut degradations = thinking.degradations;
-    degradations.extend(sampling);
+    degradations.extend(resolve_sampling(req.options.temperature));
     crate::provider::refuse_unsatisfiable(req, &degradations)?;
     Ok(Resolution {
         off_switch: thinking.off_switch,
-        temperature,
         applied: AppliedParams {
             model: model_id.to_owned(),
             effort: thinking.effort,
             thinking: thinking.state,
-            greedy_applied: temperature == Some(0.0),
+            greedy_applied: false,
             wire_output_cap: req.options.max_tokens,
             degradations,
             profile_source: crate::request_plan::PROFILE_SOURCE.into(),
@@ -339,9 +323,6 @@ fn build_request_body(
             { "role": "user", "content": req.prompt }
         ]
     });
-    if let Some(t) = resolution.temperature {
-        body["temperature"] = serde_json::json!(t);
-    }
     // The documented way to answer without up-front thinking, which would
     // otherwise spend a short `max_tokens` before any text. Models that think
     // by default and take no switch from this driver are left alone.
@@ -582,7 +563,7 @@ mod tests {
         AnthropicProvider::with_api_key(
             transport,
             "https://api.anthropic.com".into(),
-            "claude-haiku-4-5-20251001".into(),
+            "claude-haiku-4-5".into(),
             "fake-key".into(),
         )
         .unwrap()
@@ -615,7 +596,7 @@ mod tests {
         assert_eq!(applied.effort, Some(Effort::Off));
         assert_eq!(applied.wire_output_cap, 100);
         assert_eq!(applied.profile_source, "xtask/model-profiles.toml");
-        assert_eq!(applied.profile_verified.as_deref(), Some("2026-12-15"));
+        assert_eq!(applied.profile_verified.as_deref(), Some("2026-12-18"));
     }
 
     #[test]
@@ -658,11 +639,7 @@ mod tests {
                 Some(0.3),
                 json!({ "thinking": { "type": "disabled" } }),
             ),
-            (
-                "claude-haiku-4-5-20251001",
-                Some(0.5),
-                json!({ "temperature": 0.5 }),
-            ),
+            ("claude-haiku-4-5", Some(0.5), json!({})),
             ("claude-opus-5", Some(0.0), json!({})),
             ("claude-fable-5", None, json!({})),
         ];
@@ -684,11 +661,8 @@ mod tests {
     }
 
     #[test]
-    fn thinking_aware_sampling_resolves_thinking_before_sampling() {
-        // A model that thinks by default and, by its own facts, accepts
-        // sampling: only thinking being on takes the temperature away.
+    fn thinking_degradations_are_recorded_before_the_sampling_one() {
         let facts = Facts {
-            omit_temperature: false,
             thinking_off: None,
             thinking_off_accepted: None,
             thinking_default_on: true,
@@ -700,17 +674,14 @@ mod tests {
         let mut req = req;
         req.options.temperature = Some(0.0);
         let resolution = resolve_with(&req, "synthetic-model", facts).unwrap();
-        assert_eq!(
-            resolution.temperature, None,
-            "synthetic-model: sampling must be decided from the resolved thinking state"
-        );
+        assert!(!resolution.applied.greedy_applied);
         assert_eq!(resolution.applied.thinking, ThinkingApplied::On);
         assert_eq!(
             resolution.applied.degradations,
             vec![Degradation::EffortNotCarried, Degradation::SamplingNotSent],
             "synthetic-model: the thinking step is recorded before the sampling step"
         );
-        // The same model with no thinking asked for keeps the caller's temperature.
+        // With no thinking asked for the temperature is still not sent.
         let mut plain = sample_request();
         plain.options.temperature = Some(0.0);
         let facts_off = Facts {
@@ -718,8 +689,11 @@ mod tests {
             ..facts
         };
         let resolution = resolve_with(&plain, "synthetic-model", facts_off).unwrap();
-        assert_eq!(resolution.temperature, Some(0.0));
-        assert!(resolution.applied.greedy_applied);
+        assert_eq!(
+            resolution.applied.degradations,
+            vec![Degradation::SamplingNotSent]
+        );
+        assert!(!resolution.applied.greedy_applied);
     }
 
     #[test]
@@ -788,17 +762,19 @@ mod tests {
         );
         // A model whose thinking the driver cannot enable, asked for effort.
         let high = pinned(
-            "claude-haiku-4-5-20251001",
+            "claude-haiku-4-5",
             Some(0.5),
             intent(Some(Effort::High), Unsatisfiable::DegradeAndRecord),
         );
-        let resolution = resolve(&high, "claude-haiku-4-5-20251001").unwrap();
+        let resolution = resolve(&high, "claude-haiku-4-5").unwrap();
         assert_eq!(resolution.applied.thinking, ThinkingApplied::Off);
         assert_eq!(
             resolution.applied.degradations,
-            vec![Degradation::ThinkingOnUnavailable]
+            vec![
+                Degradation::ThinkingOnUnavailable,
+                Degradation::SamplingNotSent
+            ]
         );
-        assert_eq!(resolution.temperature, Some(0.5), "thinking stayed off");
         // Thinking asked on, on a model that thinks by default: the switch is left off.
         let on = pinned(
             "claude-sonnet-5-5",
@@ -922,10 +898,10 @@ mod tests {
     #[test]
     fn request_body_has_expected_shape() {
         let req = sample_request();
-        let body = body_of(&req, "claude-haiku-4-5-20251001");
-        assert_eq!(body["model"], "claude-haiku-4-5-20251001");
+        let body = body_of(&req, "claude-haiku-4-5");
+        assert_eq!(body["model"], "claude-haiku-4-5");
         assert_eq!(body["max_tokens"], 100);
-        assert_eq!(body["temperature"], 0.5);
+        assert!(body.get("temperature").is_none());
         let messages = body["messages"].as_array().unwrap();
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0]["role"], "user");
@@ -935,7 +911,7 @@ mod tests {
     #[test]
     fn parse_successful_response() {
         let json = serde_json::json!({
-            "model": "claude-haiku-4-5-20251001",
+            "model": "claude-haiku-4-5",
             "content": [{ "type": "text", "text": "Greetings!" }],
             "stop_reason": "end_turn",
             "usage": { "input_tokens": 5, "output_tokens": 10 }
@@ -951,7 +927,7 @@ mod tests {
     #[test]
     fn parse_max_tokens_stop_reason() {
         let json = serde_json::json!({
-            "model": "claude-haiku-4-5-20251001",
+            "model": "claude-haiku-4-5",
             "content": [{ "type": "text", "text": "truncated" }],
             "stop_reason": "max_tokens",
             "usage": { "input_tokens": 1, "output_tokens": 2 }
@@ -963,7 +939,7 @@ mod tests {
     #[test]
     fn provider_round_trip_with_mock_transport() {
         let response_json = serde_json::json!({
-            "model": "claude-haiku-4-5-20251001",
+            "model": "claude-haiku-4-5",
             "content": [{ "type": "text", "text": "Mock reply" }],
             "stop_reason": "end_turn",
             "usage": { "input_tokens": 3, "output_tokens": 4 }
@@ -973,7 +949,7 @@ mod tests {
         let provider = AnthropicProvider::with_api_key(
             transport,
             "https://api.anthropic.com".into(),
-            "claude-haiku-4-5-20251001".into(),
+            "claude-haiku-4-5".into(),
             "fake-key".into(),
         )
         .unwrap();
@@ -995,7 +971,7 @@ mod tests {
         let provider = AnthropicProvider::with_api_key(
             transport,
             "https://api.anthropic.com".into(),
-            "claude-haiku-4-5-20251001".into(),
+            "claude-haiku-4-5".into(),
             "fake-key".into(),
         )
         .unwrap();
@@ -1012,7 +988,7 @@ mod tests {
         );
         // The configured model, as the API names it in its own response.
         let haiku = serde_json::json!({
-            "model": "claude-haiku-4-5-20251001",
+            "model": "claude-haiku-4-5",
             "content": [{ "type": "text", "text": "faithful" }],
             "stop_reason": "end_turn",
             "usage": { "input_tokens": 3, "output_tokens": 1 }
@@ -1020,14 +996,14 @@ mod tests {
         let provider = AnthropicProvider::with_api_key(
             std::sync::Arc::new(MockTransport(serde_json::to_vec(&haiku).unwrap())),
             "https://api.anthropic.com".into(),
-            "claude-haiku-4-5-20251001".into(),
+            "claude-haiku-4-5".into(),
             "fake-key".into(),
         )
         .unwrap();
         let resp = provider.complete(&sample_request()).unwrap();
         assert_eq!(
             resp.provider_attribution.model_id.as_deref(),
-            Some("claude-haiku-4-5-20251001")
+            Some("claude-haiku-4-5")
         );
     }
 
@@ -1037,7 +1013,7 @@ mod tests {
         let result = AnthropicProvider::new(
             transport,
             "https://api.anthropic.com".into(),
-            "claude-haiku-4-5-20251001".into(),
+            "claude-haiku-4-5".into(),
             None,
         );
         assert!(matches!(result, Err(ProviderError::Unconfigured)));
@@ -1052,7 +1028,7 @@ mod tests {
     #[ignore = "requires live Anthropic API key + real transport (currently scaffold)"]
     fn anthropic_integration() {
         let response_json = serde_json::json!({
-            "model": "claude-haiku-4-5-20251001",
+            "model": "claude-haiku-4-5",
             "content": [{ "type": "text", "text": "Live reply placeholder" }],
             "stop_reason": "end_turn",
             "usage": { "input_tokens": 1, "output_tokens": 1 }
@@ -1064,7 +1040,7 @@ mod tests {
         let provider = AnthropicProvider::new(
             transport,
             "https://api.anthropic.com".into(),
-            "claude-haiku-4-5-20251001".into(),
+            "claude-haiku-4-5".into(),
             Some(std::sync::Arc::new(StaticSecretStore(key))),
         )
         .expect("MAOS_ANTHROPIC_API_KEY must be set");

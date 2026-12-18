@@ -1382,6 +1382,85 @@ fn a_locally_refused_reasoning_intent_is_not_spend_but_a_malformed_reply_is() {
     assert_eq!(h.attempts(), vec![("unknown".to_owned(), 103_000, None)]);
 }
 
+/// What the Anthropic version the driver sends cannot serve is refused before anything is
+/// reserved, like any local refusal: a requested temperature under `Refuse` (the version removes
+/// sampling) and an output cap outside the served range make no transport call, spend nothing,
+/// write no ledger record and consume no admission (the epoch's one admission is still there for
+/// the control).
+#[test]
+fn a_request_the_sent_api_version_cannot_serve_is_refused_before_a_reservation() {
+    use maos_domain::ports::inference::{ReasoningIntent, Unsatisfiable};
+    let policy = json!({
+        "version": 1, "delta_ms": 1000, "max_admissions": 1, "max_outstanding": 1,
+        "max_attempt_micro_usd": 1000,
+        "prices": [{"provider":"local","model":"claude-fable-5","in_micro_per_1k":100,
+                    "out_micro_per_1k":300,"max_input_tokens":1000,"default":true}],
+        "budgets": [{"spirit": SPIRIT, "limit_micro_usd": 100_000}],
+    })
+    .to_string();
+    let wire = Arc::new(Wire {
+        posts: AtomicUsize::new(0),
+        reply: StdMutex::new(b"not json".to_vec()),
+    });
+    let transport = Arc::clone(&wire);
+    let h = Bud::with_driver(Plane::sso(override_permit(&alice())), &policy, move |_| {
+        Arc::new(
+            maos_providers::AnthropicProvider::with_api_key(
+                transport,
+                "https://api.anthropic.com".into(),
+                "claude-fable-5".into(),
+                "fake-key".into(),
+            )
+            .unwrap(),
+        )
+    });
+    h.ctl.tick().unwrap();
+    let request = |max_tokens: u32, temperature: Option<f32>, if_unsatisfiable: Unsatisfiable| {
+        let mut options = InferenceOptions::default();
+        options.max_tokens = max_tokens;
+        options.temperature = temperature;
+        h.port.complete(
+            InferenceRequest::new(
+                h.pid,
+                h.token.clone(),
+                "hello".into(),
+                options,
+                Some("local".into()),
+                vec![],
+            )
+            .with_reasoning(ReasoningIntent {
+                effort: None,
+                if_unsatisfiable,
+            }),
+        )
+    };
+    let spend = || {
+        h.p.world
+            .transparency_log
+            .budget_spend(SPIRIT, "2023-11")
+            .unwrap()
+    };
+
+    for _ in 0..2 {
+        assert!(request(10, Some(0.25), Unsatisfiable::Refuse).is_err());
+        assert!(request(0, None, Unsatisfiable::DegradeAndRecord).is_err());
+        assert!(request(128_001, None, Unsatisfiable::DegradeAndRecord).is_err());
+    }
+    assert_eq!(wire.posts.load(Ordering::SeqCst), 0, "no transport call");
+    assert_eq!(spend(), 0, "a refused request is not spend");
+    assert_eq!(
+        h.attempts(),
+        vec![],
+        "a refused request writes no reservation"
+    );
+
+    // Control: the admission is still available, so a sendable request whose reply is
+    // malformed was dispatched and stays charged.
+    assert!(request(10, Some(0.25), Unsatisfiable::DegradeAndRecord).is_err());
+    assert_eq!(wire.posts.load(Ordering::SeqCst), 1);
+    assert_eq!(spend(), 103_000);
+}
+
 const DAY_NS: u64 = 86_400_000_000_000;
 
 /// R6 — time going backwards across a month is refused at the tick and at admission, and a

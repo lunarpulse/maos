@@ -1,10 +1,11 @@
 //! Compact request-plan projections of the reviewed Anthropic and Kimi profile
 //! facts.
 //!
-//! The Anthropic driver needs two wire decisions per model id: whether to omit
-//! `temperature`, and which `thinking` off switch (if any) to send. Both come
-//! from here, so the request builder and the applied record the driver publishes
-//! (`AppliedParams::greedy_applied`) can never disagree.
+//! The Anthropic driver needs three wire decisions per model id: whether the
+//! id is served on the API version the driver sends, the output cap range it
+//! takes, and which `thinking` off switch (if any) to send. All come from here,
+//! so the request builder and the applied record the driver publishes can never
+//! disagree.
 //!
 //! This is a projection of `xtask/model-profiles.toml`, not a second source of
 //! truth: this crate carries no TOML parser and linking the full profile
@@ -37,14 +38,45 @@ pub const PROFILE_SOURCE: &str = "xtask/model-profiles.toml";
 
 /// The newest `verified` date over the Anthropic entries of
 /// [`PROFILE_SOURCE`]; the parity test in `maos-bin` pins it.
-pub const PROFILE_VERIFIED: &str = "2026-12-15";
+pub const PROFILE_VERIFIED: &str = "2026-12-18";
+
+/// The Anthropic Messages API version the driver sends, as the profile's
+/// `[providers.anthropic] api_version` records it.
+pub const API_VERSION: &str = "2026-10-21";
+
+/// Every id the profile serves on [`API_VERSION`], with the output cap ceiling
+/// its `max_output_tokens` fact allows. The `served` layers of the profile list
+/// exactly these ids: dated snapshots, later undeclared versions and ids the
+/// reviewed evidence does not name are not served, whatever family grammar
+/// matches them. The `request_plan_parity_31_4` test in `maos-bin` pins this
+/// table to the profile.
+const SERVED: &[(&str, u32)] = &[
+    ("claude-fable-5", 128_000),
+    ("claude-fable-5-1", 128_000),
+    ("claude-opus-4-6", 128_000),
+    ("claude-opus-4-7", 128_000),
+    ("claude-opus-4-8", 128_000),
+    ("claude-opus-5", 128_000),
+    ("claude-opus-5-5", 128_000),
+    ("claude-sonnet-4-6", 128_000),
+    ("claude-sonnet-5", 128_000),
+    ("claude-sonnet-5-5", 128_000),
+    ("claude-haiku-4-5", 64_000),
+    ("claude-haiku-5-5", 128_000),
+];
+
+/// The largest `max_tokens` a request may carry to `model_id` on
+/// [`API_VERSION`], or `None` when the id is not served on it. A request needs
+/// at least one output token.
+pub fn served_output_cap(model_id: &str) -> Option<u32> {
+    SERVED
+        .iter()
+        .find_map(|(id, cap)| (*id == model_id).then_some(*cap))
+}
 
 /// What the Anthropic driver puts on the wire for one resolved model id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RequestPlan {
-    /// The model rejects a non-default `temperature` (`sampling =
-    /// "non-default-rejected"`): the driver omits the requested value.
-    pub omit_temperature: bool,
     /// The `thinking.type` the driver sends to answer without up-front
     /// thinking, when it sends one.
     pub thinking_off: Option<&'static str>,
@@ -68,12 +100,10 @@ struct Family {
 }
 
 const fn plan(
-    omit_temperature: bool,
     thinking_off: Option<&'static str>,
     thinking_off_accepted: Option<&'static str>,
 ) -> RequestPlan {
     RequestPlan {
-        omit_temperature,
         thinking_off,
         thinking_off_accepted,
     }
@@ -87,20 +117,12 @@ const FAMILIES: &[Family] = &[
         steps: &[
             Step {
                 at: (4, 5),
-                plan: plan(false, None, DISABLED),
-            },
-            Step {
-                at: (4, 7),
-                plan: plan(true, None, DISABLED),
-            },
-            Step {
-                at: (5, 0),
-                plan: plan(true, None, DISABLED),
+                plan: plan(None, DISABLED),
             },
             // Opus 5.5 has no off switch.
             Step {
                 at: (5, 5),
-                plan: plan(true, None, None),
+                plan: plan(None, None),
             },
         ],
     },
@@ -109,16 +131,12 @@ const FAMILIES: &[Family] = &[
         steps: &[
             Step {
                 at: (4, 6),
-                plan: plan(false, None, DISABLED),
-            },
-            Step {
-                at: (5, 0),
-                plan: plan(true, None, DISABLED),
+                plan: plan(None, DISABLED),
             },
             // Sonnet 5.5 rejects `"disabled"` and takes `"between_tools"`.
             Step {
                 at: (5, 5),
-                plan: plan(true, Some("between_tools"), None),
+                plan: plan(Some("between_tools"), None),
             },
         ],
     },
@@ -127,12 +145,12 @@ const FAMILIES: &[Family] = &[
         steps: &[
             Step {
                 at: (4, 5),
-                plan: plan(false, None, DISABLED),
+                plan: plan(None, DISABLED),
             },
             // Haiku 5.5 accepts `"disabled"` at `high` effort or below.
             Step {
                 at: (5, 5),
-                plan: plan(true, DISABLED, DISABLED),
+                plan: plan(DISABLED, DISABLED),
             },
         ],
     },
@@ -140,7 +158,7 @@ const FAMILIES: &[Family] = &[
         name: "fable",
         steps: &[Step {
             at: (5, 0),
-            plan: plan(true, None, None),
+            plan: plan(None, None),
         }],
     },
 ];

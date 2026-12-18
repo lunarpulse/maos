@@ -28,7 +28,7 @@ fn anthropic(io: Arc<dyn IoSubsystemPort>) -> AnthropicProvider {
     AnthropicProvider::with_api_key(
         io,
         "https://test.invalid".into(),
-        "claude-haiku-4-5-20251001".into(),
+        "claude-haiku-4-5".into(),
         SECRET.into(),
     )
     .expect("construct anthropic provider")

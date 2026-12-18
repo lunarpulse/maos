@@ -315,10 +315,9 @@ fn a_pin_the_profile_knows_is_served_over_a_default_it_does_not() {
 
 #[test]
 fn ids_on_a_family_grammar_above_the_baseline_are_served() {
+    // The Anthropic driver serves only the exact ids its API version covers;
+    // `anthropic_version_2026_10_21_*` refuses the rest of the grammar.
     for (family, id) in [
-        (Family::Anthropic, "claude-sonnet-5-6"),
-        (Family::Anthropic, "claude-fable-6"),
-        (Family::Anthropic, "claude-haiku-5-5-20261001"),
         (Family::OpenAi, "gpt-6.2-luna"),
         (Family::Kimi, "kimi-k3.2-pro"),
         (Family::Gemini, "gemini-3.6-flash-lite"),

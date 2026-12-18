@@ -2667,3 +2667,164 @@ fn a_driver_that_publishes_nothing_leaves_the_sidecar_unrecorded_not_false() {
     assert_eq!(replayed["pass"], true);
     assert_replayed_judge_applied(&replayed, calls);
 }
+
+/// The real Anthropic driver over a fake transport that answers like
+/// [`StubProvider`]: the committed survey answers by prompt hash, the judge
+/// prompt faithfully. Keeps every request's version header and body.
+struct FakeMessages {
+    answers: Vec<(String, String)>,
+    sent: std::sync::Mutex<Vec<(String, Value)>>,
+}
+
+impl maos_domain::ports::IoSubsystemPort for FakeMessages {
+    fn http_get(&self, _: &str) -> Result<Vec<u8>, maos_domain::ports::io_subsystem::IoError> {
+        panic!("unexpected GET")
+    }
+    fn http_post(
+        &self,
+        _: &str,
+        _: &[u8],
+        _: &[(&str, &str)],
+    ) -> Result<Vec<u8>, maos_domain::ports::io_subsystem::IoError> {
+        panic!("the driver posts through the exchange")
+    }
+    fn http_post_exchange(
+        &self,
+        _: &str,
+        body: &[u8],
+        headers: &[(&str, &str)],
+        _: &str,
+    ) -> Result<
+        maos_domain::ports::io_subsystem::HttpExchange,
+        maos_domain::ports::io_subsystem::IoError,
+    > {
+        let request: Value = serde_json::from_slice(body).unwrap();
+        let version = headers
+            .iter()
+            .find(|(name, _)| *name == "anthropic-version")
+            .map(|(_, value)| (*value).to_owned())
+            .unwrap();
+        let prompt = request["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let hash = format!("{:x}", Sha256::digest(prompt.as_bytes()));
+        let text = match self.answers.iter().find(|(h, _)| *h == hash) {
+            Some((_, text)) => text.clone(),
+            None if prompt.starts_with(JUDGE_PROMPT) => "Faithful.".into(),
+            None => panic!("an unseeded prompt: {prompt}"),
+        };
+        let reply = serde_json::json!({
+            "id": "msg_01",
+            "model": request["model"],
+            "content": [{ "type": "text", "text": text }],
+            "stop_reason": "end_turn",
+            "usage": { "input_tokens": 1, "output_tokens": 1 }
+        });
+        self.sent.lock().unwrap().push((version, request));
+        Ok(maos_domain::ports::io_subsystem::HttpExchange {
+            status: 200,
+            body: serde_json::to_vec(&reply).unwrap(),
+            header: None,
+        })
+    }
+}
+
+/// Record the corpus with the judge pinned to `judge` through the real
+/// Anthropic driver over [`FakeMessages`]: the sidecar, the line and every
+/// request the transport saw.
+fn record_through_the_anthropic_driver(judge: &str) -> (Value, Value, Vec<(String, Value)>) {
+    let home = tempfile::tempdir().unwrap();
+    let scratch = scratch_root(home.path());
+    let config = scratch.join(maos_eval::distill_replay::JUDGE_CONFIG);
+    let text = std::fs::read_to_string(&config).unwrap();
+    let pinned = format!("anthropic:{PINNED}@2026-10-25");
+    assert!(text.contains(&pinned));
+    std::fs::write(
+        &config,
+        text.replace(&pinned, &format!("anthropic:{judge}@2026-10-25")),
+    )
+    .unwrap();
+    let answers = committed()["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            let text = e["response"]["text"].as_str().unwrap();
+            let finding = if text.starts_with("{\"finding\"") {
+                text.to_owned()
+            } else {
+                serde_json::json!({ "finding": text }).to_string()
+            };
+            (e["prompt_sha256"].as_str().unwrap().to_owned(), finding)
+        })
+        .collect();
+    let transport = Arc::new(FakeMessages {
+        answers,
+        sent: Default::default(),
+    });
+    let provider = maos_providers::AnthropicProvider::with_api_key(
+        transport.clone(),
+        "https://test.invalid".into(),
+        judge.into(),
+        "sk-ant-api03-DISTILL-KEY".into(),
+    )
+    .unwrap();
+    let recorded = home.path().join("distill-corpus-v0.live.json");
+    let recorder = Arc::new(CassetteRecorder::new(
+        recorded.clone(),
+        "maos".into(),
+        "eval-distill-record".into(),
+    ));
+    let driver = CassetteRecordProvider::new(Arc::new(provider), recorder.clone());
+    let drivers = [("anthropic".to_owned(), Arc::new(driver) as Arc<_>)].into();
+    let router = Arc::new(MultiProviderRouter::new(drivers, Some("anthropic".into())));
+    let committed = CassetteReplayProvider::from_file(&scratch.join(CASSETTE), true).unwrap();
+    let run = maos_bench::distill_eval::evaluate_at(
+        &scratch,
+        Completions::Record {
+            router,
+            cassette: recorded.clone(),
+            flush: Box::new(move || recorder.flush().map(drop)),
+            port: None,
+        },
+        Arc::new(committed),
+    )
+    .unwrap();
+    assert!(run.failures.is_empty(), "{:?}", run.failures);
+    let sidecar = read_json(&home.path().join("distill-corpus-v0.live.verdicts.json"));
+    let sent = std::mem::take(&mut *transport.sent.lock().unwrap());
+    (sidecar, serde_json::from_str(&run.line).unwrap(), sent)
+}
+
+/// A covered Anthropic judge asked for zero temperature: the sidecar reports
+/// what the driver recorded, not what the judge requested.
+#[test]
+fn judge_applied_for_a_covered_anthropic_judge_says_the_zero_temperature_was_not_sent() {
+    for judge in ["claude-sonnet-4-6", "claude-haiku-4-5", "claude-sonnet-5-5"] {
+        let (sidecar, line, sent) = record_through_the_anthropic_driver(judge);
+        let calls = line["judge_calls"].as_u64().unwrap();
+        assert!(calls > 1, "{judge}");
+        assert_eq!(sidecar["judge_model"], judge);
+        assert_eq!(
+            sidecar["judge_applied"],
+            serde_json::json!({
+                "state": "recorded",
+                "greedy_applied": false,
+                "reason": null,
+                "calls": calls,
+                "recorded_calls": calls,
+                "degradations": ["sampling_not_sent"],
+            }),
+            "{judge}"
+        );
+        assert_replayed_judge_applied(&line, calls);
+        assert!(!sent.is_empty());
+        for (version, body) in &sent {
+            assert_eq!(version, "2026-10-21", "{judge}");
+            for key in ["temperature", "top_p", "top_k"] {
+                assert!(body.get(key).is_none(), "{judge}: {key}");
+            }
+        }
+    }
+}

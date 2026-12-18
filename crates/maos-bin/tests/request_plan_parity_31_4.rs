@@ -9,7 +9,8 @@
 use maos_bin::model_profiles::parse;
 use maos_providers::model_profiles::{ModelProfiles, ProfileError, PROFILE_TOML};
 use maos_providers::request_plan::{
-    anthropic, kimi, thinking_default_on, KIMI_PROFILE_VERIFIED, PROFILE_VERIFIED,
+    anthropic, kimi, served_output_cap, thinking_default_on, API_VERSION, KIMI_PROFILE_VERIFIED,
+    PROFILE_VERIFIED,
 };
 
 /// The family code (`opus`) of a `claude-<code>-{major}...` grammar.
@@ -127,24 +128,25 @@ fn literal_ids() -> Vec<String> {
     ids
 }
 
-/// Compare the two resolvers on `model`: the sampling decision and the
-/// driver-sent off switch. Whether the id resolves is returned.
+/// Compare the two resolvers on `model`: whether the id is served on the sent
+/// API version with which output ceiling, and the driver-sent off switch.
+/// Whether the id resolves is returned.
 fn assert_agrees(profiles: &ModelProfiles, model: &str, code: &str, ver: (u32, u32)) -> bool {
     match (profiles.resolve("anthropic", model), anthropic(model)) {
         (Ok(profile), Some(plan)) => {
-            let sampling = profile.facts["sampling"].as_str().unwrap();
-            assert!(
-                matches!(
-                    sampling,
-                    "accepted" | "accepted-unless-thinking" | "non-default-rejected"
-                ),
-                "{model}: sampling `{sampling}` has no reviewed driver rule"
-            );
+            let served = profile.facts.get("served_api_version");
             assert_eq!(
-                plan.omit_temperature,
-                sampling == "non-default-rejected",
-                "{model}"
+                served_output_cap(model).is_some(),
+                served == Some(&serde_json::json!(API_VERSION)),
+                "{model}: served on the sent API version"
             );
+            if let Some(cap) = served_output_cap(model) {
+                assert_eq!(
+                    profile.facts["max_output_tokens"],
+                    serde_json::json!(cap),
+                    "{model}: the output cap ceiling"
+                );
+            }
             let off = &profile.facts["thinking"]["off"];
             let expected = driver_sends_switch(code, ver).then(|| {
                 assert!(
@@ -171,7 +173,14 @@ fn assert_agrees(profiles: &ModelProfiles, model: &str, code: &str, ver: (u32, u
             );
             true
         }
-        (Err(ProfileError::UnknownModel(_)), None) => false,
+        (Err(ProfileError::UnknownModel(_)), None) => {
+            assert_eq!(
+                served_output_cap(model),
+                None,
+                "{model}: served but unresolved"
+            );
+            false
+        }
         (full, projected) => {
             panic!("{model}: full {full:?} vs projection {projected:?}")
         }
@@ -455,5 +464,73 @@ fn kimi_plan_matches_the_reviewed_profile() {
         "gpt-4o",
     ] {
         assert!(!assert_kimi_agrees(&profiles, model), "{model:?}");
+    }
+}
+
+/// The sent version is the profile's, the served set is exactly the ids the
+/// profile's `served` layers name, and every served id can only be sent a
+/// thinking shape the reviewed matrix covers: the off switch is the profile's
+/// own value, and a switch that holds only at `high` effort or below rides a
+/// model whose default effort is at or below `high` (the driver sends no
+/// effort field).
+#[test]
+fn the_served_set_and_its_shapes_match_the_reviewed_profile() {
+    let doc: toml::Table = PROFILE_TOML.parse().expect("profile TOML");
+    assert_eq!(
+        doc["providers"]["anthropic"]["api_version"].as_str(),
+        Some(API_VERSION)
+    );
+    let profiles = parse(PROFILE_TOML).expect("reviewed profile validates");
+    let efforts = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+    let rank = |name: &str| efforts.iter().position(|e| *e == name).expect("effort");
+
+    let mut served: Vec<String> = Vec::new();
+    for literal in literal_ids() {
+        let profile = profiles.resolve("anthropic", &literal).expect("declared");
+        if profile.facts.get("served_api_version") != Some(&serde_json::json!(API_VERSION)) {
+            assert_eq!(served_output_cap(&literal), None, "{literal}");
+            continue;
+        }
+        served.push(literal.clone());
+        assert!(
+            profile.snapshot_date.is_none(),
+            "{literal}: a dated snapshot is not served"
+        );
+        let plan = anthropic(&literal).expect("served ids resolve");
+        let off = &profile.facts["thinking"]["off"];
+        let switch = off["value"].as_str();
+        assert!(
+            plan.thinking_off.is_none() || plan.thinking_off == switch,
+            "{literal}: the driver sends a switch the matrix does not cover"
+        );
+        if let Some(max) = off["max_effort"].as_str() {
+            let default = profile.facts["effort"]["default"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{literal}: a bounded switch needs a default effort"));
+            assert!(
+                rank(default) <= rank(max),
+                "{literal}: {default} over {max}"
+            );
+        }
+    }
+    served.sort();
+    let mut expected = vec![
+        "claude-fable-5",
+        "claude-fable-5-1",
+        "claude-haiku-4-5",
+        "claude-haiku-5-5",
+        "claude-opus-4-6",
+        "claude-opus-4-7",
+        "claude-opus-4-8",
+        "claude-opus-5",
+        "claude-opus-5-5",
+        "claude-sonnet-4-6",
+        "claude-sonnet-5",
+        "claude-sonnet-5-5",
+    ];
+    expected.sort_unstable();
+    assert_eq!(served, expected);
+    for id in &served {
+        assert!(served_output_cap(id).is_some(), "{id}");
     }
 }
