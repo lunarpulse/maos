@@ -151,6 +151,33 @@ const EXACT: &[(&str, &str)] = &[
     ("ollama", "llama3.1:8b"),
 ];
 
+/// One non-Anthropic family of the runtime table, as data.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FamilyFacts {
+    pub provider: &'static str,
+    pub prefix: &'static str,
+    pub suffix: &'static str,
+    pub baseline: (u32, u32),
+}
+
+/// Read-only view of the runtime table: every non-Anthropic family and every
+/// exact id it admits. Lets a parity gate compare the runtime inventory with
+/// the reviewed profile instead of trusting the profile's own list.
+#[doc(hidden)]
+pub fn inventory() -> (Vec<FamilyFacts>, &'static [(&'static str, &'static str)]) {
+    let families = FAMILIES
+        .iter()
+        .map(|f| FamilyFacts {
+            provider: f.provider,
+            prefix: f.prefix,
+            suffix: f.suffix,
+            baseline: f.baseline,
+        })
+        .collect();
+    (families, EXACT)
+}
+
 impl Family {
     /// The `(major, minor)` of `model_id` when it matches this family's
     /// grammar, at any version.
@@ -257,6 +284,29 @@ mod tests {
         let direct = UnknownModel::new("gemini", "gemini-2-flash-lite");
         let wrapped = crate::model_profiles::ProfileError::UnknownModel(direct.clone());
         assert_eq!(direct.to_string(), wrapped.to_string());
+    }
+
+    #[test]
+    fn the_inventory_mirrors_what_admission_decides() {
+        let (families, exact) = inventory();
+        assert_eq!(families.len(), FAMILIES.len());
+        assert_eq!(exact, EXACT);
+        for (provider, id) in exact {
+            assert!(check(provider, id).is_ok());
+        }
+        for f in families {
+            let (major, minor) = f.baseline;
+            let at = |major: u32, minor: u32| format!("{}{major}.{minor}{}", f.prefix, f.suffix);
+            assert!(check(f.provider, &at(major, minor)).is_ok());
+            assert!(check(f.provider, &at(major, minor + 1)).is_ok());
+            assert!(check(f.provider, &at(major + 1, 0)).is_ok());
+            let below = if minor > 0 {
+                at(major, minor - 1)
+            } else {
+                at(major - 1, 99)
+            };
+            assert!(check(f.provider, &below).is_err());
+        }
     }
 
     #[test]

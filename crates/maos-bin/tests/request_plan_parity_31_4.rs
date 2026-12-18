@@ -1315,6 +1315,34 @@ struct Row {
     continuation: Option<&'static str>,
 }
 
+impl Row {
+    /// The names of the fields on which the two rows differ.
+    fn differing(&self, other: &Row) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        macro_rules! compare {
+            ($($field:ident),*) => {
+                $(if self.$field != other.$field {
+                    out.push(stringify!($field));
+                })*
+            };
+        }
+        compare!(
+            resolves,
+            serviceable,
+            served_cap,
+            off_sent,
+            off_accepted,
+            default_on,
+            efforts,
+            fixed_sampling,
+            off_available,
+            responses_max_output,
+            continuation
+        );
+        out
+    }
+}
+
 type Key = (String, String);
 type Table = BTreeMap<Key, Row>;
 
@@ -1441,13 +1469,22 @@ struct Grammar {
     boundaries: Vec<(u32, u32)>,
 }
 
+/// The spellings of one number both parsers accept: unpadded, and a
+/// two-digit zero-padded form below ten.
+fn number_spellings(n: u32) -> Vec<String> {
+    let mut out = vec![n.to_string()];
+    if n < 10 {
+        out.push(format!("{n:02}"));
+    }
+    out
+}
+
 impl Grammar {
-    /// The id of `(major, minor)`; `bare` leaves out a zero minor.
-    fn spell(&self, (major, minor): (u32, u32), bare: bool, date: Option<&str>) -> String {
+    fn build(&self, major: &str, minor: Option<&str>, date: Option<&str>) -> String {
         let mut id = format!("{}{major}", self.prefix);
-        if !bare {
+        if let Some(minor) = minor {
             id.push(self.separator);
-            id.push_str(&minor.to_string());
+            id.push_str(minor);
         }
         id.push_str(&self.suffix);
         if let Some(date) = date {
@@ -1455,6 +1492,50 @@ impl Grammar {
             id.push_str(date);
         }
         id
+    }
+
+    /// The canonical id of `(major, minor)`; `bare` leaves out a zero minor.
+    fn spell(&self, (major, minor): (u32, u32), bare: bool, date: Option<&str>) -> String {
+        self.build(
+            &major.to_string(),
+            (!bare).then(|| minor.to_string()).as_deref(),
+            date,
+        )
+    }
+
+    /// Every legal spelling of `(major, minor)`: each component padded or not
+    /// independently, and for a zero minor the bare-major forms too.
+    fn spellings(&self, (major, minor): (u32, u32), date: Option<&str>) -> Vec<String> {
+        let mut out = Vec::new();
+        for major in number_spellings(major) {
+            if minor == 0 {
+                out.push(self.build(&major, None, date));
+            }
+            for minor in number_spellings(minor) {
+                out.push(self.build(&major, Some(&minor), date));
+            }
+        }
+        out
+    }
+
+    /// The dates an id of this grammar is probed with.
+    fn dates(&self) -> &'static [Option<&'static str>] {
+        if self.dated {
+            &[None, Some(DATE)]
+        } else {
+            &[None]
+        }
+    }
+
+    /// What identifies a grammar across the two inventories.
+    fn shape(&self) -> (String, String, char, String, bool) {
+        (
+            self.provider.clone(),
+            self.prefix.clone(),
+            self.separator,
+            self.suffix.clone(),
+            self.dated,
+        )
     }
 }
 
@@ -1510,28 +1591,78 @@ fn index_of((major, minor): (u32, u32)) -> u32 {
 
 const DATE: &str = "20261001";
 
-/// Every id the grammars admit (each version, each spelling of a zero minor,
-/// undated and dated), every declared and exact id, and ids no grammar covers.
+/// The families the compact runtime tables know, in the shape of the reviewed
+/// grammars: the non-Anthropic table and the Anthropic step table, read from
+/// the runtime and not from the profile.
+fn compact_grammars() -> Vec<Grammar> {
+    let (families, _) = maos_providers::known_models::inventory();
+    let mut out: Vec<Grammar> = families
+        .iter()
+        .map(|f| Grammar {
+            provider: f.provider.to_owned(),
+            family: "compact".to_owned(),
+            prefix: f.prefix.to_owned(),
+            separator: '.',
+            suffix: f.suffix.to_owned(),
+            dated: false,
+            boundaries: vec![f.baseline],
+        })
+        .collect();
+    let mut steps: BTreeMap<&str, Vec<(u32, u32)>> = BTreeMap::new();
+    for step in maos_providers::request_plan::anthropic_steps() {
+        steps.entry(step.family).or_default().push(step.at);
+    }
+    for (name, boundaries) in steps {
+        out.push(Grammar {
+            provider: "anthropic".to_owned(),
+            family: "compact".to_owned(),
+            prefix: format!("claude-{name}-"),
+            separator: '-',
+            suffix: String::new(),
+            dated: true,
+            boundaries,
+        });
+    }
+    out
+}
+
+/// The exact ids the reviewed file declares as `[[models]]` entries.
+fn profile_exact(doc: &toml::Table) -> BTreeSet<Key> {
+    doc["models"]
+        .as_array()
+        .expect("models")
+        .iter()
+        .map(|model| {
+            (
+                model["provider"].as_str().expect("provider").to_owned(),
+                model["id"].as_str().expect("id").to_owned(),
+            )
+        })
+        .collect()
+}
+
+/// The exact ids the compact table admits.
+fn compact_exact() -> BTreeSet<Key> {
+    maos_providers::known_models::inventory()
+        .1
+        .iter()
+        .map(|(provider, id)| ((*provider).to_owned(), (*id).to_owned()))
+        .collect()
+}
+
+/// Every id the grammars of either inventory admit (each version, each legal
+/// spelling, undated and dated), every declared and exact id of either
+/// inventory, and ids no grammar covers.
 fn universe(declared: &BTreeSet<Key>) -> BTreeSet<Key> {
     let mut ids: BTreeSet<Key> = declared.clone();
-    for grammar in grammars() {
+    let doc: toml::Table = PROFILE_TOML.parse().expect("profile TOML");
+    ids.extend(profile_exact(&doc));
+    ids.extend(compact_exact());
+    for grammar in grammars().into_iter().chain(compact_grammars()) {
         for index in 0..SPACE * SPACE {
-            let version = at_index(index);
-            let dates: &[Option<&str>] = if grammar.dated {
-                &[None, Some(DATE)]
-            } else {
-                &[None]
-            };
-            for date in dates {
-                ids.insert((
-                    grammar.provider.clone(),
-                    grammar.spell(version, false, *date),
-                ));
-                if version.1 == 0 {
-                    ids.insert((
-                        grammar.provider.clone(),
-                        grammar.spell(version, true, *date),
-                    ));
+            for date in grammar.dates() {
+                for id in grammar.spellings(at_index(index), *date) {
+                    ids.insert((grammar.provider.clone(), id));
                 }
             }
         }
@@ -1570,26 +1701,71 @@ fn tables() -> &'static (Table, Table, usize) {
 }
 
 /// Rows only the full table has (`missing`), only the compact table has
-/// (`added`), and rows both have that differ (`altered`).
+/// (`added`), and rows both have that differ (`altered`). Each report names
+/// the kind, the row's ordinal in its own table (both tables are ordered by
+/// key over a fixed universe, so the ordinal is deterministic) and, for an
+/// altered row, the names of the differing fields. Never an id or a fact.
 fn drift(full: &Table, compact: &Table) -> Vec<String> {
     let mut out = Vec::new();
-    for (key, row) in full {
+    for (ordinal, (key, row)) in full.iter().enumerate() {
         match compact.get(key) {
-            None => out.push(format!("missing {key:?}: {row:?}")),
+            None => out.push(format!("missing #{ordinal}")),
             Some(other) if other != row => {
                 out.push(format!(
-                    "altered {key:?}: full {row:?} vs compact {other:?}"
+                    "altered #{ordinal}: {}",
+                    row.differing(other).join(",")
                 ));
             }
             Some(_) => {}
         }
     }
-    for (key, row) in compact {
+    for (ordinal, key) in compact.keys().enumerate() {
         if !full.contains_key(key) {
-            out.push(format!("added {key:?}: {row:?}"));
+            out.push(format!("added #{ordinal}"));
         }
     }
     out
+}
+
+/// The compact runtime tables and the reviewed profile name the same families
+/// (provider, shape, baseline) and the same exact ids; a family or exact id on
+/// one side only is red, so the scan universe cannot be narrowed to the
+/// profile's own list. Counts only are reported.
+#[test]
+fn the_compact_and_reviewed_inventories_are_equal() {
+    let doc: toml::Table = PROFILE_TOML.parse().expect("profile TOML");
+    let by_shape = |grammars: Vec<Grammar>| {
+        let len = grammars.len();
+        let map: BTreeMap<_, _> = grammars
+            .into_iter()
+            .map(|g| (g.shape(), g.boundaries[0]))
+            .collect();
+        assert_eq!(map.len(), len, "two grammars of one shape");
+        map
+    };
+    let (full, compact) = (by_shape(grammars()), by_shape(compact_grammars()));
+    let only_full = full.keys().filter(|k| !compact.contains_key(*k)).count();
+    let only_compact = compact.keys().filter(|k| !full.contains_key(*k)).count();
+    let baselines = full
+        .iter()
+        .filter(|(shape, at)| compact.get(*shape).is_some_and(|other| other != *at))
+        .count();
+    assert_eq!(
+        (only_full, only_compact, baselines),
+        (0, 0, 0),
+        "families only in the profile, only in the compact table, baselines that differ"
+    );
+    assert!(full.len() >= 10, "{}", full.len());
+
+    let (full, compact) = (profile_exact(&doc), compact_exact());
+    let only_full = full.difference(&compact).count();
+    let only_compact = compact.difference(&full).count();
+    assert_eq!(
+        (only_full, only_compact),
+        (0, 0),
+        "exact ids only in the profile, only in the compact table"
+    );
+    assert!(!full.is_empty());
 }
 
 /// The compact projections and the full resolver give the same row for every id
@@ -1608,9 +1784,10 @@ fn the_complete_normalized_tables_agree_over_the_whole_grammar_space() {
         &drifted[..drifted.len().min(5)]
     );
     assert_eq!(full.len(), compact.len());
-    // Ten grammars x 10_100 versions (a bare major is the zero minor), the
-    // four Anthropic ones also dated, plus declared and foreign ids.
-    assert!(*universe > 140_000, "{universe}");
+    // Ten grammars x 12_210 spellings (each component padded or not; a bare
+    // major is the zero minor), the four Anthropic ones also dated, plus
+    // declared, exact and foreign ids.
+    assert!(*universe > 170_000, "{universe}");
     let resolved = full.values().filter(|row| row.resolves).count();
     assert!(resolved > 40_000, "{resolved}");
     // Unsupported combinations are rows too: resolved but not served, and
@@ -1721,12 +1898,10 @@ fn the_version_partitions_derived_from_both_implementations_are_the_reviewed_bou
         // start a decision.
         let spelled: BTreeMap<String, u32> = (0..SPACE * SPACE)
             .flat_map(|index| {
-                let version = at_index(index);
-                let mut spellings = vec![(grammar.spell(version, false, None), index)];
-                if version.1 == 0 {
-                    spellings.push((grammar.spell(version, true, None), index));
-                }
-                spellings
+                grammar
+                    .spellings(at_index(index), None)
+                    .into_iter()
+                    .map(move |id| (id, index))
             })
             .collect();
         let mut allowed: BTreeSet<u32> = reviewed.iter().copied().collect();
@@ -1792,8 +1967,18 @@ fn the_version_partitions_derived_from_both_implementations_are_the_reviewed_bou
             if lo == hi {
                 continue;
             }
-            let probes = [lo, lo + 1, lo + (hi - lo) / 2, hi - 2, hi - 1];
-            for index in probes.into_iter().filter(|i| (lo..hi).contains(i)) {
+            let probes = [
+                Some(lo),
+                lo.checked_add(1),
+                Some(lo + (hi - lo) / 2),
+                hi.checked_sub(2),
+                hi.checked_sub(1),
+            ];
+            for index in probes
+                .into_iter()
+                .flatten()
+                .filter(|i| (lo..hi).contains(i))
+            {
                 let (first_full, full) = (&full, &full[index as usize]);
                 let compact = &compact[index as usize];
                 assert_eq!(full, compact, "{} at {:?}", grammar.family, at_index(index));
@@ -1811,18 +1996,21 @@ fn the_version_partitions_derived_from_both_implementations_are_the_reviewed_bou
     assert!(partitions >= 20, "{partitions}");
 }
 
-/// Every id one edit away from `id` over an alphabet of the characters a
-/// malformed spelling is made of: deletions, substitutions and insertions at
-/// every position, including a sign, a space, a newline, a wider digit, a
-/// leading zero and the family separators.
+/// Every id one edit away from `id`: a deletion, and an insertion or
+/// substitution at every position of every ASCII character (all 128, control
+/// characters and tab and newline included). Non-ASCII characters are three
+/// representatives, one per UTF-8 width: both parsers read the id as bytes and
+/// accept only ASCII digits and the grammar's ASCII literals (the compact ones
+/// by `is_ascii_digit` on bytes and literal prefix, suffix and separator; the
+/// full one by byte classes), so every byte of 0x80 or above is a non-matching
+/// byte exactly like `a`, and a width only changes how many such bytes there
+/// are.
 fn neighbours(id: &str) -> BTreeSet<String> {
-    const ALPHABET: &[char] = &[
-        '0', '1', '5', '9', '-', '.', ' ', '+', 'a', 'A', '_', '\n', '５',
-    ];
+    let alphabet: Vec<char> = (0u8..128).map(char::from).chain(['é', '５', '𝟓']).collect();
     let chars: Vec<char> = id.chars().collect();
     let mut out = BTreeSet::new();
     for at in 0..=chars.len() {
-        for extra in ALPHABET {
+        for extra in &alphabet {
             let mut inserted = chars.clone();
             inserted.insert(at, *extra);
             out.insert(inserted.into_iter().collect());
@@ -1831,7 +2019,7 @@ fn neighbours(id: &str) -> BTreeSet<String> {
             let mut deleted = chars.clone();
             deleted.remove(at);
             out.insert(deleted.into_iter().collect());
-            for extra in ALPHABET {
+            for extra in &alphabet {
                 let mut replaced = chars.clone();
                 replaced[at] = *extra;
                 out.insert(replaced.into_iter().collect());
@@ -1843,9 +2031,9 @@ fn neighbours(id: &str) -> BTreeSet<String> {
 }
 
 /// Malformed spellings: every single-edit neighbour of each reviewed boundary,
-/// its predecessor and successor (both spellings of a zero minor, undated and
-/// dated) resolves alike in both implementations, and a snapshot date's value
-/// never changes the decision, only its shape.
+/// its predecessor and successor (every legal spelling, undated and dated)
+/// resolves alike in both implementations, and a snapshot date's value never
+/// changes the decision, only its shape.
 #[test]
 fn single_edit_malformed_neighbours_of_every_boundary_resolve_alike() {
     let doc: toml::Table = PROFILE_TOML.parse().expect("profile TOML");
@@ -1856,17 +2044,17 @@ fn single_edit_malformed_neighbours_of_every_boundary_resolve_alike() {
         let mut seeds = BTreeSet::new();
         for boundary in &grammar.boundaries {
             let index = index_of(*boundary);
-            for version in [index - 1, index, index + 1].map(at_index) {
-                let dates: &[Option<&str>] = if grammar.dated {
-                    &[None, Some(DATE)]
-                } else {
-                    &[None]
-                };
-                for date in dates {
-                    seeds.insert(grammar.spell(version, false, *date));
-                    if version.1 == 0 {
-                        seeds.insert(grammar.spell(version, true, *date));
-                    }
+            for version in [
+                index.checked_sub(1),
+                Some(index),
+                index.checked_add(1).filter(|i| *i < SPACE * SPACE),
+            ]
+            .into_iter()
+            .flatten()
+            .map(at_index)
+            {
+                for date in grammar.dates() {
+                    seeds.extend(grammar.spellings(version, *date));
                 }
             }
         }
@@ -1904,7 +2092,7 @@ fn single_edit_malformed_neighbours_of_every_boundary_resolve_alike() {
             resolved += usize::from(full.resolves);
         }
     }
-    assert!(checked > 30_000, "{checked}");
+    assert!(checked > 1_000_000, "{checked}");
     assert!(
         resolved > 100 && resolved < checked / 4,
         "{resolved} / {checked}"
@@ -1942,6 +2130,25 @@ fn the_gate_reports_added_missing_and_altered_rows_from_either_side() {
         assert_eq!(report.len(), 1, "{report:?}");
         report[0].split(' ').next().expect("kind").to_owned()
     };
+
+    // A mismatch on an exact profile entry is reported by kind, ordinal and
+    // field name; neither the id nor a fact value is printed.
+    let exact = ("openai".to_owned(), "gpt-4o-mini".to_owned());
+    assert!(compact.contains_key(&exact));
+    let ordinal = full.keys().position(|key| *key == exact).expect("ordinal");
+    let report = drift(
+        full,
+        &changed(compact, &exact, |row| {
+            row.off_sent = Some("between_tools".into());
+            row.serviceable = Some(false);
+        }),
+    );
+    assert_eq!(
+        report,
+        [format!("altered #{ordinal}: serviceable,off_sent")]
+    );
+    let missing = drift(full, &only(compact, &exact));
+    assert_eq!(missing, [format!("missing #{ordinal}")]);
 
     // A compact-only change and a full-only change, each of the three kinds.
     assert_eq!(kind(drift(full, &only(compact, &served))), "missing");

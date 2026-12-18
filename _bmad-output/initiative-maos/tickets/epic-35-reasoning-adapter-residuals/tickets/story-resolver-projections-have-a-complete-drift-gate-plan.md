@@ -36,9 +36,10 @@ deferred: []
 
 | Scenario | Input / State | Expected Output / Behavior | Error Handling |
 |----------|--------------|---------------------------|----------------|
-| Complete table | every provider family x every (major, minor) 0..=99, both spellings, dated and undated, declared and exact ids | one row table per implementation; equal | diff lists added/missing/altered rows |
+| Complete table | the union of the profile's and the compact tables' families and exact ids x every (major, minor) 0..=99, every legal zero-padded or unpadded spelling of each component (bare-major forms included), dated and undated, declared and exact ids | one row table per implementation; equal | diff lists added/missing/altered rows |
 | Partition | version scan of both implementations | identical change points, equal to the reviewed baseline/`at` set; compact steps subset of it | red naming the family and boundary |
-| Malformed | single-edit neighbours of boundary ids | both implementations resolve or refuse alike | red naming the spelling class |
+| Inventory | families (provider, shape, baseline) and exact ids of the compact tables and of the profile | equal; any difference is red, counts only | red with counts, never ids |
+| Malformed | single-edit neighbours (delete; insert or substitute each of the 128 ASCII characters and three non-ASCII widths) of boundary ids in every legal spelling | both implementations resolve or refuse alike | red naming the spelling class |
 | Planted drift | compact-only or full-only row change | gate reports the row | n/a |
 
 </intent-contract>
@@ -46,7 +47,7 @@ deferred: []
 ## Code Map
 
 - `crates/maos-providers/src/request_plan.rs` -- Anthropic `FAMILIES` steps, `thinking_default_on` thresholds, `kimi`, `responses_table`, `continuation_kind`; compact side of the gate.
-- `crates/maos-providers/src/known_models.rs` -- non-Anthropic grammar and baselines (read only).
+- `crates/maos-providers/src/known_models.rs` -- non-Anthropic grammar and baselines; a read-only `inventory()` accessor exposes the family and exact tables to the gate.
 - `crates/maos-bin/tests/request_plan_parity_31_4.rs` -- existing named parity tests (lines 193, 612 stay); add the complete-table, partition, malformed and drift-witness tests.
 - `crates/maos-providers/src/model_profiles.rs`, `xtask/model-profiles.toml` -- full resolver and reviewed file (read only).
 
@@ -89,11 +90,11 @@ Implemented in the main session: no subagent tool is available in this run, so t
 
 Status: built
 
-- Summary: the compact projections and the full resolver are compared as complete normalized tables over every id of every family grammar (10 grammars x 10,100 versions, dated and undated, plus declared, exact and foreign ids; 143k+ ids), the version partitions are derived from both implementations by scanning and checked against the reviewed boundaries and exact ids, and single-edit malformed neighbours of every boundary resolve alike.
+- Summary: the compact projections and the full resolver are compared as complete normalized tables over every id of every family grammar (10 grammars x 12,210 spellings, dated and undated, plus declared, exact and foreign ids; 170k+ ids), the version partitions are derived from both implementations by scanning and checked against the reviewed boundaries and exact ids, and single-edit malformed neighbours of every boundary resolve alike.
 - Files: `crates/maos-providers/src/request_plan.rs` (default-on folded into the step table, `anthropic_steps()`), `crates/maos-bin/tests/request_plan_parity_31_4.rs` (+4 tests: complete tables, partitions, malformed neighbours, drift witness), `tickets.toml` entry and story (`-p maos-providers` suite added to verify), this plan.
 - Review: patches applied 0, deferred 0, rejected 3 (rows above). followup_review_recommended: false.
-- Verification: parity target 16 passed (4 new); `maos-bin --lib` 146 passed; `maos-providers` whole suite all targets ok (lib 77 passed, 3 ignored, 0 failed); `check-kernel-baseline` PASSED (29349 lines, 89 files, pinned 29349); clippy on `maos-providers` and `maos-bin --tests` shows no warning in the touched files; rustfmt --check clean on both source files. Whole `maos-bin`: 185 targets ok, 17 targets red (139 tests), every panic is a missing fixture (`maos-wasm-runner`, `recall_probe.wasm`, `maosctl`, ... not provisioned in this target dir), a missing `MAOS_17_2_CGROUP_MODE`, or a poisoned lock after those; none reaches request-plan code, so they are environment reds. The build-start HEAD was not rebuilt (no second target dir allowed), so the comparison is by cause, not by rerun.
-- Residual risks: dates are classed, not enumerated (stated above); full-suite baseline comparison by cause only.
+- Verification: parity target 16 passed (4 new); `maos-bin --lib` 146 passed; `maos-providers` whole suite all targets ok (lib 77 passed, 3 ignored, 0 failed); `check-kernel-baseline` PASSED (29349 lines, 89 files, pinned 29349); clippy on `maos-providers` and `maos-bin --tests` shows no warning in the touched files; rustfmt --check clean on both source files. Whole `maos-bin`: 185 targets ok, 17 targets red (139 tests), every panic is a missing fixture (`maos-wasm-runner`, `recall_probe.wasm`, `maosctl`, ... not provisioned in this target dir), a missing `MAOS_17_2_CGROUP_MODE`, or a poisoned lock after those; none reaches request-plan code, so they are environment reds. The whole-`maos-bin` failing-test-name comparison against a clean baseline is recorded by the orchestrator in the epic's evidence file `epic-35-reasoning-adapter-residuals/evidence/maos-bin-baseline-comparison-2026-12-18.md`.
+- Residual risks: dates are classed, not enumerated (stated above); the whole-`maos-bin` baseline comparison lives in the epic evidence file named above.
 
 ## Design Notes
 
@@ -107,3 +108,18 @@ Row (normalized, both sides): resolves, served cap, driver-sent and accepted off
 - `cargo test --locked --offline -p maos-bin`
 - `cargo test --locked --offline -p maos-providers`
 - `cargo run --locked --offline -p xtask -- check-kernel-baseline`
+
+## Review fix round
+
+Files touched: `crates/maos-bin/tests/request_plan_parity_31_4.rs`, `crates/maos-providers/src/known_models.rs` (additive `#[doc(hidden)] inventory()` accessor and its mirror test), this plan, the story's primary-files line. Measured: parity target 17 passed in 7.8 s of test time (39 s with build); `maos-providers` whole suite ok (lib 92 passed, 3 ignored); the complete table now covers 12,210 spellings per grammar (each component padded or not independently, bare majors included).
+
+| Finding | Fix | Test | Planted red |
+|---|---|---|---|
+| P1 universe seeded from the profile alone | scan universe is the union of the profile's and the compact tables' grammars (runtime `inventory()` families, `anthropic_steps()` families) and exact ids; inventories must be equal | `the_compact_and_reviewed_inventories_are_equal`, `the_complete_normalized_tables_agree_over_the_whole_grammar_space` | compact-only exact id: both red; compact-only family: both red |
+| P1 padded spellings missing | `Grammar::spellings` enumerates padded and unpadded per component, bare majors included | complete table, malformed neighbours | compact `number` rejecting a padded spelling: complete table and neighbours red |
+| P2 neighbour alphabet | delete, and insert/substitute all 128 ASCII characters; non-ASCII as three widths, justified in the doc comment from the byte-wise predicates of both parsers | `single_edit_malformed_neighbours_of_every_boundary_resolve_alike` (over 1,000,000 probes) | compact accepting a tab as the minor separator: neighbours and tool-turn admission red |
+| P2 boundary arithmetic | checked arithmetic for `index - 1`, `index + 1`, `hi - 1`, `hi - 2`; only indices inside `0..10_000` are used | partition and neighbours tests (no underflow at `hi == 1` or `0.0`, no `100.x` after `99.99`) | n/a (arithmetic domain) |
+| P2 raw ids in drift output | report is kind, row ordinal and differing field names only | `the_gate_reports_added_missing_and_altered_rows_from_either_side` asserts the exact-entry report names no id and no fact value | n/a |
+| P2 baseline | recorded by the orchestrator, see Verification | n/a | n/a |
+
+Accessor drift: `known_models::tests::the_inventory_mirrors_what_admission_decides` checks every listed exact id and each family's baseline and its predecessor against `check`.

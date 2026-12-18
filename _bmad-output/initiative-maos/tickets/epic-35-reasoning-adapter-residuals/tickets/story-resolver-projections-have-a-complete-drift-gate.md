@@ -49,4 +49,4 @@ The existing parity target has named tests at HEAD (`request_plan_parity_31_4.rs
 |---|---|---|
 | D1 | Prefer a complete drift gate; generate projection if finite partition equivalence cannot be proven. | Preserve image constraints without claiming sampled equivalence. |
 
-HEAD code: `crates/maos-providers/src/request_plan.rs:13,59,296`; `crates/maos-bin/tests/request_plan_parity_31_4.rs:133-247,351-449`. Primary files: parity test and compact projection as required.
+HEAD code: `crates/maos-providers/src/request_plan.rs:13,59,296`; `crates/maos-bin/tests/request_plan_parity_31_4.rs:133-247,351-449`. Primary files: parity test, compact projection as required, and `crates/maos-providers/src/known_models.rs` (read-only inventory accessor).
