@@ -3,21 +3,28 @@ title: 'OpenAI is served through Responses with no server-side storage'
 type: feature
 ticket: 1
 created: '2026-12-18'
-status: in-progress
+status: built
 baseline_revision: '405d5384ea15294321e3332b16567d4654b03d62'
 route: full
 route_source: auto
 risk: medium
-review: ''
-review_source: ''
-lenses_ran: []
+review: quick
+review_source: pinned
+lenses_ran: [quick]
 review_loop_iteration: 0
 followup_review_recommended: false
 context:
   - '_bmad-output/initiative-maos/tickets/epic-33-provider-dialects/evidence/openai-responses-wire-2026-12-18.md'
   - 'docs/runbooks/model-profile-steward.md'
 warnings: [oversized]
-deferred: []
+deferred:
+  - summary: >-
+      maos-bin `spawned_lifecycle_20_9::a_telemetry_export_past_its_wall_is_cut_loose_so_shutdown_is_not_held_for_its_budget` failed once in the whole-suite run and passed alone.
+    evidence: |-
+      Timing test of the telemetry exporter, unrelated to providers; it failed once in the full `-p maos-bin` run and passed in isolation and in two reruns of its whole target (21 passed each). Running the full suite at the baseline revision would settle whether load alone causes it.
+    location: >-
+      crates/maos-bin/tests/spawned_lifecycle_20_9.rs
+    severity: low (unverified)
 ---
 
 <intent-contract>
@@ -62,19 +69,66 @@ deferred: []
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] `docs` -- plan and evidence inventory committed before any fixture or production edit
-- [ ] `crates/maos-providers/tests/fixtures/openai_wire_before_33_1.txt` -- before goldens captured on the unchanged tree and pinned by digest
-- [ ] `xtask/model-profiles.toml` + loader -- `dialect` layer, `omitted` sampling, Sol facts with note URLs; steward files regenerated with delegated decision rows
-- [ ] `crates/maos-providers/src/request_plan.rs`, `openai.rs` -- projection, Responses driver, generic 400
-- [ ] `crates/maos-providers/tests`, `crates/maos-bin/tests` -- after goldens, store_false, incomplete, error, recorded, parity, shipped pins, budget order
-- [ ] runbook and story -- retention qualification, verify exits registered
+- [x] `docs` -- plan and evidence inventory committed before any fixture or production edit
+- [x] `crates/maos-providers/tests/fixtures/openai_wire_before_33_1.txt` -- before goldens captured on the unchanged tree and pinned by digest
+- [x] `xtask/model-profiles.toml` + loader -- `dialect` layer, `omitted` sampling, Sol facts with note URLs; steward files regenerated with delegated decision rows
+- [x] `crates/maos-providers/src/request_plan.rs`, `openai.rs` -- projection, Responses driver, generic 400
+- [x] `crates/maos-providers/tests`, `crates/maos-bin/tests` -- after goldens, store_false, incomplete, error, recorded, parity, shipped pins, budget order
+- [x] runbook and story -- retention qualification, verify exits registered
 
 **Acceptance Criteria:**
 - Given the story's eight criteria, when the verify exits and whole suites run, then every exit runs at least one test, reds equal baseline, kernel delta is 0 and each planted red fails its test.
 
 ## Implementation Notes
 
-No subagent tool exists in this run: implementation and the review lens run sequentially in one session.
+No subagent tool exists in this run: implementation and the review lens ran sequentially in one session.
+
+Order of work: plan and evidence inventory (no contradiction with the note), before goldens captured on the unchanged tree and pinned by digest, profile layer and steward files, driver, after goldens derived from the before goldens by the stated delta, parity and budget-order tests, whole suites, planted reds, review.
+
+Decisions:
+- A version layer that only selects a dialect changes no resolved fact and the loader refuses it, so `gpt-6-sol` is declared by the family baseline (range 5.6 up to 6.1) and the old 6.0 layer, whose only change was its sampling value, is gone. Its source label in the resolved golden moves from `gpt-sol@6.0` to `gpt-sol@5.6`; every fact change is declared and approved as steward decision rows (six `sampling` rows, approver `operator-delegated (orchestrator ruling, operator instruction 2026-12-18)`, rationale citing the note; the operator ratifies later).
+- `sampling = "omitted"` is a new profile-only fact value (no domain, kernel or wire enum changes); its only consumers are the facts serializer and the steward, which reads the string.
+- The effort wire name for an explicit off is `none` (5.6 and 6 only); 6.1 degrades or refuses it, and `minimal` is carried by no Sol version.
+- The usage requirement holds for completed replies too, as for Chat; a completed reply with no `output_text` part is malformed, a cut-off one may have none.
+- `serviceable("openai", id)` is false for a `gpt-sol` spelling the profile does not select (the live judge preflight reads it); every other OpenAI id is as before.
+- The verify exits were extended in the ticket entry and the story with the filters this build added (the orchestrator asked for them to be registered); no other ticket field changed.
+
+Files changed: `crates/maos-providers/src/{openai,request_plan,known_models,model_profiles}.rs`, `model_profiles/facts.rs`; `xtask/model-profiles.toml`, the resolved golden, steward baseline and decisions, `xtask/model-profile-evidence/2026-12-18-openai.toml`; `docs/runbooks/model-profile-steward.md`; goldens `openai_wire_{before,after}_33_1.txt`; tests in `openai_round_trip_test`, `error_body_rejection_live_leg`, `recorded_completion_28_4`, `model_profiles_s3a`, `request_plan_parity_31_4`, `operator_plane_24/budgets_24_6`, `eval_distill_18_3` (the Anthropic preflight test is now a helper shared with a new OpenAI case; its assertions are unchanged).
+
+Migrated tests: none. No existing test needed its expectation changed.
+
+Planted reds (21 mutations, each in place on a clean committed file, red shown, restored with `git checkout -- <file>`, `git diff --stat` empty, green rerun; red/green wall-clock 0.3-11.5 s each, incremental builds):
+
+| Plant | File | Red test |
+|---|---|---|
+| remove `store:false` | `openai.rs` | `responses_store_false_after_bytes_follow_the_stated_delta` |
+| incomplete usage dropped to 0 | `openai.rs` | `responses_incomplete_keeps_usage_and_partial_or_empty_text`, `..._without_valid_usage_is_malformed` |
+| mismatched model accepted on the recorded path | `provider.rs` | `responses_recorded_each_negative_guard_refuses_alone` (+2 Chat legs) |
+| absent receipt fabricated | `provider.rs` | `responses_recorded_each_negative_guard_refuses_alone` (+2 Chat legs) |
+| mini Chat body changed | `openai.rs` | `responses_prior_bodies_are_pinned` |
+| preflight bypassed (`check_intent` resolves nothing) | `openai.rs` | `a_request_the_responses_dialect_cannot_carry_is_refused_before_a_reservation` |
+| table omits an id | `request_plan.rs` | `responses_plan_matches_reviewed_profile` |
+| overlay conflict unchecked | `model_profiles.rs` | `an_exact_overlay_cannot_shadow_an_id_its_family_selects_for_a_dialect` |
+| vendor 400 body passes through | `openai.rs` | `responses_400_is_a_fixed_generic_rejection` |
+| every OpenAI id serviceable | `request_plan.rs` | `a_judge_sol_version_the_openai_driver_does_not_select_is_refused_before_any_survey` |
+| unselected Sol promoted to Chat | `openai.rs` | `responses_store_false_unselected_sol_ids_are_refused_before_the_wire` |
+| temperature sent | `openai.rs` | `responses_store_false_sampling_is_never_sent`, `..._effort_is_exact_per_version`, after-bytes |
+| cap minimum 1 | `request_plan.rs` | `responses_store_false_cap_boundary` |
+| off sent as `low` | `openai.rs` | `responses_store_false_effort_is_exact_per_version` |
+| wrong reasoning breakdown path | `openai.rs` | `responses_incomplete_keeps_usage_and_partial_or_empty_text` |
+| credential not checked at `check_intent` | `openai.rs` | `responses_store_false_credential_equal_to_a_model_id_is_refused_first` |
+| duplicate members accepted | `provider.rs` | `responses_recorded_duplicate_members_are_refused` |
+| any status accepted | `openai.rs` | `responses_incomplete_other_outcomes_are_malformed_replies` |
+| every 4xx generic | `openai.rs` | `responses_other_statuses_keep_their_excerpt_and_status` |
+| shipped manifest names an unselected Sol | `spirits/hello-spirit/manifest.toml` | `every_shipped_openai_pin_is_served_by_the_driver` |
+| dialect name unchecked | `model_profiles.rs` | `a_dialect_layer_is_refused_unless_it_is_responses_on_openai_and_lists_declared_ids` |
+| before golden edited | `openai_wire_before_33_1.txt` | `responses_prior_bodies_are_pinned` |
+
+Whole suites at the final tree (`env -u CI -u GITHUB_ACTIONS cargo test --locked --offline -p <crate> --no-fail-fast`): xtask 1399 passed 0 failed; maos-providers 229 passed 0 failed; maos-bench 161 passed 0 failed; maos-eval 131 passed 0 failed; maos-journey-test 151 passed 0 failed (after `cargo build -p maos-bin -p maos-cli`); maos-bin 2015 passed, 12 failed: the four known baseline targets (`crypto_real_boot_20_13` 1, `directed_task_22_4` 1, `spawned_scope_17_3c` 7, `wasm_skill_authoring_20_8` 1), the known flaky `stub_scenes::deadlines_kill_is_bounded_and_verdict_is_shared`, and `spawned_lifecycle_20_9::a_telemetry_export_past_its_wall_is_cut_loose_so_shutdown_is_not_held_for_its_budget`, which passed in isolation and in two reruns of its target, 21 tests each (deferred above). The baseline revision itself was not re-run.
+
+Kernel: `git diff --stat 405d5384..HEAD -- crates/maos-kernel-core xtask/kernel-core-baseline.toml` is empty; `check-kernel-baseline` PASSED at 29349 lines, 89 files (delta 0).
+
+Committed cassettes, Spirit archives, the Anthropic, Kimi and Anthropic-before goldens, the OpenAI Chat mini fixtures and `examples/workflows` are byte-unchanged (empty `git diff --stat 405d5384..HEAD` over them).
 
 ## Evidence Inventory
 
@@ -102,6 +156,15 @@ Note: `evidence/openai-responses-wire-2026-12-18.md` (vendor sources retrieved 2
 
 ## Review Triage Log
 
+### 2026-12-18 - Review pass
+- verdicts: 5 findings - high 0, medium 1, low 3, false 1, maybe-false 0
+- findings:
+  - `[medium]` `[patch]` The delegated decision rows carried a suffix after the exact approver string the ruling fixes - the string is verified by the steward tests only as a floor, so it would not have failed - patched: the six rows now hold exactly `operator-delegated (orchestrator ruling, operator instruction 2026-12-18)`; steward suite rerun, 18 passed.
+  - `[low]` `[reject]` `serviceable("openai", id)` is true for an id the profile does not know at all - unchanged semantics; every caller that needs the profile check pairs it with `known_models::check` (the driver's own `validate_request_model` and the judge preflight do), and the fix would add a second source for the same refusal.
+  - `[low]` `[reject]` A completed reply holding only a refusal part is refused as malformed - fail-closed and stated by the plan; no consumer can use an empty completed answer, and the cut-off path accepts an empty one.
+  - `[false]` `[reject]` Parse errors may echo vendor strings - `usage_count` and `reasoning_breakdown` name only fixed key names and every Responses-specific message is a fixed string; `responses_incomplete_other_outcomes_are_malformed_replies` plants a marker in nine vendor fields and asserts it never appears.
+  - `[low]` `[defer]` One timing test of the telemetry exporter failed in the parallel whole-suite run and passed alone; not this change's code - recorded under `deferred`.
+
 ## Design Notes
 
 - Selection is a per-layer, non-inherited `dialect = { name = "responses", ids = [...] }` like `served`; an exact `[[models]]` entry for such an id is refused at load. The driver table mirrors it and is compared with the flattened declaration.
@@ -110,3 +173,17 @@ Note: `evidence/openai-responses-wire-2026-12-18.md` (vendor sources retrieved 2
 ## Verification
 
 **Commands:** the story's `verify` line plus the whole `-p xtask`, `maos-providers`, `maos-bin`, `maos-bench`, `maos-eval`, `maos-journey-test` suites and `check-kernel-baseline`.
+
+## Auto Run Result
+
+Status: built
+
+Summary: the three reviewed `gpt-sol` versions (5.6, 6, 6.1) are selected for Responses by a non-inherited `dialect` layer in the reviewed profile and a compact driver table compared with it entry for entry. The OpenAI driver sends one stateless `POST /v1/responses` with the literal pin, a string `input`, `max_output_tokens` (refused below 16 before the wire), `store:false`, the exact reviewed `reasoning.effort` and no sampling parameter; completed and cap-exhausted replies keep their usage, the recorded path keeps the receipt and exact served-model checks, and every Responses HTTP 400 is the existing typed rejection with a fixed body. Mini, Kimi and every other provider keep byte-identical Chat bodies and paths against goldens captured on the unchanged tree. Unselected Sol spellings are refused before reservation and transport, including by the live judge preflight.
+
+Files changed: see Implementation Notes.
+
+Review: quick lens run sequentially (no subagent tool); 5 findings, 1 patched (medium), 1 deferred (low, unverified), 2 rejected low, 1 rejected false; follow-up review recommended: false.
+
+Verification: every exit of the entry's `verify` (now 15 test exits and `check-kernel-baseline`) exits 0 and runs at least one test (counts in the final report: 1, 7, 3, 1, 9, 14, 1, 2, 1, 1, 1, 1, 18, 7, 21 passed; kernel baseline 29349 lines, delta 0); whole suites and planted reds as recorded above; `check-ticket-tree`, `check-serde-error-handling` and rustfmt clean.
+
+Residual risks: the vendor facts the evidence note could not find (exact echo of the served model, `resp_` format, usage on every cut-off reply, GPT-5.6 sampling compatibility, a normative 400 envelope) are fail-closed application policies; a legitimate alias echo or a cut-off reply without usage is refused and a cut-off reply without usage keeps the reservation charge. The operator still has to ratify the six delegated steward decision rows. No live call was made.
