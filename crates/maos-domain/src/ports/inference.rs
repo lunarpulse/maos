@@ -386,6 +386,12 @@ impl InferenceRequest {
         self.model_observation.as_deref().and_then(OnceLock::get)
     }
 
+    /// Whether a slot is installed at all, filled or not. One read of the
+    /// `Option`, independent of what the slot holds.
+    pub fn has_model_observation_slot(&self) -> bool {
+        self.model_observation.is_some()
+    }
+
     /// Whether a slot is installed and still empty (a publish would succeed).
     pub fn captures_model_observation(&self) -> bool {
         self.model_observation

@@ -412,6 +412,47 @@ fn anthropic_malformed_tool_reply_each_dispatch_settles_on_its_own_observation()
     assert_eq!((attempts[0].1, attempts[0].2), (RESERVED, Some(ACTUAL)));
 }
 
+/// A caller slot that already holds an earlier receipt cannot take a later one. When that later
+/// reply names another model, the dispatch is refused with the driver's model-mismatch error, as
+/// it was before the guard kept a private slot, and the attempt stays at its reservation.
+#[test]
+fn anthropic_malformed_tool_reply_a_reused_slot_still_refuses_a_wrong_model_reply() {
+    let valid = || reply(json!({"input_tokens": 11, "output_tokens": 30}));
+    let (h, wire) = rig_with(valid(), KEY, &policy_for(&[], 2));
+    let slot = Arc::new(std::sync::OnceLock::new());
+    h.port
+        .complete(tool_turn(&h, None, Some(&slot)))
+        .expect("a billed reply");
+    let first_receipt = slot.get().cloned().expect("the first receipt");
+
+    *wire.reply.lock().unwrap() = reply_of(
+        "claude-haiku-4-5",
+        json!({"input_tokens": 11, "output_tokens": 30}),
+    );
+    let second = h.port.complete(tool_turn(&h, None, Some(&slot)));
+    match second {
+        Err(InferenceError::MalformedResponse(message)) => assert_eq!(
+            message,
+            "response model is missing or is not the requested model"
+        ),
+        other => panic!("expected the model-mismatch refusal, got {other:?}"),
+    }
+    assert_eq!(wire.posts.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        slot.get(),
+        Some(&first_receipt),
+        "the earlier receipt stays"
+    );
+    let attempts = h.attempts();
+    assert_eq!(attempts.len(), 2);
+    assert_eq!(attempts[0].2, Some(ACTUAL));
+    assert_eq!(
+        (attempts[1].1, attempts[1].2),
+        (RESERVED, None),
+        "the mismatched attempt keeps its reservation"
+    );
+}
+
 /// A recording wrapped around the Anthropic driver cannot keep a tool turn, so it refuses one
 /// before the guard reserves: no POST, no attempt row, no admission consumed, and the turn is
 /// published as refused with no handle.

@@ -113,3 +113,11 @@ Status: built
 | Medium: baseline compared by target | whole-`maos-bin` failing test names are compared in the failing-test-name baseline comparison in `epic-35-reasoning-adapter-residuals/evidence/maos-bin-baseline-comparison-2026-12-18.md`; this plan no longer carries a by-target claim | n/a | n/a |
 
 No new filter: the new tests are selected by the registered `anthropic_malformed_tool_reply` (6 tests) and `anthropic_malformed_usage` (9 tests) filters. Verification: `-p maos-bin --test operator_plane_24 anthropic_malformed_tool_reply kimi_refused_usage` 9 passed (6 + 3); `-p maos-providers` whole green (93 lib passed, 3 ignored).
+
+## Review fix round 3
+
+| Finding | Fix | Test | Planted red |
+|---|---|---|---|
+| P1: with a reused, already-filled caller slot, a wrong-model reply returned `Ok` because the private slot hid the driver's refusal | the guard checks whether forwarding the private receipt to the caller's slot succeeded; when it did not and the reply names a model other than the one requested (or none), it returns the drivers' `Serde` refusal ("response model is missing or is not the requested model"); settlement is unchanged, the attempt stays at its reservation | `operator_plane_24 anthropic_malformed_tool_reply_a_reused_slot_still_refuses_a_wrong_model_reply` (second dispatch otherwise valid, names another model; earlier receipt kept; second row at its reservation, unsettled) | forwarding failure no longer refused -> red (1 failed) |
+
+No new filter: selected by the registered `anthropic_malformed_tool_reply` filter (7 `operator_plane_24` tests). Verification: `operator_plane_24` whole 122 passed; `-p maos-providers` whole green; `check-kernel-baseline` PASSED (29349). Whole-binary baseline comparison: `epic-35-reasoning-adapter-residuals/evidence/maos-bin-baseline-comparison-2026-12-18.md`.

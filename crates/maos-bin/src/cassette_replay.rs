@@ -526,6 +526,10 @@ impl CassetteReplayPort {
 
     /// Refuse what the next `complete_ref` would refuse, leaving the cursor and the output
     /// untouched, so a caller that reserves spend can refuse before it does.
+    ///
+    /// The cursor is released afterwards, so two in-flight requests that match one remaining
+    /// entry can both pass; the one served second finds the replay exhausted and its guard keeps
+    /// the reservation. A replay has no vendor transport, so that charge is virtual.
     fn preflight(&self, req: &InferenceRequest) -> Result<(), String> {
         let cursor = self.cursor.lock().unwrap_or_else(|e| e.into_inner());
         self.judge(req, *cursor).map(drop)

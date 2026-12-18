@@ -652,8 +652,9 @@ impl Provider for GuardedProvider {
         // A caller that asked for the observation gets a private slot for THIS dispatch, so
         // what is settled is what this attempt's reply published and never an earlier
         // exchange's receipt left in a shared slot. The caller's slot is filled afterwards.
-        let captured = req.model_observation().is_some() || req.captures_model_observation();
-        let private = captured.then(|| Arc::new(OnceLock::new()));
+        let private = req
+            .has_model_observation_slot()
+            .then(|| Arc::new(OnceLock::new()));
         if let Some(slot) = &private {
             pinned = pinned.with_model_observation(Arc::clone(slot));
         }
@@ -679,7 +680,18 @@ impl Provider for GuardedProvider {
             _ => self.control.settle(attempt, &result),
         }
         if let Some(seen) = seen {
-            req.publish_model_observation(seen.clone());
+            // A caller slot that already holds an earlier receipt cannot take this one. A reply
+            // from a different model must not then read as a success the caller cannot see.
+            let forwarded = req.publish_model_observation(seen.clone());
+            if !forwarded
+                && result.is_ok()
+                && (seen.requested_model.is_empty()
+                    || seen.returned_model.as_deref() != Some(seen.requested_model.as_str()))
+            {
+                return Err(ProviderError::Serde(
+                    "response model is missing or is not the requested model".into(),
+                ));
+            }
         }
         result
     }

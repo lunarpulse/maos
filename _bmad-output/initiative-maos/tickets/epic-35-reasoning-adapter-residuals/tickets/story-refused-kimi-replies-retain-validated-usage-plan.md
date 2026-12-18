@@ -120,3 +120,11 @@ Verification: `-p maos-providers` whole 92 lib passed (3 ignored) and every inte
 | Medium: baseline compared by target | pointer to the failing-test-name baseline comparison in `epic-35-reasoning-adapter-residuals/evidence/maos-bin-baseline-comparison-2026-12-18.md` | n/a | n/a |
 
 No new filter: the new test is selected by the registered `kimi_refused_usage` filter (3 `operator_plane_24` tests). Verification: `-p maos-bin --test operator_plane_24 kimi_refused_usage` 3 passed; `continuation_isolation_s8 forced_fingerprint_collision` 1 passed; `-p maos-providers` whole green.
+
+## Review fix round 3
+
+| Finding | Fix | Test | Planted red |
+|---|---|---|---|
+| P2: the guard decided "slot installed" from two reads of the shared slot, so a concurrent fill could skip the private slot | additive `InferenceRequest::has_model_observation_slot` reads the installed `Option` once, independent of the lock contents; the guard installs the private slot on it | `operator_plane_24 kimi_refused_usage_an_installed_observation_slot_is_detected_whatever_it_holds` (absent, empty, filled) | predicate narrowed to "installed and empty" -> red (1 failed) |
+
+The race itself is not reproducible deterministically; the test pins the predicate's contract. No new filter: the test is selected by the registered `kimi_refused_usage` filter (4 `operator_plane_24` tests). Verification: `operator_plane_24` whole 122 passed; `-p maos-providers` whole green; `check-kernel-baseline` PASSED (29349). Whole-binary baseline comparison: `epic-35-reasoning-adapter-residuals/evidence/maos-bin-baseline-comparison-2026-12-18.md`.

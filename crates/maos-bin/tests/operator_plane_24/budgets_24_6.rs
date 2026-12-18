@@ -2665,6 +2665,41 @@ fn kimi_refused_usage_each_dispatch_settles_on_its_own_observation() {
     assert_eq!(wire.posts.load(Ordering::SeqCst), 3);
 }
 
+/// Whether a request carries an observation slot is one read of the installed `Option`: an
+/// empty slot, a filled slot and a slot another dispatch fills meanwhile all count as installed,
+/// and only a request with none does not.
+#[test]
+fn kimi_refused_usage_an_installed_observation_slot_is_detected_whatever_it_holds() {
+    let bare = InferenceRequest::new(
+        1,
+        CapabilityToken::new(maos_domain::invariants::i1::TokenId::ZERO, 1, 0, [0; 64]),
+        "p".into(),
+        InferenceOptions::default(),
+        None,
+        vec![],
+    );
+    assert!(!bare.has_model_observation_slot());
+    let slot = Arc::new(std::sync::OnceLock::new());
+    let installed = bare.clone().with_model_observation(Arc::clone(&slot));
+    assert!(installed.has_model_observation_slot());
+    assert!(installed.captures_model_observation());
+    assert!(slot
+        .set(ModelObservation {
+            provider_id: "p".into(),
+            requested_model: "m".into(),
+            usage: TokenUsage {
+                input_tokens: 1,
+                output_tokens: 1,
+            },
+            returned_model: Some("m".into()),
+            applied: Applied::NOT_CAPTURED,
+            reasoning_tokens: None,
+        })
+        .is_ok());
+    assert!(installed.has_model_observation_slot());
+    assert!(!installed.captures_model_observation());
+}
+
 /// A pin the driver refuses because it equals the credential it holds is refused behind the real
 /// budget guard before anything is reserved, although the pin is a known model with a price: the
 /// driver's typed refusal, no attempt row, no transport call and no admission consumed (the
@@ -3216,4 +3251,128 @@ fn anthropic_effort_truth_a_drifted_replay_request_is_refused_before_a_reservati
     assert_eq!(served.text, "ok");
     assert_eq!(h.attempts().len(), 1);
     assert_eq!(replay.served_plan_coverage().recorded, 1);
+}
+
+/// A single-entry metered replay with two matching requests in flight: each preflight sees the
+/// one entry still unserved, so both pass and both reserve; the first completion consumes it and
+/// the second finds the replay exhausted. This pins the ledger exactly as it stands: the served
+/// attempt settles at its usage, the other keeps its full reservation with no settlement. A
+/// replay has no vendor transport, so nothing is spent anywhere and the retained charge is
+/// virtual; it is a known limit, not a refusal before reservation.
+#[test]
+fn anthropic_effort_truth_replay_two_matching_requests_on_one_entry_both_reserve_and_the_loser_keeps_its_reservation(
+) {
+    use maos_bin::cassette_replay::{
+        CassetteRecordProvider, CassetteRecorder, CassetteReplayProvider,
+    };
+    use std::sync::Barrier;
+
+    /// Holds each request after its replay preflight until both have passed it.
+    struct Interleave {
+        inner: Arc<CassetteReplayProvider>,
+        gate: Barrier,
+    }
+    impl Provider for Interleave {
+        fn complete(
+            &self,
+            req: &InferenceRequest,
+        ) -> Result<InferenceResponse, maos_providers::provider::ProviderError> {
+            self.inner.complete(req)
+        }
+        fn check_intent(
+            &self,
+            req: &InferenceRequest,
+        ) -> Result<(), maos_providers::provider::ProviderError> {
+            self.inner.check_intent(req)?;
+            self.gate.wait();
+            Ok(())
+        }
+        fn credential_fingerprint(&self) -> u64 {
+            self.inner.credential_fingerprint()
+        }
+    }
+
+    let model = "claude-sonnet-5-5";
+    let policy = json!({
+        "version": 1, "delta_ms": 1000, "max_admissions": 2, "max_outstanding": 4,
+        "max_attempt_micro_usd": 50_000,
+        "prices": [{"provider":"local","model":model,"in_micro_per_1k":100,
+                    "out_micro_per_1k":300,"max_input_tokens":1000,"default":true}],
+        "budgets": [{"spirit": SPIRIT, "limit_micro_usd": 1_000_000}],
+    })
+    .to_string();
+    let wire = Arc::new(Wire {
+        posts: AtomicUsize::new(0),
+        reply: StdMutex::new(
+            serde_json::to_vec(&json!({
+                "model": model,
+                "content": [{ "type": "text", "text": "ok" }],
+                "stop_reason": "end_turn",
+                "usage": { "input_tokens": 3, "output_tokens": 2 }
+            }))
+            .unwrap(),
+        ),
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("recording.json");
+    let make = |pid: u32, token: CapabilityToken| {
+        InferenceRequest::new(
+            pid,
+            token,
+            "hello".into(),
+            InferenceOptions {
+                max_tokens: 10,
+                model_id: Some(model.to_owned()),
+                ..Default::default()
+            },
+            Some("local".into()),
+            vec![],
+        )
+    };
+    {
+        let driver = maos_providers::AnthropicProvider::with_api_key(
+            Arc::clone(&wire) as Arc<dyn maos_domain::ports::IoSubsystemPort>,
+            "https://api.anthropic.com".into(),
+            model.into(),
+            "fake-key".into(),
+        )
+        .unwrap();
+        let recorder = Arc::new(CassetteRecorder::new(
+            path.clone(),
+            "spirit".into(),
+            "s".into(),
+        ));
+        let token = CapabilityToken::new(maos_domain::invariants::i1::TokenId::ZERO, 9, 0, [0; 64]);
+        CassetteRecordProvider::new(Arc::new(driver), Arc::clone(&recorder))
+            .complete(&make(9, token))
+            .unwrap();
+        recorder.flush().unwrap();
+    }
+    let replay = Arc::new(CassetteReplayProvider::from_file(&path, true).unwrap());
+    let provider = Arc::new(Interleave {
+        inner: Arc::clone(&replay),
+        gate: Barrier::new(2),
+    });
+    let h = Bud::with_driver(Plane::sso(override_permit(&alice())), &policy, {
+        move |_| provider as Arc<dyn Provider>
+    });
+    h.ctl.tick().unwrap();
+    let results = std::thread::scope(|scope| {
+        let a = scope.spawn(|| h.port.complete(make(h.pid, h.token.clone())));
+        let b = scope.spawn(|| h.port.complete(make(h.pid, h.token.clone())));
+        [a.join().unwrap(), b.join().unwrap()]
+    });
+    assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+    assert_eq!(
+        results
+            .iter()
+            .filter(|r| matches!(r, Err(InferenceError::MalformedResponse(m)) if m.contains("exhausted")))
+            .count(),
+        1,
+        "{results:?}"
+    );
+    let mut attempts: Vec<(i64, Option<i64>)> =
+        h.attempts().into_iter().map(|(_, r, s)| (r, s)).collect();
+    attempts.sort();
+    assert_eq!(attempts, vec![(103_000, None), (103_000, Some(900))]);
 }

@@ -60,8 +60,9 @@ pub const LIST_EVENTS: &str = "list_events";
 /// }
 /// ```
 ///
-/// The same source with the owner-aware method compiles, so the two failures above are
-/// the missing method and nothing else:
+/// The first snippet fails only for the missing method. The second also declares a method the
+/// trait does not have, so it fails for that too. A source that implements the one required
+/// method compiles:
 ///
 /// ```
 /// use maos_bin::continuation_tracer::{EventSource, EventSourceError};

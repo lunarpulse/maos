@@ -119,3 +119,11 @@ Status: built
 | Fixture-replay test had no failing production mutation | none needed in the test | `anthropic_effort_truth_a_fixture_replay_stand_in_claims_no_level` | `FixtureReplayProvider::complete` publishes an observation whose applied record carries the requested level -> red on the empty-slot assertion |
 
 Each plant was restored with `cp` and confirmed with `cmp`. The whole-`maos-bin` baseline comparison is in `epic-35-reasoning-adapter-residuals/evidence/maos-bin-baseline-comparison-2026-12-18.md`.
+
+## Review fix round 3
+
+| Finding | Fix | Test | Planted red |
+|---|---|---|---|
+| P2: with one remaining replay entry, two matching in-flight requests both pass preflight and reserve; the second completion finds the replay exhausted and keeps its reservation | ACCEPTED LIMIT, not fixed. A typed undispatched outcome would need a change to the guard/driver contract beyond this story. A replay has no vendor transport and spends nothing at the vendor, so the retained charge is virtual. The limit is documented on the replay preflight | `operator_plane_24 anthropic_effort_truth_replay_two_matching_requests_on_one_entry_both_reserve_and_the_loser_keeps_its_reservation`: two threads held after preflight, real guard; one served and settled at 900, the other exhausted with 103000 reserved and unsettled (ledger rows pinned exactly) | replay `check_intent` made to refuse -> red (1 failed). The test pins current behavior; it does not claim the interleaving is prevented |
+
+No new filter: selected by the registered `anthropic_effort_truth` filter (3 `operator_plane_24` tests). Verification: `operator_plane_24` whole 122 passed; `-p maos-providers` whole green; `check-kernel-baseline` PASSED (29349). Whole-binary baseline comparison: `epic-35-reasoning-adapter-residuals/evidence/maos-bin-baseline-comparison-2026-12-18.md`.
