@@ -73,6 +73,14 @@ pub trait Provider: Send + Sync {
     fn credential_fingerprint(&self) -> u64 {
         u64::MAX
     }
+
+    /// What the recording behind a replay driver says each of its exchanges
+    /// applied, in recording order. A live driver has no recording and answers
+    /// `None`. This is evidence read from the recording, never an observation
+    /// of the replayed call.
+    fn recorded_applied(&self) -> Option<Vec<Applied>> {
+        None
+    }
 }
 
 /// Provider-level error — concrete variants, no blanket `#[from]`.

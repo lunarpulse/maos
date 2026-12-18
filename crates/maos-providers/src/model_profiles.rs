@@ -591,6 +591,16 @@ impl ModelProfiles {
                     fmt_version(fam.baseline)
                 )
             })?;
+            if fam.entries.iter().any(|e| {
+                e.served
+                    .as_ref()
+                    .is_some_and(|(_, ids)| ids.contains(&m.id))
+            }) {
+                return Err(
+                    "this id is listed as served by its family; an exact entry would drop the served fact"
+                        .into(),
+                );
+            }
             (entry.state.clone(), entry.verified.clone())
         } else if let Some(target) = &m.inherit {
             let (fname, ver) = target

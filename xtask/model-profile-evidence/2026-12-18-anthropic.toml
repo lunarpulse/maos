@@ -12,3 +12,7 @@ note = "Migration guide: sampling parameters rejected even at their default valu
 [[source]]
 url = "https://platform.claude.com/docs/en/build-with-claude/thinking"
 note = "Per-model thinking matrix, output ceilings and the high-effort bound on the off switches"
+
+[[source]]
+url = "https://platform.claude.com/docs/en/build-with-claude/effort"
+note = "Default effort per model: high on Opus 5 and Sonnet 5.5, medium on Haiku 5.5"

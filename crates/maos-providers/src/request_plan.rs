@@ -12,7 +12,8 @@
 //! resolver into the host overshot the container image cap, so the
 //! facts the driver reads are mirrored below. The `request_plan_parity_31_4`
 //! test in `maos-bin` checks this table against the full resolver for every
-//! declared id, every family version boundary and sampled future ids, so a
+//! declared id and every family version boundary, and compares the served table
+//! with the profile's `served` layers entry for entry, so a
 //! reviewed fact changing without this table (or the reverse) is red.
 //!
 //! Resolution follows the profile's rules: the id must match a family grammar
@@ -64,6 +65,21 @@ const SERVED: &[(&str, u32)] = &[
     ("claude-haiku-4-5", 64_000),
     ("claude-haiku-5-5", 128_000),
 ];
+
+/// The complete served table, `(id, output cap ceiling)`, in declaration
+/// order: what [`served_output_cap`] searches and nothing else.
+pub fn served_table() -> &'static [(&'static str, u32)] {
+    SERVED
+}
+
+/// Whether `provider` serves `model_id` on the API version its driver sends:
+/// the Anthropic table above, and every other provider as known by
+/// [`crate::known_models`]. The one question a caller that must not spend
+/// before a refusal asks without a transport; the driver refuses the same ids
+/// before its request.
+pub fn serviceable(provider: &str, model_id: &str) -> bool {
+    provider != "anthropic" || served_output_cap(model_id).is_some()
+}
 
 /// The largest `max_tokens` a request may carry to `model_id` on
 /// [`API_VERSION`], or `None` when the id is not served on it. A request needs

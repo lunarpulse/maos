@@ -20,7 +20,7 @@
           "kind": "none"
         }
       },
-      "sampling": "non-default-rejected",
+      "sampling": "removed",
       "max_output_tokens": 128000,
       "effort": {
         "levels": [
@@ -49,7 +49,7 @@
           "kind": "none"
         }
       },
-      "sampling": "non-default-rejected",
+      "sampling": "removed",
       "max_output_tokens": 128000,
       "effort": {
         "levels": [
@@ -78,7 +78,7 @@
           "kind": "none"
         }
       },
-      "sampling": "non-default-rejected",
+      "sampling": "removed",
       "max_output_tokens": 128000,
       "effort": {
         "levels": [
@@ -106,7 +106,7 @@
           "kind": "none"
         }
       },
-      "sampling": "non-default-rejected",
+      "sampling": "removed",
       "max_output_tokens": 128000,
       "effort": {
         "levels": [
@@ -139,7 +139,7 @@
           "value": "disabled"
         }
       },
-      "sampling": "accepted-unless-thinking",
+      "sampling": "removed",
       "max_output_tokens": 64000,
       "reasoning_budget": {
         "kind": "manual",
@@ -164,7 +164,7 @@
           "value": "disabled"
         }
       },
-      "sampling": "accepted-unless-thinking",
+      "sampling": "removed",
       "max_output_tokens": 64000,
       "reasoning_budget": {
         "kind": "manual",
@@ -188,7 +188,7 @@
           "value": "disabled"
         }
       },
-      "sampling": "accepted-unless-thinking",
+      "sampling": "removed",
       "max_output_tokens": 64000,
       "reasoning_budget": {
         "kind": "manual",
@@ -212,7 +212,7 @@
           "value": "disabled"
         }
       },
-      "sampling": "accepted-unless-thinking",
+      "sampling": "removed",
       "max_output_tokens": 64000,
       "reasoning_budget": {
         "kind": "manual",
@@ -236,7 +236,7 @@
           "value": "disabled"
         }
       },
-      "sampling": "accepted-unless-thinking",
+      "sampling": "removed",
       "max_output_tokens": 64000,
       "reasoning_budget": {
         "kind": "manual",
@@ -261,7 +261,7 @@
           "max_effort": "high"
         }
       },
-      "sampling": "non-default-rejected",
+      "sampling": "removed",
       "max_output_tokens": 128000,
       "effort": {
         "levels": [
@@ -292,7 +292,7 @@
           "max_effort": "high"
         }
       },
-      "sampling": "non-default-rejected",
+      "sampling": "removed",
       "max_output_tokens": 128000,
       "effort": {
         "levels": [
@@ -322,7 +322,7 @@
           "max_effort": "high"
         }
       },
-      "sampling": "non-default-rejected",
+      "sampling": "removed",
       "max_output_tokens": 128000,
       "effort": {
         "levels": [
@@ -352,7 +352,7 @@
           "max_effort": "high"
         }
       },
-      "sampling": "non-default-rejected",
+      "sampling": "removed",
       "max_output_tokens": 128000,
       "effort": {
         "levels": [
@@ -397,7 +397,7 @@
           "value": "disabled"
         }
       },
-      "sampling": "accepted-unless-thinking",
+      "sampling": "removed",
       "max_output_tokens": 64000,
       "effort": {
         "levels": [
@@ -417,7 +417,7 @@
       "api_version": "2026-10-21"
     },
     "source": "inherited:claude-opus@4.5",
-    "verified": "2026-12-15"
+    "verified": "2026-12-18"
   },
   "anthropic/claude-opus-4-5-20251101": {
     "result": "resolved",
@@ -429,7 +429,7 @@
           "value": "disabled"
         }
       },
-      "sampling": "accepted-unless-thinking",
+      "sampling": "removed",
       "max_output_tokens": 64000,
       "effort": {
         "levels": [
@@ -449,7 +449,7 @@
       "api_version": "2026-10-21"
     },
     "source": "declared:claude-opus@4.5",
-    "verified": "2026-12-15"
+    "verified": "2026-12-18"
   },
   "anthropic/claude-opus-4-6": {
     "result": "resolved",
@@ -461,7 +461,7 @@
           "value": "disabled"
         }
       },
-      "sampling": "accepted-unless-thinking",
+      "sampling": "removed",
       "max_output_tokens": 128000,
       "effort": {
         "levels": [
@@ -495,7 +495,7 @@
           "value": "disabled"
         }
       },
-      "sampling": "accepted-unless-thinking",
+      "sampling": "removed",
       "max_output_tokens": 128000,
       "effort": {
         "levels": [
@@ -528,7 +528,7 @@
           "value": "disabled"
         }
       },
-      "sampling": "non-default-rejected",
+      "sampling": "removed",
       "max_output_tokens": 128000,
       "effort": {
         "levels": [
@@ -558,7 +558,7 @@
           "value": "disabled"
         }
       },
-      "sampling": "non-default-rejected",
+      "sampling": "removed",
       "max_output_tokens": 128000,
       "effort": {
         "levels": [
@@ -588,7 +588,7 @@
           "value": "disabled"
         }
       },
-      "sampling": "non-default-rejected",
+      "sampling": "removed",
       "max_output_tokens": 128000,
       "effort": {
         "levels": [
@@ -618,7 +618,7 @@
           "max_effort": "high"
         }
       },
-      "sampling": "non-default-rejected",
+      "sampling": "removed",
       "max_output_tokens": 128000,
       "effort": {
         "levels": [
@@ -649,7 +649,7 @@
           "max_effort": "high"
         }
       },
-      "sampling": "non-default-rejected",
+      "sampling": "removed",
       "max_output_tokens": 128000,
       "effort": {
         "levels": [
@@ -679,7 +679,7 @@
           "max_effort": "high"
         }
       },
-      "sampling": "non-default-rejected",
+      "sampling": "removed",
       "max_output_tokens": 128000,
       "effort": {
         "levels": [
@@ -707,7 +707,7 @@
           "kind": "none"
         }
       },
-      "sampling": "non-default-rejected",
+      "sampling": "removed",
       "max_output_tokens": 128000,
       "effort": {
         "levels": [
@@ -736,7 +736,7 @@
           "kind": "none"
         }
       },
-      "sampling": "non-default-rejected",
+      "sampling": "removed",
       "max_output_tokens": 128000,
       "effort": {
         "levels": [
@@ -764,7 +764,7 @@
           "kind": "none"
         }
       },
-      "sampling": "non-default-rejected",
+      "sampling": "removed",
       "max_output_tokens": 128000,
       "effort": {
         "levels": [
@@ -792,7 +792,7 @@
           "kind": "none"
         }
       },
-      "sampling": "non-default-rejected",
+      "sampling": "removed",
       "max_output_tokens": 128000,
       "effort": {
         "levels": [
@@ -820,7 +820,7 @@
           "kind": "none"
         }
       },
-      "sampling": "non-default-rejected",
+      "sampling": "removed",
       "max_output_tokens": 128000,
       "effort": {
         "levels": [
@@ -857,7 +857,7 @@
           "value": "disabled"
         }
       },
-      "sampling": "accepted-unless-thinking",
+      "sampling": "removed",
       "max_output_tokens": 128000,
       "effort": {
         "levels": [
@@ -891,7 +891,7 @@
           "value": "disabled"
         }
       },
-      "sampling": "accepted-unless-thinking",
+      "sampling": "removed",
       "max_output_tokens": 128000,
       "effort": {
         "levels": [
@@ -924,7 +924,7 @@
           "value": "disabled"
         }
       },
-      "sampling": "non-default-rejected",
+      "sampling": "removed",
       "max_output_tokens": 128000,
       "effort": {
         "levels": [
@@ -954,7 +954,7 @@
           "value": "disabled"
         }
       },
-      "sampling": "non-default-rejected",
+      "sampling": "removed",
       "max_output_tokens": 128000,
       "effort": {
         "levels": [
@@ -984,7 +984,7 @@
           "max_effort": "high"
         }
       },
-      "sampling": "non-default-rejected",
+      "sampling": "removed",
       "max_output_tokens": 128000,
       "effort": {
         "levels": [
@@ -1015,7 +1015,7 @@
           "max_effort": "high"
         }
       },
-      "sampling": "non-default-rejected",
+      "sampling": "removed",
       "max_output_tokens": 128000,
       "effort": {
         "levels": [
@@ -1049,7 +1049,7 @@
           "max_effort": "high"
         }
       },
-      "sampling": "non-default-rejected",
+      "sampling": "removed",
       "max_output_tokens": 128000,
       "effort": {
         "levels": [
@@ -1079,7 +1079,7 @@
           "max_effort": "high"
         }
       },
-      "sampling": "non-default-rejected",
+      "sampling": "removed",
       "max_output_tokens": 128000,
       "effort": {
         "levels": [

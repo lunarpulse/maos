@@ -7,6 +7,8 @@ schema = "maos.model-profiles/v2"
 # The Messages API version the driver sends. Source and retrieval date:
 # https://platform.claude.com/docs/en/api/versioning (2026-12-18).
 api_version = "2026-10-21"
+# On this version `temperature`, `top_p` and `top_k` are removed for every
+# model, so every Anthropic layer's `sampling` is `removed`.
 default_model = "claude-haiku-5-5"
 usage_reasoning_key = "output_tokens_details.thinking_tokens"
 continuation = "opaque-blocks"
@@ -35,13 +37,13 @@ provider = "anthropic"
 grammar = "claude-opus-{major}[-{minor}][-{date8}]"
 baseline_version = "4.5"
 declares = ["claude-opus-4-5-20251101"]
-sampling = "accepted-unless-thinking"
+sampling = "removed"
 thinking = { default_on = false, off = { kind = "guaranteed", value = "disabled" } }
 max_output_tokens = 64000
 reasoning_budget = { kind = "manual", knob = "enabled.budget_tokens", strict = false }
 effort = { levels = ["low", "medium", "high"], default = "high" }
-docs = ["https://platform.claude.com/docs/en/build-with-claude/thinking", "https://platform.claude.com/docs/en/build-with-claude/effort", "https://platform.claude.com/docs/en/models/overview"]
-verified = "2026-12-15"
+docs = ["https://platform.claude.com/docs/en/build-with-claude/thinking", "https://platform.claude.com/docs/en/build-with-claude/effort", "https://platform.claude.com/docs/en/models/overview", "https://platform.claude.com/docs/en/api/versioning", "https://platform.claude.com/docs/en/api/migration-2026-10-21"]
+verified = "2026-12-18"
 
 [[families.claude-opus.versions]]
 at = "4.6"
@@ -55,7 +57,6 @@ verified = "2026-12-18"
 [[families.claude-opus.versions]]
 at = "4.7"
 declares = ["claude-opus-4-7", "claude-opus-4-8"]
-sampling = "non-default-rejected"
 unset = ["reasoning_budget"]
 effort = { levels = ["low", "medium", "high", "xhigh", "max"] }
 served = { api_version = "2026-10-21", ids = ["claude-opus-4-7", "claude-opus-4-8"] }
@@ -84,7 +85,7 @@ provider = "anthropic"
 grammar = "claude-sonnet-{major}[-{minor}][-{date8}]"
 baseline_version = "4.6"
 declares = ["claude-sonnet-4-6"]
-sampling = "accepted-unless-thinking"
+sampling = "removed"
 thinking = { default_on = false, off = { kind = "guaranteed", value = "disabled" } }
 max_output_tokens = 128000
 reasoning_budget = { kind = "manual", knob = "enabled.budget_tokens", strict = false }
@@ -96,7 +97,6 @@ verified = "2026-12-18"
 [[families.claude-sonnet.versions]]
 at = "5.0"
 declares = ["claude-sonnet-5"]
-sampling = "non-default-rejected"
 thinking = { default_on = true, off = { kind = "guaranteed", value = "disabled" } }
 unset = ["reasoning_budget"]
 effort = { levels = ["low", "medium", "high", "xhigh", "max"] }
@@ -117,7 +117,7 @@ provider = "anthropic"
 grammar = "claude-haiku-{major}[-{minor}][-{date8}]"
 baseline_version = "4.5"
 declares = ["claude-haiku-4-5", "claude-haiku-4-5-20251001"]
-sampling = "accepted-unless-thinking"
+sampling = "removed"
 thinking = { default_on = false, off = { kind = "guaranteed", value = "disabled" } }
 max_output_tokens = 64000
 reasoning_budget = { kind = "manual", knob = "enabled.budget_tokens", strict = false }
@@ -128,7 +128,6 @@ verified = "2026-12-18"
 [[families.claude-haiku.versions]]
 at = "5.5"
 declares = ["claude-haiku-5-5"]
-sampling = "non-default-rejected"
 thinking = { default_on = true, off = { kind = "guaranteed", value = "disabled", max_effort = "high" } }
 max_output_tokens = 128000
 unset = ["reasoning_budget"]
@@ -144,7 +143,7 @@ provider = "anthropic"
 grammar = "claude-fable-{major}[-{minor}][-{date8}]"
 baseline_version = "5.0"
 declares = ["claude-fable-5", "claude-fable-5-1"]
-sampling = "non-default-rejected"
+sampling = "removed"
 thinking = { default_on = true, off = { kind = "none" } }
 max_output_tokens = 128000
 effort = { levels = ["low", "medium", "high", "xhigh", "max"], default = "high" }

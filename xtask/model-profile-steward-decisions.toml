@@ -18,3 +18,363 @@
 # approver = "Full Name"
 # approved = "2026-12-17"
 # ref = "review or ticket reference"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-fable-5"
+category = "sampling"
+from = "non-default-rejected"
+to = "removed"
+approver = "operator-delegated (orchestrator ruling, operator instruction 2026-12-18); the human operator must ratify"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-fable-5-1"
+category = "sampling"
+from = "non-default-rejected"
+to = "removed"
+approver = "operator-delegated (orchestrator ruling, operator instruction 2026-12-18); the human operator must ratify"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-fable-5-2"
+category = "sampling"
+from = "non-default-rejected"
+to = "removed"
+approver = "operator-delegated (orchestrator ruling, operator instruction 2026-12-18); the human operator must ratify"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-fable-6"
+category = "sampling"
+from = "non-default-rejected"
+to = "removed"
+approver = "operator-delegated (orchestrator ruling, operator instruction 2026-12-18); the human operator must ratify"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-haiku-4-5"
+category = "sampling"
+from = "accepted-unless-thinking"
+to = "removed"
+approver = "operator-delegated (orchestrator ruling, operator instruction 2026-12-18); the human operator must ratify"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-haiku-4-5-20251001"
+category = "sampling"
+from = "accepted-unless-thinking"
+to = "removed"
+approver = "operator-delegated (orchestrator ruling, operator instruction 2026-12-18); the human operator must ratify"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-haiku-4-6"
+category = "sampling"
+from = "accepted-unless-thinking"
+to = "removed"
+approver = "operator-delegated (orchestrator ruling, operator instruction 2026-12-18); the human operator must ratify"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-haiku-5"
+category = "sampling"
+from = "accepted-unless-thinking"
+to = "removed"
+approver = "operator-delegated (orchestrator ruling, operator instruction 2026-12-18); the human operator must ratify"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-haiku-5-4"
+category = "sampling"
+from = "accepted-unless-thinking"
+to = "removed"
+approver = "operator-delegated (orchestrator ruling, operator instruction 2026-12-18); the human operator must ratify"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-haiku-5-5"
+category = "sampling"
+from = "non-default-rejected"
+to = "removed"
+approver = "operator-delegated (orchestrator ruling, operator instruction 2026-12-18); the human operator must ratify"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-haiku-5-5-20261001"
+category = "sampling"
+from = "non-default-rejected"
+to = "removed"
+approver = "operator-delegated (orchestrator ruling, operator instruction 2026-12-18); the human operator must ratify"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-haiku-5-6"
+category = "sampling"
+from = "non-default-rejected"
+to = "removed"
+approver = "operator-delegated (orchestrator ruling, operator instruction 2026-12-18); the human operator must ratify"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-haiku-6"
+category = "sampling"
+from = "non-default-rejected"
+to = "removed"
+approver = "operator-delegated (orchestrator ruling, operator instruction 2026-12-18); the human operator must ratify"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-opus-4-5"
+category = "sampling"
+from = "accepted-unless-thinking"
+to = "removed"
+approver = "operator-delegated (orchestrator ruling, operator instruction 2026-12-18); the human operator must ratify"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-opus-4-5-20251101"
+category = "sampling"
+from = "accepted-unless-thinking"
+to = "removed"
+approver = "operator-delegated (orchestrator ruling, operator instruction 2026-12-18); the human operator must ratify"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-opus-4-6"
+category = "sampling"
+from = "accepted-unless-thinking"
+to = "removed"
+approver = "operator-delegated (orchestrator ruling, operator instruction 2026-12-18); the human operator must ratify"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-opus-4-6-20260101"
+category = "sampling"
+from = "accepted-unless-thinking"
+to = "removed"
+approver = "operator-delegated (orchestrator ruling, operator instruction 2026-12-18); the human operator must ratify"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-opus-4-7"
+category = "sampling"
+from = "non-default-rejected"
+to = "removed"
+approver = "operator-delegated (orchestrator ruling, operator instruction 2026-12-18); the human operator must ratify"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-opus-4-8"
+category = "sampling"
+from = "non-default-rejected"
+to = "removed"
+approver = "operator-delegated (orchestrator ruling, operator instruction 2026-12-18); the human operator must ratify"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-opus-4-9"
+category = "sampling"
+from = "non-default-rejected"
+to = "removed"
+approver = "operator-delegated (orchestrator ruling, operator instruction 2026-12-18); the human operator must ratify"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-opus-5"
+category = "sampling"
+from = "non-default-rejected"
+to = "removed"
+approver = "operator-delegated (orchestrator ruling, operator instruction 2026-12-18); the human operator must ratify"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-opus-5-1"
+category = "sampling"
+from = "non-default-rejected"
+to = "removed"
+approver = "operator-delegated (orchestrator ruling, operator instruction 2026-12-18); the human operator must ratify"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-opus-5-4"
+category = "sampling"
+from = "non-default-rejected"
+to = "removed"
+approver = "operator-delegated (orchestrator ruling, operator instruction 2026-12-18); the human operator must ratify"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-opus-5-5"
+category = "sampling"
+from = "non-default-rejected"
+to = "removed"
+approver = "operator-delegated (orchestrator ruling, operator instruction 2026-12-18); the human operator must ratify"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-opus-5-5-20261001"
+category = "sampling"
+from = "non-default-rejected"
+to = "removed"
+approver = "operator-delegated (orchestrator ruling, operator instruction 2026-12-18); the human operator must ratify"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-opus-5-6"
+category = "sampling"
+from = "non-default-rejected"
+to = "removed"
+approver = "operator-delegated (orchestrator ruling, operator instruction 2026-12-18); the human operator must ratify"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-opus-6"
+category = "sampling"
+from = "non-default-rejected"
+to = "removed"
+approver = "operator-delegated (orchestrator ruling, operator instruction 2026-12-18); the human operator must ratify"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-opus-6-1"
+category = "sampling"
+from = "non-default-rejected"
+to = "removed"
+approver = "operator-delegated (orchestrator ruling, operator instruction 2026-12-18); the human operator must ratify"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-sonnet-4-6"
+category = "sampling"
+from = "accepted-unless-thinking"
+to = "removed"
+approver = "operator-delegated (orchestrator ruling, operator instruction 2026-12-18); the human operator must ratify"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-sonnet-4-7"
+category = "sampling"
+from = "accepted-unless-thinking"
+to = "removed"
+approver = "operator-delegated (orchestrator ruling, operator instruction 2026-12-18); the human operator must ratify"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-sonnet-5"
+category = "sampling"
+from = "non-default-rejected"
+to = "removed"
+approver = "operator-delegated (orchestrator ruling, operator instruction 2026-12-18); the human operator must ratify"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-sonnet-5-4"
+category = "sampling"
+from = "non-default-rejected"
+to = "removed"
+approver = "operator-delegated (orchestrator ruling, operator instruction 2026-12-18); the human operator must ratify"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-sonnet-5-5"
+category = "sampling"
+from = "non-default-rejected"
+to = "removed"
+approver = "operator-delegated (orchestrator ruling, operator instruction 2026-12-18); the human operator must ratify"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-sonnet-5-5-20261001"
+category = "sampling"
+from = "non-default-rejected"
+to = "removed"
+approver = "operator-delegated (orchestrator ruling, operator instruction 2026-12-18); the human operator must ratify"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-sonnet-5-6"
+category = "sampling"
+from = "non-default-rejected"
+to = "removed"
+approver = "operator-delegated (orchestrator ruling, operator instruction 2026-12-18); the human operator must ratify"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-sonnet-6"
+category = "sampling"
+from = "non-default-rejected"
+to = "removed"
+approver = "operator-delegated (orchestrator ruling, operator instruction 2026-12-18); the human operator must ratify"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"

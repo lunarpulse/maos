@@ -375,10 +375,10 @@ fn escalation_scenarios() -> Vec<Scenario> {
         ("price", Category::Price, price_plant as fn(&Tree)),
         ("sampling", Category::Sampling, |t| {
             t.edit_line(PROFILE, "sampling = \"", |line| {
-                if line.contains("accepted-unless-thinking") {
-                    line.replace("accepted-unless-thinking", "non-default-rejected")
+                if line.contains("\"removed\"") {
+                    line.replace("removed", "accepted-unless-thinking")
                 } else {
-                    line.replace("non-default-rejected", "accepted-unless-thinking")
+                    line.replace("accepted-unless-thinking", "removed")
                 }
             });
         }),

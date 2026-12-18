@@ -301,3 +301,28 @@ fn continuation_must_be_resolved_explicitly() {
         .remove("continuation");
     assert!(validate(doc).is_err());
 }
+
+#[test]
+fn an_exact_overlay_cannot_shadow_an_id_its_family_lists_as_served() {
+    let mut doc = document();
+    doc["families"]["unit"]["versions"][1]["declares"] = json!(["unit-2-2", "unit-2-2-20260101"]);
+    doc["families"]["unit"]["versions"][1]["served"] =
+        json!({"api_version": "test-api-v1", "ids": ["unit-2-2-20260101"]});
+    let error = validate(doc.clone()).unwrap_err();
+    assert!(error.contains("served"), "{error}");
+
+    // Listing a different id keeps the overlay legal and the listed id marked.
+    doc["families"]["unit"]["versions"][1]["served"] =
+        json!({"api_version": "test-api-v1", "ids": ["unit-2-2"]});
+    let profiles = validate(doc).unwrap();
+    assert_eq!(
+        profiles.resolve("anthropic", "unit-2-2").unwrap().facts["served_api_version"],
+        "test-api-v1"
+    );
+    assert!(profiles
+        .resolve("anthropic", "unit-2-2-20260101")
+        .unwrap()
+        .facts
+        .get("served_api_version")
+        .is_none());
+}

@@ -72,7 +72,10 @@ lists with their own `docs` and `verified`, and the same declaration and approva
    append it to `xtask/model-profile-steward-decisions.toml` (provider, id, category, `from`, `to`,
    `approver`, `approved`, `ref`). A decision approves exactly one transition: its `from` must equal the
    change's starting value, so a decision for A to B never approves C to B. `approved` must not precede the
-   evidence date. The tooling refuses an empty approver, the labels `auto`, `bot`, `ci`, `steward`, `tool`,
+   evidence date. An Anthropic `sampling` fact states the effective behavior on the provider's `api_version`
+   (`removed` while that version removes the request parameters), so moving the version means reviewing every
+   Anthropic `sampling` fact; the parity test in `maos-bin` fails until they agree, and each changed fact
+   needs the decision above per pinned id. The tooling refuses an empty approver, the labels `auto`, `bot`, `ci`, `steward`, `tool`,
    `agent`, `claude` and `omp`, the example text `Full Name`, and any name containing `bot`, `agent`, `ai`,
    `claude`, `gpt` or `assistant` as a whole word. That is a floor only: the tooling never writes the file
    and cannot prove the approver is a person, so human identity remains a reviewer check. Everything else it

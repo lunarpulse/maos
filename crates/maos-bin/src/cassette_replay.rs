@@ -1,7 +1,7 @@
 use crate::inference_plan::{applied_json, plan_sha256};
 use maos_domain::ports::inference::{
-    Applied, InferenceError, InferencePort, InferenceRequest, InferenceResponse,
-    ProviderAttribution, StopReason, TokenUsage,
+    Applied, AppliedParams, Degradation, Effort, InferenceError, InferencePort, InferenceRequest,
+    InferenceResponse, ProviderAttribution, StopReason, ThinkingApplied, TokenUsage, UnrecordedWhy,
 };
 use sha2::{Digest, Sha256};
 use std::sync::{Arc, Mutex};
@@ -178,6 +178,74 @@ fn read_recorded_plan(
     })
 }
 
+/// The inverse of [`applied_json`] for the shapes the recorder writes.
+fn applied_from_json(value: &serde_json::Value) -> Applied {
+    let unrecorded = |why| Applied::Unrecorded { why };
+    match value {
+        serde_json::Value::String(label) => unrecorded(match label.as_str() {
+            "unrecorded:pre_s6_replay" => UnrecordedWhy::PreS6Replay,
+            _ => UnrecordedWhy::NotCaptured,
+        }),
+        serde_json::Value::Object(_) => {
+            const EFFORTS: [Effort; 7] = [
+                Effort::Off,
+                Effort::Minimal,
+                Effort::Low,
+                Effort::Medium,
+                Effort::High,
+                Effort::XHigh,
+                Effort::Max,
+            ];
+            const DEGRADATIONS: [Degradation; 4] = [
+                Degradation::ThinkingOffUnavailable,
+                Degradation::ThinkingOnUnavailable,
+                Degradation::EffortNotCarried,
+                Degradation::SamplingNotSent,
+            ];
+            let parsed = (|| {
+                let text = |key: &str| value.get(key)?.as_str();
+                let effort = match value.get("effort")? {
+                    serde_json::Value::Null => None,
+                    name => Some(*EFFORTS.iter().find(|e| Some(e.as_str()) == name.as_str())?),
+                };
+                let thinking = [
+                    ThinkingApplied::Unknown,
+                    ThinkingApplied::On,
+                    ThinkingApplied::Off,
+                ]
+                .into_iter()
+                .find(|t| Some(t.as_str()) == text("thinking"))?;
+                let degradations = value
+                    .get("degradations")?
+                    .as_array()?
+                    .iter()
+                    .map(|name| {
+                        DEGRADATIONS
+                            .iter()
+                            .find(|d| Some(d.as_str()) == name.as_str())
+                            .copied()
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                Some(AppliedParams {
+                    model: text("model")?.to_owned(),
+                    effort,
+                    thinking,
+                    greedy_applied: value.get("greedy_applied")?.as_bool()?,
+                    wire_output_cap: u32::try_from(value.get("wire_output_cap")?.as_u64()?).ok()?,
+                    degradations,
+                    profile_source: text("profile_source")?.to_owned(),
+                    profile_verified: match value.get("profile_verified")? {
+                        serde_json::Value::Null => None,
+                        date => Some(date.as_str()?.to_owned()),
+                    },
+                })
+            })();
+            parsed.map_or(Applied::NOT_CAPTURED, Applied::Recorded)
+        }
+        _ => Applied::NOT_CAPTURED,
+    }
+}
+
 impl CassetteReplayPort {
     pub fn from_file(path: &std::path::Path, strict: bool) -> Result<Self, String> {
         let bytes = read_cassette_bytes(path)?;
@@ -211,6 +279,22 @@ impl CassetteReplayPort {
             }
         }
         coverage
+    }
+
+    /// What each entry recorded as applied, in recording order. An entry that
+    /// recorded no plan (v1, seed) is `PreS6Replay`; a recorded one is read back
+    /// exactly as written, and a record that does not read back as one of the
+    /// shapes the recorder writes is not captured.
+    pub fn recorded_applied(&self) -> Vec<Applied> {
+        self.entries
+            .iter()
+            .map(|entry| match &entry.plan {
+                Some(plan) => applied_from_json(&plan.applied),
+                None => Applied::Unrecorded {
+                    why: UnrecordedWhy::PreS6Replay,
+                },
+            })
+            .collect()
     }
 
     /// The plan entry `index` recorded; `None` for a v1 entry or an index past the end.
@@ -490,6 +574,10 @@ impl maos_providers::Provider for CassetteReplayProvider {
 
     fn credential_fingerprint(&self) -> u64 {
         self.credential_fingerprint
+    }
+
+    fn recorded_applied(&self) -> Option<Vec<Applied>> {
+        Some(self.replay.recorded_applied())
     }
 }
 

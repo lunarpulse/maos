@@ -9,8 +9,8 @@
 use maos_bin::model_profiles::parse;
 use maos_providers::model_profiles::{ModelProfiles, ProfileError, PROFILE_TOML};
 use maos_providers::request_plan::{
-    anthropic, kimi, served_output_cap, thinking_default_on, API_VERSION, KIMI_PROFILE_VERIFIED,
-    PROFILE_VERIFIED,
+    anthropic, kimi, served_output_cap, served_table, thinking_default_on, API_VERSION,
+    KIMI_PROFILE_VERIFIED, PROFILE_VERIFIED,
 };
 
 /// The family code (`opus`) of a `claude-<code>-{major}...` grammar.
@@ -472,7 +472,7 @@ fn kimi_plan_matches_the_reviewed_profile() {
 /// thinking shape the reviewed matrix covers: the off switch is the profile's
 /// own value, and a switch that holds only at `high` effort or below rides a
 /// model whose default effort is at or below `high` (the driver sends no
-/// effort field).
+/// effort field; the evidence note's effort addendum quotes each default).
 #[test]
 fn the_served_set_and_its_shapes_match_the_reviewed_profile() {
     let doc: toml::Table = PROFILE_TOML.parse().expect("profile TOML");
@@ -487,6 +487,11 @@ fn the_served_set_and_its_shapes_match_the_reviewed_profile() {
     let mut served: Vec<String> = Vec::new();
     for literal in literal_ids() {
         let profile = profiles.resolve("anthropic", &literal).expect("declared");
+        // The sent version removes sampling for every model, served or not.
+        assert_eq!(
+            profile.facts["sampling"], "removed",
+            "{literal}: the sent version removes sampling and the profile must say so"
+        );
         if profile.facts.get("served_api_version") != Some(&serde_json::json!(API_VERSION)) {
             assert_eq!(served_output_cap(&literal), None, "{literal}");
             continue;
@@ -530,25 +535,142 @@ fn the_served_set_and_its_shapes_match_the_reviewed_profile() {
     ];
     expected.sort_unstable();
     assert_eq!(served, expected);
-    // No id outside the list is served, over every spelling of every family
-    // and version the grammar admits (a table entry the profile lacks is red).
-    let mut found: Vec<String> = Vec::new();
-    for family in ["opus", "sonnet", "haiku", "fable", "mythos"] {
-        for major in 0..=12u32 {
-            for minor in 0..=99u32 {
-                for date in ["", "-20251101", "-20261001"] {
-                    for model in [
-                        format!("claude-{family}-{major}-{minor}{date}"),
-                        format!("claude-{family}-{major}{date}"),
-                    ] {
-                        if served_output_cap(&model).is_some() && !found.contains(&model) {
-                            found.push(model);
-                        }
-                    }
+    // The runtime table is the flattened `served` declaration: same entries,
+    // same count, no duplicate, no extra, each with the profile's ceiling.
+    let mut declaration: Vec<(String, u32)> = Vec::new();
+    for (_, family) in doc["families"].as_table().expect("families") {
+        if family["provider"].as_str() != Some("anthropic") {
+            continue;
+        }
+        let layers = std::iter::once(family).chain(
+            family
+                .get("versions")
+                .and_then(toml::Value::as_array)
+                .into_iter()
+                .flatten(),
+        );
+        for layer in layers {
+            let Some(list) = layer.get("served") else {
+                continue;
+            };
+            for id in list["ids"].as_array().expect("served ids") {
+                let id = id.as_str().expect("id");
+                let ceiling = profiles.resolve("anthropic", id).expect("declared").facts
+                    ["max_output_tokens"]
+                    .as_u64()
+                    .expect("ceiling");
+                declaration.push((id.to_owned(), u32::try_from(ceiling).expect("ceiling")));
+            }
+        }
+    }
+    let mut table: Vec<(String, u32)> = served_table()
+        .iter()
+        .map(|(id, cap)| ((*id).to_owned(), *cap))
+        .collect();
+    declaration.sort();
+    table.sort();
+    assert_eq!(
+        table.len(),
+        declaration.len(),
+        "the runtime table and the profile declaration differ in size"
+    );
+    assert!(
+        table.windows(2).all(|pair| pair[0].0 != pair[1].0),
+        "the runtime table lists an id twice"
+    );
+    assert!(
+        declaration.windows(2).all(|pair| pair[0].0 != pair[1].0),
+        "the profile declaration lists an id twice"
+    );
+    assert_eq!(table, declaration);
+}
+
+fn toml_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    for entry in std::fs::read_dir(dir).expect("directory") {
+        let path = entry.expect("entry").path();
+        if path.is_dir() {
+            toml_files(&path, out);
+        } else if path.extension().is_some_and(|e| e == "toml") {
+            out.push(path);
+        }
+    }
+}
+
+/// Every `anthropic.<id>` token of a manifest text, and every `model` of an
+/// Anthropic `infer` rule of a workflow catalog.
+fn shipped_anthropic_pins(text: &str) -> Vec<String> {
+    let mut pins = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("anthropic.claude-") {
+        let tail = &rest[at + "anthropic.".len()..];
+        let end = tail
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+            .unwrap_or(tail.len());
+        pins.push(tail[..end].to_owned());
+        rest = &tail[end..];
+    }
+    if let Ok(doc) = text.parse::<toml::Table>() {
+        for agent in doc
+            .get("agents")
+            .and_then(toml::Value::as_table)
+            .into_iter()
+            .flat_map(|agents| agents.values())
+        {
+            let Some(rule) = agent.get("rule") else {
+                continue;
+            };
+            if rule.get("provider").and_then(toml::Value::as_str) == Some("anthropic") {
+                if let Some(model) = rule.get("model").and_then(toml::Value::as_str) {
+                    pins.push(model.to_owned());
                 }
             }
         }
     }
-    found.sort();
-    assert_eq!(found, served);
+    pins
+}
+
+/// A shipped manifest or live catalog can only name an Anthropic id the driver
+/// serves: the driver refuses everything else before the request. The one
+/// exception is a replay catalog, whose pin is the model its committed
+/// cassettes were recorded against.
+#[test]
+fn every_shipped_anthropic_pin_is_served_or_a_replay_only_pin() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut files = Vec::new();
+    for dir in ["spirits", "templates", "examples"] {
+        toml_files(&root.join(dir), &mut files);
+    }
+    let cassettes: Vec<String> = std::fs::read_dir(root.join("examples/workflows"))
+        .expect("workflow examples")
+        .map(|entry| entry.expect("entry").path())
+        .filter(|path| path.to_string_lossy().ends_with(".cassette.json"))
+        .map(|path| std::fs::read_to_string(path).expect("cassette"))
+        .collect();
+    assert!(!cassettes.is_empty());
+
+    let mut seen = 0usize;
+    let mut replay_only = 0usize;
+    for file in &files {
+        let text = std::fs::read_to_string(file).expect("toml file");
+        for pin in shipped_anthropic_pins(&text) {
+            seen += 1;
+            if served_output_cap(&pin).is_some() {
+                continue;
+            }
+            let catalog = file.starts_with(root.join("examples/workflows"))
+                && file.file_name().is_some_and(|n| n == "catalog.toml");
+            let recorded = format!("\"model_id\": \"{pin}\"");
+            assert!(
+                catalog && cassettes.iter().any(|c| c.contains(&recorded)),
+                "{}: pin `{pin}` is not served on the sent API version and no committed cassette replays it",
+                file.display()
+            );
+            replay_only += 1;
+        }
+    }
+    assert!(seen >= 8, "the scan must find the shipped pins: {seen}");
+    assert_eq!(
+        replay_only, 1,
+        "only the replay catalog may keep a dated pin"
+    );
 }

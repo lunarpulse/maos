@@ -1392,9 +1392,13 @@ fn a_request_the_sent_api_version_cannot_serve_is_refused_before_a_reservation()
     use maos_domain::ports::inference::{ReasoningIntent, Unsatisfiable};
     let policy = json!({
         "version": 1, "delta_ms": 1000, "max_admissions": 1, "max_outstanding": 1,
-        "max_attempt_micro_usd": 1000,
+        "max_attempt_micro_usd": 50_000,
         "prices": [{"provider":"local","model":"claude-fable-5","in_micro_per_1k":100,
-                    "out_micro_per_1k":300,"max_input_tokens":1000,"default":true}],
+                    "out_micro_per_1k":300,"max_input_tokens":1000,"default":true},
+                   {"provider":"local","model":"claude-haiku-4-5-20251001","in_micro_per_1k":100,
+                    "out_micro_per_1k":300,"max_input_tokens":1000},
+                   {"provider":"local","model":"claude-fable-9","in_micro_per_1k":100,
+                    "out_micro_per_1k":300,"max_input_tokens":1000}],
         "budgets": [{"spirit": SPIRIT, "limit_micro_usd": 100_000}],
     })
     .to_string();
@@ -1415,10 +1419,14 @@ fn a_request_the_sent_api_version_cannot_serve_is_refused_before_a_reservation()
         )
     });
     h.ctl.tick().unwrap();
-    let request = |max_tokens: u32, temperature: Option<f32>, if_unsatisfiable: Unsatisfiable| {
+    let request = |max_tokens: u32,
+                   temperature: Option<f32>,
+                   if_unsatisfiable: Unsatisfiable,
+                   model: Option<&str>| {
         let options = InferenceOptions {
             max_tokens,
             temperature,
+            model_id: model.map(str::to_owned),
             ..Default::default()
         };
         h.port.complete(
@@ -1442,11 +1450,42 @@ fn a_request_the_sent_api_version_cannot_serve_is_refused_before_a_reservation()
             .budget_spend(SPIRIT, "2023-11")
             .unwrap()
     };
+    // The driver's own refusals, not the budget's: the policy ceiling above lets every priced
+    // worst case through, so a budget refusal (a 503 code) would mean the driver was not reached.
+    let cap_refusal = |result: Result<InferenceResponse, InferenceError>| match result {
+        Err(InferenceError::MalformedResponse(message)) => {
+            assert_eq!(
+                message,
+                "request refused: the output cap is outside the served range"
+            )
+        }
+        other => panic!("expected the driver's cap refusal, got {other:?}"),
+    };
+    let sampling_refusal = |result: Result<InferenceResponse, InferenceError>| match result {
+        Err(InferenceError::MalformedResponse(message)) => {
+            assert_eq!(message, "reasoning intent unsatisfiable: sampling_not_sent")
+        }
+        other => panic!("expected the driver's refusal, got {other:?}"),
+    };
 
     for _ in 0..2 {
-        assert!(request(10, Some(0.25), Unsatisfiable::Refuse).is_err());
-        assert!(request(0, None, Unsatisfiable::DegradeAndRecord).is_err());
-        assert!(request(128_001, None, Unsatisfiable::DegradeAndRecord).is_err());
+        sampling_refusal(request(10, Some(0.25), Unsatisfiable::Refuse, None));
+        cap_refusal(request(0, None, Unsatisfiable::DegradeAndRecord, None));
+        cap_refusal(request(
+            128_001,
+            None,
+            Unsatisfiable::DegradeAndRecord,
+            None,
+        ));
+        // Priced and admitted by the budget, but not served on the sent version: a dated
+        // snapshot and a later version no reviewed evidence names.
+        for model in ["claude-haiku-4-5-20251001", "claude-fable-9"] {
+            let refused = request(10, None, Unsatisfiable::DegradeAndRecord, Some(model));
+            assert!(
+                matches!(refused, Err(InferenceError::ModelPinRefused)),
+                "{model}: {refused:?}"
+            );
+        }
     }
     assert_eq!(wire.posts.load(Ordering::SeqCst), 0, "no transport call");
     assert_eq!(spend(), 0, "a refused request is not spend");
@@ -1458,7 +1497,7 @@ fn a_request_the_sent_api_version_cannot_serve_is_refused_before_a_reservation()
 
     // Control: the admission is still available, so a sendable request whose reply is
     // malformed was dispatched and stays charged.
-    assert!(request(10, Some(0.25), Unsatisfiable::DegradeAndRecord).is_err());
+    assert!(request(10, Some(0.25), Unsatisfiable::DegradeAndRecord, None).is_err());
     assert_eq!(wire.posts.load(Ordering::SeqCst), 1);
     assert_eq!(spend(), 103_000);
 }

@@ -41,9 +41,14 @@
 # 2026-11-12 SWEEP (operator ruling "set haiku5.5 for the workflow model"):
 # butler, hello-spirit, orchestrator and the `main.rs` ANTHROPIC_DEFAULTS moved to
 # `claude-haiku-5-5` (Claude Haiku 5.5, released 2026-10-07; model ID per
-# platform.claude.com/docs/en/models/haiku-5-5/overview). `claude-haiku-4-5-*`
-# stays `allowed` — spirit-rust, example-spirit and the gate's own vectors still
-# name it — and the retirement WATCH above still applies to those pins.
+# platform.claude.com/docs/en/models/haiku-5-5/overview). The templates and
+# examples follow it. `claude-haiku-4-5-*` stays `allowed` for the price book and
+# frozen replay, and the retirement WATCH above still applies to those pins.
+#
+# `allowed` is a currency list, not a statement that the Anthropic driver serves
+# an id: the driver refuses the dated snapshots (`claude-opus-4-5-20251101`,
+# `claude-haiku-4-5-20251001`) whatever this list says. A replacement named
+# below is therefore always a served exact id.
 
 [providers.anthropic]
 allowed = [
@@ -65,11 +70,11 @@ allowed = [
 
 [[providers.anthropic.retired]]
 id = "claude-3-haiku-20240307"            # retired 2026-04-20
-replacement = "claude-haiku-4-5-20251001"
+replacement = "claude-haiku-5-5"
 
 [[providers.anthropic.retired]]
 id = "claude-3-5-haiku-20241022"          # retired 2026-02-19
-replacement = "claude-haiku-4-5-20251001"
+replacement = "claude-haiku-5-5"
 
 [[providers.anthropic.retired]]
 id = "claude-3-5-sonnet-20241022"         # retired 2025-10-28; vendor: claude-sonnet-4-6

@@ -48,6 +48,11 @@ pub enum Sampling {
     Fixed,
     /// Values are accepted on the wire but have no effect.
     Ignored,
+    /// The request parameters do not exist on the provider's `api_version`:
+    /// sending any value, even a default one, is rejected, and the provider's
+    /// own default applies. States the effective behavior on that version, not
+    /// the vendor's behavior on an earlier one.
+    Removed,
     /// Primary documentation does not confirm the semantics. Distinct from
     /// every other variant; never to be read as accepted or rejected.
     Unknown,
@@ -62,6 +67,7 @@ impl Sampling {
             Sampling::RejectedUnlessEffortNone => "rejected-unless-effort-none",
             Sampling::Fixed => "fixed",
             Sampling::Ignored => "ignored",
+            Sampling::Removed => "removed",
             Sampling::Unknown => "unknown",
         }
     }

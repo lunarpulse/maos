@@ -46,7 +46,7 @@
   },
   "pinned": {
     "anthropic/claude-fable-5": {
-      "sampling": "non-default-rejected",
+      "sampling": "removed",
       "thinking": {
         "default_on": true,
         "off": {
@@ -55,7 +55,7 @@
       }
     },
     "anthropic/claude-fable-5-1": {
-      "sampling": "non-default-rejected",
+      "sampling": "removed",
       "thinking": {
         "default_on": true,
         "off": {
@@ -64,7 +64,7 @@
       }
     },
     "anthropic/claude-fable-5-2": {
-      "sampling": "non-default-rejected",
+      "sampling": "removed",
       "thinking": {
         "default_on": true,
         "off": {
@@ -73,7 +73,7 @@
       }
     },
     "anthropic/claude-fable-6": {
-      "sampling": "non-default-rejected",
+      "sampling": "removed",
       "thinking": {
         "default_on": true,
         "off": {
@@ -82,7 +82,7 @@
       }
     },
     "anthropic/claude-haiku-4-5": {
-      "sampling": "accepted-unless-thinking",
+      "sampling": "removed",
       "thinking": {
         "default_on": false,
         "off": {
@@ -92,7 +92,7 @@
       }
     },
     "anthropic/claude-haiku-4-5-20251001": {
-      "sampling": "accepted-unless-thinking",
+      "sampling": "removed",
       "thinking": {
         "default_on": false,
         "off": {
@@ -102,7 +102,7 @@
       }
     },
     "anthropic/claude-haiku-4-6": {
-      "sampling": "accepted-unless-thinking",
+      "sampling": "removed",
       "thinking": {
         "default_on": false,
         "off": {
@@ -112,7 +112,7 @@
       }
     },
     "anthropic/claude-haiku-5": {
-      "sampling": "accepted-unless-thinking",
+      "sampling": "removed",
       "thinking": {
         "default_on": false,
         "off": {
@@ -122,7 +122,7 @@
       }
     },
     "anthropic/claude-haiku-5-4": {
-      "sampling": "accepted-unless-thinking",
+      "sampling": "removed",
       "thinking": {
         "default_on": false,
         "off": {
@@ -132,7 +132,7 @@
       }
     },
     "anthropic/claude-haiku-5-5": {
-      "sampling": "non-default-rejected",
+      "sampling": "removed",
       "thinking": {
         "default_on": true,
         "off": {
@@ -143,7 +143,7 @@
       }
     },
     "anthropic/claude-haiku-5-5-20261001": {
-      "sampling": "non-default-rejected",
+      "sampling": "removed",
       "thinking": {
         "default_on": true,
         "off": {
@@ -154,7 +154,7 @@
       }
     },
     "anthropic/claude-haiku-5-6": {
-      "sampling": "non-default-rejected",
+      "sampling": "removed",
       "thinking": {
         "default_on": true,
         "off": {
@@ -165,7 +165,7 @@
       }
     },
     "anthropic/claude-haiku-6": {
-      "sampling": "non-default-rejected",
+      "sampling": "removed",
       "thinking": {
         "default_on": true,
         "off": {
@@ -176,7 +176,7 @@
       }
     },
     "anthropic/claude-opus-4-5": {
-      "sampling": "accepted-unless-thinking",
+      "sampling": "removed",
       "thinking": {
         "default_on": false,
         "off": {
@@ -186,7 +186,7 @@
       }
     },
     "anthropic/claude-opus-4-5-20251101": {
-      "sampling": "accepted-unless-thinking",
+      "sampling": "removed",
       "thinking": {
         "default_on": false,
         "off": {
@@ -196,7 +196,7 @@
       }
     },
     "anthropic/claude-opus-4-6": {
-      "sampling": "accepted-unless-thinking",
+      "sampling": "removed",
       "thinking": {
         "default_on": false,
         "off": {
@@ -206,7 +206,7 @@
       }
     },
     "anthropic/claude-opus-4-6-20260101": {
-      "sampling": "accepted-unless-thinking",
+      "sampling": "removed",
       "thinking": {
         "default_on": false,
         "off": {
@@ -216,7 +216,7 @@
       }
     },
     "anthropic/claude-opus-4-7": {
-      "sampling": "non-default-rejected",
+      "sampling": "removed",
       "thinking": {
         "default_on": false,
         "off": {
@@ -226,7 +226,7 @@
       }
     },
     "anthropic/claude-opus-4-8": {
-      "sampling": "non-default-rejected",
+      "sampling": "removed",
       "thinking": {
         "default_on": false,
         "off": {
@@ -236,7 +236,7 @@
       }
     },
     "anthropic/claude-opus-4-9": {
-      "sampling": "non-default-rejected",
+      "sampling": "removed",
       "thinking": {
         "default_on": false,
         "off": {
@@ -246,7 +246,7 @@
       }
     },
     "anthropic/claude-opus-5": {
-      "sampling": "non-default-rejected",
+      "sampling": "removed",
       "thinking": {
         "default_on": true,
         "off": {
@@ -257,7 +257,7 @@
       }
     },
     "anthropic/claude-opus-5-1": {
-      "sampling": "non-default-rejected",
+      "sampling": "removed",
       "thinking": {
         "default_on": true,
         "off": {
@@ -268,7 +268,7 @@
       }
     },
     "anthropic/claude-opus-5-4": {
-      "sampling": "non-default-rejected",
+      "sampling": "removed",
       "thinking": {
         "default_on": true,
         "off": {
@@ -279,7 +279,7 @@
       }
     },
     "anthropic/claude-opus-5-5": {
-      "sampling": "non-default-rejected",
+      "sampling": "removed",
       "thinking": {
         "default_on": true,
         "off": {
@@ -288,7 +288,7 @@
       }
     },
     "anthropic/claude-opus-5-5-20261001": {
-      "sampling": "non-default-rejected",
+      "sampling": "removed",
       "thinking": {
         "default_on": true,
         "off": {
@@ -297,7 +297,7 @@
       }
     },
     "anthropic/claude-opus-5-6": {
-      "sampling": "non-default-rejected",
+      "sampling": "removed",
       "thinking": {
         "default_on": true,
         "off": {
@@ -306,7 +306,7 @@
       }
     },
     "anthropic/claude-opus-6": {
-      "sampling": "non-default-rejected",
+      "sampling": "removed",
       "thinking": {
         "default_on": true,
         "off": {
@@ -315,7 +315,7 @@
       }
     },
     "anthropic/claude-opus-6-1": {
-      "sampling": "non-default-rejected",
+      "sampling": "removed",
       "thinking": {
         "default_on": true,
         "off": {
@@ -324,7 +324,7 @@
       }
     },
     "anthropic/claude-sonnet-4-6": {
-      "sampling": "accepted-unless-thinking",
+      "sampling": "removed",
       "thinking": {
         "default_on": false,
         "off": {
@@ -334,7 +334,7 @@
       }
     },
     "anthropic/claude-sonnet-4-7": {
-      "sampling": "accepted-unless-thinking",
+      "sampling": "removed",
       "thinking": {
         "default_on": false,
         "off": {
@@ -344,7 +344,7 @@
       }
     },
     "anthropic/claude-sonnet-5": {
-      "sampling": "non-default-rejected",
+      "sampling": "removed",
       "thinking": {
         "default_on": true,
         "off": {
@@ -354,7 +354,7 @@
       }
     },
     "anthropic/claude-sonnet-5-4": {
-      "sampling": "non-default-rejected",
+      "sampling": "removed",
       "thinking": {
         "default_on": true,
         "off": {
@@ -364,7 +364,7 @@
       }
     },
     "anthropic/claude-sonnet-5-5": {
-      "sampling": "non-default-rejected",
+      "sampling": "removed",
       "thinking": {
         "default_on": true,
         "off": {
@@ -375,7 +375,7 @@
       }
     },
     "anthropic/claude-sonnet-5-5-20261001": {
-      "sampling": "non-default-rejected",
+      "sampling": "removed",
       "thinking": {
         "default_on": true,
         "off": {
@@ -386,7 +386,7 @@
       }
     },
     "anthropic/claude-sonnet-5-6": {
-      "sampling": "non-default-rejected",
+      "sampling": "removed",
       "thinking": {
         "default_on": true,
         "off": {
@@ -397,7 +397,7 @@
       }
     },
     "anthropic/claude-sonnet-6": {
-      "sampling": "non-default-rejected",
+      "sampling": "removed",
       "thinking": {
         "default_on": true,
         "off": {

@@ -352,21 +352,11 @@ fn record_observing(
     (run, recorded)
 }
 
-/// A result line never carries an observation: with judge calls it says its
-/// cassette has no applied record.
-fn assert_replayed_judge_applied(line: &Value, calls: u64) {
+/// A result line carries the judge provenance of its recording: the sidecar's aggregate for
+/// the run that wrote it, the very same object when the recording is replayed.
+fn assert_line_reports_sidecar(line: &Value, sidecar: &Value) {
     assert_eq!(line.get("judge_temperature_applied"), None);
-    assert_eq!(
-        line["judge_applied"],
-        serde_json::json!({
-            "state": "unrecorded",
-            "greedy_applied": null,
-            "reason": "pre_s6_replay",
-            "calls": calls,
-            "recorded_calls": 0,
-            "degradations": [],
-        })
-    );
+    assert_eq!(line["judge_applied"], sidecar["judge_applied"]);
 }
 
 /// A line whose run asked the judge nothing.
@@ -452,7 +442,7 @@ fn record_through_the_router_writes_a_live_cassette_and_sidecar_that_replay_gree
     let sidecar = read_json(&home.path().join("distill-corpus-v0.live.verdicts.json"));
     assert_eq!(sidecar["judge_model"], PINNED);
     // What the sidecar says was applied is what the driver published for each
-    // call; the result line says only what its cassette can reproduce.
+    // call; the result line says the same.
     assert_eq!(sidecar.get("judge_temperature_applied"), None);
     assert_eq!(line.get("judge_temperature_applied"), None);
     let applied = &sidecar["judge_applied"];
@@ -465,7 +455,7 @@ fn record_through_the_router_writes_a_live_cassette_and_sidecar_that_replay_gree
         applied["degradations"],
         serde_json::json!(["sampling_not_sent"])
     );
-    assert_replayed_judge_applied(&line, judge_calls);
+    assert_line_reports_sidecar(&line, &sidecar);
     let prompt = format!("{:x}", Sha256::digest(JUDGE_PROMPT.as_bytes()));
     assert_eq!(sidecar["judge_prompt_sha256"], prompt.as_str());
     assert_eq!(sidecar["verdicts"]["rd01"]["rd01-c1"], true);
@@ -601,6 +591,16 @@ fn eval_distill_replays_v2_recording() {
         line_v2["completions_consumed"],
         line_v1["completions_consumed"]
     );
+    // The recording's own applied record is the only thing the twin lacks: the v2 line reports
+    // it, the v1 twin reports that none exists, and nothing else differs.
+    let sidecar = read_json(&home.path().join("distill-corpus-v0.live.verdicts.json"));
+    assert_line_reports_sidecar(&line_v2, &sidecar);
+    assert_eq!(line_v1["judge_applied"]["state"], "unrecorded");
+    assert_eq!(line_v1["judge_applied"]["reason"], "pre_s6_replay");
+    let (mut line_v2, mut line_v1) = (line_v2, line_v1);
+    for line in [&mut line_v2, &mut line_v1] {
+        line.as_object_mut().unwrap().remove("judge_applied");
+    }
     assert_eq!(
         without_file_identity(line_v2),
         without_file_identity(line_v1)
@@ -741,7 +741,10 @@ fn a_live_recording_replays_beside_the_seed_only_by_explicit_cassette() {
     let explicit = line(&out);
     assert_eq!(explicit["pass"], true);
     assert_eq!(explicit["provenance"], "live-record");
-    assert_replayed_judge_applied(&explicit, explicit["judge_calls"].as_u64().unwrap());
+    assert_line_reports_sidecar(
+        &explicit,
+        &read_json(&home.path().join("distill-corpus-v0.live.verdicts.json")),
+    );
     assert!(explicit["judge_calls"].as_u64().unwrap() > 0);
     assert_eq!(
         explicit["judge_provenance"],
@@ -842,6 +845,99 @@ fn an_unresolvable_anthropic_judge_is_refused_before_any_call() {
         "no verdict sidecar for a refused judge"
     );
     assert!(!recorded.exists(), "nothing was recorded");
+}
+
+/// A judge the sent API version does not serve (a dated snapshot) is refused before the surveys
+/// that precede the first judge call are paid for: the survey and judge calls are counted
+/// separately and both are zero. A replay of a recording never reaches a driver and does not
+/// depend on what the current version serves.
+#[test]
+fn a_judge_the_sent_version_does_not_serve_is_refused_before_any_survey() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Split {
+        surveys: Arc<AtomicUsize>,
+        judges: Arc<AtomicUsize>,
+    }
+    impl maos_providers::Provider for Split {
+        fn complete(
+            &self,
+            req: &InferenceRequest,
+        ) -> Result<InferenceResponse, maos_providers::provider::ProviderError> {
+            let counter = if req.prompt.starts_with(JUDGE_PROMPT) {
+                &self.judges
+            } else {
+                &self.surveys
+            };
+            counter.fetch_add(1, Ordering::SeqCst);
+            Err(maos_providers::provider::ProviderError::Unconfigured)
+        }
+
+        fn credential_fingerprint(&self) -> u64 {
+            0
+        }
+    }
+
+    let dated = "claude-haiku-4-5-20251001";
+    assert!(
+        maos_providers::known_models::check("anthropic", dated).is_ok()
+            && !maos_providers::request_plan::serviceable("anthropic", dated),
+        "a known id the sent version does not serve"
+    );
+    let home = tempfile::tempdir().unwrap();
+    let scratch = scratch_root(home.path());
+    let config = scratch.join(maos_eval::distill_replay::JUDGE_CONFIG);
+    let text = std::fs::read_to_string(&config).unwrap();
+    let pinned = format!("anthropic:{PINNED}@2026-10-25");
+    assert!(text.contains(&pinned));
+    std::fs::write(
+        &config,
+        text.replace(&pinned, &format!("anthropic:{dated}@2026-10-25")),
+    )
+    .unwrap();
+
+    let (surveys, judges) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let split = || Split {
+        surveys: surveys.clone(),
+        judges: judges.clone(),
+    };
+    let drivers = [("anthropic".to_owned(), Arc::new(split()) as Arc<_>)].into();
+    let router = Arc::new(MultiProviderRouter::new(drivers, Some("anthropic".into())));
+    let recorded = home.path().join("distill-corpus-v0.live.json");
+    let error = maos_bench::distill_eval::evaluate_at(
+        &scratch,
+        Completions::Record {
+            router,
+            cassette: recorded.clone(),
+            flush: Box::new(|| Ok(())),
+            port: None,
+        },
+        Arc::new(split()),
+    )
+    .unwrap_err();
+    assert!(
+        error.contains("the judge model is not served on the API version"),
+        "{error}"
+    );
+    assert!(
+        !error.contains(dated),
+        "the refusal names no model: {error}"
+    );
+    assert_eq!(surveys.load(Ordering::SeqCst), 0, "no survey was paid for");
+    assert_eq!(judges.load(Ordering::SeqCst), 0, "no judge call was made");
+    assert!(!recorded.exists(), "nothing was recorded");
+
+    // The committed seed replays under the same config: no driver, no refusal.
+    let seed = CassetteReplayProvider::from_file(&scratch.join(CASSETTE), true).unwrap();
+    let replayed = maos_bench::distill_eval::evaluate_at(
+        &scratch,
+        Completions::Replay {
+            driver: Arc::new(seed),
+            cassette: scratch.join(CASSETTE),
+        },
+        Arc::new(CassetteReplayProvider::from_file(&scratch.join(CASSETTE), true).unwrap()),
+    )
+    .unwrap();
+    assert!(replayed.failures.is_empty(), "{:?}", replayed.failures);
 }
 
 /// Counts every call that reaches it, and fails it: any call at all is a
@@ -1431,7 +1527,7 @@ fn a_judge_repeat_reports_both_artifacts_each_with_its_own_digest() {
     assert_eq!(repeat["survey_cassette_sha256"], sha_of(&r.survey).as_str());
 }
 
-/// A repeat record counts every pass in the sidecar's `judge_applied.calls`
+/// A repeat record counts every pass in `judge_applied.calls`, on the line as in the sidecar,
 /// and only the first pass of each finding in the line's `judge_calls`.
 #[test]
 fn a_repeat_record_counts_every_pass_in_the_sidecar_and_first_passes_in_the_line() {
@@ -1444,7 +1540,14 @@ fn a_repeat_record_counts_every_pass_in_the_sidecar_and_first_passes_in_the_line
     assert_eq!(line["judge_repeat"]["judge_calls"], 2 * first_passes);
     assert_eq!(sidecar["judge_applied"]["calls"], 2 * first_passes);
     assert_eq!(sidecar["judge_applied"]["recorded_calls"], 2 * first_passes);
-    assert_eq!(line["judge_applied"]["calls"], first_passes);
+    // The line aggregates the first pass of each finding, the sidecar every pass; the
+    // observation is the same.
+    let (line_applied, sidecar_applied) = (&line["judge_applied"], &sidecar["judge_applied"]);
+    assert_eq!(line_applied["calls"], first_passes);
+    assert_eq!(line_applied["recorded_calls"], first_passes);
+    for key in ["state", "greedy_applied", "reason", "degradations"] {
+        assert_eq!(line_applied[key], sidecar_applied[key], "{key}");
+    }
 }
 
 /// Finding 2 — the recorder would overwrite the source survey with judge-only
@@ -2604,7 +2707,7 @@ fn the_sidecar_records_what_the_driver_published_not_what_the_model_list_says() 
         sidecar["judge_applied"]["degradations"],
         serde_json::json!([])
     );
-    assert_replayed_judge_applied(&line, calls);
+    assert_line_reports_sidecar(&line, &sidecar);
 }
 
 /// A driver that publishes nothing is still held to the pin: a reply naming
@@ -2649,7 +2752,7 @@ fn a_driver_that_publishes_nothing_leaves_the_sidecar_unrecorded_not_false() {
             "degradations": [],
         })
     );
-    assert_replayed_judge_applied(&line, calls);
+    assert_line_reports_sidecar(&line, &sidecar);
     // The reply the pin attributes is recorded although no observation was
     // published, so the recording replays to the very line it was written with.
     let out = eval(
@@ -2665,7 +2768,7 @@ fn a_driver_that_publishes_nothing_leaves_the_sidecar_unrecorded_not_false() {
     let replayed = self::line(&out);
     assert_eq!(replayed["judge_calls"], calls);
     assert_eq!(replayed["pass"], true);
-    assert_replayed_judge_applied(&replayed, calls);
+    assert_line_reports_sidecar(&replayed, &sidecar);
 }
 
 /// The real Anthropic driver over a fake transport that answers like
@@ -2818,7 +2921,7 @@ fn judge_applied_for_a_covered_anthropic_judge_says_the_zero_temperature_was_not
             }),
             "{judge}"
         );
-        assert_replayed_judge_applied(&line, calls);
+        assert_line_reports_sidecar(&line, &sidecar);
         assert!(!sent.is_empty());
         for (version, body) in &sent {
             assert_eq!(version, "2026-10-21", "{judge}");

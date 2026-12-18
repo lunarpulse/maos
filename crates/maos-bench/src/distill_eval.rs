@@ -520,6 +520,19 @@ fn run(
     // resolve would otherwise be reported as if it had been served.
     maos_providers::known_models::check(&judge_provider, &model)
         .map_err(|e| format!("{}: {e}", scorer::JUDGE_CONFIG))?;
+    // A live judge is asked only through a driver that serves its id on the
+    // API version it sends, and that is known here, before the surveys that
+    // precede the first judge call are paid for. A replay never reaches a
+    // driver, so a recording of a judge the current version no longer serves
+    // still verifies.
+    if matches!(completions, Completions::Record { .. })
+        && !maos_providers::request_plan::serviceable(&judge_provider, &model)
+    {
+        return Err(format!(
+            "{}: the judge model is not served on the API version its provider driver sends",
+            scorer::JUDGE_CONFIG
+        ));
+    }
     // Story 28-3 (28.3 plan, preflight): everything knowable before a paid
     // call is resolved first — the floors (a bad record is an error, never a
     // silent fallback) and the corpus's structure — so an invalid run spends
@@ -555,6 +568,12 @@ fn run(
     let route = |driver: Arc<dyn maos_providers::Provider>| {
         let drivers = BTreeMap::from([(provider.clone(), driver)]);
         Arc::new(MultiProviderRouter::new(drivers, Some(provider.clone())))
+    };
+    // A replay's judge provenance is what its recording says, not what the
+    // replayed calls could observe.
+    let replay_driver = match &completions {
+        Completions::Replay { driver, .. } => Some(Arc::clone(driver)),
+        Completions::Record { .. } => None,
     };
     let (router, cassette, flush, record_port) = match completions {
         Completions::Replay { driver, cassette } => (route(driver), cassette, None, None),
@@ -975,6 +994,24 @@ fn run(
         )
         .map_err(|e| format!("verdicts sidecar {sidecar:?}: {e}"))?;
     }
+    // The result line carries the aggregate the sidecar of a recording does,
+    // over the first pass of each finding (the calls its `judge_calls` counts):
+    // observed for a live record, read back from the recording for a replay of
+    // it (its last entries are the judge calls), `unrecorded` for a recording
+    // that predates the applied record.
+    let judge_made = judge_applied_calls.len();
+    let line_applied: Vec<Applied> = match replay_driver
+        .as_ref()
+        .and_then(|driver| driver.recorded_applied())
+    {
+        Some(recorded) if recorded.len() >= judge_made => {
+            recorded[recorded.len() - judge_made..].to_vec()
+        }
+        _ => judge_applied_calls.clone(),
+    }
+    .into_iter()
+    .step_by(repeats)
+    .collect();
     let judge_provenance = scorer::judge_provenance(&rows, live);
     let mut score = scorer::score(&facts)?;
     // Story 28-3 (D-28-3-04 C): the run's own SURVEY completions decide the
@@ -1080,7 +1117,7 @@ fn run(
         "prompt_version": researcher::SYNTHESIS_PROMPT_VERSION,
         "prompt_template_sha256": sha256_hex(researcher::SYNTHESIS_PROMPT_TEMPLATE.as_bytes()),
         "judge_prompt_sha256": sha256_hex(scorer::JUDGE_PROMPT.as_bytes()),
-        "judge_applied": replayed_judge_applied(judge_calls),
+        "judge_applied": judge_applied(&line_applied),
         "completions_consumed": calls,
         "judge_calls": judge_calls,
         "judge_tokens_minted": judge_tokens.len(),
@@ -1482,24 +1519,6 @@ pub fn judge_applied(calls: &[Applied]) -> serde_json::Value {
     applied_object("unrecorded", null, Some(reason), total, 0, &degradations)
 }
 
-/// The result line's answer, derivable from its cassette alone: a cassette
-/// carries no applied record, so a run with judge calls was replayed from
-/// before one existed, and a run with none asked nothing.
-fn replayed_judge_applied(judge_calls: usize) -> serde_json::Value {
-    if judge_calls == 0 {
-        return judge_applied(&[]);
-    }
-    let reason = UnrecordedWhy::PreS6Replay.as_str();
-    applied_object(
-        "unrecorded",
-        serde_json::Value::Null,
-        Some(reason),
-        judge_calls,
-        0,
-        &BTreeSet::new(),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1625,10 +1644,7 @@ mod tests {
         );
         let text = got.to_string();
         assert!(!text.contains("true") && !text.contains("false"), "{text}");
-        // The result line says the same for a run with judge calls, and says
-        // no call was made for one without.
-        assert_eq!(replayed_judge_applied(3), got);
-        assert_eq!(replayed_judge_applied(0)["reason"], "no_judge_calls");
-        assert_eq!(replayed_judge_applied(0)["state"], "unrecorded");
+        assert_eq!(judge_applied(&[])["reason"], "no_judge_calls");
+        assert_eq!(judge_applied(&[])["state"], "unrecorded");
     }
 }

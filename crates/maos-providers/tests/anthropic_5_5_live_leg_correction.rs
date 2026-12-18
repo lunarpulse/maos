@@ -99,8 +99,8 @@ fn wire_bytes(req: &InferenceRequest) -> Vec<u8> {
 
 /// One tab-separated line per case: model id, requested
 /// temperature (`0.0`, `0.25` or `none`), `max_tokens`, then the exact body.
-/// Captured from the driver before the resolver cutover; never regenerated
-/// from newer code.
+/// A fixed input of the previous wire contract; never regenerated from the
+/// driver.
 const GOLDENS: &str = include_str!("fixtures/anthropic_wire_goldens_31_4.txt");
 
 const TEMPERATURES: [(&str, Option<f32>); 3] =
@@ -920,7 +920,7 @@ fn non_json_error_pages_stay_readable() {
     assert_eq!(text, "<html>502 Bad Gateway</html>");
 }
 
-// ---- Request goldens: header and body bytes, pinned before the version cutover ----
+// ---- Request goldens: header and body bytes of the previous wire contract, held by digest ----
 
 fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
@@ -930,9 +930,9 @@ fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
-/// SHA-256 of each before golden file exactly as committed. The builder that
-/// produced these bytes is gone, so they are held by digest and never
-/// regenerated.
+/// SHA-256 of each previous-contract golden file exactly as committed. The
+/// files are fixed inputs: the served-version goldens are checked against them
+/// by a stated delta and nothing regenerates them from the driver.
 const BEFORE_SHA256: [(&str, &str); 2] = [
     (
         "anthropic_wire_goldens_31_4.txt",

@@ -33,7 +33,7 @@ const RESOLVED: &[(&str, bool, Option<&str>)] = &[
     ("claude-haiku-5-5", true, Some("disabled")),
     ("claude-haiku-4-5-20251001", false, None),
     ("claude-haiku-4-5", true, None),
-    // Resolved by a family grammar but not named by the reviewed evidence.
+    // Named by the reviewed evidence but outside the bounded served inventory.
     ("claude-fable-5-2", false, None),
     ("claude-opus-4-5", false, None),
     // Snapshot spellings.
