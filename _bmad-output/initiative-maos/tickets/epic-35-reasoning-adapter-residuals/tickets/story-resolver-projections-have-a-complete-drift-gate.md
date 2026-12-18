@@ -33,6 +33,7 @@ No new profile facts, default, price or retirement decisions; no new dependencie
 cargo test --locked --offline -p maos-bin --test request_plan_parity_31_4
 cargo test --locked --offline -p maos-bin --lib
 cargo test --locked --offline -p maos-bin
+cargo test --locked --offline -p maos-providers
 cargo run --locked --offline -p xtask -- check-kernel-baseline
 ```
 The existing parity target has named tests at HEAD (`request_plan_parity_31_4.rs:193,612`); add witnesses for complete table and grammar partitions. Require nonzero count for every test command, planted red per new fix, and baseline/full-suite comparison for each touched crate with parent known reds/flakes. Add all extra touched-crate suite commands to both entry verify and this section.

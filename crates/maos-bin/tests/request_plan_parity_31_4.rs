@@ -1284,3 +1284,692 @@ fn the_continuation_pins_are_served_pins() {
         ("gemini-3.5-flash-lite", "kimi-k3.1-pro")
     );
 }
+
+// ---------------------------------------------------------------------------
+// The complete drift gate.
+//
+// Every family grammar admits one or two digit numbers, so its version space
+// is finite: (major, minor) in 0..=99 x 0..=99. The gate does not sample it.
+// It enumerates every id of every grammar (both spellings of the minor, dated
+// and undated), normalizes what each implementation says about each id into
+// one row, and compares the two complete tables.
+// ---------------------------------------------------------------------------
+
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Everything either implementation decides about one `(provider, id)`, in one
+/// shape. A refused id is the all-default row.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct Row {
+    resolves: bool,
+    /// Whether the driver serves the id (`None` while the id is refused).
+    serviceable: Option<bool>,
+    served_cap: Option<u32>,
+    off_sent: Option<String>,
+    off_accepted: Option<String>,
+    default_on: bool,
+    efforts: Option<Vec<String>>,
+    fixed_sampling: Option<bool>,
+    off_available: Option<bool>,
+    responses_max_output: Option<u32>,
+    continuation: Option<&'static str>,
+}
+
+type Key = (String, String);
+type Table = BTreeMap<Key, Row>;
+
+fn levels(facts: &serde_json::Value) -> Vec<String> {
+    facts["effort"]["levels"]
+        .as_array()
+        .expect("effort levels")
+        .iter()
+        .map(|level| level.as_str().expect("level").to_owned())
+        .collect()
+}
+
+/// The row the full resolver and the reviewed declaration give `(provider, id)`.
+fn full_row(profiles: &ModelProfiles, declared: &BTreeSet<Key>, provider: &str, id: &str) -> Row {
+    use maos_providers::model_profiles::ProfileSource;
+    let profile = match profiles.resolve(provider, id) {
+        Ok(profile) => profile,
+        Err(ProfileError::UnknownModel(_)) => return Row::default(),
+        Err(other) => panic!("{provider}/{id:?}: {other:?}"),
+    };
+    let facts = &profile.facts;
+    let mut row = Row {
+        resolves: true,
+        serviceable: Some(true),
+        ..Row::default()
+    };
+    match provider {
+        "anthropic" => {
+            let served = facts.get("served_api_version") == Some(&serde_json::json!(API_VERSION));
+            row.serviceable = Some(served);
+            if served {
+                row.served_cap = Some(
+                    u32::try_from(facts["max_output_tokens"].as_u64().expect("ceiling"))
+                        .expect("ceiling"),
+                );
+            }
+            let (code, ver) = code_and_version(id);
+            let off = &facts["thinking"]["off"];
+            if driver_sends_switch(&code, ver) {
+                row.off_sent = off["value"].as_str().map(str::to_owned);
+            }
+            if off["kind"].as_str() == Some("guaranteed") {
+                row.off_accepted = off["value"].as_str().map(str::to_owned);
+            }
+            row.default_on = facts["thinking"]["default_on"].as_bool() == Some(true);
+        }
+        "openai" => {
+            let label = match &profile.source {
+                ProfileSource::Declared { entry } => entry,
+                ProfileSource::Inherited { from } => from,
+            };
+            let responses = facts.get("dialect") == Some(&serde_json::json!("responses"));
+            row.serviceable = Some(!label.starts_with("gpt-sol@") || responses);
+            if responses {
+                row.efforts = Some(levels(facts));
+                row.responses_max_output = Some(
+                    u32::try_from(facts["max_output_tokens"].as_u64().expect("ceiling"))
+                        .expect("ceiling"),
+                );
+            }
+        }
+        "kimi" => {
+            row.efforts = Some(levels(facts));
+            row.fixed_sampling = Some(facts["sampling"].as_str() == Some("fixed"));
+            row.off_available = Some(facts["thinking"]["off"]["kind"].as_str() != Some("none"));
+            row.default_on = facts["thinking"]["default_on"].as_bool() == Some(true);
+        }
+        _ => {}
+    }
+    // A driver carries a tool turn only on the ids the profile declares.
+    if declared.contains(&(provider.to_owned(), id.to_owned())) {
+        row.continuation = declared_capability(profiles, provider, id).map(|kind| kind.as_str());
+    }
+    row
+}
+
+/// The row the compact runtime projections give `(provider, id)`.
+fn compact_row(provider: &str, id: &str) -> Row {
+    let resolves = maos_providers::known_models::check(provider, id).is_ok();
+    let mut row = Row {
+        resolves,
+        serviceable: resolves.then(|| serviceable(provider, id)),
+        continuation: continuation_kind(provider, id).map(|kind| kind.as_str()),
+        ..Row::default()
+    };
+    match provider {
+        "anthropic" => {
+            row.served_cap = served_output_cap(id);
+            if let Some(plan) = anthropic(id) {
+                row.off_sent = plan.thinking_off.map(str::to_owned);
+                row.off_accepted = plan.thinking_off_accepted.map(str::to_owned);
+            }
+            row.default_on = thinking_default_on(id);
+        }
+        "openai" => {
+            if let Some(plan) = responses(id) {
+                row.efforts = Some(plan.effort_levels.iter().map(|l| (*l).to_owned()).collect());
+                row.responses_max_output = Some(plan.max_output_tokens);
+            }
+        }
+        "kimi" => {
+            if let Some(plan) = kimi(id) {
+                row.efforts = Some(plan.effort_levels.iter().map(|l| (*l).to_owned()).collect());
+                row.fixed_sampling = Some(plan.fixed_sampling);
+                row.off_available = Some(plan.thinking_off_available);
+                row.default_on = plan.thinking_default_on;
+            }
+        }
+        _ => {}
+    }
+    row
+}
+
+/// A family grammar `<prefix>{major}[<separator>{minor}]<suffix>[-{date8}]`
+/// and the reviewed boundaries of its family.
+struct Grammar {
+    provider: String,
+    family: String,
+    prefix: String,
+    separator: char,
+    suffix: String,
+    dated: bool,
+    /// Baseline, then every `at`, ascending.
+    boundaries: Vec<(u32, u32)>,
+}
+
+impl Grammar {
+    /// The id of `(major, minor)`; `bare` leaves out a zero minor.
+    fn spell(&self, (major, minor): (u32, u32), bare: bool, date: Option<&str>) -> String {
+        let mut id = format!("{}{major}", self.prefix);
+        if !bare {
+            id.push(self.separator);
+            id.push_str(&minor.to_string());
+        }
+        id.push_str(&self.suffix);
+        if let Some(date) = date {
+            id.push('-');
+            id.push_str(date);
+        }
+        id
+    }
+}
+
+fn grammars() -> Vec<Grammar> {
+    let doc: toml::Table = PROFILE_TOML.parse().expect("profile TOML");
+    let mut out = Vec::new();
+    for (name, family) in doc["families"].as_table().expect("families") {
+        let grammar = family["grammar"].as_str().expect("grammar");
+        let (prefix, rest) = grammar.split_once("{major}").expect("{major}");
+        let dated = rest.contains("[-{date8}]");
+        let rest = rest.strip_suffix("[-{date8}]").unwrap_or(rest);
+        let (separator, suffix) = if let Some(tail) = rest.strip_prefix("[.{minor}]") {
+            ('.', tail)
+        } else if let Some(tail) = rest.strip_prefix("[-{minor}]") {
+            ('-', tail)
+        } else {
+            panic!("unexpected grammar shape in the reviewed file")
+        };
+        let mut boundaries = vec![version(
+            family["baseline_version"].as_str().expect("baseline"),
+        )];
+        for entry in family
+            .get("versions")
+            .and_then(toml::Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            boundaries.push(version(entry["at"].as_str().expect("at")));
+        }
+        out.push(Grammar {
+            provider: family["provider"].as_str().expect("provider").to_owned(),
+            family: name.clone(),
+            prefix: prefix.to_owned(),
+            separator,
+            suffix: suffix.to_owned(),
+            dated,
+            boundaries,
+        });
+    }
+    out
+}
+
+/// The `(major, minor)` index space of a grammar: one or two digit numbers.
+const SPACE: u32 = 100;
+
+fn at_index(index: u32) -> (u32, u32) {
+    (index / SPACE, index % SPACE)
+}
+
+fn index_of((major, minor): (u32, u32)) -> u32 {
+    major * SPACE + minor
+}
+
+const DATE: &str = "20261001";
+
+/// Every id the grammars admit (each version, each spelling of a zero minor,
+/// undated and dated), every declared and exact id, and ids no grammar covers.
+fn universe(declared: &BTreeSet<Key>) -> BTreeSet<Key> {
+    let mut ids: BTreeSet<Key> = declared.clone();
+    for grammar in grammars() {
+        for index in 0..SPACE * SPACE {
+            let version = at_index(index);
+            let dates: &[Option<&str>] = if grammar.dated {
+                &[None, Some(DATE)]
+            } else {
+                &[None]
+            };
+            for date in dates {
+                ids.insert((
+                    grammar.provider.clone(),
+                    grammar.spell(version, false, *date),
+                ));
+                if version.1 == 0 {
+                    ids.insert((
+                        grammar.provider.clone(),
+                        grammar.spell(version, true, *date),
+                    ));
+                }
+            }
+        }
+    }
+    for provider in maos_providers::PROVIDER_IDS {
+        for id in ["", "unknown", "gpt-4o", "llama3.1:8b", "claude-haiku-5-5"] {
+            ids.insert(((*provider).to_owned(), id.to_owned()));
+        }
+    }
+    ids
+}
+
+/// The two complete tables over the whole universe, and its size. A table holds
+/// every id its implementation does not refuse outright, so an id one side
+/// admits and the other refuses is an added or missing row.
+fn tables() -> &'static (Table, Table, usize) {
+    static TABLES: std::sync::OnceLock<(Table, Table, usize)> = std::sync::OnceLock::new();
+    TABLES.get_or_init(|| {
+        let doc: toml::Table = PROFILE_TOML.parse().expect("profile TOML");
+        let profiles = parse(PROFILE_TOML).expect("reviewed profile validates");
+        let declared = declared_ids_by_provider(&doc);
+        let universe = universe(&declared);
+        let (mut full, mut compact) = (Table::new(), Table::new());
+        for (provider, id) in &universe {
+            for (table, row) in [
+                (&mut full, full_row(&profiles, &declared, provider, id)),
+                (&mut compact, compact_row(provider, id)),
+            ] {
+                if row != Row::default() {
+                    table.insert((provider.clone(), id.clone()), row);
+                }
+            }
+        }
+        (full, compact, universe.len())
+    })
+}
+
+/// Rows only the full table has (`missing`), only the compact table has
+/// (`added`), and rows both have that differ (`altered`).
+fn drift(full: &Table, compact: &Table) -> Vec<String> {
+    let mut out = Vec::new();
+    for (key, row) in full {
+        match compact.get(key) {
+            None => out.push(format!("missing {key:?}: {row:?}")),
+            Some(other) if other != row => {
+                out.push(format!(
+                    "altered {key:?}: full {row:?} vs compact {other:?}"
+                ));
+            }
+            Some(_) => {}
+        }
+    }
+    for (key, row) in compact {
+        if !full.contains_key(key) {
+            out.push(format!("added {key:?}: {row:?}"));
+        }
+    }
+    out
+}
+
+/// The compact projections and the full resolver give the same row for every id
+/// of every grammar, every declared id and every exact entry: same resolution,
+/// same served ceiling, same driver-sent and accepted off switch, same
+/// default-on, same Kimi and Responses plans, same admission and same
+/// continuation capability, unsupported combinations included.
+#[test]
+fn the_complete_normalized_tables_agree_over_the_whole_grammar_space() {
+    let (full, compact, universe) = tables();
+    let drifted = drift(full, compact);
+    assert!(
+        drifted.is_empty(),
+        "{} rows drifted; first: {:#?}",
+        drifted.len(),
+        &drifted[..drifted.len().min(5)]
+    );
+    assert_eq!(full.len(), compact.len());
+    // Ten grammars x 10_100 versions (a bare major is the zero minor), the
+    // four Anthropic ones also dated, plus declared and foreign ids.
+    assert!(*universe > 140_000, "{universe}");
+    let resolved = full.values().filter(|row| row.resolves).count();
+    assert!(resolved > 40_000, "{resolved}");
+    // Unsupported combinations are rows too: resolved but not served, and
+    // resolved without a tool turn.
+    let unserved = full
+        .values()
+        .filter(|row| row.serviceable == Some(false))
+        .count();
+    let carried = full
+        .values()
+        .filter(|row| row.continuation.is_some())
+        .count();
+    assert!(unserved > 1_000, "{unserved}");
+    assert_eq!(carried, 17, "the continuation rows of the declaration");
+    let served = full.values().filter(|row| row.served_cap.is_some()).count();
+    assert_eq!(served, served_table().len());
+    assert_eq!(
+        full.values()
+            .filter(|row| row.responses_max_output.is_some())
+            .count(),
+        responses_table().len()
+    );
+}
+
+/// The ids the reviewed file names exactly: every `served` and `dialect` id
+/// and every declared id that carries a tool turn.
+fn exact_ids(doc: &toml::Table, full_of: &dyn Fn(&str, &str) -> Row) -> BTreeSet<Key> {
+    let mut out = BTreeSet::new();
+    for family in doc["families"].as_table().expect("families").values() {
+        let provider = family["provider"].as_str().expect("provider");
+        let layers = std::iter::once(family).chain(
+            family
+                .get("versions")
+                .and_then(toml::Value::as_array)
+                .into_iter()
+                .flatten(),
+        );
+        for layer in layers {
+            for list in ["served", "dialect"] {
+                for id in layer
+                    .get(list)
+                    .and_then(|list| list["ids"].as_array())
+                    .into_iter()
+                    .flatten()
+                {
+                    out.insert((provider.to_owned(), id.as_str().expect("id").to_owned()));
+                }
+            }
+        }
+    }
+    for (provider, id) in declared_ids_by_provider(doc) {
+        if full_of(&provider, &id).continuation.is_some() {
+            out.insert((provider, id));
+        }
+    }
+    out
+}
+
+/// One implementation's row at every version of a grammar, in version order.
+fn scan(grammar: &Grammar, row: &dyn Fn(&str, &str) -> Row) -> Vec<Row> {
+    (0..SPACE * SPACE)
+        .map(|index| {
+            row(
+                &grammar.provider,
+                &grammar.spell(at_index(index), false, None),
+            )
+        })
+        .collect()
+}
+
+/// Indexes where a row differs from the one before (index 0 starts the first).
+fn change_points(rows: &[Row]) -> Vec<u32> {
+    (0..rows.len())
+        .filter(|&i| i == 0 || rows[i] != rows[i - 1])
+        .map(|i| u32::try_from(i).expect("index"))
+        .collect()
+}
+
+/// The version partition of each grammar, derived by scanning both
+/// implementations over the whole finite version space: the change points are
+/// the same, lie only on boundaries the reviewed file declares, and every
+/// reviewed interval is constant at its endpoints, their predecessors and
+/// successors and an interior point. The scan covers all 10_000 versions, so
+/// the intervals tile the grammar's decisions with nothing left to sample.
+#[test]
+fn the_version_partitions_derived_from_both_implementations_are_the_reviewed_boundaries() {
+    let doc: toml::Table = PROFILE_TOML.parse().expect("profile TOML");
+    let profiles = parse(PROFILE_TOML).expect("reviewed profile validates");
+    let declared = declared_ids_by_provider(&doc);
+    let full_of = |provider: &str, id: &str| full_row(&profiles, &declared, provider, id);
+
+    let steps: Vec<_> = maos_providers::request_plan::anthropic_steps().collect();
+    let exact = exact_ids(&doc, &full_of);
+    let mut partitions = 0usize;
+    for grammar in grammars() {
+        let full = scan(&grammar, &full_of);
+        let compact = scan(&grammar, &compact_row);
+        let (full_points, compact_points) = (change_points(&full), change_points(&compact));
+        assert_eq!(
+            full_points, compact_points,
+            "{}: the implementations partition the versions differently",
+            grammar.family
+        );
+        let reviewed: Vec<u32> = grammar.boundaries.iter().map(|b| index_of(*b)).collect();
+        assert!(reviewed.windows(2).all(|pair| pair[0] < pair[1]));
+        // An id the file names exactly (served, sent through Responses, or
+        // carrying a tool turn) is a point of its own: it and its successor
+        // start a decision.
+        let spelled: BTreeMap<String, u32> = (0..SPACE * SPACE)
+            .flat_map(|index| {
+                let version = at_index(index);
+                let mut spellings = vec![(grammar.spell(version, false, None), index)];
+                if version.1 == 0 {
+                    spellings.push((grammar.spell(version, true, None), index));
+                }
+                spellings
+            })
+            .collect();
+        let mut allowed: BTreeSet<u32> = reviewed.iter().copied().collect();
+        for (provider, id) in &exact {
+            if *provider == grammar.provider {
+                if let Some(index) = spelled.get(id) {
+                    allowed.extend([*index, index + 1]);
+                }
+            }
+        }
+        for point in &full_points[1..] {
+            assert!(
+                allowed.contains(point),
+                "{}: a change point at {:?} is neither a reviewed boundary nor an exact id",
+                grammar.family,
+                at_index(*point)
+            );
+        }
+        assert!(
+            full_points.contains(&reviewed[0]),
+            "{}: the baseline is a change point",
+            grammar.family
+        );
+        if grammar.provider == "anthropic" {
+            let code = grammar
+                .family
+                .strip_prefix("claude-")
+                .expect("claude family");
+            let own: Vec<_> = steps.iter().filter(|step| step.family == code).collect();
+            assert!(!own.is_empty(), "{}", grammar.family);
+            assert_eq!(
+                own[0].at, grammar.boundaries[0],
+                "{}: baseline",
+                grammar.family
+            );
+            assert!(own.windows(2).all(|pair| pair[0].at < pair[1].at));
+            for step in &own {
+                assert!(
+                    grammar.boundaries.contains(&step.at),
+                    "{}: a compact step at {:?} is not a reviewed boundary",
+                    grammar.family,
+                    step.at
+                );
+                assert!(
+                    full_points.contains(&index_of(step.at)),
+                    "{}: a compact step at {:?} changes no decision",
+                    grammar.family,
+                    step.at
+                );
+            }
+        }
+
+        let mut bounds: Vec<u32> = allowed.iter().copied().collect();
+        bounds.push(SPACE * SPACE);
+        // Below the baseline every version is refused alike.
+        let mut intervals = vec![(0, bounds[0])];
+        intervals.extend(bounds.windows(2).map(|pair| (pair[0], pair[1])));
+        assert_eq!(
+            intervals.iter().map(|(lo, hi)| hi - lo).sum::<u32>(),
+            SPACE * SPACE
+        );
+        for (lo, hi) in intervals {
+            if lo == hi {
+                continue;
+            }
+            let probes = [lo, lo + 1, lo + (hi - lo) / 2, hi - 2, hi - 1];
+            for index in probes.into_iter().filter(|i| (lo..hi).contains(i)) {
+                let (first_full, full) = (&full, &full[index as usize]);
+                let compact = &compact[index as usize];
+                assert_eq!(full, compact, "{} at {:?}", grammar.family, at_index(index));
+                assert_eq!(
+                    full,
+                    &first_full[lo as usize],
+                    "{} at {:?}: not constant over its interval",
+                    grammar.family,
+                    at_index(index)
+                );
+            }
+            partitions += 1;
+        }
+    }
+    assert!(partitions >= 20, "{partitions}");
+}
+
+/// Every id one edit away from `id` over an alphabet of the characters a
+/// malformed spelling is made of: deletions, substitutions and insertions at
+/// every position, including a sign, a space, a newline, a wider digit, a
+/// leading zero and the family separators.
+fn neighbours(id: &str) -> BTreeSet<String> {
+    const ALPHABET: &[char] = &[
+        '0', '1', '5', '9', '-', '.', ' ', '+', 'a', 'A', '_', '\n', '５',
+    ];
+    let chars: Vec<char> = id.chars().collect();
+    let mut out = BTreeSet::new();
+    for at in 0..=chars.len() {
+        for extra in ALPHABET {
+            let mut inserted = chars.clone();
+            inserted.insert(at, *extra);
+            out.insert(inserted.into_iter().collect());
+        }
+        if at < chars.len() {
+            let mut deleted = chars.clone();
+            deleted.remove(at);
+            out.insert(deleted.into_iter().collect());
+            for extra in ALPHABET {
+                let mut replaced = chars.clone();
+                replaced[at] = *extra;
+                out.insert(replaced.into_iter().collect());
+            }
+        }
+    }
+    out.remove(id);
+    out
+}
+
+/// Malformed spellings: every single-edit neighbour of each reviewed boundary,
+/// its predecessor and successor (both spellings of a zero minor, undated and
+/// dated) resolves alike in both implementations, and a snapshot date's value
+/// never changes the decision, only its shape.
+#[test]
+fn single_edit_malformed_neighbours_of_every_boundary_resolve_alike() {
+    let doc: toml::Table = PROFILE_TOML.parse().expect("profile TOML");
+    let profiles = parse(PROFILE_TOML).expect("reviewed profile validates");
+    let declared = declared_ids_by_provider(&doc);
+    let (mut checked, mut resolved) = (0usize, 0usize);
+    for grammar in grammars() {
+        let mut seeds = BTreeSet::new();
+        for boundary in &grammar.boundaries {
+            let index = index_of(*boundary);
+            for version in [index - 1, index, index + 1].map(at_index) {
+                let dates: &[Option<&str>] = if grammar.dated {
+                    &[None, Some(DATE)]
+                } else {
+                    &[None]
+                };
+                for date in dates {
+                    seeds.insert(grammar.spell(version, false, *date));
+                    if version.1 == 0 {
+                        seeds.insert(grammar.spell(version, true, *date));
+                    }
+                }
+            }
+        }
+        let mut probes = BTreeSet::new();
+        for seed in &seeds {
+            probes.extend(neighbours(seed));
+            probes.insert(seed.clone());
+        }
+        if grammar.dated {
+            // The date is read for its shape alone.
+            let base = grammar.boundaries[0];
+            let reference = full_row(
+                &profiles,
+                &declared,
+                &grammar.provider,
+                &grammar.spell(base, false, Some(DATE)),
+            );
+            assert!(reference.resolves);
+            for date in ["00000000", "99999999", "20260230", "19700101"] {
+                let id = grammar.spell(base, false, Some(date));
+                assert_eq!(
+                    full_row(&profiles, &declared, &grammar.provider, &id),
+                    reference
+                );
+                assert_eq!(compact_row(&grammar.provider, &id), reference);
+            }
+        }
+        for id in &probes {
+            let (full, compact) = (
+                full_row(&profiles, &declared, &grammar.provider, id),
+                compact_row(&grammar.provider, id),
+            );
+            assert_eq!(full, compact, "{}: a malformed neighbour", grammar.family);
+            checked += 1;
+            resolved += usize::from(full.resolves);
+        }
+    }
+    assert!(checked > 30_000, "{checked}");
+    assert!(
+        resolved > 100 && resolved < checked / 4,
+        "{resolved} / {checked}"
+    );
+}
+
+/// The gate reports each kind of drift, from either side: a row only one table
+/// has, a row both have that differ, and a row the other lacks.
+#[test]
+fn the_gate_reports_added_missing_and_altered_rows_from_either_side() {
+    // The gate function alone, on a table and its mirror: independent of any
+    // real drift between the implementations.
+    let full = &tables().0;
+    let compact = full;
+    let served = ("anthropic".to_owned(), "claude-sonnet-5-5".to_owned());
+    let unsupported = (
+        "anthropic".to_owned(),
+        "claude-opus-4-5-20251101".to_owned(),
+    );
+    assert!(compact[&served].served_cap.is_some());
+    assert_eq!(compact[&unsupported].served_cap, None);
+    assert!(compact[&unsupported].resolves);
+
+    let only = |table: &Table, key: &Key| {
+        let mut table = table.clone();
+        table.remove(key);
+        table
+    };
+    let changed = |table: &Table, key: &Key, edit: fn(&mut Row)| {
+        let mut table = table.clone();
+        edit(table.get_mut(key).expect("row"));
+        table
+    };
+    let kind = |report: Vec<String>| {
+        assert_eq!(report.len(), 1, "{report:?}");
+        report[0].split(' ').next().expect("kind").to_owned()
+    };
+
+    // A compact-only change and a full-only change, each of the three kinds.
+    assert_eq!(kind(drift(full, &only(compact, &served))), "missing");
+    assert_eq!(kind(drift(&only(full, &served), compact)), "added");
+    for edit in [
+        (|row: &mut Row| row.served_cap = Some(1)) as fn(&mut Row),
+        |row| row.off_sent = Some("disabled".into()),
+        |row| row.default_on = !row.default_on,
+        |row| row.continuation = None,
+        |row| row.serviceable = Some(false),
+    ] {
+        assert_eq!(
+            kind(drift(full, &changed(compact, &served, edit))),
+            "altered"
+        );
+        assert_eq!(
+            kind(drift(&changed(full, &served, edit), compact)),
+            "altered"
+        );
+    }
+    let mut admitted = compact.clone();
+    admitted.insert(
+        ("anthropic".to_owned(), "claude-opus-4-4".to_owned()),
+        Row {
+            resolves: true,
+            ..Row::default()
+        },
+    );
+    assert_eq!(kind(drift(full, &admitted)), "added");
+    assert!(drift(full, compact).is_empty());
+}

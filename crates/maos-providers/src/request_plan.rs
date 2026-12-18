@@ -11,10 +11,11 @@
 //! truth: this crate carries no TOML parser and linking the full profile
 //! resolver into the host overshot the container image cap, so the
 //! facts the driver reads are mirrored below. The `request_plan_parity_31_4`
-//! test in `maos-bin` checks this table against the full resolver for every
-//! declared id and every family version boundary, and compares the served table
-//! with the profile's `served` layers entry for entry, so a
-//! reviewed fact changing without this table (or the reverse) is red.
+//! test in `maos-bin` compares the complete normalized table of this module
+//! with the full resolver over every id of every family grammar (the version
+//! grammar is finite: one or two digit numbers) and compares the served table
+//! with the profile's `served` layers entry for entry, so a reviewed fact
+//! changing without this table (or the reverse) is red.
 //!
 //! Resolution follows the profile's rules: the id must match a family grammar
 //! `claude-<family>-{major}[-{minor}][-{date8}]` (1-2 digit numbers, an
@@ -132,6 +133,32 @@ pub struct RequestPlan {
 struct Step {
     at: (u32, u32),
     plan: RequestPlan,
+    /// `thinking.default_on` from `at` on.
+    thinking_default_on: bool,
+}
+
+/// One row of the complete Anthropic step table: the facts every id of
+/// `family` at or above `at` (and below the next row) carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AnthropicStep {
+    pub family: &'static str,
+    pub at: (u32, u32),
+    pub plan: RequestPlan,
+    pub thinking_default_on: bool,
+}
+
+/// The complete Anthropic step table, family by family, each family's steps
+/// ascending: what [`anthropic`] and [`thinking_default_on`] read and nothing
+/// else.
+pub fn anthropic_steps() -> impl Iterator<Item = AnthropicStep> {
+    FAMILIES.iter().flat_map(|family| {
+        family.steps.iter().map(|step| AnthropicStep {
+            family: family.name,
+            at: step.at,
+            plan: step.plan,
+            thinking_default_on: step.thinking_default_on,
+        })
+    })
 }
 
 struct Family {
@@ -159,11 +186,19 @@ const FAMILIES: &[Family] = &[
             Step {
                 at: (4, 5),
                 plan: plan(None, DISABLED),
+                thinking_default_on: false,
+            },
+            // Opus 5.0 thinks by default.
+            Step {
+                at: (5, 0),
+                plan: plan(None, DISABLED),
+                thinking_default_on: true,
             },
             // Opus 5.5 has no off switch.
             Step {
                 at: (5, 5),
                 plan: plan(None, None),
+                thinking_default_on: true,
             },
         ],
     },
@@ -173,11 +208,19 @@ const FAMILIES: &[Family] = &[
             Step {
                 at: (4, 6),
                 plan: plan(None, DISABLED),
+                thinking_default_on: false,
+            },
+            // Sonnet 5.0 thinks by default.
+            Step {
+                at: (5, 0),
+                plan: plan(None, DISABLED),
+                thinking_default_on: true,
             },
             // Sonnet 5.5 rejects `"disabled"` and takes `"between_tools"`.
             Step {
                 at: (5, 5),
                 plan: plan(Some("between_tools"), None),
+                thinking_default_on: true,
             },
         ],
     },
@@ -187,11 +230,14 @@ const FAMILIES: &[Family] = &[
             Step {
                 at: (4, 5),
                 plan: plan(None, DISABLED),
+                thinking_default_on: false,
             },
-            // Haiku 5.5 accepts `"disabled"` at `high` effort or below.
+            // Haiku 5.5 thinks by default and accepts `"disabled"` at `high`
+            // effort or below.
             Step {
                 at: (5, 5),
                 plan: plan(DISABLED, DISABLED),
+                thinking_default_on: true,
             },
         ],
     },
@@ -200,6 +246,7 @@ const FAMILIES: &[Family] = &[
         steps: &[Step {
             at: (5, 0),
             plan: plan(None, None),
+            thinking_default_on: true,
         }],
     },
 ];
@@ -237,29 +284,26 @@ fn parse(model_id: &str) -> Option<(&'static Family, (u32, u32))> {
     Some((family, (major, minor.unwrap_or(0))))
 }
 
+/// The step of the family `model_id` parses under whose facts apply to it, or
+/// `None` when the id is below its family baseline or outside every grammar.
+fn step(model_id: &str) -> Option<&'static Step> {
+    let (family, version) = parse(model_id)?;
+    let n = family.steps.partition_point(|step| step.at <= version);
+    n.checked_sub(1).map(|i| &family.steps[i])
+}
+
 /// Whether the model thinks before answering unless a request switches it
 /// off (`thinking.default_on`). `false` for an id the profile does not
-/// resolve. A projection like [`RequestPlan`]: Opus, Sonnet and Fable from 5.0
-/// and Haiku from 5.5.
+/// resolve.
 pub fn thinking_default_on(model_id: &str) -> bool {
-    let Some((family, version)) = parse(model_id) else {
-        return false;
-    };
-    anthropic(model_id).is_some()
-        && match family.name {
-            "opus" | "sonnet" | "fable" => version >= (5, 0),
-            "haiku" => version >= (5, 5),
-            _ => false,
-        }
+    step(model_id).is_some_and(|step| step.thinking_default_on)
 }
 
 /// The request plan for an Anthropic `model_id`, or `None` when the reviewed
 /// profile does not resolve it. The driver refuses such an id before building
 /// a request, so a `None` here never reaches the wire.
 pub fn anthropic(model_id: &str) -> Option<RequestPlan> {
-    let (family, version) = parse(model_id)?;
-    let n = family.steps.partition_point(|step| step.at <= version);
-    n.checked_sub(1).map(|i| family.steps[i].plan)
+    step(model_id).map(|step| step.plan)
 }
 
 /// The one Kimi pin that carries a tool turn: the model the reviewed note
