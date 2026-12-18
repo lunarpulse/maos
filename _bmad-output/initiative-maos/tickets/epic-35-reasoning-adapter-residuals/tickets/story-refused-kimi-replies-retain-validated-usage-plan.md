@@ -128,3 +128,7 @@ No new filter: the new test is selected by the registered `kimi_refused_usage` f
 | P2: the guard decided "slot installed" from two reads of the shared slot, so a concurrent fill could skip the private slot | additive `InferenceRequest::has_model_observation_slot` reads the installed `Option` once, independent of the lock contents; the guard installs the private slot on it | `operator_plane_24 kimi_refused_usage_an_installed_observation_slot_is_detected_whatever_it_holds` (absent, empty, filled) | predicate narrowed to "installed and empty" -> red (1 failed) |
 
 The race itself is not reproducible deterministically; the test pins the predicate's contract. No new filter: the test is selected by the registered `kimi_refused_usage` filter (4 `operator_plane_24` tests). Verification: `operator_plane_24` whole 122 passed; `-p maos-providers` whole green; `check-kernel-baseline` PASSED (29349). Whole-binary baseline comparison: `epic-35-reasoning-adapter-residuals/evidence/maos-bin-baseline-comparison-2026-12-18.md`.
+
+## Operator decisions (2026-12-18)
+
+The operator (Myoungki Jung) ratifies the implemented behaviour for a refused Kimi reply whose assistant message omits `content` or carries it as null: validated usage is retained for accounting and the refusal text is unchanged. This supersedes the intent contract's statement that an absent key retains nothing.

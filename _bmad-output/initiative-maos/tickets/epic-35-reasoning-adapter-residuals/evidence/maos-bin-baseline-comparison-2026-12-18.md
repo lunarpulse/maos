@@ -19,3 +19,17 @@ Failing tests are the identical set of 8 names at both revisions; the set differ
 - `signed::installed_signed_manifest_journals_verified_publisher_and_rejects_tamper`
 
 These 8 are environment-dependent reds present before any epic-35 or 31.7 change: the resource-downgrade and tier-2 spawn tests (they need cgroup and sandbox support not configured here) and one signed-manifest installation test. Neither set contains a test of a model, price, pin or continuation.
+
+## Other affected crates: before (`e64da496`) and after (`3c243b86`)
+
+Same method (workspace bins and test fixtures built first, `--no-fail-fast`); no test failed at either revision in these suites.
+
+| Suite | `e64da496` passed / failed | `3c243b86` passed / failed |
+|---|---|---|
+| `maos-providers` (all targets) | 299 / 0 | 325 / 0 |
+| `maos-domain` | 429 / 0 | 429 / 0 |
+| `maos-bench` (lib) | 157 / 0 | 158 / 0 |
+| `maos-eval` (lib) | 41 / 0 | 41 / 0 |
+| `maos-journey-test` | 151 / 0 | 151 / 0 |
+| `xtask` | 1,399 / 0 | 1,399 / 0 |
+| `maos-bin` (8 identical environment reds at both) | 2,082 / 8 | 2,138 / 8 |
