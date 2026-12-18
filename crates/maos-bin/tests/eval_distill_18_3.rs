@@ -1585,26 +1585,39 @@ fn a_judge_repeat_reports_both_artifacts_each_with_its_own_digest() {
     assert_eq!(repeat["survey_cassette_sha256"], sha_of(&r.survey).as_str());
 }
 
-/// A repeat record counts every pass in `judge_applied.calls`, on the line as in the sidecar,
-/// and only the first pass of each finding in the line's `judge_calls`.
+/// One denominator in every repeat mode: with several passes per finding, the line's
+/// `judge_calls` and both `judge_applied` aggregates (sidecar and line) count the first pass
+/// of each finding, in the live record and in its offline judge-only replay, while the live
+/// judge was asked every pass (`judge_repeat.judge_calls`).
 #[test]
-fn a_repeat_record_counts_every_pass_in_the_sidecar_and_first_passes_in_the_line() {
-    let home = tempfile::tempdir().unwrap();
-    let r = judge_repeat(home.path(), 2, false, always_faithful());
-    let line: Value = serde_json::from_str(&r.run.unwrap().line).unwrap();
-    let sidecar = read_json(&maos_eval::distill_replay::verdicts_sidecar(&r.output));
-    let first_passes = line["judge_calls"].as_u64().unwrap();
-    assert!(first_passes > 1);
-    assert_eq!(line["judge_repeat"]["judge_calls"], 2 * first_passes);
-    assert_eq!(sidecar["judge_applied"]["calls"], 2 * first_passes);
-    assert_eq!(sidecar["judge_applied"]["recorded_calls"], 2 * first_passes);
-    // The line aggregates the first pass of each finding, the sidecar every pass; the
-    // observation is the same.
-    let (line_applied, sidecar_applied) = (&line["judge_applied"], &sidecar["judge_applied"]);
-    assert_eq!(line_applied["calls"], first_passes);
-    assert_eq!(line_applied["recorded_calls"], first_passes);
-    for key in ["state", "greedy_applied", "reason", "degradations"] {
-        assert_eq!(line_applied[key], sidecar_applied[key], "{key}");
+fn a_repeat_run_has_one_judge_denominator_in_the_line_the_sidecar_and_the_replay() {
+    for k in [2, 3] {
+        let home = tempfile::tempdir().unwrap();
+        let r = judge_repeat(home.path(), k, false, always_faithful());
+        let line = line_of(r.run.as_ref().unwrap());
+        let sidecar = read_json(&maos_eval::distill_replay::verdicts_sidecar(&r.output));
+        let first_passes = line["judge_calls"].as_u64().unwrap();
+        assert!(first_passes > 1, "k={k}");
+        assert_eq!(r.calls as u64, k as u64 * first_passes, "k={k}: calls made");
+        assert_eq!(line["judge_repeat"]["judge_calls"], r.calls, "k={k}");
+        for (what, applied) in [
+            ("sidecar", &sidecar["judge_applied"]),
+            ("line", &line["judge_applied"]),
+        ] {
+            assert_eq!(applied["calls"], first_passes, "k={k} {what}");
+            assert_eq!(applied["recorded_calls"], first_passes, "k={k} {what}");
+        }
+        assert_eq!(line["judge_applied"], sidecar["judge_applied"], "k={k}");
+        let replayed = line_of(&replay_offline(&r, k, &r.output).unwrap());
+        assert_eq!(replayed["judge_calls"], first_passes, "k={k} replay");
+        assert_eq!(
+            replayed["judge_applied"]["calls"], first_passes,
+            "k={k} replay"
+        );
+        assert_eq!(
+            replayed["judge_applied"], sidecar["judge_applied"],
+            "k={k} replay"
+        );
     }
 }
 

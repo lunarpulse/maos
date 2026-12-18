@@ -984,11 +984,11 @@ fn run(
     if !failures.is_empty() {
         return Err(format!("structural failure: {}", failures.join("; ")));
     }
-    // Two denominators, both by design: the line's `judge_calls` is the first
-    // pass of each finding (`replies`, the replies the scoring and the
-    // cassette are built from), while the verdict sidecar's
-    // `judge_applied.calls` counts every call of every pass, one `Applied`
-    // each. With a single pass they are equal.
+    // One denominator: `judge_calls` is the first pass of each finding
+    // (`replies`, the replies the scoring and the cassette are built from), and
+    // every `judge_applied` aggregate (the verdict sidecar's and the line's)
+    // covers exactly those calls, so `judge_applied.calls == judge_calls` in
+    // every mode. Later passes of a repeat are statistics (`judge_repeat`).
     let judge_calls = replies.len();
     let mut facts: Vec<ScenarioFacts> = facts.into_values().collect();
     scorer::apply_judge(&mut facts, replies, &provider, &model)?;
@@ -1001,16 +1001,21 @@ fn run(
             scorer::fully_consumed(json, served).map_err(|e| format!("{cassette:?}: {e}"))?;
         }
     }
+    let first_pass_applied: Vec<Applied> = judge_applied_calls
+        .iter()
+        .step_by(repeats)
+        .cloned()
+        .collect();
     if record {
         let sidecar = scorer::verdicts_sidecar(&cassette);
         write_replacing(
             &sidecar,
-            &scorer::live_verdicts(&facts, &model, &judge_applied(&judge_applied_calls))?,
+            &scorer::live_verdicts(&facts, &model, &judge_applied(&first_pass_applied))?,
         )
         .map_err(|e| format!("verdicts sidecar {sidecar:?}: {e}"))?;
     }
     // The result line carries the aggregate the sidecar of a recording does,
-    // over the first pass of each finding (the calls its `judge_calls` counts):
+    // over the same first-pass calls:
     // observed for a live record, read back from the recording for a replay of
     // it (its last entries are the judge calls), `unrecorded` for a recording
     // that predates the applied record.
