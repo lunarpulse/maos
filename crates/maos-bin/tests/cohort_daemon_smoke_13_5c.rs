@@ -935,10 +935,12 @@ fn composition_root_does_not_seed_manifest_scopes() {
     // Story 24.4 — 66 → 67: `policy_containment.rs` joins it.
     // Story 24.5 — 63 → 66: `collective_digest_producer.rs`, `collective_governance.rs` and
     // `collective_read_port.rs` join it.
+    // The tool-turn tracer and its digest-only replay: 81 → 83, `continuation_tracer.rs` and
+    // `continuation_replay.rs` join it.
     // Story 28.4 — 77 → 78: `spirit_eval.rs` joins it (its `spirit_eval/collect.rs` submodule is,
     // like `worker_workspace/quota.rs`, not a top-level file and is not counted).
     // Ring the doorbell, do not widen the wall.
-    const SCANNED_SOURCE_FILES: [(&str, &str); 81] = [
+    const SCANNED_SOURCE_FILES: [(&str, &str); 83] = [
         ("main.rs", include_str!("../src/main.rs")),
         ("workflow.rs", include_str!("../src/workflow.rs")),
         ("invocation.rs", include_str!("../src/invocation.rs")),
@@ -1229,6 +1231,16 @@ fn composition_root_does_not_seed_manifest_scopes() {
         (
             "inference_plan.rs",
             include_str!("../src/inference_plan.rs"),
+        ),
+        // The tool-turn tracer reads the capability registry's verified scope for ownership and
+        // the digest-only replay keeps evidence; neither seeds the manifest-derived policy table.
+        (
+            "continuation_replay.rs",
+            include_str!("../src/continuation_replay.rs"),
+        ),
+        (
+            "continuation_tracer.rs",
+            include_str!("../src/continuation_tracer.rs"),
         ),
         (
             "model_attribution.rs",
