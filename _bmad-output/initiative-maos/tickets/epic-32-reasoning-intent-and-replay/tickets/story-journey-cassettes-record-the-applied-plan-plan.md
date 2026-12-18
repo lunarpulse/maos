@@ -3,7 +3,7 @@ title: 'Journey cassettes record the applied plan'
 type: feature
 ticket: '3'
 created: '2026-12-17'
-status: built
+status: done
 baseline_revision: '8f9174a28ad2f402b7552cd6b57a71d631291cc1'
 route: full
 route_source: auto

@@ -3,7 +3,7 @@ title: 'Unknown model ids are refused before any network call'
 type: feature
 ticket: '5'
 created: '2026-12-17'
-status: built
+status: done
 baseline_revision: 'b2b91c645d122575ff4249ccc62a69a56f0d90c5'
 route: full
 route_source: auto

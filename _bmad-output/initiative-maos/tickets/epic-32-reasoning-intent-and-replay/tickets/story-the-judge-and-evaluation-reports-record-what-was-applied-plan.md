@@ -3,7 +3,7 @@ title: 'The judge and evaluation reports record what was applied'
 type: feature
 ticket: '2'
 created: '2026-12-17'
-status: built
+status: done
 baseline_revision: 'dc2446d925e61a7ec15a96a876af7e55d49d8e64'
 route: full
 route_source: auto

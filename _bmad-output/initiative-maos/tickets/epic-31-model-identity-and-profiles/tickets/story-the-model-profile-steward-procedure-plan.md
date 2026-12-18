@@ -3,7 +3,7 @@ title: 'The model-profile steward procedure'
 type: feature
 ticket: '6'
 created: '2026-12-17'
-status: built
+status: done
 baseline_revision: '135ff99b23df3f6b13276bba0365edee4088ddd4'
 route: full
 route_source: auto

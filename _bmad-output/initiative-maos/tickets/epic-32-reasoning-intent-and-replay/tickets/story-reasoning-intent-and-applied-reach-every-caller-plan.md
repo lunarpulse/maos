@@ -3,7 +3,7 @@ title: 'Reasoning intent and Applied reach every caller'
 type: feature
 ticket: '1'
 created: '2026-12-17'
-status: built
+status: done
 baseline_revision: 'efba64632510d03555fe743aa7f36e845ff59324'
 route: full
 route_source: auto

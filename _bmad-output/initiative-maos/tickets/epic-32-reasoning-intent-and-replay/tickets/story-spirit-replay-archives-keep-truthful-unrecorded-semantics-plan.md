@@ -3,7 +3,7 @@ title: 'Spirit replay archives keep truthful unrecorded semantics'
 type: feature
 ticket: '4'
 created: '2026-12-17'
-status: built
+status: done
 baseline_revision: '0accffedd8e8150a66ef893607b2164fb08a2efd'
 route: full
 route_source: auto

@@ -3,7 +3,7 @@ title: 'Kimi reasoning is requested on Chat'
 type: feature
 ticket: 'story-kimi-reasoning-is-requested-on-chat'
 created: '2026-12-17'
-status: built
+status: done
 baseline_revision: 'c9ee0f630f410f87dc981f6d96943ba68925f0c9'
 route: full
 route_source: auto
