@@ -9,8 +9,9 @@
 use maos_bin::model_profiles::parse;
 use maos_providers::model_profiles::{ModelProfiles, ProfileError, PROFILE_TOML};
 use maos_providers::request_plan::{
-    anthropic, kimi, served_output_cap, served_table, thinking_default_on, API_VERSION,
-    KIMI_PROFILE_VERIFIED, PROFILE_VERIFIED,
+    anthropic, kimi, responses, responses_table, served_output_cap, served_table, serviceable,
+    thinking_default_on, API_VERSION, KIMI_PROFILE_VERIFIED, PROFILE_VERIFIED,
+    RESPONSES_PROFILE_VERIFIED,
 };
 
 /// The family code (`opus`) of a `claude-<code>-{major}...` grammar.
@@ -673,4 +674,289 @@ fn every_shipped_anthropic_pin_is_served_or_a_replay_only_pin() {
         replay_only, 1,
         "only the replay catalog may keep a dated pin"
     );
+}
+
+/// The `gpt-sol` ids the profile's `dialect` layers select, flattened from the
+/// file as declared (not through the resolver), in declaration order.
+fn declared_responses_ids(doc: &toml::Table) -> Vec<String> {
+    let mut ids = Vec::new();
+    for (_, family) in doc["families"].as_table().expect("families") {
+        if family["provider"].as_str() != Some("openai") {
+            continue;
+        }
+        let layers = std::iter::once(family).chain(
+            family
+                .get("versions")
+                .and_then(toml::Value::as_array)
+                .into_iter()
+                .flatten(),
+        );
+        for layer in layers {
+            let Some(list) = layer.get("dialect") else {
+                continue;
+            };
+            assert_eq!(list["name"].as_str(), Some("responses"));
+            for id in list["ids"].as_array().expect("dialect ids") {
+                ids.push(id.as_str().expect("id").to_owned());
+            }
+        }
+    }
+    ids
+}
+
+/// Every OpenAI id worth asking both resolvers about: all declared ids and
+/// exact entries, every family spelling over a grid of versions (the family
+/// baselines and boundaries included), and malformed neighbors.
+fn openai_probes(doc: &toml::Table) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    for (_, family) in doc["families"].as_table().expect("families") {
+        if family["provider"].as_str() != Some("openai") {
+            continue;
+        }
+        let layers = std::iter::once(family).chain(
+            family
+                .get("versions")
+                .and_then(toml::Value::as_array)
+                .into_iter()
+                .flatten(),
+        );
+        for layer in layers {
+            for id in layer
+                .get("declares")
+                .and_then(toml::Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                ids.push(id.as_str().expect("id").to_owned());
+            }
+        }
+    }
+    for model in doc["models"].as_array().expect("models") {
+        if model["provider"].as_str() == Some("openai") {
+            ids.push(model["id"].as_str().expect("id").to_owned());
+        }
+    }
+    for suffix in ["sol", "terra", "luna", "astra"] {
+        for major in [0, 1, 4, 5, 6, 7, 9, 10, 12, 99] {
+            for minor in [0, 1, 2, 5, 6, 7, 9, 10, 99] {
+                ids.push(format!("gpt-{major}.{minor}-{suffix}"));
+                if minor == 0 {
+                    ids.push(format!("gpt-{major}-{suffix}"));
+                }
+            }
+        }
+    }
+    for odd in [
+        "",
+        "gpt-5.6-sol ",
+        " gpt-5.6-sol",
+        "GPT-5.6-SOL",
+        "gpt-5.6-sol-20261001",
+        "gpt-6-sol-20261001",
+        "gpt-5.6",
+        "gpt-sol",
+        "gpt-5.-sol",
+        "gpt-.6-sol",
+        "gpt-5.6.1-sol",
+        "gpt-005.6-sol",
+        "gpt-100-sol",
+        "gpt-6.100-sol",
+        "gpt-6.1-sol\n",
+        "gpt-4o",
+        "o3",
+    ] {
+        ids.push(odd.to_owned());
+    }
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
+/// The Responses selection the driver reads is the profile's `dialect`
+/// declaration: the complete runtime table equals the flattened declaration
+/// (same ids, same count, no duplicate, no extra), each entry carries the
+/// resolved facts the request reads, and over every probe the projection
+/// selects Responses exactly where the full resolver marks `dialect`, refuses
+/// every other `gpt-sol` spelling, and leaves every other id to Chat.
+#[test]
+fn responses_plan_matches_reviewed_profile() {
+    let doc: toml::Table = PROFILE_TOML.parse().expect("profile TOML");
+    let profiles = parse(PROFILE_TOML).expect("reviewed profile validates");
+
+    let mut declaration = declared_responses_ids(&doc);
+    let mut table: Vec<String> = responses_table()
+        .iter()
+        .map(|(id, _)| (*id).to_owned())
+        .collect();
+    declaration.sort();
+    table.sort();
+    assert!(
+        declaration.windows(2).all(|pair| pair[0] != pair[1]),
+        "the profile declaration lists an id twice"
+    );
+    assert!(
+        table.windows(2).all(|pair| pair[0] != pair[1]),
+        "the runtime table lists an id twice"
+    );
+    assert_eq!(
+        table.len(),
+        declaration.len(),
+        "the runtime table and the profile declaration differ in size"
+    );
+    assert_eq!(table, declaration);
+    assert_eq!(declaration, ["gpt-5.6-sol", "gpt-6-sol", "gpt-6.1-sol"]);
+
+    let mut newest = String::new();
+    for (id, plan) in responses_table() {
+        let profile = profiles.resolve("openai", id).expect("declared");
+        assert_eq!(profile.facts["dialect"], "responses", "{id}");
+        let levels: Vec<&str> = profile.facts["effort"]["levels"]
+            .as_array()
+            .expect("levels")
+            .iter()
+            .map(|level| level.as_str().expect("level"))
+            .collect();
+        assert_eq!(plan.effort_levels, levels.as_slice(), "{id}: effort levels");
+        assert_eq!(profile.facts["sampling"], "omitted", "{id}: sampling");
+        assert_eq!(
+            profile.facts["usage_reasoning_key"], "output_tokens_details.reasoning_tokens",
+            "{id}: usage key"
+        );
+        assert_eq!(profile.facts["thinking"]["default_on"], true, "{id}");
+        let off = &profile.facts["thinking"]["off"];
+        assert_eq!(
+            levels.contains(&"none"),
+            off["kind"] == "guaranteed" && off["value"] == "none",
+            "{id}: none is the off switch exactly where the model takes it"
+        );
+        assert!(
+            profile.facts["max_output_tokens"].as_u64() >= Some(16),
+            "{id}: the cap range must hold the Responses minimum"
+        );
+        assert!(profile.snapshot_date.is_none(), "{id}");
+        if profile.verified > newest {
+            newest = profile.verified.clone();
+        }
+    }
+    assert_eq!(newest, RESPONSES_PROFILE_VERIFIED);
+
+    let probes = openai_probes(&doc);
+    let (mut selected, mut chat, mut unserved, mut unresolved) = (0usize, 0usize, 0usize, 0usize);
+    for id in &probes {
+        let full = profiles.resolve("openai", id);
+        let marked = full.as_ref().is_ok_and(|profile| {
+            profile.facts.get("dialect") == Some(&serde_json::json!("responses"))
+        });
+        assert_eq!(responses(id).is_some(), marked, "{id:?}: selection");
+        match &full {
+            Ok(profile) if marked => {
+                assert!(serviceable("openai", id), "{id}");
+                assert!(declaration.binary_search(id).is_ok(), "{id}");
+                assert!(profile.facts.get("served_api_version").is_none());
+                selected += 1;
+            }
+            Ok(profile) => {
+                let sol = match &profile.source {
+                    maos_providers::model_profiles::ProfileSource::Declared { entry } => entry,
+                    maos_providers::model_profiles::ProfileSource::Inherited { from } => from,
+                }
+                .starts_with("gpt-sol@");
+                // A resolved Sol id the profile does not select is not served
+                // at all; any other resolved id stays on Chat.
+                assert_eq!(serviceable("openai", id), !sol, "{id}");
+                if sol {
+                    unserved += 1;
+                } else {
+                    chat += 1;
+                }
+            }
+            Err(ProfileError::UnknownModel(_)) => {
+                assert!(responses(id).is_none(), "{id:?}");
+                unresolved += 1;
+            }
+            Err(other) => panic!("{id:?}: {other:?}"),
+        }
+    }
+    assert_eq!(selected, 3);
+    assert!(
+        unserved >= 8 && chat >= 20 && unresolved >= 80,
+        "{selected} / {unserved} / {chat} / {unresolved} of {}",
+        probes.len()
+    );
+    // The negative cases that matter: a version beyond the reviewed three, an
+    // alias spelling of one of them and the neighbors on Chat.
+    for id in ["gpt-6.2-sol", "gpt-7-sol", "gpt-6.0-sol", "gpt-5.7-sol"] {
+        assert!(profiles.resolve("openai", id).is_ok(), "{id}");
+        assert!(
+            responses(id).is_none() && !serviceable("openai", id),
+            "{id}"
+        );
+    }
+    for id in [
+        "gpt-4o-mini",
+        "gpt-4o-mini-2024-07-18",
+        "gpt-5.6-terra",
+        "gpt-6-astra",
+    ] {
+        assert!(responses(id).is_none() && serviceable("openai", id), "{id}");
+    }
+}
+
+/// Every `openai.<id>` token of a manifest text, and every `model` of an
+/// OpenAI `infer` rule of a workflow catalog.
+fn shipped_openai_pins(text: &str) -> Vec<String> {
+    let mut pins = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("openai.gpt-") {
+        let tail = &rest[at + "openai.".len()..];
+        let end = tail
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '.'))
+            .unwrap_or(tail.len());
+        pins.push(tail[..end].to_owned());
+        rest = &tail[end..];
+    }
+    if let Ok(doc) = text.parse::<toml::Table>() {
+        for agent in doc
+            .get("agents")
+            .and_then(toml::Value::as_table)
+            .into_iter()
+            .flat_map(|agents| agents.values())
+        {
+            let Some(rule) = agent.get("rule") else {
+                continue;
+            };
+            if rule.get("provider").and_then(toml::Value::as_str) == Some("openai") {
+                if let Some(model) = rule.get("model").and_then(toml::Value::as_str) {
+                    pins.push(model.to_owned());
+                }
+            }
+        }
+    }
+    pins
+}
+
+/// A shipped manifest or live catalog can only name an OpenAI id the driver
+/// serves: one the reviewed profile knows and, for a Sol id, one it selects.
+/// Anything else is refused at its first request.
+#[test]
+fn every_shipped_openai_pin_is_served_by_the_driver() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut files = Vec::new();
+    for dir in ["spirits", "templates", "examples"] {
+        toml_files(&root.join(dir), &mut files);
+    }
+    let mut seen = 0usize;
+    for file in &files {
+        let text = std::fs::read_to_string(file).expect("toml file");
+        for pin in shipped_openai_pins(&text) {
+            seen += 1;
+            assert!(
+                maos_providers::known_models::check("openai", &pin).is_ok()
+                    && serviceable("openai", &pin),
+                "{}: pin `{pin}` is not served by the OpenAI driver",
+                file.display()
+            );
+        }
+    }
+    assert!(seen >= 3, "the scan must find the shipped pins: {seen}");
 }

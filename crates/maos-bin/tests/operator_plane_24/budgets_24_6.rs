@@ -1502,6 +1502,123 @@ fn a_request_the_sent_api_version_cannot_serve_is_refused_before_a_reservation()
     assert_eq!(spend(), 103_000);
 }
 
+/// What the OpenAI Responses request cannot carry is refused before anything is reserved, like
+/// any local refusal: an output cap under the Responses minimum, a requested temperature or an
+/// effort the model has no level for under `Refuse`, and a Sol version the profile does not
+/// select (priced and admitted by the budget, so only the driver can refuse it). None makes a
+/// transport call, spends, writes a ledger record or consumes the epoch's one admission.
+#[test]
+fn a_request_the_responses_dialect_cannot_carry_is_refused_before_a_reservation() {
+    use maos_domain::ports::inference::{Effort, ReasoningIntent, Unsatisfiable};
+    let policy = json!({
+        "version": 1, "delta_ms": 1000, "max_admissions": 1, "max_outstanding": 1,
+        "max_attempt_micro_usd": 50_000,
+        "prices": [{"provider":"local","model":"gpt-6.1-sol","in_micro_per_1k":100,
+                    "out_micro_per_1k":300,"max_input_tokens":1000,"default":true},
+                   {"provider":"local","model":"gpt-6.2-sol","in_micro_per_1k":100,
+                    "out_micro_per_1k":300,"max_input_tokens":1000}],
+        "budgets": [{"spirit": SPIRIT, "limit_micro_usd": 100_000}],
+    })
+    .to_string();
+    let wire = Arc::new(Wire {
+        posts: AtomicUsize::new(0),
+        reply: StdMutex::new(b"not json".to_vec()),
+    });
+    let transport = Arc::clone(&wire);
+    let h = Bud::with_driver(Plane::sso(override_permit(&alice())), &policy, move |_| {
+        Arc::new(
+            maos_providers::OpenAiProvider::with_api_key(
+                transport,
+                "https://api.openai.com".into(),
+                "gpt-6.1-sol".into(),
+                "fake-key".into(),
+            )
+            .unwrap(),
+        )
+    });
+    h.ctl.tick().unwrap();
+    let request = |max_tokens: u32,
+                   temperature: Option<f32>,
+                   effort: Option<Effort>,
+                   if_unsatisfiable: Unsatisfiable,
+                   model: Option<&str>| {
+        let options = InferenceOptions {
+            max_tokens,
+            temperature,
+            model_id: model.map(str::to_owned),
+        };
+        h.port.complete(
+            InferenceRequest::new(
+                h.pid,
+                h.token.clone(),
+                "hello".into(),
+                options,
+                Some("local".into()),
+                vec![],
+            )
+            .with_reasoning(ReasoningIntent {
+                effort,
+                if_unsatisfiable,
+            }),
+        )
+    };
+    let spend = || {
+        h.p.world
+            .transparency_log
+            .budget_spend(SPIRIT, "2023-11")
+            .unwrap()
+    };
+    // The driver's own refusals, not the budget's: a budget refusal (a 503 code) would mean the
+    // driver was not reached.
+    let refusal = |result: Result<InferenceResponse, InferenceError>, expected: &str| match result {
+        Err(InferenceError::MalformedResponse(message)) => assert_eq!(message, expected),
+        other => panic!("expected the driver's refusal `{expected}`, got {other:?}"),
+    };
+
+    for _ in 0..2 {
+        refusal(
+            request(15, None, None, Unsatisfiable::DegradeAndRecord, None),
+            "request refused: the output cap is below the Responses minimum",
+        );
+        refusal(
+            request(20, Some(0.25), None, Unsatisfiable::Refuse, None),
+            "reasoning intent unsatisfiable: sampling_not_sent",
+        );
+        refusal(
+            request(20, None, Some(Effort::Off), Unsatisfiable::Refuse, None),
+            "reasoning intent unsatisfiable: thinking_off_unavailable",
+        );
+        refusal(
+            request(20, None, Some(Effort::Minimal), Unsatisfiable::Refuse, None),
+            "reasoning intent unsatisfiable: effort_not_carried",
+        );
+        let refused = request(
+            20,
+            None,
+            None,
+            Unsatisfiable::DegradeAndRecord,
+            Some("gpt-6.2-sol"),
+        );
+        assert!(
+            matches!(refused, Err(InferenceError::ModelPinRefused)),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(wire.posts.load(Ordering::SeqCst), 0, "no transport call");
+    assert_eq!(spend(), 0, "a refused request is not spend");
+    assert_eq!(
+        h.attempts(),
+        vec![],
+        "a refused request writes no reservation"
+    );
+
+    // Control: the admission is still available, so a sendable request whose reply is
+    // malformed was dispatched and stays charged at its reservation.
+    assert!(request(20, Some(0.25), None, Unsatisfiable::DegradeAndRecord, None).is_err());
+    assert_eq!(wire.posts.load(Ordering::SeqCst), 1);
+    assert_eq!(spend(), 106_000);
+}
+
 const DAY_NS: u64 = 86_400_000_000_000;
 
 /// R6 — time going backwards across a month is refused at the tick and at admission, and a
