@@ -13,6 +13,7 @@ companions: []
 after: []
 refined: true
 risk: high
+status: done
 ---
 
 # Reasoning adapter residuals
