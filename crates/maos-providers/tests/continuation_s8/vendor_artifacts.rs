@@ -2232,3 +2232,45 @@ fn vendor_artifacts_after_goldens_are_derived_from_the_before_goldens_by_the_sta
         }
     }
 }
+
+/// A credential that equals the model id a request pins is refused on every driver path before
+/// the wire, and neither the refusal nor any rendering of the request carries it.
+#[test]
+fn vendor_artifacts_a_model_pin_equal_to_the_credential_is_refused_before_the_wire_without_echo() {
+    for v in VENDORS {
+        let transport = Posts::with(&[]);
+        let provider = v.driver(&transport);
+        let mut turn = v.turn();
+        turn.model = Some(v.key().to_owned());
+        for entry in [
+            "complete",
+            "check_intent",
+            "complete_recorded",
+            "check_recording",
+        ] {
+            let req = turn.first();
+            let result = match entry {
+                "complete" => provider.complete(&req).map(drop),
+                "check_intent" => provider.check_intent(&req),
+                "complete_recorded" => provider.complete_recorded(&req).map(drop),
+                _ => provider.check_recording(&req),
+            };
+            let error = result.expect_err(entry);
+            let shown = format!("{error:?} {error} {:?}", outcome_of(&req));
+            assert!(!shown.contains(v.key()), "{} {entry}: {shown}", v.name());
+        }
+        assert_eq!(transport.posts(), 0, "{}", v.name());
+        // A request without a continuation is refused without the echo as well.
+        let plain = provider.complete(&turn.base()).expect_err("refused");
+        assert!(
+            !format!("{plain:?} {plain}").contains(v.key()),
+            "{}",
+            v.name()
+        );
+        assert_eq!(transport.posts(), 0);
+    }
+}
+
+fn outcome_of(req: &InferenceRequest) -> Option<&ContinuationOutcome> {
+    req.continuation().and_then(ContinuationRequest::outcome)
+}
