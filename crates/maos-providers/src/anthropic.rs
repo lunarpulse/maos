@@ -1260,6 +1260,12 @@ mod tests {
                 for (path, result) in [
                     ("complete", spy.complete(&req)),
                     ("complete_recorded", spy.complete_recorded(&req)),
+                    // The driver's own entry points judge the collision too, without a guard.
+                    ("driver_complete", provider.complete(&req).map(drop)),
+                    (
+                        "driver_complete_recorded",
+                        provider.complete_recorded(&req).map(drop),
+                    ),
                     ("check_intent", provider.check_intent(&req)),
                     ("check_recording", provider.check_recording(&req)),
                 ] {

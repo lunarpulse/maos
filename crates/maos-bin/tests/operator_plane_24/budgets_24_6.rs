@@ -2566,6 +2566,105 @@ fn kimi_refused_usage_is_visible_to_the_host_and_settles_at_its_actual_cost() {
     }
 }
 
+/// Two dispatches that share one observation slot are each settled by their OWN reply: a cheap
+/// first reply (validated usage, refused) fills the slot and settles at its actual cost, then a
+/// second reply that errors without publishing anything stays charged at its reservation rather
+/// than at the first reply's cost. A request carrying no slot (a replay) is passed on unchanged:
+/// the driver sees no capture and the refused reply stays at its reservation.
+#[test]
+fn kimi_refused_usage_each_dispatch_settles_on_its_own_observation() {
+    let reserved = 100_000 + 64 * 300;
+    let policy = json!({
+        "version": 1, "delta_ms": 1000, "max_admissions": 3, "max_outstanding": 1,
+        "max_attempt_micro_usd": 50_000,
+        "prices": [{"provider":"local","model":"kimi-k3.1-pro","in_micro_per_1k":100,
+                    "out_micro_per_1k":300,"max_input_tokens":1000,"default":true}],
+        "budgets": [{"spirit": SPIRIT, "limit_micro_usd": 100_000}],
+    })
+    .to_string();
+    let cut = |usage: Option<serde_json::Value>| {
+        let mut reply = json!({
+            "model": "kimi-k3.1-pro",
+            "choices": [{ "message": { "content": null }, "finish_reason": "length" }],
+        });
+        if let Some(usage) = usage {
+            reply["usage"] = usage;
+        }
+        serde_json::to_vec(&reply).unwrap()
+    };
+    let wire = Arc::new(Wire {
+        posts: AtomicUsize::new(0),
+        reply: StdMutex::new(cut(Some(
+            json!({ "prompt_tokens": 11, "completion_tokens": 30 }),
+        ))),
+    });
+    let transport = Arc::clone(&wire);
+    let h = Bud::with_driver(Plane::sso(override_permit(&alice())), &policy, move |_| {
+        Arc::new(
+            maos_providers::OpenAiProvider::compatible(
+                "kimi",
+                maos_domain::ports::SecretKey::KimiApiKey,
+                transport,
+                "https://api.moonshot.ai".into(),
+                "kimi-k3.1-pro".into(),
+                Some(Arc::new(KimiKey("fake-kimi-key-0123456789"))),
+            )
+            .unwrap(),
+        )
+    });
+    h.ctl.tick().unwrap();
+    let request = || {
+        InferenceRequest::new(
+            h.pid,
+            h.token.clone(),
+            "hello".into(),
+            InferenceOptions {
+                max_tokens: 64,
+                temperature: None,
+                model_id: None,
+            },
+            Some("local".into()),
+            vec![],
+        )
+    };
+    let slot = Arc::new(std::sync::OnceLock::new());
+    let first = h
+        .port
+        .complete(request().with_model_observation(Arc::clone(&slot)));
+    assert!(matches!(first, Err(InferenceError::MalformedResponse(_))));
+    assert!(slot.get().is_some(), "the first reply published its usage");
+
+    *wire.reply.lock().unwrap() = cut(None);
+    let second = h
+        .port
+        .complete(request().with_model_observation(Arc::clone(&slot)));
+    assert!(matches!(second, Err(InferenceError::MalformedResponse(_))));
+
+    let attempts = h.attempts();
+    assert_eq!(attempts.len(), 2);
+    assert_eq!(
+        attempts[0].2,
+        Some(11 * 100 + 30 * 300),
+        "the first reply's own usage"
+    );
+    assert_eq!(
+        (attempts[1].1, attempts[1].2),
+        (reserved, None),
+        "the second attempt stays at its reservation"
+    );
+
+    // No slot: passed through unchanged, no capture, nothing published, reservation kept.
+    let bare = request();
+    assert!(!bare.captures_model_observation());
+    let third = h.port.complete(bare.clone());
+    assert!(matches!(third, Err(InferenceError::MalformedResponse(_))));
+    assert!(bare.model_observation().is_none());
+    let attempts = h.attempts();
+    assert_eq!(attempts.len(), 3);
+    assert_eq!((attempts[2].1, attempts[2].2), (reserved, None));
+    assert_eq!(wire.posts.load(Ordering::SeqCst), 3);
+}
+
 /// A pin the driver refuses because it equals the credential it holds is refused behind the real
 /// budget guard before anything is reserved, although the pin is a known model with a price: the
 /// driver's typed refusal, no attempt row, no transport call and no admission consumed (the
@@ -3006,4 +3105,115 @@ fn anthropic_effort_truth_a_level_the_wire_cannot_carry_is_refused_before_a_rese
         assert_eq!(wire.posts.load(Ordering::SeqCst), 1);
         assert_eq!(h.attempts().len(), 1);
     }
+}
+
+/// A cassette replay that already knows a request drifted from its recording refuses it at the
+/// guard's preflight, before anything is reserved: no ledger row, no charge, and the epoch's one
+/// admission and the replay's cursor are still there for the request the recording holds.
+#[test]
+fn anthropic_effort_truth_a_drifted_replay_request_is_refused_before_a_reservation() {
+    use maos_bin::cassette_replay::{
+        CassetteRecordProvider, CassetteRecorder, CassetteReplayProvider,
+    };
+    use maos_domain::ports::inference::{Effort, ReasoningIntent, Unsatisfiable};
+    let model = "claude-sonnet-5-5";
+    let policy = json!({
+        "version": 1, "delta_ms": 1000, "max_admissions": 1, "max_outstanding": 4,
+        "max_attempt_micro_usd": 50_000,
+        "prices": [{"provider":"local","model":model,"in_micro_per_1k":100,
+                    "out_micro_per_1k":300,"max_input_tokens":1000,"default":true}],
+        "budgets": [{"spirit": SPIRIT, "limit_micro_usd": 1_000_000}],
+    })
+    .to_string();
+    let wire = Arc::new(Wire {
+        posts: AtomicUsize::new(0),
+        reply: StdMutex::new(
+            serde_json::to_vec(&json!({
+                "model": model,
+                "content": [{ "type": "text", "text": "ok" }],
+                "stop_reason": "end_turn",
+                "usage": { "input_tokens": 3, "output_tokens": 2 }
+            }))
+            .unwrap(),
+        ),
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("recording.json");
+    let recorded = |pid: u32, token: CapabilityToken, effort: Effort| {
+        InferenceRequest::new(
+            pid,
+            token,
+            "hello".into(),
+            InferenceOptions {
+                max_tokens: 10,
+                model_id: Some(model.to_owned()),
+                ..Default::default()
+            },
+            Some("local".into()),
+            vec![],
+        )
+        .with_reasoning(ReasoningIntent {
+            effort: Some(effort),
+            if_unsatisfiable: Unsatisfiable::DegradeAndRecord,
+        })
+    };
+    // The recording is made through the real driver, off the guard.
+    {
+        let driver = maos_providers::AnthropicProvider::with_api_key(
+            Arc::clone(&wire) as Arc<dyn maos_domain::ports::IoSubsystemPort>,
+            "https://api.anthropic.com".into(),
+            model.into(),
+            "fake-key".into(),
+        )
+        .unwrap();
+        let recorder = Arc::new(CassetteRecorder::new(
+            path.clone(),
+            "spirit".into(),
+            "s".into(),
+        ));
+        let token = CapabilityToken::new(maos_domain::invariants::i1::TokenId::ZERO, 9, 0, [0; 64]);
+        CassetteRecordProvider::new(Arc::new(driver), Arc::clone(&recorder))
+            .complete(&recorded(9, token, Effort::Medium))
+            .unwrap();
+        recorder.flush().unwrap();
+    }
+    let replay = Arc::new(CassetteReplayProvider::from_file(&path, true).unwrap());
+    let h = Bud::with_driver(Plane::sso(override_permit(&alice())), &policy, {
+        let replay = Arc::clone(&replay);
+        move |_| replay as Arc<dyn Provider>
+    });
+    h.ctl.tick().unwrap();
+    let spend = || {
+        h.p.world
+            .transparency_log
+            .budget_spend(SPIRIT, "2023-11")
+            .unwrap()
+    };
+    let spent = spend();
+    for effort in [Effort::Minimal, Effort::High, Effort::Max] {
+        match h.port.complete(recorded(h.pid, h.token.clone(), effort)) {
+            Err(InferenceError::MalformedResponse(message)) => {
+                assert!(
+                    message.contains("plan drift at seq 0"),
+                    "{effort:?}: {message}"
+                )
+            }
+            other => panic!("{effort:?}: expected the replay's drift refusal, got {other:?}"),
+        }
+        assert_eq!(
+            h.attempts(),
+            vec![],
+            "{effort:?}: a reservation was written"
+        );
+        assert_eq!(spend(), spent, "{effort:?}: the refusal was charged");
+    }
+    assert_eq!(replay.served_plan_coverage().recorded, 0);
+    // The one admission and the cursor survived: the recorded request is served and charged once.
+    let served = h
+        .port
+        .complete(recorded(h.pid, h.token.clone(), Effort::Medium))
+        .expect("the matching request is served");
+    assert_eq!(served.text, "ok");
+    assert_eq!(h.attempts().len(), 1);
+    assert_eq!(replay.served_plan_coverage().recorded, 1);
 }

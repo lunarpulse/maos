@@ -15,10 +15,7 @@ review_loop_iteration: 0
 followup_review_recommended: false
 context: []
 warnings: []
-deferred:
-  - summary: "A cassette replay provider cannot judge a request before its cursor reaches the entry, so a request the recording does not hold is refused at `complete` (plan drift), after a guard's reservation. Pre-existing, stateful by design, not caused by this change."
-    evidence: "crates/maos-bin/src/cassette_replay.rs `CassetteReplayProvider::check_intent` refuses continuations only; replay has no transport, so nothing is spent on a vendor."
-    severity: unverified-medium
+deferred: []
 ---
 
 <intent-contract>
@@ -110,5 +107,15 @@ Status: built
 - Files: `crates/maos-providers/src/anthropic.rs`, `crates/maos-bin/tests/anthropic_effort_truth_35_3.rs`, `crates/maos-bin/tests/operator_plane_24/budgets_24_6.rs`, story Verification, entry `verify`, this plan.
 - Review: one quick lens, run sequentially in the main session (no subagent tool); 3 findings (2 low rejected, 1 maybe-false deferred).
 - Follow-up review recommended: false.
-- Verification: maos-providers lib 92 passed / 3 ignored; whole crate green; maos-bin `anthropic_effort_truth_35_3` 2 passed; `operator_plane_24` 114 passed; `reasoning_intent_applied_32_1` 12; `request_plan_parity_31_4` 17; maos-bin lib 146; maos-bench lib 157; `directed_task_22_4` 11 passed; known baseline reds reproduced unchanged: `crypto_real_boot_20_13` (1), `spawned_scope_17_3c` (7), `wasm_skill_authoring_20_8` (1); `check-kernel-baseline` PASSED; `cargo fmt --all --check` clean.
+- Verification: maos-providers lib 92 passed / 3 ignored; whole crate green; maos-bin `anthropic_effort_truth_35_3` 2 passed; `operator_plane_24` 114 passed; `reasoning_intent_applied_32_1` 12; `request_plan_parity_31_4` 17; maos-bin lib 146; maos-bench lib 157; `directed_task_22_4` 11 passed; whole-`maos-bin` failing-test-name comparison against baseline: see `epic-35-reasoning-adapter-residuals/evidence/maos-bin-baseline-comparison-2026-12-18.md`; `check-kernel-baseline` PASSED; `cargo fmt --all --check` clean.
 - Residual risks: a vendor effort wire field, once reviewed, would need its own encoding and table rows.
+
+## Review fix round 2
+
+| Finding | Fix | Test | Planted red |
+|---|---|---|---|
+| Replay drift accepted by `check_intent`, reserved, then `complete` errors without usage and the reservation stays charged | `CassetteReplayProvider::check_intent` now judges the request against the entry at the cursor (prompt, plan, exhaustion; strict only) through the same `judge` that `complete` uses, reading the cursor without advancing it or printing; non-strict replay still serves drift | `anthropic_effort_truth_a_drifted_replay_request_is_refused_before_a_reservation` (real guard and ledger: three drifted levels leave no attempt row and no spend change, the cursor is unmoved, the matching request then uses the sole admission); lib `cassette_replay_intent_refuses_known_drift_and_exhaustion_without_moving_the_cursor` | `check_intent` back to the continuation refusal only -> both tests red (a reservation row is written; the drifted intent is accepted) |
+| Credential-collision test had no failing production mutation | The test also calls the driver's own `complete` and `complete_recorded` | `anthropic_effort_truth_a_credential_that_collides_with_the_pin_is_refused_first` | `AnthropicProvider::check_intent` passes `None` for the credential -> red at the `check_intent` entry; `AnthropicProvider::complete` passes `None` -> red at `driver_complete` |
+| Fixture-replay test had no failing production mutation | none needed in the test | `anthropic_effort_truth_a_fixture_replay_stand_in_claims_no_level` | `FixtureReplayProvider::complete` publishes an observation whose applied record carries the requested level -> red on the empty-slot assertion |
+
+Each plant was restored with `cp` and confirmed with `cmp`. The whole-`maos-bin` baseline comparison is in `epic-35-reasoning-adapter-residuals/evidence/maos-bin-baseline-comparison-2026-12-18.md`.

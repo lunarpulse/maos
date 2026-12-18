@@ -472,19 +472,21 @@ impl CassetteReplayPort {
         })
     }
 
-    fn complete_ref(&self, req: &InferenceRequest) -> Result<InferenceResponse, String> {
+    /// Judge `req` against the entry at `idx` without moving the cursor. Returns the entry and
+    /// the drift warnings a non-strict replay serves through; strict drift is an error.
+    fn judge(
+        &self,
+        req: &InferenceRequest,
+        idx: usize,
+    ) -> Result<(&CassetteEntry, Vec<String>), String> {
         refuse_continuation(req, ContinuationRefusal::ProviderUnsupported)?;
-        let mut cursor = self.cursor.lock().unwrap_or_else(|e| e.into_inner());
-        let idx = *cursor;
-        if idx >= self.entries.len() {
-            let message = format!(
+        let Some(entry) = self.entries.get(idx) else {
+            return Err(format!(
                 "cassette replay: exhausted ({} entries consumed, no more available)",
                 self.entries.len()
-            );
-            eprintln!("maos: CASSETTE EXHAUSTED — {message}");
-            return Err(message);
-        }
-        let entry = &self.entries[idx];
+            ));
+        };
+        let mut warnings = Vec::new();
 
         let mut hasher = Sha256::new();
         hasher.update(req.prompt.as_bytes());
@@ -502,7 +504,7 @@ impl CassetteReplayPort {
             if self.strict {
                 return Err(message);
             }
-            eprintln!("maos: CASSETTE DRIFT WARNING — {message}");
+            warnings.push(message);
         }
 
         // A v1 entry recorded no plan, so there is nothing to compare.
@@ -516,10 +518,30 @@ impl CassetteReplayPort {
                 if self.strict {
                     return Err(message);
                 }
-                eprintln!("maos: CASSETTE DRIFT WARNING — {message}");
+                warnings.push(message);
             }
         }
+        Ok((entry, warnings))
+    }
 
+    /// Refuse what the next `complete_ref` would refuse, leaving the cursor and the output
+    /// untouched, so a caller that reserves spend can refuse before it does.
+    fn preflight(&self, req: &InferenceRequest) -> Result<(), String> {
+        let cursor = self.cursor.lock().unwrap_or_else(|e| e.into_inner());
+        self.judge(req, *cursor).map(drop)
+    }
+
+    fn complete_ref(&self, req: &InferenceRequest) -> Result<InferenceResponse, String> {
+        let mut cursor = self.cursor.lock().unwrap_or_else(|e| e.into_inner());
+        let idx = *cursor;
+        let (entry, warnings) = self.judge(req, idx).inspect_err(|message| {
+            if message.starts_with("cassette replay: exhausted") {
+                eprintln!("maos: CASSETTE EXHAUSTED — {message}");
+            }
+        })?;
+        for message in warnings {
+            eprintln!("maos: CASSETTE DRIFT WARNING — {message}");
+        }
         *cursor = idx + 1;
         Ok(entry.response.clone())
     }
@@ -596,7 +618,10 @@ impl maos_providers::Provider for CassetteReplayProvider {
         &self,
         req: &InferenceRequest,
     ) -> Result<(), maos_providers::provider::ProviderError> {
-        refuse_continuation(req, ContinuationRefusal::ProviderUnsupported)
+        // Known drift and exhaustion are refused here, before a guard reserves anything for a
+        // request that `complete` would refuse without usage.
+        self.replay
+            .preflight(req)
             .map_err(maos_providers::provider::ProviderError::Serde)
     }
 
@@ -1199,6 +1224,34 @@ mod tests {
         // Non-strict serves a drifted plan, as it does a drifted prompt.
         let lenient = CassetteReplayPort::from_file(&path, false).unwrap();
         assert_eq!(lenient.complete(warm("p", 0.5)).unwrap().text, "answer");
+    }
+
+    #[test]
+    fn cassette_replay_intent_refuses_known_drift_and_exhaustion_without_moving_the_cursor() {
+        use maos_providers::Provider as _;
+        let recorded = warm("p", 0.0);
+        let path = write_cassette(&cassette_of(
+            SCHEMA_V2,
+            Some("live-record"),
+            vec![entry("p", Some(&recorded))],
+        ));
+        let strict = CassetteReplayProvider::from_file(&path, true).unwrap();
+        for drifted in [warm("p", 0.5), warm("other", 0.0)] {
+            let error = strict.check_intent(&drifted).unwrap_err().to_string();
+            assert!(error.contains("drift at seq 0"), "{error}");
+        }
+        // Judging the intent any number of times serves nothing.
+        for _ in 0..3 {
+            strict.check_intent(&recorded).unwrap();
+        }
+        assert_eq!(strict.served_plan_coverage(), PlanCoverage::default());
+        assert_eq!(strict.complete(&recorded).unwrap().text, "answer");
+        let error = strict.check_intent(&recorded).unwrap_err().to_string();
+        assert!(error.contains("exhausted"), "{error}");
+        // Non-strict replay serves a drifted plan, so its intent is not refused for it.
+        let lenient = CassetteReplayProvider::from_file(&path, false).unwrap();
+        lenient.check_intent(&warm("p", 0.5)).unwrap();
+        assert_eq!(lenient.complete(&warm("p", 0.5)).unwrap().text, "answer");
     }
 
     #[test]

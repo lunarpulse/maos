@@ -33,6 +33,7 @@ No default/price/pinned-profile change without a separately approved named-human
 cargo test --locked --offline -p maos-providers --lib anthropic_effort_truth
 cargo test --locked --offline -p maos-providers --lib
 cargo test --locked --offline -p maos-providers
+cargo test --locked --offline -p maos-bin --lib cassette_replay_intent
 cargo test --locked --offline -p maos-bin --test anthropic_effort_truth_35_3
 cargo test --locked --offline -p maos-bin --test operator_plane_24 anthropic_effort_truth
 cargo test --locked --offline -p maos-bin --test operator_plane_24
