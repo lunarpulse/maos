@@ -1,14 +1,14 @@
 ---
 epic: epic-35-reasoning-adapter-residuals
 date: 2026-12-18
-verdict: rejected
+verdict: accepted-with-open-items
 criteria: declared
 headless: true
 ---
 
 # Retrospective: Reasoning adapter residuals
 
-The original review below is retained as a historical record. The current dispositions, ticket status, actions and machine verdict are in [Rerun](#rerun).
+The original review and earlier rerun below are retained as historical records. The current dispositions, ticket status, actions and machine verdict are in the final [Rerun](#rerun-1).
 
 ## Epic summary
 
@@ -78,15 +78,15 @@ Proposed only, neither approved nor written: `adr-attempt-local-usage-settlement
 
 ## Acceptance verdict
 
-**rejected** — declared criteria. This is the current machine verdict; its revised rationale and the changes since the original rejection are recorded in [Rerun](#rerun). All six tickets are now done, but the per-new-test planted-red gate remains undemonstrated. The original baseline gap is closed and the operator has accepted the replay limit and ratified the absent-content behavior.
+**accepted-with-open-items** — declared criteria. All six tickets are done and the per-new-test planted-red gate is now demonstrated by the [matrix](evidence/planted-red-matrix-2026-12-18.md), subject to the explicitly documented equivalent slotless half-test. The baseline gap is closed; the replay limit and absent-content behavior have operator decisions. The eight environmental baseline failures and the equivalent-mutant limitation remain deferred. See the final [Rerun](#rerun-1) for independent checks and the current dispositions.
 
 ## Open questions
 
-Will the operator accept or reject the replay budget limitation and the absent-content plan change? Can the missing per-test plant and affected-crate baselines be recovered, or must an explicit exception be requested? Who will repair the eight baseline reds? What authorized vendor evidence and consumer audit contract will permit broader claims?
+Who will isolate the eight baseline reds? Can a future change make the slotless publisher branch independently observable without redundant coverage? What authorized vendor evidence and consumer audit contract will permit broader claims?
 
 ## Assumptions
 
-Headless invocation selected the named epic via ticket ref 35.1; `pending_tickets` is empty. The rejected verdict is the machine judgment without a human override of this epic's remaining planted-red gate. Baselines and fixes are attributed as described above; later unrelated 31.7 work is not attributed to 35. Each action item and the ADR are proposals, with role owners suggested rather than assigned; no decision record was approved. The original review did not treat the builder's “accepted limit” as an operator act; the later named operator decisions are recorded in [Rerun](#rerun). Synthetic fixtures and reported checks are not live interoperability evidence.
+Headless invocation selected the named epic via ticket ref 35.1; `pending_tickets` is empty. The current accepted-with-open-items verdict is the machine judgment without a human override. Baselines and fixes are attributed as described above; later unrelated 31.7 work is not attributed to 35. Each action item and the ADR are proposals, with role owners suggested rather than assigned; no decision record was approved. The original review did not treat the builder's “accepted limit” as an operator act; the later named operator decisions are recorded in the earlier [Rerun](#rerun). Synthetic fixtures and reported checks are not live interoperability evidence.
 
 ## Rerun
 
@@ -111,3 +111,29 @@ Headless invocation selected the named epic via ticket ref 35.1; `pending_ticket
 **Current actions and assumptions:** Proposed action 1 is the blocking test-owner per-test map or specific operator exception above; action 2 is test-infrastructure isolation of the eight baseline failures, deferred; action 3 is preserving the runtime-owner race witness and revisiting the accepted limit upon a contract change; action 4 is provider-owner vendor-shape evidence when authorized; action 5 is engineering-lead prevention through shared-seam review and per-test mutation maps. The [previous proposed ADR](#decision-records) remains proposed only, with no record approved or written. Owners are proposed roles, not confirmed assignees. No additional behavioral test or runtime flow was executed in this rerun; the original review's stated coverage limitations remain.
 
 **Previous → new machine verdict:** `rejected` → **`rejected`**. The old valid-count example and baseline gap have been addressed, and the human decisions reconcile findings 3–4, but the explicitly declared per-new-test red gate remains undemonstrated. An operator's acceptance of the tickets as done and acceptance of a known concurrency limit do not themselves waive that separate gate. The unresolved high finding blocks acceptance; the low environmental failures remain deferred independently.
+
+## Rerun
+
+### 2026-12-18 — independent per-test evidence review
+
+**Trigger and scope:** The preceding rerun at `87838eb6` rejected the epic solely because the per-new-test planted-red gate had not been demonstrated. Commit `6feda5d1` adds the [per-test matrix](evidence/planted-red-matrix-2026-12-18.md). Headless resolution used initiative `status`, `find 35.1`, and epic-scoped `status`; all six tickets are done and `pending_tickets` is empty. This is an evidence rejudgment, not a fresh exhaustive review or runtime end-to-end exercise.
+
+**Inventory check:** Compared added `#[test]` functions in `git diff e64da496..HEAD` against the matrix. All 55 epic-attributed added tests are listed: 11, 5, 10, 8, 5 and 16 for tickets 35.1–35.6 respectively. The diff also adds 25 tests not in the matrix; checking their introducing commits showed all belong to the separately scoped 31.7 work (`0a0272bd`, `be3fa17f`, `3c243b86`), including collection, fixture replay and Luna migration tests. The matrix additionally records seven rewritten tests and three trait doc tests. This comparison identifies test functions, not every assertion or branch.
+
+**Independent mutation sample:** Read the matrix mutations and the corresponding assertions and subjects for K1 and K4 in [Kimi handling](../../../../crates/maos-providers/src/openai.rs), C7 and C1 in [cassette recording](../../../../crates/maos-bin/src/cassette_replay.rs), A1 in [Anthropic effort](../../../../crates/maos-providers/src/anthropic.rs), H1 and H2 in [resolver diagnostics](../../../../crates/maos-bin/tests/request_plan_parity_31_4.rs), TR1 and TR2 in [owner tests](../../../../crates/maos-bin/tests/continuation_isolation_s8.rs) and [authority/tracer](../../../../crates/maos-bin/src/continuation_tracer.rs), and T1 and U1 in [malformed replies](../../../../crates/maos-providers/src/anthropic_tool_turn.rs). The diagnostic tests intentionally mutate their test-support helpers, not production resolver behavior. Four narrow independent plants each produced one failing test: K1 omitted refused-usage retention; C1 skipped recording validation; A1 omitted the cannot-think `EffortNotCarried` degradation; TR2 changed the fixed unauthorized text. Files were backed up and restored with `cp`, checked identical with `cmp`, and `git status --short` was clean after restoration. An initial K1 invocation with `--exact` matched zero tests and was repeated without `--exact`; only the nonzero failing repetition is counted. No clean-tree test or live flow was run by this reviewer; other matrix results are recorded evidence, not independently reproduced.
+
+**Finding dispositions:**
+
+1. **Closed for the per-test gate; low residual deferred.** The matrix names a mutation and assertion for each of the 55 added tests, including the former cassette round-trip and resolver diagnostic gaps; the independent inventory and sample support it. The slotless half of one 35.1 test is not independently made red by removing the early guard: [the publisher](../../../../crates/maos-domain/src/ports/inference.rs) also refuses to publish without a slot. Its other-identity half is red under K4, so the test as a whole meets the stated per-test gate, not a stronger per-branch gate. **Defer** this equivalent-mutant limitation; test owner should revisit it if publication semantics change. **Prevention:** record per-test mutation maps and equivalent mutants as tests are introduced.
+2. **Closed:** [affected-crate baseline comparison](evidence/maos-bin-baseline-comparison-2026-12-18.md#other-affected-crates-before-e64da496-and-after-3c243b86) remains the evidence, with the prior rerun's lib-only and attribution qualifications. **Accept** the comparison; preserve counts and failure identities.
+3. **Accepted as-is, residual retained:** the [operator decision](tickets/story-cassette-recordings-reject-inconsistent-observations-plan.md#operator-decisions-2026-12-18) accepts the concurrent replay reservation limit; it is not a repair. Runtime owner should preserve the interleaving witness and revisit on an admission-contract change.
+4. **Closed by ratification:** the [operator decision](tickets/story-refused-kimi-replies-retain-validated-usage-plan.md#operator-decisions-2026-12-18) reconciles absent-or-null content locally, without establishing vendor behavior. Provider owner should seek authorized vendor evidence before broadening the claim.
+5. **Low, deferred:** the [same eight bin baseline failures](evidence/maos-bin-baseline-comparison-2026-12-18.md) remain unresolved. Test-infrastructure owner should isolate their environment and retain failure identities; they are not newly attributed to this epic.
+6. **Closed:** accept attempt-private settlement and model matching, with [35.1](tickets/story-refused-kimi-replies-retain-validated-usage-plan.md#review-fix-round-2) and [35.6](tickets/story-malformed-anthropic-tool-replies-retain-usage-plan.md#review-fix-round-2) witnesses; preserve shared-settlement coverage.
+7. **Closed for serial behavior:** accept [recording and replay preflight](tickets/story-anthropic-effort-levels-remain-truthful-plan.md#review-fix-round-2); the accepted concurrent limitation remains finding 3. Review wrapper and driver together.
+8. **Closed within stated representative scope:** accept [resolver inventory and diagnostics](tickets/story-resolver-projections-have-a-complete-drift-gate-plan.md#review-fix-round); preserve both production drift and diagnostic-helper mutation witnesses.
+9. **Closed:** accept [source-side owner authorization and sanitized errors](tickets/story-continuation-event-sources-authorize-the-owner-plan.md#review-fix-round-2); require both in future sources.
+
+**Current actions and assumptions:** No fix-now item blocks acceptance. Proposed, not assigned: test-infrastructure owner isolates the eight baseline failures; test owner revisits the equivalent slotless mutant if publisher behavior changes; runtime owner preserves the accepted concurrency witness; provider owner obtains authorized vendor evidence; engineering lead preserves shared-seam review and per-test mutation maps. The earlier action list is historical where superseded here. The [ADR](#decision-records) remains proposed only; none was approved or written. This headless run assumes the named epic selected via 35.1, attributes the 25 identified unrelated tests to 31.7, and renders the machine verdict without a new human override.
+
+**Previous → new machine verdict:** `rejected` → **`accepted-with-open-items`**. Declared criteria are met on the recorded evidence and independent sample; no blocker remains. The eight environmental failures and the equivalent slotless half-test remain named deferred limitations.
