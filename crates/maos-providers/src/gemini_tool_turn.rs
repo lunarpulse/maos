@@ -57,13 +57,10 @@ pub(crate) fn surface<'a>(model: &'a str, thinking: &'a str) -> Surface<'a> {
     }
 }
 
-/// Whether `endpoint` is the Developer API's: a plain https origin that is
-/// not a Vertex host.
+/// Whether `endpoint` is the Developer API's own plain https origin: no Vertex
+/// host, no other compatible endpoint.
 pub(crate) fn developer_endpoint(endpoint: &str) -> bool {
-    let host = endpoint.to_ascii_lowercase();
-    crate::tool_turn::https_origin(endpoint)
-        && !host.contains("aiplatform")
-        && !host.contains("vertex")
+    crate::tool_turn::vendor_origin(endpoint, "generativelanguage.googleapis.com")
 }
 
 /// What a model content holds, once every part is known and supported.

@@ -143,12 +143,17 @@ impl OpenAiProvider {
 impl OpenAiProvider {
     /// Whether this driver carries a tool turn for `model_id`: the reviewed
     /// Sol pins through Responses on the `openai` identity and the one Kimi
-    /// pin through Chat Completions on the `kimi` identity, each on a plain
-    /// https origin. Every other pin, identity or compatible endpoint carries
-    /// none.
+    /// pin through Chat Completions on the `kimi` identity, each on the
+    /// vendor's own plain https origin. Every other pin, identity or compatible
+    /// endpoint carries none.
     fn carries_continuation(&self, model_id: &str) -> bool {
+        let host = match self.provider_id {
+            "openai" => "api.openai.com",
+            "kimi" => "api.moonshot.ai",
+            _ => return false,
+        };
         crate::request_plan::continuation_kind(self.provider_id, model_id).is_some()
-            && crate::tool_turn::https_origin(&self.endpoint_url)
+            && crate::tool_turn::vendor_origin(&self.endpoint_url, host)
     }
 
     /// A request carrying continuation state goes only to a model this driver

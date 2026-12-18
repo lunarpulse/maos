@@ -1212,6 +1212,18 @@ fn vendor_artifacts_unsupported_surfaces_are_refused_before_the_wire() {
             Box::new(|_| {}),
         ),
         (
+            "kimi pin on the openai identity",
+            V::OpenAi,
+            Box::new(|t| V::OpenAi.driver_for(t, ENDPOINT, "kimi-k3.1-pro", V::OpenAi.key())),
+            Box::new(|_| {}),
+        ),
+        (
+            "sol pin on the kimi identity",
+            V::Kimi,
+            Box::new(|t| V::Kimi.driver_for(t, ENDPOINT, "gpt-6-sol", V::Kimi.key())),
+            Box::new(|_| {}),
+        ),
+        (
             "other kimi pin",
             V::Kimi,
             Box::new(|t| V::Kimi.driver_for(t, ENDPOINT, "kimi-k3-pro", V::Kimi.key())),
@@ -1239,6 +1251,26 @@ fn vendor_artifacts_unsupported_surfaces_are_refused_before_the_wire() {
             "other gemini model",
             V::Gemini,
             Box::new(|t| V::Gemini.driver_for(t, ENDPOINT, "gemini-3.5-flash", V::Gemini.key())),
+            Box::new(|_| {}),
+        ),
+        (
+            "another origin on the openai identity",
+            V::OpenAi,
+            Box::new(|t| V::OpenAi.driver_at(t, "https://api.example.com", V::OpenAi.key())),
+            Box::new(|_| {}),
+        ),
+        (
+            "another origin on the kimi identity",
+            V::Kimi,
+            Box::new(|t| V::Kimi.driver_at(t, "https://api.openai.com", V::Kimi.key())),
+            Box::new(|_| {}),
+        ),
+        (
+            "another origin on the gemini identity",
+            V::Gemini,
+            Box::new(|t| {
+                V::Gemini.driver_at(t, "https://generativelanguage.example.net", V::Gemini.key())
+            }),
             Box::new(|_| {}),
         ),
         (

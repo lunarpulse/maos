@@ -540,6 +540,19 @@ pub(crate) fn https_origin(endpoint: &str) -> bool {
     path.is_empty() && crate::provider::validate_receipt_endpoint(endpoint).is_ok()
 }
 
+/// Whether `endpoint` is the plain https origin of the vendor host `host`, or a
+/// reserved `.invalid` origin, which resolves nowhere and so cannot be a live
+/// compatible endpoint. Any other origin, a port or a path is not the vendor's.
+pub(crate) fn vendor_origin(endpoint: &str, host: &str) -> bool {
+    if !https_origin(endpoint) {
+        return false;
+    }
+    let authority = endpoint["https://".len()..]
+        .trim_end_matches('/')
+        .to_ascii_lowercase();
+    authority == host || authority.ends_with(".invalid")
+}
+
 /// The deepest nesting of a tool's input schema the drivers admit.
 const MAX_SCHEMA_DEPTH: usize = 8;
 /// The most values one `enum` lists.
@@ -923,6 +936,32 @@ mod tests {
             deep = json!({"type": "object", "properties": {"a": deep}});
         }
         assert!(!json_schema_ok(&deep, &[]));
+    }
+
+    #[test]
+    fn only_the_vendors_own_plain_origin_or_a_reserved_invalid_one_is_a_vendor_origin() {
+        let host = "api.example.com";
+        for ok in [
+            "https://api.example.com",
+            "https://API.example.com/",
+            "https://test.invalid",
+            "https://a.b.invalid",
+        ] {
+            assert!(vendor_origin(ok, host), "{ok}");
+        }
+        for refused in [
+            "http://api.example.com",
+            "https://api.example.com:8443",
+            "https://api.example.com/v1",
+            "https://api.example.com.evil.net",
+            "https://evil.net/api.example.com",
+            "https://user@api.example.com",
+            "https://other.example.org",
+            "https://invalid.example.org",
+            "",
+        ] {
+            assert!(!vendor_origin(refused, host), "{refused}");
+        }
     }
 
     #[test]
