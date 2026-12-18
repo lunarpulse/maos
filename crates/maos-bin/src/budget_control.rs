@@ -69,7 +69,27 @@ struct Core {
     fenced: BTreeSet<String>,
 }
 
-/// A request resolved to its subject, model, price and liability; nothing is reserved yet.
+/// A request resolved to its subject, model and price; its liability is not yet bounded and
+/// nothing is reserved.
+#[cfg(feature = "network")]
+pub struct Resolved {
+    pid: u32,
+    spirit: String,
+    initial: u64,
+    price: Price,
+    model: String,
+}
+
+#[cfg(feature = "network")]
+impl Resolved {
+    /// The model the attempt will be priced as.
+    #[must_use]
+    pub fn model(&self) -> &str {
+        &self.model
+    }
+}
+
+/// A resolved request whose worst-case liability is within the bounds; nothing is reserved yet.
 #[cfg(feature = "network")]
 pub struct Prepared {
     pid: u32,
@@ -78,15 +98,6 @@ pub struct Prepared {
     price: Price,
     model: String,
     liability: u64,
-}
-
-#[cfg(feature = "network")]
-impl Prepared {
-    /// The model the attempt is priced as.
-    #[must_use]
-    pub fn model(&self) -> &str {
-        &self.model
-    }
 }
 
 /// One admitted, durably reserved attempt.
@@ -225,10 +236,8 @@ impl BudgetControl {
             .transpose()
     }
 
-    /// Resolve the subject, the effective model, its price and the worst-case liability of
-    /// `req`, or refuse it. Nothing is written and no counter moves, so a request refused
-    /// here (or by the caller before [`Self::reserve`]) is never spend. `Ok(None)`: the
-    /// verified Spirit has no budget and the attempt is not metered.
+    /// [`Self::resolve`] then [`Self::bound`]: the request resolved to its subject, model, price
+    /// and liability, or refused. Nothing is reserved.
     ///
     /// # Errors
     /// A retriable `503` refusal carrying a stable code.
@@ -238,6 +247,25 @@ impl BudgetControl {
         provider_id: &str,
         req: &InferenceRequest,
     ) -> Result<Option<Prepared>, ProviderError> {
+        self.resolve(provider_id, req)?
+            .map(|resolved| self.bound(resolved, req))
+            .transpose()
+    }
+
+    /// Resolve the subject, the effective model and its price of `req`, or refuse it. Nothing
+    /// is written and no counter moves. `Ok(None)`: the verified Spirit has no budget and the
+    /// attempt is not metered. The liability bound is separate ([`Self::bound`]) so a caller can
+    /// let a driver refuse an invalid continuation, with its typed drop, before the size of that
+    /// continuation is judged.
+    ///
+    /// # Errors
+    /// A retriable `503` refusal carrying a stable code.
+    #[cfg(feature = "network")]
+    pub fn resolve(
+        &self,
+        provider_id: &str,
+        req: &InferenceRequest,
+    ) -> Result<Option<Resolved>, ProviderError> {
         let Some(resolver) = self.resolver.get() else {
             return Err(refused("budget_unavailable"));
         };
@@ -265,13 +293,41 @@ impl BudgetControl {
             .policy
             .price(provider_id, &model)
             .ok_or_else(|| refused("budget_unpriced"))?;
-        // Worst case: the model's enforced input ceiling plus every output token the request
-        // allows. A token is at least one byte, so a longer prompt exceeds the ceiling.
-        // The continuation state is provider input beside the prompt.
-        let input_bytes = (req.prompt.len() as u64).saturating_add(req.continuation().map_or(
-            0,
-            maos_domain::ports::continuation::ContinuationRequest::input_bytes,
-        ));
+        Ok(Some(Resolved {
+            pid,
+            spirit,
+            initial,
+            price,
+            model,
+        }))
+    }
+
+    /// The worst-case liability of `req` under the resolved price, or a refusal. Worst case: the
+    /// model's enforced input ceiling plus every output token the request allows. A token is at
+    /// least one byte, so a longer prompt exceeds the ceiling; the continuation state is
+    /// provider input beside the prompt, summed without wrapping.
+    ///
+    /// # Errors
+    /// A retriable `503` refusal carrying a stable code.
+    #[cfg(feature = "network")]
+    pub fn bound(
+        &self,
+        resolved: Resolved,
+        req: &InferenceRequest,
+    ) -> Result<Prepared, ProviderError> {
+        let Resolved {
+            pid,
+            spirit,
+            initial,
+            price,
+            model,
+        } = resolved;
+        let input_bytes = u64::try_from(req.prompt.len())
+            .unwrap_or(u64::MAX)
+            .saturating_add(req.continuation().map_or(
+                0,
+                maos_domain::ports::continuation::ContinuationRequest::input_bytes,
+            ));
         if input_bytes > price.max_input_tokens {
             return Err(refused("budget_liability"));
         }
@@ -279,14 +335,14 @@ impl BudgetControl {
             .numerator(price.max_input_tokens, u64::from(req.options.max_tokens))
             .filter(|num| *num <= self.policy.max_attempt_num)
             .ok_or_else(|| refused("budget_liability"))?;
-        Ok(Some(Prepared {
+        Ok(Prepared {
             pid,
             spirit,
             initial,
             price,
             model,
             liability,
-        }))
+        })
     }
 
     /// Admit a prepared attempt: the window, halt, epoch and counter gates, then the ledger
@@ -561,15 +617,24 @@ pub struct GuardedProvider {
 #[cfg(feature = "network")]
 impl Provider for GuardedProvider {
     fn complete(&self, req: &InferenceRequest) -> Result<InferenceResponse, ProviderError> {
-        let Some(prepared) = self.control.prepare(&self.id, req)? else {
+        let Some(resolved) = self.control.resolve(&self.id, req)? else {
             return self.inner.complete(req);
         };
         // The driver is called with the model the attempt will be priced as.
         let mut pinned = req.clone();
-        pinned.options.model_id = Some(prepared.model().to_owned());
+        pinned.options.model_id = Some(resolved.model().to_owned());
         // An intent the driver refuses locally never reaches the wire, so it is not spend and
-        // is refused before anything is reserved.
-        self.inner.check_intent(&pinned)?;
+        // is refused before anything is reserved. A request carrying a continuation is judged
+        // by its driver first, so an invalid handle is dropped with its typed reason rather
+        // than masked by the size bound; any other request keeps the bound first.
+        let prepared = if req.continuation().is_some() {
+            self.inner.check_intent(&pinned)?;
+            self.control.bound(resolved, req)?
+        } else {
+            let prepared = self.control.bound(resolved, req)?;
+            self.inner.check_intent(&pinned)?;
+            prepared
+        };
         let attempt = self.control.reserve(prepared)?;
         self.control.before_dispatch(&attempt)?;
         let result = self.inner.complete(&pinned);

@@ -20,3 +20,20 @@ NOT captured from the vendor, and no live validation of any kind is claimed.
   `InferencePort::complete`. The body has no `thinking` field: on a tool turn the
   model keeps its own thinking, and the `disabled` switch a single-turn request
   sends by default is not sent.
+
+## Shape and byte rules
+
+- `first_reply.json` is the primary reply of the selected model, `claude-haiku-5-5`:
+  its documented default display omits thinking text, so the `thinking` block has an
+  empty `thinking` string and a placeholder signature. `second_request_body*.json`
+  are its byte goldens.
+- `first_reply_visible_thinking.json` and `second_request_body_visible_thinking.json`
+  are a separately labeled parser stress pair: a `thinking` block with visible prose, a
+  shape the selected model does not produce by default. They are pinned by SHA-256 in
+  `continuation_s8.rs`, and the primary pair is that pair with the visible string
+  replaced by an empty one (the test derives it by that replacement and compares).
+- `first_reply_noncanonical.json` carries its `content` array with extra whitespace, a
+  newline, a different member order, `\u` escapes and an integer beyond `u64`
+  (`18446744073709551617`). `second_request_body_noncanonical.json` is the request that
+  must contain that array byte for byte; it is the primary second request with the array
+  text substituted by an independent script.

@@ -8,6 +8,9 @@
 //! `crates/maos-providers/tests/fixtures/continuation/README.md`); no live
 //! vendor validation is claimed.
 
+#[path = "../src/model_attribution.rs"]
+#[allow(dead_code)]
+mod model_attribution;
 #[path = "support/continuation_world.rs"]
 mod world;
 
@@ -19,7 +22,10 @@ use maos_domain::invariants::i1::{CapabilityToken, IntentClass, Scope};
 use maos_domain::ports::continuation::{
     ContinuationOutcome, ContinuationRefusal, ContinuationRequest, ToolResult,
 };
-use maos_domain::ports::inference::{InferenceError, InferencePort, InferenceRequest};
+use maos_domain::ports::inference::{
+    InferenceError, InferencePort, InferenceRequest, InferenceResponse,
+};
+use maos_kernel_core::iac::transparency_log::{FrameFilter, FrameKind};
 use maos_kernel_core::inference::router::MultiProviderRouter;
 use maos_kernel_core::inference::InferencePortAdapter;
 use maos_providers::{OllamaProvider, Provider, ProviderError};
@@ -34,9 +40,7 @@ fn tracer_completes_a_tool_turn_and_runs_the_real_operation() {
     let tracer = world.tracer(world.port(driver(&transport)), Arc::clone(&calendar));
     let token = world.owned_token("alice", "task-1");
 
-    let report = tracer
-        .run(&spec(), PID, &token)
-        .expect("the turn completes");
+    let report = tracer.run(&spec(), &token).expect("the turn completes");
 
     assert_eq!(
         report.answer,
@@ -71,9 +75,7 @@ fn tracer_reports_a_failed_operation_to_the_model_and_still_completes() {
     let calendar = Calendar::new(true);
     let tracer = world.tracer(world.port(driver(&transport)), Arc::clone(&calendar));
     let token = world.owned_token("alice", "task-1");
-    tracer
-        .run(&spec(), PID, &token)
-        .expect("the turn completes");
+    tracer.run(&spec(), &token).expect("the turn completes");
     assert_eq!(calendar.queries().len(), 1);
     assert_same_json(&transport.body(1), SECOND_BODY_ERROR);
 }
@@ -84,9 +86,7 @@ fn tracer_accepts_a_reply_without_thinking_and_answers_an_unknown_tool_with_an_e
     let transport = Counting::with(&[FIRST_REPLY_NO_THINKING, FINAL_REPLY]);
     let tracer = world.tracer(world.port(driver(&transport)), Calendar::new(false));
     let token = world.owned_token("alice", "task-1");
-    tracer
-        .run(&spec(), PID, &token)
-        .expect("the turn completes");
+    tracer.run(&spec(), &token).expect("the turn completes");
     assert_same_json(&transport.body(1), SECOND_BODY_NO_THINKING);
 
     let mut unknown: Value = serde_json::from_str(FIRST_REPLY_NO_THINKING).unwrap();
@@ -94,9 +94,12 @@ fn tracer_accepts_a_reply_without_thinking_and_answers_an_unknown_tool_with_an_e
     let transport = Counting::with(&[&unknown.to_string(), FINAL_REPLY]);
     let calendar = Calendar::new(false);
     let tracer = world.tracer(world.port(driver(&transport)), Arc::clone(&calendar));
-    tracer
-        .run(&spec(), PID, &token)
-        .expect("the turn completes");
+    let report = tracer.run(&spec(), &token).expect("the turn completes");
+    assert_eq!(
+        report.calls,
+        ["unknown"],
+        "a name the model chose is never reported"
+    );
     assert!(
         calendar.queries().is_empty(),
         "an unknown tool runs nothing"
@@ -138,7 +141,7 @@ fn tracer_never_reports_a_cut_off_or_unanswered_turn_as_complete() {
         let refs: Vec<&str> = replies.iter().map(String::as_str).collect();
         let transport = Counting::with(&refs);
         let tracer = world.tracer(world.port(driver(&transport)), Calendar::new(false));
-        let error = tracer.run(&spec(), PID, &token).expect_err(label);
+        let error = tracer.run(&spec(), &token).expect_err(label);
         assert!(expected(&error), "{label}: {error:?}");
     }
 }
@@ -191,7 +194,7 @@ fn first_turn(
     tracer: &Tracer,
     token: &CapabilityToken,
 ) -> (InferenceRequest, ContinuationOutcome) {
-    let first = tracer.first_request(&spec(), PID, token).unwrap();
+    let first = tracer.first_request(&spec(), token).unwrap();
     let sent = first.clone();
     port.complete(first).expect("first turn");
     let outcome = sent
@@ -388,7 +391,7 @@ fn isolation_ownership_comes_only_from_the_verified_token_and_its_bound_scope() 
     let transport = Counting::with(&[]);
     let tracer = world.tracer(world.port(driver(&transport)), Calendar::new(false));
     assert!(matches!(
-        tracer.run(&spec(), PID, &unbound),
+        tracer.run(&spec(), &unbound),
         Err(TracerError::Unauthenticated)
     ));
     assert_eq!(transport.posts(), 0);
@@ -429,7 +432,7 @@ fn isolation_a_fallback_walk_cannot_start_a_fresh_turn_on_another_driver() {
     let port = world.port(driver(&Counting::with(&[])));
     let tracer = world.tracer(port, Calendar::new(false));
     let token = world.owned_token("alice", "task-1");
-    let req = tracer.first_request(&spec(), PID, &token).unwrap();
+    let req = tracer.first_request(&spec(), &token).unwrap();
     let error = router
         .dispatch_with_fallback("anthropic", &["ollama".to_owned()], &req)
         .expect_err("the fallback refuses a continuation");
@@ -447,14 +450,17 @@ fn isolation_a_fallback_walk_cannot_start_a_fresh_turn_on_another_driver() {
 
 /// The artifact's bytes reach the wire and the held state only: not the prompt
 /// the kernel journals, the transparency log, an error, a `Debug` rendering, the
-/// attribution frame or a replay record.
+/// attribution frame or a replay record. A second marker sits in a tool-call
+/// argument, which `Debug` of a call or an outcome would otherwise print.
 #[test]
 fn secrecy_the_artifact_reaches_no_sink_but_the_wire() {
+    const CALL_MARKER: &str = "CALL-ARGUMENT-MARKER-8e04";
     let world = World::new();
     let mut reply: Value = serde_json::from_str(FIRST_REPLY).unwrap();
     reply["content"][0]["thinking"] = json!(MARKER);
     reply["content"][0]["signature"] = json!(MARKER);
     reply["content"][1]["data"] = json!(MARKER);
+    reply["content"][3]["input"]["start"] = json!(CALL_MARKER);
     let transport = Counting::with(&[
         &reply.to_string(),
         FINAL_REPLY,
@@ -466,11 +472,19 @@ fn secrecy_the_artifact_reaches_no_sink_but_the_wire() {
     let token = world.owned_token("alice", "task-1");
 
     // The whole turn through the tracer, whose report is a sink too.
-    let report = tracer.run(&spec(), PID, &token).expect("the whole turn");
+    let report = tracer.run(&spec(), &token).expect("the whole turn");
     assert_eq!(transport.posts(), 2);
 
-    // The turn, then a refused one over the same held state.
-    let (sent, outcome) = first_turn(&port, &tracer, &token);
+    // The turn, then a refused one over the same held state. The first response
+    // is kept: it is a sink of its own.
+    let first = tracer.first_request(&spec(), &token).unwrap();
+    let sent = first.clone();
+    let first_response = port.complete(first).expect("first turn");
+    let outcome = sent
+        .continuation()
+        .and_then(ContinuationRequest::outcome)
+        .cloned()
+        .expect("outcome");
     let ContinuationOutcome::ToolUse { calls, held } = outcome.clone() else {
         panic!("expected a tool use");
     };
@@ -480,13 +494,17 @@ fn secrecy_the_artifact_reaches_no_sink_but_the_wire() {
         .expect_err("binding mismatch");
     let accepted = resumed_request(&world, &token, &spec().prompt, &sent, &outcome);
     let completed = port.complete(accepted.clone()).expect("second turn");
-    let response = &completed;
     assert_eq!(transport.posts(), 4);
 
-    // Positive controls: the marker is in the held bytes and on the second wire
-    // request, and the scan below does read the journaled prompt.
+    // Positive controls: both markers are in the held bytes and on the second wire
+    // request, the marker in the call is in the parsed call, and the scan below does
+    // read the journaled prompt.
     assert!(contains(held.bytes(), MARKER));
+    assert!(contains(held.bytes(), CALL_MARKER));
     assert!(contains(transport.body(1).as_bytes(), MARKER));
+    assert!(contains(transport.body(1).as_bytes(), CALL_MARKER));
+    assert_eq!(calls[0].input["start"], CALL_MARKER);
+    assert!(first_response.text.contains("calendar"));
     let journal = world.log_bytes();
     assert!(contains(&journal, &spec().prompt));
 
@@ -496,7 +514,7 @@ fn secrecy_the_artifact_reaches_no_sink_but_the_wire() {
             String::from_utf8_lossy(&journal).into_owned(),
         ),
         ("kernel-logged prompt", spec().prompt),
-        ("first response", format!("{response:?}")),
+        ("first response", format!("{first_response:?}")),
         ("second response", format!("{completed:?}")),
         ("refusal error", format!("{refusal:?} {refusal}")),
         (
@@ -510,11 +528,22 @@ fn secrecy_the_artifact_reaches_no_sink_but_the_wire() {
             format!("{:?} {:?}", sent.continuation(), accepted.continuation()),
         ),
         ("calls", format!("{calls:?}")),
+        ("a call", format!("{:?}", calls[0])),
+        (
+            "results",
+            format!("{:?}", accepted.continuation().unwrap().results()),
+        ),
+        (
+            "tools",
+            format!("{:?}", accepted.continuation().unwrap().tools()),
+        ),
+        ("turn spec", format!("{:?}", spec())),
         ("tracer report", format!("{report:?}")),
     ];
     for (name, text) in sinks {
-        assert!(!text.contains(MARKER), "the artifact reached {name}");
-        assert!(!text.contains(KEY), "the credential reached {name}");
+        for secret in [MARKER, CALL_MARKER, KEY] {
+            assert!(!text.contains(secret), "{secret} reached {name}");
+        }
     }
 }
 
@@ -536,4 +565,240 @@ fn secrecy_the_journal_scan_sees_a_marker_in_the_logged_prompt() {
     );
     port.complete(req).expect("an ordinary request");
     assert!(contains(&world.log_bytes(), MARKER));
+}
+
+/// An inference port after which the token is revoked, as when its Spirit is paused or its
+/// token expires while the model is answering.
+struct RevokingPort {
+    inner: Arc<InferencePortAdapter>,
+    registry: Arc<maos_kernel_core::capability::CapabilityRegistryAdapter>,
+    after: usize,
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+impl InferencePort for RevokingPort {
+    fn complete(&self, req: InferenceRequest) -> Result<InferenceResponse, InferenceError> {
+        let response = self.inner.complete(req)?;
+        if self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1 == self.after {
+            self.registry.revoke_all_for_pid(PID);
+        }
+        Ok(response)
+    }
+}
+
+#[test]
+fn isolation_a_token_revoked_while_the_model_answers_runs_no_operation() {
+    let world = World::new();
+    let transport = Counting::with(&[FIRST_REPLY, FINAL_REPLY]);
+    let calendar = Calendar::new(false);
+    let port = Arc::new(RevokingPort {
+        inner: world.port(driver(&transport)),
+        registry: Arc::clone(&world.registry),
+        after: 1,
+        calls: Default::default(),
+    });
+    let tracer = Tracer::new(
+        port,
+        registry_authority(Arc::clone(&world.registry)),
+        Arc::clone(&calendar) as Arc<dyn maos_bin::continuation_tracer::EventSource>,
+    );
+    let token = world.owned_token("alice", "task-1");
+    let error = tracer.run(&spec(), &token).expect_err("revoked");
+    assert!(matches!(error, TracerError::Revoked), "{error:?}");
+    assert!(calendar.queries().is_empty(), "no operation ran");
+    assert_eq!(transport.posts(), 1, "no result was sent");
+}
+
+#[test]
+fn isolation_the_owner_is_checked_before_each_operation_and_handed_to_the_source() {
+    use maos_bin::continuation_tracer::EventSource;
+    use maos_domain::ports::continuation::ContinuationOwner;
+    // Two calls; the registry loses the token while the first operation runs.
+    struct Revoking {
+        registry: Arc<maos_kernel_core::capability::CapabilityRegistryAdapter>,
+        seen: std::sync::Mutex<Vec<(String, String)>>,
+    }
+    impl EventSource for Revoking {
+        fn list_events(&self, _: &Value) -> Result<Value, String> {
+            panic!("the owner-aware entry point is the one the tracer calls")
+        }
+        fn list_events_as(&self, owner: &ContinuationOwner, _: &Value) -> Result<Value, String> {
+            self.seen
+                .lock()
+                .unwrap()
+                .push((owner.principal().to_owned(), owner.task().to_owned()));
+            self.registry.revoke_all_for_pid(PID);
+            Ok(json!({"events": []}))
+        }
+    }
+    let world = World::new();
+    let mut two: Value = serde_json::from_str(FIRST_REPLY).unwrap();
+    let mut second_call = two["content"][3].clone();
+    second_call["id"] = json!("toolu_synthetic_02");
+    two["content"].as_array_mut().unwrap().push(second_call);
+    let transport = Counting::with(&[&two.to_string(), FINAL_REPLY]);
+    let source = Arc::new(Revoking {
+        registry: Arc::clone(&world.registry),
+        seen: Default::default(),
+    });
+    let tracer = Tracer::new(
+        world.port(driver(&transport)),
+        registry_authority(Arc::clone(&world.registry)),
+        Arc::clone(&source) as Arc<dyn EventSource>,
+    );
+    let token = world.owned_token("alice", "task-1");
+    let error = tracer.run(&spec(), &token).expect_err("revoked mid-turn");
+    assert!(matches!(error, TracerError::Revoked), "{error:?}");
+    assert_eq!(
+        *source.seen.lock().unwrap(),
+        [("alice".to_owned(), "task-1".to_owned())],
+        "one operation, as the authenticated owner; the second never ran"
+    );
+    assert_eq!(transport.posts(), 1);
+}
+
+#[test]
+fn tracer_refuses_a_reply_that_asks_for_too_many_operations_before_running_any() {
+    let world = World::new();
+    let mut many: Value = serde_json::from_str(FIRST_REPLY).unwrap();
+    for n in 0..8 {
+        let mut call = many["content"][3].clone();
+        call["id"] = json!(format!("toolu_extra_{n}"));
+        many["content"].as_array_mut().unwrap().push(call);
+    }
+    let transport = Counting::with(&[&many.to_string()]);
+    let calendar = Calendar::new(false);
+    let tracer = world.tracer(world.port(driver(&transport)), Arc::clone(&calendar));
+    let token = world.owned_token("alice", "task-1");
+    let error = tracer.run(&spec(), &token).expect_err("over the limit");
+    assert!(
+        matches!(error, TracerError::Refused(ContinuationRefusal::Malformed)),
+        "{error:?}"
+    );
+    assert!(calendar.queries().is_empty(), "no operation ran");
+    assert_eq!(transport.posts(), 1);
+}
+
+#[test]
+fn tracer_tells_the_model_an_oversized_result_failed_and_never_sends_it() {
+    use maos_bin::continuation_tracer::EventSource;
+    struct Huge;
+    impl EventSource for Huge {
+        fn list_events(&self, _: &Value) -> Result<Value, String> {
+            Ok(json!({ "events": "e".repeat(maos_domain::ports::continuation::MAX_RESULT_BYTES) }))
+        }
+    }
+    let world = World::new();
+    let transport = Counting::with(&[FIRST_REPLY, FINAL_REPLY]);
+    let tracer = Tracer::new(
+        world.port(driver(&transport)),
+        registry_authority(Arc::clone(&world.registry)),
+        Arc::new(Huge),
+    );
+    let token = world.owned_token("alice", "task-1");
+    tracer.run(&spec(), &token).expect("the turn completes");
+    let second: Value = serde_json::from_str(&transport.body(1)).unwrap();
+    let result = &second["messages"][2]["content"][0];
+    assert_eq!(result["is_error"], true);
+    assert_eq!(result["content"], "result too large");
+}
+
+#[test]
+fn isolation_the_pid_of_a_tool_turn_is_the_tokens_and_a_mismatch_reaches_no_wire() {
+    let world = World::new();
+    let transport = Counting::with(&[FIRST_REPLY]);
+    let tracer = world.tracer(world.port(driver(&transport)), Calendar::new(false));
+    let token = world.owned_token("alice", "task-1");
+    let req = tracer.first_request(&spec(), &token).unwrap();
+    assert_eq!(req.spirit_pid, token.spirit_pid);
+    // A direct caller naming another Spirit than its token's is refused at admission.
+    let mut foreign = tracer.first_request(&spec(), &token).unwrap();
+    foreign.spirit_pid = PID + 1;
+    let sent = foreign.clone();
+    assert!(world.port(driver(&transport)).complete(foreign).is_err());
+    assert!(
+        !matches!(
+            sent.continuation().and_then(ContinuationRequest::outcome),
+            Some(ContinuationOutcome::ToolUse { .. })
+        ),
+        "no handle was issued under another pid"
+    );
+    assert_eq!(transport.posts(), 0, "nothing was sent");
+}
+
+/// The kernel port, shared.
+struct Shared(Arc<InferencePortAdapter>);
+
+impl InferencePort for Shared {
+    fn complete(&self, req: InferenceRequest) -> Result<InferenceResponse, InferenceError> {
+        self.0.complete(req)
+    }
+}
+
+/// The attribution frame of a tool turn whose reply came from another model, or named none,
+/// carries the trusted requested model and a fixed classification, never the returned text, and
+/// no handle was published.
+#[test]
+fn isolation_a_returned_model_reaches_no_frame_and_mints_no_handle() {
+    let canary = "echo-CANARY-MODEL-6b21";
+    for (label, model, class) in [
+        ("mismatch", Some(canary), "mismatch"),
+        ("missing", None, "missing"),
+    ] {
+        let world = World::new();
+        let mut reply: Value = serde_json::from_str(FIRST_REPLY).unwrap();
+        match model {
+            Some(model) => reply["model"] = json!(model),
+            None => {
+                reply.as_object_mut().unwrap().remove("model");
+            }
+        }
+        let transport = Counting::with(&[&reply.to_string()]);
+        let host = Arc::new(model_attribution::ModelAttributionPort::new(
+            Shared(world.port(driver(&transport))),
+            Arc::clone(&world.log),
+        ));
+        let tracer = Tracer::new(
+            host.clone(),
+            registry_authority(Arc::clone(&world.registry)),
+            Calendar::new(false),
+        );
+        let token = world.owned_token("alice", "task-1");
+        let first = tracer.first_request(&spec(), &token).unwrap();
+        let sent = first.clone();
+        let error = host.complete(first).expect_err(label);
+        assert!(!format!("{error:?}").contains(canary), "{label}: {error:?}");
+        assert!(
+            matches!(
+                sent.continuation().and_then(ContinuationRequest::outcome),
+                Some(ContinuationOutcome::Refused(
+                    ContinuationRefusal::ReturnedModelMismatch
+                        | ContinuationRefusal::ReturnedModelMissing
+                ))
+            ),
+            "{label}: no handle may be published"
+        );
+        let frames = world
+            .log
+            .query_frames(FrameFilter {
+                kind: Some(FrameKind::TelemetryEvent),
+                ..Default::default()
+            })
+            .unwrap();
+        let ours: Vec<_> = frames
+            .iter()
+            .filter(|f| f.intent == "inference:model-attribution:v1")
+            .collect();
+        assert_eq!(ours.len(), 1, "{label}");
+        let frame: Value = serde_json::from_slice(&ours[0].payload_redacted).unwrap();
+        assert_eq!(frame["requested_model"], "claude-haiku-5-5", "{label}");
+        assert_eq!(frame["returned_model"], Value::Null, "{label}");
+        assert_eq!(frame["matches"], false, "{label}");
+        assert_eq!(frame["continuation_model"], class, "{label}");
+        assert_eq!(
+            frame["input_tokens"], 120,
+            "usage is still accounted: {label}"
+        );
+        assert!(!contains(&world.log_bytes(), canary), "{label}");
+    }
 }

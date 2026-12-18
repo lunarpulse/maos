@@ -585,6 +585,14 @@ impl maos_providers::Provider for CassetteReplayProvider {
             .map_err(maos_providers::provider::ProviderError::Serde)
     }
 
+    fn check_intent(
+        &self,
+        req: &InferenceRequest,
+    ) -> Result<(), maos_providers::provider::ProviderError> {
+        refuse_continuation(req, ContinuationRefusal::ProviderUnsupported)
+            .map_err(maos_providers::provider::ProviderError::Serde)
+    }
+
     fn credential_fingerprint(&self) -> u64 {
         self.credential_fingerprint
     }
@@ -825,6 +833,14 @@ impl maos_providers::Provider for CassetteRecordProvider {
             self.recorder.record(req, plan, &response);
         }
         Ok(response)
+    }
+
+    fn check_intent(
+        &self,
+        req: &InferenceRequest,
+    ) -> Result<(), maos_providers::provider::ProviderError> {
+        refuse_continuation(req, ContinuationRefusal::RecordingUnsupported)
+            .map_err(maos_providers::provider::ProviderError::Serde)
     }
 
     fn credential_fingerprint(&self) -> u64 {

@@ -33,6 +33,10 @@ const MARKER: &str = "ARTIFACT-MARKER-7f3a";
 const FIRST_REPLY: &str = include_str!("fixtures/continuation/first_reply.json");
 const FIRST_REPLY_NO_THINKING: &str =
     include_str!("fixtures/continuation/first_reply_no_thinking.json");
+const FIRST_REPLY_VISIBLE: &str =
+    include_str!("fixtures/continuation/first_reply_visible_thinking.json");
+const FIRST_REPLY_NONCANONICAL: &str =
+    include_str!("fixtures/continuation/first_reply_noncanonical.json");
 const FINAL_REPLY: &str = include_str!("fixtures/continuation/final_reply.json");
 const FIRST_BODY: &str = include_str!("fixtures/continuation/first_request_body.json");
 const SECOND_BODY: &str = include_str!("fixtures/continuation/second_request_body.json");
@@ -40,6 +44,21 @@ const SECOND_BODY_ERROR: &str =
     include_str!("fixtures/continuation/second_request_body_error.json");
 const SECOND_BODY_NO_THINKING: &str =
     include_str!("fixtures/continuation/second_request_body_no_thinking.json");
+const SECOND_BODY_VISIBLE: &str =
+    include_str!("fixtures/continuation/second_request_body_visible_thinking.json");
+const SECOND_BODY_NONCANONICAL: &str =
+    include_str!("fixtures/continuation/second_request_body_noncanonical.json");
+
+/// SHA-256 of the visible-thinking stress pair exactly as committed; the selected-model pair is
+/// derived from it by replacing the visible `thinking` string with an empty one.
+const VISIBLE_REPLY_SHA256: &str =
+    "fea3af5fe9f76d9d36e7e62739b11885586648eb7986723e3f522c186976e2ce";
+const VISIBLE_BODY_SHA256: &str =
+    "0d49040af9d1a01002dc9d1bdb25aeb245dddc50205cb531683863083913c697";
+const VISIBLE_THINKING: &str =
+    "The user wants the 19th, so I should read the calendar for that day.";
+/// The `content` array of the non-canonical reply, byte for byte.
+const RAW_CONTENT: &str = "[ {\"type\" : \"thinking\", \"thinking\":\"\", \"signature\":\"SYNTHETIC-PLACEHOLDER-SIGNATURE-NOT-A-VENDOR-VALUE\"},\n  {\"text\":\"I will read your \\u0063alendar \\u00e9\\u2603 for that day.\",\"type\":\"text\"}, {\"input\":{\"start\":\"2026-12-19T00:00:00Z\",\"big\":18446744073709551617,\"end\":\"2026-12-20T00:00:00Z\",\"ratio\":1.0e0},\"id\":\"toolu_synthetic_01\",\"type\":\"tool_use\",\"name\":\"list_events\"} ]";
 
 const BEFORE_GOLDENS: &str = include_str!("fixtures/anthropic_wire_before_34_1.txt");
 /// SHA-256 of the before-goldens file exactly as committed.
@@ -697,10 +716,16 @@ fn binding_mismatch_is_recorded_without_an_authenticated_owner_of_this_request()
             refusal_of(provider.check_intent(&req)),
             "request refused: continuation owner_missing"
         );
-        assert!(matches!(
-            outcome(&req),
-            ContinuationOutcome::Refused(ContinuationRefusal::OwnerMissing)
-        ));
+        // A presented artifact is dropped, not merely left unused.
+        let presented = req
+            .continuation()
+            .and_then(ContinuationRequest::held)
+            .is_some();
+        match (presented, outcome(&req)) {
+            (false, ContinuationOutcome::Refused(ContinuationRefusal::OwnerMissing))
+            | (true, ContinuationOutcome::Dropped(ContinuationRefusal::OwnerMissing)) => {}
+            (presented, other) => panic!("presented={presented}: {other:?}"),
+        }
     }
     // An owner derived from another token is not the owner of this request.
     let foreign = authority("alice", "task-1")
@@ -933,4 +958,447 @@ fn tool_turn_round_trip_leaves_every_request_without_a_continuation_byte_identic
         checked += 1;
     }
     assert_eq!(checked, 324);
+}
+
+/// Answers each POST with a canned `(status, body, retry-after)`.
+struct Scripted {
+    replies: Mutex<std::collections::VecDeque<(u16, String, Option<String>)>>,
+    posts: AtomicUsize,
+}
+
+impl Scripted {
+    fn with(replies: Vec<(u16, String, Option<String>)>) -> Arc<Self> {
+        Arc::new(Self {
+            replies: Mutex::new(replies.into()),
+            posts: AtomicUsize::new(0),
+        })
+    }
+}
+
+impl IoSubsystemPort for Scripted {
+    fn http_get(&self, _: &str) -> Result<Vec<u8>, IoError> {
+        panic!("unexpected GET")
+    }
+    fn http_post(&self, _: &str, _: &[u8], _: &[(&str, &str)]) -> Result<Vec<u8>, IoError> {
+        panic!("the driver posts through the exchange")
+    }
+    fn http_post_exchange(
+        &self,
+        _: &str,
+        _: &[u8],
+        _: &[(&str, &str)],
+        _: &str,
+    ) -> Result<HttpExchange, IoError> {
+        self.posts.fetch_add(1, Ordering::SeqCst);
+        let (status, body, header) = self.replies.lock().unwrap().pop_front().expect("a reply");
+        Ok(HttpExchange {
+            status,
+            body: body.into_bytes(),
+            header,
+        })
+    }
+}
+
+#[test]
+fn tool_turn_round_trip_keeps_the_reply_content_bytes_exactly() {
+    // The held artifact and the second request carry the `content` array as the
+    // vendor sent it: whitespace, member order, escape spelling and an integer
+    // beyond u64 are not normalized.
+    assert!(FIRST_REPLY_NONCANONICAL.contains(RAW_CONTENT));
+    let transport = Counting::with(&[FIRST_REPLY_NONCANONICAL, FINAL_REPLY]);
+    let provider = driver(&transport);
+    let turn = Turn::new();
+    let (calls, held) = first_turn(&turn, &transport, &provider);
+    assert_eq!(held.bytes(), RAW_CONTENT.as_bytes());
+    assert_eq!(calls.len(), 1, "the parsed view still serves dispatch");
+    assert_eq!(calls[0].input["start"], "2026-12-19T00:00:00Z");
+
+    let second = turn.resumed(&held, vec![events_result(&calls[0])]);
+    provider.complete(&second).expect("second turn");
+    assert_eq!(transport.body(1), SECOND_BODY_NONCANONICAL);
+    assert!(transport.body(1).contains(RAW_CONTENT));
+    assert!(transport.body(1).contains("18446744073709551617"));
+}
+
+#[test]
+fn tool_turn_round_trip_the_selected_model_fixture_shows_no_thinking_text() {
+    // The selected model returns an empty `thinking` string with its signature;
+    // visible thinking is kept as a separate parser stress pair. Both pairs are
+    // served exactly, and the selected one is the stress pair with the visible
+    // string emptied.
+    assert_eq!(
+        sha256_hex(FIRST_REPLY_VISIBLE.as_bytes()),
+        VISIBLE_REPLY_SHA256
+    );
+    assert_eq!(
+        sha256_hex(SECOND_BODY_VISIBLE.as_bytes()),
+        VISIBLE_BODY_SHA256
+    );
+    let emptied = |text: &str| {
+        text.replace(
+            &format!("\"thinking\":\"{VISIBLE_THINKING}\""),
+            "\"thinking\":\"\"",
+        )
+    };
+    assert_eq!(FIRST_REPLY, emptied(FIRST_REPLY_VISIBLE));
+    assert_eq!(SECOND_BODY, emptied(SECOND_BODY_VISIBLE));
+    let error_prefix = |body: &str| {
+        body.split("\"role\":\"assistant\"")
+            .next()
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(error_prefix(SECOND_BODY_ERROR), error_prefix(SECOND_BODY));
+    assert!(FIRST_REPLY.contains("\"thinking\":\"\""));
+    assert!(!SECOND_BODY.contains(VISIBLE_THINKING));
+
+    let transport = Counting::with(&[FIRST_REPLY_VISIBLE, FINAL_REPLY]);
+    let provider = driver(&transport);
+    let turn = Turn::new();
+    let (calls, held) = first_turn(&turn, &transport, &provider);
+    provider
+        .complete(&turn.resumed(&held, vec![events_result(&calls[0])]))
+        .expect("visible thinking is carried unchanged");
+    assert_eq!(transport.body(1), SECOND_BODY_VISIBLE);
+}
+
+#[test]
+fn tool_turn_round_trip_refuses_a_reply_over_the_turn_limits_before_any_call() {
+    let call = |id: usize| {
+        json!({
+            "type": "tool_use", "id": format!("toolu_{id}"), "name": "list_events",
+            "input": {"start": "a", "end": "b"}
+        })
+    };
+    let reply_of = |content: Vec<Value>| {
+        json!({
+            "id": "msg_1", "model": MODEL, "content": content, "stop_reason": "tool_use",
+            "usage": {"input_tokens": 1, "output_tokens": 1}
+        })
+        .to_string()
+    };
+    let text = |n: usize| {
+        (0..n)
+            .map(|_| json!({"type": "text", "text": "x"}))
+            .collect::<Vec<_>>()
+    };
+    let mut cases: Vec<(&str, String)> = Vec::new();
+    cases.push(("too many calls", reply_of((0..=8).map(call).collect())));
+    cases.push((
+        "too many blocks",
+        reply_of(text(64).into_iter().chain([call(1)]).collect()),
+    ));
+    let mut big = call(1);
+    big["input"] = json!({ "start": "s".repeat(17 * 1024) });
+    cases.push(("an argument over the limit", reply_of(vec![big])));
+    cases.push((
+        "a duplicate id past the first call",
+        reply_of((0..4).map(call).chain([call(2)]).collect()),
+    ));
+    for (label, reply) in cases {
+        let transport = Counting::with(&[&reply]);
+        let first = Turn::new().first();
+        assert!(driver(&transport).complete(&first).is_err(), "{label}");
+        assert!(
+            matches!(
+                outcome(&first),
+                ContinuationOutcome::Refused(ContinuationRefusal::Malformed)
+            ),
+            "{label}: {:?}",
+            outcome(&first)
+        );
+    }
+    // At the limits the same reply is a turn.
+    let transport = Counting::with(&[&reply_of(
+        text(56).into_iter().chain((0..8).map(call)).collect(),
+    )]);
+    let first = Turn::new().first();
+    driver(&transport)
+        .complete(&first)
+        .expect("a reply at the limits");
+    assert_eq!(calls_and_held(&first).0.len(), 8);
+
+    // The results of a turn are bounded as well, ids included, before the wire.
+    let transport = Counting::with(&[FIRST_REPLY]);
+    let provider = driver(&transport);
+    let turn = Turn::new();
+    let (calls, held) = first_turn(&turn, &transport, &provider);
+    let huge = ToolResult {
+        content: "r".repeat(maos_domain::ports::continuation::MAX_TURN_RESULT_BYTES + 1),
+        ..events_result(&calls[0])
+    };
+    let req = turn.resumed(&held, vec![huge]);
+    assert_eq!(
+        refusal_of(provider.check_intent(&req)),
+        "request refused: continuation malformed"
+    );
+    assert_eq!(transport.posts(), 1);
+}
+
+#[test]
+fn tool_turn_round_trip_a_rejection_of_a_resumed_request_keeps_no_vendor_text() {
+    // The vendor's message quotes the system prompt, a tool argument, a result
+    // and a signature; none of it is kept, whatever the status.
+    let canaries = [
+        "CANARY-SYSTEM-1a",
+        "CANARY-INPUT-2b",
+        "CANARY-RESULT-3c",
+        "CANARY-SIGNATURE-4d",
+    ];
+    let mut first_reply: Value = serde_json::from_str(FIRST_REPLY).unwrap();
+    first_reply["content"][0]["signature"] = json!(canaries[3]);
+    first_reply["content"][3]["input"]["start"] = json!(canaries[1]);
+    let quoted = json!({"type": "error", "error": {"type": "invalid_request_error",
+        "message": format!("messages.1: {} {} {} {}", canaries[0], canaries[1], canaries[2], canaries[3])}})
+    .to_string();
+    for (status, header, expected_retry) in [
+        (400, None, None),
+        (429, Some("2".to_owned()), Some(2000)),
+        (429, Some("soon".to_owned()), None),
+        (529, None, None),
+    ] {
+        let transport = Scripted::with(vec![
+            (200, first_reply.to_string(), None),
+            (status, quoted.clone(), header),
+        ]);
+        let provider = AnthropicProvider::with_api_key(
+            transport.clone(),
+            ENDPOINT.into(),
+            MODEL.into(),
+            KEY.into(),
+        )
+        .unwrap();
+        let mut turn = Turn::new();
+        turn.system = Some(canaries[0].into());
+        let first = turn.first();
+        provider.complete(&first).expect("first turn");
+        let (calls, held) = calls_and_held(&first);
+        let result = ToolResult {
+            content: canaries[2].into(),
+            ..events_result(&calls[0])
+        };
+        let error = provider
+            .complete(&turn.resumed(&held, vec![result]))
+            .expect_err("rejected");
+        let shown = format!("{error:?} {error}");
+        for canary in canaries {
+            assert!(!shown.contains(canary), "{status}: {shown}");
+        }
+        match error {
+            maos_providers::ProviderError::ProviderRejected {
+                status: seen,
+                body,
+                retry_after_ms,
+            } => {
+                assert_eq!(seen, status);
+                assert!(body.starts_with("[body withheld"), "{body}");
+                assert_eq!(retry_after_ms, expected_retry, "{status}");
+            }
+            other => panic!("expected a rejection, got {other:?}"),
+        }
+        assert_eq!(transport.posts.load(Ordering::SeqCst), 2);
+    }
+    // A request without a continuation keeps its bounded excerpt.
+    let transport = Scripted::with(vec![(400, quoted.clone(), None)]);
+    let plain =
+        AnthropicProvider::with_api_key(transport, ENDPOINT.into(), MODEL.into(), KEY.into())
+            .unwrap()
+            .complete(&Turn::new().base());
+    match plain {
+        Err(maos_providers::ProviderError::ProviderRejected { body, .. }) => {
+            assert!(body.contains("invalid_request_error"), "{body}");
+        }
+        other => panic!("expected a rejection, got {other:?}"),
+    }
+}
+
+#[test]
+fn tool_turn_round_trip_a_served_model_other_than_the_requested_publishes_no_handle() {
+    use maos_domain::ports::inference::ModelObservation;
+    // The returned `model` is vendor text: unless it is exactly the model asked
+    // for, the staged outcome (and any handle in it) is never published.
+    let model_of = |value: Option<&str>| {
+        let mut reply: Value = serde_json::from_str(FIRST_REPLY).unwrap();
+        match value {
+            Some(model) => reply["model"] = json!(model),
+            None => {
+                reply.as_object_mut().unwrap().remove("model");
+            }
+        }
+        reply.to_string()
+    };
+    let cases = [
+        (
+            "another model",
+            model_of(Some("claude-sonnet-5-5")),
+            ContinuationRefusal::ReturnedModelMismatch,
+        ),
+        (
+            "an echoed input",
+            model_of(Some("echo-CANARY-INPUT-9f")),
+            ContinuationRefusal::ReturnedModelMismatch,
+        ),
+        (
+            "an echoed credential",
+            model_of(Some(KEY)),
+            ContinuationRefusal::ReturnedModelMissing,
+        ),
+        (
+            "no model",
+            model_of(None),
+            ContinuationRefusal::ReturnedModelMissing,
+        ),
+        (
+            "an unusable model",
+            model_of(Some("not a token")),
+            ContinuationRefusal::ReturnedModelMissing,
+        ),
+    ];
+    for (label, reply, expected) in cases {
+        // Without a capture slot the exchange fails and no handle exists.
+        let transport = Counting::with(&[&reply]);
+        let first = Turn::new().first();
+        assert!(driver(&transport).complete(&first).is_err(), "{label}");
+        assert!(
+            matches!(outcome(&first), ContinuationOutcome::Refused(why) if *why == expected),
+            "{label}: {:?}",
+            outcome(&first)
+        );
+        // With the host's capture slot the reply is returned for accounting: its
+        // usage is kept, its text withheld, and the observation names no returned model.
+        let transport = Counting::with(&[&reply]);
+        let slot = Arc::new(std::sync::OnceLock::<ModelObservation>::new());
+        let first = Turn::new()
+            .first()
+            .with_model_observation(Arc::clone(&slot));
+        let response = driver(&transport)
+            .complete(&first)
+            .expect("accounted reply");
+        assert!(response.text.is_empty(), "{label}");
+        assert_eq!(response.usage.input_tokens, 120, "{label}");
+        let seen = slot.get().expect("observation");
+        assert_eq!(seen.requested_model, MODEL);
+        assert_eq!(seen.returned_model, None, "{label}");
+        assert_eq!(response.provider_attribution.model_id, None, "{label}");
+        assert!(
+            matches!(outcome(&first), ContinuationOutcome::Refused(why) if *why == expected),
+            "{label}"
+        );
+        let shown = format!("{response:?} {seen:?} {:?}", outcome(&first));
+        assert!(
+            !shown.contains("CANARY") && !shown.contains(KEY),
+            "{label}: {shown}"
+        );
+    }
+    // The control: the requested model publishes the handle.
+    let transport = Counting::with(&[FIRST_REPLY]);
+    let first = Turn::new().first();
+    driver(&transport).complete(&first).expect("matching model");
+    assert!(matches!(
+        outcome(&first),
+        ContinuationOutcome::ToolUse { .. }
+    ));
+
+    // A final answer from another model is not a completed turn either.
+    let mut other: Value = serde_json::from_str(FINAL_REPLY).unwrap();
+    other["model"] = json!("claude-sonnet-5-5");
+    let transport = Counting::with(&[FIRST_REPLY, &other.to_string()]);
+    let provider = driver(&transport);
+    let turn = Turn::new();
+    let (calls, held) = first_turn(&turn, &transport, &provider);
+    let second = turn.resumed(&held, vec![events_result(&calls[0])]);
+    assert!(provider.complete(&second).is_err());
+    assert!(matches!(
+        outcome(&second),
+        ContinuationOutcome::Refused(ContinuationRefusal::ReturnedModelMismatch)
+    ));
+}
+
+#[test]
+fn binding_mismatch_is_recorded_for_an_answered_context_and_a_foreign_pid() {
+    let transport = Counting::with(&[FIRST_REPLY, FIRST_REPLY]);
+    let provider = driver(&transport);
+    let turn = Turn::new();
+    // One exchange per context: the request that was answered is never sent again.
+    let first = turn.first();
+    provider.complete(&first).expect("first turn");
+    for entry in ["check_intent", "complete"] {
+        let result = match entry {
+            "check_intent" => provider.check_intent(&first),
+            _ => provider.complete(&first).map(drop),
+        };
+        assert_eq!(
+            refusal_of(result),
+            "request refused: continuation already answered",
+            "{entry}"
+        );
+    }
+    assert_eq!(transport.posts(), 1);
+    assert!(matches!(
+        outcome(&first),
+        ContinuationOutcome::ToolUse { .. }
+    ));
+
+    // The pid a request names is its token's: an owner of this token does not
+    // cover a request journaled under another Spirit.
+    let (calls, held) = calls_and_held(&first);
+    let mut foreign = turn.resumed(&held, vec![events_result(&calls[0])]);
+    foreign.spirit_pid = 99;
+    assert_eq!(
+        refusal_of(provider.check_intent(&foreign)),
+        "request refused: continuation owner_missing"
+    );
+    assert!(matches!(
+        outcome(&foreign),
+        ContinuationOutcome::Dropped(ContinuationRefusal::OwnerMissing)
+    ));
+    assert_eq!(transport.posts(), 1);
+}
+
+#[test]
+fn binding_mismatch_is_recorded_when_a_resumed_binding_component_cannot_resolve() {
+    let transport = Counting::with(&[FIRST_REPLY]);
+    let provider = driver(&transport);
+    let turn = Turn::new();
+    let (calls, held) = first_turn(&turn, &transport, &provider);
+    let results = || vec![events_result(&calls[0])];
+    let changes: Vec<(&str, Box<dyn Fn(&mut Turn)>)> = vec![
+        (
+            "an unknown model",
+            Box::new(|t| t.model = Some("no-such-model-9".into())),
+        ),
+        (
+            "a refused thinking setting",
+            Box::new(|t| t.effort = Some(Effort::High)),
+        ),
+    ];
+    for (label, change) in changes {
+        let mut changed = turn.clone();
+        change(&mut changed);
+        for entry in ["check_intent", "complete"] {
+            let mut req = changed.resumed(&held, results());
+            if label == "a refused thinking setting" {
+                req = req.with_reasoning(ReasoningIntent {
+                    effort: Some(Effort::High),
+                    if_unsatisfiable: Unsatisfiable::Refuse,
+                });
+            }
+            let result = match entry {
+                "check_intent" => provider.check_intent(&req),
+                _ => provider.complete(&req).map(drop),
+            };
+            assert!(result.is_err(), "{label} {entry}");
+            assert!(
+                matches!(
+                    outcome(&req),
+                    ContinuationOutcome::Dropped(ContinuationRefusal::BindingMismatch)
+                ),
+                "{label} {entry}: {:?}",
+                outcome(&req)
+            );
+            let shown = format!("{:?}", result);
+            assert!(!shown.contains("no-such-model"), "{shown}");
+        }
+    }
+    assert_eq!(transport.posts(), 1);
 }

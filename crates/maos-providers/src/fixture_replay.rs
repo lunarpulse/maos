@@ -48,6 +48,10 @@ impl Provider for FixtureReplayProvider {
             panic!("FixtureReplayProvider: response ring empty — all canned responses consumed")
         })
     }
+
+    fn check_intent(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
+        crate::anthropic_tool_turn::refuse_unsupported(req)
+    }
 }
 
 #[cfg(test)]
@@ -111,6 +115,33 @@ mod tests {
                 )
             )
         ));
+        assert_eq!(provider.complete(&sample_request()).unwrap().text, "r1");
+    }
+
+    #[test]
+    fn a_continuation_is_refused_at_preflight_so_a_guard_reserves_nothing() {
+        use maos_domain::ports::continuation::{
+            ContinuationOutcome, ContinuationRefusal, ContinuationRequest,
+        };
+        let provider = FixtureReplayProvider::new(vec![Ok(ok_response("r1"))]);
+        let req = sample_request().with_continuation(ContinuationRequest::first_turn(
+            None,
+            None,
+            Vec::new(),
+        ));
+        assert!(matches!(
+            provider.check_intent(&req),
+            Err(ProviderError::Serde(m)) if m == "request refused: continuation provider_unsupported"
+        ));
+        assert!(matches!(
+            req.continuation().and_then(ContinuationRequest::outcome),
+            Some(ContinuationOutcome::Refused(
+                ContinuationRefusal::ProviderUnsupported
+            ))
+        ));
+        // Nothing was consumed or recorded; an ordinary request passes the same check.
+        assert!(provider.recorded_calls().is_empty());
+        assert!(provider.check_intent(&sample_request()).is_ok());
         assert_eq!(provider.complete(&sample_request()).unwrap().text, "r1");
     }
 

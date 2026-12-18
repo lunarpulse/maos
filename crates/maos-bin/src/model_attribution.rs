@@ -13,6 +13,7 @@
 
 use maos_bin::inference_plan::{applied_json, intent_json};
 use maos_domain::invariants::i3::FrameOrigin;
+use maos_domain::ports::continuation::{ContinuationOutcome, ContinuationRefusal};
 use maos_domain::ports::inference::{
     Determinism, InferenceError, InferencePort, InferenceRequest, InferenceResponse,
     ModelObservation, ReasoningIntent, TokenUsage,
@@ -59,8 +60,9 @@ impl<P> ModelAttributionPort<P> {
         observation: &ModelObservation,
         usage: TokenUsage,
         asked: (ReasoningIntent, Determinism),
+        continuation_model: Option<&'static str>,
     ) {
-        let data = serde_json::json!({
+        let mut data = serde_json::json!({
             "schema_version": 1,
             "provider_id": observation.provider_id,
             "requested_model": observation.requested_model,
@@ -72,6 +74,11 @@ impl<P> ModelAttributionPort<P> {
             "applied": applied_json(&observation.applied),
             "reasoning_tokens": observation.reasoning_tokens,
         });
+        // A tool turn whose reply named no usable model, or another one, carries a fixed
+        // classification beside the trusted requested model; the returned text is never kept.
+        if let Some(class) = continuation_model {
+            data["continuation_model"] = serde_json::Value::from(class);
+        }
         let mut token = [0u8; 32];
         token[..16].copy_from_slice(&token_id);
         let _ = self.transparency_log.insert_frame_event(
@@ -96,15 +103,35 @@ impl<P: InferencePort> InferencePort for ModelAttributionPort<P> {
         // Installing the host's slot replaces the caller's, so a caller that
         // asked for the observation is handed a copy once it has been read.
         let caller = req.captures_model_observation().then(|| req.clone());
+        let continuation = req.continuation().is_some().then(|| req.clone());
         let req = req.with_model_observation(Arc::clone(&slot));
         let result = self.inner.complete(req);
         let observation = slot.get();
+        let continuation_model =
+            continuation
+                .as_ref()
+                .and_then(|sent| match sent.continuation()?.outcome()? {
+                    ContinuationOutcome::Refused(ContinuationRefusal::ReturnedModelMissing) => {
+                        Some("missing")
+                    }
+                    ContinuationOutcome::Refused(ContinuationRefusal::ReturnedModelMismatch) => {
+                        Some("mismatch")
+                    }
+                    _ => None,
+                });
         if let (Some(caller), Some(observation)) = (&caller, observation) {
             caller.publish_model_observation(observation.clone());
         }
         match (result, observation) {
             (Ok(response), Some(observation)) => {
-                self.record(spirit_pid, token_id, observation, observation.usage, asked);
+                self.record(
+                    spirit_pid,
+                    token_id,
+                    observation,
+                    observation.usage,
+                    asked,
+                    continuation_model,
+                );
                 if observation.matches() {
                     Ok(response)
                 } else {
@@ -114,7 +141,14 @@ impl<P: InferencePort> InferencePort for ModelAttributionPort<P> {
             // A completed reply that named no observation cannot be attributed.
             (Ok(_), None) => Err(InferenceError::MalformedResponse(REFUSAL.into())),
             (Err(error), Some(observation)) => {
-                self.record(spirit_pid, token_id, observation, observation.usage, asked);
+                self.record(
+                    spirit_pid,
+                    token_id,
+                    observation,
+                    observation.usage,
+                    asked,
+                    continuation_model,
+                );
                 Err(error)
             }
             (Err(error), None) => Err(error),

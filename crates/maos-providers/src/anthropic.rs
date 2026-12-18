@@ -109,7 +109,7 @@ impl AnthropicProvider {
         req: &InferenceRequest,
         model_id: &str,
     ) -> Result<crate::provider::Wire, ProviderError> {
-        let resolution = resolve(req, model_id)?;
+        let resolution = unresolved(req, resolve(req, model_id))?;
         let vetted = self.vet_continuation(req, model_id, &resolution)?;
         let mut body = build_request_body(req, model_id, &resolution);
         if let Some((ctx, vetted)) = &vetted {
@@ -117,28 +117,49 @@ impl AnthropicProvider {
         }
 
         let url = format!("{}/v1/messages", self.endpoint_url);
+        let headers = [
+            ("x-api-key", self.api_key.as_str()),
+            ("anthropic-version", crate::request_plan::API_VERSION),
+            ("content-type", "application/json"),
+        ];
         // A non-2xx is a typed rejection carrying Anthropic's own
         // `{"type":"error","error":{"type","message"}}` — never a bare status.
-        let reply = crate::provider::post_exchange(
-            &*self.transport,
-            &url,
-            &body,
-            &[
-                ("x-api-key", &self.api_key),
-                ("anthropic-version", crate::request_plan::API_VERSION),
-                ("content-type", "application/json"),
-            ],
-            "retry-after",
-        )?;
+        // A tool turn sends private state the vendor's message may quote, so
+        // its rejection keeps the status and the validated retry delay only.
+        let reply = match &vetted {
+            Some((ctx, vetted)) => crate::provider::post_exchange_bytes(
+                &*self.transport,
+                &url,
+                &crate::anthropic_tool_turn::encode(&body, ctx, vetted)?,
+                &headers,
+                "retry-after",
+                crate::provider::Rejection::StatusOnly,
+            )?,
+            None => crate::provider::post_exchange(
+                &*self.transport,
+                &url,
+                &body,
+                &headers,
+                "retry-after",
+            )?,
+        };
 
         let json = crate::provider::parse_body(&reply.body)?;
-        let mut response = match &vetted {
-            Some((ctx, vetted)) => {
-                crate::anthropic_tool_turn::read_reply(&json, &self.endpoint_url, ctx, vetted)?
+        let response = match &vetted {
+            Some((ctx, vetted)) => crate::anthropic_tool_turn::read_reply(
+                &reply.body,
+                &json,
+                &self.endpoint_url,
+                ctx,
+                vetted,
+            )?
+            .settle(ctx, model_id, &self.api_key),
+            None => {
+                let mut response = parse_response(&json, &self.endpoint_url)?;
+                crate::provider::redact_model_credential(&mut response, &self.api_key);
+                response
             }
-            None => parse_response(&json, &self.endpoint_url)?,
         };
-        crate::provider::redact_model_credential(&mut response, &self.api_key);
         Ok(crate::provider::Wire {
             response,
             json,
@@ -147,6 +168,25 @@ impl AnthropicProvider {
             reasoning_tokens: None,
         })
     }
+}
+
+/// A resumed turn whose binding cannot be resolved (an unusable model, a
+/// reasoning setting the model refuses) discards its artifact and says so with
+/// a fixed typed drop, besides the refusal the caller gets.
+fn unresolved<T>(
+    req: &InferenceRequest,
+    result: Result<T, ProviderError>,
+) -> Result<T, ProviderError> {
+    if result.is_err() {
+        if let Some(ctx) = req.continuation().filter(|ctx| ctx.held().is_some()) {
+            ctx.publish(
+                maos_domain::ports::continuation::ContinuationOutcome::Dropped(
+                    maos_domain::ports::continuation::ContinuationRefusal::BindingMismatch,
+                ),
+            );
+        }
+    }
+    result
 }
 
 impl AnthropicProvider {
@@ -189,8 +229,16 @@ impl Provider for AnthropicProvider {
     }
 
     fn complete(&self, req: &InferenceRequest) -> Result<InferenceResponse, ProviderError> {
-        let model_id = self.model(req)?;
-        crate::provider::validate_request_model("anthropic", req, model_id, Some(&self.api_key))?;
+        let model_id = unresolved(req, self.model(req))?;
+        unresolved(
+            req,
+            crate::provider::validate_request_model(
+                "anthropic",
+                req,
+                model_id,
+                Some(&self.api_key),
+            ),
+        )?;
         let wire = self.exchange(req, model_id)?;
         crate::provider::finish_live(
             req,
@@ -202,9 +250,17 @@ impl Provider for AnthropicProvider {
     }
 
     fn check_intent(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
-        let model_id = self.model(req)?;
-        crate::provider::validate_request_model("anthropic", req, model_id, Some(&self.api_key))?;
-        let resolution = resolve(req, model_id)?;
+        let model_id = unresolved(req, self.model(req))?;
+        unresolved(
+            req,
+            crate::provider::validate_request_model(
+                "anthropic",
+                req,
+                model_id,
+                Some(&self.api_key),
+            ),
+        )?;
+        let resolution = unresolved(req, resolve(req, model_id))?;
         self.vet_continuation(req, model_id, &resolution).map(drop)
     }
 

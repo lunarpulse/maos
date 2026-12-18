@@ -179,15 +179,50 @@ pub(crate) fn post_exchange(
     response_header: &str,
 ) -> Result<maos_domain::ports::io_subsystem::HttpExchange, ProviderError> {
     let bytes = serde_json::to_vec(body).map_err(|e| ProviderError::Serde(e.to_string()))?;
+    post_exchange_bytes(
+        transport,
+        url,
+        &bytes,
+        headers,
+        response_header,
+        Rejection::Excerpt,
+    )
+}
+
+/// What a rejection keeps of the vendor's body.
+#[derive(Clone, Copy)]
+pub(crate) enum Rejection {
+    /// The bounded, credential-checked excerpt of [`rejection_excerpt`].
+    Excerpt,
+    /// Nothing but the status and the validated retry delay: the request
+    /// carried private state the vendor's message may quote.
+    StatusOnly,
+}
+
+/// The fixed body of a rejection that keeps no excerpt.
+const WITHHELD_BODY: &str = "[body withheld: the request carried private state]";
+
+/// As [`post_exchange`], for a body already serialized.
+pub(crate) fn post_exchange_bytes(
+    transport: &dyn maos_domain::ports::IoSubsystemPort,
+    url: &str,
+    bytes: &[u8],
+    headers: &[(&str, &str)],
+    response_header: &str,
+    rejection: Rejection,
+) -> Result<maos_domain::ports::io_subsystem::HttpExchange, ProviderError> {
     let reply = transport
-        .http_post_exchange(url, &bytes, headers, response_header)
+        .http_post_exchange(url, bytes, headers, response_header)
         .map_err(transport_error)?;
     if (200..=299).contains(&reply.status) {
         return Ok(reply);
     }
     Err(ProviderError::ProviderRejected {
         status: reply.status,
-        body: rejection_excerpt(&reply.body, headers),
+        body: match rejection {
+            Rejection::Excerpt => rejection_excerpt(&reply.body, headers),
+            Rejection::StatusOnly => WITHHELD_BODY.to_owned(),
+        },
         retry_after_ms: (reply.status == 429
             && response_header.eq_ignore_ascii_case("retry-after"))
         .then(|| reply.header.as_deref().and_then(retry_after_ms))

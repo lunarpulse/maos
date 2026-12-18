@@ -21,6 +21,17 @@ use sha2::{Digest, Sha256};
 
 use crate::invariants::i1::{CapabilityToken, TokenId};
 
+/// The most content blocks one reply may carry for a tool turn.
+pub const MAX_TURN_BLOCKS: usize = 64;
+/// The most tool calls one reply may ask for.
+pub const MAX_TURN_CALLS: usize = 8;
+/// The most bytes of one call's argument, rendered compactly.
+pub const MAX_CALL_INPUT_BYTES: usize = 16 * 1024;
+/// The most bytes of one tool result.
+pub const MAX_RESULT_BYTES: usize = 32 * 1024;
+/// The most bytes of all results of one turn together.
+pub const MAX_TURN_RESULT_BYTES: usize = MAX_TURN_CALLS * MAX_RESULT_BYTES;
+
 /// The vendor artifact a continuation carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -185,7 +196,7 @@ impl core::fmt::Debug for OwnerAuthority {
 }
 
 /// One client tool the model may call.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct ToolDefinition {
     pub name: String,
     pub description: String,
@@ -194,7 +205,7 @@ pub struct ToolDefinition {
 }
 
 /// One tool call the model asked for.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct ToolCall {
     pub id: String,
     pub name: String,
@@ -202,11 +213,33 @@ pub struct ToolCall {
 }
 
 /// The host's answer to one [`ToolCall`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ToolResult {
     pub tool_use_id: String,
     pub content: String,
     pub is_error: bool,
+}
+
+// Tool definitions, calls and results carry system-adjacent, vendor-chosen or
+// private text, so no `Debug` rendering shows any of it.
+impl core::fmt::Debug for ToolDefinition {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("ToolDefinition(..)")
+    }
+}
+
+impl core::fmt::Debug for ToolCall {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("ToolCall(..)")
+    }
+}
+
+impl core::fmt::Debug for ToolResult {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ToolResult")
+            .field("is_error", &self.is_error)
+            .finish_non_exhaustive()
+    }
 }
 
 /// An artifact bound to the exact context that produced it.
@@ -299,6 +332,10 @@ pub enum ContinuationRefusal {
     RecordingUnsupported,
     /// The driver does not carry continuations.
     ProviderUnsupported,
+    /// The reply named no usable model.
+    ReturnedModelMissing,
+    /// The reply came from a model other than the one asked for.
+    ReturnedModelMismatch,
 }
 
 impl ContinuationRefusal {
@@ -315,12 +352,14 @@ impl ContinuationRefusal {
             Self::OutputCapped => "output_capped",
             Self::RecordingUnsupported => "recording_unsupported",
             Self::ProviderUnsupported => "provider_unsupported",
+            Self::ReturnedModelMissing => "returned_model_missing",
+            Self::ReturnedModelMismatch => "returned_model_mismatch",
         }
     }
 }
 
 /// What the exchange did with the continuation, published by the driver.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 #[non_exhaustive]
 pub enum ContinuationOutcome {
     /// The reply asks for tools: send `held` back with one result per call.
@@ -334,6 +373,21 @@ pub enum ContinuationOutcome {
     Dropped(ContinuationRefusal),
     /// The turn was refused or did not complete; no artifact was involved.
     Refused(ContinuationRefusal),
+}
+
+impl core::fmt::Debug for ContinuationOutcome {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::ToolUse { calls, held } => f
+                .debug_struct("ToolUse")
+                .field("calls", &calls.len())
+                .field("held", held)
+                .finish(),
+            Self::Completed => f.write_str("Completed"),
+            Self::Dropped(why) => f.debug_tuple("Dropped").field(why).finish(),
+            Self::Refused(why) => f.debug_tuple("Refused").field(why).finish(),
+        }
+    }
 }
 
 /// The continuation state a host installs beside the prompt of a request, and
@@ -404,18 +458,32 @@ impl ContinuationRequest {
         self.resume.as_ref().map_or(&[], |resume| &resume.results)
     }
 
-    /// The bytes this context adds to the provider input beside the prompt.
+    /// The bytes this context adds to the provider input beside the prompt,
+    /// counted conservatively: every text the wire carries (system, tools,
+    /// results and their ids, the artifact) plus a fixed allowance for the
+    /// structure around each tool and result. Saturating, so no stand-in or
+    /// oversized text can wrap the sum.
     pub fn input_bytes(&self) -> u64 {
-        let tools: usize = self
-            .tools
-            .iter()
-            .map(|tool| {
-                tool.name.len() + tool.description.len() + tool.input_schema.to_string().len()
-            })
-            .sum();
-        let held = self.held().map_or(0, |held| held.evidence().len);
-        let results: usize = self.results().iter().map(|r| r.content.len()).sum();
-        (self.system.as_deref().map_or(0, str::len) + tools + held + results) as u64
+        const STRUCTURE: u64 = 64;
+        let len = |text: &str| u64::try_from(text.len()).unwrap_or(u64::MAX);
+        let mut total = self.system.as_deref().map_or(0, len);
+        for tool in &self.tools {
+            total = total
+                .saturating_add(len(&tool.name))
+                .saturating_add(len(&tool.description))
+                .saturating_add(len(&tool.input_schema.to_string()))
+                .saturating_add(STRUCTURE);
+        }
+        if let Some(held) = self.held() {
+            total = total.saturating_add(u64::try_from(held.evidence().len).unwrap_or(u64::MAX));
+        }
+        for result in self.results() {
+            total = total
+                .saturating_add(len(&result.tool_use_id))
+                .saturating_add(len(&result.content))
+                .saturating_add(STRUCTURE);
+        }
+        total
     }
 
     /// The driver's answer, once published.
@@ -500,6 +568,88 @@ mod tests {
         assert!(HeldContinuation::replay_only(held.evidence())
             .bytes()
             .is_empty());
+    }
+
+    #[test]
+    fn payload_types_never_render_their_text() {
+        let marker = "PAYLOAD-MARKER-3c9e";
+        let call = ToolCall {
+            id: marker.into(),
+            name: marker.into(),
+            input: serde_json::json!({ "q": marker }),
+        };
+        let result = ToolResult {
+            tool_use_id: marker.into(),
+            content: marker.into(),
+            is_error: true,
+        };
+        let definition = ToolDefinition {
+            name: marker.into(),
+            description: marker.into(),
+            input_schema: serde_json::json!({ "description": marker }),
+        };
+        let held = HeldContinuation::new(
+            ContinuationKind::AnthropicAssistantContent,
+            marker.as_bytes().to_vec(),
+            [1; 32],
+        );
+        let outcome = ContinuationOutcome::ToolUse {
+            calls: alloc::vec![call.clone()],
+            held,
+        };
+        for shown in [
+            format!("{call:?}"),
+            format!("{result:?}"),
+            format!("{definition:?}"),
+            format!("{outcome:?}"),
+            format!("{:?}", alloc::vec![call]),
+        ] {
+            assert!(!shown.contains(marker), "{shown}");
+        }
+        assert!(format!("{outcome:?}").contains("calls: 1"));
+    }
+
+    #[test]
+    fn input_bytes_never_wraps_and_counts_every_wire_text() {
+        let tool = ToolDefinition {
+            name: "n".into(),
+            description: "d".into(),
+            input_schema: serde_json::json!({}),
+        };
+        let result = ToolResult {
+            tool_use_id: "toolu_1".into(),
+            content: "abc".into(),
+            is_error: false,
+        };
+        let held = HeldContinuation::new(
+            ContinuationKind::AnthropicAssistantContent,
+            alloc::vec![0; 10],
+            [0; 32],
+        );
+        let ctx = ContinuationRequest::resumed(
+            None,
+            Some("sys".into()),
+            alloc::vec![tool.clone()],
+            held.clone(),
+            alloc::vec![result],
+        );
+        // system 3 + tool (1 + 1 + 2 + 64) + artifact 10 + result (7 + 3 + 64).
+        assert_eq!(ctx.input_bytes(), 3 + 68 + 10 + 74);
+
+        let mut evidence = held.evidence();
+        evidence.len = usize::MAX;
+        let stand_in = ContinuationRequest::resumed(
+            None,
+            None,
+            alloc::vec![tool],
+            HeldContinuation::replay_only(evidence),
+            alloc::vec![ToolResult {
+                tool_use_id: "toolu_1".into(),
+                content: "abc".into(),
+                is_error: false,
+            }],
+        );
+        assert_eq!(stand_in.input_bytes(), u64::MAX);
     }
 
     #[test]

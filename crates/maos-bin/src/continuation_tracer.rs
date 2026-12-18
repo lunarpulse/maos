@@ -9,14 +9,18 @@
 //!
 //! Ownership of the state is authenticated by the host: [`registry_authority`]
 //! derives the owner from the capability token the registry verifies and the
-//! principal and task the root bound to it at mint, and nothing else.
+//! principal and task the root bound to it at mint, and nothing else. The pid
+//! of both requests is the token's, and the owner is checked again before every
+//! operation the model asks for, so a token revoked while the model was
+//! answering runs nothing.
 
 use std::sync::Arc;
 
 use maos_domain::invariants::i1::CapabilityToken;
 use maos_domain::ports::continuation::{
-    AuthenticatedScope, ContinuationEvidence, ContinuationOutcome, ContinuationRefusal,
-    ContinuationRequest, OwnerAuthority, ToolCall, ToolDefinition, ToolResult,
+    AuthenticatedScope, ContinuationEvidence, ContinuationOutcome, ContinuationOwner,
+    ContinuationRefusal, ContinuationRequest, OwnerAuthority, ToolCall, ToolDefinition, ToolResult,
+    MAX_RESULT_BYTES,
 };
 use maos_domain::ports::inference::{
     InferenceError, InferenceOptions, InferencePort, InferenceRequest,
@@ -34,6 +38,20 @@ pub trait EventSource: Send + Sync {
     /// # Errors
     /// A fixed failure message, sent back to the model as an error result.
     fn list_events(&self, query: &serde_json::Value) -> Result<serde_json::Value, String>;
+
+    /// As [`Self::list_events`], for work done on behalf of `owner`, whom the tracer has just
+    /// authenticated. A source that enforces authorization at the read itself overrides this;
+    /// the default ignores the owner.
+    ///
+    /// # Errors
+    /// A fixed failure message, sent back to the model as an error result.
+    fn list_events_as(
+        &self,
+        _owner: &ContinuationOwner,
+        query: &serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        self.list_events(query)
+    }
 }
 
 /// The owner authority backed by the kernel's capability registry: a token the
@@ -52,7 +70,7 @@ pub fn registry_authority(registry: Arc<CapabilityRegistryAdapter>) -> OwnerAuth
 }
 
 /// What one tool turn asks.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct TurnSpec {
     pub system: Option<String>,
     pub prompt: String,
@@ -62,11 +80,18 @@ pub struct TurnSpec {
     pub max_tokens: u32,
 }
 
+impl std::fmt::Debug for TurnSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TurnSpec(..)")
+    }
+}
+
 /// What a completed tool turn produced.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TurnReport {
     pub answer: String,
-    /// The tool calls the model made, in order.
+    /// The operations the calls ran, in order: [`LIST_EVENTS`], or `unknown` for a call that
+    /// named anything else and ran nothing. Never a name the model chose.
     pub calls: Vec<String>,
     /// What the held vendor state was, as the journal may know it.
     pub held: ContinuationEvidence,
@@ -77,6 +102,9 @@ pub struct TurnReport {
 pub enum TracerError {
     /// The token carries no authenticated owner; nothing was sent.
     Unauthenticated,
+    /// The owner was no longer the authenticated owner of the token when an operation was about
+    /// to run; no further operation ran and no result was sent.
+    Revoked,
     /// The continuation was refused or dropped; the turn did not complete.
     Refused(ContinuationRefusal),
     /// The port failed.
@@ -125,28 +153,36 @@ impl Tracer {
     }
 
     /// The first request of `spec` for `token`: its prompt, options and the
-    /// continuation context (owner, system prompt, tools).
+    /// continuation context (owner, system prompt, tools). The request's pid is the token's.
     pub fn first_request(
         &self,
         spec: &TurnSpec,
-        pid: u32,
         token: &CapabilityToken,
     ) -> Result<InferenceRequest, TracerError> {
         let owner = self
             .authority
             .owner_of(token)
             .ok_or(TracerError::Unauthenticated)?;
+        Ok(self.first_owned(spec, token, owner))
+    }
+
+    fn first_owned(
+        &self,
+        spec: &TurnSpec,
+        token: &CapabilityToken,
+        owner: ContinuationOwner,
+    ) -> InferenceRequest {
         let ctx = ContinuationRequest::first_turn(
             Some(owner),
             spec.system.clone(),
             vec![list_events_tool()],
         );
-        Ok(self.request(spec, pid, token).with_continuation(ctx))
+        self.request(spec, token).with_continuation(ctx)
     }
 
-    fn request(&self, spec: &TurnSpec, pid: u32, token: &CapabilityToken) -> InferenceRequest {
+    fn request(&self, spec: &TurnSpec, token: &CapabilityToken) -> InferenceRequest {
         InferenceRequest::new(
-            pid,
+            token.spirit_pid,
             token.clone(),
             spec.prompt.clone(),
             InferenceOptions {
@@ -164,13 +200,12 @@ impl Tracer {
     /// # Errors
     /// [`TracerError`]: a turn that was refused, dropped, cut off or not
     /// answered never reports success.
-    pub fn run(
-        &self,
-        spec: &TurnSpec,
-        pid: u32,
-        token: &CapabilityToken,
-    ) -> Result<TurnReport, TracerError> {
-        let first = self.first_request(spec, pid, token)?;
+    pub fn run(&self, spec: &TurnSpec, token: &CapabilityToken) -> Result<TurnReport, TracerError> {
+        let owner = self
+            .authority
+            .owner_of(token)
+            .ok_or(TracerError::Unauthenticated)?;
+        let first = self.first_owned(spec, token, owner.clone());
         let sent = first.clone();
         let result = self.port.complete(first);
         let (calls, held) = match outcome_of(&sent, result)?.0 {
@@ -181,16 +216,26 @@ impl Tracer {
             }
             _ => return Err(TracerError::NoOutcome),
         };
-        let results: Vec<ToolResult> = calls.iter().map(|call| self.answer(call)).collect();
-        let owner = self.authority.owner_of(token);
+        // The driver has refused a reply with more calls than a turn may carry, so every
+        // call here is within the limits; the owner is re-authenticated before each one.
+        let mut results = Vec::with_capacity(calls.len());
+        for call in &calls {
+            if self.authority.owner_of(token).as_ref() != Some(&owner) {
+                return Err(TracerError::Revoked);
+            }
+            results.push(self.answer(&owner, call));
+        }
+        if self.authority.owner_of(token).as_ref() != Some(&owner) {
+            return Err(TracerError::Revoked);
+        }
         let ctx = ContinuationRequest::resumed(
-            owner,
+            Some(owner),
             spec.system.clone(),
             vec![list_events_tool()],
             held.clone(),
             results,
         );
-        let second = self.request(spec, pid, token).with_continuation(ctx);
+        let second = self.request(spec, token).with_continuation(ctx);
         let sent = second.clone();
         let result = self.port.complete(second);
         let (_, response) = outcome_of(&sent, result)?;
@@ -207,31 +252,52 @@ impl Tracer {
         }
         Ok(TurnReport {
             answer,
-            calls: calls.into_iter().map(|call| call.name).collect(),
+            calls: calls.iter().map(operation_label).collect(),
             held: held.evidence(),
         })
     }
 
     /// Run the operation a call names, or say it is unknown. A failure is the
-    /// result the model is told about, not the turn's failure.
-    fn answer(&self, call: &ToolCall) -> ToolResult {
+    /// result the model is told about, not the turn's failure; a result over the per-result
+    /// limit is told as a failure, never sent.
+    fn answer(&self, owner: &ContinuationOwner, call: &ToolCall) -> ToolResult {
         let outcome = if call.name == LIST_EVENTS {
-            self.events.list_events(&call.input)
+            self.events
+                .list_events_as(owner, &call.input)
+                .map(|value| value.to_string())
         } else {
             Err("unknown tool".to_owned())
         };
         match outcome {
-            Ok(value) => ToolResult {
+            Ok(content) if content.len() <= MAX_RESULT_BYTES => ToolResult {
                 tool_use_id: call.id.clone(),
-                content: value.to_string(),
+                content,
                 is_error: false,
+            },
+            Ok(_) => ToolResult {
+                tool_use_id: call.id.clone(),
+                content: "result too large".to_owned(),
+                is_error: true,
             },
             Err(message) => ToolResult {
                 tool_use_id: call.id.clone(),
-                content: message,
+                content: if message.len() <= MAX_RESULT_BYTES {
+                    message
+                } else {
+                    "operation failed".to_owned()
+                },
                 is_error: true,
             },
         }
+    }
+}
+
+/// The label a call is reported under: the host's own operation name, or `unknown`.
+fn operation_label(call: &ToolCall) -> String {
+    if call.name == LIST_EVENTS {
+        LIST_EVENTS.to_owned()
+    } else {
+        "unknown".to_owned()
     }
 }
 

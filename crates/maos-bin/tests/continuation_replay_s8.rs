@@ -15,7 +15,9 @@ mod world;
 use std::sync::Arc;
 
 use maos_bin::cassette_replay::{CassetteRecordProvider, CassetteRecorder, CassetteReplayProvider};
-use maos_bin::continuation_replay::{ContinuationRecorder, ContinuationReplayPort, ReplayEntry};
+use maos_bin::continuation_replay::{
+    ContinuationRecorder, ContinuationReplayPort, RecordIncomplete, ReplayEntry,
+};
 use maos_bin::continuation_tracer::{registry_authority, Tracer};
 use maos_domain::ports::continuation::{
     ContinuationEvidence, ContinuationKind, ContinuationOutcome, ContinuationRefusal,
@@ -47,22 +49,30 @@ fn record_a_live_turn() -> Recorded {
         Calendar::new(false),
     );
     let token = world.owned_token("alice", "task-1");
-    let report = tracer.run(&spec(), PID, &token).expect("the live turn");
+    let report = tracer.run(&spec(), &token).expect("the live turn");
     let sent: Value = serde_json::from_str(&reply.to_string()).unwrap();
     Recorded {
-        entries: recorder.entries(),
+        entries: recorder.finish().expect("a whole record"),
         report,
         artifact: serde_json::to_vec(&sent["content"]).unwrap(),
     }
 }
 
 fn offline_tracer(port: Arc<ContinuationReplayPort>) -> Tracer {
-    // Replay never asks who owns the state: the authority only has to name an
-    // owner for the request to be built.
-    let authority = OwnerAuthority::new(|_| {
+    offline_tracer_for(port, "alice", "task-1")
+}
+
+/// A replay tracer whose authority names `(principal, task)`: a recording is released only to the
+/// owner it was recorded for.
+fn offline_tracer_for(
+    port: Arc<ContinuationReplayPort>,
+    principal: &'static str,
+    task: &'static str,
+) -> Tracer {
+    let authority = OwnerAuthority::new(move |_| {
         Some(maos_domain::ports::continuation::AuthenticatedScope {
-            principal: "replay".into(),
-            task: "replay".into(),
+            principal: principal.into(),
+            task: task.into(),
         })
     });
     Tracer::new(port, authority, Calendar::new(false))
@@ -80,7 +90,7 @@ fn replay_serves_the_recorded_turn_offline_and_matches_the_live_report() {
         [0; 64],
     );
     let report = offline_tracer(Arc::clone(&port))
-        .run(&spec(), PID, &token)
+        .run(&spec(), &token)
         .expect("the replayed turn");
     assert_eq!(report, recorded.report, "replay reproduces the live turn");
     assert_eq!(port.served(), 2);
@@ -126,7 +136,7 @@ fn first_of(entries: &[ReplayEntry]) -> (Arc<ContinuationReplayPort>, Tracer, In
         0,
         [0; 64],
     );
-    let first = tracer.first_request(&spec(), PID, &token).unwrap();
+    let first = tracer.first_request(&spec(), &token).unwrap();
     (port, tracer, first)
 }
 
@@ -324,7 +334,7 @@ fn a_cassette_cannot_record_or_replay_a_continuation_and_stays_untouched() {
         world.port(driver(&Counting::with(&[]))),
         Calendar::new(false),
     );
-    let req = tracer.first_request(&spec(), PID, &token).unwrap();
+    let req = tracer.first_request(&spec(), &token).unwrap();
 
     // Recording: the inner driver is never reached and no entry is written.
     let dir = tempfile::tempdir().unwrap();
@@ -386,10 +396,203 @@ fn replay_evidence_names_the_kinds_it_knows_and_nothing_else() {
         ContinuationRefusal::OutputCapped,
         ContinuationRefusal::RecordingUnsupported,
         ContinuationRefusal::ProviderUnsupported,
+        ContinuationRefusal::ReturnedModelMissing,
+        ContinuationRefusal::ReturnedModelMismatch,
     ];
     let names: Vec<&str> = all.iter().map(|why| why.as_str()).collect();
     let mut unique = names.clone();
     unique.sort_unstable();
     unique.dedup();
     assert_eq!(unique.len(), all.len(), "{names:?}");
+}
+
+fn replay_token() -> maos_domain::invariants::i1::CapabilityToken {
+    maos_domain::invariants::i1::CapabilityToken::new(
+        maos_domain::invariants::i1::TokenId([3; 16]),
+        PID,
+        0,
+        [0; 64],
+    )
+}
+
+#[test]
+fn replay_releases_a_recording_only_to_the_owner_and_provider_it_belongs_to() {
+    let recorded = record_a_live_turn();
+    for (label, principal, task) in [
+        ("another principal", "bob", "task-1"),
+        ("another task", "alice", "task-2"),
+    ] {
+        let port = Arc::new(ContinuationReplayPort::new(recorded.entries.clone()));
+        let error = offline_tracer_for(Arc::clone(&port), principal, task)
+            .run(&spec(), &replay_token())
+            .expect_err(label);
+        assert!(
+            matches!(&error, maos_bin::continuation_tracer::TracerError::Port(InferenceError::MalformedResponse(m))
+                if m == "continuation replay drift at seq 0: owner"),
+            "{label}: {error:?}"
+        );
+        assert_eq!(port.served(), 0, "{label}");
+    }
+    // Another provider key is another recording; so is another Spirit.
+    let port = Arc::new(ContinuationReplayPort::new(recorded.entries.clone()));
+    let tracer = offline_tracer(Arc::clone(&port));
+    let mut other_provider = spec();
+    other_provider.provider_id = Some("another".into());
+    let request = tracer
+        .first_request(&other_provider, &replay_token())
+        .unwrap();
+    assert_eq!(
+        drift_of(port.complete(request)),
+        "continuation replay drift at seq 0: owner"
+    );
+    let mut other_pid = tracer.first_request(&spec(), &replay_token()).unwrap();
+    other_pid.spirit_pid = PID + 1;
+    assert_eq!(
+        drift_of(port.complete(other_pid)),
+        "continuation replay drift at seq 0: owner"
+    );
+    assert_eq!(port.served(), 0);
+    // A request with no authenticated owner is never served.
+    let anonymous = InferenceRequest::new(
+        PID,
+        replay_token(),
+        spec().prompt,
+        maos_domain::ports::inference::InferenceOptions {
+            max_tokens: spec().max_tokens,
+            ..Default::default()
+        },
+        spec().provider_id,
+        vec![],
+    )
+    .with_continuation(ContinuationRequest::first_turn(None, spec().system, vec![]));
+    assert!(port.complete(anonymous).is_err());
+    assert_eq!(port.served(), 0);
+}
+
+#[test]
+fn replay_a_refused_but_billable_exchange_is_recorded_and_reproduced() {
+    let world = World::new();
+    let mut capped: Value = serde_json::from_str(FIRST_REPLY).unwrap();
+    capped["stop_reason"] = json!("max_tokens");
+    // Cut off at the output cap, and a second round of tool use: both are billable
+    // replies the driver returns with a typed refusal.
+    for (label, replies, expected, count) in [
+        (
+            "output cap",
+            vec![capped.to_string()],
+            ContinuationRefusal::OutputCapped,
+            1usize,
+        ),
+        (
+            "second round",
+            vec![FIRST_REPLY.to_owned(), FIRST_REPLY.to_owned()],
+            ContinuationRefusal::ToolLoop,
+            2usize,
+        ),
+    ] {
+        let refs: Vec<&str> = replies.iter().map(String::as_str).collect();
+        let transport = Counting::with(&refs);
+        let recorder = Arc::new(ContinuationRecorder::new(world.port(driver(&transport))));
+        let tracer = Tracer::new(
+            recorder.clone(),
+            registry_authority(Arc::clone(&world.registry)),
+            Calendar::new(false),
+        );
+        let token = world.owned_token("alice", "task-1");
+        let live = tracer.run(&spec(), &token).expect_err(label);
+        assert!(
+            matches!(&live, maos_bin::continuation_tracer::TracerError::Refused(why) if *why == expected),
+            "{label}: {live:?}"
+        );
+        let entries = recorder.finish().expect("a whole record");
+        assert_eq!(entries.len(), count, "{label}");
+        let last = entries.last().unwrap().evidence_json();
+        assert_eq!(last["outcome"], "refused", "{label}");
+        assert_eq!(last["refusal"], expected.as_str(), "{label}");
+
+        let port = Arc::new(ContinuationReplayPort::new(entries));
+        let replayed = offline_tracer(Arc::clone(&port))
+            .run(&spec(), &replay_token())
+            .expect_err(label);
+        assert!(
+            matches!(&replayed, maos_bin::continuation_tracer::TracerError::Refused(why) if *why == expected),
+            "{label}: {replayed:?}"
+        );
+        assert_eq!(
+            port.served(),
+            count,
+            "{label}: the refused exchange was served"
+        );
+    }
+}
+
+#[test]
+fn replay_never_advances_for_an_outcome_that_was_not_delivered() {
+    let recorded = record_a_live_turn();
+    let (port, tracer, first) = first_of(&recorded.entries);
+    // A request whose context was already answered (here by a live exchange) is not
+    // served again, and the cursor stays where it was.
+    let answered = first.clone();
+    assert!(answered
+        .continuation()
+        .unwrap()
+        .publish(ContinuationOutcome::Completed));
+    assert_eq!(
+        drift_of(port.complete(answered.clone())),
+        "continuation replay drift at seq 0: context already answered"
+    );
+    assert_eq!(port.served(), 0);
+    assert!(
+        matches!(
+            answered
+                .continuation()
+                .and_then(ContinuationRequest::outcome),
+            Some(ContinuationOutcome::Completed)
+        ),
+        "the earlier outcome stands"
+    );
+    // A fresh context is still served from the start.
+    let fresh = tracer.first_request(&spec(), &replay_token()).unwrap();
+    port.complete(fresh).expect("served first");
+    assert_eq!(port.served(), 1);
+}
+
+#[test]
+fn replay_a_recorder_is_bounded_and_hands_its_record_over() {
+    let world = World::new();
+    // A turn is two exchanges; a third is refused before it is sent.
+    let transport = Counting::with(&[FIRST_REPLY, FINAL_REPLY, FINAL_REPLY]);
+    let recorder = Arc::new(ContinuationRecorder::new(world.port(driver(&transport))));
+    let tracer = Tracer::new(
+        recorder.clone(),
+        registry_authority(Arc::clone(&world.registry)),
+        Calendar::new(false),
+    );
+    let token = world.owned_token("alice", "task-1");
+    tracer.run(&spec(), &token).expect("the turn");
+    let third = tracer.first_request(&spec(), &token).unwrap();
+    assert!(recorder.complete(third).is_err());
+    assert_eq!(
+        transport.posts(),
+        2,
+        "the full record refused before sending"
+    );
+    let entries = recorder.finish().expect("whole");
+    assert_eq!(entries.len(), 2);
+    assert!(recorder.finish().unwrap().is_empty(), "ownership moved out");
+
+    // An exchange too large to keep whole makes the record incomplete, never quietly short.
+    let mut big: Value = serde_json::from_str(FINAL_REPLY).unwrap();
+    big["content"][0]["text"] = json!("a".repeat(300 * 1024));
+    let transport = Counting::with(&[FIRST_REPLY, &big.to_string()]);
+    let recorder = Arc::new(ContinuationRecorder::new(world.port(driver(&transport))));
+    let tracer = Tracer::new(
+        recorder.clone(),
+        registry_authority(Arc::clone(&world.registry)),
+        Calendar::new(false),
+    );
+    tracer
+        .run(&spec(), &token)
+        .expect("the live turn still completes");
+    assert!(matches!(recorder.finish(), Err(RecordIncomplete)));
 }

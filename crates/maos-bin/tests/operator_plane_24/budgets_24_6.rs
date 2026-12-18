@@ -1671,6 +1671,258 @@ fn a_continuation_the_driver_refuses_is_refused_before_a_reservation() {
     );
     assert_eq!(wire.posts.load(Ordering::SeqCst), posts);
     assert_eq!(h.attempts(), attempts);
+
+    // Every wire text counts, ids included, and the sum cannot wrap: a replay stand-in naming an
+    // extreme length alongside results is not a way under the bound. An invalid handle is dropped
+    // by the driver with its typed reason before the size is judged; a valid one is judged on its
+    // size alone.
+    let mut huge = held.evidence();
+    huge.len = usize::MAX;
+    let stand_in = resumed("question", true, &HeldContinuation::replay_only(huge));
+    let sent = stand_in.clone();
+    driver_refusal(
+        h.port.complete(stand_in),
+        "request refused: continuation replay_only",
+    );
+    assert!(matches!(
+        sent.continuation().and_then(ContinuationRequest::outcome),
+        Some(ContinuationOutcome::Dropped(
+            ContinuationRefusal::ReplayOnly
+        ))
+    ));
+    let mut mismatched = held.evidence();
+    mismatched.digest[0] ^= 1;
+    let oversized = h.port.complete(build(
+        "question",
+        ContinuationRequest::resumed(
+            authority.owner_of(&h.token),
+            Some("s".repeat(2_000)),
+            vec![tool.clone()],
+            HeldContinuation::replay_only(mismatched),
+            results(),
+        ),
+    ));
+    driver_refusal(oversized, "request refused: continuation replay_only");
+    assert_eq!(wire.posts.load(Ordering::SeqCst), posts);
+    assert_eq!(h.attempts(), attempts);
+    assert_eq!(spend(), spent);
+}
+
+/// A continuation the cassette providers cannot carry is refused at the guard's preflight, before
+/// anything is reserved: both sit inside the budget guard in the shipped composition, so a refusal
+/// that came only from `complete` would consume the epoch's admission and write a reservation for
+/// a call that never happens. The epoch below has exactly one admission, which must survive.
+#[test]
+fn a_cassette_provider_refuses_a_continuation_before_a_reservation() {
+    use maos_bin::cassette_replay::{
+        CassetteRecordProvider, CassetteRecorder, CassetteReplayProvider,
+    };
+    use maos_domain::ports::continuation::{
+        AuthenticatedScope, ContinuationOutcome, ContinuationRefusal, ContinuationRequest,
+        OwnerAuthority, ToolDefinition,
+    };
+    let policy = json!({
+        "version": 1, "delta_ms": 1000, "max_admissions": 1, "max_outstanding": 4,
+        "max_attempt_micro_usd": 50_000,
+        "prices": [{"provider":"local","model":"claude-haiku-5-5","in_micro_per_1k":100,
+                    "out_micro_per_1k":300,"max_input_tokens":1000,"default":true}],
+        "budgets": [{"spirit": SPIRIT, "limit_micro_usd": 1_000_000}],
+    })
+    .to_string();
+    let committed = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../maos-journey-test/cassettes/j0/shell-intro.json");
+    let before = std::fs::read(&committed).unwrap();
+    let wire = Arc::new(Wire {
+        posts: AtomicUsize::new(0),
+        reply: StdMutex::new(
+            include_bytes!("../../../maos-providers/tests/fixtures/continuation/first_reply.json")
+                .to_vec(),
+        ),
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let recording = dir.path().join("recording.json");
+    let replay = Arc::new(CassetteReplayProvider::from_file(&committed, true).unwrap());
+    type Build = Box<dyn FnOnce(Arc<Local>) -> Arc<dyn Provider>>;
+    let drivers: Vec<(&str, &str, Build)> = vec![
+        (
+            "replay",
+            "cassette refused: continuation provider_unsupported",
+            {
+                let replay = Arc::clone(&replay);
+                Box::new(move |_| replay as Arc<dyn Provider>)
+            },
+        ),
+        (
+            "record",
+            "cassette refused: continuation recording_unsupported",
+            {
+                let transport = Arc::clone(&wire);
+                let recording = recording.clone();
+                Box::new(move |_| {
+                    let inner = Arc::new(
+                        maos_providers::AnthropicProvider::with_api_key(
+                            transport,
+                            "https://api.anthropic.com".into(),
+                            "claude-haiku-5-5".into(),
+                            "fake-key".into(),
+                        )
+                        .unwrap(),
+                    );
+                    let recorder = Arc::new(CassetteRecorder::new(
+                        recording,
+                        "spirit".into(),
+                        "s".into(),
+                    ));
+                    Arc::new(CassetteRecordProvider::new(inner, recorder)) as Arc<dyn Provider>
+                })
+            },
+        ),
+    ];
+    for (label, expected, build) in drivers {
+        let h = Bud::with_driver(Plane::sso(override_permit(&alice())), &policy, build);
+        h.ctl.tick().unwrap();
+        let spend = || {
+            h.p.world
+                .transparency_log
+                .budget_spend(SPIRIT, "2023-11")
+                .unwrap()
+        };
+        let (spent, attempts) = (spend(), h.attempts());
+        let cursor = || {
+            let served = replay.served_plan_coverage();
+            (served.recorded, served.unrecorded_v1, served.seed)
+        };
+        let at = cursor();
+        let authority = OwnerAuthority::new(|_| {
+            Some(AuthenticatedScope {
+                principal: "alice".into(),
+                task: "task-1".into(),
+            })
+        });
+        let tool = ToolDefinition {
+            name: "list_events".into(),
+            description: "List events.".into(),
+            input_schema: json!({"type": "object"}),
+        };
+        for round in 0..3 {
+            let req = InferenceRequest::new(
+                h.pid,
+                h.token.clone(),
+                "question".into(),
+                InferenceOptions {
+                    max_tokens: 100,
+                    ..Default::default()
+                },
+                Some("local".into()),
+                vec![],
+            )
+            .with_continuation(ContinuationRequest::first_turn(
+                authority.owner_of(&h.token),
+                None,
+                vec![tool.clone()],
+            ));
+            let sent = req.clone();
+            match h.port.complete(req) {
+                Err(InferenceError::MalformedResponse(message)) => {
+                    assert_eq!(message, expected, "{label} round {round}")
+                }
+                other => panic!("{label}: expected the cassette's refusal, got {other:?}"),
+            }
+            assert!(matches!(
+                sent.continuation().and_then(ContinuationRequest::outcome),
+                Some(ContinuationOutcome::Refused(
+                    ContinuationRefusal::ProviderUnsupported
+                        | ContinuationRefusal::RecordingUnsupported
+                ))
+            ));
+        }
+        assert_eq!(spend(), spent, "{label}: not spend");
+        assert_eq!(
+            h.attempts(),
+            attempts,
+            "{label}: no reservation was written"
+        );
+        assert_eq!(
+            wire.posts.load(Ordering::SeqCst),
+            0,
+            "{label}: no transport call"
+        );
+        assert_eq!(cursor(), at, "{label}: the cursor did not move");
+        // The epoch's one admission is still there: an ordinary request is not refused for it.
+        let ordinary = h.call(10, &[]);
+        assert!(
+            !matches!(
+                &ordinary,
+                Err(InferenceError::ProviderRejected { message, .. }) if message == "budget_admissions"
+            ),
+            "{label}: the refused continuations consumed the admission: {ordinary:?}"
+        );
+    }
+    assert_eq!(std::fs::read(&committed).unwrap(), before);
+}
+
+/// The fixture replay provider has the same preflight, behind the same guard.
+#[cfg(feature = "fixture_replay")]
+#[test]
+fn a_fixture_replay_provider_refuses_a_continuation_before_a_reservation() {
+    use maos_domain::ports::continuation::{
+        AuthenticatedScope, ContinuationRequest, OwnerAuthority, ToolDefinition,
+    };
+    use maos_providers::fixture_replay::FixtureReplayProvider;
+    let policy = json!({
+        "version": 1, "delta_ms": 1000, "max_admissions": 1, "max_outstanding": 4,
+        "max_attempt_micro_usd": 50_000,
+        "prices": [{"provider":"local","model":"claude-haiku-5-5","in_micro_per_1k":100,
+                    "out_micro_per_1k":300,"max_input_tokens":1000,"default":true}],
+        "budgets": [{"spirit": SPIRIT, "limit_micro_usd": 1_000_000}],
+    })
+    .to_string();
+    let fixture = Arc::new(FixtureReplayProvider::new(vec![]));
+    let shared = Arc::clone(&fixture);
+    let h = Bud::with_driver(Plane::sso(override_permit(&alice())), &policy, move |_| {
+        shared as Arc<dyn Provider>
+    });
+    h.ctl.tick().unwrap();
+    let attempts = h.attempts();
+    let authority = OwnerAuthority::new(|_| {
+        Some(AuthenticatedScope {
+            principal: "alice".into(),
+            task: "task-1".into(),
+        })
+    });
+    for _ in 0..3 {
+        let req = InferenceRequest::new(
+            h.pid,
+            h.token.clone(),
+            "question".into(),
+            InferenceOptions {
+                max_tokens: 100,
+                ..Default::default()
+            },
+            Some("local".into()),
+            vec![],
+        )
+        .with_continuation(ContinuationRequest::first_turn(
+            authority.owner_of(&h.token),
+            None,
+            vec![ToolDefinition {
+                name: "list_events".into(),
+                description: "List events.".into(),
+                input_schema: json!({"type": "object"}),
+            }],
+        ));
+        match h.port.complete(req) {
+            Err(InferenceError::MalformedResponse(message)) => {
+                assert_eq!(
+                    message,
+                    "request refused: continuation provider_unsupported"
+                )
+            }
+            other => panic!("expected the fixture provider's refusal, got {other:?}"),
+        }
+    }
+    assert_eq!(h.attempts(), attempts, "no reservation was written");
+    assert!(fixture.recorded_calls().is_empty());
 }
 
 /// What the OpenAI Responses request cannot carry is refused before anything is reserved, like

@@ -51,6 +51,8 @@ cargo test --locked --offline -p maos-providers --lib fixture_replay
 cargo test --locked --offline -p maos-domain --lib continuation
 cargo test --locked --offline -p maos-bin --test request_plan_parity_31_4
 cargo test --locked --offline -p maos-bin --test operator_plane_24 a_continuation_the_driver_refuses
+cargo test --locked --offline -p maos-bin --test operator_plane_24 a_cassette_provider_refuses
+cargo test --locked --offline -p maos-bin --test cohort_daemon_smoke_13_5c composition_root_does_not_seed_manifest_scopes
 cargo run --locked --offline -p xtask -- check-kernel-baseline
 ```
 

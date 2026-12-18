@@ -16,7 +16,8 @@
 use std::sync::{Arc, Mutex};
 
 use maos_domain::ports::continuation::{
-    ContinuationEvidence, ContinuationOutcome, ContinuationRequest, HeldContinuation, ToolCall,
+    ContinuationEvidence, ContinuationOutcome, ContinuationRefusal, ContinuationRequest,
+    HeldContinuation, ToolCall,
 };
 use maos_domain::ports::inference::{
     InferenceError, InferencePort, InferenceRequest, InferenceResponse,
@@ -24,6 +25,11 @@ use maos_domain::ports::inference::{
 use sha2::{Digest, Sha256};
 
 use crate::inference_plan::plan_sha256;
+
+/// The most exchanges a record holds: the two requests of one tool round.
+const MAX_ENTRIES: usize = 2;
+/// The most bytes of response text and call arguments one entry retains.
+const MAX_ENTRY_BYTES: usize = 256 * 1024;
 
 /// What a recorded exchange did with the continuation.
 #[derive(Debug, Clone, PartialEq)]
@@ -33,6 +39,8 @@ enum Recorded {
         held: ContinuationEvidence,
     },
     Completed,
+    /// A billable reply the driver refused as a turn (cut off, a second tool round).
+    Refused(ContinuationRefusal),
 }
 
 /// One recorded exchange: digests and evidence, never artifact bytes.
@@ -41,6 +49,7 @@ pub struct ReplayEntry {
     prompt_sha256: String,
     plan_sha256: String,
     context_sha256: String,
+    owner_sha256: String,
     sent: Option<ContinuationEvidence>,
     outcome: Recorded,
     response: InferenceResponse,
@@ -62,17 +71,20 @@ impl ReplayEntry {
                 "len": evidence.len,
             })
         };
-        let (outcome, produced) = match &self.outcome {
-            Recorded::ToolUse { held: evidence, .. } => ("tool_use", Some(held(evidence))),
-            Recorded::Completed => ("completed", None),
+        let (outcome, produced, refusal) = match &self.outcome {
+            Recorded::ToolUse { held: evidence, .. } => ("tool_use", Some(held(evidence)), None),
+            Recorded::Completed => ("completed", None, None),
+            Recorded::Refused(why) => ("refused", None, Some(why.as_str())),
         };
         serde_json::json!({
             "schema": "maos.continuation.replay/v1",
             "prompt_sha256": self.prompt_sha256,
             "plan_sha256": self.plan_sha256,
             "context_sha256": self.context_sha256,
+            "owner_sha256": self.owner_sha256,
             "sent": self.sent.as_ref().map(held),
             "outcome": outcome,
+            "refusal": refusal,
             "produced": produced,
         })
     }
@@ -102,6 +114,35 @@ fn context_sha256(ctx: &ContinuationRequest) -> String {
     hex_sha256(canonical.to_string().as_bytes())
 }
 
+/// The digest of who an exchange belongs to: the provider the request names, the pid and the
+/// authenticated principal and task of its owner. `None` for a request with no owner.
+fn owner_sha256(req: &InferenceRequest, ctx: &ContinuationRequest) -> Option<String> {
+    let owner = ctx.owner()?;
+    let mut hasher = Sha256::new();
+    for part in [
+        req.provider_id.as_deref().unwrap_or("").as_bytes(),
+        &req.spirit_pid.to_be_bytes(),
+        owner.principal().as_bytes(),
+        owner.task().as_bytes(),
+    ] {
+        hasher.update((part.len() as u64).to_be_bytes());
+        hasher.update(part);
+    }
+    Some(hex::encode(hasher.finalize()))
+}
+
+/// The bytes an entry retains beyond digests: the response text and the call arguments.
+fn retained_bytes(calls: &[ToolCall], response: &InferenceResponse) -> usize {
+    calls.iter().fold(response.text.len(), |total, call| {
+        total
+            .saturating_add(call.id.len())
+            .saturating_add(call.name.len())
+            .saturating_add(call.input.to_string().len())
+    })
+}
+
+/// The entry of one exchange, or `None` when it cannot be kept whole: no owner, no outcome, an
+/// outcome this harness does not know, or more retained text than an entry may hold.
 fn entry_of(sent: &InferenceRequest, response: &InferenceResponse) -> Option<ReplayEntry> {
     let ctx = sent.continuation()?;
     let outcome = match ctx.outcome()? {
@@ -110,50 +151,90 @@ fn entry_of(sent: &InferenceRequest, response: &InferenceResponse) -> Option<Rep
             held: held.evidence(),
         },
         ContinuationOutcome::Completed => Recorded::Completed,
+        ContinuationOutcome::Refused(why) => Recorded::Refused(*why),
         _ => return None,
     };
+    let retained = match &outcome {
+        Recorded::ToolUse { calls, .. } => retained_bytes(calls, response),
+        _ => retained_bytes(&[], response),
+    };
+    if retained > MAX_ENTRY_BYTES {
+        return None;
+    }
     Some(ReplayEntry {
         prompt_sha256: hex_sha256(sent.prompt.as_bytes()),
         plan_sha256: plan_sha256(sent).ok()?,
         context_sha256: context_sha256(ctx),
+        owner_sha256: owner_sha256(sent, ctx)?,
         sent: ctx.held().map(HeldContinuation::evidence),
         outcome,
         response: response.clone(),
     })
 }
 
+#[derive(Default)]
+struct Record {
+    entries: Vec<ReplayEntry>,
+    /// An exchange went through that the record could not keep whole.
+    incomplete: bool,
+}
+
+/// The record is not the whole turn: an exchange it could not keep went through, so replaying it
+/// would drift from the live turn.
+#[derive(Debug, PartialEq, Eq)]
+pub struct RecordIncomplete;
+
 /// Records the exchanges that pass through `inner`, as evidence only.
 pub struct ContinuationRecorder {
     inner: Arc<dyn InferencePort + Send + Sync>,
-    entries: Mutex<Vec<ReplayEntry>>,
+    record: Mutex<Record>,
 }
 
 impl ContinuationRecorder {
     pub fn new(inner: Arc<dyn InferencePort + Send + Sync>) -> Self {
         Self {
             inner,
-            entries: Mutex::new(Vec::new()),
+            record: Mutex::new(Record::default()),
         }
     }
 
-    /// The exchanges recorded so far, oldest first.
-    pub fn entries(&self) -> Vec<ReplayEntry> {
-        self.entries
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+    /// Hand over the recorded exchanges, oldest first, and start an empty record.
+    ///
+    /// # Errors
+    /// [`RecordIncomplete`] when an exchange went through that could not be kept.
+    pub fn finish(&self) -> Result<Vec<ReplayEntry>, RecordIncomplete> {
+        let record = std::mem::take(&mut *self.record.lock().unwrap_or_else(|e| e.into_inner()));
+        if record.incomplete {
+            Err(RecordIncomplete)
+        } else {
+            Ok(record.entries)
+        }
     }
 }
 
 impl InferencePort for ContinuationRecorder {
     fn complete(&self, req: InferenceRequest) -> Result<InferenceResponse, InferenceError> {
+        // A full record refuses before the exchange is spent.
+        if self
+            .record
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entries
+            .len()
+            >= MAX_ENTRIES
+        {
+            return Err(InferenceError::MalformedResponse(
+                "continuation recorder: full".into(),
+            ));
+        }
         let sent = req.clone();
         let response = self.inner.complete(req)?;
-        if let Some(entry) = entry_of(&sent, &response) {
-            self.entries
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push(entry);
+        let entry = entry_of(&sent, &response);
+        let mut record = self.record.lock().unwrap_or_else(|e| e.into_inner());
+        match entry {
+            Some(entry) => record.entries.push(entry),
+            // Billable, returned, and not kept: the record says so instead of going quiet.
+            None => record.incomplete = true,
         }
         Ok(response)
     }
@@ -211,13 +292,21 @@ impl InferencePort for ContinuationReplayPort {
         if entry.sent != ctx.held().map(HeldContinuation::evidence) {
             return Err(drift(seq, "continuation evidence"));
         }
-        ctx.publish(match &entry.outcome {
+        if owner_sha256(&req, ctx).as_deref() != Some(entry.owner_sha256.as_str()) {
+            return Err(drift(seq, "owner"));
+        }
+        let published = ctx.publish(match &entry.outcome {
             Recorded::ToolUse { calls, held } => ContinuationOutcome::ToolUse {
                 calls: calls.clone(),
                 held: HeldContinuation::replay_only(*held),
             },
             Recorded::Completed => ContinuationOutcome::Completed,
+            Recorded::Refused(why) => ContinuationOutcome::Refused(*why),
         });
+        // A context answers once: an already-answered one is neither served nor advanced.
+        if !published {
+            return Err(drift(seq, "context already answered"));
+        }
         *cursor = seq + 1;
         Ok(entry.response.clone())
     }
