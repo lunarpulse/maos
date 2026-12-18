@@ -32,4 +32,4 @@ Historical scope only. This ticket does not authorize new live calls, deployment
 
 ## Notes
 
-PR #24 merged as `ea8c51b6`. PR #25 merged as `de16fa0a`, resolving the dependency gate and extending workflow authorization guard coverage. Handoff records matching producer and consumer digests and successful strict replay. No real model or business effect in the pilot.
+PR #25 merged as `de16fa0a`: the dependency gate that PR #24 waited on (Wasmtime patch, Chrono advisory exception, bench SLO test isolation); it contains no workflow change. PR #24 merged as `ea8c51b6` on top of it and extended the manifest scope guard to include the host (`fe6afbf6`). Handoff records matching producer and consumer digests and successful strict replay. No real model or business effect in the pilot.
