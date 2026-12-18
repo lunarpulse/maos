@@ -170,3 +170,7 @@ An independent review rejected the first build; this round applies every finding
 New verify filters (entry 3 and the story): `-p maos-bin --test operator_plane_24 a_request_the_sent_api_version`, `-p maos-bin --test eval_distill_18_3 a_judge_the_sent_version`, `-p maos-providers --test model_profiles_s3a an_exact_overlay`.
 
 Planted reds this round (plant, red, restore from a copy; restores confirmed by `git diff --stat`): line provenance forced `unrecorded` (6+ reds in `eval_distill_18_3`); live judge preflight disabled (1); shipped template back to the dated pin (1); Fable baseline sampling back to `non-default-rejected` (1); stray served-table entry (1); driver cap refusal removed (budget spy, 1); overlay check disabled (1).
+
+## Operator exception (2026-12-18)
+
+The operator (Myoungki Jung) explicitly excepts this ticket from any separate pre-cutover person review of the before-goldens and vendor evidence. The independent reviewer's recomputation of the goldens and its review of the profile facts against the checked-in evidence note stand in for it, as recorded in the review rounds above. The exception covers the review step only; the facts remain documented-shape facts from `evidence/anthropic-version-2026-10-21-2026-12-18.md`, and no live vendor validation was performed.
