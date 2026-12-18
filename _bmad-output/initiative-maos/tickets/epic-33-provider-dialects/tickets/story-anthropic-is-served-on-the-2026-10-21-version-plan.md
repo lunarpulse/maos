@@ -3,7 +3,7 @@ title: 'Anthropic is served on the 2026-10-21 version'
 type: feature
 ticket: 3
 created: '2026-12-18'
-status: built
+status: done
 baseline_revision: 'c545952bdec509356d72a5db036baa39839ee47f'
 route: full
 route_source: auto
