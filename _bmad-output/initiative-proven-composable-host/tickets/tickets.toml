@@ -13,7 +13,7 @@ slug = "epic-36-evidence-core"
 title = "Evidence core"
 description = "An auditor can verify a Host's log offline up to a signed head, with no outside party needed."
 covers = ["R2"]
-after = [{ epic = 35, needs = "The failure-mode table and host configuration shape that E35's first control story creates" }]
+after = [{ epic = 35, needs = "35.1: the failure-mode table and host configuration shape that E35's first control story creates" }]
 
 [[epic]]
 id = 43
@@ -21,7 +21,7 @@ slug = "epic-43-durable-tasks-and-checked-ordering"
 title = "Durable tasks and checked ordering"
 description = "An accepted task survives a restart, and the orderings that claim rests on are checked by machine."
 covers = ["R9"]
-after = [{ epic = 35, needs = "The failure-mode table and host configuration shape that E35's first control story creates" }]
+after = [{ epic = 35, needs = "35.1: the failure-mode table and host configuration shape that E35's first control story creates" }]
 
 [[epic]]
 id = 37
@@ -29,7 +29,7 @@ slug = "epic-37-anchor-algorithms-and-evidence-tail"
 title = "Anchor, algorithms and evidence tail"
 description = "A checkpoint carries an outside witness cosignature, and signatures name their algorithm from a set."
 covers = ["R3"]
-after = [{ epic = 35, needs = "The outbound policy slice: the witness is a new outbound path" }, { epic = 36, needs = "The checkpoint encoding and offline verifier fixture" }]
+after = [{ epic = 35, needs = "35.2: the policed HTTP factory; the witness is a new outbound path" }, { epic = 36, needs = "The checkpoint encoding and offline verifier fixture" }]
 
 [[epic]]
 id = 38
@@ -37,7 +37,7 @@ slug = "epic-38-host-foreign-agents"
 title = "Host foreign agents"
 description = "An operator can run an agent MAOS did not define under policy and metering."
 covers = ["R4"]
-after = [{ epic = 35, needs = "The outbound policy and metering slices: a foreign agent adds outbound and billable paths" }]
+after = [{ epic = 35, needs = "35.3 and 35.5: every outbound path policed, raw streams included, and CLI provider spend held at the egress proxy; a foreign agent adds outbound and billable paths" }]
 
 [[epic]]
 id = 39
@@ -45,7 +45,7 @@ slug = "epic-39-reachable-from-other-substrates"
 title = "Reachable from other substrates"
 description = "Another substrate can run a task on a MAOS agent and see its state."
 covers = ["R5"]
-after = [{ epic = 35, needs = "The outbound policy slice and the door's TLS listener, built once" }, { epic = 43, needs = "Durable task states that remote callers poll" }, { epic = 38, needs = "A hosted foreign agent and the shared real-case golden set" }, { epic = 36, needs = "A verifiable evidence bundle for the case" }]
+after = [{ epic = 35, needs = "35.2 and 35.10: the policed HTTP factory, and the door's TLS listener with its async driver, built once" }, { epic = 43, needs = "Durable task states that remote callers poll" }, { epic = 38, needs = "A hosted foreign agent and the shared real-case golden set" }, { epic = 36, needs = "A verifiable evidence bundle for the case" }]
 
 [[epic]]
 id = 41
@@ -61,7 +61,7 @@ slug = "epic-42-measured-oversight-halt-and-stop"
 title = "Measured oversight: halt and stop"
 description = "The operator has numbers for halting and stopping."
 covers = ["R8"]
-after = [{ epic = 35, needs = "The off-host door a stop goes through" }, { epic = 43, needs = "Durable tasks a stop bound is measured over" }, { epic = 39, needs = "For the benchmark: a halt visible to remote callers" }]
+after = [{ epic = 35, needs = "35.9: the off-host door a stop goes through" }, { epic = 43, needs = "Durable tasks a stop bound is measured over" }, { epic = 39, needs = "For the benchmark: a halt visible to remote callers" }]
 
 [[epic]]
 id = 40
@@ -77,4 +77,4 @@ slug = "epic-44-assisted-setup"
 title = "Assisted setup"
 description = "An operator gets from an empty machine to a ready-to-use environment."
 covers = ["R10"]
-after = [{ epic = 35, needs = "All of E35: the hardened door, policy and metering the setup must produce" }]
+after = [{ epic = 35, needs = "All of E35 (35.10 is last and needs every other entry): the hardened door, policy and metering the setup must produce" }]

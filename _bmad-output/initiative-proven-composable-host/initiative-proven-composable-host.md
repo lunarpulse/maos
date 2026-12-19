@@ -86,6 +86,7 @@ An operator who runs a self-hosted Host for an audited team can defend what the 
 - Decision (operator 2026-12-18, spine SQ-4): one release of warning; in v1.2.0 an unbudgeted Spirit starts with a warning and a log row with the refusal off by default, and the release after v1.2.0 refuses by default.
 - Decision (operator 2026-12-18, spine SQ-5): CLI Workers' provider spend is held to a budget at the egress proxy, not only observed; the budget precondition holds unchanged for the first-party cast and for Spirits started by `maos run`.
 - Decision (operator 2026-12-18, PRD OQ-4): for E35, OKR-1 Passable is the outbound, operator and metering holes and Good is its five holes; the initiative's Good reads once E43 closes the two idempotency holes.
+- Decision (operator 2026-12-19): with E35 planned, each epic's need on E35 names the exact E35 entries: E36 and E43 on 35.1, E37 on 35.2, E38 on 35.3 and 35.5, E39 on 35.2 and 35.10, E42 on 35.9; E44 keeps all of E35. When each epic is planned, its first stories carry these refs in `after`, so it can start before E35 is done.
 - Assumption: each epic's `risk` is a best guess from the effort assessment's confidence ratings until the epic is sliced.
 - Assumption: a native Spirit's run on a real Host counts as the real case for OKR-2 at E36's exit; the foreign-agent bundle is verified at E40's exit.
 - Open question: setup time has never been measured, so the counter-metric "hardening must not lengthen setup" has no baseline until E44's first timed run; E35 to E38 cannot show non-regression before then.
