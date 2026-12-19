@@ -264,12 +264,21 @@ impl Capture {
                 return Err("invalid timestamp");
             }
             previous_end = Some(end);
-            if leg.response_headers.keys().any(|k| {
-                !matches!(
-                    k.as_str(),
-                    "content-type" | "anthropic-version" | "openai-version"
-                )
-            }) {
+            if leg
+                .response_headers
+                .iter()
+                .any(|(name, value)| !match name.as_str() {
+                    "content-type" => value == "application/json",
+                    "anthropic-version" | "openai-version" => {
+                        !value.is_empty()
+                            && value.len() <= 128
+                            && value.bytes().all(|b| {
+                                b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')
+                            })
+                    }
+                    _ => false,
+                })
+            {
                 return Err("invalid response header");
             }
             let mut unsigned = leg.clone();

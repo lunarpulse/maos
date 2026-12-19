@@ -1304,6 +1304,12 @@ fn anchored_chain_rejects_tampering_and_reordering() {
     bad_accounting.legs[0].usage = json!({});
     let resealed = bad_accounting.seal().unwrap();
     assert!(bad_accounting.verify(&resealed).is_err());
+    let mut smuggled = capture.clone();
+    smuggled.legs[0]
+        .response_headers
+        .insert("content-type".into(), "customer-123".into());
+    let resealed = smuggled.seal().unwrap();
+    assert_eq!(smuggled.verify(&resealed), Err("invalid response header"));
     let mut wrong_echo = capture.clone();
     wrong_echo.legs[0].echoed_model = "model-never-echoed".into();
     let resealed = wrong_echo.seal().unwrap();
@@ -1779,6 +1785,22 @@ fn approved_arguments_face_the_full_privacy_gate() {
         Some("private approved tool input")
     );
     assert_eq!(transport.calls, 1, "the second leg must not be dispatched");
+
+    // An approval echoed by the final response's own header is refused before sealing.
+    let mut only = minimal_request("openai");
+    only.approved_tool_arguments = vec![json!({"note":"Zq7mN4pL9x2"})];
+    assert_eq!(
+        record(
+            &plan_run(&profile),
+            &[only],
+            &mut Scripted::new(
+                &[("x-edge-node", "Zq7mN4pL9x2")],
+                &[r#"{"id":"resp-1","output":[]}"#]
+            )
+        )
+        .err(),
+        Some("private material in retained fields")
+    );
 
     // Verification repeats the gate on a resealed candidate, in approvals and in bodies.
     let mut resealed = sample();
