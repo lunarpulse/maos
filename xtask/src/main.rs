@@ -152,6 +152,47 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Record an explicitly priced, opt-in vendor exchange.
+    CaptureVendor {
+        #[arg(long)]
+        plan: PathBuf,
+        #[arg(long)]
+        price_profile: PathBuf,
+        #[arg(long)]
+        key_env: String,
+        #[arg(long)]
+        cap_usd: String,
+        #[arg(long)]
+        confirm_prices: bool,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
+    /// Verify a capture against an independently retained anchor.
+    CheckVendorCapture {
+        #[arg(long)]
+        fixture: PathBuf,
+        #[arg(long)]
+        anchor: String,
+    },
+    /// Promote a verified candidate after independent origin and privacy review.
+    PromoteVendorCapture {
+        #[arg(long)]
+        fixture: PathBuf,
+        #[arg(long)]
+        output: PathBuf,
+        #[arg(long)]
+        anchor: String,
+        #[arg(long)]
+        approver: String,
+        #[arg(long)]
+        review_date: String,
+        #[arg(long)]
+        accept_origin: bool,
+        #[arg(long)]
+        accept_privacy: bool,
+    },
     /// Mirror CI drift checks and tests before pushing: scoped to the changed workspace members and their
     /// direct dependants by default; `--full` runs the whole local mirror.
     Prepush {
@@ -1143,6 +1184,47 @@ fn default_binary(profile: &str) -> String {
 fn main() {
     let cli = Cli::parse();
     let result = match cli.command {
+        Commands::CaptureVendor {
+            plan,
+            price_profile,
+            key_env,
+            cap_usd,
+            confirm_prices,
+            dry_run,
+            output,
+        } => xtask::vendor_capture_cli::capture(xtask::vendor_capture_cli::CaptureOptions {
+            plan: &plan,
+            profile: &price_profile,
+            key_env: &key_env,
+            cap_usd: &cap_usd,
+            confirm_prices,
+            dry_run,
+            output: output.as_deref(),
+        })
+        .map_err(String::from),
+        Commands::CheckVendorCapture { fixture, anchor } => {
+            xtask::vendor_capture_cli::check(&fixture, &anchor)
+                .map(|status| println!("{status}"))
+                .map_err(String::from)
+        }
+        Commands::PromoteVendorCapture {
+            fixture,
+            output,
+            anchor,
+            approver,
+            review_date,
+            accept_origin,
+            accept_privacy,
+        } => xtask::vendor_capture_cli::promote(
+            &fixture,
+            &output,
+            &anchor,
+            &approver,
+            &review_date,
+            accept_origin,
+            accept_privacy,
+        )
+        .map_err(String::from),
         Commands::Prepush { json, full } => prepush::run(json, full),
         Commands::CheckUnsafe { path, json } => check_unsafe::run(&path, json),
         Commands::CheckEmptyKernel {

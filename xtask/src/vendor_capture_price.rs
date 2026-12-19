@@ -11,6 +11,8 @@ pub struct Profile {
     pub effective: String,
     pub expires: String,
     pub source: String,
+    #[serde(default)]
+    pub test_only: bool,
     pub models: Vec<ModelPrice>,
 }
 

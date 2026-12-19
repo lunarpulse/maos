@@ -40,6 +40,8 @@ pub struct Leg {
     pub request_raw: String,
     pub response_raw: String,
     pub response_raw_sha256: String,
+    pub input_tokens_bound: u64,
+    pub output_tokens_bound: u64,
     pub reserved_usd_nanos: u64,
     pub usage: Value,
     pub digest: String,
@@ -48,6 +50,17 @@ pub struct Leg {
 fn hash<T: Serialize>(value: &T) -> Result<String, &'static str> {
     let bytes = serde_json::to_vec(value).map_err(|_| "cannot encode capture")?;
     Ok(hex::encode(Sha256::digest(bytes)))
+}
+
+pub fn synthetic_label(value: &Value) -> bool {
+    match value {
+        Value::String(text) => text.to_ascii_lowercase().contains("synthetic"),
+        Value::Object(map) => map.iter().any(|(key, value)| {
+            key.to_ascii_lowercase().contains("synthetic") || synthetic_label(value)
+        }),
+        Value::Array(values) => values.iter().any(synthetic_label),
+        _ => false,
+    }
 }
 
 impl Capture {
@@ -82,7 +95,13 @@ impl Capture {
         {
             return Err("invalid capture metadata");
         }
-        if self.classification == "synthetic" {
+        if self.classification == "synthetic"
+            || self.scenario.to_ascii_lowercase().contains("synthetic")
+            || self
+                .legs
+                .iter()
+                .any(|leg| synthetic_label(&leg.request) || synthetic_label(&leg.response))
+        {
             return Ok("synthetic");
         }
         if self.classification != "candidate" {
@@ -110,6 +129,8 @@ impl Capture {
                 || !(100..=599).contains(&leg.status)
                 || !leg.request.is_object()
                 || !leg.response.is_object()
+                || leg.input_tokens_bound == 0
+                || leg.output_tokens_bound == 0
             {
                 return Err("invalid capture leg");
             }
@@ -355,9 +376,25 @@ pub fn safe_request_id(value: Option<&str>, key: &str, identifiers: &[&str]) -> 
     let Some(value) = value else {
         return UNAVAILABLE.into();
     };
+    let lowered = value.to_ascii_lowercase();
     if key.is_empty()
         || value.is_empty()
         || value.len() > 128
+        || !(value.starts_with("req_") || value.starts_with("req-"))
+        || [
+            "account",
+            "acct",
+            "organization",
+            "org-",
+            "org_",
+            "project",
+            "proj-",
+            "proj_",
+            "customer",
+            "user",
+        ]
+        .iter()
+        .any(|part| lowered.contains(part))
         || !value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))

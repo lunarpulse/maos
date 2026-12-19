@@ -6,12 +6,14 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
-#[derive(Clone, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
     pub vendor: String,
     pub endpoint: String,
     pub model: String,
+    #[serde(default)]
+    pub api_version: Option<String>,
     pub input_tokens_bound: u64,
     pub output_tokens_bound: u64,
     pub charges: Vec<String>,
@@ -28,6 +30,9 @@ pub struct Reply {
 /// The credential is supplied separately from the request and is never printable.
 pub trait Transport {
     fn send(&mut self, request: &Request, body: &[u8], credential: &str) -> Result<Reply, ()>;
+    fn permits_test_prices(&self) -> bool {
+        false
+    }
 }
 
 pub struct Run<'a> {
@@ -39,6 +44,68 @@ pub struct Run<'a> {
     pub confirmed: bool,
     pub today: NaiveDate,
     pub cap_nanos: u64,
+}
+
+fn validate_text_request(value: &Value) -> Result<(), &'static str> {
+    match value {
+        Value::Object(map) => {
+            for (key, value) in map {
+                let lowered = key.to_ascii_lowercase();
+                if lowered.contains("image")
+                    || lowered.contains("audio")
+                    || lowered.contains("video")
+                    || matches!(
+                        lowered.as_str(),
+                        "file_data"
+                            | "filedata"
+                            | "inline_data"
+                            | "inlinedata"
+                            | "web_search"
+                            | "computer_use"
+                            | "code_execution"
+                    )
+                {
+                    return Err("unpriced request feature");
+                }
+                if key == "type" {
+                    if let Some(kind) = value.as_str() {
+                        if !matches!(
+                            kind,
+                            "text"
+                                | "input_text"
+                                | "output_text"
+                                | "message"
+                                | "function"
+                                | "function_call"
+                                | "function_call_output"
+                                | "reasoning"
+                                | "thinking"
+                                | "redacted_thinking"
+                                | "tool_use"
+                                | "tool_result"
+                                | "object"
+                                | "string"
+                                | "number"
+                                | "integer"
+                                | "boolean"
+                                | "array"
+                                | "null"
+                        ) {
+                            return Err("unknown request feature");
+                        }
+                    }
+                }
+                validate_text_request(value)?;
+            }
+        }
+        Value::Array(values) => {
+            for value in values {
+                validate_text_request(value)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 /// Refuses the whole run before transport unless every declared leg is bounded and priced.
@@ -62,6 +129,104 @@ pub fn validate_plan(run: &Run<'_>, requests: &[Request]) -> Result<Vec<u64>, &'
     let mut preflight = Budget::new(run.cap_nanos)?;
     for request in requests {
         let object = request.body.as_object().ok_or("invalid request body")?;
+        let allowed: &[&str] = match request.vendor.as_str() {
+            "openai" => &[
+                "model",
+                "max_output_tokens",
+                "input",
+                "tools",
+                "tool_choice",
+                "include",
+                "reasoning",
+                "store",
+                "temperature",
+            ],
+            "anthropic" => &[
+                "model",
+                "max_tokens",
+                "messages",
+                "tools",
+                "tool_choice",
+                "thinking",
+                "system",
+                "temperature",
+            ],
+            "kimi" => &[
+                "model",
+                "max_tokens",
+                "messages",
+                "tools",
+                "tool_choice",
+                "temperature",
+            ],
+            "gemini" => &[
+                "contents",
+                "generationConfig",
+                "tools",
+                "toolConfig",
+                "systemInstruction",
+            ],
+            _ => return Err("unknown vendor"),
+        };
+        if object.keys().any(|key| !allowed.contains(&key.as_str())) {
+            return Err("unknown request option");
+        }
+        if object
+            .get("store")
+            .is_some_and(|value| value != &Value::Bool(false))
+        {
+            return Err("unpriced storage option");
+        }
+        if let Some(config) = object.get("generationConfig") {
+            let config = config.as_object().ok_or("invalid generation options")?;
+            if config.keys().any(|key| {
+                ![
+                    "maxOutputTokens",
+                    "temperature",
+                    "topP",
+                    "topK",
+                    "stopSequences",
+                ]
+                .contains(&key.as_str())
+            }) {
+                return Err("unpriced generation option");
+            }
+        }
+        if let Some(tools) = object.get("tools") {
+            for tool in tools.as_array().ok_or("invalid tools")? {
+                let tool = tool.as_object().ok_or("invalid tool")?;
+                let allowed_tool = match request.vendor.as_str() {
+                    "openai" => {
+                        tool.get("type").and_then(Value::as_str) == Some("function")
+                            && tool.keys().all(|key| {
+                                ["type", "name", "description", "parameters", "strict"]
+                                    .contains(&key.as_str())
+                            })
+                    }
+                    "kimi" => {
+                        tool.get("type").and_then(Value::as_str) == Some("function")
+                            && tool
+                                .keys()
+                                .all(|key| ["type", "function"].contains(&key.as_str()))
+                    }
+                    "anthropic" => {
+                        tool.get("name").and_then(Value::as_str).is_some()
+                            && tool.keys().all(|key| {
+                                ["name", "description", "input_schema"].contains(&key.as_str())
+                            })
+                    }
+                    "gemini" => {
+                        tool.contains_key("functionDeclarations")
+                            && tool.keys().all(|key| key == "functionDeclarations")
+                    }
+                    _ => false,
+                };
+                if !allowed_tool {
+                    return Err("unpriced tool");
+                }
+            }
+        }
+        validate_text_request(&request.body)?;
         if request.model.is_empty()
             || !request
                 .model
@@ -85,6 +250,28 @@ pub fn validate_plan(run: &Run<'_>, requests: &[Request]) -> Result<Vec<u64>, &'
         };
         if !endpoint_ok {
             return Err("invalid vendor endpoint");
+        }
+        if request.vendor == "anthropic" && request.api_version.is_none() {
+            return Err("anthropic API version required");
+        }
+        if request.api_version.is_some()
+            && !matches!(request.vendor.as_str(), "anthropic" | "openai")
+        {
+            return Err("API version not supported");
+        }
+        if let Some(version) = &request.api_version {
+            if version.is_empty()
+                || version.len() > 128
+                || !version
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+            {
+                return Err("invalid API version");
+            }
+            let mut value = Value::String(version.clone());
+            if scrub(&mut value, run.credential)? {
+                return Err("private request metadata");
+            }
         }
         for metadata in [&request.endpoint, &request.model, &request.vendor] {
             let mut value = Value::String(metadata.clone());
@@ -158,6 +345,9 @@ pub fn execute<T: Transport>(
         today: run.today,
         cap_nanos: u64::MAX,
     };
+    if run.profile.test_only && !transport.permits_test_prices() {
+        return Err("synthetic prices cannot authorize live transport");
+    }
     let estimates = validate_plan(&expanded, requests)?;
     let total = estimates
         .iter()
@@ -182,6 +372,9 @@ pub fn record<T: Transport>(
     requests: &[Request],
     transport: &mut T,
 ) -> Result<(Capture, String), &'static str> {
+    if run.profile.test_only && !transport.permits_test_prices() {
+        return Err("synthetic prices cannot authorize live transport");
+    }
     let estimates = validate_plan(run, requests)?;
     let mut budget = Budget::new(run.cap_nanos)?;
     let mut capture = Capture {
@@ -199,6 +392,13 @@ pub fn record<T: Transport>(
         )?;
         if raw_request.len() as u64 > request.input_tokens_bound {
             return Err("resolved input bound too small");
+        }
+        crate::vendor_capture_wire::validate(&raw_request)?;
+        let mut request_body: Value =
+            serde_json::from_str(&raw_request).map_err(|_| "invalid request body")?;
+        validate_text_request(&request_body)?;
+        if scrub(&mut request_body, run.credential)? {
+            return Err("private data would alter replay artifact");
         }
         budget.reserve(estimates[index])?;
         let started = Utc::now();
@@ -219,11 +419,14 @@ pub fn record<T: Transport>(
                 .then_some(value.as_str())
             })
             .collect();
-        let version = match request.vendor.as_str() {
-            "anthropic" => reply.headers.get("anthropic-version"),
-            "openai" => reply.headers.get("openai-version"),
-            _ => None,
-        };
+        let version = request
+            .api_version
+            .as_ref()
+            .or_else(|| match request.vendor.as_str() {
+                "anthropic" => reply.headers.get("anthropic-version"),
+                "openai" => reply.headers.get("openai-version"),
+                _ => None,
+            });
         let safe_version = match version {
             Some(version) => {
                 let mut value = Value::String(version.clone());
@@ -257,17 +460,19 @@ pub fn record<T: Transport>(
         {
             response_headers.insert("content-type".into(), "application/json".into());
         }
-        crate::vendor_capture_wire::validate(&raw_request)?;
-        let mut request_body: Value =
-            serde_json::from_str(&raw_request).map_err(|_| "invalid request body")?;
         let raw_response = String::from_utf8(reply.body).map_err(|_| "invalid response body")?;
         crate::vendor_capture_wire::validate(&raw_response)?;
         let mut response_body: Value =
             serde_json::from_str(&raw_response).map_err(|_| "invalid response body")?;
         // A changed payload may contain a signed artifact; never persist an altered one.
-        if scrub(&mut request_body, run.credential)? || scrub(&mut response_body, run.credential)? {
+        if scrub(&mut response_body, run.credential)? {
             return Err("private data would alter replay artifact");
         }
+        let usage = response_body
+            .get("usage")
+            .or_else(|| response_body.get("usageMetadata"))
+            .cloned()
+            .unwrap_or_else(|| Value::String(UNAVAILABLE.into()));
         let echoed = response_body
             .get("model")
             .and_then(Value::as_str)
@@ -291,8 +496,10 @@ pub fn record<T: Transport>(
             request_raw: raw_request,
             response_raw_sha256: hex::encode(Sha256::digest(raw_response.as_bytes())),
             response_raw: raw_response,
+            input_tokens_bound: request.input_tokens_bound,
+            output_tokens_bound: request.output_tokens_bound,
             reserved_usd_nanos: estimates[index],
-            usage: Value::Null,
+            usage,
             digest: String::new(),
         });
     }

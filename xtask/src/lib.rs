@@ -34,6 +34,8 @@ pub mod perf_ledger;
 pub mod release_dry_run;
 pub mod render_packages;
 pub mod vendor_capture;
+pub mod vendor_capture_cli;
+mod vendor_capture_curl;
 pub mod vendor_capture_price;
 pub mod vendor_capture_record;
 pub mod vendor_capture_wire;

@@ -2,6 +2,9 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use xtask::vendor_capture::{safe_request_id, scrub, Capture, Golden, Leg, SCHEMA_VERSION};
+use xtask::vendor_capture_cli::{
+    capture, capture_with, check, parse_cap, promote, CaptureOptions, CapturePlan,
+};
 use xtask::vendor_capture_price::{dry_run, Attempt, Budget, ModelPrice, PlannedAttempt, Profile};
 use xtask::vendor_capture_record::{execute, record, Reply, Request, Run, Transport};
 use xtask::vendor_capture_wire::{raw_pointer, render};
@@ -30,6 +33,7 @@ fn private_response_material_never_becomes_a_candidate() {
         effective: "2026-01-01".into(),
         expires: "2026-12-31".into(),
         source: "reviewed".into(),
+        test_only: false,
         models: vec![ModelPrice {
             vendor: "openai".into(),
             model: "model".into(),
@@ -43,6 +47,7 @@ fn private_response_material_never_becomes_a_candidate() {
         vendor: "openai".into(),
         endpoint: "https://api.openai.com/v1/responses".into(),
         model: "model".into(),
+        api_version: None,
         input_tokens_bound: 1000,
         output_tokens_bound: 10,
         charges: vec![],
@@ -100,8 +105,124 @@ fn noncanonical_signed_bytes_are_replayed_without_reserialization() {
     assert!(raw_pointer(r#"{"x":1,"x":2}"#, "/x").is_err());
 }
 
+#[test]
+fn complete_offline_capture_and_promotion_flow() {
+    let root = tempfile::tempdir().unwrap();
+    let plan_path = root.path().join("plan.json");
+    let candidate = root.path().join("candidate.json");
+    let golden = root.path().join("golden.json");
+    let profile = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/vendor-capture-test-prices.toml");
+    let request = Request {
+        vendor: "openai".into(),
+        endpoint: "https://api.openai.com/v1/responses".into(),
+        model: "model".into(),
+        api_version: None,
+        input_tokens_bound: 1000,
+        output_tokens_bound: 10,
+        charges: vec![],
+        body: json!({"model":"model","max_output_tokens":10}),
+    };
+    let mut plan = CapturePlan {
+        scenario: "offline".into(),
+        recorder: "operator".into(),
+        calls: vec![request.clone(), request],
+    };
+    std::fs::write(&plan_path, serde_json::to_vec(&plan).unwrap()).unwrap();
+    let key_name = "MAOS_CAPTURE_OFFLINE_TEST_ONLY";
+    std::env::set_var(key_name, "harmless-test-value");
+    let options = |key_env, cap_usd, dry_run, output| CaptureOptions {
+        plan: &plan_path,
+        profile: &profile,
+        key_env,
+        cap_usd,
+        confirm_prices: true,
+        dry_run,
+        output,
+    };
+    let mut transport = FakeTransport(0);
+    assert!(capture_with(options("", "1", true, None), &mut transport).is_err());
+    assert!(capture_with(options(key_name, "0", true, None), &mut transport).is_err());
+    assert!(capture_with(options(key_name, "0.000000001", true, None), &mut transport).is_err());
+    assert_eq!(transport.0, 0);
+    assert!(!candidate.exists());
+    plan.calls[0].model.clear();
+    std::fs::write(&plan_path, serde_json::to_vec(&plan).unwrap()).unwrap();
+    assert!(capture_with(options(key_name, "1", true, None), &mut transport).is_err());
+    assert_eq!(transport.0, 0);
+    plan.calls[0].model = "model".into();
+    std::fs::write(&plan_path, serde_json::to_vec(&plan).unwrap()).unwrap();
+    capture_with(options(key_name, "1", true, None), &mut transport).unwrap();
+    assert!(capture(options(key_name, "1", false, Some(&candidate))).is_err());
+    assert_eq!(transport.0, 0);
+    capture_with(
+        options(key_name, "1", false, Some(&candidate)),
+        &mut transport,
+    )
+    .unwrap();
+    assert_eq!(transport.0, 2);
+    let candidate_value: Capture =
+        serde_json::from_slice(&std::fs::read(&candidate).unwrap()).unwrap();
+    let anchor = candidate_value.legs.last().unwrap().digest.clone();
+    assert_eq!(check(&candidate, &anchor).unwrap(), "unreviewed");
+    let checked = std::process::Command::new(env!("CARGO_BIN_EXE_xtask"))
+        .args(["check-vendor-capture", "--fixture"])
+        .arg(&candidate)
+        .args(["--anchor", &anchor])
+        .output()
+        .unwrap();
+    assert!(checked.status.success());
+    assert_eq!(
+        std::str::from_utf8(&checked.stdout).unwrap().trim(),
+        "unreviewed"
+    );
+    let date = chrono::Utc::now().date_naive().to_string();
+    assert!(promote(&candidate, &golden, &anchor, "operator", &date, true, true).is_err());
+    let promoted = std::process::Command::new(env!("CARGO_BIN_EXE_xtask"))
+        .args(["promote-vendor-capture", "--fixture"])
+        .arg(&candidate)
+        .arg("--output")
+        .arg(&golden)
+        .args([
+            "--anchor",
+            &anchor,
+            "--approver",
+            "reviewer",
+            "--review-date",
+            &date,
+            "--accept-origin",
+            "--accept-privacy",
+        ])
+        .output()
+        .unwrap();
+    assert!(promoted.status.success());
+    assert_eq!(check(&golden, &anchor).unwrap(), "reviewed");
+    let existing = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join("crates/maos-providers/tests/fixtures/continuation/first_reply.json");
+    assert_eq!(check(&existing, &anchor).unwrap(), "synthetic");
+    let checked = std::process::Command::new(env!("CARGO_BIN_EXE_xtask"))
+        .args(["check-vendor-capture", "--fixture"])
+        .arg(&golden)
+        .args(["--anchor", &anchor])
+        .output()
+        .unwrap();
+    assert!(checked.status.success());
+    assert_eq!(
+        std::str::from_utf8(&checked.stdout).unwrap().trim(),
+        "reviewed"
+    );
+    assert_eq!(parse_cap("1.000000001").unwrap(), 1_000_000_001);
+    assert!(parse_cap("NaN").is_err());
+    std::env::remove_var(key_name);
+}
+
 struct FakeTransport(usize);
 impl Transport for FakeTransport {
+    fn permits_test_prices(&self) -> bool {
+        true
+    }
     fn send(&mut self, _: &Request, body: &[u8], _: &str) -> Result<Reply, ()> {
         self.0 += 1;
         if self.0 == 4 {
@@ -150,6 +271,11 @@ fn recorder_refuses_unconfirmed_calls_and_runs_all_vendor_shapes() {
             vendor: (*vendor).into(),
             endpoint: (*endpoint).into(),
             model: "model".into(),
+            api_version: if *vendor == "anthropic" {
+                Some("2026-10-21".into())
+            } else {
+                None
+            },
             input_tokens_bound: 1000,
             output_tokens_bound: 10,
             charges: vec![],
@@ -161,6 +287,7 @@ fn recorder_refuses_unconfirmed_calls_and_runs_all_vendor_shapes() {
         effective: "2026-01-01".into(),
         expires: "2026-12-31".into(),
         source: "reviewed".into(),
+        test_only: false,
         models: vendors
             .iter()
             .map(|(vendor, _, _)| ModelPrice {
@@ -286,6 +413,8 @@ fn sample() -> Capture {
                 request_raw: r#"{"input":"hello"}"#.into(),
                 response_raw: r#"{"result":"ok"}"#.into(),
                 response_raw_sha256: hex::encode(Sha256::digest(br#"{"result":"ok"}"#)),
+                input_tokens_bound: 1000,
+                output_tokens_bound: 10,
                 reserved_usd_nanos: 1,
                 usage: json!({}),
                 digest: String::new(),
@@ -311,6 +440,9 @@ fn secret_and_identifiers_do_not_survive_scrubbing() {
         "redacted"
     );
     assert_eq!(safe_request_id(None, key, &[]), "unavailable");
+    assert_eq!(safe_request_id(Some("customer-123"), key, &[]), "redacted");
+    assert_eq!(safe_request_id(Some("req_user_123"), key, &[]), "redacted");
+    assert_eq!(safe_request_id(Some("req_ABC123"), key, &[]), "req_ABC123");
 }
 
 #[test]
@@ -321,6 +453,7 @@ fn price_reservations_fail_closed_and_round_up() {
         effective: "2026-12-01".into(),
         expires: "2026-12-31".into(),
         source: "operator reviewed".into(),
+        test_only: false,
         models: vec![ModelPrice {
             vendor: "openai".into(),
             model: "model".into(),
@@ -392,7 +525,7 @@ fn anchored_chain_rejects_tampering_and_reordering() {
     let anchor = capture.seal().unwrap();
     assert_eq!(capture.verify(&anchor).unwrap(), "unreviewed");
     for leg_index in 0..2 {
-        for field in 0..12 {
+        for field in 0..18 {
             let mut changed = capture.clone();
             let leg = &mut changed.legs[leg_index];
             match field {
@@ -408,6 +541,12 @@ fn anchored_chain_rejects_tampering_and_reordering() {
                 9 => leg.response = json!({"result":"tampered"}),
                 10 => leg.digest = "0".repeat(64),
                 11 => leg.sequence += 1,
+                12 => leg.request_raw.push(' '),
+                13 => leg.response_raw.push(' '),
+                14 => leg.response_raw_sha256 = "0".repeat(64),
+                15 => leg.input_tokens_bound += 1,
+                16 => leg.output_tokens_bound += 1,
+                17 => leg.usage = json!({"input_tokens":1}),
                 _ => unreachable!(),
             }
             assert!(
