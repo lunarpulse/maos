@@ -140,6 +140,29 @@ pub(crate) fn refuse(ctx: &ContinuationRequest, why: ContinuationRefusal) -> Pro
     ProviderError::Serde(format!("request refused: continuation {}", why.as_str()))
 }
 
+/// Publish the existing typed refusal while reporting only fixed evidence facts.
+fn refuse_system(ctx: &ContinuationRequest, provider: &str) -> ProviderError {
+    let _ = refuse(ctx, ContinuationRefusal::Malformed);
+    let evidence = match provider {
+        "openai" => concat!(
+            "OpenAI O-01/O-02 generic slots only; O-06/O-09/O-12/O-18 unchanged, ",
+            "O-07/O-10/O-13 changed and O-08/O-11/O-14 removed are unknown"
+        ),
+        "gemini" => concat!(
+            "Gemini G-01 generic slot only; G-05/G-06 unchanged, ",
+            "G-07 changed and G-08 removed are unknown"
+        ),
+        "kimi" => concat!(
+            "Kimi K-13 initial role only; K-05 generic replay, ",
+            "K-06 unchanged, K-07 changed and K-08 removed are unknown"
+        ),
+        _ => "vendor continuation unsupported",
+    };
+    ProviderError::Serde(format!(
+        "request refused: continuation malformed; continuation evidence is insufficient: {evidence}"
+    ))
+}
+
 /// Refuse a request that carries continuation state to a driver that cannot
 /// carry it, rather than sending the prompt alone as a fresh turn.
 pub(crate) fn refuse_unsupported(req: &InferenceRequest) -> Result<(), ProviderError> {
@@ -328,7 +351,7 @@ pub(crate) struct Surface<'a> {
     pub thinking: &'a str,
     pub setting: &'a str,
     pub api_version: &'a str,
-    /// Whether the wire has a documented place for a system prompt.
+    /// Whether this tool-turn surface supports a system prompt.
     pub carries_system: bool,
     /// Whether a tool's input schema is a documented form of this wire.
     pub schema_ok: fn(&Value) -> bool,
@@ -401,7 +424,7 @@ pub(crate) fn vet(
             return Err(refuse(ctx, ContinuationRefusal::ResultMismatch));
         }
         if ctx.system().is_some() && !surface.carries_system {
-            return Err(malformed());
+            return Err(refuse_system(ctx, surface.provider));
         }
         return Ok(Vetted {
             context,
@@ -419,7 +442,7 @@ pub(crate) fn vet(
         return Err(refuse(ctx, ContinuationRefusal::BindingMismatch));
     }
     if ctx.system().is_some() && !surface.carries_system {
-        return Err(malformed());
+        return Err(refuse_system(ctx, surface.provider));
     }
     // The bytes carry the digest the binding was checked against; they are the
     // artifact this driver produced.
@@ -842,6 +865,112 @@ mod tests {
             name: name.into(),
             description: "d".into(),
             input_schema: json!({"type": "object"}),
+        }
+    }
+
+    #[test]
+    fn system_evidence_gate_preserves_binding_precedence() {
+        use maos_domain::invariants::i1::{CapabilityToken, TokenId};
+        use maos_domain::ports::continuation::{AuthenticatedScope, OwnerAuthority};
+        use maos_domain::ports::inference::InferenceOptions;
+
+        let token = CapabilityToken::new(TokenId([1; 16]), 7, 0, [0; 64]);
+        let owner = OwnerAuthority::new(|_| {
+            Some(AuthenticatedScope {
+                principal: "alice".into(),
+                task: "task".into(),
+            })
+        })
+        .owner_of(&token);
+        let generation = CredentialGeneration::mint().unwrap();
+        let driver = Driver {
+            endpoint: "https://test.invalid",
+            generation: Some(generation),
+        };
+        let tools = vec![tool("calendar")];
+        let surfaces = [
+            crate::openai_tool_turn::surface("gpt-6-sol", "", ""),
+            crate::gemini_tool_turn::surface("gemini-3.5-flash-lite", ""),
+            crate::kimi_tool_turn::surface("kimi-k3.1-pro", "", ""),
+        ];
+        for surface in surfaces {
+            let original = "SYSTEM-ORIGINAL-SENTINEL";
+            let changed = "SYSTEM-CHANGED-SENTINEL";
+            let bytes = b"ARTIFACT-SENTINEL";
+            let context = BindingParts {
+                provider: surface.provider,
+                endpoint: driver.endpoint,
+                model: surface.model,
+                thinking: surface.thinking,
+                setting: surface.setting,
+                api_version: surface.api_version,
+                generation: generation.bound_bytes(),
+                principal: "alice",
+                task: "task",
+                spirit_pid: 7,
+                prompt: "question",
+                system: Some(original),
+                tools: &tools,
+            }
+            .digest();
+            let held = hold(
+                surface.kind,
+                bytes,
+                &Vetted {
+                    context,
+                    resumed: false,
+                    calls: Vec::new(),
+                },
+            );
+            for (system, expected) in [
+                (Some(original), ContinuationRefusal::Malformed),
+                (Some(changed), ContinuationRefusal::BindingMismatch),
+                (None, ContinuationRefusal::BindingMismatch),
+            ] {
+                let ctx = ContinuationRequest::resumed(
+                    owner.clone(),
+                    system.map(str::to_owned),
+                    tools.clone(),
+                    held.clone(),
+                    vec![],
+                );
+                let req = InferenceRequest::new(
+                    7,
+                    token.clone(),
+                    "question".into(),
+                    InferenceOptions::default(),
+                    None,
+                    vec![],
+                );
+                let err = vet(&req, &ctx, &driver, &surface, |_| {
+                    panic!("must not read artifact")
+                })
+                .err()
+                .unwrap();
+                let text = format!("{err}");
+                assert!(
+                    !text.contains(original)
+                        && !text.contains(changed)
+                        && !text.contains("ARTIFACT-SENTINEL")
+                );
+                if expected == ContinuationRefusal::Malformed {
+                    assert!(
+                        text.contains("continuation evidence is insufficient"),
+                        "{text}"
+                    );
+                    assert!(matches!(
+                        ctx.outcome(),
+                        Some(ContinuationOutcome::Refused(ContinuationRefusal::Malformed))
+                    ));
+                } else {
+                    assert!(matches!(
+                        ctx.outcome(),
+                        Some(ContinuationOutcome::Dropped(
+                            ContinuationRefusal::BindingMismatch
+                        ))
+                    ));
+                }
+            }
         }
     }
 

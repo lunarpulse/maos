@@ -13,9 +13,9 @@
 //! `auto` choice; row 2 the message fields and finish reasons; row 3 the
 //! complete assistant message first, then one tool message per call, matched
 //! by `tool_call_id`; row 4 `length` is a capped reply; row 6 the documented
-//! isolation is of the context cache only, so no account claim is made. The
-//! notes document no system message for these turns, so a system prompt is
-//! refused rather than guessed at.
+//! isolation is of the context cache only, so no account claim is made.
+//! K-13 documents the initial role only; K-05 is generic replay and K-06
+//! leaves the composite continuation unknown. System prompts remain refused.
 
 use maos_domain::ports::continuation::{
     ContinuationKind, ContinuationOutcome, ContinuationRefusal, ContinuationRequest, ToolCall,

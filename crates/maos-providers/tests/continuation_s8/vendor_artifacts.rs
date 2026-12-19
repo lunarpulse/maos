@@ -509,8 +509,8 @@ impl V {
         }
     }
 
-    /// The turn every vendor test starts from: no system prompt, since none of
-    /// these wires has a documented place for one.
+    /// The turn every vendor test starts from: no system prompt, since no
+    /// documented slot establishes tool-turn continuation validity.
     fn turn(self) -> Turn {
         let mut turn = Turn::new();
         turn.system = None;
@@ -1489,8 +1489,8 @@ fn vendor_artifacts_unsupported_surfaces_are_refused_before_the_wire() {
         assert_eq!(transport.posts(), 0, "{label}");
     }
 
-    // A tool schema no wire documents, and a system prompt none of these wires
-    // has a place for, are malformed before any POST.
+    // An unsupported tool schema or an insufficiently evidenced system prompt
+    // is malformed before any POST.
     let schemas: Vec<(&str, Value)> = vec![
         (
             "reference",
@@ -1522,18 +1522,36 @@ fn vendor_artifacts_unsupported_surfaces_are_refused_before_the_wire() {
             );
             assert_eq!(transport.posts(), 0);
         }
-        let transport = Posts::with(&[]);
-        let provider = v.driver(&transport);
-        let mut turn = v.turn();
-        turn.system = Some("a system prompt".into());
-        let req = turn.first();
-        assert_eq!(
-            refusal_of(provider.complete(&req).map(drop)),
-            "request refused: continuation malformed",
-            "{} system",
-            v.name()
-        );
-        assert_eq!(transport.posts(), 0);
+        let models: &[&str] = match v {
+            V::OpenAi => &["gpt-5.6-sol", "gpt-6-sol", "gpt-6.1-sol", "gpt-6-luna"],
+            V::Gemini => &["gemini-3.5-flash-lite"],
+            V::Kimi => &["kimi-k3.1-pro"],
+        };
+        for model in models {
+            let transport = Posts::with(&[]);
+            let provider = v.driver_for(&transport, v.endpoint(), model, v.key());
+            let mut turn = v.turn();
+            turn.system = Some("SYSTEM-INITIAL-SENTINEL".into());
+            let req = turn.first();
+            let diagnostic = refusal_of(provider.complete(&req).map(drop));
+            let evidence = match v {
+                V::OpenAi => "O-06",
+                V::Gemini => "G-05",
+                V::Kimi => "K-06",
+            };
+            assert!(
+                diagnostic.contains("continuation evidence is insufficient"),
+                "{diagnostic}"
+            );
+            assert!(diagnostic.contains(evidence), "{diagnostic}");
+            assert!(!diagnostic.contains("SYSTEM-INITIAL-SENTINEL"));
+            assert!(!diagnostic.contains(v.key()));
+            assert!(matches!(
+                outcome(&req),
+                ContinuationOutcome::Refused(ContinuationRefusal::Malformed)
+            ));
+            assert_eq!(transport.posts(), 0);
+        }
     }
     // The additional keys a wire documents are admitted on that wire only.
     let transport = Posts::with(&[V::OpenAi.first_reply()]);

@@ -19,9 +19,9 @@
 //! the first call's signature required, calls before results, results in a
 //! `user` content with the call's id and name; row 4 the thinking level is not
 //! sent. Rows 5 and 7 describe Vertex only and are not applied to the
-//! Developer API, which is why a Vertex endpoint is refused. The notes
-//! document no `systemInstruction` for a tool turn, so a system prompt is
-//! refused rather than guessed at.
+//! Developer API, which is why a Vertex endpoint is refused. The generic
+//! initial slot G-01 does not establish signed-turn validity; G-05/G-06
+//! remain unknown, so system prompts are refused.
 
 use maos_domain::ports::continuation::{
     ContinuationEvidence, ContinuationKind, ContinuationOutcome, ContinuationRefusal,

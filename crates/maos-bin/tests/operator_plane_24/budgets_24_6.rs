@@ -2779,6 +2779,9 @@ fn kimi_refused_usage_a_pin_equal_to_the_credential_is_refused_before_a_reservat
 #[path = "anthropic_tool_budget_35_6.rs"]
 mod anthropic_tool_budget_35_6;
 
+#[path = "system_prompt_budget_36_3.rs"]
+mod system_prompt_budget_36_3;
+
 /// The Kimi credential store of [`kimi_refused_usage_is_visible_to_the_host_and_settles_at_its_actual_cost`].
 struct KimiKey(&'static str);
 

@@ -22,9 +22,9 @@
 //! here are local. The tool schema is sent as declared with `strict` omitted:
 //! the note's strict-schema detail documents normalization on omission and a
 //! possible non-strict fallback, not equivalence to strict mode, so only the
-//! documented JSON Schema subset is admitted and no strictness is claimed. The
-//! notes document no place for a system prompt, so a request carrying one is
-//! refused rather than guessed at.
+//! documented JSON Schema subset is admitted and no strictness is claimed.
+//! Generic initial slots (O-01/O-02) do not establish tool-turn continuation
+//! validity; O-06/O-09/O-12/O-18 remain unknown. Refuse system prompts.
 
 use std::collections::HashSet;
 
