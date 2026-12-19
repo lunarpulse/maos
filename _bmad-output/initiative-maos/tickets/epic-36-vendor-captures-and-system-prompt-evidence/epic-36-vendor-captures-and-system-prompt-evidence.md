@@ -12,7 +12,7 @@ companions: []
 after: []
 refined: true
 risk: high
-status: in-progress
+status: done
 ---
 # Vendor captures and system-prompt slot evidence
 
