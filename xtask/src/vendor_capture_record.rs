@@ -43,6 +43,8 @@ pub struct Request {
     pub input_tokens_bound: u64,
     pub output_tokens_bound: u64,
     pub charges: Vec<String>,
+    #[serde(default)]
+    pub approved_tool_arguments: Vec<Value>,
     pub body: Value,
 }
 
@@ -166,6 +168,61 @@ pub(crate) fn inspectable(vendor: &str, value: &Value) -> bool {
         }
     }
     walk(vendor, value, &mut Vec::new(), None)
+}
+
+pub(crate) fn validate_tool_arguments(
+    value: &Value,
+    approved: &[Value],
+) -> Result<(), &'static str> {
+    fn checked(value: &Value, approved: &[Value]) -> Result<(), &'static str> {
+        let parsed = match value {
+            Value::String(text) => {
+                crate::vendor_capture_wire::validate(text).map_err(|_| "invalid tool arguments")?;
+                serde_json::from_str::<Value>(text).map_err(|_| "invalid tool arguments")?
+            }
+            value => value.clone(),
+        };
+        if !approved.contains(&parsed) {
+            return Err("unapproved tool arguments");
+        }
+        Ok(())
+    }
+    match value {
+        Value::Object(map) => {
+            let kind = map.get("type").and_then(Value::as_str);
+            if kind == Some("function_call") {
+                checked(
+                    map.get("arguments").ok_or("missing tool arguments")?,
+                    approved,
+                )?;
+            }
+            if kind == Some("tool_use") {
+                checked(map.get("input").ok_or("missing tool arguments")?, approved)?;
+            }
+            if let Some(function) = map.get("functionCall") {
+                let function = function.as_object().ok_or("invalid tool call")?;
+                checked(
+                    function.get("args").ok_or("missing tool arguments")?,
+                    approved,
+                )?;
+            }
+            if let Some(function) = map.get("function") {
+                if let Some(arguments) = function.get("arguments") {
+                    checked(arguments, approved)?;
+                }
+            }
+            for child in map.values() {
+                validate_tool_arguments(child, approved)?;
+            }
+        }
+        Value::Array(values) => {
+            for child in values {
+                validate_tool_arguments(child, approved)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 fn validate_text_request(value: &Value) -> Result<(), &'static str> {
@@ -385,6 +442,9 @@ pub fn validate_plan(run: &Run<'_>, requests: &[Request]) -> Result<Vec<u64>, &'
             }
         }
         validate_text_request(&request.body)?;
+        if request.approved_tool_arguments.len() > 128 {
+            return Err("too many approved tool inputs");
+        }
         if request.model.is_empty()
             || request.model.len() > 128
             || !request
@@ -544,6 +604,7 @@ pub fn record<T: Transport>(
         let mut request_body: Value =
             serde_json::from_str(&raw_request).map_err(|_| "invalid request body")?;
         validate_text_request(&request_body)?;
+        validate_tool_arguments(&request_body, &request.approved_tool_arguments)?;
         if !inspectable(&request.vendor, &request_body) {
             return Err("unknown opaque content");
         }
@@ -640,6 +701,7 @@ pub fn record<T: Transport>(
         if !inspectable(&request.vendor, &response_body) {
             return Err("unknown opaque content");
         }
+        validate_tool_arguments(&response_body, &request.approved_tool_arguments)?;
         // A changed payload may contain a signed artifact; never persist an altered one.
         if scrub(&mut response_body, run.credential)? {
             return Err("private data would alter replay artifact");
@@ -648,6 +710,7 @@ pub fn record<T: Transport>(
             "scenario": run.scenario, "recorder": run.recorder, "tool_version": run.tool_version,
             "vendor": request.vendor, "endpoint": request.endpoint, "requested_model": request.model,
             "api_version": safe_version, "request_id": request_id,
+            "approved_tool_arguments": request.approved_tool_arguments,
             "request": request_body, "response": response_body,
             "request_raw": raw_request, "response_raw": raw_response,
             "previous_legs": capture.legs,
@@ -685,6 +748,7 @@ pub fn record<T: Transport>(
             response_raw: raw_response,
             input_tokens_bound: request.input_tokens_bound,
             output_tokens_bound: request.output_tokens_bound,
+            approved_tool_arguments: request.approved_tool_arguments.clone(),
             reserved_usd_nanos: estimates[index],
             usage,
             digest: String::new(),

@@ -42,6 +42,7 @@ pub struct Leg {
     pub response_raw_sha256: String,
     pub input_tokens_bound: u64,
     pub output_tokens_bound: u64,
+    pub approved_tool_arguments: Vec<Value>,
     pub reserved_usd_nanos: u64,
     pub usage: Value,
     pub digest: String,
@@ -157,9 +158,18 @@ impl Capture {
                 || !leg.response.is_object()
                 || leg.input_tokens_bound == 0
                 || leg.output_tokens_bound == 0
+                || leg.approved_tool_arguments.len() > 128
             {
                 return Err("invalid capture leg");
             }
+            crate::vendor_capture_record::validate_tool_arguments(
+                &leg.request,
+                &leg.approved_tool_arguments,
+            )?;
+            crate::vendor_capture_record::validate_tool_arguments(
+                &leg.response,
+                &leg.approved_tool_arguments,
+            )?;
             if !crate::vendor_capture_record::inspectable(&leg.vendor, &leg.request)
                 || !crate::vendor_capture_record::inspectable(&leg.vendor, &leg.response)
             {

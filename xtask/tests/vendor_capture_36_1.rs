@@ -98,6 +98,7 @@ fn private_response_material_never_becomes_a_candidate() {
         input_tokens_bound: 1000,
         output_tokens_bound: 10,
         charges: vec![],
+        approved_tool_arguments: vec![json!({})],
         body: json!({"model":"model","max_output_tokens":10,"store":false}),
     }];
     let run = Run {
@@ -210,6 +211,7 @@ fn complete_offline_capture_and_promotion_flow() {
         input_tokens_bound: 1000,
         output_tokens_bound: 10,
         charges: vec![],
+        approved_tool_arguments: vec![json!({})],
         body: json!({"model":"model","max_output_tokens":10,"store":false}),
     };
     let mut plan = CapturePlan {
@@ -514,6 +516,7 @@ fn four_vendor_tool_turns_replay_original_wire_fragments() {
             input_tokens_bound: 1000,
             output_tokens_bound: 8,
             charges: vec![],
+            approved_tool_arguments: vec![json!({})],
             body,
         };
         let mut second = first.clone();
@@ -542,6 +545,10 @@ fn four_vendor_tool_turns_replay_original_wire_fragments() {
             today: chrono::NaiveDate::from_ymd_opt(2026, 12, 19).unwrap(),
             cap_nanos: 5,
         };
+        let mut unapproved = first.clone();
+        unapproved.approved_tool_arguments.clear();
+        let mut refused = VendorFake { response, calls: 0 };
+        assert!(record(&run, &[unapproved], &mut refused).is_err());
         let mut transport = VendorFake { response, calls: 0 };
         let (capture, anchor) = record(&run, &[first, second], &mut transport).unwrap();
         assert_eq!(transport.calls, 2);
@@ -622,6 +629,7 @@ fn recorder_refuses_unconfirmed_calls_and_runs_all_vendor_shapes() {
                 input_tokens_bound: 1000,
                 output_tokens_bound: 10,
                 charges: vec![],
+                approved_tool_arguments: vec![json!({})],
                 body: body.clone(),
             };
             let mut second = first.clone();
@@ -836,6 +844,7 @@ fn sample() -> Capture {
                 response_raw_sha256: hex::encode(Sha256::digest(br#"{"result":"ok"}"#)),
                 input_tokens_bound: 1000,
                 output_tokens_bound: 10,
+                approved_tool_arguments: vec![],
                 reserved_usd_nanos: 1,
                 usage: json!({}),
                 digest: String::new(),
