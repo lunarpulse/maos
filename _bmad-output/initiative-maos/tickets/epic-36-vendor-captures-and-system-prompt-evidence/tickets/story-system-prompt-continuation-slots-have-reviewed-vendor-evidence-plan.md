@@ -3,7 +3,7 @@ title: 'System prompt continuation slots have reviewed vendor evidence'
 type: feature
 ticket: '2'
 created: '2026-12-19'
-status: built
+status: done
 baseline_revision: '0bbd7086d86a3c00cfcaff795eae44f1883445e4'
 route: full
 route_source: pinned

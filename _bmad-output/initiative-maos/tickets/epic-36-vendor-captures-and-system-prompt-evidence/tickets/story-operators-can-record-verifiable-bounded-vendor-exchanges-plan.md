@@ -38,6 +38,9 @@ After restoring the mutations, `cargo test --locked --offline -p xtask --test ve
 
 ## Remaining work
 
-- Finish the scrub policy and verifier integration; connect and harden the transport-independent four-vendor recorder, add the opt-in CLI and live transport, continuation and replay, checked-in profiles, dry-run, anchored verification and independent promotion.
-- Add the named offline fake-transport integration target and record each required planted-red proof and restoration.
+- Slice 1 remains incomplete: finish the scrub policy, provenance checks and verifier integration. In particular, the current JSON `Value` representation and continuation pointer reserialize signed artifacts and do not preserve noncanonical bytes; do not expose this recorder to live transport before implementing and proving byte-exact replay. Account identifiers outside recognized fields and headers also require further privacy review.
+- Slice 2 remains incomplete: connect price profile verification to a checked-in profile and the CLI, establish provider-enforced input limits and all applicable charge semantics, and verify dry-run and cap enforcement at the outer CLI.
+- Slice 3 remains incomplete: connect and harden the four-vendor recorder, live transport and opt-in CLI; prove actual multi-leg continuations and byte-exact replay. The current integration target exercises five primitive controls with an injected fake, not the complete tool.
+- Slice 4 remains incomplete: connect independent promotion and verification to separate commands, validate schema and synthetic fixtures, and expand tamper and approval coverage.
+- Add remaining offline integration and CLI tests and record each required planted-red proof and restoration.
 - Document the operator workflow, measure the kernel again, run the story verification and required focused checks, and complete self-review before requesting the orchestrator's independent code and privacy reviews.
