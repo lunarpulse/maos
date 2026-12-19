@@ -1,7 +1,7 @@
 ---
 type: initiative
 title: "MAOS: Standards Interop and remaining epics"
-status: in-progress
+status: done
 sources:
   - _bmad-output/initiative-maos/archive-v6/planning-artifacts/sprint-change-proposal-2026-11-13.md
   - _bmad-output/initiative-maos/archive-v6/planning-artifacts/sprint-change-proposal-2026-11-17.md
@@ -89,4 +89,5 @@ R9 (2026-12-14 post-GA filing ruling; E31–E36, revised by operator 2026-12-19)
 - Decision (operator 2026-12-12): file production adoption separately from 28.4; use its local evidence, not a new live run.
 - Decision (operator 2026-12-14): close Epic 27 on its two filed stories and file the remaining design slices S3a–S9, plus the Epic 27 retrospective's attribution and provider-error findings, as Epics 31–34 (requirement R9). Preflight record: `_bmad-output/initiative-maos/tickets/epic-27-reasoning-model-adapter/preflight-post-ga-slices-2026-12-14.md`.
 - Decision (operator 2026-12-19): revise R9 and E36 for final closure: finish 36.1 and 36.3, retain 36.2 done, and cancel 36.4–36.7 rather than defer or complete them. Live captures, production-golden replacement, the E36 D2 sequence, and conflicting earlier closure criteria are superseded. No replacement work, credentials or spend are authorized. Actual vendor interoperability is unverified.
+- Closure (2026-12-19): initiative done with open items under the operator's 2026-12-19 scope reduction; see `_bmad-output/initiative-maos/initiative-closure-review-2026-12-19.md`. Vendor interoperability remains unverified and fixtures synthetic; hosted CI, prepush, image-size and release/landing evidence remain separate, the eight baseline maos-bin failures and retrospective residuals remain open, and no merge to main or push is implied.
 - Historical R9 before the 2026-12-19 revision: “R9 (2026-12-14 post-GA filing ruling; E31–E34): Make model identity trustworthy and model facts reviewed data, then record reasoning intent and what was applied, serve the provider dialects the profiles describe, and carry continuations only for an approved consumer; each slice is individually filed and the manifest pin stays authoritative.”
