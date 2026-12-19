@@ -5,13 +5,14 @@ id = 1
 type = "story"
 title = "Operators can record verifiable bounded vendor exchanges"
 description = "An operator can capture sanitized vendor exchanges under explicit credentials and spend limits and review provenance offline."
-verify = "Run focused offline capture, cap, sanitization and provenance verifier tests and the kernel baseline gate."
+verify = "cargo test --locked --offline -p xtask --test vendor_capture_36_1 && cargo run --locked --offline -p xtask -- check-kernel-baseline"
 covers = ["R1"]
 after = []
 hitl = false
 risk = "high"
 refine = true
 refined = true
+done_checkpoint = true
 
 [[entry]]
 id = 2
