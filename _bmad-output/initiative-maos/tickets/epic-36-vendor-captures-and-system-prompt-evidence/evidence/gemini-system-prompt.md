@@ -40,7 +40,9 @@ For `gemini-3.5-flash-lite`, v1beta `generateContent` with function-call signatu
  
 ## Independent review
  
-Independent review round 1 by agent Review362 (2026-12-19): REJECT, findings dispositioned below. Final acceptance remains for the orchestrator after re-review.
+Independent review round 1 by agent Review362 (2026-12-19): REJECT, findings dispositioned below.
+ 
+Independent review round 2 by agent Review362 (2026-12-19): ACCEPT-WITH-FIXES; remaining fix applied in 69c5893f0385ad248baa380465a7eee934bab5e1; final orchestrator acceptance recorded.
  
 - High G-04: narrowed 400 to missing first call part in a current-turn step; G-15 and G-16 separately document previous-turn and parallel-call limits.
 - High AC6: reviewer identity, date, reject verdict and author dispositions recorded; no reviewer sign-off asserted.

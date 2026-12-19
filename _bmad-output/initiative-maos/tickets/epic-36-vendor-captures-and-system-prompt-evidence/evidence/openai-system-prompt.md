@@ -50,7 +50,9 @@ Per each of `gpt-5.6-sol`, `gpt-6-sol`, `gpt-6.1-sol`, `gpt-6-luna` in REST stat
  
 ## Independent review
  
-Independent review round 1 by agent Review362 (2026-12-19): REJECT, findings dispositioned below. Final acceptance remains for the orchestrator after re-review.
+Independent review round 1 by agent Review362 (2026-12-19): REJECT, findings dispositioned below.
+ 
+Independent review round 2 by agent Review362 (2026-12-19): ACCEPT-WITH-FIXES; remaining fix applied in 69c5893f0385ad248baa380465a7eee934bab5e1; final orchestrator acceptance recorded.
  
 - High O-16: replaced Agents session quotation with direct rendered-prefix cache condition; no cache hit inferred.
 - High AC6: reviewer identity, date, reject verdict and author dispositions recorded here; no reviewer sign-off asserted.
