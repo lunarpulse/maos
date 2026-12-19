@@ -132,6 +132,21 @@ fn private_response_material_never_becomes_a_candidate() {
         today,
         cap_nanos: 5,
     };
+    for private in [
+        json!({"account_id":"private-account"}),
+        json!({"cookie":"session=private"}),
+        json!({"text":"Bearer abcDEF1234567890"}),
+    ] {
+        let mut bad_requests = requests.clone();
+        bad_requests[0].approved_tool_arguments = vec![private];
+        assert!(execute(
+            &run,
+            &bad_requests,
+            &mut LeakTransport(VALID_RESPONSE_RAW.as_bytes()),
+            true
+        )
+        .is_err());
+    }
     let leaks: &[&[u8]] = &[
         br#"{"id":"private-test-value"}"#,
         br#"{"id":"private-"}"#,
@@ -149,6 +164,7 @@ fn private_response_material_never_becomes_a_candidate() {
         br#"{"metadata":{"reasoning_content":"not-an-artifact"}}"#,
         br#"{"projectId":"private-project","text":"hello"}"#,
         br#"{"output":[{"type":"message","unclassified":"value"}]}"#,
+        br#"{"output":[{"type":"message","arguments":"{}"}]}"#,
         br#"{"id":"https://vendor.test/path?token=hidden-value"}"#,
         br#"{"id":"secret-value","id":"safe"}"#,
         br#"{"id":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}"#,
@@ -341,7 +357,7 @@ fn complete_offline_capture_and_promotion_flow() {
         0o600
     );
     let candidate_bytes = std::fs::read(&candidate).unwrap();
-    for secret in ["unclassified42", "cookieValue42", "harmless-test-value"] {
+    for secret in ["customer-123", "harmless-test-value"] {
         assert!(!String::from_utf8_lossy(&candidate_bytes).contains(secret));
     }
     let candidate_value: Capture = serde_json::from_slice(&candidate_bytes).unwrap();
@@ -358,6 +374,14 @@ fn complete_offline_capture_and_promotion_flow() {
     std::fs::write(&duplicate, tampered).unwrap();
     let error = check(&duplicate, &anchor, None).unwrap_err();
     assert!(!error.contains("private-test-value"));
+    let rejected = std::process::Command::new(env!("CARGO_BIN_EXE_xtask"))
+        .args(["check-vendor-capture", "--fixture"])
+        .arg(&duplicate)
+        .args(["--anchor", &anchor])
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    assert!(!String::from_utf8_lossy(&rejected.stderr).contains("private-test-value"));
     let checked = std::process::Command::new(env!("CARGO_BIN_EXE_xtask"))
         .args(["check-vendor-capture", "--fixture"])
         .arg(&candidate)
@@ -426,7 +450,7 @@ fn complete_offline_capture_and_promotion_flow() {
         "reviewed"
     );
     let golden_bytes = std::fs::read(&golden).unwrap();
-    for secret in ["unclassified42", "cookieValue42", "harmless-test-value"] {
+    for secret in ["customer-123", "harmless-test-value"] {
         assert!(!String::from_utf8_lossy(&golden_bytes).contains(secret));
     }
     let existing = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -634,11 +658,84 @@ fn four_vendor_tool_turns_replay_original_wire_fragments() {
         let (capture, anchor) = record(&run, &[first, second], &mut transport).unwrap();
         assert_eq!(transport.calls, 2);
         assert_eq!(capture.verify(&anchor).unwrap(), "unreviewed");
+        if vendor == "anthropic" {
+            assert_eq!(capture.legs[0].api_version, "2026-10-21");
+        }
         assert_eq!(capture.legs[0].response_raw.as_bytes(), response.as_bytes());
         assert_ne!(capture.legs[0].response_raw, capture.legs[1].response_raw);
         assert!(capture.legs[1]
             .request_raw
             .contains(raw_pointer(response, pointer).unwrap()));
+    }
+}
+
+#[test]
+fn checked_in_synthetic_shapes_reach_verification_without_promotion() {
+    let cases = [
+        ("openai", "gpt-6-sol", "https://api.openai.com/v1/responses",
+         include_str!("../../crates/maos-providers/tests/fixtures/continuation/openai/first_request_body.json"),
+         include_str!("../../crates/maos-providers/tests/fixtures/continuation/openai/first_reply.json")),
+        ("anthropic", "claude-haiku-5-5", "https://api.anthropic.com/v1/messages",
+         include_str!("../../crates/maos-providers/tests/fixtures/continuation/first_request_body.json"),
+         include_str!("../../crates/maos-providers/tests/fixtures/continuation/first_reply.json")),
+        ("kimi", "kimi-k3.1-pro", "https://api.moonshot.ai/v1/chat/completions",
+         include_str!("../../crates/maos-providers/tests/fixtures/continuation/kimi/first_request_body.json"),
+         include_str!("../../crates/maos-providers/tests/fixtures/continuation/kimi/first_reply.json")),
+        ("gemini", "gemini-3.5-flash-lite", "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
+         include_str!("../../crates/maos-providers/tests/fixtures/continuation/gemini/first_request_body.json"),
+         include_str!("../../crates/maos-providers/tests/fixtures/continuation/gemini/first_reply.json")),
+    ];
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 19).unwrap();
+    for (vendor, model, endpoint, request_json, reply_json) in cases {
+        let profile = Profile {
+            currency: "USD".into(),
+            effective: "2026-01-01".into(),
+            expires: "2026-12-31".into(),
+            source: "reviewed".into(),
+            test_only: false,
+            models: vec![ModelPrice {
+                vendor: vendor.into(),
+                model: model.into(),
+                input_nanos_per_million: 1,
+                output_nanos_per_million: 1,
+                max_input_tokens: 10000,
+                charges_nanos: BTreeMap::new(),
+            }],
+        };
+        let request = Request {
+            vendor: vendor.into(),
+            endpoint: endpoint.into(),
+            model: model.into(),
+            api_version: (vendor == "anthropic").then(|| "2026-10-21".into()),
+            input_tokens_bound: 10000,
+            output_tokens_bound: 1024,
+            charges: vec![],
+            approved_tool_arguments: vec![
+                json!({"start":"2026-12-19T00:00:00Z","end":"2026-12-20T00:00:00Z"}),
+            ],
+            body: serde_json::from_str(request_json).unwrap(),
+        };
+        let run = Run {
+            scenario: "tool continuation",
+            recorder: "operator",
+            tool_version: "1",
+            credential: "test-private-value",
+            profile: &profile,
+            confirmed: true,
+            today,
+            cap_nanos: 10,
+        };
+        let mut transport = VendorFake {
+            vendor,
+            response: reply_json,
+            calls: 0,
+        };
+        assert_eq!(
+            record(&run, &[request], &mut transport).err(),
+            Some("candidate is not eligible for capture"),
+            "{vendor}"
+        );
+        assert_eq!(transport.calls, 1);
     }
 }
 
@@ -798,16 +895,13 @@ fn recorder_refuses_unconfirmed_calls_and_runs_all_vendor_shapes() {
     assert!(!dry.fits);
     assert_eq!(transport.0, 0);
     run.cap_nanos = 100;
-    for (i, pair) in requests[..2].chunks_exact(2).enumerate() {
+    for pair in requests[..2].chunks_exact(2) {
         let (capture, anchor) = record(&run, pair, &mut transport).unwrap();
         assert_eq!(capture.verify(&anchor).unwrap(), "unreviewed");
         assert!(capture
             .legs
             .iter()
             .all(|leg| leg.request_id == "req-safe-123"));
-        if i == 1 {
-            assert_eq!(capture.legs[0].api_version, "2026-10-21");
-        }
         assert!(capture.legs[1].request_raw.contains(VALID_ARTIFACT_RAW));
         assert_eq!(
             capture.legs[0].response_raw.as_bytes(),
@@ -930,9 +1024,9 @@ fn sample() -> Capture {
                 status: 200,
                 response_headers: BTreeMap::new(),
                 request_id: "unavailable".into(),
-                request: json!({"input": "hello", "model":"model"}),
+                request: json!({"input": "hello", "model":"model", "max_output_tokens":10}),
                 response: json!({"id":"resp-1","object":"response"}),
-                request_raw: r#"{"input":"hello","model":"model"}"#.into(),
+                request_raw: r#"{"input":"hello","model":"model","max_output_tokens":10}"#.into(),
                 response_raw: r#"{"id":"resp-1","object":"response"}"#.into(),
                 response_raw_sha256: hex::encode(Sha256::digest(
                     br#"{"id":"resp-1","object":"response"}"#,
@@ -941,7 +1035,7 @@ fn sample() -> Capture {
                 output_tokens_bound: 10,
                 approved_tool_arguments: vec![],
                 reserved_usd_nanos: 1,
-                usage: json!({}),
+                usage: json!("unavailable"),
                 digest: String::new(),
             })
             .collect(),
@@ -1070,6 +1164,14 @@ fn anchored_chain_rejects_tampering_and_reordering() {
             );
         }
     }
+    let mut bad_accounting = capture.clone();
+    bad_accounting.legs[0].output_tokens_bound += 1;
+    let resealed = bad_accounting.seal().unwrap();
+    assert!(bad_accounting.verify(&resealed).is_err());
+    bad_accounting = capture.clone();
+    bad_accounting.legs[0].usage = json!({});
+    let resealed = bad_accounting.seal().unwrap();
+    assert!(bad_accounting.verify(&resealed).is_err());
     let mut wrong_echo = capture.clone();
     wrong_echo.legs[0].echoed_model = "model-never-echoed".into();
     let resealed = wrong_echo.seal().unwrap();

@@ -168,6 +168,35 @@ impl Capture {
             {
                 return Err("invalid capture leg");
             }
+            let output_bound = match leg.vendor.as_str() {
+                "openai" => leg.request.get("max_output_tokens"),
+                "anthropic" => leg.request.get("max_tokens"),
+                "kimi" => match (
+                    leg.request.get("max_tokens"),
+                    leg.request.get("max_completion_tokens"),
+                ) {
+                    (Some(value), None) | (None, Some(value)) => Some(value),
+                    _ => None,
+                },
+                "gemini" => leg
+                    .request
+                    .get("generationConfig")
+                    .and_then(|v| v.get("maxOutputTokens")),
+                _ => None,
+            }
+            .and_then(Value::as_u64);
+            let usage = leg
+                .response
+                .get("usage")
+                .or_else(|| leg.response.get("usageMetadata"));
+            if output_bound != Some(leg.output_tokens_bound)
+                || usage
+                    .cloned()
+                    .unwrap_or_else(|| Value::String(UNAVAILABLE.into()))
+                    != leg.usage
+            {
+                return Err("capture accounting mismatch");
+            }
             crate::vendor_capture_schema::validate(
                 &leg.vendor,
                 crate::vendor_capture_schema::Direction::Request,
@@ -180,6 +209,14 @@ impl Capture {
                 &leg.response,
                 false,
             )?;
+            for approved in &leg.approved_tool_arguments {
+                let mut checked = approved.clone();
+                if scrub(&mut checked, "\0")?
+                    || !crate::vendor_capture_record::inspectable(&leg.vendor, approved)
+                {
+                    return Err("private approved tool input");
+                }
+            }
             crate::vendor_capture_record::validate_tool_arguments(
                 &leg.request,
                 &leg.approved_tool_arguments,

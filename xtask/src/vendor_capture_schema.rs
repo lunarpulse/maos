@@ -20,6 +20,7 @@ fn allowed(vendor: &str, direction: Direction, path: &[&str]) -> Option<&'static
             "reasoning",
             "store",
             "temperature",
+            "parallel_tool_calls",
         ]),
         ("openai", Q, ["input", "*"]) => Some(&[
             "type",
@@ -154,7 +155,11 @@ fn allowed(vendor: &str, direction: Direction, path: &[&str]) -> Option<&'static
             "topP",
             "topK",
             "stopSequences",
+            "thinkingConfig",
         ]),
+        ("gemini", Q, ["generationConfig", "thinkingConfig"]) => {
+            Some(&["thinkingBudget", "includeThoughts"])
+        }
         ("gemini", Q, ["tools", "*"]) => Some(&["functionDeclarations"]),
         ("gemini", Q, ["tools", "*", "functionDeclarations", "*"]) => {
             Some(&["name", "description", "parameters"])
@@ -181,10 +186,12 @@ fn allowed(vendor: &str, direction: Direction, path: &[&str]) -> Option<&'static
             "thoughtsTokenCount",
             "totalTokenCount",
             "cachedContentTokenCount",
+            "toolUsePromptTokenCount",
         ]),
         ("kimi", Q, []) => Some(&[
             "model",
             "max_tokens",
+            "max_completion_tokens",
             "messages",
             "tools",
             "tool_choice",
@@ -283,8 +290,8 @@ fn validate_definition(value: &Value) -> Result<(), &'static str> {
     for (key, child) in map {
         match key.as_str() {
             "type" | "description" | "title" | "format" | "minimum" | "maximum" | "minLength"
-            | "maxLength" | "minItems" | "maxItems" | "pattern" | "required" | "enum" | "const"
-            | "default" | "examples" => {}
+            | "maxLength" | "minItems" | "maxItems" | "pattern" | "required" | "enum" => {}
+            "const" | "default" | "examples" => return Err("unclassified tool schema value"),
             "properties" => {
                 for property in child.as_object().ok_or("invalid tool properties")?.values() {
                     validate_definition(property)?;
@@ -336,9 +343,17 @@ fn walk(
             }
             let keys =
                 allowed(vendor, direction, &components).ok_or("unclassified vendor object")?;
+            let openai_item = vendor == "openai"
+                && matches!(components.as_slice(), ["input", "*"] | ["output", "*"]);
             for (key, child) in map {
                 if !keys.contains(&key.as_str()) {
                     return Err("unclassified vendor field");
+                }
+                if openai_item
+                    && key == "arguments"
+                    && map.get("type").and_then(Value::as_str) != Some("function_call")
+                {
+                    return Err("arguments outside function call");
                 }
                 if vendor == "anthropic"
                     && key == "input"

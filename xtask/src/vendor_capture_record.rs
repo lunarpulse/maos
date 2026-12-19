@@ -88,7 +88,7 @@ pub(crate) fn inspectable(vendor: &str, value: &Value) -> bool {
         let field = path.last().map(String::as_str).unwrap_or("");
         if (matches!(
             field,
-            "signature" | "thoughtSignature" | "encrypted_content" | "reasoning_content"
+            "signature" | "thoughtSignature" | "encrypted_content"
         ) || (field == "data" && enclosing_type == Some("redacted_thinking")))
             && !value.is_string()
         {
@@ -123,7 +123,7 @@ pub(crate) fn inspectable(vendor: &str, value: &Value) -> bool {
                 let field = path.last().copied().unwrap_or("");
                 let artifact_field = matches!(
                     field,
-                    "signature" | "thoughtSignature" | "encrypted_content" | "reasoning_content"
+                    "signature" | "thoughtSignature" | "encrypted_content"
                 ) || (field == "data"
                     && enclosing_type == Some("redacted_thinking"));
                 let exact_artifact = match (vendor, path.as_slice(), enclosing_type) {
@@ -162,6 +162,9 @@ pub(crate) fn inspectable(vendor: &str, value: &Value) -> bool {
                 });
                 if artifact_field {
                     return exact_artifact && !text.is_empty() && text.len() <= 8192 && alphabet;
+                }
+                if field == "reasoning_content" {
+                    return vendor == "kimi" && exact_artifact && text.len() <= 8192;
                 }
                 !(text.len() >= 128 && alphabet)
             }
@@ -261,6 +264,10 @@ fn validate_text_request(value: &Value) -> Result<(), &'static str> {
                                 | "reasoning"
                                 | "thinking"
                                 | "redacted_thinking"
+                                | "auto"
+                                | "adaptive"
+                                | "enabled"
+                                | "disabled"
                                 | "tool_use"
                                 | "tool_result"
                                 | "object"
@@ -322,6 +329,17 @@ pub fn validate_plan(run: &Run<'_>, requests: &[Request]) -> Result<Vec<u64>, &'
     {
         return Err("one vendor per capture");
     }
+    for request in requests {
+        for approved in &request.approved_tool_arguments {
+            let mut checked = approved.clone();
+            if scrub(&mut checked, run.credential)?
+                || !inspectable(&request.vendor, approved)
+                || contains_sensitive(approved, run.credential, &[])
+            {
+                return Err("private approved tool input");
+            }
+        }
+    }
     let planned = serde_json::to_value(&(run.scenario, run.recorder, run.tool_version, requests))
         .map_err(|_| "invalid capture plan")?;
     if contains_sensitive(&planned, run.credential, &[]) {
@@ -348,6 +366,7 @@ pub fn validate_plan(run: &Run<'_>, requests: &[Request]) -> Result<Vec<u64>, &'
                 "reasoning",
                 "store",
                 "temperature",
+                "parallel_tool_calls",
             ],
             "anthropic" => &[
                 "model",
@@ -362,6 +381,7 @@ pub fn validate_plan(run: &Run<'_>, requests: &[Request]) -> Result<Vec<u64>, &'
             "kimi" => &[
                 "model",
                 "max_tokens",
+                "max_completion_tokens",
                 "messages",
                 "tools",
                 "tool_choice",
@@ -402,6 +422,7 @@ pub fn validate_plan(run: &Run<'_>, requests: &[Request]) -> Result<Vec<u64>, &'
                     "topP",
                     "topK",
                     "stopSequences",
+                    "thinkingConfig",
                 ]
                 .contains(&key.as_str())
             }) {
@@ -489,7 +510,14 @@ pub fn validate_plan(run: &Run<'_>, requests: &[Request]) -> Result<Vec<u64>, &'
         }
         let output = match request.vendor.as_str() {
             "openai" => object.get("max_output_tokens"),
-            "anthropic" | "kimi" => object.get("max_tokens"),
+            "anthropic" => object.get("max_tokens"),
+            "kimi" => match (
+                object.get("max_tokens"),
+                object.get("max_completion_tokens"),
+            ) {
+                (Some(value), None) | (None, Some(value)) => Some(value),
+                _ => None,
+            },
             "gemini" => object
                 .get("generationConfig")
                 .and_then(|v| v.get("maxOutputTokens")),

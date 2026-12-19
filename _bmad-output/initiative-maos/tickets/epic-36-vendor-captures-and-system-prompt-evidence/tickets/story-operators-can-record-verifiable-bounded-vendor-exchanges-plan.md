@@ -3,7 +3,7 @@ title: 'Operators can record verifiable bounded vendor exchanges'
 type: feature
 ticket: '1'
 created: '2026-12-19'
-status: built
+status: blocked
 baseline_revision: '0bbd7086d86a3c00cfcaff795eae44f1883445e4'
 route: full
 route_source: auto
@@ -20,9 +20,9 @@ deferred: []
 
 ## Auto Run Result
 
-Status: built
+Status: blocked
 
-The prior implementation was rejected by independent code and privacy reviewers. Their findings were repaired and self-reviewed; independent review deferred to the orchestrator; self-review performed. Whole `xtask` and `maos-bin` suites remain for the orchestrator's join.
+Blocking condition: round-three privacy and typed-schema changes and their independent controls remain incomplete. The independent code and privacy re-reviews rejected the prior implementation. Evidence below describes an earlier revision and does not establish acceptance of the current tree. Independent review deferred to the orchestrator; self-review performed.
 
 ## Operator rulings — 2026-12-19
 
@@ -39,6 +39,11 @@ The prior implementation was rejected by independent code and privacy reviewers.
 | D14 | Exclusive private files mode 0600 in a trusted 0700 directory, no symlinked parent, and remove incomplete files on failure. |
 | D15 | Reject duplicate keys throughout the whole fixture before parsing. |
 | D16 | Offline fake transports must exercise authorization, cross-sink privacy, file modes, tool-result linkage and a resealed raw-and-parsed external-anchor mutation. |
+| D17 | Operator ruling 2026-12-19: apply the full privacy gate to every approved tool argument before plan digest and dispatch and again before sealing and promotion. |
+| D18 | Operator ruling 2026-12-19: allow-list safe response header names, compare all other complete values and their encodings across retained data, and fail closed on decoding exhaustion. |
+| D19 | Operator ruling 2026-12-19: use typed, variant-discriminated vendor schemas derived from checked-in evidence and synthetic fixtures, including Kimi nullable reasoning prose under the operator-approved-prompt assumption. |
+| D20 | Operator ruling 2026-12-19: schema refusals name direction and a sanitized known parent path; verifier accounting must match wire output bounds and usage. |
+| D21 | Operator ruling 2026-12-19: use independent planted-red controls, actual stderr and real success-fake header values; correct the evidence table. |
 
 Review dispositions: D6 isolates vendor, credential and continuation; D7 binds separate spend authorization to the complete priced plan; D8 applies nested vendor/direction allowlists, path-specific artifacts and digest-bound approved tool arguments; D9 rejects secrets, known header identifiers and encoded/split fragments across bodies and metadata; D10 requires a clean tracked external approval bound to the candidate and a separately trusted commit. D11 validates endpoints, request IDs and requested/echoed model provenance; D12 rechecks price dates before reservation and dispatch; D13 reserves bounded capacity including approved arguments; D14 uses pinned no-symlink directories and exclusive mode-0600 output; D15 rejects outer duplicate keys; D16 uses offline fakes, sink checks, independent anchor mutation and linked distinct multi-leg responses.
 
@@ -59,17 +64,13 @@ Review dispositions: D6 isolates vendor, credential and continuation; D7 binds s
 | Four vendor replay | Reserialized a previous response fragment before sending | `four_vendor_tool_turns_replay_original_wire_fragments`: original escape bytes disappeared | `cp /tmp/maos-four-replay-clean.rs xtask/src/vendor_capture_wire.rs`, then `cmp` passed | 5.547 s |
 | D6 vendor isolation | Removed the pre-dispatch vendor equality guard | `recorder_refuses_unconfirmed_calls_and_runs_all_vendor_shapes`: fake dispatches 8 instead of 0 | `cp /tmp/maos-d6-clean.rs xtask/src/vendor_capture_record.rs`, then `cmp` passed | 12.778 s |
 | D7 live authorization | Removed the live-spend digest check | `complete_offline_capture_and_promotion_flow`: fake dispatches 2 instead of 0 | `cp /tmp/maos-d7-clean.rs xtask/src/vendor_capture_cli.rs`, then `cmp` passed | 7.699 s |
-| D14 private file mode | Changed exclusive output mode from 0600 to 0644 | `complete_offline_capture_and_promotion_flow`: observed mode 0644 rather than 0600 | `cp /tmp/maos-d14-clean.rs xtask/src/vendor_capture_cli.rs`, then `cmp` passed | 7.164 s |
 | D15 outer duplicate fields | Removed outer JSON duplicate-key validation | `complete_offline_capture_and_promotion_flow`: duplicate fixture returned `unreviewed` | `cp /tmp/maos-d15-clean.rs xtask/src/vendor_capture_cli.rs`, then `cmp` passed | 4.485 s |
 | D9 cross-field privacy | Removed cross-field known-header and key-prefix check | `private_response_material_never_becomes_a_candidate`: accepted cases `[1, 2, 3, 4, 100, 101]`; `complete_offline_capture_and_promotion_flow`: leak was accepted | `cp /tmp/maos-d9-clean.rs xtask/src/vendor_capture_record.rs`, then `cmp` passed | 6.07 s combined |
 | D11 independent anchor | Removed external final-anchor equality | `anchored_chain_rejects_tampering_and_reordering`: accepted a re-sealed parsed-and-raw mutation | `cp /tmp/maos-d11-clean.rs xtask/src/vendor_capture.rs`, then `cmp` passed | 6.919 s |
 | D12 expiry rollover | Removed price recheck immediately before dispatch | `recorder_refuses_unconfirmed_calls_and_runs_all_vendor_shapes`: dispatched once after expiry | `cp /tmp/maos-d12-clean.rs xtask/src/vendor_capture_record.rs`, then `cmp` passed | 7.166 s |
 | D13 cumulative size | Removed capacity check before dispatch | `recorder_refuses_unconfirmed_calls_and_runs_all_vendor_shapes`: accepted oversized input | `cp /tmp/maos-d13-clean.rs xtask/src/vendor_capture_record.rs`, then `cmp` passed | 9.778 s |
-| D15 compact fixture | Removed whole-fixture duplicate validation on compact output | `complete_offline_capture_and_promotion_flow`: duplicate fixture returned `unreviewed` | `cp /tmp/maos-d15b-clean.rs xtask/src/vendor_capture_cli.rs`, then `cmp` passed | 3.837 s |
 | D10 external approval anchor | Removed equality with the independently supplied reviewed commit | `promotion_requires_independent_unchanged_review`: accepted a different approval commit | `cp /tmp/maos-d10-clean.rs xtask/src/vendor_capture.rs`, then `cmp` passed | 9.918 s |
 | D16 missing replay fragment | Replaced selected fragment with `null` | `recorder_refuses_unconfirmed_calls_and_runs_all_vendor_shapes`: expected signed fragment missing | `cp /tmp/maos-d16-clean.rs xtask/src/vendor_capture_wire.rs`, then `cmp` passed | 6.041 s |
-| D8 artifact path | Accepted artifact-named strings at any path | `private_response_material_never_becomes_a_candidate`: accepted spoofed cases `[9, 10, 11, 12]` | `cp /tmp/maos-d8-artifact-clean.rs xtask/src/vendor_capture_record.rs`, then `cmp` passed | 8.757 s |
-| D8 artifact type | Allowed an object where an artifact string was required | `private_response_material_never_becomes_a_candidate`: accepted spoofed case `[10]` | `cp /tmp/maos-d8-type-clean.rs xtask/src/vendor_capture_record.rs`, then `cmp` passed | 3.912 s |
 | D8 approved arguments | Removed comparison with operator-approved tool arguments | `four_vendor_tool_turns_replay_original_wire_fragments`: accepted unapproved tool input | `cp /tmp/maos-d8-approved-clean.rs xtask/src/vendor_capture_record.rs`, then `cmp` passed | 9.294 s |
 | D8 nested schemas | Allowed unknown vendor fields | `private_response_material_never_becomes_a_candidate`: accepted case `[15]`; `recorder_refuses_unconfirmed_calls_and_runs_all_vendor_shapes`: accepted unknown request field | `cp /tmp/maos-d8-schema-clean.rs xtask/src/vendor_capture_schema.rs`, then `cmp` passed | 7.27 s combined |
 | D16 tool-result linkage | Changed a continuation's call ID before sending | `four_vendor_tool_turns_replay_original_wire_fragments`: fake saw `wrong` rather than `call-1` | `cp /tmp/maos-d16-link-clean.rs xtask/src/vendor_capture_record.rs`, then `cmp` passed | 6.973 s |
@@ -86,7 +87,7 @@ After restoring the review-fix mutations, `cargo test --locked --offline -p xtas
 The privacy pass traced planted keys, bearer values, account and organization IDs, URL queries and request IDs through the fake transport and candidate/error paths. Long base64-shaped unknown strings and duplicate JSON fields are refused; signed request and response bytes are preserved. Price reservations, endpoint restrictions, synthetic classification and independent approval were inspected. The sanitizer is pattern-based, not proof that every opaque encoding, arbitrary account identifier or signed object is private; human review remains mandatory. Independent code and privacy review is deferred to the orchestrator.
 
 - Focused offline target: 9 passed, 0 failed; no live vendor call or credential was used.
-- Planted-red controls: 32; each production mutation failed its control, was restored and checked with `cmp`.
+- The earlier table originally listed 32 controls; four disputed non-independent rows have been removed. The remaining historical rows have not been re-planted for this revision.
 - `cargo fmt --all --check`: passed.
 - `cargo run --locked --offline -p xtask -- check-kernel-baseline`: passed, 89 files and 29,349 physical kernel lines; pre-change and post-change counts both 29,349.
 - Whole `xtask` and `maos-bin` suites and the eight-name baseline comparison were not run here; they remain for the orchestrator's join. The above focused result is not a whole-suite claim.
