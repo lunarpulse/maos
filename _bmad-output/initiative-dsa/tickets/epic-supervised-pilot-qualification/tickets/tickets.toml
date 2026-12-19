@@ -1,0 +1,25 @@
+next_id = 3
+
+[[entry]]
+id = 1
+type = "story"
+title = "Record the charter amendment and go decision"
+description = "The operator can read one record that amends the acceptance charter for a hosted model and states which configuration passed the unchanged gates, with its limits."
+verify = "The record lists gate counts for the old and revised prompt, the eligible set, report and bundle checksums, and says no activation or deployment is authorized."
+covers = ["R1", "R2", "R3"]
+after = ["2.9"]
+hitl = true
+risk = "medium"
+refine = true
+
+[[entry]]
+id = 2
+type = "story"
+title = "Ship a pilot catalog bound to the qualified prompt and model"
+description = "An operator can copy a pilot catalog that pins the qualified prompt digest and model, and a test fails when either changes."
+verify = "Plan and apply the pilot catalog under strict replay without a provider call; changing one prompt character or the model pin fails the binding test."
+covers = ["R4", "R5"]
+after = [1]
+hitl = false
+risk = "medium"
+refine = true
