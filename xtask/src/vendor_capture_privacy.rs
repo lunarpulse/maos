@@ -228,6 +228,15 @@ fn collect(
     true
 }
 
+/// Nested JSON text keeps its private-field context: apply the field rule before flattening.
+fn private_json(form: &str) -> bool {
+    if !form.starts_with(['{', '[']) {
+        return false;
+    }
+    serde_json::from_str::<Value>(form)
+        .is_ok_and(|mut nested| crate::vendor_capture::scrub(&mut nested, "\0").unwrap_or(true))
+}
+
 pub fn safe_header(name: &str) -> bool {
     SAFE_HEADERS.contains(&name.to_ascii_lowercase().as_str())
 }
@@ -236,15 +245,30 @@ fn meaningful(needle: &str, identity_named: bool) -> bool {
     if needle.is_empty() {
         return false;
     }
-    identity_named
-        || (needle.len() >= 4 && !(needle.len() < 8 && needle.bytes().all(|b| b.is_ascii_digit())))
+    identity_named || needle.len() >= 4
+}
+
+/// Counters and timings from known operational headers; never account identifiers.
+fn benign_numeric(name: &str, value: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    let known = matches!(
+        name.as_str(),
+        "retry-after" | "age" | "openai-processing-ms" | "x-envoy-upstream-service-time"
+    ) || name.starts_with("x-ratelimit-")
+        || name.starts_with("ratelimit-")
+        || name.starts_with("anthropic-ratelimit-");
+    let digits = value
+        .trim()
+        .trim_end_matches("ms")
+        .trim_end_matches(['s', 'm', 'h']);
+    known && !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit() || b == b'.')
 }
 
 /// Every value, scheme-stripped value and cookie value of each header not on the allow-list.
 pub fn sensitive_headers(headers: &BTreeMap<String, String>) -> Vec<String> {
     let mut sensitive = BTreeSet::new();
     for (name, value) in headers {
-        if safe_header(name) {
+        if safe_header(name) || benign_numeric(name, value) {
             continue;
         }
         let lowered = name.to_ascii_lowercase().replace('_', "-");
@@ -333,10 +357,9 @@ pub fn contains_sensitive(value: &Value, key: &str, headers: &[String]) -> bool 
         let Some(forms) = expand(leaf) else {
             return true;
         };
-        if forms
-            .iter()
-            .any(|form| crate::vendor_capture::credential_shaped(form) || hit(form))
-        {
+        if forms.iter().any(|form| {
+            crate::vendor_capture::credential_shaped(form) || hit(form) || private_json(form)
+        }) {
             return true;
         }
     }

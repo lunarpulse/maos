@@ -348,6 +348,10 @@ impl Golden {
         {
             return Err("invalid approval provenance");
         }
+        let mut path_value = Value::String(approval_path.to_owned());
+        if scrub(&mut path_value, "\0")? || credential_shaped(approval_path) {
+            return Err("sensitive approval path");
+        }
         let approver = approval.approver.trim();
         let mut reviewed_name = Value::String(approver.to_owned());
         if approver.is_empty()
@@ -411,11 +415,14 @@ impl Golden {
 fn private_field(name: &str) -> bool {
     let name = name.to_ascii_lowercase().replace('-', "_");
     let compact: String = name.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
-    name.contains("authorization")
-        || name.contains("cookie")
-        || name.contains("api_key")
-        || name.contains("apikey")
-        || name.contains("secret")
+    compact.contains("authorization")
+        || compact.contains("cookie")
+        || compact.contains("apikey")
+        || compact.contains("secret")
+        || compact.contains("password")
+        || compact.contains("passwd")
+        || compact == "pwd"
+        || compact.ends_with("token")
         || name == "account"
         || name == "account_id"
         || name == "organization"
@@ -444,7 +451,7 @@ fn private_field(name: &str) -> bool {
 }
 
 static CREDENTIAL_PATTERN: LazyLock<Option<Regex>> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?:\bbearer\s+[a-z0-9._~+/\-]+=*|sk-(?:proj-|ant-)?[a-z0-9_-]{12,}|AIza[a-z0-9_-]{20,}|(?:org|proj|acct|account|project|customer|user)[-_][a-z0-9_-]{8,}|\b(?:account|org(?:anization)?|project|tenant|workspace)[_-]?(?:id)?\s*[:=]\s*[a-z0-9._-]+|\b(?:set-)?cookie\s*[:=]\s*\S+|\beyJ[a-z0-9_-]{8,}\.[a-z0-9_-]{8,}\.[a-z0-9_-]*|\bx-(?:goog-)?api-key\s*[:=])").ok()
+    Regex::new(r"(?i)(?:\bbearer\s+[a-z0-9._~+/\-]+=*|sk-(?:proj-|ant-)?[a-z0-9_-]{12,}|AIza[a-z0-9_-]{20,}|(?:org|proj|acct|account|project|customer|user)[-_][a-z0-9_-]{8,}|\b(?:account|org(?:anization)?|project|tenant|workspace)[_-]?(?:id)?\s*[:=]\s*[a-z0-9._-]+|\b(?:account|org(?:anization)?|project|user|tenant|workspace)[\s_-]*(?:id|number)\s*[:=]\s*[a-z0-9._-]+|\b(?:set-)?cookie\s*[:=]\s*\S+|\beyJ[a-z0-9_-]{8,}\.[a-z0-9_-]{8,}\.[a-z0-9_-]*|\bx-(?:goog-)?api-key\s*[:=])").ok()
 });
 
 /// Whether text looks like a bearer token, vendor key, account identifier, cookie or JWT.

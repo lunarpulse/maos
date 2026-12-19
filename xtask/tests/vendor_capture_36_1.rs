@@ -2062,3 +2062,173 @@ fn duplicate_keys_are_refused_at_the_fixture_and_at_the_recorder() {
         Some("invalid or ambiguous JSON")
     );
 }
+
+fn message_reply(text: &str) -> String {
+    format!(
+        r#"{{"output":[{{"type":"message","role":"assistant","content":[{{"type":"output_text","text":"{text}"}}]}}]}}"#
+    )
+}
+
+#[test]
+fn nested_json_and_password_like_approvals_are_refused() {
+    let profile = all_vendor_profile();
+    let mut cases = vec![json!({"note":"{\"account_id\":\"48291\"}"})];
+    for name in [
+        "password",
+        "passwd",
+        "Password",
+        "pass_word_x",
+        "secret",
+        "client-secret",
+        "token",
+        "access-token",
+        "api_key",
+        "apiKey",
+        "api key",
+        "API-KEY",
+        "authorization",
+        "Cookie",
+        "set cookie",
+    ] {
+        if name != "pass_word_x" {
+            cases.push(json!({ name: "violet meadow lantern" }));
+        }
+    }
+    for entry in cases {
+        let mut request = minimal_request("openai");
+        request.approved_tool_arguments = vec![json!({"city":"Paris"}), entry.clone()];
+        assert_eq!(
+            plan_refusal(request),
+            Some("private approved tool input"),
+            "{entry}"
+        );
+    }
+    let mut benign = minimal_request("openai");
+    benign.approved_tool_arguments =
+        vec![json!({"city":"Paris","max_tokens":5,"note":"{\"city\":\"Rome\"}"})];
+    assert_eq!(plan_refusal(benign), None);
+    let _ = &profile;
+    for entry in [
+        json!({"password":"violet meadow lantern"}),
+        json!({"note":"{\"account_id\":\"48291\"}"}),
+    ] {
+        let mut resealed = sample();
+        resealed.legs[0].approved_tool_arguments = vec![entry];
+        let anchor = resealed.seal().unwrap();
+        assert_eq!(resealed.verify(&anchor), Err("private approved tool input"));
+    }
+}
+
+#[test]
+fn numeric_header_exemption_is_by_known_name() {
+    let profile = all_vendor_profile();
+    let body = message_reply("count 48291 here");
+    let (capture, anchor) = record(
+        &plan_run(&profile),
+        &[minimal_request("openai")],
+        &mut Scripted::new(
+            &[("x-ratelimit-remaining-requests", "48291")],
+            &[body.as_str()],
+        ),
+    )
+    .expect("a rate-limit count is not an identifier");
+    assert_eq!(capture.verify(&anchor).unwrap(), "unreviewed");
+    let result = record(
+        &plan_run(&profile),
+        &[minimal_request("openai")],
+        &mut Scripted::new(
+            &[("x-principal", "48291"), ("x-request-id", "req-48291")],
+            &[r#"{"id":"resp-1","output":[]}"#],
+        ),
+    );
+    assert_eq!(result.err(), Some("private material in retained fields"));
+    let result = record(
+        &plan_run(&profile),
+        &[minimal_request("openai")],
+        &mut Scripted::new(&[("x-principal", "48291")], &[body.as_str()]),
+    );
+    assert_eq!(result.err(), Some("private material in retained fields"));
+}
+
+#[test]
+fn labelled_account_numbers_in_text_refuse_the_candidate() {
+    for label in [
+        "Account ID: 47110382",
+        "account_id: 47110382",
+        "ACCOUNT-ID=47110382",
+        "AccountId: 47110382",
+        "account  id : 47110382",
+        "Org Number: 47110382",
+        "orgid=47110382",
+        "Project\\tID: 47110382",
+        "User ID: 47110382",
+        "organization-number: 47110382",
+    ] {
+        let reply = message_reply(&format!("Your {label} is active"));
+        assert_eq!(
+            response_refusal("openai", &reply),
+            "private data would alter replay artifact",
+            "{label}"
+        );
+    }
+    let profile = all_vendor_profile();
+    for text in [
+        "the user id is helpful",
+        "User: hello",
+        "account balance is fine",
+    ] {
+        let reply = message_reply(text);
+        record(
+            &plan_run(&profile),
+            &[minimal_request("openai")],
+            &mut Scripted::new(&[], &[reply.as_str()]),
+        )
+        .unwrap_or_else(|error| panic!("{text}: {error}"));
+    }
+}
+
+#[test]
+fn sensitive_approval_paths_never_reach_a_golden() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut candidate = sample();
+    let anchor = candidate.seal().unwrap();
+    let candidate_path = root.path().join("candidate.json");
+    std::fs::write(&candidate_path, serde_json::to_vec(&candidate).unwrap()).unwrap();
+    let approval = Approval {
+        candidate_digest: anchor.clone(),
+        recorder: "operator".into(),
+        approver: "reviewer".into(),
+        review_date: chrono::Utc::now().date_naive().to_string(),
+        origin_accepted: true,
+        privacy_accepted: true,
+    };
+    let commit = "1".repeat(40);
+    for (path, ok) in [
+        ("approvals/org-12345678/review.json", false),
+        ("approvals/acct_99887766/review.json", false),
+        ("approvals/Account ID: 4711/review.json", false),
+        ("approvals/review.json", true),
+    ] {
+        let store = FakeApprovalStore {
+            path: path.into(),
+            commit: commit.clone(),
+            bytes: serde_json::to_vec(&approval).unwrap(),
+        };
+        let output = root.path().join(format!("golden-{ok}-{}.json", path.len()));
+        let result = promote_with_store(
+            &candidate_path,
+            &output,
+            &anchor,
+            std::path::Path::new(path),
+            &commit,
+            &store,
+        );
+        assert_eq!(result.is_ok(), ok, "{path}: {result:?}");
+        assert_eq!(output.exists(), ok, "{path}");
+        if !ok {
+            assert_eq!(result.err(), Some("sensitive approval path"));
+        }
+    }
+}

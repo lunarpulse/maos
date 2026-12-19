@@ -108,11 +108,15 @@ After restoring the review-fix mutations, `cargo test --locked --offline -p xtas
 | Approvals omitted from retained fields | same | refusal came from the final gate, message differed |
 | File creation mode 0600 to 0666 (umask 0 child) | `private_outputs_depend_on_creation_mode_alone` | mode 0666 observed |
 | Fixture-level duplicate check removed | `duplicate_keys_are_refused_at_the_fixture_and_at_the_recorder` | identical-duplicate fixture accepted |
-| Shared duplicate parser disabled | same | same assertion (also fails the recorder control) |
 | Process stderr suppressed | `complete_offline_capture_and_promotion_flow` | stderr empty, expected the library refusal |
 | Verifier ignores response header values | `anchored_chain_rejects_tampering_and_reordering` | smuggled `content-type` value verified |
+| Nested JSON text not checked for private fields before flattening | `nested_json_and_password_like_approvals_are_refused` | approved `{"note":"{\"account_id\":...}"}` accepted |
+| Numeric header exemption by length for every header | `numeric_header_exemption_is_by_known_name` | `x-principal: 48291` accepted |
+| Approval path check removed | `sensitive_approval_paths_never_reach_a_golden` | golden written under `approvals/org-12345678/` |
+| Password/passwd/token field names unclassified | `nested_json_and_password_like_approvals_are_refused` | `password` approval accepted |
+| Labelled `Account ID:`-style pattern removed | `labelled_account_numbers_in_text_refuse_the_candidate` | labelled account number accepted |
 
-Not independent, so not claimed: removing only the recorder-level duplicate call (the final verification still refuses) and the sealed-view gate (every per-leg retained check already covers it for fields other than response headers).
+Not independent, so not claimed (the shared duplicate-parser mutation fails the same fixture assertion as the fixture-level check, so it is counted as overlapping evidence and its row was removed): removing only the recorder-level duplicate call (the final verification still refuses) and the sealed-view gate (every per-leg retained check already covers it for fields other than response headers).
 
 ## Self-review and verification
 
