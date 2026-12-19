@@ -146,7 +146,7 @@ impl Provider for GeminiProvider {
 
 fn build_request_body(req: &InferenceRequest) -> serde_json::Value {
     let mut config = serde_json::json!({ "maxOutputTokens": req.options.max_tokens });
-    if let Some(t) = req.options.temperature {
+    if let Some(t) = crate::provider::requested_temperature(&req.options) {
         config["temperature"] = serde_json::json!(t);
     }
     serde_json::json!({
@@ -245,5 +245,51 @@ fn validate_model_id(model: &str) -> Result<(), ProviderError> {
         Err(ProviderError::Serde(
             "invalid Gemini model id syntax".into(),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prefer_greedy_sends_zero_temperature_and_default_sends_none() {
+        use maos_domain::ports::inference::{Determinism, InferenceOptions};
+        let request = |options: InferenceOptions| {
+            InferenceRequest::new(
+                1,
+                maos_domain::invariants::i1::CapabilityToken::new(
+                    maos_domain::invariants::i1::TokenId::ZERO,
+                    1,
+                    0,
+                    [0u8; 64],
+                ),
+                "Hi".into(),
+                options,
+                None,
+                vec![],
+            )
+        };
+        let greedy = request(InferenceOptions {
+            determinism: Determinism::PreferGreedy,
+            ..Default::default()
+        });
+        let explicit = request(InferenceOptions {
+            temperature: Some(0.25),
+            determinism: Determinism::PreferGreedy,
+            ..Default::default()
+        });
+        let default = request(InferenceOptions::default());
+        assert_eq!(
+            build_request_body(&greedy)["generationConfig"]["temperature"],
+            0.0
+        );
+        assert_eq!(
+            build_request_body(&explicit)["generationConfig"]["temperature"],
+            0.25
+        );
+        assert!(build_request_body(&default)["generationConfig"]
+            .get("temperature")
+            .is_none());
     }
 }

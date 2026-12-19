@@ -152,7 +152,7 @@ fn build_ollama_request_body(req: &InferenceRequest, model_id: &str) -> serde_js
             "num_predict": req.options.max_tokens
         }
     });
-    if let Some(t) = req.options.temperature {
+    if let Some(t) = crate::provider::requested_temperature(&req.options) {
         body["options"]["temperature"] = serde_json::json!(t);
     }
     body
@@ -395,5 +395,38 @@ mod tests {
         let req = sample_request();
         let resp = provider.complete(&req).expect("call should succeed");
         assert!(!resp.text.is_empty());
+    }
+    #[test]
+    fn prefer_greedy_sends_zero_temperature_and_default_sends_none() {
+        use maos_domain::ports::inference::{Determinism, InferenceOptions};
+        let request = |options: InferenceOptions| {
+            InferenceRequest::new(
+                1,
+                maos_domain::invariants::i1::CapabilityToken::new(
+                    maos_domain::invariants::i1::TokenId::ZERO,
+                    1,
+                    0,
+                    [0u8; 64],
+                ),
+                "Hi".into(),
+                options,
+                None,
+                vec![],
+            )
+        };
+        let greedy = request(InferenceOptions {
+            determinism: Determinism::PreferGreedy,
+            ..Default::default()
+        });
+        let explicit = request(InferenceOptions {
+            temperature: Some(0.25),
+            determinism: Determinism::PreferGreedy,
+            ..Default::default()
+        });
+        let default = request(InferenceOptions::default());
+        let body = |r: &InferenceRequest| build_ollama_request_body(r, "llama3.1:8b");
+        assert_eq!(body(&greedy)["options"]["temperature"], 0.0);
+        assert_eq!(body(&explicit)["options"]["temperature"], 0.25);
+        assert!(body(&default)["options"].get("temperature").is_none());
     }
 }

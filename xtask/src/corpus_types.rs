@@ -62,8 +62,12 @@ pub struct JudgeConfig {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
 pub struct JudgeEntry {
     pub model: String,
-    pub temperature: f64,
-    pub top_p: f64,
+    #[serde(default)]
+    pub determinism: Option<String>,
+    #[serde(default)]
+    pub temperature: Option<f64>,
+    #[serde(default)]
+    pub top_p: Option<f64>,
     #[serde(default)]
     pub seed: Option<u64>,
     pub retry_budget: u32,

@@ -1,13 +1,15 @@
-# Judge-LLM structural contract — schema locked by Story 0.3.
+# Judge-LLM structural contract — schema locked by Story 0.3, amended by
+# Story 32.2.
 # See: implementation-artifacts/0-3-content-addressed-corpora-infrastructure-coverage-matrix-ci-gate.md
 #
-# Every [judge.<name>] entry MUST satisfy all six constraints:
+# Every [judge.<name>] entry MUST satisfy all of:
 # 1. model = "<provider:model_id@version>"
-# 2. temperature = 0.0 (exactly)
-# 3. top_p = 1.0 (exactly)
-# 4. seed = <u64> (must be present)
-# 5. retry_budget = 1 (exactly)
-# 6. prompt_version_hash = "<64-hex-lower>"
+# 2. determinism = "prefer-greedy" (the intent the judge request carries)
+# 3. retry_budget = 1 (exactly)
+# 4. prompt_version_hash = "<64-hex-lower>"
+#
+# `temperature`, `top_p` and `seed` are optional, informational fields; when
+# present they are still checked (temperature = 0.0, top_p = 1.0).
 #
 # At v0.1-alpha this table is empty. Story 1b.4 commits the first row
 # when the Inference Port lands.
@@ -24,24 +26,28 @@
 # metric and has no judge row. The judge request carries the wire model
 # derived from `model` (the part between `:` and `@`, in
 # `options.model_id`; record refuses a reply attributed to any other model)
-# and `temperature`. `top_p` and `seed` are recorded here for the pinned-judge
-# contract but are NOT applied: the Inference Port's `InferenceOptions` has no
-# top_p/seed fields (review R3, 2026-10-25).
+# and the greedy-decoding intent (`determinism`). `temperature`, `top_p` and
+# `seed` are recorded here for the pinned-judge contract but are NOT applied:
+# the Inference Port's `InferenceOptions` has no top_p/seed fields (review R3,
+# 2026-10-25).
 #
-# 2026-11-13 provenance note (live-leg correction 1): Anthropic documents that
-# `temperature`, `top_p` and `top_k` return a 400 on Claude Sonnet 5.5 (thinking
-# docs, "Sampling parameters"). The Anthropic driver therefore OMITS the
-# requested `temperature = 0.0` for this model
-# with the shared profile-backed request planner and sends
-# `thinking: {"type": "between_tools"}` so the 8-token verdict is text, not
-# thinking. `temperature = 0.0` stays the pinned REQUEST (and the
-# `check-judge-config` schema value); it is NOT applied on the wire. A live
-# record states this in the report line and the verdict sidecar as
-# `judge_temperature_applied: false`. Replay reports `null`: the cassette
-# holds completions, not the wire options used to produce them. The verdict
+# Applied sampling is recorded, not assumed (Story 32.2). Anthropic documents
+# that `temperature`, `top_p` and `top_k` return a 400 on Claude Sonnet 5.5
+# (thinking docs, "Sampling parameters"), so the Anthropic driver omits the
+# requested temperature for this model and sends
+# `thinking: {"type": "between_tools"}` so the 8-token verdict is text. A live
+# record folds each judge response's recorded `Applied` into
+# `judge_temperature_applied` in the report line and the verdict sidecar:
+# `true` (sampling sent on every response), `false` (omitted on every
+# response) or `null`. `null` always carries
+# `judge_temperature_applied_reason`: `replay` (the cassette holds
+# completions, not the wire options), `unrecorded` (a response did not record
+# what was applied) or `mixed`. A bool carries no reason. Historical lines
+# hold a bool or null without the reason key and stay readable. The verdict
 # sidecar is written by record and not read back.
 [judge.researcher-faithfulness]
 model = "anthropic:claude-sonnet-5-5@2026-10-25"
+determinism = "prefer-greedy"
 temperature = 0.0
 top_p = 1.0
 seed = 1803

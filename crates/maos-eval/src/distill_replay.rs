@@ -17,7 +17,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use maos_domain::invariants::i1::CapabilityToken;
-use maos_domain::ports::inference::{InferenceOptions, InferenceRequest, InferenceResponse};
+use maos_domain::ports::inference::{
+    Applied, Determinism, InferenceOptions, InferenceRequest, InferenceResponse, ReplyOutcome,
+    SamplingApplied,
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -59,11 +62,9 @@ pub fn judge_prompt(source: &str, finding: &str) -> String {
     format!("{JUDGE_PROMPT}\n\nSource claim: {source}\nDigest finding: {finding}")
 }
 
-/// The pinned judge's temperature intent. The provider decides whether this
-/// reaches the wire; `top_p` and `seed` are not Inference Port options.
-pub const JUDGE_TEMPERATURE: f32 = 0.0;
-
-/// The pinned judge's request for one finding (R3).
+/// The pinned judge's request for one finding (R3). It asks for greedy
+/// decoding as an intent; the provider records in `Applied` whether the model
+/// allowed it. `top_p` and `seed` are not Inference Port options.
 pub fn judge_request(
     pid: u32,
     token: CapabilityToken,
@@ -73,7 +74,8 @@ pub fn judge_request(
 ) -> InferenceRequest {
     let options = InferenceOptions {
         max_tokens: 8,
-        temperature: Some(JUDGE_TEMPERATURE),
+        temperature: None,
+        determinism: Determinism::PreferGreedy,
         model_id: Some(model.to_owned()),
         ..Default::default()
     };
@@ -413,6 +415,17 @@ pub fn judge_reply_verdict(
     provider: &str,
     model: &str,
 ) -> Result<bool, String> {
+    // Stable reasons that never echo the reply text.
+    match response.outcome() {
+        ReplyOutcome::Text => {}
+        ReplyOutcome::Empty => return Err("judge reply empty".into()),
+        ReplyOutcome::EmptyIncomplete => {
+            return Err("judge reply incomplete: token cap spent before any text".into());
+        }
+        ReplyOutcome::PartialIncomplete => {
+            return Err("judge reply incomplete: cut at the token cap".into());
+        }
+    }
     judge_text_verdict(
         &response.text,
         Some(response.provider_attribution.provider_id.as_str()),
@@ -490,15 +503,66 @@ pub fn verdicts_sidecar(cassette: &std::path::Path) -> std::path::PathBuf {
     cassette.with_file_name(format!("{stem}.verdicts.json"))
 }
 
-/// The sidecar's bytes: the judge model, whether its pinned temperature was
-/// chosen for the wire (`Some` only when this run made live judge calls;
-/// `null` when the run cannot know — a choice for the wire, never proof the
-/// vendor honored it), the prompt's SHA-256 and every [`served_live`]
+/// What a run can truthfully say about the judge's temperature reaching the
+/// wire: a bool, or `null` with the reason it cannot know.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JudgeTemperatureApplied {
+    /// Every judge response recorded the same sampling outcome.
+    Known(bool),
+    /// Not known; the reason is `replay`, `unrecorded` or `mixed`.
+    Unknown(&'static str),
+}
+
+impl JudgeTemperatureApplied {
+    /// The `judge_temperature_applied` value: `true`, `false` or `null`.
+    pub fn value(self) -> Option<bool> {
+        match self {
+            Self::Known(applied) => Some(applied),
+            Self::Unknown(_) => None,
+        }
+    }
+
+    /// The `judge_temperature_applied_reason` value: `null` for a bool.
+    pub fn reason(self) -> Option<&'static str> {
+        match self {
+            Self::Known(_) => None,
+            Self::Unknown(reason) => Some(reason),
+        }
+    }
+}
+
+/// Fold the `Applied` of every live judge response (all passes) into the
+/// run's claim. No responses (replay, judge-only archive, no judge calls) is
+/// `replay`; any `Unrecorded` is `unrecorded`; both `Sent` and `Omitted` is
+/// `mixed`; otherwise the one recorded outcome.
+pub fn fold_judge_applied(applied: &[Applied]) -> JudgeTemperatureApplied {
+    if applied.is_empty() {
+        return JudgeTemperatureApplied::Unknown("replay");
+    }
+    let (mut sent, mut omitted) = (false, false);
+    for each in applied {
+        match each {
+            Applied::Unrecorded => return JudgeTemperatureApplied::Unknown("unrecorded"),
+            Applied::Recorded(settings) => match settings.sampling {
+                SamplingApplied::Sent => sent = true,
+                SamplingApplied::Omitted => omitted = true,
+            },
+        }
+    }
+    match (sent, omitted) {
+        (true, true) => JudgeTemperatureApplied::Unknown("mixed"),
+        (sent, _) => JudgeTemperatureApplied::Known(sent),
+    }
+}
+
+/// The sidecar's bytes: the judge model, whether its temperature reached the
+/// wire (the fold of the recorded `Applied`; `null` with a reason when the
+/// run cannot know), the prompt's SHA-256 and every [`served_live`]
 /// scenario's verdicts (scenario → claim_id → faithful).
 pub fn live_verdicts(
     facts: &[ScenarioFacts],
     model: &str,
-    temperature_applied: Option<bool>,
+    temperature_applied: JudgeTemperatureApplied,
 ) -> Result<String, String> {
     let verdicts: BTreeMap<&str, &BTreeMap<String, bool>> = facts
         .iter()
@@ -507,7 +571,8 @@ pub fn live_verdicts(
         .collect();
     serde_json::to_string_pretty(&serde_json::json!({
         "judge_model": model,
-        "judge_temperature_applied": temperature_applied,
+        "judge_temperature_applied": temperature_applied.value(),
+        "judge_temperature_applied_reason": temperature_applied.reason(),
         "judge_prompt_sha256": crate::onboarding_gate_corpus::sha256_hex(JUDGE_PROMPT.as_bytes()),
         "verdicts": verdicts,
     }))
@@ -1790,4 +1855,92 @@ pub fn claim_decisions(scenarios: &[ScenarioFacts]) -> Result<Vec<ClaimDecision>
         }
     }
     Ok(decisions)
+}
+
+#[cfg(test)]
+mod judge_applied_tests {
+    use super::*;
+    use maos_domain::invariants::i1::TokenId;
+    use maos_domain::ports::inference::{
+        AppliedSettings, ProviderAttribution, StopReason, ThinkingApplied, TokenUsage,
+    };
+
+    fn reply(text: &str, stop: StopReason) -> InferenceResponse {
+        InferenceResponse {
+            text: text.into(),
+            stop_reason: stop,
+            usage: TokenUsage {
+                input_tokens: 1,
+                output_tokens: 1,
+                reasoning_tokens: None,
+            },
+            provider_attribution: ProviderAttribution {
+                provider_id: "anthropic".into(),
+                endpoint_url: String::new(),
+                model_id: Some("m".into()),
+            },
+            applied: Applied::Unrecorded,
+        }
+    }
+
+    fn recorded(sampling: SamplingApplied) -> Applied {
+        Applied::Recorded(AppliedSettings {
+            sampling,
+            thinking: ThinkingApplied::Default,
+        })
+    }
+
+    #[test]
+    fn judge_empty_incomplete_is_refused_with_reason() {
+        let cases = [
+            ("  \n", StopReason::StopSequence, "judge reply empty"),
+            (
+                "",
+                StopReason::MaxTokens,
+                "judge reply incomplete: token cap spent before any text",
+            ),
+            (
+                "faith",
+                StopReason::MaxTokens,
+                "judge reply incomplete: cut at the token cap",
+            ),
+        ];
+        for (text, stop, reason) in cases {
+            let error = judge_reply_verdict(&reply(text, stop), "anthropic", "m").unwrap_err();
+            assert_eq!(error, reason);
+        }
+        let ok = reply("faithful", StopReason::StopSequence);
+        assert_eq!(judge_reply_verdict(&ok, "anthropic", "m"), Ok(true));
+    }
+
+    #[test]
+    fn judge_request_asks_greedy_without_a_hard_temperature() {
+        let request = judge_request(
+            1,
+            CapabilityToken::new(TokenId([0; 16]), 1, 0, [0; 64]),
+            ("s", "f"),
+            "anthropic",
+            "m",
+        );
+        assert_eq!(request.options.temperature, None);
+        assert_eq!(request.options.determinism, Determinism::PreferGreedy);
+    }
+
+    #[test]
+    fn fold_judge_applied_cases() {
+        let sent = recorded(SamplingApplied::Sent);
+        let omitted = recorded(SamplingApplied::Omitted);
+        let fold = |applied: &[Applied]| {
+            let folded = fold_judge_applied(applied);
+            (folded.value(), folded.reason())
+        };
+        assert_eq!(fold(&[sent, sent]), (Some(true), None));
+        assert_eq!(fold(&[omitted, omitted]), (Some(false), None));
+        assert_eq!(fold(&[sent, omitted]), (None, Some("mixed")));
+        assert_eq!(
+            fold(&[sent, Applied::Unrecorded, omitted]),
+            (None, Some("unrecorded"))
+        );
+        assert_eq!(fold(&[]), (None, Some("replay")));
+    }
 }

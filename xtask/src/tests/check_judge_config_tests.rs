@@ -34,6 +34,7 @@ fn non_zero_temperature_fails() {
         &config,
         r#"[judge.test]
 model = "openai:gpt-4@2024-01-01"
+determinism = "prefer-greedy"
 temperature = 0.5
 top_p = 1.0
 seed = 42
@@ -60,6 +61,7 @@ fn bad_prompt_hash_format_fails() {
         &config,
         r#"[judge.test]
 model = "openai:gpt-4@2024-01-01"
+determinism = "prefer-greedy"
 temperature = 0.0
 top_p = 1.0
 seed = 42
@@ -76,6 +78,71 @@ added_in_story = "0.3"
     assert!(!report.passed);
     assert!(report.violations.iter().any(|v| v.kind == "prompt_version_hash"));
     cleanup(&dir);
+}
+
+const HASH: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+
+fn kinds_for(name: &str, row: &str) -> (bool, Vec<String>) {
+    let dir = tmp_dir(name);
+    let config = dir.join("judge-config.toml");
+    fs::write(&config, format!("[judge.test]\n{row}")).unwrap();
+    let identifiers = dir.join("identifiers.toml");
+    fs::write(&identifiers, "direct_calls = []\n").unwrap();
+    let report = check_judge_config(&config, &identifiers).unwrap();
+    cleanup(&dir);
+    (
+        report.passed,
+        report.violations.into_iter().map(|v| v.kind).collect(),
+    )
+}
+
+fn row(extra: &str) -> String {
+    format!(
+        "model = \"openai:gpt-4@2024-01-01\"\nretry_budget = 1\nprompt_version_hash = \"{HASH}\"\nadded_in_story = \"0.3\"\n{extra}"
+    )
+}
+
+#[test]
+fn missing_determinism_fails() {
+    let (passed, kinds) = kinds_for("det-missing", &row("temperature = 0.0\ntop_p = 1.0\nseed = 42\n"));
+    assert!(!passed);
+    assert_eq!(kinds, ["determinism"]);
+}
+
+#[test]
+fn wrong_determinism_value_fails() {
+    let (passed, kinds) = kinds_for("det-wrong", &row("determinism = \"greedy\"\n"));
+    assert!(!passed);
+    assert_eq!(kinds, ["determinism"]);
+}
+
+#[test]
+fn determinism_alone_passes_without_temperature_top_p_or_seed() {
+    let (passed, kinds) = kinds_for("det-only", &row("determinism = \"prefer-greedy\"\n"));
+    assert!(passed, "{kinds:?}");
+}
+
+#[test]
+fn present_non_zero_temperature_and_top_p_still_fail_with_determinism() {
+    let (passed, kinds) = kinds_for(
+        "det-temp",
+        &row("determinism = \"prefer-greedy\"\ntemperature = 0.5\ntop_p = 0.9\n"),
+    );
+    assert!(!passed);
+    assert_eq!(kinds, ["temperature", "top_p"]);
+}
+
+#[test]
+fn determinism_violation_names_the_contract() {
+    let v = Violation {
+        kind: "determinism".into(),
+        judge: "j".into(),
+        detail: "missing".into(),
+        file: None,
+        line: None,
+    };
+    let text = v.to_string();
+    assert!(text.contains("determinism=missing") && text.contains("prefer-greedy"), "{text}");
 }
 
 #[test]

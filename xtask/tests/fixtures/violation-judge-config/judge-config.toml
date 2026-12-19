@@ -2,6 +2,7 @@
 
 [judge.violator]
 model = "openai:gpt-4@2024-01-01"
+determinism = "prefer-greedy"
 temperature = 0.5
 top_p = 1.0
 seed = 42

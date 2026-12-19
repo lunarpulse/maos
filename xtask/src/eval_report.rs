@@ -2279,31 +2279,70 @@ fn rescore(args: &Args, run: &Loaded) -> Result<Value, String> {
     serde_json::from_str(&done.line).map_err(|e| format!("eval-report: re-derived line: {e}"))
 }
 
+const REASON_MISFIT: &str = "`judge_temperature_applied_reason` is not null for a boolean `judge_temperature_applied`, or `replay`/`unrecorded`/`mixed` for null";
+
+/// The reason is the sibling of `judge_temperature_applied`: null for a bool,
+/// one of `replay`/`unrecorded`/`mixed` for null. A line without the key
+/// (history) fits.
+fn reason_fits_value(line: &Value) -> bool {
+    let Some(reason) = line.get("judge_temperature_applied_reason") else {
+        return true;
+    };
+    let null_value = line
+        .get("judge_temperature_applied")
+        .is_some_and(Value::is_null);
+    match reason {
+        Value::Null => !null_value,
+        Value::String(s) => null_value && matches!(s.as_str(), "replay" | "unrecorded" | "mixed"),
+        _ => false,
+    }
+}
+
 /// Compare the facts the recording can re-derive. Its archival path can
 /// differ, and legacy completions do not record the judge's wire temperature.
 fn same_as_derived(who: &str, reported: &Value, derived: &Value) -> Result<(), String> {
     let (Some(r), Some(d)) = (reported.as_object(), derived.as_object()) else {
         return Err(format!("eval-report: {who}: not a result object"));
     };
+    // The reason sibling is absent in historical lines, so it is compared
+    // apart from the key set below.
+    const REASON: &str = "judge_temperature_applied_reason";
+    if !reason_fits_value(reported) {
+        return Err(format!("eval-report: {who}: {REASON_MISFIT}"));
+    }
     let keys = |m: &Map<String, Value>| -> BTreeSet<String> {
-        m.keys().filter(|k| *k != "cassette").cloned().collect()
+        m.keys()
+            .filter(|k| *k != "cassette" && *k != REASON)
+            .cloned()
+            .collect()
     };
     if keys(r) != keys(d) {
         return Err(format!(
             "eval-report: {who}: the result line's keys are not those its recording re-derives"
         ));
     }
+    // The tolerated difference: an offline replay cannot re-derive what the
+    // live run applied (derived null + `replay`), so the reported boolean or
+    // null + `unrecorded`/`mixed` stands unverified. This covers both keys;
+    // the reverse and every other field stay exact.
+    let replay_derived = d
+        .get("judge_temperature_applied")
+        .is_some_and(Value::is_null)
+        && d.get(REASON).is_none_or(|v| v == "replay");
     for key in keys(r) {
         if r[&key] != d[&key] {
-            // The one tolerated difference: a legacy cassette cannot re-derive
-            // the wire temperature (derived null), so the reported live-record
-            // boolean stands unverified. The reverse (reported null, derived
-            // bool) and every other field stay exact.
-            if key == "judge_temperature_applied" && r[&key].is_boolean() && d[&key].is_null() {
+            if key == "judge_temperature_applied" && replay_derived && r[&key].is_boolean() {
                 continue;
             }
             return Err(format!(
                 "eval-report: {who}: `{key}` is not what its recording re-derives"
+            ));
+        }
+    }
+    if let (Some(rr), Some(dr)) = (r.get(REASON), d.get(REASON)) {
+        if rr != dr && !(replay_derived && (rr.is_null() || rr == "unrecorded" || rr == "mixed")) {
+            return Err(format!(
+                "eval-report: {who}: `{REASON}` is not what its recording re-derives"
             ));
         }
     }
@@ -2572,6 +2611,21 @@ fn aggregate_inner(
                     "eval-report: `judge_temperature_applied` is not a boolean or null".into(),
                 );
             }
+            // The reason is the sibling of that value: a string exactly when
+            // the value is null. History has no reason key and stays valid.
+            if !reason_fits_value(l) {
+                return Err(REASON_MISFIT.into());
+            }
+        }
+        let reasons: Vec<&Value> = lines
+            .iter()
+            .filter_map(|l| l.get("judge_temperature_applied_reason"))
+            .collect();
+        if reasons.iter().any(|r| *r != reasons[0]) {
+            return Err(
+                "eval-report: the result lines disagree on `judge_temperature_applied_reason`"
+                    .into(),
+            );
         }
         for key in [
             "judge_prompt_sha256",
@@ -4261,6 +4315,51 @@ fn judge_stanza(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn judge_line(applied: Value, reason: Option<Value>) -> Value {
+        let mut l = json!({"judge_repeat": {"k": 2}, "judge_temperature_applied": applied});
+        if let Some(r) = reason {
+            l["judge_temperature_applied_reason"] = r;
+        }
+        l
+    }
+
+    #[test]
+    fn judge_only_reason_must_fit_the_value() {
+        let derived = judge_line(json!(null), Some(json!("replay")));
+        // Historical bool with no reason, and the producer's bool + null, are tolerated.
+        for ok in [
+            judge_line(json!(false), None),
+            judge_line(json!(true), Some(json!(null))),
+            judge_line(json!(null), Some(json!("replay"))),
+            judge_line(json!(null), Some(json!("mixed"))),
+            judge_line(json!(null), Some(json!("unrecorded"))),
+        ] {
+            same_as_derived("judge-only result", &ok, &derived).unwrap();
+        }
+        for (name, bad) in [
+            (
+                "true-with-replay",
+                judge_line(json!(true), Some(json!("replay"))),
+            ),
+            ("null-with-null", judge_line(json!(null), Some(json!(null)))),
+            (
+                "false-with-unrecorded",
+                judge_line(json!(false), Some(json!("unrecorded"))),
+            ),
+            (
+                "false-with-mixed",
+                judge_line(json!(false), Some(json!("mixed"))),
+            ),
+            ("unknown", judge_line(json!(null), Some(json!("guessed")))),
+        ] {
+            let err = same_as_derived("judge-only result", &bad, &derived).unwrap_err();
+            assert!(
+                err.contains("judge_temperature_applied_reason"),
+                "{name}: {err}"
+            );
+        }
+    }
 
     fn majority(faithful: bool) -> Option<Majority> {
         Some(Majority {

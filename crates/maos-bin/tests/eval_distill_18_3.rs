@@ -25,7 +25,8 @@ use maos_bench::distill_eval::{evaluate, DistillRun};
 use maos_bench::halt_eval::Completions;
 use maos_bin::cassette_replay::{CassetteRecordProvider, CassetteRecorder, CassetteReplayProvider};
 use maos_domain::ports::inference::{
-    InferenceRequest, InferenceResponse, ProviderAttribution, StopReason, TokenUsage,
+    Applied, AppliedSettings, InferenceRequest, InferenceResponse, ProviderAttribution,
+    SamplingApplied, StopReason, ThinkingApplied, TokenUsage,
 };
 use maos_domain::ports::io_subsystem::{HttpExchange, IoError};
 use maos_domain::ports::IoSubsystemPort;
@@ -278,15 +279,15 @@ fn survey_answers() -> Vec<(String, String)> {
 }
 
 const TEMPERATURE: &str = "judge_temperature_applied";
+const REASON: &str = "judge_temperature_applied_reason";
 
-/// The key is PRESENT and `null` (replay cannot know), not absent and not a
-/// boolean: `value[key]` alone would read an absent key as `null` too.
+/// Both keys are PRESENT: the value `null` (replay cannot know) with reason
+/// `replay`, not absent and not a boolean: `value[key]` alone would read an
+/// absent key as `null` too.
 fn assert_temperature_unknown(line: &Value) {
-    assert_eq!(
-        line.as_object().unwrap().get(TEMPERATURE),
-        Some(&Value::Null),
-        "{line}"
-    );
+    let object = line.as_object().unwrap();
+    assert_eq!(object.get(TEMPERATURE), Some(&Value::Null), "{line}");
+    assert_eq!(object.get(REASON), Some(&Value::from("replay")), "{line}");
 }
 
 /// Hermetic Anthropic transport: no socket, no provider. It records the exact
@@ -575,6 +576,9 @@ fn record_through_the_router_writes_a_live_cassette_and_sidecar_that_replay_gree
     // artifacts say so.
     assert_eq!(sidecar.get(TEMPERATURE), Some(&Value::Bool(on_wire)));
     assert_eq!(line.get(TEMPERATURE), Some(&Value::Bool(on_wire)));
+    // A bool never carries a reason.
+    assert_eq!(sidecar.get(REASON), Some(&Value::Null));
+    assert_eq!(line.get(REASON), Some(&Value::Null));
     let prompt = format!("{:x}", Sha256::digest(JUDGE_PROMPT.as_bytes()));
     assert_eq!(sidecar["judge_prompt_sha256"], prompt.as_str());
     assert_eq!(sidecar["verdicts"]["rd01"]["rd01-c1"], true);
@@ -649,6 +653,7 @@ fn record_through_the_router_writes_a_live_cassette_and_sidecar_that_replay_gree
         let line = line.as_object_mut().unwrap();
         line.remove("cassette");
         line.remove(TEMPERATURE);
+        line.remove(REASON);
     }
     assert_eq!(printed, rederived);
 
@@ -1158,6 +1163,7 @@ type Script = Box<dyn Fn(usize) -> (&'static str, Option<&'static str>) + Send +
 struct ScriptedJudge {
     calls: Arc<std::sync::atomic::AtomicUsize>,
     script: Script,
+    applied: fn(usize) -> Applied,
 }
 
 impl maos_providers::Provider for ScriptedJudge {
@@ -1184,7 +1190,7 @@ impl maos_providers::Provider for ScriptedJudge {
                 endpoint_url: "stub://local".into(),
                 model_id: Some(model.unwrap_or(PINNED).to_owned()),
             },
-            applied: Default::default(),
+            applied: (self.applied)(n),
         })
     }
 
@@ -1237,6 +1243,19 @@ fn judge_repeat_swapping(
     script: Script,
     swap: impl FnOnce(&Path),
 ) -> Repeat {
+    judge_repeat_applying(survey, output, k, script, |_| Applied::Unrecorded, swap)
+}
+
+/// [`judge_repeat_swapping`] where the stub driver records `applied(n)` on its
+/// n-th judge response.
+fn judge_repeat_applying(
+    survey: PathBuf,
+    output: PathBuf,
+    k: usize,
+    script: Script,
+    applied: fn(usize) -> Applied,
+    swap: impl FnOnce(&Path),
+) -> Repeat {
     use maos_bench::distill_eval::{evaluate_with_repeat, JudgeRepeat};
 
     let recorder = Arc::new(CassetteRecorder::new(
@@ -1248,6 +1267,7 @@ fn judge_repeat_swapping(
     let stub = ScriptedJudge {
         calls: Arc::clone(&calls),
         script,
+        applied,
     };
     let driver = CassetteRecordProvider::new(Arc::new(stub), recorder.clone());
     let drivers = [("anthropic".to_owned(), Arc::new(driver) as Arc<_>)].into();
@@ -2069,15 +2089,18 @@ fn a_recorded_judge_only_archive_replays_offline_to_the_recorded_line() {
     let r = judge_repeat(home.path(), 2, false, always_faithful());
     let mut live = line_of(r.run.as_ref().unwrap());
     let mut replayed = line_of(&replay_offline(&r, 2, &r.output).unwrap());
-    // A live judge-only record made judge calls, so it reports a boolean (the
-    // router/transport leg is witnessed by the wire test above); the offline
-    // replay of its archive cannot know and says `null` — present, not absent.
-    assert_eq!(live.get(TEMPERATURE).and_then(Value::as_bool), Some(false));
+    // The scripted judge is a driver that records nothing, so a live
+    // judge-only record folds to `null` with reason `unrecorded`; the offline
+    // replay of its archive cannot know and says `null` with reason `replay` —
+    // both keys present, not absent.
+    assert_eq!(live.get(TEMPERATURE), Some(&Value::Null));
+    assert_eq!(live.get(REASON), Some(&Value::from("unrecorded")));
     let sidecar = read_json(&r.output.with_file_name(format!(
         "{}.verdicts.json",
         r.output.file_stem().unwrap().to_string_lossy()
     )));
-    assert_eq!(sidecar.get(TEMPERATURE), Some(&Value::Bool(false)));
+    assert_eq!(sidecar.get(TEMPERATURE), Some(&Value::Null));
+    assert_eq!(sidecar.get(REASON), Some(&Value::from("unrecorded")));
     assert_temperature_unknown(&replayed);
     assert_eq!(
         live.as_object().unwrap().keys().collect::<Vec<_>>(),
@@ -2085,9 +2108,66 @@ fn a_recorded_judge_only_archive_replays_offline_to_the_recorded_line() {
         "the offline line keeps every key of the recorded line"
     );
     for line in [&mut live, &mut replayed] {
-        line.as_object_mut().unwrap().remove(TEMPERATURE);
+        let line = line.as_object_mut().unwrap();
+        line.remove(TEMPERATURE);
+        line.remove(REASON);
     }
     assert_eq!(replayed, live);
+}
+
+fn recorded_sampling(sampling: SamplingApplied) -> Applied {
+    Applied::Recorded(AppliedSettings {
+        sampling,
+        thinking: ThinkingApplied::Default,
+    })
+}
+
+/// Every judge response of every pass is folded, not only pass 0: with k = 2
+/// the stub's even calls (pass 0) are always `Sent`, so a fold of pass 0 alone
+/// would say `true`. Plausible bug: a mixed or unrecorded later pass reported
+/// as a clean boolean.
+#[test]
+fn the_judge_applied_fold_covers_every_pass_not_only_the_first() {
+    for (later, reason) in [
+        (
+            (|n| {
+                recorded_sampling(if n % 2 == 0 {
+                    SamplingApplied::Sent
+                } else {
+                    SamplingApplied::Omitted
+                })
+            }) as fn(usize) -> Applied,
+            "mixed",
+        ),
+        (
+            |n| {
+                if n % 2 == 0 {
+                    recorded_sampling(SamplingApplied::Sent)
+                } else {
+                    Applied::Unrecorded
+                }
+            },
+            "unrecorded",
+        ),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let survey = record(home.path(), faithful, None).1;
+        let output = home.path().join("judge-only.live.json");
+        let r = judge_repeat_applying(survey, output, 2, always_faithful(), later, |_| {});
+        let line = line_of(r.run.as_ref().unwrap());
+        let sidecar = read_json(&r.output.with_file_name(format!(
+            "{}.verdicts.json",
+            r.output.file_stem().unwrap().to_string_lossy()
+        )));
+        for artifact in [&line, &sidecar] {
+            assert_eq!(artifact.get(TEMPERATURE), Some(&Value::Null), "{artifact}");
+            assert_eq!(
+                artifact.get(REASON),
+                Some(&Value::from(reason)),
+                "{artifact}"
+            );
+        }
+    }
 }
 
 #[test]

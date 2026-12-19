@@ -730,6 +730,17 @@ pub(crate) fn usage_breakdown(
     }
 }
 
+/// The temperature a body carries: the explicit one, else `0.0` for
+/// `Determinism::PreferGreedy`, else none.
+pub(crate) fn requested_temperature(
+    options: &maos_domain::ports::inference::InferenceOptions,
+) -> Option<f32> {
+    options.temperature.or_else(|| {
+        (options.determinism == maos_domain::ports::inference::Determinism::PreferGreedy)
+            .then_some(0.0)
+    })
+}
+
 /// A reasoning breakdown is a subset of the inclusive billed output total;
 /// one above it is a malformed response.
 pub(crate) fn check_breakdown_subset(

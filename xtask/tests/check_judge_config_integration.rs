@@ -156,3 +156,44 @@ fn clean_judge_direct_call_passes() {
         "expected PASSED in stdout, got:\n{stdout}"
     );
 }
+
+fn run_with_config(tag: &str, body: &str) -> std::process::Output {
+    let dir = std::env::temp_dir().join(format!("maos-judge-cfg-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = dir.join("judge-config.toml");
+    std::fs::write(&config, body).unwrap();
+    let output = xtask()
+        .args(["check-judge-config", "--config"])
+        .arg(&config)
+        .args(["--identifiers", "xtask/judge-direct-call-identifiers.toml"])
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/.."))
+        .output()
+        .expect("xtask should run");
+    let _ = std::fs::remove_dir_all(&dir);
+    output
+}
+
+const ROW_TAIL: &str = "retry_budget = 1\nprompt_version_hash = \"0000000000000000000000000000000000000000000000000000000000000000\"\nadded_in_story = \"0.3\"\n";
+
+#[test]
+fn judge_row_without_determinism_fails() {
+    let body = format!(
+        "[judge.j]\nmodel = \"openai:gpt-4@2024-01-01\"\ntemperature = 0.0\ntop_p = 1.0\nseed = 42\n{ROW_TAIL}"
+    );
+    let output = run_with_config("nodet", &body);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(stderr.contains("determinism=missing"), "{stderr}");
+}
+
+#[test]
+fn judge_row_with_only_determinism_passes() {
+    let body = format!(
+        "[judge.j]\nmodel = \"openai:gpt-4@2024-01-01\"\ndeterminism = \"prefer-greedy\"\n{ROW_TAIL}"
+    );
+    let output = run_with_config("detonly", &body);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("PASSED"));
+}

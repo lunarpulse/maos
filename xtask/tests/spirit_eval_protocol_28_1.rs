@@ -2001,6 +2001,9 @@ fn a_bound_batch_and_its_fixed_survey_reproduce_the_calibration() {
         // explicit null, while the archived live producer line reports false.
         assert_eq!(line["judge_temperature_applied"], Value::Null);
         line["judge_temperature_applied"] = json!(false);
+        if line.get("judge_temperature_applied_reason").is_some() {
+            line["judge_temperature_applied_reason"] = Value::Null;
+        }
         line["cassette"] = json!(format!("{ARTIFACTS}/{name}"));
         line
     };
@@ -2094,6 +2097,9 @@ fn a_bound_batch_and_its_fixed_survey_reproduce_the_calibration() {
     let mut line: Value = serde_json::from_str(&judgment.line).unwrap();
     assert_eq!(line["judge_temperature_applied"], Value::Null);
     line["judge_temperature_applied"] = json!(false);
+    if line.get("judge_temperature_applied_reason").is_some() {
+        line["judge_temperature_applied_reason"] = Value::Null;
+    }
     line["cassette"] = json!(format!("{ARTIFACTS}/{judge}"));
     line["judge_repeat"]["survey_cassette"] = json!(format!("{ARTIFACTS}/{survey}"));
     let result_rel = "eval-results/researcher.judge-only.json";
@@ -4844,6 +4850,95 @@ fn a_batch_of_null_judge_temperature_lines_aggregates_and_a_mixed_one_does_not()
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
     assert!(
         stderr(&out).contains("disagree on `judge_temperature_applied`"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+/// Two identical distill lines edited by `edit`, aggregated over their cassettes.
+fn aggregate_distill_pair(tag: &str, edit: &dyn Fn(&mut Value)) -> Output {
+    let dir = tempfile::tempdir().unwrap();
+    let original: Value = serde_json::from_slice(
+        &std::fs::read(fixtures().join("distill-corpus-v0.live.json")).unwrap(),
+    )
+    .unwrap();
+    let mut lines = vec![distill_line(|_| {}), distill_line(|_| {})];
+    for (i, l) in lines.iter_mut().enumerate() {
+        let mut c = original.clone();
+        c["repeat"] = json!(i);
+        let name = format!("distill-corpus-v0.live.{i}.json");
+        l["cassette_sha256"] = json!(write_cassette(dir.path(), &name, &c));
+        l["cassette"] = json!(format!("elsewhere/{name}"));
+        edit(l);
+    }
+    let results = write_lines(dir.path(), &format!("{tag}.jsonl"), &lines);
+    aggregate(&results, dir.path(), &[])
+}
+
+#[test]
+fn the_judge_temperature_reason_is_a_string_exactly_for_null_and_history_has_none() {
+    // Historical bool line, no reason key: accepted.
+    let out = aggregate_distill_pair("history-bool", &|_| {});
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    // Historical null line, no reason key: accepted.
+    let out = aggregate_distill_pair("history-null", &|l| {
+        l["judge_temperature_applied"] = json!(null)
+    });
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    // New-style lines: a bool with a null reason, a null with each known reason.
+    let out = aggregate_distill_pair("new-bool", &|l| {
+        l["judge_temperature_applied_reason"] = json!(null)
+    });
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    for reason in ["replay", "unrecorded", "mixed"] {
+        let out = aggregate_distill_pair(reason, &|l| {
+            l["judge_temperature_applied"] = json!(null);
+            l["judge_temperature_applied_reason"] = json!(reason);
+        });
+        assert_eq!(out.status.code(), Some(0), "{reason}: {}", stderr(&out));
+    }
+    let needle = "`judge_temperature_applied_reason` is not null for a boolean";
+    // A reason on a bool, an unknown reason, a null reason on a null value,
+    // and a non-string reason are all refused.
+    let cases: [(&str, Value, Value); 4] = [
+        ("reason-on-bool", json!(false), json!("replay")),
+        ("unknown-reason", json!(null), json!("guessed")),
+        ("null-with-null-reason", json!(null), json!(null)),
+        ("typed-reason", json!(null), json!(7)),
+    ];
+    for (name, applied, reason) in cases {
+        let out = aggregate_distill_pair(name, &|l| {
+            l["judge_temperature_applied"] = applied.clone();
+            l["judge_temperature_applied_reason"] = reason.clone();
+        });
+        assert_eq!(out.status.code(), Some(1), "{name}: {}", stderr(&out));
+        assert!(stderr(&out).contains(needle), "{name}: {}", stderr(&out));
+    }
+}
+
+#[test]
+fn the_judge_temperature_reason_agrees_across_the_lines_that_carry_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let original: Value = serde_json::from_slice(
+        &std::fs::read(fixtures().join("distill-corpus-v0.live.json")).unwrap(),
+    )
+    .unwrap();
+    let mut lines = vec![distill_line(|_| {}), distill_line(|_| {})];
+    for (i, l) in lines.iter_mut().enumerate() {
+        let mut c = original.clone();
+        c["repeat"] = json!(i);
+        let name = format!("distill-corpus-v0.live.{i}.json");
+        l["cassette_sha256"] = json!(write_cassette(dir.path(), &name, &c));
+        l["cassette"] = json!(format!("elsewhere/{name}"));
+        l["judge_temperature_applied"] = json!(null);
+    }
+    lines[0]["judge_temperature_applied_reason"] = json!("replay");
+    lines[1]["judge_temperature_applied_reason"] = json!("mixed");
+    let results = write_lines(dir.path(), "disagree.jsonl", &lines);
+    let out = aggregate(&results, dir.path(), &[]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("disagree on `judge_temperature_applied_reason`"),
         "{}",
         stderr(&out)
     );

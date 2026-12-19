@@ -538,20 +538,11 @@ fn run(
     let record = flush.is_some();
     // Refuse an unresolved live judge before spending even on the survey.
     // A historical cassette is not revalidated against today's wire catalog.
-    let live_judge_temperature = if record {
-        let requested = Some(scorer::JUDGE_TEMPERATURE);
-        Some(if provider == "anthropic" {
-            maos_providers::anthropic::resolve_body_options(&model, requested)
-                .map_err(|error| error.to_string())?
-                .ok_or("requested judge model pin refused")?
-                .temperature
-                .is_some()
-        } else {
-            requested.is_some()
-        })
-    } else {
-        None
-    };
+    if record && provider == "anthropic" {
+        maos_providers::anthropic::resolve_body_options(&model, None)
+            .map_err(|error| error.to_string())?
+            .ok_or("requested judge model pin refused")?;
+    }
     if let Some(repeat) = &judge_repeat {
         if !record && !offline {
             return Err("--judge-repeat needs the record mode's live router".into());
@@ -790,6 +781,7 @@ fn run(
     // judge was asked with, against the judge calls made.
     let mut judge_tokens = std::collections::HashSet::new();
     let mut judge_repeat_total = 0usize;
+    let mut judge_applied: Vec<maos_domain::ports::inference::Applied> = Vec::new();
     // Story 28-3 (D-28-3-03 A): per-finding judge verdicts over the repeats and
     // per-pass faithful totals (pass p = the p-th reply of every finding).
     let repeats = judge_repeat.as_ref().map_or(1, |repeat| repeat.k);
@@ -884,6 +876,11 @@ fn run(
                     // Every reply — not only the first of a finding — must be
                     // the pinned model's and one of the two words (R3). An
                     // error here still flushes the recording (BH-4).
+                    // Only a live record's driver observed its own wire; a
+                    // replayed judge reply says nothing about it.
+                    if record {
+                        judge_applied.push(response.applied);
+                    }
                     let verdict = scorer::judge_reply_verdict(&response, &provider, &model)
                         .map_err(|e| format!("{}/{}: {e}", row.scenario_id, f.claim_id))?;
                     *pass_total += usize::from(verdict);
@@ -938,10 +935,10 @@ fn run(
             scorer::fully_consumed(json, served).map_err(|e| format!("{cassette:?}: {e}"))?;
         }
     }
-    // Replay cannot recover the historical wire options from completions.
-    // For a live judge, report the plan used by the driver, not whether the
-    // vendor honored the parameter.
-    let temperature_applied = live_judge_temperature.filter(|_| judge_repeat_total > 0);
+    // Replay cannot recover the historical wire options from completions: no
+    // live judge response folds to `null` with reason `replay`. A live judge's
+    // claim is the fold of what each response's driver recorded.
+    let temperature_applied = scorer::fold_judge_applied(&judge_applied);
     if record {
         let sidecar = scorer::verdicts_sidecar(&cassette);
         write_replacing(
@@ -1055,7 +1052,8 @@ fn run(
         "prompt_version": researcher::SYNTHESIS_PROMPT_VERSION,
         "prompt_template_sha256": sha256_hex(researcher::SYNTHESIS_PROMPT_TEMPLATE.as_bytes()),
         "judge_prompt_sha256": sha256_hex(scorer::JUDGE_PROMPT.as_bytes()),
-        "judge_temperature_applied": temperature_applied,
+        "judge_temperature_applied": temperature_applied.value(),
+        "judge_temperature_applied_reason": temperature_applied.reason(),
         "completions_consumed": calls,
         "judge_calls": judge_calls,
         "judge_tokens_minted": judge_tokens.len(),
@@ -1372,4 +1370,41 @@ fn check_judge_only_survey(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod judge_applied_tests {
+    use super::scorer;
+    use maos_domain::ports::inference::{
+        Applied, AppliedSettings, SamplingApplied, ThinkingApplied,
+    };
+
+    fn sidecar(applied: &[Applied]) -> serde_json::Value {
+        let folded = scorer::fold_judge_applied(applied);
+        let bytes = scorer::live_verdicts(&[], "m", folded).unwrap();
+        serde_json::from_str(&bytes).unwrap()
+    }
+
+    #[test]
+    fn judge_unrecorded_applied_is_null() {
+        let recorded = Applied::Recorded(AppliedSettings {
+            sampling: SamplingApplied::Sent,
+            thinking: ThinkingApplied::Default,
+        });
+        let object = sidecar(&[recorded, Applied::Unrecorded]);
+        let object = object.as_object().unwrap();
+        assert_eq!(
+            object.get("judge_temperature_applied"),
+            Some(&serde_json::Value::Null)
+        );
+        assert_eq!(
+            object.get("judge_temperature_applied_reason"),
+            Some(&serde_json::json!("unrecorded"))
+        );
+
+        let known = sidecar(&[recorded]);
+        assert_eq!(known["judge_temperature_applied"], true);
+        assert!(known["judge_temperature_applied_reason"].is_null());
+        assert_eq!(sidecar(&[])["judge_temperature_applied_reason"], "replay");
+    }
 }

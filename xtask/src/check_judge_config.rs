@@ -31,11 +31,11 @@ impl std::fmt::Display for Violation {
         let (field, req) = match self.kind.as_str() {
             "temperature" => ("temperature", "temperature=0.0"),
             "top_p" => ("top_p", "top_p=1.0"),
-            "seed" => {
+            "determinism" => {
                 return write!(
                     f,
-                    "NFR-Test-1 violation: judge '{}' missing seed; pinned-judge contract requires seed: u64 (epic-0 / Story 0.3 BDD2)",
-                    self.judge
+                    "NFR-Test-1 violation: judge '{}' has determinism={}; pinned-judge contract requires determinism=\"prefer-greedy\" (Story 32.2)",
+                    self.judge, self.detail
                 );
             }
             "retry_budget" => ("retry_budget", "retry_budget=1"),
@@ -111,14 +111,21 @@ fn check_judge_config(config_path: &Path, identifiers_path: &Path) -> Result<Rep
                 line: None,
             });
         };
-        if entry.seed.is_none() {
-            push("seed", "missing");
+        if entry.determinism.as_deref() != Some("prefer-greedy") {
+            push(
+                "determinism",
+                entry.determinism.as_deref().unwrap_or("missing"),
+            );
         }
-        if entry.temperature != 0.0 {
-            push("temperature", &entry.temperature.to_string());
+        if let Some(temperature) = entry.temperature {
+            if temperature != 0.0 {
+                push("temperature", &temperature.to_string());
+            }
         }
-        if entry.top_p != 1.0 {
-            push("top_p", &entry.top_p.to_string());
+        if let Some(top_p) = entry.top_p {
+            if top_p != 1.0 {
+                push("top_p", &top_p.to_string());
+            }
         }
         if entry.retry_budget != 1 {
             push("retry_budget", &entry.retry_budget.to_string());
