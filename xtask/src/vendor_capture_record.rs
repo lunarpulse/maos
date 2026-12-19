@@ -46,6 +46,31 @@ pub struct Run<'a> {
     pub cap_nanos: u64,
 }
 
+fn inspectable(value: &Value, field: &str, enclosing_type: Option<&str>) -> bool {
+    match value {
+        Value::Object(map) => {
+            let kind = map.get("type").and_then(Value::as_str);
+            map.iter().all(|(key, item)| inspectable(item, key, kind))
+        }
+        Value::Array(items) => items
+            .iter()
+            .all(|item| inspectable(item, field, enclosing_type)),
+        Value::String(text) => {
+            let opaque = text.len() >= 128
+                && text.bytes().all(|b| {
+                    b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'_' | b'-')
+                });
+            let known_artifact = matches!(
+                field,
+                "signature" | "thoughtSignature" | "encrypted_content"
+            ) || (field == "data"
+                && enclosing_type == Some("redacted_thinking"));
+            !opaque || known_artifact
+        }
+        _ => true,
+    }
+}
+
 fn validate_text_request(value: &Value) -> Result<(), &'static str> {
     match value {
         Value::Object(map) => {
@@ -171,11 +196,19 @@ pub fn validate_plan(run: &Run<'_>, requests: &[Request]) -> Result<Vec<u64>, &'
         if object.keys().any(|key| !allowed.contains(&key.as_str())) {
             return Err("unknown request option");
         }
-        if object
-            .get("store")
-            .is_some_and(|value| value != &Value::Bool(false))
-        {
-            return Err("unpriced storage option");
+        if request.vendor == "openai" && object.get("store") != Some(&Value::Bool(false)) {
+            return Err("explicit non-storing request required");
+        }
+        if let Some(include) = object.get("include") {
+            if request.vendor != "openai"
+                || !include.as_array().is_some_and(|values| {
+                    values
+                        .iter()
+                        .all(|value| value.as_str() == Some("reasoning.encrypted_content"))
+                })
+            {
+                return Err("unpriced include option");
+            }
         }
         if let Some(config) = object.get("generationConfig") {
             let config = config.as_object().ok_or("invalid generation options")?;
@@ -397,6 +430,9 @@ pub fn record<T: Transport>(
         let mut request_body: Value =
             serde_json::from_str(&raw_request).map_err(|_| "invalid request body")?;
         validate_text_request(&request_body)?;
+        if !inspectable(&request_body, "", None) {
+            return Err("unknown opaque content");
+        }
         if scrub(&mut request_body, run.credential)? {
             return Err("private data would alter replay artifact");
         }
@@ -415,7 +451,10 @@ pub fn record<T: Transport>(
                 let name = name.to_ascii_lowercase();
                 (name.contains("account")
                     || name.contains("organization")
-                    || name.contains("project"))
+                    || name.contains("org-")
+                    || name.contains("project")
+                    || name.contains("tenant")
+                    || name.contains("workspace"))
                 .then_some(value.as_str())
             })
             .collect();
@@ -464,6 +503,9 @@ pub fn record<T: Transport>(
         crate::vendor_capture_wire::validate(&raw_response)?;
         let mut response_body: Value =
             serde_json::from_str(&raw_response).map_err(|_| "invalid response body")?;
+        if !inspectable(&response_body, "", None) {
+            return Err("unknown opaque content");
+        }
         // A changed payload may contain a signed artifact; never persist an altered one.
         if scrub(&mut response_body, run.credential)? {
             return Err("private data would alter replay artifact");
@@ -504,5 +546,8 @@ pub fn record<T: Transport>(
         });
     }
     let anchor = capture.seal()?;
+    if capture.verify(&anchor)? != "unreviewed" {
+        return Err("candidate is not eligible for capture");
+    }
     Ok((capture, anchor))
 }

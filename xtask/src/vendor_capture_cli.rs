@@ -6,7 +6,7 @@ use crate::vendor_capture_record::{execute, Request, Run, Transport};
 use chrono::Utc;
 use serde::Deserialize;
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -33,7 +33,16 @@ fn read_bounded(path: &Path) -> Result<Vec<u8>, &'static str> {
     if !meta.is_file() || meta.len() > 8 * 1024 * 1024 {
         return Err("invalid input file");
     }
-    fs::read(path).map_err(|_| "cannot read input")
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .map_err(|_| "cannot read input")?
+        .take(8 * 1024 * 1024 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "cannot read input")?;
+    if bytes.len() > 8 * 1024 * 1024 {
+        return Err("invalid input file");
+    }
+    Ok(bytes)
 }
 
 fn checked_in_profile(path: &Path) -> Result<Vec<u8>, &'static str> {
@@ -49,7 +58,25 @@ fn checked_in_profile(path: &Path) -> Result<Vec<u8>, &'static str> {
         .strip_prefix(&root)
         .map_err(|_| "price profile must be checked in")?;
     let relative = relative.to_str().ok_or("invalid price profile path")?;
-    let output = Command::new("git")
+    let bytes = read_bounded(path)?;
+    let object = format!("HEAD:{relative}");
+    let size = Command::new("/usr/bin/git")
+        .env_clear()
+        .current_dir(&root)
+        .args(["cat-file", "-s", &object])
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|_| "cannot verify price profile")?;
+    if !size.status.success() {
+        return Err("price profile must be checked in");
+    }
+    let size = std::str::from_utf8(&size.stdout)
+        .ok()
+        .and_then(|s| s.trim().parse::<usize>().ok());
+    if !size.is_some_and(|size| size == bytes.len() && size <= 8 * 1024 * 1024) {
+        return Err("price profile must be checked in");
+    }
+    let output = Command::new("/usr/bin/git")
         .env_clear()
         .current_dir(root)
         .args([
@@ -57,7 +84,7 @@ fn checked_in_profile(path: &Path) -> Result<Vec<u8>, &'static str> {
             "show",
             "--no-ext-diff",
             "--no-textconv",
-            &format!("HEAD:{relative}"),
+            &object,
         ])
         .stderr(Stdio::null())
         .output()
@@ -65,7 +92,6 @@ fn checked_in_profile(path: &Path) -> Result<Vec<u8>, &'static str> {
     if !output.status.success() {
         return Err("price profile must be checked in");
     }
-    let bytes = read_bounded(path)?;
     if bytes != output.stdout {
         return Err("price profile differs from checked-in version");
     }
@@ -157,7 +183,7 @@ pub fn capture_with<T: Transport>(
         &key,
         cap,
         options.confirm_prices,
-        options.dry_run,
+        true,
         transport,
     )?;
     let mut cumulative = 0u64;
@@ -169,7 +195,17 @@ pub fn capture_with<T: Transport>(
     if !result.fits {
         return Err("spend cap exceeded");
     }
-    if let Some((capture, anchor)) = result.capture {
+    if !options.dry_run {
+        let completed = prepare(
+            &plan,
+            &profile,
+            &key,
+            cap,
+            options.confirm_prices,
+            false,
+            transport,
+        )?;
+        let (capture, anchor) = completed.capture.ok_or("capture was not completed")?;
         let data = serde_json::to_vec_pretty(&capture).map_err(|_| "cannot encode candidate")?;
         let mut file = OpenOptions::new()
             .write(true)

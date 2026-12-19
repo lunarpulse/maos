@@ -1,5 +1,5 @@
 //! Offline primitives for vendor capture candidates. A digest is not proof of origin.
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, NaiveDate};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -115,6 +115,7 @@ impl Capture {
             return Err("invalid anchor");
         }
         let mut previous = self.seed()?;
+        let mut previous_end = None;
         for (index, leg) in self.legs.iter().enumerate() {
             if leg.sequence as usize != index
                 || !matches!(
@@ -154,9 +155,11 @@ impl Capture {
             if start.offset().local_minus_utc() != 0
                 || end.offset().local_minus_utc() != 0
                 || end < start
+                || previous_end.is_some_and(|prior| start < prior)
             {
                 return Err("invalid timestamp");
             }
+            previous_end = Some(end);
             if leg.response_headers.keys().any(|k| {
                 !matches!(
                     k.as_str(),
@@ -230,6 +233,13 @@ impl Golden {
         if review > today {
             return Err("review date in future");
         }
+        let captured = candidate.legs.last().ok_or("missing capture")?;
+        let captured_date = DateTime::parse_from_rfc3339(&captured.response_timestamp)
+            .map_err(|_| "invalid timestamp")?
+            .date_naive();
+        if review < captured_date {
+            return Err("review predates capture");
+        }
         let digest = hash(&(
             anchor,
             approver,
@@ -272,6 +282,7 @@ impl Golden {
 
 fn private_field(name: &str) -> bool {
     let name = name.to_ascii_lowercase().replace('-', "_");
+    let compact: String = name.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
     name.contains("authorization")
         || name.contains("cookie")
         || name.contains("api_key")
@@ -289,6 +300,19 @@ fn private_field(name: &str) -> bool {
         || name.ends_with("_project_id")
         || name == "access_token"
         || name == "refresh_token"
+        || [
+            "accountid",
+            "organizationid",
+            "orgid",
+            "projectid",
+            "userid",
+            "tenantid",
+            "workspaceid",
+            "accesstoken",
+            "refreshtoken",
+        ]
+        .iter()
+        .any(|suffix| compact.ends_with(suffix))
 }
 
 /// Sanitizes inspectable JSON recursively; returns whether a replacement was needed.
@@ -297,7 +321,7 @@ pub fn scrub(value: &mut Value, key: &str) -> Result<bool, &'static str> {
     if key.is_empty() {
         return Err("empty credential");
     }
-    let pattern = Regex::new(r"(?i)(?:\bbearer\s+[a-z0-9._~+/\-]+=*|sk-(?:proj-|ant-)?[a-z0-9_-]{12,}|AIza[a-z0-9_-]{20,}|(?:org|proj|acct|account|project)[-_][a-z0-9_-]{8,}|\b(?:account|org(?:anization)?|project)[_-]?(?:id)?\s*[:=]\s*[a-z0-9._-]+)").map_err(|_| "invalid scrub policy")?;
+    let pattern = Regex::new(r"(?i)(?:\bbearer\s+[a-z0-9._~+/\-]+=*|sk-(?:proj-|ant-)?[a-z0-9_-]{12,}|AIza[a-z0-9_-]{20,}|(?:org|proj|acct|account|project|customer|user)[-_][a-z0-9_-]{8,}|\b(?:account|org(?:anization)?|project|tenant|workspace)[_-]?(?:id)?\s*[:=]\s*[a-z0-9._-]+)").map_err(|_| "invalid scrub policy")?;
     let url_query =
         Regex::new(r"(?i)(https?://[^\s?#]+)\?[^\s#]*").map_err(|_| "invalid scrub policy")?;
     fn collect(v: &Value, identifiers: &mut Vec<String>) {
@@ -411,9 +435,4 @@ pub fn safe_request_id(value: Option<&str>, key: &str, identifiers: &[&str]) -> 
     } else {
         value.into()
     }
-}
-
-/// UTC clock representation for recorded legs.
-pub fn utc_now() -> String {
-    Utc::now().to_rfc3339()
 }

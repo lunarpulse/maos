@@ -95,54 +95,6 @@ impl Profile {
     }
 }
 
-#[derive(Serialize)]
-pub struct Estimate {
-    pub vendor: String,
-    pub endpoint: String,
-    pub model: String,
-    pub input_tokens_bound: u64,
-    pub output_tokens_bound: u64,
-    pub reserved_usd_nanos: u64,
-    pub cumulative_usd_nanos: u64,
-}
-
-pub struct PlannedAttempt<'a> {
-    pub endpoint: &'a str,
-    pub attempt: Attempt<'a>,
-}
-
-/// Produces a complete ordered plan without dispatching or writing anything.
-pub fn dry_run(
-    profile: &Profile,
-    attempts: &[PlannedAttempt<'_>],
-    today: NaiveDate,
-    confirmed: bool,
-    cap: u64,
-) -> Result<(Vec<Estimate>, bool), &'static str> {
-    if cap == 0 || attempts.is_empty() {
-        return Err("positive cap and nonempty plan required");
-    }
-    let mut total = 0u64;
-    let mut estimates = Vec::with_capacity(attempts.len());
-    for planned in attempts {
-        if planned.endpoint.is_empty() {
-            return Err("endpoint required");
-        }
-        let amount = profile.estimate(&planned.attempt, today, confirmed)?;
-        total = total.checked_add(amount).ok_or("budget overflow")?;
-        estimates.push(Estimate {
-            vendor: planned.attempt.vendor.into(),
-            endpoint: planned.endpoint.into(),
-            model: planned.attempt.model.into(),
-            input_tokens_bound: planned.attempt.input_tokens_bound,
-            output_tokens_bound: planned.attempt.output_tokens_bound,
-            reserved_usd_nanos: amount,
-            cumulative_usd_nanos: total,
-        });
-    }
-    Ok((estimates, total <= cap))
-}
-
 pub struct Budget {
     cap_nanos: u64,
     reserved_nanos: u64,

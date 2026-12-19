@@ -44,7 +44,7 @@ impl Transport for CurlTransport {
             };
             config.push_str(&format!("header = {}\n", quoted(&header)));
         }
-        let mut child = Command::new("curl")
+        let mut child = Command::new("/usr/bin/curl")
             .args(["--disable", "--config", "-"])
             .env_clear()
             .stdin(Stdio::piped())

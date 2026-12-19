@@ -1,0 +1,47 @@
+# Bounded vendor capture
+
+Vendor capture is opt-in. It can incur vendor charges and is not part of CI or prepush. No live capture or spend is authorized by this runbook. Obtain a separate approval for the vendor, exact model, prompt/tool inputs and USD cap. Use harmless inputs, a dedicated account and an isolated output location. Never place a credential in a command argument, plan, profile, fixture or review record. Set the credential privately in an explicitly named environment variable before running the command; the recorder does not search for one. The live transport requires the system `/usr/bin/curl` executable.
+
+## Prepare a price profile and plan
+
+Create and commit a TOML price profile, then pass its path explicitly. The command rejects an uncommitted profile or one whose bytes differ from `HEAD`. The profile has `currency = "USD"`, `effective` and `expires` dates in `YYYY-MM-DD`, a nonempty `source`, and one `[[models]]` row for each exact vendor/model pair. Each row must have `vendor`, `model`, positive integer `input_nanos_per_million` and `output_nanos_per_million`, positive `max_input_tokens`, and an explicit `charges_nanos` table. Rates are **nanodollars per million tokens**; each table value is a **nanodollar worst-case charge per attempt**. An empty charge table is an explicit assertion that no additional charge applies. The recorder adds every listed charge to every attempt, whether or not it is incurred. Duplicate model rows, missing rates, unknown charges, stale dates and unconfirmed prices are refused. The synthetic profile under `xtask/tests/fixtures/` is test-only and cannot authorize live transport.
+
+Before each run, independently verify and confirm current rates, every applicable surcharge and the vendor-enforced maximum input for each exact model and request mode. Set `max_input_tokens` to a conservative vendor-enforced input limit, and each call's `input_tokens_bound` at least that high and at least the serialized request size in bytes. Bound the output using the vendor's request field and the matching `output_tokens_bound`. The price calculation uses integer nanodollars and rounds upward. Every planned attempt is reserved, including a failed attempt; automatic retries are disabled. The cap is only as reliable as the operator-confirmed rates, charges and vendor-enforced limits; it is not an invoice or a guarantee of billing.
+
+Create a JSON plan containing `scenario`, `recorder`, and a nonempty ordered `calls` array. Each call provides `vendor` (`openai`, `anthropic`, `gemini`, or `kimi`), exact `model`, fixed `endpoint`, `input_tokens_bound`, `output_tokens_bound`, a `charges` array naming any applicable profile charges, and the vendor request `body`. Anthropic also requires `api_version`. The endpoint must be the standard endpoint for that vendor; Gemini includes the exact model in its path. Only text and user-defined function tools are supported; unknown options, media and vendor-hosted tools are refused. OpenAI uses `max_output_tokens`, Anthropic and Kimi use `max_tokens`, and Gemini uses `generationConfig.maxOutputTokens`.
+
+For OpenAI Responses, explicitly set `"store": false`; the only supported `include` value is `"reasoning.encrypted_content"`. For a continuation, an object of the form `{ "$previous": "/JSON/pointer" }` in a later request body inserts that subtree from the immediately preceding response using its original JSON bytes. The recorder keeps the complete original UTF-8 response bytes and their SHA-256 digest, and binds them and the exact sent request bytes into the chain. Invalid UTF-8, ambiguous duplicate JSON fields, unsafe private material or a redaction that would alter an artifact causes refusal rather than a rewritten replay artifact.
+
+## Plan and record
+
+Review the plan and price profile, then perform a dry-run using the same key-variable name, cap and confirmation required for a real run:
+
+```sh
+cargo run --locked --offline -p xtask -- capture-vendor \
+  --plan /secure/path/plan.json --price-profile xtask/operator-prices.toml \
+  --key-env VENDOR_API_KEY --cap-usd 1.00 --confirm-prices --dry-run
+```
+
+The dry-run prints the ordered vendor, endpoint, model, token bounds and per-call and cumulative nanodollar estimates. It makes no network calls and writes no candidate. An over-cap plan returns an error. After independent authorization and review, omit `--dry-run` and add `--output /secure/path/candidate.json`. The command prints the estimates before dispatch, uses one HTTPS attempt per leg with no automatic retries, and fails rather than persisting unsanitizable output. A new invocation is a new run: account for any liability from the prior attempt and obtain the required approval before trying again. It prints the final candidate digest; independently retain that digest **outside both the repository and the recorder output directory**. Do not rely on a digest stored alongside the fixture. No capture is silently promoted.
+
+The sanitizer drops secret-bearing headers and account, organization and project fields; replaces the supplied key; detects bearer tokens, `sk-` keys, Google `AIza` keys and common `org-`, `proj-` and `acct-` identifiers; and redacts URL query strings. Request IDs are kept only if they start with `req_` or `req-`, are at most 128 ASCII letters, digits, dots, underscores or hyphens, contain neither the key nor a known account identifier, and contain no account, organization, project, customer or user marker. Otherwise the value is `redacted`; absent headers use `unavailable`. Only an allowlisted content type is retained from response headers. Transport and vendor failures produce generic errors, not raw bodies. Unknown opaque or ambiguous data must be discarded, not presumed safe. Privacy review must still inspect the complete candidate: no automated pattern list can identify every possible account identifier or secret.
+
+## Verify and promote
+
+Use the independently retained anchor, not a value copied from the candidate:
+
+```sh
+cargo run --locked --offline -p xtask -- check-vendor-capture \
+  --fixture /secure/path/candidate.json --anchor "$TRUSTED_DIGEST"
+```
+
+A structurally intact candidate reports `unreviewed`, not accepted evidence. A previously labelled synthetic reports `synthetic`. A different named person must independently inspect origin and privacy, compare the candidate with the independently retained digest, and explicitly accept both. That person then promotes separately:
+
+```sh
+cargo run --locked --offline -p xtask -- promote-vendor-capture \
+  --fixture /secure/path/candidate.json --anchor "$TRUSTED_DIGEST" \
+  --approver REVIEWER_NAME --review-date YYYY-MM-DD --accept-origin --accept-privacy \
+  --output /secure/path/reviewed.json
+```
+
+Checking the reviewed output with the same anchor reports `reviewed`. The approver must differ from the recorder; altered candidates or attestations and missing approvals fail. The digest chain and attestation provide tamper evidence relative to the independently retained anchor and document review; they do **not** cryptographically prove vendor origin. A person who fabricates both an anchor and an approval can forge them. Preserve existing synthetic fixtures until reviewed live evidence is separately authorized and accepted.

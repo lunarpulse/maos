@@ -5,7 +5,7 @@ use xtask::vendor_capture::{safe_request_id, scrub, Capture, Golden, Leg, SCHEMA
 use xtask::vendor_capture_cli::{
     capture, capture_with, check, parse_cap, promote, CaptureOptions, CapturePlan,
 };
-use xtask::vendor_capture_price::{dry_run, Attempt, Budget, ModelPrice, PlannedAttempt, Profile};
+use xtask::vendor_capture_price::{Attempt, Budget, ModelPrice, Profile};
 use xtask::vendor_capture_record::{execute, record, Reply, Request, Run, Transport};
 use xtask::vendor_capture_wire::{raw_pointer, render};
 
@@ -51,7 +51,7 @@ fn private_response_material_never_becomes_a_candidate() {
         input_tokens_bound: 1000,
         output_tokens_bound: 10,
         charges: vec![],
-        body: json!({"model":"model","max_output_tokens":10}),
+        body: json!({"model":"model","max_output_tokens":10,"store":false}),
     }];
     let run = Run {
         scenario: "test",
@@ -68,8 +68,11 @@ fn private_response_material_never_becomes_a_candidate() {
         br#"{"text":"Bearer abcDEF1234567890"}"#,
         br#"{"text":"sk-abcdefghijklmnop"}"#,
         br#"{"account_id":"acct-local-secret","text":"hello"}"#,
+        br#"{"organizationId":"private-org","text":"hello"}"#,
+        br#"{"projectId":"private-project","text":"hello"}"#,
         br#"{"text":"https://vendor.test/path?token=hidden-value"}"#,
         br#"{"text":"secret-value","text":"safe"}"#,
+        br#"{"text":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}"#,
     ];
     let mut accepted = Vec::new();
     for (index, leaked) in leaks.iter().enumerate() {
@@ -83,6 +86,8 @@ fn private_response_material_never_becomes_a_candidate() {
                     "hidden-value",
                     "secret-value",
                     "acct-local-secret",
+                    "private-org",
+                    "private-project",
                 ] {
                     assert!(!error.contains(value));
                 }
@@ -121,7 +126,7 @@ fn complete_offline_capture_and_promotion_flow() {
         input_tokens_bound: 1000,
         output_tokens_bound: 10,
         charges: vec![],
-        body: json!({"model":"model","max_output_tokens":10}),
+        body: json!({"model":"model","max_output_tokens":10,"store":false}),
     };
     let mut plan = CapturePlan {
         scenario: "offline".into(),
@@ -142,6 +147,11 @@ fn complete_offline_capture_and_promotion_flow() {
     };
     let mut transport = FakeTransport(0);
     assert!(capture_with(options("", "1", true, None), &mut transport).is_err());
+    std::env::remove_var(key_name);
+    assert!(capture_with(options(key_name, "1", true, None), &mut transport).is_err());
+    std::env::set_var(key_name, "");
+    assert!(capture_with(options(key_name, "1", true, None), &mut transport).is_err());
+    std::env::set_var(key_name, "harmless-test-value");
     assert!(capture_with(options(key_name, "0", true, None), &mut transport).is_err());
     assert!(capture_with(options(key_name, "0.000000001", true, None), &mut transport).is_err());
     assert_eq!(transport.0, 0);
@@ -151,6 +161,17 @@ fn complete_offline_capture_and_promotion_flow() {
     assert!(capture_with(options(key_name, "1", true, None), &mut transport).is_err());
     assert_eq!(transport.0, 0);
     plan.calls[0].model = "model".into();
+    plan.calls[0].input_tokens_bound = 0;
+    std::fs::write(&plan_path, serde_json::to_vec(&plan).unwrap()).unwrap();
+    assert!(capture_with(options(key_name, "1", true, None), &mut transport).is_err());
+    plan.calls[0].input_tokens_bound = 1000;
+    plan.calls[0].output_tokens_bound = 0;
+    plan.calls[0].body["max_output_tokens"] = json!(0);
+    std::fs::write(&plan_path, serde_json::to_vec(&plan).unwrap()).unwrap();
+    assert!(capture_with(options(key_name, "1", true, None), &mut transport).is_err());
+    assert_eq!(transport.0, 0);
+    plan.calls[0].output_tokens_bound = 10;
+    plan.calls[0].body["max_output_tokens"] = json!(10);
     std::fs::write(&plan_path, serde_json::to_vec(&plan).unwrap()).unwrap();
     capture_with(options(key_name, "1", true, None), &mut transport).unwrap();
     assert!(capture(options(key_name, "1", false, Some(&candidate))).is_err());
@@ -218,6 +239,132 @@ fn complete_offline_capture_and_promotion_flow() {
     std::env::remove_var(key_name);
 }
 
+struct FailingTransport(usize);
+impl Transport for FailingTransport {
+    fn send(&mut self, _: &Request, _: &[u8], _: &str) -> Result<Reply, ()> {
+        self.0 += 1;
+        Err(())
+    }
+}
+
+struct VendorFake {
+    response: &'static str,
+    calls: usize,
+}
+impl Transport for VendorFake {
+    fn send(&mut self, _: &Request, body: &[u8], _: &str) -> Result<Reply, ()> {
+        self.calls += 1;
+        if self.calls == 2 {
+            assert!(std::str::from_utf8(body).unwrap().contains(r#"\u0063"#));
+        }
+        Ok(Reply {
+            status: 200,
+            headers: BTreeMap::new(),
+            body: self.response.as_bytes().to_vec(),
+            timestamp: chrono::Utc::now(),
+        })
+    }
+}
+
+#[test]
+fn four_vendor_tool_turns_replay_original_wire_fragments() {
+    let cases = [
+        (
+            "openai",
+            "https://api.openai.com/v1/responses",
+            r#"{"output":[{"type":"reasoning","encrypted_content":"artifact\u0063"},{"type":"function_call","name":"f","call_id":"call-1","arguments":"{}"}]}"#,
+            "/output/0",
+            json!({"model":"model","max_output_tokens":8,"input":"hello","store":false}),
+            "input",
+        ),
+        (
+            "anthropic",
+            "https://api.anthropic.com/v1/messages",
+            r#"{"content":[{"type":"thinking","thinking":"","signature":"artifact\u0063"},{"type":"tool_use","id":"call-1","name":"f","input":{}}]}"#,
+            "/content/0",
+            json!({"model":"model","max_tokens":8,"messages":[{"role":"user","content":"hello"}]}),
+            "messages",
+        ),
+        (
+            "kimi",
+            "https://api.moonshot.ai/v1/chat/completions",
+            r#"{"choices":[{"message":{"role":"assistant","reasoning_content":"artifact\u0063","tool_calls":[{"id":"call-1","type":"function","function":{"name":"f","arguments":"{}"}}]}}]}"#,
+            "/choices/0/message",
+            json!({"model":"model","max_tokens":8,"messages":[{"role":"user","content":"hello"}]}),
+            "messages",
+        ),
+        (
+            "gemini",
+            "https://generativelanguage.googleapis.com/v1beta/models/model:generateContent",
+            r#"{"candidates":[{"content":{"role":"model","parts":[{"thoughtSignature":"artifact\u0063","functionCall":{"name":"f","id":"call-1","args":{}}}]}}]}"#,
+            "/candidates/0/content",
+            json!({"generationConfig":{"maxOutputTokens":8},"contents":[{"role":"user","parts":[{"text":"hello"}]}]}),
+            "contents",
+        ),
+    ];
+    for (vendor, endpoint, response, pointer, body, field) in cases {
+        let price = Profile {
+            currency: "USD".into(),
+            effective: "2026-01-01".into(),
+            expires: "2026-12-31".into(),
+            source: "reviewed".into(),
+            test_only: false,
+            models: vec![ModelPrice {
+                vendor: vendor.into(),
+                model: "model".into(),
+                input_nanos_per_million: 1,
+                output_nanos_per_million: 1,
+                max_input_tokens: 1000,
+                charges_nanos: BTreeMap::new(),
+            }],
+        };
+        let first = Request {
+            vendor: vendor.into(),
+            endpoint: endpoint.into(),
+            model: "model".into(),
+            api_version: (vendor == "anthropic").then(|| "2026-10-21".into()),
+            input_tokens_bound: 1000,
+            output_tokens_bound: 8,
+            charges: vec![],
+            body,
+        };
+        let mut second = first.clone();
+        second.body[field] = match vendor {
+            "openai" => {
+                json!([{"$previous":pointer},{"$previous":"/output/1"},{"type":"function_call_output","call_id":"call-1","output":"ok"}])
+            }
+            "anthropic" => {
+                json!([{"role":"assistant","content":[{"$previous":pointer},{"$previous":"/content/1"}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"call-1","content":"ok"}]}])
+            }
+            "kimi" => {
+                json!([{"$previous":pointer},{"role":"tool","tool_call_id":"call-1","content":"ok"}])
+            }
+            "gemini" => {
+                json!([{"$previous":pointer},{"role":"user","parts":[{"functionResponse":{"name":"f","id":"call-1","response":{"result":"ok"}}}]}])
+            }
+            _ => unreachable!(),
+        };
+        let run = Run {
+            scenario: "tool continuation",
+            recorder: "operator",
+            tool_version: "1",
+            credential: "test-private-value",
+            profile: &price,
+            confirmed: true,
+            today: chrono::NaiveDate::from_ymd_opt(2026, 12, 19).unwrap(),
+            cap_nanos: 5,
+        };
+        let mut transport = VendorFake { response, calls: 0 };
+        let (capture, anchor) = record(&run, &[first, second], &mut transport).unwrap();
+        assert_eq!(transport.calls, 2);
+        assert_eq!(capture.verify(&anchor).unwrap(), "unreviewed");
+        assert_eq!(capture.legs[0].response_raw.as_bytes(), response.as_bytes());
+        assert!(capture.legs[1]
+            .request_raw
+            .contains(raw_pointer(response, pointer).unwrap()));
+    }
+}
+
 struct FakeTransport(usize);
 impl Transport for FakeTransport {
     fn permits_test_prices(&self) -> bool {
@@ -225,8 +372,9 @@ impl Transport for FakeTransport {
     }
     fn send(&mut self, _: &Request, body: &[u8], _: &str) -> Result<Reply, ()> {
         self.0 += 1;
-        if self.0 == 4 {
-            assert!(std::str::from_utf8(body).unwrap().contains(SIGNED_RAW));
+        let body = std::str::from_utf8(body).unwrap();
+        if body.contains("\"signed\"") {
+            assert!(body.contains(SIGNED_RAW));
         }
         Ok(Reply {
             status: 200,
@@ -247,7 +395,7 @@ fn recorder_refuses_unconfirmed_calls_and_runs_all_vendor_shapes() {
         (
             "openai",
             "https://api.openai.com/v1/responses",
-            json!({"model":"model","max_output_tokens":10}),
+            json!({"model":"model","max_output_tokens":10,"store":false}),
         ),
         (
             "anthropic",
@@ -262,24 +410,35 @@ fn recorder_refuses_unconfirmed_calls_and_runs_all_vendor_shapes() {
         (
             "gemini",
             "https://generativelanguage.googleapis.com/v1beta/models/model:generateContent",
-            json!({"generationConfig":{"maxOutputTokens":10}, "contents":[{"signed":{"$previous":"/signed"}}]}),
+            json!({"generationConfig":{"maxOutputTokens":10}}),
         ),
     ];
     let requests: Vec<_> = vendors
         .iter()
-        .map(|(vendor, endpoint, body)| Request {
-            vendor: (*vendor).into(),
-            endpoint: (*endpoint).into(),
-            model: "model".into(),
-            api_version: if *vendor == "anthropic" {
-                Some("2026-10-21".into())
-            } else {
-                None
-            },
-            input_tokens_bound: 1000,
-            output_tokens_bound: 10,
-            charges: vec![],
-            body: body.clone(),
+        .flat_map(|(vendor, endpoint, body)| {
+            let first = Request {
+                vendor: (*vendor).into(),
+                endpoint: (*endpoint).into(),
+                model: "model".into(),
+                api_version: if *vendor == "anthropic" {
+                    Some("2026-10-21".into())
+                } else {
+                    None
+                },
+                input_tokens_bound: 1000,
+                output_tokens_bound: 10,
+                charges: vec![],
+                body: body.clone(),
+            };
+            let mut second = first.clone();
+            let field = match *vendor {
+                "openai" => "input",
+                "anthropic" | "kimi" => "messages",
+                "gemini" => "contents",
+                _ => unreachable!(),
+            };
+            second.body[field] = json!([{"signed":{"$previous":"/signed"}}]);
+            [first, second]
         })
         .collect();
     let profile = Profile {
@@ -314,6 +473,17 @@ fn recorder_refuses_unconfirmed_calls_and_runs_all_vendor_shapes() {
     assert!(record(&run, &requests, &mut transport).is_err());
     assert_eq!(transport.0, 0);
     run.confirmed = true;
+    let mut failed = FailingTransport(0);
+    assert!(record(&run, &requests, &mut failed).is_err());
+    assert_eq!(failed.0, 1);
+    let mut unpriced = requests.clone();
+    unpriced[0].body["tools"] = json!([{"type":"web_search_preview"}]);
+    assert!(record(&run, &unpriced, &mut transport).is_err());
+    assert_eq!(transport.0, 0);
+    let mut invalid_endpoint = requests.clone();
+    invalid_endpoint[0].endpoint = "https://elsewhere.invalid".into();
+    assert!(record(&run, &invalid_endpoint, &mut transport).is_err());
+    assert_eq!(transport.0, 0);
     let dry = execute(&run, &requests, &mut transport, true).unwrap();
     assert!(dry.fits);
     assert!(dry.capture.is_none());
@@ -324,11 +494,13 @@ fn recorder_refuses_unconfirmed_calls_and_runs_all_vendor_shapes() {
     assert_eq!(transport.0, 0);
     run.cap_nanos = 100;
     let (capture, anchor) = record(&run, &requests, &mut transport).unwrap();
-    assert_eq!(transport.0, 4);
+    assert_eq!(transport.0, 8);
     assert_eq!(capture.verify(&anchor).unwrap(), "unreviewed");
     assert!(capture.legs.iter().all(|leg| leg.request_id == "redacted"));
-    assert_eq!(capture.legs[1].api_version, "2026-10-21");
-    assert!(capture.legs[3].request_raw.contains(SIGNED_RAW));
+    assert_eq!(capture.legs[2].api_version, "2026-10-21");
+    for index in [1, 3, 5, 7] {
+        assert!(capture.legs[index].request_raw.contains(SIGNED_RAW));
+    }
     assert_eq!(
         capture.legs[2].response_raw.as_bytes(),
         RESPONSE_RAW.as_bytes()
@@ -360,6 +532,16 @@ fn promotion_requires_independent_unchanged_review() {
         "2026-12-19",
         true,
         false,
+        today
+    )
+    .is_err());
+    assert!(Golden::promote(
+        candidate.clone(),
+        &anchor,
+        "reviewer",
+        "2026-12-18",
+        true,
+        true,
         today
     )
     .is_err());
@@ -404,7 +586,7 @@ fn sample() -> Capture {
                 echoed_model: "unavailable".into(),
                 api_version: "unavailable".into(),
                 request_timestamp: "2026-12-19T00:00:00Z".into(),
-                response_timestamp: "2026-12-19T00:00:01Z".into(),
+                response_timestamp: "2026-12-19T00:00:00Z".into(),
                 status: 200,
                 response_headers: BTreeMap::new(),
                 request_id: "unavailable".into(),
@@ -503,20 +685,10 @@ fn price_reservations_fail_closed_and_round_up() {
     let mut budget = Budget::new(price).unwrap();
     assert_eq!(budget.reserve(price).unwrap(), price);
     assert!(budget.reserve(1).is_err());
-    let plan = [PlannedAttempt {
-        endpoint: "/responses",
-        attempt: Attempt {
-            vendor: "openai",
-            model: "model",
-            input_tokens_bound: 1,
-            output_tokens_bound: 1,
-            charges: &charges,
-        },
-    }];
-    let (estimates, fits) = dry_run(&profile, &plan, today, true, price).unwrap();
-    assert!(fits);
-    assert_eq!(estimates[0].cumulative_usd_nanos, price);
-    assert!(!dry_run(&profile, &plan, today, true, price - 1).unwrap().1);
+    let mut continuation_budget = Budget::new(price * 2).unwrap();
+    assert_eq!(continuation_budget.reserve(price).unwrap(), price);
+    assert_eq!(continuation_budget.reserve(price).unwrap(), price * 2);
+    assert!(continuation_budget.reserve(1).is_err());
 }
 
 #[test]
