@@ -1,0 +1,260 @@
+//! Offline primitives for vendor capture candidates. A digest is not proof of origin.
+use chrono::{DateTime, Utc};
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+
+pub const SCHEMA_VERSION: u32 = 1;
+pub const UNAVAILABLE: &str = "unavailable";
+pub const REDACTED: &str = "redacted";
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Capture {
+    pub schema_version: u32,
+    pub classification: String,
+    pub scenario: String,
+    pub recorder: String,
+    pub tool_version: String,
+    pub legs: Vec<Leg>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Leg {
+    pub sequence: u32,
+    pub vendor: String,
+    pub endpoint: String,
+    pub requested_model: String,
+    pub echoed_model: String,
+    pub api_version: String,
+    pub request_timestamp: String,
+    pub response_timestamp: String,
+    pub status: u16,
+    pub response_headers: BTreeMap<String, String>,
+    pub request_id: String,
+    pub request: Value,
+    pub response: Value,
+    pub reserved_usd_nanos: u64,
+    pub usage: Value,
+    pub digest: String,
+}
+
+fn hash<T: Serialize>(value: &T) -> Result<String, &'static str> {
+    let bytes = serde_json::to_vec(value).map_err(|_| "cannot encode capture")?;
+    Ok(hex::encode(Sha256::digest(bytes)))
+}
+
+impl Capture {
+    fn seed(&self) -> Result<String, &'static str> {
+        hash(&(
+            self.schema_version,
+            &self.classification,
+            &self.scenario,
+            &self.recorder,
+            &self.tool_version,
+        ))
+    }
+
+    /// Seal all fields in order; retain the returned anchor independently.
+    pub fn seal(&mut self) -> Result<String, &'static str> {
+        let mut previous = self.seed()?;
+        for leg in &mut self.legs {
+            leg.digest.clear();
+            leg.digest = hash(&(&previous, &*leg))?;
+            previous.clone_from(&leg.digest);
+        }
+        Ok(previous)
+    }
+
+    /// Matching hashes establish integrity relative to an external anchor only.
+    pub fn verify(&self, anchor: &str) -> Result<&'static str, &'static str> {
+        if self.schema_version != SCHEMA_VERSION
+            || self.legs.is_empty()
+            || self.scenario.trim().is_empty()
+            || self.recorder.trim().is_empty()
+            || self.tool_version.trim().is_empty()
+        {
+            return Err("invalid capture metadata");
+        }
+        if self.classification == "synthetic" {
+            return Ok("synthetic");
+        }
+        if self.classification != "candidate" {
+            return Err("invalid capture classification");
+        }
+        if anchor.len() != 64
+            || !anchor
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        {
+            return Err("invalid anchor");
+        }
+        let mut previous = self.seed()?;
+        for (index, leg) in self.legs.iter().enumerate() {
+            if leg.sequence as usize != index
+                || !matches!(
+                    leg.vendor.as_str(),
+                    "openai" | "anthropic" | "gemini" | "kimi"
+                )
+                || leg.endpoint.trim().is_empty()
+                || leg.requested_model.trim().is_empty()
+                || leg.echoed_model.trim().is_empty()
+                || leg.api_version.trim().is_empty()
+                || leg.request_id.trim().is_empty()
+                || !(100..=599).contains(&leg.status)
+                || !leg.request.is_object()
+                || !leg.response.is_object()
+            {
+                return Err("invalid capture leg");
+            }
+            let start = DateTime::parse_from_rfc3339(&leg.request_timestamp)
+                .map_err(|_| "invalid timestamp")?;
+            let end = DateTime::parse_from_rfc3339(&leg.response_timestamp)
+                .map_err(|_| "invalid timestamp")?;
+            if start.offset().local_minus_utc() != 0
+                || end.offset().local_minus_utc() != 0
+                || end < start
+            {
+                return Err("invalid timestamp");
+            }
+            if leg.response_headers.keys().any(|k| {
+                !matches!(
+                    k.as_str(),
+                    "content-type" | "anthropic-version" | "openai-version"
+                )
+            }) {
+                return Err("invalid response header");
+            }
+            let mut unsigned = leg.clone();
+            unsigned.digest.clear();
+            let digest = hash(&(&previous, &unsigned))?;
+            if digest != leg.digest {
+                return Err("capture digest mismatch");
+            }
+            previous = digest;
+        }
+        if previous != anchor {
+            return Err("capture anchor mismatch");
+        }
+        Ok("unreviewed")
+    }
+}
+
+fn private_field(name: &str) -> bool {
+    let name = name.to_ascii_lowercase().replace('-', "_");
+    name.contains("authorization")
+        || name.contains("cookie")
+        || name.contains("api_key")
+        || name.contains("apikey")
+        || name.contains("secret")
+        || name == "account"
+        || name == "account_id"
+        || name == "organization"
+        || name == "organization_id"
+        || name == "project"
+        || name == "project_id"
+        || name == "user_id"
+}
+
+/// Sanitizes inspectable JSON recursively; returns whether a replacement was needed.
+/// The caller must discard a replay-required signed artifact if it was changed.
+pub fn scrub(value: &mut Value, key: &str) -> Result<bool, &'static str> {
+    if key.is_empty() {
+        return Err("empty credential");
+    }
+    let pattern = Regex::new(r"(?i)(?:sk-(?:proj-|ant-)?[a-z0-9_-]{12,}|AIza[a-z0-9_-]{20,}|org-[a-z0-9_-]{8,}|proj_[a-z0-9_-]{8,})").map_err(|_| "invalid scrub policy")?;
+    fn collect(v: &Value, identifiers: &mut Vec<String>) {
+        match v {
+            Value::Object(map) => {
+                for (name, value) in map {
+                    if private_field(name) {
+                        if let Some(id) = value.as_str().filter(|s| !s.is_empty()) {
+                            identifiers.push(id.to_owned());
+                        }
+                    } else {
+                        collect(value, identifiers);
+                    }
+                }
+            }
+            Value::Array(values) => {
+                for value in values {
+                    collect(value, identifiers);
+                }
+            }
+            _ => {}
+        }
+    }
+    fn walk(v: &mut Value, key: &str, pattern: &Regex, identifiers: &[String]) -> bool {
+        match v {
+            Value::Object(map) => {
+                let mut changed = false;
+                map.retain(|k, _| {
+                    let keep = !private_field(k)
+                        && !k.contains(key)
+                        && !pattern.is_match(k)
+                        && !identifiers.iter().any(|id| k.contains(id));
+                    changed |= !keep;
+                    keep
+                });
+                for v in map.values_mut() {
+                    changed |= walk(v, key, pattern, identifiers);
+                }
+                changed
+            }
+            Value::Array(values) => values.iter_mut().fold(false, |changed, v| {
+                walk(v, key, pattern, identifiers) || changed
+            }),
+            Value::String(s) => {
+                let mut clean = s.replace(key, "[redacted]");
+                for id in identifiers {
+                    clean = clean.replace(id, "[redacted]");
+                }
+                clean = pattern.replace_all(&clean, "[redacted]").into_owned();
+                if *s == clean {
+                    false
+                } else {
+                    *s = clean;
+                    true
+                }
+            }
+            _ => false,
+        }
+    }
+    let mut identifiers = Vec::new();
+    collect(value, &mut identifiers);
+    Ok(walk(value, key, &pattern, &identifiers))
+}
+
+/// Request IDs are kept only when they cannot contain credential or identity data.
+pub fn safe_request_id(value: Option<&str>, key: &str, identifiers: &[&str]) -> String {
+    let Some(value) = value else {
+        return UNAVAILABLE.into();
+    };
+    if key.is_empty()
+        || value.is_empty()
+        || value.len() > 128
+        || !value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+        || value.contains(key)
+        || identifiers
+            .iter()
+            .any(|id| !id.is_empty() && value.contains(id))
+    {
+        return REDACTED.into();
+    }
+    let mut candidate = Value::String(value.into());
+    if scrub(&mut candidate, key).unwrap_or(true) {
+        REDACTED.into()
+    } else {
+        value.into()
+    }
+}
+
+/// UTC clock representation for recorded legs.
+pub fn utc_now() -> String {
+    Utc::now().to_rfc3339()
+}

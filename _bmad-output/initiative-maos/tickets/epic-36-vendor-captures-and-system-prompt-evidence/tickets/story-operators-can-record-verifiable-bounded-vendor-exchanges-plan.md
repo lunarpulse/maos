@@ -2,9 +2,39 @@
 title: 'Operators can record verifiable bounded vendor exchanges'
 type: feature
 ticket: '1'
-status: ready-for-dev
+created: '2026-12-19'
+status: in-progress
+baseline_revision: '0bbd7086d86a3c00cfcaff795eae44f1883445e4'
 route: full
+route_source: auto
 risk: high
-review: deep
+review: thorough
 review_source: pinned
+lenses_ran: []
+review_loop_iteration: 0
+followup_review_recommended: false
+context: []
+warnings: []
+deferred: []
 ---
+
+## Auto Run Result
+
+Status: in-progress
+
+The prior no-subagents halt was waived by the orchestrator. The kernel source measured 29,349 physical lines before implementation. Independent review deferred to the orchestrator; self-review to be performed before handoff.
+
+## Planted-red evidence
+
+| Control | Production mutation | Red | Restore | Wall-clock |
+|---|---|---|---|---|
+| Privacy | `scrub` returned success without applying its recursive policy | `secret_and_identifiers_do_not_survive_scrubbing`: private material survived scrubbing | `cp /tmp/maos-vendor-capture-36-1-clean.rs xtask/src/vendor_capture.rs`, then `cmp` passed | 7.810 s |
+| Provenance | `verify` trusted stored digests instead of checking computed digests | `anchored_chain_rejects_tampering_and_reordering`: tampered fixture was accepted | same copy and `cmp` passed | 9.687 s |
+
+After restoring both mutations, `cargo test --locked --offline -p xtask --test vendor_capture_36_1` passed 2 tests. These are primitives only, not the completed recorder or an independent privacy review.
+
+## Remaining work
+
+- Finish the scrub policy and verifier integration, then implement the opt-in bounded four-vendor recorder, pricing and dry-run, separate anchored verification and independent promotion.
+- Add the named offline fake-transport integration target and record each required planted-red proof and restoration.
+- Document the operator workflow, measure the kernel again, run the story verification and required focused checks, and complete self-review before requesting the orchestrator's independent code and privacy reviews.
