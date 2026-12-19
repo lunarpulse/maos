@@ -32,8 +32,9 @@ The prior no-subagents halt was waived by the orchestrator. The kernel source me
 | Provenance | `verify` trusted stored digests instead of checking computed digests | `anchored_chain_rejects_tampering_and_reordering`: tampered fixture was accepted | same copy and `cmp` passed | 9.687 s |
 | Spend | `Budget::reserve` allowed one nanodollar over the cap | `price_reservations_fail_closed_and_round_up`: over-cap reservation was accepted | `cp /tmp/maos-price-36-1-clean.rs xtask/src/vendor_capture_price.rs`, then `cmp` passed | 7.662 s |
 | Dispatch | Recorder ignored the current-price confirmation | `recorder_refuses_unconfirmed_calls_and_runs_all_vendor_shapes`: unconfirmed calls ran | `cp /tmp/maos-record-36-1-clean.rs xtask/src/vendor_capture_record.rs`, then `cmp` passed | 7.399 s |
+| Promotion | Removed the self-approval refusal | `promotion_requires_independent_unchanged_review`: self-approval was accepted | `cp /tmp/maos-promotion-36-1-clean.rs xtask/src/vendor_capture.rs`, then `cmp` passed | 13.983 s |
 
-After restoring the mutations, `cargo test --locked --offline -p xtask --test vendor_capture_36_1` passed 4 tests. These are primitives only, not the completed recorder or an independent privacy review.
+After restoring the mutations, `cargo test --locked --offline -p xtask --test vendor_capture_36_1` passed 5 tests. These are primitives only, not the completed recorder or an independent privacy review.
 
 ## Remaining work
 

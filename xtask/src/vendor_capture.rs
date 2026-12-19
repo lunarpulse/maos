@@ -1,5 +1,5 @@
 //! Offline primitives for vendor capture candidates. A digest is not proof of origin.
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -140,6 +140,96 @@ impl Capture {
             return Err("capture anchor mismatch");
         }
         Ok("unreviewed")
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Attestation {
+    pub candidate_digest: String,
+    pub approver: String,
+    pub review_date: String,
+    pub origin_accepted: bool,
+    pub privacy_accepted: bool,
+    pub digest: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Golden {
+    pub candidate: Capture,
+    pub attestation: Attestation,
+}
+
+impl Golden {
+    pub fn promote(
+        candidate: Capture,
+        anchor: &str,
+        approver: &str,
+        review_date: &str,
+        origin_accepted: bool,
+        privacy_accepted: bool,
+        today: NaiveDate,
+    ) -> Result<Self, &'static str> {
+        if candidate.verify(anchor)? != "unreviewed" {
+            return Err("candidate not eligible for promotion");
+        }
+        let approver = approver.trim();
+        let mut reviewed_name = Value::String(approver.to_owned());
+        if approver.is_empty()
+            || approver.eq_ignore_ascii_case(candidate.recorder.trim())
+            || !approver
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'.' | b'_' | b'-'))
+            || approver.len() > 128
+            || scrub(&mut reviewed_name, "\0")?
+            || !origin_accepted
+            || !privacy_accepted
+        {
+            return Err("independent accepted review required");
+        }
+        let review = NaiveDate::parse_from_str(review_date, "%Y-%m-%d")
+            .map_err(|_| "invalid review date")?;
+        if review > today {
+            return Err("review date in future");
+        }
+        let digest = hash(&(
+            anchor,
+            approver,
+            review_date,
+            origin_accepted,
+            privacy_accepted,
+        ))?;
+        Ok(Self {
+            candidate,
+            attestation: Attestation {
+                candidate_digest: anchor.to_owned(),
+                approver: approver.to_owned(),
+                review_date: review_date.to_owned(),
+                origin_accepted,
+                privacy_accepted,
+                digest,
+            },
+        })
+    }
+
+    pub fn verify(&self, anchor: &str, today: NaiveDate) -> Result<&'static str, &'static str> {
+        if self.attestation.candidate_digest != anchor {
+            return Err("attestation digest mismatch");
+        }
+        let expected = Self::promote(
+            self.candidate.clone(),
+            anchor,
+            &self.attestation.approver,
+            &self.attestation.review_date,
+            self.attestation.origin_accepted,
+            self.attestation.privacy_accepted,
+            today,
+        )?;
+        if self.attestation.digest != expected.attestation.digest {
+            return Err("attestation changed");
+        }
+        Ok("reviewed")
     }
 }
 

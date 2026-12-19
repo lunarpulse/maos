@@ -5,6 +5,8 @@ use chrono::{DateTime, NaiveDate, Utc};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+#[derive(Clone, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Request {
     pub vendor: String,
     pub endpoint: String,
@@ -38,13 +40,36 @@ pub struct Run<'a> {
     pub cap_nanos: u64,
 }
 
+fn resolve_previous(value: &mut Value, previous: Option<&Value>) -> Result<(), &'static str> {
+    match value {
+        Value::Object(map) if map.len() == 1 && map.contains_key("$previous") => {
+            let pointer = map
+                .get("$previous")
+                .and_then(Value::as_str)
+                .ok_or("invalid continuation pointer")?;
+            *value = previous
+                .and_then(|v| v.pointer(pointer))
+                .ok_or("continuation unavailable")?
+                .clone();
+        }
+        Value::Object(map) => {
+            for value in map.values_mut() {
+                resolve_previous(value, previous)?;
+            }
+        }
+        Value::Array(values) => {
+            for value in values {
+                resolve_previous(value, previous)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 /// Refuses the whole run before transport unless every declared leg is bounded and priced.
 /// Transport errors are intentionally collapsed and never expose response bodies.
-pub fn record<T: Transport>(
-    run: &Run<'_>,
-    requests: &[Request],
-    transport: &mut T,
-) -> Result<(Capture, String), &'static str> {
+pub fn validate_plan(run: &Run<'_>, requests: &[Request]) -> Result<Vec<u64>, &'static str> {
     if run.credential.is_empty()
         || run.scenario.trim().is_empty()
         || run.recorder.trim().is_empty()
@@ -131,6 +156,15 @@ pub fn record<T: Transport>(
         preflight.reserve(amount)?;
         estimates.push(amount);
     }
+    Ok(estimates)
+}
+
+pub fn record<T: Transport>(
+    run: &Run<'_>,
+    requests: &[Request],
+    transport: &mut T,
+) -> Result<(Capture, String), &'static str> {
+    let estimates = validate_plan(run, requests)?;
     let mut budget = Budget::new(run.cap_nanos)?;
     let mut capture = Capture {
         schema_version: SCHEMA_VERSION,
@@ -141,10 +175,22 @@ pub fn record<T: Transport>(
         legs: Vec::new(),
     };
     for (index, request) in requests.iter().enumerate() {
+        let mut resolved = request.clone();
+        resolve_previous(
+            &mut resolved.body,
+            capture.legs.last().map(|leg| &leg.response),
+        )?;
+        if serde_json::to_vec(&resolved.body)
+            .map_err(|_| "invalid request body")?
+            .len() as u64
+            > resolved.input_tokens_bound
+        {
+            return Err("resolved input bound too small");
+        }
         budget.reserve(estimates[index])?;
         let started = Utc::now();
         let reply = transport
-            .send(request, run.credential)
+            .send(&resolved, run.credential)
             .map_err(|_| "transport failed")?;
         if !(200..300).contains(&reply.status) {
             return Err("vendor request failed");
@@ -187,7 +233,7 @@ pub fn record<T: Transport>(
             })
             .collect();
         let request_id = safe_request_id(id.map(String::as_str), run.credential, &identifiers);
-        let mut request_body = request.body.clone();
+        let mut request_body = resolved.body;
         let mut response_body = reply.body;
         // A changed payload may contain a signed artifact; never persist an altered one.
         if scrub(&mut request_body, run.credential)? || scrub(&mut response_body, run.credential)? {

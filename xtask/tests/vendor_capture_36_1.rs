@@ -1,13 +1,19 @@
 use serde_json::json;
 use std::collections::BTreeMap;
-use xtask::vendor_capture::{safe_request_id, scrub, Capture, Leg, SCHEMA_VERSION};
+use xtask::vendor_capture::{safe_request_id, scrub, Capture, Golden, Leg, SCHEMA_VERSION};
 use xtask::vendor_capture_price::{dry_run, Attempt, Budget, ModelPrice, PlannedAttempt, Profile};
 use xtask::vendor_capture_record::{record, Reply, Request, Run, Transport};
 
 struct FakeTransport(usize);
 impl Transport for FakeTransport {
-    fn send(&mut self, _: &Request, _: &str) -> Result<Reply, ()> {
+    fn send(&mut self, request: &Request, _: &str) -> Result<Reply, ()> {
         self.0 += 1;
+        if self.0 == 4 {
+            assert_eq!(
+                request.body["contents"][0]["signed"],
+                "opaque-signed-artifact"
+            );
+        }
         Ok(Reply {
             status: 200,
             headers: BTreeMap::from([
@@ -15,7 +21,7 @@ impl Transport for FakeTransport {
                 ("x-account-id".into(), "customer-123".into()),
                 ("anthropic-version".into(), "2026-10-21".into()),
             ]),
-            body: json!({"result":"ok"}),
+            body: json!({"result":"ok", "signed":"opaque-signed-artifact"}),
             timestamp: chrono::Utc::now(),
         })
     }
@@ -42,7 +48,7 @@ fn recorder_refuses_unconfirmed_calls_and_runs_all_vendor_shapes() {
         (
             "gemini",
             "https://generativelanguage.googleapis.com/v1beta/models/model:generateContent",
-            json!({"generationConfig":{"maxOutputTokens":10}}),
+            json!({"generationConfig":{"maxOutputTokens":10}, "contents":[{"signed":{"$previous":"/signed"}}]}),
         ),
     ];
     let requests: Vec<_> = vendors
@@ -93,9 +99,63 @@ fn recorder_refuses_unconfirmed_calls_and_runs_all_vendor_shapes() {
     assert_eq!(capture.verify(&anchor).unwrap(), "unreviewed");
     assert!(capture.legs.iter().all(|leg| leg.request_id == "redacted"));
     assert_eq!(capture.legs[1].api_version, "2026-10-21");
+    assert_eq!(
+        capture.legs[3].request["contents"][0]["signed"],
+        "opaque-signed-artifact"
+    );
     assert!(!serde_json::to_string(&capture)
         .unwrap()
         .contains("customer-123"));
+}
+
+#[test]
+fn promotion_requires_independent_unchanged_review() {
+    let mut candidate = sample();
+    let anchor = candidate.seal().unwrap();
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 19).unwrap();
+    assert!(Golden::promote(
+        candidate.clone(),
+        &anchor,
+        "operator",
+        "2026-12-19",
+        true,
+        true,
+        today
+    )
+    .is_err());
+    assert!(Golden::promote(
+        candidate.clone(),
+        &anchor,
+        "reviewer",
+        "2026-12-19",
+        true,
+        false,
+        today
+    )
+    .is_err());
+    assert!(Golden::promote(
+        candidate.clone(),
+        &"0".repeat(64),
+        "reviewer",
+        "2026-12-19",
+        true,
+        true,
+        today
+    )
+    .is_err());
+    let mut golden = Golden::promote(
+        candidate,
+        &anchor,
+        "reviewer",
+        "2026-12-19",
+        true,
+        true,
+        today,
+    )
+    .unwrap();
+    assert_eq!(golden.verify(&anchor, today).unwrap(), "reviewed");
+    golden.attestation.approver = "other".into();
+    assert!(golden.verify(&anchor, today).is_err());
 }
 
 fn sample() -> Capture {
