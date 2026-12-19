@@ -25,6 +25,7 @@ Operators can evaluate an invoice-review candidate with attributable, bounded in
 - R2 (PRs #30 and #42): Keep live evaluation opt-in and bounded, with explicit provider/model attribution, predictable abstention, and no partial report after governance failure.
 - R3 (PRs #38 and #40; private evaluations v1–v3): Distinguish workflow decision accuracy, exact evidence match, sufficient evidence, and abstention. Preserve the provenance and limits of the existing evidence.
 - R4 (v3 finding): Measure the old and revised prompts on the same new frozen corpus and define the acceptable tradeoff between false-ready routes, insufficient evidence, abstentions, and deadline performance before recommending a supported configuration.
+- R5 (operator amendment, 2026-12-19): Qualify a hosted-model configuration for supervised, read-only pilot use against the approved acceptance gates, record the operating decision with its limits, and bind the qualified prompt and model in a shipped pilot catalog.
 
 ## Constraints
 
@@ -37,6 +38,7 @@ Operators can evaluate an invoice-review candidate with attributable, bounded in
 - The merged runtime's replay, authorization, compare isolation, and late-response behavior remain supported by their recorded checks.
 - A clean checkout can reproduce the scoring contract on public synthetic fixtures; operators can reproduce the held-out measurement with private inputs supplied separately.
 - A matched evaluation and pre-agreed thresholds support an explicit operator decision. If evidence is insufficient, record a no-go rather than claiming model support or readiness.
+- A hosted-model configuration that passed the approved gates on two valid reports is recorded as eligible for supervised, read-only pilot use, with its limits, and its prompt digest and model pin are bound by a test. Eligibility does not activate or deploy anything.
 
 ## Boundaries
 
@@ -50,8 +52,10 @@ Operators can evaluate an invoice-review candidate with attributable, bounded in
 - [Migration and evidence record](migration-record.md)
 - [Epic 1 — Governed workflow runtime](tickets/epic-governed-workflow-runtime/epic-governed-workflow-runtime.md)
 - [Epic 2 — Evidence quality and operating decision](tickets/epic-evidence-quality/epic-evidence-quality.md)
+- [Epic 3 — Supervised pilot qualification on a hosted model](tickets/epic-supervised-pilot-qualification/epic-supervised-pilot-qualification.md)
 
 ## Notes
 
 - Decision (2026-12-03): Import DSA separately from the `initiative-maos` release board. The imported experimental outcomes close measurement tasks only; model support, production readiness, new spend, and implementation are not approved by migration.
 - The operator-approved [pilot acceptance charter](tickets/epic-evidence-quality/tickets/story-set-invoice-pilot-acceptance-criteria-before-live-evaluation.md#approved-charter) defines the evaluation limits; it does not authorize rollout.
+- Decision (2026-12-19): The operator amended the pilot acceptance charter and opened Epic 3 to qualify `claude-haiku-5-5` through the Anthropic API on the frozen v5 corpus, after the four Qwen 2.5 conditions produced a `no_go`. The amendment changes the model, the paid-inference and data-egress limits, and the corpus-reuse rule for this qualification only; the three gates, the 30-second hook deadline, and the compare-only live rule are unchanged. The operator also declined a new unseen holdout for this decision and accepted the recorded limit. See [story 3.1](tickets/epic-supervised-pilot-qualification/tickets/story-record-the-charter-amendment-and-go-decision.md).
