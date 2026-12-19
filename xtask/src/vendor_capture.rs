@@ -37,6 +37,9 @@ pub struct Leg {
     pub request_id: String,
     pub request: Value,
     pub response: Value,
+    pub request_raw: String,
+    pub response_raw: String,
+    pub response_raw_sha256: String,
     pub reserved_usd_nanos: u64,
     pub usage: Value,
     pub digest: String,
@@ -109,6 +112,17 @@ impl Capture {
                 || !leg.response.is_object()
             {
                 return Err("invalid capture leg");
+            }
+            let request_value: Value =
+                serde_json::from_str(&leg.request_raw).map_err(|_| "invalid raw request")?;
+            let response_value: Value =
+                serde_json::from_str(&leg.response_raw).map_err(|_| "invalid raw response")?;
+            if request_value != leg.request
+                || response_value != leg.response
+                || hex::encode(Sha256::digest(leg.response_raw.as_bytes()))
+                    != leg.response_raw_sha256
+            {
+                return Err("raw body mismatch");
             }
             let start = DateTime::parse_from_rfc3339(&leg.request_timestamp)
                 .map_err(|_| "invalid timestamp")?;

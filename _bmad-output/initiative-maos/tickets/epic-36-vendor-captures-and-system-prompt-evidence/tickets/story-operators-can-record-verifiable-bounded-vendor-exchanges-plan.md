@@ -33,14 +33,15 @@ The prior no-subagents halt was waived by the orchestrator. The kernel source me
 | Spend | `Budget::reserve` allowed one nanodollar over the cap | `price_reservations_fail_closed_and_round_up`: over-cap reservation was accepted | `cp /tmp/maos-price-36-1-clean.rs xtask/src/vendor_capture_price.rs`, then `cmp` passed | 7.662 s |
 | Dispatch | Recorder ignored the current-price confirmation | `recorder_refuses_unconfirmed_calls_and_runs_all_vendor_shapes`: unconfirmed calls ran | `cp /tmp/maos-record-36-1-clean.rs xtask/src/vendor_capture_record.rs`, then `cmp` passed | 7.399 s |
 | Promotion | Removed the self-approval refusal | `promotion_requires_independent_unchanged_review`: self-approval was accepted | `cp /tmp/maos-promotion-36-1-clean.rs xtask/src/vendor_capture.rs`, then `cmp` passed | 13.983 s |
+| Exact replay | Parsed and reserialized the selected prior response fragment | `noncanonical_signed_bytes_are_replayed_without_reserialization`: output no longer contained the original bytes | `cp /tmp/maos-wire-36-1-clean.rs xtask/src/vendor_capture_wire.rs`, then `cmp` passed | 11.454 s |
 
-After restoring the mutations, `cargo test --locked --offline -p xtask --test vendor_capture_36_1` passed 5 tests. These are primitives only, not the completed recorder or an independent privacy review.
+After restoring the mutations, `cargo test --locked --offline -p xtask --test vendor_capture_36_1` passed 6 tests. These are primitives only, not the completed recorder or an independent privacy review.
 
 ## Remaining work
 
-- Slice 1 remains incomplete: finish the scrub policy, provenance checks and verifier integration. In particular, the current JSON `Value` representation and continuation pointer reserialize signed artifacts and do not preserve noncanonical bytes; do not expose this recorder to live transport before implementing and proving byte-exact replay. Account identifiers outside recognized fields and headers also require further privacy review.
+- Slice 1 remains incomplete: finish the scrub policy, provenance checks and verifier integration. The recorder now retains original response bytes, binds their digest, and inserts raw selected subtrees into the exact request bytes handed to transport; duplicate JSON fields and account identifiers outside recognized fields and headers still require further privacy review.
 - Slice 2 remains incomplete: connect price profile verification to a checked-in profile and the CLI, establish provider-enforced input limits and all applicable charge semantics, and verify dry-run and cap enforcement at the outer CLI.
-- Slice 3 remains incomplete: connect and harden the four-vendor recorder, live transport and opt-in CLI; prove actual multi-leg continuations and byte-exact replay. The current integration target exercises five primitive controls with an injected fake, not the complete tool.
+- Slice 3 remains incomplete: connect and harden the four-vendor recorder, live transport and opt-in CLI; prove all actual multi-leg continuations. The current integration target exercises six primitive controls with an injected fake, not the complete tool.
 - Slice 4 remains incomplete: connect independent promotion and verification to separate commands, validate schema and synthetic fixtures, and expand tamper and approval coverage.
 - Add remaining offline integration and CLI tests and record each required planted-red proof and restoration.
 - Document the operator workflow, measure the kernel again, run the story verification and required focused checks, and complete self-review before requesting the orchestrator's independent code and privacy reviews.

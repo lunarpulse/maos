@@ -3,6 +3,7 @@ use crate::vendor_capture::{safe_request_id, scrub, Capture, Leg, SCHEMA_VERSION
 use crate::vendor_capture_price::{Attempt, Budget, Profile};
 use chrono::{DateTime, NaiveDate, Utc};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 #[derive(Clone, serde::Deserialize)]
@@ -20,13 +21,13 @@ pub struct Request {
 pub struct Reply {
     pub status: u16,
     pub headers: BTreeMap<String, String>,
-    pub body: Value,
+    pub body: Vec<u8>,
     pub timestamp: DateTime<Utc>,
 }
 
 /// The credential is supplied separately from the request and is never printable.
 pub trait Transport {
-    fn send(&mut self, request: &Request, credential: &str) -> Result<Reply, ()>;
+    fn send(&mut self, request: &Request, body: &[u8], credential: &str) -> Result<Reply, ()>;
 }
 
 pub struct Run<'a> {
@@ -38,33 +39,6 @@ pub struct Run<'a> {
     pub confirmed: bool,
     pub today: NaiveDate,
     pub cap_nanos: u64,
-}
-
-fn resolve_previous(value: &mut Value, previous: Option<&Value>) -> Result<(), &'static str> {
-    match value {
-        Value::Object(map) if map.len() == 1 && map.contains_key("$previous") => {
-            let pointer = map
-                .get("$previous")
-                .and_then(Value::as_str)
-                .ok_or("invalid continuation pointer")?;
-            *value = previous
-                .and_then(|v| v.pointer(pointer))
-                .ok_or("continuation unavailable")?
-                .clone();
-        }
-        Value::Object(map) => {
-            for value in map.values_mut() {
-                resolve_previous(value, previous)?;
-            }
-        }
-        Value::Array(values) => {
-            for value in values {
-                resolve_previous(value, previous)?;
-            }
-        }
-        _ => {}
-    }
-    Ok(())
 }
 
 /// Refuses the whole run before transport unless every declared leg is bounded and priced.
@@ -219,22 +193,17 @@ pub fn record<T: Transport>(
         legs: Vec::new(),
     };
     for (index, request) in requests.iter().enumerate() {
-        let mut resolved = request.clone();
-        resolve_previous(
-            &mut resolved.body,
-            capture.legs.last().map(|leg| &leg.response),
+        let raw_request = crate::vendor_capture_wire::render(
+            &request.body,
+            capture.legs.last().map(|leg| leg.response_raw.as_str()),
         )?;
-        if serde_json::to_vec(&resolved.body)
-            .map_err(|_| "invalid request body")?
-            .len() as u64
-            > resolved.input_tokens_bound
-        {
+        if raw_request.len() as u64 > request.input_tokens_bound {
             return Err("resolved input bound too small");
         }
         budget.reserve(estimates[index])?;
         let started = Utc::now();
         let reply = transport
-            .send(&resolved, run.credential)
+            .send(request, raw_request.as_bytes(), run.credential)
             .map_err(|_| "transport failed")?;
         if !(200..300).contains(&reply.status) {
             return Err("vendor request failed");
@@ -277,8 +246,11 @@ pub fn record<T: Transport>(
             })
             .collect();
         let request_id = safe_request_id(id.map(String::as_str), run.credential, &identifiers);
-        let mut request_body = resolved.body;
-        let mut response_body = reply.body;
+        let mut request_body: Value =
+            serde_json::from_str(&raw_request).map_err(|_| "invalid request body")?;
+        let raw_response = String::from_utf8(reply.body).map_err(|_| "invalid response body")?;
+        let mut response_body: Value =
+            serde_json::from_str(&raw_response).map_err(|_| "invalid response body")?;
         // A changed payload may contain a signed artifact; never persist an altered one.
         if scrub(&mut request_body, run.credential)? || scrub(&mut response_body, run.credential)? {
             return Err("private data would alter replay artifact");
@@ -303,6 +275,9 @@ pub fn record<T: Transport>(
             request_id,
             request: request_body,
             response: response_body,
+            request_raw: raw_request,
+            response_raw_sha256: hex::encode(Sha256::digest(raw_response.as_bytes())),
+            response_raw: raw_response,
             reserved_usd_nanos: estimates[index],
             usage: Value::Null,
             digest: String::new(),

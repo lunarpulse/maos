@@ -1,18 +1,34 @@
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use xtask::vendor_capture::{safe_request_id, scrub, Capture, Golden, Leg, SCHEMA_VERSION};
 use xtask::vendor_capture_price::{dry_run, Attempt, Budget, ModelPrice, PlannedAttempt, Profile};
 use xtask::vendor_capture_record::{execute, record, Reply, Request, Run, Transport};
+use xtask::vendor_capture_wire::{raw_pointer, render};
+
+const SIGNED_RAW: &str = r#"{ "z" : 18446744073709551617, "esc" : "\u0063", "a": 3 }"#;
+const RESPONSE_RAW: &str =
+    r#"{ "result":"ok", "signed": { "z" : 18446744073709551617, "esc" : "\u0063", "a": 3 } }"#;
+
+#[test]
+fn noncanonical_signed_bytes_are_replayed_without_reserialization() {
+    assert_eq!(
+        raw_pointer(RESPONSE_RAW, "/signed").unwrap().as_bytes(),
+        SIGNED_RAW.as_bytes()
+    );
+    let template = json!({"contents":[{"$previous":"/signed"}]});
+    let output = render(&template, Some(RESPONSE_RAW)).unwrap();
+    assert!(output.contains(SIGNED_RAW));
+    assert!(raw_pointer(RESPONSE_RAW, "/missing").is_err());
+    assert!(raw_pointer(r#"{"x":1,"x":2}"#, "/x").is_err());
+}
 
 struct FakeTransport(usize);
 impl Transport for FakeTransport {
-    fn send(&mut self, request: &Request, _: &str) -> Result<Reply, ()> {
+    fn send(&mut self, _: &Request, body: &[u8], _: &str) -> Result<Reply, ()> {
         self.0 += 1;
         if self.0 == 4 {
-            assert_eq!(
-                request.body["contents"][0]["signed"],
-                "opaque-signed-artifact"
-            );
+            assert!(std::str::from_utf8(body).unwrap().contains(SIGNED_RAW));
         }
         Ok(Reply {
             status: 200,
@@ -21,7 +37,7 @@ impl Transport for FakeTransport {
                 ("x-account-id".into(), "customer-123".into()),
                 ("anthropic-version".into(), "2026-10-21".into()),
             ]),
-            body: json!({"result":"ok", "signed":"opaque-signed-artifact"}),
+            body: RESPONSE_RAW.as_bytes().to_vec(),
             timestamp: chrono::Utc::now(),
         })
     }
@@ -108,9 +124,10 @@ fn recorder_refuses_unconfirmed_calls_and_runs_all_vendor_shapes() {
     assert_eq!(capture.verify(&anchor).unwrap(), "unreviewed");
     assert!(capture.legs.iter().all(|leg| leg.request_id == "redacted"));
     assert_eq!(capture.legs[1].api_version, "2026-10-21");
+    assert!(capture.legs[3].request_raw.contains(SIGNED_RAW));
     assert_eq!(
-        capture.legs[3].request["contents"][0]["signed"],
-        "opaque-signed-artifact"
+        capture.legs[2].response_raw.as_bytes(),
+        RESPONSE_RAW.as_bytes()
     );
     assert!(!serde_json::to_string(&capture)
         .unwrap()
@@ -189,6 +206,9 @@ fn sample() -> Capture {
                 request_id: "unavailable".into(),
                 request: json!({"input": "hello"}),
                 response: json!({"result": "ok"}),
+                request_raw: r#"{"input":"hello"}"#.into(),
+                response_raw: r#"{"result":"ok"}"#.into(),
+                response_raw_sha256: hex::encode(Sha256::digest(br#"{"result":"ok"}"#)),
                 reserved_usd_nanos: 1,
                 usage: json!({}),
                 digest: String::new(),
