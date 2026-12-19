@@ -47,3 +47,17 @@ cargo run --locked --offline -p xtask -- promote-vendor-capture \
 ```
 
 Checking the reviewed output with the same anchor and `--approval-commit "$REVIEWED_COMMIT"` reports `reviewed`; without the independently supplied reviewed commit it refuses. The approver must differ from the recorder; altered candidates or approval records and missing or unbound approvals fail. The digest chain and approval record provide tamper evidence relative to the independently retained anchors and document review; they do **not** cryptographically prove vendor origin or authenticate a reviewer. A person who fabricates both anchors and an approval can forge them. Preserve existing synthetic fixtures until reviewed live evidence is separately authorized and accepted.
+
+## Privacy gate and schemas
+
+Every approved tool argument, request body, response body and retained string passes one gate before the plan digest is printed, again before each dispatch (against every header seen so far), before sealing and again at verification: key and identifier scrubbing, the opacity check, a denylist of bearer, vendor-key, account, cookie and JWT shapes applied to every decoded form, and a full-value comparison of the credential and of every response header value **not** on the safe list (`content-type`, `content-length`, `content-encoding`, `date`, `connection`, `cache-control`, `server`, `transfer-encoding`, `vary`, `keep-alive`, the two version headers and request IDs) against every retained field, including base64, base64url, hex, percent and JSON-escaped forms. Short purely numeric header values (under eight digits) are ignored unless the header name is identity-shaped. Decoding that does not settle within four rounds or 256 forms refuses the run.
+
+Request and response bodies are checked against typed, variant-discriminated schemas covering exactly the fields in the checked-in synthetic continuation fixtures and the Epic 33/34 evidence notes. Refusals name the direction and a schema-known parent path only, never a key or value. Kimi `reasoning_content` is bounded nullable prose, accepted on the assumption that the operator approved the prompt; it is still compared against the key, identifiers and headers.
+
+## Residual limitations
+
+- Approval authenticates the record contents relative to a trusted commit, not a person or the vendor origin.
+- The schemas are conservative: a valid vendor field not listed in the fixtures or evidence notes is refused after the spend, and must be added by a reviewed change.
+- Only base64, base64url, hex, percent and JSON-escape encodings are examined; other encodings of a secret are not detected.
+- Vendor interoperability is **unverified**: the shapes come from documentation and synthetic fixtures, not live observation. Live captures are out of scope by operator decision.
+- Checked-in synthetic fixtures are always refused for promotion; the tests exercise them in memory only.

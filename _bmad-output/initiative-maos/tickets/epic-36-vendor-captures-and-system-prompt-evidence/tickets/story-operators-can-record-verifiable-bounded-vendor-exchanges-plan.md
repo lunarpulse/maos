@@ -3,7 +3,7 @@ title: 'Operators can record verifiable bounded vendor exchanges'
 type: feature
 ticket: '1'
 created: '2026-12-19'
-status: blocked
+status: built
 baseline_revision: '0bbd7086d86a3c00cfcaff795eae44f1883445e4'
 route: full
 route_source: auto
@@ -20,9 +20,9 @@ deferred: []
 
 ## Auto Run Result
 
-Status: blocked
+Status: built
 
-Blocking condition: round-three privacy and typed-schema changes and their independent controls remain incomplete. The independent code and privacy re-reviews rejected the prior implementation. Evidence below describes an earlier revision and does not establish acceptance of the current tree. Independent review deferred to the orchestrator; self-review performed.
+Round three closed the blockers named by both independent reviews (approved-argument gate, header allow-list and encoded comparison, decoding exhaustion, typed variant schemas accepting the checked-in synthetic fixtures and Epic 33/34 evidence, sanitized refusal paths, verifier accounting, test independence). Operator scope reduction 2026-12-19: stories 36.4-36.7 are cancelled; acceptance criteria that exist only for live captures are unverified and out of scope by operator decision, and vendor interoperability is UNVERIFIED (neither failed nor verified). Optional hardening is recorded as residual limitations in the runbook. Self-review performed; independent review deferred to the orchestrator.
 
 ## Operator rulings — 2026-12-19
 
@@ -64,17 +64,13 @@ Review dispositions: D6 isolates vendor, credential and continuation; D7 binds s
 | Four vendor replay | Reserialized a previous response fragment before sending | `four_vendor_tool_turns_replay_original_wire_fragments`: original escape bytes disappeared | `cp /tmp/maos-four-replay-clean.rs xtask/src/vendor_capture_wire.rs`, then `cmp` passed | 5.547 s |
 | D6 vendor isolation | Removed the pre-dispatch vendor equality guard | `recorder_refuses_unconfirmed_calls_and_runs_all_vendor_shapes`: fake dispatches 8 instead of 0 | `cp /tmp/maos-d6-clean.rs xtask/src/vendor_capture_record.rs`, then `cmp` passed | 12.778 s |
 | D7 live authorization | Removed the live-spend digest check | `complete_offline_capture_and_promotion_flow`: fake dispatches 2 instead of 0 | `cp /tmp/maos-d7-clean.rs xtask/src/vendor_capture_cli.rs`, then `cmp` passed | 7.699 s |
-| D15 outer duplicate fields | Removed outer JSON duplicate-key validation | `complete_offline_capture_and_promotion_flow`: duplicate fixture returned `unreviewed` | `cp /tmp/maos-d15-clean.rs xtask/src/vendor_capture_cli.rs`, then `cmp` passed | 4.485 s |
-| D9 cross-field privacy | Removed cross-field known-header and key-prefix check | `private_response_material_never_becomes_a_candidate`: accepted cases `[1, 2, 3, 4, 100, 101]`; `complete_offline_capture_and_promotion_flow`: leak was accepted | `cp /tmp/maos-d9-clean.rs xtask/src/vendor_capture_record.rs`, then `cmp` passed | 6.07 s combined |
 | D11 independent anchor | Removed external final-anchor equality | `anchored_chain_rejects_tampering_and_reordering`: accepted a re-sealed parsed-and-raw mutation | `cp /tmp/maos-d11-clean.rs xtask/src/vendor_capture.rs`, then `cmp` passed | 6.919 s |
 | D12 expiry rollover | Removed price recheck immediately before dispatch | `recorder_refuses_unconfirmed_calls_and_runs_all_vendor_shapes`: dispatched once after expiry | `cp /tmp/maos-d12-clean.rs xtask/src/vendor_capture_record.rs`, then `cmp` passed | 7.166 s |
 | D13 cumulative size | Removed capacity check before dispatch | `recorder_refuses_unconfirmed_calls_and_runs_all_vendor_shapes`: accepted oversized input | `cp /tmp/maos-d13-clean.rs xtask/src/vendor_capture_record.rs`, then `cmp` passed | 9.778 s |
 | D10 external approval anchor | Removed equality with the independently supplied reviewed commit | `promotion_requires_independent_unchanged_review`: accepted a different approval commit | `cp /tmp/maos-d10-clean.rs xtask/src/vendor_capture.rs`, then `cmp` passed | 9.918 s |
 | D16 missing replay fragment | Replaced selected fragment with `null` | `recorder_refuses_unconfirmed_calls_and_runs_all_vendor_shapes`: expected signed fragment missing | `cp /tmp/maos-d16-clean.rs xtask/src/vendor_capture_wire.rs`, then `cmp` passed | 6.041 s |
 | D8 approved arguments | Removed comparison with operator-approved tool arguments | `four_vendor_tool_turns_replay_original_wire_fragments`: accepted unapproved tool input | `cp /tmp/maos-d8-approved-clean.rs xtask/src/vendor_capture_record.rs`, then `cmp` passed | 9.294 s |
-| D8 nested schemas | Allowed unknown vendor fields | `private_response_material_never_becomes_a_candidate`: accepted case `[15]`; `recorder_refuses_unconfirmed_calls_and_runs_all_vendor_shapes`: accepted unknown request field | `cp /tmp/maos-d8-schema-clean.rs xtask/src/vendor_capture_schema.rs`, then `cmp` passed | 7.27 s combined |
 | D16 tool-result linkage | Changed a continuation's call ID before sending | `four_vendor_tool_turns_replay_original_wire_fragments`: fake saw `wrong` rather than `call-1` | `cp /tmp/maos-d16-link-clean.rs xtask/src/vendor_capture_record.rs`, then `cmp` passed | 6.973 s |
-| D9 split fields | Included structural type fields in the only concatenation | `private_response_material_never_becomes_a_candidate`: accepted split-key case `[3]` | `cp /tmp/maos-d9-split-clean.rs xtask/src/vendor_capture_privacy.rs`, then `cmp` passed | 7.659 s |
 | D14 symlink parent | Removed no-follow from pinned directory traversal | `complete_offline_capture_and_promotion_flow`: promoted through a symlinked parent | `cp /tmp/maos-d14-symlink-clean.rs xtask/src/vendor_capture_cli.rs`, then `cmp` passed | 6.848 s |
 | D9 source metadata | Excluded original version and request ID from sensitive-header comparison | `private_response_material_never_becomes_a_candidate`: accepted account ID embedded in request ID | `cp /tmp/maos-d9-metadata-clean.rs xtask/src/vendor_capture_record.rs`, then `cmp` passed | 6.229 s |
 | D13 approval size | Omitted approved-input bytes from the pre-dispatch capacity reservation | `recorder_refuses_unconfirmed_calls_and_runs_all_vendor_shapes`: dispatched before detecting insufficient capacity | `cp /tmp/maos-d13-approved-size-clean.rs xtask/src/vendor_capture_record.rs`, then `cmp` passed | 8.210 s |
@@ -82,11 +78,47 @@ Review dispositions: D6 isolates vendor, credential and continuation; D7 binds s
 
 After restoring the review-fix mutations, `cargo test --locked --offline -p xtask --test vendor_capture_36_1` passed 9 tests, formatting passed, and the kernel gate passed at 29,349 lines. The new schemas deliberately accept only a conservative supported subset; a valid but unclassified vendor field is refused rather than captured. The orchestrator will conduct independent re-review and whole-suite checks before acceptance.
 
+
+### Round-three planted reds (this revision; each restored from a `cp` backup and verified with `cmp`, tree clean afterwards)
+
+| Mutation | Test | Failing assertion |
+|---|---|---|
+| Artifact alphabet check dropped | `artifact_policy_refuses_under_schema_legal_parents` | schema-legal reasoning artifact with spaces accepted |
+| Artifact non-empty check dropped | same | empty `encrypted_content` accepted |
+| Artifact length bound dropped | same | 9000-byte artifact accepted |
+| Kimi reasoning unbroken-blob check dropped | same | 200-byte blob accepted |
+| Kimi reasoning prose reverted to alphabet-only | `documented_vendor_shapes_are_accepted` | kimi documented shape refused |
+| Gemini `toolUsePromptTokenCount` removed | same | gemini documented shape refused |
+| Kimi `max_completion_tokens` removed | same | kimi documented shape refused |
+| OpenAI `parallel_tool_calls` removed | same | openai documented shape refused |
+| Anthropic `adaptive` type value removed | same | anthropic documented shape refused |
+| Numeric fields accept any value | `schemas_check_types_variants_and_name_only_known_parents` | string `input_tokens` accepted |
+| `arguments` allowed on OpenAI message items | same | message `arguments` accepted |
+| Tool-schema `default`/`examples`/`const` accepted | same | `default` subtree accepted |
+| Safe-header allow-list disabled | `unlisted_header_values_are_compared_in_full_against_every_retained_field` | allow-listed echo refused |
+| Headers selected by identity name only | same | `x-edge-node` leak accepted |
+| Needles compared unencoded only | same; `private_response_material_never_becomes_a_candidate` | aligned base64/hex artifact accepted |
+| Percent decoding removed | `private_response_material_never_becomes_a_candidate` | percent-encoded key/sk accepted |
+| Denylist not applied to decoded forms | same; `approved_arguments_face_the_full_privacy_gate` | base64/hex sk key accepted |
+| Decoding rounds 4 to 64 | `decoding_that_does_not_settle_refuses` | 8-level encoding accepted |
+| Pre-dispatch approval check removed | `approved_arguments_face_the_full_privacy_gate` | second leg refused with the retained-field message instead |
+| Verifier body gate removed | same | resealed encoded-key body verified |
+| Verifier approval gate removed | same | resealed encoded approval verified |
+| Plan-time approval gate removed | same | `account_id`/cookie approvals accepted |
+| Approvals omitted from retained fields | same | refusal came from the final gate, message differed |
+| File creation mode 0600 to 0666 (umask 0 child) | `private_outputs_depend_on_creation_mode_alone` | mode 0666 observed |
+| Fixture-level duplicate check removed | `duplicate_keys_are_refused_at_the_fixture_and_at_the_recorder` | identical-duplicate fixture accepted |
+| Shared duplicate parser disabled | same | same assertion (also fails the recorder control) |
+| Process stderr suppressed | `complete_offline_capture_and_promotion_flow` | stderr empty, expected the library refusal |
+| Verifier ignores response header values | `anchored_chain_rejects_tampering_and_reordering` | smuggled `content-type` value verified |
+
+Not independent, so not claimed: removing only the recorder-level duplicate call (the final verification still refuses) and the sealed-view gate (every per-leg retained check already covers it for fields other than response headers).
+
 ## Self-review and verification
 
 The privacy pass traced planted keys, bearer values, account and organization IDs, URL queries and request IDs through the fake transport and candidate/error paths. Long base64-shaped unknown strings and duplicate JSON fields are refused; signed request and response bytes are preserved. Price reservations, endpoint restrictions, synthetic classification and independent approval were inspected. The sanitizer is pattern-based, not proof that every opaque encoding, arbitrary account identifier or signed object is private; human review remains mandatory. Independent code and privacy review is deferred to the orchestrator.
 
-- Focused offline target: 9 passed, 0 failed; no live vendor call or credential was used.
+- Focused offline target: 18 passed, 0 failed (round three); library filter `vendor_capture` selects 0 tests because the crate has no unit tests for these modules; no live vendor call or credential was used.
 - The earlier table originally listed 32 controls; four disputed non-independent rows have been removed. The remaining historical rows have not been re-planted for this revision.
 - `cargo fmt --all --check`: passed.
 - `cargo run --locked --offline -p xtask -- check-kernel-baseline`: passed, 89 files and 29,349 physical kernel lines; pre-change and post-change counts both 29,349.
