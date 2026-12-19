@@ -1,6 +1,6 @@
 ---
 title: "Verification set and known reds"
-type: feature
+type: story
 ticket: 4
 created: '2026-12-10'
 status: done

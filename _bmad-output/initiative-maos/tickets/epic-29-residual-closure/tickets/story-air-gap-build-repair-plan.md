@@ -1,6 +1,6 @@
 ---
 title: 'Air-gap build repair'
-type: feature
+type: story
 ticket: 6
 created: '2026-12-10'
 status: done

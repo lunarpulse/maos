@@ -4,10 +4,9 @@ title: "Model identity and profiles"
 parent: initiative-maos
 covers: ["R9"]
 sources: ["_bmad-output/initiative-maos/initiative-maos.md", "_bmad-output/initiative-maos/archive-v6/planning-artifacts/research/reasoning-model-adapter-design-2026-11-13.md", "_bmad-output/initiative-maos/tickets/epic-27-reasoning-model-adapter/epic-27-reasoning-model-adapter-retrospective.md", "_bmad-output/initiative-maos/tickets/epic-27-reasoning-model-adapter/preflight-post-ga-slices-2026-12-14.md"]
-companions: ["xtask/model-profiles.toml", "xtask/model-currency.toml"]
+companions: []
 after: []
-status: in-progress
-refined: true
+refined: false
 priority: normal
 risk: high
 ---
@@ -16,51 +15,47 @@ risk: high
 
 ## Description
 
-31.1–31.3 delivered model attribution, typed refusals and reviewed defaults. Two changes remain on the serving path: preserve existing wire behavior under profile resolution, then reject unsupported selections. The operator can review the OpenAI shutdown risk independently.
+Epic 27 made the manifest model pin reach the wire and fixed usage counting. This epic makes the model identity trustworthy end to end and moves model facts out of code: what was requested and what the provider returned are recorded apart, provider-local refusals carry the right type, defaults and per-family behavior live in a reviewed profile file, and ids nobody declared are refused before any network call.
 
 ## Outcome
 
-A manifest pin selects the intended model without a silent fallback. The operator can distinguish a compatibility regression, a deliberate refusal and a retirement notice.
+An operator can tell, for every provider call, which model was asked for and which one answered, and a mismatch is a refusal rather than a silent attribution. Model defaults and reasoning behavior are data under review, not literals in the composition root.
 
 ## Requirements
 
-R1 (parent R9; F1, F5): MAOS shall record requested and returned model identities separately alongside the exchange's validated usage.
+R1 (parent R9; 2026-12-06 attribution ruling; E27 retrospective F1, F5): Record the provider-requested model and the provider-returned model separately for every provider path, refuse an unapproved mismatch, never invent a returned id, never retroactively authenticate earlier receipts, and observe the cost frame (model, input and output tokens) in the witnesses.
 
-R2 (parent R9; F2–F4): MAOS shall distinguish local pin refusals, malformed content and header-based retry advice.
+R2 (parent R9; E27 retrospective F2–F4): Pin rejection before transport, partial Anthropic text and a lost retry hint fail or carry their own typed, observable meaning instead of a Serde error, a partial success or a body-derived delay.
 
-R3 (parent R9; S3a): MAOS shall use the reviewed provider default only in the absence of a manifest pin.
+R3 (parent R9; design S3a, Q6): A reviewed profile file carries each provider's default model; served-model precedence is manifest pin, then profile default, then unconfigured; the currency gate follows the file; request bodies are unchanged.
 
-R4 (parent R9; S3b): For admitted Anthropic requests, the shared sampling and thinking decision shall preserve pre-change request bytes.
+R4 (parent R9; design S3b, Q4–Q5): One resolver decides sampling and the Anthropic off switch, replacing the three exact-id stop-gaps, with byte-identical request bodies for every currently admitted input and judge provenance read from the same resolution.
 
-R5 (parent R9; S3c): If a selected model lacks a valid profile, then MAOS shall refuse it before transport.
+R5 (parent R9; design S3c, Q1): An id with no declared family and no exact entry, or below a family baseline, is refused before any network call, with a deterministic resolved-facts diff governed by declared expected changes.
 
-R6 (parent R9; S9): The operator shall review both OpenAI retirement exposures separately before the recorded shutdown date.
+R6 (parent R9; design S9): A written, reproducible model-profile steward procedure runs outside the runtime and escalates default, price, pinned-behavior and retirement changes.
 
 ## Constraints
 
-- Preserve 31.1–31.3: no aliases, no invented returned ID, no answer on mismatch, no partial success on malformed text, no body-derived retry delay. Preserve usage and cost evidence, existing receipts, collector override and unconfigured refusal.
-- The currency allowlist grants permission; a family match never grants it. Preserve Gemini's configured-model restriction and existing output ceilings.
-- No kernel edit, new dependency, feature, live provider call or spend. The 31.2 exception ended with that story. Keep the image cap unchanged.
+Plan zero kernel growth: the kernel is at 22,919 tokei lines against the 23,000 alarm, and even a line-neutral edit changes the pinned kernel hash. Where a slice needs a kernel error arm or cost-frame field, it carries an operator ruling before building. No new dependency or feature without a ruling (the profile file's parser needs one for `maos-providers`). No live provider call and no spend in any exit. Request bodies of currently admitted inputs stay byte-identical unless a story says otherwise.
 
 ## Preflight
 
-- The [31.2 plan](tickets/story-provider-refusals-and-partial-answers-carry-the-right-type-plan.md) records 22,948 kernel tokei lines against 23,000, not the earlier estimate of 22,919. Re-measure at pickup.
-- The [31.3 plan](tickets/story-a-reviewed-profile-file-carries-the-provider-default-models-plan.md) records a full-resolver image failure and a corrected defaults-only runtime projection. The corrected image had 151,648 bytes of margin. Require parity with offline resolution and actual image evidence; do not assume the whole parser fits.
-- `xtask/model-profiles.toml` records a 2027-01-14 shutdown for two IDs still allowed by `xtask/model-currency.toml`. Neither the offline gate nor this record proves live availability.
+Re-measured at `f9d3a8b9` on 2026-12-14 (full record: `_bmad-output/initiative-maos/tickets/epic-27-reasoning-model-adapter/preflight-post-ga-slices-2026-12-14.md`, cluster A). F1–F5 of the Epic 27 retrospective all still hold; Anthropic now extracts the validated returned model while OpenAI-compatible, Gemini and Ollama still attribute the requested id; the newer `complete_recorded` paths already demand exact request/response equality. Defaults live at `crates/maos-bin/src/main.rs:20285-20292` and are also consumed by admission and the eval collector (which deliberately overrides the orchestrator model), so 31.3 is L rather than M.
 
 ## Done when
 
-- Demonstrate an admitted pin, an unpinned default and a refused unsupported model through serving and recording. Observe actual bytes, zero sends on refusal and unchanged usage/identity checks. Explain every permitted profile difference.
-- Both OpenAI consumers have separate dated dispositions and escalation owners. A passing currency check alone is insufficient.
-- Reconcile F1/F5 against 31.1 and F2–F4 against 31.2 at the retrospective. Record the exact revision, nonzero witness counts, review, unchanged kernel and image gate results under the initiative proof rules.
+- Every story's exit passes hermetically at landing and records the exact revision and limits; no kernel growth, or an explicit ruled exception recorded in the story.
+- The Epic 27 retrospective's open items F1–F5 are each closed by a story here or explicitly accepted with a dated decision.
+- A retrospective of this epic is recorded.
 
 ## Boundaries
 
-No dialect change, new public error, profile discovery service, automated update, pin replacement or replay migration. 32.2 owns the report schema.
+No Responses or Kimi dialect (Epic 33), no intent/`Applied` contract or cassette schema (Epic 32), no continuations (Epic 34), no runtime model discovery, no streaming.
 
 ## Stories and review
 
-31.4 and 31.6 start from 31.3. The retirement review is read-only. 31.5 uses the 31.4 resolver and 31.2's typed refusal. 32.1 consumes that validated decision without waiting for 31.6.
+31.1 attribution first (riskiest identity boundary, ruled policy); 31.2 provider-error fidelity in the same kernel-boundary lane; 31.3 profile file and defaults (cut over atomically with the currency gate and the collector); 31.4 resolver; 31.5 refusal and diff; 31.6 steward. 31.1 and 31.2 form one ordered lane because both may touch the kernel inference boundary.
 
 ## References
 
@@ -74,6 +69,5 @@ No dialect change, new public error, profile discovery service, automated update
 - Decision (2026-12-14, operator): file the post-GA slices of Epic 27 as Epics 31–34 and close Epic 27; this epic takes S3a, S3b, S3c, S9 and the retrospective's attribution and provider-error findings.
 - Decision (2026-12-15, delegated for 31.1): require an exact model match; approve no aliases. A missing or invalid returned id is unknown and refuses the answer after accounting for validated usage. Keep the already charged reservation if the model differs or cannot be identified. The serving host records the pair in an inference-attribution Transparency Log event; existing cost/inference schemas and historical receipts do not change. No kernel exception.
 - Decision (2026-12-15, operator, 31.2 only): authorize the minimal kernel error and retry mapping and exact baseline re-pin, under the existing 23,000-line alarm. The local pin refusal is typed; retry delay uses the header, not the body. CI runs on the main landing only.
+- Open question: whether the profile resolver's unknown-family refusal needs distinct handling in 31.5.
 - Decision (2026-12-15, delegated for 31.3): embed the reviewed profile data and own its model in `maos-providers`; parse TOML through the existing `maos-bin` dependency for serving and the offline currency gate. No new dependency or feature.
-- Decision: 2026-12-19 — The operator approved compatibility before policy. Keep future and unknown direct-driver test behavior through 31.4; isolate inheritance and refusal changes in 31.5 using `ModelPinRefused`. No new kernel arm.
-- Decision: 2026-12-19 — Limit 31.6 to a reproducible offline retirement review. It reads the shipped profile and policy without waiting for the diff tool or touching the resolver. Escalate replacements, pricing and pinned behavior separately.

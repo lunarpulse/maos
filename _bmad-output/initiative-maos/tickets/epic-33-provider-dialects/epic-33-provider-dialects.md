@@ -6,9 +6,8 @@ covers: ["R9"]
 sources: ["_bmad-output/initiative-maos/initiative-maos.md", "_bmad-output/initiative-maos/archive-v6/planning-artifacts/research/reasoning-model-adapter-design-2026-11-13.md", "_bmad-output/initiative-maos/tickets/epic-27-reasoning-model-adapter/preflight-post-ga-slices-2026-12-14.md"]
 companions: []
 after: []
-status: dropped
 refined: false
-priority: deferred
+priority: normal
 risk: medium
 ---
 
@@ -16,36 +15,48 @@ risk: medium
 
 ## Description
 
-Dropped from this delivery. None of the three proposals identifies a compatibility failure that requires changing the current endpoint or API version now. A retirement warning alone does not select a replacement protocol.
+Serve the provider request shapes the profile file and the intent contract describe: OpenAI through the Responses API with no server-side storage, Kimi on Chat with its reasoning parameters, and Anthropic on its dated 2026-10-21 version as its own reviewed change.
 
 ## Outcome
 
-Existing clients keep their current dialects. No new provider capability is claimed.
+Pinned OpenAI, Kimi and Anthropic models are called the way their current vendor documentation requires, with typed, sanitized refusals and the returned model and receipt checks intact.
 
 ## Requirements
 
-R1 (parked; S5, Q7): Any future OpenAI Responses request shall disable storage with `store:false`.
+R1 (parent R9; design S5, Q7): OpenAI Responses calls send the resolved model with `store:false`, handle incomplete output including empty text with usage, and refuse invalid requests with a generic typed error; the returned-model and receipt checks of the recorded path remain.
 
-R2 (parked; S5): Any future Kimi reasoning request shall use documented Chat parameters for its exact pin.
+R2 (parent R9; design S5): Kimi stays on Chat with `max_completion_tokens` and reasoning effort, fixed sampling parameters omitted.
 
-R3 (parked; S7, Q2): Any future Anthropic version change shall receive separate review against request captures and judge evidence.
+R3 (parent R9; design S7, Q2): The Anthropic version flip to `2026-10-21` is its own reviewed change with reviewed goldens, after request cleanup.
+
+## Constraints
+
+Requires Epic 31's profile file and resolver and Epic 32's intent contract. Zero kernel growth unless a ruling says otherwise (new typed provider errors need exhaustive kernel arms). `store:false` is not a claim that every vendor retention is off. Goldens are reviewed, never re-blessed. No live call, no spend.
+
+## Preflight
+
+Re-measured at `f9d3a8b9` (record: `_bmad-output/initiative-maos/tickets/epic-27-reasoning-model-adapter/preflight-post-ga-slices-2026-12-14.md`, cluster B). `OpenAiProvider` serves OpenAI and Kimi on `/v1/chat/completions` today; S5 is M but can reach L if the receipt and evaluation-protocol path is coupled, so Responses and Kimi are separate stories. The version header is still `2023-06-01`; Anthropic evaluation comparability can change with S7.
 
 ## Done when
 
-No implementation exit applies. The three dropped entries do not block R9 or count as delivered. Reconsider one provider at a time with affected pins, dated vendor evidence and a failing offline fixture.
+- Every story's exit passes hermetically at landing with the exact revision and limits recorded.
+- A retrospective of this epic is recorded.
 
 ## Boundaries
 
-No endpoint switch, version bump, live re-recording, spend or change to attribution, usage and receipt checks. `store:false` is not a blanket retention guarantee.
+No dialect framework, no runtime discovery, no streaming, no continuation behavior.
+
+## Stories and review
+
+33.1 Responses; 33.2 Kimi; 33.3 the Anthropic flip, reviewed on its own.
 
 ## References
 
-- Parent — `_bmad-output/initiative-maos/initiative-maos.md`, R9 and Notes.
-- Original scope — [post-GA preflight](../epic-27-reasoning-model-adapter/preflight-post-ga-slices-2026-12-14.md), S5 and S7.
+- parent — `_bmad-output/initiative-maos/initiative-maos.md`, R9.
+- design — `_bmad-output/initiative-maos/archive-v6/planning-artifacts/research/reasoning-model-adapter-design-2026-11-13.md`, §§2, 5.3, 7, 9.
+- preflight — `_bmad-output/initiative-maos/tickets/epic-27-reasoning-model-adapter/preflight-post-ga-slices-2026-12-14.md`.
 
 ## Notes
 
-- Decision: 2026-12-19 — Operator scope replaces the 2026-12-14 filing. Remove all delivery dependencies; any new work must name the affected caller and applicable 32.1 outcome checks.
-- Dropped: 33.1 (R1) — no approved OpenAI pin migration. Reconsider with an explicit routing decision, incomplete-with-usage and receipt tests, and sanitized invalid-request handling. Keep Kimi separate.
-- Dropped: 33.2 (R2) — no demonstrated need for the Kimi effort change. Require a documented pin-specific failure and a Chat capture proving token cap, effort and sampling omissions.
-- Dropped: 33.3 (R3) — a proposed `2026-10-21` header is not itself a compatibility requirement. Retain `2023-06-01`; require dated support evidence, reviewed golden differences and 32.2 judge comparability before a separate change.
+- Decision (2026-12-14, operator): file these slices; the epic waits for 31.4 and 32.1.
+- Open question: whether all eligible OpenAI pins move to Responses at once or by profile.

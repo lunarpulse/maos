@@ -64,27 +64,29 @@ covers = ["R8"]
 id = 31
 slug = "epic-31-model-identity-and-profiles"
 title = "Model identity and profiles"
-description = "Preserve admitted requests, refuse unsupported models before transport and review retirement risks separately from pin changes."
+description = "Record requested and returned models apart, type provider refusals correctly, and move model defaults and reasoning facts into a reviewed profile file with refusal of undeclared ids."
 covers = ["R9"]
 
 [[epic]]
 id = 32
 slug = "epic-32-reasoning-intent-and-replay"
 title = "Reasoning intent, Applied and replay"
-description = "Use the validated profile decision to account for incomplete answers and distinguish actual judge settings from unrecorded replay."
+description = "Callers state reasoning intent, providers record what was applied, incomplete answers are typed outcomes, and replay evidence says what was and was not recorded."
 covers = ["R9"]
-after = [{ epic = 31, needs = "31.5 validated model selection and refusal on the 31.4 resolver; no dependency on the retirement review" }]
+after = [{ epic = 31, needs = "31.3 profile file and 31.4 resolver" }]
 
 [[epic]]
 id = 33
 slug = "epic-33-provider-dialects"
 title = "Provider dialects"
-description = "Dropped: require a documented compatibility need for a named pin before changing any provider dialect."
+description = "Serve OpenAI through Responses with no server-side storage, Kimi on Chat with reasoning parameters, and Anthropic on its 2026-10-21 version as a separate reviewed change."
 covers = ["R9"]
+after = [{ epic = 31, needs = "31.4 resolver" }, { epic = 32, needs = "32.1 intent and Applied contract" }]
 
 [[epic]]
 id = 34
 slug = "epic-34-continuations"
 title = "Continuations"
-description = "Dropped: no approved inference-port tool conversation requires continuation state."
+description = "Carry provider reasoning and tool state across turns safely once an approved multi-turn consumer exists."
 covers = ["R9"]
+after = [{ epic = 32, needs = "32.1 Applied and 32.3 cassette" }, { epic = 33, needs = "the selected provider's dialect story; 34.2 needs 33.1-33.3" }]
