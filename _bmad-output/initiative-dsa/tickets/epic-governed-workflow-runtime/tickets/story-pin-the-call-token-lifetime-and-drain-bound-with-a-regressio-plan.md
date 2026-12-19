@@ -3,7 +3,7 @@ title: 'Pin the call-token lifetime and drain bound with a regression test'
 type: feature
 ticket: 'story-pin-the-call-token-lifetime-and-drain-bound-with-a-regressio'
 created: '2026-12-18'
-status: built
+status: done
 baseline_revision: 'f81bad62'
 route: full
 route_source: auto
@@ -51,6 +51,8 @@ deferred: []
 - `crates/maos-kernel-core/src/scheduler/hook_dispatch.rs` -- `HookDispatcher::DEFAULT_TIME_CAP_SECONDS` (30), the dispatcher's hook deadline; unchanged.
 
 ## Tasks & Acceptance
+
+**Epic requirement:** R4 — preserve deadline abstention, a valid call token through the drain, and fail-closed behavior for unsettled calls.
 
 **Execution:**
 - [x] `crates/maos-bin/src/workflow.rs` -- replace `DRAIN_SECS`/`TOKEN_TTL_SECS` with `CallTiming`, derive the deadline from the dispatcher constant, add the debug-only shorten-only override -- injectable drain/lifetime
@@ -150,6 +152,16 @@ Status: built
 ## Verification
 
 **Commands:**
-- `env -u CI -u GITHUB_ACTIONS cargo test -p maos-bin --test workflow_live_cli` -- expected: 12 passed
+- `env -u CI -u GITHUB_ACTIONS cargo test -p maos-bin --test workflow_live_cli` -- expected: 11 passed
 - `env -u CI -u GITHUB_ACTIONS cargo check -p maos-bin --lib --release` and `--release --test workflow_live_cli` -- expected: compile (override compiled out; release-only test builds)
 - `env -u CI -u GITHUB_ACTIONS cargo test -p maos-bin --test workflow_cli --test workflow_evidence_cli` -- expected: 1 and 4 passed
+
+## Operator acceptance
+
+Decision: 2026-12-19, the operator explicitly requested that DSA 1.5 be marked done after its implementation merged, and that Epic 1 be closed. The `built` result above is the historical builder handoff; the plan's current status is `done`.
+
+- Landed change: [PR #75](https://github.com/lunarpulse/maos/pull/75), merge `198962d513418a47eb4a83172deaeee236562033`, merged at `2026-12-19T13:52:30Z`.
+- Exact-head proof: [hosted discipline run 50485829599](https://github.com/lunarpulse/maos/actions/runs/50485829599) concluded `success` on `f78a6422c5e1cb8353d0436613a300ee9906949c`; `aggregate`, `workspace-test-suite`, `cargo-deny`, `macos-check` and `release-ready` passed.
+- Final local checks after rebasing onto `375e9913`: `call_token_tests` 1 passed; `workflow_live_cli` 11 passed; `workflow_cli` 1 passed; `workflow_evidence_cli` 4 passed; `cohort_daemon_smoke_13_5c` 9 passed, 1 ignored; `check-serde-error-handling` 0 violations; `cargo fmt --check` and `cargo metadata --locked` passed. These are the recorded implementation checks, not a fresh execution during this documentation-only closure.
+- Criteria 1–2: the slow fake-provider response produces hook-deadline abstention, a complete counted report, and no capability denial. Criterion 3: the after-drain response aborts with `an inference call did not settle` and no report. Criterion 4: the planted short-token, short-drain, literal-60-second and one-second-short cases fail as recorded above. Criterion 5: the exact minted-token audit assertion pins 150 seconds and the dispatcher-derived deadline plus drain preserves 30/120/150.
+- Remaining limits: the release-only override test was compiled, not run locally; the separate `multi-provider` workflow still has the pre-existing `TokenUsage.reasoning_tokens` compilation error. Neither is represented as a new green result here. No live provider calls or operating-policy changes are authorized by closure.

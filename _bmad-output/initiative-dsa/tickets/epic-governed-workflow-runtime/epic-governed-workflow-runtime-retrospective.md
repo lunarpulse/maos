@@ -98,3 +98,17 @@ No blocking finding is open and no ticket is unfinished. The open items are acti
 - `pending_tickets` was empty. The machine verdict was rendered with no human decision, and an operator override is welcome.
 - Ranges were recovered from the PR merge commits in the migration record because no plan has a baseline.
 - No ADR was written, and no tree file other than this document was edited.
+
+## Closure addendum — 2026-12-19
+
+The original findings and verdict above describe the retrospective date and remain historical. The operator subsequently approved ticket 1.5 in this epic, then explicitly requested that ticket 1.5 be marked done and Epic 1 be closed.
+
+| Item | Resolution |
+|---|---|
+| F1 / action item 1: missing repeatable late-response regression | Closed by [PR #75](https://github.com/lunarpulse/maos/pull/75), merge `198962d513418a47eb4a83172deaeee236562033`. The fake-provider CLI tests cover settled abstention with a complete counted report and an unsettled fail-closed run without a report. The exact minted-token test and planted token/drain regressions are recorded in the [1.5 plan](tickets/story-pin-the-call-token-lifetime-and-drain-bound-with-a-regressio-plan.md#operator-acceptance). |
+| F3: duplicated hook-deadline literal | Closed in the same PR: the shipped deadline derives from `HookDispatcher::DEFAULT_TIME_CAP_SECONDS`; the token lifetime derives from deadline plus drain, preserving 30/120/150 seconds. |
+| F2 / action item 2: PR #25 attribution | Closed in story 1.1 and the [closure crosswalk](../../migration-record.md#closure-crosswalk): #25 is the dependency gate; the runtime and scope guard belong to #24. |
+| Action item 3: explicit epic closure | Completed on the operator's request; Epic 1 is `done`, and its Closure section maps R1–R4 and the exit criteria to evidence. |
+| F4 and process lesson | Historical import-baseline limits remain accepted. Ticket 1.5 records a baseline and the scaled injection/verification contract; no new implementation is deferred. |
+
+[Discipline run 50485829599](https://github.com/lunarpulse/maos/actions/runs/50485829599) passed on the exact PR head `f78a6422c5e1cb8353d0436613a300ee9906949c`. This resolves the retrospective's actionable open items without claiming a new full audit of the historical PRs or green results for the separate, pre-existing failing `multi-provider` workflow. The local release-only override test was compiled, not executed. Existing runtime and operating limits remain in force; closing the epic does not authorize deployment or close the initiative.
