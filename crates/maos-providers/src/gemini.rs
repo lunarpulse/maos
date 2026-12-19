@@ -386,6 +386,36 @@ mod tests {
     use maos_domain::ports::inference::InferenceOptions;
 
     #[test]
+    fn resumed_system_prompt_refusals_reach_gemini_driver() {
+        use crate::provider::test_support::{assert_system_prompt_transitions, request, Canned};
+        let endpoint = "https://generativelanguage.googleapis.com";
+        let model = "gemini-3.5-flash-lite";
+        let transport = Canned::new(&serde_json::json!({}));
+        let provider = GeminiProvider::with_api_key(
+            transport.clone(),
+            endpoint.into(),
+            model.into(),
+            "credential-sentinel".into(),
+        )
+        .unwrap();
+        let req = request(InferenceOptions {
+            max_tokens: 1024,
+            temperature: None,
+            model_id: None,
+        });
+        let applied = crate::provider::plain_applied(&req, model).unwrap();
+        let surface = crate::gemini_tool_turn::surface(model, applied.thinking.as_str());
+        assert_system_prompt_transitions(
+            &provider,
+            &transport,
+            endpoint,
+            provider.generation.unwrap(),
+            &surface,
+            req,
+        );
+    }
+
+    #[test]
     fn thinking_aware_sampling_gemini_records_an_effort_it_cannot_carry() {
         use crate::provider::test_support::{captured, published, request, Canned};
         use maos_domain::ports::inference::{

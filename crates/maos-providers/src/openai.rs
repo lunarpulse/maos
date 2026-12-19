@@ -980,6 +980,62 @@ mod tests {
     }
 
     #[test]
+    fn resumed_system_prompt_refusals_reach_openai_and_kimi_drivers() {
+        use crate::provider::test_support::{assert_system_prompt_transitions, request, Canned};
+        for (id, model, endpoint) in [
+            ("openai", "gpt-5.6-sol", "https://api.openai.com"),
+            ("openai", "gpt-6-sol", "https://api.openai.com"),
+            ("openai", "gpt-6.1-sol", "https://api.openai.com"),
+            ("openai", "gpt-6-luna", "https://api.openai.com"),
+            ("kimi", "kimi-k3.1-pro", "https://api.moonshot.ai"),
+        ] {
+            let transport = Canned::new(&serde_json::json!({}));
+            let secret = if id == "kimi" {
+                SecretKey::KimiApiKey
+            } else {
+                SecretKey::OpenAiApiKey
+            };
+            let provider = OpenAiProvider::build(
+                id,
+                secret,
+                transport.clone(),
+                endpoint.into(),
+                Some(model.into()),
+                "credential-sentinel".into(),
+            )
+            .unwrap();
+            let req = request(InferenceOptions {
+                max_tokens: 1024,
+                temperature: None,
+                model_id: None,
+            });
+            let resolution = resolve(id, &req, model).unwrap();
+            let thinking = resolution.applied.thinking.as_str();
+            let surface = match resolution.dialect {
+                Dialect::Responses { reasoning_effort } => crate::openai_tool_turn::surface(
+                    model,
+                    thinking,
+                    reasoning_effort.unwrap_or(""),
+                ),
+                Dialect::Kimi {
+                    reasoning_effort, ..
+                } => {
+                    crate::kimi_tool_turn::surface(model, thinking, reasoning_effort.unwrap_or(""))
+                }
+                _ => panic!("expected tool-turn dialect"),
+            };
+            assert_system_prompt_transitions(
+                &provider,
+                &transport,
+                endpoint,
+                provider.generation.unwrap(),
+                &surface,
+                req,
+            );
+        }
+    }
+
+    #[test]
     fn credential_store_failures_degrade_to_unconfigured() {
         let result = OpenAiProvider::new(
             std::sync::Arc::new(MockTransport(Vec::new())),

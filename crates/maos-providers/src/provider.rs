@@ -936,6 +936,112 @@ pub(crate) mod test_support {
         )
     }
 
+    /// Exercise resumed prompt transitions through a real driver with synthetic
+    /// prompt-bound state. The existing production gate cannot mint that state.
+    pub(crate) fn assert_system_prompt_transitions(
+        provider: &dyn super::Provider,
+        transport: &Canned,
+        endpoint: &str,
+        generation: maos_domain::ports::continuation::CredentialGeneration,
+        surface: &crate::tool_turn::Surface<'_>,
+        base: InferenceRequest,
+    ) {
+        use crate::tool_turn::{hold, BindingParts, Vetted};
+        use maos_domain::ports::continuation::{
+            AuthenticatedScope, ContinuationOutcome, ContinuationRefusal, ContinuationRequest,
+            OwnerAuthority, ToolDefinition,
+        };
+
+        let original = "SYSTEM-ORIGINAL-SENTINEL";
+        let changed = "SYSTEM-CHANGED-SENTINEL";
+        let artifact = b"ARTIFACT-PRIVATE-SENTINEL";
+        let tools = vec![ToolDefinition {
+            name: "calendar".into(),
+            description: "TOOL-PRIVATE-SENTINEL".into(),
+            input_schema: serde_json::json!({"type":"object"}),
+        }];
+        let owner = OwnerAuthority::new(|_| {
+            Some(AuthenticatedScope {
+                principal: "alice".into(),
+                task: "task".into(),
+            })
+        })
+        .owner_of(&base.capability_token);
+        let context = BindingParts {
+            provider: surface.provider,
+            endpoint,
+            model: surface.model,
+            thinking: surface.thinking,
+            setting: surface.setting,
+            api_version: surface.api_version,
+            generation: generation.bound_bytes(),
+            principal: "alice",
+            task: "task",
+            spirit_pid: base.spirit_pid,
+            prompt: &base.prompt,
+            system: Some(original),
+            tools: &tools,
+        }
+        .digest();
+        let held = hold(
+            surface.kind,
+            artifact,
+            &Vetted {
+                context,
+                resumed: false,
+                calls: Vec::new(),
+            },
+        );
+        for system in [Some(original), Some(changed), None] {
+            for preflight in [true, false] {
+                let req = base.clone().with_continuation(ContinuationRequest::resumed(
+                    owner.clone(),
+                    system.map(str::to_owned),
+                    tools.clone(),
+                    held.clone(),
+                    vec![],
+                ));
+                let result = if preflight {
+                    provider.check_intent(&req)
+                } else {
+                    provider.complete(&req).map(drop)
+                };
+                let Err(super::ProviderError::Serde(message)) = result else {
+                    panic!("expected typed continuation refusal: {result:?}");
+                };
+                for secret in [
+                    original,
+                    changed,
+                    "ARTIFACT-PRIVATE-SENTINEL",
+                    "TOOL-PRIVATE-SENTINEL",
+                    "credential-sentinel",
+                ] {
+                    assert!(!message.contains(secret), "{message}");
+                }
+                let outcome = req.continuation().unwrap().outcome();
+                if system == Some(original) {
+                    assert!(
+                        message.contains("continuation evidence is insufficient"),
+                        "{message}"
+                    );
+                    assert!(matches!(
+                        outcome,
+                        Some(ContinuationOutcome::Refused(ContinuationRefusal::Malformed))
+                    ));
+                } else {
+                    assert_eq!(message, "request refused: continuation binding_mismatch");
+                    assert!(matches!(
+                        outcome,
+                        Some(ContinuationOutcome::Dropped(
+                            ContinuationRefusal::BindingMismatch
+                        ))
+                    ));
+                }
+                assert_eq!(transport.calls(), 0);
+            }
+        }
+    }
+
     /// `req` with an empty capture slot installed, and the slot.
     pub(crate) fn captured(
         req: InferenceRequest,
