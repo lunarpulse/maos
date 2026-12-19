@@ -3,7 +3,7 @@ title: 'Supported continuation system prompts reach the vendor'
 type: feature
 ticket: '3'
 created: '2026-12-19'
-status: built
+status: done
 baseline_revision: '52f0afc29a93adc70db383c24b58835e4117e22d'
 route: full
 route_source: auto

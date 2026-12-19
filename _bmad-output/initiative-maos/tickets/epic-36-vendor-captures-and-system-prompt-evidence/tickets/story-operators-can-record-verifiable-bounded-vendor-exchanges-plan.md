@@ -3,7 +3,7 @@ title: 'Operators can record verifiable bounded vendor exchanges'
 type: feature
 ticket: '1'
 created: '2026-12-19'
-status: built
+status: done
 baseline_revision: '0bbd7086d86a3c00cfcaff795eae44f1883445e4'
 route: full
 route_source: auto
