@@ -80,6 +80,7 @@ After restoring the review-fix mutations, `cargo test --locked --offline -p xtas
 
 
 ### Round-three planted reds (this revision; each restored from a `cp` backup and verified with `cmp`, tree clean afterwards)
+| Numeric exemption ignores identity-bearing header names (identity detection disabled) | `numeric_header_exemption_is_by_known_name` | `x-ratelimit-account-id: 48291` accepted |
 
 | Mutation | Test | Failing assertion |
 |---|---|---|

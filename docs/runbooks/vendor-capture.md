@@ -60,5 +60,5 @@ Request and response bodies are checked against typed, variant-discriminated sch
 - The schemas are conservative: a valid vendor field not listed in the fixtures or evidence notes is refused after the spend, and must be added by a reviewed change.
 - Only base64, base64url, hex, percent and JSON-escape encodings are examined; other encodings of a secret are not detected.
 - Vendor interoperability is **unverified**: the shapes come from documentation and synthetic fixtures, not live observation. Live captures are out of scope by operator decision.
-- Operational numeric headers are exempt from comparison only by known name (rate-limit counters, `retry-after`, `age`, processing times); every other unlisted header value of four or more bytes is compared.
+- Operational numeric headers are exempt from comparison only by known counter name, and never when the name is identity-bearing (named `x-ratelimit-limit/remaining/reset-*` counters, `retry-after`, `age`, processing times); every other unlisted header value of four or more bytes is compared.
 - Checked-in synthetic fixtures are always refused for promotion; the tests exercise them in memory only.

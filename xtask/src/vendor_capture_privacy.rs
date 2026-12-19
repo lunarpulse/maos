@@ -43,6 +43,7 @@ const IDENTITY_NAME_PARTS: &[&str] = &[
     "token",
     "secret",
     "session",
+    "principal",
 ];
 
 fn percent_decode(input: &str) -> String {
@@ -250,13 +251,26 @@ fn meaningful(needle: &str, identity_named: bool) -> bool {
 
 /// Counters and timings from known operational headers; never account identifiers.
 fn benign_numeric(name: &str, value: &str) -> bool {
-    let name = name.to_ascii_lowercase();
+    let name = name.to_ascii_lowercase().replace('_', "-");
+    // Identity-bearing names take precedence over every numeric exemption.
+    if IDENTITY_NAME_PARTS.iter().any(|part| name.contains(part))
+        || name
+            .split('-')
+            .any(|segment| matches!(segment, "id" | "ids" | "number" | "no"))
+    {
+        return false;
+    }
+    let counter = |prefix: &str| {
+        ["limit", "remaining", "reset"]
+            .iter()
+            .any(|kind| name.starts_with(&format!("{prefix}{kind}-")))
+    };
     let known = matches!(
         name.as_str(),
         "retry-after" | "age" | "openai-processing-ms" | "x-envoy-upstream-service-time"
-    ) || name.starts_with("x-ratelimit-")
-        || name.starts_with("ratelimit-")
-        || name.starts_with("anthropic-ratelimit-");
+    ) || counter("x-ratelimit-")
+        || counter("ratelimit-")
+        || counter("anthropic-ratelimit-");
     let digits = value
         .trim()
         .trim_end_matches("ms")

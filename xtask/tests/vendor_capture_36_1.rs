@@ -2133,6 +2133,27 @@ fn numeric_header_exemption_is_by_known_name() {
     )
     .expect("a rate-limit count is not an identifier");
     assert_eq!(capture.verify(&anchor).unwrap(), "unreviewed");
+    for name in [
+        "x-ratelimit-account-id",
+        "x-ratelimit-limit-user-id",
+        "ratelimit-org",
+    ] {
+        for value in ["48291", "48291357"] {
+            let result = record(
+                &plan_run(&profile),
+                &[minimal_request("openai")],
+                &mut Scripted::new(
+                    &[(name, value), ("x-request-id", &format!("req-{value}"))],
+                    &[r#"{"id":"resp-1","output":[]}"#],
+                ),
+            );
+            assert_eq!(
+                result.err(),
+                Some("private material in retained fields"),
+                "{name}"
+            );
+        }
+    }
     let result = record(
         &plan_run(&profile),
         &[minimal_request("openai")],
