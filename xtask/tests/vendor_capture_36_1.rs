@@ -1,6 +1,7 @@
 use serde_json::json;
 use std::collections::BTreeMap;
 use xtask::vendor_capture::{safe_request_id, scrub, Capture, Leg, SCHEMA_VERSION};
+use xtask::vendor_capture_price::{dry_run, Attempt, Budget, ModelPrice, PlannedAttempt, Profile};
 
 fn sample() -> Capture {
     Capture {
@@ -49,6 +50,64 @@ fn secret_and_identifiers_do_not_survive_scrubbing() {
         "redacted"
     );
     assert_eq!(safe_request_id(None, key, &[]), "unavailable");
+}
+
+#[test]
+fn price_reservations_fail_closed_and_round_up() {
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 19).unwrap();
+    let profile = Profile {
+        currency: "USD".into(),
+        effective: "2026-12-01".into(),
+        expires: "2026-12-31".into(),
+        source: "operator reviewed".into(),
+        models: vec![ModelPrice {
+            vendor: "openai".into(),
+            model: "model".into(),
+            input_nanos_per_million: 1,
+            output_nanos_per_million: 1,
+            charges_nanos: BTreeMap::from([("fixed".into(), 5)]),
+        }],
+    };
+    let charges = vec!["fixed".into()];
+    let attempt = Attempt {
+        vendor: "openai",
+        model: "model",
+        input_tokens_bound: 1,
+        output_tokens_bound: 1,
+        charges: &charges,
+    };
+    let price = profile.estimate(&attempt, today, true).unwrap();
+    assert_eq!(price, 6);
+    assert!(profile.estimate(&attempt, today, false).is_err());
+    assert!(profile
+        .estimate(
+            &attempt,
+            chrono::NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(),
+            true
+        )
+        .is_err());
+    let unknown = Attempt {
+        model: "unknown",
+        ..attempt
+    };
+    assert!(profile.estimate(&unknown, today, true).is_err());
+    let mut budget = Budget::new(price).unwrap();
+    assert_eq!(budget.reserve(price).unwrap(), price);
+    assert!(budget.reserve(1).is_err());
+    let plan = [PlannedAttempt {
+        endpoint: "/responses",
+        attempt: Attempt {
+            vendor: "openai",
+            model: "model",
+            input_tokens_bound: 1,
+            output_tokens_bound: 1,
+            charges: &charges,
+        },
+    }];
+    let (estimates, fits) = dry_run(&profile, &plan, today, true, price).unwrap();
+    assert!(fits);
+    assert_eq!(estimates[0].cumulative_usd_nanos, price);
+    assert!(!dry_run(&profile, &plan, today, true, price - 1).unwrap().1);
 }
 
 #[test]
