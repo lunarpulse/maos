@@ -33,3 +33,9 @@ Same method (workspace bins and test fixtures built first, `--no-fail-fast`); no
 | `maos-journey-test` | 151 / 0 | 151 / 0 |
 | `xtask` | 1,399 / 0 | 1,399 / 0 |
 | `maos-bin` (8 identical environment reds at both) | 2,082 / 8 | 2,138 / 8 |
+
+## Integration branch `integrate/maos-final` (merge of origin/main and the epic 31-36 branch)
+
+The merge had kept this branch's `crates/maos-bin/src/workflow.rs`, which dropped origin/main's call-timing code (`CallTiming`, the debug-only timing override file, the 150 s call-token lifetime). Three `workflow_live_cli` tests (`timed::*`) failed as a result. `workflow.rs` is now origin/main's version, which already carries the reasoning-intent options this branch needs.
+
+After the fix: `workflow_live_cli` 11/11, `workflow::call_token_tests` 1/1, `worker_terminal_facts_17_7` 36/36, `check-kernel-baseline` 29,349. Whole `maos-bin` (`--no-fail-fast`) fails exactly the same 8 names listed above (7 in `spawned_scope_17_3c`, 1 in `wasm_skill_authoring_20_8`); no new failure.

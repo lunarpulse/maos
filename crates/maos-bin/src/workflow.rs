@@ -14,7 +14,7 @@ use maos_domain::ports::inference::{
 use maos_kernel_core::capability::CapabilityRegistryAdapter;
 use maos_kernel_core::iac::transparency_log::{FrameKind, TransparencyLogAdapter};
 use maos_kernel_core::scheduler::control_block::ScbLifecycleState;
-use maos_kernel_core::scheduler::{make_spirit_obj, HookOutcome};
+use maos_kernel_core::scheduler::{make_spirit_obj, HookDispatcher, HookOutcome};
 use maos_spirit_abi::ctx::Ctx;
 use maos_spirit_abi::lifecycle::{FramePayload, Spirit};
 use maos_topology::{
@@ -39,11 +39,86 @@ struct PendingReply {
 /// workflow treats it as a hard governance fault, never a per-case verdict.
 pub const MODEL_ATTRIBUTION_REFUSAL: &str = "model attribution refused";
 const MAX_FILE_BYTES: usize = 1024 * 1024;
-/// The dispatcher abandons an inference hook after 30 s; `end_run` then waits this long for it.
-const DRAIN_SECS: u64 = 120;
-/// A call token must outlive every call the run still waits for. The kernel rechecks the token
-/// after the provider answers, so a shorter TTL turns a slow answer into a governance abort.
-const TOKEN_TTL_SECS: u32 = 30 + DRAIN_SECS as u32;
+
+/// The hook deadline and the drain that bound one live inference call; the call token's
+/// lifetime follows from them ([`CallTiming::token_ttl_secs`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CallTiming {
+    /// How long the dispatcher lets an inference hook run before it abandons it.
+    pub(crate) hook_deadline_secs: u64,
+    /// How long `end_run` waits for a call whose hook the dispatcher abandoned.
+    pub(crate) drain_secs: u64,
+}
+
+impl CallTiming {
+    /// What ships: the dispatcher's own hook deadline (30 s) and a 120 s drain.
+    pub(crate) const SHIPPED: Self = Self {
+        hook_deadline_secs: HookDispatcher::DEFAULT_TIME_CAP_SECONDS,
+        drain_secs: 120,
+    };
+
+    /// A call token must outlive every call the run still waits for: the hook deadline plus the
+    /// drain. The kernel rechecks the token after the provider answers, so a shorter lifetime
+    /// turns a slow answer into a governance abort.
+    pub(crate) const fn token_ttl_secs(&self) -> u32 {
+        (self.hook_deadline_secs + self.drain_secs) as u32
+    }
+}
+
+/// The timing this process runs under: [`CallTiming::SHIPPED`], unless a debug build's test
+/// override was loaded by [`prepare`].
+static TIMING: OnceLock<CallTiming> = OnceLock::new();
+
+pub(crate) fn call_timing() -> CallTiming {
+    TIMING.get().copied().unwrap_or(CallTiming::SHIPPED)
+}
+
+/// Debug builds only (compiled out under `--release`, so a shipped binary cannot be told to
+/// change its timing): a JSON `{"hook_deadline_secs", "drain_secs"}` file in the MAOS home lets
+/// a test shrink the deadline and drain so it needs no 30 s or 120 s waits. It can only
+/// shorten them. It is not read from arguments or the environment.
+#[cfg(debug_assertions)]
+const TIMING_OVERRIDE_FILE: &str = "workflow-call-timing.test.json";
+
+#[cfg(debug_assertions)]
+fn load_timing_override(home: &Home) -> Result<()> {
+    let path = home.0.join(TIMING_OVERRIDE_FILE);
+    if !path.try_exists()? {
+        return Ok(());
+    }
+    let timing: CallTiming = serde_json::from_str(&read(&path)?)?;
+    let shipped = CallTiming::SHIPPED;
+    if !(1..=shipped.hook_deadline_secs).contains(&timing.hook_deadline_secs)
+        || !(1..=shipped.drain_secs).contains(&timing.drain_secs)
+    {
+        return Err(format!(
+            "{}: each value must be at least 1 and the override may only shorten the shipped timing",
+            path.display()
+        )
+        .into());
+    }
+    TIMING
+        .set(timing)
+        .map_err(|_| "workflow call timing already set")?;
+    Ok(())
+}
+
+#[cfg(not(debug_assertions))]
+fn load_timing_override(_: &Home) -> Result<()> {
+    Ok(())
+}
+
+/// The manifest's `[budget]` section that lowers the dispatcher's hook deadline for this
+/// process's workflow Spirits; empty at the shipped timing, so a shipped manifest is unchanged.
+fn budget_section() -> String {
+    let deadline = call_timing().hook_deadline_secs;
+    if deadline == CallTiming::SHIPPED.hook_deadline_secs {
+        return String::new();
+    }
+    format!("\n[budget]\ncontext_window_size = 8192\ntime_cap_seconds = {deadline}\n")
+}
+
 const USAGE: &str = "Usage:\n  maos workflow plan <topology.toml> <new-plan.json>\n  maos workflow apply <plan.json> <approved-digest>\n  maos workflow run <workflow-id> <input.json>\n  maos workflow eval <workflow-id> <cases.json>\n  maos workflow compare <candidate-plan.json> <candidate-digest> <cases.json> [--repeat <1-20>]";
 
 fn read(path: &Path) -> Result<String> {
@@ -216,6 +291,7 @@ pub fn prepare(args: &[String]) -> Result<Option<Pending>> {
         return Err("workflow cannot be combined with MAOS_ONE_SHOT".into());
     }
     let home = Home::resolve()?;
+    load_timing_override(&home)?;
     if let [_, candidate, digest, cases, rest @ ..] = args {
         let repeat = match rest {
             [_, count] => count.parse().ok().filter(|count| (1..=20).contains(count)),
@@ -759,7 +835,8 @@ impl GovernedInference {
     /// Ends a run: waits for hooks the dispatcher timed out but did not join, then bumps the
     /// generation so none can start a call for it. Returns the governance fault, if any.
     async fn end_run(&self) -> Option<String> {
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(DRAIN_SECS);
+        let deadline =
+            tokio::time::Instant::now() + std::time::Duration::from_secs(call_timing().drain_secs);
         loop {
             {
                 let mut meter = self.meter.lock().unwrap();
@@ -842,7 +919,7 @@ impl GovernedInference {
             Scope::ProviderInfer {
                 provider: provider.to_owned(),
             },
-            TOKEN_TTL_SECS,
+            call_timing().token_ttl_secs(),
             [0; 32],
             IntentClass::Standard,
         )
@@ -864,6 +941,7 @@ impl GovernedInference {
                 model_id: Some(model.to_owned()),
                 temperature: Some(0.0),
                 max_tokens: 1024,
+                ..Default::default()
             },
             Some(provider.to_owned()),
             Vec::new(),
@@ -1027,9 +1105,10 @@ cpu_max_pct = 10
 memory_max_mb = 64
 [sandbox]
 tier = "T0"
-{scopes}
+{scopes}{budget}
 "#,
-                version = agent.version
+                version = agent.version,
+                budget = budget_section(),
             );
             let gated = gate_manifest(&manifest, &|name| name == spirit_id)?;
             let reply = Arc::new(Mutex::new(None));
@@ -1317,3 +1396,6 @@ fn encode_digest(value: &mut Value) {
         ));
     }
 }
+
+#[cfg(test)]
+mod call_token_tests;
