@@ -4,9 +4,9 @@ title: "Reasoning intent, Applied and replay"
 parent: initiative-maos
 covers: ["R9"]
 sources: ["_bmad-output/initiative-maos/initiative-maos.md", "_bmad-output/initiative-maos/archive-v6/planning-artifacts/research/reasoning-model-adapter-design-2026-11-13.md", "_bmad-output/initiative-maos/tickets/epic-27-reasoning-model-adapter/preflight-post-ga-slices-2026-12-14.md"]
-companions: []
+companions: ["tests/judge-config.toml"]
 after: []
-refined: false
+refined: true
 priority: normal
 risk: high
 ---
@@ -15,43 +15,45 @@ risk: high
 
 ## Description
 
-Callers say what they want from a reasoning model (how much thinking, how deterministic); the provider layer records what it actually applied; an empty or incomplete answer is a typed outcome that every caller handles after accounting; and replay evidence says honestly which of those settings were recorded and which were not.
+Use 31.5's validated model selection on existing endpoints. Keep a provider's incomplete response distinguishable from a usable answer. Make the judge report what actually happened, including when the evidence cannot say.
 
 ## Outcome
 
-Every model call can be explained after the fact: intent, what was applied, what was degraded, what it cost, and whether the answer was complete. Historical replay evidence is never presented as newly observed wire behavior.
+An operator can explain an incomplete answer's cost and tell an observed judge setting from a request or a historical unknown.
 
 ## Requirements
 
-R1 (parent R9; design S4, 27.2 deferral): The domain contract carries reasoning and determinism intent and `Applied` (including an explicit unrecorded variant), preserves the optional reasoning-token breakdown that 27.2 deferred, without double billing, thinking is resolved before sampling, a thinking-only token-cap exhaustion returns an incomplete result with its usage, and Researcher, Hello, Butler, Orchestrator, Mira, Nash and the judge each fail or proceed explicitly on empty or incomplete text after accounting, with current total ceilings kept.
+R1 (parent R9; S4): When a provider responds, MAOS shall expose the applied settings, completion status and accounted usage to the caller.
 
-R2 (parent R9; design S4 judge contract, Q3): The judge contract becomes prefer-greedy with the recorded `Applied`, the judge-config gate, the evaluation report and the distill sidecar accept truthful null-with-reason provenance, and no consumer infers sampling from a model list.
+R2 (parent R9; Q3): The judge report shall distinguish recorded settings from unrecorded or mixed evidence.
 
-R3 (parent R9; design S6, §5.7): Journey cassettes record the canonical plan digest, `Applied`, the optional reasoning-token breakdown (never invented for historical entries) and the incomplete stop; existing entries are labeled unrecorded-v1 or seed and are the only ones that skip strict plan comparison.
+R3 (parked; S6): A future journey recording format shall detect drift from the recorded plan.
 
-R4 (parent R9; design S6, Epic 28/29 evidence): The strict Spirit replay archive keeps its externally hash-bound bytes and truthful unrecorded semantics, or gets a separately versioned migration; frozen packets stay byte-exact.
+R4 (parent R9; S6): When historical evidence lacks applied settings, replay shall report them as unrecorded without modifying the evidence.
 
 ## Constraints
 
-Zero kernel growth unless a ruling in the story says otherwise (the design estimates ten kernel lines; the actual delta is unmeasured, and the exhaustive error mapping and the logged intent both sit in the kernel against 81 lines of headroom). Frozen evaluation packets, label custody and archive SHA receipts are never rewritten. No live call, no spend.
+- Preserve manifest and judge pins, retry and token ceilings, exact returned-model checks, usage accounting and disclosure limits. No kernel edit, new dependency, live provider run or spend.
+- Never reinterpret historical requests, seeds or model capabilities as observations. Preserve strict archive validation, existing receipts, frozen packet bytes, label custody and prompt-version checks.
+- Existing policy for unsupported thinking-off requests applies: refuse for judges and short classifiers; record any permitted degradation elsewhere. Near-off is not off.
 
 ## Preflight
 
-Re-measured at `f9d3a8b9` (full record: `_bmad-output/initiative-maos/tickets/epic-27-reasoning-model-adapter/preflight-post-ga-slices-2026-12-14.md`, cluster B). The design's M estimate for S4 and S6 is too small: the Spirit archive (`maos.spirit-replay-archive.v1`), distill and halt readers, the judge-config gate and the evaluation report are new consumers, Mira and Nash are new callers, and three artifact families (journey cassettes, Spirit archives, frozen packets) have different trust properties and must not be bulk-rewritten.
+The [post-GA review](../epic-27-reasoning-model-adapter/preflight-post-ga-slices-2026-12-14.md), cluster B, separates journey cassettes, strict Spirit archives and frozen packets. The current judge configuration requests sampling parameters that are not necessarily transmitted. A report boolean cannot encode missing evidence. Change the producers and readers together, not the historical files.
 
 ## Done when
 
-- Every story's exit passes hermetically at landing with the exact revision and limits recorded.
-- Intent, applied settings and incomplete outcomes are observable for every caller, and no replay consumer presents unrecorded history as observed.
-- A retrospective of this epic is recorded.
+- A hermetic capped response reaches each of the seven callers with one accounted usage total and no false success. A complete control remains usable. Observe actual settings on the current endpoint.
+- Compare the judge request, sidecar and report for observed, omitted, mixed and missing settings. Replay original archives unchanged; reject altered receipts or packets. No migration is needed.
+- Record nonzero witness counts, exact revision, review and retrospective under the initiative proof rules. A zero-match filter is not evidence.
 
 ## Boundaries
 
-No new dialect (Epic 33), no continuation bytes (Epic 34), no profile file or resolver (Epic 31), no relabeling of old live captures as authenticated plans.
+No cassette v2 writer, historical backfill, archive rewrite, new provider dialect, continuation state, workload budget redesign or new public diagnostic taxonomy.
 
 ## Stories and review
 
-32.1 the contract and callers; 32.2 the judge and evaluation protocol, which lands after 32.1 and keeps every intermediate revision honest; 32.3 the journey cassette; 32.4 the Spirit archive, which waits for a ruling on historical readability.
+32.1 follows 31.5 because the same provider path resolves model policy and intent. It owns caller outcomes and the distinction between applied and unrecorded data. 32.2 owns the only judge schema change and proves read-only replay compatibility.
 
 ## References
 
@@ -62,5 +64,7 @@ No new dialect (Epic 33), no continuation bytes (Epic 34), no profile file or re
 ## Notes
 
 - Decision (2026-12-14, operator): file these slices; this epic waits for Epic 31's profile file and resolver (31.3, 31.4).
-- Open question: whether Mira and Nash need typed incomplete diagnostics beyond their existing empty-text refusals.
-- Open question: whether historical Spirit archives stay readable as unrecorded or get a separately versioned migration (32.4).
+- Decision: 2026-12-19 — Require all seven callers, including Mira, Nash and the judge, to handle incomplete results before consuming text. Reuse existing failure surfaces. Require a separate ruling if the plan cannot avoid a kernel change.
+- Decision: 2026-12-19 — Supersede the original dependency with 31.5 before 32.1. Preserve the existing report contract until 32.2; never label an inferred value as newly observed.
+- Dropped: R3 (32.3) — no current consumer requires strict plan comparison. Reconsider only with a named journey reader and evidence that existing replay cannot detect a consequential mismatch.
+- Dropped: 32.4 as a separate change — 32.2 owns R4. Retain hash-bound v1 evidence; a new writer needing additional fields requires a separate decision.

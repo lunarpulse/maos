@@ -1,6 +1,6 @@
 ---
 title: 'Round two re-review'
-type: story
+type: feature
 ticket: 5
 created: '2026-12-10'
 status: done

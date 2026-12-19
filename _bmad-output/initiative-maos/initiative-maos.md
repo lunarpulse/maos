@@ -16,7 +16,17 @@ companions:
 
 ## Description
 
-Continue the operator-approved Enterprise-Fit lane after the Always-On Host, and retain the independent reasoning-model and Spirit evaluation tracks. This ticket tree imports the registered scope and recorded results of E23–E28; it does not extend or re-approve them.
+E23–E30 retain their recorded acceptance limits. The remaining work protects model selection and makes incomplete answers and judge evidence trustworthy on existing provider endpoints.
+
+## Remaining delivery order
+
+| Start | Deliverable | Evidence required before the next dependent change |
+|---|---|---|
+| Now, in parallel | [31.6 — retirement review](tickets/epic-31-model-identity-and-profiles/tickets/story-the-model-profile-steward-procedure.md) | Separate the default from the pinned evaluation model. Escalate both before the recorded shutdown; do not substitute either. |
+| Now | [31.4 — request compatibility](tickets/epic-31-model-identity-and-profiles/tickets/story-one-resolver-decides-sampling-and-the-anthropic-off-switch.md) | Compare actual request bytes against pre-change captures. |
+| After 31.4 | [31.5 — model refusal](tickets/epic-31-model-identity-and-profiles/tickets/story-unknown-model-ids-are-refused-before-any-network-call.md) | Refuse unsupported IDs before transport; account for every intentional change. |
+| After 31.5 | [32.1 — incomplete answers](tickets/epic-32-reasoning-intent-and-replay/tickets/story-reasoning-intent-and-applied-reach-every-caller.md) | Observe usage once and explicit outcomes at all seven callers. |
+| After 32.1 | [32.2 — judge evidence](tickets/epic-32-reasoning-intent-and-replay/tickets/story-the-judge-and-evaluation-reports-record-what-was-applied.md) | Report observed settings separately from unrecorded history. Prove strict replay without changing archived bytes. |
 
 ## Outcome
 
@@ -40,7 +50,7 @@ R7 (2026-12-10 residual-closure ruling; E29): Close the recorded E24–E28 resid
 
 R8 (2026-12-12 production-adoption ruling; E30): Use the measured Mira signal-v2 and Nash phrasing-v2 prompts in production while preserving strict replay of historical evidence.
 
-R9 (2026-12-14 post-GA filing ruling; E31–E34): Make model identity trustworthy and model facts reviewed data, then record reasoning intent and what was applied, serve the provider dialects the profiles describe, and carry continuations only for an approved consumer; each slice is individually filed and the manifest pin stays authoritative.
+R9 (E31–E32; 2026-12-19): MAOS shall preserve authoritative model pins and distinguish requested settings from observed provider behavior on existing inference paths.
 
 ## Constraints
 
@@ -56,6 +66,7 @@ R9 (2026-12-14 post-GA filing ruling; E31–E34): Make model identity trustworth
 - E28's protocol and prompt checks retain their named witnesses, and no replay or calibration claim exceeds its provenance and review evidence.
 - E29 exits through its hermetic closure test.
 - E30 exits when offline captures match the measured v2 bytes and historical v1 archives replay without becoming eligible for new collection.
+- For R9, demonstrate a pinned call, an unsupported model with zero sends, and a billed incomplete answer through the existing caller and judge paths using offline fixtures. Replay must not fabricate settings. Require both active epic exits, including the separate retirement review.
 - The required retrospective and preflight records exist before opening the next Enterprise-Fit epic, and release-specific approvals remain separate from epic status.
 
 ## Boundaries
@@ -65,6 +76,7 @@ R9 (2026-12-14 post-GA filing ruling; E31–E34): Make model identity trustworth
 - Previously closed epics, ops, parking-lot and unfiled work are not bulk-converted. E0–E22 history stays at its legacy paths; the frozen `_bmad-output/implementation-artifacts/sprint-status.yaml` keeps their rows, and `check-rc-readiness` reads its E20 keys.
 - E29 closes recorded E24–E28 residuals only. It extends no approval for live or paid evaluation, hosted CI, release, or kernel changes.
 - E30 adopts only the two measured prompts. It does not change holdouts, authorize new spend or promote other Spirits.
+- No new endpoint, API version, continuation, cassette format, archive migration, automatic model replacement or scheduled network collection. A retirement notice triggers review, not permission to change pins.
 
 ## References
 
@@ -87,3 +99,6 @@ R9 (2026-12-14 post-GA filing ruling; E31–E34): Make model identity trustworth
 - Decision (operator 2026-11-30, cutover): this tree is committed in the code repository (repo store, default output folder) and travels with code PRs; it supersedes the absolute shared output folder. The E23–E28 rows and action items are removed from the v6 tracker, and the E23–E28 v6 epic and story files on `main` are moved under `archive-v6/main-2398d248/` (or removed when byte-identical to the archive). `cargo xtask check-ticket-tree` validates the tree in CI. See `migration-record.md` § Cutover.
 - Decision (operator 2026-12-12): file production adoption separately from 28.4; use its local evidence, not a new live run.
 - Decision (operator 2026-12-14): close Epic 27 on its two filed stories and file the remaining design slices S3a–S9, plus the Epic 27 retrospective's attribution and provider-error findings, as Epics 31–34 (requirement R9). Preflight record: `_bmad-output/initiative-maos/tickets/epic-27-reasoning-model-adapter/preflight-post-ga-slices-2026-12-14.md`.
+- Decision: 2026-12-19 — The operator narrowed R9 to 31.4–31.6 and 32.1–32.2. Fold 32.4's custody checks into 32.2. Drop 32.3 and E33–E34 from this delivery; their records specify when to reconsider. Dropped work is not delivered functionality.
+- Decision: 2026-12-19 — Only the existing typed refusal is in scope. No new kernel, dependency, release, paid run or hosted dispatch approval. The plan checkpoint still applies.
+- Decision: 2026-12-19 — The completed `research-agent-substrate-landscape-and-maos-next` study concerns subsequent initiatives, not changes to this delivery. Do not adopt it as a build contract.
