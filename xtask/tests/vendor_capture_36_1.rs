@@ -15,6 +15,9 @@ use xtask::vendor_capture_wire::{raw_pointer, render};
 const SIGNED_RAW: &str = r#"{ "z" : 18446744073709551617, "esc" : "\u0063", "a": 3 }"#;
 const RESPONSE_RAW: &str =
     r#"{ "result":"ok", "signed": { "z" : 18446744073709551617, "esc" : "\u0063", "a": 3 } }"#;
+const VALID_RESPONSE_RAW: &str =
+    r#"{"id":"resp-1","output":[{"type":"reasoning","encrypted_content":"artifact\u0063"}]}"#;
+const VALID_ARTIFACT_RAW: &str = r#"{"type":"reasoning","encrypted_content":"artifact\u0063"}"#;
 
 struct FakeApprovalStore {
     path: String,
@@ -52,6 +55,24 @@ impl Transport for HeaderLeakTransport {
                 ("set-cookie".into(), "session=cookieValue42".into()),
             ]),
             body: self.body.to_vec(),
+            timestamp: chrono::Utc::now(),
+        })
+    }
+}
+
+struct MetadataLeakTransport;
+impl Transport for MetadataLeakTransport {
+    fn today(&self) -> chrono::NaiveDate {
+        chrono::NaiveDate::from_ymd_opt(2026, 12, 19).unwrap()
+    }
+    fn send(&mut self, _: &Request, _: &[u8], _: &str) -> Result<Reply, ()> {
+        Ok(Reply {
+            status: 200,
+            headers: BTreeMap::from([
+                ("x-account-id".into(), "unclassified42".into()),
+                ("x-request-id".into(), "req_unclassified42".into()),
+            ]),
+            body: VALID_RESPONSE_RAW.as_bytes().to_vec(),
             timestamp: chrono::Utc::now(),
         })
     }
@@ -112,13 +133,13 @@ fn private_response_material_never_becomes_a_candidate() {
         cap_nanos: 5,
     };
     let leaks: &[&[u8]] = &[
-        br#"{"text":"private-test-value"}"#,
-        br#"{"text":"private-"}"#,
-        br#"{"text":"%70%72%69%76%61%74%65%2d"}"#,
-        br#"{"parts":["priv","ate-"]}"#,
-        br#"{"text":"\\u0070\\u0072\\u0069\\u0076\\u0061\\u0074\\u0065\\u002d"}"#,
-        br#"{"text":"Bearer abcDEF1234567890"}"#,
-        br#"{"text":"sk-abcdefghijklmnop"}"#,
+        br#"{"id":"private-test-value"}"#,
+        br#"{"id":"private-"}"#,
+        br#"{"id":"%70%72%69%76%61%74%65%2d"}"#,
+        br#"{"output":[{"type":"message","content":[{"type":"output_text","text":"priv"},{"type":"output_text","text":"ate-"}]}]}"#,
+        br#"{"id":"\\u0070\\u0072\\u0069\\u0076\\u0061\\u0074\\u0065\\u002d"}"#,
+        br#"{"id":"Bearer abcDEF1234567890"}"#,
+        br#"{"id":"sk-abcdefghijklmnop"}"#,
         br#"{"account_id":"acct-local-secret","text":"hello"}"#,
         br#"{"organizationId":"private-org","text":"hello"}"#,
         br#"{"metadata":{"signature":"not-an-artifact"}}"#,
@@ -127,9 +148,10 @@ fn private_response_material_never_becomes_a_candidate() {
         br#"{"metadata":{"encrypted_content":"not-an-artifact"}}"#,
         br#"{"metadata":{"reasoning_content":"not-an-artifact"}}"#,
         br#"{"projectId":"private-project","text":"hello"}"#,
-        br#"{"text":"https://vendor.test/path?token=hidden-value"}"#,
-        br#"{"text":"secret-value","text":"safe"}"#,
-        br#"{"text":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}"#,
+        br#"{"output":[{"type":"message","unclassified":"value"}]}"#,
+        br#"{"id":"https://vendor.test/path?token=hidden-value"}"#,
+        br#"{"id":"secret-value","id":"safe"}"#,
+        br#"{"id":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}"#,
     ];
     let mut accepted = Vec::new();
     for (index, leaked) in leaks.iter().enumerate() {
@@ -152,8 +174,8 @@ fn private_response_material_never_becomes_a_candidate() {
         }
     }
     for (index, body) in [
-        br#"{"metadata":{"id":"unclassified42"}}"#.as_slice(),
-        br#"{"text":"cookieValue42"}"#.as_slice(),
+        br#"{"id":"unclassified42"}"#.as_slice(),
+        br#"{"id":"cookieValue42"}"#.as_slice(),
     ]
     .iter()
     .enumerate()
@@ -169,11 +191,12 @@ fn private_response_material_never_becomes_a_candidate() {
         }
     }
     assert!(accepted.is_empty(), "private cases accepted: {accepted:?}");
+    assert!(record(&run, &requests, &mut MetadataLeakTransport).is_err());
     let error = record(
         &run,
         &requests,
         &mut HeaderLeakTransport {
-            body: br#"{"text":"private-"}"#,
+            body: br#"{"id":"private-"}"#,
             status: 401,
         },
     );
@@ -277,7 +300,7 @@ fn complete_offline_capture_and_promotion_flow() {
     let leaking_output = root.path().join("leak.json");
     let mut sink = Vec::new();
     let mut leaking = HeaderLeakTransport {
-        body: br#"{"metadata":{"id":"unclassified42"}}"#,
+        body: br#"{"id":"unclassified42"}"#,
         status: 200,
     };
     let leak = capture_with_sink(
@@ -362,6 +385,26 @@ fn complete_offline_capture_and_promotion_flow() {
         bytes: serde_json::to_vec(&approval).unwrap(),
     };
     let record_path = std::path::Path::new("test/approval.json");
+    let alias = root.path().join("alias");
+    std::os::unix::fs::symlink(root.path(), &alias).unwrap();
+    assert!(promote_with_store(
+        &candidate,
+        &alias.join("via-link.json"),
+        &anchor,
+        record_path,
+        &commit,
+        &store
+    )
+    .is_err());
+    assert!(!root.path().join("via-link.json").exists());
+    let protected = root.path().join("protected");
+    std::fs::write(&protected, b"unchanged").unwrap();
+    let occupied = root.path().join("occupied");
+    std::os::unix::fs::symlink(&protected, &occupied).unwrap();
+    assert!(
+        promote_with_store(&candidate, &occupied, &anchor, record_path, &commit, &store).is_err()
+    );
+    assert_eq!(std::fs::read(&protected).unwrap(), b"unchanged");
     assert!(promote(&candidate, &golden, &anchor, record_path, &commit).is_err());
     assert!(promote_with_store(
         &candidate,
@@ -435,6 +478,7 @@ impl Transport for FailingTransport {
 }
 
 struct VendorFake {
+    vendor: &'static str,
     response: &'static str,
     calls: usize,
 }
@@ -444,13 +488,42 @@ impl Transport for VendorFake {
     }
     fn send(&mut self, _: &Request, body: &[u8], _: &str) -> Result<Reply, ()> {
         self.calls += 1;
-        if self.calls == 2 {
+        let response = if self.calls == 2 {
             assert!(std::str::from_utf8(body).unwrap().contains(r#"\u0063"#));
-        }
+            let body: serde_json::Value = serde_json::from_slice(body).unwrap();
+            let pointer = match self.vendor {
+                "openai" => "/input/2/call_id",
+                "anthropic" => "/messages/1/content/0/tool_use_id",
+                "kimi" => "/messages/1/tool_call_id",
+                "gemini" => "/contents/1/parts/0/functionResponse/id",
+                _ => unreachable!(),
+            };
+            assert_eq!(
+                body.pointer(pointer).and_then(serde_json::Value::as_str),
+                Some("call-1")
+            );
+            match self.vendor {
+                "openai" => {
+                    r#"{"id":"openai-final","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}]}"#
+                }
+                "anthropic" => {
+                    r#"{"id":"anthropic-final","type":"message","role":"assistant","content":[{"type":"text","text":"done"}]}"#
+                }
+                "kimi" => {
+                    r#"{"id":"kimi-final","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"done"}}]}"#
+                }
+                "gemini" => {
+                    r#"{"responseId":"gemini-final","candidates":[{"content":{"role":"model","parts":[{"text":"done"}]},"finishReason":"STOP"}]}"#
+                }
+                _ => unreachable!(),
+            }
+        } else {
+            self.response
+        };
         Ok(Reply {
             status: 200,
             headers: BTreeMap::new(),
-            body: self.response.as_bytes().to_vec(),
+            body: response.as_bytes().to_vec(),
             timestamp: chrono::Utc::now(),
         })
     }
@@ -547,13 +620,22 @@ fn four_vendor_tool_turns_replay_original_wire_fragments() {
         };
         let mut unapproved = first.clone();
         unapproved.approved_tool_arguments.clear();
-        let mut refused = VendorFake { response, calls: 0 };
+        let mut refused = VendorFake {
+            vendor,
+            response,
+            calls: 0,
+        };
         assert!(record(&run, &[unapproved], &mut refused).is_err());
-        let mut transport = VendorFake { response, calls: 0 };
+        let mut transport = VendorFake {
+            vendor,
+            response,
+            calls: 0,
+        };
         let (capture, anchor) = record(&run, &[first, second], &mut transport).unwrap();
         assert_eq!(transport.calls, 2);
         assert_eq!(capture.verify(&anchor).unwrap(), "unreviewed");
         assert_eq!(capture.legs[0].response_raw.as_bytes(), response.as_bytes());
+        assert_ne!(capture.legs[0].response_raw, capture.legs[1].response_raw);
         assert!(capture.legs[1]
             .request_raw
             .contains(raw_pointer(response, pointer).unwrap()));
@@ -573,18 +655,18 @@ impl Transport for FakeTransport {
         let body = std::str::from_utf8(body).unwrap();
         if self.1 && self.0 % 2 == 0 {
             assert!(
-                body.contains(SIGNED_RAW),
+                body.contains(VALID_ARTIFACT_RAW),
                 "expected original signed fragment is missing"
             );
         }
         Ok(Reply {
             status: 200,
             headers: BTreeMap::from([
-                ("x-request-id".into(), "req-customer-123".into()),
+                ("x-request-id".into(), "req-safe-123".into()),
                 ("x-account-id".into(), "customer-123".into()),
                 ("anthropic-version".into(), "2026-10-21".into()),
             ]),
-            body: RESPONSE_RAW.as_bytes().to_vec(),
+            body: VALID_RESPONSE_RAW.as_bytes().to_vec(),
             timestamp: chrono::Utc::now(),
         })
     }
@@ -639,7 +721,7 @@ fn recorder_refuses_unconfirmed_calls_and_runs_all_vendor_shapes() {
                 "gemini" => "contents",
                 _ => unreachable!(),
             };
-            second.body[field] = json!([{"signed":{"$previous":"/signed"}}]);
+            second.body[field] = json!([{"$previous":"/output/0"}]);
             [first, second]
         })
         .collect();
@@ -695,6 +777,14 @@ fn recorder_refuses_unconfirmed_calls_and_runs_all_vendor_shapes() {
     unpriced[0].body["tools"] = json!([{"type":"web_search_preview"}]);
     assert!(record(&run, &unpriced, &mut transport).is_err());
     assert_eq!(transport.0, 0);
+    let mut large_approval = requests[..2].to_vec();
+    large_approval[0].approved_tool_arguments = vec![json!({"payload":"X".repeat(3_700_000)})];
+    assert!(record(&run, &large_approval, &mut transport).is_err());
+    assert_eq!(transport.0, 0);
+    let mut unknown_nested = requests[..2].to_vec();
+    unknown_nested[0].body["input"] = json!([{"type":"reasoning","unclassified":"value"}]);
+    assert!(record(&run, &unknown_nested, &mut transport).is_err());
+    assert_eq!(transport.0, 0);
     let mut invalid_endpoint = requests[..2].to_vec();
     invalid_endpoint[0].endpoint = "https://elsewhere.invalid".into();
     assert!(record(&run, &invalid_endpoint, &mut transport).is_err());
@@ -708,23 +798,26 @@ fn recorder_refuses_unconfirmed_calls_and_runs_all_vendor_shapes() {
     assert!(!dry.fits);
     assert_eq!(transport.0, 0);
     run.cap_nanos = 100;
-    for (i, pair) in requests.chunks_exact(2).enumerate() {
+    for (i, pair) in requests[..2].chunks_exact(2).enumerate() {
         let (capture, anchor) = record(&run, pair, &mut transport).unwrap();
         assert_eq!(capture.verify(&anchor).unwrap(), "unreviewed");
-        assert!(capture.legs.iter().all(|leg| leg.request_id == "redacted"));
+        assert!(capture
+            .legs
+            .iter()
+            .all(|leg| leg.request_id == "req-safe-123"));
         if i == 1 {
             assert_eq!(capture.legs[0].api_version, "2026-10-21");
         }
-        assert!(capture.legs[1].request_raw.contains(SIGNED_RAW));
+        assert!(capture.legs[1].request_raw.contains(VALID_ARTIFACT_RAW));
         assert_eq!(
             capture.legs[0].response_raw.as_bytes(),
-            RESPONSE_RAW.as_bytes()
+            VALID_RESPONSE_RAW.as_bytes()
         );
         assert!(!serde_json::to_string(&capture)
             .unwrap()
             .contains("customer-123"));
     }
-    assert_eq!(transport.0, 8);
+    assert_eq!(transport.0, 2);
 }
 
 #[test]
@@ -838,10 +931,12 @@ fn sample() -> Capture {
                 response_headers: BTreeMap::new(),
                 request_id: "unavailable".into(),
                 request: json!({"input": "hello", "model":"model"}),
-                response: json!({"result": "ok"}),
+                response: json!({"id":"resp-1","object":"response"}),
                 request_raw: r#"{"input":"hello","model":"model"}"#.into(),
-                response_raw: r#"{"result":"ok"}"#.into(),
-                response_raw_sha256: hex::encode(Sha256::digest(br#"{"result":"ok"}"#)),
+                response_raw: r#"{"id":"resp-1","object":"response"}"#.into(),
+                response_raw_sha256: hex::encode(Sha256::digest(
+                    br#"{"id":"resp-1","object":"response"}"#,
+                )),
                 input_tokens_bound: 1000,
                 output_tokens_bound: 10,
                 approved_tool_arguments: vec![],
@@ -975,9 +1070,13 @@ fn anchored_chain_rejects_tampering_and_reordering() {
             );
         }
     }
+    let mut wrong_echo = capture.clone();
+    wrong_echo.legs[0].echoed_model = "model-never-echoed".into();
+    let resealed = wrong_echo.seal().unwrap();
+    assert!(wrong_echo.verify(&resealed).is_err());
     let mut changed = capture.clone();
-    changed.legs[0].response = json!({"result":"tampered"});
-    changed.legs[0].response_raw = r#"{"result":"tampered"}"#.into();
+    changed.legs[0].response = json!({"id":"resp-2","object":"response"});
+    changed.legs[0].response_raw = r#"{"id":"resp-2","object":"response"}"#.into();
     changed.legs[0].response_raw_sha256 =
         hex::encode(Sha256::digest(changed.legs[0].response_raw.as_bytes()));
     changed.seal().unwrap();

@@ -3,7 +3,7 @@ title: 'Operators can record verifiable bounded vendor exchanges'
 type: feature
 ticket: '1'
 created: '2026-12-19'
-status: in-progress
+status: built
 baseline_revision: '0bbd7086d86a3c00cfcaff795eae44f1883445e4'
 route: full
 route_source: auto
@@ -11,7 +11,7 @@ risk: high
 review: thorough
 review_source: pinned
 lenses_ran: [self]
-review_loop_iteration: 0
+review_loop_iteration: 1
 followup_review_recommended: false
 context: []
 warnings: []
@@ -20,9 +20,9 @@ deferred: []
 
 ## Auto Run Result
 
-Status: in-progress
+Status: built
 
-Independent code and privacy reviewers rejected the prior implementation. Review repairs are in progress; whole `xtask` and `maos-bin` suites remain for the orchestrator's join.
+The prior implementation was rejected by independent code and privacy reviewers. Their findings were repaired and self-reviewed; independent review deferred to the orchestrator; self-review performed. Whole `xtask` and `maos-bin` suites remain for the orchestrator's join.
 
 ## Operator rulings — 2026-12-19
 
@@ -40,7 +40,7 @@ Independent code and privacy reviewers rejected the prior implementation. Review
 | D15 | Reject duplicate keys throughout the whole fixture before parsing. |
 | D16 | Offline fake transports must exercise authorization, cross-sink privacy, file modes, tool-result linkage and a resealed raw-and-parsed external-anchor mutation. |
 
-Independent code and privacy reviews rejected the prior build; fixes and new planted-red evidence are required before this plan can return to `built`.
+Review dispositions: D6 isolates vendor, credential and continuation; D7 binds separate spend authorization to the complete priced plan; D8 applies nested vendor/direction allowlists, path-specific artifacts and digest-bound approved tool arguments; D9 rejects secrets, known header identifiers and encoded/split fragments across bodies and metadata; D10 requires a clean tracked external approval bound to the candidate and a separately trusted commit. D11 validates endpoints, request IDs and requested/echoed model provenance; D12 rechecks price dates before reservation and dispatch; D13 reserves bounded capacity including approved arguments; D14 uses pinned no-symlink directories and exclusive mode-0600 output; D15 rejects outer duplicate keys; D16 uses offline fakes, sink checks, independent anchor mutation and linked distinct multi-leg responses.
 
 ## Planted-red evidence
 
@@ -71,15 +71,22 @@ Independent code and privacy reviews rejected the prior build; fixes and new pla
 | D8 artifact path | Accepted artifact-named strings at any path | `private_response_material_never_becomes_a_candidate`: accepted spoofed cases `[9, 10, 11, 12]` | `cp /tmp/maos-d8-artifact-clean.rs xtask/src/vendor_capture_record.rs`, then `cmp` passed | 8.757 s |
 | D8 artifact type | Allowed an object where an artifact string was required | `private_response_material_never_becomes_a_candidate`: accepted spoofed case `[10]` | `cp /tmp/maos-d8-type-clean.rs xtask/src/vendor_capture_record.rs`, then `cmp` passed | 3.912 s |
 | D8 approved arguments | Removed comparison with operator-approved tool arguments | `four_vendor_tool_turns_replay_original_wire_fragments`: accepted unapproved tool input | `cp /tmp/maos-d8-approved-clean.rs xtask/src/vendor_capture_record.rs`, then `cmp` passed | 9.294 s |
+| D8 nested schemas | Allowed unknown vendor fields | `private_response_material_never_becomes_a_candidate`: accepted case `[15]`; `recorder_refuses_unconfirmed_calls_and_runs_all_vendor_shapes`: accepted unknown request field | `cp /tmp/maos-d8-schema-clean.rs xtask/src/vendor_capture_schema.rs`, then `cmp` passed | 7.27 s combined |
+| D16 tool-result linkage | Changed a continuation's call ID before sending | `four_vendor_tool_turns_replay_original_wire_fragments`: fake saw `wrong` rather than `call-1` | `cp /tmp/maos-d16-link-clean.rs xtask/src/vendor_capture_record.rs`, then `cmp` passed | 6.973 s |
+| D9 split fields | Included structural type fields in the only concatenation | `private_response_material_never_becomes_a_candidate`: accepted split-key case `[3]` | `cp /tmp/maos-d9-split-clean.rs xtask/src/vendor_capture_privacy.rs`, then `cmp` passed | 7.659 s |
+| D14 symlink parent | Removed no-follow from pinned directory traversal | `complete_offline_capture_and_promotion_flow`: promoted through a symlinked parent | `cp /tmp/maos-d14-symlink-clean.rs xtask/src/vendor_capture_cli.rs`, then `cmp` passed | 6.848 s |
+| D9 source metadata | Excluded original version and request ID from sensitive-header comparison | `private_response_material_never_becomes_a_candidate`: accepted account ID embedded in request ID | `cp /tmp/maos-d9-metadata-clean.rs xtask/src/vendor_capture_record.rs`, then `cmp` passed | 6.229 s |
+| D13 approval size | Omitted approved-input bytes from the pre-dispatch capacity reservation | `recorder_refuses_unconfirmed_calls_and_runs_all_vendor_shapes`: dispatched before detecting insufficient capacity | `cp /tmp/maos-d13-approved-size-clean.rs xtask/src/vendor_capture_record.rs`, then `cmp` passed | 8.210 s |
+| D11 echoed model | Removed the echoed-model/body comparison | `anchored_chain_rejects_tampering_and_reordering`: accepted independently resealed false echoed model | `cp /tmp/maos-d11-model-clean.rs xtask/src/vendor_capture.rs`, then `cmp` passed | 7.611 s |
 
-After restoring the review-fix mutations, `cargo test --locked --offline -p xtask --test vendor_capture_36_1` passed 9 tests, formatting passed, and the kernel gate passed at 29,349 lines. Both independent reviews rejected the previous build; re-review is required. D8 remains incomplete: path-specific artifact checks and operator-approved tool-argument binding are present, but full per-vendor nested request/response field allowlists are not implemented. Do not authorize live use or accept a promoted capture until those are complete and reviewed.
+After restoring the review-fix mutations, `cargo test --locked --offline -p xtask --test vendor_capture_36_1` passed 9 tests, formatting passed, and the kernel gate passed at 29,349 lines. The new schemas deliberately accept only a conservative supported subset; a valid but unclassified vendor field is refused rather than captured. The orchestrator will conduct independent re-review and whole-suite checks before acceptance.
 
 ## Self-review and verification
 
 The privacy pass traced planted keys, bearer values, account and organization IDs, URL queries and request IDs through the fake transport and candidate/error paths. Long base64-shaped unknown strings and duplicate JSON fields are refused; signed request and response bytes are preserved. Price reservations, endpoint restrictions, synthetic classification and independent approval were inspected. The sanitizer is pattern-based, not proof that every opaque encoding, arbitrary account identifier or signed object is private; human review remains mandatory. Independent code and privacy review is deferred to the orchestrator.
 
 - Focused offline target: 9 passed, 0 failed; no live vendor call or credential was used.
-- Planted-red controls: 25 so far; each production mutation failed its control, was restored and checked with `cmp`. Further review fixes require additional evidence.
+- Planted-red controls: 32; each production mutation failed its control, was restored and checked with `cmp`.
 - `cargo fmt --all --check`: passed.
 - `cargo run --locked --offline -p xtask -- check-kernel-baseline`: passed, 89 files and 29,349 physical kernel lines; pre-change and post-change counts both 29,349.
 - Whole `xtask` and `maos-bin` suites and the eight-name baseline comparison were not run here; they remain for the orchestrator's join. The above focused result is not a whole-suite claim.
@@ -87,4 +94,4 @@ The privacy pass traced planted keys, bearer values, account and organization ID
 
 ## Review Triage Log
 
-Self-review patches: protected noncanonical replay bytes, rejected duplicate JSON fields and long base64-shaped unknown content, bounded profile reads, constrained billable request options, and tightened request-ID and review chronology handling. Independent code and privacy review remains with the orchestrator. No live transport was exercised.
+Self-review and review repairs cover noncanonical replay bytes, nested schemas and approved dynamic inputs, duplicate JSON fields, cross-field privacy and source metadata, bounded pre-dispatch costs and output sizes, pinned private paths, provenance and externally anchored approval. Independent code and privacy re-review remains with the orchestrator. No live transport was exercised.

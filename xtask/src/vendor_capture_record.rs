@@ -4,6 +4,7 @@ use crate::vendor_capture::{
 };
 use crate::vendor_capture_price::{Attempt, Budget, Profile};
 use crate::vendor_capture_privacy::{contains_sensitive, sensitive_headers};
+use crate::vendor_capture_schema::{self, Direction};
 use chrono::{DateTime, NaiveDate, Utc};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -13,7 +14,7 @@ use std::io::{self, Write};
 pub const MAX_RESPONSE_BYTES: usize = 256 * 1024;
 pub const MAX_FIXTURE_BYTES: usize = 8 * 1024 * 1024;
 
-fn encoded_size(value: &Capture) -> Result<usize, &'static str> {
+fn encoded_size<T: serde::Serialize + ?Sized>(value: &T) -> Result<usize, &'static str> {
     struct Counter(usize);
     impl Write for Counter {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
@@ -442,6 +443,7 @@ pub fn validate_plan(run: &Run<'_>, requests: &[Request]) -> Result<Vec<u64>, &'
             }
         }
         validate_text_request(&request.body)?;
+        vendor_capture_schema::validate(&request.vendor, Direction::Request, &request.body, true)?;
         if request.approved_tool_arguments.len() > 128 {
             return Err("too many approved tool inputs");
         }
@@ -593,6 +595,7 @@ pub fn record<T: Transport>(
         let capacity = raw_request
             .len()
             .checked_mul(12)
+            .and_then(|size| size.checked_add(encoded_size(&request.approved_tool_arguments).ok()?))
             .and_then(|size| size.checked_add(MAX_RESPONSE_BYTES * 18 + 16_384))
             .and_then(|size| size.checked_add(capture.legs.len().checked_add(1)?.checked_mul(64)?))
             .and_then(|size| size.checked_add(encoded_size(&capture).ok()?))
@@ -604,6 +607,7 @@ pub fn record<T: Transport>(
         let mut request_body: Value =
             serde_json::from_str(&raw_request).map_err(|_| "invalid request body")?;
         validate_text_request(&request_body)?;
+        vendor_capture_schema::validate(&request.vendor, Direction::Request, &request_body, false)?;
         validate_tool_arguments(&request_body, &request.approved_tool_arguments)?;
         if !inspectable(&request.vendor, &request_body) {
             return Err("unknown opaque content");
@@ -710,6 +714,7 @@ pub fn record<T: Transport>(
             "scenario": run.scenario, "recorder": run.recorder, "tool_version": run.tool_version,
             "vendor": request.vendor, "endpoint": request.endpoint, "requested_model": request.model,
             "api_version": safe_version, "request_id": request_id,
+            "source_version": version, "source_request_id": id,
             "approved_tool_arguments": request.approved_tool_arguments,
             "request": request_body, "response": response_body,
             "request_raw": raw_request, "response_raw": raw_response,
@@ -718,6 +723,12 @@ pub fn record<T: Transport>(
         if contains_sensitive(&retained, run.credential, &known_headers) {
             return Err("private material in retained fields");
         }
+        vendor_capture_schema::validate(
+            &request.vendor,
+            Direction::Response,
+            &response_body,
+            false,
+        )?;
         let usage = response_body
             .get("usage")
             .or_else(|| response_body.get("usageMetadata"))

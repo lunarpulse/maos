@@ -67,19 +67,26 @@ fn write_private(path: &Path, data: &[u8]) -> Result<(), &'static str> {
     };
     let parent = absolute.parent().ok_or("invalid output directory")?;
     let file_name = absolute.file_name().ok_or("invalid output name")?;
-    let mut current = PathBuf::new();
+    let mut directory = fs::File::open("/").map_err(|_| "invalid output directory")?;
     for component in parent.components() {
         match component {
-            Component::RootDir | Component::Normal(_) => current.push(component.as_os_str()),
+            Component::RootDir => {}
+            Component::Normal(name) => {
+                let next =
+                    PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd())).join(name);
+                directory = OpenOptions::new()
+                    .read(true)
+                    .custom_flags(0o200000 | 0o400000)
+                    .open(next)
+                    .map_err(|_| "invalid output directory")?;
+            }
             _ => return Err("invalid output directory"),
         }
-        let metadata = fs::symlink_metadata(&current).map_err(|_| "invalid output directory")?;
-        if metadata.file_type().is_symlink() || !metadata.is_dir() {
-            return Err("invalid output directory");
-        }
     }
-    let expected = fs::symlink_metadata(parent).map_err(|_| "invalid output directory")?;
-    if expected.mode() & 0o777 != 0o700 {
+    let metadata = directory
+        .metadata()
+        .map_err(|_| "invalid output directory")?;
+    if metadata.mode() & 0o777 != 0o700 {
         return Err("output directory must be private");
     }
     let uid = Command::new("/usr/bin/id")
@@ -92,15 +99,8 @@ fn write_private(path: &Path, data: &[u8]) -> Result<(), &'static str> {
         .ok()
         .and_then(|s| s.trim().parse::<u32>().ok())
         .ok_or("cannot verify output owner")?;
-    if expected.uid() != uid {
+    if metadata.uid() != uid {
         return Err("output directory must be owned by operator");
-    }
-    let directory = fs::File::open(parent).map_err(|_| "invalid output directory")?;
-    let opened = directory
-        .metadata()
-        .map_err(|_| "invalid output directory")?;
-    if opened.dev() != expected.dev() || opened.ino() != expected.ino() {
-        return Err("output directory changed");
     }
     let pinned = PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd())).join(file_name);
     let mut file = OpenOptions::new()
@@ -232,6 +232,16 @@ impl ApprovalStore for GitApprovalStore {
         };
         if !git(&["ls-files", "--error-unmatch", "--", &relative])?.success()
             || !git(&["diff", "--quiet", "--no-ext-diff", "HEAD", "--", &relative])?.success()
+            || !git(&[
+                "diff",
+                "--cached",
+                "--quiet",
+                "--no-ext-diff",
+                "HEAD",
+                "--",
+                &relative,
+            ])?
+            .success()
             || !git(&["merge-base", "--is-ancestor", commit, "HEAD"])?.success()
         {
             return Err("approval record must be clean, tracked and independently reviewed");

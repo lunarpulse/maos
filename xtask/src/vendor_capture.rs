@@ -150,7 +150,13 @@ impl Capture {
                         != Some(leg.requested_model.as_str()))
                 || (!matches!(leg.request_id.as_str(), UNAVAILABLE | REDACTED)
                     && safe_request_id(Some(&leg.request_id), "\0", &[]) != leg.request_id)
-                || leg.echoed_model.trim().is_empty()
+                || leg.echoed_model
+                    != leg
+                        .response
+                        .get("model")
+                        .and_then(Value::as_str)
+                        .or_else(|| leg.response.get("modelVersion").and_then(Value::as_str))
+                        .unwrap_or(UNAVAILABLE)
                 || leg.api_version.trim().is_empty()
                 || leg.request_id.trim().is_empty()
                 || !(100..=599).contains(&leg.status)
@@ -162,6 +168,18 @@ impl Capture {
             {
                 return Err("invalid capture leg");
             }
+            crate::vendor_capture_schema::validate(
+                &leg.vendor,
+                crate::vendor_capture_schema::Direction::Request,
+                &leg.request,
+                false,
+            )?;
+            crate::vendor_capture_schema::validate(
+                &leg.vendor,
+                crate::vendor_capture_schema::Direction::Response,
+                &leg.response,
+                false,
+            )?;
             crate::vendor_capture_record::validate_tool_arguments(
                 &leg.request,
                 &leg.approved_tool_arguments,

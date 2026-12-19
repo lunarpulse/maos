@@ -55,19 +55,21 @@ fn variants(input: &str) -> Vec<String> {
     values
 }
 
-fn collect_values(value: &Value, strings: &mut Vec<String>, depth: usize) {
+fn collect_values(value: &Value, strings: &mut Vec<String>, depth: usize, skip_structural: bool) {
     if depth > 128 {
         return;
     }
     match value {
         Value::Object(map) => {
-            for value in map.values() {
-                collect_values(value, strings, depth + 1);
+            for (key, value) in map {
+                if !skip_structural || !matches!(key.as_str(), "type" | "role" | "object") {
+                    collect_values(value, strings, depth + 1, skip_structural);
+                }
             }
         }
         Value::Array(values) => {
             for value in values {
-                collect_values(value, strings, depth + 1);
+                collect_values(value, strings, depth + 1, skip_structural);
             }
         }
         Value::String(value) => strings.push(value.clone()),
@@ -146,9 +148,11 @@ pub fn contains_sensitive(value: &Value, key: &str, headers: &[String]) -> bool 
     let mut leaves = Vec::new();
     collect(value, &mut leaves, 0);
     let mut values = Vec::new();
-    collect_values(value, &mut values, 0);
-    let joined = values.join("");
-    let mut forms = variants(&joined);
+    collect_values(value, &mut values, 0, false);
+    let mut forms = variants(&values.join(""));
+    values.clear();
+    collect_values(value, &mut values, 0, true);
+    forms.extend(variants(&values.join("")));
     for leaf in &leaves {
         forms.extend(variants(leaf));
     }

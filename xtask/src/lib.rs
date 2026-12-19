@@ -39,6 +39,7 @@ mod vendor_capture_curl;
 pub mod vendor_capture_price;
 mod vendor_capture_privacy;
 pub mod vendor_capture_record;
+mod vendor_capture_schema;
 pub mod vendor_capture_wire;
 // corpus_types + gate_common exposed so the lib-compiled gate modules
 // (check_fkcs, check_trial_attestation) can resolve `crate::gate_common`
