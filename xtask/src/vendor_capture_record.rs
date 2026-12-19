@@ -159,6 +159,50 @@ pub fn validate_plan(run: &Run<'_>, requests: &[Request]) -> Result<Vec<u64>, &'
     Ok(estimates)
 }
 
+pub struct Execution {
+    pub estimates: Vec<u64>,
+    pub fits: bool,
+    pub capture: Option<(Capture, String)>,
+}
+
+pub fn execute<T: Transport>(
+    run: &Run<'_>,
+    requests: &[Request],
+    transport: &mut T,
+    dry_run: bool,
+) -> Result<Execution, &'static str> {
+    if run.cap_nanos == 0 {
+        return Err("positive cap required");
+    }
+    let mut expanded = Run {
+        scenario: run.scenario,
+        recorder: run.recorder,
+        tool_version: run.tool_version,
+        credential: run.credential,
+        profile: run.profile,
+        confirmed: run.confirmed,
+        today: run.today,
+        cap_nanos: u64::MAX,
+    };
+    let estimates = validate_plan(&expanded, requests)?;
+    let total = estimates
+        .iter()
+        .try_fold(0u64, |total, amount| total.checked_add(*amount))
+        .ok_or("budget overflow")?;
+    let fits = total <= run.cap_nanos;
+    let capture = if !dry_run && fits {
+        expanded.cap_nanos = run.cap_nanos;
+        Some(record(&expanded, requests, transport)?)
+    } else {
+        None
+    };
+    Ok(Execution {
+        estimates,
+        fits,
+        capture,
+    })
+}
+
 pub fn record<T: Transport>(
     run: &Run<'_>,
     requests: &[Request],

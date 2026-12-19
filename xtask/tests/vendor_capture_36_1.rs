@@ -2,7 +2,7 @@ use serde_json::json;
 use std::collections::BTreeMap;
 use xtask::vendor_capture::{safe_request_id, scrub, Capture, Golden, Leg, SCHEMA_VERSION};
 use xtask::vendor_capture_price::{dry_run, Attempt, Budget, ModelPrice, PlannedAttempt, Profile};
-use xtask::vendor_capture_record::{record, Reply, Request, Run, Transport};
+use xtask::vendor_capture_record::{execute, record, Reply, Request, Run, Transport};
 
 struct FakeTransport(usize);
 impl Transport for FakeTransport {
@@ -94,6 +94,15 @@ fn recorder_refuses_unconfirmed_calls_and_runs_all_vendor_shapes() {
     assert!(record(&run, &requests, &mut transport).is_err());
     assert_eq!(transport.0, 0);
     run.confirmed = true;
+    let dry = execute(&run, &requests, &mut transport, true).unwrap();
+    assert!(dry.fits);
+    assert!(dry.capture.is_none());
+    assert_eq!(transport.0, 0);
+    run.cap_nanos = 1;
+    let dry = execute(&run, &requests, &mut transport, true).unwrap();
+    assert!(!dry.fits);
+    assert_eq!(transport.0, 0);
+    run.cap_nanos = 100;
     let (capture, anchor) = record(&run, &requests, &mut transport).unwrap();
     assert_eq!(transport.0, 4);
     assert_eq!(capture.verify(&anchor).unwrap(), "unreviewed");
