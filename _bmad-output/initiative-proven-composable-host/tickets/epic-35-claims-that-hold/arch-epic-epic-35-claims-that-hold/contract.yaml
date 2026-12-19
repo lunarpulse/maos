@@ -1,0 +1,311 @@
+# Epic 35 "Claims that hold" — machine-readable seam contracts.
+# Companion of arch-epic-epic-35-claims-that-hold.md (sections C-1 to C-9). Code read at 35a799a9.
+# Shapes only: field names, enums, codes and paths that stories and sibling epics must not diverge on.
+contract: maos.e35.seams
+status: final
+updated: "2026-12-18"
+consumers:
+  failure_mode_table: [E35, E36, E37, E38, E39, E40, E41, E42, E43, E44]
+  host_configuration: [E35, E36, E37, E38, E43, E44]
+  outbound: [E37, E38, E39, E40, E44]
+  publisher_trust: [E38, E41]
+  tls_listener: [E39]
+  launch_preflight: [E38, E41]
+
+failure_mode_table:            # C-1, AD-16
+  path: docs/controls/failure-modes.toml
+  schema: maos.failure-modes.v1
+  strict: true                 # unknown keys refused
+  control:
+    id: {type: string, pattern: "^[a-z][a-z0-9_]*$", unique: true}
+    title: string
+    guards: string
+    failure_mode: {enum: [closed, unwitnessed_continue, open_hole]}
+    open_hole: {type: integer, required_when: "failure_mode == open_hole", must_reference: "an open [[hole]]"}
+    undecidable: string
+    ruling: {type: string, required_when: "failure_mode == unwitnessed_continue, or switch.absent opens the control"}
+    switch: {optional: true, fields: {key: string, absent: string, ruling: string}}
+    codes: [string]
+    tests: {type: list, min: 1, item: "<repo path>::<fn name>"}
+    fault_injection: {type: list, item: "<repo path>::<fn name>", may_be_empty_until: E42}
+    holds: [string]            # RELEASE-HOLDS.md row ids
+    owner: string              # epic id
+  hole:
+    id: {type: integer, range: [1, 7], unique: true}
+    name: string
+    controls: {type: list, item: "control id that resolves"}
+    status: {enum: [open, closed]}
+    witness: {type: string, required_when: "status == closed", item: "<repo path>::<fn name> that exists"}
+    verify_leg: {type: string, required_when: "status == closed", pattern: "^claim\\.hole<id>\\.[a-z_]+$", must_be: "an id in verify_exercises SPECS"}
+    holds: [string]
+    owner: string
+  family:
+    prefix: {type: string, pattern: "^[a-z]+(_[a-z]+)*_$"}
+    ignore: {type: list, item: "exact literal that is not a refusal code"}
+  code_marker: "// maos-control: <control id>"
+  witness_only_id: witness
+  check:
+    command: cargo xtask check-failure-modes
+    fails_when:
+      - marker names no row
+      - row has no marker
+      - row has no test, or a named test file lacks the fn
+      - required ruling missing
+      - unwitnessed_continue on an id other than witness
+      - open_hole names a missing or closed hole; a closed hole is named by an open_hole control
+      - hole.controls do not resolve
+      - closed hole whose witness fn does not exist, or whose verify_leg is not in SPECS or names another hole
+      - a production string literal matching a family prefix pattern is in no row's codes and not ignored
+      - such a literal appears in a file that lacks the marker of the row listing the code
+      - table unreadable or unparsable
+    executes_tests: false
+  seed_by_A0:
+    - {id: outbound_policy, failure_mode: closed}
+    - {id: budget_spend_guard, failure_mode: open_hole, open_hole: 3}
+    - {id: door_authentication, failure_mode: closed}
+    - {id: installed_publisher_pin, failure_mode: open_hole, open_hole: 4}
+    - {id: a2a_pin_store, failure_mode: closed}
+    - {holes: [1, 2, 3, 4, 5, 6, 7], status: open}
+
+host_configuration:            # C-2, AD-17; ADR-071 amendments
+  absent_classes: [closed, "default(<value>)", warn]
+  warn_allowed_only_for: budget_refusal     # v1.2.0 only; the release after makes it closed
+  switch_keys_must_be: "closed, or budget_refusal"
+  list_values: "TOML array; an element containing ',' is refused; then joined with ','"
+  tables_reach_maos_run: false
+  keys:
+    - {key: budget_policy_file, env: MAOS_BUDGET_POLICY_FILE, type: path, absent: closed, area: A0}
+    - {key: sso_issuers, env: MAOS_SSO_ISSUERS, type: list, absent: closed, area: A0}
+    - {key: sso_audience, env: MAOS_SSO_AUDIENCE, absent: closed, area: A0}
+    - {key: sso_jwks_file, env: MAOS_SSO_JWKS, type: path, absent: closed, area: A0, overlay: "file read (64 KiB, must parse as JSON); its JSON placed in MAOS_SSO_JWKS; a set MAOS_SSO_JWKS wins"}
+    - {key: sso_discovery_issuer, env: MAOS_SSO_DISCOVERY_ISSUER, absent: closed, area: A0}
+    - {key: sso_algs, env: MAOS_SSO_ALGS, type: list, absent: "default(RS256,ES256)", area: A0}
+    - {key: sso_jwks_ttl_secs, env: MAOS_SSO_JWKS_TTL_SECS, absent: "default(existing)", area: A0}
+    - {key: sso_jwks_min_refresh_secs, env: MAOS_SSO_JWKS_MIN_REFRESH_SECS, absent: "default(existing)", area: A0}
+    - {key: budget_refusal, env: MAOS_BUDGET_REFUSAL, type: {enum: [warn, refuse]}, absent: warn, area: A2}
+    - {key: outbound_private, env: MAOS_OUTBOUND_PRIVATE, type: list, item: "<class>=<scheme>://<host>:<port>", absent: closed, area: A1a}
+    - {key: publisher_pins_file, env: MAOS_PUBLISHER_PINS_FILE, type: path, absent: closed, area: A3}
+  sso_modes:
+    disabled: "no sso_* key set"
+    static: "sso_jwks_file + sso_issuers + sso_audience"
+    discovery: "sso_discovery_issuer + sso_issuers + sso_audience"
+    other: "boot refused"
+  tables:
+    - name: host.remote_door
+      area: A5
+      keys: {bind: "ip:port", tls_cert: path, tls_key: path}
+      limits: {connections: integer, handshake_secs: integer, request_secs: integer}   # defaults set by A5 (start from A2A: 64, 5 s)
+      absent: closed
+  refusal_codes: [host_config_parse, host_config_setting, host_config_remote_door_sso, remote_door_unsupported_build]
+  exit_code: 78
+
+outbound:                      # C-3, AD-18
+  policy_point: maos_domain::outbound
+  classes: [provider, registry, mcp, kms, push, otlp, a2a, oidc, siem, cohort, worker_egress]
+  declaration:
+    form: "<class>=<scheme>://<host>:<port>"
+    admits: "private and loopback answers for exactly that scheme, host and port in that class"
+    plain_http: "literal loopback address only (127.0.0.1, [::1]); localhost is a name"
+    mixed_answers: "refused unless declared"
+    equivalent_existing_flags: ["MAOS_MCP_<S>_ALLOW_PRIVATE", MAOS_OTLP_ALLOW_PRIVATE, MAOS_KMS_ALLOW_PRIVATE, "[host.a2a] outbound_allow_private", "SIEM private opt-in", "registry development loopback opt-in"]
+    worker_egress: "a host grant authorizes the destination; private answers additionally need a worker_egress declaration; the literal-loopback HTTP admission becomes a declaration"
+  undeclared: strict_public_https
+  http:
+    factory: "crates/maos-bin/src/outbound_io.rs: fn for_class(class, &declarations, resolver) -> PolicedPort"
+    returns: "maos_domain::outbound::PolicedPort (only constructor wraps a PolicedIo)"
+    consumers_take: PolicedPort
+    inner_adapters: {kernel_adapter: [provider, mcp], timed_http: [registry, kms, push, otlp, a2a, oidc]}
+  streams:
+    type: "maos_domain::outbound::VettedAddrs (constructed only by vetting; exposes no addresses)"
+    connect: ["VettedAddrs::connect_std(deadline) -> io::Result<std::net::TcpStream>", "VettedAddrs::connect_tokio(deadline) (maos-domain feature tokio)"]
+    users: [maos-egress upstream, maos-siem tls_sink, maos-a2a-tcp transport]
+  port_rule: "no new required IoSubsystemPort method"
+  refusal_codes: [outbound_http_refused, outbound_loopback_refused, outbound_link_local_refused, outbound_private_refused, outbound_reserved_refused, outbound_redirect_refused, outbound_unresolved, outbound_unbound_refused, outbound_url_invalid]
+  boot_rows: [provider_endpoint_undeclared]
+  allow_list:
+    path: xtask/outbound-sites.toml
+    schema: maos.outbound-sites.v1
+    site: {path: string, function: "enclosing fn path", api: string, kind: {enum: [adapter, adapter_factory, vetted_connector, listener, operator_tool, pending_connector]}, reason: string}
+    pending_connector: "raw-stream site listed by A1a for A1b to replace; the gate accepts the kind only while hole 1 is open in failure-modes.toml; A1b removes every such entry"
+    network_crates:
+      crates: [ureq, reqwest, hyper-util client, tokio-postgres, socket2]
+      allowed_dependents: "listed in the same file; a new dependent fails"
+  lanes: {A1a: "HTTP: PolicedPort, allowance, outbound_private, outbound_io factory and configured_endpoints, consumer constructors, gate and allow-list", A1b: "raw streams: VettedAddrs, tokio feature, egress upstream, SIEM sink, cohort TCP, claim.hole1.outbound; closes hole 1"}
+  configured_endpoints: "outbound_io::configured_endpoints(&settings) -> [(class, endpoint)], read by maos preflight --upgrade"
+  gate:
+    command: cargo xtask check-outbound-sites
+    parser: "syn, with per-file use-alias resolution"
+    scans: ["crates/*/src/**/*.rs", "spirits/*/src/**/*.rs"]
+    excludes: [tests/, benches/, examples/, "#[cfg(test)] items"]
+    apis: ["std::net::TcpStream::connect*", "tokio::net::TcpStream::connect", "tokio::net::TcpSocket", "socket2 connect", "ureq agent and request constructors", "tokio_postgres::connect", "rustls::ClientConnection::new", "reqwest", "hyper_util client builders", "IoSubsystemAdapter::new", "TimedHttp::new", "TimedHttp::default", "TcpListener::bind"]
+    vetted_connector_entries: "only VettedAddrs::connect_std and connect_tokio in crates/maos-domain/src/outbound.rs"
+    fails_when: [unlisted finding, stale entry, "new network-crate dependent"]
+    compile_fail_test: "a raw adapter cannot be passed where PolicedPort is required"
+
+budget:                        # C-4, AD-19, AD-20
+  subject:
+    native_wasm_installed_first_party_maos_run: gated.spirit_id
+    cli_worker: "[cli_wrapper] class_name (schema 2), read before supervision.bind"
+    cli_worker_schema_1: unbudgeted
+  never_reads: "manifest [budget] (maos_manifest::Budget: context and time caps)"
+  standing: {enum: [budgeted, unbudgeted, refused]}
+  start_gate_callers: ["admission::admit_inner", "worker_spawn::run_cli_wrapper_manifest before supervision.bind"]
+  outcomes:
+    entry_present: start_metered
+    entry_absent_refuse: {refuse: budget_absent}
+    entry_absent_warn: {start_unmetered: true, log_row: "budget.<subject>:unbudgeted", stderr: true}
+  policy_changes:
+    limit_micro_usd: "0..=1000000000000"
+    price_max_output_tokens: {optional: true, bound: "same as max_input_tokens", read_by: "WorkerMeter only, for a request with no output cap"}
+    version: 1
+    takes_effect: next boot
+  zero: {code: budget_zero, checked_on: "configured limit, before any ledger access", ledger: "zero subjects never seeded or ticked", paths: [router, worker_egress]}
+  same_window_reactivation: "a seeded window keeps its limit and spend; a new configured limit applies from the next window, or now through the existing override"
+  debit_owner:
+    router_attempt: GuardedProvider
+    worker_attempt: WorkerMeter
+  worker:
+    applies_to: "POST to a daemon-bound provider destination, budgeted subject"
+    hook: "maos_egress::UsageSink::begin(attempt, body) -> Result<BeginOutcome, JournalError>"
+    begin_outcome: {enum: ["Metered(observer)", Unmetered, "Refused(code)"]}
+    journal_error_http: 502
+    body_max_bytes: 4194304
+    request_rewritten: false
+    checks_in_order:
+      - {check: "route is a known inference route", else: budget_route_unpriced, free: "Anthropic /v1/messages/count_tokens"}
+      - {check: "top-level model == daemon-bound model", else: budget_model_unbound}
+      - {check: "body bytes <= price.max_input_tokens", else: budget_liability}
+      - {check: "output cap = request's route field (max_tokens | max_completion_tokens | max_output_tokens), else price.max_output_tokens", else: budget_liability, note: "refused only when the request has no cap and the price row has no max_output_tokens"}
+      - {check: "chat n absent or 1", else: budget_liability}
+      - {check: "liability = price(max_input_tokens, output cap) <= M (output cap as resolved above)", else: budget_liability}
+    reserve: "BudgetControl::reserve_egress(id, subject, pid, provider, model, liability)"
+    price_book: budget policy
+    attempt_id: "minted by WorkerMeter; budget_attempt.id == egress attempt id"
+    order: [request checks, budget_reserve, egress_attempt_pending, first_upstream_byte]
+    pending_write_fails: "budget_not_dispatched(id); Err(JournalError) -> 502"
+    stream_end:
+      NotSent: "no request byte written -> budget_not_dispatched(id)"
+      NotDelivered: "possibly delivered -> settled as typed unknown; reservation stays charged"
+    refusal_http: {status: 503, body: "<refusal code>"}
+    settle: "settle_egress(id, observed usage); typed unknown or crash keeps the reservation charged"
+  warning_codes: [budget_output_cap_unbounded]
+  refusal_codes: [budget_absent, budget_zero, budget_model_unbound, budget_route_unpriced, budget_unavailable, budget_subject_mismatch, budget_unpriced, budget_liability, budget_halted, budget_epoch_closed, budget_admissions, budget_outstanding, budget_window_regressed, budget_price_book]
+
+tls_listener:                  # C-5, AD-21
+  module: crates/maos-bin/src/tls_listener.rs
+  feature: online-adapters
+  endpoint:
+    config: {bind: "ip:port", tls_cert: path, tls_key: path, connections: integer, handshake_secs: integer, request_secs: integer}
+    tls: {provider: ring, versions: ["1.3", "1.2"], alpn: ["http/1.1"], client_auth: none}
+    pem_loader: "shared with a2a_listener (moved from a2a_listener.rs:514-526)"
+    rotation: restart
+    audience_rule: "boot refuses two faces (remote door, A2A, MCP) with equal audiences"
+  drivers:
+    sync:
+      yields: "TlsConn: Read + Write + set_read_timeout + set_write_timeout + shutdown (rustls StreamOwned over std TcpStream)"
+      used_by: E35 remote door
+    async:
+      yields: "tokio_rustls::server::TlsStream<tokio::net::TcpStream>"
+      used_by: E39 MCP face
+      proven_in_E35_by: fixture face test
+  deadlines:
+    handshake: "driver, before the face sees the stream"
+    request: "one absolute deadline = handshake completion + request_secs, carried through every read and write; the face drops the connection at it"
+    permit_release: "on connection drop"
+
+operator_door_remote:          # C-5, AD-21; ADR-062 amendment
+  table: host.remote_door
+  driver: sync
+  handler: "maos-control door handler generic over DoorStream (TcpStream, TlsConn)"
+  admission_modes: {loopback: "LoopbackBearer(token), unchanged", remote: RemoteAssertion}
+  binds_only_when: sso_configured
+  credential: "X-Maos-Operator-Assertion on every request; the only credential"
+  audience: sso_audience
+  responses:
+    missing_assertion: {status: 401, code: operator_assertion_required}
+    authorization_header_present: {status: 400, code: operator_bearer_offhost}
+    invalid_or_expired_assertion: {status: 401}
+    verifier_unavailable: {status: 503}
+    incomplete_or_slow_request: "connection dropped at the absolute request deadline"
+  authorization: "same routes and per-verb Cedar decision as the loopback door, keyed on the asserted principal"
+  client:
+    endpoint: "https://<host>:<port> in MAOS_OPERATOR_HTTP_ENDPOINT"
+    ca_file: {env: MAOS_OPERATOR_CA_FILE, required: true}
+    assertion: required
+    bearer_sent: false
+
+publisher_trust:               # C-6, AD-22
+  file_key: publisher_pins_file
+  read_through: operator_trust::read_installer_file
+  max_bytes: 262144
+  schema:
+    version: 1
+    pins:
+      - kind: {enum: [spirit], extended_by: {E41: [skill, tool], E38: "as its design needs"}}
+        name: string
+        keys:
+          - algorithm: {enum: [ed25519], extended_by: E37}
+            public_key: "hex, 32 bytes for ed25519"
+    unknown_fields: refused
+  port: |
+    // maos_domain::publisher_trust
+    pub enum PinKind { Spirit /* E41 adds Skill, Tool */ }
+    pub struct PublisherKey { pub algorithm: String, pub public_key: Vec<u8> }
+    pub enum PinRefusal { Unanchored, Mismatch }
+    pub trait PublisherTrustPort: Send + Sync {
+        fn keys(&self, kind: PinKind, name: &str) -> Result<&[PublisherKey], PinRefusal>;
+        fn check(&self, kind: PinKind, name: &str, key: &PublisherKey) -> Result<(), PinRefusal>;
+    }
+  implementation: crates/maos-bin/src/publisher_trust.rs
+  ad2_lookup: "verifier matches the signature's key_id against the key id E36 derives from each candidate public_key, then calls check"
+  rotation_fixture: crates/maos-bin/tests/fixtures/publisher-pins/
+  boot: "anchored check only; registry-root ledger keeps its install-time role"
+  rotation: "add key to anchored entry; release_installed_pin; reinstall"
+  boot_codes: [installed_publisher_unanchored, installed_publisher_mismatch, publisher_pins_unprotected, publisher_pins_invalid]
+  writer: "operator (root); maos registry install prints the entry; E44 setup writes entries it installs"
+
+launch_preflight:              # C-7, AD-23
+  module: crates/maos-bin/src/launch_preflight.rs
+  launch_means: "boot of the Host its host file describes"
+  callers: [installed boot, "admit_inner (same gate functions)", "maos preflight --config <host.toml> (--installed <name> | --package <signed package>)"]
+  package_mode: "offline install into a scratch registry root seeded read-only from the Host's registry state"
+  cast_order: "the whole cast is evaluated in boot order; consent recipients count only members accepted or held earlier; a --package outside the cast is evaluated last"
+  gates_in_order: [verify_installed_launch, publisher_pin, gate_manifest, provider_pins, declared_skills, consent_recipients, promotion_bus, archived_predecessor_migrator, model_provenance, budget_standing, yank_disposition, runner_compile]
+  yank_disposition: {warn: "warning yanked", auto_revoke_or_revoked: refusal, quarantine_or_active_hold: "hold flag"}
+  precedence: "any refusal (compile included) -> refused; else hold flag -> held; else accepted"
+  output:
+    outcome: {enum: [accepted, held, refused]}
+    code: "first refusal or hold reason"
+    warnings: [string]
+    failures: "every failing gate"
+  parity_compares: [outcome, code, warnings]
+  validate_host_mode: "maos-spirit validate --host <host.toml> --package <signed package> runs maos preflight from the same installation; refuses unsigned input"
+  runner_compile: "maos_wasm_host::compile_check(bytes, &EngineConfig)"
+  upgrade_mode:
+    command: "maos preflight --config <host.toml> --upgrade"
+    reads: "the running Host's data root, read-only, with the new binary, before the binary switch"
+    reports:
+      cast: "every installed member's disposition in boot order"
+      endpoints: "outbound_io::configured_endpoints resolved and classified now; undeclared private or loopback -> failure with outbound_* code and the outbound_private line that admits it"
+      worker_price_rows: "budgeted Worker subject's model with no price max_output_tokens -> warning budget_output_cap_unbounded"
+      budget_standing: "each unbudgeted subject -> warning"
+    exit: "nonzero when any member is refused or any endpoint fails"
+    authority: "boot's own decision stays authoritative; name resolution may change between report and boot"
+    release_rule: "v1.2.0 ships A1's and A3's refusals only with this report"
+    decided: "operator 2026-12-18 (E35-Q1): no second warning exception"
+
+verify_offline_legs:           # C-8, AD-24
+  producer_change: "SPECS producer gains a read-only view of the effective Host settings"
+  legs:
+    - {hole: 1, leg: claim.hole1.outbound}
+    - {hole: 2, leg: claim.hole2.operator}
+    - {hole: 3, leg: claim.hole3.metering, reports: "budget_refusal state; under warn the evidence starts 'this Host does not refuse unbudgeted Spirits'"}
+    - {hole: 4, leg: claim.hole4.publisher_pin}
+    - {hole: 5, leg: claim.hole5.launch_parity}
+
+epic_exit:                     # C-9
+  journey: crates/maos-journey-test/tests/claims_hold_35.rs
+  asserts: "report's closed-hole legs == failure-modes.toml closed holes; hole-3 switch reported"
+  e35_exit_state: "holes 1-3 closed (Passable) or 1-5 (Good); 6 and 7 close only through E43's rows and legs"
+  feature_shapes: ["air-gap, no defaults", "no defaults", network, "no defaults, network,wasm-host", default]
+  compatibility: ["ABI_VERSION == 1", "abi-baseline unchanged", "v1.1 audit bundle fixture verifies"]
