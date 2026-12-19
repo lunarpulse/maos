@@ -1,0 +1,173 @@
+# Epic 35 "Claims that hold": agreed stories in build order (table order is build order).
+# Areas from the epic design: A0, A1a, A1b, A2 (two stories), A3, A4 (two stories), A5 (two stories).
+
+[[entry]]
+id = 1
+type = "story"
+title = "Every control declares how it fails, and the Host has one settings shape"
+description = "A machine-checked failure-mode table, seeded truthfully with today's controls and all seven holes open, and a host-file shape in which every setting declares what its absence means, with SSO and the budget policy file as keys. Every later E35 story, and E36 and E43, add rows and keys to these, and later hole legs read the Host-settings view of offline verify that this story adds."
+verify = "`cargo xtask check-failure-modes` passes on the tree and fails each planted case (a marker with no row, a row whose test is missing, an unlisted `budget_` code, an open-hole row naming a closed hole); a second `warn` setting fails the absent-class test; SSO keys reach the effective verifier in disabled, static, discovery and invalid modes."
+covers = ["R6"]
+after = []
+hitl = false
+risk = "medium"
+refine = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-35-claims-that-hold/arch-epic-epic-35-claims-that-hold/arch-epic-epic-35-claims-that-hold.md#c-1--failure-mode-table-and-its-minimum-check-area-a0-lands-first (AD-16)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-35-claims-that-hold/arch-epic-epic-35-claims-that-hold/arch-epic-epic-35-claims-that-hold.md#c-2--host-configuration-shape-area-a0-lands-the-shape-each-area-adds-its-keys (AD-17)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-35-claims-that-hold/arch-epic-epic-35-claims-that-hold/arch-epic-epic-35-claims-that-hold.md#c-8--claim-legs-in-maos-verify---offline-each-holes-area (settings view)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-35-claims-that-hold/arch-epic-epic-35-claims-that-hold/contract.yaml (failure_mode_table, host_configuration)",
+]
+
+[[entry]]
+id = 2
+type = "story"
+title = "Every HTTP request the Host makes goes through one policed factory"
+description = "Provider, registry, MCP, KMS, push, OTel, A2A, OAuth and OIDC clients are built only from one factory that applies the policy point, a private or loopback endpoint needs an `outbound_private` declaration or an existing equivalent per-endpoint flag, and a CI gate fails any unlisted connect site. It lists the raw-stream sites that story 3 replaces and publishes the configured-endpoint list that story 8's upgrade report reads."
+verify = "Each HTTP class's real consumer refuses a public name answering with a private address and admits it once declared; Ollama's default works only when declared; `cargo xtask check-outbound-sites` fails a planted unlisted `TcpStream::connect`, an aliased import and a new `ureq` dependent; passing a raw adapter where the policed port is required fails to compile."
+covers = ["R1"]
+after = [1]
+hitl = false
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-35-claims-that-hold/arch-epic-epic-35-claims-that-hold/arch-epic-epic-35-claims-that-hold.md#c-3--outbound-on-every-path-area-a1-hole-1 (AD-18; lane A1a)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-35-claims-that-hold/arch-epic-epic-35-claims-that-hold/contract.yaml (outbound)",
+  "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-3)",
+]
+
+[[entry]]
+id = 3
+type = "story"
+title = "Raw-stream connections are vetted, and the outbound hole closes"
+description = "Worker egress upstream, the SIEM sink and cohort TCP connect only through vetted addresses, the Worker literal-loopback exemption becomes a declaration, and the outbound hole closes with its offline-verify leg. It replaces the raw-stream sites story 2 left on the gate's allow-list, and story 5 builds its proxy metering on this connect path."
+verify = "Each stream class refuses an undeclared private answer and admits a declared one; a granted Worker destination resolving privately without a declaration is refused; the gate fails a raw connect planted beside a vetted one; `maos verify --offline` shows `claim.hole1.outbound` passing and the table shows hole 1 closed with rows 23-0.b and 23-0b.a rewritten."
+covers = ["R1", "R7"]
+after = [2]
+hitl = false
+risk = "medium"
+refine = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-35-claims-that-hold/arch-epic-epic-35-claims-that-hold/arch-epic-epic-35-claims-that-hold.md#c-3--outbound-on-every-path-area-a1-hole-1 (AD-18; lane A1b)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-35-claims-that-hold/arch-epic-epic-35-claims-that-hold/arch-epic-epic-35-claims-that-hold.md#c-8--claim-legs-in-maos-verify---offline-each-holes-area",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-35-claims-that-hold/arch-epic-epic-35-claims-that-hold/contract.yaml (outbound.streams, outbound.lanes)",
+]
+
+[[entry]]
+id = 4
+type = "story"
+title = "A Spirit starts only with a budget, or with a logged warning in v1.2.0"
+description = "Every start path, CLI Workers keyed by class name before they load, checks the Spirit's budget entry: with the refusal switched on a Spirit without one is refused, under v1.2.0's default it starts with a warning row, and a zero budget refuses every paid router attempt. Story 5 holds Workers' spend at the proxy on top of this gate, and story 7's preflight calls it."
+verify = "With `budget_refusal = \"refuse\"` an unbudgeted Spirit does not start via topology, `maos run`, installed boot or a CLI Worker; with the default it starts and writes `budget.<subject>:unbudgeted`; a zero-budget router attempt is refused `budget_zero` with no ledger row; the claim-boundary hold row for the warn default exists."
+covers = ["R3"]
+after = [1]
+hitl = false
+risk = "medium"
+refine = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-35-claims-that-hold/arch-epic-epic-35-claims-that-hold/arch-epic-epic-35-claims-that-hold.md#c-4--budget-precondition-warning-zero-budget-and-worker-enforcement-area-a2-hole-3 (AD-19)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-35-claims-that-hold/arch-epic-epic-35-claims-that-hold/contract.yaml (budget.subject, budget.outcomes, budget.zero)",
+  "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-5, AD-15)",
+]
+
+[[entry]]
+id = 5
+type = "story"
+title = "A CLI Worker's provider spend is held to its budget at the egress proxy"
+description = "The Worker meter reserves a bounded liability before the first upstream byte, refuses an unbound model, an unpriced route, several completions or an over-budget call, prices a missing output cap at the price row's ceiling, and settles on observed usage, so each attempt has one debit owner and the metering hole closes. It builds on story 4's gate and on story 3's vetted proxy connect (same proxy connection handler), and story 8's upgrade report reads its new price-row field."
+verify = "After a breach a Worker call is refused 503 with no upstream byte; each refused request shape is refused before forwarding; a request with no output cap on a row with `max_output_tokens` is reserved at it and refunded at settle; one Worker call yields one `budget_attempt` row and one cost frame with the same id; `claim.hole3.metering` passes with the refusal on."
+covers = ["R3", "R7"]
+after = [3, 4]
+hitl = false
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-35-claims-that-hold/arch-epic-epic-35-claims-that-hold/arch-epic-epic-35-claims-that-hold.md#c-4--budget-precondition-warning-zero-budget-and-worker-enforcement-area-a2-hole-3 (AD-20)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-35-claims-that-hold/arch-epic-epic-35-claims-that-hold/contract.yaml (budget.worker, budget.policy_changes)",
+]
+
+[[entry]]
+id = 6
+type = "story"
+title = "A rewritten package and pin cannot run an installed Spirit"
+description = "Installed Spirits boot only against publisher keys anchored in a root-owned pins file behind a domain port that E38 and E41 reuse, so rewriting both package and registry-root pin is refused and the publisher-pin hole closes. Story 7's preflight runs this check as a launch gate."
+verify = "A package re-signed by another key plus a rewritten `installed-pins.json` is refused `installed_publisher_mismatch`; a Spirit without an anchor is refused `installed_publisher_unanchored`; a group-writable pins file refuses boot; the second key of a rotation fixture boots; rows 17 and 22-9.f close and `claim.hole4.publisher_pin` passes."
+covers = ["R4", "R7"]
+after = [1]
+hitl = false
+risk = "medium"
+refine = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-35-claims-that-hold/arch-epic-epic-35-claims-that-hold/arch-epic-epic-35-claims-that-hold.md#c-6--publisher-pin-contract-area-a3-hole-4-consumed-by-e38-and-e41 (AD-22)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-35-claims-that-hold/arch-epic-epic-35-claims-that-hold/contract.yaml (publisher_trust)",
+]
+
+[[entry]]
+id = 7
+type = "story"
+title = "`maos-spirit validate --host` gives the verdict boot gives"
+description = "One ordered launch gate list, including budget standing from story 4 and the anchored pin from story 6, provider pins, yank disposition and a runner compile, is shared by installed boot and `maos preflight`, and `maos-spirit validate --host` relays it, so a package validate accepts launches. Story 8's upgrade report runs this list over the whole cast."
+verify = "Over a corpus of signed packages, preflight and boot agree on outcome, code and warnings for an accepted package, one refusal per gate, a warn yank, an active quarantine, two failures at once and a cast-order case; a component that parses but fails `Component::new` is refused by both; K5 closes and `claim.hole5.launch_parity` passes."
+covers = ["R5", "R7"]
+after = [4, 6]
+hitl = false
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-35-claims-that-hold/arch-epic-epic-35-claims-that-hold/arch-epic-epic-35-claims-that-hold.md#c-7--shared-launch-preflight-area-a4-hole-5 (AD-23)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-35-claims-that-hold/arch-epic-epic-35-claims-that-hold/contract.yaml (launch_preflight)",
+]
+
+[[entry]]
+id = 8
+type = "story"
+title = "An operator sees every upgrade refusal before switching binaries, and wave 1 exits through a journey"
+description = "`maos preflight --upgrade` lists, with fixes, every installed Spirit, endpoint and Worker price row v1.2.0 will refuse, reading story 2's endpoint list, story 5's price-row field and story 7's gate list, and a hermetic journey proves the claims of holes 1, 3, 4 and 5 together. Story 9 extends that journey and story 10 reruns it on the final tree."
+verify = "A fixture Host with an undeclared Ollama default, an unanchored installed Spirit and a Worker price row without `max_output_tokens` gets each finding with its code and fix line, then a clean report after the fixes while boot accepts the cast; `claims_hold_35` passes and its report's closed holes equal the table's; the five feature shapes compile; ABI and v1.1 bundle checks hold."
+covers = ["R8", "R7"]
+after = [3, 5, 7]
+hitl = false
+risk = "medium"
+refine = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-35-claims-that-hold/arch-epic-epic-35-claims-that-hold/arch-epic-epic-35-claims-that-hold.md#c-7--shared-launch-preflight-area-a4-hole-5 (upgrade report)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-35-claims-that-hold/arch-epic-epic-35-claims-that-hold/arch-epic-epic-35-claims-that-hold.md#c-9--epic-exit-verification",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-35-claims-that-hold/arch-epic-epic-35-claims-that-hold/contract.yaml (launch_preflight.upgrade_mode, epic_exit)",
+]
+
+[[entry]]
+id = 9
+type = "story"
+title = "A remote operator directs the Host over TLS with a per-request assertion"
+description = "With SSO configured, a `[host.remote_door]` listener serves the operator door over TLS, accepts only a valid operator assertion per request (never the door bearer), and keys the same per-verb Cedar decisions on its principal; `maosctl` reaches it over https. It builds the shared TLS endpoint that story 10 adds an async driver to and extends story 8's journey."
+verify = "Through a real TLS client a valid assertion gets a Cedar decision on its principal; plaintext, an untrusted certificate, a missing or expired assertion, an `Authorization` header and a verifier outage are refused with their codes; idle and slow-drip requests drop at the deadline; the door without SSO, or with an audience equal to A2A's, refuses to boot; B1, B2 and 23-2.a move; `claim.hole2.operator` passes; one other-family review."
+covers = ["R2", "R7"]
+after = [8]
+hitl = false
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-35-claims-that-hold/arch-epic-epic-35-claims-that-hold/arch-epic-epic-35-claims-that-hold.md#c-5--shared-tls-listener-and-the-off-host-door-face-area-a5-wave-2-hole-2 (AD-21)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-35-claims-that-hold/arch-epic-epic-35-claims-that-hold/contract.yaml (tls_listener, operator_door_remote)",
+  "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-4)",
+]
+
+[[entry]]
+id = 10
+type = "story"
+title = "Another face can mount on the shared TLS listener's async driver"
+description = "The shared TLS endpoint from story 9 gains its async driver, with the same handshake deadline, connection cap and audience registry, so E39's MCP face composes onto it instead of building a second listener; as the last story it reruns story 8's exit journey on the final tree."
+verify = "A fixture face on the async driver drops a stalled handshake at `handshake_secs`, refuses connections over the cap and frees permits on drop, and registering it with the door's audience refuses boot; on the final tree `claims_hold_35` passes with holes 1 to 5 closed, the five feature shapes compile, and the epic's kernel ledger nets to zero or below."
+covers = ["R2", "R7"]
+after = [9]
+hitl = false
+risk = "medium"
+refine = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-35-claims-that-hold/arch-epic-epic-35-claims-that-hold/arch-epic-epic-35-claims-that-hold.md#c-5--shared-tls-listener-and-the-off-host-door-face-area-a5-wave-2-hole-2 (AD-21, async driver)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-35-claims-that-hold/arch-epic-epic-35-claims-that-hold/contract.yaml (tls_listener.drivers)",
+]

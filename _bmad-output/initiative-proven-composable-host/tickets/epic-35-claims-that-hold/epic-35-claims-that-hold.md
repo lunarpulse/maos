@@ -12,6 +12,8 @@ companions:
   - _bmad-output/initiative-proven-composable-host/prd-proven-composable-host/prd-proven-composable-host.md
   - _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md
   - _bmad-output/initiative-proven-composable-host/solution-design-next-initiative-effort/solution-design-next-initiative-effort.md
+  - _bmad-output/initiative-proven-composable-host/tickets/epic-35-claims-that-hold/arch-epic-epic-35-claims-that-hold/arch-epic-epic-35-claims-that-hold.md
+  - _bmad-output/initiative-proven-composable-host/tickets/epic-35-claims-that-hold/arch-epic-epic-35-claims-that-hold/contract.yaml
 refined: true
 risk: high
 ---
@@ -35,10 +37,11 @@ An operator can defend what the Host claims: every outbound path is policy-check
 - R5 (parent R1; hole 5): A package that `maos-spirit validate` accepts launches on the same Host, including its provider-pin, yank and runner-compile checks. Shown by a parity test over those checks; closes K5.
 - R6 (parent C5; spine AD-11, AD-15): Every control has a declared failure mode in one machine-checked table and operator settings share one host-configuration shape, both in place before E36 and E43 start. Shown by the check failing a planted control with no row or no named test, and a row for each control this epic adds.
 - R7 (parent R1, OKR-1 measurement): The offline control map and `RELEASE-HOLDS.md` show each hole this epic closes with its re-derived witness and each limit it leaves as a claim boundary. Shown by `maos verify --offline` listing holes 1 to 5 closed and the hold row recording v1.2.0's default-off budget refusal.
+- R8 (operator decision 2026-12-18, design E35-Q1; spine AD-15; parent C8): Before switching to v1.2.0 an operator can list every installed Spirit, endpoint and Worker price row the new release will refuse, each with its fix, and the release does not carry the outbound or pin refusals without that list. Shown by the report naming each planted case with its code and fix, and reporting clean after the fixes while boot accepts the same cast.
 
 ## Constraints
 
-- C1 (parent C2, INV-2; spine AD-3): One outbound path; no connection opens outside the policed IO adapter and the listeners' allow-list; a local or private endpoint is declared in host configuration, never exempted in code.
+- C1 (parent C2, INV-2; spine AD-3 as amended 2026-12-18): One outbound policy point; no connection opens except as policed HTTP from the one factory or a vetted raw stream, with listeners and out-of-process operator tools allow-listed by name; a local or private endpoint is declared in host configuration, never exempted in code.
 - C2 (parent C5, INV-5; spine AD-11): A control this epic adds refuses what it guards when it cannot decide, and its failure-mode row changes in the story that adds or changes the control.
 - C3 (parent C6, INV-6): No story closes on a stub or an unwitnessed claim; a story that closes or opens a claim edits its `RELEASE-HOLDS.md` row in the same story.
 - C4 (parent C7, INV-7): Every story names the OKR-1 hole or invariant it moves.
@@ -53,6 +56,7 @@ An operator can defend what the Host claims: every outbound path is policy-check
 - `maos verify --offline` and `RELEASE-HOLDS.md` show each closed hole; hole 3 counts closed with the refusal witnessed switched on, and v1.2.0's default-off refusal is a recorded claim boundary.
 - The failure-mode table and its check exist, with a row and a named test for every control this epic adds, and the outbound gate fails a planted unrouted connect in CI.
 - The epic exits through a hermetic journey, and the feature shapes, air-gap included, still compile.
+- `maos preflight --upgrade` ships in the release that carries the outbound and publisher-pin refusals.
 - This epic's kernel ledger nets to zero or below, and so does each story's own delta (spine AD-1, OQ-6 decision).
 
 ## Boundaries
@@ -73,6 +77,7 @@ An operator can defend what the Host claims: every outbound path is policy-check
 - prd — _bmad-output/initiative-proven-composable-host/prd-proven-composable-host/prd-proven-composable-host.md, sections OKRs (OKR-1), Invariants, Epic map (E35)
 - architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-1, AD-3, AD-4, AD-5, AD-9, AD-11, AD-15), sections Contract index (publisher-pin contract, control table, operator door, host configuration keys), Capability map (E35 claim slices), Open questions (SQ-4, SQ-5, SQ-6)
 - architecture — _bmad-output/initiative-proven-composable-host/solution-design-next-initiative-effort/solution-design-next-initiative-effort.md, sections Per-capability architecture (C2-1), Effort by capability, Dependencies, order and parallel lanes
+- architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-35-claims-that-hold/arch-epic-epic-35-claims-that-hold/arch-epic-epic-35-claims-that-hold.md (AD-16 to AD-24), sections Story seam contracts (C-1 to C-9), Data schema and migrations, Code contention and lanes, Kernel forecast; machine-readable shapes in contract.yaml beside it
 
 ## Notes
 
@@ -83,5 +88,15 @@ An operator can defend what the Host claims: every outbound path is policy-check
 - Decision (operator 2026-12-18, PRD OQ-4): the seven OKR-1 holes are the spine's five E35 slices plus AD-9's two idempotency gaps. For this epic Passable is holes 1 to 3 and Good is holes 1 to 5. Hole 3 counts closed at this epic's exit when the refusal is built and witnessed switched on, with v1.2.0's default-off recorded as a claim boundary.
 - Source conflict: spine AD-5 and its assumption say a Spirit with no paid calls carries a zero budget; `crates/maos-bin/src/budget_policy.rs:156` refuses a zero limit. R3 follows the spine; the epic design changes the check.
 - Source conflict: the SQ-4, SQ-5 and OQ-6 decisions differ from the spine as written. AD-5's rule refuses at admission and AD-15 says an absent key means closed (now one warning release). AD-5's Why reads CLI Workers as priced at the proxy, but `crates/maos-bin/src/egress_usage.rs:11-12` meters without a budget (now enforced there). AD-1 allows pairing within the epic (now the same story). The decisions win; the spine needs amending.
-- Assumption: whether the existing `MAOS_BUDGET_POLICY_FILE` budget file moves into the host configuration file (AD-15) is settled in the epic's technical design; the budget-refusal switch and outbound endpoint classes are host-configuration keys either way.
-- Assumption: this epic's kernel forecast is zero (effort assessment C2-1, all non-kernel); the spine's "AD-1 (small)" for E35 is its tail.
+- Decision (E35 design C-4, AD-19, 2026-12-18): the budget policy accepts a zero limit and the guard refuses every paid attempt under it before any reservation; resolves the zero-budget source conflict above.
+- Decision (spine amended 2026-12-18): AD-5, AD-15 and AD-1 now match the SQ-4, SQ-5 and OQ-6 decisions; resolves the spine source conflict above.
+- Decision (E35 design C-2, AD-17, 2026-12-18): the `MAOS_BUDGET_POLICY_FILE` budget file stays a separate root-protected file, referenced by the host key `budget_policy_file`, not inlined.
+- Decision (operator 2026-12-18, design E35-Q1): the other closings at upgrade (installed Spirits without an anchored pin, undeclared private or loopback endpoints, Worker requests with no output cap and no price-row ceiling) take no warning release; `maos preflight --upgrade` reports each with its fix before the binary switch (R8).
+- Decision (operator 2026-12-18, design E35-Q3): a budgeted CLI Worker request with no output cap is reserved at its price row's `max_output_tokens` and settles on observed usage; it is refused only when the row has none.
+- Decision (operator 2026-12-18, design E35-Q2): spine AD-3 and AD-4 wording amended (one outbound policy point; the off-host face never accepts the door bearer); C1 restated.
+- Decision (operator 2026-12-18, design review): outbound work is two lanes, HTTP first, then raw streams; hole 1 closes with the raw-stream lane.
+- Decision (operator 2026-12-18, story plan): ten stories in build order. Parallel lanes 2-3, 4 and 6 after story 1 integrate shared files (`main.rs`, `host_config.rs`, ADR-071, `admission.rs`, `verify_exercises.rs`, `failure-modes.toml`, `RELEASE-HOLDS.md`) additively, one lane at a time, each in its own functions, keys or rows (effort assessment RSK-5); serializing all of wave 1 was declined.
+- Decision (operator 2026-12-18, story plan): story 5 waits on story 3 because both change the egress proxy's connection handler.
+- Decision (operator 2026-12-18, story plan): the async TLS driver stays its own story 10 after the door story 9, and story 10 reruns the exit journey, feature shapes and kernel ledger on the final tree; merging it into story 9 was declined.
+- Decision (operator 2026-12-18, story plan): `plan_checkpoint` on the high-risk stories 2, 5, 7 and 9; only story 1 is detailed at inception, the others are refined at pickup.
+- Assumption: this epic's kernel forecast is zero in every area (effort assessment C2-1; E35 design kernel forecast); the spine's "AD-1 (small)" for E35 is its tail.
