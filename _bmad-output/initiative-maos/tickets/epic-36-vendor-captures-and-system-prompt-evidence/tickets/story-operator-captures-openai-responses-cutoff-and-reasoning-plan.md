@@ -2,7 +2,7 @@
 title: 'Operator captures OpenAI Responses cutoff and reasoning'
 type: feature
 ticket: '4'
-status: ready-for-dev
+status: dropped
 route: full
 risk: high
 review: deep

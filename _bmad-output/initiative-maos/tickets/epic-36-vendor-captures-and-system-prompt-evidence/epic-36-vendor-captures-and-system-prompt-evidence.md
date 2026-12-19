@@ -17,27 +17,31 @@ status: in-progress
 # Vendor captures and system-prompt slot evidence
 
 ## Description
-Replace synthetic-only vendor claims with bounded, reviewed live observations and independently establish system-prompt continuation semantics. Documentation and local tests are not live interoperability proof.
+Build offline, bounded capture and verification tooling and independently review documentary evidence for system-prompt continuation semantics. Documentation and local tests are not live interoperability proof.
 
 ## Outcome
-An operator can safely record and review actual vendor exchanges, and continuation providers accept a system prompt only on evidence-supported wires and transitions.
+The offline capture tooling is built and accepted, documentary evidence is reviewed, and unsupported system-prompt continuation transitions remain refused. No live capture exists for this scope; vendor interoperability for the continuation and wire facts is UNVERIFIED, not failed or verified.
 
 ## Requirements
 - R1 (parent R9; 34 finding 6): An opt-in, spend-bounded, offline-testable capture and verification workflow records sanitized exchanges with provenance and rejects corrupted or unreviewed evidence.
 - R2 (parent R9; 34 finding 3): Reviewed vendor documentation establishes or explicitly leaves unknown the system slot and continuation semantics for OpenAI Responses, Gemini and Kimi.
 - R3 (parent R9; 34.2 D11): Providers carry system prompts only for documentary-supported slots and transitions; all other cases retain their fail-closed refusal and artifact binding.
-- R4 (parent R9; 33 and 34 finding 6): An authorized operator captures OpenAI Responses cutoff and encrypted reasoning tool continuations and reviews receipt, usage and model policies against evidence.
-- R5 (parent R9; 33 and 34 finding 6): An authorized operator captures Anthropic `2026-10-21` signed-thinking tool continuation and reviews its round trip.
-- R6 (parent R9; 34 finding 6): An authorized operator captures Gemini signed-parts tool continuation and reviews its round trip.
-- R7 (parent R9; 33 F3 and 34 finding 6): An authorized operator captures Kimi assistant-message reasoning tool continuation and reviews its round trip and any observed cutoff accounting shape.
+Historical requirements, superseded by operator decision 2026-12-19 and no longer closure gates:
+> R4 (parent R9; 33 and 34 finding 6): An authorized operator captures OpenAI Responses cutoff and encrypted reasoning tool continuations and reviews receipt, usage and model policies against evidence.
+>
+> R5 (parent R9; 33 and 34 finding 6): An authorized operator captures Anthropic `2026-10-21` signed-thinking tool continuation and reviews its round trip.
+>
+> R6 (parent R9; 34 finding 6): An authorized operator captures Gemini signed-parts tool continuation and reviews its round trip.
+>
+> R7 (parent R9; 33 F3 and 34 finding 6): An authorized operator captures Kimi assistant-message reasoning tool continuation and reviews its round trip and any observed cutoff accounting shape.
 
 ## Constraints
-No vendor credentials or spend approval are available at filing. Never fabricate a capture; synthetic fixtures remain labeled synthetic until replaced by accepted captures. The live stories require separate operator-provided key-variable names, approved USD caps and exact model IDs; never record credentials. No CI live calls. Kernel delta forecast zero: `xtask/kernel-core-baseline.toml` remains unchanged at 29,349 lines; measure before and after, stop if growth is necessary. No Cargo.toml, WIT or CI edits without a new explicit operator decision row. Preserve receipt validation, budget accounting, continuation isolation, raw signed artifact bytes and existing audit limitations. A digest chain detects changes only relative to a trusted externally retained anchor; it cannot prove a capture is authentic or reject an adept fabrication by itself. Independent named human provenance and privacy review are mandatory before golden promotion.
+No vendor credentials or spend approval are available. Never fabricate a capture; synthetic fixtures remain labeled synthetic. No live capture or production-golden replacement is required or authorized by this closure decision. No CI live calls. Kernel delta forecast zero: `xtask/kernel-core-baseline.toml` remains unchanged at 29,349 lines; measure before and after, stop if growth is necessary. No Cargo.toml, WIT or CI edits without a new explicit operator decision row. Preserve receipt validation, budget accounting, continuation isolation, raw signed artifact bytes and existing audit limitations. A digest chain detects changes only relative to a trusted externally retained anchor; it cannot prove a capture is authentic or reject an adept fabrication by itself. Independent named human provenance and privacy review remain mandatory before any golden promotion.
 
 ## Done when
-- Stories 36.1–36.3 meet their offline and reviewed-document evidence criteria; supported system-slot behavior passes focused wire/binding tests and unsupported behavior remains refused.
-- Each of the four HITL stories is accepted with reviewed actual request/response pairs and successful vendor continuation where applicable; all named synthetic golden cases are replaced by accepted real captures or a specifically identified unobserved case remains a blocker. Merely creating the harness, accepting synthetic fixtures, or getting a partial vendor reply does not satisfy this gate.
-- Each disputed guarantee is classified as documented, observed only for a named run, contradicted, or still unknown; no sample becomes a universal vendor guarantee. Policy changes require evidence and explicit operator acceptance where accounting or identity protection changes.
+- 36.1 is built and accepted under its offline capture-tooling criteria; 36.2 remains done; 36.3 is accepted with evidence-gated refusal, binding, secrecy and zero-dispatch protections retained.
+- 36.4–36.7 are cancelled, not deferred, blocked or completed. Neither live vendor captures nor reviewed production-golden replacement are required for epic or initiative closure. No live capture exists; synthetic fixtures remain labelled synthetic, and actual vendor interoperability for continuation and wire facts is UNVERIFIED.
+- Classify disputed guarantees as documented, contradicted, or unknown, and observations only for their named run; no sample becomes a universal vendor guarantee. Policy changes require evidence and explicit operator acceptance where accounting or identity protection changes.
 - Verify focused tests with nonzero counts, privacy/provenance reviews, exact kernel measurement and baseline equality; retain original known test failures as known, not newly attributed. Retrospective records residual limitations.
 
 ## Boundaries
@@ -60,3 +64,8 @@ No multi-round feature, new consumer, effective-request journal repair, authoriz
 | D6 (2026-12-19) | Keep risky receipt and accounting protections until documentary proof or reviewed capture plus a separately recorded operator decision justifies a precise alternative. | Finite observations cannot establish a universal guarantee. |
 | D7 (2026-12-19) | No extra PRD; this is the operator-specified bounded provider-evidence scope, no UI discovery. | Existing retrospectives and request settle the intended outcome; implementation is evidence-gated. |
 | D8 (2026-12-19) | No dependency, WIT or CI changes are pre-authorized; request a new operator decision if unavoidable. | The zero-kernel and offline boundaries take precedence. |
+| D9 (operator 2026-12-19) | Finish 36.1 and 36.3; keep 36.2 done; cancel 36.4–36.7. D1's live stories, D2's capture sequence, historical R4–R7 and every live-capture or golden-replacement completion criterion are superseded. | Scope reduction for final MAOS closure; vendor interoperability is unverified. No replacement work, credentials or spending are authorized. |
+
+Historical done-when gate, superseded 2026-12-19: “Each of the four HITL stories is accepted with reviewed actual request/response pairs and successful vendor continuation where applicable; all named synthetic golden cases are replaced by accepted real captures or a specifically identified unobserved case remains a blocker. Merely creating the harness, accepting synthetic fixtures, or getting a partial vendor reply does not satisfy this gate.”
+
+The old `after` edges among 36.4–36.7 remain as historical registry metadata: they point only to cancelled stories, and no retained story or epic depends on a dropped ticket. Dropped prerequisites cannot satisfy an `after`, but those edges do not block any retained work or epic closure.

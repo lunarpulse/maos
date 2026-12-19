@@ -13,6 +13,8 @@ done_checkpoint: true
 ---
 # Operator captures Gemini signed parts
 
+**Cancelled by operator decision 2026-12-19.** Live vendor capture is removed from Epic 36 and initiative closure; interoperability remains unverified. Historical content below is superseded, including any D2 capture sequence.
+
 ## Description
 An authorized operator performs the Gemini live capture and an independent named reviewer approves its provenance and privacy. High risk: paid requests, secret leakage and unsupported interoperability claims.
 

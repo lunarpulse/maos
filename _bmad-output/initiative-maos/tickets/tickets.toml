@@ -102,5 +102,5 @@ covers = ["R9"]
 id = 36
 slug = "epic-36-vendor-captures-and-system-prompt-evidence"
 title = "Vendor captures and system-prompt slot evidence"
-description = "Establish reviewed continuation system-prompt evidence and replace synthetic vendor goldens with independently reviewed authorized captures."
+description = "Build and accept offline bounded capture tooling, retain reviewed continuation evidence and evidence-gated refusal; live interoperability remains unverified."
 covers = ["R9"]

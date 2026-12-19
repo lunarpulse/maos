@@ -2,7 +2,7 @@
 title: 'Operator captures Kimi assistant reasoning'
 type: feature
 ticket: '7'
-status: ready-for-dev
+status: dropped
 route: full
 risk: high
 review: deep
