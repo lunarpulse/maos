@@ -18,13 +18,14 @@ id = 2
 type = "story"
 title = "System prompt continuation slots have reviewed vendor evidence"
 description = "Reviewers can see documented system slots and unchanged, resent and changed-prompt semantics for each continuation wire."
-verify = "Review cited vendor quotations, retrieval dates, scope and explicit unknowns for all three wires."
+verify = "Check all three note files and required sections with the story's shell command; independently review each claim against cited vendor sources and run cargo run --locked --offline -p xtask -- check-kernel-baseline."
 covers = ["R2"]
 after = []
 hitl = false
 risk = "medium"
 refine = true
 refined = true
+done_checkpoint = true
 
 [[entry]]
 id = 3

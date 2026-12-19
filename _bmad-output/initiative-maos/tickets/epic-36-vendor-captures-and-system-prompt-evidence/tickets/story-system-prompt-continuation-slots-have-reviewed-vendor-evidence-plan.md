@@ -5,6 +5,6 @@ ticket: '2'
 status: ready-for-dev
 route: full
 risk: medium
-review: deep
+review: review
 review_source: pinned
 ---
