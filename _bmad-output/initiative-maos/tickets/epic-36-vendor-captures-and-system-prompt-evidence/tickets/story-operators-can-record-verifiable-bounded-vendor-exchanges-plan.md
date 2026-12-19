@@ -3,7 +3,7 @@ title: 'Operators can record verifiable bounded vendor exchanges'
 type: feature
 ticket: '1'
 created: '2026-12-19'
-status: built
+status: in-progress
 baseline_revision: '0bbd7086d86a3c00cfcaff795eae44f1883445e4'
 route: full
 route_source: auto
@@ -20,9 +20,27 @@ deferred: []
 
 ## Auto Run Result
 
-Status: built
+Status: in-progress
 
-Implemented opt-in capture, anchored verification, independent promotion, raw-byte replay, spend reservations, privacy filtering and operator instructions. Independent review deferred to the orchestrator; self-review performed. Whole `xtask` and `maos-bin` suites remain for the orchestrator's join; only the focused checks below have been run.
+Independent code and privacy reviewers rejected the prior implementation. Review repairs are in progress; whole `xtask` and `maos-bin` suites remain for the orchestrator's join.
+
+## Operator rulings — 2026-12-19
+
+| Decision | Ruling |
+|---|---|
+| D6 | One vendor and one credential per run; no cross-vendor continuation. |
+| D7 | A separately supplied live-spend authorization must match the dry-run digest of the complete ordered priced plan and cap. |
+| D8 | Vendor-specific body allowlists, operator-approved inputs bound to the plan digest and path-specific bounded artifacts; unclassified content fails closed. |
+| D9 | Compare sensitive header values and key fragments/encodings against every retained field; refuse rather than alter artifacts. |
+| D10 | Promotion requires a separately retained, tracked clean committed approval record bound to the candidate, with a distinct named approver and review date. The tool cannot authenticate that person. |
+| D11 | Verify exact endpoint/vendor agreement, safe request IDs and requested model/body agreement. |
+| D12 | Recheck price validity before each reservation and send. |
+| D13 | Enforce the verifier's 8 MiB ceiling while constructing and writing candidates and goldens. |
+| D14 | Exclusive private files mode 0600 in a trusted 0700 directory, no symlinked parent, and remove incomplete files on failure. |
+| D15 | Reject duplicate keys throughout the whole fixture before parsing. |
+| D16 | Offline fake transports must exercise authorization, cross-sink privacy, file modes, tool-result linkage and a resealed raw-and-parsed external-anchor mutation. |
+
+Independent code and privacy reviews rejected the prior build; fixes and new planted-red evidence are required before this plan can return to `built`.
 
 ## Planted-red evidence
 
@@ -39,15 +57,19 @@ Implemented opt-in capture, anchored verification, independent promotion, raw-by
 | Request ID | Returned the raw request ID without checking it | `secret_and_identifiers_do_not_survive_scrubbing`: `customer-123` was emitted instead of `redacted` | `cp /tmp/maos-header-policy-clean.rs xtask/src/vendor_capture.rs`, then `cmp` passed | 4.168 s |
 | Opaque response | Disabled refusal for unknown opaque response strings | `private_response_material_never_becomes_a_candidate`: private case `[6]` was accepted | `cp /tmp/maos-opaque-guard-clean.rs xtask/src/vendor_capture_record.rs`, then `cmp` passed | 3.624 s |
 | Four vendor replay | Reserialized a previous response fragment before sending | `four_vendor_tool_turns_replay_original_wire_fragments`: original escape bytes disappeared | `cp /tmp/maos-four-replay-clean.rs xtask/src/vendor_capture_wire.rs`, then `cmp` passed | 5.547 s |
+| D6 vendor isolation | Removed the pre-dispatch vendor equality guard | `recorder_refuses_unconfirmed_calls_and_runs_all_vendor_shapes`: fake dispatches 8 instead of 0 | `cp /tmp/maos-d6-clean.rs xtask/src/vendor_capture_record.rs`, then `cmp` passed | 12.778 s |
+| D7 live authorization | Removed the live-spend digest check | `complete_offline_capture_and_promotion_flow`: fake dispatches 2 instead of 0 | `cp /tmp/maos-d7-clean.rs xtask/src/vendor_capture_cli.rs`, then `cmp` passed | 7.699 s |
+| D14 private file mode | Changed exclusive output mode from 0600 to 0644 | `complete_offline_capture_and_promotion_flow`: observed mode 0644 rather than 0600 | `cp /tmp/maos-d14-clean.rs xtask/src/vendor_capture_cli.rs`, then `cmp` passed | 7.164 s |
+| D15 outer duplicate fields | Removed outer JSON duplicate-key validation | `complete_offline_capture_and_promotion_flow`: duplicate fixture returned `unreviewed` | `cp /tmp/maos-d15-clean.rs xtask/src/vendor_capture_cli.rs`, then `cmp` passed | 4.485 s |
 
-After restoring the mutations, `cargo test --locked --offline -p xtask --test vendor_capture_36_1` passed 9 tests. Independent review deferred to the orchestrator; self-review performed.
+After restoring the initial review-fix mutations, `cargo test --locked --offline -p xtask --test vendor_capture_36_1` passed 9 tests. Both independent reviews rejected the previous build; re-review is required after the remaining fixes.
 
 ## Self-review and verification
 
 The privacy pass traced planted keys, bearer values, account and organization IDs, URL queries and request IDs through the fake transport and candidate/error paths. Long base64-shaped unknown strings and duplicate JSON fields are refused; signed request and response bytes are preserved. Price reservations, endpoint restrictions, synthetic classification and independent approval were inspected. The sanitizer is pattern-based, not proof that every opaque encoding, arbitrary account identifier or signed object is private; human review remains mandatory. Independent code and privacy review is deferred to the orchestrator.
 
 - Focused offline target: 9 passed, 0 failed; no live vendor call or credential was used.
-- Planted-red controls: 11; each production mutation failed its control, was restored and checked with `cmp`.
+- Planted-red controls: 15 so far; each production mutation failed its control, was restored and checked with `cmp`. Further review fixes require additional evidence.
 - `cargo fmt --all --check`: passed.
 - `cargo run --locked --offline -p xtask -- check-kernel-baseline`: passed, 89 files and 29,349 physical kernel lines; pre-change and post-change counts both 29,349.
 - Whole `xtask` and `maos-bin` suites and the eight-name baseline comparison were not run here; they remain for the orchestrator's join. The above focused result is not a whole-suite claim.

@@ -117,7 +117,8 @@ impl Capture {
         let mut previous = self.seed()?;
         let mut previous_end = None;
         for (index, leg) in self.legs.iter().enumerate() {
-            if leg.sequence as usize != index
+            if leg.vendor != self.legs[0].vendor
+                || leg.sequence as usize != index
                 || !matches!(
                     leg.vendor.as_str(),
                     "openai" | "anthropic" | "gemini" | "kimi"

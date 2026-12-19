@@ -3,7 +3,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use xtask::vendor_capture::{safe_request_id, scrub, Capture, Golden, Leg, SCHEMA_VERSION};
 use xtask::vendor_capture_cli::{
-    capture, capture_with, check, parse_cap, promote, CaptureOptions, CapturePlan,
+    capture_with, check, parse_cap, plan_digest, promote, CaptureOptions, CapturePlan,
 };
 use xtask::vendor_capture_price::{Attempt, Budget, ModelPrice, Profile};
 use xtask::vendor_capture_record::{execute, record, Reply, Request, Run, Transport};
@@ -113,6 +113,8 @@ fn noncanonical_signed_bytes_are_replayed_without_reserialization() {
 #[test]
 fn complete_offline_capture_and_promotion_flow() {
     let root = tempfile::tempdir().unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let plan_path = root.path().join("plan.json");
     let candidate = root.path().join("candidate.json");
     let golden = root.path().join("golden.json");
@@ -133,40 +135,6 @@ fn complete_offline_capture_and_promotion_flow() {
         recorder: "operator".into(),
         calls: vec![request.clone(), request],
     };
-    for (vendor, endpoint, body, field) in [
-        (
-            "anthropic",
-            "https://api.anthropic.com/v1/messages",
-            json!({"model":"model","max_tokens":10}),
-            "messages",
-        ),
-        (
-            "kimi",
-            "https://api.moonshot.ai/v1/chat/completions",
-            json!({"model":"model","max_tokens":10}),
-            "messages",
-        ),
-        (
-            "gemini",
-            "https://generativelanguage.googleapis.com/v1beta/models/model:generateContent",
-            json!({"generationConfig":{"maxOutputTokens":10}}),
-            "contents",
-        ),
-    ] {
-        let first = Request {
-            vendor: vendor.into(),
-            endpoint: endpoint.into(),
-            model: "model".into(),
-            api_version: (vendor == "anthropic").then(|| "2026-10-21".into()),
-            input_tokens_bound: 1000,
-            output_tokens_bound: 10,
-            charges: vec![],
-            body,
-        };
-        let mut second = first.clone();
-        second.body[field] = json!([{"signed":{"$previous":"/signed"}}]);
-        plan.calls.extend([first, second]);
-    }
     std::fs::write(&plan_path, serde_json::to_vec(&plan).unwrap()).unwrap();
     let key_name = "MAOS_CAPTURE_OFFLINE_TEST_ONLY";
     std::env::set_var(key_name, "harmless-test-value");
@@ -177,6 +145,7 @@ fn complete_offline_capture_and_promotion_flow() {
         cap_usd,
         confirm_prices: true,
         dry_run,
+        authorize_live_spend: None,
         output,
     };
     let mut transport = FakeTransport(0);
@@ -208,18 +177,57 @@ fn complete_offline_capture_and_promotion_flow() {
     plan.calls[0].body["max_output_tokens"] = json!(10);
     std::fs::write(&plan_path, serde_json::to_vec(&plan).unwrap()).unwrap();
     capture_with(options(key_name, "1", true, None), &mut transport).unwrap();
-    assert!(capture(options(key_name, "1", false, Some(&candidate))).is_err());
-    assert_eq!(transport.0, 0);
-    capture_with(
+    assert!(capture_with(
         options(key_name, "1", false, Some(&candidate)),
+        &mut transport
+    )
+    .is_err());
+    assert_eq!(transport.0, 0);
+    let authorization = plan_digest(
+        &plan,
+        &[1, 1],
+        1_000_000_000,
+        &std::fs::read(&profile).unwrap(),
+    )
+    .unwrap();
+    let mut refuses_test_prices = FailingTransport(0);
+    assert!(capture_with(
+        CaptureOptions {
+            authorize_live_spend: Some(&authorization),
+            ..options(key_name, "1", false, Some(&candidate))
+        },
+        &mut refuses_test_prices
+    )
+    .is_err());
+    assert_eq!(refuses_test_prices.0, 0);
+    capture_with(
+        CaptureOptions {
+            authorize_live_spend: Some(&authorization),
+            ..options(key_name, "1", false, Some(&candidate))
+        },
         &mut transport,
     )
     .unwrap();
-    assert_eq!(transport.0, 8);
+    assert_eq!(transport.0, 2);
+    assert_eq!(
+        std::fs::metadata(&candidate).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
     let candidate_value: Capture =
         serde_json::from_slice(&std::fs::read(&candidate).unwrap()).unwrap();
     let anchor = candidate_value.legs.last().unwrap().digest.clone();
     assert_eq!(check(&candidate, &anchor).unwrap(), "unreviewed");
+    let duplicate = root.path().join("duplicate.json");
+    let candidate_text = std::fs::read_to_string(&candidate).unwrap();
+    let tampered = candidate_text.replacen(
+        "\"request\": {",
+        "\"request\": {\"model\":\"private-test-value\",",
+        1,
+    );
+    assert_ne!(candidate_text, tampered);
+    std::fs::write(&duplicate, tampered).unwrap();
+    let error = check(&duplicate, &anchor).unwrap_err();
+    assert!(!error.contains("private-test-value"));
     let checked = std::process::Command::new(env!("CARGO_BIN_EXE_xtask"))
         .args(["check-vendor-capture", "--fixture"])
         .arg(&candidate)
@@ -251,6 +259,10 @@ fn complete_offline_capture_and_promotion_flow() {
         .output()
         .unwrap();
     assert!(promoted.status.success());
+    assert_eq!(
+        std::fs::metadata(&golden).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
     assert_eq!(check(&golden, &anchor).unwrap(), "reviewed");
     let existing = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -504,44 +516,48 @@ fn recorder_refuses_unconfirmed_calls_and_runs_all_vendor_shapes() {
         cap_nanos: 100,
     };
     let mut transport = FakeTransport(0);
-    assert!(record(&run, &requests, &mut transport).is_err());
+    assert!(record(&run, &requests[..2], &mut transport).is_err());
     assert_eq!(transport.0, 0);
     run.confirmed = true;
+    assert!(record(&run, &requests, &mut transport).is_err());
+    assert_eq!(transport.0, 0);
     let mut failed = FailingTransport(0);
-    assert!(record(&run, &requests, &mut failed).is_err());
+    assert!(record(&run, &requests[..2], &mut failed).is_err());
     assert_eq!(failed.0, 1);
-    let mut unpriced = requests.clone();
+    let mut unpriced = requests[..2].to_vec();
     unpriced[0].body["tools"] = json!([{"type":"web_search_preview"}]);
     assert!(record(&run, &unpriced, &mut transport).is_err());
     assert_eq!(transport.0, 0);
-    let mut invalid_endpoint = requests.clone();
+    let mut invalid_endpoint = requests[..2].to_vec();
     invalid_endpoint[0].endpoint = "https://elsewhere.invalid".into();
     assert!(record(&run, &invalid_endpoint, &mut transport).is_err());
     assert_eq!(transport.0, 0);
-    let dry = execute(&run, &requests, &mut transport, true).unwrap();
+    let dry = execute(&run, &requests[..2], &mut transport, true).unwrap();
     assert!(dry.fits);
     assert!(dry.capture.is_none());
     assert_eq!(transport.0, 0);
     run.cap_nanos = 1;
-    let dry = execute(&run, &requests, &mut transport, true).unwrap();
+    let dry = execute(&run, &requests[..2], &mut transport, true).unwrap();
     assert!(!dry.fits);
     assert_eq!(transport.0, 0);
     run.cap_nanos = 100;
-    let (capture, anchor) = record(&run, &requests, &mut transport).unwrap();
-    assert_eq!(transport.0, 8);
-    assert_eq!(capture.verify(&anchor).unwrap(), "unreviewed");
-    assert!(capture.legs.iter().all(|leg| leg.request_id == "redacted"));
-    assert_eq!(capture.legs[2].api_version, "2026-10-21");
-    for index in [1, 3, 5, 7] {
-        assert!(capture.legs[index].request_raw.contains(SIGNED_RAW));
+    for (i, pair) in requests.chunks_exact(2).enumerate() {
+        let (capture, anchor) = record(&run, pair, &mut transport).unwrap();
+        assert_eq!(capture.verify(&anchor).unwrap(), "unreviewed");
+        assert!(capture.legs.iter().all(|leg| leg.request_id == "redacted"));
+        if i == 1 {
+            assert_eq!(capture.legs[0].api_version, "2026-10-21");
+        }
+        assert!(capture.legs[1].request_raw.contains(SIGNED_RAW));
+        assert_eq!(
+            capture.legs[0].response_raw.as_bytes(),
+            RESPONSE_RAW.as_bytes()
+        );
+        assert!(!serde_json::to_string(&capture)
+            .unwrap()
+            .contains("customer-123"));
     }
-    assert_eq!(
-        capture.legs[2].response_raw.as_bytes(),
-        RESPONSE_RAW.as_bytes()
-    );
-    assert!(!serde_json::to_string(&capture)
-        .unwrap()
-        .contains("customer-123"));
+    assert_eq!(transport.0, 8);
 }
 
 #[test]

@@ -144,6 +144,12 @@ pub fn validate_plan(run: &Run<'_>, requests: &[Request]) -> Result<Vec<u64>, &'
     {
         return Err("missing capture inputs");
     }
+    if requests
+        .iter()
+        .any(|request| request.vendor != requests[0].vendor)
+    {
+        return Err("one vendor per capture");
+    }
     for metadata in [run.scenario, run.recorder, run.tool_version] {
         let mut value = Value::String(metadata.into());
         if scrub(&mut value, run.credential)? {

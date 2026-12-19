@@ -167,6 +167,8 @@ enum Commands {
         #[arg(long)]
         dry_run: bool,
         #[arg(long)]
+        authorize_live_spend: Option<String>,
+        #[arg(long)]
         output: Option<PathBuf>,
     },
     /// Verify a capture against an independently retained anchor.
@@ -1191,6 +1193,7 @@ fn main() {
             cap_usd,
             confirm_prices,
             dry_run,
+            authorize_live_spend,
             output,
         } => xtask::vendor_capture_cli::capture(xtask::vendor_capture_cli::CaptureOptions {
             plan: &plan,
@@ -1199,6 +1202,7 @@ fn main() {
             cap_usd: &cap_usd,
             confirm_prices,
             dry_run,
+            authorize_live_spend: authorize_live_spend.as_deref(),
             output: output.as_deref(),
         })
         .map_err(String::from),

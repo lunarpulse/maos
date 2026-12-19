@@ -5,9 +5,14 @@ use crate::vendor_capture_price::Profile;
 use crate::vendor_capture_record::{execute, Request, Run, Transport};
 use chrono::Utc;
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::os::fd::AsRawFd;
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
 #[derive(serde::Serialize, Deserialize)]
@@ -25,6 +30,7 @@ pub struct CaptureOptions<'a> {
     pub cap_usd: &'a str,
     pub confirm_prices: bool,
     pub dry_run: bool,
+    pub authorize_live_spend: Option<&'a str>,
     pub output: Option<&'a Path>,
 }
 
@@ -43,6 +49,78 @@ fn read_bounded(path: &Path) -> Result<Vec<u8>, &'static str> {
         return Err("invalid input file");
     }
     Ok(bytes)
+}
+
+const MAX_FIXTURE_BYTES: usize = 8 * 1024 * 1024;
+
+#[cfg(unix)]
+fn write_private(path: &Path, data: &[u8]) -> Result<(), &'static str> {
+    if data.len() > MAX_FIXTURE_BYTES {
+        return Err("fixture exceeds size limit");
+    }
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|_| "invalid output directory")?
+            .join(path)
+    };
+    let parent = absolute.parent().ok_or("invalid output directory")?;
+    let file_name = absolute.file_name().ok_or("invalid output name")?;
+    let mut current = PathBuf::new();
+    for component in parent.components() {
+        match component {
+            Component::RootDir | Component::Normal(_) => current.push(component.as_os_str()),
+            _ => return Err("invalid output directory"),
+        }
+        let metadata = fs::symlink_metadata(&current).map_err(|_| "invalid output directory")?;
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            return Err("invalid output directory");
+        }
+    }
+    let expected = fs::symlink_metadata(parent).map_err(|_| "invalid output directory")?;
+    if expected.mode() & 0o777 != 0o700 {
+        return Err("output directory must be private");
+    }
+    let uid = Command::new("/usr/bin/id")
+        .env_clear()
+        .arg("-u")
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|_| "cannot verify output owner")?;
+    let uid = std::str::from_utf8(&uid.stdout)
+        .ok()
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .ok_or("cannot verify output owner")?;
+    if expected.uid() != uid {
+        return Err("output directory must be owned by operator");
+    }
+    let directory = fs::File::open(parent).map_err(|_| "invalid output directory")?;
+    let opened = directory
+        .metadata()
+        .map_err(|_| "invalid output directory")?;
+    if opened.dev() != expected.dev() || opened.ino() != expected.ino() {
+        return Err("output directory changed");
+    }
+    let pinned = PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd())).join(file_name);
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(0o400000)
+        .open(&pinned)
+        .map_err(|_| "cannot create private fixture")?;
+    if file.write_all(data).is_err() {
+        drop(file);
+        let _ = fs::remove_file(&pinned);
+        return Err("cannot write private fixture");
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn write_private(_: &Path, _: &[u8]) -> Result<(), &'static str> {
+    Err("private fixture output is unsupported on this platform")
 }
 
 fn checked_in_profile(path: &Path) -> Result<Vec<u8>, &'static str> {
@@ -146,6 +224,24 @@ pub fn prepare<T: Transport>(
     execute(&run, &plan.calls, transport, dry_run)
 }
 
+pub fn plan_digest(
+    plan: &CapturePlan,
+    estimates: &[u64],
+    cap: u64,
+    profile_bytes: &[u8],
+) -> Result<String, &'static str> {
+    let profile_digest = hex::encode(Sha256::digest(profile_bytes));
+    let bytes = serde_json::to_vec(&(
+        "vendor-capture-plan-v1",
+        plan,
+        estimates,
+        cap,
+        profile_digest,
+    ))
+    .map_err(|_| "cannot encode capture plan")?;
+    Ok(hex::encode(Sha256::digest(bytes)))
+}
+
 pub fn capture(options: CaptureOptions<'_>) -> Result<(), &'static str> {
     capture_with(options, &mut CurlTransport)
 }
@@ -191,11 +287,16 @@ pub fn capture_with<T: Transport>(
         cumulative = cumulative.checked_add(*amount).ok_or("price overflow")?;
         println!("vendor={} endpoint={} model={} input_bound={} output_bound={} call_usd_nanos={} cumulative_usd_nanos={}", call.vendor, call.endpoint, call.model, call.input_tokens_bound, call.output_tokens_bound, amount, cumulative);
     }
+    let digest = plan_digest(&plan, &result.estimates, cap, &price_bytes)?;
+    println!("plan_digest={digest}");
     println!("fits={}", result.fits);
     if !result.fits {
         return Err("spend cap exceeded");
     }
     if !options.dry_run {
+        if options.authorize_live_spend != Some(digest.as_str()) {
+            return Err("matching live-spend authorization required");
+        }
         let completed = prepare(
             &plan,
             &profile,
@@ -207,13 +308,7 @@ pub fn capture_with<T: Transport>(
         )?;
         let (capture, anchor) = completed.capture.ok_or("capture was not completed")?;
         let data = serde_json::to_vec_pretty(&capture).map_err(|_| "cannot encode candidate")?;
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(options.output.ok_or("capture output required")?)
-            .map_err(|_| "cannot create candidate")?;
-        file.write_all(&data)
-            .map_err(|_| "cannot write candidate")?;
+        write_private(options.output.ok_or("capture output required")?, &data)?;
         println!("candidate digest: {anchor}");
     }
     Ok(())
@@ -221,6 +316,8 @@ pub fn capture_with<T: Transport>(
 
 pub fn check(path: &Path, anchor: &str) -> Result<&'static str, &'static str> {
     let bytes = read_bounded(path)?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| "invalid capture fixture")?;
+    crate::vendor_capture_wire::validate(text)?;
     if let Ok(golden) = serde_json::from_slice::<Golden>(&bytes) {
         return golden.verify(anchor, Utc::now().date_naive());
     }
@@ -248,6 +345,8 @@ pub fn promote(
     privacy: bool,
 ) -> Result<(), &'static str> {
     let bytes = read_bounded(path)?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| "invalid capture fixture")?;
+    crate::vendor_capture_wire::validate(text)?;
     let candidate: Capture =
         serde_json::from_slice(&bytes).map_err(|_| "invalid capture fixture")?;
     let golden = Golden::promote(
@@ -260,11 +359,5 @@ pub fn promote(
         Utc::now().date_naive(),
     )?;
     let data = serde_json::to_vec_pretty(&golden).map_err(|_| "cannot encode reviewed fixture")?;
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(output)
-        .map_err(|_| "cannot create reviewed fixture")?;
-    file.write_all(&data)
-        .map_err(|_| "cannot write reviewed fixture")
+    write_private(output, &data)
 }
