@@ -75,29 +75,97 @@ pub struct Run<'a> {
     pub cap_nanos: u64,
 }
 
-fn inspectable(value: &Value, field: &str, enclosing_type: Option<&str>) -> bool {
-    match value {
-        Value::Object(map) => {
-            let kind = map.get("type").and_then(Value::as_str);
-            map.iter().all(|(key, item)| inspectable(item, key, kind))
+pub(crate) fn inspectable(vendor: &str, value: &Value) -> bool {
+    fn walk(
+        vendor: &str,
+        value: &Value,
+        path: &mut Vec<String>,
+        enclosing_type: Option<&str>,
+    ) -> bool {
+        let field = path.last().map(String::as_str).unwrap_or("");
+        if (matches!(
+            field,
+            "signature" | "thoughtSignature" | "encrypted_content" | "reasoning_content"
+        ) || (field == "data" && enclosing_type == Some("redacted_thinking")))
+            && !value.is_string()
+        {
+            return false;
         }
-        Value::Array(items) => items
-            .iter()
-            .all(|item| inspectable(item, field, enclosing_type)),
-        Value::String(text) => {
-            let opaque = text.len() >= 128
-                && text.bytes().all(|b| {
+        match value {
+            Value::Object(map) => {
+                let kind = map.get("type").and_then(Value::as_str);
+                for (key, item) in map {
+                    path.push(key.clone());
+                    let safe = walk(vendor, item, path, kind);
+                    path.pop();
+                    if !safe {
+                        return false;
+                    }
+                }
+                true
+            }
+            Value::Array(items) => {
+                path.push("*".into());
+                for item in items {
+                    if !walk(vendor, item, path, enclosing_type) {
+                        path.pop();
+                        return false;
+                    }
+                }
+                path.pop();
+                true
+            }
+            Value::String(text) => {
+                let path: Vec<&str> = path.iter().map(String::as_str).collect();
+                let field = path.last().copied().unwrap_or("");
+                let artifact_field = matches!(
+                    field,
+                    "signature" | "thoughtSignature" | "encrypted_content" | "reasoning_content"
+                ) || (field == "data"
+                    && enclosing_type == Some("redacted_thinking"));
+                let exact_artifact = match (vendor, path.as_slice(), enclosing_type) {
+                    (
+                        "openai",
+                        ["output", "*", "encrypted_content"] | ["input", "*", "encrypted_content"],
+                        Some("reasoning"),
+                    ) => true,
+                    (
+                        "anthropic",
+                        ["content", "*", "signature"]
+                        | ["messages", "*", "content", "*", "signature"],
+                        Some("thinking"),
+                    ) => true,
+                    (
+                        "anthropic",
+                        ["content", "*", "data"] | ["messages", "*", "content", "*", "data"],
+                        Some("redacted_thinking"),
+                    ) => true,
+                    (
+                        "gemini",
+                        ["candidates", "*", "content", "parts", "*", "thoughtSignature"]
+                        | ["contents", "*", "parts", "*", "thoughtSignature"],
+                        _,
+                    ) => true,
+                    (
+                        "kimi",
+                        ["choices", "*", "message", "reasoning_content"]
+                        | ["messages", "*", "reasoning_content"],
+                        _,
+                    ) => true,
+                    _ => false,
+                };
+                let alphabet = text.bytes().all(|b| {
                     b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'_' | b'-')
                 });
-            let known_artifact = matches!(
-                field,
-                "signature" | "thoughtSignature" | "encrypted_content"
-            ) || (field == "data"
-                && enclosing_type == Some("redacted_thinking"));
-            !opaque || known_artifact
+                if artifact_field {
+                    return exact_artifact && !text.is_empty() && text.len() <= 8192 && alphabet;
+                }
+                !(text.len() >= 128 && alphabet)
+            }
+            _ => true,
         }
-        _ => true,
     }
+    walk(vendor, value, &mut Vec::new(), None)
 }
 
 fn validate_text_request(value: &Value) -> Result<(), &'static str> {
@@ -476,7 +544,7 @@ pub fn record<T: Transport>(
         let mut request_body: Value =
             serde_json::from_str(&raw_request).map_err(|_| "invalid request body")?;
         validate_text_request(&request_body)?;
-        if !inspectable(&request_body, "", None) {
+        if !inspectable(&request.vendor, &request_body) {
             return Err("unknown opaque content");
         }
         if scrub(&mut request_body, run.credential)?
@@ -503,6 +571,13 @@ pub fn record<T: Transport>(
             return Err("response exceeds size limit");
         }
         known_headers.extend(sensitive_headers(&reply.headers));
+        let header_bytes = known_headers
+            .iter()
+            .try_fold(0usize, |total, value| total.checked_add(value.len()))
+            .ok_or("sensitive header limit exceeded")?;
+        if header_bytes > 1024 * 1024 {
+            return Err("sensitive header limit exceeded");
+        }
         let identifiers: Vec<&str> = reply
             .headers
             .iter()
@@ -562,7 +637,7 @@ pub fn record<T: Transport>(
         crate::vendor_capture_wire::validate(&raw_response)?;
         let mut response_body: Value =
             serde_json::from_str(&raw_response).map_err(|_| "invalid response body")?;
-        if !inspectable(&response_body, "", None) {
+        if !inspectable(&request.vendor, &response_body) {
             return Err("unknown opaque content");
         }
         // A changed payload may contain a signed artifact; never persist an altered one.

@@ -120,6 +120,11 @@ fn private_response_material_never_becomes_a_candidate() {
         br#"{"text":"sk-abcdefghijklmnop"}"#,
         br#"{"account_id":"acct-local-secret","text":"hello"}"#,
         br#"{"organizationId":"private-org","text":"hello"}"#,
+        br#"{"metadata":{"signature":"not-an-artifact"}}"#,
+        br#"{"metadata":{"signature":{"value":"not-an-artifact"}}}"#,
+        br#"{"metadata":{"thoughtSignature":"not-an-artifact"}}"#,
+        br#"{"metadata":{"encrypted_content":"not-an-artifact"}}"#,
+        br#"{"metadata":{"reasoning_content":"not-an-artifact"}}"#,
         br#"{"projectId":"private-project","text":"hello"}"#,
         br#"{"text":"https://vendor.test/path?token=hidden-value"}"#,
         br#"{"text":"secret-value","text":"safe"}"#,
@@ -225,7 +230,7 @@ fn complete_offline_capture_and_promotion_flow() {
         authorize_live_spend: None,
         output,
     };
-    let mut transport = FakeTransport(0);
+    let mut transport = FakeTransport(0, false);
     assert!(capture_with(options("", "1", true, None), &mut transport).is_err());
     std::env::remove_var(key_name);
     assert!(capture_with(options(key_name, "1", true, None), &mut transport).is_err());
@@ -548,7 +553,7 @@ fn four_vendor_tool_turns_replay_original_wire_fragments() {
     }
 }
 
-struct FakeTransport(usize);
+struct FakeTransport(usize, bool);
 impl Transport for FakeTransport {
     fn today(&self) -> chrono::NaiveDate {
         chrono::NaiveDate::from_ymd_opt(2026, 12, 19).unwrap()
@@ -559,8 +564,11 @@ impl Transport for FakeTransport {
     fn send(&mut self, _: &Request, body: &[u8], _: &str) -> Result<Reply, ()> {
         self.0 += 1;
         let body = std::str::from_utf8(body).unwrap();
-        if body.contains("\"signed\"") {
-            assert!(body.contains(SIGNED_RAW));
+        if self.1 && self.0 % 2 == 0 {
+            assert!(
+                body.contains(SIGNED_RAW),
+                "expected original signed fragment is missing"
+            );
         }
         Ok(Reply {
             status: 200,
@@ -655,7 +663,7 @@ fn recorder_refuses_unconfirmed_calls_and_runs_all_vendor_shapes() {
         today: chrono::NaiveDate::from_ymd_opt(2026, 12, 19).unwrap(),
         cap_nanos: 100,
     };
-    let mut transport = FakeTransport(0);
+    let mut transport = FakeTransport(0, true);
     assert!(record(&run, &requests[..2], &mut transport).is_err());
     assert_eq!(transport.0, 0);
     run.confirmed = true;

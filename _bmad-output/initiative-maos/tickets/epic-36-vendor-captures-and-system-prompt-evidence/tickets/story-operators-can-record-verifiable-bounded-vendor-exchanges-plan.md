@@ -67,15 +67,18 @@ Independent code and privacy reviews rejected the prior build; fixes and new pla
 | D13 cumulative size | Removed capacity check before dispatch | `recorder_refuses_unconfirmed_calls_and_runs_all_vendor_shapes`: accepted oversized input | `cp /tmp/maos-d13-clean.rs xtask/src/vendor_capture_record.rs`, then `cmp` passed | 9.778 s |
 | D15 compact fixture | Removed whole-fixture duplicate validation on compact output | `complete_offline_capture_and_promotion_flow`: duplicate fixture returned `unreviewed` | `cp /tmp/maos-d15b-clean.rs xtask/src/vendor_capture_cli.rs`, then `cmp` passed | 3.837 s |
 | D10 external approval anchor | Removed equality with the independently supplied reviewed commit | `promotion_requires_independent_unchanged_review`: accepted a different approval commit | `cp /tmp/maos-d10-clean.rs xtask/src/vendor_capture.rs`, then `cmp` passed | 9.918 s |
+| D16 missing replay fragment | Replaced selected fragment with `null` | `recorder_refuses_unconfirmed_calls_and_runs_all_vendor_shapes`: expected signed fragment missing | `cp /tmp/maos-d16-clean.rs xtask/src/vendor_capture_wire.rs`, then `cmp` passed | 6.041 s |
+| D8 artifact path | Accepted artifact-named strings at any path | `private_response_material_never_becomes_a_candidate`: accepted spoofed cases `[9, 10, 11, 12]` | `cp /tmp/maos-d8-artifact-clean.rs xtask/src/vendor_capture_record.rs`, then `cmp` passed | 8.757 s |
+| D8 artifact type | Allowed an object where an artifact string was required | `private_response_material_never_becomes_a_candidate`: accepted spoofed case `[10]` | `cp /tmp/maos-d8-type-clean.rs xtask/src/vendor_capture_record.rs`, then `cmp` passed | 3.912 s |
 
-After restoring the review-fix mutations, `cargo test --locked --offline -p xtask --test vendor_capture_36_1` passed 9 tests. Both independent reviews rejected the previous build; re-review is required after the remaining fixes. D8 strict body schemas remain incomplete.
+After restoring the review-fix mutations, `cargo test --locked --offline -p xtask --test vendor_capture_36_1` passed 9 tests, formatting passed, and the kernel gate passed at 29,349 lines. Both independent reviews rejected the previous build; re-review is required. D8 remains incomplete: path-specific artifact checks are present, but full per-vendor request/response field allowlists and operator-approved tool-argument binding are not implemented. Do not authorize live use or accept a promoted capture until those are complete and reviewed.
 
 ## Self-review and verification
 
 The privacy pass traced planted keys, bearer values, account and organization IDs, URL queries and request IDs through the fake transport and candidate/error paths. Long base64-shaped unknown strings and duplicate JSON fields are refused; signed request and response bytes are preserved. Price reservations, endpoint restrictions, synthetic classification and independent approval were inspected. The sanitizer is pattern-based, not proof that every opaque encoding, arbitrary account identifier or signed object is private; human review remains mandatory. Independent code and privacy review is deferred to the orchestrator.
 
 - Focused offline target: 9 passed, 0 failed; no live vendor call or credential was used.
-- Planted-red controls: 21 so far; each production mutation failed its control, was restored and checked with `cmp`. Further review fixes require additional evidence.
+- Planted-red controls: 24 so far; each production mutation failed its control, was restored and checked with `cmp`. Further review fixes require additional evidence.
 - `cargo fmt --all --check`: passed.
 - `cargo run --locked --offline -p xtask -- check-kernel-baseline`: passed, 89 files and 29,349 physical kernel lines; pre-change and post-change counts both 29,349.
 - Whole `xtask` and `maos-bin` suites and the eight-name baseline comparison were not run here; they remain for the orchestrator's join. The above focused result is not a whole-suite claim.

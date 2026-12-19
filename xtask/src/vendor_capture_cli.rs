@@ -11,7 +11,7 @@ use std::io::{Read, Write};
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
 #[cfg(unix)]
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -110,7 +110,11 @@ fn write_private(path: &Path, data: &[u8]) -> Result<(), &'static str> {
         .custom_flags(0o400000)
         .open(&pinned)
         .map_err(|_| "cannot create private fixture")?;
-    if file.write_all(data).is_err() {
+    if file
+        .set_permissions(fs::Permissions::from_mode(0o600))
+        .is_err()
+        || file.write_all(data).is_err()
+    {
         drop(file);
         let _ = fs::remove_file(&pinned);
         return Err("cannot write private fixture");

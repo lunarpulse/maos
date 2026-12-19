@@ -160,6 +160,11 @@ impl Capture {
             {
                 return Err("invalid capture leg");
             }
+            if !crate::vendor_capture_record::inspectable(&leg.vendor, &leg.request)
+                || !crate::vendor_capture_record::inspectable(&leg.vendor, &leg.response)
+            {
+                return Err("unclassified capture content");
+            }
             crate::vendor_capture_wire::validate(&leg.request_raw)?;
             crate::vendor_capture_wire::validate(&leg.response_raw)?;
             let request_value: Value =

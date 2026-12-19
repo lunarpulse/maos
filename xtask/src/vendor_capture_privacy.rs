@@ -104,11 +104,9 @@ pub fn sensitive_headers(headers: &BTreeMap<String, String>) -> Vec<String> {
         let name = name.to_ascii_lowercase().replace('_', "-");
         if [
             "account",
-            "organization",
-            "org-id",
+            "org",
             "project",
-            "user-id",
-            "userid",
+            "user",
             "tenant",
             "workspace",
             "cookie",
