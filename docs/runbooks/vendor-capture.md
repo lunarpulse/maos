@@ -35,13 +35,13 @@ cargo run --locked --offline -p xtask -- check-vendor-capture \
   --fixture /secure/path/candidate.json --anchor "$TRUSTED_DIGEST"
 ```
 
-A structurally intact candidate reports `unreviewed`, not accepted evidence. A previously labelled synthetic reports `synthetic`. A different named person must independently inspect origin and privacy, compare the candidate with the independently retained digest, and explicitly accept both. That person then promotes separately:
+A structurally intact candidate reports `unreviewed`, not accepted evidence. A previously labelled synthetic reports `synthetic`. A different named person must independently inspect origin and privacy, compare the candidate with the independently retained digest, and explicitly accept both. They create a **separate JSON approval record** with `candidate_digest`, `recorder` (matching the capture), `approver`, `review_date` (`YYYY-MM-DD`), `origin_accepted: true` and `privacy_accepted: true`. Commit and independently review that record, retaining the full reviewed Git commit ID as an approval trust anchor. The record must remain tracked and clean and must match that commit and the current checkout. The tool cannot authenticate a person; a name is not proof of identity.
 
 ```sh
 cargo run --locked --offline -p xtask -- promote-vendor-capture \
   --fixture /secure/path/candidate.json --anchor "$TRUSTED_DIGEST" \
-  --approver REVIEWER_NAME --review-date YYYY-MM-DD --accept-origin --accept-privacy \
+  --approval-record path/to/approval.json --approval-commit "$REVIEWED_COMMIT" \
   --output /secure/path/reviewed.json
 ```
 
-Checking the reviewed output with the same anchor reports `reviewed`. The approver must differ from the recorder; altered candidates or attestations and missing approvals fail. The digest chain and attestation provide tamper evidence relative to the independently retained anchor and document review; they do **not** cryptographically prove vendor origin. A person who fabricates both an anchor and an approval can forge them. Preserve existing synthetic fixtures until reviewed live evidence is separately authorized and accepted.
+Checking the reviewed output with the same anchor and `--approval-commit "$REVIEWED_COMMIT"` reports `reviewed`; without the independently supplied reviewed commit it refuses. The approver must differ from the recorder; altered candidates or approval records and missing or unbound approvals fail. The digest chain and approval record provide tamper evidence relative to the independently retained anchors and document review; they do **not** cryptographically prove vendor origin or authenticate a reviewer. A person who fabricates both anchors and an approval can forge them. Preserve existing synthetic fixtures until reviewed live evidence is separately authorized and accepted.

@@ -1,5 +1,5 @@
 //! Opt-in command handlers for capture, offline verification and review.
-use crate::vendor_capture::{synthetic_label, Capture, Golden};
+use crate::vendor_capture::{synthetic_label, Approval, Capture, Golden};
 use crate::vendor_capture_curl::CurlTransport;
 use crate::vendor_capture_price::Profile;
 use crate::vendor_capture_record::{execute, Request, Run, Transport};
@@ -176,6 +176,106 @@ fn checked_in_profile(path: &Path) -> Result<Vec<u8>, &'static str> {
     Ok(bytes)
 }
 
+pub struct ApprovalEvidence {
+    pub relative_path: String,
+    pub bytes: Vec<u8>,
+}
+
+pub trait ApprovalStore {
+    fn load(&self, path: &Path, commit: &str) -> Result<ApprovalEvidence, &'static str>;
+}
+
+struct GitApprovalStore;
+
+impl ApprovalStore for GitApprovalStore {
+    fn load(&self, path: &Path, commit: &str) -> Result<ApprovalEvidence, &'static str> {
+        if !matches!(commit.len(), 40 | 64)
+            || !commit
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        {
+            return Err("full reviewed approval commit required");
+        }
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .ok_or("repository unavailable")?
+            .canonicalize()
+            .map_err(|_| "repository unavailable")?;
+        let path = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            root.join(path)
+        };
+        let canonical = path
+            .canonicalize()
+            .map_err(|_| "cannot read approval record")?;
+        let relative = canonical
+            .strip_prefix(&root)
+            .map_err(|_| "approval must be in repository")?
+            .to_str()
+            .ok_or("invalid approval path")?
+            .to_owned();
+        let bytes = checked_in_profile(&canonical)?;
+        let git = |args: &[&str]| {
+            Command::new("/usr/bin/git")
+                .env_clear()
+                .current_dir(&root)
+                .args(args)
+                .stderr(Stdio::null())
+                .stdout(Stdio::null())
+                .status()
+                .map_err(|_| "cannot verify approval")
+        };
+        if !git(&["ls-files", "--error-unmatch", "--", &relative])?.success()
+            || !git(&["diff", "--quiet", "--no-ext-diff", "HEAD", "--", &relative])?.success()
+            || !git(&["merge-base", "--is-ancestor", commit, "HEAD"])?.success()
+        {
+            return Err("approval record must be clean, tracked and independently reviewed");
+        }
+        let spec = format!("{commit}:{relative}");
+        let size = Command::new("/usr/bin/git")
+            .env_clear()
+            .current_dir(&root)
+            .args(["cat-file", "-s", &spec])
+            .stderr(Stdio::null())
+            .output()
+            .map_err(|_| "cannot verify approval")?;
+        let length = std::str::from_utf8(&size.stdout)
+            .ok()
+            .and_then(|text| text.trim().parse::<usize>().ok());
+        if !size.status.success() || length != Some(bytes.len()) || bytes.len() > MAX_FIXTURE_BYTES
+        {
+            return Err("approval does not match reviewed commit");
+        }
+        let recorded = Command::new("/usr/bin/git")
+            .env_clear()
+            .current_dir(&root)
+            .args([
+                "--no-pager",
+                "show",
+                "--no-ext-diff",
+                "--no-textconv",
+                &spec,
+            ])
+            .stderr(Stdio::null())
+            .output()
+            .map_err(|_| "cannot verify approval")?;
+        if !recorded.status.success() || recorded.stdout != bytes {
+            return Err("approval does not match reviewed commit");
+        }
+        Ok(ApprovalEvidence {
+            relative_path: relative,
+            bytes,
+        })
+    }
+}
+
+fn parse_approval(bytes: &[u8]) -> Result<Approval, &'static str> {
+    let text = std::str::from_utf8(bytes).map_err(|_| "invalid approval record")?;
+    crate::vendor_capture_wire::validate(text)?;
+    serde_json::from_str(text).map_err(|_| "invalid approval record")
+}
+
 pub fn parse_cap(value: &str) -> Result<u64, &'static str> {
     let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
     if whole.is_empty()
@@ -322,12 +422,40 @@ pub fn capture_with_sink<T: Transport, W: Write>(
     Ok(())
 }
 
-pub fn check(path: &Path, anchor: &str) -> Result<&'static str, &'static str> {
+pub fn check(
+    path: &Path,
+    anchor: &str,
+    approval_commit: Option<&str>,
+) -> Result<&'static str, &'static str> {
+    check_with_store(path, anchor, approval_commit, &GitApprovalStore)
+}
+
+pub fn check_with_store<S: ApprovalStore>(
+    path: &Path,
+    anchor: &str,
+    approval_commit: Option<&str>,
+    store: &S,
+) -> Result<&'static str, &'static str> {
     let bytes = read_bounded(path)?;
     let text = std::str::from_utf8(&bytes).map_err(|_| "invalid capture fixture")?;
     crate::vendor_capture_wire::validate(text)?;
     if let Ok(golden) = serde_json::from_slice::<Golden>(&bytes) {
-        return golden.verify(anchor, Utc::now().date_naive());
+        let trusted = approval_commit.ok_or("independent approval commit required")?;
+        if golden.approval_commit != trusted {
+            return Err("approval trust anchor mismatch");
+        }
+        let evidence = store.load(Path::new(&golden.approval_path), trusted)?;
+        if evidence.relative_path != golden.approval_path {
+            return Err("approval path mismatch");
+        }
+        let approval = parse_approval(&evidence.bytes)?;
+        return golden.verify(
+            anchor,
+            &approval,
+            trusted,
+            &evidence.bytes,
+            Utc::now().date_naive(),
+        );
     }
     match serde_json::from_slice::<Capture>(&bytes) {
         Ok(candidate) => candidate.verify(anchor),
@@ -347,23 +475,41 @@ pub fn promote(
     path: &Path,
     output: &Path,
     anchor: &str,
-    approver: &str,
-    date: &str,
-    origin: bool,
-    privacy: bool,
+    approval_record: &Path,
+    approval_commit: &str,
+) -> Result<(), &'static str> {
+    promote_with_store(
+        path,
+        output,
+        anchor,
+        approval_record,
+        approval_commit,
+        &GitApprovalStore,
+    )
+}
+
+pub fn promote_with_store<S: ApprovalStore>(
+    path: &Path,
+    output: &Path,
+    anchor: &str,
+    approval_record: &Path,
+    approval_commit: &str,
+    store: &S,
 ) -> Result<(), &'static str> {
     let bytes = read_bounded(path)?;
     let text = std::str::from_utf8(&bytes).map_err(|_| "invalid capture fixture")?;
     crate::vendor_capture_wire::validate(text)?;
     let candidate: Capture =
         serde_json::from_slice(&bytes).map_err(|_| "invalid capture fixture")?;
+    let evidence = store.load(approval_record, approval_commit)?;
+    let approval = parse_approval(&evidence.bytes)?;
     let golden = Golden::promote(
         candidate,
         anchor,
-        approver,
-        date,
-        origin,
-        privacy,
+        &approval,
+        &evidence.relative_path,
+        approval_commit,
+        &evidence.bytes,
         Utc::now().date_naive(),
     )?;
     let data = serde_json::to_vec(&golden).map_err(|_| "cannot encode reviewed fixture")?;

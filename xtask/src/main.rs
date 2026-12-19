@@ -177,6 +177,8 @@ enum Commands {
         fixture: PathBuf,
         #[arg(long)]
         anchor: String,
+        #[arg(long)]
+        approval_commit: Option<String>,
     },
     /// Promote a verified candidate after independent origin and privacy review.
     PromoteVendorCapture {
@@ -187,13 +189,9 @@ enum Commands {
         #[arg(long)]
         anchor: String,
         #[arg(long)]
-        approver: String,
+        approval_record: PathBuf,
         #[arg(long)]
-        review_date: String,
-        #[arg(long)]
-        accept_origin: bool,
-        #[arg(long)]
-        accept_privacy: bool,
+        approval_commit: String,
     },
     /// Mirror CI drift checks and tests before pushing: scoped to the changed workspace members and their
     /// direct dependants by default; `--full` runs the whole local mirror.
@@ -1206,27 +1204,25 @@ fn main() {
             output: output.as_deref(),
         })
         .map_err(String::from),
-        Commands::CheckVendorCapture { fixture, anchor } => {
-            xtask::vendor_capture_cli::check(&fixture, &anchor)
-                .map(|status| println!("{status}"))
-                .map_err(String::from)
-        }
+        Commands::CheckVendorCapture {
+            fixture,
+            anchor,
+            approval_commit,
+        } => xtask::vendor_capture_cli::check(&fixture, &anchor, approval_commit.as_deref())
+            .map(|status| println!("{status}"))
+            .map_err(String::from),
         Commands::PromoteVendorCapture {
             fixture,
             output,
             anchor,
-            approver,
-            review_date,
-            accept_origin,
-            accept_privacy,
+            approval_record,
+            approval_commit,
         } => xtask::vendor_capture_cli::promote(
             &fixture,
             &output,
             &anchor,
-            &approver,
-            &review_date,
-            accept_origin,
-            accept_privacy,
+            &approval_record,
+            &approval_commit,
         )
         .map_err(String::from),
         Commands::Prepush { json, full } => prepush::run(json, full),

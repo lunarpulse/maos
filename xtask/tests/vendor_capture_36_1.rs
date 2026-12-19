@@ -1,10 +1,12 @@
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use xtask::vendor_capture::{safe_request_id, scrub, Capture, Golden, Leg, SCHEMA_VERSION};
+use xtask::vendor_capture::{
+    safe_request_id, scrub, Approval, Capture, Golden, Leg, SCHEMA_VERSION,
+};
 use xtask::vendor_capture_cli::{
-    capture_with, capture_with_sink, check, parse_cap, plan_digest, promote, CaptureOptions,
-    CapturePlan,
+    capture_with, capture_with_sink, check, check_with_store, parse_cap, plan_digest, promote,
+    promote_with_store, ApprovalEvidence, ApprovalStore, CaptureOptions, CapturePlan,
 };
 use xtask::vendor_capture_price::{Attempt, Budget, ModelPrice, Profile};
 use xtask::vendor_capture_record::{execute, record, Reply, Request, Run, Transport};
@@ -13,6 +15,23 @@ use xtask::vendor_capture_wire::{raw_pointer, render};
 const SIGNED_RAW: &str = r#"{ "z" : 18446744073709551617, "esc" : "\u0063", "a": 3 }"#;
 const RESPONSE_RAW: &str =
     r#"{ "result":"ok", "signed": { "z" : 18446744073709551617, "esc" : "\u0063", "a": 3 } }"#;
+
+struct FakeApprovalStore {
+    path: String,
+    commit: String,
+    bytes: Vec<u8>,
+}
+impl ApprovalStore for FakeApprovalStore {
+    fn load(&self, path: &std::path::Path, commit: &str) -> Result<ApprovalEvidence, &'static str> {
+        if path != std::path::Path::new(&self.path) || commit != self.commit {
+            return Err("untrusted approval");
+        }
+        Ok(ApprovalEvidence {
+            relative_path: self.path.clone(),
+            bytes: self.bytes.clone(),
+        })
+    }
+}
 
 struct HeaderLeakTransport {
     body: &'static [u8],
@@ -297,7 +316,7 @@ fn complete_offline_capture_and_promotion_flow() {
     }
     let candidate_value: Capture = serde_json::from_slice(&candidate_bytes).unwrap();
     let anchor = candidate_value.legs.last().unwrap().digest.clone();
-    assert_eq!(check(&candidate, &anchor).unwrap(), "unreviewed");
+    assert_eq!(check(&candidate, &anchor, None).unwrap(), "unreviewed");
     let duplicate = root.path().join("duplicate.json");
     let candidate_text = std::fs::read_to_string(&candidate).unwrap();
     let tampered = candidate_text.replacen(
@@ -307,7 +326,7 @@ fn complete_offline_capture_and_promotion_flow() {
     );
     assert!(candidate_text != tampered);
     std::fs::write(&duplicate, tampered).unwrap();
-    let error = check(&duplicate, &anchor).unwrap_err();
+    let error = check(&duplicate, &anchor, None).unwrap_err();
     assert!(!error.contains("private-test-value"));
     let checked = std::process::Command::new(env!("CARGO_BIN_EXE_xtask"))
         .args(["check-vendor-capture", "--fixture"])
@@ -321,30 +340,41 @@ fn complete_offline_capture_and_promotion_flow() {
         "unreviewed"
     );
     let date = chrono::Utc::now().date_naive().to_string();
-    assert!(promote(&candidate, &golden, &anchor, "operator", &date, true, true).is_err());
-    let promoted = std::process::Command::new(env!("CARGO_BIN_EXE_xtask"))
-        .args(["promote-vendor-capture", "--fixture"])
-        .arg(&candidate)
-        .arg("--output")
-        .arg(&golden)
-        .args([
-            "--anchor",
-            &anchor,
-            "--approver",
-            "reviewer",
-            "--review-date",
-            &date,
-            "--accept-origin",
-            "--accept-privacy",
-        ])
-        .output()
-        .unwrap();
-    assert!(promoted.status.success());
+    let commit = "1".repeat(40);
+    let approval = Approval {
+        candidate_digest: anchor.clone(),
+        recorder: "operator".into(),
+        approver: "reviewer".into(),
+        review_date: date,
+        origin_accepted: true,
+        privacy_accepted: true,
+    };
+    let store = FakeApprovalStore {
+        path: "test/approval.json".into(),
+        commit: commit.clone(),
+        bytes: serde_json::to_vec(&approval).unwrap(),
+    };
+    let record_path = std::path::Path::new("test/approval.json");
+    assert!(promote(&candidate, &golden, &anchor, record_path, &commit).is_err());
+    assert!(promote_with_store(
+        &candidate,
+        &golden,
+        &anchor,
+        record_path,
+        &"2".repeat(40),
+        &store
+    )
+    .is_err());
+    promote_with_store(&candidate, &golden, &anchor, record_path, &commit, &store).unwrap();
     assert_eq!(
         std::fs::metadata(&golden).unwrap().permissions().mode() & 0o777,
         0o600
     );
-    assert_eq!(check(&golden, &anchor).unwrap(), "reviewed");
+    assert!(check(&golden, &anchor, None).is_err());
+    assert_eq!(
+        check_with_store(&golden, &anchor, Some(&commit), &store).unwrap(),
+        "reviewed"
+    );
     let golden_bytes = std::fs::read(&golden).unwrap();
     for secret in ["unclassified42", "cookieValue42", "harmless-test-value"] {
         assert!(!String::from_utf8_lossy(&golden_bytes).contains(secret));
@@ -353,18 +383,14 @@ fn complete_offline_capture_and_promotion_flow() {
         .parent()
         .unwrap()
         .join("crates/maos-providers/tests/fixtures/continuation/first_reply.json");
-    assert_eq!(check(&existing, &anchor).unwrap(), "synthetic");
+    assert_eq!(check(&existing, &anchor, None).unwrap(), "synthetic");
     let checked = std::process::Command::new(env!("CARGO_BIN_EXE_xtask"))
         .args(["check-vendor-capture", "--fixture"])
         .arg(&golden)
         .args(["--anchor", &anchor])
         .output()
         .unwrap();
-    assert!(checked.status.success());
-    assert_eq!(
-        std::str::from_utf8(&checked.stdout).unwrap().trim(),
-        "reviewed"
-    );
+    assert!(!checked.status.success());
     assert_eq!(parse_cap("1.000000001").unwrap(), 1_000_000_001);
     assert!(parse_cap("NaN").is_err());
     std::env::remove_var(key_name);
@@ -690,59 +716,89 @@ fn promotion_requires_independent_unchanged_review() {
     let mut candidate = sample();
     let anchor = candidate.seal().unwrap();
     let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 19).unwrap();
+    let commit = "1".repeat(40);
+    let mut approval = Approval {
+        candidate_digest: anchor.clone(),
+        recorder: "operator".into(),
+        approver: "operator".into(),
+        review_date: "2026-12-19".into(),
+        origin_accepted: true,
+        privacy_accepted: true,
+    };
+    let bytes = serde_json::to_vec(&approval).unwrap();
     assert!(Golden::promote(
         candidate.clone(),
         &anchor,
-        "operator",
-        "2026-12-19",
-        true,
-        true,
+        &approval,
+        "test/approval.json",
+        &commit,
+        &bytes,
         today
     )
     .is_err());
+    approval.approver = "reviewer".into();
+    approval.privacy_accepted = false;
+    let bytes = serde_json::to_vec(&approval).unwrap();
     assert!(Golden::promote(
         candidate.clone(),
         &anchor,
-        "reviewer",
-        "2026-12-19",
-        true,
-        false,
+        &approval,
+        "test/approval.json",
+        &commit,
+        &bytes,
         today
     )
     .is_err());
+    approval.privacy_accepted = true;
+    approval.review_date = "2026-12-18".into();
+    let bytes = serde_json::to_vec(&approval).unwrap();
     assert!(Golden::promote(
         candidate.clone(),
         &anchor,
-        "reviewer",
-        "2026-12-18",
-        true,
-        true,
+        &approval,
+        "test/approval.json",
+        &commit,
+        &bytes,
         today
     )
     .is_err());
+    approval.review_date = "2026-12-19".into();
+    let bytes = serde_json::to_vec(&approval).unwrap();
     assert!(Golden::promote(
         candidate.clone(),
         &"0".repeat(64),
-        "reviewer",
-        "2026-12-19",
-        true,
-        true,
+        &approval,
+        "test/approval.json",
+        &commit,
+        &bytes,
         today
     )
     .is_err());
-    let mut golden = Golden::promote(
+    let golden = Golden::promote(
         candidate,
         &anchor,
-        "reviewer",
-        "2026-12-19",
-        true,
-        true,
+        &approval,
+        "test/approval.json",
+        &commit,
+        &bytes,
         today,
     )
     .unwrap();
-    assert_eq!(golden.verify(&anchor, today).unwrap(), "reviewed");
-    golden.attestation.approver = "other".into();
-    assert!(golden.verify(&anchor, today).is_err());
+    assert_eq!(
+        golden
+            .verify(&anchor, &approval, &commit, &bytes, today)
+            .unwrap(),
+        "reviewed"
+    );
+    assert!(golden
+        .verify(&anchor, &approval, &"2".repeat(40), &bytes, today)
+        .is_err());
+    let mut altered = approval.clone();
+    altered.approver = "other".into();
+    let altered_bytes = serde_json::to_vec(&altered).unwrap();
+    assert!(golden
+        .verify(&anchor, &altered, &commit, &altered_bytes, today)
+        .is_err());
 }
 
 fn sample() -> Capture {

@@ -208,38 +208,59 @@ impl Capture {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Attestation {
+pub struct Approval {
     pub candidate_digest: String,
+    pub recorder: String,
     pub approver: String,
     pub review_date: String,
     pub origin_accepted: bool,
     pub privacy_accepted: bool,
-    pub digest: String,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Golden {
     pub candidate: Capture,
-    pub attestation: Attestation,
+    pub approval_path: String,
+    pub approval_commit: String,
+    pub approval_sha256: String,
 }
 
 impl Golden {
     pub fn promote(
         candidate: Capture,
         anchor: &str,
-        approver: &str,
-        review_date: &str,
-        origin_accepted: bool,
-        privacy_accepted: bool,
+        approval: &Approval,
+        approval_path: &str,
+        approval_commit: &str,
+        approval_bytes: &[u8],
         today: NaiveDate,
     ) -> Result<Self, &'static str> {
         if candidate.verify(anchor)? != "unreviewed" {
             return Err("candidate not eligible for promotion");
         }
-        let approver = approver.trim();
+        let approval_text =
+            std::str::from_utf8(approval_bytes).map_err(|_| "invalid approval record")?;
+        crate::vendor_capture_wire::validate(approval_text)?;
+        let parsed: Approval =
+            serde_json::from_str(approval_text).map_err(|_| "invalid approval record")?;
+        if &parsed != approval {
+            return Err("approval bytes mismatch");
+        }
+        if approval.candidate_digest != anchor || approval.recorder != candidate.recorder {
+            return Err("approval does not bind candidate and recorder");
+        }
+        if !matches!(approval_commit.len(), 40 | 64)
+            || !approval_commit
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            || approval_path.is_empty()
+        {
+            return Err("invalid approval provenance");
+        }
+        let approver = approval.approver.trim();
         let mut reviewed_name = Value::String(approver.to_owned());
         if approver.is_empty()
             || approver.eq_ignore_ascii_case(candidate.recorder.trim())
@@ -248,12 +269,12 @@ impl Golden {
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'.' | b'_' | b'-'))
             || approver.len() > 128
             || scrub(&mut reviewed_name, "\0")?
-            || !origin_accepted
-            || !privacy_accepted
+            || !approval.origin_accepted
+            || !approval.privacy_accepted
         {
             return Err("independent accepted review required");
         }
-        let review = NaiveDate::parse_from_str(review_date, "%Y-%m-%d")
+        let review = NaiveDate::parse_from_str(&approval.review_date, "%Y-%m-%d")
             .map_err(|_| "invalid review date")?;
         if review > today {
             return Err("review date in future");
@@ -265,42 +286,36 @@ impl Golden {
         if review < captured_date {
             return Err("review predates capture");
         }
-        let digest = hash(&(
-            anchor,
-            approver,
-            review_date,
-            origin_accepted,
-            privacy_accepted,
-        ))?;
         Ok(Self {
             candidate,
-            attestation: Attestation {
-                candidate_digest: anchor.to_owned(),
-                approver: approver.to_owned(),
-                review_date: review_date.to_owned(),
-                origin_accepted,
-                privacy_accepted,
-                digest,
-            },
+            approval_path: approval_path.to_owned(),
+            approval_commit: approval_commit.to_owned(),
+            approval_sha256: hex::encode(Sha256::digest(approval_bytes)),
         })
     }
 
-    pub fn verify(&self, anchor: &str, today: NaiveDate) -> Result<&'static str, &'static str> {
-        if self.attestation.candidate_digest != anchor {
-            return Err("attestation digest mismatch");
+    pub fn verify(
+        &self,
+        anchor: &str,
+        approval: &Approval,
+        trusted_commit: &str,
+        approval_bytes: &[u8],
+        today: NaiveDate,
+    ) -> Result<&'static str, &'static str> {
+        if self.approval_commit != trusted_commit
+            || self.approval_sha256 != hex::encode(Sha256::digest(approval_bytes))
+        {
+            return Err("approval trust anchor mismatch");
         }
-        let expected = Self::promote(
+        Self::promote(
             self.candidate.clone(),
             anchor,
-            &self.attestation.approver,
-            &self.attestation.review_date,
-            self.attestation.origin_accepted,
-            self.attestation.privacy_accepted,
+            approval,
+            &self.approval_path,
+            trusted_commit,
+            approval_bytes,
             today,
         )?;
-        if self.attestation.digest != expected.attestation.digest {
-            return Err("attestation changed");
-        }
         Ok("reviewed")
     }
 }
