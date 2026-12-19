@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 
-const MAX_RESPONSE: u64 = 2 * 1024 * 1024;
+const MAX_RESPONSE: u64 = crate::vendor_capture_record::MAX_RESPONSE_BYTES as u64;
 pub(crate) struct CurlTransport;
 
 fn quoted(value: &str) -> String {

@@ -37,6 +37,7 @@ pub mod vendor_capture;
 pub mod vendor_capture_cli;
 mod vendor_capture_curl;
 pub mod vendor_capture_price;
+mod vendor_capture_privacy;
 pub mod vendor_capture_record;
 pub mod vendor_capture_wire;
 // corpus_types + gate_common exposed so the lib-compiled gate modules

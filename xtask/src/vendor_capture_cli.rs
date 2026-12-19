@@ -250,6 +250,14 @@ pub fn capture_with<T: Transport>(
     options: CaptureOptions<'_>,
     transport: &mut T,
 ) -> Result<(), &'static str> {
+    capture_with_sink(options, transport, &mut std::io::stdout())
+}
+
+pub fn capture_with_sink<T: Transport, W: Write>(
+    options: CaptureOptions<'_>,
+    transport: &mut T,
+    output: &mut W,
+) -> Result<(), &'static str> {
     if options.key_env.is_empty()
         || !options
             .key_env
@@ -285,11 +293,11 @@ pub fn capture_with<T: Transport>(
     let mut cumulative = 0u64;
     for (call, amount) in plan.calls.iter().zip(&result.estimates) {
         cumulative = cumulative.checked_add(*amount).ok_or("price overflow")?;
-        println!("vendor={} endpoint={} model={} input_bound={} output_bound={} call_usd_nanos={} cumulative_usd_nanos={}", call.vendor, call.endpoint, call.model, call.input_tokens_bound, call.output_tokens_bound, amount, cumulative);
+        writeln!(output, "vendor={} endpoint={} model={} input_bound={} output_bound={} call_usd_nanos={} cumulative_usd_nanos={}", call.vendor, call.endpoint, call.model, call.input_tokens_bound, call.output_tokens_bound, amount, cumulative).map_err(|_| "cannot write plan")?;
     }
     let digest = plan_digest(&plan, &result.estimates, cap, &price_bytes)?;
-    println!("plan_digest={digest}");
-    println!("fits={}", result.fits);
+    writeln!(output, "plan_digest={digest}").map_err(|_| "cannot write plan")?;
+    writeln!(output, "fits={}", result.fits).map_err(|_| "cannot write plan")?;
     if !result.fits {
         return Err("spend cap exceeded");
     }
@@ -307,9 +315,9 @@ pub fn capture_with<T: Transport>(
             transport,
         )?;
         let (capture, anchor) = completed.capture.ok_or("capture was not completed")?;
-        let data = serde_json::to_vec_pretty(&capture).map_err(|_| "cannot encode candidate")?;
+        let data = serde_json::to_vec(&capture).map_err(|_| "cannot encode candidate")?;
+        writeln!(output, "candidate digest: {anchor}").map_err(|_| "cannot write digest")?;
         write_private(options.output.ok_or("capture output required")?, &data)?;
-        println!("candidate digest: {anchor}");
     }
     Ok(())
 }
@@ -358,6 +366,6 @@ pub fn promote(
         privacy,
         Utc::now().date_naive(),
     )?;
-    let data = serde_json::to_vec_pretty(&golden).map_err(|_| "cannot encode reviewed fixture")?;
+    let data = serde_json::to_vec(&golden).map_err(|_| "cannot encode reviewed fixture")?;
     write_private(output, &data)
 }

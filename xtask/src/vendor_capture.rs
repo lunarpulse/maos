@@ -52,6 +52,21 @@ fn hash<T: Serialize>(value: &T) -> Result<String, &'static str> {
     Ok(hex::encode(Sha256::digest(bytes)))
 }
 
+pub fn valid_endpoint(vendor: &str, model: &str, endpoint: &str) -> bool {
+    match vendor {
+        "openai" => endpoint == "https://api.openai.com/v1/responses",
+        "anthropic" => endpoint == "https://api.anthropic.com/v1/messages",
+        "kimi" => endpoint == "https://api.moonshot.ai/v1/chat/completions",
+        "gemini" => {
+            endpoint
+                == format!(
+                "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+            )
+        }
+        _ => false,
+    }
+}
+
 pub fn synthetic_label(value: &Value) -> bool {
     match value {
         Value::String(text) => text.to_ascii_lowercase().contains("synthetic"),
@@ -123,8 +138,17 @@ impl Capture {
                     leg.vendor.as_str(),
                     "openai" | "anthropic" | "gemini" | "kimi"
                 )
-                || leg.endpoint.trim().is_empty()
+                || !valid_endpoint(&leg.vendor, &leg.requested_model, &leg.endpoint)
                 || leg.requested_model.trim().is_empty()
+                || !leg
+                    .requested_model
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+                || (leg.vendor != "gemini"
+                    && leg.request.get("model").and_then(Value::as_str)
+                        != Some(leg.requested_model.as_str()))
+                || (!matches!(leg.request_id.as_str(), UNAVAILABLE | REDACTED)
+                    && safe_request_id(Some(&leg.request_id), "\0", &[]) != leg.request_id)
                 || leg.echoed_model.trim().is_empty()
                 || leg.api_version.trim().is_empty()
                 || leg.request_id.trim().is_empty()

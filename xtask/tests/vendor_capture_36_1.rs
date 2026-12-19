@@ -3,7 +3,8 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use xtask::vendor_capture::{safe_request_id, scrub, Capture, Golden, Leg, SCHEMA_VERSION};
 use xtask::vendor_capture_cli::{
-    capture_with, check, parse_cap, plan_digest, promote, CaptureOptions, CapturePlan,
+    capture_with, capture_with_sink, check, parse_cap, plan_digest, promote, CaptureOptions,
+    CapturePlan,
 };
 use xtask::vendor_capture_price::{Attempt, Budget, ModelPrice, Profile};
 use xtask::vendor_capture_record::{execute, record, Reply, Request, Run, Transport};
@@ -13,8 +14,35 @@ const SIGNED_RAW: &str = r#"{ "z" : 18446744073709551617, "esc" : "\u0063", "a":
 const RESPONSE_RAW: &str =
     r#"{ "result":"ok", "signed": { "z" : 18446744073709551617, "esc" : "\u0063", "a": 3 } }"#;
 
+struct HeaderLeakTransport {
+    body: &'static [u8],
+    status: u16,
+}
+impl Transport for HeaderLeakTransport {
+    fn today(&self) -> chrono::NaiveDate {
+        chrono::NaiveDate::from_ymd_opt(2026, 12, 19).unwrap()
+    }
+    fn permits_test_prices(&self) -> bool {
+        true
+    }
+    fn send(&mut self, _: &Request, _: &[u8], _: &str) -> Result<Reply, ()> {
+        Ok(Reply {
+            status: self.status,
+            headers: BTreeMap::from([
+                ("x-account-id".into(), "unclassified42".into()),
+                ("set-cookie".into(), "session=cookieValue42".into()),
+            ]),
+            body: self.body.to_vec(),
+            timestamp: chrono::Utc::now(),
+        })
+    }
+}
+
 struct LeakTransport(&'static [u8]);
 impl Transport for LeakTransport {
+    fn today(&self) -> chrono::NaiveDate {
+        chrono::NaiveDate::from_ymd_opt(2026, 12, 19).unwrap()
+    }
     fn send(&mut self, _: &Request, _: &[u8], _: &str) -> Result<Reply, ()> {
         Ok(Reply {
             status: 200,
@@ -65,6 +93,10 @@ fn private_response_material_never_becomes_a_candidate() {
     };
     let leaks: &[&[u8]] = &[
         br#"{"text":"private-test-value"}"#,
+        br#"{"text":"private-"}"#,
+        br#"{"text":"%70%72%69%76%61%74%65%2d"}"#,
+        br#"{"parts":["priv","ate-"]}"#,
+        br#"{"text":"\\u0070\\u0072\\u0069\\u0076\\u0061\\u0074\\u0065\\u002d"}"#,
         br#"{"text":"Bearer abcDEF1234567890"}"#,
         br#"{"text":"sk-abcdefghijklmnop"}"#,
         br#"{"account_id":"acct-local-secret","text":"hello"}"#,
@@ -94,7 +126,33 @@ fn private_response_material_never_becomes_a_candidate() {
             }
         }
     }
+    for (index, body) in [
+        br#"{"metadata":{"id":"unclassified42"}}"#.as_slice(),
+        br#"{"text":"cookieValue42"}"#.as_slice(),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let result = record(
+            &run,
+            &requests,
+            &mut HeaderLeakTransport { body, status: 200 },
+        );
+        match result {
+            Ok(_) => accepted.push(100 + index),
+            Err(error) => assert!(!error.contains("unclassified42")),
+        }
+    }
     assert!(accepted.is_empty(), "private cases accepted: {accepted:?}");
+    let error = record(
+        &run,
+        &requests,
+        &mut HeaderLeakTransport {
+            body: br#"{"text":"private-"}"#,
+            status: 401,
+        },
+    );
+    assert_eq!(error.err(), Some("vendor request failed"));
 }
 
 #[test]
@@ -190,6 +248,26 @@ fn complete_offline_capture_and_promotion_flow() {
         &std::fs::read(&profile).unwrap(),
     )
     .unwrap();
+    let leaking_output = root.path().join("leak.json");
+    let mut sink = Vec::new();
+    let mut leaking = HeaderLeakTransport {
+        body: br#"{"metadata":{"id":"unclassified42"}}"#,
+        status: 200,
+    };
+    let leak = capture_with_sink(
+        CaptureOptions {
+            authorize_live_spend: Some(&authorization),
+            ..options(key_name, "1", false, Some(&leaking_output))
+        },
+        &mut leaking,
+        &mut sink,
+    );
+    assert!(leak.is_err());
+    assert!(!leaking_output.exists());
+    for secret in ["unclassified42", "cookieValue42", "harmless-test-value"] {
+        assert!(!String::from_utf8_lossy(&sink).contains(secret));
+        assert!(!leak.err().unwrap().contains(secret));
+    }
     let mut refuses_test_prices = FailingTransport(0);
     assert!(capture_with(
         CaptureOptions {
@@ -213,18 +291,21 @@ fn complete_offline_capture_and_promotion_flow() {
         std::fs::metadata(&candidate).unwrap().permissions().mode() & 0o777,
         0o600
     );
-    let candidate_value: Capture =
-        serde_json::from_slice(&std::fs::read(&candidate).unwrap()).unwrap();
+    let candidate_bytes = std::fs::read(&candidate).unwrap();
+    for secret in ["unclassified42", "cookieValue42", "harmless-test-value"] {
+        assert!(!String::from_utf8_lossy(&candidate_bytes).contains(secret));
+    }
+    let candidate_value: Capture = serde_json::from_slice(&candidate_bytes).unwrap();
     let anchor = candidate_value.legs.last().unwrap().digest.clone();
     assert_eq!(check(&candidate, &anchor).unwrap(), "unreviewed");
     let duplicate = root.path().join("duplicate.json");
     let candidate_text = std::fs::read_to_string(&candidate).unwrap();
     let tampered = candidate_text.replacen(
-        "\"request\": {",
-        "\"request\": {\"model\":\"private-test-value\",",
+        "\"request\":{",
+        "\"request\":{\"model\":\"private-test-value\",",
         1,
     );
-    assert_ne!(candidate_text, tampered);
+    assert!(candidate_text != tampered);
     std::fs::write(&duplicate, tampered).unwrap();
     let error = check(&duplicate, &anchor).unwrap_err();
     assert!(!error.contains("private-test-value"));
@@ -264,6 +345,10 @@ fn complete_offline_capture_and_promotion_flow() {
         0o600
     );
     assert_eq!(check(&golden, &anchor).unwrap(), "reviewed");
+    let golden_bytes = std::fs::read(&golden).unwrap();
+    for secret in ["unclassified42", "cookieValue42", "harmless-test-value"] {
+        assert!(!String::from_utf8_lossy(&golden_bytes).contains(secret));
+    }
     let existing = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
@@ -285,8 +370,31 @@ fn complete_offline_capture_and_promotion_flow() {
     std::env::remove_var(key_name);
 }
 
+struct RolloverTransport {
+    reads: std::cell::Cell<usize>,
+    sends: usize,
+}
+impl Transport for RolloverTransport {
+    fn today(&self) -> chrono::NaiveDate {
+        let count = self.reads.get();
+        self.reads.set(count + 1);
+        if count == 0 {
+            chrono::NaiveDate::from_ymd_opt(2026, 12, 31).unwrap()
+        } else {
+            chrono::NaiveDate::from_ymd_opt(2027, 1, 1).unwrap()
+        }
+    }
+    fn send(&mut self, _: &Request, _: &[u8], _: &str) -> Result<Reply, ()> {
+        self.sends += 1;
+        Err(())
+    }
+}
+
 struct FailingTransport(usize);
 impl Transport for FailingTransport {
+    fn today(&self) -> chrono::NaiveDate {
+        chrono::NaiveDate::from_ymd_opt(2026, 12, 19).unwrap()
+    }
     fn send(&mut self, _: &Request, _: &[u8], _: &str) -> Result<Reply, ()> {
         self.0 += 1;
         Err(())
@@ -298,6 +406,9 @@ struct VendorFake {
     calls: usize,
 }
 impl Transport for VendorFake {
+    fn today(&self) -> chrono::NaiveDate {
+        chrono::NaiveDate::from_ymd_opt(2026, 12, 19).unwrap()
+    }
     fn send(&mut self, _: &Request, body: &[u8], _: &str) -> Result<Reply, ()> {
         self.calls += 1;
         if self.calls == 2 {
@@ -413,6 +524,9 @@ fn four_vendor_tool_turns_replay_original_wire_fragments() {
 
 struct FakeTransport(usize);
 impl Transport for FakeTransport {
+    fn today(&self) -> chrono::NaiveDate {
+        chrono::NaiveDate::from_ymd_opt(2026, 12, 19).unwrap()
+    }
     fn permits_test_prices(&self) -> bool {
         true
     }
@@ -519,11 +633,22 @@ fn recorder_refuses_unconfirmed_calls_and_runs_all_vendor_shapes() {
     assert!(record(&run, &requests[..2], &mut transport).is_err());
     assert_eq!(transport.0, 0);
     run.confirmed = true;
+    let mut rollover = RolloverTransport {
+        reads: std::cell::Cell::new(0),
+        sends: 0,
+    };
+    assert!(record(&run, &requests[..2], &mut rollover).is_err());
+    assert_eq!(rollover.sends, 0);
     assert!(record(&run, &requests, &mut transport).is_err());
     assert_eq!(transport.0, 0);
     let mut failed = FailingTransport(0);
     assert!(record(&run, &requests[..2], &mut failed).is_err());
     assert_eq!(failed.0, 1);
+    let mut oversized = requests[0].clone();
+    oversized.body["input"] = json!("x ".repeat(200_000));
+    oversized.input_tokens_bound = 500_000;
+    assert!(record(&run, &[oversized], &mut transport).is_err());
+    assert_eq!(transport.0, 0);
     let mut unpriced = requests[..2].to_vec();
     unpriced[0].body["tools"] = json!([{"type":"web_search_preview"}]);
     assert!(record(&run, &unpriced, &mut transport).is_err());
@@ -631,7 +756,7 @@ fn sample() -> Capture {
             .map(|sequence| Leg {
                 sequence,
                 vendor: "openai".into(),
-                endpoint: "https://api.example.test/v1".into(),
+                endpoint: "https://api.openai.com/v1/responses".into(),
                 requested_model: "model".into(),
                 echoed_model: "unavailable".into(),
                 api_version: "unavailable".into(),
@@ -640,9 +765,9 @@ fn sample() -> Capture {
                 status: 200,
                 response_headers: BTreeMap::new(),
                 request_id: "unavailable".into(),
-                request: json!({"input": "hello"}),
+                request: json!({"input": "hello", "model":"model"}),
                 response: json!({"result": "ok"}),
-                request_raw: r#"{"input":"hello"}"#.into(),
+                request_raw: r#"{"input":"hello","model":"model"}"#.into(),
                 response_raw: r#"{"result":"ok"}"#.into(),
                 response_raw_sha256: hex::encode(Sha256::digest(br#"{"result":"ok"}"#)),
                 input_tokens_bound: 1000,
@@ -779,6 +904,9 @@ fn anchored_chain_rejects_tampering_and_reordering() {
     }
     let mut changed = capture.clone();
     changed.legs[0].response = json!({"result":"tampered"});
+    changed.legs[0].response_raw = r#"{"result":"tampered"}"#.into();
+    changed.legs[0].response_raw_sha256 =
+        hex::encode(Sha256::digest(changed.legs[0].response_raw.as_bytes()));
     changed.seal().unwrap();
     assert!(changed.verify(&anchor).is_err());
     changed = capture.clone();

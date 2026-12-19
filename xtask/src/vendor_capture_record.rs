@@ -1,10 +1,36 @@
 //! Transport-independent capture execution. This module never writes files or logs.
-use crate::vendor_capture::{safe_request_id, scrub, Capture, Leg, SCHEMA_VERSION, UNAVAILABLE};
+use crate::vendor_capture::{
+    safe_request_id, scrub, valid_endpoint, Capture, Leg, SCHEMA_VERSION, UNAVAILABLE,
+};
 use crate::vendor_capture_price::{Attempt, Budget, Profile};
+use crate::vendor_capture_privacy::{contains_sensitive, sensitive_headers};
 use chrono::{DateTime, NaiveDate, Utc};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+use std::io::{self, Write};
+
+pub const MAX_RESPONSE_BYTES: usize = 256 * 1024;
+pub const MAX_FIXTURE_BYTES: usize = 8 * 1024 * 1024;
+
+fn encoded_size(value: &Capture) -> Result<usize, &'static str> {
+    struct Counter(usize);
+    impl Write for Counter {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0 = self
+                .0
+                .checked_add(bytes.len())
+                .ok_or_else(|| io::Error::other("size overflow"))?;
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut counter = Counter(0);
+    serde_json::to_writer(&mut counter, value).map_err(|_| "fixture too large")?;
+    Ok(counter.0)
+}
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -32,6 +58,9 @@ pub trait Transport {
     fn send(&mut self, request: &Request, body: &[u8], credential: &str) -> Result<Reply, ()>;
     fn permits_test_prices(&self) -> bool {
         false
+    }
+    fn today(&self) -> NaiveDate {
+        Utc::now().date_naive()
     }
 }
 
@@ -133,6 +162,20 @@ fn validate_text_request(value: &Value) -> Result<(), &'static str> {
     Ok(())
 }
 
+fn estimate_for(run: &Run<'_>, request: &Request, today: NaiveDate) -> Result<u64, &'static str> {
+    run.profile.estimate(
+        &Attempt {
+            vendor: &request.vendor,
+            model: &request.model,
+            input_tokens_bound: request.input_tokens_bound,
+            output_tokens_bound: request.output_tokens_bound,
+            charges: &request.charges,
+        },
+        today,
+        run.confirmed,
+    )
+}
+
 /// Refuses the whole run before transport unless every declared leg is bounded and priced.
 /// Transport errors are intentionally collapsed and never expose response bodies.
 pub fn validate_plan(run: &Run<'_>, requests: &[Request]) -> Result<Vec<u64>, &'static str> {
@@ -140,6 +183,9 @@ pub fn validate_plan(run: &Run<'_>, requests: &[Request]) -> Result<Vec<u64>, &'
         || run.scenario.trim().is_empty()
         || run.recorder.trim().is_empty()
         || run.tool_version.trim().is_empty()
+        || [run.scenario, run.recorder, run.tool_version]
+            .iter()
+            .any(|value| value.len() > 256)
         || requests.is_empty()
     {
         return Err("missing capture inputs");
@@ -149,6 +195,11 @@ pub fn validate_plan(run: &Run<'_>, requests: &[Request]) -> Result<Vec<u64>, &'
         .any(|request| request.vendor != requests[0].vendor)
     {
         return Err("one vendor per capture");
+    }
+    let planned = serde_json::to_value(&(run.scenario, run.recorder, run.tool_version, requests))
+        .map_err(|_| "invalid capture plan")?;
+    if contains_sensitive(&planned, run.credential, &[]) {
+        return Err("private material in capture plan");
     }
     for metadata in [run.scenario, run.recorder, run.tool_version] {
         let mut value = Value::String(metadata.into());
@@ -267,6 +318,7 @@ pub fn validate_plan(run: &Run<'_>, requests: &[Request]) -> Result<Vec<u64>, &'
         }
         validate_text_request(&request.body)?;
         if request.model.is_empty()
+            || request.model.len() > 128
             || !request
                 .model
                 .bytes()
@@ -274,20 +326,7 @@ pub fn validate_plan(run: &Run<'_>, requests: &[Request]) -> Result<Vec<u64>, &'
         {
             return Err("invalid request model");
         }
-        let endpoint_ok = match request.vendor.as_str() {
-            "openai" => request.endpoint == "https://api.openai.com/v1/responses",
-            "anthropic" => request.endpoint == "https://api.anthropic.com/v1/messages",
-            "kimi" => request.endpoint == "https://api.moonshot.ai/v1/chat/completions",
-            "gemini" => {
-                request.endpoint
-                    == format!(
-                    "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent",
-                    request.model
-                )
-            }
-            _ => false,
-        };
-        if !endpoint_ok {
+        if !valid_endpoint(&request.vendor, &request.model, &request.endpoint) {
             return Err("invalid vendor endpoint");
         }
         if request.vendor == "anthropic" && request.api_version.is_none() {
@@ -342,17 +381,7 @@ pub fn validate_plan(run: &Run<'_>, requests: &[Request]) -> Result<Vec<u64>, &'
         if size > request.input_tokens_bound {
             return Err("input bound too small");
         }
-        let amount = run.profile.estimate(
-            &Attempt {
-                vendor: &request.vendor,
-                model: &request.model,
-                input_tokens_bound: request.input_tokens_bound,
-                output_tokens_bound: request.output_tokens_bound,
-                charges: &request.charges,
-            },
-            run.today,
-            run.confirmed,
-        )?;
+        let amount = estimate_for(run, request, run.today)?;
         preflight.reserve(amount)?;
         estimates.push(amount);
     }
@@ -416,6 +445,7 @@ pub fn record<T: Transport>(
     }
     let estimates = validate_plan(run, requests)?;
     let mut budget = Budget::new(run.cap_nanos)?;
+    let mut known_headers = Vec::<String>::new();
     let mut capture = Capture {
         schema_version: SCHEMA_VERSION,
         classification: "candidate".into(),
@@ -432,6 +462,16 @@ pub fn record<T: Transport>(
         if raw_request.len() as u64 > request.input_tokens_bound {
             return Err("resolved input bound too small");
         }
+        let capacity = raw_request
+            .len()
+            .checked_mul(12)
+            .and_then(|size| size.checked_add(MAX_RESPONSE_BYTES * 18 + 16_384))
+            .and_then(|size| size.checked_add(capture.legs.len().checked_add(1)?.checked_mul(64)?))
+            .and_then(|size| size.checked_add(encoded_size(&capture).ok()?))
+            .ok_or("fixture size overflow")?;
+        if capacity > MAX_FIXTURE_BYTES {
+            return Err("insufficient fixture capacity");
+        }
         crate::vendor_capture_wire::validate(&raw_request)?;
         let mut request_body: Value =
             serde_json::from_str(&raw_request).map_err(|_| "invalid request body")?;
@@ -439,17 +479,30 @@ pub fn record<T: Transport>(
         if !inspectable(&request_body, "", None) {
             return Err("unknown opaque content");
         }
-        if scrub(&mut request_body, run.credential)? {
+        if scrub(&mut request_body, run.credential)?
+            || contains_sensitive(&request_body, run.credential, &known_headers)
+        {
             return Err("private data would alter replay artifact");
         }
-        budget.reserve(estimates[index])?;
+        let current_estimate = estimate_for(run, request, transport.today())?;
+        if current_estimate != estimates[index] {
+            return Err("price changed after planning");
+        }
+        budget.reserve(current_estimate)?;
         let started = Utc::now();
+        if estimate_for(run, request, transport.today())? != current_estimate {
+            return Err("price changed before dispatch");
+        }
         let reply = transport
             .send(request, raw_request.as_bytes(), run.credential)
             .map_err(|_| "transport failed")?;
         if !(200..300).contains(&reply.status) {
             return Err("vendor request failed");
         }
+        if reply.body.len() > MAX_RESPONSE_BYTES {
+            return Err("response exceeds size limit");
+        }
+        known_headers.extend(sensitive_headers(&reply.headers));
         let identifiers: Vec<&str> = reply
             .headers
             .iter()
@@ -516,6 +569,17 @@ pub fn record<T: Transport>(
         if scrub(&mut response_body, run.credential)? {
             return Err("private data would alter replay artifact");
         }
+        let retained = serde_json::json!({
+            "scenario": run.scenario, "recorder": run.recorder, "tool_version": run.tool_version,
+            "vendor": request.vendor, "endpoint": request.endpoint, "requested_model": request.model,
+            "api_version": safe_version, "request_id": request_id,
+            "request": request_body, "response": response_body,
+            "request_raw": raw_request, "response_raw": raw_response,
+            "previous_legs": capture.legs,
+        });
+        if contains_sensitive(&retained, run.credential, &known_headers) {
+            return Err("private material in retained fields");
+        }
         let usage = response_body
             .get("usage")
             .or_else(|| response_body.get("usageMetadata"))
@@ -550,8 +614,14 @@ pub fn record<T: Transport>(
             usage,
             digest: String::new(),
         });
+        if encoded_size(&capture)? > MAX_FIXTURE_BYTES {
+            return Err("fixture exceeds size limit");
+        }
     }
     let anchor = capture.seal()?;
+    if encoded_size(&capture)? > MAX_FIXTURE_BYTES {
+        return Err("fixture exceeds size limit");
+    }
     if capture.verify(&anchor)? != "unreviewed" {
         return Err("candidate is not eligible for capture");
     }

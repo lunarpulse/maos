@@ -33,7 +33,7 @@ Independent code and privacy reviewers rejected the prior implementation. Review
 | D8 | Vendor-specific body allowlists, operator-approved inputs bound to the plan digest and path-specific bounded artifacts; unclassified content fails closed. |
 | D9 | Compare sensitive header values and key fragments/encodings against every retained field; refuse rather than alter artifacts. |
 | D10 | Promotion requires a separately retained, tracked clean committed approval record bound to the candidate, with a distinct named approver and review date. The tool cannot authenticate that person. |
-| D11 | Verify exact endpoint/vendor agreement, safe request IDs and requested model/body agreement. |
+| D11 | Verify exact endpoint/vendor agreement, safe request IDs and requested model/body agreement. Hostnames match the checked-in provider origin checks in `crates/maos-providers/src/openai.rs`, `anthropic.rs`, and `gemini_tool_turn.rs`. |
 | D12 | Recheck price validity before each reservation and send. |
 | D13 | Enforce the verifier's 8 MiB ceiling while constructing and writing candidates and goldens. |
 | D14 | Exclusive private files mode 0600 in a trusted 0700 directory, no symlinked parent, and remove incomplete files on failure. |
@@ -61,15 +61,20 @@ Independent code and privacy reviews rejected the prior build; fixes and new pla
 | D7 live authorization | Removed the live-spend digest check | `complete_offline_capture_and_promotion_flow`: fake dispatches 2 instead of 0 | `cp /tmp/maos-d7-clean.rs xtask/src/vendor_capture_cli.rs`, then `cmp` passed | 7.699 s |
 | D14 private file mode | Changed exclusive output mode from 0600 to 0644 | `complete_offline_capture_and_promotion_flow`: observed mode 0644 rather than 0600 | `cp /tmp/maos-d14-clean.rs xtask/src/vendor_capture_cli.rs`, then `cmp` passed | 7.164 s |
 | D15 outer duplicate fields | Removed outer JSON duplicate-key validation | `complete_offline_capture_and_promotion_flow`: duplicate fixture returned `unreviewed` | `cp /tmp/maos-d15-clean.rs xtask/src/vendor_capture_cli.rs`, then `cmp` passed | 4.485 s |
+| D9 cross-field privacy | Removed cross-field known-header and key-prefix check | `private_response_material_never_becomes_a_candidate`: accepted cases `[1, 2, 3, 4, 100, 101]`; `complete_offline_capture_and_promotion_flow`: leak was accepted | `cp /tmp/maos-d9-clean.rs xtask/src/vendor_capture_record.rs`, then `cmp` passed | 6.07 s combined |
+| D11 independent anchor | Removed external final-anchor equality | `anchored_chain_rejects_tampering_and_reordering`: accepted a re-sealed parsed-and-raw mutation | `cp /tmp/maos-d11-clean.rs xtask/src/vendor_capture.rs`, then `cmp` passed | 6.919 s |
+| D12 expiry rollover | Removed price recheck immediately before dispatch | `recorder_refuses_unconfirmed_calls_and_runs_all_vendor_shapes`: dispatched once after expiry | `cp /tmp/maos-d12-clean.rs xtask/src/vendor_capture_record.rs`, then `cmp` passed | 7.166 s |
+| D13 cumulative size | Removed capacity check before dispatch | `recorder_refuses_unconfirmed_calls_and_runs_all_vendor_shapes`: accepted oversized input | `cp /tmp/maos-d13-clean.rs xtask/src/vendor_capture_record.rs`, then `cmp` passed | 9.778 s |
+| D15 compact fixture | Removed whole-fixture duplicate validation on compact output | `complete_offline_capture_and_promotion_flow`: duplicate fixture returned `unreviewed` | `cp /tmp/maos-d15b-clean.rs xtask/src/vendor_capture_cli.rs`, then `cmp` passed | 3.837 s |
 
-After restoring the initial review-fix mutations, `cargo test --locked --offline -p xtask --test vendor_capture_36_1` passed 9 tests. Both independent reviews rejected the previous build; re-review is required after the remaining fixes.
+After restoring the review-fix mutations, `cargo test --locked --offline -p xtask --test vendor_capture_36_1` passed 9 tests. Both independent reviews rejected the previous build; re-review is required after the remaining fixes. D8 strict body schemas and D10 externally committed approval records remain incomplete.
 
 ## Self-review and verification
 
 The privacy pass traced planted keys, bearer values, account and organization IDs, URL queries and request IDs through the fake transport and candidate/error paths. Long base64-shaped unknown strings and duplicate JSON fields are refused; signed request and response bytes are preserved. Price reservations, endpoint restrictions, synthetic classification and independent approval were inspected. The sanitizer is pattern-based, not proof that every opaque encoding, arbitrary account identifier or signed object is private; human review remains mandatory. Independent code and privacy review is deferred to the orchestrator.
 
 - Focused offline target: 9 passed, 0 failed; no live vendor call or credential was used.
-- Planted-red controls: 15 so far; each production mutation failed its control, was restored and checked with `cmp`. Further review fixes require additional evidence.
+- Planted-red controls: 20 so far; each production mutation failed its control, was restored and checked with `cmp`. Further review fixes require additional evidence.
 - `cargo fmt --all --check`: passed.
 - `cargo run --locked --offline -p xtask -- check-kernel-baseline`: passed, 89 files and 29,349 physical kernel lines; pre-change and post-change counts both 29,349.
 - Whole `xtask` and `maos-bin` suites and the eight-name baseline comparison were not run here; they remain for the orchestrator's join. The above focused result is not a whole-suite claim.
