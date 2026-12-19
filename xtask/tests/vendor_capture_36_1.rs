@@ -133,6 +133,40 @@ fn complete_offline_capture_and_promotion_flow() {
         recorder: "operator".into(),
         calls: vec![request.clone(), request],
     };
+    for (vendor, endpoint, body, field) in [
+        (
+            "anthropic",
+            "https://api.anthropic.com/v1/messages",
+            json!({"model":"model","max_tokens":10}),
+            "messages",
+        ),
+        (
+            "kimi",
+            "https://api.moonshot.ai/v1/chat/completions",
+            json!({"model":"model","max_tokens":10}),
+            "messages",
+        ),
+        (
+            "gemini",
+            "https://generativelanguage.googleapis.com/v1beta/models/model:generateContent",
+            json!({"generationConfig":{"maxOutputTokens":10}}),
+            "contents",
+        ),
+    ] {
+        let first = Request {
+            vendor: vendor.into(),
+            endpoint: endpoint.into(),
+            model: "model".into(),
+            api_version: (vendor == "anthropic").then(|| "2026-10-21".into()),
+            input_tokens_bound: 1000,
+            output_tokens_bound: 10,
+            charges: vec![],
+            body,
+        };
+        let mut second = first.clone();
+        second.body[field] = json!([{"signed":{"$previous":"/signed"}}]);
+        plan.calls.extend([first, second]);
+    }
     std::fs::write(&plan_path, serde_json::to_vec(&plan).unwrap()).unwrap();
     let key_name = "MAOS_CAPTURE_OFFLINE_TEST_ONLY";
     std::env::set_var(key_name, "harmless-test-value");
@@ -181,7 +215,7 @@ fn complete_offline_capture_and_promotion_flow() {
         &mut transport,
     )
     .unwrap();
-    assert_eq!(transport.0, 2);
+    assert_eq!(transport.0, 8);
     let candidate_value: Capture =
         serde_json::from_slice(&std::fs::read(&candidate).unwrap()).unwrap();
     let anchor = candidate_value.legs.last().unwrap().digest.clone();
