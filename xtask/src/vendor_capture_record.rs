@@ -208,6 +208,17 @@ pub fn record<T: Transport>(
         if !(200..300).contains(&reply.status) {
             return Err("vendor request failed");
         }
+        let identifiers: Vec<&str> = reply
+            .headers
+            .iter()
+            .filter_map(|(name, value)| {
+                let name = name.to_ascii_lowercase();
+                (name.contains("account")
+                    || name.contains("organization")
+                    || name.contains("project"))
+                .then_some(value.as_str())
+            })
+            .collect();
         let version = match request.vendor.as_str() {
             "anthropic" => reply.headers.get("anthropic-version"),
             "openai" => reply.headers.get("openai-version"),
@@ -217,6 +228,9 @@ pub fn record<T: Transport>(
             Some(version) => {
                 let mut value = Value::String(version.clone());
                 if scrub(&mut value, run.credential)?
+                    || identifiers
+                        .iter()
+                        .any(|id| !id.is_empty() && version.contains(id))
                     || version.is_empty()
                     || version.len() > 128
                     || !version
@@ -234,21 +248,20 @@ pub fn record<T: Transport>(
             .headers
             .get("x-request-id")
             .or_else(|| reply.headers.get("request-id"));
-        let identifiers: Vec<&str> = reply
-            .headers
-            .iter()
-            .filter_map(|(name, value)| {
-                let name = name.to_ascii_lowercase();
-                (name.contains("account")
-                    || name.contains("organization")
-                    || name.contains("project"))
-                .then_some(value.as_str())
-            })
-            .collect();
         let request_id = safe_request_id(id.map(String::as_str), run.credential, &identifiers);
+        let mut response_headers = BTreeMap::new();
+        if reply
+            .headers
+            .get("content-type")
+            .is_some_and(|v| v.eq_ignore_ascii_case("application/json"))
+        {
+            response_headers.insert("content-type".into(), "application/json".into());
+        }
+        crate::vendor_capture_wire::validate(&raw_request)?;
         let mut request_body: Value =
             serde_json::from_str(&raw_request).map_err(|_| "invalid request body")?;
         let raw_response = String::from_utf8(reply.body).map_err(|_| "invalid response body")?;
+        crate::vendor_capture_wire::validate(&raw_response)?;
         let mut response_body: Value =
             serde_json::from_str(&raw_response).map_err(|_| "invalid response body")?;
         // A changed payload may contain a signed artifact; never persist an altered one.
@@ -271,7 +284,7 @@ pub fn record<T: Transport>(
             request_timestamp: started.to_rfc3339(),
             response_timestamp: reply.timestamp.to_rfc3339(),
             status: reply.status,
-            response_headers: BTreeMap::new(),
+            response_headers,
             request_id,
             request: request_body,
             response: response_body,

@@ -10,6 +10,83 @@ const SIGNED_RAW: &str = r#"{ "z" : 18446744073709551617, "esc" : "\u0063", "a":
 const RESPONSE_RAW: &str =
     r#"{ "result":"ok", "signed": { "z" : 18446744073709551617, "esc" : "\u0063", "a": 3 } }"#;
 
+struct LeakTransport(&'static [u8]);
+impl Transport for LeakTransport {
+    fn send(&mut self, _: &Request, _: &[u8], _: &str) -> Result<Reply, ()> {
+        Ok(Reply {
+            status: 200,
+            headers: BTreeMap::new(),
+            body: self.0.to_vec(),
+            timestamp: chrono::Utc::now(),
+        })
+    }
+}
+
+#[test]
+fn private_response_material_never_becomes_a_candidate() {
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 19).unwrap();
+    let profile = Profile {
+        currency: "USD".into(),
+        effective: "2026-01-01".into(),
+        expires: "2026-12-31".into(),
+        source: "reviewed".into(),
+        models: vec![ModelPrice {
+            vendor: "openai".into(),
+            model: "model".into(),
+            input_nanos_per_million: 1,
+            output_nanos_per_million: 1,
+            max_input_tokens: 1000,
+            charges_nanos: BTreeMap::new(),
+        }],
+    };
+    let requests = [Request {
+        vendor: "openai".into(),
+        endpoint: "https://api.openai.com/v1/responses".into(),
+        model: "model".into(),
+        input_tokens_bound: 1000,
+        output_tokens_bound: 10,
+        charges: vec![],
+        body: json!({"model":"model","max_output_tokens":10}),
+    }];
+    let run = Run {
+        scenario: "test",
+        recorder: "operator",
+        tool_version: "1",
+        credential: "private-test-value",
+        profile: &profile,
+        confirmed: true,
+        today,
+        cap_nanos: 5,
+    };
+    let leaks: &[&[u8]] = &[
+        br#"{"text":"private-test-value"}"#,
+        br#"{"text":"Bearer abcDEF1234567890"}"#,
+        br#"{"text":"sk-abcdefghijklmnop"}"#,
+        br#"{"account_id":"acct-local-secret","text":"hello"}"#,
+        br#"{"text":"https://vendor.test/path?token=hidden-value"}"#,
+        br#"{"text":"secret-value","text":"safe"}"#,
+    ];
+    let mut accepted = Vec::new();
+    for (index, leaked) in leaks.iter().enumerate() {
+        let result = record(&run, &requests, &mut LeakTransport(leaked));
+        match result {
+            Ok(_) => accepted.push(index),
+            Err(error) => {
+                for value in [
+                    "private-test-value",
+                    "abcDEF1234567890",
+                    "hidden-value",
+                    "secret-value",
+                    "acct-local-secret",
+                ] {
+                    assert!(!error.contains(value));
+                }
+            }
+        }
+    }
+    assert!(accepted.is_empty(), "private cases accepted: {accepted:?}");
+}
+
 #[test]
 fn noncanonical_signed_bytes_are_replayed_without_reserialization() {
     assert_eq!(

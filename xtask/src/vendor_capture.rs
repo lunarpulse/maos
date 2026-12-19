@@ -113,6 +113,8 @@ impl Capture {
             {
                 return Err("invalid capture leg");
             }
+            crate::vendor_capture_wire::validate(&leg.request_raw)?;
+            crate::vendor_capture_wire::validate(&leg.response_raw)?;
             let request_value: Value =
                 serde_json::from_str(&leg.request_raw).map_err(|_| "invalid raw request")?;
             let response_value: Value =
@@ -261,6 +263,11 @@ fn private_field(name: &str) -> bool {
         || name == "project"
         || name == "project_id"
         || name == "user_id"
+        || name.ends_with("_account_id")
+        || name.ends_with("_organization_id")
+        || name.ends_with("_project_id")
+        || name == "access_token"
+        || name == "refresh_token"
 }
 
 /// Sanitizes inspectable JSON recursively; returns whether a replacement was needed.
@@ -269,7 +276,9 @@ pub fn scrub(value: &mut Value, key: &str) -> Result<bool, &'static str> {
     if key.is_empty() {
         return Err("empty credential");
     }
-    let pattern = Regex::new(r"(?i)(?:sk-(?:proj-|ant-)?[a-z0-9_-]{12,}|AIza[a-z0-9_-]{20,}|org-[a-z0-9_-]{8,}|proj_[a-z0-9_-]{8,})").map_err(|_| "invalid scrub policy")?;
+    let pattern = Regex::new(r"(?i)(?:\bbearer\s+[a-z0-9._~+/\-]+=*|sk-(?:proj-|ant-)?[a-z0-9_-]{12,}|AIza[a-z0-9_-]{20,}|(?:org|proj|acct|account|project)[-_][a-z0-9_-]{8,}|\b(?:account|org(?:anization)?|project)[_-]?(?:id)?\s*[:=]\s*[a-z0-9._-]+)").map_err(|_| "invalid scrub policy")?;
+    let url_query =
+        Regex::new(r"(?i)(https?://[^\s?#]+)\?[^\s#]*").map_err(|_| "invalid scrub policy")?;
     fn collect(v: &Value, identifiers: &mut Vec<String>) {
         match v {
             Value::Object(map) => {
@@ -291,7 +300,13 @@ pub fn scrub(value: &mut Value, key: &str) -> Result<bool, &'static str> {
             _ => {}
         }
     }
-    fn walk(v: &mut Value, key: &str, pattern: &Regex, identifiers: &[String]) -> bool {
+    fn walk(
+        v: &mut Value,
+        key: &str,
+        pattern: &Regex,
+        url_query: &Regex,
+        identifiers: &[String],
+    ) -> bool {
         match v {
             Value::Object(map) => {
                 let mut changed = false;
@@ -304,12 +319,12 @@ pub fn scrub(value: &mut Value, key: &str) -> Result<bool, &'static str> {
                     keep
                 });
                 for v in map.values_mut() {
-                    changed |= walk(v, key, pattern, identifiers);
+                    changed |= walk(v, key, pattern, url_query, identifiers);
                 }
                 changed
             }
             Value::Array(values) => values.iter_mut().fold(false, |changed, v| {
-                walk(v, key, pattern, identifiers) || changed
+                walk(v, key, pattern, url_query, identifiers) || changed
             }),
             Value::String(s) => {
                 let mut clean = s.replace(key, "[redacted]");
@@ -317,6 +332,9 @@ pub fn scrub(value: &mut Value, key: &str) -> Result<bool, &'static str> {
                     clean = clean.replace(id, "[redacted]");
                 }
                 clean = pattern.replace_all(&clean, "[redacted]").into_owned();
+                clean = url_query
+                    .replace_all(&clean, "${1}?[redacted]")
+                    .into_owned();
                 if *s == clean {
                     false
                 } else {
@@ -329,7 +347,7 @@ pub fn scrub(value: &mut Value, key: &str) -> Result<bool, &'static str> {
     }
     let mut identifiers = Vec::new();
     collect(value, &mut identifiers);
-    Ok(walk(value, key, &pattern, &identifiers))
+    Ok(walk(value, key, &pattern, &url_query, &identifiers))
 }
 
 /// Request IDs are kept only when they cannot contain credential or identity data.
