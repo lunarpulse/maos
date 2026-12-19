@@ -110,3 +110,11 @@ Status: done
 - [Hosted discipline, attempt 1](https://github.com/lunarpulse/maos/actions/runs/49605662992/attempts/1) passed the image limit but hit a certificate-rotation timeout and a Butler isolation witness failure. Both jobs passed on [attempt 2](https://github.com/lunarpulse/maos/actions/runs/49605662992/attempts/2); the signed evidence gate correctly refused ledgers from mixed attempts.
 - [Hosted discipline, attempt 3](https://github.com/lunarpulse/maos/actions/runs/49605662992/attempts/3) passed on that same SHA with a complete same-attempt ledger set. `workspace-test-suite`, `check-multi-tenant-loom`, `check-ship-gate-completeness`, `release-ready`, and `aggregate` passed. The container measured 139,870,713 B against the unchanged 140,022,361 B cap (151,648 B headroom).
 - No hosted branch or PR jobs, no live provider calls, and no release/tag. This closing commit changes only this plan and does not request another hosted run.
+
+## Open item accepted at epic close (2026-12-18)
+
+The OpenAI default (`default_model = "gpt-4o-mini"`, `xtask/model-profiles.toml`), the currency policy's allowed list (`gpt-4o-mini` and `gpt-4o-mini-2024-07-18`, `xtask/model-currency.toml`) and the Orchestrator holdout (`ORCHESTRATOR_OPENAI_EVAL_MODEL = "gpt-4o-mini-2024-07-18"`, `crates/maos-bench/src/halt_eval.rs`) still use `gpt-4o-mini`. The vendor retirement is dated 2027-01-14 per the Implementation Notes above.
+
+Ruling: no default or holdout migration is made now. The steward's currency gate and escalation procedure (31.6) are the mechanism that surfaces the retirement; a migration needs a named-human escalation decision before 2027-01-14. A currency gate is not a live availability guarantee.
+
+This is an orchestrator ruling recorded as an accepted open item. It has not been approved by the operator; the operator is asked to confirm it.

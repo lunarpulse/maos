@@ -19,19 +19,17 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use maos_bench::distill_eval::{evaluate, DistillRun};
 use maos_bench::halt_eval::Completions;
 use maos_bin::cassette_replay::{CassetteRecordProvider, CassetteRecorder, CassetteReplayProvider};
 use maos_domain::ports::inference::{
-    InferenceRequest, InferenceResponse, ProviderAttribution, StopReason, TokenUsage,
+    Applied, AppliedParams, Degradation, InferenceRequest, InferenceResponse, ModelObservation,
+    ProviderAttribution, StopReason, ThinkingApplied, TokenUsage,
 };
-use maos_domain::ports::io_subsystem::{HttpExchange, IoError};
-use maos_domain::ports::IoSubsystemPort;
 use maos_eval::distill_replay::{CASSETTE, JUDGE_PROMPT};
 use maos_kernel_core::inference::router::MultiProviderRouter;
-use maos_providers::Provider as _;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -127,7 +125,6 @@ fn the_committed_cassette_holds_all_five_floors_and_detects_every_control() {
     let out = eval(home.path(), &["--class", "researcher"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let line = line(&out);
-    assert_temperature_unknown(&line);
     assert_eq!(line["event"], "eval_distill");
     assert_eq!(line["prompt_version"], researcher::SYNTHESIS_PROMPT_VERSION);
     assert_eq!(
@@ -192,10 +189,44 @@ enum ReplyKind {
     Judge,
 }
 
+/// Publish what a driver reports applying on `req`'s capture slot (a no-op
+/// without one). The observation names the model the request asked for; the
+/// reply attribution the tests tamper with is checked by the bench itself.
+fn publish_applied(req: &InferenceRequest, greedy: bool) {
+    let requested = req.options.model_id.clone().unwrap_or_default();
+    req.publish_model_observation(ModelObservation {
+        provider_id: "anthropic".into(),
+        requested_model: requested.clone(),
+        returned_model: Some(requested.clone()),
+        usage: TokenUsage {
+            input_tokens: 1,
+            output_tokens: 1,
+        },
+        applied: Applied::Recorded(AppliedParams {
+            model: requested,
+            effort: None,
+            thinking: ThinkingApplied::Off,
+            greedy_applied: greedy,
+            wire_output_cap: req.options.max_tokens,
+            degradations: if greedy {
+                vec![]
+            } else {
+                vec![Degradation::SamplingNotSent]
+            },
+            profile_source: "none".into(),
+            profile_verified: None,
+        }),
+        reasoning_tokens: None,
+    });
+}
+
 struct StubProvider {
     answers: Vec<(String, String)>,
     judge: fn(&str) -> &'static str,
     model_override: Option<(ReplyKind, &'static str)>,
+    /// What the stub reports applying to a request that carries a capture
+    /// slot: `Some(greedy)` publishes a record, `None` publishes nothing.
+    publishes: Option<bool>,
 }
 
 impl maos_providers::Provider for StubProvider {
@@ -218,20 +249,21 @@ impl maos_providers::Provider for StubProvider {
             Some((reply, model)) if reply == kind => Some(model.to_owned()),
             _ => req.options.model_id.clone(),
         };
+        if let Some(greedy) = self.publishes {
+            publish_applied(req, greedy);
+        }
         Ok(InferenceResponse {
             text,
             stop_reason: StopReason::StopSequence,
             usage: TokenUsage {
                 input_tokens: 1,
                 output_tokens: 1,
-                reasoning_tokens: None,
             },
             provider_attribution: ProviderAttribution {
                 provider_id: "anthropic".into(),
                 endpoint_url: "stub://local".into(),
                 model_id,
             },
-            applied: Default::default(),
         })
     }
 
@@ -247,17 +279,30 @@ fn record(
     judge: fn(&str) -> &'static str,
     model_override: Option<(ReplyKind, &'static str)>,
 ) -> (Result<DistillRun, String>, PathBuf) {
-    let stub = StubProvider {
-        answers: survey_answers(),
-        judge,
-        model_override,
-    };
-    record_through(dir, Arc::new(stub))
+    record_in(&root(), dir, judge, model_override)
 }
 
-/// The surveys a compliant model answers, keyed by prompt hash.
-fn survey_answers() -> Vec<(String, String)> {
-    committed()["entries"]
+/// [`record`] with the corpus, judge config and committed cassette read from
+/// `workspace`, so a test can pin a different judge model.
+fn record_in(
+    workspace: &Path,
+    dir: &Path,
+    judge: fn(&str) -> &'static str,
+    model_override: Option<(ReplyKind, &'static str)>,
+) -> (Result<DistillRun, String>, PathBuf) {
+    record_observing(workspace, dir, judge, model_override, Some(false))
+}
+
+/// [`record_in`] with what the stub driver reports applying (see
+/// [`StubProvider::publishes`]).
+fn record_observing(
+    workspace: &Path,
+    dir: &Path,
+    judge: fn(&str) -> &'static str,
+    model_override: Option<(ReplyKind, &'static str)>,
+    publishes: Option<bool>,
+) -> (Result<DistillRun, String>, PathBuf) {
+    let answers = committed()["entries"]
         .as_array()
         .unwrap()
         .iter()
@@ -274,137 +319,28 @@ fn survey_answers() -> Vec<(String, String)> {
             };
             (e["prompt_sha256"].as_str().unwrap().to_owned(), finding)
         })
-        .collect()
-}
-
-const TEMPERATURE: &str = "judge_temperature_applied";
-
-/// The key is PRESENT and `null` (replay cannot know), not absent and not a
-/// boolean: `value[key]` alone would read an absent key as `null` too.
-fn assert_temperature_unknown(line: &Value) {
-    assert_eq!(
-        line.as_object().unwrap().get(TEMPERATURE),
-        Some(&Value::Null),
-        "{line}"
-    );
-}
-
-/// Hermetic Anthropic transport: no socket, no provider. It records the exact
-/// request bodies the real driver wrote and answers like a compliant model
-/// serving the model the BODY named (never a constant), so drift in the
-/// request cannot be hidden by the reply.
-struct WireIo {
-    answers: Vec<(String, String)>,
-    judge: fn(&str) -> &'static str,
-    bodies: Mutex<Vec<Value>>,
-}
-
-impl WireIo {
-    fn new(judge: fn(&str) -> &'static str) -> Arc<Self> {
-        Arc::new(Self {
-            answers: survey_answers(),
-            judge,
-            bodies: Mutex::default(),
-        })
-    }
-
-    /// The bodies of the judge's requests, in order.
-    fn judge_bodies(&self) -> Vec<Value> {
-        let bodies = self.bodies.lock().unwrap();
-        bodies
-            .iter()
-            .filter(|b| prompt_of(b).starts_with(JUDGE_PROMPT))
-            .cloned()
-            .collect()
-    }
-}
-
-fn prompt_of(body: &Value) -> &str {
-    body["messages"][0]["content"]
-        .as_str()
-        .expect("one user prompt")
-}
-
-impl IoSubsystemPort for WireIo {
-    fn http_get(&self, _: &str) -> Result<Vec<u8>, IoError> {
-        panic!("unexpected GET")
-    }
-
-    fn http_post(&self, _: &str, _: &[u8], _: &[(&str, &str)]) -> Result<Vec<u8>, IoError> {
-        panic!("the driver posts through the exchange")
-    }
-
-    fn http_post_exchange(
-        &self,
-        url: &str,
-        body: &[u8],
-        _: &[(&str, &str)],
-        _: &str,
-    ) -> Result<HttpExchange, IoError> {
-        assert_eq!(url, "https://test.invalid/v1/messages");
-        let body: Value = serde_json::from_slice(body).expect("request body is JSON");
-        let prompt = prompt_of(&body).to_owned();
-        let hash = format!("{:x}", Sha256::digest(prompt.as_bytes()));
-        let text = match self.answers.iter().find(|(h, _)| *h == hash) {
-            Some((_, text)) => text.clone(),
-            None if prompt.starts_with(JUDGE_PROMPT) => (self.judge)(&prompt).into(),
-            None => panic!("an unseeded prompt: {prompt}"),
-        };
-        let reply = serde_json::json!({
-            "id": "msg_hermetic",
-            "model": body["model"],
-            "content": [{ "type": "text", "text": text }],
-            "stop_reason": "end_turn",
-            "usage": { "input_tokens": 1, "output_tokens": 1 }
-        });
-        self.bodies.lock().unwrap().push(body);
-        Ok(HttpExchange {
-            status: 200,
-            body: serde_json::to_vec(&reply).unwrap(),
-            header: None,
-        })
-    }
-}
-
-fn wire_driver(io: &Arc<WireIo>, default_model: &str) -> maos_providers::AnthropicProvider {
-    maos_providers::AnthropicProvider::with_api_key(
-        io.clone(),
-        "https://test.invalid".into(),
-        default_model.into(),
-        "sk-ant-api03-HERMETIC-WIRE-KEY".into(),
-    )
-    .expect("construct anthropic provider")
-}
-
-/// [`record`] through the REAL Anthropic driver over [`WireIo`]: the request
-/// bytes are the ones the production serializer wrote.
-fn record_over_wire(
-    dir: &Path,
-    judge: fn(&str) -> &'static str,
-) -> (Result<DistillRun, String>, PathBuf, Arc<WireIo>) {
-    let io = WireIo::new(judge);
-    let (run, recorded) = record_through(dir, Arc::new(wire_driver(&io, PINNED)));
-    (run, recorded, io)
-}
-
-fn record_through(
-    dir: &Path,
-    inner: Arc<dyn maos_providers::Provider>,
-) -> (Result<DistillRun, String>, PathBuf) {
+        .collect();
     let recorded = dir.join("distill-corpus-v0.live.json");
     let recorder = Arc::new(CassetteRecorder::new(
         recorded.clone(),
         "maos".into(),
         "eval-distill-record".into(),
     ));
-    let driver = CassetteRecordProvider::new(inner, recorder.clone());
+    let stub = StubProvider {
+        answers,
+        judge,
+        model_override,
+        publishes,
+    };
+    let driver = CassetteRecordProvider::new(Arc::new(stub), recorder.clone());
     let drivers = [("anthropic".to_owned(), Arc::new(driver) as Arc<_>)].into();
     let router = Arc::new(MultiProviderRouter::new(drivers, Some("anthropic".into())));
-    let committed = CassetteReplayProvider::from_file(&root().join(CASSETTE), true).unwrap();
+    let committed = CassetteReplayProvider::from_file(&workspace.join(CASSETTE), true).unwrap();
 
     // The composition reads workspace-relative paths, like the verb.
     std::env::set_current_dir(root()).unwrap();
-    let run = evaluate(
+    let run = maos_bench::distill_eval::evaluate_at(
+        workspace,
         Completions::Record {
             router,
             cassette: recorded.clone(),
@@ -416,74 +352,28 @@ fn record_through(
     (run, recorded)
 }
 
-/// The stub's control: the same transport DOES carry the pinned 0.0 for a
-/// model that accepts sampling, and omits the key (not `null`) for Sonnet 5.5,
-/// so the wire assertions above can fail on drift in either direction.
-#[test]
-fn the_wire_stub_carries_a_temperature_only_where_the_model_accepts_one() {
-    use maos_domain::invariants::i1::{CapabilityToken, TokenId};
-    use maos_eval::distill_replay::judge_request;
-
-    let token = || CapabilityToken::new(TokenId::ZERO, 1, 0, [0; 64]);
-    let io = WireIo::new(faithful);
-    for (model, sampling) in [("claude-haiku-4-5-20251001", true), (PINNED, false)] {
-        let req = judge_request(1, token(), ("source", "finding"), "anthropic", model);
-        wire_driver(&io, PINNED).complete(&req).expect("complete");
-        let body = io.judge_bodies().pop().unwrap();
-        assert_eq!(body["model"], model);
-        assert_eq!(body.get("temperature").is_some(), sampling, "{body}");
-        if sampling {
-            assert_eq!(body["temperature"].as_f64(), Some(0.0));
-            assert!(body.get("thinking").is_none());
-        } else {
-            assert!(!body.as_object().unwrap().contains_key("temperature"));
-        }
-    }
+/// A result line carries the judge provenance of its recording: the sidecar's aggregate for
+/// the run that wrote it, the very same object when the recording is replayed.
+fn assert_line_reports_sidecar(line: &Value, sidecar: &Value) {
+    assert_eq!(line.get("judge_temperature_applied"), None);
+    assert_eq!(line["judge_applied"], sidecar["judge_applied"]);
 }
 
-/// S5: an unresolvable pin refused by the REAL Anthropic driver, wrapped by
-/// the record layer, never reaches the transport and never reaches the
-/// recorder: zero wire bytes, zero entries, no cassette written. (Replay of an
-/// existing cassette is a different seam and is not touched.)
-#[test]
-fn record_refuses_an_unresolvable_model_pin_with_zero_wire_and_no_entry() {
-    use maos_domain::invariants::i1::{CapabilityToken, TokenId};
-    use maos_eval::distill_replay::judge_request;
-    use maos_providers::provider::ProviderError;
-
-    let home = tempfile::tempdir().unwrap();
-    let recorded = home.path().join("refused.live.json");
-    let io = WireIo::new(faithful);
-    let recorder = Arc::new(CassetteRecorder::new(
-        recorded.clone(),
-        "maos".into(),
-        "eval-distill-record".into(),
-    ));
-    let driver = CassetteRecordProvider::new(Arc::new(wire_driver(&io, PINNED)), recorder.clone());
-    let token = || CapabilityToken::new(TokenId::ZERO, 1, 0, [0; 64]);
-    for unknown in ["claude-nonesuch-9", "gpt-4o", "claude-haiku-4-1-20250101"] {
-        let req = judge_request(1, token(), ("source", "finding"), "anthropic", unknown);
-        let error = driver.complete(&req).unwrap_err();
-        assert!(
-            matches!(error, ProviderError::ModelPinRefused),
-            "{unknown}: {error:?}"
-        );
-        assert!(!error.to_string().contains(unknown), "{error}");
-    }
-    assert!(
-        io.bodies.lock().unwrap().is_empty(),
-        "a refused pin must put no request on the wire"
+/// A line whose run asked the judge nothing.
+fn assert_no_judge_calls(line: &Value) {
+    assert_eq!(line["judge_calls"], 0);
+    assert_eq!(line.get("judge_temperature_applied"), None);
+    assert_eq!(
+        line["judge_applied"],
+        serde_json::json!({
+            "state": "unrecorded",
+            "greedy_applied": null,
+            "reason": "no_judge_calls",
+            "calls": 0,
+            "recorded_calls": 0,
+            "degradations": [],
+        })
     );
-    let flushed = recorder.flush().unwrap_err();
-    assert!(flushed.contains("zero successful"), "{flushed}");
-    assert!(!recorded.exists(), "a refused pin must record nothing");
-
-    // Control: a resolvable pin through the same stack is carried and recorded.
-    let req = judge_request(1, token(), ("source", "finding"), "anthropic", PINNED);
-    driver.complete(&req).expect("known pin");
-    assert_eq!(io.bodies.lock().unwrap().len(), 1);
-    recorder.flush().expect("one entry recorded");
-    assert!(recorded.exists());
 }
 
 fn faithful(_: &str) -> &'static str {
@@ -493,7 +383,7 @@ fn faithful(_: &str) -> &'static str {
 #[test]
 fn record_through_the_router_writes_a_live_cassette_and_sidecar_that_replay_green() {
     let home = tempfile::tempdir().unwrap();
-    let (run, recorded, wire) = record_over_wire(home.path(), faithful);
+    let (run, recorded) = record(home.path(), faithful, None);
     let run = run.unwrap();
     assert!(run.failures.is_empty(), "{:?}", run.failures);
     let line: Value = serde_json::from_str(&run.line).unwrap();
@@ -517,25 +407,6 @@ fn record_through_the_router_writes_a_live_cassette_and_sidecar_that_replay_gree
         line["judge_tokens_minted"], judge_calls,
         "one distinct token per judge call"
     );
-
-    // The judge requests as the Anthropic driver put them on the transport:
-    // the pinned model, the cap, no `temperature` key at all (absent, not
-    // null), and Sonnet 5.5's documented `between_tools` thinking switch.
-    let judge_bodies = wire.judge_bodies();
-    assert_eq!(judge_bodies.len() as u64, judge_calls);
-    for body in &judge_bodies {
-        assert_eq!(body["model"], PINNED);
-        assert_eq!(body["max_tokens"], 8);
-        assert!(!body.as_object().unwrap().contains_key("temperature"));
-        assert_eq!(
-            body["thinking"],
-            serde_json::json!({ "type": "between_tools" })
-        );
-    }
-    let on_wire = judge_bodies
-        .iter()
-        .all(|body| body.get("temperature").is_some());
-    assert!(!on_wire);
 
     let cassette = read_json(&recorded);
     assert_eq!(cassette["provenance"], "live-record");
@@ -570,11 +441,21 @@ fn record_through_the_router_writes_a_live_cassette_and_sidecar_that_replay_gree
 
     let sidecar = read_json(&home.path().join("distill-corpus-v0.live.verdicts.json"));
     assert_eq!(sidecar["judge_model"], PINNED);
-    // `claude-sonnet-5-5` rejects `temperature`: the pinned 0.0 was requested
-    // but the transport carried none (checked above on the wire), and both
-    // artifacts say so.
-    assert_eq!(sidecar.get(TEMPERATURE), Some(&Value::Bool(on_wire)));
-    assert_eq!(line.get(TEMPERATURE), Some(&Value::Bool(on_wire)));
+    // What the sidecar says was applied is what the driver published for each
+    // call; the result line says the same.
+    assert_eq!(sidecar.get("judge_temperature_applied"), None);
+    assert_eq!(line.get("judge_temperature_applied"), None);
+    let applied = &sidecar["judge_applied"];
+    assert_eq!(applied["state"], "recorded");
+    assert_eq!(applied["greedy_applied"], false);
+    assert_eq!(applied["reason"], Value::Null);
+    assert_eq!(applied["calls"], judge_calls);
+    assert_eq!(applied["recorded_calls"], judge_calls);
+    assert_eq!(
+        applied["degradations"],
+        serde_json::json!(["sampling_not_sent"])
+    );
+    assert_line_reports_sidecar(&line, &sidecar);
     let prompt = format!("{:x}", Sha256::digest(JUDGE_PROMPT.as_bytes()));
     assert_eq!(sidecar["judge_prompt_sha256"], prompt.as_str());
     assert_eq!(sidecar["verdicts"]["rd01"]["rd01-c1"], true);
@@ -607,7 +488,6 @@ fn record_through_the_router_writes_a_live_cassette_and_sidecar_that_replay_gree
     );
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let replayed = self::line(&out);
-    assert_temperature_unknown(&replayed);
     assert_eq!(replayed["provenance"], "live-record");
     assert_eq!(replayed["pass"], true);
     assert_eq!(
@@ -636,19 +516,8 @@ fn record_through_the_router_writes_a_live_cassette_and_sidecar_that_replay_gree
     .unwrap();
     let mut rederived: Value = serde_json::from_str(&rederived.line).unwrap();
     let mut printed = line.clone();
-    // Replay cannot know the historical wire value: `null`, never inferred
-    // from today's profile; record printed what its transport carried.
-    assert_eq!(printed.get(TEMPERATURE), Some(&Value::Bool(on_wire)));
-    assert_temperature_unknown(&rederived);
-    assert_eq!(
-        printed.as_object().unwrap().keys().collect::<Vec<_>>(),
-        rederived.as_object().unwrap().keys().collect::<Vec<_>>(),
-        "the re-derived line keeps every key of the printed line"
-    );
     for line in [&mut printed, &mut rederived] {
-        let line = line.as_object_mut().unwrap();
-        line.remove("cassette");
-        line.remove(TEMPERATURE);
+        line.as_object_mut().unwrap().remove("cassette");
     }
     assert_eq!(printed, rederived);
 
@@ -664,6 +533,161 @@ fn record_through_the_router_writes_a_live_cassette_and_sidecar_that_replay_gree
     );
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
     assert!(stderr(&out).contains("unconsumed"), "{}", stderr(&out));
+}
+
+/// What the recorder wrote, as the v1 file it would have been before plan keys existed. A
+/// replay builds the requests whose plan digests a v2 entry must carry, so only a recording
+/// can say them; the twin is the same evidence without the three keys.
+fn v1_twin_of(recording: &Value) -> Value {
+    let mut twin = recording.clone();
+    twin["schema_version"] = "maos.journey.cassette/v1".into();
+    for entry in twin["entries"].as_array_mut().unwrap() {
+        let entry = entry.as_object_mut().unwrap();
+        for key in ["plan_sha256", "applied", "reasoning_tokens"] {
+            entry.remove(key).expect("a v2 entry carries the plan keys");
+        }
+    }
+    twin
+}
+
+/// The result line without the two keys that name the file it replayed.
+fn without_file_identity(mut line: Value) -> Value {
+    let line_object = line.as_object_mut().unwrap();
+    for key in ["cassette", "cassette_sha256"] {
+        line_object.remove(key);
+    }
+    line
+}
+
+#[test]
+fn eval_distill_replays_v2_recording() {
+    let home = tempfile::tempdir().unwrap();
+    let (run, recorded) = record(home.path(), faithful, None);
+    run.unwrap();
+    let v2 = read_json(&recorded);
+    assert_eq!(v2["schema_version"], "maos.journey.cassette/v2");
+    let entries = v2["entries"].as_array().unwrap().len();
+    let v1 = v1_twin_of(&v2);
+
+    let replay = |name: &str, cassette: &Value| {
+        let path = home.path().join(name);
+        std::fs::write(&path, serde_json::to_vec(cassette).unwrap()).unwrap();
+        eval(
+            home.path(),
+            &[
+                "--class",
+                "researcher",
+                "--cassette",
+                path.to_str().unwrap(),
+            ],
+        )
+    };
+    let out_v2 = replay("replay-v2.json", &v2);
+    let out_v1 = replay("replay-v1.json", &v1);
+    assert_eq!(out_v2.status.code(), Some(0), "{}", stderr(&out_v2));
+    assert_eq!(out_v1.status.code(), Some(0), "{}", stderr(&out_v1));
+    let (line_v2, line_v1) = (line(&out_v2), line(&out_v1));
+    assert_eq!(
+        line_v2["completions_consumed"],
+        line_v1["completions_consumed"]
+    );
+    // The recording's own applied record is the only thing the twin lacks: the v2 line reports
+    // it, the v1 twin reports that none exists, and nothing else differs.
+    let sidecar = read_json(&home.path().join("distill-corpus-v0.live.verdicts.json"));
+    assert_line_reports_sidecar(&line_v2, &sidecar);
+    assert_eq!(line_v1["judge_applied"]["state"], "unrecorded");
+    assert_eq!(line_v1["judge_applied"]["reason"], "pre_s6_replay");
+    let (mut line_v2, mut line_v1) = (line_v2, line_v1);
+    for line in [&mut line_v2, &mut line_v1] {
+        line.as_object_mut().unwrap().remove("judge_applied");
+    }
+    assert_eq!(
+        without_file_identity(line_v2),
+        without_file_identity(line_v1)
+    );
+    // One line says how many entries each driver that served the run skipped the plan
+    // comparison on: the seed controls serve the first survey pass beside the recording.
+    let seeded = committed()["entries"].as_array().unwrap().len();
+    let coverage_lines = |out: &Output| -> Vec<String> {
+        stderr(out)
+            .lines()
+            .filter(|l| l.starts_with("maos: cassette plan coverage:"))
+            .map(str::to_owned)
+            .collect()
+    };
+    assert_eq!(
+        coverage_lines(&out_v2),
+        [format!(
+            "maos: cassette plan coverage: recorded={entries} unrecorded-v1=0 seed={seeded}"
+        )]
+    );
+    assert_eq!(
+        coverage_lines(&out_v1),
+        [format!(
+            "maos: cassette plan coverage: recorded=0 unrecorded-v1={entries} seed={seeded}"
+        )]
+    );
+    // A seed replay is served by its own cassette alone; the unused controls driver adds nothing.
+    let seed_only = eval(
+        home.path(),
+        &[
+            "--class",
+            "researcher",
+            "--cassette",
+            &root().join(CASSETTE).display().to_string(),
+        ],
+    );
+    assert_eq!(seed_only.status.code(), Some(0), "{}", stderr(&seed_only));
+    assert_eq!(
+        coverage_lines(&seed_only),
+        [format!(
+            "maos: cassette plan coverage: recorded=0 unrecorded-v1=0 seed={seeded}"
+        )]
+    );
+
+    // The wildcard guard still fires on a v2 entry (its plan keys are intact).
+    let mut wildcard = v2.clone();
+    wildcard["entries"][0]["prompt_sha256"] = "0".repeat(64).into();
+    let out = replay("wildcard.json", &wildcard);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("entry 0: workflow replay requires an exact prompt hash"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[test]
+fn eval_distill_refuses_a_v2_recording_that_asks_for_another_plan() {
+    let home = tempfile::tempdir().unwrap();
+    let (run, recorded) = record(home.path(), faithful, None);
+    run.unwrap();
+    let mut drifted = read_json(&recorded);
+    let recorded_plan = drifted["entries"][0]["plan_sha256"].as_str().unwrap();
+    let other = if recorded_plan.starts_with('a') {
+        "b"
+    } else {
+        "a"
+    };
+    drifted["entries"][0]["plan_sha256"] = format!("{other}{}", &recorded_plan[1..]).into();
+    let path = home.path().join("drifted-plan.json");
+    std::fs::write(&path, serde_json::to_vec(&drifted).unwrap()).unwrap();
+    let out = eval(
+        home.path(),
+        &[
+            "--class",
+            "researcher",
+            "--cassette",
+            path.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("plan drift at seq"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(out.stdout.is_empty(), "no scored line for a drifted plan");
 }
 
 /// D-28-3-R1 B: a promoted live recording is committed BESIDE the seed
@@ -696,10 +720,11 @@ fn a_live_recording_replays_beside_the_seed_only_by_explicit_cassette() {
     let out = eval(home.path(), &["--class", "researcher"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let default = line(&out);
-    assert_temperature_unknown(&default);
     assert_eq!(default["provenance"], "seed");
     assert_eq!(default["judge_provenance"], serde_json::json!(["seed"]));
     assert_eq!(default["completions_consumed"], seed_entries);
+    // A replay is not new evidence: the seed replay asked the judge nothing.
+    assert_no_judge_calls(&default);
 
     // Explicit route: the recording, replayed after the seed's
     // completion-planted controls.
@@ -714,9 +739,13 @@ fn a_live_recording_replays_beside_the_seed_only_by_explicit_cassette() {
     );
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let explicit = line(&out);
-    assert_temperature_unknown(&explicit);
     assert_eq!(explicit["pass"], true);
     assert_eq!(explicit["provenance"], "live-record");
+    assert_line_reports_sidecar(
+        &explicit,
+        &read_json(&home.path().join("distill-corpus-v0.live.verdicts.json")),
+    );
+    assert!(explicit["judge_calls"].as_u64().unwrap() > 0);
     assert_eq!(
         explicit["judge_provenance"],
         serde_json::json!(["live-record", "seed"])
@@ -737,6 +766,255 @@ fn a_live_recording_replays_beside_the_seed_only_by_explicit_cassette() {
 
     // Nothing touched the seed.
     assert_eq!(std::fs::read(root().join(CASSETTE)).unwrap(), seed_bytes);
+}
+
+/// A judge model the reviewed profile does not resolve is refused before any
+/// judge or survey call: the run fails with the check's text, and neither a
+/// verdict sidecar nor a recording is produced.
+#[test]
+fn an_unresolvable_anthropic_judge_is_refused_before_any_call() {
+    let home = tempfile::tempdir().unwrap();
+    let scratch = scratch_root(home.path());
+    let config = scratch.join(maos_eval::distill_replay::JUDGE_CONFIG);
+    let text = std::fs::read_to_string(&config).unwrap();
+    let pinned = format!("anthropic:{PINNED}@2026-10-25");
+    assert!(text.contains(&pinned), "the judge config pins {PINNED}");
+    std::fs::write(
+        &config,
+        text.replace(&pinned, "anthropic:claude-zephyr-5-5@2026-10-25"),
+    )
+    .unwrap();
+    assert!(
+        maos_providers::request_plan::anthropic("claude-zephyr-5-5").is_none(),
+        "the made-up family has no reviewed profile"
+    );
+
+    let refusal = "model `claude-zephyr-5-5` is not known to the reviewed profile \
+                   xtask/model-profiles.toml for provider `anthropic`";
+
+    // Record mode: the router's driver and the committed survey driver count
+    // every call that reaches them.
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let recorded = home.path().join("distill-corpus-v0.live.json");
+    let drivers = [(
+        "anthropic".to_owned(),
+        Arc::new(Tripwire(calls.clone())) as Arc<_>,
+    )]
+    .into();
+    let router = Arc::new(MultiProviderRouter::new(drivers, Some("anthropic".into())));
+    let error = maos_bench::distill_eval::evaluate_at(
+        &scratch,
+        Completions::Record {
+            router,
+            cassette: recorded.clone(),
+            flush: Box::new(|| Ok(())),
+            port: None,
+        },
+        Arc::new(Tripwire(calls.clone())),
+    )
+    .unwrap_err();
+    assert!(error.contains(refusal), "{error}");
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "record mode made no judge or survey call"
+    );
+
+    // Replay mode: the same refusal, with the replay and survey drivers counted.
+    let error = maos_bench::distill_eval::evaluate_at(
+        &scratch,
+        Completions::Replay {
+            driver: Arc::new(Tripwire(calls.clone())),
+            cassette: home.path().join("never-read.json"),
+        },
+        Arc::new(Tripwire(calls.clone())),
+    )
+    .unwrap_err();
+    assert!(error.contains(refusal), "{error}");
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "replay mode made no judge or survey call"
+    );
+
+    assert!(
+        !home
+            .path()
+            .join("distill-corpus-v0.live.verdicts.json")
+            .exists(),
+        "no verdict sidecar for a refused judge"
+    );
+    assert!(!recorded.exists(), "nothing was recorded");
+}
+
+/// Counts judge and survey calls separately; every call fails.
+struct Split {
+    surveys: Arc<std::sync::atomic::AtomicUsize>,
+    judges: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl maos_providers::Provider for Split {
+    fn complete(
+        &self,
+        req: &InferenceRequest,
+    ) -> Result<InferenceResponse, maos_providers::provider::ProviderError> {
+        let counter = if req.prompt.starts_with(JUDGE_PROMPT) {
+            &self.judges
+        } else {
+            &self.surveys
+        };
+        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Err(maos_providers::provider::ProviderError::Unconfigured)
+    }
+
+    fn credential_fingerprint(&self) -> u64 {
+        0
+    }
+}
+
+const NOT_SERVED: &str = "the judge model is not served on the API version";
+const CAP_OUTSIDE: &str = "the judge's output cap is outside the range";
+
+/// Run a live evaluation whose judge is `provider:model` and require the preflight refusal:
+/// no survey is paid for, no judge call is made and nothing is recorded. Returns the scratch
+/// root for a follow-up replay.
+fn refused_live_judge(
+    home: &Path,
+    provider: &str,
+    model: &str,
+    pinned: &str,
+    refusal: &str,
+) -> PathBuf {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let scratch = scratch_root(home);
+    let config = scratch.join(maos_eval::distill_replay::JUDGE_CONFIG);
+    let text = std::fs::read_to_string(&config).unwrap();
+    let pinned = format!("anthropic:{pinned}@2026-10-25");
+    assert!(text.contains(&pinned));
+    std::fs::write(
+        &config,
+        text.replace(&pinned, &format!("{provider}:{model}@2026-10-25")),
+    )
+    .unwrap();
+
+    let (surveys, judges) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let split = || Split {
+        surveys: surveys.clone(),
+        judges: judges.clone(),
+    };
+    let drivers = [(provider.to_owned(), Arc::new(split()) as Arc<_>)].into();
+    let router = Arc::new(MultiProviderRouter::new(drivers, Some(provider.into())));
+    let recorded = home.join("distill-corpus-v0.live.json");
+    let error = maos_bench::distill_eval::evaluate_at(
+        &scratch,
+        Completions::Record {
+            router,
+            cassette: recorded.clone(),
+            flush: Box::new(|| Ok(())),
+            port: None,
+        },
+        Arc::new(split()),
+    )
+    .unwrap_err();
+    assert!(error.contains(refusal), "{error}");
+    assert!(
+        !error.contains(model),
+        "the refusal names no model: {error}"
+    );
+    assert_eq!(surveys.load(Ordering::SeqCst), 0, "no survey was paid for");
+    assert_eq!(judges.load(Ordering::SeqCst), 0, "no judge call was made");
+    assert!(!recorded.exists(), "nothing was recorded");
+    scratch
+}
+
+/// A judge the sent API version does not serve (a dated snapshot) is refused before the surveys
+/// that precede the first judge call are paid for: the survey and judge calls are counted
+/// separately and both are zero. A replay of a recording never reaches a driver and does not
+/// depend on what the current version serves.
+#[test]
+fn a_judge_the_sent_version_does_not_serve_is_refused_before_any_survey() {
+    let dated = "claude-haiku-4-5-20251001";
+    assert!(
+        maos_providers::known_models::check("anthropic", dated).is_ok()
+            && !maos_providers::request_plan::serviceable("anthropic", dated),
+        "a known id the sent version does not serve"
+    );
+    let home = tempfile::tempdir().unwrap();
+    let scratch = refused_live_judge(home.path(), "anthropic", dated, PINNED, NOT_SERVED);
+
+    // The committed seed replays under the same config: no driver, no refusal.
+    let seed = CassetteReplayProvider::from_file(&scratch.join(CASSETTE), true).unwrap();
+    let replayed = maos_bench::distill_eval::evaluate_at(
+        &scratch,
+        Completions::Replay {
+            driver: Arc::new(seed),
+            cassette: scratch.join(CASSETTE),
+        },
+        Arc::new(CassetteReplayProvider::from_file(&scratch.join(CASSETTE), true).unwrap()),
+    )
+    .unwrap();
+    assert!(replayed.failures.is_empty(), "{:?}", replayed.failures);
+}
+
+/// The same refusal for an OpenAI judge: a Sol version the profile does not send through
+/// Responses is known to the profile yet served by no request shape, so a live evaluation of it
+/// stops before any survey.
+#[test]
+fn a_judge_sol_version_the_openai_driver_does_not_select_is_refused_before_any_survey() {
+    for model in ["gpt-6.2-sol", "gpt-6.0-sol"] {
+        assert!(
+            maos_providers::known_models::check("openai", model).is_ok()
+                && !maos_providers::request_plan::serviceable("openai", model),
+            "{model}: a known id the driver does not serve"
+        );
+        let home = tempfile::tempdir().unwrap();
+        refused_live_judge(home.path(), "openai", model, PINNED, NOT_SERVED);
+    }
+    assert!(maos_providers::request_plan::serviceable(
+        "openai",
+        "gpt-6-sol"
+    ));
+}
+
+/// A live Responses judge (a Sol id or the Luna default) is not supported: its fixed
+/// eight-token verdict cap is below the Responses minimum, so a driver would refuse its first call. The preflight refuses it before
+/// any survey is paid for (survey and judge calls counted separately, both zero), and the cap
+/// is the only reason: the ids are served otherwise.
+#[test]
+fn a_selected_sol_judge_is_refused_before_any_survey_for_its_output_cap() {
+    assert!(maos_eval::distill_replay::JUDGE_MAX_TOKENS < 16);
+    for model in ["gpt-5.6-sol", "gpt-6-sol", "gpt-6.1-sol", "gpt-6-luna"] {
+        assert!(
+            maos_providers::request_plan::serviceable("openai", model)
+                && !maos_providers::request_plan::serviceable_at(
+                    "openai",
+                    model,
+                    maos_eval::distill_replay::JUDGE_MAX_TOKENS
+                ),
+            "{model}"
+        );
+        let home = tempfile::tempdir().unwrap();
+        refused_live_judge(home.path(), "openai", model, PINNED, CAP_OUTSIDE);
+    }
+}
+
+/// Counts every call that reaches it, and fails it: any call at all is a
+/// judge or survey call the refusal should have prevented.
+struct Tripwire(Arc<std::sync::atomic::AtomicUsize>);
+
+impl maos_providers::Provider for Tripwire {
+    fn complete(
+        &self,
+        req: &InferenceRequest,
+    ) -> Result<InferenceResponse, maos_providers::provider::ProviderError> {
+        publish_applied(req, false);
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Err(maos_providers::provider::ProviderError::Unconfigured)
+    }
+
+    fn credential_fingerprint(&self) -> u64 {
+        0
+    }
 }
 
 /// [`scratch_root`] (no ignored local evidence archive of the checkout) plus,
@@ -893,7 +1171,6 @@ fn a_live_record_replay_scores_the_recorded_judge_replies_not_the_frozen_verdict
     );
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
     let replayed = line(&out);
-    assert_temperature_unknown(&replayed);
     assert_eq!(replayed["pass"], false);
     assert!(
         replayed["score"]["metrics"]["faithfulness"]
@@ -965,6 +1242,7 @@ impl maos_providers::Provider for FlippingJudge {
         &self,
         req: &InferenceRequest,
     ) -> Result<InferenceResponse, maos_providers::provider::ProviderError> {
+        publish_applied(req, false);
         let hash = format!("{:x}", Sha256::digest(req.prompt.as_bytes()));
         let text = match self.surveys.iter().find(|(h, _)| *h == hash) {
             Some((_, text)) => text.clone(),
@@ -985,14 +1263,12 @@ impl maos_providers::Provider for FlippingJudge {
             usage: TokenUsage {
                 input_tokens: 1,
                 output_tokens: 1,
-                reasoning_tokens: None,
             },
             provider_attribution: ProviderAttribution {
                 provider_id: "anthropic".into(),
                 endpoint_url: "stub://local".into(),
                 model_id: Some(PINNED.to_owned()),
             },
-            applied: Default::default(),
         })
     }
 
@@ -1165,6 +1441,7 @@ impl maos_providers::Provider for ScriptedJudge {
         &self,
         req: &InferenceRequest,
     ) -> Result<InferenceResponse, maos_providers::provider::ProviderError> {
+        publish_applied(req, false);
         assert!(
             req.prompt.starts_with(JUDGE_PROMPT),
             "a judge-only repeat sends only judge prompts through the live router"
@@ -1177,14 +1454,12 @@ impl maos_providers::Provider for ScriptedJudge {
             usage: TokenUsage {
                 input_tokens: 1,
                 output_tokens: 1,
-                reasoning_tokens: None,
             },
             provider_attribution: ProviderAttribution {
                 provider_id: "anthropic".into(),
                 endpoint_url: "stub://local".into(),
                 model_id: Some(model.unwrap_or(PINNED).to_owned()),
             },
-            applied: Default::default(),
         })
     }
 
@@ -1308,6 +1583,42 @@ fn a_judge_repeat_reports_both_artifacts_each_with_its_own_digest() {
     let repeat = &line["judge_repeat"];
     assert_eq!(repeat["survey_cassette"], r.survey.display().to_string());
     assert_eq!(repeat["survey_cassette_sha256"], sha_of(&r.survey).as_str());
+}
+
+/// One denominator in every repeat mode: with several passes per finding, the line's
+/// `judge_calls` and both `judge_applied` aggregates (sidecar and line) count the first pass
+/// of each finding, in the live record and in its offline judge-only replay, while the live
+/// judge was asked every pass (`judge_repeat.judge_calls`).
+#[test]
+fn a_repeat_run_has_one_judge_denominator_in_the_line_the_sidecar_and_the_replay() {
+    for k in [2, 3] {
+        let home = tempfile::tempdir().unwrap();
+        let r = judge_repeat(home.path(), k, false, always_faithful());
+        let line = line_of(r.run.as_ref().unwrap());
+        let sidecar = read_json(&maos_eval::distill_replay::verdicts_sidecar(&r.output));
+        let first_passes = line["judge_calls"].as_u64().unwrap();
+        assert!(first_passes > 1, "k={k}");
+        assert_eq!(r.calls as u64, k as u64 * first_passes, "k={k}: calls made");
+        assert_eq!(line["judge_repeat"]["judge_calls"], r.calls, "k={k}");
+        for (what, applied) in [
+            ("sidecar", &sidecar["judge_applied"]),
+            ("line", &line["judge_applied"]),
+        ] {
+            assert_eq!(applied["calls"], first_passes, "k={k} {what}");
+            assert_eq!(applied["recorded_calls"], first_passes, "k={k} {what}");
+        }
+        assert_eq!(line["judge_applied"], sidecar["judge_applied"], "k={k}");
+        let replayed = line_of(&replay_offline(&r, k, &r.output).unwrap());
+        assert_eq!(replayed["judge_calls"], first_passes, "k={k} replay");
+        assert_eq!(
+            replayed["judge_applied"]["calls"], first_passes,
+            "k={k} replay"
+        );
+        assert_eq!(
+            replayed["judge_applied"], sidecar["judge_applied"],
+            "k={k} replay"
+        );
+    }
 }
 
 /// Finding 2 — the recorder would overwrite the source survey with judge-only
@@ -1733,6 +2044,7 @@ fn destinations_that_do_not_exist_yet_cannot_be_redirected_by_a_dangling_link() 
 fn the_recorder_replaces_a_planted_link_instead_of_writing_through_it() {
     use maos_domain::invariants::i1::{CapabilityToken, TokenId};
     use maos_domain::ports::inference::{InferenceOptions, InferenceRequest};
+    use maos_providers::Provider;
     let home = tempfile::tempdir().unwrap();
     let (target, path) = (
         home.path().join("victim.json"),
@@ -1749,6 +2061,7 @@ fn the_recorder_replaces_a_planted_link_instead_of_writing_through_it() {
         answers: vec![],
         judge: faithful,
         model_override: None,
+        publishes: None,
     };
     let driver = CassetteRecordProvider::new(Arc::new(stub), recorder.clone());
     let request = InferenceRequest::new(
@@ -1759,7 +2072,6 @@ fn the_recorder_replaces_a_planted_link_instead_of_writing_through_it() {
             max_tokens: 8,
             temperature: None,
             model_id: Some(PINNED.into()),
-            ..Default::default()
         },
         None,
         vec![],
@@ -1798,14 +2110,12 @@ impl maos_providers::Provider for Counting {
             usage: TokenUsage {
                 input_tokens: 1,
                 output_tokens: 1,
-                reasoning_tokens: None,
             },
             provider_attribution: ProviderAttribution {
                 provider_id: "anthropic".into(),
                 endpoint_url: "stub://local".into(),
                 model_id: Some(PINNED.into()),
             },
-            applied: Default::default(),
         })
     }
 
@@ -1858,6 +2168,38 @@ fn record_at(scratch: &Path, output: &Path) -> (Result<DistillRun, String>, usiz
     (run, calls.load(std::sync::atomic::Ordering::SeqCst))
 }
 
+/// A sampling key beside `determinism = "prefer-greedy"` is refused by its
+/// presence before any call, with text that renders none of its value; the
+/// offline replay reader refuses it too (only the retired contract, which has
+/// no `determinism`, is read offline).
+#[test]
+fn a_sampling_key_beside_prefer_greedy_is_refused_before_any_call() {
+    for key in [
+        "seed = 7777123",
+        "temperature = 0.0",
+        "top_p = 1.0",
+        "seed = \"sk-ant-PLANTED\"",
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let scratch = scratch_root(home.path());
+        let config = scratch.join(maos_eval::distill_replay::JUDGE_CONFIG);
+        let text = std::fs::read_to_string(&config).unwrap();
+        let greedy = "\ndeterminism = \"prefer-greedy\"\n";
+        assert!(text.contains(greedy));
+        std::fs::write(&config, text.replace(greedy, &format!("{greedy}{key}\n"))).unwrap();
+        let output = home.path().join("out.json");
+        let (run, calls) = record_at(&scratch, &output);
+        let error = run.unwrap_err();
+        assert!(error.contains("never applied"), "{key}: {error}");
+        assert!(
+            !error.contains("7777123") && !error.contains("PLANTED"),
+            "{error}"
+        );
+        assert_eq!(calls, 0, "{key}: no call before the config is admitted");
+        assert!(!output.exists(), "{key}: nothing recorded");
+    }
+}
+
 #[test]
 fn a_floor_record_that_does_not_parse_is_refused_before_any_paid_call() {
     let home = tempfile::tempdir().unwrap();
@@ -1871,65 +2213,6 @@ fn a_floor_record_that_does_not_parse_is_refused_before_any_paid_call() {
     assert!(error.contains("floor record"), "{error}");
     assert_eq!(calls, 0, "no paid call before the floors resolve");
     assert!(!output.exists(), "a refused run leaves nothing behind");
-}
-
-/// S5: a live judge pin the wire catalog cannot resolve is refused before the
-/// survey spends anything: the REAL driver over the hermetic transport saw no
-/// request, and nothing was written.
-#[test]
-fn an_unresolvable_live_judge_pin_is_refused_before_survey_spend() {
-    use maos_bench::distill_eval::evaluate_at;
-    let home = tempfile::tempdir().unwrap();
-    let scratch = scratch_root(home.path());
-    let config = scratch.join(maos_eval::distill_replay::JUDGE_CONFIG);
-    let text = std::fs::read_to_string(&config).unwrap();
-    let planted = text.replacen(
-        "anthropic:claude-sonnet-5-5@",
-        "anthropic:claude-nonesuch-9@",
-        1,
-    );
-    assert_ne!(planted, text, "the plant must change the judge config");
-    std::fs::write(&config, planted).unwrap();
-
-    let output = home.path().join("out.json");
-    let io = WireIo::new(faithful);
-    let recorder = Arc::new(CassetteRecorder::new(
-        output.clone(),
-        "maos".into(),
-        "eval-distill-record".into(),
-    ));
-    let driver = CassetteRecordProvider::new(Arc::new(wire_driver(&io, PINNED)), recorder.clone());
-    let drivers = [("anthropic".to_owned(), Arc::new(driver) as Arc<_>)].into();
-    let router = Arc::new(MultiProviderRouter::new(drivers, Some("anthropic".into())));
-    let committed = CassetteReplayProvider::from_file(&scratch.join(CASSETTE), true).unwrap();
-    let run = evaluate_at(
-        &scratch,
-        Completions::Record {
-            router,
-            cassette: output.clone(),
-            flush: Box::new({
-                let recorder = recorder.clone();
-                move || recorder.flush().map(drop)
-            }),
-            port: None,
-        },
-        Arc::new(committed),
-    );
-    let error = run.unwrap_err();
-    assert!(
-        error.contains("requested judge model pin refused"),
-        "{error}"
-    );
-    assert!(!error.contains("claude-nonesuch-9"), "{error}");
-    assert!(
-        io.bodies.lock().unwrap().is_empty(),
-        "no survey or judge request may reach the transport"
-    );
-    assert!(!output.exists(), "a refused run writes no cassette");
-    assert!(
-        !output.with_extension("verdicts.json").exists(),
-        "a refused run writes no sidecar"
-    );
 }
 
 #[test]
@@ -2067,27 +2350,9 @@ fn replay_offline(r: &Repeat, k: usize, archive: &Path) -> Result<DistillRun, St
 fn a_recorded_judge_only_archive_replays_offline_to_the_recorded_line() {
     let home = tempfile::tempdir().unwrap();
     let r = judge_repeat(home.path(), 2, false, always_faithful());
-    let mut live = line_of(r.run.as_ref().unwrap());
-    let mut replayed = line_of(&replay_offline(&r, 2, &r.output).unwrap());
-    // A live judge-only record made judge calls, so it reports a boolean (the
-    // router/transport leg is witnessed by the wire test above); the offline
-    // replay of its archive cannot know and says `null` — present, not absent.
-    assert_eq!(live.get(TEMPERATURE).and_then(Value::as_bool), Some(false));
-    let sidecar = read_json(&r.output.with_file_name(format!(
-        "{}.verdicts.json",
-        r.output.file_stem().unwrap().to_string_lossy()
-    )));
-    assert_eq!(sidecar.get(TEMPERATURE), Some(&Value::Bool(false)));
-    assert_temperature_unknown(&replayed);
-    assert_eq!(
-        live.as_object().unwrap().keys().collect::<Vec<_>>(),
-        replayed.as_object().unwrap().keys().collect::<Vec<_>>(),
-        "the offline line keeps every key of the recorded line"
-    );
-    for line in [&mut live, &mut replayed] {
-        line.as_object_mut().unwrap().remove(TEMPERATURE);
-    }
-    assert_eq!(replayed, live);
+    let live = line_of(r.run.as_ref().unwrap());
+    let replayed = replay_offline(&r, 2, &r.output).unwrap();
+    assert_eq!(line_of(&replayed), live);
 }
 
 #[test]
@@ -2258,6 +2523,7 @@ fn record_tampered(dir: &Path, mutate: Mutate) -> (Result<DistillRun, String>, P
             answers,
             judge: faithful,
             model_override: None,
+            publishes: Some(false),
         },
         judge_calls: Arc::clone(&judge_calls),
         surveys: std::sync::atomic::AtomicUsize::new(0),
@@ -2486,4 +2752,253 @@ fn a_survey_replaced_after_the_snapshot_is_evaluated_from_the_snapshot() {
     assert_ne!(sha_of(&survey), original, "the swap changed the file");
     let line: Value = serde_json::from_str(&r.run.expect("scored from the snapshot").line).unwrap();
     assert_eq!(line["judge_repeat"]["survey_cassette_sha256"], original);
+}
+
+/// The sidecar and the line of a recording whose stub publishes `publishes`.
+fn recorded_judge_applied(publishes: Option<bool>) -> (Value, Value) {
+    let home = tempfile::tempdir().unwrap();
+    let (run, _) = record_observing(&root(), home.path(), faithful, None, publishes);
+    let run = run.unwrap();
+    assert!(run.failures.is_empty(), "{:?}", run.failures);
+    let sidecar = read_json(&home.path().join("distill-corpus-v0.live.verdicts.json"));
+    (sidecar, serde_json::from_str(&run.line).unwrap())
+}
+
+#[test]
+fn the_sidecar_records_what_the_driver_published_not_what_the_model_list_says() {
+    // `claude-sonnet-5-5` is a model the reviewed list says rejects sampling;
+    // a driver that reports greedy decoding applied is believed over the list.
+    let (sidecar, line) = recorded_judge_applied(Some(true));
+    let calls = line["judge_calls"].as_u64().unwrap();
+    assert_eq!(sidecar["judge_model"], PINNED);
+    assert_eq!(sidecar["judge_applied"]["state"], "recorded");
+    assert_eq!(sidecar["judge_applied"]["greedy_applied"], true);
+    assert_eq!(sidecar["judge_applied"]["calls"], calls);
+    assert_eq!(
+        sidecar["judge_applied"]["degradations"],
+        serde_json::json!([])
+    );
+    assert_line_reports_sidecar(&line, &sidecar);
+}
+
+/// A driver that publishes nothing is still held to the pin: a reply naming
+/// another model is refused and never recorded.
+#[test]
+fn an_unobserved_reply_from_another_model_is_refused_and_not_recorded() {
+    let home = tempfile::tempdir().unwrap();
+    let (run, recorded) = record_observing(
+        &root(),
+        home.path(),
+        faithful,
+        Some((ReplyKind::Judge, "claude-haiku-9")),
+        None,
+    );
+    assert!(run.is_err(), "a reply from another model is refused");
+    let cassette = read_json(&recorded);
+    assert!(cassette["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|e| e["response"]["provider_attribution"]["model_id"] != "claude-haiku-9"));
+}
+
+#[test]
+fn a_driver_that_publishes_nothing_leaves_the_sidecar_unrecorded_not_false() {
+    let home = tempfile::tempdir().unwrap();
+    let (run, recorded) = record_observing(&root(), home.path(), faithful, None, None);
+    let run = run.unwrap();
+    assert!(run.failures.is_empty(), "{:?}", run.failures);
+    let sidecar = read_json(&home.path().join("distill-corpus-v0.live.verdicts.json"));
+    let line: Value = serde_json::from_str(&run.line).unwrap();
+    let calls = line["judge_calls"].as_u64().unwrap();
+    assert!(calls > 1);
+    assert_eq!(
+        sidecar["judge_applied"],
+        serde_json::json!({
+            "state": "unrecorded",
+            "greedy_applied": null,
+            "reason": "not_captured",
+            "calls": calls,
+            "recorded_calls": 0,
+            "degradations": [],
+        })
+    );
+    assert_line_reports_sidecar(&line, &sidecar);
+    // The reply the pin attributes is recorded although no observation was
+    // published, so the recording replays to the very line it was written with.
+    let out = eval(
+        home.path(),
+        &[
+            "--class",
+            "researcher",
+            "--cassette",
+            recorded.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let replayed = self::line(&out);
+    assert_eq!(replayed["judge_calls"], calls);
+    assert_eq!(replayed["pass"], true);
+    assert_line_reports_sidecar(&replayed, &sidecar);
+}
+
+/// The real Anthropic driver over a fake transport that answers like
+/// [`StubProvider`]: the committed survey answers by prompt hash, the judge
+/// prompt faithfully. Keeps every request's version header and body.
+struct FakeMessages {
+    answers: Vec<(String, String)>,
+    sent: std::sync::Mutex<Vec<(String, Value)>>,
+}
+
+impl maos_domain::ports::IoSubsystemPort for FakeMessages {
+    fn http_get(&self, _: &str) -> Result<Vec<u8>, maos_domain::ports::io_subsystem::IoError> {
+        panic!("unexpected GET")
+    }
+    fn http_post(
+        &self,
+        _: &str,
+        _: &[u8],
+        _: &[(&str, &str)],
+    ) -> Result<Vec<u8>, maos_domain::ports::io_subsystem::IoError> {
+        panic!("the driver posts through the exchange")
+    }
+    fn http_post_exchange(
+        &self,
+        _: &str,
+        body: &[u8],
+        headers: &[(&str, &str)],
+        _: &str,
+    ) -> Result<
+        maos_domain::ports::io_subsystem::HttpExchange,
+        maos_domain::ports::io_subsystem::IoError,
+    > {
+        let request: Value = serde_json::from_slice(body).unwrap();
+        let version = headers
+            .iter()
+            .find(|(name, _)| *name == "anthropic-version")
+            .map(|(_, value)| (*value).to_owned())
+            .unwrap();
+        let prompt = request["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let hash = format!("{:x}", Sha256::digest(prompt.as_bytes()));
+        let text = match self.answers.iter().find(|(h, _)| *h == hash) {
+            Some((_, text)) => text.clone(),
+            None if prompt.starts_with(JUDGE_PROMPT) => "Faithful.".into(),
+            None => panic!("an unseeded prompt: {prompt}"),
+        };
+        let reply = serde_json::json!({
+            "id": "msg_01",
+            "model": request["model"],
+            "content": [{ "type": "text", "text": text }],
+            "stop_reason": "end_turn",
+            "usage": { "input_tokens": 1, "output_tokens": 1 }
+        });
+        self.sent.lock().unwrap().push((version, request));
+        Ok(maos_domain::ports::io_subsystem::HttpExchange {
+            status: 200,
+            body: serde_json::to_vec(&reply).unwrap(),
+            header: None,
+        })
+    }
+}
+
+/// Record the corpus with the judge pinned to `judge` through the real
+/// Anthropic driver over [`FakeMessages`]: the sidecar, the line and every
+/// request the transport saw.
+fn record_through_the_anthropic_driver(judge: &str) -> (Value, Value, Vec<(String, Value)>) {
+    let home = tempfile::tempdir().unwrap();
+    let scratch = scratch_root(home.path());
+    let config = scratch.join(maos_eval::distill_replay::JUDGE_CONFIG);
+    let text = std::fs::read_to_string(&config).unwrap();
+    let pinned = format!("anthropic:{PINNED}@2026-10-25");
+    assert!(text.contains(&pinned));
+    std::fs::write(
+        &config,
+        text.replace(&pinned, &format!("anthropic:{judge}@2026-10-25")),
+    )
+    .unwrap();
+    let answers = committed()["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            let text = e["response"]["text"].as_str().unwrap();
+            let finding = if text.starts_with("{\"finding\"") {
+                text.to_owned()
+            } else {
+                serde_json::json!({ "finding": text }).to_string()
+            };
+            (e["prompt_sha256"].as_str().unwrap().to_owned(), finding)
+        })
+        .collect();
+    let transport = Arc::new(FakeMessages {
+        answers,
+        sent: Default::default(),
+    });
+    let provider = maos_providers::AnthropicProvider::with_api_key(
+        transport.clone(),
+        "https://test.invalid".into(),
+        judge.into(),
+        "sk-ant-api03-DISTILL-KEY".into(),
+    )
+    .unwrap();
+    let recorded = home.path().join("distill-corpus-v0.live.json");
+    let recorder = Arc::new(CassetteRecorder::new(
+        recorded.clone(),
+        "maos".into(),
+        "eval-distill-record".into(),
+    ));
+    let driver = CassetteRecordProvider::new(Arc::new(provider), recorder.clone());
+    let drivers = [("anthropic".to_owned(), Arc::new(driver) as Arc<_>)].into();
+    let router = Arc::new(MultiProviderRouter::new(drivers, Some("anthropic".into())));
+    let committed = CassetteReplayProvider::from_file(&scratch.join(CASSETTE), true).unwrap();
+    let run = maos_bench::distill_eval::evaluate_at(
+        &scratch,
+        Completions::Record {
+            router,
+            cassette: recorded.clone(),
+            flush: Box::new(move || recorder.flush().map(drop)),
+            port: None,
+        },
+        Arc::new(committed),
+    )
+    .unwrap();
+    assert!(run.failures.is_empty(), "{:?}", run.failures);
+    let sidecar = read_json(&home.path().join("distill-corpus-v0.live.verdicts.json"));
+    let sent = std::mem::take(&mut *transport.sent.lock().unwrap());
+    (sidecar, serde_json::from_str(&run.line).unwrap(), sent)
+}
+
+/// A covered Anthropic judge asked for zero temperature: the sidecar reports
+/// what the driver recorded, not what the judge requested.
+#[test]
+fn judge_applied_for_a_covered_anthropic_judge_says_the_zero_temperature_was_not_sent() {
+    for judge in ["claude-sonnet-4-6", "claude-haiku-4-5", "claude-sonnet-5-5"] {
+        let (sidecar, line, sent) = record_through_the_anthropic_driver(judge);
+        let calls = line["judge_calls"].as_u64().unwrap();
+        assert!(calls > 1, "{judge}");
+        assert_eq!(sidecar["judge_model"], judge);
+        assert_eq!(
+            sidecar["judge_applied"],
+            serde_json::json!({
+                "state": "recorded",
+                "greedy_applied": false,
+                "reason": null,
+                "calls": calls,
+                "recorded_calls": calls,
+                "degradations": ["sampling_not_sent"],
+            }),
+            "{judge}"
+        );
+        assert_line_reports_sidecar(&line, &sidecar);
+        assert!(!sent.is_empty());
+        for (version, body) in &sent {
+            assert_eq!(version, "2026-10-21", "{judge}");
+            for key in ["temperature", "top_p", "top_k"] {
+                assert!(body.get(key).is_none(), "{judge}: {key}");
+            }
+        }
+    }
 }

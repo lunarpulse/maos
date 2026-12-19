@@ -1,22 +1,16 @@
 #![forbid(unsafe_code)]
-//! S3c strict resolution, offline: with hermetic synthetic profiles (no claim
-//! about any real vendor), an id is served only when an exact entry or a family
-//! grammar at or above its baseline covers it. Below-baseline ids and exact
-//! entries that try to escape the baseline are invalid; forward ids inherit and
-//! declared ids keep declared provenance; unusable defaults fail the load.
+//! Which ids a reviewed profile resolves: forward inheritance above a family
+//! baseline, and refusal below it or off every grammar. Synthetic documents,
+//! because this crate carries no TOML parser; `maos-bin`'s
+//! `known_models_parity_31_5` runs the same questions against the real file.
 
-use maos_providers::model_profiles::{
-    check_default_syntax, ModelProfiles, ProfileDocument, ProfileError, ProfileSource,
-};
+use maos_providers::model_profiles::{ModelProfiles, ProfileDocument, ProfileError, ProfileSource};
 use serde_json::{json, Value};
 
-fn document() -> Value {
+fn document(models: Value) -> Value {
     json!({
         "schema": "maos.model-profiles/v2",
-        "providers": {
-            "anthropic": {"default_model": "unit-2-0", "api_version": "test-api-v1", "continuation": "none"},
-            "openai": {"default_model": "flat-1", "continuation": "none"}
-        },
+        "providers": {"anthropic": {"default_model": "unit-2-0", "continuation": "none"}},
         "families": {
             "unit": {
                 "provider": "anthropic",
@@ -29,198 +23,128 @@ fn document() -> Value {
                 "max_output_tokens": 100,
                 "thinking": {"default_on": false, "off": {"kind": "none"}},
                 "versions": [
-                    {"at": "2.2", "declares": ["unit-2-2"], "docs": ["https://example.org/22"], "verified": "2026-03-01", "sampling": "fixed"}
+                    {"at": "2.1", "declares": ["unit-2-1"], "docs": ["https://example.org/21"], "verified": "2026-02-01", "max_output_tokens": 200},
+                    {"at": "2.2", "declares": ["unit-2-2"], "docs": ["https://example.org/22"], "verified": "2026-03-01", "max_output_tokens": 300}
                 ]
             }
         },
-        "models": [
-            {"provider": "anthropic", "id": "unit-2-1-20260301", "docs": ["https://example.org/exact"], "verified": "2026-04-01", "sampling": "fixed"},
-            {"provider": "openai", "id": "flat-1", "docs": ["https://example.org/flat"], "verified": "2026-05-02", "max_output_tokens": 400, "sampling": "accepted", "thinking": {"default_on": false, "off": {"kind": "none"}}}
-        ]
+        "models": models
     })
 }
 
-fn validate(doc: Value) -> Result<ModelProfiles, ProfileError> {
-    let doc: ProfileDocument = serde_json::from_value(doc).expect("fixture shape");
+fn exact_only() -> Value {
+    json!([{
+        "provider": "anthropic",
+        "id": "bespoke",
+        "docs": ["https://example.org/bespoke"],
+        "verified": "2026-04-01",
+        "sampling": "accepted",
+        "max_output_tokens": 400,
+        "thinking": {"default_on": false, "off": {"kind": "none"}}
+    }])
+}
+
+fn load(doc: Value) -> Result<ModelProfiles, ProfileError> {
+    let doc: ProfileDocument = serde_json::from_value(doc).expect("document shape");
     ModelProfiles::validate(doc)
 }
 
-fn unknown(provider: &str, id: &str) -> ProfileError {
-    ProfileError::UnknownModel {
-        provider: provider.into(),
-        id: id.into(),
+fn unknown(error: ProfileError) -> (String, String) {
+    match error {
+        ProfileError::UnknownModel(refusal) => (refusal.provider, refusal.id),
+        other => panic!("expected UnknownModel, got {other:?}"),
     }
 }
 
 #[test]
-fn declared_exact_and_forward_ids_resolve_with_their_own_provenance() {
-    let profiles = validate(document()).unwrap();
-    let declared = |id: &str| profiles.resolve("anthropic", id).unwrap();
+fn an_exact_only_id_resolves_as_declared() {
+    let profiles = load(document(exact_only())).unwrap();
+    let resolved = profiles.resolve("anthropic", "bespoke").unwrap();
+    assert_eq!(
+        resolved.source,
+        ProfileSource::Declared {
+            entry: "models:bespoke".into()
+        }
+    );
+    assert_eq!(resolved.facts["max_output_tokens"], 400);
+}
 
-    assert_eq!(
-        declared("unit-2-0").source,
-        ProfileSource::Declared {
-            entry: "unit@2.0".into()
-        }
-    );
-    assert_eq!(
-        declared("unit-2-2").source,
-        ProfileSource::Declared {
-            entry: "unit@2.2".into()
-        }
-    );
-    // Undeclared ids at or above the baseline inherit the nearest boundary at
-    // or below them.
-    assert_eq!(
-        declared("unit-2-1").source,
-        ProfileSource::Inherited {
-            from: "unit@2.0".into()
-        }
-    );
-    for forward in ["unit-2-3", "unit-3", "unit-9-9"] {
-        let resolved = declared(forward);
+#[test]
+fn ids_above_the_baseline_inherit_from_the_newest_step_at_or_below_them() {
+    let profiles = load(document(json!([]))).unwrap();
+    for (id, from, max_output_tokens) in [
+        // A later minor of the baseline major.
+        ("unit-2-9", "unit@2.2", 300),
+        // A later major.
+        ("unit-3", "unit@2.2", 300),
+        ("unit-40-1", "unit@2.2", 300),
+        // Between two steps: the lower one decides.
+        ("unit-2-1-20260301", "unit@2.1", 200),
+        // A bare major is minor 0.
+        ("unit-2-20260301", "unit@2.0", 100),
+    ] {
+        let resolved = profiles.resolve("anthropic", id).unwrap();
         assert_eq!(
             resolved.source,
-            ProfileSource::Inherited {
-                from: "unit@2.2".into()
-            },
-            "{forward}"
+            ProfileSource::Inherited { from: from.into() },
+            "{id}"
         );
-        assert_eq!(resolved.facts["sampling"], "fixed", "{forward}");
+        assert_eq!(
+            resolved.facts["max_output_tokens"], max_output_tokens,
+            "{id}"
+        );
     }
-    let dated = declared("unit-3-0-20270101");
-    assert_eq!(dated.snapshot_date, Some(*b"20270101"));
-    assert!(matches!(dated.source, ProfileSource::Inherited { .. }));
-    // An exact entry on a family id is declared by its own `models:` key.
-    let exact = declared("unit-2-1-20260301");
+    let declared = profiles.resolve("anthropic", "unit-2-1").unwrap();
     assert_eq!(
-        exact.source,
+        declared.source,
         ProfileSource::Declared {
-            entry: "models:unit-2-1-20260301".into()
+            entry: "unit@2.1".into()
         }
     );
-    assert_eq!(exact.snapshot_date, Some(*b"20260301"));
-    // An exact-only model (no family) is served by its entry alone.
-    let flat = profiles.resolve("openai", "flat-1").unwrap();
-    assert_eq!(
-        flat.source,
-        ProfileSource::Declared {
-            entry: "models:flat-1".into()
-        }
-    );
-    assert_eq!(flat.facts["max_output_tokens"], 400);
 }
 
 #[test]
-fn ids_below_the_baseline_or_outside_every_grammar_are_unknown() {
-    let profiles = validate(document()).unwrap();
+fn an_id_below_the_baseline_is_unknown_even_when_an_exact_entry_names_it() {
+    let profiles = load(document(json!([]))).unwrap();
+    for id in ["unit-1-9", "unit-1", "unit-1-9-20260101"] {
+        let refusal = profiles.resolve("anthropic", id).unwrap_err();
+        assert_eq!(unknown(refusal), ("anthropic".into(), id.into()));
+    }
+
+    let named = json!([{
+        "provider": "anthropic",
+        "id": "unit-1-9",
+        "docs": ["https://example.org/escape"],
+        "verified": "2026-04-01",
+        "sampling": "accepted"
+    }]);
+    let refused = load(document(named)).unwrap_err();
+    let ProfileError::Invalid(message) = &refused else {
+        panic!("expected the load-time refusal, got {refused:?}");
+    };
+    assert!(
+        message.contains("below the baseline") && message.contains("unit-1-9"),
+        "{message}"
+    );
+}
+
+#[test]
+fn an_id_on_no_grammar_and_no_exact_entry_is_unknown() {
+    let profiles = load(document(exact_only())).unwrap();
     for id in [
-        "unit-1-9",
-        "unit-1",
-        "unit-1-9-20260101",
-        "unit-preview",
+        "bespoke-2",
+        "other",
         "unit",
-        "other-2-0",
-        "flat-2",
+        "unit-",
+        "unit-2-2-2026",
+        "unit-2-2-20260101-x",
+        "Unit-2-2",
         "",
     ] {
-        assert_eq!(
-            profiles.resolve("anthropic", id),
-            Err(unknown("anthropic", id)),
-            "{id:?}"
-        );
+        let refusal = profiles.resolve("anthropic", id).unwrap_err();
+        assert_eq!(unknown(refusal), ("anthropic".into(), id.into()), "{id:?}");
     }
-    // Only an exact entry covers an id outside every grammar, and only for its
-    // own provider.
-    assert_eq!(
-        profiles.resolve("anthropic", "flat-1"),
-        Err(unknown("anthropic", "flat-1"))
-    );
-    assert_eq!(
-        profiles.resolve("openai", "unit-2-0"),
-        Err(unknown("openai", "unit-2-0"))
-    );
-    assert_eq!(
-        profiles.resolve("unlisted", "unit-2-0"),
-        Err(unknown("unlisted", "unit-2-0"))
-    );
-}
-
-#[test]
-fn an_exact_entry_cannot_escape_the_family_baseline() {
-    for id in ["unit-1-9", "unit-1", "unit-1-9-20260101"] {
-        let mut doc = document();
-        doc["models"].as_array_mut().unwrap().push(json!({
-            "provider": "anthropic", "id": id,
-            "docs": ["https://example.org/old"], "verified": "2026-01-01", "sampling": "accepted"
-        }));
-        let error = validate(doc).expect_err(id);
-        let ProfileError::Invalid(message) = &error else {
-            panic!("{id}: expected a load failure, got {error:?}");
-        };
-        assert!(
-            message.contains("below the baseline") && message.contains(id),
-            "{id}: {message}"
-        );
-    }
-    // The same overlay at the baseline is fine and keeps its own provenance.
-    let mut doc = document();
-    doc["models"].as_array_mut().unwrap().push(json!({
-        "provider": "anthropic", "id": "unit-2-0-20260101",
-        "docs": ["https://example.org/at"], "verified": "2026-06-01", "sampling": "fixed"
-    }));
-    let profiles = validate(doc).unwrap();
-    let at = profiles.resolve("anthropic", "unit-2-0-20260101").unwrap();
-    assert_eq!(
-        at.source,
-        ProfileSource::Declared {
-            entry: "models:unit-2-0-20260101".into()
-        }
-    );
-}
-
-#[test]
-fn an_unusable_default_model_fails_the_load_with_a_typed_error() {
-    for (default, detail) in [
-        // below the family baseline
-        ("unit-1-9", "unknown model"),
-        // covered by nothing
-        ("not-covered", "unknown model"),
-        // not an audit-safe token
-        ("unit-2-0\n", "audit-safe"),
-        ("unit 2-0", "audit-safe"),
-        ("https://unit-2-0", "audit-safe"),
-    ] {
-        let mut doc = document();
-        doc["providers"]["anthropic"]["default_model"] = json!(default);
-        match validate(doc) {
-            Err(ProfileError::InvalidDefault {
-                provider,
-                model,
-                detail: found,
-            }) => {
-                assert_eq!((provider.as_str(), model.as_str()), ("anthropic", default));
-                assert!(found.contains(detail), "{default:?}: {found}");
-            }
-            other => panic!("{default:?}: expected InvalidDefault, got {other:?}"),
-        }
-    }
-    // A provider may declare no default at all.
-    let mut doc = document();
-    doc["providers"]["openai"]
-        .as_object_mut()
-        .unwrap()
-        .remove("default_model");
-    assert_eq!(validate(doc).unwrap().default_model("openai"), None);
-}
-
-#[test]
-fn the_default_syntax_contract_is_shared_with_the_host() {
-    assert!(check_default_syntax("anthropic", "claude-haiku-5-5").is_ok());
-    assert!(check_default_syntax("ollama", "llama3.1:8b").is_ok());
-    assert!(check_default_syntax("nope", "claude-haiku-5-5").is_err());
-    for bad in ["", "a b", "a\nb", "https://x", "é"] {
-        assert!(check_default_syntax("anthropic", bad).is_err(), "{bad:?}");
-    }
-    assert!(check_default_syntax("anthropic", &"a".repeat(257)).is_err());
+    // The same id under another provider has no family or entry either.
+    let refusal = profiles.resolve("openai", "unit-2-2").unwrap_err();
+    assert_eq!(unknown(refusal), ("openai".into(), "unit-2-2".into()));
 }

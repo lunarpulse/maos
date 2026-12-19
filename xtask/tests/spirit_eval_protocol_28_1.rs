@@ -802,6 +802,249 @@ fn distill_line(edit: impl FnOnce(&mut Value)) -> Value {
     l
 }
 
+/// A `judge_applied` object for a line with 29 judge calls.
+fn applied(state: &str, greedy: Value, reason: Value, recorded: u64) -> Value {
+    json!({
+        "state": state,
+        "greedy_applied": greedy,
+        "reason": reason,
+        "calls": 29,
+        "recorded_calls": recorded,
+        "degradations": [],
+    })
+}
+
+/// A distill line carrying `judge_applied` and no historical boolean.
+fn applied_line(applied: Value) -> Value {
+    distill_line(|l| {
+        l.as_object_mut()
+            .unwrap()
+            .remove("judge_temperature_applied");
+        l["judge_applied"] = applied;
+    })
+}
+
+fn aggregate_pair(dir: &Path, name: &str, first: &Value, second: &Value) -> Output {
+    let (results, repeats) = write_repeats(dir, name, &mut [first.clone(), second.clone()]);
+    aggregate(&results, &repeats, &[])
+}
+
+#[test]
+fn eval_report_judge_applied_accepts_the_truthful_forms() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut recorded_false = applied("recorded", json!(false), Value::Null, 29);
+    recorded_false["degradations"] = json!(["sampling_not_sent"]);
+    let mut mixed_values = applied("mixed", Value::Null, json!("mixed_values"), 29);
+    mixed_values["degradations"] = json!(["a", "b"]);
+    for (name, a) in [
+        (
+            "pre-s6",
+            applied("unrecorded", Value::Null, json!("pre_s6_replay"), 0),
+        ),
+        (
+            "not-captured",
+            applied("unrecorded", Value::Null, json!("not_captured"), 0),
+        ),
+        (
+            "recorded-true",
+            applied("recorded", json!(true), Value::Null, 29),
+        ),
+        ("recorded-false", recorded_false),
+        ("mixed-values", mixed_values),
+        (
+            "mixed-partial",
+            applied(
+                "mixed",
+                Value::Null,
+                json!("mixed_recorded_and_unrecorded"),
+                3,
+            ),
+        ),
+    ] {
+        let line = applied_line(a);
+        let out = aggregate_pair(dir.path(), name, &line, &line);
+        assert_eq!(out.status.code(), Some(0), "{name}: {}", stderr(&out));
+    }
+    // No judge call at all: the line's own count is zero.
+    let mut none = applied("unrecorded", Value::Null, json!("no_judge_calls"), 0);
+    none["calls"] = json!(0);
+    let line = distill_line(|l| {
+        l.as_object_mut()
+            .unwrap()
+            .remove("judge_temperature_applied");
+        l["judge_applied"] = none.clone();
+        l["judge_calls"] = json!(0);
+    });
+    let out = aggregate_pair(dir.path(), "no-calls", &line, &line);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    // The historical boolean stays readable.
+    let line = distill_line(|_| {});
+    let out = aggregate_pair(dir.path(), "historical", &line, &line);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+}
+
+#[test]
+fn eval_report_judge_applied_refuses_everything_else() {
+    const MARKER: &str = "PLANTED-MARKER-sk-ant-0000";
+    let dir = tempfile::tempdir().unwrap();
+    let base = || applied("unrecorded", Value::Null, json!("pre_s6_replay"), 0);
+    let with = |edit: &dyn Fn(&mut Value)| {
+        let mut a = base();
+        edit(&mut a);
+        applied_line(a)
+    };
+    let cases: Vec<(&str, Value, &str)> = vec![
+        (
+            "both-keys",
+            distill_line(|l| l["judge_applied"] = base()),
+            "carries both `judge_temperature_applied` and `judge_applied`",
+        ),
+        (
+            "neither-key",
+            distill_line(|l| {
+                l.as_object_mut()
+                    .unwrap()
+                    .remove("judge_temperature_applied");
+            }),
+            "carries neither",
+        ),
+        (
+            "recorded-null",
+            with(&|a| {
+                *a = applied("recorded", Value::Null, Value::Null, 29);
+            }),
+            "`greedy_applied` must be a boolean when `state` is `recorded`",
+        ),
+        (
+            "unrecorded-with-recorded-calls",
+            with(&|a| a["recorded_calls"] = json!(1)),
+            "`recorded_calls` must be zero when `state` is `unrecorded`",
+        ),
+        (
+            "mixed-with-boolean",
+            with(&|a| {
+                *a = applied("mixed", json!(true), json!("mixed_values"), 29);
+            }),
+            "`greedy_applied` must be null when `state` is `mixed`",
+        ),
+        (
+            "unknown-reason",
+            with(&|a| a["reason"] = json!(MARKER)),
+            "`reason` is not a reason an `unrecorded` state can carry",
+        ),
+        (
+            "unknown-state",
+            with(&|a| a["state"] = json!(MARKER)),
+            "`state` must be `recorded`, `mixed` or `unrecorded`",
+        ),
+        (
+            "extra-key",
+            with(&|a| a[MARKER] = json!(1)),
+            "must have exactly the keys",
+        ),
+        (
+            "calls-differ",
+            with(&|a| a["calls"] = json!(28)),
+            "`calls` must equal the line's `judge_calls`",
+        ),
+        (
+            "no-calls-with-calls",
+            with(&|a| a["reason"] = json!("no_judge_calls")),
+            "`reason` does not fit `calls`",
+        ),
+        (
+            "partial-claims-all",
+            with(&|a| {
+                *a = applied(
+                    "mixed",
+                    Value::Null,
+                    json!("mixed_recorded_and_unrecorded"),
+                    29,
+                );
+            }),
+            "`reason` does not fit `recorded_calls`",
+        ),
+        (
+            "degradations-unsorted",
+            with(&|a| {
+                *a = applied("recorded", json!(true), Value::Null, 29);
+                a["degradations"] = json!(["b", "a"]);
+            }),
+            "`degradations` must be sorted and distinct",
+        ),
+        (
+            "degradations-on-unrecorded",
+            with(&|a| a["degradations"] = json!(["a"])),
+            "`degradations` must be empty when `state` is `unrecorded`",
+        ),
+    ];
+    for (name, line, needle) in &cases {
+        let out = aggregate_pair(dir.path(), name, line, line);
+        assert_eq!(out.status.code(), Some(1), "{name}: {}", stderr(&out));
+        assert!(stderr(&out).contains(needle), "{name}: {}", stderr(&out));
+        assert!(!stderr(&out).contains(MARKER), "{name}: {}", stderr(&out));
+        assert!(out.stdout.is_empty(), "{name}");
+    }
+}
+
+/// Disagreeing recorded values need at least two recorded calls to disagree.
+#[test]
+fn eval_report_judge_applied_mixed_values_needs_two_calls() {
+    let dir = tempfile::tempdir().unwrap();
+    for (calls, accepted) in [(0u64, false), (1, false), (2, true)] {
+        let mut a = applied("mixed", Value::Null, json!("mixed_values"), calls);
+        a["calls"] = json!(calls);
+        let line = distill_line(|l| {
+            l.as_object_mut()
+                .unwrap()
+                .remove("judge_temperature_applied");
+            l["judge_applied"] = a.clone();
+            l["judge_calls"] = json!(calls);
+        });
+        let out = aggregate_pair(dir.path(), &format!("mixed-{calls}"), &line, &line);
+        if accepted {
+            assert_eq!(out.status.code(), Some(0), "{calls}: {}", stderr(&out));
+        } else {
+            assert_eq!(out.status.code(), Some(1), "{calls}: {}", stderr(&out));
+            assert!(
+                stderr(&out).contains("`reason` does not fit `recorded_calls` for a `mixed` state"),
+                "{calls}: {}",
+                stderr(&out)
+            );
+        }
+    }
+}
+
+#[test]
+fn eval_report_judge_applied_repeats_share_one_form_and_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let historical = distill_line(|_| {});
+    let unrecorded = applied_line(applied(
+        "unrecorded",
+        Value::Null,
+        json!("pre_s6_replay"),
+        0,
+    ));
+    let other = applied_line(applied("unrecorded", Value::Null, json!("not_captured"), 0));
+    for (name, a, b, key) in [
+        (
+            "forms",
+            &historical,
+            &unrecorded,
+            "judge_temperature_applied",
+        ),
+        ("values", &unrecorded, &other, "judge_applied"),
+    ] {
+        let out = aggregate_pair(dir.path(), name, a, b);
+        assert_eq!(out.status.code(), Some(1), "{name}: {}", stderr(&out));
+        assert!(
+            stderr(&out).contains(&format!("disagree on `{key}`")),
+            "{name}: {}",
+            stderr(&out)
+        );
+    }
+}
+
 const SURVEY_DRIFT: &str = "rd05: survey differs from the frozen one (re-pin needed): {}";
 
 /// Proven red (D-28-3-R2 B, fail-closed): a structural failure in ANY repeat
@@ -1997,10 +2240,6 @@ fn a_bound_batch_and_its_fixed_survey_reproduce_the_calibration() {
         .unwrap();
         assert!(run.failures.is_empty(), "{:?}", run.failures);
         let mut line: Value = serde_json::from_str(&run.line).unwrap();
-        // Replay cannot prove the historical wire temperature: it derives an
-        // explicit null, while the archived live producer line reports false.
-        assert_eq!(line["judge_temperature_applied"], Value::Null);
-        line["judge_temperature_applied"] = json!(false);
         line["cassette"] = json!(format!("{ARTIFACTS}/{name}"));
         line
     };
@@ -2092,8 +2331,6 @@ fn a_bound_batch_and_its_fixed_survey_reproduce_the_calibration() {
     )
     .unwrap();
     let mut line: Value = serde_json::from_str(&judgment.line).unwrap();
-    assert_eq!(line["judge_temperature_applied"], Value::Null);
-    line["judge_temperature_applied"] = json!(false);
     line["cassette"] = json!(format!("{ARTIFACTS}/{judge}"));
     line["judge_repeat"]["survey_cassette"] = json!(format!("{ARTIFACTS}/{survey}"));
     let result_rel = "eval-results/researcher.judge-only.json";
@@ -2432,6 +2669,102 @@ fn a_bound_batch_and_its_fixed_survey_reproduce_the_calibration() {
         );
         assert!(out.stdout.is_empty(), "{name}: nothing is compared");
     }
+
+    // The reported sampling record is validated before it is compared, on the
+    // calibration path and on the promoting archive path alike: no tamper of
+    // it reads as the historical form that is exempt from comparison.
+    let honest_line = line.clone();
+    let honest_sha = floor.judge.result_sha256.clone();
+    let applied = honest_line["judge_applied"].clone();
+    let provenance_tampers: Vec<(&str, Box<dyn Fn(&mut Value)>, &str)> = vec![
+        (
+            "both keys",
+            Box::new(|l| l["judge_temperature_applied"] = json!(false)),
+            "carries both `judge_temperature_applied` and `judge_applied`",
+        ),
+        (
+            "neither key",
+            Box::new(|l| {
+                l.as_object_mut().unwrap().remove("judge_applied");
+            }),
+            "carries neither `judge_temperature_applied` nor `judge_applied`",
+        ),
+        (
+            "non-boolean historical field",
+            Box::new(|l| {
+                l.as_object_mut().unwrap().remove("judge_applied");
+                l["judge_temperature_applied"] = json!("false");
+            }),
+            "`judge_temperature_applied` is not a boolean",
+        ),
+        (
+            "tampered boolean",
+            Box::new(|l| {
+                l.as_object_mut().unwrap().remove("judge_applied");
+                l["judge_temperature_applied"] = json!(1);
+            }),
+            "`judge_temperature_applied` is not a boolean",
+        ),
+        (
+            "tampered applied object",
+            Box::new({
+                let applied = applied.clone();
+                move |l| {
+                    let mut bad = applied.clone();
+                    bad["state"] = json!("forged");
+                    l["judge_applied"] = bad;
+                }
+            }),
+            "`state` must be `recorded`, `mixed` or `unrecorded`",
+        ),
+    ];
+    for (what, edit, needle) in &provenance_tampers {
+        let mut forged = honest_line.clone();
+        edit(&mut forged);
+        write_lines(&results_dir, "researcher.judge-only.json", &[forged]);
+        let sha = digest(&std::fs::read(&judge_result).unwrap());
+        let mut bound = receipt.clone();
+        bound["result_sha256"] = json!(sha);
+        write_lines(
+            &results_dir,
+            "researcher.judge-only.dispatch.json",
+            &[bound],
+        );
+        floor.judge.result_sha256 = sha;
+        write_floor(&floor);
+        let out = xtask(&args);
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "calibrate {what}: {}",
+            stderr(&out)
+        );
+        assert!(
+            stderr(&out).contains(needle),
+            "calibrate {what}: {}",
+            stderr(&out)
+        );
+        let out = xtask(&archive_args);
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "archive {what}: {}",
+            stderr(&out)
+        );
+        assert!(
+            stderr(&out).contains(needle),
+            "archive {what}: {}",
+            stderr(&out)
+        );
+    }
+    write_lines(&results_dir, "researcher.judge-only.json", &[honest_line]);
+    write_lines(
+        &results_dir,
+        "researcher.judge-only.dispatch.json",
+        &[receipt.clone()],
+    );
+    floor.judge.result_sha256 = honest_sha;
+    write_floor(&floor);
 
     // Remove a measured disagreement from the aggregate and rebind its line
     // bytes; that matches the receipt but cannot replace an ordered replay.
@@ -4059,6 +4392,88 @@ fn only_a_live_record_cassette_the_line_agrees_with_makes_a_live_report() {
     }
 }
 
+/// `v1` as a v2 cassette: the schema string changed and every entry carries the three plan keys
+/// with deterministic values, nothing else touched.
+fn v2_fixture_from(v1: &Value) -> Value {
+    let mut cassette = v1.clone();
+    cassette["schema_version"] = json!("maos.journey.cassette/v2");
+    for (i, entry) in cassette["entries"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .enumerate()
+    {
+        entry["plan_sha256"] = json!(sha_of(format!("plan {i}").as_bytes()));
+        entry["applied"] = json!("unrecorded:not_captured");
+        entry["reasoning_tokens"] = Value::Null;
+    }
+    cassette
+}
+
+#[test]
+fn eval_report_reads_v2_cassette() {
+    // The halt report validates each entry's prompt binding; the distill fixture report has
+    // no per-entry guard to keep, so only its parity is asserted.
+    for (results, cassette_name, refuses_wildcard) in [
+        ("butler.k1.results.jsonl", CASSETTE, true),
+        (
+            "researcher.k1.results.jsonl",
+            "distill-corpus-v0.live.json",
+            false,
+        ),
+    ] {
+        let reference = aggregate(&fixtures().join(results), &fixtures(), &[]);
+        let v1: Value =
+            serde_json::from_slice(&std::fs::read(fixtures().join(cassette_name)).unwrap())
+                .unwrap();
+        let v2 = v2_fixture_from(&v1);
+        let dir = tempfile::tempdir().unwrap();
+        let report_over = |cassette: &Value| {
+            let sha = write_cassette(dir.path(), cassette_name, cassette);
+            let mut line = lines_of(results).remove(0);
+            line["cassette_sha256"] = json!(sha);
+            let path = write_lines(dir.path(), "results.jsonl", &[line]);
+            aggregate(&path, dir.path(), &[])
+        };
+
+        // The same report, line for line, over the v2 recording as over the archived v1 one;
+        // only the digest of the file it names differs.
+        let out = report_over(&v2);
+        assert_eq!(
+            out.status.code(),
+            reference.status.code(),
+            "{results}: {}",
+            stderr(&out)
+        );
+        let (mut got, mut want) = (json_of(&out), json_of(&reference));
+        for report in [&mut got, &mut want] {
+            for run in report["runs"].as_array_mut().unwrap() {
+                assert!(run
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("cassette_sha256")
+                    .is_some());
+            }
+        }
+        assert_eq!(got, want, "{results}");
+
+        if !refuses_wildcard {
+            continue;
+        }
+        // A v2 entry with a zero prompt hash is still a replay wildcard, refused as on v1.
+        let mut wildcard = v2.clone();
+        wildcard["entries"][0]["prompt_sha256"] = json!("0".repeat(64));
+        let out = report_over(&wildcard);
+        assert_eq!(out.status.code(), Some(1), "{results}: {}", stderr(&out));
+        assert!(
+            stderr(&out).contains("exact prompt hash"),
+            "{results}: {}",
+            stderr(&out)
+        );
+        assert!(out.stdout.is_empty(), "{results}");
+    }
+}
+
 /// A perfect (no false positive) Butler report, as JSON.
 fn perfect_report(dir: &Path) -> (PathBuf, Value) {
     let all_clear: Vec<(&str, bool)> = FALSE_POSITIVES.iter().map(|id| (*id, false)).collect();
@@ -4794,21 +5209,7 @@ fn distill_repeats_share_their_models_and_judge_settings_but_may_hold_several_mo
         (
             "judge-temperature-typed",
             b(|l| l["judge_temperature_applied"] = json!("no")),
-            "`judge_temperature_applied` is not a boolean or null",
-        ),
-        (
-            "judge-temperature-null-vs-bool",
-            b(|l| l["judge_temperature_applied"] = json!(null)),
-            "disagree on `judge_temperature_applied`",
-        ),
-        (
-            "judge-temperature-missing",
-            b(|l| {
-                l.as_object_mut()
-                    .unwrap()
-                    .remove("judge_temperature_applied");
-            }),
-            "missing `judge_temperature_applied`",
+            "`judge_temperature_applied` is not a boolean",
         ),
     ] {
         let out = two_lines(&original, &original, name, &*edit);
@@ -4816,37 +5217,6 @@ fn distill_repeats_share_their_models_and_judge_settings_but_may_hold_several_mo
         assert!(stderr(&out).contains(needle), "{name}: {}", stderr(&out));
         assert!(out.stdout.is_empty(), "{name}");
     }
-}
-
-#[test]
-fn a_batch_of_null_judge_temperature_lines_aggregates_and_a_mixed_one_does_not() {
-    let dir = tempfile::tempdir().unwrap();
-    let original: Value = serde_json::from_slice(
-        &std::fs::read(fixtures().join("distill-corpus-v0.live.json")).unwrap(),
-    )
-    .unwrap();
-    let line = distill_line(|l| l["judge_temperature_applied"] = json!(null));
-    let mut lines = vec![line.clone(), line];
-    for (i, l) in lines.iter_mut().enumerate() {
-        let mut c = original.clone();
-        c["repeat"] = json!(i);
-        let name = format!("distill-corpus-v0.live.{i}.json");
-        l["cassette_sha256"] = json!(write_cassette(dir.path(), &name, &c));
-        l["cassette"] = json!(format!("elsewhere/{name}"));
-    }
-    let results = write_lines(dir.path(), "results.jsonl", &lines);
-    let out = aggregate(&results, dir.path(), &[]);
-    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-
-    lines[1]["judge_temperature_applied"] = json!(false);
-    let results = write_lines(dir.path(), "mixed.jsonl", &lines);
-    let out = aggregate(&results, dir.path(), &[]);
-    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
-    assert!(
-        stderr(&out).contains("disagree on `judge_temperature_applied`"),
-        "{}",
-        stderr(&out)
-    );
 }
 
 #[test]
@@ -6090,6 +6460,68 @@ fn a_local_record_batch_is_bound_calibrated_and_never_taken_for_hosted() {
     let out = local(&results, &dispatch, &["--require-archive"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert_eq!(json_of(&out)["evidence"]["class"], "local-record");
+
+    // The lines the current build writes carry `judge_applied` and no boolean.
+    for line in lines.iter() {
+        assert!(line.get("judge_temperature_applied").is_none());
+        assert_eq!(line["judge_applied"]["state"], "unrecorded");
+    }
+    // That value must be what the recording re-derives, under the promoting
+    // verification as in any other.
+    let mut reasoned = lines.to_vec();
+    for line in &mut reasoned {
+        assert_ne!(line["judge_applied"]["reason"], json!("not_captured"));
+        line["judge_applied"]["reason"] = json!("not_captured");
+    }
+    let (reasoned_results, reasoned_dispatch) = rebind("reasoned", &reasoned, records.clone());
+    refused(
+        &local(
+            &reasoned_results,
+            &reasoned_dispatch,
+            &["--require-archive"],
+        ),
+        "a judge_applied that is not the re-derived one",
+        "run 1: `judge_applied` is not what its recording re-derives",
+    );
+    // An archived line of the historical form still verifies: its boolean
+    // and the re-derived `judge_applied` are the only pair not compared.
+    let historical: Vec<Value> = lines
+        .iter()
+        .map(|line| {
+            let mut line = line.clone();
+            line.as_object_mut().unwrap().remove("judge_applied");
+            line["judge_temperature_applied"] = json!(false);
+            line
+        })
+        .collect();
+    // ... and it verifies under the configuration it was recorded under: the
+    // retired judge contract (sampling keys, no `determinism`) is read offline.
+    let config_file = root.join(d::JUDGE_CONFIG);
+    let current_config = std::fs::read_to_string(&config_file).unwrap();
+    let greedy = "\ndeterminism = \"prefer-greedy\"\n";
+    assert!(current_config.contains(greedy));
+    std::fs::write(
+        &config_file,
+        current_config.replace(greedy, "\ntemperature = 0.0\ntop_p = 1.0\nseed = 1803\n"),
+    )
+    .unwrap();
+    let (old_results, old_dispatch) = rebind("historical", &historical, records.clone());
+    let out = local(&old_results, &old_dispatch, &["--require-archive"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    // ... but nothing else is loosened for it: another key still has to match.
+    let mut tampered = historical.clone();
+    for line in &mut tampered {
+        let was = line["completions_consumed"].clone();
+        line["completions_consumed"] = json!(was.as_u64().unwrap() + 1);
+        assert_ne!(line["completions_consumed"], was);
+    }
+    let (bad_results, bad_dispatch) = rebind("historical-tampered", &tampered, records.clone());
+    refused(
+        &local(&bad_results, &bad_dispatch, &["--require-archive"]),
+        "a historical line with another key tampered",
+        "run 1: `completions_consumed` is not what its recording re-derives",
+    );
+    std::fs::write(&config_file, current_config).unwrap();
 
     // A dirty worktree is disclosed, never silently accepted for calibration
     // or promotion (every receipt consistently says so; nothing else changed).

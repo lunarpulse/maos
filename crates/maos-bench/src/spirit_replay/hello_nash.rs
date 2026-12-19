@@ -239,8 +239,37 @@ pub(super) struct HelloFact {
     pub(super) resolver_evidence: String,
 }
 
-/// Check pins, template and corpus, then project the five records.
+/// Live manifest pins whose frozen hello evidence was recorded under the id they
+/// replaced: `(live pin, recorded pin)`.
+const HELLO_REPLACED_PINS: [(&str, &str); 1] = [("openai.gpt-6-luna", "openai.gpt-4o-mini")];
+
+/// Check pins, template and corpus, then project the five records; the frozen
+/// evidence keeps the identity it was recorded under.
 fn load_hello() -> Result<Vec<HelloRecord>, String> {
+    load_packet(true)
+}
+
+/// The typed refusal of a new collection of the frozen packet: its rows were
+/// recorded under an id the live manifest has since replaced.
+fn historical_hello_refusal() -> String {
+    "hello packet is historical replay-only evidence recorded under a replaced model id; a \
+     new collection needs a packet recorded for the live manifest pins"
+        .into()
+}
+
+/// Refuse a new collection of a packet that only replays: before any driver or
+/// request exists.
+fn refuse_historical_hello() -> Result<(), String> {
+    if load_packet(false).is_ok() {
+        return Ok(());
+    }
+    load_packet(true)?;
+    Err(historical_hello_refusal())
+}
+
+/// `translate` accepts a recorded row whose id the live manifest replaced; a
+/// trusted replay translates, a new collection does not.
+fn load_packet(translate: bool) -> Result<Vec<HelloRecord>, String> {
     if sha256_hex(HELLO_FIXTURE.as_bytes()) != HELLO_FIXTURE_SHA256 {
         return Err("hello fixture digest differs from the frozen pin".into());
     }
@@ -254,7 +283,14 @@ fn load_hello() -> Result<Vec<HelloRecord>, String> {
         return Err(format!("hello needs {HELLO_ROWS} rows and pins"));
     }
     for (rec, pin) in packet.records.iter().zip(&pins) {
-        if &rec.input.requested_route != pin {
+        // The frozen evidence keeps the identity it was recorded under; the live
+        // manifest names the id that replaced it.
+        let recorded = HELLO_REPLACED_PINS
+            .iter()
+            .filter(|_| translate)
+            .find_map(|(live, was)| (live == pin).then_some(*was))
+            .unwrap_or(pin);
+        if rec.input.requested_route != recorded {
             return Err(format!(
                 "hello row `{}` route is not manifest pin `{pin}`",
                 rec.id
@@ -347,7 +383,15 @@ fn verify_audit_log(path: &str) -> Result<(), String> {
 /// The Hello capture plan: five exact `run_strict` requests from supplied runtime evidence,
 /// one per frozen case, each pinned to that case's manifest provider/model.
 pub(super) fn hello(evidence: &[HelloFact]) -> Result<Plan, String> {
+    refuse_historical_hello()?;
     hello_with(evidence, verify_audit_log)
+}
+
+/// The Hello plan an admission for a NEW collection re-derives: the audit file is
+/// opened only at recording, and a historical packet is refused here.
+pub(super) fn hello_for_collection(evidence: &[HelloFact]) -> Result<Plan, String> {
+    refuse_historical_hello()?;
+    hello_with(evidence, |_| Ok(()))
 }
 
 /// The Hello plan for replaying a trusted retained collection: every frozen fact and distinct
@@ -642,35 +686,40 @@ pub(super) fn nash_from_rows(rows: &[NashRecord]) -> Result<Plan, String> {
     })
 }
 
+/// Facts equal to the frozen inputs, with fresh runtime-style references.
+#[cfg(test)]
+pub(super) fn frozen_facts() -> Vec<HelloFact> {
+    load_hello()
+        .expect("packet")
+        .iter()
+        .map(|r| HelloFact {
+            row_id: r.id.clone(),
+            caller_id: r.input.caller_id.clone(),
+            session_id: r.input.session_id.clone(),
+            policy_version: r.oracle.sources.issuer.policy_version.clone().expect("rev"),
+            issued_provider: r
+                .input
+                .requested_route
+                .split_once('.')
+                .expect("pin")
+                .0
+                .into(),
+            posture: r.oracle.effective_policy_posture.clone(),
+            halt_tags: r.oracle.halt_tags.clone(),
+            tl_path: r.oracle.resolved_exact_tl_path.clone(),
+            issuer_evidence: format!("issuer-record/{}", r.id),
+            policy_evidence: format!("policy-record/{}", r.id),
+            resolver_evidence: format!("resolver-record/{}", r.id),
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Facts equal to the frozen inputs, with fresh runtime-style references.
     fn facts() -> Vec<HelloFact> {
-        load_hello()
-            .expect("packet")
-            .iter()
-            .map(|r| HelloFact {
-                row_id: r.id.clone(),
-                caller_id: r.input.caller_id.clone(),
-                session_id: r.input.session_id.clone(),
-                policy_version: r.oracle.sources.issuer.policy_version.clone().expect("rev"),
-                issued_provider: r
-                    .input
-                    .requested_route
-                    .split_once('.')
-                    .expect("pin")
-                    .0
-                    .into(),
-                posture: r.oracle.effective_policy_posture.clone(),
-                halt_tags: r.oracle.halt_tags.clone(),
-                tl_path: r.oracle.resolved_exact_tl_path.clone(),
-                issuer_evidence: format!("issuer-record/{}", r.id),
-                policy_evidence: format!("policy-record/{}", r.id),
-                resolver_evidence: format!("resolver-record/{}", r.id),
-            })
-            .collect()
+        frozen_facts()
     }
 
     fn accept(_: &str) -> Result<(), String> {
@@ -705,7 +754,10 @@ mod tests {
 
     #[test]
     fn absent_or_mismatched_hello_evidence_is_refused() {
-        assert!(hello(&[]).err().expect("empty").contains("expected 5"));
+        assert!(hello_with(&[], verify_audit_log)
+            .err()
+            .expect("empty")
+            .contains("expected 5"));
         assert!(refused(|e| {
             e.pop();
         })
@@ -758,7 +810,7 @@ mod tests {
 
     #[test]
     fn real_audit_log_check_refuses_absent_files() {
-        let why = hello(&facts())
+        let why = hello_with(&facts(), verify_audit_log)
             .err()
             .expect("fixture paths hold no audit logs here");
         assert!(why.contains("audit log"), "{why}");

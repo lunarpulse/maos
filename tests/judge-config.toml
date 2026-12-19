@@ -1,13 +1,16 @@
 # Judge-LLM structural contract — schema locked by Story 0.3.
 # See: implementation-artifacts/0-3-content-addressed-corpora-infrastructure-coverage-matrix-ci-gate.md
 #
-# Every [judge.<name>] entry MUST satisfy all six constraints:
+# Every [judge.<name>] entry MUST satisfy all of:
 # 1. model = "<provider:model_id@version>"
-# 2. temperature = 0.0 (exactly)
-# 3. top_p = 1.0 (exactly)
-# 4. seed = <u64> (must be present)
-# 5. retry_budget = 1 (exactly)
-# 6. prompt_version_hash = "<64-hex-lower>"
+# 2. determinism = "prefer-greedy" (the only contract: the judge asks greedy
+#    decoding where the model allows it, the driver records what it applied,
+#    and nothing promises a deterministic answer)
+# 3. no `temperature`, `top_p` or `seed` key: none of them is an option the
+#    Inference Port applies, so a row naming one would claim a guarantee the
+#    contract does not make
+# 4. retry_budget = 1 (exactly)
+# 5. prompt_version_hash = "<64-hex-lower>"
 #
 # At v0.1-alpha this table is empty. Story 1b.4 commits the first row
 # when the Inference Port lands.
@@ -22,29 +25,24 @@
 # SHA-256 of `maos_eval::distill_replay::JUDGE_PROMPT` (the corpus MANIFEST
 # row pins the same hash). Hedge preservation is a deterministic string
 # metric and has no judge row. The judge request carries the wire model
-# derived from `model` (the part between `:` and `@`, in
-# `options.model_id`; record refuses a reply attributed to any other model)
-# and `temperature`. `top_p` and `seed` are recorded here for the pinned-judge
-# contract but are NOT applied: the Inference Port's `InferenceOptions` has no
-# top_p/seed fields (review R3, 2026-10-25).
+# derived from `model` (the part between `:` and `@`, in `options.model_id`;
+# record refuses a reply attributed to any other model) and asks for a
+# temperature of 0.0, which is how prefer-greedy is spelled on the request.
+# `top_p` and `seed` are not options of the Inference Port.
 #
-# 2026-11-13 provenance note (live-leg correction 1): Anthropic documents that
-# `temperature`, `top_p` and `top_k` return a 400 on Claude Sonnet 5.5 (thinking
-# docs, "Sampling parameters"). The Anthropic driver therefore OMITS the
-# requested `temperature = 0.0` for this model
-# with the shared profile-backed request planner and sends
-# `thinking: {"type": "between_tools"}` so the 8-token verdict is text, not
-# thinking. `temperature = 0.0` stays the pinned REQUEST (and the
-# `check-judge-config` schema value); it is NOT applied on the wire. A live
-# record states this in the report line and the verdict sidecar as
-# `judge_temperature_applied: false`. Replay reports `null`: the cassette
-# holds completions, not the wire options used to produce them. The verdict
-# sidecar is written by record and not read back.
+# Whether greedy decoding reached the wire depends on the model: Anthropic
+# documents that `temperature`, `top_p` and `top_k` return a 400 on Claude
+# Sonnet 5.5, so its driver omits the temperature and the request is answered
+# at the model's default sampling. A live record states what each driver
+# reported applying in the verdict sidecar (`judge_applied`); a replayed result
+# line says only that its cassette carries no such record. Determinism rests on
+# the prompt and the recorded verdicts, not on sampling: CI replay reads the
+# recorded judge completions of a `live-record` cassette and the frozen corpus
+# verdicts of a `seed` cassette. The verdict sidecar is written by record and
+# not read back.
 [judge.researcher-faithfulness]
 model = "anthropic:claude-sonnet-5-5@2026-10-25"
-temperature = 0.0
-top_p = 1.0
-seed = 1803
+determinism = "prefer-greedy"
 retry_budget = 1
 prompt_version_hash = "56bebf0beca733ffd335a4d175704aa71c56f18367b1a4b62ee002d9dd42be4c"
 added_in_story = "18-3-researcher-replay-live-and-judged-five-metric"

@@ -9,11 +9,13 @@
 //! Layers, lowest to highest: provider defaults, family baseline, version
 //! entries (strictly ascending breaking boundaries), exact `[[models]]`
 //! overlay. A `[[models]]` id that no family grammar matches is standalone
-//! (optionally `inherit = "<family>@<M.m>"`). Resolution is data only:
-//! drivers do not consult it yet.
+//! (optionally `inherit = "<family>@<M.m>"`). Resolution is data only: drivers
+//! do not call it, they ask the compact projection in [`crate::known_models`]
+//! whether an id resolves, and the host's parity test checks that projection
+//! against this resolver.
 //!
 //! Load-time guarantees (any violation is [`ProfileError::Invalid`]):
-//! * only providers in [`crate::model_identity::PROVIDER_IDS`]; schema string exact;
+//! * only providers in [`crate::PROVIDER_IDS`]; schema string exact;
 //! * grammars compile, are individually unambiguous, and no two families of
 //!   one provider share any id (exact language intersection);
 //! * baseline and every cumulative merge is complete; versions are strictly
@@ -23,15 +25,15 @@
 //!   entry's provenance wins);
 //! * an exact entry parsing below its family baseline is refused (no escape);
 //! * every entry has `https` docs and a real `verified` date;
+//! * a layer's `served` names the provider's own `api_version` and only ids
+//!   that layer declares (the exact ids reviewed against that version);
+//! * a layer's `dialect` is `responses` on an OpenAI family and names only ids
+//!   that layer declares; an exact entry for such an id is refused;
 //! * every `default_model` is a well-formed id that resolves for its own
 //!   provider, else [`ProfileError::InvalidDefault`].
 
-#[path = "model_profiles/facts.rs"]
 mod facts;
-#[path = "model_profiles/grammar.rs"]
-pub(crate) mod grammar;
-#[path = "model_profiles/wire_data.rs"]
-pub(crate) mod wire_data;
+mod grammar;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -42,6 +44,8 @@ pub use facts::{
     BudgetDoc, Continuation, Effort, EffortDoc, MaxOutputDoc, OffDoc, Sampling, ThinkingDoc,
 };
 use grammar::Grammar;
+
+use crate::known_models::UnknownModel;
 
 /// The reviewed profile file, embedded at build time.
 pub const PROFILE_TOML: &str = include_str!("../../../xtask/model-profiles.toml");
@@ -57,8 +61,8 @@ pub enum ProfileError {
     Invalid(String),
     /// No family grammar and no exact entry covers the id, or the id parses
     /// below its family baseline. Refused before any transport call.
-    #[error("unknown model `{id}` for provider `{provider}`")]
-    UnknownModel { provider: String, id: String },
+    #[error(transparent)]
+    UnknownModel(#[from] UnknownModel),
     /// `[providers.<provider>].default_model` is malformed or does not
     /// resolve; `detail` is the underlying failure.
     #[error("providers.{provider}.default_model `{model}`: {detail}")]
@@ -115,6 +119,8 @@ macro_rules! entry_doc {
             #[serde(default)]
             pub docs: Vec<String>,
             pub verified: Option<String>,
+            pub served: Option<ServedDoc>,
+            pub dialect: Option<DialectDoc>,
         }
 
         impl $name {
@@ -132,6 +138,38 @@ macro_rules! entry_doc {
             }
         }
     };
+}
+
+/// `served = { api_version, ids }` on a family layer: the exact ids of that
+/// layer's `declares` whose reviewed facts were checked against the provider
+/// API version `api_version`. It is not a merged fact and is never inherited:
+/// an id the list omits (a dated snapshot, a later undeclared version) is not
+/// served on that version.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServedDoc {
+    pub api_version: String,
+    pub ids: Vec<String>,
+}
+
+/// `dialect = { name, ids }` on a family layer: the exact ids of that layer's
+/// `declares` the driver sends in the named request dialect. Like `served` it
+/// is not a merged fact and is never inherited, so a later undeclared version
+/// is not selected whatever the family grammar matches. Only `responses` on an
+/// OpenAI family exists; every other id keeps the provider's Chat dialect.
+///
+/// `sampling`, `usage_reasoning_key` and `continuation` here are the facts that
+/// hold only for the Responses request: they overlay the layer's facts for the
+/// listed ids and are never seen by any other id the layer's version range
+/// covers, whatever its spelling.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DialectDoc {
+    pub name: String,
+    pub ids: Vec<String>,
+    pub sampling: Option<Sampling>,
+    pub usage_reasoning_key: Option<String>,
+    pub continuation: Option<Continuation>,
 }
 
 entry_doc! {
@@ -186,10 +224,6 @@ pub struct ProfileDocument {
     pub families: BTreeMap<String, FamilyDoc>,
     #[serde(default)]
     pub models: Vec<ModelDoc>,
-    /// Historical snapshots validate this retired list before discarding it.
-    /// It has no effect on current model resolution or admission.
-    #[serde(default)]
-    pub legacy_anthropic_sampling_omissions: Vec<String>,
 }
 
 type Version = (u32, u32);
@@ -204,6 +238,12 @@ struct Entry {
     /// Newest `verified` among the contributing layers.
     verified: String,
     declares: BTreeSet<String>,
+    /// The API version this layer's `served` ids were reviewed against.
+    served: Option<(String, BTreeSet<String>)>,
+    /// The ids this layer sends in the `responses` dialect.
+    responses: BTreeSet<String>,
+    /// The state those ids resolve to when the dialect overlays facts.
+    responses_state: Option<Facts>,
 }
 
 #[derive(Debug)]
@@ -253,12 +293,12 @@ fn fmt_version((major, minor): Version) -> String {
 }
 
 fn known_provider(p: &str) -> Result<(), String> {
-    if crate::model_identity::PROVIDER_IDS.contains(&p) {
+    if crate::PROVIDER_IDS.contains(&p) {
         Ok(())
     } else {
         Err(format!(
             "provider `{p}` is not one of {:?}",
-            crate::model_identity::PROVIDER_IDS
+            crate::PROVIDER_IDS
         ))
     }
 }
@@ -291,7 +331,7 @@ fn check_model_id(id: &str) -> Result<(), String> {
 /// Shared by full validation and the host's runtime projection.
 pub fn check_default_syntax(provider: &str, model: &str) -> Result<(), String> {
     known_provider(provider)?;
-    if crate::model_identity::audit_safe_model_id(model) {
+    if crate::provider::audit_safe_model_id(model) {
         Ok(())
     } else {
         Err("default model is not an audit-safe model id".into())
@@ -324,6 +364,98 @@ fn check_meta(docs: &[String], verified: &Option<String>) -> Result<String, Stri
     }
 }
 
+/// A layer's `served` list, checked against the provider's `api_version` and
+/// the ids the same layer declares.
+fn check_served(
+    served: Option<&ServedDoc>,
+    declares: &[String],
+    provider_api_version: Option<&str>,
+) -> Result<Option<(String, BTreeSet<String>)>, String> {
+    let Some(served) = served else {
+        return Ok(None);
+    };
+    if provider_api_version != Some(served.api_version.as_str()) {
+        return Err("`served.api_version` must equal the provider's `api_version`".into());
+    }
+    let mut ids = BTreeSet::new();
+    for id in &served.ids {
+        if !declares.contains(id) {
+            return Err(format!(
+                "`served` lists `{id}`, which this layer does not declare"
+            ));
+        }
+        if !ids.insert(id.clone()) {
+            return Err(format!("`served` lists `{id}` twice"));
+        }
+    }
+    if ids.is_empty() {
+        return Err("`served` lists no id".into());
+    }
+    Ok(Some((served.api_version.clone(), ids)))
+}
+
+/// The state the `responses` ids of a layer resolve to: the layer's state with
+/// the dialect's own facts applied; `None` when the dialect carries none.
+fn responses_overlay(
+    dialect: Option<&DialectDoc>,
+    provider: &str,
+    state: &Facts,
+) -> Result<Option<Facts>, String> {
+    let Some(d) = dialect else {
+        return Ok(None);
+    };
+    if d.sampling.is_none() && d.usage_reasoning_key.is_none() && d.continuation.is_none() {
+        return Ok(None);
+    }
+    let patch = Patch::from_doc(
+        provider,
+        &LayerDoc {
+            thinking: None,
+            sampling: d.sampling,
+            max_output_tokens: None,
+            effort: None,
+            reasoning_budget: None,
+            usage_reasoning_key: d.usage_reasoning_key.as_deref(),
+            continuation: d.continuation,
+            unset: &[],
+        },
+    )?;
+    let mut overlaid = state.clone();
+    overlaid.apply(&patch)?;
+    overlaid.check_complete()?;
+    Ok(Some(overlaid))
+}
+
+/// A layer's `dialect` list: the `responses` dialect of an OpenAI family,
+/// naming only ids the same layer declares.
+fn check_dialect(
+    dialect: Option<&DialectDoc>,
+    declares: &[String],
+    provider: &str,
+) -> Result<BTreeSet<String>, String> {
+    let Some(dialect) = dialect else {
+        return Ok(BTreeSet::new());
+    };
+    if dialect.name != "responses" || provider != "openai" {
+        return Err("`dialect.name` is only `responses`, on an OpenAI family".into());
+    }
+    let mut ids = BTreeSet::new();
+    for id in &dialect.ids {
+        if !declares.contains(id) {
+            return Err(format!(
+                "`dialect` lists `{id}`, which this layer does not declare"
+            ));
+        }
+        if !ids.insert(id.clone()) {
+            return Err(format!("`dialect` lists `{id}` twice"));
+        }
+    }
+    if ids.is_empty() {
+        return Err("`dialect` lists no id".into());
+    }
+    Ok(ids)
+}
+
 fn newest(a: &str, b: &str) -> String {
     // ISO dates order lexicographically.
     (if a >= b { a } else { b }).to_owned()
@@ -350,22 +482,6 @@ impl ModelProfiles {
     fn build(doc: ProfileDocument) -> Result<Self, String> {
         if doc.schema != SCHEMA {
             return Err(format!("schema `{}` is not `{SCHEMA}`", doc.schema));
-        }
-
-        // Historical snapshots still have to pass their input contract.
-        // These declarations are never projected or used for admission.
-        let mut seen_legacy = BTreeSet::new();
-        for token in &doc.legacy_anthropic_sampling_omissions {
-            let ctx = format!("legacy_anthropic_sampling_omissions `{token}`");
-            check_ident("legacy omission base", token).map_err(|e| format!("{ctx}: {e}"))?;
-            if token.rsplit_once('-').is_some_and(|(_, suffix)| {
-                suffix.len() == 8 && suffix.bytes().all(|b| b.is_ascii_digit())
-            }) {
-                return Err(format!("{ctx}: lists a dated id; list the base token"));
-            }
-            if !seen_legacy.insert(token.as_str()) {
-                return Err(format!("{ctx}: listed twice"));
-            }
         }
 
         let mut bases: BTreeMap<&str, Facts> = BTreeMap::new();
@@ -428,48 +544,6 @@ impl ModelProfiles {
         })
     }
 
-    /// Deterministic inert JSON for the runtime wire projection: every
-    /// validated family (provider, grammar, baseline; Anthropic families
-    /// also carry ordered cumulative wire boundaries) and every exact entry
-    /// by `(provider, id)` (Anthropic exact entries carry their wire policy).
-    /// Consumed by the build script; `model_wire` embeds the bytes and
-    /// deserializes [`wire_data::Projection`] once.
-    pub(crate) fn render_wire(&self) -> Result<Vec<u8>, serde_json::Error> {
-        let policy = |facts: &Facts| facts.wire_policy();
-        let projection = wire_data::Projection {
-            families: self
-                .families
-                .values()
-                .map(|family| wire_data::Family {
-                    provider: family.provider.clone(),
-                    grammar: family.grammar.clone(),
-                    baseline: family.baseline,
-                    boundaries: if family.provider == "anthropic" {
-                        family
-                            .entries
-                            .iter()
-                            .map(|e| (e.version, policy(&e.state)))
-                            .collect()
-                    } else {
-                        Vec::new()
-                    },
-                })
-                .collect(),
-            exact: self
-                .models
-                .iter()
-                .flat_map(|(provider, models)| {
-                    models.iter().map(move |(id, m)| wire_data::Exact {
-                        provider: provider.clone(),
-                        id: id.clone(),
-                        policy: (provider == "anthropic").then(|| policy(&m.facts)),
-                    })
-                })
-                .collect(),
-        };
-        serde_json::to_vec(&projection)
-    }
-
     fn build_family(name: &str, f: &FamilyDoc, base: Facts) -> Result<Family, String> {
         check_ident("family name", name)?;
         known_provider(&f.provider)?;
@@ -499,6 +573,12 @@ impl ModelProfiles {
             state: state.clone(),
             verified: verified.clone(),
             declares: BTreeSet::new(),
+            served: check_served(f.served.as_ref(), &f.declares, state.api_version())
+                .map_err(|e| format!("baseline: {e}"))?,
+            responses: check_dialect(f.dialect.as_ref(), &f.declares, &f.provider)
+                .map_err(|e| format!("baseline: {e}"))?,
+            responses_state: responses_overlay(f.dialect.as_ref(), &f.provider, &state)
+                .map_err(|e| format!("baseline: {e}"))?,
         }];
         let mut declared: Vec<&[String]> = vec![&f.declares[..]];
 
@@ -525,12 +605,21 @@ impl ModelProfiles {
                     entries[entries.len() - 1].label
                 ));
             }
+            let served = check_served(v.served.as_ref(), &v.declares, state.api_version())
+                .map_err(|e| format!("{ctx}: {e}"))?;
+            let responses = check_dialect(v.dialect.as_ref(), &v.declares, &f.provider)
+                .map_err(|e| format!("{ctx}: {e}"))?;
+            let responses_state = responses_overlay(v.dialect.as_ref(), &f.provider, &state)
+                .map_err(|e| format!("{ctx}: {e}"))?;
             entries.push(Entry {
                 version: at,
                 label: label(at),
                 state: state.clone(),
                 verified: verified.clone(),
                 declares: BTreeSet::new(),
+                served,
+                responses,
+                responses_state,
             });
             declared.push(&v.declares);
         }
@@ -576,6 +665,9 @@ impl ModelProfiles {
         if !m.declares.is_empty() {
             return Err("an exact entry declares its own id; `declares` is not allowed".into());
         }
+        if m.served.is_some() || m.dialect.is_some() {
+            return Err("`served` and `dialect` are only for family layers".into());
+        }
         let own = check_meta(&m.docs, &m.verified)?;
         let patch = Patch::from_doc(&m.provider, &m.layer())?;
 
@@ -598,6 +690,28 @@ impl ModelProfiles {
                     fmt_version(fam.baseline)
                 )
             })?;
+            if fam.entries.iter().any(|e| {
+                e.served
+                    .as_ref()
+                    .is_some_and(|(_, ids)| ids.contains(&m.id))
+            }) {
+                return Err(
+                    "this id is listed as served by its family; an exact entry would drop the served fact"
+                        .into(),
+                );
+            }
+            if fam.entries.iter().any(|e| e.responses.contains(&m.id)) {
+                return Err(
+                    "this id is selected for a dialect by its family; an exact entry would drop the dialect fact"
+                        .into(),
+                );
+            }
+            if entry.state.continuation_differs_from(&patch) {
+                return Err(
+                    "an exact entry on a family id cannot change the `continuation` fact its family declares"
+                        .into(),
+                );
+            }
             (entry.state.clone(), entry.verified.clone())
         } else if let Some(target) = &m.inherit {
             let (fname, ver) = target
@@ -643,13 +757,9 @@ impl ModelProfiles {
             .map(|(p, m)| (p.as_str(), m.as_str()))
     }
 
-    /// Resolve `(provider, id)` to merged facts and provenance. Pure data;
-    /// no driver consults it yet.
+    /// Resolve `(provider, id)` to merged facts and provenance. Pure data.
     pub fn resolve(&self, provider: &str, id: &str) -> Result<ResolvedProfile, ProfileError> {
-        let unknown = || ProfileError::UnknownModel {
-            provider: provider.to_owned(),
-            id: id.to_owned(),
-        };
+        let unknown = || ProfileError::UnknownModel(UnknownModel::new(provider, id));
         let exact = self.models.get(provider).and_then(|m| m.get(id));
         let done = |facts: &Facts, source, verified: &str, snapshot_date| ResolvedProfile {
             provider: provider.to_owned(),
@@ -691,7 +801,20 @@ impl ModelProfiles {
                         from: entry.label.clone(),
                     }
                 };
-                Ok(done(&entry.state, source, &entry.verified, caps.date8))
+                let facts = match &entry.responses_state {
+                    Some(overlaid) if entry.responses.contains(id) => overlaid,
+                    _ => &entry.state,
+                };
+                let mut resolved = done(facts, source, &entry.verified, caps.date8);
+                if let Some((api_version, ids)) = &entry.served {
+                    if ids.contains(id) {
+                        resolved.facts["served_api_version"] = serde_json::json!(api_version);
+                    }
+                }
+                if entry.responses.contains(id) {
+                    resolved.facts["dialect"] = serde_json::json!("responses");
+                }
+                Ok(resolved)
             }
             None => match exact {
                 Some(model) => Ok(done(&model.facts, exact_source(), &model.verified, None)),

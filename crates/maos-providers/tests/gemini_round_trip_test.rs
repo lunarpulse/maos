@@ -118,7 +118,7 @@ fn credential_bytes_refused_without_echo() {
         match GeminiProvider::with_api_key(
             io,
             "https://test.invalid".into(),
-            "gemini-3.5-flash-lite".into(),
+            "model".into(),
             key.into(),
         ) {
             Ok(_) => panic!("bad credential admitted"),

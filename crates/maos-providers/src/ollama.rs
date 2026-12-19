@@ -8,7 +8,8 @@
 //! `http://localhost:11434`; override via `MAOS_OLLAMA_URL` env var.
 
 use maos_domain::ports::inference::{
-    Applied, InferenceRequest, InferenceResponse, ProviderAttribution, StopReason, TokenUsage,
+    InferenceOptions, InferenceRequest, InferenceResponse, ProviderAttribution, StopReason,
+    TokenUsage,
 };
 use maos_domain::ports::IoSubsystemPort;
 
@@ -71,6 +72,7 @@ impl OllamaProvider {
         model_id: &str,
         response_header: &str,
     ) -> Result<crate::provider::Wire, ProviderError> {
+        let applied = crate::provider::plain_applied(req, model_id)?;
         let body = build_ollama_request_body(req, model_id);
 
         let url = format!("{}/api/chat", self.endpoint_url);
@@ -88,6 +90,8 @@ impl OllamaProvider {
             response,
             json,
             header: reply.header,
+            applied,
+            reasoning_tokens: None,
         })
     }
 }
@@ -100,15 +104,32 @@ impl Provider for OllamaProvider {
     }
 
     fn complete(&self, req: &InferenceRequest) -> Result<InferenceResponse, ProviderError> {
+        crate::tool_turn::refuse_unsupported(req)?;
         let model_id = self.model(req)?;
-        crate::provider::validate_request_model(req, "ollama", model_id, None)?;
+        crate::provider::validate_request_model("ollama", req, model_id, None)?;
         let wire = self.exchange(req, model_id, "retry-after")?;
-        crate::provider::finish_live(req, model_id, wire.response)
+        crate::provider::finish_live(
+            req,
+            model_id,
+            wire.response,
+            wire.applied,
+            wire.reasoning_tokens,
+        )
     }
 
-    /// A safe configured endpoint; no further constraint on the request.
+    fn check_intent(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
+        crate::tool_turn::refuse_unsupported(req)?;
+        let model_id = self.model(req)?;
+        crate::provider::validate_request_model("ollama", req, model_id, None)?;
+        crate::provider::plain_applied(req, model_id).map(drop)
+    }
+
+    /// A safe configured endpoint and a reasoning intent the driver can record.
     fn check_recording(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
-        crate::provider::validate_request_model(req, "ollama", self.model(req)?, None)?;
+        crate::tool_turn::refuse_unsupported(req)?;
+        let model_id = self.model(req)?;
+        crate::provider::validate_request_model("ollama", req, model_id, None)?;
+        crate::provider::plain_applied(req, model_id)?;
         crate::provider::validate_receipt_endpoint(&self.endpoint_url)
     }
 
@@ -120,8 +141,9 @@ impl Provider for OllamaProvider {
         &self,
         req: &InferenceRequest,
     ) -> Result<crate::provider::RecordedCompletion, ProviderError> {
+        crate::tool_turn::refuse_unsupported(req)?;
         let model_id = self.model(req)?;
-        crate::provider::validate_request_model(req, "ollama", model_id, None)?;
+        crate::provider::validate_request_model("ollama", req, model_id, None)?;
         crate::provider::validate_receipt_endpoint(&self.endpoint_url)?;
         let wire = self.exchange(req, model_id, "x-request-id")?;
         // A repeated receipt field is the transport's to refuse (the collector's
@@ -195,14 +217,12 @@ fn parse_ollama_response(
         usage: TokenUsage {
             input_tokens,
             output_tokens,
-            reasoning_tokens: None,
         },
         provider_attribution: ProviderAttribution {
             provider_id: "ollama".into(),
             endpoint_url: endpoint_url.into(),
             model_id: crate::provider::returned_model(json.get("model")),
         },
-        applied: Applied::Unrecorded,
     })
 }
 
@@ -218,7 +238,6 @@ fn ollama_count(json: &serde_json::Value, key: &str) -> Result<u32, ProviderErro
 #[cfg(test)]
 mod tests {
     use super::*;
-    use maos_domain::ports::inference::InferenceOptions;
     use maos_domain::ports::io_subsystem::IoError;
 
     struct MockTransport(Vec<u8>);
@@ -251,7 +270,6 @@ mod tests {
                 max_tokens: 100,
                 temperature: Some(0.5),
                 model_id: None,
-                ..Default::default()
             },
             None,
             vec![],
@@ -395,5 +413,62 @@ mod tests {
         let req = sample_request();
         let resp = provider.complete(&req).expect("call should succeed");
         assert!(!resp.text.is_empty());
+    }
+
+    #[test]
+    fn thinking_aware_sampling_ollama_records_an_effort_it_cannot_carry() {
+        use crate::provider::test_support::{captured, published, request, Canned};
+        use maos_domain::ports::inference::{
+            Degradation, Effort, ReasoningIntent, ThinkingApplied, Unsatisfiable,
+        };
+        let transport = Canned::new(
+            &serde_json::json!({"model":"llama3.1:8b","message":{"content":"ok"},"done_reason":"stop","prompt_eval_count":1,"eval_count":1}),
+        );
+        let provider = OllamaProvider::new(
+            transport.clone(),
+            "http://localhost:11434".into(),
+            "llama3.1:8b".into(),
+        )
+        .unwrap();
+        let options = || InferenceOptions {
+            max_tokens: 64,
+            temperature: Some(0.0),
+            model_id: None,
+        };
+        let asked = request(options()).with_reasoning(ReasoningIntent {
+            effort: Some(Effort::High),
+            if_unsatisfiable: Unsatisfiable::DegradeAndRecord,
+        });
+        let (req, slot) = captured(asked);
+        provider.complete(&req).unwrap();
+        let sent = &transport.bodies()[0];
+        assert_eq!(
+            sent["options"]["temperature"], 0.0,
+            "llama3.1:8b: the wire keeps the caller's temperature"
+        );
+        assert!(sent.get("thinking").is_none() && sent.get("reasoning_effort").is_none());
+        let applied = published(&slot);
+        assert_eq!(applied.degradations, vec![Degradation::EffortNotCarried]);
+        assert_eq!(applied.thinking, ThinkingApplied::Unknown);
+        assert_eq!(applied.effort, None);
+        assert!(applied.greedy_applied);
+        assert_eq!(applied.profile_source, "none");
+
+        // Under `Refuse` the same request never reaches the transport.
+        let refused = request(options()).with_reasoning(ReasoningIntent {
+            effort: Some(Effort::High),
+            if_unsatisfiable: Unsatisfiable::Refuse,
+        });
+        for result in [
+            provider.complete(&refused).map(|_| ()),
+            provider.check_recording(&refused),
+        ] {
+            let Err(ProviderError::Serde(message)) = result else {
+                panic!("llama3.1:8b: an effort it cannot carry must be refused under Refuse");
+            };
+            assert!(!message.contains("llama3.1:8b") && message.contains("effort_not_carried"));
+            assert!(!message.contains("PROMPT-TEXT-MARKER"), "{message}");
+        }
+        assert_eq!(transport.calls(), 1, "only the degrading request was sent");
     }
 }

@@ -1,16 +1,22 @@
-# Reviewed capability data, not pin policy or pricing. Dates record public
-# documentation verification, not runtime probing.
+# Reviewed capability data, not pin policy or pricing. S3a resolves these facts
+# only; it does not apply them to requests. Dates record public documentation
+# verification, not runtime probing.
 schema = "maos.model-profiles/v2"
 
 [providers.anthropic]
-api_version = "2023-06-01"
+# The Messages API version the driver sends. Source and retrieval date:
+# https://platform.claude.com/docs/en/api/versioning (2026-12-18).
+api_version = "2026-10-21"
+# On this version `temperature`, `top_p` and `top_k` are removed for every
+# model, so every Anthropic layer's `sampling` is `removed`.
 default_model = "claude-haiku-5-5"
 usage_reasoning_key = "output_tokens_details.thinking_tokens"
 continuation = "opaque-blocks"
 
 [providers.openai]
-default_model = "gpt-4o-mini"
-# Chat Completions, not the Responses API's output_tokens_details.
+default_model = "gpt-6-luna"
+# Chat Completions; the `gpt-sol` family and the `gpt-luna` 6.0 layer override
+# it for Responses.
 usage_reasoning_key = "completion_tokens_details.reasoning_tokens"
 continuation = "none"
 
@@ -32,98 +38,104 @@ provider = "anthropic"
 grammar = "claude-opus-{major}[-{minor}][-{date8}]"
 baseline_version = "4.5"
 declares = ["claude-opus-4-5-20251101"]
-sampling = "accepted-unless-thinking"
+sampling = "removed"
 thinking = { default_on = false, off = { kind = "guaranteed", value = "disabled" } }
 max_output_tokens = 64000
 reasoning_budget = { kind = "manual", knob = "enabled.budget_tokens", strict = false }
 effort = { levels = ["low", "medium", "high"], default = "high" }
-docs = ["https://platform.claude.com/docs/en/build-with-claude/thinking", "https://platform.claude.com/docs/en/build-with-claude/effort", "https://platform.claude.com/docs/en/models/overview"]
-verified = "2026-12-15"
+docs = ["https://platform.claude.com/docs/en/build-with-claude/thinking", "https://platform.claude.com/docs/en/build-with-claude/effort", "https://platform.claude.com/docs/en/models/overview", "https://platform.claude.com/docs/en/api/versioning", "https://platform.claude.com/docs/en/api/migration-2026-10-21"]
+verified = "2026-12-18"
 
 [[families.claude-opus.versions]]
 at = "4.6"
 declares = ["claude-opus-4-6"]
 max_output_tokens = 128000
 effort = { levels = ["low", "medium", "high", "max"] }
-docs = ["https://platform.claude.com/docs/en/build-with-claude/thinking", "https://platform.claude.com/docs/en/build-with-claude/effort", "https://platform.claude.com/docs/en/models/overview"]
-verified = "2026-12-15"
+served = { api_version = "2026-10-21", ids = ["claude-opus-4-6"] }
+docs = ["https://platform.claude.com/docs/en/build-with-claude/thinking", "https://platform.claude.com/docs/en/build-with-claude/effort", "https://platform.claude.com/docs/en/models/overview", "https://platform.claude.com/docs/en/api/versioning", "https://platform.claude.com/docs/en/api/migration-2026-10-21"]
+verified = "2026-12-18"
 
 [[families.claude-opus.versions]]
 at = "4.7"
 declares = ["claude-opus-4-7", "claude-opus-4-8"]
-sampling = "non-default-rejected"
 unset = ["reasoning_budget"]
 effort = { levels = ["low", "medium", "high", "xhigh", "max"] }
-docs = ["https://platform.claude.com/docs/en/build-with-claude/thinking", "https://platform.claude.com/docs/en/build-with-claude/effort"]
-verified = "2026-12-15"
+served = { api_version = "2026-10-21", ids = ["claude-opus-4-7", "claude-opus-4-8"] }
+docs = ["https://platform.claude.com/docs/en/build-with-claude/thinking", "https://platform.claude.com/docs/en/build-with-claude/effort", "https://platform.claude.com/docs/en/api/versioning", "https://platform.claude.com/docs/en/api/migration-2026-10-21"]
+verified = "2026-12-18"
 
 [[families.claude-opus.versions]]
 at = "5.0"
 declares = ["claude-opus-5"]
 thinking = { default_on = true, off = { kind = "guaranteed", value = "disabled", max_effort = "high" } }
-docs = ["https://platform.claude.com/docs/en/build-with-claude/thinking"]
-verified = "2026-12-15"
+served = { api_version = "2026-10-21", ids = ["claude-opus-5"] }
+docs = ["https://platform.claude.com/docs/en/build-with-claude/thinking", "https://platform.claude.com/docs/en/api/versioning", "https://platform.claude.com/docs/en/api/migration-2026-10-21"]
+verified = "2026-12-18"
 
 [[families.claude-opus.versions]]
 at = "5.5"
 declares = ["claude-opus-5-5"]
 thinking = { off = { kind = "none" } }
 effort = { default = "medium" }
-docs = ["https://platform.claude.com/docs/en/build-with-claude/thinking", "https://platform.claude.com/docs/en/build-with-claude/effort"]
-verified = "2026-12-15"
+served = { api_version = "2026-10-21", ids = ["claude-opus-5-5"] }
+docs = ["https://platform.claude.com/docs/en/build-with-claude/thinking", "https://platform.claude.com/docs/en/build-with-claude/effort", "https://platform.claude.com/docs/en/api/versioning", "https://platform.claude.com/docs/en/api/migration-2026-10-21"]
+verified = "2026-12-18"
 
 [families.claude-sonnet]
 provider = "anthropic"
 grammar = "claude-sonnet-{major}[-{minor}][-{date8}]"
 baseline_version = "4.6"
 declares = ["claude-sonnet-4-6"]
-sampling = "accepted-unless-thinking"
+sampling = "removed"
 thinking = { default_on = false, off = { kind = "guaranteed", value = "disabled" } }
 max_output_tokens = 128000
 reasoning_budget = { kind = "manual", knob = "enabled.budget_tokens", strict = false }
 effort = { levels = ["low", "medium", "high", "max"], default = "high" }
-docs = ["https://platform.claude.com/docs/en/build-with-claude/thinking", "https://platform.claude.com/docs/en/build-with-claude/effort", "https://platform.claude.com/docs/en/models/overview"]
-verified = "2026-12-15"
+served = { api_version = "2026-10-21", ids = ["claude-sonnet-4-6"] }
+docs = ["https://platform.claude.com/docs/en/build-with-claude/thinking", "https://platform.claude.com/docs/en/build-with-claude/effort", "https://platform.claude.com/docs/en/models/overview", "https://platform.claude.com/docs/en/api/versioning", "https://platform.claude.com/docs/en/api/migration-2026-10-21"]
+verified = "2026-12-18"
 
 [[families.claude-sonnet.versions]]
 at = "5.0"
 declares = ["claude-sonnet-5"]
-sampling = "non-default-rejected"
 thinking = { default_on = true, off = { kind = "guaranteed", value = "disabled" } }
 unset = ["reasoning_budget"]
 effort = { levels = ["low", "medium", "high", "xhigh", "max"] }
-docs = ["https://platform.claude.com/docs/en/build-with-claude/thinking", "https://platform.claude.com/docs/en/build-with-claude/effort"]
-verified = "2026-12-15"
+served = { api_version = "2026-10-21", ids = ["claude-sonnet-5"] }
+docs = ["https://platform.claude.com/docs/en/build-with-claude/thinking", "https://platform.claude.com/docs/en/build-with-claude/effort", "https://platform.claude.com/docs/en/api/versioning", "https://platform.claude.com/docs/en/api/migration-2026-10-21"]
+verified = "2026-12-18"
 
 [[families.claude-sonnet.versions]]
 at = "5.5"
 declares = ["claude-sonnet-5-5"]
-thinking = { emit_off = true, off = { kind = "up_front_only", value = "between_tools", max_effort = "high" } }
-docs = ["https://platform.claude.com/docs/en/build-with-claude/thinking"]
-verified = "2026-12-15"
+thinking = { off = { kind = "up_front_only", value = "between_tools", max_effort = "high" } }
+served = { api_version = "2026-10-21", ids = ["claude-sonnet-5-5"] }
+docs = ["https://platform.claude.com/docs/en/build-with-claude/thinking", "https://platform.claude.com/docs/en/api/versioning", "https://platform.claude.com/docs/en/api/migration-2026-10-21"]
+verified = "2026-12-18"
 
 [families.claude-haiku]
 provider = "anthropic"
 grammar = "claude-haiku-{major}[-{minor}][-{date8}]"
 baseline_version = "4.5"
 declares = ["claude-haiku-4-5", "claude-haiku-4-5-20251001"]
-sampling = "accepted-unless-thinking"
+sampling = "removed"
 thinking = { default_on = false, off = { kind = "guaranteed", value = "disabled" } }
 max_output_tokens = 64000
 reasoning_budget = { kind = "manual", knob = "enabled.budget_tokens", strict = false }
-docs = ["https://platform.claude.com/docs/en/build-with-claude/thinking", "https://platform.claude.com/docs/en/models/overview", "https://platform.claude.com/docs/en/models/haiku-4-5/overview"]
-verified = "2026-12-15"
+served = { api_version = "2026-10-21", ids = ["claude-haiku-4-5"] }
+docs = ["https://platform.claude.com/docs/en/build-with-claude/thinking", "https://platform.claude.com/docs/en/models/overview", "https://platform.claude.com/docs/en/models/haiku-4-5/overview", "https://platform.claude.com/docs/en/api/versioning", "https://platform.claude.com/docs/en/api/migration-2026-10-21"]
+verified = "2026-12-18"
 
 [[families.claude-haiku.versions]]
 at = "5.5"
 declares = ["claude-haiku-5-5"]
-sampling = "non-default-rejected"
-thinking = { default_on = true, emit_off = true, off = { kind = "guaranteed", value = "disabled", max_effort = "high" } }
+thinking = { default_on = true, off = { kind = "guaranteed", value = "disabled", max_effort = "high" } }
 max_output_tokens = 128000
 unset = ["reasoning_budget"]
 effort = { levels = ["low", "medium", "high", "xhigh", "max"], default = "medium" }
-docs = ["https://platform.claude.com/docs/en/build-with-claude/thinking", "https://platform.claude.com/docs/en/build-with-claude/effort", "https://platform.claude.com/docs/en/models/overview"]
-verified = "2026-12-15"
+served = { api_version = "2026-10-21", ids = ["claude-haiku-5-5"] }
+docs = ["https://platform.claude.com/docs/en/build-with-claude/thinking", "https://platform.claude.com/docs/en/build-with-claude/effort", "https://platform.claude.com/docs/en/models/overview", "https://platform.claude.com/docs/en/api/versioning", "https://platform.claude.com/docs/en/api/migration-2026-10-21"]
+verified = "2026-12-18"
 
 # 5.0 and 5.1 have the same modeled single-turn facts. Their preserved
 # thinking behavior differs; continuation policy is outside S3a.
@@ -132,40 +144,58 @@ provider = "anthropic"
 grammar = "claude-fable-{major}[-{minor}][-{date8}]"
 baseline_version = "5.0"
 declares = ["claude-fable-5", "claude-fable-5-1"]
-sampling = "non-default-rejected"
+sampling = "removed"
 thinking = { default_on = true, off = { kind = "none" } }
 max_output_tokens = 128000
 effort = { levels = ["low", "medium", "high", "xhigh", "max"], default = "high" }
-docs = ["https://platform.claude.com/docs/en/build-with-claude/thinking", "https://platform.claude.com/docs/en/build-with-claude/effort", "https://platform.claude.com/docs/en/models/overview", "https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks"]
-verified = "2026-12-15"
+served = { api_version = "2026-10-21", ids = ["claude-fable-5", "claude-fable-5-1"] }
+docs = ["https://platform.claude.com/docs/en/build-with-claude/thinking", "https://platform.claude.com/docs/en/build-with-claude/effort", "https://platform.claude.com/docs/en/models/overview", "https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks", "https://platform.claude.com/docs/en/api/versioning", "https://platform.claude.com/docs/en/api/migration-2026-10-21"]
+verified = "2026-12-18"
 
+# The three Sol versions below are sent through the Responses API with
+# `store:false` (the `dialect` list); every other OpenAI id stays on Chat.
+# `store:false` disables API response storage, not abuse-monitoring logs
+# (retained up to 30 days by default) or the prompt-cache state a request may
+# leave (up to 24 hours): it is not a zero-retention claim. Source for all
+# Responses facts and these retention limits, retrieved 2026-12-18:
+# https://developers.openai.com/api/docs/guides/your-data
 [families.gpt-sol]
 provider = "openai"
 grammar = "gpt-{major}[.{minor}]-sol"
 baseline_version = "5.6"
-declares = ["gpt-5.6-sol"]
-# GPT-5.6's model and guide pages do not establish sampling compatibility.
-sampling = "unknown"
+declares = ["gpt-5.6-sol", "gpt-6-sol"]
+dialect = { name = "responses", ids = ["gpt-5.6-sol", "gpt-6-sol"] }
+# The driver sends no `temperature` or `top_p`. The vendor says to remove them
+# from GPT-6 requests when reasoning effort is not `none`; GPT-5.6 sampling
+# compatibility is not documented, so it is not assumed (the model page and
+# guide are silent). The fact states what the driver sends, not what the vendor
+# accepts.
+sampling = "omitted"
 thinking = { default_on = true, off = { kind = "guaranteed", value = "none" } }
 max_output_tokens = 128000
 effort = { levels = ["none", "low", "medium", "high", "xhigh", "max"], default = "medium" }
-docs = ["https://developers.openai.com/api/docs/models/gpt-5.6-sol", "https://developers.openai.com/api/docs/guides/latest-model/gpt-5.6"]
-verified = "2026-12-15"
-
-[[families.gpt-sol.versions]]
-at = "6.0"
-sampling = "rejected-unless-effort-none"
-declares = ["gpt-6-sol"]
-docs = ["https://developers.openai.com/api/docs/models/gpt-6-sol", "https://developers.openai.com/api/docs/guides/latest-model/gpt-6-astra"]
-verified = "2026-12-15"
+# Responses reports reasoning tokens inside `output_tokens`, under
+# `output_tokens_details`.
+usage_reasoning_key = "output_tokens_details.reasoning_tokens"
+# Stateless Responses carry reasoning state as the reply's own output items
+# (retrieved 2026-12-18): "For stateless reasoning-model requests, preserve every
+# item in the response's `output` array" (conversation-state guide) and "include
+# the original input and all output items ... Keep those items in their original
+# order and append new items" (reasoning guide, keeping reasoning items in
+# context). Reviewed note: epic-34 evidence openai-responses-continuation-2026-12-18.md,
+# rows 2 and 3.
+continuation = "opaque-items"
+docs = ["https://developers.openai.com/api/docs/models/gpt-5.6-sol", "https://developers.openai.com/api/docs/guides/latest-model/gpt-5.6", "https://developers.openai.com/api/docs/models/gpt-6-sol", "https://developers.openai.com/api/docs/guides/latest-model/gpt-6-astra", "https://developers.openai.com/api/docs/guides/reasoning", "https://developers.openai.com/api/reference/resources/responses/methods/create", "https://developers.openai.com/api/docs/guides/migrate-to-responses", "https://developers.openai.com/api/docs/guides/your-data", "https://developers.openai.com/api/docs/guides/function-calling", "https://developers.openai.com/api/docs/guides/conversation-state"]
+verified = "2026-12-18"
 
 [[families.gpt-sol.versions]]
 at = "6.1"
 declares = ["gpt-6.1-sol"]
+dialect = { name = "responses", ids = ["gpt-6.1-sol"] }
 thinking = { off = { kind = "none" } }
 effort = { levels = ["low", "medium", "high", "xhigh", "max"] }
-docs = ["https://developers.openai.com/api/docs/models/gpt-6.1-sol", "https://developers.openai.com/api/docs/guides/latest-model/gpt-6-astra"]
-verified = "2026-12-15"
+docs = ["https://developers.openai.com/api/docs/models/gpt-6.1-sol", "https://developers.openai.com/api/docs/guides/latest-model/gpt-6-astra", "https://developers.openai.com/api/docs/guides/reasoning", "https://developers.openai.com/api/reference/resources/responses/methods/create"]
+verified = "2026-12-18"
 
 [families.gpt-terra]
 provider = "openai"
@@ -193,12 +223,27 @@ effort = { levels = ["none", "low", "medium", "high", "xhigh", "max"], default =
 docs = ["https://developers.openai.com/api/docs/models/gpt-5.6-luna", "https://developers.openai.com/api/docs/guides/latest-model/gpt-5.6"]
 verified = "2026-12-15"
 
+# The 6.0 layer is the OpenAI default. The exact id `gpt-6-luna` is sent through
+# Responses with `store:false`, like the Sol ids; the card lists no dated
+# snapshot, so none is declared. The driver sends no `temperature` or `top_p`
+# (the vendor says to remove them when reasoning effort is not `none`; neither
+# an HTTP status nor acceptance at `none` is documented), so `sampling` states
+# what is sent, not what the vendor accepts. The facts that depend on the
+# Responses request (sampling, usage key, continuation) sit in the `dialect`
+# overlay and hold for the id it names, spelled exactly, only: every other id
+# the layer's version range covers (a later version, the zero-minor spelling)
+# keeps its Chat request and the Chat facts of the layer itself. Sources,
+# retrieved 2026-12-18:
+# https://developers.openai.com/api/docs/models/gpt-6-luna
+# https://developers.openai.com/api/docs/guides/latest-model/gpt-6-astra
+# `store:false` is not a zero-retention claim (see the `gpt-sol` family).
 [[families.gpt-luna.versions]]
 at = "6.0"
-sampling = "rejected-unless-effort-none"
 declares = ["gpt-6-luna"]
-docs = ["https://developers.openai.com/api/docs/models/gpt-6-luna", "https://developers.openai.com/api/docs/guides/latest-model/gpt-6-astra"]
-verified = "2026-12-15"
+dialect = { name = "responses", ids = ["gpt-6-luna"], sampling = "omitted", usage_reasoning_key = "output_tokens_details.reasoning_tokens", continuation = "opaque-items" }
+sampling = "rejected-unless-effort-none"
+docs = ["https://developers.openai.com/api/docs/models/gpt-6-luna", "https://developers.openai.com/api/docs/guides/latest-model/gpt-6-astra", "https://developers.openai.com/api/docs/guides/reasoning", "https://developers.openai.com/api/reference/resources/responses/methods/create", "https://developers.openai.com/api/docs/guides/migrate-to-responses", "https://developers.openai.com/api/docs/guides/your-data", "https://developers.openai.com/api/docs/guides/conversation-state"]
+verified = "2026-12-18"
 
 [families.gpt-astra]
 provider = "openai"

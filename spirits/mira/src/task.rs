@@ -14,9 +14,7 @@
 
 use crate::{AnomalySignal, DiagnosticAdvisory, Mira, DIAGNOSTIC_CONFIDENCE_TAG};
 use maos_domain::invariants::i1::{CapabilityToken, TokenId};
-use maos_domain::ports::inference::{
-    InferenceOptions, InferencePort, InferenceRequest, ReplyOutcome,
-};
+use maos_domain::ports::inference::{InferenceOptions, InferencePort, InferenceRequest};
 use serde::{Deserialize, Serialize};
 
 /// Prefix of the Private-tier key one diagnosed subject's record lives under
@@ -70,9 +68,6 @@ pub enum TaskError {
         field: SignalField,
         detail: String,
     },
-    /// The completion carried no text: it stopped on its own (`incomplete == false`) or the
-    /// token cap was spent first, for example on thinking (`incomplete == true`).
-    EmptyReply { incomplete: bool },
 }
 
 impl TaskError {
@@ -93,8 +88,6 @@ impl TaskError {
             Self::Memory(_) => "memory_refused",
             Self::Halt(_) => "halt_refused",
             Self::Abstained { .. } => "extraction_abstained",
-            Self::EmptyReply { incomplete: false } => "inference_empty",
-            Self::EmptyReply { incomplete: true } => "inference_empty_incomplete",
         }
     }
 
@@ -105,10 +98,6 @@ impl TaskError {
             | Self::Memory(detail)
             | Self::Halt(detail)
             | Self::Abstained { detail, .. } => detail,
-            Self::EmptyReply { incomplete: false } => "the completion was empty",
-            Self::EmptyReply { incomplete: true } => {
-                "the completion was empty: the token cap was spent before any text"
-            }
         }
     }
 }
@@ -370,7 +359,6 @@ pub fn extract_signal_with_prompt(
             max_tokens: 400,
             temperature: Some(0.0),
             model_id: None,
-            ..Default::default()
         },
         None,
         Vec::new(),
@@ -378,13 +366,6 @@ pub fn extract_signal_with_prompt(
     let response = port
         .complete(request)
         .map_err(|error| TaskError::Inference(error.to_string()))?;
-    // A blank reply is refused with its own reason (usage is the kernel's, already accounted by
-    // the port): not a signal-format error and never an empty extraction.
-    match response.outcome() {
-        ReplyOutcome::Empty => return Err(TaskError::EmptyReply { incomplete: false }),
-        ReplyOutcome::EmptyIncomplete => return Err(TaskError::EmptyReply { incomplete: true }),
-        ReplyOutcome::Text | ReplyOutcome::PartialIncomplete => {}
-    }
     // The Serde diagnostic echoes the completion; only a fixed code leaves this function.
     let ModelReply(extraction) = serde_json::from_str::<ModelReply>(response.text.trim())
         .map_err(|_| TaskError::Inference("signal_format_error".into()))?;
@@ -474,94 +455,5 @@ impl Mira {
             advisory,
             prior_diagnoses: prior,
         })
-    }
-}
-
-#[cfg(test)]
-mod unit_tests {
-    use super::*;
-    use maos_domain::ports::inference::{
-        InferenceError, InferenceResponse, ProviderAttribution, StopReason, TokenUsage,
-    };
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    /// Answers one fixed reply with usage and counts the completions it served.
-    struct Scripted {
-        text: &'static str,
-        stop: StopReason,
-        calls: AtomicUsize,
-    }
-
-    impl Scripted {
-        fn new(text: &'static str, stop: StopReason) -> Self {
-            Self {
-                text,
-                stop,
-                calls: AtomicUsize::new(0),
-            }
-        }
-    }
-
-    impl InferencePort for Scripted {
-        fn complete(&self, _req: InferenceRequest) -> Result<InferenceResponse, InferenceError> {
-            self.calls.fetch_add(1, Ordering::SeqCst);
-            Ok(InferenceResponse {
-                text: self.text.into(),
-                stop_reason: self.stop.clone(),
-                usage: TokenUsage {
-                    input_tokens: 10,
-                    output_tokens: 400,
-                    reasoning_tokens: None,
-                },
-                provider_attribution: ProviderAttribution {
-                    provider_id: "scripted".into(),
-                    endpoint_url: "scripted://".into(),
-                    model_id: None,
-                },
-                applied: Default::default(),
-            })
-        }
-    }
-
-    const REPLY: &str = r#"{"subject":"checkout-api","metric":"error_rate","observed":0.42,"baseline":0.3,"detail":"spike","source_log_ref":""}"#;
-
-    fn extract(text: &'static str, stop: StopReason) -> (Result<Extraction, TaskError>, usize) {
-        let port = Scripted::new(text, stop);
-        let result = extract_signal("checkout is slow after the deploy", Some(&port));
-        (result, port.calls.load(Ordering::SeqCst))
-    }
-
-    #[test]
-    fn mira_empty_incomplete_is_typed_after_accounting() {
-        for (text, stop, incomplete, code) in [
-            (
-                "",
-                StopReason::MaxTokens,
-                true,
-                "inference_empty_incomplete",
-            ),
-            (
-                " \n",
-                StopReason::MaxTokens,
-                true,
-                "inference_empty_incomplete",
-            ),
-            ("", StopReason::StopSequence, false, "inference_empty"),
-        ] {
-            let (result, calls) = extract(text, stop);
-            let error = result.unwrap_err();
-            assert_eq!(error, TaskError::EmptyReply { incomplete });
-            assert_eq!(error.code(), code);
-            assert_ne!(error, TaskError::Inference("signal_format_error".into()));
-            assert_eq!(calls, 1, "one completion, no retry");
-        }
-        // Partial text and text keep today's behavior: the strict parser decides.
-        let (partial, _) = extract(r#"{"subject":"checkout"#, StopReason::MaxTokens);
-        assert_eq!(
-            partial.unwrap_err(),
-            TaskError::Inference("signal_format_error".into())
-        );
-        let (ok, _) = extract(REPLY, StopReason::StopSequence);
-        assert!(matches!(ok, Ok(Extraction::Signal(_))));
     }
 }

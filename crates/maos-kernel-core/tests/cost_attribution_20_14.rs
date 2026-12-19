@@ -82,14 +82,12 @@ impl Provider for Answering {
             usage: TokenUsage {
                 input_tokens: 50,
                 output_tokens: 30,
-                reasoning_tokens: None,
             },
             provider_attribution: ProviderAttribution {
                 provider_id: "replay".into(),
                 endpoint_url: "http://replay".into(),
                 model_id: Some("hand-authored-seed".into()),
             },
-            applied: Default::default(),
         })
     }
 }

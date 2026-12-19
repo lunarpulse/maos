@@ -1,0 +1,17 @@
+{
+  "model": "kimi-k3.1-pro",
+  "choices": [
+    {
+      "message": {
+        "content": "Hello Kimi",
+        "reasoning_content": "The user greets; answer briefly."
+      },
+      "finish_reason": "stop"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 5,
+    "completion_tokens": 8,
+    "completion_tokens_details": { "reasoning_tokens": 5 }
+  }
+}

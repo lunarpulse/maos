@@ -1,0 +1,59 @@
+---
+id: 4
+type: story
+title: "Spirit replay archives keep truthful unrecorded semantics"
+parent: epic-32-reasoning-intent-and-replay
+covers: ["R4"]
+after: [1]
+refined: true
+hitl: false
+risk: medium
+---
+
+# Spirit replay archives keep truthful unrecorded semantics
+
+## Description
+
+The strict Spirit replay archive (`maos.spirit-replay-archive.v1`, `crates/maos-bench/src/spirit_replay/archive.rs`) is trusted only when its bytes hash to an operator-supplied SHA-256, and it records the request side only: `max_tokens`, `temperature` (null or a number), the route, the request digest, and the completion with its stop reason and usage (`RawRequest`/`RawCompletion`, every object `deny_unknown_fields`). It records nothing about what the provider actually applied (thinking state, effort, whether greedy was honored). Every report built from it (`HelloReport`, `OrchestratorReport`, and the Mira and Nash reports) says nothing about that either, so a reader can mistake the recorded request temperature for an applied sampling plan.
+
+After this story the archive bytes and format are untouched, historical archives remain readable, and every report built from an archive states, in a typed field, that the applied plan is unrecorded. Nothing relabels an old capture as a newly authenticated plan.
+
+**Ruling applied (delegated, below): no migration, no new format.** Historical archives stay byte-exact and are reported as `unrecorded`. The ticket's `unknown` (readable-as-unrecorded versus a versioned migration) is resolved as readable-as-unrecorded; a new archive format is used only if a new capture genuinely cannot carry the fields, and this story shows it does not need to carry them (criterion 1).
+
+## Acceptance criteria
+
+1. **No archive byte, schema or digest moves (R4).** Given the v1 reader and writer (`archive.rs` `SCHEMA`, `RawArchive`, `read`, `write`), when this story lands, then `SCHEMA` stays `maos.spirit-replay-archive.v1`, no field is added to or removed from any `Raw*` struct, the writer emits byte-identical output for the same recorded cells, and every previously accepted archive stays accepted by the same trusted SHA. A test `historical_archive_bytes_round_trip_and_stay_trusted` (new, in `archive_tests`, proposed) writes a synthetic archive with the production writer, re-reads it under its SHA, and asserts the bytes equal a pinned literal digest of the synthetic document (so a writer change reds it); planted red: add a `Raw*` field, the pinned digest test fails. The decision that a new capture does not need a new format is measured here: the archive already binds the request options and the rendered request digest, and 32.1's default intent leaves request bytes unchanged, so a capture loses nothing by staying v1; if the builder finds a capture that genuinely cannot carry a required fact, stop with `blocked on operator ruling` and write the measured gap instead of inventing a format.
+
+2. **A v1 archive cannot assert a recorded plan (R4).** Given a v1 document that carries an extra `applied`, `intent` or `reasoning_tokens` key at the archive, cell, request or completion level, when it is read, then it is refused by the existing unknown-field rule with the `archive schema:` prefix, so no document can smuggle a "recorded plan" into the v1 format. Test `v1_refuses_a_recorded_plan_key_at_every_level` (new, `archive_tests`, proposed): four plants, one per level, each asserting the refusal text names the schema stage and not a later check (negative specific to the guard: the same document without the plant reads green). The error text echoes no archive content beyond serde's field name.
+
+3. **The reader reports the applied plan as unrecorded, from one place (R4).** Given the `Applied`/`UnrecordedWhy` types 32.1 landed in `maos-domain` (`Applied::Unrecorded { why: UnrecordedWhy::PreS6Replay }`), when an archive is read, then `Archive` exposes `applied()` returning exactly that value for every v1 archive, and nothing else can produce a `Recorded` value from this module. The rendered form is the string 32.1 uses in the attribution frame (`unrecorded:<why>`); the builder reuses 32.1's renderer instead of writing a second one. Test `archive_reports_applied_as_unrecorded` (new, `archive_tests`, proposed). If `PreS6Replay` is not the variant name at HEAD, use the landed one and record the name in the plan; do not add a variant to `maos-domain` for this story.
+
+4. **Every report carries the unrecorded label (R4).** Given the four report types built from an archive (`OrchestratorReport` in `spirit_replay.rs:519`, and the Hello, Mira and Nash reports built in `hello_score.rs:130`, `mira.rs:940` and `nash_score.rs`), when a report is produced, then each gains one additive field `applied` holding the rendered unrecorded string from criterion 3, set from `archive.applied()` and never from a literal at the report site. The recorded request `temperature` stays a request-side fact: no report field, note or documentation line may describe it as applied or as a determinism claim. Before editing, the builder lists every consumer of these reports (maos-bin printers, `eval_spirit_replay_28_4`, the xtask evidence readers and `eval_report` Spirit paths, `docs/research/spirit-evaluation-protocol.md`) by grep and records for each whether it rejects unknown keys; any strict reader is updated in the same change and listed in the plan with the reason. Test `spirit_reports_label_applied_unrecorded` (new, per scorer, one in each of `hello_score`, `mira`, `nash_score` and the orchestrator tests in `spirit_replay.rs`, proposed): asserts the field value on a real scored synthetic archive; planted red: hard-code the label in one report, a test that feeds an archive whose reader returns a different value (test-only constructor) fails. Report ordering and every score, pass, count and note byte stay unchanged; a diff test over the existing synthetic archives asserts the scores and pins are equal to the pre-change values.
+
+5. **Empty or incomplete recorded cells take no fatal branch (R4; 32.1 widened which answers exist).** Given a cell recorded with `stop_reason: max_tokens` and empty text (a thinking-only cap exhaustion now returns `Ok` after 32.1), when it is written, re-read, replayed and scored, then the writer accepts it, the reader serves it once, and each scorer (Orchestrator, Hello, Mira, Nash) scores it as a wrong or invalid answer through its existing scoring path rather than a fatal error, a panic or a halted run. The builder greps `Err(` and `unwrap`/`expect` along each scorer's per-cell path and the collector (`collector.rs`, `collection.rs`, `maos-bin/src/spirit_eval/collect*`) for any branch that treats empty text or `max_tokens` as fatal, and fixes the ones that do, listing each in the plan. Test `empty_incomplete_cell_scores_wrong_not_fatal` (new, one per scorer, proposed) and `archive_round_trips_an_empty_incomplete_cell` (new, `archive_tests`, proposed). Planted red: make one scorer return its fatal error on empty text, the test for that scorer fails and the others stay green. The 32.1 Hello change that scores incomplete answers is the reference; criterion 5 verifies, it does not redo it. Mira and Nash keep their frozen refusal wording (32.1 Notes).
+
+6. **Frozen packets, custody and floors stay byte-exact (R4).** Given the 29.2 custody ledger (`frozen_packet_hygiene_29_2.rs` `LEDGER`, `BASE`) and the Butler floor file `spirits/butler/eval/floors.toml`, when this story lands, then no frozen packet, ledger digest, admission file, SHA receipt, floor record or Spirit archive fixture byte changes, and `git diff --stat` over `crates/maos-bin/tests/residual_closure_29`, `spirits/*/eval` and the packet directories is empty. The existing 29.2 test and `eval_spirit_replay_28_4` run unmodified and nonzero.
+
+7. **Zero kernel growth and no new surface (R4; epic constraint).** Given 32.1's zero-kernel design, when this story lands, then `crates/maos-kernel-core/src` is unchanged, `xtask/kernel-core-baseline.toml` is unchanged, `check-kernel-baseline` passes, and there is no new dependency, feature, WIT or CI change, no live provider call and no spend. No `StopReason`, `ProviderError` or `InferenceError` variant is added (the `stop_text`/`parse_stop` matches in `archive.rs:273,574` stay exhaustive and unchanged). Stop condition: if any criterion needs a kernel src edit, stop with `blocked on operator ruling` and write the measured line delta; do not edit the kernel or invent an exception.
+
+8. **Verification runs real tests (R4).** Each filter below executes at least one test and reports a nonzero count (cargo passes on zero matches). Every new name above is proposed by this story and does not exist at refinement (`rg` over `crates` finds none); the three existing targets in `verify` exist and are run unmodified. Planted reds for criteria 1, 2, 4 and 5 are recorded with red and green. New test comments carry no ticket refs, criterion numbers or chronology.
+
+## Order and clean stop boundaries
+
+- **Boundary A: criteria 1, 2, 3.** Reader-side only: the unrecorded value and the schema guards, no report change.
+- **Boundary B: criteria 4, 5, 6, 7, 8.** Report labels, consumer fixes and the fatal-branch sweep. A builder may stop after A with a green tree.
+
+## References
+
+- parent — `_bmad-output/initiative-maos/tickets/epic-32-reasoning-intent-and-replay/epic-32-reasoning-intent-and-replay.md`, R4.
+- preflight — `_bmad-output/initiative-maos/tickets/epic-27-reasoning-model-adapter/preflight-post-ga-slices-2026-12-14.md`.
+- 32.1 story and plan (`Applied`, `UnrecordedWhy`, the attribution frame renderer) in this folder.
+- archive — `crates/maos-bench/src/spirit_replay/{archive,archive_tests,collector,collection,hello_score,nash_score,mira,hello_nash}.rs`, `spirit_replay.rs`; host — `crates/maos-bin/src/spirit_eval.rs`, `spirit_eval/collect*`; custody — `crates/maos-bin/tests/residual_closure_29/frozen_packet_hygiene_29_2.rs`, `spirits/butler/eval/floors.toml`; protocol — `docs/research/spirit-evaluation-protocol.md`.
+
+## Notes
+
+- Decision (2026-12-17, delegated for 32.4): historical strict Spirit archives stay BYTE-EXACT and readable, reported as `unrecorded` (never relabeled as newly authenticated plan); no migration of old bytes, no new archive format unless a new capture genuinely cannot carry the new fields; if a new format is required it is a separately versioned format used only by new captures, and old SHA receipts and 29.2 custody stay valid. Frozen packets byte-exact.
+- Decision (2026-12-17, delegated for 32.4): `hitl` is `false`; the `unknown` is resolved as readable-as-unrecorded with no v2. Measured at refinement: v1 records no applied plan and denies unknown fields, so it can only ever say "unrecorded"; a capture does not need to carry `Applied` because the request digest and options already bind what was sent.
+- Verified at refinement (read/grep only, nothing run): the schema constant, `deny_unknown_fields` on all `Raw*` structs, the four report constructors, and the three existing verify targets exist; none of the new test names exist.
+- Verify: `cargo run --locked --offline -p xtask -- check-kernel-baseline && cargo test --locked --offline -p maos-bench --lib spirit_replay::archive::archive_tests && cargo test --locked --offline -p maos-bench --lib spirit_reports_label_applied_unrecorded && cargo test --locked --offline -p maos-bench --lib empty_incomplete_cell_scores_wrong_not_fatal && cargo test --locked --offline -p maos-bin --test residual_closure_29 frozen_packet_hygiene_29_2 && cargo test --locked --offline -p maos-bin --test eval_spirit_replay_28_4`
+- Full review: risk-based, medium. Re-run the planted reds, confirm `git diff --stat` shows no archive, packet, floor or kernel byte change, and re-grep the report consumers for a strict reader missed.

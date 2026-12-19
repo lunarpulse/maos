@@ -6,9 +6,10 @@ covers: ["R9"]
 sources: ["_bmad-output/initiative-maos/initiative-maos.md", "_bmad-output/initiative-maos/archive-v6/planning-artifacts/research/reasoning-model-adapter-design-2026-11-13.md", "_bmad-output/initiative-maos/tickets/epic-27-reasoning-model-adapter/preflight-post-ga-slices-2026-12-14.md"]
 companions: []
 after: []
-refined: false
+refined: true
 priority: normal
 risk: medium
+status: done
 ---
 
 # Provider dialects
@@ -60,3 +61,4 @@ No dialect framework, no runtime discovery, no streaming, no continuation behavi
 
 - Decision (2026-12-14, operator): file these slices; the epic waits for 31.4 and 32.1.
 - Open question: whether all eligible OpenAI pins move to Responses at once or by profile.
+- Decision (2026-12-17, delegated for 33.2): Kimi field semantics come from checked-in reviewed documentation and profile data only (no network); a missing fact is a reviewed profile entry citing the profile's vendor URL, else refuse. The Kimi dialect (`max_completion_tokens`, temperature omitted) applies to every Kimi request, with reviewed pre-cutover goldens and a structural delta test; non-Kimi bytes are byte-identical; unsupported efforts are recorded, never mapped to a neighbor. `risk` medium, `hitl` false.

@@ -1,0 +1,2 @@
+# case=b_default_temperature_0_25 provider=kimi model=kimi-k3.1-pro captured-at=c9ee0f630f41
+{"max_tokens":42,"messages":[{"content":"Hello","role":"user"}],"model":"kimi-k3.1-pro","temperature":0.25}

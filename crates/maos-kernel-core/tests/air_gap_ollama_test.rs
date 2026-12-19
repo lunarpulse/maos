@@ -30,14 +30,12 @@ fn ollama_response(n: usize) -> InferenceResponse {
         usage: TokenUsage {
             input_tokens: 10,
             output_tokens: 20,
-            reasoning_tokens: None,
         },
         provider_attribution: ProviderAttribution {
             provider_id: "ollama".into(),
             endpoint_url: "http://localhost:11434".into(),
             model_id: Some("llama3".into()),
         },
-        applied: Default::default(),
     }
 }
 
@@ -89,14 +87,12 @@ fn ollama_only_no_cross_provider_leakage() {
                 usage: TokenUsage {
                     input_tokens: 10,
                     output_tokens: 20,
-                    reasoning_tokens: None,
                 },
                 provider_attribution: ProviderAttribution {
                     provider_id: "anthropic".into(),
                     endpoint_url: "https://api.anthropic.com".into(),
                     model_id: None,
                 },
-                applied: Default::default(),
             })
         })
         .collect();

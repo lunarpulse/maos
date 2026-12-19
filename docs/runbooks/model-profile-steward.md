@@ -1,108 +1,151 @@
-# Model-profile steward procedure
+# Runbook — the model-profile steward procedure
 
-## Purpose and limits
+What this covers: moving the reviewed model facts forward (`xtask/model-profiles.toml`, the allow-list and
+retirements in `xtask/model-currency.toml`, prices in `xtask/provider-pricing.toml`) without an undeclared
+change reaching the goldens. Code: `xtask/src/model_profile_steward.rs` over `xtask/src/model_profile_diff.rs`.
+Tests: `xtask/tests/model_profile_steward_s9.rs`, `xtask/tests/model_profile_diff_s3c.rs`.
 
-Use this procedure to review changes to model defaults, facts, currency policy,
-and prices. The steward compares local before and after files with a dated
-evidence note. It produces a review report, not an approval.
+## What is and is not automated
 
-On 2026-12-16 the operator decided that collection is manual and on demand.
-A person or agent may collect evidence by hand. Do not schedule collection or
-collect from the network in CI. No spend is authorized. Do not use runtime
-discovery. Revisit these limits only with an explicit operator ruling. The
-steward and the checks below use local files and run offline.
+- Every step below is manual and done by a person. Collection is by hand: the tooling reads repo-local files
+  only, opens no socket and reads no clock.
+- Runtime model discovery is excluded. The runtime never asks a vendor which models exist.
+- The repository contains no scheduled job, CI wiring, network collection or spend for this procedure, and no
+  `xtask` subcommand runs it. An operator who later wants it on a schedule configures that job themselves and
+  runs the same steps, including the human approval in step 4; that is an operator decision outside this
+  runbook.
 
-## Collect evidence
+## The `served` fact
 
-Use vendor documentation and vendor model-list endpoints as sources. For each
-claim, record the HTTPS source URL, access date, and a verbatim quote. Include a
-relevant endpoint excerpt when available. Record the collection date and the
-provider and model IDs the evidence supports. Use
-[`model-profile-evidence.template.toml`](model-profile-evidence.template.toml)
-as a starting point; keep its schema unchanged and replace the example evidence
-values. The example is not evidence of a vendor claim.
+A family layer may carry `served = { api_version = "<version>", ids = [...] }`: the exact ids of that layer's
+`declares` whose reviewed facts were checked against the provider API version the driver sends. It is not merged
+or inherited, so a dated snapshot, a later undeclared version and any id the evidence does not name are not
+served on that version, whatever family grammar matches them. The loader refuses a `served` whose
+`api_version` differs from `[providers.<p>].api_version` or that lists an id the layer does not declare, and a
+resolved id it names carries `served_api_version` in its facts. The Anthropic driver refuses an id that is not
+served, and a `max_tokens` outside `1..=max_output_tokens`, before any transport call; its compact table
+(`crates/maos-providers/src/request_plan.rs`) is pinned to this fact by
+`crates/maos-bin/tests/request_plan_parity_31_4.rs`. Changing the version means new evidence, new `served`
+lists with their own `docs` and `verified`, and the same declaration and approval steps below.
 
-URLs must use HTTPS and have a host, with an optional port. Do not include
-userinfo, a query string, or a fragment. Put query-dependent facts in
-`endpoint_excerpt` instead.
+## The `dialect` fact
 
-Never put credentials in the note, excerpts, report, or repository. Remove
-credentials before recording source material. Credential-looking text anywhere
-in the note, including comments, is refused; the whole diagnostic is withheld.
-The tool also rejects invalid dates, invalid URLs, blank or overlong quotes,
-unknown fields, and family evidence with fewer than two distinct IDs. Use
-`boundary = "exact"` when only one snapshot is evidenced. Use `family` only
-when the source supports the named family IDs. Do not infer a family-wide claim
-from a single snapshot.
+An OpenAI family layer may carry `dialect = { name = "responses", ids = [...] }`: the exact ids of that layer's
+`declares` the driver sends through the Responses API (`POST /v1/responses`, one stateless request with a string
+`input`, `max_output_tokens` of at least 16 and `store:false`) instead of Chat Completions. Like `served`, it is
+not merged or inherited, so a later undeclared version and any spelling the list omits are not selected, and an
+exact `[[models]]` entry for a listed id is refused at load. A resolved id it names carries `dialect =
+"responses"` in its facts. The driver refuses a `gpt-sol` id the list omits before any transport call, never
+sending it through Chat; every other OpenAI id keeps its Chat request byte for byte, a Luna version
+the layer does not list included. The compact table
+(`crates/maos-providers/src/request_plan.rs`) is pinned to this fact by `responses_plan_matches_reviewed_profile` in
+`crates/maos-bin/tests/request_plan_parity_31_4.rs`, which compares it with the flattened declaration entry for
+entry. The Luna 6.0 layer lists `gpt-6-luna` (the OpenAI default); later Luna versions inherit its facts but are not
+listed, so they stay on Chat. Selecting another version means new evidence, a new `dialect` list with its own `docs` and `verified`, and
+the declaration and approval steps below.
 
-## Prepare and check a change
+For those ids `sampling` is `omitted`: the driver sends no `temperature` or `top_p`, whatever the vendor accepts.
+It is a reviewed request policy (the vendor's own statement, kept in the profile comment, covers GPT-6 and says
+nothing about GPT-5.6), so a requested value is recorded as not sent, or refused before the request under
+`Refuse`. Their `usage_reasoning_key` is the Responses path `output_tokens_details.reasoning_tokens`.
 
-1. Save before copies of `xtask/model-profiles.toml`,
-   `xtask/model-currency.toml`, and `xtask/provider-pricing.toml`. Keep them
-   unchanged. Edit the reviewed files as the after state. Use an exact overlay
-   when evidence covers only one snapshot; do not widen the change to a family.
-   Record evidence for every affected provider and ID, including price-only
-   changes and explicit retirement-policy list changes. Remove evidence IDs
-   that do not correspond to a change.
-2. Run the steward with the evidence note and both sets of files. The names
-   below are examples of local working copies. Choose a report path that does
-   not already exist; the tool refuses to overwrite it.
+`store:false` disables API response storage. It is not a zero-retention claim: OpenAI's data-controls guide
+(retrieved 2026-12-18) says abuse-monitoring logs may contain prompts and responses and are by default retained for
+up to 30 days, and that Responses prompt caching may keep encrypted key/value state for up to 24 hours. The Responses
+vendor facts above are those of `_bmad-output/initiative-maos/tickets/epic-33-provider-dialects/evidence/openai-responses-wire-2026-12-18.md`;
+the fail-closed choices around the facts it could not find (exact echo of the served model, no `resp_` prefix rule,
+usage required on a cut-off reply, a fixed body for every 400) are application policy, not vendor guarantees.
 
-   ```sh
-   cargo run --locked --offline -p xtask -- model-profile-steward \
-     --evidence evidence.toml \
-     --before before-profiles.toml --after xtask/model-profiles.toml \
-     --before-policy before-currency.toml --after-policy xtask/model-currency.toml \
-     --before-pricing before-pricing.toml --after-pricing xtask/provider-pricing.toml \
-     --report steward-report.json
-   ```
+## The `continuation` fact
 
-3. Declare the expected resolved-row changes in a local TOML file. Each row
-   names a `provider` and `id`, for example:
+`continuation` says how reasoning or tool state must be carried between turns of one conversation:
+`opaque-blocks` (Anthropic), `opaque-items` (OpenAI Sol through Responses), `part-signatures` (Gemini),
+`full-assistant-message` (Kimi) or `none`. It is a fact about the family, not a promise that the driver
+sends a tool turn for every id that carries it. The driver's own table
+(`maos_providers::request_plan::continuation_kind` and `continuation_table`) names the ids a tool turn is
+sent for (the Anthropic ids served on the sent version, the three Sol ids selected for Responses, and one
+pin each for Gemini and Kimi), and `the_continuation_capability_table_equals_the_flattened_profile_declaration`
+in `crates/maos-bin/tests/request_plan_parity_31_4.rs` compares that table with the flattened declaration
+for every declared id and a grid of undeclared spellings, so changing either side alone is red. An exact
+`[[models]]` entry on a family id cannot state a different `continuation` than its family declares; the load
+refuses it. Changing the fact means new evidence, a declared change per resolved id and the steps below; the
+evidence is the reviewed note of epic 34 (`openai-responses-continuation-2026-12-18.md` rows 2 and 3 for
+Sol), retrieved 2026-12-18. These are vendor documentation facts, not live validations.
+
+## Procedure
+
+1. **Collect evidence by hand.** Fetch the vendor documentation or pricing pages and save the snapshot, or at
+   least the URL list, as `xtask/model-profile-evidence/<YYYY-MM-DD>-<provider>.toml`. The date is the day
+   you captured it and must match `captured`; the provider must be one `[providers.*]` in the profile.
+   The first evidence file creates the directory.
 
    ```toml
-   expected_changes = [{ provider = "anthropic", id = "example-model" }]
+   provider = "anthropic"
+   captured = "2026-12-16"
+
+   [[source]]
+   url = "https://platform.claude.com/docs/en/about-claude/pricing"   # https only
+   snapshot = "docs/vendor-snapshots/anthropic-pricing-2026-12-16.html"  # optional; must exist in the repo
+   note = "price table"
    ```
 
-   Replace the example with the actual expected rows. Run the independent diff
-   and the currency check against the edited checkout:
+2. **Edit the data.** Change `xtask/model-profiles.toml`, `xtask/model-currency.toml` and/or
+   `xtask/provider-pricing.toml`. If a profile step's `verified` date moves, set it to an evidence `captured`
+   date for that provider.
+
+3. **Declare each difference.** Differences the resolved-facts golden shows (a resolved id's facts, source or
+   `verified`; an id appearing, disappearing, or flipping between resolved and refused) go in
+   `xtask/model-profile-expected-changes.toml` (provider, id, kind, reason, reviewed) with an added
+   `evidence = "<evidence file stem>"`. Differences it cannot show go in
+   `xtask/model-profile-steward-changes.toml`: a provider `default_model` (`id = "default_model"`, category
+   `default`), a price row (`price`), an id added to `retired` or dropped from `allowed` (`retired`). Each
+   declares `from` and `to`, a `reason`, a `reviewed` date and the `evidence` stem. Evidence must belong to
+   the same provider and be captured on or before `reviewed`.
+
+4. **Audit, then get a named human for each escalation.** Run the read-only audit on the real tree; it
+   prints every finding and every classified item before anything else is judged, and writes nothing:
 
    ```sh
-   cargo run --locked --offline -p xtask -- model-profile-diff \
-     --before before-profiles.toml --after xtask/model-profiles.toml \
-     --before-policy before-currency.toml --after-policy xtask/model-currency.toml \
-     --expected-changes expected-changes.toml
-   cargo run --locked --offline -p xtask -- check-model-currency
+   cargo test --locked --offline -p xtask --test model_profile_steward_s9 -- steward_audit_real_tree --nocapture
    ```
 
-4. Review the diff, evidence, and report together. Check each source and each
-   affected ID. Resolve any unexpected or stale change and rerun the checks.
-   Escalate every `default`, `price`, `retirement`, and `behavior` change to
-   the operator, including explicit retirement-policy list changes. Only the
-   operator approves the change. A successful check is not approval. Record
-   the operator's decision with the change.
+   Each `escalate` finding states the provider, id, category, and the `from` and `to` text a decision must
+   carry: a changed provider default, a changed, added or removed price row, a changed `sampling` or
+   `thinking` fact (the pinned behavior and the Anthropic off switch), an id newly retired or dropped from
+   `allowed`, an id that flips from resolved to refused. Obtain the approval from a named person and have them
+   append it to `xtask/model-profile-steward-decisions.toml` (provider, id, category, `from`, `to`,
+   `approver`, `approved`, `ref`). A decision approves exactly one transition: its `from` must equal the
+   change's starting value, so a decision for A to B never approves C to B. `approved` must not precede the
+   evidence date. An Anthropic `sampling` fact states the effective behavior on the provider's `api_version`
+   (`removed` while that version removes the request parameters), so moving the version means reviewing every
+   Anthropic `sampling` fact; the parity test in `maos-bin` fails until they agree, and each changed fact
+   needs the decision above per pinned id. The tooling refuses an empty approver, the labels `auto`, `bot`, `ci`, `steward`, `tool`,
+   `agent`, `claude` and `omp`, the example text `Full Name`, and any name containing `bot`, `agent`, `ai`,
+   `claude`, `gpt` or `assistant` as a whole word. That is a floor only: the tooling never writes the file
+   and cannot prove the approver is a person, so human identity remains a reviewer check. Everything else it
+   classifies is `routine`, needing no approver but still a declaration and evidence.
 
-The reproducible diff report is the regenerated golden for this procedure.
-Never rewrite historical goldens matching
-`crates/maos-providers/tests/fixtures/anthropic_s3b_pre_cutover*.tsv`.
+5. **Regenerate.** Run the write helper explicitly (it is `#[ignore]`d, so no default run executes it):
 
-## Report and failures
+   ```sh
+   cargo test --locked --offline -p xtask --test model_profile_steward_s9 -- --ignored steward_regenerate_real_tree --nocapture
+   ```
 
-The steward writes JSON to stdout and, if requested, to the new report file.
-`schema` is `maos.model-profile-steward/v1`; `collected` is the note's date.
-Each `changed` entry has `provider`, `id`, sorted `kinds`, evidence `boundary`,
-and evidence URL list `evidence`. Kinds are `default`, `price`, `retirement`,
-`behavior`, `provenance`, and `new`. Each `escalations` entry names a
-`provider`, `id`, and escalation `kind`. `approval` is always `required`.
-Keys are sorted and JSON is ASCII-escaped for reproducible review.
+   It refuses, listing every finding and writing nothing, unless every difference is declared, every
+   declaration occurred, every evidence reference validates and every escalation is approved. Otherwise it
+   rewrites `xtask/model-profile-resolved.golden.json` and `xtask/model-profile-steward-baseline.json` together,
+   empties both declaration files down to their leading comment header, prints each file it rewrote and passes.
+   The four files are replaced as one unit: a lock file next to them excludes a second run, the inputs are
+   re-read just before installing and any change refuses the run, and a failure while replacing restores the
+   files already replaced. The decision file and git history are the record.
 
-Exit 0 means the evidence and local changes are coherent, not that they are
-correct or approved. Validation failures exit 1. They include uncovered changes,
-stale evidence, invalid evidence, and an existing report path. Command-line
-argument errors may exit 2. Correct the inputs and rerun; do not replace an
-existing report via the tool.
+6. **Run the exits and open a review.**
 
-The tool cannot prove that a source is genuine, current, complete, correctly
-quoted, or applicable to a claim. It does not contact vendors, discover runtime
-behavior, authorize spend, make policy decisions, or approve changes. The
-reviewer and operator remain responsible for those judgments.
+   ```sh
+   cargo test --locked --offline -p xtask --test model_profile_steward_s9
+   cargo test --locked --offline -p xtask --test model_profile_diff_s3c
+   cargo test --locked --offline -p xtask --test model_currency_gate
+   ```
+
+   The reviewer reads the diff of the data, the evidence files and the decision entries, and confirms each
+   approver is a real person.

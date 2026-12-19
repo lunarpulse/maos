@@ -8,9 +8,6 @@
 use std::sync::{Arc, Mutex};
 
 use maos_domain::invariants::i1::{CapabilityToken, TokenId};
-use maos_domain::ports::context_budget::{
-    ContextBudgetPort, ContextLevel, ContextReportError, ContextStatus,
-};
 use maos_domain::ports::inference::{
     InferenceError, InferenceRequest, InferenceResponse, ProviderAttribution, StopReason,
     TokenUsage,
@@ -35,24 +32,6 @@ const SECTIONS: [&str; 2] = [
 struct Scripted {
     seen: Mutex<Vec<InferenceRequest>>,
     reply: &'static str,
-    stop: StopReason,
-}
-
-/// Records every context report and answers `Within`.
-struct RecordingContext {
-    used: Mutex<Vec<u32>>,
-}
-
-impl ContextBudgetPort for RecordingContext {
-    fn report_context_used(&self, used_tokens: u32) -> Result<ContextStatus, ContextReportError> {
-        self.used.lock().unwrap().push(used_tokens);
-        Ok(ContextStatus {
-            used: used_tokens,
-            window: 1_000,
-            level: ContextLevel::Within,
-            crossed: None,
-        })
-    }
 }
 
 impl InferencePort for Scripted {
@@ -60,18 +39,16 @@ impl InferencePort for Scripted {
         self.seen.lock().unwrap().push(req);
         Ok(InferenceResponse {
             text: self.reply.into(),
-            stop_reason: self.stop.clone(),
+            stop_reason: StopReason::StopSequence,
             usage: TokenUsage {
                 input_tokens: 10,
                 output_tokens: 5,
-                reasoning_tokens: None,
             },
             provider_attribution: ProviderAttribution {
                 provider_id: "scripted".into(),
                 endpoint_url: "scripted://".into(),
                 model_id: None,
             },
-            applied: Default::default(),
         })
     }
 }
@@ -79,18 +56,9 @@ impl InferencePort for Scripted {
 /// An orchestrator bound to a fresh scripted port answering `reply`, and the
 /// port to read its requests from.
 fn bound(reply: &'static str) -> (Orchestrator, Arc<Scripted>) {
-    bound_with(reply, StopReason::StopSequence, None)
-}
-
-fn bound_with(
-    reply: &'static str,
-    stop: StopReason,
-    context: Option<Arc<RecordingContext>>,
-) -> (Orchestrator, Arc<Scripted>) {
     let port = Arc::new(Scripted {
         seen: Mutex::new(Vec::new()),
         reply,
-        stop,
     });
     let mint: ProviderMint = Arc::new(|pid, provider| {
         assert_eq!(provider, PROVIDER);
@@ -99,13 +67,10 @@ fn bound_with(
     let binding =
         OrchestratorInferenceBinding::per_pass(PROVIDER.into(), mint, Arc::new(|| Some(PID)))
             .with_model(Some(MODEL.into()));
-    let mut orchestrator = Orchestrator::new("orchestrator").with_deferred_inference_port(
+    let orchestrator = Orchestrator::new("orchestrator").with_deferred_inference_port(
         Arc::clone(&port) as Arc<dyn InferencePort + Send + Sync>,
         Arc::new(Mutex::new(Some(binding))),
     );
-    if let Some(context) = context {
-        orchestrator = orchestrator.with_context_port(context);
-    }
     (orchestrator, port)
 }
 
@@ -124,40 +89,6 @@ fn only_request(port: &Scripted) -> InferenceRequest {
     let seen = port.seen.lock().unwrap();
     assert_eq!(seen.len(), 1, "one request, no retry or fallback call");
     seen[0].clone()
-}
-
-#[test]
-fn orchestrator_empty_incomplete_is_typed_not_a_parse_error() {
-    for (reply, stop, incomplete) in [
-        ("", StopReason::MaxTokens, true),
-        ("  \n", StopReason::MaxTokens, true),
-        ("", StopReason::StopSequence, false),
-    ] {
-        let context = Arc::new(RecordingContext {
-            used: Mutex::new(Vec::new()),
-        });
-        let (o, port) = bound_with(reply, stop, Some(Arc::clone(&context)));
-        let result = o.judge_ambiguity(&section(SECTIONS[0]));
-        assert!(
-            matches!(
-                result,
-                Err(OrchestratorInferenceError::EmptyReply { incomplete: i }) if i == incomplete
-            ),
-            "{reply:?}: a blank reply is a typed refusal, not a parse error"
-        );
-        only_request(&port);
-        assert_eq!(
-            *context.used.lock().unwrap(),
-            vec![15],
-            "usage reported first"
-        );
-    }
-    // Partial text keeps today's behavior: the parser decides.
-    let (o, _port) = bound_with(r#"{"dispatch_ambiguity": 0."#, StopReason::MaxTokens, None);
-    assert!(matches!(
-        o.judge_ambiguity(&section(SECTIONS[0])),
-        Err(OrchestratorInferenceError::Completion(_))
-    ));
 }
 
 #[test]

@@ -1,0 +1,1 @@
+{"content":[{"text":"I will read your calendar for that day.","type":"text"},{"id":"toolu_synthetic_01","input":{"end":"2026-12-20T00:00:00Z","start":"2026-12-19T00:00:00Z"},"name":"list_events","type":"tool_use"}],"id":"msg_synthetic_02","model":"claude-haiku-5-5","role":"assistant","stop_reason":"tool_use","type":"message","usage":{"input_tokens":120,"output_tokens":64}}

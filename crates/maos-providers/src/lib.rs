@@ -5,18 +5,22 @@
 //! v0.1-β ships the Anthropic driver (`complete` only). Streaming and
 //! multi-provider CI matrix ship in Story 5.5b.
 
-mod model_identity;
-mod model_wire;
-
 pub mod admitted;
 pub mod anthropic;
+mod anthropic_tool_turn;
 pub mod fixture_replay;
 pub mod gemini;
+mod gemini_tool_turn;
+mod kimi_tool_turn;
+pub mod known_models;
 pub mod model_profiles;
 pub mod ollama;
 pub mod openai;
+mod openai_tool_turn;
 pub mod provider;
 pub mod rate_limit; // Story 6.4 / NFR-Scale-4
+pub mod request_plan;
+mod tool_turn;
 
 pub use admitted::AdmittedModels;
 pub use anthropic::AnthropicProvider;
@@ -29,7 +33,8 @@ pub use rate_limit::{
     ProviderRateLimiter, RetryAfter, TokenBucket,
 };
 
-pub use model_identity::PROVIDER_IDS;
+/// Provider ids understood by the composition root, including keyless replay.
+pub const PROVIDER_IDS: [&str; 5] = ["anthropic", "openai", "gemini", "kimi", "ollama"];
 
 /// The epic spec refers to `ProviderDriver`; the canonical name in this crate
 /// is `Provider` (introduced at Story 1b.4). They are the same trait; the

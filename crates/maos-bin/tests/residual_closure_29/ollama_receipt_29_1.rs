@@ -198,7 +198,6 @@ fn request(model: &str) -> InferenceRequest {
             max_tokens: 64,
             temperature: None,
             model_id: Some(model.into()),
-            ..Default::default()
         },
         Some("ollama".into()),
         Vec::new(),
@@ -375,14 +374,12 @@ fn halted(id: &str, model: &str, endpoint: String, receipt: String) -> RecordedC
             usage: TokenUsage {
                 input_tokens: 9,
                 output_tokens: 3,
-                reasoning_tokens: None,
             },
             provider_attribution: ProviderAttribution {
                 provider_id: id.into(),
                 endpoint_url: endpoint,
                 model_id: Some(model.into()),
             },
-            applied: Default::default(),
         },
     }
 }
@@ -630,19 +627,30 @@ impl maos_domain::ports::IoSubsystemPort for OpenAiWire {
         maos_domain::ports::io_subsystem::HttpExchange,
         maos_domain::ports::io_subsystem::IoError,
     > {
-        assert_eq!(url, "https://api.openai.com/v1/chat/completions");
         let request: serde_json::Value = serde_json::from_slice(body).unwrap();
         let model = request["model"].as_str().unwrap().to_owned();
-        self.0.lock().unwrap().push(request);
-        Ok(maos_domain::ports::io_subsystem::HttpExchange {
-            status: 200,
-            body: serde_json::to_vec(&serde_json::json!({
+        // The reviewed default goes through Responses; the dated holdout pin keeps Chat.
+        let reply = match url {
+            "https://api.openai.com/v1/responses" => serde_json::json!({
+                "id": "resp_run_01",
+                "model": model,
+                "status": "completed",
+                "output": [{"type": "message", "role": "assistant",
+                            "content": [{"type": "output_text", "text": "ok"}]}],
+                "usage": {"input_tokens": 1, "output_tokens": 2}
+            }),
+            "https://api.openai.com/v1/chat/completions" => serde_json::json!({
                 "id": "chatcmpl-run_01",
                 "model": model,
                 "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
                 "usage": {"prompt_tokens": 1, "completion_tokens": 2}
-            }))
-            .unwrap(),
+            }),
+            other => panic!("unexpected endpoint {other}"),
+        };
+        self.0.lock().unwrap().push(request);
+        Ok(maos_domain::ports::io_subsystem::HttpExchange {
+            status: 200,
+            body: serde_json::to_vec(&reply).unwrap(),
             header: None,
         })
     }
@@ -680,7 +688,7 @@ fn openai_collector_uses_dated_orchestrator_override_only_for_that_class() {
     let wire = Arc::new(OpenAiWire::default());
     let secrets: Arc<dyn SecretStore> = Arc::new(OpenAiSecret);
     let default = maos_bin::model_profiles::default_model("openai").unwrap();
-    assert_eq!(default, "gpt-4o-mini");
+    assert_eq!(default, "gpt-6-luna");
     for (orchestrator, expected) in [(true, "gpt-4o-mini-2024-07-18"), (false, default)] {
         let io: Arc<dyn maos_domain::ports::IoSubsystemPort> = wire.clone();
         let driver =
@@ -702,6 +710,6 @@ fn openai_collector_uses_dated_orchestrator_override_only_for_that_class() {
         seen.iter()
             .map(|body| body["model"].as_str().unwrap())
             .collect::<Vec<_>>(),
-        ["gpt-4o-mini-2024-07-18", "gpt-4o-mini"]
+        ["gpt-4o-mini-2024-07-18", "gpt-6-luna"]
     );
 }

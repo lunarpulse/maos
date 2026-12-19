@@ -938,7 +938,7 @@ fn composition_root_does_not_seed_manifest_scopes() {
     // Story 28.4 — 77 → 78: `spirit_eval.rs` joins it (its `spirit_eval/collect.rs` submodule is,
     // like `worker_workspace/quota.rs`, not a top-level file and is not counted).
     // Ring the doorbell, do not widen the wall.
-    const SCANNED_SOURCE_FILES: [(&str, &str); 80] = [
+    const SCANNED_SOURCE_FILES: [(&str, &str); 83] = [
         ("main.rs", include_str!("../src/main.rs")),
         ("workflow.rs", include_str!("../src/workflow.rs")),
         ("invocation.rs", include_str!("../src/invocation.rs")),
@@ -1224,6 +1224,22 @@ fn composition_root_does_not_seed_manifest_scopes() {
         // Story 26.3 — the Worker egress usage meter. It writes cost frames and never seeds the
         // manifest-derived policy table.
         ("egress_usage.rs", include_str!("../src/egress_usage.rs")),
+        // The request's plan shapes and digest. Pure functions of the request; they never seed
+        // the manifest-derived policy table.
+        (
+            "inference_plan.rs",
+            include_str!("../src/inference_plan.rs"),
+        ),
+        // The tool-turn tracer reads the capability registry's verified scope for ownership and
+        // the digest-only replay keeps evidence; neither seeds the manifest-derived policy table.
+        (
+            "continuation_replay.rs",
+            include_str!("../src/continuation_replay.rs"),
+        ),
+        (
+            "continuation_tracer.rs",
+            include_str!("../src/continuation_tracer.rs"),
+        ),
         (
             "model_attribution.rs",
             include_str!("../src/model_attribution.rs"),

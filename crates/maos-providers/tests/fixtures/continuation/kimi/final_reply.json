@@ -1,0 +1,1 @@
+{"choices":[{"finish_reason":"stop","index":0,"message":{"content":"You have a standup at 09:30.","reasoning_content":"The tool returned one event.","role":"assistant"}}],"id":"cmpl-synthetic-01","model":"kimi-k3.1-pro","object":"chat.completion","usage":{"completion_tokens":7,"completion_tokens_details":{"reasoning_tokens":3},"prompt_tokens":11,"total_tokens":18}}

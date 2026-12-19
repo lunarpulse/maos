@@ -65,14 +65,12 @@ impl Provider for CountingProvider {
             usage: TokenUsage {
                 input_tokens: 1,
                 output_tokens: 1,
-                reasoning_tokens: None,
             },
             provider_attribution: ProviderAttribution {
                 provider_id: PROVIDER.into(),
                 endpoint_url: "http://count-stub".into(),
                 model_id: None,
             },
-            applied: Default::default(),
         })
     }
 }

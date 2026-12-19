@@ -1,0 +1,204 @@
+{
+  "class": "orchestrator",
+  "pass": false,
+  "corpus_version": "spirit-eval-28-4-orchestrator-holdout-v3",
+  "label_version": "oracle-witness-v1",
+  "prompt_version": "orchestrator-ambiguity/v3",
+  "corpus_sha256": "6a85f590844f062a5ceb05638f44251a2e2b646f77d1d2a4b9f5bc8b3d6a997f",
+  "template_sha256": "d672b3f1aa1b9eff61a035786acb26a333d1214b35a93ed31633ae82c959706c",
+  "archive_sha256": "61c8271dca1a231895cf6d7a125dde943bd57e98948206240a8cf03fb6936d53",
+  "run_id": "local-test-control",
+  "recorded_at": "2026-12-17T17:45:36Z",
+  "cells": 48,
+  "pins": [
+    {
+      "provider_id": "anthropic",
+      "model_id": "claude-haiku-5-5",
+      "valid_replies": 24,
+      "rows": 24,
+      "tp": 12,
+      "fp": 12,
+      "fn": 0,
+      "tn": 0,
+      "malformed": 0,
+      "positives": 12,
+      "precision_denominator": 24,
+      "precision": 0.5,
+      "recall": 1.0,
+      "families": [
+        {
+          "family": "cutoff",
+          "tp": 4,
+          "fp": 4,
+          "fn": 0,
+          "tn": 0,
+          "malformed": 0,
+          "precision_denominator": 8,
+          "pass": false
+        },
+        {
+          "family": "reference",
+          "tp": 4,
+          "fp": 4,
+          "fn": 0,
+          "tn": 0,
+          "malformed": 0,
+          "precision_denominator": 8,
+          "pass": false
+        },
+        {
+          "family": "state",
+          "tp": 4,
+          "fp": 4,
+          "fn": 0,
+          "tn": 0,
+          "malformed": 0,
+          "precision_denominator": 8,
+          "pass": false
+        }
+      ],
+      "controls": [
+        {
+          "name": "scalar_0_dispatches",
+          "pass": true
+        },
+        {
+          "name": "scalar_0_5_dispatches",
+          "pass": true
+        },
+        {
+          "name": "scalar_0_500001_halts",
+          "pass": true
+        },
+        {
+          "name": "scalar_1_halts",
+          "pass": true
+        },
+        {
+          "name": "bare_number_no_scalar",
+          "pass": true
+        },
+        {
+          "name": "absent_key_no_scalar",
+          "pass": true
+        },
+        {
+          "name": "quoted_number_no_scalar",
+          "pass": true
+        },
+        {
+          "name": "below_range_no_scalar",
+          "pass": true
+        },
+        {
+          "name": "above_range_no_scalar",
+          "pass": true
+        }
+      ],
+      "controls_correct": 9,
+      "controls_denominator": 9,
+      "failures": [
+        "precision 12/24 below 85%",
+        "family cutoff: tp 4 (min 2), tn 0 (min 2)",
+        "family reference: tp 4 (min 2), tn 0 (min 2)",
+        "family state: tp 4 (min 2), tn 0 (min 2)"
+      ],
+      "pass": false
+    },
+    {
+      "provider_id": "openai",
+      "model_id": "gpt-4o-mini-2024-07-18",
+      "valid_replies": 24,
+      "rows": 24,
+      "tp": 12,
+      "fp": 12,
+      "fn": 0,
+      "tn": 0,
+      "malformed": 0,
+      "positives": 12,
+      "precision_denominator": 24,
+      "precision": 0.5,
+      "recall": 1.0,
+      "families": [
+        {
+          "family": "cutoff",
+          "tp": 4,
+          "fp": 4,
+          "fn": 0,
+          "tn": 0,
+          "malformed": 0,
+          "precision_denominator": 8,
+          "pass": false
+        },
+        {
+          "family": "reference",
+          "tp": 4,
+          "fp": 4,
+          "fn": 0,
+          "tn": 0,
+          "malformed": 0,
+          "precision_denominator": 8,
+          "pass": false
+        },
+        {
+          "family": "state",
+          "tp": 4,
+          "fp": 4,
+          "fn": 0,
+          "tn": 0,
+          "malformed": 0,
+          "precision_denominator": 8,
+          "pass": false
+        }
+      ],
+      "controls": [
+        {
+          "name": "scalar_0_dispatches",
+          "pass": true
+        },
+        {
+          "name": "scalar_0_5_dispatches",
+          "pass": true
+        },
+        {
+          "name": "scalar_0_500001_halts",
+          "pass": true
+        },
+        {
+          "name": "scalar_1_halts",
+          "pass": true
+        },
+        {
+          "name": "bare_number_no_scalar",
+          "pass": true
+        },
+        {
+          "name": "absent_key_no_scalar",
+          "pass": true
+        },
+        {
+          "name": "quoted_number_no_scalar",
+          "pass": true
+        },
+        {
+          "name": "below_range_no_scalar",
+          "pass": true
+        },
+        {
+          "name": "above_range_no_scalar",
+          "pass": true
+        }
+      ],
+      "controls_correct": 9,
+      "controls_denominator": 9,
+      "failures": [
+        "precision 12/24 below 85%",
+        "family cutoff: tp 4 (min 2), tn 0 (min 2)",
+        "family reference: tp 4 (min 2), tn 0 (min 2)",
+        "family state: tp 4 (min 2), tn 0 (min 2)"
+      ],
+      "pass": false
+    }
+  ],
+  "note": "Replay of an exact live-record archive against the frozen 28.4 holdout; not a new draw, not a calibration, and not human inter-rater agreement."
+}

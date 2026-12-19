@@ -45,14 +45,12 @@ impl InferencePort for StubInferencePort {
             usage: TokenUsage {
                 input_tokens: 10,
                 output_tokens: 7,
-                reasoning_tokens: None,
             },
             provider_attribution: ProviderAttribution {
                 provider_id: "stub".into(),
                 endpoint_url: "stub://local".into(),
                 model_id: Some("stub-1".into()),
             },
-            applied: Default::default(),
         })
     }
 }

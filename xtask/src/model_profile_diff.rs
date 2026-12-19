@@ -1,303 +1,375 @@
-#![forbid(unsafe_code)]
-
-//! Story 31.5 — resolved-facts diff between two revisions of the reviewed
-//! model profiles and currency policy. Local files only; fails closed.
+//! Resolved-facts diff of the reviewed model profile.
 //!
-//! For the stable union of each policy's allowed `(provider, id)` it prints one
-//! deterministic JSON document with the resolved facts before and after
-//! (`null` where that side's policy does not allow the id). Every changed row
-//! must be declared in the expected-changes TOML; undeclared changes and stale
-//! declarations are reported after the JSON and make the run fail.
+//! The profile file is capability data with inheritance: editing one family
+//! step silently changes every id that resolves through it, including ids no
+//! manifest names yet. This module resolves a fixed, checked-in probe set
+//! (`xtask/model-profile-probes.toml`, plus every id `xtask/model-currency.toml`
+//! allows) through the host's own validating parser, renders the facts, source
+//! and verification date (or the refusal) of each id, and compares the result
+//! with the checked-in golden `xtask/model-profile-resolved.golden.json`.
+//!
+//! Every difference must be declared in `xtask/model-profile-expected-changes.toml`
+//! (provider, id, kind, reason, reviewed date), and every declaration must
+//! correspond to a difference, so the file cannot rot. The probe set must also
+//! cover every id the profile declares, so a new declaration cannot escape the
+//! diff. It reads repo-local files only and opens no socket.
 
-use crate::check_model_currency::{parse_data, Data};
-use maos_bin::model_profiles::{self, ModelProfiles, ProfileSource};
-use serde::Deserialize;
-use serde_json::{json, Map, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Expected {
-    expected_changes: Vec<Change>,
+use maos_bin::model_profiles::{self, ProfileSource};
+use serde_json::{json, Value};
+
+pub const PROFILE: &str = "xtask/model-profiles.toml";
+pub const CURRENCY: &str = "xtask/model-currency.toml";
+pub const PROBES: &str = "xtask/model-profile-probes.toml";
+pub const GOLDEN: &str = "xtask/model-profile-resolved.golden.json";
+pub const EXPECTED: &str = "xtask/model-profile-expected-changes.toml";
+
+/// `provider/id` to its rendered resolution.
+pub type Resolved = BTreeMap<String, Value>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Kind {
+    Added,
+    Removed,
+    Changed,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Change {
-    provider: String,
-    id: String,
+impl Kind {
+    fn parse(text: &str) -> Result<Self, String> {
+        match text {
+            "added" => Ok(Self::Added),
+            "removed" => Ok(Self::Removed),
+            "changed" => Ok(Self::Changed),
+            other => Err(format!("kind `{other}` is not added, removed or changed")),
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Added => "added",
+            Self::Removed => "removed",
+            Self::Changed => "changed",
+        }
+    }
 }
 
-pub(crate) fn read(path: &Path) -> Result<String, String> {
-    std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
+/// One difference between the golden and the current resolution, keyed
+/// `provider/id`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Change {
+    pub key: String,
+    pub kind: Kind,
 }
 
-/// Recursively order object keys so output bytes never depend on the
-/// serializer's map implementation or input order.
-pub(crate) fn canonical(value: Value) -> Value {
-    match value {
-        Value::Object(map) => {
-            let mut keys: Vec<String> = map.keys().cloned().collect();
-            keys.sort();
-            let mut map = map;
-            let mut out = Map::new();
-            for k in keys {
-                if let Some(v) = map.remove(&k) {
-                    out.insert(k, canonical(v));
+#[derive(Debug, Default)]
+pub struct Report {
+    /// One line per problem, each naming the `provider/id` it concerns.
+    pub findings: Vec<String>,
+    /// How many `provider/id` pairs were resolved.
+    pub probed: usize,
+}
+
+pub fn read(root: &Path, rel: &str) -> Result<String, String> {
+    std::fs::read_to_string(root.join(rel)).map_err(|e| format!("{rel}: {e}"))
+}
+
+pub fn table(text: &str, rel: &str) -> Result<toml::Table, String> {
+    text.parse().map_err(|e| format!("{rel}: {e}"))
+}
+
+pub fn strings(value: Option<&toml::Value>) -> Vec<String> {
+    value
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(str::to_owned))
+        .collect()
+}
+
+/// Every `(provider, id)` the profile itself declares: family and version
+/// `declares`, exact `[[models]]` entries and provider defaults.
+fn declared(profile: &toml::Table) -> BTreeSet<(String, String)> {
+    let mut out = BTreeSet::new();
+    for family in profile
+        .get("families")
+        .and_then(toml::Value::as_table)
+        .into_iter()
+        .flat_map(|t| t.values())
+    {
+        let provider = family["provider"].as_str().unwrap_or_default().to_owned();
+        let steps = std::iter::once(family).chain(
+            family
+                .get("versions")
+                .and_then(toml::Value::as_array)
+                .into_iter()
+                .flatten(),
+        );
+        for step in steps {
+            for id in strings(step.get("declares")) {
+                out.insert((provider.clone(), id));
+            }
+        }
+    }
+    for model in profile
+        .get("models")
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        out.insert((
+            model["provider"].as_str().unwrap_or_default().to_owned(),
+            model["id"].as_str().unwrap_or_default().to_owned(),
+        ));
+    }
+    for (provider, entry) in profile
+        .get("providers")
+        .and_then(toml::Value::as_table)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(model) = entry.get("default_model").and_then(toml::Value::as_str) {
+            out.insert((provider.clone(), model.to_owned()));
+        }
+    }
+    out
+}
+
+/// The ids a family grammar spells for `(major, minor)`: with the minor, and
+/// without it when the minor is zero.
+fn spell(grammar: &str, major: u32, minor: u32) -> Vec<String> {
+    let base = grammar.replace("[-{date8}]", "");
+    let with = |minor_text: &str| {
+        base.replace("[-{minor}]", &format!("-{minor_text}"))
+            .replace("[.{minor}]", &format!(".{minor_text}"))
+            .replace("{major}", &major.to_string())
+    };
+    let without = base
+        .replace("[-{minor}]", "")
+        .replace("[.{minor}]", "")
+        .replace("{major}", &major.to_string());
+    let mut out = vec![with(&minor.to_string())];
+    if minor == 0 {
+        out.push(without);
+    }
+    out
+}
+
+/// For every family, the ids spelling the version just below its baseline.
+/// Minors take two digits, so the predecessor of `N.0` is `(N-1).99`, not
+/// `(N-1).9`.
+fn baseline_predecessors(profile: &toml::Table) -> Vec<(String, Vec<String>)> {
+    let mut out = Vec::new();
+    for family in profile
+        .get("families")
+        .and_then(toml::Value::as_table)
+        .into_iter()
+        .flat_map(|t| t.values())
+    {
+        let (Some(provider), Some(grammar), Some(baseline)) = (
+            family.get("provider").and_then(toml::Value::as_str),
+            family.get("grammar").and_then(toml::Value::as_str),
+            family.get("baseline_version").and_then(toml::Value::as_str),
+        ) else {
+            continue;
+        };
+        let Some((major, minor)) = baseline
+            .split_once('.')
+            .and_then(|(a, b)| Some((a.parse::<u32>().ok()?, b.parse::<u32>().ok()?)))
+        else {
+            continue;
+        };
+        let below = match (minor.checked_sub(1), major.checked_sub(1)) {
+            (Some(minor), _) => (major, minor),
+            (None, Some(major)) => (major, 99),
+            (None, None) => continue,
+        };
+        out.push((provider.to_owned(), spell(grammar, below.0, below.1)));
+    }
+    out
+}
+
+/// The probe set: the checked-in probes plus every allowed id.
+fn probe_set(root: &Path) -> Result<BTreeSet<(String, String)>, String> {
+    let probes = table(&read(root, PROBES)?, PROBES)?;
+    let mut set = BTreeSet::new();
+    for (provider, ids) in probes
+        .get("probes")
+        .and_then(toml::Value::as_table)
+        .ok_or_else(|| format!("{PROBES}: missing [probes] table"))?
+    {
+        for id in strings(Some(ids)) {
+            set.insert((provider.clone(), id));
+        }
+    }
+    let currency = table(&read(root, CURRENCY)?, CURRENCY)?;
+    for (provider, entry) in currency
+        .get("providers")
+        .and_then(toml::Value::as_table)
+        .into_iter()
+        .flatten()
+    {
+        for id in strings(entry.get("allowed")) {
+            set.insert((provider.clone(), id));
+        }
+    }
+    Ok(set)
+}
+
+/// Resolve the probe set against the checked worktree's profile.
+pub fn render(root: &Path) -> Result<Resolved, String> {
+    let profiles =
+        model_profiles::parse(&read(root, PROFILE)?).map_err(|e| format!("{PROFILE}: {e}"))?;
+    Ok(probe_set(root)?
+        .into_iter()
+        .map(|(provider, id)| {
+            let value = match profiles.resolve(&provider, &id) {
+                Ok(resolved) => {
+                    let source = match &resolved.source {
+                        ProfileSource::Declared { entry } => format!("declared:{entry}"),
+                        ProfileSource::Inherited { from } => format!("inherited:{from}"),
+                    };
+                    json!({
+                        "result": "resolved",
+                        "facts": resolved.facts,
+                        "source": source,
+                        "verified": resolved.verified,
+                    })
                 }
-            }
-            Value::Object(out)
-        }
-        Value::Array(items) => Value::Array(items.into_iter().map(canonical).collect()),
-        other => other,
-    }
+                Err(refusal) => json!({ "result": "refused", "refusal": refusal.to_string() }),
+            };
+            (format!("{provider}/{id}"), value)
+        })
+        .collect())
 }
 
-/// Terminal-safe diagnostic text: printable ASCII (including `:` separators
-/// and literal backslashes) is unchanged; control and non-ASCII characters are
-/// escaped as `\n`, `\u{1b}`, ... Idempotent on its own output.
-pub(crate) fn safe(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        if c.is_ascii() && !c.is_ascii_control() {
-            out.push(c);
-        } else {
-            out.extend(c.escape_default());
-        }
-    }
-    out
+/// The golden's text for `resolved`: sorted keys, no timestamps.
+pub fn golden_text(resolved: &Resolved) -> String {
+    let mut text = serde_json::to_string_pretty(resolved).expect("values serialize");
+    text.push('\n');
+    text
 }
 
-/// Pure-ASCII JSON: every non-ASCII char (only possible inside strings) becomes
-/// `\uXXXX`, using UTF-16 surrogate pairs above the BMP. Parsed values are unchanged.
-pub(crate) fn ascii_json(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut units = [0u16; 2];
-    for c in text.chars() {
-        if c.is_ascii() {
-            out.push(c);
-        } else {
-            for u in c.encode_utf16(&mut units) {
-                out.push_str(&format!("\\u{u:04x}"));
-            }
+pub fn read_golden(root: &Path) -> Result<Resolved, String> {
+    serde_json::from_str(&read(root, GOLDEN)?).map_err(|e| format!("{GOLDEN}: {e}"))
+}
+
+/// Differences from `golden` to `current`, sorted.
+pub fn changes(golden: &Resolved, current: &Resolved) -> Vec<Change> {
+    let mut out = Vec::new();
+    for (key, value) in current {
+        match golden.get(key) {
+            None => out.push(Change {
+                key: key.clone(),
+                kind: Kind::Added,
+            }),
+            Some(old) if old != value => out.push(Change {
+                key: key.clone(),
+                kind: Kind::Changed,
+            }),
+            Some(_) => {}
         }
     }
-    out
-}
-
-pub(crate) fn ident(provider: &str, id: &str) -> String {
-    format!("{provider}:{id}")
-}
-
-/// One side of a row: `null` when the side's policy does not allow the id.
-fn side(
-    profiles: &ModelProfiles,
-    policy: &Data,
-    provider: &str,
-    id: &str,
-    label: &str,
-) -> Result<Value, String> {
-    if !policy.allowed_ids().any(|(p, m)| p == provider && m == id) {
-        return Ok(Value::Null);
-    }
-    let r = profiles.resolve(provider, id).map_err(|e| {
-        format!(
-            "{label}: allowed `{}` does not resolve: {}",
-            ident(provider, id),
-            e
-        )
-    })?;
-    let provenance = match &r.source {
-        ProfileSource::Declared { entry } => json!({ "kind": "declared", "entry": entry }),
-        ProfileSource::Inherited { from } => json!({ "kind": "inherited", "from": from }),
-    };
-    let snapshot = r
-        .snapshot_date
-        .map(|d| String::from_utf8_lossy(&d).into_owned());
-    Ok(json!({
-        "facts": r.facts,
-        "provenance": provenance,
-        "verified": r.verified,
-        "snapshot": snapshot,
-        "default": profiles.default_model(provider) == Some(id),
-    }))
-}
-
-/// Every supported provider must declare a default, and each default must be
-/// in the same side's allowed list, so a default change or removal cannot hide
-/// outside the diffed rows.
-fn check_coherent(profiles: &ModelProfiles, policy: &Data, label: &str) -> Result<(), String> {
-    for provider in model_profiles::PROVIDER_IDS {
-        if profiles.default_model(provider).is_none() {
-            return Err(format!(
-                "{label}: provider `{}` has no default model",
-                provider
-            ));
-        }
-    }
-    for (provider, model) in profiles.defaults() {
-        if !policy
-            .allowed_ids()
-            .any(|(p, m)| p == provider && m == model)
-        {
-            return Err(format!(
-                "{label}: default `{}` is not in that side's allowed list",
-                ident(provider, model)
-            ));
-        }
-    }
-    Ok(())
-}
-
-/// Both revisions parsed and cross-checked (defaults present and allowed).
-pub(crate) struct Snapshots {
-    pub(crate) before: ModelProfiles,
-    pub(crate) after: ModelProfiles,
-    pub(crate) before_data: Data,
-    pub(crate) after_data: Data,
-}
-
-/// One `(provider, id)` row of the stable union with both resolved sides.
-pub(crate) struct Row {
-    pub(crate) provider: String,
-    pub(crate) id: String,
-    pub(crate) before: Value,
-    pub(crate) after: Value,
-}
-
-pub(crate) fn load(
-    before_profiles: &Path,
-    after_profiles: &Path,
-    before_policy: &Path,
-    after_policy: &Path,
-) -> Result<Snapshots, String> {
-    let profiles = |path: &Path, label: &str| {
-        model_profiles::parse(&read(path)?).map_err(|e| format!("{label} profiles: {e}"))
-    };
-    let before = profiles(before_profiles, "before")?;
-    let after = profiles(after_profiles, "after")?;
-    let policy = |path: &Path, label: &str| {
-        parse_data(&read(path)?).map_err(|e| format!("{label} policy: {e}"))
-    };
-    let before_data = policy(before_policy, "before")?;
-    let after_data = policy(after_policy, "after")?;
-
-    check_coherent(&before, &before_data, "before")?;
-    check_coherent(&after, &after_data, "after")?;
-    Ok(Snapshots {
-        before,
-        after,
-        before_data,
-        after_data,
-    })
-}
-
-/// Every row of the stable union of both policies' allowed ids, in order.
-/// A row is changed when `before != after`.
-pub(crate) fn resolve_rows(snaps: &Snapshots) -> Result<Vec<Row>, String> {
-    let union: BTreeSet<(&str, &str)> = snaps
-        .before_data
-        .allowed_ids()
-        .chain(snaps.after_data.allowed_ids())
-        .collect();
-    let mut rows = Vec::with_capacity(union.len());
-    for (provider, id) in union {
-        let before = side(&snaps.before, &snaps.before_data, provider, id, "before")?;
-        let after = side(&snaps.after, &snaps.after_data, provider, id, "after")?;
-        rows.push(Row {
-            provider: provider.to_owned(),
-            id: id.to_owned(),
-            before,
-            after,
+    for key in golden.keys().filter(|k| !current.contains_key(*k)) {
+        out.push(Change {
+            key: key.clone(),
+            kind: Kind::Removed,
         });
     }
-    Ok(rows)
+    out.sort();
+    out
 }
 
-pub(crate) fn run(
-    before_profiles: &Path,
-    after_profiles: &Path,
-    before_policy: &Path,
-    after_policy: &Path,
-    expected_changes: &Path,
-) -> Result<(), String> {
-    run_unescaped(
-        before_profiles,
-        after_profiles,
-        before_policy,
-        after_policy,
-        expected_changes,
-    )
-    .map_err(|e| safe(&e))
-}
-
-fn run_unescaped(
-    before_profiles: &Path,
-    after_profiles: &Path,
-    before_policy: &Path,
-    after_policy: &Path,
-    expected_changes: &Path,
-) -> Result<(), String> {
-    let snaps = load(before_profiles, after_profiles, before_policy, after_policy)?;
-
-    let expected_text = read(expected_changes)?;
-    let expected: Expected = toml::from_str(&expected_text)
-        .map_err(|e| format!("{}: {e}", expected_changes.display()))?;
-    let mut declared = BTreeSet::new();
-    for c in &expected.expected_changes {
-        if !declared.insert((c.provider.clone(), c.id.clone())) {
+/// The declared changes, as `provider/id` and kind.
+pub fn expected(root: &Path) -> Result<Vec<Change>, String> {
+    let doc = table(&read(root, EXPECTED)?, EXPECTED)?;
+    let mut out = Vec::new();
+    for (i, entry) in doc
+        .get("change")
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        let field = |name: &str| {
+            entry
+                .get(name)
+                .and_then(toml::Value::as_str)
+                .filter(|v| !v.trim().is_empty())
+                .ok_or_else(|| format!("{EXPECTED}: change {i} needs a non-empty `{name}`"))
+        };
+        let reviewed = field("reviewed")?;
+        let well_formed = reviewed.len() == 10
+            && reviewed.bytes().enumerate().all(|(n, b)| {
+                if matches!(n, 4 | 7) {
+                    b == b'-'
+                } else {
+                    b.is_ascii_digit()
+                }
+            });
+        if !well_formed {
             return Err(format!(
-                "{}: duplicate expected change `{}`",
-                expected_changes.display(),
-                ident(&c.provider, &c.id)
+                "{EXPECTED}: change {i} `reviewed` is not a YYYY-MM-DD date"
+            ));
+        }
+        field("reason")?;
+        out.push(Change {
+            key: format!("{}/{}", field("provider")?, field("id")?),
+            kind: Kind::parse(field("kind")?)
+                .map_err(|e| format!("{EXPECTED}: change {i}: {e}"))?,
+        });
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// Compare the current resolution with the golden under the declared changes.
+pub fn audit(root: &Path) -> Result<Report, String> {
+    let current = render(root)?;
+    let golden = read_golden(root)?;
+    let actual = changes(&golden, &current);
+    let declared_changes = expected(root)?;
+    let mut report = Report {
+        probed: current.len(),
+        ..Report::default()
+    };
+
+    let profile = table(&read(root, PROFILE)?, PROFILE)?;
+    let probes = probe_set(root)?;
+    for (provider, id) in declared(&profile).difference(&probes) {
+        report.findings.push(format!(
+            "`{provider}/{id}` is declared by the profile but is not in {PROBES}"
+        ));
+    }
+    for (provider, spellings) in baseline_predecessors(&profile) {
+        if !spellings
+            .iter()
+            .any(|id| probes.contains(&(provider.clone(), id.clone())))
+        {
+            report.findings.push(format!(
+                "`{provider}/{}` is the version just below a family baseline but is not in {PROBES}",
+                spellings[0]
             ));
         }
     }
-
-    let mut rows = Vec::new();
-    let mut changed = BTreeSet::new();
-    for row in resolve_rows(&snaps)? {
-        if row.after != row.before {
-            changed.insert((row.provider.clone(), row.id.clone()));
+    for change in &actual {
+        if !declared_changes.contains(change) {
+            report.findings.push(format!(
+                "unexpected {} resolution of `{}`: declare it in {EXPECTED} or restore the profile",
+                change.kind.name(),
+                change.key
+            ));
         }
-        rows.push(json!({
-            "provider": row.provider,
-            "id": row.id,
-            "before": row.before,
-            "after": row.after,
-        }));
     }
-
-    let name = |entries: std::collections::btree_set::Difference<'_, (String, String)>| {
-        entries.map(|(p, i)| ident(p, i)).collect::<Vec<_>>()
-    };
-    let unexpected = name(changed.difference(&declared));
-    let missing = name(declared.difference(&changed));
-    let report = canonical(json!({
-        "rows": rows,
-        "unexpected": unexpected,
-        "missing": missing,
-    }));
-    let text = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
-    println!("{}", ascii_json(&text));
-
-    if unexpected.is_empty() && missing.is_empty() {
-        return Ok(());
+    for change in &declared_changes {
+        if !actual.contains(change) {
+            report.findings.push(format!(
+                "{EXPECTED} declares a {} change of `{}` that did not occur",
+                change.kind.name(),
+                change.key
+            ));
+        }
     }
-    let escape_all = |names: &[String]| -> String {
-        names
-            .iter()
-            .map(|n| n.clone())
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    let mut why = Vec::new();
-    if !unexpected.is_empty() {
-        why.push(format!("undeclared changes: {}", escape_all(&unexpected)));
-    }
-    if !missing.is_empty() {
-        why.push(format!("stale declarations: {}", escape_all(&missing)));
-    }
-    Err(format!("model-profile-diff: {}", why.join("; ")))
+    Ok(report)
 }

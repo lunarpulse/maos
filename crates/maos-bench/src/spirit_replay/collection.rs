@@ -289,7 +289,7 @@ pub fn admit_collection(
         class,
         admission_path,
         trusted_admission_sha256,
-        hello_nash::hello_for_replay,
+        hello_nash::hello_for_collection,
     )?;
     if class == "nash"
         && admitted.plan.prompt_version != hello_nash::NASH_COLLECTION_REVISION.prompt_version()
@@ -591,14 +591,12 @@ mod tests {
                     usage: TokenUsage {
                         input_tokens: 9,
                         output_tokens: 3,
-                        reasoning_tokens: None,
                     },
                     provider_attribution: ProviderAttribution {
                         provider_id: self.0.into(),
                         endpoint_url: format!("https://{}.invalid", self.0),
                         model_id: req.options.model_id.clone(),
                     },
-                    applied: Default::default(),
                 },
             })
         }
@@ -703,6 +701,91 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The collected archive with cell `index` rewritten as a thinking-only cap
+    /// exhaustion (`max_tokens`, empty text), stored beside it with its digest.
+    fn with_capped_cell(path: &Path, index: usize) -> (PathBuf, String) {
+        let mut doc: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        doc["cells"][index]["completion"]["text"] = json!("");
+        doc["cells"][index]["completion"]["stop_reason"] = json!("max_tokens");
+        let bytes = serde_json::to_vec(&doc).unwrap();
+        let capped = path.with_file_name("capped.json");
+        std::fs::write(&capped, &bytes).unwrap();
+        (capped, sha256_hex(&bytes))
+    }
+
+    #[test]
+    fn empty_incomplete_cell_scores_wrong_not_fatal_for_orchestrator() {
+        let dir = private_tempdir();
+        let revision = super::super::COLLECTION_REVISION;
+        let (out, _) = collect(dir.path(), revision);
+        let pins = super::super::ORCHESTRATOR_PINS.len();
+        let (capped, digest) = with_capped_cell(&out, 0);
+        let super::super::ReplayReport::Orchestrator(report) =
+            super::super::replay("orchestrator", &capped, &digest)
+                .expect("a cut-off cell is scored, not refused")
+        else {
+            panic!("wrong report class");
+        };
+        assert!(!report.pass);
+        assert_eq!(report.pins.len(), pins);
+        // The cut-off cell is a malformed reply on its pin; the other pin is untouched.
+        assert_eq!(report.pins[0].valid_replies, 23);
+        assert_eq!(report.pins[1].valid_replies, 24);
+        assert_eq!(report.pins[0].counts.tp + report.pins[0].counts.fp, 23);
+        assert_eq!(
+            (report.pins[1].counts.tp, report.pins[1].counts.fp),
+            (12, 12)
+        );
+    }
+
+    #[test]
+    fn spirit_reports_label_applied_unrecorded() {
+        use maos_domain::ports::inference::Applied;
+        let dir = private_tempdir();
+        let revision = super::super::COLLECTION_REVISION;
+        let (out, digest) = collect(dir.path(), revision);
+        let super::super::ReplayReport::Orchestrator(report) =
+            super::super::replay("orchestrator", &out, &digest).unwrap()
+        else {
+            panic!("wrong report class");
+        };
+        assert_eq!(report.applied, "unrecorded:pre_s6_replay");
+
+        // The label follows what the archive reports, and nothing else moves with it.
+        let packet = super::super::packet_for(revision);
+        let matrix = super::super::Matrix::load(packet).unwrap();
+        let cells = matrix.cells().unwrap();
+        let expected = super::super::archive::Expected {
+            class: super::super::ORCHESTRATOR,
+            corpus_version: packet.corpus_version,
+            corpus_sha256: packet.sha256,
+            label_version: packet.label_version,
+            prompt_version: revision.version(),
+            template_sha256: super::super::template_pin(revision),
+            cells: &cells,
+        };
+        let archive = super::super::archive::read(&out, &expected, &digest)
+            .unwrap()
+            .with_applied(Applied::NOT_CAPTURED);
+        let other =
+            super::super::score_orchestrator(revision, &matrix.rows, &archive, &digest).unwrap();
+        assert_eq!(other.applied, "unrecorded:not_captured");
+        let baseline = include_str!("testdata/baseline_orchestrator_report.json");
+        crate::spirit_replay::assert_applied_over_baseline(
+            &report,
+            "unrecorded:pre_s6_replay",
+            baseline,
+            &["archive_sha256", "recorded_at"],
+        );
+        crate::spirit_replay::assert_applied_over_baseline(
+            &other,
+            "unrecorded:not_captured",
+            baseline,
+            &["archive_sha256", "recorded_at"],
+        );
     }
 
     #[test]
@@ -1239,5 +1322,73 @@ mod tests {
         wrong["template_sha256"] = json!(v1.template_sha256);
         let (path, sha) = write(&wrong);
         assert!(admit_replay("nash", &path, &sha).is_err());
+    }
+
+    /// The frozen Hello packet was recorded under an id the live manifest has
+    /// since replaced: trusted replay still derives its plan under the recorded
+    /// identity, but a new collection of it is refused at admission and at
+    /// recording, with no driver ever created.
+    #[test]
+    fn a_new_hello_collection_of_the_replaced_identity_packet_is_refused_before_any_driver() {
+        let dir = private_tempdir();
+        let facts = hello_nash::frozen_facts();
+        let replay = hello_nash::hello_for_replay(&facts).expect("trusted replay derives a plan");
+        let recorded: BTreeSet<_> = replay.jobs.iter().map(|job| job.model_id.clone()).collect();
+
+        let mut decision = admission_for(&replay);
+        decision["predecessors"] = chain(&["orchestrator"]);
+        decision["hello"] = json!(facts
+            .iter()
+            .map(|fact| json!({
+                "row_id": fact.row_id, "caller_id": fact.caller_id,
+                "session_id": fact.session_id, "policy_version": fact.policy_version,
+                "issued_provider": fact.issued_provider, "posture": fact.posture,
+                "halt_tags": fact.halt_tags, "tl_path": fact.tl_path,
+                "issuer_evidence": fact.issuer_evidence,
+                "policy_evidence": fact.policy_evidence,
+                "resolver_evidence": fact.resolver_evidence,
+            }))
+            .collect::<Vec<_>>());
+        let path = dir.path().join("hello-admission.json");
+        let bytes = serde_json::to_vec(&decision).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        let sha = sha256_hex(&bytes);
+        admit_replay("hello-spirit", &path, &sha).expect("a retained admission replays");
+        let refusal = admit_collection("hello-spirit", &path, &sha)
+            .err()
+            .expect("a new collection of the historical packet");
+        assert!(refusal.contains("historical replay-only"), "{refusal}");
+        for model in &recorded {
+            assert!(!refusal.contains(model.as_str()), "{refusal}");
+        }
+
+        // A collection built around it anyway reaches recording with a valid
+        // grant and is refused before the driver factory runs.
+        let collection = Collection {
+            class: "hello-spirit",
+            plan: replay,
+            run_id: "local-test-control".into(),
+            hello: facts,
+            admission_sha256: "1".repeat(64),
+        };
+        authorize(dir.path(), &collection);
+        let factories = AtomicUsize::new(0);
+        let result = collection.record(
+            |_| {
+                factories.fetch_add(1, Ordering::SeqCst);
+                Ok(BTreeMap::new())
+            },
+            dir.path(),
+            "a.json",
+        );
+        match result {
+            Err(CollectionError::Refused(message)) => {
+                assert!(message.contains("historical replay-only"), "{message}");
+            }
+            other => panic!("{:?}", other.err()),
+        }
+        assert_eq!(factories.load(Ordering::SeqCst), 0, "a driver was created");
+        let (grant, marker) = authorization_paths(dir.path(), &"1".repeat(64));
+        assert!(grant.exists() && !marker.exists(), "the grant was spent");
     }
 }

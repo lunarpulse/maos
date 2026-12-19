@@ -46,7 +46,7 @@ description = "MAOS Researcher v0.5 reference Spirit — survey-mode distillatio
 # Story 17-11 (review ruling 2026-10-24): `openai` is declared too, so an
 # OpenAI-only box (router default `openai`) is not refused at issuance. The
 # model is the router's OpenAI pin (`main.rs` `OpenAiProvider::new`).
-provider.complete = ["anthropic.claude-sonnet-5-5", "openai.gpt-4o-mini"]
+provider.complete = ["anthropic.claude-sonnet-5-5", "openai.gpt-6-luna"]
 
 [capabilities.required.loom]
 read = true

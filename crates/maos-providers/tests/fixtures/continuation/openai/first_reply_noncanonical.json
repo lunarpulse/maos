@@ -1,0 +1,5 @@
+{"id":"resp_synthetic_01", "object":"response", "status":"completed", "model":"gpt-6-sol",
+ "output":[ {"type" : "reasoning", "id":"rs_synthetic_01", "summary":[],
+  "encrypted_content":"SYNTHETIC-PLACEHOLDER-CIPHERTEXT-NOT-A-VENDOR-VALUE", "counter":18446744073709551617},
+  {"name":"list_events","arguments":"{\"start\":\"2026-12-19T00:00:00Z\",\"end\":\"2026-12-20T00:00:00Z\"}","call_id":"call_synthetic_01","id":"fc_synthetic_01","type":"function_call","note":"caf\u00e9 \u2603","ratio":1.0e0} ],
+ "usage":{"input_tokens":11,"output_tokens":7,"output_tokens_details":{"reasoning_tokens":3}}}

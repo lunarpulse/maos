@@ -49,7 +49,7 @@ use maos_domain::approval_hold::HoldClock;
 use maos_domain::invariants::i1::{CapabilityToken, IntentClass, Scope};
 use maos_domain::invariants::i4::ApprovalDecision;
 use maos_domain::ports::inference::{
-    InferenceError, InferenceOptions, InferencePort, InferenceRequest, InferenceResponse,
+    Applied, InferenceError, InferenceOptions, InferencePort, InferenceRequest, InferenceResponse,
     ModelObservation, ProviderAttribution, StopReason, TokenUsage,
 };
 use maos_kernel_core::inference::router::MultiProviderRouter;
@@ -155,8 +155,9 @@ impl Provider for Local {
                 usage: TokenUsage {
                     input_tokens: input,
                     output_tokens: output,
-                    reasoning_tokens: None,
                 },
+                applied: Applied::NOT_CAPTURED,
+                reasoning_tokens: None,
             }));
         }
         match behavior {
@@ -172,14 +173,12 @@ impl Provider for Local {
                     usage: TokenUsage {
                         input_tokens: input,
                         output_tokens: output,
-                        reasoning_tokens: None,
                     },
                     provider_attribution: ProviderAttribution {
                         provider_id: "local".into(),
                         endpoint_url: "http://localhost".into(),
                         model_id: Some("m".into()),
                     },
-                    applied: Default::default(),
                 })
             }
         }
@@ -213,6 +212,15 @@ struct Bud {
 
 impl Bud {
     fn new(p: Plane, policy_text: &str) -> Self {
+        Self::with_driver(p, policy_text, |local| local as Arc<dyn Provider>)
+    }
+
+    /// As [`Self::new`], with the guarded driver built from the scripted local one.
+    fn with_driver(
+        p: Plane,
+        policy_text: &str,
+        driver: impl FnOnce(Arc<Local>) -> Arc<dyn Provider>,
+    ) -> Self {
         let pid = p.scheduler.resolve_pid(SPIRIT).expect("pid");
         // hello-spirit also declares the `local` inference scope.
         p.world.policy.mutate(|inner| {
@@ -248,7 +256,7 @@ impl Bud {
             on_enter: StdMutex::default(),
         });
         let mut drivers: BTreeMap<String, Arc<dyn Provider>> =
-            BTreeMap::from([("local".to_owned(), local.clone() as Arc<dyn Provider>)]);
+            BTreeMap::from([("local".to_owned(), driver(local.clone()))]);
         guard_providers(&mut drivers, &ctl);
         let router = Arc::new(MultiProviderRouter::new(drivers, Some("local".into())));
         let port = Arc::new(InferencePortAdapter::new(
@@ -1266,6 +1274,1542 @@ fn r5_expiry_between_reservation_and_dispatch_is_a_not_dispatched_row() {
     );
 }
 
+/// A transport that counts POSTs and answers each with the current canned bytes.
+struct Wire {
+    posts: AtomicUsize,
+    reply: StdMutex<Vec<u8>>,
+}
+
+impl maos_domain::ports::IoSubsystemPort for Wire {
+    fn http_get(&self, _url: &str) -> Result<Vec<u8>, maos_domain::ports::io_subsystem::IoError> {
+        unimplemented!()
+    }
+
+    fn http_post(
+        &self,
+        _url: &str,
+        _body: &[u8],
+        _headers: &[(&str, &str)],
+    ) -> Result<Vec<u8>, maos_domain::ports::io_subsystem::IoError> {
+        self.posts.fetch_add(1, Ordering::SeqCst);
+        Ok(self.reply.lock().unwrap().clone())
+    }
+}
+
+/// A reasoning intent the driver refuses locally is refused before anything is reserved: no
+/// transport call, no spend, no ledger record and no admission consumed (the epoch has exactly
+/// one admission, still available afterwards). A malformed REPLY is different: the request was
+/// sent, so it stays charged at its reservation.
+#[test]
+fn a_locally_refused_reasoning_intent_is_not_spend_but_a_malformed_reply_is() {
+    use maos_domain::ports::inference::{Effort, ReasoningIntent, Unsatisfiable};
+    let policy = json!({
+        "version": 1, "delta_ms": 1000, "max_admissions": 1, "max_outstanding": 1,
+        "max_attempt_micro_usd": 1000,
+        "prices": [{"provider":"local","model":"claude-fable-5","in_micro_per_1k":100,
+                    "out_micro_per_1k":300,"max_input_tokens":1000,"default":true}],
+        "budgets": [{"spirit": SPIRIT, "limit_micro_usd": 100_000}],
+    })
+    .to_string();
+    let wire = Arc::new(Wire {
+        posts: AtomicUsize::new(0),
+        reply: StdMutex::new(b"not json".to_vec()),
+    });
+    let transport = Arc::clone(&wire);
+    let h = Bud::with_driver(Plane::sso(override_permit(&alice())), &policy, move |_| {
+        Arc::new(
+            maos_providers::AnthropicProvider::with_api_key(
+                transport,
+                "https://api.anthropic.com".into(),
+                "claude-fable-5".into(),
+                "fake-key".into(),
+            )
+            .unwrap(),
+        )
+    });
+    h.ctl.tick().unwrap();
+    let request = |intent: ReasoningIntent| {
+        let mut options = InferenceOptions::default();
+        options.max_tokens = 10;
+        h.port.complete(
+            InferenceRequest::new(
+                h.pid,
+                h.token.clone(),
+                "hello".into(),
+                options,
+                Some("local".into()),
+                vec![],
+            )
+            .with_reasoning(intent),
+        )
+    };
+    let spend = || {
+        h.p.world
+            .transparency_log
+            .budget_spend(SPIRIT, "2023-11")
+            .unwrap()
+    };
+
+    // `claude-fable-5` has no off switch: refused under `Refuse` before the wire.
+    assert!(request(ReasoningIntent {
+        effort: Some(Effort::Off),
+        if_unsatisfiable: Unsatisfiable::Refuse,
+    })
+    .is_err());
+    assert_eq!(wire.posts.load(Ordering::SeqCst), 0, "no transport call");
+    assert_eq!(spend(), 0, "a refused intent is not spend");
+    assert_eq!(
+        h.attempts(),
+        vec![],
+        "a refused intent writes no reservation"
+    );
+
+    // Repeated local refusals consume no admission.
+    for _ in 0..3 {
+        assert!(request(ReasoningIntent {
+            effort: Some(Effort::Off),
+            if_unsatisfiable: Unsatisfiable::Refuse,
+        })
+        .is_err());
+    }
+    assert_eq!(h.attempts(), vec![]);
+
+    // Control: with the epoch's one admission still available, a sendable request whose reply
+    // is malformed was dispatched, so it is charged.
+    assert!(request(ReasoningIntent::default()).is_err());
+    assert_eq!(wire.posts.load(Ordering::SeqCst), 1);
+    assert_eq!(spend(), 103_000, "a malformed reply stays charged");
+    assert_eq!(h.attempts(), vec![("unknown".to_owned(), 103_000, None)]);
+}
+
+/// What the Anthropic version the driver sends cannot serve is refused before anything is
+/// reserved, like any local refusal: a requested temperature under `Refuse` (the version removes
+/// sampling) and an output cap outside the served range make no transport call, spend nothing,
+/// write no ledger record and consume no admission (the epoch's one admission is still there for
+/// the control).
+#[test]
+fn a_request_the_sent_api_version_cannot_serve_is_refused_before_a_reservation() {
+    use maos_domain::ports::inference::{ReasoningIntent, Unsatisfiable};
+    let policy = json!({
+        "version": 1, "delta_ms": 1000, "max_admissions": 1, "max_outstanding": 1,
+        "max_attempt_micro_usd": 50_000,
+        "prices": [{"provider":"local","model":"claude-fable-5","in_micro_per_1k":100,
+                    "out_micro_per_1k":300,"max_input_tokens":1000,"default":true},
+                   {"provider":"local","model":"claude-haiku-4-5-20251001","in_micro_per_1k":100,
+                    "out_micro_per_1k":300,"max_input_tokens":1000},
+                   {"provider":"local","model":"claude-fable-9","in_micro_per_1k":100,
+                    "out_micro_per_1k":300,"max_input_tokens":1000}],
+        "budgets": [{"spirit": SPIRIT, "limit_micro_usd": 100_000}],
+    })
+    .to_string();
+    let wire = Arc::new(Wire {
+        posts: AtomicUsize::new(0),
+        reply: StdMutex::new(b"not json".to_vec()),
+    });
+    let transport = Arc::clone(&wire);
+    let h = Bud::with_driver(Plane::sso(override_permit(&alice())), &policy, move |_| {
+        Arc::new(
+            maos_providers::AnthropicProvider::with_api_key(
+                transport,
+                "https://api.anthropic.com".into(),
+                "claude-fable-5".into(),
+                "fake-key".into(),
+            )
+            .unwrap(),
+        )
+    });
+    h.ctl.tick().unwrap();
+    let request = |max_tokens: u32,
+                   temperature: Option<f32>,
+                   if_unsatisfiable: Unsatisfiable,
+                   model: Option<&str>| {
+        let options = InferenceOptions {
+            max_tokens,
+            temperature,
+            model_id: model.map(str::to_owned),
+            ..Default::default()
+        };
+        h.port.complete(
+            InferenceRequest::new(
+                h.pid,
+                h.token.clone(),
+                "hello".into(),
+                options,
+                Some("local".into()),
+                vec![],
+            )
+            .with_reasoning(ReasoningIntent {
+                effort: None,
+                if_unsatisfiable,
+            }),
+        )
+    };
+    let spend = || {
+        h.p.world
+            .transparency_log
+            .budget_spend(SPIRIT, "2023-11")
+            .unwrap()
+    };
+    // The driver's own refusals, not the budget's: the policy ceiling above lets every priced
+    // worst case through, so a budget refusal (a 503 code) would mean the driver was not reached.
+    let cap_refusal = |result: Result<InferenceResponse, InferenceError>| match result {
+        Err(InferenceError::MalformedResponse(message)) => {
+            assert_eq!(
+                message,
+                "request refused: the output cap is outside the served range"
+            )
+        }
+        other => panic!("expected the driver's cap refusal, got {other:?}"),
+    };
+    let sampling_refusal = |result: Result<InferenceResponse, InferenceError>| match result {
+        Err(InferenceError::MalformedResponse(message)) => {
+            assert_eq!(message, "reasoning intent unsatisfiable: sampling_not_sent")
+        }
+        other => panic!("expected the driver's refusal, got {other:?}"),
+    };
+
+    for _ in 0..2 {
+        sampling_refusal(request(10, Some(0.25), Unsatisfiable::Refuse, None));
+        cap_refusal(request(0, None, Unsatisfiable::DegradeAndRecord, None));
+        cap_refusal(request(
+            128_001,
+            None,
+            Unsatisfiable::DegradeAndRecord,
+            None,
+        ));
+        // Priced and admitted by the budget, but not served on the sent version: a dated
+        // snapshot and a later version no reviewed evidence names.
+        for model in ["claude-haiku-4-5-20251001", "claude-fable-9"] {
+            let refused = request(10, None, Unsatisfiable::DegradeAndRecord, Some(model));
+            assert!(
+                matches!(refused, Err(InferenceError::ModelPinRefused)),
+                "{model}: {refused:?}"
+            );
+        }
+    }
+    assert_eq!(wire.posts.load(Ordering::SeqCst), 0, "no transport call");
+    assert_eq!(spend(), 0, "a refused request is not spend");
+    assert_eq!(
+        h.attempts(),
+        vec![],
+        "a refused request writes no reservation"
+    );
+
+    // Control: the admission is still available, so a sendable request whose reply is
+    // malformed was dispatched and stays charged.
+    assert!(request(10, Some(0.25), Unsatisfiable::DegradeAndRecord, None).is_err());
+    assert_eq!(wire.posts.load(Ordering::SeqCst), 1);
+    assert_eq!(spend(), 103_000);
+}
+
+/// A continuation the driver refuses is refused before anything is reserved, like any local
+/// refusal: a context that no longer matches the held artifact, no authenticated owner, a replay
+/// stand-in. The refusals below are the DRIVER's own (a budget refusal would be a 503 code), and
+/// none makes a transport call, adds a ledger attempt or spends. The continuation's own bytes
+/// count toward the input ceiling, so an oversized context is refused by the budget instead.
+fn driver_refuses_a_continuation(
+    model: &str,
+    reply: &[u8],
+    carries_system: bool,
+    make: impl FnOnce(Arc<Wire>) -> Arc<dyn Provider>,
+) {
+    use maos_domain::ports::continuation::{
+        AuthenticatedScope, ContinuationOutcome, ContinuationRefusal, ContinuationRequest,
+        HeldContinuation, OwnerAuthority, ToolDefinition, ToolResult,
+    };
+    let policy = json!({
+        "version": 1, "delta_ms": 1000, "max_admissions": 8, "max_outstanding": 4,
+        "max_attempt_micro_usd": 50_000,
+        "prices": [{"provider":"local","model":model,"in_micro_per_1k":100,
+                    "out_micro_per_1k":300,"max_input_tokens":1000,"default":true}],
+        "budgets": [{"spirit": SPIRIT, "limit_micro_usd": 1_000_000}],
+    })
+    .to_string();
+    let wire = Arc::new(Wire {
+        posts: AtomicUsize::new(0),
+        reply: StdMutex::new(reply.to_vec()),
+    });
+    let transport = Arc::clone(&wire);
+    let h = Bud::with_driver(Plane::sso(override_permit(&alice())), &policy, move |_| {
+        make(transport)
+    });
+    h.ctl.tick().unwrap();
+    let spend = || {
+        h.p.world
+            .transparency_log
+            .budget_spend(SPIRIT, "2023-11")
+            .unwrap()
+    };
+    let authority = OwnerAuthority::new(|_| {
+        Some(AuthenticatedScope {
+            principal: "alice".into(),
+            task: "task-1".into(),
+        })
+    });
+    let tool = ToolDefinition {
+        name: "list_events".into(),
+        description: "List events.".into(),
+        input_schema: json!({"type": "object"}),
+    };
+    let build = |prompt: &str, ctx: ContinuationRequest| {
+        InferenceRequest::new(
+            h.pid,
+            h.token.clone(),
+            prompt.into(),
+            InferenceOptions {
+                max_tokens: 100,
+                ..Default::default()
+            },
+            Some("local".into()),
+            vec![],
+        )
+        .with_continuation(ctx)
+    };
+    let first = |prompt: &str, owner: bool, system: Option<String>| {
+        build(
+            prompt,
+            ContinuationRequest::first_turn(
+                owner.then(|| authority.owner_of(&h.token)).flatten(),
+                system,
+                vec![tool.clone()],
+            ),
+        )
+    };
+
+    // The control: a matching first turn is dispatched, priced and settled once.
+    let sent = first("question", true, None);
+    h.port.complete(sent.clone()).expect("the first turn");
+    let ContinuationOutcome::ToolUse { calls, held } = sent
+        .continuation()
+        .and_then(ContinuationRequest::outcome)
+        .cloned()
+        .expect("outcome")
+    else {
+        panic!("expected a tool use");
+    };
+    assert_eq!(wire.posts.load(Ordering::SeqCst), 1);
+    let (posts, spent, attempts) = (1, spend(), h.attempts());
+    assert_eq!(attempts.len(), 1);
+
+    let results = || {
+        vec![ToolResult {
+            tool_use_id: calls[0].id.clone(),
+            content: "{}".into(),
+            is_error: false,
+        }]
+    };
+    let resumed = |prompt: &str, owner: bool, held: &HeldContinuation| {
+        build(
+            prompt,
+            ContinuationRequest::resumed(
+                owner.then(|| authority.owner_of(&h.token)).flatten(),
+                None,
+                vec![tool.clone()],
+                held.clone(),
+                results(),
+            ),
+        )
+    };
+    let driver_refusal =
+        |result: Result<InferenceResponse, InferenceError>, expected: &str| match result {
+            Err(InferenceError::MalformedResponse(message)) => assert_eq!(message, expected),
+            other => panic!("expected the driver's refusal {expected}, got {other:?}"),
+        };
+    for _ in 0..2 {
+        driver_refusal(
+            h.port.complete(resumed("another question", true, &held)),
+            "request refused: continuation binding_mismatch",
+        );
+        driver_refusal(
+            h.port.complete(resumed("question", false, &held)),
+            "request refused: continuation owner_missing",
+        );
+        driver_refusal(
+            h.port.complete(resumed(
+                "question",
+                true,
+                &HeldContinuation::replay_only(held.evidence()),
+            )),
+            "request refused: continuation replay_only",
+        );
+        let refused = resumed("another question", true, &held);
+        let _ = h.port.complete(refused.clone());
+        assert!(matches!(
+            refused
+                .continuation()
+                .and_then(ContinuationRequest::outcome),
+            Some(ContinuationOutcome::Dropped(
+                ContinuationRefusal::BindingMismatch
+            ))
+        ));
+    }
+    assert_eq!(
+        wire.posts.load(Ordering::SeqCst),
+        posts,
+        "no transport call"
+    );
+    assert_eq!(spend(), spent, "a refused continuation is not spend");
+    assert_eq!(
+        h.attempts(),
+        attempts,
+        "a refused continuation writes no reservation"
+    );
+
+    // The context counts as input: this one fits the prompt bound alone and not with its
+    // system prompt, so the budget refuses it before the driver is reached.
+    // A wire with no place for a system prompt carries the same weight in a tool description.
+    let heavy = |tools: Vec<ToolDefinition>| {
+        (
+            carries_system.then(|| "s".repeat(2_000)),
+            if carries_system {
+                tools
+            } else {
+                vec![ToolDefinition {
+                    description: "d".repeat(2_000),
+                    ..tools[0].clone()
+                }]
+            },
+        )
+    };
+    let (heavy_system, heavy_tools) = heavy(vec![tool.clone()]);
+    h.refused_with(
+        h.port.complete(build(
+            "question",
+            ContinuationRequest::first_turn(
+                authority.owner_of(&h.token),
+                heavy_system.clone(),
+                heavy_tools.clone(),
+            ),
+        )),
+        "budget_liability",
+    );
+    assert_eq!(wire.posts.load(Ordering::SeqCst), posts);
+    assert_eq!(h.attempts(), attempts);
+
+    // Every wire text counts, ids included, and the sum cannot wrap: a replay stand-in naming an
+    // extreme length alongside results is not a way under the bound. An invalid handle is dropped
+    // by the driver with its typed reason before the size is judged; a valid one is judged on its
+    // size alone.
+    let mut huge = held.evidence();
+    huge.len = usize::MAX;
+    let stand_in = resumed("question", true, &HeldContinuation::replay_only(huge));
+    let sent = stand_in.clone();
+    driver_refusal(
+        h.port.complete(stand_in),
+        "request refused: continuation replay_only",
+    );
+    assert!(matches!(
+        sent.continuation().and_then(ContinuationRequest::outcome),
+        Some(ContinuationOutcome::Dropped(
+            ContinuationRefusal::ReplayOnly
+        ))
+    ));
+    let mut mismatched = held.evidence();
+    mismatched.digest[0] ^= 1;
+    let oversized = h.port.complete(build(
+        "question",
+        ContinuationRequest::resumed(
+            authority.owner_of(&h.token),
+            heavy_system,
+            heavy_tools,
+            HeldContinuation::replay_only(mismatched),
+            results(),
+        ),
+    ));
+    driver_refusal(oversized, "request refused: continuation replay_only");
+    assert_eq!(wire.posts.load(Ordering::SeqCst), posts);
+    assert_eq!(h.attempts(), attempts);
+    assert_eq!(spend(), spent);
+}
+
+/// Every artifact kind a continuation can name.
+const ALL_KINDS: [maos_domain::ports::continuation::ContinuationKind; 4] = {
+    use maos_domain::ports::continuation::ContinuationKind as K;
+    [
+        K::AnthropicAssistantContent,
+        K::OpenAiOutputItems,
+        K::GeminiModelContent,
+        K::KimiAssistantMessage,
+    ]
+};
+
+/// The Anthropic kind.
+#[test]
+fn a_continuation_the_driver_refuses_is_refused_before_a_reservation() {
+    driver_refuses_a_continuation(
+        "claude-haiku-5-5",
+        include_bytes!("../../../maos-providers/tests/fixtures/continuation/first_reply.json"),
+        true,
+        |transport| {
+            Arc::new(
+                maos_providers::AnthropicProvider::with_api_key(
+                    transport,
+                    "https://api.anthropic.com".into(),
+                    "claude-haiku-5-5".into(),
+                    "fake-key".into(),
+                )
+                .unwrap(),
+            )
+        },
+    );
+}
+
+/// The OpenAI Responses kind.
+#[test]
+fn a_continuation_the_driver_refuses_is_refused_before_a_reservation_for_openai_output_items() {
+    driver_refuses_a_continuation(
+        "gpt-6-sol",
+        include_bytes!(
+            "../../../maos-providers/tests/fixtures/continuation/openai/first_reply.json"
+        ),
+        false,
+        |transport| {
+            Arc::new(
+                maos_providers::OpenAiProvider::with_api_key(
+                    transport,
+                    "https://api.openai.com".into(),
+                    "gpt-6-sol".into(),
+                    "sk-fake-key-0123456789".into(),
+                )
+                .unwrap(),
+            )
+        },
+    );
+}
+
+/// The Gemini kind.
+#[test]
+fn a_continuation_the_driver_refuses_is_refused_before_a_reservation_for_gemini_model_content() {
+    driver_refuses_a_continuation(
+        "gemini-3.5-flash-lite",
+        include_bytes!(
+            "../../../maos-providers/tests/fixtures/continuation/gemini/first_reply.json"
+        ),
+        false,
+        |transport| {
+            Arc::new(
+                maos_providers::GeminiProvider::with_api_key(
+                    transport,
+                    "https://generativelanguage.googleapis.com".into(),
+                    "gemini-3.5-flash-lite".into(),
+                    "AIza-fake-key-0123456789".into(),
+                )
+                .unwrap(),
+            )
+        },
+    );
+}
+
+/// The Kimi kind.
+#[test]
+fn a_continuation_the_driver_refuses_is_refused_before_a_reservation_for_kimi_messages() {
+    struct Store;
+    impl maos_domain::ports::SecretStore for Store {
+        fn get(
+            &self,
+            _: maos_domain::ports::SecretKey,
+        ) -> Result<Option<String>, maos_domain::ports::SecretStoreError> {
+            Ok(Some("sk-fake-kimi-key-0123456789".into()))
+        }
+        fn put(
+            &self,
+            _: maos_domain::ports::SecretKey,
+            _: &str,
+        ) -> Result<(), maos_domain::ports::SecretStoreError> {
+            Ok(())
+        }
+        fn delete(
+            &self,
+            _: maos_domain::ports::SecretKey,
+        ) -> Result<maos_domain::ports::SecretDeleteStatus, maos_domain::ports::SecretStoreError>
+        {
+            Ok(maos_domain::ports::SecretDeleteStatus::Absent)
+        }
+        fn is_healthy(&self) -> bool {
+            true
+        }
+    }
+    driver_refuses_a_continuation(
+        "kimi-k3.1-pro",
+        include_bytes!("../../../maos-providers/tests/fixtures/continuation/kimi/first_reply.json"),
+        false,
+        |transport| {
+            Arc::new(
+                maos_providers::OpenAiProvider::compatible(
+                    "kimi",
+                    maos_domain::ports::SecretKey::KimiApiKey,
+                    transport,
+                    "https://api.moonshot.ai".into(),
+                    "kimi-k3.1-pro".into(),
+                    Some(Arc::new(Store)),
+                )
+                .unwrap(),
+            )
+        },
+    );
+}
+
+/// A continuation the cassette providers cannot carry is refused at the guard's preflight, before
+/// anything is reserved: both sit inside the budget guard in the shipped composition, so a refusal
+/// that came only from `complete` would consume the epoch's admission and write a reservation for
+/// a call that never happens. The epoch below has exactly one admission, which must survive.
+#[test]
+fn a_cassette_provider_refuses_a_continuation_before_a_reservation() {
+    use maos_bin::cassette_replay::{
+        CassetteRecordProvider, CassetteRecorder, CassetteReplayProvider,
+    };
+    use maos_domain::ports::continuation::{
+        AuthenticatedScope, ContinuationEvidence, ContinuationOutcome, ContinuationRefusal,
+        ContinuationRequest, HeldContinuation, OwnerAuthority, ToolDefinition,
+    };
+    let policy = json!({
+        "version": 1, "delta_ms": 1000, "max_admissions": 1, "max_outstanding": 4,
+        "max_attempt_micro_usd": 50_000,
+        "prices": [{"provider":"local","model":"claude-haiku-5-5","in_micro_per_1k":100,
+                    "out_micro_per_1k":300,"max_input_tokens":1000,"default":true}],
+        "budgets": [{"spirit": SPIRIT, "limit_micro_usd": 1_000_000}],
+    })
+    .to_string();
+    let committed = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../maos-journey-test/cassettes/j0/shell-intro.json");
+    let before = std::fs::read(&committed).unwrap();
+    let wire = Arc::new(Wire {
+        posts: AtomicUsize::new(0),
+        reply: StdMutex::new(
+            include_bytes!("../../../maos-providers/tests/fixtures/continuation/first_reply.json")
+                .to_vec(),
+        ),
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let recording = dir.path().join("recording.json");
+    let replay = Arc::new(CassetteReplayProvider::from_file(&committed, true).unwrap());
+    type Build = Box<dyn FnOnce(Arc<Local>) -> Arc<dyn Provider>>;
+    let drivers: Vec<(&str, &str, Build)> = vec![
+        (
+            "replay",
+            "cassette refused: continuation provider_unsupported",
+            {
+                let replay = Arc::clone(&replay);
+                Box::new(move |_| replay as Arc<dyn Provider>)
+            },
+        ),
+        (
+            "record",
+            "cassette refused: continuation recording_unsupported",
+            {
+                let transport = Arc::clone(&wire);
+                let recording = recording.clone();
+                Box::new(move |_| {
+                    let inner = Arc::new(
+                        maos_providers::AnthropicProvider::with_api_key(
+                            transport,
+                            "https://api.anthropic.com".into(),
+                            "claude-haiku-5-5".into(),
+                            "fake-key".into(),
+                        )
+                        .unwrap(),
+                    );
+                    let recorder = Arc::new(CassetteRecorder::new(
+                        recording,
+                        "spirit".into(),
+                        "s".into(),
+                    ));
+                    Arc::new(CassetteRecordProvider::new(inner, recorder)) as Arc<dyn Provider>
+                })
+            },
+        ),
+    ];
+    for (label, expected, build) in drivers {
+        let h = Bud::with_driver(Plane::sso(override_permit(&alice())), &policy, build);
+        h.ctl.tick().unwrap();
+        let spend = || {
+            h.p.world
+                .transparency_log
+                .budget_spend(SPIRIT, "2023-11")
+                .unwrap()
+        };
+        let (spent, attempts) = (spend(), h.attempts());
+        let cursor = || {
+            let served = replay.served_plan_coverage();
+            (served.recorded, served.unrecorded_v1, served.seed)
+        };
+        let at = cursor();
+        let authority = OwnerAuthority::new(|_| {
+            Some(AuthenticatedScope {
+                principal: "alice".into(),
+                task: "task-1".into(),
+            })
+        });
+        let tool = ToolDefinition {
+            name: "list_events".into(),
+            description: "List events.".into(),
+            input_schema: json!({"type": "object"}),
+        };
+        for round in 0..3 {
+            let req = InferenceRequest::new(
+                h.pid,
+                h.token.clone(),
+                "question".into(),
+                InferenceOptions {
+                    max_tokens: 100,
+                    ..Default::default()
+                },
+                Some("local".into()),
+                vec![],
+            )
+            .with_continuation(ContinuationRequest::first_turn(
+                authority.owner_of(&h.token),
+                None,
+                vec![tool.clone()],
+            ));
+            let sent = req.clone();
+            match h.port.complete(req) {
+                Err(InferenceError::MalformedResponse(message)) => {
+                    assert_eq!(message, expected, "{label} round {round}")
+                }
+                other => panic!("{label}: expected the cassette's refusal, got {other:?}"),
+            }
+            assert!(matches!(
+                sent.continuation().and_then(ContinuationRequest::outcome),
+                Some(ContinuationOutcome::Refused(
+                    ContinuationRefusal::ProviderUnsupported
+                        | ContinuationRefusal::RecordingUnsupported
+                ))
+            ));
+        }
+        // A stand-in of every artifact kind is refused the same way.
+        for kind in ALL_KINDS {
+            let held = HeldContinuation::replay_only(ContinuationEvidence::of(kind, b"x"));
+            let req = InferenceRequest::new(
+                h.pid,
+                h.token.clone(),
+                "question".into(),
+                InferenceOptions {
+                    max_tokens: 100,
+                    ..Default::default()
+                },
+                Some("local".into()),
+                vec![],
+            )
+            .with_continuation(ContinuationRequest::resumed(
+                authority.owner_of(&h.token),
+                None,
+                vec![tool.clone()],
+                held,
+                vec![],
+            ));
+            let sent = req.clone();
+            match h.port.complete(req) {
+                Err(InferenceError::MalformedResponse(message)) => {
+                    assert_eq!(message, expected, "{label} {kind:?}")
+                }
+                other => panic!("{label} {kind:?}: expected the refusal, got {other:?}"),
+            }
+            assert!(
+                matches!(
+                    sent.continuation().and_then(ContinuationRequest::outcome),
+                    Some(ContinuationOutcome::Dropped(
+                        ContinuationRefusal::ProviderUnsupported
+                            | ContinuationRefusal::RecordingUnsupported
+                    ))
+                ),
+                "{label} {kind:?}: the presented artifact is dropped"
+            );
+        }
+        assert_eq!(spend(), spent, "{label}: not spend");
+        assert_eq!(
+            h.attempts(),
+            attempts,
+            "{label}: no reservation was written"
+        );
+        assert_eq!(
+            wire.posts.load(Ordering::SeqCst),
+            0,
+            "{label}: no transport call"
+        );
+        assert_eq!(cursor(), at, "{label}: the cursor did not move");
+        // The epoch's one admission is still there: an ordinary request is not refused for it.
+        let ordinary = h.call(10, &[]);
+        assert!(
+            !matches!(
+                &ordinary,
+                Err(InferenceError::ProviderRejected { message, .. }) if message == "budget_admissions"
+            ),
+            "{label}: the refused continuations consumed the admission: {ordinary:?}"
+        );
+    }
+    assert_eq!(std::fs::read(&committed).unwrap(), before);
+}
+
+/// The fixture replay provider has the same preflight, behind the same guard.
+#[cfg(feature = "fixture_replay")]
+#[test]
+fn a_fixture_replay_provider_refuses_a_continuation_before_a_reservation() {
+    use maos_domain::ports::continuation::{
+        AuthenticatedScope, ContinuationEvidence, ContinuationRequest, HeldContinuation,
+        OwnerAuthority, ToolDefinition,
+    };
+    use maos_providers::fixture_replay::FixtureReplayProvider;
+    let policy = json!({
+        "version": 1, "delta_ms": 1000, "max_admissions": 1, "max_outstanding": 4,
+        "max_attempt_micro_usd": 50_000,
+        "prices": [{"provider":"local","model":"claude-haiku-5-5","in_micro_per_1k":100,
+                    "out_micro_per_1k":300,"max_input_tokens":1000,"default":true}],
+        "budgets": [{"spirit": SPIRIT, "limit_micro_usd": 1_000_000}],
+    })
+    .to_string();
+    let fixture = Arc::new(FixtureReplayProvider::new(vec![]));
+    let shared = Arc::clone(&fixture);
+    let h = Bud::with_driver(Plane::sso(override_permit(&alice())), &policy, move |_| {
+        shared as Arc<dyn Provider>
+    });
+    h.ctl.tick().unwrap();
+    let attempts = h.attempts();
+    let authority = OwnerAuthority::new(|_| {
+        Some(AuthenticatedScope {
+            principal: "alice".into(),
+            task: "task-1".into(),
+        })
+    });
+    for _ in 0..3 {
+        let req = InferenceRequest::new(
+            h.pid,
+            h.token.clone(),
+            "question".into(),
+            InferenceOptions {
+                max_tokens: 100,
+                ..Default::default()
+            },
+            Some("local".into()),
+            vec![],
+        )
+        .with_continuation(ContinuationRequest::first_turn(
+            authority.owner_of(&h.token),
+            None,
+            vec![ToolDefinition {
+                name: "list_events".into(),
+                description: "List events.".into(),
+                input_schema: json!({"type": "object"}),
+            }],
+        ));
+        match h.port.complete(req) {
+            Err(InferenceError::MalformedResponse(message)) => {
+                assert_eq!(
+                    message,
+                    "request refused: continuation provider_unsupported"
+                )
+            }
+            other => panic!("expected the fixture provider's refusal, got {other:?}"),
+        }
+    }
+    // A stand-in of every artifact kind is refused the same way.
+    for kind in ALL_KINDS {
+        let req = InferenceRequest::new(
+            h.pid,
+            h.token.clone(),
+            "question".into(),
+            InferenceOptions {
+                max_tokens: 100,
+                ..Default::default()
+            },
+            Some("local".into()),
+            vec![],
+        )
+        .with_continuation(ContinuationRequest::resumed(
+            authority.owner_of(&h.token),
+            None,
+            vec![ToolDefinition {
+                name: "list_events".into(),
+                description: "List events.".into(),
+                input_schema: json!({"type": "object"}),
+            }],
+            HeldContinuation::replay_only(ContinuationEvidence::of(kind, b"x")),
+            vec![],
+        ));
+        match h.port.complete(req) {
+            Err(InferenceError::MalformedResponse(message)) => {
+                assert_eq!(
+                    message, "request refused: continuation provider_unsupported",
+                    "{kind:?}"
+                )
+            }
+            other => panic!("{kind:?}: expected the fixture provider's refusal, got {other:?}"),
+        }
+    }
+    assert_eq!(h.attempts(), attempts, "no reservation was written");
+    assert!(fixture.recorded_calls().is_empty());
+}
+
+/// A recording wrapped around a live driver refuses what that driver would refuse before anything
+/// is reserved: the guard asks the recording wrapper, so a wrapper that answered for itself alone
+/// would let the reservation be written and the admission consumed for a call that never happens.
+/// The policy ceiling is high enough that the cap liability cannot refuse first, so the refusal
+/// observed is the driver's own.
+#[test]
+fn a_recording_provider_refuses_the_drivers_intent_before_a_reservation() {
+    use maos_bin::cassette_replay::{CassetteRecordProvider, CassetteRecorder};
+    use maos_domain::ports::inference::{Effort, ReasoningIntent, Unsatisfiable};
+    let policy = json!({
+        "version": 1, "delta_ms": 1000, "max_admissions": 1, "max_outstanding": 4,
+        "max_attempt_micro_usd": 50_000,
+        "prices": [{"provider":"local","model":"claude-fable-5","in_micro_per_1k":100,
+                    "out_micro_per_1k":300,"max_input_tokens":1000,"default":true}],
+        "budgets": [{"spirit": SPIRIT, "limit_micro_usd": 1_000_000}],
+    })
+    .to_string();
+    let wire = Arc::new(Wire {
+        posts: AtomicUsize::new(0),
+        reply: StdMutex::new(b"not json".to_vec()),
+    });
+    let transport = Arc::clone(&wire);
+    let dir = tempfile::tempdir().unwrap();
+    let recording = dir.path().join("recording.json");
+    let h = Bud::with_driver(Plane::sso(override_permit(&alice())), &policy, move |_| {
+        let inner = Arc::new(
+            maos_providers::AnthropicProvider::with_api_key(
+                transport,
+                "https://api.anthropic.com".into(),
+                "claude-fable-5".into(),
+                "fake-key".into(),
+            )
+            .unwrap(),
+        );
+        let recorder = Arc::new(CassetteRecorder::new(
+            recording,
+            "spirit".into(),
+            "s".into(),
+        ));
+        Arc::new(CassetteRecordProvider::new(inner, recorder)) as Arc<dyn Provider>
+    });
+    h.ctl.tick().unwrap();
+    let request = |intent: ReasoningIntent| {
+        let options = InferenceOptions {
+            max_tokens: 10,
+            ..Default::default()
+        };
+        h.port.complete(
+            InferenceRequest::new(
+                h.pid,
+                h.token.clone(),
+                "hello".into(),
+                options,
+                Some("local".into()),
+                vec![],
+            )
+            .with_reasoning(intent),
+        )
+    };
+    // `claude-fable-5` has no off switch: refused under `Refuse` before the wire.
+    for _ in 0..3 {
+        match request(ReasoningIntent {
+            effort: Some(Effort::Off),
+            if_unsatisfiable: Unsatisfiable::Refuse,
+        }) {
+            Err(InferenceError::MalformedResponse(message)) => assert_eq!(
+                message,
+                "reasoning intent unsatisfiable: thinking_off_unavailable"
+            ),
+            other => panic!("expected the driver's refusal, got {other:?}"),
+        }
+    }
+    assert_eq!(wire.posts.load(Ordering::SeqCst), 0, "no transport call");
+    assert_eq!(h.attempts(), vec![], "no reservation was written");
+    // The epoch's one admission survived: the sendable control is dispatched and charged.
+    assert!(request(ReasoningIntent::default()).is_err());
+    assert_eq!(wire.posts.load(Ordering::SeqCst), 1);
+    assert_eq!(h.attempts().len(), 1);
+}
+
+/// What the OpenAI Responses request cannot carry is refused before anything is reserved, like
+/// any local refusal: an output cap under the Responses minimum, a requested temperature or an
+/// effort the model has no level for under `Refuse`, and a Sol version the profile does not
+/// select (priced and admitted by the budget, so only the driver can refuse it). None makes a
+/// transport call, spends, writes a ledger record or consumes the epoch's one admission.
+#[test]
+fn a_request_the_responses_dialect_cannot_carry_is_refused_before_a_reservation() {
+    use maos_domain::ports::inference::{Effort, ReasoningIntent, Unsatisfiable};
+    let policy = json!({
+        "version": 1, "delta_ms": 1000, "max_admissions": 1, "max_outstanding": 1,
+        "max_attempt_micro_usd": 50_000,
+        "prices": [{"provider":"local","model":"gpt-6.1-sol","in_micro_per_1k":100,
+                    "out_micro_per_1k":300,"max_input_tokens":1000,"default":true},
+                   {"provider":"local","model":"gpt-6.2-sol","in_micro_per_1k":100,
+                    "out_micro_per_1k":300,"max_input_tokens":1000}],
+        "budgets": [{"spirit": SPIRIT, "limit_micro_usd": 100_000}],
+    })
+    .to_string();
+    let wire = Arc::new(Wire {
+        posts: AtomicUsize::new(0),
+        reply: StdMutex::new(b"not json".to_vec()),
+    });
+    let transport = Arc::clone(&wire);
+    let h = Bud::with_driver(Plane::sso(override_permit(&alice())), &policy, move |_| {
+        Arc::new(
+            maos_providers::OpenAiProvider::with_api_key(
+                transport,
+                "https://api.openai.com".into(),
+                "gpt-6.1-sol".into(),
+                "fake-key".into(),
+            )
+            .unwrap(),
+        )
+    });
+    h.ctl.tick().unwrap();
+    let request = |max_tokens: u32,
+                   temperature: Option<f32>,
+                   effort: Option<Effort>,
+                   if_unsatisfiable: Unsatisfiable,
+                   model: Option<&str>| {
+        let options = InferenceOptions {
+            max_tokens,
+            temperature,
+            model_id: model.map(str::to_owned),
+        };
+        h.port.complete(
+            InferenceRequest::new(
+                h.pid,
+                h.token.clone(),
+                "hello".into(),
+                options,
+                Some("local".into()),
+                vec![],
+            )
+            .with_reasoning(ReasoningIntent {
+                effort,
+                if_unsatisfiable,
+            }),
+        )
+    };
+    let spend = || {
+        h.p.world
+            .transparency_log
+            .budget_spend(SPIRIT, "2023-11")
+            .unwrap()
+    };
+    // The driver's own refusals, not the budget's: a budget refusal (a 503 code) would mean the
+    // driver was not reached.
+    let refusal = |result: Result<InferenceResponse, InferenceError>, expected: &str| match result {
+        Err(InferenceError::MalformedResponse(message)) => assert_eq!(message, expected),
+        other => panic!("expected the driver's refusal `{expected}`, got {other:?}"),
+    };
+
+    for _ in 0..2 {
+        refusal(
+            request(15, None, None, Unsatisfiable::DegradeAndRecord, None),
+            "request refused: the output cap is below the Responses minimum",
+        );
+        refusal(
+            request(20, Some(0.25), None, Unsatisfiable::Refuse, None),
+            "reasoning intent unsatisfiable: sampling_not_sent",
+        );
+        refusal(
+            request(20, None, Some(Effort::Off), Unsatisfiable::Refuse, None),
+            "reasoning intent unsatisfiable: thinking_off_unavailable",
+        );
+        refusal(
+            request(20, None, Some(Effort::Minimal), Unsatisfiable::Refuse, None),
+            "reasoning intent unsatisfiable: effort_not_carried",
+        );
+        let refused = request(
+            20,
+            None,
+            None,
+            Unsatisfiable::DegradeAndRecord,
+            Some("gpt-6.2-sol"),
+        );
+        assert!(
+            matches!(refused, Err(InferenceError::ModelPinRefused)),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(wire.posts.load(Ordering::SeqCst), 0, "no transport call");
+    assert_eq!(spend(), 0, "a refused request is not spend");
+    assert_eq!(
+        h.attempts(),
+        vec![],
+        "a refused request writes no reservation"
+    );
+
+    // Control: the admission is still available, so a sendable request whose reply is
+    // malformed was dispatched and stays charged at its reservation.
+    assert!(request(20, Some(0.25), None, Unsatisfiable::DegradeAndRecord, None).is_err());
+    assert_eq!(wire.posts.load(Ordering::SeqCst), 1);
+    assert_eq!(spend(), 106_000);
+}
+
+/// One Responses request through the budget guard with `reply` on the wire: the driver is the
+/// OpenAI one on a priced Sol pin, the epoch has one admission. Returns the call's result, the
+/// transport call count and the ledger rows `(state, reserved, settled)`.
+fn responses_exchange(
+    reply: serde_json::Value,
+    max_tokens: u32,
+) -> (
+    Result<InferenceResponse, InferenceError>,
+    usize,
+    Vec<(String, i64, Option<i64>)>,
+) {
+    let policy = json!({
+        "version": 1, "delta_ms": 1000, "max_admissions": 1, "max_outstanding": 1,
+        "max_attempt_micro_usd": 50_000,
+        "prices": [{"provider":"local","model":"gpt-6.1-sol","in_micro_per_1k":100,
+                    "out_micro_per_1k":300,"max_input_tokens":1000,"default":true}],
+        "budgets": [{"spirit": SPIRIT, "limit_micro_usd": 100_000}],
+    })
+    .to_string();
+    let wire = Arc::new(Wire {
+        posts: AtomicUsize::new(0),
+        reply: StdMutex::new(serde_json::to_vec(&reply).unwrap()),
+    });
+    let transport = Arc::clone(&wire);
+    let h = Bud::with_driver(Plane::sso(override_permit(&alice())), &policy, move |_| {
+        Arc::new(
+            maos_providers::OpenAiProvider::with_api_key(
+                transport,
+                "https://api.openai.com".into(),
+                "gpt-6.1-sol".into(),
+                "fake-key".into(),
+            )
+            .unwrap(),
+        )
+    });
+    h.ctl.tick().unwrap();
+    let options = InferenceOptions {
+        max_tokens,
+        temperature: None,
+        model_id: None,
+    };
+    let result = h.port.complete(InferenceRequest::new(
+        h.pid,
+        h.token.clone(),
+        "hello".into(),
+        options,
+        Some("local".into()),
+        vec![],
+    ));
+    (result, wire.posts.load(Ordering::SeqCst), h.attempts())
+}
+
+fn cut_off(usage: Option<serde_json::Value>) -> serde_json::Value {
+    let mut reply = json!({
+        "id": "resp-cut", "model": "gpt-6.1-sol", "status": "incomplete",
+        "incomplete_details": { "reason": "max_output_tokens" },
+        "output": [{ "type": "message", "role": "assistant",
+                    "content": [{ "type": "output_text", "text": "Hel" }] }],
+    });
+    if let Some(usage) = usage {
+        reply["usage"] = usage;
+    }
+    reply
+}
+
+/// A cut-off Responses reply with no usable usage is a malformed reply, so the request stays
+/// charged at its full reservation; the same reply with valid usage settles at the actual charge,
+/// which differs from the reservation.
+#[test]
+fn a_cut_off_responses_reply_without_usage_keeps_the_full_reservation() {
+    // 64 output tokens reserve 1000 * 100 + 64 * 300 per price unit.
+    let reserved = 100_000 + 64 * 300;
+    for (name, usage) in [
+        ("absent usage", None),
+        ("null usage", Some(serde_json::Value::Null)),
+    ] {
+        let (result, posts, attempts) = responses_exchange(cut_off(usage), 64);
+        assert!(
+            matches!(result, Err(InferenceError::MalformedResponse(_))),
+            "{name}: {result:?}"
+        );
+        assert_eq!(posts, 1, "{name}");
+        assert_eq!(attempts.len(), 1, "{name}");
+        let (state, held, settled) = &attempts[0];
+        assert_eq!(*held, reserved, "{name}");
+        assert_eq!(
+            settled.unwrap_or(*held),
+            reserved,
+            "{name}: charged at the reservation ({state})"
+        );
+    }
+    let (result, posts, attempts) = responses_exchange(
+        cut_off(Some(json!({ "input_tokens": 11, "output_tokens": 30 }))),
+        64,
+    );
+    result.expect("a cut-off reply with usage is an answer");
+    assert_eq!(posts, 1);
+    assert_eq!(attempts.len(), 1);
+    assert_eq!(attempts[0].1, reserved);
+    assert_eq!(
+        attempts[0].2,
+        Some(11 * 100 + 30 * 300),
+        "the actual charge"
+    );
+}
+
+/// The Responses output cap has a ceiling: one above it is refused by the driver before a
+/// reservation (no transport call, no spend, no ledger row), the ceiling itself is sent and, as
+/// a dispatched request with a malformed reply, charged at its reservation. The budget ceilings
+/// here are high enough that only the driver can refuse.
+#[test]
+fn a_responses_output_cap_above_the_model_maximum_is_refused_before_a_reservation() {
+    let (result, posts, attempts) = responses_exchange(json!({}), 128_001);
+    match result {
+        Err(InferenceError::MalformedResponse(message)) => assert_eq!(
+            message,
+            "request refused: the output cap is above the model's maximum"
+        ),
+        other => panic!("expected the driver's refusal, got {other:?}"),
+    }
+    assert_eq!(posts, 0, "no transport call");
+    assert_eq!(attempts, vec![], "a refused request writes no reservation");
+
+    let (result, posts, attempts) = responses_exchange(json!({}), 128_000);
+    assert!(
+        matches!(result, Err(InferenceError::MalformedResponse(_))),
+        "{result:?}"
+    );
+    assert_eq!(posts, 1, "the ceiling itself is sent");
+    assert_eq!(attempts.len(), 1);
+    assert_eq!(attempts[0].1, 100_000 + 128_000 * 300);
+}
+
+/// A Kimi Chat reply cut off with a null content is refused as malformed, yet its validated usage
+/// reaches the host through the capture slot exactly as a counting host would read it, and the
+/// request is settled at the actual cost of that validated usage. A reply whose model receipt
+/// differs publishes nothing and stays charged at its reservation.
+#[test]
+fn kimi_refused_usage_is_visible_to_the_host_and_settles_at_its_actual_cost() {
+    // 64 output tokens reserve 1000 * 100 + 64 * 300 per price unit.
+    let reserved = 100_000 + 64 * 300;
+    let reply = |model: &str| {
+        json!({
+            "model": model,
+            "choices": [{ "message": { "content": null }, "finish_reason": "length" }],
+            "usage": { "prompt_tokens": 11, "completion_tokens": 30 },
+        })
+    };
+    for (returned, published) in [("kimi-k3.1-pro", true), ("kimi-k3.2-pro", false)] {
+        let policy = json!({
+            "version": 1, "delta_ms": 1000, "max_admissions": 1, "max_outstanding": 1,
+            "max_attempt_micro_usd": 50_000,
+            "prices": [{"provider":"local","model":"kimi-k3.1-pro","in_micro_per_1k":100,
+                        "out_micro_per_1k":300,"max_input_tokens":1000,"default":true}],
+            "budgets": [{"spirit": SPIRIT, "limit_micro_usd": 100_000}],
+        })
+        .to_string();
+        let wire = Arc::new(Wire {
+            posts: AtomicUsize::new(0),
+            reply: StdMutex::new(serde_json::to_vec(&reply(returned)).unwrap()),
+        });
+        let transport = Arc::clone(&wire);
+        let h = Bud::with_driver(Plane::sso(override_permit(&alice())), &policy, move |_| {
+            Arc::new(
+                maos_providers::OpenAiProvider::compatible(
+                    "kimi",
+                    maos_domain::ports::SecretKey::KimiApiKey,
+                    transport,
+                    "https://api.moonshot.ai".into(),
+                    "kimi-k3.1-pro".into(),
+                    Some(Arc::new(KimiKey("fake-kimi-key-0123456789"))),
+                )
+                .unwrap(),
+            )
+        });
+        h.ctl.tick().unwrap();
+        let slot = Arc::new(std::sync::OnceLock::new());
+        let result = h.port.complete(
+            InferenceRequest::new(
+                h.pid,
+                h.token.clone(),
+                "hello".into(),
+                InferenceOptions {
+                    max_tokens: 64,
+                    temperature: None,
+                    model_id: None,
+                },
+                Some("local".into()),
+                vec![],
+            )
+            .with_model_observation(Arc::clone(&slot)),
+        );
+        assert!(
+            matches!(result, Err(InferenceError::MalformedResponse(_))),
+            "{returned}: {result:?}"
+        );
+        assert_eq!(wire.posts.load(Ordering::SeqCst), 1, "{returned}");
+        let seen = slot.get().map(|seen| {
+            (
+                seen.usage.input_tokens,
+                seen.usage.output_tokens,
+                seen.matches(),
+            )
+        });
+        assert_eq!(seen, published.then_some((11, 30, true)), "{returned}");
+        let attempts = h.attempts();
+        assert_eq!(attempts.len(), 1, "{returned}");
+        let (state, held, settled) = &attempts[0];
+        assert_eq!(*held, reserved, "{returned}");
+        // A validated reply from the priced model is billed for its usage; one from another
+        // model stays charged at the reservation.
+        let charged = if published {
+            11 * 100 + 30 * 300
+        } else {
+            reserved
+        };
+        assert_eq!(
+            settled.unwrap_or(*held),
+            charged,
+            "{returned}: charged amount ({state})"
+        );
+        assert_eq!(
+            *settled,
+            published.then_some(charged),
+            "{returned}: settled amount"
+        );
+    }
+}
+
+/// Two dispatches that share one observation slot are each settled by their OWN reply: a cheap
+/// first reply (validated usage, refused) fills the slot and settles at its actual cost, then a
+/// second reply that errors without publishing anything stays charged at its reservation rather
+/// than at the first reply's cost. A request carrying no slot (a replay) is passed on unchanged:
+/// the driver sees no capture and the refused reply stays at its reservation.
+#[test]
+fn kimi_refused_usage_each_dispatch_settles_on_its_own_observation() {
+    let reserved = 100_000 + 64 * 300;
+    let policy = json!({
+        "version": 1, "delta_ms": 1000, "max_admissions": 3, "max_outstanding": 1,
+        "max_attempt_micro_usd": 50_000,
+        "prices": [{"provider":"local","model":"kimi-k3.1-pro","in_micro_per_1k":100,
+                    "out_micro_per_1k":300,"max_input_tokens":1000,"default":true}],
+        "budgets": [{"spirit": SPIRIT, "limit_micro_usd": 100_000}],
+    })
+    .to_string();
+    let cut = |usage: Option<serde_json::Value>| {
+        let mut reply = json!({
+            "model": "kimi-k3.1-pro",
+            "choices": [{ "message": { "content": null }, "finish_reason": "length" }],
+        });
+        if let Some(usage) = usage {
+            reply["usage"] = usage;
+        }
+        serde_json::to_vec(&reply).unwrap()
+    };
+    let wire = Arc::new(Wire {
+        posts: AtomicUsize::new(0),
+        reply: StdMutex::new(cut(Some(
+            json!({ "prompt_tokens": 11, "completion_tokens": 30 }),
+        ))),
+    });
+    let transport = Arc::clone(&wire);
+    let h = Bud::with_driver(Plane::sso(override_permit(&alice())), &policy, move |_| {
+        Arc::new(
+            maos_providers::OpenAiProvider::compatible(
+                "kimi",
+                maos_domain::ports::SecretKey::KimiApiKey,
+                transport,
+                "https://api.moonshot.ai".into(),
+                "kimi-k3.1-pro".into(),
+                Some(Arc::new(KimiKey("fake-kimi-key-0123456789"))),
+            )
+            .unwrap(),
+        )
+    });
+    h.ctl.tick().unwrap();
+    let request = || {
+        InferenceRequest::new(
+            h.pid,
+            h.token.clone(),
+            "hello".into(),
+            InferenceOptions {
+                max_tokens: 64,
+                temperature: None,
+                model_id: None,
+            },
+            Some("local".into()),
+            vec![],
+        )
+    };
+    let slot = Arc::new(std::sync::OnceLock::new());
+    let first = h
+        .port
+        .complete(request().with_model_observation(Arc::clone(&slot)));
+    assert!(matches!(first, Err(InferenceError::MalformedResponse(_))));
+    assert!(slot.get().is_some(), "the first reply published its usage");
+
+    *wire.reply.lock().unwrap() = cut(None);
+    let second = h
+        .port
+        .complete(request().with_model_observation(Arc::clone(&slot)));
+    assert!(matches!(second, Err(InferenceError::MalformedResponse(_))));
+
+    let attempts = h.attempts();
+    assert_eq!(attempts.len(), 2);
+    assert_eq!(
+        attempts[0].2,
+        Some(11 * 100 + 30 * 300),
+        "the first reply's own usage"
+    );
+    assert_eq!(
+        (attempts[1].1, attempts[1].2),
+        (reserved, None),
+        "the second attempt stays at its reservation"
+    );
+
+    // No slot: passed through unchanged, no capture, nothing published, reservation kept.
+    let bare = request();
+    assert!(!bare.captures_model_observation());
+    let third = h.port.complete(bare.clone());
+    assert!(matches!(third, Err(InferenceError::MalformedResponse(_))));
+    assert!(bare.model_observation().is_none());
+    let attempts = h.attempts();
+    assert_eq!(attempts.len(), 3);
+    assert_eq!((attempts[2].1, attempts[2].2), (reserved, None));
+    assert_eq!(wire.posts.load(Ordering::SeqCst), 3);
+}
+
+/// Whether a request carries an observation slot is one read of the installed `Option`: an
+/// empty slot, a filled slot and a slot another dispatch fills meanwhile all count as installed,
+/// and only a request with none does not.
+#[test]
+fn kimi_refused_usage_an_installed_observation_slot_is_detected_whatever_it_holds() {
+    let bare = InferenceRequest::new(
+        1,
+        CapabilityToken::new(maos_domain::invariants::i1::TokenId::ZERO, 1, 0, [0; 64]),
+        "p".into(),
+        InferenceOptions::default(),
+        None,
+        vec![],
+    );
+    assert!(!bare.has_model_observation_slot());
+    let slot = Arc::new(std::sync::OnceLock::new());
+    let installed = bare.clone().with_model_observation(Arc::clone(&slot));
+    assert!(installed.has_model_observation_slot());
+    assert!(installed.captures_model_observation());
+    assert!(slot
+        .set(ModelObservation {
+            provider_id: "p".into(),
+            requested_model: "m".into(),
+            usage: TokenUsage {
+                input_tokens: 1,
+                output_tokens: 1,
+            },
+            returned_model: Some("m".into()),
+            applied: Applied::NOT_CAPTURED,
+            reasoning_tokens: None,
+        })
+        .is_ok());
+    assert!(installed.has_model_observation_slot());
+    assert!(!installed.captures_model_observation());
+}
+
+/// A pin the driver refuses because it equals the credential it holds is refused behind the real
+/// budget guard before anything is reserved, although the pin is a known model with a price: the
+/// driver's typed refusal, no attempt row, no transport call and no admission consumed (the
+/// epoch's one admission still serves the sendable control).
+#[test]
+fn kimi_refused_usage_a_pin_equal_to_the_credential_is_refused_before_a_reservation() {
+    let policy = json!({
+        "version": 1, "delta_ms": 1000, "max_admissions": 1, "max_outstanding": 1,
+        "max_attempt_micro_usd": 50_000,
+        "prices": [{"provider":"local","model":"kimi-k3.1-pro","in_micro_per_1k":100,
+                    "out_micro_per_1k":300,"max_input_tokens":1000,"default":true},
+                   {"provider":"local","model":"kimi-k3.2-pro","in_micro_per_1k":100,
+                    "out_micro_per_1k":300,"max_input_tokens":1000}],
+        "budgets": [{"spirit": SPIRIT, "limit_micro_usd": 100_000}],
+    })
+    .to_string();
+    let wire = Arc::new(Wire {
+        posts: AtomicUsize::new(0),
+        reply: StdMutex::new(
+            serde_json::to_vec(&json!({
+                "model": "kimi-k3.1-pro",
+                "choices": [{ "message": { "content": null }, "finish_reason": "length" }],
+                "usage": { "prompt_tokens": 11, "completion_tokens": 30 },
+            }))
+            .unwrap(),
+        ),
+    });
+    let transport = Arc::clone(&wire);
+    let h = Bud::with_driver(Plane::sso(override_permit(&alice())), &policy, move |_| {
+        Arc::new(
+            maos_providers::OpenAiProvider::compatible(
+                "kimi",
+                maos_domain::ports::SecretKey::KimiApiKey,
+                transport,
+                "https://api.moonshot.ai".into(),
+                "kimi-k3.1-pro".into(),
+                Some(Arc::new(KimiKey("kimi-k3.2-pro"))),
+            )
+            .unwrap(),
+        )
+    });
+    h.ctl.tick().unwrap();
+    let request = |model: Option<&str>| {
+        h.port.complete(InferenceRequest::new(
+            h.pid,
+            h.token.clone(),
+            "hello".into(),
+            InferenceOptions {
+                max_tokens: 64,
+                temperature: None,
+                model_id: model.map(str::to_owned),
+            },
+            Some("local".into()),
+            vec![],
+        ))
+    };
+    for _ in 0..3 {
+        let result = request(Some("kimi-k3.2-pro"));
+        assert!(
+            matches!(result, Err(InferenceError::ModelPinRefused)),
+            "{result:?}"
+        );
+    }
+    assert_eq!(wire.posts.load(Ordering::SeqCst), 0, "no transport call");
+    assert_eq!(h.attempts(), vec![], "a refused pin writes no reservation");
+
+    // Control: the one admission is still available for a sendable request.
+    let result = request(None);
+    assert!(
+        matches!(result, Err(InferenceError::MalformedResponse(_))),
+        "{result:?}"
+    );
+    assert_eq!(wire.posts.load(Ordering::SeqCst), 1);
+    assert_eq!(h.attempts().len(), 1);
+}
+
+#[path = "anthropic_tool_budget_35_6.rs"]
+mod anthropic_tool_budget_35_6;
+
+#[path = "system_prompt_budget_36_3.rs"]
+mod system_prompt_budget_36_3;
+
+/// The Kimi credential store of [`kimi_refused_usage_is_visible_to_the_host_and_settles_at_its_actual_cost`].
+struct KimiKey(&'static str);
+
+impl maos_domain::ports::SecretStore for KimiKey {
+    fn get(
+        &self,
+        _key: maos_domain::ports::SecretKey,
+    ) -> Result<Option<String>, maos_domain::ports::SecretStoreError> {
+        Ok(Some(self.0.into()))
+    }
+    fn put(
+        &self,
+        _key: maos_domain::ports::SecretKey,
+        _value: &str,
+    ) -> Result<(), maos_domain::ports::SecretStoreError> {
+        unimplemented!()
+    }
+    fn delete(
+        &self,
+        _key: maos_domain::ports::SecretKey,
+    ) -> Result<maos_domain::ports::SecretDeleteStatus, maos_domain::ports::SecretStoreError> {
+        unimplemented!()
+    }
+    fn is_healthy(&self) -> bool {
+        true
+    }
+}
+
 const DAY_NS: u64 = 86_400_000_000_000;
 
 /// R6 — time going backwards across a month is refused at the tick and at admission, and a
@@ -1493,4 +3037,345 @@ fn r12_the_rationale_is_persisted_as_a_reference_only() {
     let rows = h.approvals();
     assert_eq!(rows[0].intent, rationale_ref(secret));
     assert!(!h.p.everything().contains(secret));
+}
+
+/// An effort level the Anthropic driver has no wire encoding for is refused under `Refuse` before
+/// anything is reserved, through the real driver and through a recording wrapped around it: no
+/// POST, no ledger record, no admission consumed. The ceiling is far above any reservation, so the
+/// refusal observed is the driver's own, and the exact message names the degradation that could
+/// not be honored. A request that degrades instead is dispatched and charged once.
+#[test]
+fn anthropic_effort_truth_a_level_the_wire_cannot_carry_is_refused_before_a_reservation() {
+    use maos_bin::cassette_replay::{CassetteRecordProvider, CassetteRecorder};
+    use maos_domain::ports::inference::{Effort, ReasoningIntent, Unsatisfiable};
+    let policy = json!({
+        "version": 1, "delta_ms": 1000, "max_admissions": 1, "max_outstanding": 4,
+        "max_attempt_micro_usd": 50_000,
+        "prices": [{"provider":"local","model":"claude-haiku-4-5","in_micro_per_1k":100,
+                    "out_micro_per_1k":300,"max_input_tokens":1000,"default":true},
+                   {"provider":"local","model":"claude-sonnet-5-5","in_micro_per_1k":100,
+                    "out_micro_per_1k":300,"max_input_tokens":1000}],
+        "budgets": [{"spirit": SPIRIT, "limit_micro_usd": 1_000_000}],
+    })
+    .to_string();
+    // The first model cannot think on a request this driver builds; the second thinks by default.
+    let pins = [
+        ("claude-haiku-4-5", "thinking_on_unavailable"),
+        ("claude-sonnet-5-5", "effort_not_carried"),
+    ];
+    let levels = [
+        Effort::Minimal,
+        Effort::Low,
+        Effort::Medium,
+        Effort::High,
+        Effort::XHigh,
+        Effort::Max,
+    ];
+    for recording in [false, true] {
+        let wire = Arc::new(Wire {
+            posts: AtomicUsize::new(0),
+            reply: StdMutex::new(b"not json".to_vec()),
+        });
+        let transport = Arc::clone(&wire);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("recording.json");
+        let h = Bud::with_driver(Plane::sso(override_permit(&alice())), &policy, move |_| {
+            let inner = Arc::new(
+                maos_providers::AnthropicProvider::with_api_key(
+                    transport,
+                    "https://api.anthropic.com".into(),
+                    "claude-haiku-4-5".into(),
+                    "fake-key".into(),
+                )
+                .unwrap(),
+            );
+            if recording {
+                let recorder = Arc::new(CassetteRecorder::new(path, "spirit".into(), "s".into()));
+                Arc::new(CassetteRecordProvider::new(inner, recorder)) as Arc<dyn Provider>
+            } else {
+                inner as Arc<dyn Provider>
+            }
+        });
+        h.ctl.tick().unwrap();
+        let request = |model: &str, effort: Effort, if_unsatisfiable: Unsatisfiable| {
+            h.port.complete(
+                InferenceRequest::new(
+                    h.pid,
+                    h.token.clone(),
+                    "hello".into(),
+                    InferenceOptions {
+                        max_tokens: 10,
+                        model_id: Some(model.to_owned()),
+                        ..Default::default()
+                    },
+                    Some("local".into()),
+                    vec![],
+                )
+                .with_reasoning(ReasoningIntent {
+                    effort: Some(effort),
+                    if_unsatisfiable,
+                }),
+            )
+        };
+        for (model, degradation) in pins {
+            for effort in levels {
+                match request(model, effort, Unsatisfiable::Refuse) {
+                    Err(InferenceError::MalformedResponse(message)) => assert_eq!(
+                        message,
+                        format!("reasoning intent unsatisfiable: {degradation}"),
+                        "{model} {effort:?} recording={recording}"
+                    ),
+                    other => {
+                        panic!("{model} {effort:?}: expected the driver's refusal, got {other:?}")
+                    }
+                }
+            }
+        }
+        assert_eq!(wire.posts.load(Ordering::SeqCst), 0, "no transport call");
+        assert_eq!(h.attempts(), vec![], "no reservation was written");
+        // The epoch's one admission survived: the degrading control is dispatched and charged.
+        assert!(request(
+            "claude-sonnet-5-5",
+            Effort::High,
+            Unsatisfiable::DegradeAndRecord
+        )
+        .is_err());
+        assert_eq!(wire.posts.load(Ordering::SeqCst), 1);
+        assert_eq!(h.attempts().len(), 1);
+    }
+}
+
+/// A cassette replay that already knows a request drifted from its recording refuses it at the
+/// guard's preflight, before anything is reserved: no ledger row, no charge, and the epoch's one
+/// admission and the replay's cursor are still there for the request the recording holds.
+#[test]
+fn anthropic_effort_truth_a_drifted_replay_request_is_refused_before_a_reservation() {
+    use maos_bin::cassette_replay::{
+        CassetteRecordProvider, CassetteRecorder, CassetteReplayProvider,
+    };
+    use maos_domain::ports::inference::{Effort, ReasoningIntent, Unsatisfiable};
+    let model = "claude-sonnet-5-5";
+    let policy = json!({
+        "version": 1, "delta_ms": 1000, "max_admissions": 1, "max_outstanding": 4,
+        "max_attempt_micro_usd": 50_000,
+        "prices": [{"provider":"local","model":model,"in_micro_per_1k":100,
+                    "out_micro_per_1k":300,"max_input_tokens":1000,"default":true}],
+        "budgets": [{"spirit": SPIRIT, "limit_micro_usd": 1_000_000}],
+    })
+    .to_string();
+    let wire = Arc::new(Wire {
+        posts: AtomicUsize::new(0),
+        reply: StdMutex::new(
+            serde_json::to_vec(&json!({
+                "model": model,
+                "content": [{ "type": "text", "text": "ok" }],
+                "stop_reason": "end_turn",
+                "usage": { "input_tokens": 3, "output_tokens": 2 }
+            }))
+            .unwrap(),
+        ),
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("recording.json");
+    let recorded = |pid: u32, token: CapabilityToken, effort: Effort| {
+        InferenceRequest::new(
+            pid,
+            token,
+            "hello".into(),
+            InferenceOptions {
+                max_tokens: 10,
+                model_id: Some(model.to_owned()),
+                ..Default::default()
+            },
+            Some("local".into()),
+            vec![],
+        )
+        .with_reasoning(ReasoningIntent {
+            effort: Some(effort),
+            if_unsatisfiable: Unsatisfiable::DegradeAndRecord,
+        })
+    };
+    // The recording is made through the real driver, off the guard.
+    {
+        let driver = maos_providers::AnthropicProvider::with_api_key(
+            Arc::clone(&wire) as Arc<dyn maos_domain::ports::IoSubsystemPort>,
+            "https://api.anthropic.com".into(),
+            model.into(),
+            "fake-key".into(),
+        )
+        .unwrap();
+        let recorder = Arc::new(CassetteRecorder::new(
+            path.clone(),
+            "spirit".into(),
+            "s".into(),
+        ));
+        let token = CapabilityToken::new(maos_domain::invariants::i1::TokenId::ZERO, 9, 0, [0; 64]);
+        CassetteRecordProvider::new(Arc::new(driver), Arc::clone(&recorder))
+            .complete(&recorded(9, token, Effort::Medium))
+            .unwrap();
+        recorder.flush().unwrap();
+    }
+    let replay = Arc::new(CassetteReplayProvider::from_file(&path, true).unwrap());
+    let h = Bud::with_driver(Plane::sso(override_permit(&alice())), &policy, {
+        let replay = Arc::clone(&replay);
+        move |_| replay as Arc<dyn Provider>
+    });
+    h.ctl.tick().unwrap();
+    let spend = || {
+        h.p.world
+            .transparency_log
+            .budget_spend(SPIRIT, "2023-11")
+            .unwrap()
+    };
+    let spent = spend();
+    for effort in [Effort::Minimal, Effort::High, Effort::Max] {
+        match h.port.complete(recorded(h.pid, h.token.clone(), effort)) {
+            Err(InferenceError::MalformedResponse(message)) => {
+                assert!(
+                    message.contains("plan drift at seq 0"),
+                    "{effort:?}: {message}"
+                )
+            }
+            other => panic!("{effort:?}: expected the replay's drift refusal, got {other:?}"),
+        }
+        assert_eq!(
+            h.attempts(),
+            vec![],
+            "{effort:?}: a reservation was written"
+        );
+        assert_eq!(spend(), spent, "{effort:?}: the refusal was charged");
+    }
+    assert_eq!(replay.served_plan_coverage().recorded, 0);
+    // The one admission and the cursor survived: the recorded request is served and charged once.
+    let served = h
+        .port
+        .complete(recorded(h.pid, h.token.clone(), Effort::Medium))
+        .expect("the matching request is served");
+    assert_eq!(served.text, "ok");
+    assert_eq!(h.attempts().len(), 1);
+    assert_eq!(replay.served_plan_coverage().recorded, 1);
+}
+
+/// A single-entry metered replay with two matching requests in flight: each preflight sees the
+/// one entry still unserved, so both pass and both reserve; the first completion consumes it and
+/// the second finds the replay exhausted. This pins the ledger exactly as it stands: the served
+/// attempt settles at its usage, the other keeps its full reservation with no settlement. A
+/// replay has no vendor transport, so nothing is spent anywhere and the retained charge is
+/// virtual; it is a known limit, not a refusal before reservation.
+#[test]
+fn anthropic_effort_truth_replay_two_matching_requests_on_one_entry_both_reserve_and_the_loser_keeps_its_reservation(
+) {
+    use maos_bin::cassette_replay::{
+        CassetteRecordProvider, CassetteRecorder, CassetteReplayProvider,
+    };
+    use std::sync::Barrier;
+
+    /// Holds each request after its replay preflight until both have passed it.
+    struct Interleave {
+        inner: Arc<CassetteReplayProvider>,
+        gate: Barrier,
+    }
+    impl Provider for Interleave {
+        fn complete(
+            &self,
+            req: &InferenceRequest,
+        ) -> Result<InferenceResponse, maos_providers::provider::ProviderError> {
+            self.inner.complete(req)
+        }
+        fn check_intent(
+            &self,
+            req: &InferenceRequest,
+        ) -> Result<(), maos_providers::provider::ProviderError> {
+            self.inner.check_intent(req)?;
+            self.gate.wait();
+            Ok(())
+        }
+        fn credential_fingerprint(&self) -> u64 {
+            self.inner.credential_fingerprint()
+        }
+    }
+
+    let model = "claude-sonnet-5-5";
+    let policy = json!({
+        "version": 1, "delta_ms": 1000, "max_admissions": 2, "max_outstanding": 4,
+        "max_attempt_micro_usd": 50_000,
+        "prices": [{"provider":"local","model":model,"in_micro_per_1k":100,
+                    "out_micro_per_1k":300,"max_input_tokens":1000,"default":true}],
+        "budgets": [{"spirit": SPIRIT, "limit_micro_usd": 1_000_000}],
+    })
+    .to_string();
+    let wire = Arc::new(Wire {
+        posts: AtomicUsize::new(0),
+        reply: StdMutex::new(
+            serde_json::to_vec(&json!({
+                "model": model,
+                "content": [{ "type": "text", "text": "ok" }],
+                "stop_reason": "end_turn",
+                "usage": { "input_tokens": 3, "output_tokens": 2 }
+            }))
+            .unwrap(),
+        ),
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("recording.json");
+    let make = |pid: u32, token: CapabilityToken| {
+        InferenceRequest::new(
+            pid,
+            token,
+            "hello".into(),
+            InferenceOptions {
+                max_tokens: 10,
+                model_id: Some(model.to_owned()),
+                ..Default::default()
+            },
+            Some("local".into()),
+            vec![],
+        )
+    };
+    {
+        let driver = maos_providers::AnthropicProvider::with_api_key(
+            Arc::clone(&wire) as Arc<dyn maos_domain::ports::IoSubsystemPort>,
+            "https://api.anthropic.com".into(),
+            model.into(),
+            "fake-key".into(),
+        )
+        .unwrap();
+        let recorder = Arc::new(CassetteRecorder::new(
+            path.clone(),
+            "spirit".into(),
+            "s".into(),
+        ));
+        let token = CapabilityToken::new(maos_domain::invariants::i1::TokenId::ZERO, 9, 0, [0; 64]);
+        CassetteRecordProvider::new(Arc::new(driver), Arc::clone(&recorder))
+            .complete(&make(9, token))
+            .unwrap();
+        recorder.flush().unwrap();
+    }
+    let replay = Arc::new(CassetteReplayProvider::from_file(&path, true).unwrap());
+    let provider = Arc::new(Interleave {
+        inner: Arc::clone(&replay),
+        gate: Barrier::new(2),
+    });
+    let h = Bud::with_driver(Plane::sso(override_permit(&alice())), &policy, {
+        move |_| provider as Arc<dyn Provider>
+    });
+    h.ctl.tick().unwrap();
+    let results = std::thread::scope(|scope| {
+        let a = scope.spawn(|| h.port.complete(make(h.pid, h.token.clone())));
+        let b = scope.spawn(|| h.port.complete(make(h.pid, h.token.clone())));
+        [a.join().unwrap(), b.join().unwrap()]
+    });
+    assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+    assert_eq!(
+        results
+            .iter()
+            .filter(|r| matches!(r, Err(InferenceError::MalformedResponse(m)) if m.contains("exhausted")))
+            .count(),
+        1,
+        "{results:?}"
+    );
+    let mut attempts: Vec<(i64, Option<i64>)> =
+        h.attempts().into_iter().map(|(_, r, s)| (r, s)).collect();
+    attempts.sort();
+    assert_eq!(attempts, vec![(103_000, None), (103_000, Some(900))]);
 }

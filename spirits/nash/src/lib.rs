@@ -27,9 +27,7 @@
 use std::sync::{Arc, Mutex};
 
 use maos_domain::invariants::i1::{CapabilityToken, TokenId};
-use maos_domain::ports::inference::{
-    InferenceOptions, InferencePort, InferenceRequest, ReplyOutcome,
-};
+use maos_domain::ports::inference::{InferenceOptions, InferencePort, InferenceRequest};
 
 use maos_spirit_sdk::{spirit, Ctx, Spirit};
 use serde::{Deserialize, Serialize};
@@ -42,31 +40,6 @@ pub const PHRASING_PROMPT_VERSION_V1: &str = "phrasing-v1";
 
 /// The reserved exact completion text by which the model declares it cannot comply.
 const PHRASING_REFUSE_MARKER: &str = "REFUSE";
-
-/// Why [`Nash::architect_phrased`] gave no phrased proposal. `Display` is the exact message the
-/// host reports.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PhrasingError {
-    /// The completion carried no text: it stopped on its own (`incomplete == false`) or the
-    /// token cap was spent first, for example on thinking (`incomplete == true`).
-    Empty { incomplete: bool },
-    /// The port refused, or the text failed a plain-text check; the message says which.
-    Failed(String),
-}
-
-impl std::fmt::Display for PhrasingError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Empty { incomplete: false } => f.write_str("the completion was empty"),
-            Self::Empty { incomplete: true } => f.write_str(
-                "the completion was empty and incomplete: the token cap was spent before any text",
-            ),
-            Self::Failed(message) => f.write_str(message),
-        }
-    }
-}
-
-impl std::error::Error for PhrasingError {}
 
 /// The fixed instruction that precedes the facts Nash asks to have phrased
 /// (`prompts/phrasing-v2.txt`, version [`PHRASING_PROMPT_VERSION`]).
@@ -313,7 +286,7 @@ impl Nash {
     pub fn architect_phrased(
         &self,
         advisory: &AdvisoryInput,
-    ) -> Result<ArchitectureProposal, PhrasingError> {
+    ) -> Result<ArchitectureProposal, String> {
         self.architect_phrased_with(advisory, PhrasingPromptRevision::V2)
     }
 
@@ -323,7 +296,7 @@ impl Nash {
         &self,
         advisory: &AdvisoryInput,
         revision: PhrasingPromptRevision,
-    ) -> Result<ArchitectureProposal, PhrasingError> {
+    ) -> Result<ArchitectureProposal, String> {
         let mut proposal = self.architect(advisory);
         let Some(port) = self.inference.as_ref() else {
             return Ok(proposal);
@@ -343,38 +316,30 @@ impl Nash {
                 max_tokens: 300,
                 temperature: Some(0.0),
                 model_id: None,
-                ..Default::default()
             },
             None,
             Vec::new(),
         );
-        let response = port.complete(request).map_err(|error| {
-            PhrasingError::Failed(format!("the completion was refused: {error}"))
-        })?;
-        let outcome = response.outcome();
+        let response = port
+            .complete(request)
+            .map_err(|error| format!("the completion was refused: {error}"))?;
         let text = response.text;
         let phrased = text.trim();
         let already_trimmed = phrased.len() == text.len();
-        match outcome {
-            ReplyOutcome::Empty => return Err(PhrasingError::Empty { incomplete: false }),
-            ReplyOutcome::EmptyIncomplete => return Err(PhrasingError::Empty { incomplete: true }),
-            ReplyOutcome::Text | ReplyOutcome::PartialIncomplete => {}
+        if phrased.is_empty() {
+            return Err("the completion was empty".into());
         }
         if phrased == PHRASING_REFUSE_MARKER {
-            return Err(PhrasingError::Failed(
-                "the completion declared it could not comply (REFUSE)".into(),
-            ));
+            return Err("the completion declared it could not comply (REFUSE)".into());
         }
         if phrased.contains("```") {
-            return Err(PhrasingError::Failed(
-                "the completion was not plain text: it contains a code fence".into(),
-            ));
+            return Err("the completion was not plain text: it contains a code fence".into());
         }
         if is_markdown_block(phrased) {
-            return Err(PhrasingError::Failed("the completion was not plain text: it starts with a Markdown list or heading marker".into()));
+            return Err("the completion was not plain text: it starts with a Markdown list or heading marker".into());
         }
         if phrased.contains('\n') || phrased.contains('\r') {
-            return Err(PhrasingError::Failed("the completion was not a single plain-text recommendation: it spans multiple lines".into()));
+            return Err("the completion was not a single plain-text recommendation: it spans multiple lines".into());
         }
         proposal.proposed_fix = if already_trimmed {
             text
@@ -401,9 +366,6 @@ fn is_markdown_block(phrased: &str) -> bool {
 #[cfg(test)]
 mod unit_tests {
     use super::*;
-    use maos_domain::ports::inference::{
-        InferenceError, InferenceResponse, ProviderAttribution, StopReason, TokenUsage,
-    };
 
     fn advisory(severity: f64) -> AdvisoryInput {
         AdvisoryInput {
@@ -413,6 +375,45 @@ mod unit_tests {
             recommended_action: "architect a mitigation".into(),
             source_log_ref: "tl:row:2002".into(),
         }
+    }
+
+    /// Answers with an empty body cut off at the output cap.
+    struct CutOffPort;
+
+    impl InferencePort for CutOffPort {
+        fn complete(
+            &self,
+            _req: InferenceRequest,
+        ) -> Result<
+            maos_domain::ports::inference::InferenceResponse,
+            maos_domain::ports::inference::InferenceError,
+        > {
+            use maos_domain::ports::inference::{
+                InferenceResponse, ProviderAttribution, StopReason, TokenUsage,
+            };
+            Ok(InferenceResponse {
+                text: String::new(),
+                stop_reason: StopReason::MaxTokens,
+                usage: TokenUsage {
+                    input_tokens: 5,
+                    output_tokens: 8,
+                },
+                provider_attribution: ProviderAttribution {
+                    provider_id: "stub".into(),
+                    endpoint_url: "stub://".into(),
+                    model_id: None,
+                },
+            })
+        }
+    }
+
+    #[test]
+    fn nash_empty_incomplete_keeps_the_empty_refusal() {
+        let nash = Nash::default().with_inference_port(Arc::new(CutOffPort));
+        let error = nash
+            .architect_phrased(&advisory(0.9))
+            .expect_err("an empty cut-off completion is refused");
+        assert_eq!(error, "the completion was empty");
     }
 
     #[test]
@@ -506,71 +507,5 @@ mod unit_tests {
     fn with_id_overrides_spirit_id() {
         let n = Nash::default().with_id("nash-host-b");
         assert_eq!(n.spirit_id(), "nash-host-b");
-    }
-
-    /// Answers one fixed reply with a chosen stop reason and counts completions served.
-    struct Scripted {
-        text: &'static str,
-        stop: StopReason,
-        calls: std::sync::atomic::AtomicUsize,
-    }
-
-    impl InferencePort for Scripted {
-        fn complete(&self, _req: InferenceRequest) -> Result<InferenceResponse, InferenceError> {
-            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Ok(InferenceResponse {
-                text: self.text.into(),
-                stop_reason: self.stop.clone(),
-                usage: TokenUsage {
-                    input_tokens: 10,
-                    output_tokens: 300,
-                    reasoning_tokens: None,
-                },
-                provider_attribution: ProviderAttribution {
-                    provider_id: "scripted".into(),
-                    endpoint_url: "scripted://".into(),
-                    model_id: None,
-                },
-                applied: Default::default(),
-            })
-        }
-    }
-
-    fn phrase(
-        text: &'static str,
-        stop: StopReason,
-    ) -> (Result<ArchitectureProposal, PhrasingError>, usize) {
-        let port = Arc::new(Scripted {
-            text,
-            stop,
-            calls: std::sync::atomic::AtomicUsize::new(0),
-        });
-        let result = Nash::default()
-            .with_inference_port(port.clone())
-            .architect_phrased(&advisory(0.9));
-        (result, port.calls.load(std::sync::atomic::Ordering::SeqCst))
-    }
-
-    #[test]
-    fn nash_empty_incomplete_is_typed_after_accounting() {
-        let (empty, calls) = phrase("  \n", StopReason::StopSequence);
-        assert_eq!(
-            empty.unwrap_err(),
-            PhrasingError::Empty { incomplete: false }
-        );
-        assert_eq!(calls, 1);
-        let (cut, calls) = phrase("", StopReason::MaxTokens);
-        assert_eq!(cut.unwrap_err(), PhrasingError::Empty { incomplete: true });
-        assert_eq!(calls, 1);
-        assert_ne!(
-            PhrasingError::Empty { incomplete: false }.to_string(),
-            PhrasingError::Empty { incomplete: true }.to_string(),
-            "the two reasons are distinct"
-        );
-        // Partial text keeps today's behavior: the plain-text checks decide, not the cut.
-        let (partial, _) = phrase("Add a circuit-breaker and", StopReason::MaxTokens);
-        assert_eq!(partial.unwrap().proposed_fix, "Add a circuit-breaker and");
-        let (text, _) = phrase("Add a circuit-breaker.", StopReason::StopSequence);
-        assert_eq!(text.unwrap().proposed_fix, "Add a circuit-breaker.");
     }
 }

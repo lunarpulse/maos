@@ -42,14 +42,12 @@ fn a_judge_reply_without_or_with_another_attribution_is_not_pinned_judge_evidenc
         usage: TokenUsage {
             input_tokens: 1,
             output_tokens: 1,
-            reasoning_tokens: None,
         },
         provider_attribution: ProviderAttribution {
             provider_id: "anthropic".into(),
             endpoint_url: "x".into(),
             model_id: model.map(Into::into),
         },
-        applied: Default::default(),
     };
     use maos_eval::distill_replay::judge_reply_verdict;
     assert_eq!(
@@ -1081,6 +1079,7 @@ fn a_judge_config_row_with_a_stale_prompt_hash_is_refused() {
     let config = |hash: &str| -> maos_eval::distill_replay::JudgeConfig {
         toml::from_str(&format!(
             "[judge.researcher-faithfulness]\nmodel = \"anthropic:{PIN}@2026-10-25\"\n\
+             determinism = \"prefer-greedy\"\n\
              prompt_version_hash = \"{hash}\"\n"
         ))
         .unwrap()
@@ -1088,6 +1087,21 @@ fn a_judge_config_row_with_a_stale_prompt_hash_is_refused() {
     assert_eq!(config(&prompt_sha()).wire_model().unwrap(), PIN);
     let error = config(&"0".repeat(64)).wire_model().unwrap_err();
     assert!(error.contains("stale"), "{error}");
+}
+
+/// The judge makes one contract; a row naming another is refused before any
+/// record or call, without echoing what it named.
+#[test]
+fn a_judge_config_row_that_is_not_prefer_greedy_is_refused() {
+    let config: maos_eval::distill_replay::JudgeConfig = toml::from_str(&format!(
+        "[judge.researcher-faithfulness]\nmodel = \"anthropic:{PIN}@2026-10-25\"\n\
+         determinism = \"sampled-marker\"\nprompt_version_hash = \"{}\"\n",
+        prompt_sha()
+    ))
+    .unwrap();
+    let error = config.wire_model().unwrap_err();
+    assert!(error.contains("determinism"), "{error}");
+    assert!(!error.contains("sampled-marker"), "{error}");
 }
 
 /// 28-3 correction round 1 (A): the Researcher loader shares the halt loader's

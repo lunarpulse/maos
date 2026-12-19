@@ -1014,14 +1014,12 @@ mod races {
                 usage: TokenUsage {
                     input_tokens: 1,
                     output_tokens: 1,
-                    reasoning_tokens: None,
                 },
                 provider_attribution: ProviderAttribution {
                     provider_id: "test".into(),
                     endpoint_url: "test://".into(),
                     model_id: None,
                 },
-                applied: Default::default(),
             })
         }
     }

@@ -1,0 +1,35 @@
+# Probe set for the resolved-facts diff (`xtask/src/model_profile_diff.rs`).
+# Every id the profile declares, each family boundary and its predecessor,
+# sampled later minors and majors, snapshot spellings and ids no family
+# covers. Every id in `model-currency.toml` `allowed` is probed as well.
+# This is a set of questions, not facts: the answers are the golden.
+
+[probes]
+anthropic = [
+    "claude-opus-4-4", "claude-opus-4-5", "claude-opus-4-5-20251101", "claude-opus-4-6",
+    "claude-opus-4-6-20260101", "claude-opus-4-7", "claude-opus-4-8", "claude-opus-4-9",
+    "claude-opus-5", "claude-opus-5-1", "claude-opus-5-4", "claude-opus-5-5",
+    "claude-opus-5-5-20261001", "claude-opus-5-6", "claude-opus-6", "claude-opus-6-1",
+    "claude-sonnet-4-5", "claude-sonnet-4-5-20250929", "claude-sonnet-4-6", "claude-sonnet-4-7",
+    "claude-sonnet-5", "claude-sonnet-5-4", "claude-sonnet-5-5", "claude-sonnet-5-5-20261001",
+    "claude-sonnet-5-6", "claude-sonnet-6",
+    "claude-haiku-4-4", "claude-haiku-4-5", "claude-haiku-4-5-20251001", "claude-haiku-4-6",
+    "claude-haiku-5", "claude-haiku-5-4", "claude-haiku-5-5", "claude-haiku-5-5-20261001",
+    "claude-haiku-5-6", "claude-haiku-6",
+    "claude-fable-4-9", "claude-fable-4-99", "claude-fable-5", "claude-fable-5-1", "claude-fable-5-2", "claude-fable-6",
+    "claude-mythos-5", "claude-mythos-5-1", "claude-mythos-preview", "claude-3-haiku-20240307",
+    "claude-zephyr-5-5", "claude-sonnet-5-5-preview", "sonnet-5-5",
+]
+openai = [
+    "gpt-4", "gpt-4o-mini", "gpt-4o-mini-2024-07-18",
+    "gpt-5.5-sol", "gpt-5.6-sol", "gpt-5.7-sol", "gpt-6-sol", "gpt-6.1-sol", "gpt-6.2-sol", "gpt-7-sol",
+    "gpt-5.5-terra", "gpt-5.6-terra", "gpt-5.7-terra", "gpt-6-terra",
+    "gpt-5.5-luna", "gpt-5.6-luna", "gpt-6-luna", "gpt-6.1-luna",
+    "gpt-5.9-astra", "gpt-5.99-astra", "gpt-6-astra", "gpt-6.1-astra", "gpt-7-astra",
+]
+gemini = [
+    "gemini-2.5-flash-lite", "gemini-3.4-flash-lite", "gemini-3.5-flash-lite",
+    "gemini-3.6-flash-lite", "gemini-4-flash-lite", "gemini-3.5-flash",
+]
+kimi = ["kimi-k2.6", "kimi-k3-pro", "kimi-k3.1-pro", "kimi-k3.2-pro", "kimi-k4-pro"]
+ollama = ["llama3.1:8b", "llama3.1:70b", "qwen3:8b"]

@@ -542,14 +542,12 @@ impl InferencePort for Echo {
             usage: TokenUsage {
                 input_tokens: 1,
                 output_tokens: 1,
-                reasoning_tokens: None,
             },
             provider_attribution: ProviderAttribution {
                 provider_id: "anthropic".into(),
                 endpoint_url: "stub://".into(),
                 model_id: None,
             },
-            applied: Default::default(),
         })
     }
 }

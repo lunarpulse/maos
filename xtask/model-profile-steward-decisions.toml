@@ -1,0 +1,480 @@
+# Append-only record of the named human approval each `escalate` change needs
+# before `model_profile_steward` will regenerate the golden. Nothing writes this
+# file but a person. An entry counts when provider, id, category, `from` and `to`
+# equal the item's (so a decision approves one transition, never another one to
+# the same value), `approver` is a person and `approved` is not before the
+# evidence `captured` date. An approver is not a person when the name is empty,
+# is one of auto, bot, ci, steward, tool, agent, claude or omp, is the example
+# text `Full Name`, or contains bot, agent, ai, claude, gpt or assistant as a
+# whole word, in any case. That is a floor, not proof: the reviewer checks that
+# the approver is a real person.
+#
+# [[decision]]
+# provider = "anthropic"
+# id = "default_model"
+# category = "default"
+# from = "claude-haiku-5-5"
+# to = "claude-haiku-5-6"
+# approver = "Full Name"
+# approved = "2026-12-17"
+# ref = "review or ticket reference"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-fable-5"
+category = "sampling"
+from = "non-default-rejected"
+to = "removed"
+approver = "Myoungki Jung (operator; ratified 2026-12-18 after delegated ruling)"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-fable-5-1"
+category = "sampling"
+from = "non-default-rejected"
+to = "removed"
+approver = "Myoungki Jung (operator; ratified 2026-12-18 after delegated ruling)"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-fable-5-2"
+category = "sampling"
+from = "non-default-rejected"
+to = "removed"
+approver = "Myoungki Jung (operator; ratified 2026-12-18 after delegated ruling)"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-fable-6"
+category = "sampling"
+from = "non-default-rejected"
+to = "removed"
+approver = "Myoungki Jung (operator; ratified 2026-12-18 after delegated ruling)"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-haiku-4-5"
+category = "sampling"
+from = "accepted-unless-thinking"
+to = "removed"
+approver = "Myoungki Jung (operator; ratified 2026-12-18 after delegated ruling)"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-haiku-4-5-20251001"
+category = "sampling"
+from = "accepted-unless-thinking"
+to = "removed"
+approver = "Myoungki Jung (operator; ratified 2026-12-18 after delegated ruling)"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-haiku-4-6"
+category = "sampling"
+from = "accepted-unless-thinking"
+to = "removed"
+approver = "Myoungki Jung (operator; ratified 2026-12-18 after delegated ruling)"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-haiku-5"
+category = "sampling"
+from = "accepted-unless-thinking"
+to = "removed"
+approver = "Myoungki Jung (operator; ratified 2026-12-18 after delegated ruling)"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-haiku-5-4"
+category = "sampling"
+from = "accepted-unless-thinking"
+to = "removed"
+approver = "Myoungki Jung (operator; ratified 2026-12-18 after delegated ruling)"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-haiku-5-5"
+category = "sampling"
+from = "non-default-rejected"
+to = "removed"
+approver = "Myoungki Jung (operator; ratified 2026-12-18 after delegated ruling)"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-haiku-5-5-20261001"
+category = "sampling"
+from = "non-default-rejected"
+to = "removed"
+approver = "Myoungki Jung (operator; ratified 2026-12-18 after delegated ruling)"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-haiku-5-6"
+category = "sampling"
+from = "non-default-rejected"
+to = "removed"
+approver = "Myoungki Jung (operator; ratified 2026-12-18 after delegated ruling)"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-haiku-6"
+category = "sampling"
+from = "non-default-rejected"
+to = "removed"
+approver = "Myoungki Jung (operator; ratified 2026-12-18 after delegated ruling)"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-opus-4-5"
+category = "sampling"
+from = "accepted-unless-thinking"
+to = "removed"
+approver = "Myoungki Jung (operator; ratified 2026-12-18 after delegated ruling)"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-opus-4-5-20251101"
+category = "sampling"
+from = "accepted-unless-thinking"
+to = "removed"
+approver = "Myoungki Jung (operator; ratified 2026-12-18 after delegated ruling)"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-opus-4-6"
+category = "sampling"
+from = "accepted-unless-thinking"
+to = "removed"
+approver = "Myoungki Jung (operator; ratified 2026-12-18 after delegated ruling)"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-opus-4-6-20260101"
+category = "sampling"
+from = "accepted-unless-thinking"
+to = "removed"
+approver = "Myoungki Jung (operator; ratified 2026-12-18 after delegated ruling)"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-opus-4-7"
+category = "sampling"
+from = "non-default-rejected"
+to = "removed"
+approver = "Myoungki Jung (operator; ratified 2026-12-18 after delegated ruling)"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-opus-4-8"
+category = "sampling"
+from = "non-default-rejected"
+to = "removed"
+approver = "Myoungki Jung (operator; ratified 2026-12-18 after delegated ruling)"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-opus-4-9"
+category = "sampling"
+from = "non-default-rejected"
+to = "removed"
+approver = "Myoungki Jung (operator; ratified 2026-12-18 after delegated ruling)"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-opus-5"
+category = "sampling"
+from = "non-default-rejected"
+to = "removed"
+approver = "Myoungki Jung (operator; ratified 2026-12-18 after delegated ruling)"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-opus-5-1"
+category = "sampling"
+from = "non-default-rejected"
+to = "removed"
+approver = "Myoungki Jung (operator; ratified 2026-12-18 after delegated ruling)"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-opus-5-4"
+category = "sampling"
+from = "non-default-rejected"
+to = "removed"
+approver = "Myoungki Jung (operator; ratified 2026-12-18 after delegated ruling)"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-opus-5-5"
+category = "sampling"
+from = "non-default-rejected"
+to = "removed"
+approver = "Myoungki Jung (operator; ratified 2026-12-18 after delegated ruling)"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-opus-5-5-20261001"
+category = "sampling"
+from = "non-default-rejected"
+to = "removed"
+approver = "Myoungki Jung (operator; ratified 2026-12-18 after delegated ruling)"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-opus-5-6"
+category = "sampling"
+from = "non-default-rejected"
+to = "removed"
+approver = "Myoungki Jung (operator; ratified 2026-12-18 after delegated ruling)"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-opus-6"
+category = "sampling"
+from = "non-default-rejected"
+to = "removed"
+approver = "Myoungki Jung (operator; ratified 2026-12-18 after delegated ruling)"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-opus-6-1"
+category = "sampling"
+from = "non-default-rejected"
+to = "removed"
+approver = "Myoungki Jung (operator; ratified 2026-12-18 after delegated ruling)"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-sonnet-4-6"
+category = "sampling"
+from = "accepted-unless-thinking"
+to = "removed"
+approver = "Myoungki Jung (operator; ratified 2026-12-18 after delegated ruling)"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-sonnet-4-7"
+category = "sampling"
+from = "accepted-unless-thinking"
+to = "removed"
+approver = "Myoungki Jung (operator; ratified 2026-12-18 after delegated ruling)"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-sonnet-5"
+category = "sampling"
+from = "non-default-rejected"
+to = "removed"
+approver = "Myoungki Jung (operator; ratified 2026-12-18 after delegated ruling)"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-sonnet-5-4"
+category = "sampling"
+from = "non-default-rejected"
+to = "removed"
+approver = "Myoungki Jung (operator; ratified 2026-12-18 after delegated ruling)"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-sonnet-5-5"
+category = "sampling"
+from = "non-default-rejected"
+to = "removed"
+approver = "Myoungki Jung (operator; ratified 2026-12-18 after delegated ruling)"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-sonnet-5-5-20261001"
+category = "sampling"
+from = "non-default-rejected"
+to = "removed"
+approver = "Myoungki Jung (operator; ratified 2026-12-18 after delegated ruling)"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-sonnet-5-6"
+category = "sampling"
+from = "non-default-rejected"
+to = "removed"
+approver = "Myoungki Jung (operator; ratified 2026-12-18 after delegated ruling)"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "anthropic"
+id = "claude-sonnet-6"
+category = "sampling"
+from = "non-default-rejected"
+to = "removed"
+approver = "Myoungki Jung (operator; ratified 2026-12-18 after delegated ruling)"
+approved = "2026-12-18"
+ref = "33.3 review-fix: evidence note xtask/model-profile-evidence/2026-12-18-anthropic.toml and epic-33 evidence anthropic-version-2026-10-21-2026-12-18.md"
+
+[[decision]]
+provider = "openai"
+id = "gpt-5.6-sol"
+category = "sampling"
+from = "unknown"
+to = "omitted"
+approver = "Myoungki Jung (operator; ratified 2026-12-18 after delegated ruling)"
+approved = "2026-12-18"
+ref = "33.1 decision D6: evidence note epic-33 evidence openai-responses-wire-2026-12-18.md (Not found 4) and xtask/model-profile-evidence/2026-12-18-openai.toml"
+
+[[decision]]
+provider = "openai"
+id = "gpt-5.7-sol"
+category = "sampling"
+from = "unknown"
+to = "omitted"
+approver = "Myoungki Jung (operator; ratified 2026-12-18 after delegated ruling)"
+approved = "2026-12-18"
+ref = "33.1 decision D6: evidence note epic-33 evidence openai-responses-wire-2026-12-18.md (Not found 4) and xtask/model-profile-evidence/2026-12-18-openai.toml"
+
+[[decision]]
+provider = "openai"
+id = "gpt-6-sol"
+category = "sampling"
+from = "rejected-unless-effort-none"
+to = "omitted"
+approver = "Myoungki Jung (operator; ratified 2026-12-18 after delegated ruling)"
+approved = "2026-12-18"
+ref = "33.1 decision D6: evidence note epic-33 evidence openai-responses-wire-2026-12-18.md (Not found 4) and xtask/model-profile-evidence/2026-12-18-openai.toml"
+
+[[decision]]
+provider = "openai"
+id = "gpt-6.1-sol"
+category = "sampling"
+from = "rejected-unless-effort-none"
+to = "omitted"
+approver = "Myoungki Jung (operator; ratified 2026-12-18 after delegated ruling)"
+approved = "2026-12-18"
+ref = "33.1 decision D6: evidence note epic-33 evidence openai-responses-wire-2026-12-18.md (Not found 4) and xtask/model-profile-evidence/2026-12-18-openai.toml"
+
+[[decision]]
+provider = "openai"
+id = "gpt-6.2-sol"
+category = "sampling"
+from = "rejected-unless-effort-none"
+to = "omitted"
+approver = "Myoungki Jung (operator; ratified 2026-12-18 after delegated ruling)"
+approved = "2026-12-18"
+ref = "33.1 decision D6: evidence note epic-33 evidence openai-responses-wire-2026-12-18.md (Not found 4) and xtask/model-profile-evidence/2026-12-18-openai.toml"
+
+[[decision]]
+provider = "openai"
+id = "gpt-7-sol"
+category = "sampling"
+from = "rejected-unless-effort-none"
+to = "omitted"
+approver = "Myoungki Jung (operator; ratified 2026-12-18 after delegated ruling)"
+approved = "2026-12-18"
+ref = "33.1 decision D6: evidence note epic-33 evidence openai-responses-wire-2026-12-18.md (Not found 4) and xtask/model-profile-evidence/2026-12-18-openai.toml"
+
+[[decision]]
+provider = "openai"
+id = "default_model"
+category = "default"
+from = "gpt-4o-mini"
+to = "gpt-6-luna"
+approver = "Myoungki Jung"
+approved = "2026-12-18"
+ref = "operator ruling 2026-12-18: replace the retiring default with the vendor's recommended replacement; evidence note xtask/model-profile-evidence/2026-12-18-openai.toml"
+
+[[decision]]
+provider = "openai"
+id = "gpt-6-luna"
+category = "price"
+from = "absent"
+to = "input=500 output=750"
+approver = "Myoungki Jung"
+approved = "2026-12-18"
+ref = "operator ruling 2026-12-18 after the cache-write billing evidence: input covers the long-context 12h cache write, output is the long standard rate; evidence note xtask/model-profile-evidence/2026-12-18-openai.toml"
+
+[[decision]]
+provider = "openai"
+id = "gpt-6-luna"
+category = "sampling"
+from = "rejected-unless-effort-none"
+to = "omitted"
+approver = "Myoungki Jung"
+approved = "2026-12-18"
+ref = "operator ruling 2026-12-18: the driver sends no sampling parameter; evidence note xtask/model-profile-evidence/2026-12-18-openai.toml"
+
+[[decision]]
+provider = "openai"
+id = "gpt-6.1-luna"
+category = "sampling"
+from = "rejected-unless-effort-none"
+to = "omitted"
+approver = "Myoungki Jung"
+approved = "2026-12-18"
+ref = "operator ruling 2026-12-18: inherited from the 6.0 layer; evidence note xtask/model-profile-evidence/2026-12-18-openai.toml"

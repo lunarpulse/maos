@@ -69,6 +69,37 @@ struct Core {
     fenced: BTreeSet<String>,
 }
 
+/// A request resolved to its subject, model and price; its liability is not yet bounded and
+/// nothing is reserved.
+#[cfg(feature = "network")]
+pub struct Resolved {
+    pid: u32,
+    spirit: String,
+    initial: u64,
+    price: Price,
+    model: String,
+}
+
+#[cfg(feature = "network")]
+impl Resolved {
+    /// The model the attempt will be priced as.
+    #[must_use]
+    pub fn model(&self) -> &str {
+        &self.model
+    }
+}
+
+/// A resolved request whose worst-case liability is within the bounds; nothing is reserved yet.
+#[cfg(feature = "network")]
+pub struct Prepared {
+    pid: u32,
+    spirit: String,
+    initial: u64,
+    price: Price,
+    model: String,
+    liability: u64,
+}
+
 /// One admitted, durably reserved attempt.
 #[cfg(feature = "network")]
 pub struct Attempt {
@@ -200,6 +231,41 @@ impl BudgetControl {
         provider_id: &str,
         req: &InferenceRequest,
     ) -> Result<Option<Attempt>, ProviderError> {
+        self.prepare(provider_id, req)?
+            .map(|prepared| self.reserve(prepared))
+            .transpose()
+    }
+
+    /// [`Self::resolve`] then [`Self::bound`]: the request resolved to its subject, model, price
+    /// and liability, or refused. Nothing is reserved.
+    ///
+    /// # Errors
+    /// A retriable `503` refusal carrying a stable code.
+    #[cfg(feature = "network")]
+    pub fn prepare(
+        &self,
+        provider_id: &str,
+        req: &InferenceRequest,
+    ) -> Result<Option<Prepared>, ProviderError> {
+        self.resolve(provider_id, req)?
+            .map(|resolved| self.bound(resolved, req))
+            .transpose()
+    }
+
+    /// Resolve the subject, the effective model and its price of `req`, or refuse it. Nothing
+    /// is written and no counter moves. `Ok(None)`: the verified Spirit has no budget and the
+    /// attempt is not metered. The liability bound is separate ([`Self::bound`]) so a caller can
+    /// let a driver refuse an invalid continuation, with its typed drop, before the size of that
+    /// continuation is judged.
+    ///
+    /// # Errors
+    /// A retriable `503` refusal carrying a stable code.
+    #[cfg(feature = "network")]
+    pub fn resolve(
+        &self,
+        provider_id: &str,
+        req: &InferenceRequest,
+    ) -> Result<Option<Resolved>, ProviderError> {
         let Some(resolver) = self.resolver.get() else {
             return Err(refused("budget_unavailable"));
         };
@@ -227,15 +293,73 @@ impl BudgetControl {
             .policy
             .price(provider_id, &model)
             .ok_or_else(|| refused("budget_unpriced"))?;
-        // Worst case: the model's enforced input ceiling plus every output token the request
-        // allows. A token is at least one byte, so a longer prompt exceeds the ceiling.
-        if req.prompt.len() as u64 > price.max_input_tokens {
+        Ok(Some(Resolved {
+            pid,
+            spirit,
+            initial,
+            price,
+            model,
+        }))
+    }
+
+    /// The worst-case liability of `req` under the resolved price, or a refusal. Worst case: the
+    /// model's enforced input ceiling plus every output token the request allows. A token is at
+    /// least one byte, so a longer prompt exceeds the ceiling; the continuation state is
+    /// provider input beside the prompt, summed without wrapping.
+    ///
+    /// # Errors
+    /// A retriable `503` refusal carrying a stable code.
+    #[cfg(feature = "network")]
+    pub fn bound(
+        &self,
+        resolved: Resolved,
+        req: &InferenceRequest,
+    ) -> Result<Prepared, ProviderError> {
+        let Resolved {
+            pid,
+            spirit,
+            initial,
+            price,
+            model,
+        } = resolved;
+        let input_bytes = u64::try_from(req.prompt.len())
+            .unwrap_or(u64::MAX)
+            .saturating_add(req.continuation().map_or(
+                0,
+                maos_domain::ports::continuation::ContinuationRequest::input_bytes,
+            ));
+        if input_bytes > price.max_input_tokens {
             return Err(refused("budget_liability"));
         }
         let liability = price
             .numerator(price.max_input_tokens, u64::from(req.options.max_tokens))
             .filter(|num| *num <= self.policy.max_attempt_num)
             .ok_or_else(|| refused("budget_liability"))?;
+        Ok(Prepared {
+            pid,
+            spirit,
+            initial,
+            price,
+            model,
+            liability,
+        })
+    }
+
+    /// Admit a prepared attempt: the window, halt, epoch and counter gates, then the ledger
+    /// reservation.
+    ///
+    /// # Errors
+    /// A retriable `503` refusal carrying a stable code; the driver must not be called.
+    #[cfg(feature = "network")]
+    pub fn reserve(&self, prepared: Prepared) -> Result<Attempt, ProviderError> {
+        let Prepared {
+            pid,
+            spirit,
+            initial,
+            price,
+            model,
+            liability,
+        } = prepared;
         let mut core = self.lock();
         let window = self.window();
         self.open_window(&window).map_err(refused)?;
@@ -264,12 +388,12 @@ impl BudgetControl {
             .map_err(|_| refused("budget_unavailable"))?;
         epoch.admitted += 1;
         epoch.outstanding += 1;
-        Ok(Some(Attempt {
+        Ok(Attempt {
             id,
             spirit,
             price,
             model,
-        }))
+        })
     }
 
     /// The last gate, immediately before the driver: the epoch must still be open (the clock may
@@ -298,13 +422,24 @@ impl BudgetControl {
     /// Settle an attempt after the driver returned.
     #[cfg(feature = "network")]
     pub fn settle(&self, attempt: Attempt, result: &Result<InferenceResponse, ProviderError>) {
+        let usage = result.as_ref().ok().map(|resp| &resp.usage);
+        self.settle_usage(attempt, usage);
+    }
+
+    /// Settle an attempt at the usage of a validated reply (`None`: the reservation stays charged).
+    #[cfg(feature = "network")]
+    fn settle_usage(
+        &self,
+        attempt: Attempt,
+        usage: Option<&maos_domain::ports::inference::TokenUsage>,
+    ) {
         if let Some(epoch) = self.lock().epochs.get_mut(&attempt.spirit) {
             epoch.outstanding = epoch.outstanding.saturating_sub(1);
         }
-        let actual = result.as_ref().ok().and_then(|resp| {
+        let actual = usage.and_then(|usage| {
             attempt.price.numerator(
-                u64::from(resp.usage.input_tokens),
-                u64::from(resp.usage.output_tokens),
+                u64::from(usage.input_tokens),
+                u64::from(usage.output_tokens),
             )
         });
         // A settlement that cannot be written leaves the reservation charged.
@@ -482,7 +617,7 @@ impl BudgetControl {
     }
 }
 
-/// A driver behind the budget gate: every attempt is admitted and reserved first.
+/// A driver behind the budget gate: every attempt is prepared, checked locally, then reserved.
 #[cfg(feature = "network")]
 pub struct GuardedProvider {
     id: String,
@@ -493,24 +628,70 @@ pub struct GuardedProvider {
 #[cfg(feature = "network")]
 impl Provider for GuardedProvider {
     fn complete(&self, req: &InferenceRequest) -> Result<InferenceResponse, ProviderError> {
-        let Some(attempt) = self.control.admit(&self.id, req)? else {
+        let Some(resolved) = self.control.resolve(&self.id, req)? else {
             return self.inner.complete(req);
         };
-        self.control.before_dispatch(&attempt)?;
-        // The driver is called with the model the attempt was priced as.
+        // The driver is called with the model the attempt will be priced as.
         let mut pinned = req.clone();
-        pinned.options.model_id = Some(attempt.model.clone());
-        let result = self.inner.complete(&pinned);
-        // A reply from a model other than the one priced, or one that named none, is not
-        // priced as the request: the attempt stays charged at its reservation.
-        if pinned
-            .model_observation()
-            .is_some_and(|seen| !seen.matches())
-        {
-            self.control
-                .settle(attempt, &Err(refused("model attribution not priced")));
+        let resolved_model = resolved.model().to_owned();
+        pinned.options.model_id = Some(resolved_model.clone());
+        // An intent the driver refuses locally never reaches the wire, so it is not spend and
+        // is refused before anything is reserved. A request carrying a continuation is judged
+        // by its driver first, so an invalid handle is dropped with its typed reason rather
+        // than masked by the size bound; any other request keeps the bound first.
+        let prepared = if req.continuation().is_some() {
+            self.inner.check_intent(&pinned)?;
+            self.control.bound(resolved, req)?
         } else {
-            self.control.settle(attempt, &result);
+            let prepared = self.control.bound(resolved, req)?;
+            self.inner.check_intent(&pinned)?;
+            prepared
+        };
+        let attempt = self.control.reserve(prepared)?;
+        self.control.before_dispatch(&attempt)?;
+        // A caller that asked for the observation gets a private slot for THIS dispatch, so
+        // what is settled is what this attempt's reply published and never an earlier
+        // exchange's receipt left in a shared slot. The caller's slot is filled afterwards.
+        let private = req
+            .has_model_observation_slot()
+            .then(|| Arc::new(OnceLock::new()));
+        if let Some(slot) = &private {
+            pinned = pinned.with_model_observation(Arc::clone(slot));
+        }
+        let result = self.inner.complete(&pinned);
+        let seen = private.as_ref().and_then(|slot| slot.get());
+        // A reply from a model other than the one priced (requested or returned), or one that
+        // named none, is not priced as the request: the attempt stays charged at its
+        // reservation. A refused reply whose observation validated against the priced model
+        // was billed for exactly its validated usage; a refusal that published nothing keeps
+        // its reservation.
+        let priced = resolved_model.as_str();
+        match seen {
+            Some(seen)
+                if seen.requested_model != priced
+                    || seen.returned_model.as_deref() != Some(priced) =>
+            {
+                self.control
+                    .settle(attempt, &Err(refused("model attribution not priced")));
+            }
+            Some(seen) if result.is_err() => {
+                self.control.settle_usage(attempt, Some(&seen.usage));
+            }
+            _ => self.control.settle(attempt, &result),
+        }
+        if let Some(seen) = seen {
+            // A caller slot that already holds an earlier receipt cannot take this one. A reply
+            // from a different model must not then read as a success the caller cannot see.
+            let forwarded = req.publish_model_observation(seen.clone());
+            if !forwarded
+                && result.is_ok()
+                && (seen.requested_model.is_empty()
+                    || seen.returned_model.as_deref() != Some(seen.requested_model.as_str()))
+            {
+                return Err(ProviderError::Serde(
+                    "response model is missing or is not the requested model".into(),
+                ));
+            }
         }
         result
     }

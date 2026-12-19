@@ -860,7 +860,7 @@ fn butler_pass(
         MailboxHandle(0),
     ));
     match butler.take_pass_error() {
-        Some(butler::ButlerError::Proposal(_) | butler::ButlerError::EmptyReply { .. }) => {
+        Some(butler::ButlerError::Proposal(_) | butler::ButlerError::IncompleteAnswer) => {
             return Ok(None)
         }
         Some(error) => return Err(format!("pass refused: {error}")),
@@ -903,7 +903,7 @@ fn orchestrator_pass(
         Ok(judged) => judged,
         Err(
             orchestrator::OrchestratorInferenceError::Completion(_)
-            | orchestrator::OrchestratorInferenceError::EmptyReply { .. },
+            | orchestrator::OrchestratorInferenceError::IncompleteAnswer,
         ) => return Ok(None),
         Err(e) => return Err(format!("pass refused: {e}")),
     };
@@ -1190,6 +1190,55 @@ mod tests {
         serde_json::from_str(&e.line).unwrap()
     }
 
+    /// `v1` as a v2 cassette: the schema string changed and every entry carries the three plan
+    /// keys with deterministic values, nothing else touched.
+    fn v2_fixture_from(v1: &[u8]) -> serde_json::Value {
+        let mut cassette: serde_json::Value = serde_json::from_slice(v1).unwrap();
+        cassette["schema_version"] = "maos.journey.cassette/v2".into();
+        for (i, entry) in cassette["entries"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .enumerate()
+        {
+            entry["plan_sha256"] = sha256_hex(format!("plan {i}").as_bytes()).into();
+            entry["applied"] = "unrecorded:not_captured".into();
+            entry["reasoning_tokens"] = serde_json::Value::Null;
+        }
+        cassette
+    }
+
+    #[test]
+    fn halt_eval_reads_v2_cassette() {
+        let committed = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../maos-journey-test/cassettes/j-butler/halt-corpus-v0.3.json"
+        ))
+        .unwrap();
+        let check = |bytes: &[u8]| {
+            check_replay_cassette("butler", "anthropic", Some("claude-haiku-5-5"), bytes)
+        };
+        let v2 = v2_fixture_from(&committed);
+        assert_eq!(v2["entries"].as_array().unwrap().len(), 30);
+        // The reader reaches the same verdict over the v2 file as over the committed v1 one.
+        assert_eq!(check(&committed), Ok(()));
+        assert_eq!(check(&serde_json::to_vec(&v2).unwrap()), Ok(()));
+
+        // The wildcard guard still fires on a v2 entry, by its own message.
+        let mut wildcard = v2.clone();
+        wildcard["entries"][3]["prompt_sha256"] = "0".repeat(64).into();
+        let error = check(&serde_json::to_vec(&wildcard).unwrap()).unwrap_err();
+        assert!(
+            error.contains("entry 3: strict halt replay requires an exact prompt hash"),
+            "{error}"
+        );
+        // And the pin guard still reads the attribution of a v2 entry.
+        let mut other_model = v2;
+        other_model["entries"][5]["response"]["provider_attribution"]["model_id"] = "other".into();
+        let error = check(&serde_json::to_vec(&other_model).unwrap()).unwrap_err();
+        assert!(error.contains("entry 5"), "{error}");
+    }
+
     #[test]
     fn an_absent_record_alone_uses_the_compiled_floors() {
         let root = root_with(None);
@@ -1287,14 +1336,12 @@ mod tests {
                 usage: maos_domain::ports::inference::TokenUsage {
                     input_tokens: 1,
                     output_tokens: 1,
-                    reasoning_tokens: None,
                 },
                 provider_attribution: maos_domain::ports::inference::ProviderAttribution {
                     provider_id: "stub".into(),
                     endpoint_url: "stub://".into(),
                     model_id: None,
                 },
-                applied: Default::default(),
             })
         }
     }

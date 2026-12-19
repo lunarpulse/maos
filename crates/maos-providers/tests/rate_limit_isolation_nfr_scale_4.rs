@@ -175,28 +175,28 @@ fn rate_4_8_provider_credential_fingerprint_distinct() {
     let anth_a = AnthropicProvider::with_api_key(
         Arc::new(MockTransport),
         "http://test".into(),
-        "claude-haiku-5-5".into(),
+        "claude-3".into(),
         "key-A".into(),
     )
     .unwrap();
     let anth_b = AnthropicProvider::with_api_key(
         Arc::new(MockTransport),
         "http://test".into(),
-        "claude-haiku-5-5".into(),
+        "claude-3".into(),
         "key-B".into(),
     )
     .unwrap();
     let oai = OpenAiProvider::with_api_key(
         Arc::new(MockTransport),
         "http://test".into(),
-        "gpt-4o-mini".into(),
+        "gpt-4".into(),
         "key-A".into(),
     )
     .unwrap();
     let ollama = OllamaProvider::new(
         Arc::new(MockTransport),
         "http://localhost:11434".into(),
-        "llama3.1:8b".into(),
+        "llama3".into(),
     )
     .unwrap();
     assert_ne!(anth_a.credential_fingerprint(), 0);

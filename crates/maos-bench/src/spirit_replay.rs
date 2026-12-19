@@ -186,7 +186,7 @@ fn resolve_revision(
 /// The production manifest's declared pins, which the strict evaluation's
 /// provider scopes and halt policy come from; not the evaluation pins.
 const ORCHESTRATOR_PRODUCTION_PINS: [(&str, &str); 2] =
-    [("anthropic", "claude-haiku-5-5"), ("openai", "gpt-4o-mini")];
+    [("anthropic", "claude-haiku-5-5"), ("openai", "gpt-6-luna")];
 /// The evaluation pins, in matrix order: requested and served exactly.
 const ORCHESTRATOR_PINS: [(&str, &str); 2] = ORCHESTRATOR_HOLDOUT_PINS;
 /// Known families, in first-appearance order.
@@ -465,14 +465,12 @@ impl InferencePort for ScriptedCompletion {
             usage: TokenUsage {
                 input_tokens: 1,
                 output_tokens: 1,
-                reasoning_tokens: None,
             },
             provider_attribution: ProviderAttribution {
                 provider_id: self.pin.0.to_owned(),
                 endpoint_url: "control://no-network".into(),
                 model_id: Some(self.pin.1.to_owned()),
             },
-            applied: Default::default(),
         })
     }
 }
@@ -529,6 +527,8 @@ pub struct OrchestratorReport {
     pub archive_sha256: String,
     pub run_id: String,
     pub recorded_at: String,
+    /// What the provider applied, as the archive states it.
+    pub applied: String,
     pub cells: usize,
     pub pins: Vec<PinReport>,
     pub note: String,
@@ -918,8 +918,18 @@ fn replay_orchestrator_with(
             ))
         },
     )?;
-    let packet = packet_for(revision);
     let rows = &matrix_slot.get().expect("selected before reading").rows;
+    score_orchestrator(revision, rows, &archive, trusted_archive_sha256)
+}
+
+/// Score every cell of a verified archive and build the class report.
+fn score_orchestrator(
+    revision: AmbiguityPromptRevision,
+    rows: &[Row],
+    archive: &archive::Archive,
+    trusted_archive_sha256: &str,
+) -> Result<OrchestratorReport, String> {
+    let packet = packet_for(revision);
     if archive.len() != CELL_COUNT {
         return Err(format!(
             "archive has {} cells, expected {CELL_COUNT}",
@@ -962,10 +972,36 @@ fn replay_orchestrator_with(
         archive_sha256: trusted_archive_sha256.to_owned(),
         run_id: archive.run_id().to_owned(),
         recorded_at: archive.recorded_at().to_owned(),
+        applied: archive.applied().label(),
         cells: CELL_COUNT,
         pins,
         note: NOTE.to_owned(),
     })
+}
+
+/// Assert `report` serializes with `applied` equal to `applied` and, once that key is removed,
+/// equals `baseline`: a report captured from the scorer before the label existed. The
+/// `volatile` keys must be present but are not compared (they vary per recording).
+#[cfg(test)]
+fn assert_applied_over_baseline<T: Serialize>(
+    report: &T,
+    applied: &str,
+    baseline: &str,
+    volatile: &[&str],
+) {
+    let mut value = serde_json::to_value(report).expect("serialize");
+    let object = value.as_object_mut().expect("report is an object");
+    assert_eq!(
+        object.remove("applied"),
+        Some(serde_json::Value::String(applied.to_owned())),
+        "serialized `applied`"
+    );
+    let mut expected: serde_json::Value = serde_json::from_str(baseline).expect("baseline parses");
+    for key in volatile {
+        assert!(object.remove(*key).is_some(), "report lacks `{key}`");
+        expected.as_object_mut().unwrap().remove(*key);
+    }
+    assert_eq!(value, expected, "report moved off the captured baseline");
 }
 
 #[cfg(test)]

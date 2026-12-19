@@ -1,0 +1,66 @@
+provider = "openai"
+captured = "2026-12-18"
+
+[[source]]
+url = "https://developers.openai.com/api/docs/models/gpt-5.6-sol"
+note = "GPT-5.6 Sol card: “Chat Completions … `v1/chat/completions` … Supported”; “Responses … `v1/responses` … Supported”; “Reasoning.effort supports: none, low, medium (default), high, xhigh, and max.”; “The `gpt-5.6` alias routes requests to GPT-5.6 Sol”; retrieved 2026-12-18"
+
+[[source]]
+url = "https://developers.openai.com/api/docs/models/gpt-6-sol"
+note = "GPT-6 Sol card: “Chat Completions … `v1/chat/completions` … Supported”; “Responses … `v1/responses` … Supported”; “Chat Completions supports function calling only with `reasoning_effort` set to `none`.”; “`reasoning.effort` supports `none`, `low`, `medium` (default), `high`, `xhigh`, and `max`.”; retrieved 2026-12-18"
+
+[[source]]
+url = "https://developers.openai.com/api/docs/models/gpt-6.1-sol"
+note = "GPT-6.1 Sol card: “Chat Completions … `v1/chat/completions` … Supported”; “Responses … `v1/responses` … Supported”; “Tool calling requires the Responses API.”; “`reasoning.effort` supports `low`, `medium` (default), `high`, `xhigh`, and `max`.”; retrieved 2026-12-18"
+
+[[source]]
+url = "https://developers.openai.com/api/docs/guides/latest-model/gpt-6-astra"
+note = "GPT-6 migration guide: “When reasoning effort is not `none`, remove `temperature`, `top_p`, and `top_logprobs`. For Chat Completions, also remove `logprobs`. For Responses, remove `message.output_text.logprobs` from `include`.”; retrieved 2026-12-18"
+
+[[source]]
+url = "https://developers.openai.com/api/docs/guides/reasoning"
+note = "Reasoning guide: “reasoning tokens are not visible via the API, they still occupy space in the model's context window and are billed as output tokens.”; the usage example places them inside `output_tokens_details`; GPT-6.1 Sol “does not support `none` or `minimal`”; retrieved 2026-12-18"
+
+[[source]]
+url = "https://developers.openai.com/api/reference/resources/responses/methods/create"
+note = "Responses create reference: `max_output_tokens` is “An upper bound … including visible output tokens and reasoning tokens” with “`minimum: 16`”; `store`: “Whether to store the generated model response for later retrieval via API. Defaults to true when omitted.”; response `model`: “Model ID used to generate the response”; `reasoning.encrypted_content` “enables reasoning items to be used in multi-turn conversations … statelessly (like when the `store` parameter is set to `false`)”; retrieved 2026-12-18"
+
+[[source]]
+url = "https://developers.openai.com/api/docs/guides/migrate-to-responses"
+note = "Migration guide: “Update your generation endpoints from `post /v1/chat/completions` to `post /v1/responses`.”; “Pass a string or a list of messages in `input`”; “In Responses, you receive an array of Items labeled `output`”; “Encrypted reasoning: Use advanced reasoning without storing state.”; “Set `store: false`”; retrieved 2026-12-18"
+
+[[source]]
+url = "https://developers.openai.com/api/docs/guides/your-data"
+note = "Data controls: “Abuse monitoring logs may contain certain customer content, such as prompts and responses”, “retained for up to 30 days” by default; for `/v1/responses` “Prompt caching may store encrypted key/value tensors in GPU-local storage as application state” with a maximum 24-hour expiration; retrieved 2026-12-18"
+
+[[source]]
+url = "https://developers.openai.com/api/docs/guides/function-calling"
+note = "Function calling guide (reviewed note openai-responses-continuation-2026-12-18 rows 1, 3, 6): “All fields in `properties` must be marked as `required`”; reasoning items “must also be passed back with tool call outputs.”; “include the original input and all output items ... Keep those items in their original order and append new items.”; tool results refer to calls by `call_id`; “The model may choose to call multiple functions in a single turn”; retrieved 2026-12-18"
+
+[[source]]
+url = "https://developers.openai.com/api/docs/guides/conversation-state"
+note = "Conversation state guide (reviewed note openai-responses-continuation-2026-12-18 row 3): “For stateless reasoning-model requests, preserve every item in the response's `output` array”, with `store: false` and full history; retrieved 2026-12-18"
+
+[[source]]
+url = "https://developers.openai.com/api/docs/models/gpt-6-luna"
+note = "GPT-6 Luna card: “Model ID: `gpt-6-luna`”; “Default snapshot: `gpt-6-luna`” and no dated snapshot listed; Chat Completions and Responses both “Supported”; “Chat Completions supports function calling only with `reasoning_effort` set to `none`”; “128,000 max output tokens”; “`reasoning.effort` supports `none`, `low`, `medium` (default), `high`, `xhigh`, and `max`”; short standard “Input … $0.1”, “Cached input … $0.01”, “Output … $0.5” per 1M tokens; “Batch and Flex are priced at 50% of Standard rates. Fast mode is priced at 2x the applicable rates”; “Regional processing adds a 10% premium where available”; the card lists “prompt_caching” and says “Cache writes are billed at 1.25x the uncached input token rate.”; retrieved 2026-12-18"
+
+[[source]]
+url = "https://developers.openai.com/api/docs/pricing"
+note = "Pricing table: “up to 272,000 input tokens, including cached input”; “Above 272,000 input tokens, Long rates apply to all input and output tokens in that request.” gpt-6-luna standard text long input $0.20, cached input $0.02, output $0.75 per 1M tokens; cache writes short 30m/12h $0.125/$0.25 and long $0.25/$0.50 per 1M tokens; retrieved 2026-12-18"
+
+[[source]]
+url = "https://developers.openai.com/api/docs/deprecations"
+note = "Deprecations table: “Jan 14, 2027” shutdown for “gpt-4o-mini, gpt-4o-mini-2024-07-18”, status “Deprecated”, recommended replacement “gpt-6-luna”, notice “Oct 14, 2026”; gpt-6-luna appears only as a replacement and no affected-model row names it (absence is not an account-specific serviceability guarantee); retrieved 2026-12-18"
+
+[[source]]
+url = "https://developers.openai.com/api/docs/guides/structured-outputs"
+note = "Structured outputs guide: “Structured Outputs constrains completed, non-refusal model output to your supplied JSON Schema”; applications must handle “refusals, incomplete responses, and API errors”; no Luna-specific JSON mode statement found; retrieved 2026-12-18"
+
+[[source]]
+url = "https://developers.openai.com/api/docs/guides/prompt-caching"
+note = "Prompt caching guide (cache-write billing note openai-luna-cache-write-billing-2026-12-18 rows 1, 3, 4, 6): “For GPT-5.6 and later, cache writes cost 1.25× the standard, uncached input-token rate for the default 30-minute lifetime.”; “`\"30m\"` (default)”; “Omitting both settings preserves the default `\"30m\"` behavior.”; “These are total write rates, not surcharges on top of ordinary input.”; “Cache-write pricing is not an additive fee: input tokens use the uncached-input, cached-input, or cache-write rate.”; “For cache writes, check `usage.input_tokens_details.cache_write_tokens` when available.”; “`cached_tokens` counts billed reads and excludes tokens charged as writes.”; “The minimum cacheable prompt length is 1,024 tokens for GPT-5.6 and later”; retrieved 2026-12-18"
+
+[[source]]
+url = "https://developers.openai.com/api/docs/pricing#text-tokens"
+note = "Pricing table, cache-write columns (note openai-luna-cache-write-billing-2026-12-18 row 4): “Prices per 1M tokens”; columns “Short context 30m write”, “Short context 12h write”, “Long context 30m write”, “Long context 12h write” read $0.125, $0.25, $0.25, $0.50 for gpt-6-luna; “use **Short** for requests with up to 272,000 input tokens, including cached input. Above 272,000 input tokens, Long rates apply to all input and output tokens in that request.”; the Responses create reference (https://developers.openai.com/api/reference/resources/responses/methods/create) says “By default, OpenAI automatically chooses one implicit cache breakpoint” and “The `ttl` defaults to `30m`.”; retrieved 2026-12-18"

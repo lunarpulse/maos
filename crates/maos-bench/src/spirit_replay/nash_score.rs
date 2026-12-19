@@ -22,7 +22,7 @@ use maos_eval::onboarding_gate_corpus::sha256_hex;
 use nash::{ArchitectureProposal, Nash};
 use serde::{Deserialize, Serialize};
 
-use super::archive::ReplayCell;
+use super::archive::{Archive, ReplayCell};
 use super::collector;
 use super::hello_nash::{
     self as frozen, NashRecord, NashRevision, PinnedPort, NASH_PIN, NASH_ROWS,
@@ -264,6 +264,8 @@ pub struct NashReport {
     pub reviewer: String,
     pub run_id: String,
     pub recorded_at: String,
+    /// What the provider applied, as the archive states it.
+    pub applied: String,
     pub provider_id: String,
     pub model_id: String,
     pub cells: usize,
@@ -294,14 +296,12 @@ impl InferencePort for ScriptedPort {
                 usage: TokenUsage {
                     input_tokens: 0,
                     output_tokens: 0,
-                    reasoning_tokens: None,
                 },
                 provider_attribution: ProviderAttribution {
                     provider_id: "control".into(),
                     endpoint_url: "control://local".into(),
                     model_id: None,
                 },
-                applied: Default::default(),
             }),
         }
     }
@@ -325,12 +325,8 @@ fn run_controls(row: &frozen::NashRecord) -> (Vec<NashControl>, Vec<String>) {
         .architect_phrased_with(&advisory, revision)
         .as_ref()
         == Ok(&det);
-    let nc02 = with(Err(()))
-        .err()
-        .is_some_and(|e| e.to_string().contains("refused"));
-    let nc03 = with(Ok("  \n "))
-        .err()
-        .is_some_and(|e| e.to_string().contains("empty"));
+    let nc02 = with(Err(())).err().is_some_and(|e| e.contains("refused"));
+    let nc03 = with(Ok("  \n ")).err().is_some_and(|e| e.contains("empty"));
     let nc04 = with(Ok(REPLY)).is_ok_and(|p| {
         p.proposed_fix == REPLY
             && p.proposed_fix != det.proposed_fix
@@ -395,6 +391,25 @@ pub(super) fn replay(
 ) -> Result<NashReport, String> {
     check_plan(plan, rows)?;
     let archive = super::read_plan_archive(plan, run_id, archive_path, archive_sha256)?;
+    score_archive(
+        plan,
+        rows,
+        &archive,
+        archive_sha256,
+        adjudication_path,
+        adjudication_sha256,
+    )
+}
+
+/// Score a verified archive against its adjudication and build the class report.
+fn score_archive(
+    plan: &collector::Plan,
+    rows: &[NashRecord],
+    archive: &Archive,
+    archive_sha256: &str,
+    adjudication_path: &Path,
+    adjudication_sha256: &str,
+) -> Result<NashReport, String> {
     if archive.len() != rows.len() {
         return Err(format!(
             "archive has {} cells, expected {}",
@@ -462,7 +477,7 @@ pub(super) fn replay(
         let det = Nash::default().architect(&advisory);
         let (format_error, unchanged) = match &result {
             Ok(proposal) => (None, unchanged_fields(proposal, &det)),
-            Err(e) => (Some(e.to_string()), 0),
+            Err(e) => (Some(e.clone()), 0),
         };
         let valid = format_error.is_none();
         // A completion that is not a valid single-line recommendation yields no phrasing to
@@ -628,6 +643,7 @@ pub(super) fn replay(
         reviewer: adjudication.reviewer,
         run_id: archive.run_id().to_owned(),
         recorded_at: archive.recorded_at().to_owned(),
+        applied: archive.applied().label(),
         provider_id: provider.to_owned(),
         model_id: model.to_owned(),
         cells: n,
@@ -680,6 +696,17 @@ mod tests {
         plan: &collector::Plan,
         texts: &[String],
     ) -> (std::path::PathBuf, String) {
+        write_archive_capped(dir, name, plan, texts, None)
+    }
+
+    /// As [`write_archive`], with cell `capped` recorded as a cap exhaustion.
+    fn write_archive_capped(
+        dir: &Path,
+        name: &str,
+        plan: &collector::Plan,
+        texts: &[String],
+        capped: Option<usize>,
+    ) -> (std::path::PathBuf, String) {
         let cells: Vec<Cell<'_>> = plan
             .jobs
             .iter()
@@ -708,18 +735,20 @@ mod tests {
                 (
                     InferenceResponse {
                         text: text.clone(),
-                        stop_reason: StopReason::StopSequence,
+                        stop_reason: if capped == Some(i) {
+                            StopReason::MaxTokens
+                        } else {
+                            StopReason::StopSequence
+                        },
                         usage: TokenUsage {
                             input_tokens: 7,
                             output_tokens: 3,
-                            reasoning_tokens: None,
                         },
                         provider_attribution: ProviderAttribution {
                             provider_id: j.provider_id.clone(),
                             endpoint_url: "https://api.example.test/v1".into(),
                             model_id: Some(j.model_id.clone()),
                         },
-                        applied: Default::default(),
                     },
                     format!("rcpt-nash-{i}"),
                 )
@@ -885,6 +914,74 @@ mod tests {
             replay(&plan, &rows, RUN, &archive_path, &archive_sha, &p, &s).expect("measured");
         assert!(!report.pass);
         assert!(report.rows[0].format_error.is_some());
+        let format = report
+            .gates
+            .iter()
+            .find(|g| g.gate == "raw_format")
+            .expect("gate");
+        assert_eq!((format.numerator, format.denominator), (11, 12));
+    }
+
+    #[test]
+    fn spirit_reports_label_applied_unrecorded() {
+        use maos_domain::ports::inference::Applied;
+        let dir = tempfile::tempdir().expect("tmp");
+        let rows = load_nash().expect("rows");
+        let plan = frozen::nash_from_rows(&rows).expect("plan");
+        let texts = replies();
+        let (archive_path, archive_sha) = write_archive(dir.path(), "a.json", &plan, &texts);
+        let (adj_path, adj_sha) =
+            store(dir.path(), "adj.json", &adjudication(&texts, &archive_sha));
+        let report = replay(
+            &plan,
+            &rows,
+            RUN,
+            &archive_path,
+            &archive_sha,
+            &adj_path,
+            &adj_sha,
+        )
+        .expect("replay");
+        assert_eq!(report.applied, "unrecorded:pre_s6_replay");
+
+        // The label follows what the archive reports, and nothing else moves with it.
+        let swapped =
+            crate::spirit_replay::read_plan_archive(&plan, RUN, &archive_path, &archive_sha)
+                .expect("archive")
+                .with_applied(Applied::NOT_CAPTURED);
+        let other = score_archive(&plan, &rows, &swapped, &archive_sha, &adj_path, &adj_sha)
+            .expect("scored");
+        assert_eq!(other.applied, "unrecorded:not_captured");
+        let baseline = include_str!("testdata/baseline_nash_report.json");
+        crate::spirit_replay::assert_applied_over_baseline(
+            &report,
+            "unrecorded:pre_s6_replay",
+            baseline,
+            &[],
+        );
+        crate::spirit_replay::assert_applied_over_baseline(
+            &other,
+            "unrecorded:not_captured",
+            baseline,
+            &[],
+        );
+    }
+
+    #[test]
+    fn empty_incomplete_cell_scores_wrong_not_fatal_for_nash() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let rows = load_nash().expect("rows");
+        let plan = frozen::nash_from_rows(&rows).expect("plan");
+        let mut texts = replies();
+        texts[4] = String::new();
+        let (archive_path, archive_sha) =
+            write_archive_capped(dir.path(), "a.json", &plan, &texts, Some(4));
+        let (p, s) = store(dir.path(), "adj.json", &adjudication(&texts, &archive_sha));
+        let report = replay(&plan, &rows, RUN, &archive_path, &archive_sha, &p, &s)
+            .expect("a cut-off row is measured, not refused");
+        assert!(!report.pass);
+        assert!(report.rows[4].format_error.is_some());
+        assert!(!report.rows[4].pass);
         let format = report
             .gates
             .iter()

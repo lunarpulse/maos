@@ -57,14 +57,12 @@ impl InferencePort for FakeInference {
                 usage: TokenUsage {
                     input_tokens: 1,
                     output_tokens: 1,
-                    reasoning_tokens: None,
                 },
                 provider_attribution: ProviderAttribution {
                     provider_id: "fake".into(),
                     endpoint_url: "fake://".into(),
                     model_id: None,
                 },
-                applied: Default::default(),
             }),
             Err(message) => Err(InferenceError::ProviderTransport(message.clone())),
         }

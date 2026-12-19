@@ -161,7 +161,7 @@ fn one_shot_hello_refuses_a_retired_model_pin_under_explicit_replay() {
 /// assertion fails.
 #[test]
 fn keyless_one_shot_validates_an_unregistered_providers_declared_pin() {
-    let refused = one_shot_with_declaration("openai.gpt-4o-mini", "openai.gpt-4", false);
+    let refused = one_shot_with_declaration("openai.gpt-6-luna", "openai.gpt-4", false);
     let stderr = String::from_utf8_lossy(&refused.stderr);
     assert!(
         !refused.status.success()
@@ -175,7 +175,7 @@ fn keyless_one_shot_validates_an_unregistered_providers_declared_pin() {
         "the Spirit must not have run"
     );
 
-    let admitted = one_shot_with_declaration("openai.gpt-4o-mini", "openai.gpt-6-sol", false);
+    let admitted = one_shot_with_declaration("openai.gpt-6-luna", "openai.gpt-6-sol", false);
     let stderr = String::from_utf8_lossy(&admitted.stderr);
     assert!(
         admitted.status.success(),

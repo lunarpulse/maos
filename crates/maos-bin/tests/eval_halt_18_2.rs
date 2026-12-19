@@ -573,7 +573,6 @@ impl maos_providers::Provider for StubProvider {
             usage: TokenUsage {
                 input_tokens: 1,
                 output_tokens: 1,
-                reasoning_tokens: None,
             },
             provider_attribution: ProviderAttribution {
                 provider_id: "anthropic".into(),
@@ -581,7 +580,6 @@ impl maos_providers::Provider for StubProvider {
                 // Simulate the manifest-pinned provider; this is a local fixture, not live evidence.
                 model_id: Some("claude-haiku-5-5".into()),
             },
-            applied: Default::default(),
         })
     }
 

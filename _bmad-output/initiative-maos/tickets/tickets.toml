@@ -1,4 +1,4 @@
-next_id = 35
+next_id = 37
 
 [[epic]]
 id = 27
@@ -90,3 +90,17 @@ title = "Continuations"
 description = "Carry provider reasoning and tool state across turns safely once an approved multi-turn consumer exists."
 covers = ["R9"]
 after = [{ epic = 32, needs = "32.1 Applied and 32.3 cassette" }, { epic = 33, needs = "the selected provider's dialect story; 34.2 needs 33.1-33.3" }]
+
+[[epic]]
+id = 35
+slug = "epic-35-reasoning-adapter-residuals"
+title = "Reasoning adapter residuals"
+description = "Close locally decidable accounting, replay, effort, authorization and resolver drift residuals without changing historical evidence."
+covers = ["R9"]
+
+[[epic]]
+id = 36
+slug = "epic-36-vendor-captures-and-system-prompt-evidence"
+title = "Vendor captures and system-prompt slot evidence"
+description = "Build and accept offline bounded capture tooling, retain reviewed continuation evidence and evidence-gated refusal; live interoperability remains unverified."
+covers = ["R9"]

@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:maos:vendor-capture:1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "classification", "scenario", "recorder", "tool_version", "legs"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "classification": {"enum": ["candidate", "synthetic"]},
+    "scenario": {"type": "string", "minLength": 1},
+    "recorder": {"type": "string", "minLength": 1},
+    "tool_version": {"type": "string", "minLength": 1},
+    "legs": {
+      "type": "array", "minItems": 1,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["sequence", "vendor", "endpoint", "requested_model", "echoed_model", "api_version", "request_timestamp", "response_timestamp", "status", "response_headers", "request_id", "request", "response", "request_raw", "response_raw", "response_raw_sha256", "input_tokens_bound", "output_tokens_bound", "approved_tool_arguments", "reserved_usd_nanos", "usage", "digest"],
+        "properties": {
+          "sequence": {"type": "integer", "minimum": 0},
+          "vendor": {"enum": ["openai", "anthropic", "gemini", "kimi"]},
+          "endpoint": {"type": "string", "minLength": 1},
+          "requested_model": {"type": "string", "minLength": 1},
+          "echoed_model": {"type": "string", "minLength": 1},
+          "api_version": {"type": "string", "minLength": 1},
+          "request_timestamp": {"type": "string", "format": "date-time"},
+          "response_timestamp": {"type": "string", "format": "date-time"},
+          "status": {"type": "integer", "minimum": 100, "maximum": 599},
+          "response_headers": {"type": "object", "propertyNames": {"enum": ["content-type", "anthropic-version", "openai-version"]}, "additionalProperties": {"type": "string"}},
+          "request_id": {"type": "string", "minLength": 1},
+          "request": {"type": "object"},
+          "response": {"type": "object"},
+          "request_raw": {"type": "string"},
+          "response_raw": {"type": "string"},
+          "response_raw_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+          "input_tokens_bound": {"type": "integer", "minimum": 1},
+          "output_tokens_bound": {"type": "integer", "minimum": 1},
+          "approved_tool_arguments": {"type": "array", "maxItems": 128},
+          "reserved_usd_nanos": {"type": "integer", "minimum": 0},
+          "usage": {},
+          "digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+        }
+      }
+    }
+  }
+}

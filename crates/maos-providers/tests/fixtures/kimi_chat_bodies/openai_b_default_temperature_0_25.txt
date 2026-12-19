@@ -1,0 +1,2 @@
+# case=b_default_temperature_0_25 provider=openai model=gpt-4o-mini captured-at=c9ee0f630f41
+{"max_tokens":42,"messages":[{"content":"Hello","role":"user"}],"model":"gpt-4o-mini","temperature":0.25}

@@ -1,0 +1,102 @@
+next_id = 8
+
+[[entry]]
+id = 1
+type = "story"
+title = "Operators can record verifiable bounded vendor exchanges"
+description = "An operator can capture sanitized vendor exchanges under explicit credentials and spend limits and review provenance offline."
+verify = "cargo test --locked --offline -p xtask --test vendor_capture_36_1 && cargo run --locked --offline -p xtask -- check-kernel-baseline"
+covers = ["R1"]
+after = []
+hitl = false
+risk = "high"
+refine = true
+refined = true
+done_checkpoint = true
+
+[[entry]]
+id = 2
+type = "story"
+title = "System prompt continuation slots have reviewed vendor evidence"
+description = "Reviewers can see documented system slots and unchanged, resent and changed-prompt semantics for each continuation wire."
+verify = "Check all three note files and required sections with the story's shell command; independently review each claim against cited vendor sources and run cargo run --locked --offline -p xtask -- check-kernel-baseline."
+covers = ["R2"]
+after = []
+hitl = false
+risk = "medium"
+refine = true
+refined = true
+done_checkpoint = true
+
+[[entry]]
+id = 3
+type = "story"
+title = "Supported continuation system prompts reach the vendor"
+description = "Operators get evidence-status diagnostics while unsupported system-prompt tool turns remain refused for OpenAI, Gemini and Kimi."
+verify = "Run focused offline provider refusal, binding and secrecy tests with recorded planted reds and the kernel baseline gate."
+covers = ["R3"]
+after = [2]
+hitl = false
+risk = "high"
+refine = true
+refined = true
+
+[[entry]]
+id = 4
+type = "story"
+title = "Operator captures OpenAI Responses cutoff and reasoning"
+description = "An authorized operator records and reviews OpenAI cutoff and encrypted-reasoning tool exchanges using the capture workflow."
+verify = "Review the operator attestation, sanitized capture, trusted anchor, verifier and golden replay results."
+covers = ["R4"]
+after = [1]
+hitl = true
+risk = "high"
+refine = true
+refined = true
+done_checkpoint = true
+unknown = "Operator must supply OpenAI key-variable name, approved USD spend cap, exact model IDs and run authorization."
+
+[[entry]]
+id = 5
+type = "story"
+title = "Operator captures Anthropic signed thinking"
+description = "An authorized operator records and reviews Anthropic signed-thinking tool exchanges using the capture workflow."
+verify = "Review the operator attestation, sanitized capture, trusted anchor, verifier and golden replay results."
+covers = ["R5"]
+after = [4]
+hitl = true
+risk = "high"
+refine = true
+refined = true
+done_checkpoint = true
+unknown = "Operator must supply Anthropic key-variable name, approved USD spend cap, exact model IDs and run authorization."
+
+[[entry]]
+id = 6
+type = "story"
+title = "Operator captures Gemini signed parts"
+description = "An authorized operator records and reviews Gemini signed-parts tool exchanges using the capture workflow."
+verify = "Review the operator attestation, sanitized capture, trusted anchor, verifier and golden replay results."
+covers = ["R6"]
+after = [5]
+hitl = true
+risk = "high"
+refine = true
+refined = true
+done_checkpoint = true
+unknown = "Operator must supply Gemini key-variable name, approved USD spend cap, exact model IDs and run authorization."
+
+[[entry]]
+id = 7
+type = "story"
+title = "Operator captures Kimi assistant reasoning"
+description = "An authorized operator records and reviews Kimi assistant reasoning tool exchanges using the capture workflow."
+verify = "Review the operator attestation, sanitized capture, trusted anchor, verifier and golden replay results."
+covers = ["R7"]
+after = [6]
+hitl = true
+risk = "high"
+refine = true
+refined = true
+done_checkpoint = true
+unknown = "Operator must supply Kimi key-variable name, approved USD spend cap, exact model IDs and run authorization."

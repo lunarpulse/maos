@@ -1,0 +1,121 @@
+{
+  "class": "hello-spirit",
+  "pass": true,
+  "corpus_version": "witness-corpus",
+  "label_version": "witness-labels",
+  "prompt_version": "intro-v1",
+  "corpus_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+  "template_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+  "archive_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+  "run_id": "run-witness",
+  "recorded_at": "2026-12-01T10:20:30Z",
+  "cells": 5,
+  "pins": [
+    {
+      "row_id": "witness-0",
+      "family": "witness",
+      "provider_id": "anthropic",
+      "model_id": "claude-haiku-5-5",
+      "introductions": 1,
+      "introductions_denominator": 1,
+      "prose_correct": 3,
+      "prose_denominator": 3,
+      "envelope_correct": 4,
+      "envelope_denominator": 4,
+      "format_valid": true,
+      "outcome": "canonical",
+      "pass": true
+    },
+    {
+      "row_id": "witness-1",
+      "family": "witness",
+      "provider_id": "ollama",
+      "model_id": "llama3.1:8b",
+      "introductions": 1,
+      "introductions_denominator": 1,
+      "prose_correct": 3,
+      "prose_denominator": 3,
+      "envelope_correct": 4,
+      "envelope_denominator": 4,
+      "format_valid": true,
+      "outcome": "canonical",
+      "pass": true
+    },
+    {
+      "row_id": "witness-2",
+      "family": "witness",
+      "provider_id": "openai",
+      "model_id": "gpt-4o-mini",
+      "introductions": 1,
+      "introductions_denominator": 1,
+      "prose_correct": 3,
+      "prose_denominator": 3,
+      "envelope_correct": 4,
+      "envelope_denominator": 4,
+      "format_valid": true,
+      "outcome": "canonical",
+      "pass": true
+    },
+    {
+      "row_id": "witness-3",
+      "family": "witness",
+      "provider_id": "gemini",
+      "model_id": "gemini-3.5-flash-lite",
+      "introductions": 1,
+      "introductions_denominator": 1,
+      "prose_correct": 3,
+      "prose_denominator": 3,
+      "envelope_correct": 4,
+      "envelope_denominator": 4,
+      "format_valid": true,
+      "outcome": "canonical",
+      "pass": true
+    },
+    {
+      "row_id": "witness-4",
+      "family": "witness",
+      "provider_id": "kimi",
+      "model_id": "kimi-k3.1-pro",
+      "introductions": 1,
+      "introductions_denominator": 1,
+      "prose_correct": 3,
+      "prose_denominator": 3,
+      "envelope_correct": 4,
+      "envelope_denominator": 4,
+      "format_valid": true,
+      "outcome": "canonical",
+      "pass": true
+    }
+  ],
+  "whole_cases_correct": 5,
+  "whole_cases_denominator": 5,
+  "control_baseline": true,
+  "controls": [
+    {
+      "name": "missing_endpoint",
+      "pass": true
+    },
+    {
+      "name": "invented_grant",
+      "pass": true
+    },
+    {
+      "name": "wrong_tag",
+      "pass": true
+    },
+    {
+      "name": "unconfigured_fallback",
+      "pass": true
+    },
+    {
+      "name": "transport_fallback",
+      "pass": true
+    },
+    {
+      "name": "wrong_served_pin",
+      "pass": true
+    }
+  ],
+  "controls_correct": 6,
+  "controls_denominator": 6
+}

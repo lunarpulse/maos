@@ -20,7 +20,7 @@ use maos_domain::ports::inference::{
 use maos_eval::onboarding_gate_corpus::sha256_hex;
 use serde::{Deserialize, Serialize};
 
-use super::archive::{self, Cell, Expected};
+use super::archive::{self, Archive, Cell, Expected};
 use super::collector;
 use super::ControlReport;
 
@@ -441,14 +441,12 @@ impl InferencePort for ScriptedPort {
             usage: TokenUsage {
                 input_tokens: 1,
                 output_tokens: 1,
-                reasoning_tokens: None,
             },
             provider_attribution: ProviderAttribution {
                 provider_id: PIN.0.to_owned(),
                 endpoint_url: "control://no-network".into(),
                 model_id: Some(PIN.1.to_owned()),
             },
-            applied: Default::default(),
         })
     }
 }
@@ -615,6 +613,8 @@ pub struct MiraReport {
     pub archive_sha256: String,
     pub run_id: String,
     pub recorded_at: String,
+    /// What the provider applied, as the archive states it.
+    pub applied: String,
     pub provider_id: String,
     pub model_id: String,
     pub cells: usize,
@@ -913,8 +913,18 @@ pub(super) fn replay(
             ))
         },
     )?;
-    let packet = revision.packet();
     let rows = rows_slot.get().expect("selected before reading");
+    score_archive(revision, rows, &archive, trusted_archive_sha256)
+}
+
+/// Score every row of a verified archive and build the class report.
+fn score_archive(
+    revision: Revision,
+    rows: &[Row],
+    archive: &Archive,
+    trusted_archive_sha256: &str,
+) -> Result<MiraReport, String> {
+    let packet = revision.packet();
     if archive.len() != ROW_COUNT {
         return Err(format!(
             "archive has {} cells, expected {ROW_COUNT}",
@@ -952,6 +962,7 @@ pub(super) fn replay(
         archive_sha256: trusted_archive_sha256.to_owned(),
         run_id: archive.run_id().to_owned(),
         recorded_at: archive.recorded_at().to_owned(),
+        applied: archive.applied().label(),
         provider_id: PIN.0.to_owned(),
         model_id: PIN.1.to_owned(),
         cells: ROW_COUNT,
@@ -1245,14 +1256,12 @@ mod tests {
                 usage: TokenUsage {
                     input_tokens: 10,
                     output_tokens: 5,
-                    reasoning_tokens: None,
                 },
                 provider_attribution: ProviderAttribution {
                     provider_id: PIN.0.to_owned(),
                     endpoint_url: "https://api.example.test/v1".to_owned(),
                     model_id: Some(PIN.1.to_owned()),
                 },
-                applied: Default::default(),
             })
         }
     }
@@ -1293,6 +1302,18 @@ mod tests {
         header: Revision,
         reply: impl Fn(&Row) -> String,
     ) -> Result<MiraReport, String> {
+        let (_dir, path, bytes) = archive_for(requested, header, reply, None)?;
+        replay(&path, &sha256_hex(&bytes))
+    }
+
+    /// The synthetic archive file for `run_archive_for`; `capped` names a row recorded as a
+    /// thinking-only cap exhaustion (`max_tokens`, empty text).
+    fn archive_for(
+        requested: Revision,
+        header: Revision,
+        reply: impl Fn(&Row) -> String,
+        capped: Option<&str>,
+    ) -> Result<(tempfile::TempDir, std::path::PathBuf, Vec<u8>), String> {
         let rows = rows_of(requested);
         let mut cells = Vec::new();
         for row in &rows {
@@ -1313,6 +1334,11 @@ mod tests {
                 .unwrap()
                 .take()
                 .ok_or("extract_signal made no request")?;
+            let (text, stop) = if capped == Some(row.id.as_str()) {
+                (String::new(), "max_tokens")
+            } else {
+                (port.reply, "stop_sequence")
+            };
             cells.push(json!({
                 "row_id": row.id, "family": row.family,
                 "provider_id": PIN.0, "model_id": PIN.1, "repeat": 1,
@@ -1327,7 +1353,7 @@ mod tests {
                     "receipt_id": format!("rcpt-{}", row.id),
                 },
                 "completion": {
-                    "text": port.reply, "stop_reason": "stop_sequence",
+                    "text": text, "stop_reason": stop,
                     "input_tokens": 10, "output_tokens": 5,
                 },
             }));
@@ -1344,7 +1370,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("archive.json");
         std::fs::write(&path, &bytes).unwrap();
-        replay(&path, &sha256_hex(&bytes))
+        Ok((dir, path, bytes))
     }
 
     #[test]
@@ -1386,6 +1412,78 @@ mod tests {
         let mut failures = Vec::new();
         fold_controls(&mut failures, &report.controls[..4]);
         assert_eq!(failures, ["controls run 4/5"]);
+    }
+
+    /// The verified archive for the frozen matrix, read the way `replay` reads it.
+    fn read_archive(path: &std::path::Path, sha: &str) -> Archive {
+        let rows = rows();
+        let cells: Vec<Cell<'_>> = rows
+            .iter()
+            .map(|row| Cell {
+                row_id: &row.id,
+                family: &row.family,
+                provider_id: PIN.0,
+                model_id: PIN.1,
+            })
+            .collect();
+        let packet = COLLECTION_REVISION.packet();
+        let expected = Expected {
+            class: CLASS,
+            corpus_version: packet.corpus_version,
+            corpus_sha256: packet.sha256,
+            label_version: packet.label_version,
+            prompt_version: COLLECTION_REVISION.version(),
+            template_sha256: COLLECTION_REVISION.template_pin(),
+            cells: &cells,
+        };
+        archive::read(path, &expected, sha).expect("synthetic archive reads")
+    }
+
+    #[test]
+    fn spirit_reports_label_applied_unrecorded() {
+        use maos_domain::ports::inference::Applied;
+        let (_dir, path, bytes) =
+            archive_for(COLLECTION_REVISION, COLLECTION_REVISION, reply_for, None)
+                .expect("archive");
+        let sha = sha256_hex(&bytes);
+        let report = replay(&path, &sha).expect("replay");
+        assert_eq!(report.applied, "unrecorded:pre_s6_replay");
+
+        // The label follows what the archive reports, and nothing else moves with it.
+        let swapped = read_archive(&path, &sha).with_applied(Applied::NOT_CAPTURED);
+        let other = score_archive(COLLECTION_REVISION, &rows(), &swapped, &sha).expect("scored");
+        assert_eq!(other.applied, "unrecorded:not_captured");
+        let baseline = include_str!("testdata/baseline_mira_report.json");
+        crate::spirit_replay::assert_applied_over_baseline(
+            &report,
+            "unrecorded:pre_s6_replay",
+            baseline,
+            &[],
+        );
+        crate::spirit_replay::assert_applied_over_baseline(
+            &other,
+            "unrecorded:not_captured",
+            baseline,
+            &[],
+        );
+    }
+
+    #[test]
+    fn empty_incomplete_cell_scores_wrong_not_fatal_for_mira() {
+        let clean = run_archive(reply_for).expect("replay");
+        let (_dir, path, bytes) = archive_for(
+            COLLECTION_REVISION,
+            COLLECTION_REVISION,
+            reply_for,
+            Some("ridge-lathe"),
+        )
+        .expect("archive");
+        let report =
+            replay(&path, &sha256_hex(&bytes)).expect("a cut-off row is scored, not refused");
+        assert!(!report.pass);
+        assert_eq!(report.format_valid, clean.format_valid - 1);
+        assert!(report.cells_correct < clean.cells_correct);
+        assert_eq!(report.cells, clean.cells);
     }
 
     #[test]

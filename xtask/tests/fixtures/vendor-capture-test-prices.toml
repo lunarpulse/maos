@@ -1,0 +1,38 @@
+# Synthetic offline test data, not vendor rates and never authorization for live use.
+currency = "USD"
+effective = "2000-01-01"
+expires = "2100-12-31"
+source = "synthetic deterministic offline test"
+test_only = true
+
+[[models]]
+vendor = "openai"
+model = "model"
+input_nanos_per_million = 1
+output_nanos_per_million = 1
+max_input_tokens = 1000
+charges_nanos = {}
+
+[[models]]
+vendor = "anthropic"
+model = "model"
+input_nanos_per_million = 1
+output_nanos_per_million = 1
+max_input_tokens = 1000
+charges_nanos = {}
+
+[[models]]
+vendor = "kimi"
+model = "model"
+input_nanos_per_million = 1
+output_nanos_per_million = 1
+max_input_tokens = 1000
+charges_nanos = {}
+
+[[models]]
+vendor = "gemini"
+model = "model"
+input_nanos_per_million = 1
+output_nanos_per_million = 1
+max_input_tokens = 1000
+charges_nanos = {}

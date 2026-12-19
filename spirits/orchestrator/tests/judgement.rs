@@ -70,14 +70,12 @@ impl InferencePort for Port {
             usage: TokenUsage {
                 input_tokens: 120,
                 output_tokens: 9,
-                reasoning_tokens: None,
             },
             provider_attribution: ProviderAttribution {
                 provider_id: "stub".into(),
                 endpoint_url: "stub://".into(),
                 model_id: None,
             },
-            applied: Default::default(),
         })
     }
 }

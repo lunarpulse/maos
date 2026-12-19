@@ -413,6 +413,123 @@ fn uint(v: &Value, key: &str) -> Result<u64, String> {
         .ok_or_else(|| format!("eval-report: `{key}` is not a non-negative integer"))
 }
 
+/// The one judge sampling record a distill line carries: the historical
+/// boolean (a model-list inference made before any call, kept so archived
+/// lines stay readable) or the `judge_applied` object, never both.
+fn judge_sampling_provenance(l: &Value) -> Result<(), String> {
+    match (
+        l.get("judge_temperature_applied").is_some(),
+        l.get("judge_applied").is_some(),
+    ) {
+        (true, true) => Err(
+            "eval-report: a result line carries both `judge_temperature_applied` and `judge_applied`"
+                .into(),
+        ),
+        (false, false) => Err(
+            "eval-report: a result line carries neither `judge_temperature_applied` nor `judge_applied`"
+                .into(),
+        ),
+        (true, false) => boolean(l, "judge_temperature_applied").map(drop),
+        (false, true) => judge_applied(l),
+    }
+}
+
+/// `judge_applied` with its state rules; no refusal echoes a supplied value.
+fn judge_applied(l: &Value) -> Result<(), String> {
+    const KEYS: [&str; 6] = [
+        "state",
+        "greedy_applied",
+        "reason",
+        "calls",
+        "recorded_calls",
+        "degradations",
+    ];
+    let bad = |rule: &str| Err(format!("eval-report: `judge_applied` {rule}"));
+    let a = object(l, "judge_applied")?;
+    if a.len() != KEYS.len() || KEYS.iter().any(|k| !a.contains_key(*k)) {
+        return bad(
+            "must have exactly the keys `state`, `greedy_applied`, `reason`, `calls`, `recorded_calls` and `degradations`",
+        );
+    }
+    let count = |key: &str| a[key].as_u64();
+    let (Some(calls), Some(recorded)) = (count("calls"), count("recorded_calls")) else {
+        return bad("`calls` and `recorded_calls` must be non-negative integers");
+    };
+    if recorded > calls {
+        return bad("`recorded_calls` must not exceed `calls`");
+    }
+    if calls != uint(l, "judge_calls")? {
+        return bad("`calls` must equal the line's `judge_calls`");
+    }
+    let names: Option<Vec<&str>> = a["degradations"]
+        .as_array()
+        .and_then(|d| d.iter().map(Value::as_str).collect());
+    let Some(names) = names else {
+        return bad("`degradations` must be an array of strings");
+    };
+    if names.windows(2).any(|w| w[0] >= w[1]) {
+        return bad("`degradations` must be sorted and distinct");
+    }
+    let (greedy, reason) = (&a["greedy_applied"], &a["reason"]);
+    let reason = match reason {
+        Value::Null => None,
+        Value::String(r) => Some(r.as_str()),
+        _ => return bad("`reason` must be a string or null"),
+    };
+    let Some(state) = a["state"].as_str() else {
+        return bad("`state` must be `recorded`, `mixed` or `unrecorded`");
+    };
+    match state {
+        "recorded" => {
+            if !greedy.is_boolean() {
+                return bad("`greedy_applied` must be a boolean when `state` is `recorded`");
+            }
+            if reason.is_some() {
+                return bad("`reason` must be null when `state` is `recorded`");
+            }
+            if calls == 0 || recorded != calls {
+                return bad(
+                    "`recorded` needs `calls` above zero and `recorded_calls` equal to `calls`",
+                );
+            }
+        }
+        "unrecorded" => {
+            if !greedy.is_null() {
+                return bad("`greedy_applied` must be null when `state` is `unrecorded`");
+            }
+            if recorded != 0 {
+                return bad("`recorded_calls` must be zero when `state` is `unrecorded`");
+            }
+            let fits = match reason {
+                Some("no_judge_calls") => calls == 0,
+                Some("pre_s6_replay" | "not_captured") => calls > 0,
+                _ => return bad("`reason` is not a reason an `unrecorded` state can carry"),
+            };
+            if !fits {
+                return bad("`reason` does not fit `calls` for an `unrecorded` state");
+            }
+            if !names.is_empty() {
+                return bad("`degradations` must be empty when `state` is `unrecorded`");
+            }
+        }
+        "mixed" => {
+            if !greedy.is_null() {
+                return bad("`greedy_applied` must be null when `state` is `mixed`");
+            }
+            let fits = match reason {
+                Some("mixed_values") => 2 <= calls && recorded == calls,
+                Some("mixed_recorded_and_unrecorded") => 0 < recorded && recorded < calls,
+                _ => return bad("`reason` is not a reason a `mixed` state can carry"),
+            };
+            if !fits {
+                return bad("`reason` does not fit `recorded_calls` for a `mixed` state");
+            }
+        }
+        _ => return bad("`state` must be `recorded`, `mixed` or `unrecorded`"),
+    }
+    Ok(())
+}
+
 /// A finite number.
 fn finite(v: &Value, what: &str) -> Result<f64, String> {
     let x = v
@@ -1675,7 +1792,9 @@ fn judge_model(args: &Args) -> Result<String, String> {
         "judge config",
     )?;
     let text = String::from_utf8(read(&path)?).map_err(|e| format!("eval-report: {e}"))?;
-    toml::from_str::<JudgeConfig>(&text)
+    // The offline reader: the config a retained batch names may predate the
+    // determinism contract.
+    JudgeConfig::parse_historical(toml::Deserializer::new(&text))
         .map_err(|e| e.to_string())
         .and_then(|config| config.wire_model())
         .map_err(|e| format!("eval-report: {}: {e}", path.display()))
@@ -2279,14 +2398,37 @@ fn rescore(args: &Args, run: &Loaded) -> Result<Value, String> {
     serde_json::from_str(&done.line).map_err(|e| format!("eval-report: re-derived line: {e}"))
 }
 
-/// Compare the facts the recording can re-derive. Its archival path can
-/// differ, and legacy completions do not record the judge's wire temperature.
+/// Every reported value must be the re-derived one; only the recording's path
+/// (named differently from where it was archived) may differ.
 fn same_as_derived(who: &str, reported: &Value, derived: &Value) -> Result<(), String> {
     let (Some(r), Some(d)) = (reported.as_object(), derived.as_object()) else {
         return Err(format!("eval-report: {who}: not a result object"));
     };
+    // The reported sampling record must be exactly one valid form before
+    // anything is compared. A historical boolean was inferred from a model
+    // list before any call; the current build writes `judge_applied`, so
+    // only that pair (the reported boolean, the derived object) is not
+    // comparable, and only for a valid historical-to-current comparison.
+    // Two historical sides compare their booleans.
+    // Only a line that carries a judge result is held to the form; a halt
+    // line has no judge fields on either side. A reported line without the
+    // record whose derivation has one is still refused.
+    let judged = |m: &Map<String, Value>| {
+        m.contains_key("judge_temperature_applied") || m.contains_key("judge_applied")
+    };
+    if judged(r) || judged(d) {
+        judge_sampling_provenance(reported).map_err(|e| format!("{e} ({who})"))?;
+    }
+    let loosened =
+        r.contains_key("judge_temperature_applied") && !d.contains_key("judge_temperature_applied");
     let keys = |m: &Map<String, Value>| -> BTreeSet<String> {
-        m.keys().filter(|k| *k != "cassette").cloned().collect()
+        m.keys()
+            .filter(|k| *k != "cassette")
+            .filter(|k| {
+                !(loosened && matches!(k.as_str(), "judge_temperature_applied" | "judge_applied"))
+            })
+            .cloned()
+            .collect()
     };
     if keys(r) != keys(d) {
         return Err(format!(
@@ -2295,13 +2437,6 @@ fn same_as_derived(who: &str, reported: &Value, derived: &Value) -> Result<(), S
     }
     for key in keys(r) {
         if r[&key] != d[&key] {
-            // The one tolerated difference: a legacy cassette cannot re-derive
-            // the wire temperature (derived null), so the reported live-record
-            // boolean stands unverified. The reverse (reported null, derived
-            // bool) and every other field stay exact.
-            if key == "judge_temperature_applied" && r[&key].is_boolean() && d[&key].is_null() {
-                continue;
-            }
             return Err(format!(
                 "eval-report: {who}: `{key}` is not what its recording re-derives"
             ));
@@ -2562,20 +2697,12 @@ fn aggregate_inner(
                     "eval-report: `judge_prompt_sha256` is not 64 lowercase hex characters".into(),
                 );
             }
-            // A live plan reports a bool; a historical replay that cannot
-            // prove the per-request wire reports an explicit null.
-            if !matches!(
-                field(l, "judge_temperature_applied")?,
-                Value::Bool(_) | Value::Null
-            ) {
-                return Err(
-                    "eval-report: `judge_temperature_applied` is not a boolean or null".into(),
-                );
-            }
+            judge_sampling_provenance(l)?;
         }
         for key in [
             "judge_prompt_sha256",
             "judge_temperature_applied",
+            "judge_applied",
             "judge_provenance",
         ] {
             if lines.iter().any(|l| l.get(key) != first.get(key)) {
@@ -4356,5 +4483,18 @@ mod tests {
         ] {
             assert_eq!(utc_epoch(bad), None, "{bad}");
         }
+    }
+
+    /// A halt line has no judge fields and compares as exact evidence; a
+    /// judge line without a sampling record, or whose derivation has one the
+    /// report lacks, is refused.
+    #[test]
+    fn only_judge_lines_need_a_sampling_record() {
+        let halt = serde_json::json!({"kind": "halt", "n": 1});
+        assert_eq!(same_as_derived("halt", &halt, &halt), Ok(()));
+        let derived = serde_json::json!({"kind": "distill", "judge_applied": {}});
+        let reported = serde_json::json!({"kind": "distill"});
+        let err = same_as_derived("distill", &reported, &derived).unwrap_err();
+        assert!(err.contains("neither"), "{err}");
     }
 }

@@ -35,8 +35,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use maos_domain::ports::inference::{
-    InferenceError, InferencePort, InferenceRequest, InferenceResponse, ProviderAttribution,
-    StopReason, TokenUsage,
+    Applied, InferenceError, InferencePort, InferenceRequest, InferenceResponse,
+    ProviderAttribution, StopReason, TokenUsage, UnrecordedWhy,
 };
 use maos_eval::onboarding_gate_corpus::sha256_hex;
 use serde::{Deserialize, Serialize};
@@ -133,6 +133,7 @@ struct RawCompletion<T = String> {
 pub(super) struct Archive {
     run_id: String,
     recorded_at: String,
+    applied: Applied,
     cells: Vec<Arc<CellState>>,
 }
 
@@ -158,6 +159,19 @@ impl Archive {
     /// Actual live-run timestamp recorded in the archive.
     pub(super) fn recorded_at(&self) -> &str {
         &self.recorded_at
+    }
+
+    /// What the provider applied, as far as this archive says: nothing. The format
+    /// records the request side only, so every archive it admits reports the same
+    /// unrecorded state and no report built from one can claim a recorded plan.
+    pub(super) fn applied(&self) -> &Applied {
+        &self.applied
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_applied(mut self, applied: Applied) -> Self {
+        self.applied = applied;
+        self
     }
 
     /// The single-use replay port for cell `index` (matrix order).
@@ -260,14 +274,12 @@ impl InferencePort for ReplayCell {
             usage: TokenUsage {
                 input_tokens: c.completion.input_tokens,
                 output_tokens: c.completion.output_tokens,
-                reasoning_tokens: None,
             },
             provider_attribution: ProviderAttribution {
                 provider_id: c.served.provider_id.clone(),
                 endpoint_url: c.served.endpoint_url.clone(),
                 model_id: Some(c.served.model_id.clone()),
             },
-            applied: Default::default(),
         })
     }
 }
@@ -416,6 +428,9 @@ pub(super) fn read_selected<'e, R>(
     let archive = Archive {
         run_id: raw.run_id,
         recorded_at: raw.recorded_at,
+        applied: Applied::Unrecorded {
+            why: UnrecordedWhy::PreS6Replay,
+        },
         cells: raw
             .cells
             .into_iter()

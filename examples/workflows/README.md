@@ -140,6 +140,14 @@ counting steps that use an inference agent regardless of routing. A missing,
 invalid, or too-low cap is refused before any inference, and a runtime counter
 prevents calls beyond the cap.
 
+The committed `catalog.toml` pins the dated Haiku 4.5 snapshot its cassettes were
+recorded against, so that pin is for replay only: the Anthropic driver refuses
+dated snapshots before any request. To measure live against Anthropic, use an
+isolated copy of the catalog whose `model` is a served exact id such as
+`claude-haiku-5-5` (replace the `model = "claude-haiku-4-5-20251001"` line the
+same way the example below replaces it for Ollama); never edit the committed
+catalog or cassettes for live use.
+
 The example below assumes a running local Ollama server with `llama3.1:8b`
 available, a built `maos`, and `jq`. Run it from the repository root; set
 `MAOS_OLLAMA_URL` if the server is not on `localhost:11434`. It pins Ollama in an

@@ -25,7 +25,17 @@ use maos_spirit_hello::{
     HelloError, HelloResponse, INTRO_PROMPT_TEMPLATE, MANIFEST_TOML,
 };
 
-/// The five exact pins in manifest (contract) order: (provider, model).
+/// The pin the live manifest declares in place of one the frozen evidence was
+/// recorded under. The recorded identity stays as recorded.
+fn live_pin(recorded: &str) -> String {
+    match recorded {
+        "openai.gpt-4o-mini" => "openai.gpt-6-luna".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+/// The five exact pins the frozen evidence was recorded under, in manifest
+/// (contract) order: (provider, model).
 const PINS: [(&str, &str); 5] = [
     ("anthropic", "claude-haiku-5-5"),
     ("ollama", "llama3.1:8b"),
@@ -98,14 +108,12 @@ impl InferencePort for FakePort {
                 usage: TokenUsage {
                     input_tokens: 1,
                     output_tokens: 1,
-                    reasoning_tokens: None,
                 },
                 provider_attribution: ProviderAttribution {
                     provider_id: provider.clone(),
                     endpoint_url: "fake://no-network".into(),
                     model_id: model.clone(),
                 },
-                applied: Default::default(),
             }),
         }
     }
@@ -157,7 +165,10 @@ fn manifest_pins_are_the_five_exact_pins_in_contract_order() {
         .iter()
         .map(|v| v.as_str().expect("string pin").to_string())
         .collect();
-    let expected: Vec<String> = PINS.iter().map(|(p, m)| format!("{p}.{m}")).collect();
+    let expected: Vec<String> = PINS
+        .iter()
+        .map(|(p, m)| live_pin(&format!("{p}.{m}")))
+        .collect();
     assert_eq!(declared, expected);
 }
 
@@ -381,7 +392,7 @@ fn strict_positive_full_introduction_for_each_pin() {
         // Provider and model are split once, at the first dot, from the
         // checked manifest pin (the model keeps later dots and colons).
         assert!(
-            declared.iter().any(|d| d == pin),
+            declared.iter().any(|d| *d == live_pin(pin)),
             "{id}: pin not in manifest"
         );
         let (provider, model) = pin.split_once('.').expect("provider.model pin");

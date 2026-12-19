@@ -18,13 +18,14 @@
 //! Scoring is `maos_eval::distill_replay`'s.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use maos_domain::invariants::i1::{IntentClass, Scope};
 use maos_domain::invariants::i3::FrameOrigin;
+use maos_domain::ports::inference::{Applied, UnrecordedWhy};
 use maos_domain::ports::{InferencePort, LogRecallPort};
 use maos_eval::distill_replay::{self as scorer, DistillRow, FindingFacts, ScenarioFacts};
 use maos_eval::distill_replay::{DistillFloorRecord, DistillFloors};
@@ -428,12 +429,16 @@ pub fn evaluate(
 /// Caller precondition: the strict providers are built from the SAME bytes
 /// whose digests the caller checks against the line's `cassette_sha256`; this
 /// crate cannot bind a provider to its bytes without a dependency cycle.
+///
+/// With `Completions::Replay` the judge config is read by the offline reader,
+/// so a retained config of the retired judge contract verifies the line it was
+/// recorded under; with `Completions::Record` it is read as live admission is.
 pub fn evaluate_at(
     root: &Path,
     completions: Completions,
     committed: Arc<dyn maos_providers::Provider>,
 ) -> Result<DistillRun, String> {
-    run(root, completions, committed, None, false)
+    run(root, completions, committed, None, false, true)
 }
 
 /// `evaluate` with the judge-only repeat of D-28-3-03 A.
@@ -442,7 +447,14 @@ pub fn evaluate_with_repeat(
     committed: Arc<dyn maos_providers::Provider>,
     judge_repeat: Option<JudgeRepeat>,
 ) -> Result<DistillRun, String> {
-    run(Path::new("."), completions, committed, judge_repeat, false)
+    run(
+        Path::new("."),
+        completions,
+        committed,
+        judge_repeat,
+        false,
+        false,
+    )
 }
 
 /// Caller precondition (generic replay APIs, here and in `evaluate_at`): the
@@ -469,7 +481,7 @@ pub fn replay_judge_only_at(
         driver: judge,
         cassette: judge_cassette,
     };
-    run(root, completions, committed, Some(repeat), true)
+    run(root, completions, committed, Some(repeat), true, true)
 }
 
 fn run(
@@ -478,18 +490,64 @@ fn run(
     committed: Arc<dyn maos_providers::Provider>,
     judge_repeat: Option<JudgeRepeat>,
     offline: bool,
+    verification: bool,
 ) -> Result<DistillRun, String> {
     init_monotonic_base();
     let text = read_root_text(root, scorer::CORPUS, "corpus")
         .map_err(|e| format!("corpus {}: {e}", scorer::CORPUS))?;
     let rows: Vec<DistillRow<ClaimPayload>> = scorer::load_rows(&text)?;
+    // A verification that only replays recordings reads the config the line
+    // was recorded under, which may predate the determinism contract; anything
+    // that can reach a live judge is admitted under the current contract only.
+    let historical = verification && matches!(completions, Completions::Replay { .. });
     let judge_config = read_root_text(root, scorer::JUDGE_CONFIG, "judge config")
-        .and_then(|t| toml::from_str::<scorer::JudgeConfig>(&t).map_err(|e| e.to_string()))
+        .and_then(|t| {
+            let config = toml::Deserializer::new(&t);
+            if historical {
+                scorer::JudgeConfig::parse_historical(config)
+            } else {
+                scorer::JudgeConfig::parse_live(config)
+            }
+            .map_err(|e| e.to_string())
+        })
         .map_err(|e| format!("{}: {e}", scorer::JUDGE_CONFIG))?;
     let (model, judge_provider) = judge_config
         .wire_model()
         .and_then(|model| Ok((model, judge_config.wire_provider()?)))
         .map_err(|e| format!("{}: {e}", scorer::JUDGE_CONFIG))?;
+    // The judge goes through the same driver check as any other request, but
+    // a replay never reaches a driver; an id the reviewed profile cannot
+    // resolve would otherwise be reported as if it had been served.
+    maos_providers::known_models::check(&judge_provider, &model)
+        .map_err(|e| format!("{}: {e}", scorer::JUDGE_CONFIG))?;
+    // A live judge is asked only through a driver that serves its id on the
+    // API version it sends, and that is known here, before the surveys that
+    // precede the first judge call are paid for. A replay never reaches a
+    // driver, so a recording of a judge the current version no longer serves
+    // still verifies.
+    if matches!(completions, Completions::Record { .. })
+        && !maos_providers::request_plan::serviceable(&judge_provider, &model)
+    {
+        return Err(format!(
+            "{}: the judge model is not served on the API version its provider driver sends",
+            scorer::JUDGE_CONFIG
+        ));
+    }
+    // The judge's fixed output cap must be one the driver can send for its
+    // id: a Responses-served judge takes no cap that small, so its first call
+    // would fail after the surveys were paid for.
+    if matches!(completions, Completions::Record { .. })
+        && !maos_providers::request_plan::serviceable_at(
+            &judge_provider,
+            &model,
+            scorer::JUDGE_MAX_TOKENS,
+        )
+    {
+        return Err(format!(
+            "{}: the judge's output cap is outside the range its provider driver sends for the judge model",
+            scorer::JUDGE_CONFIG
+        ));
+    }
     // Story 28-3 (28.3 plan, preflight): everything knowable before a paid
     // call is resolved first — the floors (a bad record is an error, never a
     // silent fallback) and the corpus's structure — so an invalid run spends
@@ -526,6 +584,12 @@ fn run(
         let drivers = BTreeMap::from([(provider.clone(), driver)]);
         Arc::new(MultiProviderRouter::new(drivers, Some(provider.clone())))
     };
+    // A replay's judge provenance is what its recording says, not what the
+    // replayed calls could observe.
+    let replay_driver = match &completions {
+        Completions::Replay { driver, .. } => Some(Arc::clone(driver)),
+        Completions::Record { .. } => None,
+    };
     let (router, cassette, flush, record_port) = match completions {
         Completions::Replay { driver, cassette } => (route(driver), cassette, None, None),
         Completions::Record {
@@ -536,22 +600,6 @@ fn run(
         } => (router, cassette, Some(flush), port),
     };
     let record = flush.is_some();
-    // Refuse an unresolved live judge before spending even on the survey.
-    // A historical cassette is not revalidated against today's wire catalog.
-    let live_judge_temperature = if record {
-        let requested = Some(scorer::JUDGE_TEMPERATURE);
-        Some(if provider == "anthropic" {
-            maos_providers::anthropic::resolve_body_options(&model, requested)
-                .map_err(|error| error.to_string())?
-                .ok_or("requested judge model pin refused")?
-                .temperature
-                .is_some()
-        } else {
-            requested.is_some()
-        })
-    } else {
-        None
-    };
     if let Some(repeat) = &judge_repeat {
         if !record && !offline {
             return Err("--judge-repeat needs the record mode's live router".into());
@@ -790,6 +838,10 @@ fn run(
     // judge was asked with, against the judge calls made.
     let mut judge_tokens = std::collections::HashSet::new();
     let mut judge_repeat_total = 0usize;
+    // What each judge call's driver reported applying, in call order; the
+    // verdict sidecar aggregates it. A driver that publishes nothing is
+    // `NOT_CAPTURED`, never a guess from the model.
+    let mut judge_applied_calls: Vec<Applied> = Vec::new();
     // Story 28-3 (D-28-3-03 A): per-finding judge verdicts over the repeats and
     // per-pass faithful totals (pass p = the p-th reply of every finding).
     let repeats = judge_repeat.as_ref().map_or(1, |repeat| repeat.k);
@@ -877,8 +929,14 @@ fn run(
                     let token = mint(EVAL_PID, &provider)?;
                     // Story 18-4 (BH-3 witness): one token per judge call.
                     judge_tokens.insert(token.token_id.0);
-                    let req = scorer::judge_request(EVAL_PID, token, pair, &provider, &model);
+                    let slot = Arc::new(OnceLock::new());
+                    let req = scorer::judge_request(EVAL_PID, token, pair, &provider, &model)
+                        .with_model_observation(Arc::clone(&slot));
                     let response = judge.complete(req).map_err(|e| format!("judge: {e}"))?;
+                    judge_applied_calls.push(
+                        slot.get()
+                            .map_or(Applied::NOT_CAPTURED, |o| o.applied.clone()),
+                    );
                     calls += 1;
                     judge_repeat_total += 1;
                     // Every reply — not only the first of a finding — must be
@@ -926,6 +984,11 @@ fn run(
     if !failures.is_empty() {
         return Err(format!("structural failure: {}", failures.join("; ")));
     }
+    // One denominator: `judge_calls` is the first pass of each finding
+    // (`replies`, the replies the scoring and the cassette are built from), and
+    // every `judge_applied` aggregate (the verdict sidecar's and the line's)
+    // covers exactly those calls, so `judge_applied.calls == judge_calls` in
+    // every mode. Later passes of a repeat are statistics (`judge_repeat`).
     let judge_calls = replies.len();
     let mut facts: Vec<ScenarioFacts> = facts.into_values().collect();
     scorer::apply_judge(&mut facts, replies, &provider, &model)?;
@@ -938,18 +1001,37 @@ fn run(
             scorer::fully_consumed(json, served).map_err(|e| format!("{cassette:?}: {e}"))?;
         }
     }
-    // Replay cannot recover the historical wire options from completions.
-    // For a live judge, report the plan used by the driver, not whether the
-    // vendor honored the parameter.
-    let temperature_applied = live_judge_temperature.filter(|_| judge_repeat_total > 0);
+    let first_pass_applied: Vec<Applied> = judge_applied_calls
+        .iter()
+        .step_by(repeats)
+        .cloned()
+        .collect();
     if record {
         let sidecar = scorer::verdicts_sidecar(&cassette);
         write_replacing(
             &sidecar,
-            &scorer::live_verdicts(&facts, &model, temperature_applied)?,
+            &scorer::live_verdicts(&facts, &model, &judge_applied(&first_pass_applied))?,
         )
         .map_err(|e| format!("verdicts sidecar {sidecar:?}: {e}"))?;
     }
+    // The result line carries the aggregate the sidecar of a recording does,
+    // over the same first-pass calls:
+    // observed for a live record, read back from the recording for a replay of
+    // it (its last entries are the judge calls), `unrecorded` for a recording
+    // that predates the applied record.
+    let judge_made = judge_applied_calls.len();
+    let line_applied: Vec<Applied> = match replay_driver
+        .as_ref()
+        .and_then(|driver| driver.recorded_applied())
+    {
+        Some(recorded) if recorded.len() >= judge_made => {
+            recorded[recorded.len() - judge_made..].to_vec()
+        }
+        _ => judge_applied_calls.clone(),
+    }
+    .into_iter()
+    .step_by(repeats)
+    .collect();
     let judge_provenance = scorer::judge_provenance(&rows, live);
     let mut score = scorer::score(&facts)?;
     // Story 28-3 (D-28-3-04 C): the run's own SURVEY completions decide the
@@ -1055,7 +1137,7 @@ fn run(
         "prompt_version": researcher::SYNTHESIS_PROMPT_VERSION,
         "prompt_template_sha256": sha256_hex(researcher::SYNTHESIS_PROMPT_TEMPLATE.as_bytes()),
         "judge_prompt_sha256": sha256_hex(scorer::JUDGE_PROMPT.as_bytes()),
-        "judge_temperature_applied": temperature_applied,
+        "judge_applied": judge_applied(&line_applied),
         "completions_consumed": calls,
         "judge_calls": judge_calls,
         "judge_tokens_minted": judge_tokens.len(),
@@ -1372,4 +1454,217 @@ fn check_judge_only_survey(
         }
     }
     Ok(())
+}
+
+/// One `judge_applied` object; the key set and rules are those `eval-report`
+/// validates.
+fn applied_object(
+    state: &str,
+    greedy: serde_json::Value,
+    reason: Option<&str>,
+    calls: usize,
+    recorded: usize,
+    degradations: &BTreeSet<&str>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "state": state,
+        "greedy_applied": greedy,
+        "reason": reason,
+        "calls": calls,
+        "recorded_calls": recorded,
+        "degradations": degradations,
+    })
+}
+
+/// What the judge's drivers reported applying over one run, from one `Applied`
+/// per call: every call recorded and equal is `recorded`; recorded calls that
+/// disagree, or only some recorded, is `mixed`; none recorded is `unrecorded`
+/// with the one reason every call shares (else `not_captured`). `null` is never
+/// `false`: a value nobody observed is never reported as a boolean.
+pub fn judge_applied(calls: &[Applied]) -> serde_json::Value {
+    let recorded: Vec<_> = calls
+        .iter()
+        .filter_map(|applied| match applied {
+            Applied::Recorded(params) => Some(params),
+            Applied::Unrecorded { .. } => None,
+        })
+        .collect();
+    let degradations: BTreeSet<&str> = recorded
+        .iter()
+        .flat_map(|params| params.degradations.iter().map(|d| d.as_str()))
+        .collect();
+    let (total, seen) = (calls.len(), recorded.len());
+    let null = serde_json::Value::Null;
+    if total == 0 {
+        return applied_object(
+            "unrecorded",
+            null,
+            Some("no_judge_calls"),
+            0,
+            0,
+            &degradations,
+        );
+    }
+    if seen == total {
+        let first = recorded[0].greedy_applied;
+        return if recorded.iter().all(|p| p.greedy_applied == first) {
+            applied_object("recorded", first.into(), None, total, seen, &degradations)
+        } else {
+            applied_object(
+                "mixed",
+                null,
+                Some("mixed_values"),
+                total,
+                seen,
+                &degradations,
+            )
+        };
+    }
+    if seen > 0 {
+        return applied_object(
+            "mixed",
+            null,
+            Some("mixed_recorded_and_unrecorded"),
+            total,
+            seen,
+            &degradations,
+        );
+    }
+    let why = |applied: &Applied| match applied {
+        Applied::Unrecorded { why } => Some(*why),
+        Applied::Recorded(_) => None,
+    };
+    let shared = why(&calls[0]).filter(|first| calls.iter().all(|a| why(a) == Some(*first)));
+    let reason = shared.unwrap_or(UnrecordedWhy::NotCaptured).as_str();
+    applied_object("unrecorded", null, Some(reason), total, 0, &degradations)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use maos_domain::ports::inference::{AppliedParams, Degradation, ThinkingApplied};
+    use serde_json::{json, Value};
+
+    fn recorded(greedy: bool, degradations: &[Degradation]) -> Applied {
+        Applied::Recorded(AppliedParams {
+            model: "m".into(),
+            effort: None,
+            thinking: ThinkingApplied::Off,
+            greedy_applied: greedy,
+            wire_output_cap: 8,
+            degradations: degradations.to_vec(),
+            profile_source: "none".into(),
+            profile_verified: None,
+        })
+    }
+
+    fn unrecorded(why: UnrecordedWhy) -> Applied {
+        Applied::Unrecorded { why }
+    }
+
+    /// A row of the truth table: name, the calls, the expected (state, greedy,
+    /// reason, calls, recorded) and the degradations.
+    type Shape = (&'static str, Value, Value, u64, u64);
+    type Row = (&'static str, Vec<Applied>, Shape, Vec<&'static str>);
+
+    fn shape(a: &Value) -> (String, Value, Value, u64, u64) {
+        (
+            a["state"].as_str().unwrap().to_owned(),
+            a["greedy_applied"].clone(),
+            a["reason"].clone(),
+            a["calls"].as_u64().unwrap(),
+            a["recorded_calls"].as_u64().unwrap(),
+        )
+    }
+
+    #[test]
+    fn judge_applied_truth_table() {
+        use Degradation::{EffortNotCarried, SamplingNotSent};
+        let not_captured = || unrecorded(UnrecordedWhy::NotCaptured);
+        let replayed = || unrecorded(UnrecordedWhy::PreS6Replay);
+        let rows: Vec<Row> = vec![
+            (
+                "no calls",
+                vec![],
+                ("unrecorded", Value::Null, json!("no_judge_calls"), 0, 0),
+                vec![],
+            ),
+            (
+                "all greedy",
+                vec![recorded(true, &[]), recorded(true, &[])],
+                ("recorded", json!(true), Value::Null, 2, 2),
+                vec![],
+            ),
+            (
+                "all not greedy, degradations are the sorted distinct union",
+                vec![
+                    recorded(false, &[SamplingNotSent]),
+                    recorded(false, &[SamplingNotSent, EffortNotCarried]),
+                ],
+                ("recorded", json!(false), Value::Null, 2, 2),
+                vec!["effort_not_carried", "sampling_not_sent"],
+            ),
+            (
+                "recorded calls disagree",
+                vec![recorded(true, &[]), recorded(false, &[SamplingNotSent])],
+                ("mixed", Value::Null, json!("mixed_values"), 2, 2),
+                vec!["sampling_not_sent"],
+            ),
+            (
+                "some recorded, some not",
+                vec![recorded(true, &[]), not_captured(), replayed()],
+                (
+                    "mixed",
+                    Value::Null,
+                    json!("mixed_recorded_and_unrecorded"),
+                    3,
+                    1,
+                ),
+                vec![],
+            ),
+            (
+                "none recorded, one shared reason",
+                vec![replayed(), replayed()],
+                ("unrecorded", Value::Null, json!("pre_s6_replay"), 2, 0),
+                vec![],
+            ),
+            (
+                "none recorded, reasons differ collapse to not_captured",
+                vec![replayed(), not_captured()],
+                ("unrecorded", Value::Null, json!("not_captured"), 2, 0),
+                vec![],
+            ),
+        ];
+        for (name, calls, want, degradations) in rows {
+            let got = judge_applied(&calls);
+            let (state, greedy, reason, total, seen) = want;
+            assert_eq!(
+                shape(&got),
+                (state.to_owned(), greedy, reason, total, seen),
+                "{name}"
+            );
+            assert_eq!(got["degradations"], json!(degradations), "{name}");
+        }
+    }
+
+    #[test]
+    fn judge_unrecorded_applied_is_null() {
+        let calls = vec![unrecorded(UnrecordedWhy::PreS6Replay); 3];
+        let got = judge_applied(&calls);
+        assert_eq!(
+            got,
+            json!({
+                "state": "unrecorded",
+                "greedy_applied": null,
+                "reason": "pre_s6_replay",
+                "calls": 3,
+                "recorded_calls": 0,
+                "degradations": [],
+            })
+        );
+        let text = got.to_string();
+        assert!(!text.contains("true") && !text.contains("false"), "{text}");
+        assert_eq!(judge_applied(&[])["reason"], "no_judge_calls");
+        assert_eq!(judge_applied(&[])["state"], "unrecorded");
+    }
 }

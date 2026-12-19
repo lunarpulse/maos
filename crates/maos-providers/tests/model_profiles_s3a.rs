@@ -303,123 +303,164 @@ fn continuation_must_be_resolved_explicitly() {
 }
 
 #[test]
-fn more_than_256_grammar_positions_still_resolve_short_ids_with_real_facts() {
-    // 32 disjoint eight-byte tiers contribute 256 positions on their own.
-    let tiers: Vec<String> = (0..32).map(|i| format!("tier{i:04}")).collect();
-    assert!(tiers.iter().all(|t| t.len() == 8));
+fn an_exact_overlay_cannot_shadow_an_id_its_family_lists_as_served() {
     let mut doc = document();
-    let family = &mut doc["families"]["unit"];
-    family["grammar"] = json!("unit-{major}[-{minor}]-{tier}");
-    family["tiers"] = json!(tiers);
-    family["declares"] = json!(["unit-2-tier0000"]);
-    family["versions"][0]["declares"] = json!(["unit-2-1-tier0001"]);
-    family["versions"][1]["declares"] = json!(["unit-2-2-tier0002"]);
-    doc["providers"]["anthropic"]["default_model"] = json!("unit-2-tier0000");
-    doc["models"] = json!([]);
+    doc["families"]["unit"]["versions"][1]["declares"] = json!(["unit-2-2", "unit-2-2-20260101"]);
+    doc["families"]["unit"]["versions"][1]["served"] =
+        json!({"api_version": "test-api-v1", "ids": ["unit-2-2-20260101"]});
+    let error = validate(doc.clone()).unwrap_err();
+    assert!(error.contains("served"), "{error}");
+
+    // Listing a different id keeps the overlay legal and the listed id marked.
+    doc["families"]["unit"]["versions"][1]["served"] =
+        json!({"api_version": "test-api-v1", "ids": ["unit-2-2"]});
     let profiles = validate(doc).unwrap();
-
-    let declared = profiles.resolve("anthropic", "unit-2-tier0000").unwrap();
     assert_eq!(
-        declared.source,
-        ProfileSource::Declared {
-            entry: "unit@2.0".into()
-        }
+        profiles.resolve("anthropic", "unit-2-2").unwrap().facts["served_api_version"],
+        "test-api-v1"
     );
-    assert_eq!(declared.verified, "2026-01-01");
-    assert_eq!(declared.facts["max_output_tokens"], 100);
-    assert_eq!(declared.facts["api_version"], "test-api-v1");
-    assert_eq!(declared.snapshot_date, None);
+    assert!(profiles
+        .resolve("anthropic", "unit-2-2-20260101")
+        .unwrap()
+        .facts
+        .get("served_api_version")
+        .is_none());
+}
 
-    let inherited = profiles.resolve("anthropic", "unit-2-tier0031").unwrap();
-    assert_eq!(
-        inherited.source,
-        ProfileSource::Inherited {
-            from: "unit@2.0".into()
-        }
-    );
-    assert_eq!(inherited.facts, declared.facts);
+// A synthetic OpenAI family with one declared id per layer.
+fn openai_document() -> Value {
+    json!({
+        "schema": "maos.model-profiles/v2",
+        "providers": {"openai": {"default_model": "unit-2-sol", "continuation": "none"}},
+        "families": {
+            "unit": {
+                "provider": "openai",
+                "grammar": "unit-{major}[.{minor}]-sol",
+                "baseline_version": "2.0",
+                "declares": ["unit-2-sol"],
+                "docs": ["https://example.org/baseline"],
+                "verified": "2026-01-01",
+                "sampling": "omitted",
+                "max_output_tokens": 100,
+                "thinking": {"default_on": true, "off": {"kind": "none"}},
+                "effort": {"levels": ["low", "high"], "default": "high"},
+                "dialect": {"name": "responses", "ids": ["unit-2-sol"]},
+                "versions": [
+                    {"at": "2.1", "declares": ["unit-2.1-sol"], "docs": ["https://example.org/21"], "verified": "2026-02-01", "max_output_tokens": 200}
+                ]
+            }
+        },
+        "models": []
+    })
+}
 
-    let later = profiles.resolve("anthropic", "unit-2-2-tier0002").unwrap();
-    assert_eq!(
-        later.source,
-        ProfileSource::Declared {
-            entry: "unit@2.2".into()
-        }
-    );
-    assert_eq!(later.facts["max_output_tokens"], 200);
-    for invalid in ["unit-2-tier0032", "unit-2-tier000", "unit-2-tier00000"] {
-        assert!(profiles.resolve("anthropic", invalid).is_err(), "{invalid}");
+#[test]
+fn a_dialect_layer_marks_only_its_listed_ids_and_is_never_inherited() {
+    let profiles = validate(openai_document()).unwrap();
+    let listed = profiles.resolve("openai", "unit-2-sol").unwrap();
+    assert_eq!(listed.facts["dialect"], "responses");
+    // Declared by a later layer that lists nothing, and inherited by an
+    // undeclared later version: neither is selected.
+    for id in ["unit-2.1-sol", "unit-2.2-sol", "unit-3-sol"] {
+        let resolved = profiles.resolve("openai", id).unwrap();
+        assert!(resolved.facts.get("dialect").is_none(), "{id}");
     }
 }
 
 #[test]
-fn emit_off_is_refused_for_non_anthropic_providers_whether_true_or_false() {
-    let non_anthropic = |emit: Option<bool>| {
-        let mut doc = document();
-        let provider = doc["providers"]["anthropic"].take();
-        doc["providers"] = json!({ "openai": provider });
-        doc["families"]["unit"]["provider"] = json!("openai");
-        doc["models"] = json!([]);
-        if let Some(emit) = emit {
-            doc["families"]["unit"]["thinking"]["emit_off"] = json!(emit);
-        }
-        validate(doc)
+fn a_dialect_layer_is_refused_unless_it_is_responses_on_openai_and_lists_declared_ids() {
+    let refuse = |edit: &dyn Fn(&mut Value), needle: &str| {
+        let mut doc = openai_document();
+        edit(&mut doc);
+        let error = validate(doc).unwrap_err();
+        assert!(error.contains(needle), "{error}");
     };
-    non_anthropic(None).expect("control: the same document without emit_off loads");
-    for emit in [false, true] {
-        let err = non_anthropic(Some(emit)).unwrap_err();
-        assert!(err.contains("emit_off"), "emit_off={emit}: {err}");
-    }
-
-    let mut anthropic = document();
-    anthropic["families"]["unit"]["thinking"]["emit_off"] = json!(false);
-    let profiles = validate(anthropic).unwrap();
-    assert_eq!(
-        profiles.resolve("anthropic", "unit-2-0").unwrap().facts["thinking"]["emit_off"],
-        false
+    refuse(
+        &|d| d["families"]["unit"]["dialect"]["name"] = json!("chat"),
+        "`dialect.name` is only `responses`",
     );
+    refuse(
+        &|d| d["families"]["unit"]["dialect"]["ids"] = json!(["unit-2.1-sol"]),
+        "which this layer does not declare",
+    );
+    refuse(
+        &|d| d["families"]["unit"]["dialect"]["ids"] = json!(["unit-2-sol", "unit-2-sol"]),
+        "twice",
+    );
+    refuse(
+        &|d| d["families"]["unit"]["dialect"]["ids"] = json!([]),
+        "lists no id",
+    );
+    // The provider must be OpenAI: the same layer on another provider is refused.
+    let mut doc = document();
+    doc["families"]["unit"]["dialect"] = json!({"name": "responses", "ids": ["unit-2-0"]});
+    let error = validate(doc).unwrap_err();
+    assert!(error.contains("on an OpenAI family"), "{error}");
 }
 
 #[test]
-fn emit_off_true_is_refused_only_when_the_known_default_effort_exceeds_the_switch_max() {
-    // The synthetic 2.2 layer drops the off switch (`none`), so a baseline
-    // `emit_off = true` must be switched back off there to stay coherent.
-    let emitting = || {
+fn an_exact_overlay_cannot_shadow_an_id_its_family_selects_for_a_dialect() {
+    let overlay = |id: &str| json!({"provider": "openai", "id": id, "docs": ["https://example.org/exact"], "verified": "2026-04-01", "max_output_tokens": 50});
+    let mut doc = openai_document();
+    doc["models"] = json!([overlay("unit-2-sol")]);
+    let error = validate(doc).unwrap_err();
+    assert!(error.contains("dialect"), "{error}");
+
+    // An id the family does not list stays overlayable, and the listed one stays marked.
+    let mut doc = openai_document();
+    doc["models"] = json!([overlay("unit-2.1-sol")]);
+    let profiles = validate(doc).unwrap();
+    assert_eq!(
+        profiles.resolve("openai", "unit-2.1-sol").unwrap().facts["max_output_tokens"],
+        50
+    );
+    assert_eq!(
+        profiles.resolve("openai", "unit-2-sol").unwrap().facts["dialect"],
+        "responses"
+    );
+
+    // An exact entry cannot carry the list itself.
+    let mut doc = openai_document();
+    let mut own = overlay("unit-2.1-sol");
+    own["dialect"] = json!({"name": "responses", "ids": ["unit-2.1-sol"]});
+    doc["models"] = json!([own]);
+    assert!(validate(doc)
+        .unwrap_err()
+        .contains("only for family layers"));
+}
+
+#[test]
+fn an_exact_overlay_cannot_change_the_continuation_its_family_declares() {
+    // Unit family: continuation `none` from the provider.
+    let overlay = |continuation: &str| {
         let mut doc = document();
-        doc["families"]["unit"]["thinking"]["emit_off"] = json!(true);
-        doc["families"]["unit"]["versions"][1]["thinking"]["emit_off"] = json!(false);
+        doc["models"] = json!([{
+            "provider": "anthropic", "id": "unit-2-1-20260101",
+            "docs": ["https://example.org/exact"], "verified": "2026-04-01",
+            "continuation": continuation
+        }]);
         doc
     };
-
-    // Known merged default (high) equals the switch max (high): accepted.
-    let profiles = validate(emitting()).unwrap();
-    for (id, emit) in [("unit-2-0", true), ("unit-2-1", true), ("unit-2-2", false)] {
-        let facts = profiles.resolve("anthropic", id).unwrap().facts;
-        assert_eq!(facts["thinking"]["emit_off"], emit, "{id}");
-    }
-
-    // Known default (low) below the switch max (high): accepted.
-    let mut below = emitting();
-    below["families"]["unit"]["effort"]["default"] = json!("low");
-    below["families"]["unit"]["versions"][1]["effort"] = json!({"default": "low"});
-    validate(below).unwrap();
-
-    // Known default (high) above the switch max (low): refused.
-    let mut above = emitting();
-    above["families"]["unit"]["thinking"]["off"]["max_effort"] = json!("low");
-    let err = validate(above).unwrap_err();
-    assert!(err.contains("exceeds the off switch"), "{err}");
-
-    // The same ceiling without emit_off is not a refusal: nothing is emitted.
-    let mut not_emitted = document();
-    not_emitted["families"]["unit"]["thinking"]["off"]["max_effort"] = json!("low");
-    validate(not_emitted).unwrap();
-
-    // A later version that lowers only the ceiling is judged against the
-    // default it inherits (high > low).
-    let mut inherited = emitting();
-    inherited["families"]["unit"]["versions"][0]["thinking"] =
-        json!({"off": {"kind": "guaranteed", "value": "disabled", "max_effort": "low"}});
-    let err = validate(inherited).unwrap_err();
-    assert!(err.contains("exceeds the off switch"), "{err}");
+    let error = validate(overlay("opaque-blocks")).unwrap_err();
+    assert!(error.contains("`continuation`"), "{error}");
+    // The same kind restates the declaration and is harmless.
+    let profiles = validate(overlay("none")).unwrap();
+    assert_eq!(
+        profiles
+            .resolve("anthropic", "unit-2-1-20260101")
+            .unwrap()
+            .facts["continuation"],
+        "none"
+    );
+    // A standalone model has no family fact to conflict with and may declare its own.
+    let mut doc = document();
+    doc["models"][2]["continuation"] = json!("opaque-blocks");
+    assert_eq!(
+        validate(doc)
+            .unwrap()
+            .resolve("anthropic", "standalone")
+            .unwrap()
+            .facts["continuation"],
+        "opaque-blocks"
+    );
 }

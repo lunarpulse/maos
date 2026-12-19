@@ -15,6 +15,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::invariants::i1::CapabilityToken;
+use crate::ports::continuation::ContinuationRequest;
 
 /// Inference Port — uniform LLM inference surface.
 ///
@@ -47,7 +48,214 @@ pub struct InferenceRequest {
     /// Host-installed slot capturing the one requested/returned model pair of
     /// this exchange. Shared by clones; excluded from equality and `Debug`.
     model_observation: Option<Arc<OnceLock<ModelObservation>>>,
+    /// How much thinking the caller wants and what to do when a provider
+    /// cannot give it. The default is the model's own behavior.
+    reasoning: ReasoningIntent,
+    /// Host-installed continuation state of a tool turn, kept beside the
+    /// prompt and never inside it. Shared by clones; excluded from equality
+    /// and shown in `Debug` only as present.
+    continuation: Option<Arc<ContinuationRequest>>,
 }
+
+/// How much thinking a request asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Effort {
+    /// No up-front thinking.
+    Off,
+    Minimal,
+    Low,
+    Medium,
+    High,
+    XHigh,
+    Max,
+}
+
+impl Effort {
+    /// The fixed lowercase name used in journals.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Minimal => "minimal",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::XHigh => "xhigh",
+            Self::Max => "max",
+        }
+    }
+}
+
+/// What a provider does with a reasoning setting it cannot honor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Unsatisfiable {
+    /// Refuse the request before any transport call.
+    Refuse,
+    /// Send the nearest request the model accepts and record the difference.
+    #[default]
+    DegradeAndRecord,
+}
+
+impl Unsatisfiable {
+    /// The fixed snake_case name used in journals.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Refuse => "refuse",
+            Self::DegradeAndRecord => "degrade_and_record",
+        }
+    }
+}
+
+/// The reasoning a caller asks for. The default (`effort: None`, degrade and
+/// record) leaves the model's own behavior untouched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ReasoningIntent {
+    /// `None` keeps the model default.
+    pub effort: Option<Effort>,
+    pub if_unsatisfiable: Unsatisfiable,
+}
+
+/// How deterministic a request asks the output to be, read from
+/// `options.temperature` so the value is never stored twice.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Determinism {
+    /// No temperature asked.
+    ProviderDefault,
+    /// Temperature `0.0`: greedy decoding where the model allows it.
+    PreferGreedy,
+    /// Any other temperature.
+    Explicit(f32),
+}
+
+/// What one live exchange actually applied.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Applied {
+    Recorded(AppliedParams),
+    /// No provider-side record exists, and why.
+    Unrecorded {
+        why: UnrecordedWhy,
+    },
+}
+
+impl Applied {
+    /// The truthful state of a call whose request carried no capture slot.
+    pub const NOT_CAPTURED: Self = Self::Unrecorded {
+        why: UnrecordedWhy::NotCaptured,
+    };
+
+    /// The one-line form journals and reports carry: `recorded`, or
+    /// `unrecorded:<why>`. The recorded parameters themselves are not part of it.
+    pub fn label(&self) -> String {
+        match self {
+            Self::Recorded(_) => "recorded".to_owned(),
+            Self::Unrecorded { why } => format!("unrecorded:{}", why.as_str()),
+        }
+    }
+}
+
+/// Why no [`AppliedParams`] exists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnrecordedWhy {
+    /// The call carried no capture slot or the driver did not publish one.
+    NotCaptured,
+    /// A replayed exchange from before applied parameters were recorded.
+    PreS6Replay,
+}
+
+impl UnrecordedWhy {
+    /// The fixed snake_case name used in journals.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NotCaptured => "not_captured",
+            Self::PreS6Replay => "pre_s6_replay",
+        }
+    }
+}
+
+/// The thinking state a driver resolved for the wire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThinkingApplied {
+    /// The driver has no reviewed facts about thinking for the model.
+    Unknown,
+    On,
+    Off,
+}
+
+impl ThinkingApplied {
+    /// The fixed lowercase name used in journals.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unknown => "unknown",
+            Self::On => "on",
+            Self::Off => "off",
+        }
+    }
+}
+
+/// A requested setting the driver could not honor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Degradation {
+    /// Thinking was asked off and the model offers no way to turn it off.
+    ThinkingOffUnavailable,
+    /// Thinking was asked on and the driver has no way to turn it on.
+    ThinkingOnUnavailable,
+    /// The effort level is not carried on this provider's wire.
+    EffortNotCarried,
+    /// A requested temperature was not sent.
+    SamplingNotSent,
+}
+
+impl Degradation {
+    /// The fixed snake_case name used in journals.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ThinkingOffUnavailable => "thinking_off_unavailable",
+            Self::ThinkingOnUnavailable => "thinking_on_unavailable",
+            Self::EffortNotCarried => "effort_not_carried",
+            Self::SamplingNotSent => "sampling_not_sent",
+        }
+    }
+}
+
+/// The settings one exchange was actually sent with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppliedParams {
+    /// The model id the request named on the wire.
+    pub model: String,
+    /// The effort the wire carries; `None` is the model default.
+    pub effort: Option<Effort>,
+    pub thinking: ThinkingApplied,
+    /// Whether a temperature of `0.0` went on the wire.
+    pub greedy_applied: bool,
+    /// The output cap the wire carried (`options.max_tokens`).
+    pub wire_output_cap: u32,
+    /// In resolution order: thinking first, then sampling.
+    pub degradations: Vec<Degradation>,
+    /// The reviewed facts the resolution read, or `"none"`.
+    pub profile_source: String,
+    /// `YYYY-MM-DD` those facts were reviewed, when there are any.
+    pub profile_verified: Option<String>,
+}
+
+/// An answer cut off by the output cap. Carries no provider text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IncompleteAnswer {
+    /// Whether any non-blank text was produced before the cut.
+    pub has_text: bool,
+}
+
+impl core::fmt::Display for IncompleteAnswer {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(if self.has_text {
+            "the answer was cut off by the output limit"
+        } else {
+            "the answer was cut off by the output limit before any text was produced"
+        })
+    }
+}
+
+impl std::error::Error for IncompleteAnswer {}
 
 impl PartialEq for InferenceRequest {
     fn eq(&self, other: &Self) -> bool {
@@ -57,6 +265,7 @@ impl PartialEq for InferenceRequest {
             && self.options == other.options
             && self.provider_id == other.provider_id
             && self.fallback_provider_ids == other.fallback_provider_ids
+            && self.reasoning == other.reasoning
     }
 }
 
@@ -70,6 +279,8 @@ impl core::fmt::Debug for InferenceRequest {
             .field("provider_id", &self.provider_id)
             .field("fallback_provider_ids", &self.fallback_provider_ids)
             .field("model_observation", &self.model_observation.is_some())
+            .field("reasoning", &self.reasoning)
+            .field("continuation", &self.continuation.is_some())
             .finish()
     }
 }
@@ -86,6 +297,11 @@ pub struct ModelObservation {
     /// Exact token usage the reply reported, journaled even when the host
     /// later suppresses the reply.
     pub usage: TokenUsage,
+    /// What the driver actually sent; `Unrecorded` when it recorded nothing.
+    pub applied: Applied,
+    /// The reasoning tokens inside `usage.output_tokens` when the reply says
+    /// so; `None` (not zero) when it does not. Never added to the usage.
+    pub reasoning_tokens: Option<u32>,
 }
 
 impl ModelObservation {
@@ -112,6 +328,48 @@ impl InferenceRequest {
             provider_id,
             fallback_provider_ids,
             model_observation: None,
+            reasoning: ReasoningIntent::default(),
+            continuation: None,
+        }
+    }
+
+    /// Install the continuation state of a tool turn, replacing any previous
+    /// one. Clones made afterwards share it, and its outcome slot.
+    #[must_use]
+    pub fn with_continuation(mut self, continuation: ContinuationRequest) -> Self {
+        self.continuation = Some(Arc::new(continuation));
+        self
+    }
+
+    /// The continuation state, when this request carries one.
+    pub fn continuation(&self) -> Option<&ContinuationRequest> {
+        self.continuation.as_deref()
+    }
+
+    /// Ask for `intent` instead of the model default.
+    #[must_use]
+    pub fn with_reasoning(mut self, intent: ReasoningIntent) -> Self {
+        self.reasoning = intent;
+        self
+    }
+
+    /// The reasoning this request asks for.
+    pub fn reasoning(&self) -> ReasoningIntent {
+        self.reasoning
+    }
+
+    /// How deterministic the request asks to be, from `options.temperature`.
+    pub fn determinism(&self) -> Determinism {
+        match self.options.temperature {
+            None => Determinism::ProviderDefault,
+            // `==` so that `-0.0` is greedy too, which a literal pattern would not be.
+            Some(t) => {
+                if t == 0.0 {
+                    Determinism::PreferGreedy
+                } else {
+                    Determinism::Explicit(t)
+                }
+            }
         }
     }
 
@@ -126,6 +384,12 @@ impl InferenceRequest {
     /// The captured pair, if a slot is installed and filled.
     pub fn model_observation(&self) -> Option<&ModelObservation> {
         self.model_observation.as_deref().and_then(OnceLock::get)
+    }
+
+    /// Whether a slot is installed at all, filled or not. One read of the
+    /// `Option`, independent of what the slot holds.
+    pub fn has_model_observation_slot(&self) -> bool {
+        self.model_observation.is_some()
     }
 
     /// Whether a slot is installed and still empty (a publish would succeed).
@@ -144,33 +408,6 @@ impl InferenceRequest {
     }
 }
 
-/// How much thinking the caller wants from a reasoning model.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ReasoningIntent {
-    /// No preference: the provider or profile default applies.
-    #[default]
-    ProviderDefault,
-    /// No thinking, where the model allows it.
-    Off,
-    /// A small thinking budget.
-    Low,
-    /// A moderate thinking budget.
-    Medium,
-    /// A large thinking budget.
-    High,
-}
-
-/// How deterministic the caller wants the reply to be.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Determinism {
-    /// No preference.
-    #[default]
-    Unspecified,
-    /// Greedy decoding where the model allows it; otherwise degraded and
-    /// recorded in [`Applied`], never silent.
-    PreferGreedy,
-}
-
 /// Options controlling inference behavior.
 #[derive(Debug, Clone, PartialEq)]
 pub struct InferenceOptions {
@@ -180,10 +417,6 @@ pub struct InferenceOptions {
     pub temperature: Option<f32>,
     /// Model ID override. If `None`, the provider's default model is used.
     pub model_id: Option<String>,
-    /// Requested amount of thinking.
-    pub reasoning: ReasoningIntent,
-    /// Requested determinism.
-    pub determinism: Determinism,
 }
 
 impl Default for InferenceOptions {
@@ -192,52 +425,8 @@ impl Default for InferenceOptions {
             max_tokens: 1024,
             temperature: None,
             model_id: None,
-            reasoning: ReasoningIntent::ProviderDefault,
-            determinism: Determinism::Unspecified,
         }
     }
-}
-
-/// Whether the request's temperature reached the wire.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SamplingApplied {
-    /// The requested temperature was sent.
-    Sent,
-    /// No sampling parameter was sent (not requested, or the model refuses it).
-    Omitted,
-}
-
-/// What the provider layer did about thinking.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ThinkingApplied {
-    /// The vendor or profile default was left in place.
-    Default,
-    /// Thinking was switched off on the wire.
-    Off,
-    /// Thinking was limited on the wire (for example thinking only between
-    /// tool calls).
-    Reduced,
-}
-
-/// The settings a provider recorded for one exchange.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AppliedSettings {
-    /// Whether temperature reached the wire.
-    pub sampling: SamplingApplied,
-    /// What was done about thinking.
-    pub thinking: ThinkingApplied,
-}
-
-/// What a provider applied for one exchange. History and drivers that do not
-/// observe their own wire are `Unrecorded`; it is never guessed from a model
-/// list.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Applied {
-    /// Nothing was recorded.
-    #[default]
-    Unrecorded,
-    /// The driver recorded exactly what it sent.
-    Recorded(AppliedSettings),
 }
 
 /// Response from a completion inference call.
@@ -251,33 +440,23 @@ pub struct InferenceResponse {
     pub usage: TokenUsage,
     /// Provider attribution for Transparency Log recording.
     pub provider_attribution: ProviderAttribution,
-    /// What the provider applied for this exchange.
-    pub applied: Applied,
-}
-
-/// What a caller can rely on in a reply's text, decided from the stop reason
-/// and the text alone. Callers act on it after accounting.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReplyOutcome {
-    /// Non-blank text from a reply that stopped on its own.
-    Text,
-    /// Blank text from a reply that stopped on its own.
-    Empty,
-    /// Blank text because the token cap was spent (for example on thinking).
-    EmptyIncomplete,
-    /// Non-blank text cut by the token cap.
-    PartialIncomplete,
 }
 
 impl InferenceResponse {
-    /// Classify this reply. Usage is already accounted by the time a caller asks.
-    pub fn outcome(&self) -> ReplyOutcome {
-        let blank = self.text.trim().is_empty();
-        match (&self.stop_reason, blank) {
-            (StopReason::MaxTokens, true) => ReplyOutcome::EmptyIncomplete,
-            (StopReason::MaxTokens, false) => ReplyOutcome::PartialIncomplete,
-            (_, true) => ReplyOutcome::Empty,
-            (_, false) => ReplyOutcome::Text,
+    /// `Some` when generation stopped at the output cap, whatever text came out.
+    pub fn incomplete(&self) -> Option<IncompleteAnswer> {
+        matches!(self.stop_reason, StopReason::MaxTokens).then(|| IncompleteAnswer {
+            has_text: !self.text.trim().is_empty(),
+        })
+    }
+
+    /// The text, unless the answer was cut off at the cap with nothing in it.
+    /// A cut-off answer that has text is returned as text: the caller decides
+    /// whether a truncated body is usable.
+    pub fn text_or_incomplete(&self) -> Result<&str, IncompleteAnswer> {
+        match self.incomplete() {
+            Some(incomplete) if !incomplete.has_text => Err(incomplete),
+            _ => Ok(&self.text),
         }
     }
 }
@@ -298,13 +477,8 @@ pub enum StopReason {
 pub struct TokenUsage {
     /// Tokens in the prompt.
     pub input_tokens: u32,
-    /// Tokens in the generated response: the billed total, which already
-    /// includes any reasoning tokens.
+    /// Tokens in the generated response.
     pub output_tokens: u32,
-    /// The part of `output_tokens` the vendor reported as reasoning, when it
-    /// reports one. Informational: never added to `output_tokens` or billed
-    /// again.
-    pub reasoning_tokens: Option<u32>,
 }
 
 /// Attribution identifying which provider served the inference call.
@@ -347,4 +521,139 @@ pub enum InferenceError {
     /// `retry_after_ms` is the recommended back-off interval.
     #[error("rate limited; retry_after_ms={retry_after_ms}")]
     RateLimited { retry_after_ms: u64 },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::invariants::i1::TokenId;
+
+    fn request(temperature: Option<f32>) -> InferenceRequest {
+        InferenceRequest::new(
+            1,
+            CapabilityToken::new(TokenId::ZERO, 1, 0, [0; 64]),
+            "p".into(),
+            InferenceOptions {
+                max_tokens: 8,
+                temperature,
+                model_id: None,
+            },
+            None,
+            Vec::new(),
+        )
+    }
+
+    fn response(stop_reason: StopReason, text: &str) -> InferenceResponse {
+        InferenceResponse {
+            text: text.into(),
+            stop_reason,
+            usage: TokenUsage {
+                input_tokens: 5,
+                output_tokens: 8,
+            },
+            provider_attribution: ProviderAttribution {
+                provider_id: "p".into(),
+                endpoint_url: "e".into(),
+                model_id: None,
+            },
+        }
+    }
+
+    #[test]
+    fn applied_label_names_the_state_and_the_reason_only() {
+        assert_eq!(Applied::NOT_CAPTURED.label(), "unrecorded:not_captured");
+        assert_eq!(
+            Applied::Unrecorded {
+                why: UnrecordedWhy::PreS6Replay
+            }
+            .label(),
+            "unrecorded:pre_s6_replay"
+        );
+        let recorded = Applied::Recorded(AppliedParams {
+            model: "m-secret-model".into(),
+            effort: None,
+            thinking: ThinkingApplied::Unknown,
+            greedy_applied: false,
+            wire_output_cap: 8,
+            degradations: Vec::new(),
+            profile_source: "none".into(),
+            profile_verified: None,
+        });
+        assert_eq!(recorded.label(), "recorded");
+    }
+
+    #[test]
+    fn determinism_is_read_from_the_temperature() {
+        assert_eq!(request(None).determinism(), Determinism::ProviderDefault);
+        assert_eq!(request(Some(0.0)).determinism(), Determinism::PreferGreedy);
+        assert_eq!(request(Some(-0.0)).determinism(), Determinism::PreferGreedy);
+        assert_eq!(request(Some(0.7)).determinism(), Determinism::Explicit(0.7));
+        assert!(matches!(
+            request(Some(f32::NAN)).determinism(),
+            Determinism::Explicit(t) if t.is_nan()
+        ));
+    }
+
+    #[test]
+    fn the_default_intent_changes_nothing_and_a_set_intent_takes_part_in_equality() {
+        let plain = request(Some(0.0));
+        assert_eq!(plain.reasoning(), ReasoningIntent::default());
+        assert_eq!(plain.reasoning().effort, None);
+        assert_eq!(
+            plain.reasoning().if_unsatisfiable,
+            Unsatisfiable::DegradeAndRecord
+        );
+        assert_eq!(
+            plain,
+            request(Some(0.0)).with_reasoning(ReasoningIntent::default())
+        );
+        let asked = request(Some(0.0)).with_reasoning(ReasoningIntent {
+            effort: Some(Effort::High),
+            if_unsatisfiable: Unsatisfiable::Refuse,
+        });
+        assert_ne!(plain, asked);
+        assert!(format!("{asked:?}").contains("High"));
+    }
+
+    #[test]
+    fn incomplete_is_decided_by_the_stop_reason_and_the_trimmed_text() {
+        let cases = [
+            (StopReason::MaxTokens, "", Some(false)),
+            (StopReason::MaxTokens, " \n\t", Some(false)),
+            (StopReason::MaxTokens, "cut", Some(true)),
+            (StopReason::StopSequence, "", None),
+            (StopReason::StopSequence, "done", None),
+            (StopReason::ProviderStop("tool_use".into()), "", None),
+        ];
+        for (stop, text, expected) in cases {
+            let answer = response(stop.clone(), text);
+            assert_eq!(
+                answer.incomplete().map(|i| i.has_text),
+                expected,
+                "{stop:?} {text:?}"
+            );
+            // Only an empty cut-off answer is an error; a cut-off one with text
+            // and every complete one hand their text back.
+            assert_eq!(
+                answer.text_or_incomplete().is_err(),
+                expected == Some(false),
+                "{stop:?} {text:?}"
+            );
+        }
+        assert_eq!(
+            response(StopReason::MaxTokens, "cut").text_or_incomplete(),
+            Ok("cut")
+        );
+    }
+
+    #[test]
+    fn the_incomplete_error_text_is_fixed() {
+        let secret = response(StopReason::MaxTokens, "sk-live-123 provider text");
+        let shown = secret.incomplete().unwrap().to_string();
+        assert!(!shown.contains("sk-live") && !shown.contains("provider text"));
+        assert_ne!(
+            IncompleteAnswer { has_text: true }.to_string(),
+            IncompleteAnswer { has_text: false }.to_string()
+        );
+    }
 }

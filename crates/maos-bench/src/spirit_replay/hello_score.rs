@@ -78,6 +78,8 @@ pub struct HelloReport {
     pub archive_sha256: String,
     pub run_id: String,
     pub recorded_at: String,
+    /// What the provider applied, as the archive states it.
+    pub applied: String,
     pub cells: usize,
     pub pins: Vec<HelloPinReport>,
     pub whole_cases_correct: usize,
@@ -140,6 +142,7 @@ fn score(
         archive_sha256: archive_sha256.into(),
         run_id: archive.run_id().into(),
         recorded_at: archive.recorded_at().into(),
+        applied: archive.applied().label(),
         cells: archive.len(),
         pins,
         whole_cases_correct: whole,
@@ -239,6 +242,15 @@ fn score_cell(job: &Job, fact: &HelloFact, cell: &ReplayCell) -> Result<HelloPin
             (introductions, prose_correct, 0),
             false,
             format!("strict_mismatch: {why}"),
+            false,
+        )),
+        // A completion cut off before any text is an archived model miss, scored like a
+        // mismatch so the other pins are still reported.
+        Err(HelloError::IncompleteAnswer) => Ok(pin_report(
+            job,
+            (introductions, prose_correct, 0),
+            false,
+            "incomplete_answer".into(),
             false,
         )),
         Err(e) => Err(format!("{at}: strict run refused: {e}")),
@@ -342,14 +354,12 @@ impl InferencePort for Scripted {
                 usage: TokenUsage {
                     input_tokens: 1,
                     output_tokens: 1,
-                    reasoning_tokens: None,
                 },
                 provider_attribution: ProviderAttribution {
                     provider_id: provider.clone(),
                     endpoint_url: "control://no-network".into(),
                     model_id: Some(model.clone()),
                 },
-                applied: Default::default(),
             }),
         }
     }
@@ -553,6 +563,16 @@ mod tests {
 
     /// Archive bytes recording `prompts[i]` as the request and `texts[i]` as the completion.
     fn archive_of(plan: &Plan, prompts: &[String], texts: &[String]) -> Archive {
+        archive_stopping(plan, prompts, texts, &["stop_sequence"; PINS])
+    }
+
+    /// As [`archive_of`], with the recorded `stop_reason` of each cell.
+    fn archive_stopping(
+        plan: &Plan,
+        prompts: &[String],
+        texts: &[String],
+        stops: &[&str],
+    ) -> Archive {
         let cells: Vec<Cell<'_>> = plan
             .jobs
             .iter()
@@ -594,7 +614,7 @@ mod tests {
                         "receipt_id": format!("rcpt-witness-{i}")
                     },
                     "completion": {
-                        "text": texts[i], "stop_reason": "stop_sequence",
+                        "text": texts[i], "stop_reason": stops[i],
                         "input_tokens": 7, "output_tokens": 3
                     }
                 })
@@ -687,6 +707,60 @@ mod tests {
             "full clause counts must not rescue the canonical gate"
         );
         assert!(report.pins[0].pass && report.pins[2].pass && report.pins[4].pass);
+    }
+
+    #[test]
+    fn empty_incomplete_cell_scores_wrong_not_fatal_for_hello() {
+        let facts = facts();
+        let plan = plan(&facts);
+        let mut texts: Vec<String> = facts.iter().map(good_text).collect();
+        texts[2] = String::new();
+        let mut stops = ["stop_sequence"; PINS];
+        stops[2] = "max_tokens";
+        let archive = archive_stopping(&plan, &prompts(&plan), &texts, &stops);
+        let report = score(&plan, &facts, &archive, H1).expect("a cut-off pin is reported");
+        assert!(!report.pass);
+        assert_eq!(report.whole_cases_correct, 4);
+        let cut = &report.pins[2];
+        assert_eq!(cut.outcome, "incomplete_answer");
+        assert_eq!(
+            (cut.introductions, cut.prose_correct, cut.envelope_correct),
+            (0, 0, 0)
+        );
+        assert!(!cut.format_valid && !cut.pass);
+        for i in [0, 1, 3, 4] {
+            assert!(report.pins[i].pass, "pin {i}");
+        }
+    }
+
+    #[test]
+    fn spirit_reports_label_applied_unrecorded() {
+        use maos_domain::ports::inference::Applied;
+        let facts = facts();
+        let plan = plan(&facts);
+        let texts: Vec<String> = facts.iter().map(good_text).collect();
+        let archive = archive_of(&plan, &prompts(&plan), &texts);
+        let report = score(&plan, &facts, &archive, H1).expect("scored");
+        assert_eq!(report.applied, "unrecorded:pre_s6_replay");
+
+        // The label follows what the archive reports, and nothing else moves with it.
+        let swapped =
+            archive_of(&plan, &prompts(&plan), &texts).with_applied(Applied::NOT_CAPTURED);
+        let other = score(&plan, &facts, &swapped, H1).expect("scored");
+        assert_eq!(other.applied, "unrecorded:not_captured");
+        let baseline = include_str!("testdata/baseline_hello_report.json");
+        crate::spirit_replay::assert_applied_over_baseline(
+            &report,
+            "unrecorded:pre_s6_replay",
+            baseline,
+            &[],
+        );
+        crate::spirit_replay::assert_applied_over_baseline(
+            &other,
+            "unrecorded:not_captured",
+            baseline,
+            &[],
+        );
     }
 
     #[test]

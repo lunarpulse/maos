@@ -74,8 +74,6 @@ mod check_manifest_schema_version;
 mod check_migration_merkle;
 pub mod check_mock_not_in_release;
 mod check_model_currency;
-mod model_profile_diff;
-mod model_profile_steward;
 // Story 20-12 — test-cost budget: the gates, the budget register and the
 // fixture builder that lets no test compile the tree.
 mod build_test_fixtures;
@@ -154,6 +152,47 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Record an explicitly priced, opt-in vendor exchange.
+    CaptureVendor {
+        #[arg(long)]
+        plan: PathBuf,
+        #[arg(long)]
+        price_profile: PathBuf,
+        #[arg(long)]
+        key_env: String,
+        #[arg(long)]
+        cap_usd: String,
+        #[arg(long)]
+        confirm_prices: bool,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        authorize_live_spend: Option<String>,
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
+    /// Verify a capture against an independently retained anchor.
+    CheckVendorCapture {
+        #[arg(long)]
+        fixture: PathBuf,
+        #[arg(long)]
+        anchor: String,
+        #[arg(long)]
+        approval_commit: Option<String>,
+    },
+    /// Promote a verified candidate after independent origin and privacy review.
+    PromoteVendorCapture {
+        #[arg(long)]
+        fixture: PathBuf,
+        #[arg(long)]
+        output: PathBuf,
+        #[arg(long)]
+        anchor: String,
+        #[arg(long)]
+        approval_record: PathBuf,
+        #[arg(long)]
+        approval_commit: String,
+    },
     /// Mirror CI drift checks and tests before pushing: scoped to the changed workspace members and their
     /// direct dependants by default; `--full` runs the whole local mirror.
     Prepush {
@@ -435,43 +474,6 @@ enum Commands {
     CheckModelCurrency {
         #[arg(long)]
         json: bool,
-    },
-    /// Compare resolved model facts for two reviewed policy/profile snapshots.
-    #[command(name = "model-profile-diff")]
-    ModelProfileDiff {
-        #[arg(long)]
-        before: std::path::PathBuf,
-        #[arg(long)]
-        after: std::path::PathBuf,
-        #[arg(long)]
-        before_policy: std::path::PathBuf,
-        #[arg(long)]
-        after_policy: std::path::PathBuf,
-        #[arg(long)]
-        expected_changes: std::path::PathBuf,
-    },
-    /// Offline steward check: a dated evidence note must cover every changed
-    /// resolved model fact between two reviewed snapshots; prints a report
-    /// that lists escalations and never approves anything.
-    #[command(name = "model-profile-steward")]
-    ModelProfileSteward {
-        #[arg(long)]
-        evidence: std::path::PathBuf,
-        #[arg(long)]
-        before: std::path::PathBuf,
-        #[arg(long)]
-        after: std::path::PathBuf,
-        #[arg(long)]
-        before_policy: std::path::PathBuf,
-        #[arg(long)]
-        after_policy: std::path::PathBuf,
-        #[arg(long)]
-        before_pricing: std::path::PathBuf,
-        #[arg(long)]
-        after_pricing: std::path::PathBuf,
-        /// Also write the report here; an existing file is never overwritten.
-        #[arg(long)]
-        report: Option<std::path::PathBuf>,
     },
     /// Story 20-12 AC2 — no test compiles the tree: every cargo/rustc/trybuild
     /// spawn under a workspace member's tests dir carries `// expensive: <reason>`
@@ -1182,6 +1184,47 @@ fn default_binary(profile: &str) -> String {
 fn main() {
     let cli = Cli::parse();
     let result = match cli.command {
+        Commands::CaptureVendor {
+            plan,
+            price_profile,
+            key_env,
+            cap_usd,
+            confirm_prices,
+            dry_run,
+            authorize_live_spend,
+            output,
+        } => xtask::vendor_capture_cli::capture(xtask::vendor_capture_cli::CaptureOptions {
+            plan: &plan,
+            profile: &price_profile,
+            key_env: &key_env,
+            cap_usd: &cap_usd,
+            confirm_prices,
+            dry_run,
+            authorize_live_spend: authorize_live_spend.as_deref(),
+            output: output.as_deref(),
+        })
+        .map_err(String::from),
+        Commands::CheckVendorCapture {
+            fixture,
+            anchor,
+            approval_commit,
+        } => xtask::vendor_capture_cli::check(&fixture, &anchor, approval_commit.as_deref())
+            .map(|status| println!("{status}"))
+            .map_err(String::from),
+        Commands::PromoteVendorCapture {
+            fixture,
+            output,
+            anchor,
+            approval_record,
+            approval_commit,
+        } => xtask::vendor_capture_cli::promote(
+            &fixture,
+            &output,
+            &anchor,
+            &approval_record,
+            &approval_commit,
+        )
+        .map_err(String::from),
         Commands::Prepush { json, full } => prepush::run(json, full),
         Commands::CheckUnsafe { path, json } => check_unsafe::run(&path, json),
         Commands::CheckEmptyKernel {
@@ -1438,38 +1481,6 @@ fn main() {
             json,
         ),
         Commands::CheckModelCurrency { json } => check_model_currency::run(json),
-        Commands::ModelProfileDiff {
-            before,
-            after,
-            before_policy,
-            after_policy,
-            expected_changes,
-        } => model_profile_diff::run(
-            &before,
-            &after,
-            &before_policy,
-            &after_policy,
-            &expected_changes,
-        ),
-        Commands::ModelProfileSteward {
-            evidence,
-            before,
-            after,
-            before_policy,
-            after_policy,
-            before_pricing,
-            after_pricing,
-            report,
-        } => model_profile_steward::run(&model_profile_steward::Inputs {
-            evidence: &evidence,
-            before: &before,
-            after: &after,
-            before_policy: &before_policy,
-            after_policy: &after_policy,
-            before_pricing: &before_pricing,
-            after_pricing: &after_pricing,
-            report: report.as_deref(),
-        }),
         Commands::CheckTestCost {
             json,
             expensive_filter,

@@ -28,7 +28,7 @@ fn anthropic(io: Arc<dyn IoSubsystemPort>) -> AnthropicProvider {
     AnthropicProvider::with_api_key(
         io,
         "https://test.invalid".into(),
-        "claude-haiku-4-5-20251001".into(),
+        "claude-haiku-4-5".into(),
         SECRET.into(),
     )
     .expect("construct anthropic provider")
@@ -136,4 +136,79 @@ fn ollama_404_surfaces_the_model_not_found_body() {
     let (status, got) = rejection(driver.complete(&request()));
     assert_eq!(status, 404);
     assert!(got.contains("not found"), "{got}");
+}
+
+const RESPONSES_MODELS: [&str; 3] = ["gpt-5.6-sol", "gpt-6-sol", "gpt-6.1-sol"];
+const RESPONSES_CREDENTIAL: &str = "sk-proj-RESPONSES-KEY-MUST-NEVER-APPEAR-0123456789";
+
+fn responses_driver(model: &str, io: Arc<dyn IoSubsystemPort>) -> OpenAiProvider {
+    OpenAiProvider::with_api_key(
+        io,
+        "https://test.invalid".into(),
+        model.into(),
+        RESPONSES_CREDENTIAL.into(),
+    )
+    .expect("construct openai provider")
+}
+
+/// A Responses HTTP 400 is the existing typed rejection with status 400 and a
+/// fixed body, like every other non-success status: whatever the vendor wrote, including text that quotes the
+/// model, the prompt or the credential, and whatever its shape, never reaches
+/// the error. Chat requests keep the vendor excerpt
+/// (`openai_400_surfaces_the_api_error_body`).
+#[test]
+fn responses_400_is_a_fixed_generic_rejection() {
+    let echoes = [
+        r#"{"error":{"message":"Unsupported parameter 'temperature' for model gpt-5.6-sol. input: Hello","type":"invalid_request_error","param":"temperature","code":"unsupported_parameter"}}"#.to_owned(),
+        format!(r#"{{"error":{{"message":"bad key {RESPONSES_CREDENTIAL}"}}}}"#),
+        r#"{"error":"a string error"}"#.to_owned(),
+        r#"["not","an","envelope"]"#.to_owned(),
+        "<html>VENDOR-HTML-MARKER</html>".to_owned(),
+        "model gpt-6-sol Hello".to_owned(),
+        String::new(),
+    ];
+    for model in RESPONSES_MODELS {
+        for body in &echoes {
+            let transport = io(400, body);
+            let driver = responses_driver(model, transport.clone());
+            let mut results = vec![driver.complete(&request()).map(drop)];
+            results.push(driver.complete_recorded(&request()).map(drop));
+            for result in results {
+                let rendered = format!("{result:?}");
+                let (status, got) = rejection(result);
+                assert_eq!(status, 400);
+                assert_eq!(got, "the provider rejected the request (details withheld)");
+                for forbidden in [
+                    model,
+                    "Hello",
+                    RESPONSES_CREDENTIAL,
+                    "MARKER",
+                    "temperature",
+                ] {
+                    assert!(
+                        !rendered.contains(forbidden),
+                        "{forbidden} leaked: {rendered}"
+                    );
+                }
+            }
+            let sent = transport.recorded.lock().expect("recording");
+            assert_eq!(sent.url, "https://test.invalid/v1/responses");
+        }
+    }
+}
+
+/// Every non-success status is generic: the status stays, so the router's retry
+/// policy is unchanged, and the vendor's prose never does.
+#[test]
+fn responses_other_statuses_keep_their_status_but_never_the_vendor_text() {
+    let body = r#"{"error":{"message":"slow down gpt-6-sol Hello","type":"rate_limit_error"}}"#;
+    for status in [401u16, 403, 404, 422, 429, 500, 502, 503] {
+        let driver = responses_driver("gpt-6-sol", io(status, body));
+        let (got, text) = rejection(driver.complete(&request()));
+        assert_eq!(got, status);
+        assert_eq!(text, "the provider rejected the request (details withheld)");
+    }
+    let echoed = format!(r#"{{"error":{{"message":"key {RESPONSES_CREDENTIAL}"}}}}"#);
+    let (_, text) = rejection(responses_driver("gpt-6-sol", io(401, &echoed)).complete(&request()));
+    assert!(!text.contains(RESPONSES_CREDENTIAL), "{text}");
 }

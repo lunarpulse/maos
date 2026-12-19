@@ -74,14 +74,12 @@ impl Provider for MockProvider {
             usage: TokenUsage {
                 input_tokens: 10,
                 output_tokens: 50,
-                reasoning_tokens: None,
             },
             provider_attribution: ProviderAttribution {
                 provider_id: "mock".into(),
                 endpoint_url: "http://mock".into(),
                 model_id: None,
             },
-            applied: Default::default(),
         })
     }
 }

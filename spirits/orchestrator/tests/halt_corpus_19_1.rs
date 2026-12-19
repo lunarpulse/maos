@@ -245,14 +245,12 @@ impl InferencePort for Recorded {
             usage: TokenUsage {
                 input_tokens: 300,
                 output_tokens: 12,
-                reasoning_tokens: None,
             },
             provider_attribution: ProviderAttribution {
                 provider_id: "replay".into(),
                 endpoint_url: "cassette://j1/orchestrator-halt-corpus-v0.1".into(),
                 model_id: Some("hand-authored-seed".into()),
             },
-            applied: Default::default(),
         })
     }
 }

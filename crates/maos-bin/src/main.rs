@@ -986,18 +986,21 @@ fn run_eval(
     // any line or sidecar is emitted.
     let (completions, snapshot) = match (recorded, eval.replay_cassette()) {
         (None, Some(cassette)) => {
-            let bytes = match std::fs::read(&cassette) {
+            let bytes = match cassette_replay::read_cassette_bytes(&cassette) {
                 Ok(bytes) => bytes,
-                Err(error) => return eval_failed(format!("cassette read: {cassette:?}: {error}")),
+                Err(error) => return eval_failed(error),
             };
             match cassette_replay::CassetteReplayProvider::for_workflow_bytes(&cassette, &bytes) {
-                Ok((driver, digest)) => (
-                    Some(Completions::Replay {
-                        driver: Arc::new(driver),
-                        cassette,
-                    }),
-                    Some(digest),
-                ),
+                Ok((driver, digest)) => {
+                    eprintln!("{}", driver.plan_coverage());
+                    (
+                        Some(Completions::Replay {
+                            driver: Arc::new(driver),
+                            cassette,
+                        }),
+                        Some(digest),
+                    )
+                }
                 Err(error) => return eval_failed(error),
             }
         }
@@ -1059,9 +1062,18 @@ fn run_distill(
 fn run_distill_repeat(
     replay: Option<std::path::PathBuf>,
     recorded: Option<maos_bench::halt_eval::Completions>,
-    judge_repeat: Option<maos_bench::distill_eval::JudgeRepeat>,
+    judge_repeat: Option<(
+        maos_bench::distill_eval::JudgeRepeat,
+        Arc<cassette_replay::CassetteReplayProvider>,
+    )>,
     survey_digest: Option<String>,
 ) -> i32 {
+    // Every replay driver the run may consume, for the one coverage line it prints.
+    let mut drivers: Vec<Arc<cassette_replay::CassetteReplayProvider>> = Vec::new();
+    let judge_repeat = judge_repeat.map(|(repeat, survey)| {
+        drivers.push(survey);
+        repeat
+    });
     // One bounded byte snapshot feeds the strict (exact-binding) driver; the
     // evaluator reads the file for its own facts and its report, and the two
     // digests must agree before any line is emitted (a swap between the reads
@@ -1074,13 +1086,14 @@ fn run_distill_repeat(
                 Err(error) => return eval_failed(error),
             };
             match cassette_replay::CassetteReplayProvider::for_workflow_bytes(&cassette, &bytes) {
-                Ok((driver, digest)) => (
-                    maos_bench::halt_eval::Completions::Replay {
-                        driver: Arc::new(driver),
-                        cassette,
-                    },
-                    Some(digest),
-                ),
+                Ok((driver, digest)) => {
+                    let driver = Arc::new(driver);
+                    drivers.push(Arc::clone(&driver));
+                    (
+                        maos_bench::halt_eval::Completions::Replay { driver, cassette },
+                        Some(digest),
+                    )
+                }
                 Err(error) => return eval_failed(error),
             }
         }
@@ -1093,7 +1106,19 @@ fn run_distill_repeat(
         Ok((driver, _)) => Arc::new(driver),
         Err(error) => return eval_failed(error),
     };
-    match maos_bench::distill_eval::evaluate_with_repeat(completions, committed, judge_repeat) {
+    drivers.push(Arc::clone(&committed));
+    let evaluated =
+        maos_bench::distill_eval::evaluate_with_repeat(completions, committed, judge_repeat);
+    // What the run consumed, summed over the drivers that served entries: the seed
+    // cassette serves the survey pass of a recording, and a seed replay never touches it.
+    let served = drivers
+        .iter()
+        .map(|driver| driver.served_plan_coverage())
+        .fold(cassette_replay::PlanCoverage::default(), |sum, next| {
+            sum + next
+        });
+    eprintln!("{served}");
+    match evaluated {
         Err(error) => eval_failed(error),
         Ok(run) => {
             if let Err(error) = maos_bench::distill_eval::check_report_digests(
@@ -4786,9 +4811,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map_err(|error| {
                 format!("MAOS_INFERENCE_MODE=replay cassette initialization failed: {error}")
             })?;
-            let replay: Arc<dyn maos_providers::Provider> = Arc::new(replay);
-            for provider in providers_map.values_mut() {
-                *provider = Arc::clone(&replay);
+            eprintln!("{}", replay.plan_coverage());
+            let replay = Arc::new(replay);
+            let routed = |id: &str| -> Arc<dyn maos_providers::Provider> {
+                Arc::new(cassette_replay::RoutedReplay::new(Arc::clone(&replay), id))
+            };
+            for (id, provider) in providers_map.iter_mut() {
+                *provider = routed(id);
             }
             // Story 18-1 (D-18-1-02 A) — replay contacts no provider, so the
             // driver also answers every id the kernel interns; a Spirit's
@@ -4797,7 +4826,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             for id in maos_providers::PROVIDER_IDS {
                 providers_map
                     .entry(id.to_owned())
-                    .or_insert_with(|| Arc::clone(&replay));
+                    .or_insert_with(|| routed(id));
             }
         }
         ResolvedInferenceMode::Record { cassette } => {
@@ -4883,15 +4912,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 .map(|(driver, digest)| (driver, digest, bytes))
                             });
                         match built {
-                            Ok((driver, digest, bytes)) => (
-                                maos_bench::distill_eval::JudgeRepeat {
-                                    k,
-                                    survey: Arc::new(driver),
-                                    survey_cassette: path,
-                                    survey_snapshot: bytes.into(),
-                                },
-                                digest,
-                            ),
+                            Ok((driver, digest, bytes)) => {
+                                let driver = Arc::new(driver);
+                                (
+                                    maos_bench::distill_eval::JudgeRepeat {
+                                        k,
+                                        survey: Arc::clone(&driver) as Arc<_>,
+                                        survey_cassette: path,
+                                        survey_snapshot: bytes.into(),
+                                    },
+                                    driver,
+                                    digest,
+                                )
+                            }
                             Err(error) => {
                                 eprintln!("maos eval: {error}");
                                 std::process::exit(1);
@@ -4900,7 +4933,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     })
                 });
                 let (judge_repeat, survey_digest) = match judge_repeat {
-                    Some((repeat, digest)) => (Some(repeat), Some(digest)),
+                    Some((repeat, driver, digest)) => (Some((repeat, driver)), Some(digest)),
                     None => (None, None),
                 };
                 run_distill_repeat(None, Some(completions), judge_repeat, survey_digest)
@@ -13652,14 +13685,12 @@ fn smoke_multi_provider_5(
             usage: TokenUsage {
                 input_tokens: 10,
                 output_tokens: 20,
-                reasoning_tokens: None,
             },
             provider_attribution: ProviderAttribution {
                 provider_id: provider.into(),
                 endpoint_url: format!("http://{provider}.test"),
                 model_id: None,
             },
-            applied: Default::default(),
         }
     }
 
@@ -20443,7 +20474,7 @@ mod provider_config_review {
             ),
             (
                 "openai",
-                "/v1/chat/completions",
+                "/v1/responses",
                 Box::new(OpenAiProvider::with_api_key(
                     io.clone(),
                     crate::OPENAI_ENDPOINT.into(),

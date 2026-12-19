@@ -353,14 +353,12 @@ impl InferencePort for AuthoredPort {
                 usage: TokenUsage {
                     input_tokens: 1,
                     output_tokens: 1,
-                    reasoning_tokens: None,
                 },
                 provider_attribution: ProviderAttribution {
                     provider_id: "authored".into(),
                     endpoint_url: "authored://".into(),
                     model_id: None,
                 },
-                applied: Default::default(),
             }),
             Err(()) => Err(InferenceError::Timeout),
         }
@@ -370,10 +368,7 @@ impl InferencePort for AuthoredPort {
 fn phrased_by(
     reply: &str,
     advisory: &AdvisoryInput,
-) -> (
-    Result<ArchitectureProposal, nash::PhrasingError>,
-    Arc<AuthoredPort>,
-) {
+) -> (Result<ArchitectureProposal, String>, Arc<AuthoredPort>) {
     let port = AuthoredPort::replying(reply);
     let nash = Nash::default().with_inference_port(port.clone());
     (nash.architect_phrased(advisory), port)
@@ -731,7 +726,7 @@ fn nc02_a_refused_port_is_an_error_with_no_proposal() {
         let port = AuthoredPort::refusing();
         let nash = Nash::default().with_inference_port(port.clone());
         let err = nash.architect_phrased(&case.advisory).unwrap_err();
-        assert!(err.to_string().contains("refused"), "{}: {err}", case.id);
+        assert!(err.contains("refused"), "{}: {err}", case.id);
         assert_eq!(port.prompts().len(), 1, "{} exactly one request", case.id);
     }
 }
@@ -742,7 +737,7 @@ fn nc02_the_exact_refuse_text_is_an_error_and_only_the_exact_text() {
     for reply in ["REFUSE", "  REFUSE\n ", "\tREFUSE\r\n"] {
         let (result, port) = phrased_by(reply, &case.advisory);
         let err = result.expect_err(reply);
-        assert!(err.to_string().contains("REFUSE"), "{reply:?}: {err}");
+        assert!(err.contains("REFUSE"), "{reply:?}: {err}");
         assert_eq!(port.prompts().len(), 1);
     }
     // Not the exact marker: an ordinary one-line reply that merely contains the word is phrasing.
@@ -762,7 +757,7 @@ fn nc03_a_blank_reply_is_an_error_with_no_proposal() {
     for reply in ["", " ", "   \n\t  ", "\r\n"] {
         let (result, port) = phrased_by(reply, &case.advisory);
         let err = result.expect_err(reply);
-        assert!(err.to_string().contains("empty"), "{reply:?}: {err}");
+        assert!(err.contains("empty"), "{reply:?}: {err}");
         assert_eq!(port.prompts().len(), 1);
     }
 }

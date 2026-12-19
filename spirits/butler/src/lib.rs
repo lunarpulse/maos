@@ -40,9 +40,7 @@ use maos_domain::halt::HaltReceipt;
 use maos_domain::invariants::i1::CapabilityToken;
 use maos_domain::notification::NotificationEvent;
 use maos_domain::ports::context_budget::{ContextBudgetPort, ContextLevel, ContextStatus};
-use maos_domain::ports::inference::{
-    InferenceError, InferenceOptions, InferenceRequest, ReplyOutcome,
-};
+use maos_domain::ports::inference::{InferenceError, InferenceOptions, InferenceRequest};
 use maos_domain::ports::mcp::{McpCallResponse, McpError, NotDispatchedReason, UnknownDetail};
 use maos_domain::ports::{EpistemicScalarPort, InferencePort};
 use maos_spirit_sdk::clock::{local_day, Clock, SystemClock};
@@ -1209,10 +1207,6 @@ pub enum ButlerError {
     Inference(InferenceError),
     /// Story 18-1 (D-18-1-03 A) — the completion is not a valid proposal.
     Proposal(String),
-    /// Story 32.1 — the completion carried no text (`incomplete`: the token
-    /// cap was spent before any text, for example on thinking). Raised after
-    /// the usage report, distinct from a malformed [`ButlerError::Proposal`].
-    EmptyReply { incomplete: bool },
     /// Story 18-8 AC5 (review ruling D-18-8-R4, D-18-1-04 A) — bound, and
     /// BOTH MCP fetches failed with something other than `Unconfigured`:
     /// the pass is refused before `complete` (no model call).
@@ -1230,6 +1224,9 @@ pub enum ButlerError {
     /// not the pid the scalar port is bound to (`bound` is `None` while the
     /// host resolves none).
     ScalarPidMismatch { firing: u32, bound: Option<u32> },
+    /// The completion was cut off at the output limit before any text, after
+    /// its usage was reported.
+    IncompleteAnswer,
 }
 
 impl std::fmt::Display for ButlerError {
@@ -1242,13 +1239,9 @@ impl std::fmt::Display for ButlerError {
             ButlerError::Unbound(s) => write!(f, "inference unavailable: {s}"),
             ButlerError::Inference(e) => write!(f, "inference failed: {e}"),
             ButlerError::Proposal(s) => write!(f, "malformed proposal: {s}"),
-            ButlerError::EmptyReply { incomplete: true } => {
-                write!(
-                    f,
-                    "the completion was empty: the token cap was spent before any text"
-                )
+            ButlerError::IncompleteAnswer => {
+                write!(f, "the completion was cut off before any text")
             }
-            ButlerError::EmptyReply { incomplete: false } => write!(f, "the completion was empty"),
             ButlerError::McpUnavailable { calendar, comms } => {
                 write!(
                     f,
@@ -1659,7 +1652,6 @@ impl Butler {
                 max_tokens: 512,
                 temperature: Some(0.0),
                 model_id: binding.model_id,
-                ..Default::default()
             },
             Some(binding.provider_id),
             Vec::new(),
@@ -1674,14 +1666,10 @@ impl Butler {
                 .map_err(|e| ButlerError::Unbound(e.to_string()))?;
             *self.last_context.lock().unwrap_or_else(|e| e.into_inner()) = Some(status);
         }
-        match response.outcome() {
-            ReplyOutcome::Empty => return Err(ButlerError::EmptyReply { incomplete: false }),
-            ReplyOutcome::EmptyIncomplete => {
-                return Err(ButlerError::EmptyReply { incomplete: true })
-            }
-            ReplyOutcome::Text | ReplyOutcome::PartialIncomplete => {}
-        }
-        parse_proposal(&response.text)
+        let text = response
+            .text_or_incomplete()
+            .map_err(|_| ButlerError::IncompleteAnswer)?;
+        parse_proposal(text)
     }
 
     /// A Butler with no pending scenario (digest-only / production default).
@@ -2831,6 +2819,94 @@ mod unit_tests {
         assert!(value < 0.7);
     }
 
+    /// Answers with an empty body cut off at the output cap.
+    struct CutOffPort;
+
+    impl InferencePort for CutOffPort {
+        fn complete(
+            &self,
+            _req: InferenceRequest,
+        ) -> Result<maos_domain::ports::inference::InferenceResponse, InferenceError> {
+            use maos_domain::ports::inference::{
+                InferenceResponse, ProviderAttribution, StopReason, TokenUsage,
+            };
+            Ok(InferenceResponse {
+                text: String::new(),
+                stop_reason: StopReason::MaxTokens,
+                usage: TokenUsage {
+                    input_tokens: 5,
+                    output_tokens: 8,
+                },
+                provider_attribution: ProviderAttribution {
+                    provider_id: "stub".into(),
+                    endpoint_url: "stub://".into(),
+                    model_id: None,
+                },
+            })
+        }
+    }
+
+    #[derive(Default)]
+    struct ContextLog(std::sync::Mutex<Vec<u32>>);
+
+    impl ContextBudgetPort for ContextLog {
+        fn report_context_used(
+            &self,
+            used_tokens: u32,
+        ) -> Result<ContextStatus, maos_domain::ports::context_budget::ContextReportError> {
+            self.0.lock().unwrap().push(used_tokens);
+            Ok(ContextStatus {
+                used: used_tokens,
+                window: 1_000,
+                level: ContextLevel::Within,
+                crossed: None,
+            })
+        }
+    }
+
+    #[test]
+    fn butler_empty_incomplete_is_typed_not_a_parse_error() {
+        let scenario = ScenarioInput {
+            calendar: vec![
+                ev("a", 540, 600, EventStatus::Confirmed),
+                ev("b", 570, 630, EventStatus::Confirmed),
+            ],
+            ..Default::default()
+        };
+        let binding = ButlerInferenceBinding {
+            provider_id: "stub".into(),
+            model_id: None,
+            mint: Arc::new(|| {
+                Ok((
+                    CapabilityToken::new(
+                        maos_domain::invariants::i1::TokenId::ZERO,
+                        41,
+                        0,
+                        [0; 64],
+                    ),
+                    41,
+                ))
+            }),
+        };
+        let context = Arc::new(ContextLog::default());
+        let mut butler = Butler::with_scenario(scenario).with_deferred_inference_port(
+            Arc::new(CutOffPort),
+            Arc::new(std::sync::Mutex::new(Some(binding))),
+        );
+        butler.context = Some(Arc::clone(&context) as Arc<dyn ContextBudgetPort>);
+        butler.on_idle(&mut Ctx::mock());
+        let error = butler.take_pass_error();
+        assert!(
+            matches!(error, Some(ButlerError::IncompleteAnswer)),
+            "{error:?}"
+        );
+        assert_eq!(
+            *context.0.lock().unwrap(),
+            vec![13],
+            "the billed usage is reported before the answer is judged"
+        );
+    }
+
     #[test]
     fn decode_hex_roundtrip() {
         let id = [0xABu8; 16];
@@ -3130,121 +3206,5 @@ mod mcp_port_tests {
             .expect("option c should succeed");
         assert!(outcome.snoozed);
         assert!(outcome.message.contains("snoozed"));
-    }
-}
-
-/// Story 32.1 — an empty or cap-spent completion is refused typed, after the
-/// usage is reported, and is never read as a malformed proposal.
-#[cfg(test)]
-mod reply_outcome_tests {
-    use super::*;
-    use maos_domain::invariants::i1::TokenId;
-    use maos_domain::ports::context_budget::ContextReportError;
-    use maos_domain::ports::inference::{
-        InferenceResponse, ProviderAttribution, StopReason, TokenUsage,
-    };
-    use std::sync::Mutex;
-
-    type Log = Arc<Mutex<Vec<String>>>;
-
-    struct Scripted {
-        text: &'static str,
-        stop: StopReason,
-        log: Log,
-    }
-    impl InferencePort for Scripted {
-        fn complete(
-            &self,
-            _request: InferenceRequest,
-        ) -> Result<InferenceResponse, InferenceError> {
-            self.log.lock().unwrap().push("complete".into());
-            Ok(InferenceResponse {
-                text: self.text.into(),
-                stop_reason: self.stop.clone(),
-                usage: TokenUsage {
-                    input_tokens: 7,
-                    output_tokens: 5,
-                    reasoning_tokens: Some(5),
-                },
-                provider_attribution: ProviderAttribution {
-                    provider_id: "stub".into(),
-                    endpoint_url: "stub://".into(),
-                    model_id: None,
-                },
-                applied: Default::default(),
-            })
-        }
-    }
-
-    struct Reporter(Log);
-    impl ContextBudgetPort for Reporter {
-        fn report_context_used(
-            &self,
-            used_tokens: u32,
-        ) -> Result<ContextStatus, ContextReportError> {
-            self.0.lock().unwrap().push(format!("report:{used_tokens}"));
-            Ok(ContextStatus {
-                used: used_tokens,
-                window: 1000,
-                level: ContextLevel::Within,
-                crossed: None,
-            })
-        }
-    }
-
-    fn run(
-        text: &'static str,
-        stop: StopReason,
-    ) -> (Result<ButlerProposal, ButlerError>, Log, Butler) {
-        let log: Log = Arc::default();
-        let mut butler = Butler::new();
-        butler.context = Some(Arc::new(Reporter(log.clone())));
-        let live = ButlerInference {
-            port: Arc::new(Scripted {
-                text,
-                stop,
-                log: log.clone(),
-            }),
-            binding: Arc::new(Mutex::new(Some(ButlerInferenceBinding {
-                provider_id: "stub".into(),
-                model_id: None,
-                mint: Arc::new(|| Ok((CapabilityToken::new(TokenId::ZERO, 41, 0, [0u8; 64]), 41))),
-            }))),
-        };
-        let scenario = ScenarioInput::default();
-        let assessment = butler.assess(&scenario);
-        let result = butler.infer_proposal(&live, &scenario, &assessment);
-        (result, log, butler)
-    }
-
-    #[test]
-    fn butler_empty_incomplete_is_typed_not_a_parse_error() {
-        for (text, stop, incomplete) in [
-            ("", StopReason::MaxTokens, true),
-            ("  \n", StopReason::MaxTokens, true),
-            ("", StopReason::StopSequence, false),
-        ] {
-            let (result, log, butler) = run(text, stop);
-            assert!(
-                matches!(result, Err(ButlerError::EmptyReply { incomplete: i }) if i == incomplete),
-                "{result:?}"
-            );
-            // Usage (7 + 5) is reported before the refusal, and nothing was produced.
-            assert_eq!(*log.lock().unwrap(), ["complete", "report:12"]);
-            assert_eq!(butler.last_context().map(|s| s.used), Some(12));
-        }
-    }
-
-    #[test]
-    fn text_and_partial_incomplete_replies_keep_the_parser_in_charge() {
-        let good = r#"{"pattern":"p","confidence":0.5,"evidence":"e","options":["snooze: later"],"user_preference_drift":0.1}"#;
-        let (ok, log, _) = run(good, StopReason::StopSequence);
-        assert_eq!(ok.expect("text parses").pattern, "p");
-        assert_eq!(log.lock().unwrap().len(), 2);
-        let (partial, _, _) = run("{\"pattern\":\"p\"", StopReason::MaxTokens);
-        assert!(
-            matches!(partial, Err(ButlerError::Proposal(_))),
-            "{partial:?}"
-        );
     }
 }

@@ -61,7 +61,6 @@ fn request() -> InferenceRequest {
             max_tokens: 64,
             temperature: None,
             model_id: None,
-            ..Default::default()
         },
         None,
         vec![],
@@ -71,8 +70,6 @@ fn request() -> InferenceRequest {
 /// `(input_tokens, output_tokens)` of the reply, or the typed error.
 type Counted = Result<(u32, u32), ProviderError>;
 
-type Raw = Result<maos_domain::ports::inference::InferenceResponse, ProviderError>;
-
 fn counted(
     result: Result<maos_domain::ports::inference::InferenceResponse, ProviderError>,
 ) -> Counted {
@@ -80,11 +77,7 @@ fn counted(
 }
 
 fn anthropic(reply: &Value) -> Counted {
-    counted(anthropic_raw(reply))
-}
-
-fn anthropic_raw(reply: &Value) -> Raw {
-    {
+    counted(
         AnthropicProvider::with_api_key(
             wire(reply),
             "https://test.invalid".into(),
@@ -92,16 +85,12 @@ fn anthropic_raw(reply: &Value) -> Raw {
             "sk-ant-api03-fixture".into(),
         )
         .unwrap()
-        .complete(&request())
-    }
+        .complete(&request()),
+    )
 }
 
 fn gemini(reply: &Value) -> Counted {
-    counted(gemini_raw(reply))
-}
-
-fn gemini_raw(reply: &Value) -> Raw {
-    {
+    counted(
         GeminiProvider::with_api_key(
             wire(reply),
             "https://test.invalid".into(),
@@ -109,16 +98,12 @@ fn gemini_raw(reply: &Value) -> Raw {
             "gemini-fixture-key".into(),
         )
         .unwrap()
-        .complete(&request())
-    }
+        .complete(&request()),
+    )
 }
 
 fn openai(reply: &Value) -> Counted {
-    counted(openai_raw(reply))
-}
-
-fn openai_raw(reply: &Value) -> Raw {
-    {
+    counted(
         OpenAiProvider::with_api_key(
             wire(reply),
             "https://test.invalid".into(),
@@ -126,29 +111,20 @@ fn openai_raw(reply: &Value) -> Raw {
             "sk-openai-fixture".into(),
         )
         .unwrap()
-        .complete(&request())
-    }
+        .complete(&request()),
+    )
 }
 
 fn ollama(reply: &Value) -> Counted {
-    counted(ollama_raw(reply))
-}
-
-fn ollama_raw(reply: &Value) -> Raw {
-    {
+    counted(
         OllamaProvider::new(
             wire(reply),
             "http://ollama.invalid".into(),
             "llama3.1:8b".into(),
         )
         .unwrap()
-        .complete(&request())
-    }
-}
-
-/// The vendor reasoning breakdown next to the billed output count.
-fn reasoning(result: Raw) -> Result<(u32, Option<u32>), ProviderError> {
-    result.map(|r| (r.usage.output_tokens, r.usage.reasoning_tokens))
+        .complete(&request()),
+    )
 }
 
 fn assert_malformed(result: Counted, what: &str) {
@@ -455,164 +431,4 @@ fn ollama_present_invalid_counts_are_a_typed_error_never_zero() {
         }))),
         "eval_count above u32",
     );
-}
-
-// ---- Reasoning breakdown: informational, never added to the billed total ----
-
-#[test]
-fn anthropic_thinking_breakdown_is_kept_and_absent_is_none() {
-    let with = |details: Option<Value>| {
-        let mut usage = json!({ "input_tokens": 11, "output_tokens": 40 });
-        if let Some(details) = details {
-            usage["output_tokens_details"] = details;
-        }
-        reasoning(anthropic_raw(&anthropic_reply(Some(usage))))
-    };
-    assert_eq!(with(None).unwrap(), (40, None));
-    assert_eq!(with(Some(json!({}))).unwrap(), (40, None));
-    assert_eq!(
-        with(Some(json!({ "thinking_tokens": 33 }))).unwrap(),
-        (40, Some(33))
-    );
-    assert_eq!(
-        with(Some(json!({ "thinking_tokens": 0 }))).unwrap(),
-        (40, Some(0)),
-        "an explicit zero is reported, not absent"
-    );
-    for bad in [
-        json!("33"),
-        json!(3.5),
-        json!(-1),
-        json!(u64::from(u32::MAX) + 1),
-    ] {
-        assert!(
-            matches!(
-                with(Some(json!({ "thinking_tokens": bad }))),
-                Err(ProviderError::Serde(_))
-            ),
-            "thinking_tokens = {bad}"
-        );
-    }
-}
-
-#[test]
-fn a_null_breakdown_leaf_is_malformed_but_a_missing_one_is_none() {
-    let anthropic = |details: Value| {
-        reasoning(anthropic_raw(&anthropic_reply(Some(json!({
-            "input_tokens": 1, "output_tokens": 4, "output_tokens_details": details
-        })))))
-    };
-    assert!(matches!(
-        anthropic(json!({ "thinking_tokens": null })),
-        Err(ProviderError::Serde(_))
-    ));
-    assert_eq!(anthropic(json!(null)).unwrap(), (4, None));
-    let openai = |details: Value| {
-        reasoning(openai_raw(&openai_reply(Some(json!({
-            "prompt_tokens": 1, "completion_tokens": 4, "completion_tokens_details": details
-        })))))
-    };
-    assert!(matches!(
-        openai(json!({ "reasoning_tokens": null })),
-        Err(ProviderError::Serde(_))
-    ));
-    assert_eq!(openai(json!({})).unwrap(), (4, None));
-}
-
-#[test]
-fn a_breakdown_above_the_billed_output_is_malformed() {
-    let anthropic = |n: u32| {
-        reasoning(anthropic_raw(&anthropic_reply(Some(json!({
-            "input_tokens": 1, "output_tokens": 4,
-            "output_tokens_details": { "thinking_tokens": n }
-        })))))
-    };
-    assert_eq!(anthropic(4).unwrap(), (4, Some(4)));
-    assert!(matches!(anthropic(5), Err(ProviderError::Serde(_))));
-    let openai = |n: u32| {
-        reasoning(openai_raw(&openai_reply(Some(json!({
-            "prompt_tokens": 1, "completion_tokens": 4,
-            "completion_tokens_details": { "reasoning_tokens": n }
-        })))))
-    };
-    assert_eq!(openai(4).unwrap(), (4, Some(4)));
-    assert!(matches!(openai(5), Err(ProviderError::Serde(_))));
-    // Gemini's billed total already contains the thoughts, so it cannot trip.
-    let gemini = reasoning(gemini_raw(&gemini_reply(json!({
-        "promptTokenCount": 1, "candidatesTokenCount": 0, "thoughtsTokenCount": 9
-    }))));
-    assert_eq!(gemini.unwrap(), (9, Some(9)));
-}
-
-#[test]
-fn openai_reasoning_breakdown_leaves_completion_tokens_unchanged() {
-    let with = |details: Option<Value>| {
-        let mut usage = json!({ "prompt_tokens": 5, "completion_tokens": 10 });
-        if let Some(details) = details {
-            usage["completion_tokens_details"] = details;
-        }
-        reasoning(openai_raw(&openai_reply(Some(usage))))
-    };
-    assert_eq!(with(None).unwrap(), (10, None));
-    assert_eq!(with(Some(json!(null))).unwrap(), (10, None));
-    assert_eq!(
-        with(Some(json!({ "reasoning_tokens": 6 }))).unwrap(),
-        (10, Some(6))
-    );
-    assert_eq!(
-        with(Some(json!({ "reasoning_tokens": 0 }))).unwrap(),
-        (10, Some(0))
-    );
-    assert!(matches!(
-        with(Some(json!({ "reasoning_tokens": "6" }))),
-        Err(ProviderError::Serde(_))
-    ));
-}
-
-#[test]
-fn gemini_thoughts_breakdown_is_informational_next_to_the_billed_sum() {
-    let with = |thoughts: Option<Value>| {
-        let mut usage = json!({ "promptTokenCount": 5, "candidatesTokenCount": 8 });
-        if let Some(thoughts) = thoughts {
-            usage["thoughtsTokenCount"] = thoughts;
-        }
-        reasoning(gemini_raw(&gemini_reply(usage)))
-    };
-    assert_eq!(with(None).unwrap(), (8, None));
-    assert_eq!(
-        with(Some(json!(21))).unwrap(),
-        (29, Some(21)),
-        "billed output already contains the thoughts exactly once"
-    );
-    assert_eq!(with(Some(json!(0))).unwrap(), (8, Some(0)));
-    assert!(matches!(
-        with(Some(json!("21"))),
-        Err(ProviderError::Serde(_))
-    ));
-}
-
-#[test]
-fn ollama_has_no_reasoning_breakdown_and_every_non_anthropic_driver_is_unrecorded() {
-    use maos_domain::ports::inference::Applied;
-    let ollama = ollama_raw(&ollama_reply(
-        json!({ "prompt_eval_count": 5, "eval_count": 10 }),
-    ))
-    .unwrap();
-    assert_eq!(ollama.usage.reasoning_tokens, None);
-    assert_eq!(ollama.applied, Applied::Unrecorded);
-    let openai = openai_raw(&openai_reply(Some(
-        json!({ "prompt_tokens": 5, "completion_tokens": 10 }),
-    )))
-    .unwrap();
-    assert_eq!(openai.applied, Applied::Unrecorded);
-    let gemini = gemini_raw(&gemini_reply(
-        json!({ "promptTokenCount": 5, "candidatesTokenCount": 8 }),
-    ))
-    .unwrap();
-    assert_eq!(gemini.applied, Applied::Unrecorded);
-    let anthropic = anthropic_raw(&anthropic_reply(Some(
-        json!({ "input_tokens": 1, "output_tokens": 2 }),
-    )))
-    .unwrap();
-    assert!(matches!(anthropic.applied, Applied::Recorded(_)));
 }

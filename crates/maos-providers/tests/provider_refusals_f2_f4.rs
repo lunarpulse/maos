@@ -12,9 +12,7 @@ use serde_json::{json, Value};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-// Reviewed selectors from `xtask/model-profiles.toml` (the wire guard rejects
-// unreviewed ids), one per provider that this file drives.
-const ANTHROPIC_MODEL: &str = "claude-haiku-5-5";
+const MODEL: &str = "claude-haiku-5-5";
 const GEMINI_MODEL: &str = "gemini-3.5-flash-lite";
 const OLLAMA_MODEL: &str = "llama3.1:8b";
 const KEY: &str = "syntheticcredential123456789";
@@ -91,7 +89,6 @@ fn request(model: Option<&str>) -> InferenceRequest {
             max_tokens: 42,
             temperature: None,
             model_id: model.map(str::to_owned),
-            ..Default::default()
         },
         None,
         vec![],
@@ -101,7 +98,7 @@ fn anthropic(wire: &Arc<Wire>) -> AnthropicProvider {
     AnthropicProvider::with_api_key(
         wire.clone(),
         "https://test.invalid".into(),
-        ANTHROPIC_MODEL.into(),
+        MODEL.into(),
         KEY.into(),
     )
     .unwrap()
@@ -117,7 +114,7 @@ fn gemini(wire: &Arc<Wire>) -> GeminiProvider {
 }
 fn anthropic_body(content: Value) -> Vec<u8> {
     serde_json::to_vec(
-        &json!({"id":"response-123", "model":ANTHROPIC_MODEL, "content":content,
+        &json!({"id":"response-123", "model":MODEL, "content":content,
         "stop_reason":"end_turn", "usage":{"input_tokens":3,"output_tokens":5}}),
     )
     .unwrap()
@@ -139,16 +136,16 @@ fn admitted_gate_refuses_every_entry_point_before_transport() {
         None,
         None,
     );
-    let driver = AdmittedModels::new(anthropic(&wire), vec![ANTHROPIC_MODEL.into()]);
-    let pin = "not-admitted-private-pin";
+    let driver = AdmittedModels::new(anthropic(&wire), vec![MODEL.into()]);
+    // A model the profile knows but the admitted list omits, so only the
+    // admission gate can refuse it.
+    let pin = "claude-sonnet-5-5";
     let req = request(Some(pin));
     assert_pin(driver.complete(&req).unwrap_err(), pin);
     assert_pin(driver.check_recording(&req).unwrap_err(), pin);
     assert_pin(driver.complete_recorded(&req).unwrap_err(), pin);
     assert_eq!(wire.calls(), 0);
-    let accepted = driver
-        .complete_recorded(&request(Some(ANTHROPIC_MODEL)))
-        .unwrap();
+    let accepted = driver.complete_recorded(&request(Some(MODEL))).unwrap();
     assert_eq!(accepted.response.text, "ok");
     assert_eq!(accepted.receipt_id, "response-123");
     assert_eq!(wire.calls(), 1);
@@ -164,7 +161,9 @@ fn gemini_direct_pin_refusal_and_matching_controls() {
     .unwrap();
     let wire = Wire::new(200, body, None, None);
     let driver = gemini(&wire);
-    for pin in ["other-private-pin", "bad pin"] {
+    // A known model other than the configured one: only the configured-model
+    // equality can refuse it.
+    for pin in ["gemini-3.6-flash-lite", "bad pin"] {
         let req = request(Some(pin));
         assert_pin(driver.complete(&req).unwrap_err(), pin);
         assert_pin(driver.check_recording(&req).unwrap_err(), pin);
@@ -245,7 +244,7 @@ fn anthropic_text_blocks_are_atomic_in_both_paths() {
             None,
         );
         let driver = anthropic(&wire);
-        let req = request(Some(ANTHROPIC_MODEL));
+        let req = request(Some(MODEL));
         assert!(matches!(
             driver.complete(&req),
             Err(ProviderError::Serde(_))
@@ -266,7 +265,7 @@ fn anthropic_text_blocks_are_atomic_in_both_paths() {
         None,
     );
     let driver = anthropic(&wire);
-    let req = request(Some(ANTHROPIC_MODEL));
+    let req = request(Some(MODEL));
     let ordinary = driver.complete(&req).unwrap();
     let recorded = driver.complete_recorded(&req).unwrap();
     assert_eq!(ordinary.text, "beforeafter");
@@ -309,7 +308,7 @@ fn retry_after_is_header_derived_and_body_is_unchanged() {
     ] {
         let wire = Wire::new(status, BODY.as_bytes().to_vec(), header, None);
         let driver = anthropic(&wire);
-        let req = request(Some(ANTHROPIC_MODEL));
+        let req = request(Some(MODEL));
         assert_rejection(driver.complete(&req).unwrap_err(), status, expected);
         assert_rejection(
             driver.complete_recorded(&req).unwrap_err(),

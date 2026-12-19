@@ -12,11 +12,16 @@
 #[path = "support/wire204.rs"]
 mod support;
 use maos_domain::invariants::i1::{CapabilityToken, TokenId};
-use maos_domain::ports::inference::{InferenceOptions, InferenceRequest, StopReason};
-
+use maos_domain::ports::inference::{
+    Applied, Degradation, Effort, InferenceOptions, InferenceRequest, ModelObservation,
+    ReasoningIntent, StopReason, ThinkingApplied, Unsatisfiable,
+};
+use maos_domain::ports::io_subsystem::{HttpExchange, IoError};
+use maos_domain::ports::IoSubsystemPort;
 use maos_providers::{AnthropicProvider, OpenAiProvider, Provider, ProviderError};
 use serde_json::{json, Value};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use support::MockTransport;
 
 const KEY: &str = "sk-ant-api03-ECHOED-SECRET-VALUE";
@@ -48,7 +53,6 @@ fn request(model: Option<&str>, max_tokens: u32, temperature: Option<f32>) -> In
             max_tokens,
             temperature,
             model_id: model.map(Into::into),
-            ..Default::default()
         },
         None,
         vec![],
@@ -59,7 +63,7 @@ fn driver(io: Arc<MockTransport>, key: &str) -> AnthropicProvider {
     AnthropicProvider::with_api_key(
         io,
         "https://test.invalid".into(),
-        "claude-haiku-4-5-20251001".into(),
+        "claude-haiku-4-5".into(),
         key.into(),
     )
     .expect("construct anthropic provider")
@@ -72,204 +76,354 @@ fn wire_body(req: &InferenceRequest) -> Value {
         req.options
             .model_id
             .as_deref()
-            .unwrap_or("claude-haiku-4-5-20251001"),
+            .unwrap_or("claude-haiku-4-5"),
     );
     driver(io.clone(), KEY).complete(req).expect("complete");
     let recorded = io.recorded.lock().unwrap();
     serde_json::from_slice(&recorded.body).expect("request body is JSON")
 }
 
-// ---- S3b pre-cutover raw wire bytes (observed before the resolver cutover) ----
-// Fixture rows: `<label>\t<exact request body bytes>`. Labels:
-// `kind|model|max<N>[|t<temp>|tnone]`; `default` rows pin no model on the
-// request and use `model` as the provider's configured default.
-
-fn raw_wire(default_model: &str, req: &InferenceRequest) -> Vec<u8> {
+/// The exact bytes the driver put on the wire for `req`.
+fn wire_bytes(req: &InferenceRequest) -> Vec<u8> {
     let io = ok(
         json!([{ "type": "text", "text": "faithful" }]),
-        req.options.model_id.as_deref().unwrap_or(default_model),
+        req.options
+            .model_id
+            .as_deref()
+            .unwrap_or("claude-haiku-4-5"),
     );
-    let driver = AnthropicProvider::with_api_key(
-        io.clone(),
-        "https://test.invalid".into(),
-        default_model.into(),
-        KEY.into(),
-    )
-    .expect("construct anthropic provider");
-    driver.complete(req).expect("complete");
-    let body = io.recorded.lock().unwrap().body.clone();
-    body
+    driver(io.clone(), KEY).complete(req).expect("complete");
+    let recorded = io.recorded.lock().unwrap();
+    recorded.body.clone()
 }
 
-#[test]
-fn pre_cutover_wire_bytes_are_unchanged() {
-    const HAIKU_4_5: &str = "claude-haiku-4-5-20251001";
-    // The workspace unifies `serde_json/preserve_order` on or off depending on
-    // the build; detect it independently of the driver under test with one
-    // two-key object whose insertion order differs from sorted order, then use
-    // the whole fixture checked in for that mode.
-    let probe = serde_json::to_string(&json!({"b": 1, "a": 2})).expect("probe serializes");
-    let fixture: &[u8] = match probe.as_str() {
-        r#"{"a":2,"b":1}"# => include_bytes!("fixtures/anthropic_s3b_pre_cutover.tsv"),
-        r#"{"b":1,"a":2}"# => {
-            include_bytes!("fixtures/anthropic_s3b_pre_cutover_insertion_order.tsv")
+/// One tab-separated line per case: model id, requested
+/// temperature (`0.0`, `0.25` or `none`), `max_tokens`, then the exact body.
+/// A fixed input of the previous wire contract; never regenerated from the
+/// driver.
+const GOLDENS: &str = include_str!("fixtures/anthropic_wire_goldens_31_4.txt");
+
+const TEMPERATURES: [(&str, Option<f32>); 3] =
+    [("0.0", Some(0.0)), ("0.25", Some(0.25)), ("none", None)];
+const MAX_TOKENS: [u32; 2] = [8, 32_000];
+
+/// Every id in the Anthropic `allowed` list of `xtask/model-currency.toml`,
+/// plus the `-YYYYMMDD` snapshot spelling of each undated documented id and
+/// the undated spelling of each dated one.
+fn admitted_cases() -> Vec<String> {
+    const CURRENCY: &str = include_str!("../../../xtask/model-currency.toml");
+    let section = CURRENCY
+        .split("[providers.anthropic]")
+        .nth(1)
+        .expect("anthropic provider section");
+    let list = section
+        .split("allowed = [")
+        .nth(1)
+        .and_then(|rest| rest.split(']').next())
+        .expect("anthropic allowed list");
+    let allowed: Vec<&str> = list.split('"').skip(1).step_by(2).collect();
+    assert!(allowed.len() >= 14, "{allowed:?}");
+    let mut ids: Vec<String> = Vec::new();
+    let mut add = |id: String| {
+        if !ids.contains(&id) {
+            ids.push(id);
         }
-        other => panic!("unexpected serde_json object order probe: {other}"),
     };
-    assert!(fixture.ends_with(b"\n"));
-    let mut rows = 0;
-    let mut allowed_models: Vec<String> = Vec::new();
-    let mut labels: Vec<String> = Vec::new();
-    for line in fixture[..fixture.len() - 1].split(|b| *b == b'\n') {
-        let tab = line.iter().position(|b| *b == b'\t').expect("tab");
-        let label = std::str::from_utf8(&line[..tab]).expect("utf8 label");
-        let expected = &line[tab + 1..];
-        let mut parts = label.split('|');
-        let kind = parts.next().unwrap();
-        let model = parts.next().unwrap();
-        let max: u32 = parts
-            .next()
-            .unwrap()
-            .strip_prefix("max")
-            .unwrap()
-            .parse()
-            .unwrap();
-        let temperature = match parts.next() {
-            None | Some("tnone") => None,
-            Some(t) => Some(t.strip_prefix('t').unwrap().parse::<f32>().unwrap()),
-        };
-        labels.push(label.to_owned());
-        if kind == "allowed" {
-            allowed_models.push(model.to_owned());
+    for id in allowed {
+        add(id.to_owned());
+        match id.rsplit_once('-') {
+            Some((base, date)) if date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()) => {
+                add(base.to_owned());
+            }
+            _ => add(format!("{id}-20261001")),
         }
-        let (default, pinned) = if kind == "default" {
-            (model, None)
+    }
+    ids
+}
+
+/// The model ids the reviewed evidence serves on the `2026-10-21` version,
+/// written out here so the golden checks never consult the code under test.
+const SERVED: [&str; 12] = [
+    "claude-fable-5",
+    "claude-fable-5-1",
+    "claude-opus-4-6",
+    "claude-opus-4-7",
+    "claude-opus-4-8",
+    "claude-opus-5",
+    "claude-opus-5-5",
+    "claude-sonnet-4-6",
+    "claude-sonnet-5",
+    "claude-sonnet-5-5",
+    "claude-haiku-4-5",
+    "claude-haiku-5-5",
+];
+
+/// A body as the delta says the new version sends it: the sampling keys
+/// deleted, nothing else touched.
+fn without_sampling(before: &str) -> String {
+    let mut value: Value = serde_json::from_str(before).expect("golden body is JSON");
+    let map = value.as_object_mut().expect("golden body is an object");
+    for key in ["temperature", "top_p", "top_k"] {
+        map.remove(key);
+    }
+    value.to_string()
+}
+
+/// Every golden of the earlier request-plan set: a served id is sent as the golden minus its
+/// sampling keys under the new header; any other id is refused before the wire.
+#[test]
+fn anthropic_2026_goldens_earlier_cases_follow_the_stated_delta_or_are_refused() {
+    let mut served = 0usize;
+    let mut refused = 0usize;
+    for line in GOLDENS.lines() {
+        let mut parts = line.splitn(4, '\t');
+        let [id, label, max_tokens, body] = [(); 4].map(|()| parts.next().expect("four columns"));
+        let temperature = TEMPERATURES
+            .iter()
+            .find(|(l, _)| *l == label)
+            .expect("temperature label")
+            .1;
+        let req = request(Some(id), max_tokens.parse().unwrap(), temperature);
+        let transport = counting(id);
+        let result = recording_driver(&transport, KEY).complete(&req);
+        if SERVED.contains(&id) {
+            result.expect(id);
+            assert_eq!(transport.calls(), 1, "{id}");
+            let sent = transport.sent();
+            assert_eq!(sent.version, "2026-10-21", "{id}");
+            assert_eq!(
+                String::from_utf8(sent.body).expect("utf-8"),
+                without_sampling(body),
+                "{id} t={label} max_tokens={max_tokens}"
+            );
+            served += 1;
         } else {
-            (HAIKU_4_5, Some(model))
+            assert!(
+                matches!(result, Err(ProviderError::ModelPinRefused)),
+                "{id}: {result:?}"
+            );
+            assert_eq!(transport.calls(), 0, "{id} reached the transport");
+            refused += 1;
+        }
+    }
+    assert_eq!((served, refused), (72, 90));
+}
+
+/// The before-set against the committed after-set: the after file is the
+/// before file with the header flipped and the sampling keys deleted, line for
+/// line, and the live driver sends exactly those bytes. Cases whose model is
+/// not served have no after line and are refused with no request sent.
+#[test]
+fn anthropic_2026_goldens_after_bytes_are_the_before_bytes_by_the_stated_delta() {
+    let before = std::fs::read_to_string("tests/fixtures/anthropic_wire_before_33_3.txt")
+        .expect("before goldens");
+    let after = std::fs::read_to_string("tests/fixtures/anthropic_wire_after_33_3.txt")
+        .expect("after goldens");
+    let mut after_lines = after.lines();
+    assert!(after_lines.next().is_some_and(|h| h.starts_with("# ")));
+    let mut after_lines = after_lines.peekable();
+    let mut sent_cases = 0usize;
+    let mut refused_cases = 0usize;
+    for line in before.lines().skip(1) {
+        let [id, temperature, effort, cap, version, body] = {
+            let mut parts = line.splitn(6, '\t');
+            [(); 6].map(|()| parts.next().expect("six columns"))
         };
-        let actual = raw_wire(default, &request(pinned, max, temperature));
-        assert_eq!(
-            String::from_utf8_lossy(&actual),
-            String::from_utf8_lossy(expected),
-            "{label}"
+        assert_eq!(version, "2023-06-01", "{id}");
+        let (t, e) = case_intent(temperature, effort);
+        let req = intent_request(
+            id,
+            cap.parse().unwrap(),
+            t,
+            e,
+            Unsatisfiable::DegradeAndRecord,
         );
-        assert_eq!(actual, expected, "{label}");
-        rows += 1;
-    }
-    assert_eq!(rows, 32);
-    // The count alone would let a duplicate replace a unique row. Pin the
-    // `allowed` rows one-to-one, in order, to the baseline `[providers.anthropic]
-    // allowed` roster of xtask/model-currency.toml (a historical witness of the
-    // pre-cutover wire: later allowlist additions need no fixture change, and
-    // this test has no TOML parser to read the live list).
-    const BASELINE_ALLOWED: [&str; 14] = [
-        "claude-fable-5-1",
-        "claude-fable-5",
-        "claude-opus-5-5",
-        "claude-opus-5",
-        "claude-opus-4-8",
-        "claude-opus-4-7",
-        "claude-opus-4-6",
-        "claude-opus-4-5-20251101",
-        "claude-sonnet-5-5",
-        "claude-sonnet-5",
-        "claude-sonnet-4-6",
-        "claude-haiku-5-5",
-        "claude-haiku-4-5-20251001",
-        "claude-haiku-4-5",
-    ];
-    assert_eq!(allowed_models, BASELINE_ALLOWED);
-    let mut unique = labels.clone();
-    unique.sort_unstable();
-    unique.dedup();
-    assert_eq!(unique.len(), labels.len(), "duplicate fixture label");
-}
-
-#[test]
-fn sampling_parameters_are_omitted_for_the_documented_models() {
-    for (model, thinking) in [
-        ("claude-fable-5-2", None),
-        ("claude-fable-5-1", None),
-        ("claude-fable-5", None),
-        // Mythos has no catalog profile and is refused (see below).
-        ("claude-opus-5-5", None),
-        ("claude-opus-5", None),
-        ("claude-opus-4-8", None),
-        ("claude-opus-4-7", None),
-        ("claude-sonnet-5-5", Some("between_tools")),
-        ("claude-sonnet-5", None),
-        ("claude-haiku-5-5", Some("disabled")),
-        // An optional `-YYYYMMDD` snapshot suffix is the same documented model.
-        ("claude-sonnet-5-5-20261001", Some("between_tools")),
-        ("claude-opus-4-7-20260416", None),
-        // Syntactically valid future family ids inherit the latest facts.
-        ("claude-sonnet-5-6", Some("between_tools")),
-        ("claude-sonnet-5-50", Some("between_tools")),
-        ("claude-haiku-5-6", Some("disabled")),
-        ("claude-opus-5-6", None),
-        ("claude-fable-6", None),
-    ] {
-        let body = wire_body(&request(Some(model), 256, Some(0.0)));
-        for param in ["temperature", "top_p", "top_k"] {
-            assert!(body.get(param).is_none(), "{model} must not carry {param}");
-        }
-        assert_eq!(body["model"], model);
-        match thinking {
-            Some(kind) => assert_eq!(body["thinking"], json!({ "type": kind }), "{model}"),
-            None => assert!(body.get("thinking").is_none(), "{model}"),
+        let transport = counting(id);
+        let result = recording_driver(&transport, KEY).complete(&req);
+        if SERVED.contains(&id) {
+            let derived = [
+                id,
+                temperature,
+                effort,
+                cap,
+                "2026-10-21",
+                &without_sampling(body),
+            ]
+            .join("\t");
+            assert_eq!(after_lines.next(), Some(derived.as_str()), "{id}");
+            result.expect(id);
+            assert_eq!(transport.calls(), 1, "{id}");
+            let sent = transport.sent();
+            let live = [
+                id,
+                temperature,
+                effort,
+                cap,
+                sent.version.as_str(),
+                &String::from_utf8(sent.body).expect("utf-8"),
+            ]
+            .join("\t");
+            assert_eq!(live, derived, "{id} {temperature} {effort} {cap}");
+            sent_cases += 1;
+        } else {
+            assert!(
+                matches!(result, Err(ProviderError::ModelPinRefused)),
+                "{id}: {result:?}"
+            );
+            assert_eq!(transport.calls(), 0, "{id} reached the transport");
+            refused_cases += 1;
         }
     }
+    assert_eq!(after_lines.next(), None, "the after file has extra lines");
+    assert_eq!((sent_cases, refused_cases), (324, 54));
 }
 
-#[test]
-fn older_models_keep_their_requested_temperature() {
-    for model in [
-        "claude-haiku-4-5-20251001",
-        "claude-haiku-4-5",
-        "claude-sonnet-4-6",
-        "claude-opus-4-5-20251101",
-        "claude-opus-4-6",
-    ] {
-        let body = wire_body(&request(Some(model), 256, Some(0.25)));
-        assert_eq!(body["temperature"], 0.25, "{model}");
-        assert!(
-            body.get("thinking").is_none(),
-            "{model} must not be touched"
-        );
+fn case_intent(temperature: &str, effort: &str) -> (Option<f32>, Option<Effort>) {
+    let t = match temperature {
+        "none" => None,
+        other => Some(other.parse().expect("temperature")),
+    };
+    let e = match effort {
+        "default" => None,
+        "off" => Some(Effort::Off),
+        "high" => Some(Effort::High),
+        other => panic!("effort label {other}"),
+    };
+    (t, e)
+}
+
+fn intent_request(
+    model: &str,
+    max_tokens: u32,
+    temperature: Option<f32>,
+    effort: Option<Effort>,
+    if_unsatisfiable: Unsatisfiable,
+) -> InferenceRequest {
+    request(Some(model), max_tokens, temperature).with_reasoning(ReasoningIntent {
+        effort,
+        if_unsatisfiable,
+    })
+}
+
+/// What one POST carried.
+struct Sent {
+    version: String,
+    body: Vec<u8>,
+}
+
+/// Answers every POST with a valid reply for `model`, counting calls and
+/// keeping the last request's version header and body.
+struct Counting {
+    calls: AtomicUsize,
+    sent: Mutex<Option<Sent>>,
+    reply: Vec<u8>,
+}
+
+impl Counting {
+    fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
     }
-    // No requested temperature, no temperature on the wire, on any model.
-    let body = wire_body(&request(Some("claude-haiku-4-5-20251001"), 256, None));
-    assert!(body.get("temperature").is_none());
+
+    fn sent(&self) -> Sent {
+        self.sent
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            .expect("a request was sent")
+    }
 }
 
-/// Retired, below-baseline, malformed, unknown and Mythos ids have no profile:
-/// the driver refuses them before any byte is sent instead of passing the
-/// requested temperature through.
+impl IoSubsystemPort for Counting {
+    fn http_get(&self, _: &str) -> Result<Vec<u8>, IoError> {
+        panic!("unexpected GET")
+    }
+    fn http_post(&self, _: &str, _: &[u8], _: &[(&str, &str)]) -> Result<Vec<u8>, IoError> {
+        panic!("the driver posts through the exchange")
+    }
+    fn http_post_exchange(
+        &self,
+        _: &str,
+        body: &[u8],
+        headers: &[(&str, &str)],
+        _: &str,
+    ) -> Result<HttpExchange, IoError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let version = headers
+            .iter()
+            .find(|(name, _)| *name == "anthropic-version")
+            .map(|(_, value)| (*value).to_owned())
+            .expect("the version header is always sent");
+        *self.sent.lock().unwrap_or_else(|e| e.into_inner()) = Some(Sent {
+            version,
+            body: body.to_vec(),
+        });
+        Ok(HttpExchange {
+            status: 200,
+            body: self.reply.clone(),
+            header: None,
+        })
+    }
+}
+
+fn counting(model: &str) -> Arc<Counting> {
+    let reply = json!({
+        "id": "msg_01",
+        "model": model,
+        "content": [{ "type": "text", "text": "faithful" }],
+        "stop_reason": "end_turn",
+        "usage": { "input_tokens": 11, "output_tokens": 7 }
+    });
+    Arc::new(Counting {
+        calls: AtomicUsize::new(0),
+        sent: Mutex::default(),
+        reply: serde_json::to_vec(&reply).expect("reply"),
+    })
+}
+
 #[test]
-fn unprofiled_models_are_refused_before_any_request() {
+fn sampling_parameters_are_never_sent_to_a_served_model() {
+    for model in SERVED {
+        for temperature in [Some(0.0), Some(0.25), Some(1.0), None] {
+            let body = wire_body(&request(Some(model), 256, temperature));
+            for param in ["temperature", "top_p", "top_k"] {
+                assert!(body.get(param).is_none(), "{model} must not carry {param}");
+            }
+            assert_eq!(body["model"], model);
+            assert_eq!(body["max_tokens"], 256);
+        }
+    }
+}
+
+#[test]
+fn ids_the_profile_cannot_resolve_are_refused_before_the_wire() {
     for model in [
+        // No family grammar covers these, or they sit below the family
+        // baseline.
         "claude-3-haiku-20240307",
         "claude-3-5-haiku-20241022",
         "claude-sonnet-4-5-20250929",
         "some-unknown-model",
         "claude-sonnet-5-5-preview",
         "sonnet-5-5",
+        // Mythos has no reviewed profile family, so none is served.
         "claude-mythos-5-2",
         "claude-mythos-5-1",
         "claude-mythos-5",
         "claude-mythos-preview",
         "claude-mythos-5-3",
     ] {
-        let io = ok(json!([{ "type": "text", "text": "x" }]), model);
-        let error = driver(io.clone(), KEY)
+        let io = ok(json!([{ "type": "text", "text": "never" }]), model);
+        let refused = driver(io.clone(), KEY)
             .complete(&request(Some(model), 256, Some(0.25)))
             .expect_err(model);
         assert!(
-            matches!(error, ProviderError::ModelPinRefused),
-            "{model}: {error:?}"
+            matches!(refused, ProviderError::ModelPinRefused),
+            "{model}: {refused:?}"
         );
-        let sent = io.recorded.lock().unwrap();
-        assert!(sent.url.is_empty() && sent.body.is_empty(), "{model}");
+        assert!(
+            io.recorded.lock().unwrap().url.is_empty(),
+            "{model} must not reach the transport"
+        );
     }
 }
 
@@ -321,31 +475,32 @@ fn a_thinking_first_response_parses_to_the_text() {
 }
 
 #[test]
-fn a_thinking_only_reply_at_the_cap_is_ok_with_its_usage() {
-    // `max_tokens` spent on thinking: the documented small-budget outcome. The
-    // reply is accepted so the caller accounts for the tokens it cost.
+fn a_thinking_only_reply_cut_off_at_the_cap_is_an_incomplete_answer_with_its_usage() {
+    // `max_tokens` spent on thinking: the documented small-budget case. The
+    // exchange was billed, so the answer comes back with its usage and no text.
     let body = json!({
-        "model": "claude-sonnet-5-5",
         "content": [
             { "type": "thinking", "thinking": "", "signature": "sig" },
             { "type": "redacted_thinking", "data": "opaque" }
         ],
+        "model": "claude-sonnet-5-5",
         "stop_reason": "max_tokens",
         "usage": { "input_tokens": 5, "output_tokens": 8 }
     });
     let response = driver(io(200, serde_json::to_vec(&body).unwrap()), KEY)
         .complete(&request(Some("claude-sonnet-5-5"), 8, None))
-        .expect("thinking-only at the cap is Ok");
+        .expect("a cut-off thinking-only reply is an answer");
     assert_eq!(response.text, "");
     assert!(matches!(response.stop_reason, StopReason::MaxTokens));
-    assert_eq!(response.usage.input_tokens, 5);
-    assert_eq!(response.usage.output_tokens, 8);
-    assert_eq!(response.usage.reasoning_tokens, None);
+    assert_eq!(
+        (response.usage.input_tokens, response.usage.output_tokens),
+        (5, 8)
+    );
 }
 
 #[test]
 fn a_response_without_a_text_block_is_a_typed_error_naming_the_block_types() {
-    // Thinking-only that was not cut by the cap is still malformed.
+    // A thinking-only reply that ended on its own has no answer to return.
     let body = json!({
         "content": [
             { "type": "thinking", "thinking": "", "signature": "sig" },
@@ -454,8 +609,8 @@ fn an_ordinary_vendor_error_stays_readable() {
         serde_json::from_str::<Value>(vendor).unwrap().to_string()
     );
     // Quoting a benign header value is not an echo.
-    let text = readable(KEY, r#"{"message":"anthropic-version 2023-06-01 json"}"#);
-    assert!(text.contains("2023-06-01"), "{text}");
+    let text = readable(KEY, r#"{"message":"anthropic-version 2026-10-21 json"}"#);
+    assert!(text.contains("2026-10-21"), "{text}");
     // Neither is control-bearing prose.
     assert_eq!(readable(KEY, "bad\n\tgateway\u{0}\u{7f}"), "bad  gateway  ");
 }
@@ -763,4 +918,453 @@ fn json_nested_past_the_recursion_limit_is_withheld() {
 fn non_json_error_pages_stay_readable() {
     let text = readable(LONG, "<html>502 Bad Gateway</html>");
     assert_eq!(text, "<html>502 Bad Gateway</html>");
+}
+
+// ---- Request goldens: header and body bytes of the previous wire contract, held by digest ----
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// SHA-256 of each previous-contract golden file exactly as committed. The
+/// files are fixed inputs: the served-version goldens are checked against them
+/// by a stated delta and nothing regenerates them from the driver.
+const BEFORE_SHA256: [(&str, &str); 2] = [
+    (
+        "anthropic_wire_goldens_31_4.txt",
+        "e98e6e1d892fa785ad9e6b6dade3865b020f68b0952ace1678915f1d9b736802",
+    ),
+    (
+        "anthropic_wire_before_33_3.txt",
+        "8a133a90811a624e5131a0eae1dfe3b69bd5367dfb68d21d692bf48c9a886e8e",
+    ),
+];
+
+#[test]
+fn anthropic_2026_goldens_before_files_are_the_committed_bytes() {
+    for (name, digest) in BEFORE_SHA256 {
+        let bytes = std::fs::read(format!("tests/fixtures/{name}")).expect("golden file");
+        assert_eq!(
+            sha256_hex(&bytes),
+            digest,
+            "{name}: a before golden changed"
+        );
+    }
+}
+
+// ---- The 2026-10-21 version: bounded coverage, applied record, early refusal ----
+
+const PROMPT: &str = "PROMPT-TEXT-MARKER";
+
+fn recording_driver(transport: &Arc<Counting>, credential: &str) -> AnthropicProvider {
+    AnthropicProvider::with_api_key(
+        transport.clone(),
+        "https://test.invalid".into(),
+        "claude-haiku-4-5".into(),
+        credential.into(),
+    )
+    .expect("driver")
+}
+
+/// All four entry points, in the order the host uses them.
+fn entry_points(
+    driver: &AnthropicProvider,
+    req: &InferenceRequest,
+) -> [Result<(), ProviderError>; 4] {
+    [
+        driver.complete(req).map(drop),
+        driver.complete_recorded(req).map(drop),
+        driver.check_intent(req),
+        driver.check_recording(req),
+    ]
+}
+
+fn pinned(
+    model: &str,
+    max_tokens: u32,
+    temperature: Option<f32>,
+    effort: Option<Effort>,
+    if_unsatisfiable: Unsatisfiable,
+) -> InferenceRequest {
+    let mut req = intent_request(model, max_tokens, temperature, effort, if_unsatisfiable);
+    req.prompt = PROMPT.into();
+    req
+}
+
+#[test]
+fn anthropic_version_2026_10_21_header_is_sent_on_both_completion_paths() {
+    for model in SERVED {
+        let req = pinned(
+            model,
+            256,
+            Some(0.25),
+            None,
+            Unsatisfiable::DegradeAndRecord,
+        );
+        let live = counting(model);
+        recording_driver(&live, KEY).complete(&req).expect(model);
+        let recorded = counting(model);
+        recording_driver(&recorded, KEY)
+            .complete_recorded(&req)
+            .expect(model);
+        for transport in [live, recorded] {
+            assert_eq!(transport.calls(), 1, "{model}");
+            let sent = transport.sent();
+            assert_eq!(sent.version, "2026-10-21", "{model}");
+            let body: Value = serde_json::from_slice(&sent.body).expect("JSON");
+            for param in ["temperature", "top_p", "top_k"] {
+                assert!(body.get(param).is_none(), "{model}: {param}");
+            }
+        }
+    }
+}
+
+/// The applied record, one live call, for a covered model.
+fn applied_for(
+    model: &str,
+    max_tokens: u32,
+    temperature: Option<f32>,
+    effort: Option<Effort>,
+) -> maos_domain::ports::inference::AppliedParams {
+    let transport = counting(model);
+    let slot: Arc<OnceLock<ModelObservation>> = Arc::default();
+    let req = pinned(
+        model,
+        max_tokens,
+        temperature,
+        effort,
+        Unsatisfiable::DegradeAndRecord,
+    )
+    .with_model_observation(Arc::clone(&slot));
+    recording_driver(&transport, KEY)
+        .complete(&req)
+        .expect(model);
+    let observation = slot.get().expect("the driver published an observation");
+    let Applied::Recorded(applied) = &observation.applied else {
+        panic!("{model}: not recorded");
+    };
+    applied.clone()
+}
+
+#[test]
+fn anthropic_version_2026_10_21_applied_record_says_the_temperature_was_not_sent() {
+    for model in SERVED {
+        for temperature in [0.0, 0.25] {
+            let applied = applied_for(model, 4096, Some(temperature), None);
+            assert_eq!(
+                applied.degradations,
+                vec![Degradation::SamplingNotSent],
+                "{model} {temperature}"
+            );
+            assert!(!applied.greedy_applied, "{model} {temperature}");
+            assert_eq!(applied.wire_output_cap, 4096, "{model}");
+            assert_eq!(applied.model, model);
+            assert_eq!(applied.profile_verified.as_deref(), Some("2026-12-18"));
+        }
+        // No temperature asked: nothing was degraded.
+        let applied = applied_for(model, 4096, None, None);
+        assert!(applied.degradations.is_empty(), "{model}");
+        assert!(!applied.greedy_applied, "{model}");
+    }
+    // Thinking reports what was sent: the switch the driver sends, or none.
+    let applied = applied_for("claude-sonnet-5-5", 64, Some(0.0), Some(Effort::Off));
+    assert_eq!(applied.thinking, ThinkingApplied::Off);
+    assert_eq!(applied.effort, Some(Effort::Off));
+    let applied = applied_for("claude-opus-4-6", 64, None, None);
+    assert_eq!(applied.thinking, ThinkingApplied::Off);
+}
+
+#[test]
+fn anthropic_version_2026_10_21_refuse_intent_is_refused_identically_before_the_wire() {
+    for model in SERVED {
+        for temperature in [0.0, 0.25] {
+            let transport = counting(model);
+            let driver = recording_driver(&transport, KEY);
+            let refused = pinned(model, 256, Some(temperature), None, Unsatisfiable::Refuse);
+            let texts: Vec<String> = entry_points(&driver, &refused)
+                .into_iter()
+                .map(|r| match r {
+                    Err(ProviderError::Serde(message)) => message,
+                    other => panic!("{model} {temperature}: {other:?}"),
+                })
+                .collect();
+            assert!(texts.iter().all(|t| *t == texts[0]), "{texts:?}");
+            assert!(texts[0].contains("sampling_not_sent"), "{}", texts[0]);
+            for secret in [model, KEY, PROMPT] {
+                assert!(!texts[0].contains(secret), "{model}: {}", texts[0]);
+            }
+            assert_eq!(transport.calls(), 0, "{model} {temperature}");
+            // Valid otherwise: it goes out when it may degrade, and a request
+            // naming no temperature has nothing to refuse.
+            let allowed = pinned(
+                model,
+                256,
+                Some(temperature),
+                None,
+                Unsatisfiable::DegradeAndRecord,
+            );
+            driver.check_intent(&allowed).expect(model);
+            driver.complete(&allowed).expect(model);
+            assert_eq!(transport.calls(), 1, "{model}");
+            let none = pinned(model, 256, None, None, Unsatisfiable::Refuse);
+            driver.check_intent(&none).expect(model);
+            driver.complete(&none).expect(model);
+            assert_eq!(transport.calls(), 2, "{model}");
+        }
+    }
+}
+
+#[test]
+fn anthropic_version_2026_10_21_uncovered_ids_and_caps_are_refused_before_the_wire() {
+    // Resolvable by the profile, not served on the new version.
+    for model in [
+        "claude-opus-4-5-20251101",
+        "claude-haiku-4-5-20251001",
+        "claude-opus-4-5",
+        "claude-fable-5-2",
+        "claude-sonnet-5-6",
+        "claude-haiku-5-6",
+        "claude-opus-5-6",
+        "claude-fable-6",
+        "claude-sonnet-5-5-20261001",
+        "claude-haiku-5-5-20261001",
+    ] {
+        for if_unsatisfiable in [Unsatisfiable::Refuse, Unsatisfiable::DegradeAndRecord] {
+            let transport = counting(model);
+            let driver = recording_driver(&transport, KEY);
+            let req = pinned(model, 256, Some(0.25), None, if_unsatisfiable);
+            for result in entry_points(&driver, &req) {
+                assert!(
+                    matches!(result, Err(ProviderError::ModelPinRefused)),
+                    "{model}: {result:?}"
+                );
+            }
+            assert_eq!(transport.calls(), 0, "{model}");
+        }
+    }
+    // A cap outside what the model takes: zero, or above its ceiling.
+    for (model, cap) in [
+        ("claude-haiku-5-5", 0),
+        ("claude-haiku-5-5", 128_001),
+        ("claude-sonnet-5-5", 0),
+        ("claude-sonnet-5-5", 1_000_000),
+        ("claude-haiku-4-5", 64_001),
+        ("claude-haiku-4-5", 128_000),
+        ("claude-opus-4-6", 128_001),
+        ("claude-fable-5-1", 300_000),
+    ] {
+        let transport = counting(model);
+        let driver = recording_driver(&transport, KEY);
+        let req = pinned(model, cap, None, None, Unsatisfiable::DegradeAndRecord);
+        let texts: Vec<String> = entry_points(&driver, &req)
+            .into_iter()
+            .map(|r| match r {
+                Err(ProviderError::Serde(message)) => message,
+                other => panic!("{model} cap {cap}: {other:?}"),
+            })
+            .collect();
+        assert!(texts.iter().all(|t| *t == texts[0]), "{texts:?}");
+        for secret in [model, KEY, PROMPT, cap.to_string().as_str()] {
+            assert!(!texts[0].contains(secret), "{model}: {}", texts[0]);
+        }
+        assert_eq!(transport.calls(), 0, "{model} cap {cap}");
+    }
+    // The boundaries themselves are served.
+    for (model, cap) in [
+        ("claude-haiku-5-5", 1),
+        ("claude-haiku-5-5", 128_000),
+        ("claude-haiku-4-5", 64_000),
+        ("claude-opus-5-5", 128_000),
+    ] {
+        let transport = counting(model);
+        let req = pinned(model, cap, None, None, Unsatisfiable::DegradeAndRecord);
+        recording_driver(&transport, KEY)
+            .complete(&req)
+            .expect(model);
+        assert_eq!(transport.calls(), 1, "{model} cap {cap}");
+        let body: Value = serde_json::from_slice(&transport.sent().body).expect("JSON");
+        assert_eq!(body["max_tokens"], cap);
+    }
+}
+
+/// A credential that equals the model id, with a request that would also be
+/// refused for its cap or its intent: every entry point gives the one model
+/// refusal, none echoes the credential or the prompt, and nothing is sent.
+#[test]
+fn anthropic_version_2026_10_21_a_credential_equal_to_the_model_is_refused_without_transport() {
+    for model in [
+        "claude-sonnet-5-5",
+        "claude-haiku-4-5",
+        "claude-opus-4-5-20251101",
+    ] {
+        let transport = counting(model);
+        let driver = recording_driver(&transport, model);
+        for req in [
+            pinned(model, 0, Some(0.25), None, Unsatisfiable::Refuse),
+            pinned(model, 256, Some(0.25), None, Unsatisfiable::Refuse),
+            pinned(model, 256, None, None, Unsatisfiable::DegradeAndRecord),
+        ] {
+            let texts: Vec<String> = entry_points(&driver, &req)
+                .into_iter()
+                .map(|r| r.err().map(|e| format!("{e} {e:?}")).unwrap_or_default())
+                .collect();
+            assert!(texts.iter().all(|t| !t.is_empty()), "{model}: admitted");
+            assert!(texts.iter().all(|t| *t == texts[0]), "{model}: {texts:?}");
+            assert!(!texts[0].contains(model), "{model}: {}", texts[0]);
+            assert!(!texts[0].contains(PROMPT), "{model}: {}", texts[0]);
+        }
+        assert_eq!(transport.calls(), 0, "{model}: the transport was reached");
+    }
+}
+
+#[test]
+fn anthropic_version_2026_10_21_response_parsing_is_unchanged() {
+    let model = "claude-sonnet-5-5";
+    let req = pinned(model, 256, None, None, Unsatisfiable::DegradeAndRecord);
+    let reply = |content: Value, usage: Value| {
+        io(
+            200,
+            serde_json::to_vec(&json!({
+                "id": "msg_01", "model": model, "content": content,
+                "stop_reason": "end_turn", "usage": usage
+            }))
+            .expect("reply"),
+        )
+    };
+    let usage = || json!({ "input_tokens": 11, "output_tokens": 7 });
+    // An unknown block is skipped and the text blocks are concatenated.
+    let response = driver(
+        reply(
+            json!([{ "type": "future_block", "x": 1 }, { "type": "text", "text": "a" }, { "type": "text", "text": "b" }]),
+            usage(),
+        ),
+        KEY,
+    )
+    .complete(&req)
+    .expect("unknown blocks are skipped");
+    assert_eq!(response.text, "ab");
+    // Malformed required fields stay malformed.
+    for (content, usage) in [
+        (json!([{ "type": "text" }]), usage()),
+        (
+            json!([{ "type": "text", "text": "a" }]),
+            json!({ "input_tokens": 11 }),
+        ),
+        (
+            json!([{ "type": "text", "text": "a" }]),
+            json!({ "input_tokens": "11", "output_tokens": 7 }),
+        ),
+        (json!("text"), usage()),
+    ] {
+        let result = driver(reply(content.clone(), usage.clone()), KEY).complete(&req);
+        assert!(
+            matches!(result, Err(ProviderError::Serde(_))),
+            "{content} {usage}: {result:?}"
+        );
+    }
+    // The served model must still equal the requested pin.
+    let other = io(
+        200,
+        serde_json::to_vec(&json!({
+            "id": "msg_01", "model": "claude-sonnet-5-5-20261001",
+            "content": [{ "type": "text", "text": "a" }],
+            "stop_reason": "end_turn", "usage": usage()
+        }))
+        .expect("reply"),
+    );
+    assert!(driver(other, KEY).complete(&req).is_err());
+}
+
+/// The thinking field a request to each served model can carry: the shapes
+/// the reviewed matrix covers for the driver's tool-free single turn. Nothing
+/// else (no budget, no display, no adaptive or enabled type) is ever sent.
+fn covered_thinking(model: &str) -> &'static [Option<&'static str>] {
+    match model {
+        "claude-opus-5-5" | "claude-fable-5" | "claude-fable-5-1" => &[None],
+        "claude-sonnet-5-5" => &[None, Some("between_tools")],
+        _ => &[None, Some("disabled")],
+    }
+}
+
+#[test]
+fn anthropic_version_2026_10_21_thinking_shapes_stay_inside_the_covered_table() {
+    let efforts = [
+        None,
+        Some(Effort::Off),
+        Some(Effort::Minimal),
+        Some(Effort::Low),
+        Some(Effort::Medium),
+        Some(Effort::High),
+        Some(Effort::XHigh),
+        Some(Effort::Max),
+    ];
+    let mut sent_shapes = 0usize;
+    for model in SERVED {
+        for effort in efforts {
+            for if_unsatisfiable in [Unsatisfiable::Refuse, Unsatisfiable::DegradeAndRecord] {
+                let transport = counting(model);
+                let driver = recording_driver(&transport, KEY);
+                let req = pinned(model, 256, None, effort, if_unsatisfiable);
+                let checked = driver.check_intent(&req);
+                let result = driver.complete(&req);
+                match result {
+                    Ok(_) => {
+                        checked.expect("a request that is sent passes the preflight");
+                        let body: Value =
+                            serde_json::from_slice(&transport.sent().body).expect("JSON");
+                        let shape = body.get("thinking").map(|thinking| {
+                            let kind = thinking["type"].as_str().expect("a type");
+                            assert_eq!(
+                                thinking.as_object().map(|map| map.len()),
+                                Some(1),
+                                "{model}: the switch carries no other field"
+                            );
+                            kind.to_owned()
+                        });
+                        assert!(
+                            covered_thinking(model).contains(&shape.as_deref()),
+                            "{model} {effort:?}: {shape:?}"
+                        );
+                        sent_shapes += 1;
+                    }
+                    Err(refused) => {
+                        assert!(checked.is_err(), "{model} {effort:?}");
+                        assert_eq!(if_unsatisfiable, Unsatisfiable::Refuse, "{model}");
+                        assert!(
+                            matches!(&refused, ProviderError::Serde(m) if m.contains("thinking_")
+                                || m.contains("effort_not_carried")),
+                            "{model} {effort:?}: {refused:?}"
+                        );
+                        assert_eq!(transport.calls(), 0, "{model} {effort:?}");
+                    }
+                }
+            }
+        }
+    }
+    assert!(sent_shapes > 100, "{sent_shapes}");
+}
+
+#[test]
+fn anthropic_version_2026_10_21_an_unserved_configured_default_is_refused_before_the_wire() {
+    let transport = counting("claude-haiku-4-5-20251001");
+    let driver = AnthropicProvider::with_api_key(
+        transport.clone(),
+        "https://test.invalid".into(),
+        "claude-haiku-4-5-20251001".into(),
+        KEY.into(),
+    )
+    .expect("driver");
+    let mut req = request(None, 256, None);
+    req.prompt = PROMPT.into();
+    for result in entry_points(&driver, &req) {
+        assert!(
+            matches!(result, Err(ProviderError::Unconfigured)),
+            "{result:?}"
+        );
+    }
+    assert_eq!(transport.calls(), 0);
 }

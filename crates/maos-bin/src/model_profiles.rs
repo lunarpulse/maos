@@ -7,17 +7,19 @@ use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use maos_providers::model_profiles::{
-    check_default_syntax, ProfileDocument, ProfileError, PROFILE_TOML, SCHEMA,
+    check_default_syntax, ModelProfiles, ProfileDocument, ProfileError, PROFILE_TOML, SCHEMA,
 };
-
-/// Resolved-profile types the offline tools (currency gate, profile diff) read.
-pub use maos_providers::model_profiles::{ModelProfiles, ProfileSource};
 use maos_providers::ProviderError;
 use serde::de::IgnoredAny;
 use serde::Deserialize;
 
 /// Provider ids supported by the composition root and audited by the gate.
 pub use maos_providers::PROVIDER_IDS;
+
+/// The resolver's result types, so the offline tools that call [`parse`] can
+/// name what they get back without linking this crate's provider dependency
+/// themselves.
+pub use maos_providers::model_profiles::{ProfileSource, ResolvedProfile};
 
 /// A malformed or inconsistent collection of reviewed profiles.
 #[derive(Debug, thiserror::Error)]
@@ -73,9 +75,6 @@ struct DefaultsDoc {
     #[serde(default)]
     #[allow(dead_code)]
     models: IgnoredAny,
-    #[serde(default)]
-    #[allow(dead_code)]
-    legacy_anthropic_sampling_omissions: IgnoredAny,
 }
 
 /// The provider keys of the full grammar stay accepted (so a typo is still

@@ -29,13 +29,18 @@ impl std::fmt::Display for Violation {
             );
         }
         let (field, req) = match self.kind.as_str() {
-            "temperature" => ("temperature", "temperature=0.0"),
-            "top_p" => ("top_p", "top_p=1.0"),
-            "seed" => {
+            "determinism" => {
                 return write!(
                     f,
-                    "NFR-Test-1 violation: judge '{}' missing seed; pinned-judge contract requires seed: u64 (epic-0 / Story 0.3 BDD2)",
+                    "NFR-Test-1 violation: judge entry {} has a determinism other than \"prefer-greedy\"; the pinned-judge contract requires determinism=\"prefer-greedy\"",
                     self.judge
+                );
+            }
+            "unapplied_setting" => {
+                return write!(
+                    f,
+                    "NFR-Test-1 violation: judge entry {} sets `{}`, which is never applied; the pinned-judge contract is determinism=\"prefer-greedy\" with no sampling keys",
+                    self.judge, self.detail
                 );
             }
             "retry_budget" => ("retry_budget", "retry_budget=1"),
@@ -101,33 +106,42 @@ fn check_judge_config(config_path: &Path, identifiers_path: &Path) -> Result<Rep
     let mut violations = Vec::new();
     let checked = config.judge.len();
 
-    for (name, entry) in &config.judge {
-        let mut push = |kind: &str, detail: &str| {
+    // The two sampling-contract violations name the row by its position, never
+    // by its (input-controlled) table name.
+    for (index, (name, entry)) in config.judge.iter().enumerate() {
+        let position = (index + 1).to_string();
+        // `who` is the row's table name, or its position where the name must
+        // not be echoed.
+        let mut push = |kind: &str, who: &str, detail: &str| {
             violations.push(Violation {
                 kind: kind.into(),
-                judge: name.clone(),
+                judge: who.into(),
                 detail: detail.into(),
                 file: None,
                 line: None,
             });
         };
-        if entry.seed.is_none() {
-            push("seed", "missing");
+        if entry.determinism.as_ref().and_then(toml::Value::as_str) != Some("prefer-greedy") {
+            push("determinism", &position, "not prefer-greedy");
         }
-        if entry.temperature != 0.0 {
-            push("temperature", &entry.temperature.to_string());
-        }
-        if entry.top_p != 1.0 {
-            push("top_p", &entry.top_p.to_string());
+        // The key is named, never its value.
+        for (key, set) in [
+            ("temperature", entry.temperature.is_some()),
+            ("top_p", entry.top_p.is_some()),
+            ("seed", entry.seed.is_some()),
+        ] {
+            if set {
+                push("unapplied_setting", &position, key);
+            }
         }
         if entry.retry_budget != 1 {
-            push("retry_budget", &entry.retry_budget.to_string());
+            push("retry_budget", name, &entry.retry_budget.to_string());
         }
         if !is_hex_64(&entry.prompt_version_hash) {
-            push("prompt_version_hash", &entry.prompt_version_hash);
+            push("prompt_version_hash", name, &entry.prompt_version_hash);
         }
         if !is_model_format(&entry.model) {
-            push("model", &entry.model);
+            push("model", name, &entry.model);
         }
     }
 

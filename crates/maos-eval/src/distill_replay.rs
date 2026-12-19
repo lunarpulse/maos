@@ -59,11 +59,13 @@ pub fn judge_prompt(source: &str, finding: &str) -> String {
     format!("{JUDGE_PROMPT}\n\nSource claim: {source}\nDigest finding: {finding}")
 }
 
-/// The pinned judge's temperature intent. The provider decides whether this
-/// reaches the wire; `top_p` and `seed` are not Inference Port options.
-pub const JUDGE_TEMPERATURE: f32 = 0.0;
+/// The output cap of every judge request: enough for the one-word verdict.
+pub const JUDGE_MAX_TOKENS: u32 = 8;
 
-/// The pinned judge's request for one finding (R3).
+/// The pinned judge's request for one finding: it prefers greedy decoding
+/// (temperature 0, which a driver may be unable to send) and pins the wire
+/// `model` in `options.model_id`. `top_p`/`seed` are not Inference Port
+/// options.
 pub fn judge_request(
     pid: u32,
     token: CapabilityToken,
@@ -72,10 +74,9 @@ pub fn judge_request(
     model: &str,
 ) -> InferenceRequest {
     let options = InferenceOptions {
-        max_tokens: 8,
-        temperature: Some(JUDGE_TEMPERATURE),
+        max_tokens: JUDGE_MAX_TOKENS,
+        temperature: Some(0.0),
         model_id: Some(model.to_owned()),
-        ..Default::default()
     };
     let prompt = judge_prompt(source, finding);
     InferenceRequest::new(
@@ -114,15 +115,112 @@ pub struct JudgeConfig {
     pub judge: BTreeMap<String, JudgeRow>,
 }
 
-/// One pinned judge: `model = "<provider>:<model>@<version>"` and the SHA-256
-/// of its prompt.
+/// One pinned judge: `model = "<provider>:<model>@<version>"`, its determinism
+/// contract and the SHA-256 of its prompt.
 #[derive(Debug, Deserialize)]
 pub struct JudgeRow {
     pub model: String,
+    /// `None` only in a row read by [`JudgeConfig::parse_historical`] as the
+    /// retired contract (see there); every other reader refuses it.
+    #[serde(default)]
+    pub determinism: Option<String>,
     pub prompt_version_hash: String,
+    #[serde(skip)]
+    historical: bool,
+}
+
+/// A setting read for its presence and, for the retired contract, its exact
+/// type; any other type is ignored without being rendered.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Setting {
+    Integer(i64),
+    Float(f64),
+    Other(serde::de::IgnoredAny),
+}
+
+/// One `[judge.<name>]` row as written, before the contract is applied.
+#[derive(Deserialize)]
+struct WrittenRow {
+    model: String,
+    #[serde(default)]
+    determinism: Option<String>,
+    prompt_version_hash: String,
+    #[serde(default)]
+    temperature: Option<Setting>,
+    #[serde(default)]
+    top_p: Option<Setting>,
+    #[serde(default)]
+    seed: Option<Setting>,
+}
+
+#[derive(Deserialize)]
+struct WrittenConfig {
+    judge: BTreeMap<String, WrittenRow>,
 }
 
 impl JudgeConfig {
+    /// The config a live judge call is admitted under: every row names
+    /// `determinism` and none names `temperature`, `top_p` or `seed`. The
+    /// check is by presence of the key, so the refusal never depends on (or
+    /// renders) its value.
+    pub fn parse_live<'de, D: serde::Deserializer<'de>>(config: D) -> Result<Self, D::Error> {
+        Self::admit(config, false)
+    }
+
+    /// The config an OFFLINE verification reads, so a retained config from
+    /// before the determinism contract still verifies its own recorded line.
+    /// A row is either the current contract (as [`Self::parse_live`]) or
+    /// exactly the retired one: no `determinism`, with `temperature = 0.0`,
+    /// `top_p = 1.0` and an integer `seed` all present. Never use this to
+    /// admit a live call.
+    pub fn parse_historical<'de, D: serde::Deserializer<'de>>(config: D) -> Result<Self, D::Error> {
+        Self::admit(config, true)
+    }
+
+    fn admit<'de, D: serde::Deserializer<'de>>(
+        config: D,
+        historical: bool,
+    ) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        // One fixed text per refusal: nothing of the input is carried into it.
+        let written = WrittenConfig::deserialize(config).map_err(|_| {
+            D::Error::custom(
+                "the judge config is not a [judge] table of rows with a `model` and a \
+                 `prompt_version_hash`",
+            )
+        })?;
+        let mut judge = BTreeMap::new();
+        for (name, row) in written.judge {
+            let retired = historical && row.determinism.is_none();
+            if retired {
+                let exact = matches!(row.temperature, Some(Setting::Float(t)) if t == 0.0)
+                    && matches!(row.top_p, Some(Setting::Float(p)) if p == 1.0)
+                    && matches!(row.seed, Some(Setting::Integer(_)));
+                if !exact {
+                    return Err(D::Error::custom(
+                        "a [judge] entry without `determinism` is not the retired judge contract",
+                    ));
+                }
+            } else if row.temperature.is_some() || row.top_p.is_some() || row.seed.is_some() {
+                return Err(D::Error::custom(
+                    "a [judge] entry sets `temperature`, `top_p` or `seed`, which are never \
+                     applied; the judge contract is determinism = \"prefer-greedy\" alone",
+                ));
+            }
+            judge.insert(
+                name,
+                JudgeRow {
+                    model: row.model,
+                    determinism: row.determinism,
+                    prompt_version_hash: row.prompt_version_hash,
+                    historical: retired,
+                },
+            );
+        }
+        Ok(Self { judge })
+    }
+
     /// `[judge.researcher-faithfulness]`'s wire model id — the one documented
     /// derivation: the part of `<provider>:<model>@<version>` between `:` and
     /// `@` (`anthropic:claude-sonnet-5-5@2026-10-25` → `claude-sonnet-5-5`).
@@ -138,6 +236,18 @@ impl JudgeConfig {
                  the judge prompt ({prompt}): the configured pin is stale",
                 row.prompt_version_hash
             ));
+        }
+        let contract = if row.historical {
+            row.determinism.is_none()
+        } else {
+            row.determinism.as_deref() == Some("prefer-greedy")
+        };
+        if !contract {
+            return Err(
+                "[judge.researcher-faithfulness] determinism is not \"prefer-greedy\", \
+                 the only contract the judge makes"
+                    .into(),
+            );
         }
         let pin = &row.model;
         pin.split_once(':')
@@ -413,20 +523,24 @@ pub fn judge_reply_verdict(
     provider: &str,
     model: &str,
 ) -> Result<bool, String> {
-    judge_text_verdict(
-        &response.text,
+    judge_attribution(
         Some(response.provider_attribution.provider_id.as_str()),
         response.provider_attribution.model_id.as_deref(),
         provider,
         model,
-    )
+    )?;
+    // A thinking-only reply cut off at the cap carries no text and no provider
+    // words: the typed reason is safe to show and says more than "not a word".
+    if let Some(incomplete) = response.incomplete().filter(|cut| !cut.has_text) {
+        return Err(format!("invalid judge verdict: {incomplete}"));
+    }
+    judge_verdict(&response.text)
 }
 
-/// The one decoder behind [`judge_reply_verdict`] and archive replay: a reply
-/// counts only when the serving provider (`attributed_provider`, absent or
-/// blank = unverified) is the pinned `provider`, the serving model
-/// (`attributed_model`) is the pinned `model` and `text` is one of the two
-/// words.
+/// The one decoder behind archive replay: a reply counts only when the serving
+/// provider (`attributed_provider`, absent or blank = unverified) is the
+/// pinned `provider`, the serving model (`attributed_model`) is the pinned
+/// `model` and `text` is one of the two words.
 pub fn judge_text_verdict(
     text: &str,
     attributed_provider: Option<&str>,
@@ -434,6 +548,17 @@ pub fn judge_text_verdict(
     provider: &str,
     model: &str,
 ) -> Result<bool, String> {
+    judge_attribution(attributed_provider, attributed_model, provider, model)?;
+    judge_verdict(text)
+}
+
+/// Refuse a reply the pinned provider and model did not serve.
+fn judge_attribution(
+    attributed_provider: Option<&str>,
+    attributed_model: Option<&str>,
+    provider: &str,
+    model: &str,
+) -> Result<(), String> {
     match attributed_provider {
         Some(attributed) if attributed == provider => {}
         Some(attributed) if !attributed.is_empty() => {
@@ -450,7 +575,7 @@ pub fn judge_text_verdict(
         }
     }
     match attributed_model {
-        Some(attributed) if attributed == model => judge_verdict(text),
+        Some(attributed) if attributed == model => Ok(()),
         Some(_) => Err(format!(
             "judge reply attribution error: serving model is not the pinned {model}"
         )),
@@ -490,15 +615,13 @@ pub fn verdicts_sidecar(cassette: &std::path::Path) -> std::path::PathBuf {
     cassette.with_file_name(format!("{stem}.verdicts.json"))
 }
 
-/// The sidecar's bytes: the judge model, whether its pinned temperature was
-/// chosen for the wire (`Some` only when this run made live judge calls;
-/// `null` when the run cannot know — a choice for the wire, never proof the
-/// vendor honored it), the prompt's SHA-256 and every [`served_live`]
-/// scenario's verdicts (scenario → claim_id → faithful).
+/// The sidecar's bytes: the judge model, what its drivers reported applying
+/// (`judge_applied`, the run's aggregate), the prompt's SHA-256 and every
+/// [`served_live`] scenario's verdicts (scenario → claim_id → faithful).
 pub fn live_verdicts(
     facts: &[ScenarioFacts],
     model: &str,
-    temperature_applied: Option<bool>,
+    judge_applied: &serde_json::Value,
 ) -> Result<String, String> {
     let verdicts: BTreeMap<&str, &BTreeMap<String, bool>> = facts
         .iter()
@@ -507,7 +630,7 @@ pub fn live_verdicts(
         .collect();
     serde_json::to_string_pretty(&serde_json::json!({
         "judge_model": model,
-        "judge_temperature_applied": temperature_applied,
+        "judge_applied": judge_applied,
         "judge_prompt_sha256": crate::onboarding_gate_corpus::sha256_hex(JUDGE_PROMPT.as_bytes()),
         "verdicts": verdicts,
     }))
@@ -1790,4 +1913,263 @@ pub fn claim_decisions(scenarios: &[ScenarioFacts]) -> Result<Vec<ClaimDecision>
         }
     }
     Ok(decisions)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use maos_domain::invariants::i1::TokenId;
+    use maos_domain::ports::inference::{
+        Determinism, ProviderAttribution, ReasoningIntent, StopReason, TokenUsage,
+    };
+
+    fn reply(stop_reason: StopReason, text: &str, model: &str) -> InferenceResponse {
+        InferenceResponse {
+            text: text.into(),
+            stop_reason,
+            usage: TokenUsage {
+                input_tokens: 5,
+                output_tokens: 8,
+            },
+            provider_attribution: ProviderAttribution {
+                provider_id: "anthropic".into(),
+                endpoint_url: "https://api.invalid".into(),
+                model_id: Some(model.into()),
+            },
+        }
+    }
+
+    fn judge_config_text(contract: &str) -> String {
+        format!(
+            "[judge.researcher-faithfulness]\nmodel = \"anthropic:claude-sonnet-5-5@2026-10-25\"\n\
+             {contract}retry_budget = 1\nprompt_version_hash = \"{}\"\n",
+            crate::onboarding_gate_corpus::sha256_hex(JUDGE_PROMPT.as_bytes())
+        )
+    }
+
+    fn live(text: &str) -> Result<JudgeConfig, String> {
+        JudgeConfig::parse_live(toml::Deserializer::new(text)).map_err(|e| e.to_string())
+    }
+
+    fn historical(text: &str) -> Result<JudgeConfig, String> {
+        JudgeConfig::parse_historical(toml::Deserializer::new(text)).map_err(|e| e.to_string())
+    }
+
+    const RETIRED: &str = "temperature = 0.0\ntop_p = 1.0\nseed = 1803\n";
+
+    /// `v1` as a v2 cassette: the schema string changed and every entry carries the three plan
+    /// keys with deterministic values, nothing else touched.
+    fn v2_fixture_from(v1: &serde_json::Value) -> serde_json::Value {
+        let mut cassette = v1.clone();
+        cassette["schema_version"] = "maos.journey.cassette/v2".into();
+        for (i, entry) in cassette["entries"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .enumerate()
+        {
+            entry["plan_sha256"] =
+                crate::onboarding_gate_corpus::sha256_hex(format!("plan {i}").as_bytes()).into();
+            entry["applied"] = "unrecorded:not_captured".into();
+            entry["reasoning_tokens"] = serde_json::Value::Null;
+        }
+        cassette
+    }
+
+    /// A judge-only archive of two findings judged twice, built as v1: the result line, the
+    /// full survey recording (one survey entry, then the two judge prompts) and the judge output.
+    fn judge_archive(model: &str) -> (serde_json::Value, serde_json::Value, serde_json::Value) {
+        let hash = |what: &str| crate::onboarding_gate_corpus::sha256_hex(what.as_bytes());
+        let reply = |sequence: usize, prompt: &str| {
+            serde_json::json!({
+                "sequence": sequence,
+                "prompt_sha256": hash(prompt),
+                "prompt_len": prompt.len(),
+                "response": {
+                    "text": "faithful",
+                    "provider_attribution": {"provider_id": JUDGE_PROVIDER, "model_id": model},
+                },
+            })
+        };
+        let line = serde_json::json!({
+            "event": "eval_distill",
+            "judge_prompt_sha256": hash("judge template"),
+            "judge_repeat": {
+                "k": 2,
+                "judge_calls": 4,
+                "findings": {
+                    "c1": {"verdicts": [true, true]},
+                    "c2": {"verdicts": [true, true]},
+                },
+            },
+        });
+        let survey = serde_json::json!({
+            "provenance": "live-record",
+            "entries": [
+                {"sequence": 0, "prompt_sha256": hash("survey"), "prompt_len": 6, "response": {"text": "{}"}},
+                reply(1, "judge one"),
+                reply(2, "judge two"),
+            ],
+        });
+        let output = serde_json::json!({
+            "provenance": "live-record",
+            "entries": [
+                reply(0, "judge one"),
+                reply(1, "judge one"),
+                reply(2, "judge two"),
+                reply(3, "judge two"),
+            ],
+        });
+        (line, survey, output)
+    }
+
+    #[test]
+    fn distill_replay_reads_v2_cassette() {
+        // The committed promoted recording, read as v1 and as its v2 fixture.
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../maos-journey-test/cassettes/j-researcher/distill-corpus-v0.promoted.json");
+        let (_, v1) = read_cassette(&path).unwrap();
+        let v2 = v2_fixture_from(&v1);
+        let (_, parsed) = parse_cassette(&path, serde_json::to_vec(&v2).unwrap()).unwrap();
+        assert_eq!(parsed, v2);
+        assert_eq!(live_layout(&parsed), live_layout(&v1));
+        assert_eq!(check_recording(&parsed), check_recording(&v1));
+        assert_eq!(check_recording(&parsed), Ok(()));
+
+        // The judge replay and the survey order give the same answer over v2 as over v1.
+        let model = "claude-sonnet-5-5";
+        let (line, survey, output) = judge_archive(model);
+        let (survey_v2, output_v2) = (v2_fixture_from(&survey), v2_fixture_from(&output));
+        let counts = verify_judge_replay(&line, &output, None, JUDGE_PROVIDER, model).unwrap();
+        assert_eq!(
+            verify_judge_replay(&line, &output_v2, None, JUDGE_PROVIDER, model),
+            Ok(counts.clone())
+        );
+        assert_eq!(
+            verify_survey_judge_order(&survey_v2, &output_v2, &counts, JUDGE_PROVIDER, model),
+            Ok(())
+        );
+
+        // A malformed or zero prompt hash on a v2 entry is refused by the guard that refuses it
+        // on v1: the binding checks, not anything about the plan keys.
+        let mut malformed = output_v2.clone();
+        malformed["entries"][1]["prompt_sha256"] = "ABC".into();
+        let error =
+            verify_judge_replay(&line, &malformed, None, JUDGE_PROVIDER, model).unwrap_err();
+        assert!(error.contains("judge reply 1: no prompt_sha256"), "{error}");
+        let mut zero = output_v2;
+        zero["entries"][2]["prompt_sha256"] = "0".repeat(64).into();
+        let error = verify_survey_judge_order(&survey_v2, &zero, &counts, JUDGE_PROVIDER, model)
+            .unwrap_err();
+        assert!(error.contains("judge reply 2 is not bound"), "{error}");
+    }
+
+    #[test]
+    fn live_admission_refuses_a_sampling_key_beside_prefer_greedy_by_presence() {
+        for key in [
+            "seed = 7777123\n",
+            "temperature = 0.0\n",
+            "top_p = 1.0\n",
+            "seed = \"sk-ant-PLANTED\"\n",
+            "top_p = [\"sk-ant-PLANTED\"]\n",
+        ] {
+            let text = judge_config_text(&format!("determinism = \"prefer-greedy\"\n{key}"));
+            for error in [live(&text).unwrap_err(), historical(&text).unwrap_err()] {
+                assert!(error.contains("never applied"), "{key}: {error}");
+                assert!(!error.contains("7777123"), "{error}");
+                assert!(!error.contains("PLANTED"), "{error}");
+            }
+        }
+        let clean = judge_config_text("determinism = \"prefer-greedy\"\n");
+        assert_eq!(
+            live(&clean).unwrap().wire_model().unwrap(),
+            "claude-sonnet-5-5"
+        );
+    }
+
+    #[test]
+    fn only_the_offline_reader_accepts_the_exact_retired_contract() {
+        let retired = judge_config_text(RETIRED);
+        let error = live(&retired).unwrap_err();
+        assert!(error.contains("never applied"), "{error}");
+        let config = historical(&retired).unwrap();
+        assert_eq!(config.wire_model().unwrap(), "claude-sonnet-5-5");
+        // The retired contract is exact: a missing or different key is refused,
+        // and so is a row with no determinism and no sampling keys at all.
+        for text in [
+            judge_config_text("temperature = 0.0\ntop_p = 1.0\n"),
+            judge_config_text("temperature = 0.5\ntop_p = 1.0\nseed = 1803\n"),
+            judge_config_text(""),
+        ] {
+            assert!(historical(&text).is_err());
+        }
+        // Read directly (no admission), a row without determinism is no
+        // contract at all.
+        let bare: JudgeConfig = toml::from_str(&judge_config_text("")).unwrap();
+        assert!(bare.wire_model().unwrap_err().contains("determinism"));
+    }
+
+    #[test]
+    fn judge_empty_incomplete_is_refused_with_reason() {
+        const MODEL: &str = "claude-sonnet-5-5";
+        let verdict = |r: &InferenceResponse| judge_reply_verdict(r, "anthropic", MODEL);
+        let cut_off = reply(StopReason::MaxTokens, "", MODEL);
+        assert_eq!(
+            verdict(&cut_off).unwrap_err(),
+            "invalid judge verdict: the answer was cut off by the output limit before any text was produced"
+        );
+        // A blank cut-off reply is the same: no text was produced.
+        assert_eq!(
+            verdict(&reply(StopReason::MaxTokens, " \n", MODEL)).unwrap_err(),
+            verdict(&cut_off).unwrap_err()
+        );
+        // The attribution checks come first and keep their wording.
+        assert_eq!(
+            verdict(&reply(StopReason::MaxTokens, "", "another-model")).unwrap_err(),
+            format!("judge reply attribution error: serving model is not the pinned {MODEL}")
+        );
+        // An empty reply that is complete keeps the generic refusal.
+        assert_eq!(
+            verdict(&reply(StopReason::StopSequence, "", MODEL)).unwrap_err(),
+            "invalid judge verdict: the reply is not exactly faithful/unfaithful"
+        );
+        // A cut-off reply that has a word decodes as that word; one that has
+        // other text is refused without echoing it.
+        assert_eq!(
+            verdict(&reply(StopReason::MaxTokens, "faithful", MODEL)),
+            Ok(true)
+        );
+        let secret = "sk-ant-planted-0000";
+        let error = verdict(&reply(StopReason::MaxTokens, secret, MODEL)).unwrap_err();
+        assert_eq!(
+            error,
+            "invalid judge verdict: the reply is not exactly faithful/unfaithful"
+        );
+        assert!(!error.contains(secret));
+    }
+
+    #[test]
+    fn judge_request_asks_prefer_greedy_and_nothing_else() {
+        let token = CapabilityToken::new(TokenId([1; 16]), 7, 0, [0; 64]);
+        let req = judge_request(
+            7,
+            token,
+            ("source", "finding"),
+            "anthropic",
+            "claude-sonnet-5-5",
+        );
+        assert_eq!(req.determinism(), Determinism::PreferGreedy);
+        assert_eq!(req.reasoning(), ReasoningIntent::default());
+        assert_eq!(
+            req.options,
+            InferenceOptions {
+                max_tokens: 8,
+                temperature: Some(0.0),
+                model_id: Some("claude-sonnet-5-5".into()),
+            }
+        );
+        assert_eq!(req.prompt, judge_prompt("source", "finding"));
+        assert_eq!(req.provider_id.as_deref(), Some("anthropic"));
+        assert!(req.fallback_provider_ids.is_empty());
+    }
 }

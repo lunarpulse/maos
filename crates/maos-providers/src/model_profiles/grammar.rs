@@ -20,10 +20,9 @@
 //! Matching is whole-string and structural; no substring or prefix test.
 
 use super::ProfileError;
-use crate::model_identity::MAX_MODEL_ID_BYTES;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) enum Class {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Class {
     Byte(u8),
     Digit,
 }
@@ -45,8 +44,8 @@ impl Class {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) enum Role {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Role {
     Literal,
     Major,
     Minor,
@@ -54,16 +53,10 @@ pub(crate) enum Role {
     Tier,
 }
 
-#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
-pub(crate) struct Position {
+#[derive(Debug, Clone, Copy)]
+struct Position {
     class: Class,
     role: Role,
-}
-
-impl Position {
-    pub(crate) const fn new(class: Class, role: Role) -> Self {
-        Self { class, role }
-    }
 }
 
 enum Node {
@@ -75,7 +68,7 @@ enum Node {
 
 /// The structured parts of an id that matched a grammar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Captures {
+pub(super) struct Captures {
     pub major: u32,
     /// `None` when the id carries no minor group; callers treat it as 0.
     pub minor: Option<u32>,
@@ -83,8 +76,8 @@ pub(crate) struct Captures {
     pub date8: Option<[u8; 8]>,
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub(crate) struct Grammar {
+#[derive(Debug, Clone)]
+pub(super) struct Grammar {
     positions: Vec<Position>,
     first: Vec<usize>,
     follow: Vec<Vec<usize>>,
@@ -379,21 +372,60 @@ impl Grammar {
 
     /// Whole-string structural match; `None` when `id` is outside the language.
     pub(super) fn parse(&self, id: &str) -> Option<Captures> {
-        parse_table(self, id)
-    }
-
-    /// Whole-string structural match for a transport-sized model id; `None`
-    /// when `id` is empty, longer than [`MAX_MODEL_ID_BYTES`] or the
-    /// position count, or outside the language. Allocation-free.
-    pub(crate) fn parse_wire(&self, id: &str) -> Option<Captures> {
         let bytes = id.as_bytes();
-        if bytes.is_empty()
-            || bytes.len() > self.positions.len()
-            || bytes.len() > MAX_MODEL_ID_BYTES
-        {
-            return None;
+        // layers[i] = reachable (state, index of predecessor in layers[i-1]).
+        let mut layers: Vec<Vec<(usize, usize)>> = vec![vec![(self.start(), 0)]];
+        for &byte in bytes {
+            let prev = layers.last()?;
+            let mut next: Vec<(usize, usize)> = Vec::new();
+            for (j, &(state, _)) in prev.iter().enumerate() {
+                for &q in self.succ(state) {
+                    if self.positions[q].class.accepts(byte) && !next.iter().any(|&(s, _)| s == q) {
+                        next.push((q, j));
+                    }
+                }
+            }
+            if next.is_empty() {
+                return None;
+            }
+            layers.push(next);
         }
-        search_on_stack(self, bytes)
+        let end = layers
+            .last()?
+            .iter()
+            .position(|&(s, _)| self.is_accepting(s))?;
+        // Walk back; the grammar is unambiguous, so the path is unique.
+        let (mut major, mut minor) = (String::new(), String::new());
+        let mut has_minor = false;
+        let mut date = Vec::new();
+        let mut idx = end;
+        for depth in (1..layers.len()).rev() {
+            let (state, pred) = layers[depth][idx];
+            match self.positions[state].role {
+                Role::Major => major.insert(0, bytes[depth - 1] as char),
+                Role::Minor => {
+                    has_minor = true;
+                    minor.insert(0, bytes[depth - 1] as char);
+                }
+                Role::Date8 => date.push(bytes[depth - 1]),
+                Role::Literal | Role::Tier => {}
+            }
+            idx = pred;
+        }
+        Some(Captures {
+            major: major.parse().ok()?,
+            minor: if has_minor {
+                Some(minor.parse().ok()?)
+            } else {
+                None
+            },
+            date8: if date.is_empty() {
+                None
+            } else {
+                date.reverse();
+                Some(date.as_slice().try_into().ok()?)
+            },
+        })
     }
 
     /// Can one id be parsed in two different ways by this grammar?
@@ -450,99 +482,4 @@ impl Grammar {
         }
         false
     }
-}
-
-/// Whole-string match by iterative depth-first search over the acyclic
-/// automaton. An id that is empty or longer than the position count cannot
-/// match and bails first. Otherwise the path is at most `bytes.len()` deep:
-/// ids up to [`MAX_MODEL_ID_BYTES`] (everything the transport admits) use
-/// fixed stack scratch with no heap; only longer offline ids use scratch
-/// sized to the input. Both run the same matcher [`search`].
-///
-/// The first accepted path is the only one because a validated automaton has
-/// a unique path per `(depth, state)`: were two equal-prefix paths to reach
-/// one state at one depth they would share the same productive suffix and the
-/// grammar would be ambiguous, which load-time validation rejects. So each
-/// `(depth, state)` is explored at most once and there is no repeated
-/// traversal.
-fn parse_table(table: &Grammar, id: &str) -> Option<Captures> {
-    let bytes = id.as_bytes();
-    if bytes.is_empty() || bytes.len() > table.positions.len() {
-        return None;
-    }
-    if bytes.len() <= MAX_MODEL_ID_BYTES {
-        search_on_stack(table, bytes)
-    } else {
-        let mut states = vec![0usize; bytes.len() + 1];
-        let mut cursor = vec![0usize; bytes.len() + 1];
-        search(table, bytes, &mut states, &mut cursor)
-    }
-}
-
-fn search_on_stack(table: &Grammar, bytes: &[u8]) -> Option<Captures> {
-    let mut states = [0usize; MAX_MODEL_ID_BYTES + 1];
-    let mut cursor = [0usize; MAX_MODEL_ID_BYTES + 1];
-    search(table, bytes, &mut states, &mut cursor)
-}
-
-/// The matcher proper; `states` and `cursor` hold at least `bytes.len() + 1`
-/// entries of `(state, next-successor)` per depth.
-fn search(
-    table: &Grammar,
-    bytes: &[u8],
-    states: &mut [usize],
-    cursor: &mut [usize],
-) -> Option<Captures> {
-    states[0] = table.start();
-    cursor[0] = 0;
-    let mut depth = 0usize;
-    loop {
-        if depth == bytes.len() {
-            // `{major}` is mandatory, so the start state never accepts.
-            if depth > 0 && table.accepting[states[depth]] {
-                return capture(table, bytes, &states[1..=depth]);
-            }
-        } else {
-            let succ = table.succ(states[depth]);
-            let mut i = cursor[depth];
-            while i < succ.len() && !table.positions[succ[i]].class.accepts(bytes[depth]) {
-                i += 1;
-            }
-            if i < succ.len() {
-                cursor[depth] = i + 1;
-                states[depth + 1] = succ[i];
-                cursor[depth + 1] = 0;
-                depth += 1;
-                continue;
-            }
-        }
-        if depth == 0 {
-            return None;
-        }
-        depth -= 1;
-    }
-}
-
-fn capture(table: &Grammar, bytes: &[u8], path: &[usize]) -> Option<Captures> {
-    let (mut major, mut minor, mut has_minor) = (0u32, 0u32, false);
-    let (mut date, mut date_len) = ([0u8; 8], 0usize);
-    for (&state, &byte) in path.iter().zip(bytes) {
-        match table.positions[state].role {
-            Role::Major => major = major.checked_mul(10)?.checked_add(u32::from(byte - b'0'))?,
-            Role::Minor => {
-                has_minor = true;
-                minor = minor.checked_mul(10)?.checked_add(u32::from(byte - b'0'))?;
-            }
-            Role::Date8 => {
-                *date.get_mut(date_len)? = byte;
-                date_len += 1;
-            }
-            Role::Literal | Role::Tier => {}
-        }
-    }
-    Some(Captures {
-        major,
-        minor: has_minor.then_some(minor),
-        date8: (date_len == 8).then_some(date),
-    })
 }

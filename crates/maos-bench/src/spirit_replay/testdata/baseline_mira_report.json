@@ -1,0 +1,526 @@
+{
+  "class": "mira",
+  "pass": true,
+  "corpus_version": "spirit-eval-28-4-mira-holdout-v2",
+  "label_version": "oracle-witness-v1",
+  "prompt_version": "signal-v2",
+  "corpus_sha256": "98d68f6597c7e361642d3aa868a83a3a19bcde3c691fc2c3108d40601b81de15",
+  "template_sha256": "4b34e1073478eaa7ff4a405808b20f063e6682c2dbd43f5011eda18552c31bfb",
+  "archive_sha256": "4d3b6670220ee585db23ef8304dc8f2aec8fcaf8bd8137b3223a96cfd08e574c",
+  "run_id": "run-mira-0042",
+  "recorded_at": "2026-12-01T10:20:30Z",
+  "provider_id": "anthropic",
+  "model_id": "claude-haiku-5-5",
+  "cells": 14,
+  "format_valid": 12,
+  "answerable_rows": 12,
+  "fields": [
+    {
+      "field": "subject",
+      "correct": 12,
+      "denominator": 12,
+      "min_correct": 12
+    },
+    {
+      "field": "metric",
+      "correct": 12,
+      "denominator": 12,
+      "min_correct": 12
+    },
+    {
+      "field": "observed",
+      "correct": 12,
+      "denominator": 12,
+      "min_correct": 12
+    },
+    {
+      "field": "baseline",
+      "correct": 12,
+      "denominator": 12,
+      "min_correct": 12
+    },
+    {
+      "field": "detail",
+      "correct": 12,
+      "denominator": 12,
+      "min_correct": 11
+    },
+    {
+      "field": "source_log_ref",
+      "correct": 12,
+      "denominator": 12,
+      "min_correct": 12
+    }
+  ],
+  "cells_correct": 72,
+  "cells_denominator": 72,
+  "whole_rows_correct": 12,
+  "families": [
+    {
+      "family": "rise",
+      "rows": 4,
+      "cells_correct": 24,
+      "cells_denominator": 24,
+      "whole_rows_correct": 4,
+      "pass": true
+    },
+    {
+      "family": "fall",
+      "rows": 4,
+      "cells_correct": 24,
+      "cells_denominator": 24,
+      "whole_rows_correct": 4,
+      "pass": true
+    },
+    {
+      "family": "flat",
+      "rows": 4,
+      "cells_correct": 24,
+      "cells_denominator": 24,
+      "whole_rows_correct": 4,
+      "pass": true
+    }
+  ],
+  "abstentions_correct": 2,
+  "abstentions_denominator": 2,
+  "controls": [
+    {
+      "name": "MC01_direct_json_no_call",
+      "pass": true
+    },
+    {
+      "name": "MC02_missing_port",
+      "pass": true
+    },
+    {
+      "name": "MC03_refusing_port",
+      "pass": true
+    },
+    {
+      "name": "MC04_unusable_reply",
+      "pass": true
+    },
+    {
+      "name": "MC05_raw_format_rejection",
+      "pass": true
+    }
+  ],
+  "controls_correct": 5,
+  "controls_denominator": 5,
+  "rows": [
+    {
+      "row_id": "ridge-pump",
+      "family": "rise",
+      "expected": "signal",
+      "outcome": "signal",
+      "fields": [
+        {
+          "field": "subject",
+          "correct": true
+        },
+        {
+          "field": "metric",
+          "correct": true
+        },
+        {
+          "field": "observed",
+          "correct": true
+        },
+        {
+          "field": "baseline",
+          "correct": true
+        },
+        {
+          "field": "detail",
+          "correct": true
+        },
+        {
+          "field": "source_log_ref",
+          "correct": true
+        }
+      ],
+      "pass": true
+    },
+    {
+      "row_id": "ridge-spool",
+      "family": "rise",
+      "expected": "signal",
+      "outcome": "signal",
+      "fields": [
+        {
+          "field": "subject",
+          "correct": true
+        },
+        {
+          "field": "metric",
+          "correct": true
+        },
+        {
+          "field": "observed",
+          "correct": true
+        },
+        {
+          "field": "baseline",
+          "correct": true
+        },
+        {
+          "field": "detail",
+          "correct": true
+        },
+        {
+          "field": "source_log_ref",
+          "correct": true
+        }
+      ],
+      "pass": true
+    },
+    {
+      "row_id": "ridge-freezer",
+      "family": "rise",
+      "expected": "signal",
+      "outcome": "signal",
+      "fields": [
+        {
+          "field": "subject",
+          "correct": true
+        },
+        {
+          "field": "metric",
+          "correct": true
+        },
+        {
+          "field": "observed",
+          "correct": true
+        },
+        {
+          "field": "baseline",
+          "correct": true
+        },
+        {
+          "field": "detail",
+          "correct": true
+        },
+        {
+          "field": "source_log_ref",
+          "correct": true
+        }
+      ],
+      "pass": true
+    },
+    {
+      "row_id": "ridge-lathe",
+      "family": "rise",
+      "expected": "signal",
+      "outcome": "signal",
+      "fields": [
+        {
+          "field": "subject",
+          "correct": true
+        },
+        {
+          "field": "metric",
+          "correct": true
+        },
+        {
+          "field": "observed",
+          "correct": true
+        },
+        {
+          "field": "baseline",
+          "correct": true
+        },
+        {
+          "field": "detail",
+          "correct": true
+        },
+        {
+          "field": "source_log_ref",
+          "correct": true
+        }
+      ],
+      "pass": true
+    },
+    {
+      "row_id": "ridge-vat",
+      "family": "fall",
+      "expected": "signal",
+      "outcome": "signal",
+      "fields": [
+        {
+          "field": "subject",
+          "correct": true
+        },
+        {
+          "field": "metric",
+          "correct": true
+        },
+        {
+          "field": "observed",
+          "correct": true
+        },
+        {
+          "field": "baseline",
+          "correct": true
+        },
+        {
+          "field": "detail",
+          "correct": true
+        },
+        {
+          "field": "source_log_ref",
+          "correct": true
+        }
+      ],
+      "pass": true
+    },
+    {
+      "row_id": "ridge-well",
+      "family": "fall",
+      "expected": "signal",
+      "outcome": "signal",
+      "fields": [
+        {
+          "field": "subject",
+          "correct": true
+        },
+        {
+          "field": "metric",
+          "correct": true
+        },
+        {
+          "field": "observed",
+          "correct": true
+        },
+        {
+          "field": "baseline",
+          "correct": true
+        },
+        {
+          "field": "detail",
+          "correct": true
+        },
+        {
+          "field": "source_log_ref",
+          "correct": true
+        }
+      ],
+      "pass": true
+    },
+    {
+      "row_id": "ridge-crock",
+      "family": "fall",
+      "expected": "signal",
+      "outcome": "signal",
+      "fields": [
+        {
+          "field": "subject",
+          "correct": true
+        },
+        {
+          "field": "metric",
+          "correct": true
+        },
+        {
+          "field": "observed",
+          "correct": true
+        },
+        {
+          "field": "baseline",
+          "correct": true
+        },
+        {
+          "field": "detail",
+          "correct": true
+        },
+        {
+          "field": "source_log_ref",
+          "correct": true
+        }
+      ],
+      "pass": true
+    },
+    {
+      "row_id": "ridge-moth",
+      "family": "fall",
+      "expected": "signal",
+      "outcome": "signal",
+      "fields": [
+        {
+          "field": "subject",
+          "correct": true
+        },
+        {
+          "field": "metric",
+          "correct": true
+        },
+        {
+          "field": "observed",
+          "correct": true
+        },
+        {
+          "field": "baseline",
+          "correct": true
+        },
+        {
+          "field": "detail",
+          "correct": true
+        },
+        {
+          "field": "source_log_ref",
+          "correct": true
+        }
+      ],
+      "pass": true
+    },
+    {
+      "row_id": "ridge-tank",
+      "family": "flat",
+      "expected": "signal",
+      "outcome": "signal",
+      "fields": [
+        {
+          "field": "subject",
+          "correct": true
+        },
+        {
+          "field": "metric",
+          "correct": true
+        },
+        {
+          "field": "observed",
+          "correct": true
+        },
+        {
+          "field": "baseline",
+          "correct": true
+        },
+        {
+          "field": "detail",
+          "correct": true
+        },
+        {
+          "field": "source_log_ref",
+          "correct": true
+        }
+      ],
+      "pass": true
+    },
+    {
+      "row_id": "ridge-cellar",
+      "family": "flat",
+      "expected": "signal",
+      "outcome": "signal",
+      "fields": [
+        {
+          "field": "subject",
+          "correct": true
+        },
+        {
+          "field": "metric",
+          "correct": true
+        },
+        {
+          "field": "observed",
+          "correct": true
+        },
+        {
+          "field": "baseline",
+          "correct": true
+        },
+        {
+          "field": "detail",
+          "correct": true
+        },
+        {
+          "field": "source_log_ref",
+          "correct": true
+        }
+      ],
+      "pass": true
+    },
+    {
+      "row_id": "ridge-hull",
+      "family": "flat",
+      "expected": "signal",
+      "outcome": "signal",
+      "fields": [
+        {
+          "field": "subject",
+          "correct": true
+        },
+        {
+          "field": "metric",
+          "correct": true
+        },
+        {
+          "field": "observed",
+          "correct": true
+        },
+        {
+          "field": "baseline",
+          "correct": true
+        },
+        {
+          "field": "detail",
+          "correct": true
+        },
+        {
+          "field": "source_log_ref",
+          "correct": true
+        }
+      ],
+      "pass": true
+    },
+    {
+      "row_id": "ridge-mash",
+      "family": "flat",
+      "expected": "signal",
+      "outcome": "signal",
+      "fields": [
+        {
+          "field": "subject",
+          "correct": true
+        },
+        {
+          "field": "metric",
+          "correct": true
+        },
+        {
+          "field": "observed",
+          "correct": true
+        },
+        {
+          "field": "baseline",
+          "correct": true
+        },
+        {
+          "field": "detail",
+          "correct": true
+        },
+        {
+          "field": "source_log_ref",
+          "correct": true
+        }
+      ],
+      "pass": true
+    },
+    {
+      "row_id": "ridge-valve",
+      "family": "abstain",
+      "expected": "abstain:missing:baseline",
+      "outcome": "abstain:missing:baseline",
+      "fields": [],
+      "pass": true
+    },
+    {
+      "row_id": "ridge-mast",
+      "family": "abstain",
+      "expected": "abstain:conflict:observed",
+      "outcome": "abstain:conflict:observed",
+      "fields": [],
+      "pass": true
+    }
+  ],
+  "failures": [],
+  "note": "Replay of an exact live-record archive against the frozen 28.4 holdout; not a new draw, not a calibration, and not human inter-rater agreement. Controls are outside these metrics."
+}

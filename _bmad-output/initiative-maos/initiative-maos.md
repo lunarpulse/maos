@@ -1,7 +1,7 @@
 ---
 type: initiative
 title: "MAOS: Standards Interop and remaining epics"
-status: in-progress
+status: done
 sources:
   - _bmad-output/initiative-maos/archive-v6/planning-artifacts/sprint-change-proposal-2026-11-13.md
   - _bmad-output/initiative-maos/archive-v6/planning-artifacts/sprint-change-proposal-2026-11-17.md
@@ -40,7 +40,7 @@ R7 (2026-12-10 residual-closure ruling; E29): Close the recorded E24–E28 resid
 
 R8 (2026-12-12 production-adoption ruling; E30): Use the measured Mira signal-v2 and Nash phrasing-v2 prompts in production while preserving strict replay of historical evidence.
 
-R9 (2026-12-14 post-GA filing ruling; E31–E34): Make model identity trustworthy and model facts reviewed data, then record reasoning intent and what was applied, serve the provider dialects the profiles describe, and carry continuations only for an approved consumer; each slice is individually filed and the manifest pin stays authoritative.
+R9 (2026-12-14 post-GA filing ruling; E31–E36, revised by operator 2026-12-19): Make model identity trustworthy and model facts reviewed data, then record reasoning intent and what was applied, serve the provider dialects the profiles describe, and carry continuations only for an approved consumer; each slice is individually filed and the manifest pin stays authoritative. E36 completes with 36.1 built and accepted as offline capture tooling, 36.2 done, and 36.3 accepted with evidence-gated refusal retained. Live vendor captures and reviewed production-golden replacement are not required; no live capture exists and interoperability for continuation and wire facts is UNVERIFIED. Synthetic fixtures remain labelled synthetic.
 
 ## Constraints
 
@@ -57,6 +57,7 @@ R9 (2026-12-14 post-GA filing ruling; E31–E34): Make model identity trustworth
 - E29 exits through its hermetic closure test.
 - E30 exits when offline captures match the measured v2 bytes and historical v1 archives replay without becoming eligible for new collection.
 - The required retrospective and preflight records exist before opening the next Enterprise-Fit epic, and release-specific approvals remain separate from epic status.
+- Final initiative closure requires E23–E36 done under their applicable criteria, including E36's revised criteria; kernel baseline 29,349; and valid requirement traceability. Release-specific approvals remain separate.
 
 ## Boundaries
 
@@ -87,3 +88,6 @@ R9 (2026-12-14 post-GA filing ruling; E31–E34): Make model identity trustworth
 - Decision (operator 2026-11-30, cutover): this tree is committed in the code repository (repo store, default output folder) and travels with code PRs; it supersedes the absolute shared output folder. The E23–E28 rows and action items are removed from the v6 tracker, and the E23–E28 v6 epic and story files on `main` are moved under `archive-v6/main-2398d248/` (or removed when byte-identical to the archive). `cargo xtask check-ticket-tree` validates the tree in CI. See `migration-record.md` § Cutover.
 - Decision (operator 2026-12-12): file production adoption separately from 28.4; use its local evidence, not a new live run.
 - Decision (operator 2026-12-14): close Epic 27 on its two filed stories and file the remaining design slices S3a–S9, plus the Epic 27 retrospective's attribution and provider-error findings, as Epics 31–34 (requirement R9). Preflight record: `_bmad-output/initiative-maos/tickets/epic-27-reasoning-model-adapter/preflight-post-ga-slices-2026-12-14.md`.
+- Decision (operator 2026-12-19): revise R9 and E36 for final closure: finish 36.1 and 36.3, retain 36.2 done, and cancel 36.4–36.7 rather than defer or complete them. Live captures, production-golden replacement, the E36 D2 sequence, and conflicting earlier closure criteria are superseded. No replacement work, credentials or spend are authorized. Actual vendor interoperability is unverified.
+- Closure (2026-12-19): initiative done with open items under the operator's 2026-12-19 scope reduction; see `_bmad-output/initiative-maos/initiative-closure-review-2026-12-19.md`. Vendor interoperability remains unverified and fixtures synthetic; hosted CI, prepush, image-size and release/landing evidence remain separate, the eight baseline maos-bin failures and retrospective residuals remain open, and no merge to main or push is implied.
+- Historical R9 before the 2026-12-19 revision: “R9 (2026-12-14 post-GA filing ruling; E31–E34): Make model identity trustworthy and model facts reviewed data, then record reasoning intent and what was applied, serve the provider dialects the profiles describe, and carry continuations only for an approved consumer; each slice is individually filed and the manifest pin stays authoritative.”

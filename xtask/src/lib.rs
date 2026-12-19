@@ -17,6 +17,8 @@ pub mod check_mock_not_in_release;
 // Story 17-5 — the model-pin currency gate's audit, exposed so `xtask/tests/` drive
 // the REAL `audit()` over planted trees (a parallel copy would prove nothing).
 pub mod check_model_currency;
+pub mod model_profile_diff;
+pub mod model_profile_steward;
 // Story 20-12 — the test-cost gates, exposed so their proven-red vectors in
 // `xtask/tests/` drive the REAL `audit` over planted trees and junit reports.
 pub mod check_test_budget;
@@ -31,6 +33,14 @@ pub mod perf_budgets;
 pub mod perf_ledger;
 pub mod release_dry_run;
 pub mod render_packages;
+pub mod vendor_capture;
+pub mod vendor_capture_cli;
+mod vendor_capture_curl;
+pub mod vendor_capture_price;
+mod vendor_capture_privacy;
+pub mod vendor_capture_record;
+mod vendor_capture_schema;
+pub mod vendor_capture_wire;
 // corpus_types + gate_common exposed so the lib-compiled gate modules
 // (check_fkcs, check_trial_attestation) can resolve `crate::gate_common`
 // (Option C leg-binding, Epic 12 retro B1). corpus_types is self-contained;

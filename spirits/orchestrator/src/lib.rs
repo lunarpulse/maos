@@ -61,9 +61,7 @@ use maos_domain::invariants::i8::A2AIntent;
 use maos_domain::orchestrator::OrchestratorInstruction;
 use maos_domain::ports::context_budget::{ContextBudgetPort, ContextReportError, ContextStatus};
 use maos_domain::ports::epistemic_scalar::ScalarPortError;
-use maos_domain::ports::inference::{
-    InferenceError, InferenceOptions, InferenceRequest, ReplyOutcome,
-};
+use maos_domain::ports::inference::{InferenceError, InferenceOptions, InferenceRequest};
 use maos_domain::ports::{EpistemicScalarPort, InferencePort};
 use maos_spirit_abi::identity::{FrameKind, HostId, SpiritId, SpiritRole};
 use maos_spirit_sdk::{spirit, Ctx, Spirit};
@@ -143,10 +141,9 @@ pub enum OrchestratorInferenceError {
     Context(ContextReportError),
     /// The completion is not a `dispatch_ambiguity` judgement.
     Completion(String),
-    /// The reply carried no text although it was accounted: it stopped on its
-    /// own (`incomplete == false`) or spent the token cap, for example on
-    /// thinking (`incomplete == true`). Not a parse failure and never a default.
-    EmptyReply { incomplete: bool },
+    /// The completion was cut off at the output limit before any text, after
+    /// its usage was reported.
+    IncompleteAnswer,
     /// Story 19-4 (D-19-4-01 A) — the root's scalar port refused the judged
     /// `dispatch_ambiguity` write (the kernel decided nothing).
     Scalar(ScalarPortError),
@@ -167,13 +164,9 @@ impl std::fmt::Display for OrchestratorInferenceError {
                 "orchestrator inference: completion is not a {SCALAR_TAG_DISPATCH_AMBIGUITY} \
                  judgement: {reason}"
             ),
-            Self::EmptyReply { incomplete: false } => {
-                f.write_str("orchestrator inference: the completion was empty (no judgement text)")
+            Self::IncompleteAnswer => {
+                f.write_str("orchestrator inference: the completion was cut off before any text")
             }
-            Self::EmptyReply { incomplete: true } => f.write_str(
-                "orchestrator inference: the completion was empty and incomplete (the token \
-                 cap was spent before any judgement text)",
-            ),
             Self::Scalar(error) => {
                 write!(f, "orchestrator inference: scalar write refused: {error}")
             }
@@ -540,7 +533,6 @@ impl Orchestrator {
                 max_tokens: AMBIGUITY_MAX_TOKENS,
                 temperature: Some(0.0),
                 model_id: binding.model_id.clone(),
-                ..Default::default()
             },
             Some(binding.provider_id.clone()),
             Vec::new(),
@@ -556,16 +548,10 @@ impl Orchestrator {
                 .map_err(OrchestratorInferenceError::Context)?;
             *self.last_context.lock().unwrap_or_else(|e| e.into_inner()) = Some(status);
         }
-        match response.outcome() {
-            ReplyOutcome::Empty => {
-                return Err(OrchestratorInferenceError::EmptyReply { incomplete: false })
-            }
-            ReplyOutcome::EmptyIncomplete => {
-                return Err(OrchestratorInferenceError::EmptyReply { incomplete: true })
-            }
-            ReplyOutcome::Text | ReplyOutcome::PartialIncomplete => {}
-        }
-        let value = parse_ambiguity(&response.text)?;
+        let text = response
+            .text_or_incomplete()
+            .map_err(|_| OrchestratorInferenceError::IncompleteAnswer)?;
+        let value = parse_ambiguity(text)?;
         Ok((
             SCALAR_TAG_DISPATCH_AMBIGUITY,
             value,
@@ -892,6 +878,86 @@ mod unit_tests {
             distillation_depth: depth,
             intent_lineage: IntentLineage::default(),
         }
+    }
+
+    /// Answers with an empty body cut off at the output cap.
+    struct CutOffPort;
+
+    impl InferencePort for CutOffPort {
+        fn complete(
+            &self,
+            _req: InferenceRequest,
+        ) -> Result<maos_domain::ports::inference::InferenceResponse, InferenceError> {
+            use maos_domain::ports::inference::{
+                InferenceResponse, ProviderAttribution, StopReason, TokenUsage,
+            };
+            Ok(InferenceResponse {
+                text: String::new(),
+                stop_reason: StopReason::MaxTokens,
+                usage: TokenUsage {
+                    input_tokens: 5,
+                    output_tokens: 8,
+                },
+                provider_attribution: ProviderAttribution {
+                    provider_id: "stub".into(),
+                    endpoint_url: "stub://".into(),
+                    model_id: None,
+                },
+            })
+        }
+    }
+
+    #[derive(Default)]
+    struct ContextLog(Mutex<Vec<u32>>);
+
+    impl ContextBudgetPort for ContextLog {
+        fn report_context_used(
+            &self,
+            used_tokens: u32,
+        ) -> Result<ContextStatus, ContextReportError> {
+            self.0.lock().unwrap().push(used_tokens);
+            Ok(ContextStatus {
+                used: used_tokens,
+                window: 1_000,
+                level: maos_domain::ports::context_budget::ContextLevel::Within,
+                crossed: None,
+            })
+        }
+    }
+
+    #[test]
+    fn orchestrator_empty_incomplete_is_typed_not_a_parse_error() {
+        let binding = OrchestratorInferenceBinding::per_pass(
+            "stub".into(),
+            Arc::new(|pid, _provider| {
+                Ok(CapabilityToken::new(
+                    maos_domain::invariants::i1::TokenId([19; 16]),
+                    pid,
+                    0,
+                    [0; 64],
+                ))
+            }),
+            Arc::new(|| Some(19)),
+        );
+        let context = Arc::new(ContextLog::default());
+        let o = Orchestrator::new("orchestrator")
+            .with_deferred_inference_port(Arc::new(CutOffPort), Arc::new(Mutex::new(Some(binding))))
+            .with_context_port(Arc::clone(&context) as Arc<dyn ContextBudgetPort>);
+        let section = split_epic("### Story 1: parse\nAccept a CSV.\n", 1)
+            .unwrap()
+            .remove(0);
+        let error = o
+            .judge_ambiguity(&section)
+            .expect_err("an empty cut-off answer");
+        assert!(
+            matches!(error, OrchestratorInferenceError::IncompleteAnswer),
+            "{error:?}"
+        );
+        assert_eq!(
+            *context.0.lock().unwrap(),
+            vec![13],
+            "the billed usage is reported before the answer is judged"
+        );
     }
 
     #[test]

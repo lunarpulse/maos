@@ -504,6 +504,8 @@ mod tests {
         text_len: usize,
         reject: Option<u16>,
         pin_refused_at: Option<bool>,
+        /// Serve a thinking-only cap exhaustion: no text, `max_tokens`.
+        capped: bool,
     }
 
     impl Mock {
@@ -518,6 +520,7 @@ mod tests {
                 text_len: 0,
                 reject: None,
                 pin_refused_at: None,
+                capped: false,
             })
         }
         fn calls(&self) -> usize {
@@ -561,23 +564,27 @@ mod tests {
                 .ok_or(ProviderError::Unconfigured)?;
             Ok(RecordedCompletion {
                 response: InferenceResponse {
-                    text: if self.text_len > 0 {
+                    text: if self.capped {
+                        String::new()
+                    } else if self.text_len > 0 {
                         "x".repeat(self.text_len)
                     } else {
                         format!("answer {}", req.prompt)
                     },
-                    stop_reason: StopReason::StopSequence,
+                    stop_reason: if self.capped {
+                        StopReason::MaxTokens
+                    } else {
+                        StopReason::StopSequence
+                    },
                     usage: TokenUsage {
                         input_tokens: 7,
                         output_tokens: 3,
-                        reasoning_tokens: None,
                     },
                     provider_attribution: ProviderAttribution {
                         provider_id: self.provider.clone(),
                         endpoint_url: self.endpoint.clone(),
                         model_id: Some(self.model.clone()),
                     },
-                    applied: Default::default(),
                 },
                 receipt_id,
             })
@@ -671,7 +678,6 @@ mod tests {
                     max_tokens: 64,
                     temperature: Some(0.0),
                     model_id: Some(model.into()),
-                    ..Default::default()
                 },
                 Some(provider.into()),
                 Vec::new(),
@@ -773,6 +779,53 @@ mod tests {
         assert!(err.contains("already exists"), "{err}");
         assert_eq!((a.calls(), b.calls()), (1, 1));
         assert_eq!(std::fs::read(&out).unwrap(), before);
+    }
+
+    #[test]
+    fn empty_incomplete_cell_scores_wrong_not_fatal_when_collected() {
+        let a = Mock::new("pa", "ma", &["ra1"]);
+        let mut b = Mock::new("pb", "mb", &["rb1"]);
+        Arc::get_mut(&mut b).unwrap().capped = true;
+        let dir = private_tempdir();
+        let out = dir.path().join("archive.json");
+        let sha = capture(
+            plan(two_jobs()),
+            &out,
+            "run-1",
+            AT,
+            fac(drivers(&[("pa", &a), ("pb", &b)])),
+        )
+        .expect("a capped empty completion is recorded, not a halted run");
+        assert_eq!((a.calls(), b.calls()), (1, 1));
+        let jobs = two_jobs();
+        let cells: Vec<Cell<'_>> = jobs
+            .iter()
+            .map(|j| Cell {
+                row_id: &j.row_id,
+                family: &j.family,
+                provider_id: &j.provider_id,
+                model_id: &j.model_id,
+            })
+            .collect();
+        let expected = Expected {
+            class: "orchestrator",
+            corpus_version: "c1",
+            corpus_sha256: CORPUS,
+            label_version: "l1",
+            prompt_version: "p1",
+            template_sha256: TEMPLATE,
+            cells: &cells,
+        };
+        let arch = archive::read(&out, &expected, &sha).unwrap();
+        let r = arch
+            .port(1)
+            .unwrap()
+            .complete(jobs[1].request.clone())
+            .unwrap();
+        assert_eq!(
+            (r.text.as_str(), r.stop_reason),
+            ("", StopReason::MaxTokens)
+        );
     }
 
     #[test]

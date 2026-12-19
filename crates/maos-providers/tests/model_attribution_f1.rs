@@ -7,7 +7,7 @@ mod support;
 
 use maos_domain::invariants::i1::{CapabilityToken, TokenId};
 use maos_domain::ports::inference::{
-    InferenceOptions, InferenceRequest, ModelObservation, TokenUsage,
+    Applied, InferenceOptions, InferenceRequest, ModelObservation, TokenUsage,
 };
 use maos_domain::ports::io_subsystem::{HttpExchange, IoError};
 use maos_domain::ports::{IoSubsystemPort, SecretKey};
@@ -47,8 +47,7 @@ impl Kind {
             Self::Ollama => "ollama",
         }
     }
-    /// A reviewed configured model for the provider (`xtask/model-profiles.toml`);
-    /// the wire guard rejects unreviewed selectors.
+    /// A model the reviewed profile knows for this provider.
     fn default_model(self) -> &'static str {
         match self {
             Self::Anthropic => "claude-haiku-5-5",
@@ -58,9 +57,9 @@ impl Kind {
             Self::Ollama => "llama3.1:8b",
         }
     }
-    /// A reviewed explicit pin. Gemini only permits a pin equal to its
-    /// configured model and Ollama is exact-only, so both pin their default;
-    /// the others pin a different reviewed model than the default.
+    /// A known model other than [`Self::default_model`], where the profile
+    /// knows two (Gemini only serves its configured model, and the profile
+    /// lists one Ollama model).
     fn pin_model(self) -> &'static str {
         match self {
             Self::Anthropic => "claude-sonnet-5-5",
@@ -93,13 +92,16 @@ impl Kind {
         }
     }
     fn driver(self, wire: Arc<Wire>, default: &str) -> Box<dyn Provider> {
+        self.keyed_driver(wire, default, API_KEY)
+    }
+    fn keyed_driver(self, wire: Arc<Wire>, default: &str, key: &str) -> Box<dyn Provider> {
         let url = "https://test.invalid".to_owned();
         match self {
             Self::Anthropic => Box::new(
-                AnthropicProvider::with_api_key(wire, url, default.into(), API_KEY.into()).unwrap(),
+                AnthropicProvider::with_api_key(wire, url, default.into(), key.into()).unwrap(),
             ),
             Self::OpenAi => Box::new(
-                OpenAiProvider::with_api_key(wire, url, default.into(), API_KEY.into()).unwrap(),
+                OpenAiProvider::with_api_key(wire, url, default.into(), key.into()).unwrap(),
             ),
             Self::Kimi => Box::new(
                 OpenAiProvider::compatible(
@@ -108,12 +110,12 @@ impl Kind {
                     wire,
                     url,
                     default.into(),
-                    Some(Arc::new(Store(SecretKey::KimiApiKey, API_KEY.into()))),
+                    Some(Arc::new(Store(SecretKey::KimiApiKey, key.into()))),
                 )
                 .unwrap(),
             ),
             Self::Gemini => Box::new(
-                GeminiProvider::with_api_key(wire, url, default.into(), API_KEY.into()).unwrap(),
+                GeminiProvider::with_api_key(wire, url, default.into(), key.into()).unwrap(),
             ),
             Self::Ollama => Box::new(OllamaProvider::new(wire, url, default.into()).unwrap()),
         }
@@ -180,7 +182,6 @@ fn request(pin: Option<&str>) -> InferenceRequest {
             max_tokens: 42,
             temperature: None,
             model_id: pin.map(str::to_owned),
-            ..Default::default()
         },
         None,
         vec![],
@@ -191,7 +192,14 @@ fn request(pin: Option<&str>) -> InferenceRequest {
 fn exact_wire_identity_is_observed_for_defaults_and_pins() {
     for kind in KINDS {
         for pin in [None, Some(kind.pin_model())] {
-            let default = kind.default_model();
+            // Gemini only permits a pin equal to its configured model; the
+            // profile lists one Ollama model, so its pin is served over a
+            // configured default the profile does not know.
+            let default = match (kind, pin) {
+                (Kind::Gemini, Some(pin)) => pin,
+                (Kind::Ollama, Some(_)) => "qwen3:8b",
+                _ => kind.default_model(),
+            };
             let requested = pin.unwrap_or(default);
             let mut reply = kind.reply();
             reply[kind.field()] = json!(requested);
@@ -315,8 +323,9 @@ fn an_already_filled_slot_cannot_turn_a_mismatch_into_success() {
             usage: TokenUsage {
                 input_tokens: 1,
                 output_tokens: 2,
-                reasoning_tokens: None,
             },
+            applied: Applied::NOT_CAPTURED,
+            reasoning_tokens: None,
         })
         .unwrap();
         let req = request(None).with_model_observation(slot.clone());
@@ -340,12 +349,15 @@ fn an_already_filled_slot_cannot_turn_a_mismatch_into_success() {
 fn requested_credential_echo_is_refused_before_exchange() {
     for kind in [Kind::Anthropic, Kind::OpenAi, Kind::Kimi, Kind::Gemini] {
         let wire = Wire::new(&kind.reply());
-        let driver = kind.driver(wire.clone(), API_KEY);
+        // The credential is a model the profile knows and the driver serves, so
+        // only the credential comparison can refuse the pin.
+        let credential = kind.default_model();
+        let driver = kind.keyed_driver(wire.clone(), credential, credential);
         let slot = Arc::new(OnceLock::<ModelObservation>::new());
-        let req = request(Some(API_KEY)).with_model_observation(slot.clone());
+        let req = request(Some(credential)).with_model_observation(slot.clone());
         let error = driver.complete(&req).unwrap_err();
         assert!(matches!(error, ProviderError::ModelPinRefused), "{kind:?}");
-        assert!(!error.to_string().contains(API_KEY), "{kind:?}");
+        assert!(!error.to_string().contains(credential), "{kind:?}");
         assert!(slot.get().is_none(), "{kind:?}");
         assert!(wire.exchanges.lock().unwrap().is_empty(), "{kind:?}");
     }

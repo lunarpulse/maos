@@ -14,7 +14,7 @@ use std::fmt;
 
 use maos_domain::invariants::i1::CapabilityToken;
 use maos_domain::ports::inference::{
-    InferenceError, InferenceOptions, InferencePort, InferenceRequest, ReplyOutcome,
+    InferenceError, InferenceOptions, InferencePort, InferenceRequest,
 };
 use maos_spirit_abi::lifecycle::Spirit;
 
@@ -56,9 +56,8 @@ pub enum HelloError {
     InvalidDisclosure(String),
     /// Strict mode refused the served provider/model or the introduction text.
     StrictMismatch(String),
-    /// The reply carried no text: it stopped on its own (`incomplete == false`)
-    /// or spent the token cap first (`incomplete == true`). Ordinary turns only.
-    EmptyReply { incomplete: bool },
+    /// The introduction was cut off at the output limit before any text.
+    IncompleteAnswer,
 }
 
 impl fmt::Display for HelloError {
@@ -68,13 +67,7 @@ impl fmt::Display for HelloError {
             Self::Ambiguous { tag, prompt } => write!(f, "[{tag}] {prompt}"),
             Self::InvalidDisclosure(m) => write!(f, "invalid disclosure: {m}"),
             Self::StrictMismatch(m) => write!(f, "strict introduction refused: {m}"),
-            Self::EmptyReply { incomplete: false } => {
-                f.write_str("the completion was empty (no introduction text)")
-            }
-            Self::EmptyReply { incomplete: true } => f.write_str(
-                "the completion was empty and incomplete (the token cap was spent before any \
-                 introduction text)",
-            ),
+            Self::IncompleteAnswer => f.write_str("the introduction was cut off before any text"),
         }
     }
 }
@@ -309,6 +302,8 @@ pub fn run_strict(
         Some(model),
     );
     let resp = port.complete(req).map_err(HelloError::Inference)?;
+    resp.text_or_incomplete()
+        .map_err(|_| HelloError::IncompleteAnswer)?;
     let served = &resp.provider_attribution;
     if served.provider_id != provider || served.model_id.as_deref() != Some(model) {
         return Err(HelloError::StrictMismatch(format!(
@@ -342,7 +337,6 @@ fn request(
             max_tokens: 256,
             temperature: None,
             model_id: model.map(str::to_string),
-            ..Default::default()
         },
         provider.map(str::to_string),
         vec![],
@@ -357,13 +351,11 @@ fn run_prompt(
     disclosure: &HelloDisclosure,
 ) -> Result<HelloResponse, HelloError> {
     let introduction = match inference.complete(request(token, prompt, None, None)) {
-        Ok(resp) => match resp.outcome() {
-            ReplyOutcome::Empty => return Err(HelloError::EmptyReply { incomplete: false }),
-            ReplyOutcome::EmptyIncomplete => {
-                return Err(HelloError::EmptyReply { incomplete: true })
-            }
-            ReplyOutcome::Text | ReplyOutcome::PartialIncomplete => resp.text,
-        },
+        Ok(resp) => {
+            resp.text_or_incomplete()
+                .map_err(|_| HelloError::IncompleteAnswer)?;
+            resp.text
+        }
         Err(InferenceError::Unconfigured) => String::from(
             "Hello, I am the MAOS reference Spirit. \
                  Inference is unconfigured — set MAOS_ANTHROPIC_API_KEY \
@@ -497,20 +489,83 @@ mod tests {
                 usage: TokenUsage {
                     input_tokens: 10,
                     output_tokens: 50,
-                    reasoning_tokens: None,
                 },
                 provider_attribution: ProviderAttribution {
                     provider_id: "mock".into(),
                     endpoint_url: "http://mock".into(),
                     model_id: None,
                 },
-                applied: Default::default(),
             })
         }
     }
 
     fn zero_token() -> CapabilityToken {
         CapabilityToken::new(TokenId::ZERO, 0, 0, [0u8; 64])
+    }
+
+    /// Answers `text` with the given stop reason.
+    struct StoppedPort {
+        text: &'static str,
+        stop: StopReason,
+    }
+
+    impl InferencePort for StoppedPort {
+        fn complete(&self, _req: InferenceRequest) -> Result<InferenceResponse, InferenceError> {
+            Ok(InferenceResponse {
+                text: self.text.into(),
+                stop_reason: self.stop.clone(),
+                usage: TokenUsage {
+                    input_tokens: 5,
+                    output_tokens: 8,
+                },
+                provider_attribution: ProviderAttribution {
+                    provider_id: "mock".into(),
+                    endpoint_url: "http://mock".into(),
+                    model_id: Some("m".into()),
+                },
+            })
+        }
+    }
+
+    #[test]
+    fn hello_empty_incomplete_is_an_error_not_an_empty_introduction() {
+        let cut_off = StoppedPort {
+            text: "",
+            stop: StopReason::MaxTokens,
+        };
+        let ordinary = run(&cut_off, zero_token(), "/tmp/t/transparency.sqlite");
+        assert!(
+            matches!(ordinary, Err(HelloError::IncompleteAnswer)),
+            "{ordinary:?}"
+        );
+        let disclosure = HelloDisclosure::new(
+            Scope::ProviderInfer {
+                provider: "mock".into(),
+            },
+            "assistive".into(),
+            vec!["assistive".into()],
+            "/tmp/t/transparency.sqlite".into(),
+        )
+        .unwrap();
+        let strict = run_strict(&cut_off, zero_token(), &disclosure, "mock", "m");
+        assert!(
+            matches!(strict, Err(HelloError::IncompleteAnswer)),
+            "{strict:?}"
+        );
+        // A cut-off answer that has text, and an empty complete one, are
+        // not this error: the first is returned, the second is unchanged.
+        let truncated = StoppedPort {
+            text: "Hello, I am the",
+            stop: StopReason::MaxTokens,
+        };
+        let kept = run(&truncated, zero_token(), "/tmp/t/transparency.sqlite").unwrap();
+        assert_eq!(kept.introduction, "Hello, I am the");
+        let empty = StoppedPort {
+            text: "",
+            stop: StopReason::StopSequence,
+        };
+        let blank = run(&empty, zero_token(), "/tmp/t/transparency.sqlite").unwrap();
+        assert_eq!(blank.introduction, "");
     }
 
     #[test]
@@ -652,54 +707,5 @@ mod tests {
             .as_str()
             .expect("tier must be a string");
         assert_eq!(tier, "T0");
-    }
-
-    /// Answers one fixed reply with a chosen stop reason.
-    struct ScriptedReply {
-        text: &'static str,
-        stop: StopReason,
-    }
-
-    impl InferencePort for ScriptedReply {
-        fn complete(&self, _req: InferenceRequest) -> Result<InferenceResponse, InferenceError> {
-            Ok(InferenceResponse {
-                text: self.text.into(),
-                stop_reason: self.stop.clone(),
-                usage: TokenUsage {
-                    input_tokens: 10,
-                    output_tokens: 50,
-                    reasoning_tokens: None,
-                },
-                provider_attribution: ProviderAttribution {
-                    provider_id: "mock".into(),
-                    endpoint_url: "http://mock".into(),
-                    model_id: None,
-                },
-                applied: Default::default(),
-            })
-        }
-    }
-
-    #[test]
-    fn hello_empty_incomplete_is_an_error_not_an_empty_introduction() {
-        for (text, stop, incomplete) in [
-            ("", StopReason::MaxTokens, true),
-            (" \n", StopReason::MaxTokens, true),
-            ("", StopReason::StopSequence, false),
-        ] {
-            let port = ScriptedReply { text, stop };
-            let err = run(&port, zero_token(), "/tmp/t/transparency.sqlite").unwrap_err();
-            assert!(
-                matches!(&err, HelloError::EmptyReply { incomplete: i } if *i == incomplete),
-                "{text:?}: {err}"
-            );
-        }
-        // Partial text keeps today's behavior: it is the introduction.
-        let port = ScriptedReply {
-            text: "I am the",
-            stop: StopReason::MaxTokens,
-        };
-        let resp = run(&port, zero_token(), "/tmp/t/transparency.sqlite").unwrap();
-        assert_eq!(resp.introduction, "I am the");
     }
 }

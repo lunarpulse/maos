@@ -5,9 +5,10 @@
 //! the domain port carries capability/telemetry/audit concerns; the driver
 //! trait is pure request/response translation over an injected transport.
 
-use maos_domain::ports::inference::{InferenceRequest, InferenceResponse, ModelObservation};
-
-use crate::model_identity::audit_safe_model_id;
+use maos_domain::ports::inference::{
+    Applied, AppliedParams, Degradation, InferenceRequest, InferenceResponse, ModelObservation,
+    ThinkingApplied, Unsatisfiable,
+};
 
 /// One completion plus the vendor's own receipt for that exact wire exchange.
 #[derive(Debug, Clone, PartialEq)]
@@ -44,6 +45,14 @@ pub trait Provider: Send + Sync {
         ))
     }
 
+    /// Side-effect-free check that `req`'s reasoning intent can be honored as
+    /// asked by the model this driver would serve it with. A refusal here is
+    /// exactly the refusal `complete` raises before any transport call, so a
+    /// caller that reserves spend can decline first. The default accepts.
+    fn check_intent(&self, _req: &InferenceRequest) -> Result<(), ProviderError> {
+        Ok(())
+    }
+
     /// Verify, before any call, that this driver can record `req`: a safe
     /// configured receipt endpoint and every driver-specific request
     /// constraint. The default refuses; a driver that overrides
@@ -63,6 +72,14 @@ pub trait Provider: Send + Sync {
     /// Ollama (which has no api_key) overrides with a hash of `base_url`.
     fn credential_fingerprint(&self) -> u64 {
         u64::MAX
+    }
+
+    /// What the recording behind a replay driver says each of its exchanges
+    /// applied, in recording order. A live driver has no recording and answers
+    /// `None`. This is evidence read from the recording, never an observation
+    /// of the replayed call.
+    fn recorded_applied(&self) -> Option<Vec<Applied>> {
+        None
     }
 }
 
@@ -162,15 +179,50 @@ pub(crate) fn post_exchange(
     response_header: &str,
 ) -> Result<maos_domain::ports::io_subsystem::HttpExchange, ProviderError> {
     let bytes = serde_json::to_vec(body).map_err(|e| ProviderError::Serde(e.to_string()))?;
+    post_exchange_bytes(
+        transport,
+        url,
+        &bytes,
+        headers,
+        response_header,
+        Rejection::Excerpt,
+    )
+}
+
+/// What a rejection keeps of the vendor's body.
+#[derive(Clone, Copy)]
+pub(crate) enum Rejection {
+    /// The bounded, credential-checked excerpt of [`rejection_excerpt`].
+    Excerpt,
+    /// Nothing but the status and the validated retry delay: the request
+    /// carried private state the vendor's message may quote.
+    StatusOnly,
+}
+
+/// The fixed body of a rejection that keeps no excerpt.
+const WITHHELD_BODY: &str = "[body withheld: the request carried private state]";
+
+/// As [`post_exchange`], for a body already serialized.
+pub(crate) fn post_exchange_bytes(
+    transport: &dyn maos_domain::ports::IoSubsystemPort,
+    url: &str,
+    bytes: &[u8],
+    headers: &[(&str, &str)],
+    response_header: &str,
+    rejection: Rejection,
+) -> Result<maos_domain::ports::io_subsystem::HttpExchange, ProviderError> {
     let reply = transport
-        .http_post_exchange(url, &bytes, headers, response_header)
+        .http_post_exchange(url, bytes, headers, response_header)
         .map_err(transport_error)?;
     if (200..=299).contains(&reply.status) {
         return Ok(reply);
     }
     Err(ProviderError::ProviderRejected {
         status: reply.status,
-        body: rejection_excerpt(&reply.body, headers),
+        body: match rejection {
+            Rejection::Excerpt => rejection_excerpt(&reply.body, headers),
+            Rejection::StatusOnly => WITHHELD_BODY.to_owned(),
+        },
         retry_after_ms: (reply.status == 429
             && response_header.eq_ignore_ascii_case("retry-after"))
         .then(|| reply.header.as_deref().and_then(retry_after_ms))
@@ -214,11 +266,92 @@ pub(crate) fn post_json(
 }
 
 /// What one parsed exchange yields: the response, its body (for the wire id
-/// and served model) and the requested response header.
+/// and served model), the requested response header, what the request was
+/// sent with and the reply's reasoning breakdown.
 pub(crate) struct Wire {
     pub(crate) response: InferenceResponse,
     pub(crate) json: serde_json::Value,
     pub(crate) header: Option<String>,
+    pub(crate) applied: AppliedParams,
+    pub(crate) reasoning_tokens: Option<u32>,
+}
+
+/// Refuse `req` when it asks to `Refuse` what cannot be honored, naming only
+/// the fixed setting name, never the model or any request text.
+pub(crate) fn refuse_unsatisfiable(
+    req: &InferenceRequest,
+    degradations: &[Degradation],
+) -> Result<(), ProviderError> {
+    match degradations.first() {
+        Some(first) if req.reasoning().if_unsatisfiable == Unsatisfiable::Refuse => {
+            Err(ProviderError::Serde(format!(
+                "reasoning intent unsatisfiable: {}",
+                first.as_str()
+            )))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// What a driver with no reviewed reasoning facts sends: the request as
+/// built, with any effort it was asked for recorded as not carried (or
+/// refused under [`Unsatisfiable::Refuse`]).
+pub(crate) fn plain_applied(
+    req: &InferenceRequest,
+    model: &str,
+) -> Result<AppliedParams, ProviderError> {
+    let degradations: Vec<Degradation> = req
+        .reasoning()
+        .effort
+        .map(|_| Degradation::EffortNotCarried)
+        .into_iter()
+        .collect();
+    refuse_unsatisfiable(req, &degradations)?;
+    Ok(AppliedParams {
+        model: model.to_owned(),
+        effort: None,
+        thinking: ThinkingApplied::Unknown,
+        greedy_applied: req.options.temperature == Some(0.0),
+        wire_output_cap: req.options.max_tokens,
+        degradations,
+        profile_source: "none".into(),
+        profile_verified: None,
+    })
+}
+
+/// The reply's optional reasoning-token count at `path`, which sits inside
+/// `output_tokens` and is never added to it. Absent (or inside a `null`
+/// container) is `None`; a present container that is not an object is a typed
+/// refusal; a present value must be a `u32` integer no larger
+/// than `output_tokens`, else a typed refusal.
+pub(crate) fn reasoning_breakdown(
+    json: &serde_json::Value,
+    path: &[&str],
+    output_tokens: u32,
+) -> Result<Option<u32>, ProviderError> {
+    let key = path.join(".");
+    let mut node = json;
+    for (depth, part) in path.iter().enumerate() {
+        match node.get(part) {
+            None if node.is_object() => return Ok(None),
+            Some(serde_json::Value::Null) if depth + 1 < path.len() => return Ok(None),
+            Some(next) => node = next,
+            // A present container that is not an object is malformed, not
+            // absent; the value is never quoted.
+            None => return Err(ProviderError::Serde(format!("invalid {key}"))),
+        }
+    }
+    let count = node
+        .as_u64()
+        .ok_or_else(|| ProviderError::Serde(format!("invalid {key}")))?;
+    let count =
+        u32::try_from(count).map_err(|_| ProviderError::Serde(format!("{key} exceeds u32")))?;
+    if count > output_tokens {
+        return Err(ProviderError::Serde(format!(
+            "{key} exceeds the output token count"
+        )));
+    }
+    Ok(Some(count))
 }
 
 /// Parse a 2xx exchange body into the wire JSON. A repeated member name in any
@@ -334,6 +467,17 @@ pub fn valid_vendor_receipt(id: &str) -> bool {
         && !fixture_marker(id)
 }
 
+/// Whether `id` is a bounded, audit-safe model token: 1..=256 bytes of ASCII
+/// letters, digits and `._:/-`, not URL-shaped (no `://`). Slashes (namespaces)
+/// and colons (Ollama tags) are kept. The length is checked before any scan.
+pub(crate) fn audit_safe_model_id(id: &str) -> bool {
+    (1..=256).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._:/-".contains(&b))
+        && !id.contains("://")
+}
+
 /// The model id a reply names, only when it satisfies [`audit_safe_model_id`].
 /// Nothing is normalized.
 pub(crate) fn returned_model(value: Option<&serde_json::Value>) -> Option<String> {
@@ -371,28 +515,37 @@ fn echoes_credential(model: &str, credential: &str) -> bool {
 
 /// Preflight of the resolved `model` before any transport or recorded
 /// authorization: it must be an audit-safe token, must not echo `credential`
-/// (when the driver has one), and must resolve to a wire policy for
-/// `provider`. Success returns that policy. A refusal is
+/// (when the driver has one) and must be known to the reviewed profile for
+/// `provider` ([`crate::known_models::check`]). Every driver entry point calls
+/// this, so the rule lives in one place. A refusal is
 /// [`ProviderError::ModelPinRefused`] when the request pins a model
 /// (`req.options.model_id`), else [`ProviderError::Unconfigured`] (the
 /// configured selector is unusable). Neither the model nor the credential
-/// appears in the error.
+/// appears in the error: a pin may echo a credential, and a field on the
+/// variant would be visible to the kernel.
 pub(crate) fn validate_request_model(
-    req: &InferenceRequest,
     provider: &str,
+    req: &InferenceRequest,
     model: &str,
     credential: Option<&str>,
-) -> Result<crate::model_wire::WirePolicy, ProviderError> {
-    if audit_safe_model_id(model) && !credential.is_some_and(|c| echoes_credential(model, c)) {
-        if let Some(policy) = crate::model_wire::policy(provider, model)? {
-            return Ok(policy);
-        }
+) -> Result<(), ProviderError> {
+    if audit_safe_model_id(model)
+        && !credential.is_some_and(|c| echoes_credential(model, c))
+        && crate::known_models::check(provider, model).is_ok()
+    {
+        return Ok(());
     }
-    Err(if req.options.model_id.is_some() {
+    Err(refuse_model(req))
+}
+
+/// The refusal for a model the reviewed profile does not resolve: a pin the
+/// request supplied, else the unusable configured selector. It carries no id.
+pub(crate) fn refuse_model(req: &InferenceRequest) -> ProviderError {
+    if req.options.model_id.is_some() {
         ProviderError::ModelPinRefused
     } else {
         ProviderError::Unconfigured
-    })
+    }
 }
 
 /// Drop the attributed model when it echoes `credential` (see
@@ -415,6 +568,8 @@ pub(crate) fn finish_live(
     req: &InferenceRequest,
     requested_model: &str,
     mut response: InferenceResponse,
+    applied: AppliedParams,
+    reasoning_tokens: Option<u32>,
 ) -> Result<InferenceResponse, ProviderError> {
     if req.captures_model_observation() {
         let matches = !requested_model.is_empty()
@@ -424,6 +579,8 @@ pub(crate) fn finish_live(
             requested_model: requested_model.to_owned(),
             usage: response.usage,
             returned_model: response.provider_attribution.model_id.clone(),
+            applied: Applied::Recorded(applied),
+            reasoning_tokens,
         };
         if req.publish_model_observation(observation) {
             if !matches {
@@ -700,50 +857,6 @@ pub fn usage_count(usage: Option<&serde_json::Value>, key: &str) -> Result<u32, 
     u32::try_from(count).map_err(|_| ProviderError::Serde(format!("usage.{key} exceeds u32")))
 }
 
-/// An optional vendor token breakdown at `path`: a missing leaf, or a missing
-/// or `null` parent object, is `None`; a present leaf (including `null`) must
-/// be a non-negative integer that fits `u32`, else refused as a malformed
-/// response like the billed counts.
-pub(crate) fn usage_breakdown(
-    usage: Option<&serde_json::Value>,
-    path: &[&str],
-) -> Result<Option<u32>, ProviderError> {
-    let name = || path.join(".");
-    let mut node = usage;
-    for key in path {
-        node = match node {
-            None | Some(serde_json::Value::Null) => return Ok(None),
-            Some(serde_json::Value::Object(map)) => map.get(*key),
-            Some(_) => return Err(ProviderError::Serde(format!("invalid usage.{}", name()))),
-        };
-    }
-    match node {
-        None => Ok(None),
-        Some(v) => {
-            let count = v.as_u64().ok_or_else(|| {
-                ProviderError::Serde(format!("missing or invalid usage.{}", name()))
-            })?;
-            u32::try_from(count)
-                .map(Some)
-                .map_err(|_| ProviderError::Serde(format!("usage.{} exceeds u32", name())))
-        }
-    }
-}
-
-/// A reasoning breakdown is a subset of the inclusive billed output total;
-/// one above it is a malformed response.
-pub(crate) fn check_breakdown_subset(
-    reasoning: Option<u32>,
-    output: u32,
-) -> Result<(), ProviderError> {
-    match reasoning {
-        Some(r) if r > output => Err(ProviderError::Serde(
-            "reasoning tokens exceed output tokens".into(),
-        )),
-        _ => Ok(()),
-    }
-}
-
 pub(crate) fn vendor_stop(reason: &str) -> maos_domain::ports::inference::StopReason {
     maos_domain::ports::inference::StopReason::ProviderStop(
         if reason.len() > 64 {
@@ -753,4 +866,250 @@ pub(crate) fn vendor_stop(reason: &str) -> maos_domain::ports::inference::StopRe
         }
         .into(),
     )
+}
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    use maos_domain::invariants::i1::{CapabilityToken, TokenId};
+    use maos_domain::ports::inference::{
+        Applied, AppliedParams, InferenceOptions, InferenceRequest, ModelObservation,
+    };
+    use maos_domain::ports::io_subsystem::IoError;
+    use maos_domain::ports::IoSubsystemPort;
+
+    /// Answers every POST with a canned body; counts calls and keeps the bodies.
+    pub(crate) struct Canned {
+        reply: Vec<u8>,
+        calls: AtomicUsize,
+        bodies: Mutex<Vec<serde_json::Value>>,
+    }
+
+    impl Canned {
+        pub(crate) fn new(reply: &serde_json::Value) -> Arc<Self> {
+            Arc::new(Self {
+                reply: serde_json::to_vec(reply).unwrap(),
+                calls: AtomicUsize::new(0),
+                bodies: Mutex::default(),
+            })
+        }
+
+        pub(crate) fn calls(&self) -> usize {
+            self.calls.load(Ordering::SeqCst)
+        }
+
+        pub(crate) fn bodies(&self) -> Vec<serde_json::Value> {
+            self.bodies.lock().unwrap().clone()
+        }
+    }
+
+    impl IoSubsystemPort for Canned {
+        fn http_get(&self, _url: &str) -> Result<Vec<u8>, IoError> {
+            unimplemented!()
+        }
+
+        fn http_post(
+            &self,
+            _url: &str,
+            body: &[u8],
+            _headers: &[(&str, &str)],
+        ) -> Result<Vec<u8>, IoError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.bodies
+                .lock()
+                .unwrap()
+                .push(serde_json::from_slice(body).unwrap());
+            Ok(self.reply.clone())
+        }
+    }
+
+    pub(crate) fn request(options: InferenceOptions) -> InferenceRequest {
+        InferenceRequest::new(
+            7,
+            CapabilityToken::new(TokenId::ZERO, 7, 0, [0; 64]),
+            "PROMPT-TEXT-MARKER".into(),
+            options,
+            None,
+            Vec::new(),
+        )
+    }
+
+    /// Exercise resumed prompt transitions through a real driver with synthetic
+    /// prompt-bound state. The existing production gate cannot mint that state.
+    pub(crate) fn assert_system_prompt_transitions(
+        provider: &dyn super::Provider,
+        transport: &Canned,
+        endpoint: &str,
+        generation: maos_domain::ports::continuation::CredentialGeneration,
+        surface: &crate::tool_turn::Surface<'_>,
+        base: InferenceRequest,
+    ) {
+        use crate::tool_turn::{hold, BindingParts, Vetted};
+        use maos_domain::ports::continuation::{
+            AuthenticatedScope, ContinuationOutcome, ContinuationRefusal, ContinuationRequest,
+            OwnerAuthority, ToolDefinition,
+        };
+
+        let original = "SYSTEM-ORIGINAL-SENTINEL";
+        let changed = "SYSTEM-CHANGED-SENTINEL";
+        let artifact = b"ARTIFACT-PRIVATE-SENTINEL";
+        let tools = vec![ToolDefinition {
+            name: "calendar".into(),
+            description: "TOOL-PRIVATE-SENTINEL".into(),
+            input_schema: serde_json::json!({"type":"object"}),
+        }];
+        let owner = OwnerAuthority::new(|_| {
+            Some(AuthenticatedScope {
+                principal: "alice".into(),
+                task: "task".into(),
+            })
+        })
+        .owner_of(&base.capability_token);
+        let context = BindingParts {
+            provider: surface.provider,
+            endpoint,
+            model: surface.model,
+            thinking: surface.thinking,
+            setting: surface.setting,
+            api_version: surface.api_version,
+            generation: generation.bound_bytes(),
+            principal: "alice",
+            task: "task",
+            spirit_pid: base.spirit_pid,
+            prompt: &base.prompt,
+            system: Some(original),
+            tools: &tools,
+        }
+        .digest();
+        let held = hold(
+            surface.kind,
+            artifact,
+            &Vetted {
+                context,
+                resumed: false,
+                calls: Vec::new(),
+            },
+        );
+        for system in [Some(original), Some(changed), None] {
+            for preflight in [true, false] {
+                let req = base.clone().with_continuation(ContinuationRequest::resumed(
+                    owner.clone(),
+                    system.map(str::to_owned),
+                    tools.clone(),
+                    held.clone(),
+                    vec![],
+                ));
+                let result = if preflight {
+                    provider.check_intent(&req)
+                } else {
+                    provider.complete(&req).map(drop)
+                };
+                let Err(super::ProviderError::Serde(message)) = result else {
+                    panic!("expected typed continuation refusal: {result:?}");
+                };
+                for secret in [
+                    original,
+                    changed,
+                    "ARTIFACT-PRIVATE-SENTINEL",
+                    "TOOL-PRIVATE-SENTINEL",
+                    "credential-sentinel",
+                ] {
+                    assert!(!message.contains(secret), "{message}");
+                }
+                let outcome = req.continuation().unwrap().outcome();
+                if system == Some(original) {
+                    assert!(
+                        message.contains("continuation evidence is insufficient"),
+                        "{message}"
+                    );
+                    assert!(matches!(
+                        outcome,
+                        Some(ContinuationOutcome::Refused(ContinuationRefusal::Malformed))
+                    ));
+                } else {
+                    assert_eq!(message, "request refused: continuation binding_mismatch");
+                    assert!(matches!(
+                        outcome,
+                        Some(ContinuationOutcome::Dropped(
+                            ContinuationRefusal::BindingMismatch
+                        ))
+                    ));
+                }
+                assert_eq!(transport.calls(), 0);
+            }
+        }
+    }
+
+    /// `req` with an empty capture slot installed, and the slot.
+    pub(crate) fn captured(
+        req: InferenceRequest,
+    ) -> (InferenceRequest, Arc<OnceLock<ModelObservation>>) {
+        let slot = Arc::new(OnceLock::new());
+        (req.with_model_observation(Arc::clone(&slot)), slot)
+    }
+
+    /// The `AppliedParams` a driver published into `slot`.
+    pub(crate) fn published(slot: &OnceLock<ModelObservation>) -> AppliedParams {
+        match &slot
+            .get()
+            .expect("the driver published an observation")
+            .applied
+        {
+            Applied::Recorded(params) => params.clone(),
+            other => panic!("expected a recorded Applied, got {other:?}"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod breakdown_tests {
+    use super::*;
+    use serde_json::json;
+
+    const PATH: [&str; 3] = ["usage", "completion_tokens_details", "reasoning_tokens"];
+
+    fn parsed(json: serde_json::Value) -> Result<Option<u32>, ProviderError> {
+        reasoning_breakdown(&json, &PATH, 80)
+    }
+
+    #[test]
+    fn reasoning_breakdown_is_none_when_the_reply_does_not_say() {
+        for reply in [
+            json!({}),
+            json!({"usage": {}}),
+            json!({"usage": {"completion_tokens_details": null}}),
+            json!({"usage": {"completion_tokens_details": {}}}),
+        ] {
+            assert_eq!(parsed(reply.clone()).unwrap(), None, "{reply}");
+        }
+    }
+
+    #[test]
+    fn reasoning_breakdown_is_the_reported_count_including_zero() {
+        for (count, expected) in [(0, 0), (50, 50), (80, 80)] {
+            let reply =
+                json!({"usage": {"completion_tokens_details": {"reasoning_tokens": count}}});
+            assert_eq!(parsed(reply).unwrap(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn reasoning_breakdown_refuses_a_present_value_that_is_not_a_plausible_count() {
+        for bad in [
+            json!(81),
+            json!(-1),
+            json!(1.5),
+            json!("50"),
+            json!(null),
+            json!(u64::from(u32::MAX) + 1),
+        ] {
+            let reply = json!({"usage": {"completion_tokens_details": {"reasoning_tokens": bad}}});
+            assert!(
+                matches!(parsed(reply.clone()), Err(ProviderError::Serde(_))),
+                "{reply}"
+            );
+        }
+    }
 }
