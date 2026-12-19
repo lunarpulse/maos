@@ -31,11 +31,12 @@ The prior no-subagents halt was waived by the orchestrator. The kernel source me
 | Privacy | `scrub` returned success without applying its recursive policy | `secret_and_identifiers_do_not_survive_scrubbing`: private material survived scrubbing | `cp /tmp/maos-vendor-capture-36-1-clean.rs xtask/src/vendor_capture.rs`, then `cmp` passed | 7.810 s |
 | Provenance | `verify` trusted stored digests instead of checking computed digests | `anchored_chain_rejects_tampering_and_reordering`: tampered fixture was accepted | same copy and `cmp` passed | 9.687 s |
 | Spend | `Budget::reserve` allowed one nanodollar over the cap | `price_reservations_fail_closed_and_round_up`: over-cap reservation was accepted | `cp /tmp/maos-price-36-1-clean.rs xtask/src/vendor_capture_price.rs`, then `cmp` passed | 7.662 s |
+| Dispatch | Recorder ignored the current-price confirmation | `recorder_refuses_unconfirmed_calls_and_runs_all_vendor_shapes`: unconfirmed calls ran | `cp /tmp/maos-record-36-1-clean.rs xtask/src/vendor_capture_record.rs`, then `cmp` passed | 7.399 s |
 
-After restoring the mutations, `cargo test --locked --offline -p xtask --test vendor_capture_36_1` passed 3 tests. These are primitives only, not the completed recorder or an independent privacy review.
+After restoring the mutations, `cargo test --locked --offline -p xtask --test vendor_capture_36_1` passed 4 tests. These are primitives only, not the completed recorder or an independent privacy review.
 
 ## Remaining work
 
-- Finish the scrub policy and verifier integration, then implement the opt-in bounded four-vendor recorder, pricing and dry-run, separate anchored verification and independent promotion.
+- Finish the scrub policy and verifier integration; connect and harden the transport-independent four-vendor recorder, add the opt-in CLI and live transport, continuation and replay, checked-in profiles, dry-run, anchored verification and independent promotion.
 - Add the named offline fake-transport integration target and record each required planted-red proof and restoration.
 - Document the operator workflow, measure the kernel again, run the story verification and required focused checks, and complete self-review before requesting the orchestrator's independent code and privacy reviews.

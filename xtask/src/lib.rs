@@ -35,6 +35,7 @@ pub mod release_dry_run;
 pub mod render_packages;
 pub mod vendor_capture;
 pub mod vendor_capture_price;
+pub mod vendor_capture_record;
 // corpus_types + gate_common exposed so the lib-compiled gate modules
 // (check_fkcs, check_trial_attestation) can resolve `crate::gate_common`
 // (Option C leg-binding, Epic 12 retro B1). corpus_types is self-contained;

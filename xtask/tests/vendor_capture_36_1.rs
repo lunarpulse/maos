@@ -2,6 +2,91 @@ use serde_json::json;
 use std::collections::BTreeMap;
 use xtask::vendor_capture::{safe_request_id, scrub, Capture, Leg, SCHEMA_VERSION};
 use xtask::vendor_capture_price::{dry_run, Attempt, Budget, ModelPrice, PlannedAttempt, Profile};
+use xtask::vendor_capture_record::{record, Reply, Request, Run, Transport};
+
+struct FakeTransport(usize);
+impl Transport for FakeTransport {
+    fn send(&mut self, _: &Request, _: &str) -> Result<Reply, ()> {
+        self.0 += 1;
+        Ok(Reply {
+            status: 200,
+            headers: BTreeMap::new(),
+            body: json!({"result":"ok"}),
+            timestamp: chrono::Utc::now(),
+        })
+    }
+}
+
+#[test]
+fn recorder_refuses_unconfirmed_calls_and_runs_all_vendor_shapes() {
+    let vendors = [
+        (
+            "openai",
+            "https://api.openai.com/v1/responses",
+            json!({"model":"model","max_output_tokens":10}),
+        ),
+        (
+            "anthropic",
+            "https://api.anthropic.com/v1/messages",
+            json!({"model":"model","max_tokens":10}),
+        ),
+        (
+            "kimi",
+            "https://api.moonshot.ai/v1/chat/completions",
+            json!({"model":"model","max_tokens":10}),
+        ),
+        (
+            "gemini",
+            "https://generativelanguage.googleapis.com/v1beta/models/model:generateContent",
+            json!({"generationConfig":{"maxOutputTokens":10}}),
+        ),
+    ];
+    let requests: Vec<_> = vendors
+        .iter()
+        .map(|(vendor, endpoint, body)| Request {
+            vendor: (*vendor).into(),
+            endpoint: (*endpoint).into(),
+            model: "model".into(),
+            input_tokens_bound: 1000,
+            output_tokens_bound: 10,
+            charges: vec![],
+            body: body.clone(),
+        })
+        .collect();
+    let profile = Profile {
+        currency: "USD".into(),
+        effective: "2026-01-01".into(),
+        expires: "2026-12-31".into(),
+        source: "reviewed".into(),
+        models: vendors
+            .iter()
+            .map(|(vendor, _, _)| ModelPrice {
+                vendor: (*vendor).into(),
+                model: "model".into(),
+                input_nanos_per_million: 1,
+                output_nanos_per_million: 1,
+                charges_nanos: BTreeMap::new(),
+            })
+            .collect(),
+    };
+    let mut run = Run {
+        scenario: "continuation",
+        recorder: "operator",
+        tool_version: "1",
+        credential: "harmless-test-value",
+        profile: &profile,
+        confirmed: false,
+        today: chrono::NaiveDate::from_ymd_opt(2026, 12, 19).unwrap(),
+        cap_nanos: 100,
+    };
+    let mut transport = FakeTransport(0);
+    assert!(record(&run, &requests, &mut transport).is_err());
+    assert_eq!(transport.0, 0);
+    run.confirmed = true;
+    let (capture, anchor) = record(&run, &requests, &mut transport).unwrap();
+    assert_eq!(transport.0, 4);
+    assert_eq!(capture.verify(&anchor).unwrap(), "unreviewed");
+}
 
 fn sample() -> Capture {
     Capture {

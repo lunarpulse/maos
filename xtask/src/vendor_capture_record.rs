@@ -1,0 +1,183 @@
+//! Transport-independent capture execution. This module never writes files or logs.
+use crate::vendor_capture::{scrub, Capture, Leg, SCHEMA_VERSION, UNAVAILABLE};
+use crate::vendor_capture_price::{Attempt, Budget, Profile};
+use chrono::{DateTime, NaiveDate, Utc};
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+pub struct Request {
+    pub vendor: String,
+    pub endpoint: String,
+    pub model: String,
+    pub input_tokens_bound: u64,
+    pub output_tokens_bound: u64,
+    pub charges: Vec<String>,
+    pub body: Value,
+}
+
+pub struct Reply {
+    pub status: u16,
+    pub headers: BTreeMap<String, String>,
+    pub body: Value,
+    pub timestamp: DateTime<Utc>,
+}
+
+/// The credential is supplied separately from the request and is never printable.
+pub trait Transport {
+    fn send(&mut self, request: &Request, credential: &str) -> Result<Reply, ()>;
+}
+
+pub struct Run<'a> {
+    pub scenario: &'a str,
+    pub recorder: &'a str,
+    pub tool_version: &'a str,
+    pub credential: &'a str,
+    pub profile: &'a Profile,
+    pub confirmed: bool,
+    pub today: NaiveDate,
+    pub cap_nanos: u64,
+}
+
+/// Refuses the whole run before transport unless every declared leg is bounded and priced.
+/// Transport errors are intentionally collapsed and never expose response bodies.
+pub fn record<T: Transport>(
+    run: &Run<'_>,
+    requests: &[Request],
+    transport: &mut T,
+) -> Result<(Capture, String), &'static str> {
+    if run.credential.is_empty()
+        || run.scenario.trim().is_empty()
+        || run.recorder.trim().is_empty()
+        || run.tool_version.trim().is_empty()
+        || requests.is_empty()
+    {
+        return Err("missing capture inputs");
+    }
+    for metadata in [run.scenario, run.recorder, run.tool_version] {
+        let mut value = Value::String(metadata.into());
+        if scrub(&mut value, run.credential)? {
+            return Err("private capture metadata");
+        }
+    }
+    let mut estimates = Vec::with_capacity(requests.len());
+    let mut preflight = Budget::new(run.cap_nanos)?;
+    for request in requests {
+        let object = request.body.as_object().ok_or("invalid request body")?;
+        if request.model.is_empty()
+            || !request
+                .model
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        {
+            return Err("invalid request model");
+        }
+        let endpoint_ok = match request.vendor.as_str() {
+            "openai" => request.endpoint == "https://api.openai.com/v1/responses",
+            "anthropic" => request.endpoint == "https://api.anthropic.com/v1/messages",
+            "kimi" => request.endpoint == "https://api.moonshot.ai/v1/chat/completions",
+            "gemini" => request.endpoint
+                == format!(
+                    "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent",
+                    request.model
+                ),
+            _ => false,
+        };
+        if !endpoint_ok {
+            return Err("invalid vendor endpoint");
+        }
+        for metadata in [&request.endpoint, &request.model, &request.vendor] {
+            let mut value = Value::String(metadata.clone());
+            if scrub(&mut value, run.credential)? {
+                return Err("private request metadata");
+            }
+        }
+        let output = match request.vendor.as_str() {
+            "openai" => object.get("max_output_tokens"),
+            "anthropic" | "kimi" => object.get("max_tokens"),
+            "gemini" => object
+                .get("generationConfig")
+                .and_then(|v| v.get("maxOutputTokens")),
+            _ => return Err("unknown vendor"),
+        }
+        .and_then(Value::as_u64)
+        .ok_or("missing output bound")?;
+        if output != request.output_tokens_bound {
+            return Err("output bound mismatch");
+        }
+        if request.vendor != "gemini"
+            && object.get("model").and_then(Value::as_str) != Some(&request.model)
+        {
+            return Err("model mismatch");
+        }
+        let size = serde_json::to_vec(&request.body)
+            .map_err(|_| "invalid request body")?
+            .len() as u64;
+        if size > request.input_tokens_bound {
+            return Err("input bound too small");
+        }
+        let amount = run.profile.estimate(
+            &Attempt {
+                vendor: &request.vendor,
+                model: &request.model,
+                input_tokens_bound: request.input_tokens_bound,
+                output_tokens_bound: request.output_tokens_bound,
+                charges: &request.charges,
+            },
+            run.today,
+            run.confirmed,
+        )?;
+        preflight.reserve(amount)?;
+        estimates.push(amount);
+    }
+    let mut budget = Budget::new(run.cap_nanos)?;
+    let mut capture = Capture {
+        schema_version: SCHEMA_VERSION,
+        classification: "candidate".into(),
+        scenario: run.scenario.into(),
+        recorder: run.recorder.into(),
+        tool_version: run.tool_version.into(),
+        legs: Vec::new(),
+    };
+    for (index, request) in requests.iter().enumerate() {
+        budget.reserve(estimates[index])?;
+        let started = Utc::now();
+        let reply = transport
+            .send(request, run.credential)
+            .map_err(|_| "transport failed")?;
+        if !(200..300).contains(&reply.status) {
+            return Err("vendor request failed");
+        }
+        let mut request_body = request.body.clone();
+        let mut response_body = reply.body;
+        // A changed payload may contain a signed artifact; never persist an altered one.
+        if scrub(&mut request_body, run.credential)? || scrub(&mut response_body, run.credential)? {
+            return Err("private data would alter replay artifact");
+        }
+        let echoed = response_body
+            .get("model")
+            .and_then(Value::as_str)
+            .or_else(|| response_body.get("modelVersion").and_then(Value::as_str))
+            .unwrap_or(UNAVAILABLE)
+            .to_owned();
+        capture.legs.push(Leg {
+            sequence: index as u32,
+            vendor: request.vendor.clone(),
+            endpoint: request.endpoint.clone(),
+            requested_model: request.model.clone(),
+            echoed_model: echoed,
+            api_version: UNAVAILABLE.into(),
+            request_timestamp: started.to_rfc3339(),
+            response_timestamp: reply.timestamp.to_rfc3339(),
+            status: reply.status,
+            response_headers: BTreeMap::new(),
+            request_id: UNAVAILABLE.into(),
+            request: request_body,
+            response: response_body,
+            reserved_usd_nanos: estimates[index],
+            usage: Value::Null,
+            digest: String::new(),
+        });
+    }
+    let anchor = capture.seal()?;
+    Ok((capture, anchor))
+}
