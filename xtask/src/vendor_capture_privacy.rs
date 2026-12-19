@@ -1,6 +1,49 @@
 //! Fail-closed checks for known sensitive material across retained fields.
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+const MAX_DEPTH: usize = 128;
+/// Decoding rounds and distinct decoded forms per input; running out refuses.
+const MAX_ROUNDS: usize = 4;
+const MAX_FORMS: usize = 256;
+/// Total bytes of decoded forms examined per call; running out refuses.
+const MAX_FORM_BYTES: usize = 64 * 1024 * 1024;
+
+/// Response headers whose values carry no account, credential or session material.
+/// Every other header value is treated as sensitive. Request IDs are vetted separately.
+const SAFE_HEADERS: &[&str] = &[
+    "content-type",
+    "content-length",
+    "content-encoding",
+    "date",
+    "connection",
+    "cache-control",
+    "server",
+    "transfer-encoding",
+    "vary",
+    "keep-alive",
+    "anthropic-version",
+    "openai-version",
+    "x-request-id",
+    "request-id",
+];
+
+const IDENTITY_NAME_PARTS: &[&str] = &[
+    "account",
+    "org",
+    "project",
+    "user",
+    "tenant",
+    "workspace",
+    "customer",
+    "cookie",
+    "authorization",
+    "api-key",
+    "apikey",
+    "token",
+    "secret",
+    "session",
+];
 
 fn percent_decode(input: &str) -> String {
     let bytes = input.as_bytes();
@@ -23,145 +66,287 @@ fn percent_decode(input: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn variants(input: &str) -> Vec<String> {
-    let mut values = vec![input.to_owned()];
-    for _ in 0..3 {
-        let originals = values.clone();
-        let mut next = Vec::new();
-        for value in originals {
-            next.push(percent_decode(&value));
-            if let Ok(nested) = serde_json::from_str::<Value>(&value) {
-                collect(&nested, &mut next, 0);
-            }
-            let quoted = format!("\"{}\"", value.replace('"', "\\\""));
-            if let Ok(decoded) = serde_json::from_str::<String>(&quoted) {
-                next.push(decoded);
-            }
-        }
-        let mut changed = false;
-        for candidate in next {
-            if !values.contains(&candidate) {
-                values.push(candidate);
-                changed = true;
-                if values.len() >= 64 {
-                    return values;
-                }
-            }
-        }
-        if !changed {
-            break;
+const STD: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+fn b64_encode(data: &[u8], alphabet: &[u8; 64]) -> String {
+    let mut out = String::with_capacity(data.len() * 4 / 3 + 4);
+    for chunk in data.chunks(3) {
+        let n = (u32::from(chunk[0]) << 16)
+            | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*chunk.get(2).unwrap_or(&0));
+        let chars = chunk.len() + 1;
+        for i in 0..chars {
+            out.push(alphabet[((n >> (18 - 6 * i)) & 63) as usize] as char);
         }
     }
-    values
+    out
 }
 
-fn collect_values(value: &Value, strings: &mut Vec<String>, depth: usize, skip_structural: bool) {
-    if depth > 128 {
-        return;
+/// Accepts either alphabet, with or without padding.
+fn b64_decode(text: &str) -> Option<Vec<u8>> {
+    let text = text.trim_end_matches('=');
+    if text.len() % 4 == 1 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(text.len() * 3 / 4);
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for b in text.bytes() {
+        let v = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => return None,
+        };
+        acc = (acc << 6) | u32::from(v);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
+}
+
+/// Base64 substrings fully determined by `needle` at each of the three byte alignments.
+fn b64_embedded(needle: &[u8], alphabet: &[u8; 64]) -> Vec<String> {
+    (0..3usize)
+        .filter_map(|pad| {
+            let mut data = vec![0u8; pad];
+            data.extend_from_slice(needle);
+            let encoded = b64_encode(&data, alphabet);
+            let skip = (pad * 8).div_ceil(6);
+            let full = data.len() * 8 / 6;
+            (full > skip).then(|| encoded[skip..full].to_owned())
+        })
+        .collect()
+}
+
+fn printable_decoded(bytes: Vec<u8>) -> Option<String> {
+    let text = String::from_utf8(bytes).ok()?;
+    (!text.is_empty() && !text.chars().any(char::is_control)).then_some(text)
+}
+
+fn hex_decode(text: &str) -> Option<Vec<u8>> {
+    if text.len() % 2 != 0 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok())
+        .collect()
+}
+
+fn derived(input: &str) -> Vec<String> {
+    let mut next = vec![percent_decode(input)];
+    if let Ok(nested) = serde_json::from_str::<Value>(input) {
+        let mut strings = Vec::new();
+        let _ = collect(&nested, &mut strings, 0, true, false);
+        next.extend(strings);
+    }
+    let quoted = format!("\"{}\"", input.replace('"', "\\\""));
+    if let Ok(decoded) = serde_json::from_str::<String>(&quoted) {
+        next.push(decoded);
+    }
+    if input.len() >= 16 {
+        if let Some(text) = b64_decode(input).and_then(printable_decoded) {
+            next.push(text);
+        }
+        if let Some(text) = hex_decode(input).and_then(printable_decoded) {
+            next.push(text);
+        }
+    }
+    next
+}
+
+/// Every decoded form of `input`, or `None` when decoding does not settle in bounds.
+fn expand(input: &str) -> Option<Vec<String>> {
+    let mut seen: BTreeSet<String> = BTreeSet::from([input.to_owned()]);
+    let mut frontier = vec![input.to_owned()];
+    let mut bytes = input.len();
+    for _ in 0..MAX_ROUNDS {
+        let mut fresh = Vec::new();
+        for value in &frontier {
+            for candidate in derived(value) {
+                if seen.contains(&candidate) {
+                    continue;
+                }
+                bytes = bytes.checked_add(candidate.len())?;
+                if seen.len() >= MAX_FORMS || bytes > MAX_FORM_BYTES {
+                    return None;
+                }
+                seen.insert(candidate.clone());
+                fresh.push(candidate);
+            }
+        }
+        if fresh.is_empty() {
+            return Some(seen.into_iter().collect());
+        }
+        frontier = fresh;
+    }
+    None
+}
+
+/// Returns false when the value is nested too deeply to examine.
+fn collect(
+    value: &Value,
+    strings: &mut Vec<String>,
+    depth: usize,
+    with_keys: bool,
+    skip_structural: bool,
+) -> bool {
+    if depth > MAX_DEPTH {
+        return false;
     }
     match value {
         Value::Object(map) => {
             for (key, value) in map {
+                if with_keys {
+                    strings.push(key.clone());
+                }
                 if !skip_structural || !matches!(key.as_str(), "type" | "role" | "object") {
-                    collect_values(value, strings, depth + 1, skip_structural);
-                }
-            }
-        }
-        Value::Array(values) => {
-            for value in values {
-                collect_values(value, strings, depth + 1, skip_structural);
-            }
-        }
-        Value::String(value) => strings.push(value.clone()),
-        Value::Number(value) => strings.push(value.to_string()),
-        _ => {}
-    }
-}
-
-fn collect(value: &Value, strings: &mut Vec<String>, depth: usize) {
-    if depth > 128 {
-        return;
-    }
-    match value {
-        Value::Object(map) => {
-            for (key, value) in map {
-                strings.push(key.clone());
-                collect(value, strings, depth + 1);
-            }
-        }
-        Value::Array(values) => {
-            for value in values {
-                collect(value, strings, depth + 1);
-            }
-        }
-        Value::String(value) => strings.push(value.clone()),
-        Value::Number(value) => strings.push(value.to_string()),
-        _ => {}
-    }
-}
-
-pub fn sensitive_headers(headers: &BTreeMap<String, String>) -> Vec<String> {
-    let mut sensitive = Vec::new();
-    for (name, value) in headers {
-        let name = name.to_ascii_lowercase().replace('_', "-");
-        if [
-            "account",
-            "org",
-            "project",
-            "user",
-            "tenant",
-            "workspace",
-            "cookie",
-            "authorization",
-            "api-key",
-            "apikey",
-            "token",
-            "secret",
-        ]
-        .iter()
-        .any(|part| name.contains(part))
-        {
-            if !value.is_empty() {
-                sensitive.push(value.clone());
-            }
-            if name.contains("cookie") {
-                for item in value.split(';') {
-                    if let Some((_, part)) = item.trim().split_once('=') {
-                        if !part.is_empty() {
-                            sensitive.push(part.to_owned());
-                        }
+                    if !collect(value, strings, depth + 1, with_keys, skip_structural) {
+                        return false;
                     }
                 }
             }
-            if let Some((_, part)) = value.split_once(' ') {
-                if !part.is_empty() {
-                    sensitive.push(part.to_owned());
+        }
+        Value::Array(values) => {
+            for value in values {
+                if !collect(value, strings, depth + 1, with_keys, skip_structural) {
+                    return false;
                 }
             }
         }
+        Value::String(value) => strings.push(value.clone()),
+        Value::Number(value) => strings.push(value.to_string()),
+        _ => {}
     }
-    sensitive
+    true
 }
 
-/// Examines all fields, decoded forms and concatenated adjacent values.
+pub fn safe_header(name: &str) -> bool {
+    SAFE_HEADERS.contains(&name.to_ascii_lowercase().as_str())
+}
+
+fn meaningful(needle: &str, identity_named: bool) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    identity_named
+        || (needle.len() >= 4 && !(needle.len() < 8 && needle.bytes().all(|b| b.is_ascii_digit())))
+}
+
+/// Every value, scheme-stripped value and cookie value of each header not on the allow-list.
+pub fn sensitive_headers(headers: &BTreeMap<String, String>) -> Vec<String> {
+    let mut sensitive = BTreeSet::new();
+    for (name, value) in headers {
+        if safe_header(name) {
+            continue;
+        }
+        let lowered = name.to_ascii_lowercase().replace('_', "-");
+        let identity = IDENTITY_NAME_PARTS
+            .iter()
+            .any(|part| lowered.contains(part));
+        let mut pieces = vec![value.trim().to_owned()];
+        for item in value.split(';') {
+            let item = item.trim();
+            pieces.push(item.to_owned());
+            if let Some((_, part)) = item.split_once('=') {
+                pieces.push(part.trim().to_owned());
+            }
+        }
+        if let Some((_, part)) = value.split_once(' ') {
+            pieces.push(part.trim().to_owned());
+        }
+        for piece in pieces {
+            if meaningful(&piece, identity) {
+                sensitive.insert(piece);
+            }
+        }
+    }
+    sensitive.into_iter().collect()
+}
+
+fn percent_encode(text: &str) -> String {
+    let mut out = String::new();
+    for b in text.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn json_escape_all(text: &str) -> String {
+    text.encode_utf16().map(|u| format!("\\u{u:04x}")).collect()
+}
+
+/// A needle plus every encoding in which it could be embedded in a retained string.
+fn needle_forms(needle: &str) -> Vec<String> {
+    let mut forms = vec![needle.to_owned()];
+    if needle.len() >= 6 {
+        let bytes = needle.as_bytes();
+        forms.push(hex::encode(bytes));
+        forms.push(hex::encode_upper(bytes));
+        forms.push(percent_encode(needle));
+        forms.push(json_escape_all(needle));
+        forms.extend(b64_embedded(bytes, STD));
+        forms.extend(b64_embedded(bytes, URL));
+    }
+    forms
+}
+
+/// Examines every field, decoded forms and concatenated adjacent values. Anything that cannot be
+/// fully examined within bounds, or that looks like a credential once decoded, counts as sensitive.
+/// `key` is compared in full and by its first eight bytes; `headers` are compared in full.
 pub fn contains_sensitive(value: &Value, key: &str, headers: &[String]) -> bool {
     let mut leaves = Vec::new();
-    collect(value, &mut leaves, 0);
-    let mut values = Vec::new();
-    collect_values(value, &mut values, 0, false);
-    let mut forms = variants(&values.join(""));
-    values.clear();
-    collect_values(value, &mut values, 0, true);
-    forms.extend(variants(&values.join("")));
-    for leaf in &leaves {
-        forms.extend(variants(leaf));
+    let mut joined = Vec::new();
+    let mut structural_free = Vec::new();
+    if !collect(value, &mut leaves, 0, true, false)
+        || !collect(value, &mut joined, 0, false, false)
+        || !collect(value, &mut structural_free, 0, false, true)
+    {
+        return true;
     }
-    let key_prefix = key.get(..8).unwrap_or(key);
-    let needles: Vec<String> = headers.iter().flat_map(|header| variants(header)).collect();
-    forms.iter().any(|form| {
-        (!key_prefix.is_empty() && form.contains(key_prefix))
-            || needles
-                .iter()
-                .any(|header| !header.is_empty() && form.contains(header))
-    })
+    let mut needles: Vec<String> = Vec::new();
+    for raw in std::iter::once(key)
+        .chain(key.get(..8).filter(|_| key.len() > 8))
+        .chain(headers.iter().map(String::as_str))
+        .filter(|n| !n.is_empty())
+    {
+        needles.extend(needle_forms(raw));
+    }
+    let lowered: Vec<String> = needles.iter().map(|n| n.to_ascii_lowercase()).collect();
+    let hit = |form: &str| {
+        let form_lower = form.to_ascii_lowercase();
+        needles.iter().any(|n| form.contains(n.as_str()))
+            || lowered.iter().any(|n| form_lower.contains(n.as_str()))
+    };
+    for leaf in &leaves {
+        let Some(forms) = expand(leaf) else {
+            return true;
+        };
+        if forms
+            .iter()
+            .any(|form| crate::vendor_capture::credential_shaped(form) || hit(form))
+        {
+            return true;
+        }
+    }
+    for stream in [joined.join(""), structural_free.join("")] {
+        let Some(forms) = expand(&stream) else {
+            return true;
+        };
+        if forms.iter().any(|form| hit(form)) {
+            return true;
+        }
+    }
+    false
 }

@@ -164,7 +164,12 @@ pub(crate) fn inspectable(vendor: &str, value: &Value) -> bool {
                     return exact_artifact && !text.is_empty() && text.len() <= 8192 && alphabet;
                 }
                 if field == "reasoning_content" {
-                    return vendor == "kimi" && exact_artifact && text.len() <= 8192;
+                    // Nullable assistant prose under the operator-approved-prompt assumption;
+                    // an unbroken encoded blob is not prose.
+                    return vendor == "kimi"
+                        && exact_artifact
+                        && text.len() <= 8192
+                        && !(text.len() >= 128 && alphabet);
                 }
                 !(text.len() >= 128 && alphabet)
             }
@@ -172,6 +177,20 @@ pub(crate) fn inspectable(vendor: &str, value: &Value) -> bool {
         }
     }
     walk(vendor, value, &mut Vec::new(), None)
+}
+
+/// The privacy gate for one operator-approved tool argument: scrub, opacity and the full
+/// key, identifier and header comparison with their encoded forms.
+pub(crate) fn approved_input_private(
+    vendor: &str,
+    approved: &Value,
+    key: &str,
+    headers: &[String],
+) -> Result<bool, &'static str> {
+    let mut scrubbed = approved.clone();
+    Ok(scrub(&mut scrubbed, key)?
+        || !inspectable(vendor, approved)
+        || contains_sensitive(approved, key, headers))
 }
 
 pub(crate) fn validate_tool_arguments(
@@ -265,7 +284,12 @@ fn validate_text_request(value: &Value) -> Result<(), &'static str> {
                                 | "thinking"
                                 | "redacted_thinking"
                                 | "auto"
+                                | "any"
+                                | "tool"
+                                | "none"
+                                | "summary_text"
                                 | "adaptive"
+                                | "between_tools"
                                 | "enabled"
                                 | "disabled"
                                 | "tool_use"
@@ -330,12 +354,11 @@ pub fn validate_plan(run: &Run<'_>, requests: &[Request]) -> Result<Vec<u64>, &'
         return Err("one vendor per capture");
     }
     for request in requests {
+        if request.approved_tool_arguments.len() > 128 {
+            return Err("too many approved tool inputs");
+        }
         for approved in &request.approved_tool_arguments {
-            let mut checked = approved.clone();
-            if scrub(&mut checked, run.credential)?
-                || !inspectable(&request.vendor, approved)
-                || contains_sensitive(approved, run.credential, &[])
-            {
+            if approved_input_private(&request.vendor, approved, run.credential, &[])? {
                 return Err("private approved tool input");
             }
         }
@@ -355,49 +378,11 @@ pub fn validate_plan(run: &Run<'_>, requests: &[Request]) -> Result<Vec<u64>, &'
     let mut preflight = Budget::new(run.cap_nanos)?;
     for request in requests {
         let object = request.body.as_object().ok_or("invalid request body")?;
-        let allowed: &[&str] = match request.vendor.as_str() {
-            "openai" => &[
-                "model",
-                "max_output_tokens",
-                "input",
-                "tools",
-                "tool_choice",
-                "include",
-                "reasoning",
-                "store",
-                "temperature",
-                "parallel_tool_calls",
-            ],
-            "anthropic" => &[
-                "model",
-                "max_tokens",
-                "messages",
-                "tools",
-                "tool_choice",
-                "thinking",
-                "system",
-                "temperature",
-            ],
-            "kimi" => &[
-                "model",
-                "max_tokens",
-                "max_completion_tokens",
-                "messages",
-                "tools",
-                "tool_choice",
-                "temperature",
-            ],
-            "gemini" => &[
-                "contents",
-                "generationConfig",
-                "tools",
-                "toolConfig",
-                "systemInstruction",
-            ],
-            _ => return Err("unknown vendor"),
-        };
-        if object.keys().any(|key| !allowed.contains(&key.as_str())) {
-            return Err("unknown request option");
+        if !matches!(
+            request.vendor.as_str(),
+            "openai" | "anthropic" | "kimi" | "gemini"
+        ) {
+            return Err("unknown vendor");
         }
         if request.vendor == "openai" && object.get("store") != Some(&Value::Bool(false)) {
             return Err("explicit non-storing request required");
@@ -411,22 +396,6 @@ pub fn validate_plan(run: &Run<'_>, requests: &[Request]) -> Result<Vec<u64>, &'
                 })
             {
                 return Err("unpriced include option");
-            }
-        }
-        if let Some(config) = object.get("generationConfig") {
-            let config = config.as_object().ok_or("invalid generation options")?;
-            if config.keys().any(|key| {
-                ![
-                    "maxOutputTokens",
-                    "temperature",
-                    "topP",
-                    "topK",
-                    "stopSequences",
-                    "thinkingConfig",
-                ]
-                .contains(&key.as_str())
-            }) {
-                return Err("unpriced generation option");
             }
         }
         if let Some(tools) = object.get("tools") {
@@ -645,6 +614,11 @@ pub fn record<T: Transport>(
         {
             return Err("private data would alter replay artifact");
         }
+        for approved in &request.approved_tool_arguments {
+            if approved_input_private(&request.vendor, approved, run.credential, &known_headers)? {
+                return Err("private approved tool input");
+            }
+        }
         let current_estimate = estimate_for(run, request, transport.today())?;
         if current_estimate != estimates[index] {
             return Err("price changed after planning");
@@ -671,20 +645,7 @@ pub fn record<T: Transport>(
         if header_bytes > 1024 * 1024 {
             return Err("sensitive header limit exceeded");
         }
-        let identifiers: Vec<&str> = reply
-            .headers
-            .iter()
-            .filter_map(|(name, value)| {
-                let name = name.to_ascii_lowercase();
-                (name.contains("account")
-                    || name.contains("organization")
-                    || name.contains("org-")
-                    || name.contains("project")
-                    || name.contains("tenant")
-                    || name.contains("workspace"))
-                .then_some(value.as_str())
-            })
-            .collect();
+        let identifiers: Vec<&str> = known_headers.iter().map(String::as_str).collect();
         let version = request
             .api_version
             .as_ref()
@@ -730,6 +691,12 @@ pub fn record<T: Transport>(
         crate::vendor_capture_wire::validate(&raw_response)?;
         let mut response_body: Value =
             serde_json::from_str(&raw_response).map_err(|_| "invalid response body")?;
+        vendor_capture_schema::validate(
+            &request.vendor,
+            Direction::Response,
+            &response_body,
+            false,
+        )?;
         if !inspectable(&request.vendor, &response_body) {
             return Err("unknown opaque content");
         }
@@ -751,12 +718,6 @@ pub fn record<T: Transport>(
         if contains_sensitive(&retained, run.credential, &known_headers) {
             return Err("private material in retained fields");
         }
-        vendor_capture_schema::validate(
-            &request.vendor,
-            Direction::Response,
-            &response_body,
-            false,
-        )?;
         let usage = response_body
             .get("usage")
             .or_else(|| response_body.get("usageMetadata"))
@@ -794,6 +755,17 @@ pub fn record<T: Transport>(
         });
         if encoded_size(&capture)? > MAX_FIXTURE_BYTES {
             return Err("fixture exceeds size limit");
+        }
+    }
+    let sealed_view = serde_json::to_value(&capture).map_err(|_| "invalid capture")?;
+    if contains_sensitive(&sealed_view, run.credential, &known_headers) {
+        return Err("private material before sealing");
+    }
+    for leg in &capture.legs {
+        for approved in &leg.approved_tool_arguments {
+            if approved_input_private(&leg.vendor, approved, run.credential, &known_headers)? {
+                return Err("private approved tool input");
+            }
         }
     }
     let anchor = capture.seal()?;

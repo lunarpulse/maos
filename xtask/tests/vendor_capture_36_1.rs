@@ -167,6 +167,14 @@ fn private_response_material_never_becomes_a_candidate() {
         br#"{"output":[{"type":"message","arguments":"{}"}]}"#,
         br#"{"id":"https://vendor.test/path?token=hidden-value"}"#,
         br#"{"id":"secret-value","id":"safe"}"#,
+        br#"{"output":[{"type":"reasoning","encrypted_content":"cHJpdmF0ZS10ZXN0LXZhbHVl/w=="}]}"#,
+        br#"{"output":[{"type":"reasoning","encrypted_content":"/3ByaXZhdGUtdGVzdC12YWx1Zf8="}]}"#,
+        br#"{"output":[{"type":"reasoning","encrypted_content":"//9wcml2YXRlLXRlc3QtdmFsdWX/"}]}"#,
+        br#"{"output":[{"type":"reasoning","encrypted_content":"707269766174652d746573742d76616c7565ff"}]}"#,
+        br#"{"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"c2stYWJjZGVmZ2hpamtsbW5vcA=="}]}]}"#,
+        br#"{"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"736b2d6162636465666768696a6b6c6d6e6f70"}]}]}"#,
+        br#"{"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"%73%6b%2d%61%62%63%64%65%66%67%68%69%6a%6b%6c%6d%6e%6f%70"}]}]}"#,
+        br#"{"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"QmVhcmVyIGFiY0RFRjEyMzQ1Njc4OTA="}]}]}"#,
         br#"{"id":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}"#,
     ];
     let mut accepted = Vec::new();
@@ -381,6 +389,12 @@ fn complete_offline_capture_and_promotion_flow() {
         .output()
         .unwrap();
     assert!(!rejected.status.success());
+    assert!(rejected.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&rejected.stderr).trim_end(),
+        error,
+        "the real process must report exactly the library refusal on stderr"
+    );
     assert!(!String::from_utf8_lossy(&rejected.stderr).contains("private-test-value"));
     let checked = std::process::Command::new(env!("CARGO_BIN_EXE_xtask"))
         .args(["check-vendor-capture", "--fixture"])
@@ -669,52 +683,130 @@ fn four_vendor_tool_turns_replay_original_wire_fragments() {
     }
 }
 
-#[test]
-fn checked_in_synthetic_shapes_reach_verification_without_promotion() {
-    let cases = [
-        ("openai", "gpt-6-sol", "https://api.openai.com/v1/responses",
-         include_str!("../../crates/maos-providers/tests/fixtures/continuation/openai/first_request_body.json"),
-         include_str!("../../crates/maos-providers/tests/fixtures/continuation/openai/first_reply.json")),
-        ("anthropic", "claude-haiku-5-5", "https://api.anthropic.com/v1/messages",
-         include_str!("../../crates/maos-providers/tests/fixtures/continuation/first_request_body.json"),
-         include_str!("../../crates/maos-providers/tests/fixtures/continuation/first_reply.json")),
-        ("kimi", "kimi-k3.1-pro", "https://api.moonshot.ai/v1/chat/completions",
-         include_str!("../../crates/maos-providers/tests/fixtures/continuation/kimi/first_request_body.json"),
-         include_str!("../../crates/maos-providers/tests/fixtures/continuation/kimi/first_reply.json")),
-        ("gemini", "gemini-3.5-flash-lite", "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
-         include_str!("../../crates/maos-providers/tests/fixtures/continuation/gemini/first_request_body.json"),
-         include_str!("../../crates/maos-providers/tests/fixtures/continuation/gemini/first_reply.json")),
-    ];
-    let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 19).unwrap();
-    for (vendor, model, endpoint, request_json, reply_json) in cases {
-        let profile = Profile {
-            currency: "USD".into(),
-            effective: "2026-01-01".into(),
-            expires: "2026-12-31".into(),
-            source: "reviewed".into(),
-            test_only: false,
-            models: vec![ModelPrice {
-                vendor: vendor.into(),
-                model: model.into(),
-                input_nanos_per_million: 1,
-                output_nanos_per_million: 1,
-                max_input_tokens: 10000,
-                charges_nanos: BTreeMap::new(),
-            }],
+const FINAL_REFUSAL: &str = "candidate is not eligible for capture";
+
+fn strip_synthetic_labels(text: &str) -> String {
+    regex::RegexBuilder::new("synthetic")
+        .case_insensitive(true)
+        .build()
+        .unwrap()
+        .replace_all(text, "labelled")
+        .into_owned()
+}
+
+/// Each checked-in fixture exchange: (vendor, model, request, reply).
+fn synthetic_exchanges() -> Vec<(&'static str, &'static str, &'static str, &'static str)> {
+    macro_rules! fixture {
+        ($path:literal) => {
+            include_str!(concat!(
+                "../../crates/maos-providers/tests/fixtures/continuation/",
+                $path
+            ))
         };
-        let request = Request {
+    }
+    vec![
+        (
+            "openai",
+            "gpt-6-sol",
+            fixture!("openai/first_request_body.json"),
+            fixture!("openai/first_reply.json"),
+        ),
+        (
+            "openai",
+            "gpt-6-sol",
+            fixture!("openai/second_request_body.json"),
+            fixture!("openai/final_reply.json"),
+        ),
+        (
+            "anthropic",
+            "claude-haiku-5-5",
+            fixture!("first_request_body.json"),
+            fixture!("first_reply.json"),
+        ),
+        (
+            "anthropic",
+            "claude-haiku-5-5",
+            fixture!("second_request_body.json"),
+            fixture!("final_reply.json"),
+        ),
+        (
+            "kimi",
+            "kimi-k3.1-pro",
+            fixture!("kimi/first_request_body.json"),
+            fixture!("kimi/first_reply.json"),
+        ),
+        (
+            "kimi",
+            "kimi-k3.1-pro",
+            fixture!("kimi/second_request_body.json"),
+            fixture!("kimi/final_reply.json"),
+        ),
+        (
+            "gemini",
+            "gemini-3.5-flash-lite",
+            fixture!("gemini/first_request_body.json"),
+            fixture!("gemini/first_reply.json"),
+        ),
+        (
+            "gemini",
+            "gemini-3.5-flash-lite",
+            fixture!("gemini/second_request_body.json"),
+            fixture!("gemini/final_reply.json"),
+        ),
+    ]
+}
+
+fn synthetic_request(vendor: &str, model: &str, body: &str) -> Request {
+    let endpoint = match vendor {
+        "openai" => "https://api.openai.com/v1/responses".to_owned(),
+        "anthropic" => "https://api.anthropic.com/v1/messages".to_owned(),
+        "kimi" => "https://api.moonshot.ai/v1/chat/completions".to_owned(),
+        _ => format!(
+            "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        ),
+    };
+    Request {
+        vendor: vendor.into(),
+        endpoint,
+        model: model.into(),
+        api_version: (vendor == "anthropic").then(|| "2026-10-21".into()),
+        input_tokens_bound: 10000,
+        output_tokens_bound: 1024,
+        charges: vec![],
+        approved_tool_arguments: vec![
+            json!({"start":"2026-12-19T00:00:00Z","end":"2026-12-20T00:00:00Z"}),
+        ],
+        body: serde_json::from_str(body).unwrap(),
+    }
+}
+
+fn synthetic_profile(vendor: &str, model: &str) -> Profile {
+    Profile {
+        currency: "USD".into(),
+        effective: "2026-01-01".into(),
+        expires: "2026-12-31".into(),
+        source: "reviewed".into(),
+        test_only: false,
+        models: vec![ModelPrice {
             vendor: vendor.into(),
-            endpoint: endpoint.into(),
             model: model.into(),
-            api_version: (vendor == "anthropic").then(|| "2026-10-21".into()),
-            input_tokens_bound: 10000,
-            output_tokens_bound: 1024,
-            charges: vec![],
-            approved_tool_arguments: vec![
-                json!({"start":"2026-12-19T00:00:00Z","end":"2026-12-20T00:00:00Z"}),
-            ],
-            body: serde_json::from_str(request_json).unwrap(),
-        };
+            input_nanos_per_million: 1,
+            output_nanos_per_million: 1,
+            max_input_tokens: 10000,
+            charges_nanos: BTreeMap::new(),
+        }],
+    }
+}
+
+/// The checked-in exchanges are synthetic, so the recorder's last step must refuse them. Reaching
+/// that step proves every request, reply, usage and artifact shape passed the typed schemas. A copy
+/// with the labels removed (in memory only, never written or promoted) must then verify, which
+/// proves the label is the only remaining barrier.
+#[test]
+fn checked_in_synthetic_exchanges_pass_the_schemas_but_are_never_eligible() {
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 19).unwrap();
+    for (vendor, model, request_json, reply_json) in synthetic_exchanges() {
+        let profile = synthetic_profile(vendor, model);
         let run = Run {
             scenario: "tool continuation",
             recorder: "operator",
@@ -725,17 +817,52 @@ fn checked_in_synthetic_shapes_reach_verification_without_promotion() {
             today,
             cap_nanos: 10,
         };
-        let mut transport = VendorFake {
-            vendor,
-            response: reply_json,
-            calls: 0,
-        };
+        let mut transport = Scripted::new(&[], &[reply_json]);
         assert_eq!(
-            record(&run, &[request], &mut transport).err(),
-            Some("candidate is not eligible for capture"),
-            "{vendor}"
+            record(
+                &run,
+                &[synthetic_request(vendor, model, request_json)],
+                &mut transport
+            )
+            .err(),
+            Some(FINAL_REFUSAL),
+            "{vendor}: {request_json:.40}"
         );
         assert_eq!(transport.calls, 1);
+
+        let request_clean = strip_synthetic_labels(request_json);
+        let reply_clean = strip_synthetic_labels(reply_json);
+        let mut transport = Scripted::new(&[], &[reply_clean.as_str()]);
+        let (capture, anchor) = record(
+            &run,
+            &[synthetic_request(vendor, model, &request_clean)],
+            &mut transport,
+        )
+        .unwrap_or_else(|error| panic!("{vendor}: label-stripped copy refused: {error}"));
+        assert_eq!(capture.verify(&anchor).unwrap(), "unreviewed", "{vendor}");
+        assert_eq!(capture.legs[0].response_raw, reply_clean);
+
+        // A valid but unlisted field is refused rather than captured.
+        let extra = match vendor {
+            "openai" => "service_tier",
+            "anthropic" => "container",
+            "kimi" => "system_fingerprint",
+            _ => "createTime",
+        };
+        let mut value: serde_json::Value = serde_json::from_str(reply_json).unwrap();
+        value[extra] = json!("unlisted");
+        let extended = value.to_string();
+        let mut transport = Scripted::new(&[], &[extended.as_str()]);
+        assert_eq!(
+            record(
+                &run,
+                &[synthetic_request(vendor, model, request_json)],
+                &mut transport
+            )
+            .err(),
+            Some("response schema refused: unclassified field at (top level)"),
+            "{vendor}"
+        );
     }
 }
 
@@ -895,7 +1022,12 @@ fn recorder_refuses_unconfirmed_calls_and_runs_all_vendor_shapes() {
     assert!(!dry.fits);
     assert_eq!(transport.0, 0);
     run.cap_nanos = 100;
-    for pair in requests[..2].chunks_exact(2) {
+    for pair in requests.chunks_exact(2) {
+        let dry = execute(&run, pair, &mut transport, true).unwrap();
+        assert!(dry.fits, "{}", pair[0].vendor);
+    }
+    {
+        let pair = &requests[..2];
         let (capture, anchor) = record(&run, pair, &mut transport).unwrap();
         assert_eq!(capture.verify(&anchor).unwrap(), "unreviewed");
         assert!(capture
@@ -1196,4 +1328,715 @@ fn anchored_chain_rejects_tampering_and_reordering() {
     changed.classification = "synthetic".into();
     assert_eq!(changed.verify(&anchor).unwrap(), "synthetic");
     assert!(capture.verify(&"0".repeat(64)).is_err());
+}
+
+// ---- typed schemas, privacy gate and independent controls ----
+
+fn all_vendor_profile() -> Profile {
+    Profile {
+        currency: "USD".into(),
+        effective: "2026-01-01".into(),
+        expires: "2026-12-31".into(),
+        source: "reviewed".into(),
+        test_only: false,
+        models: ["openai", "anthropic", "kimi", "gemini"]
+            .iter()
+            .map(|vendor| ModelPrice {
+                vendor: (*vendor).into(),
+                model: "model".into(),
+                input_nanos_per_million: 1,
+                output_nanos_per_million: 1,
+                max_input_tokens: 20000,
+                charges_nanos: BTreeMap::new(),
+            })
+            .collect(),
+    }
+}
+
+fn plan_run(profile: &Profile) -> Run<'_> {
+    Run {
+        scenario: "shapes",
+        recorder: "operator",
+        tool_version: "1",
+        credential: "private-test-value",
+        profile,
+        confirmed: true,
+        today: chrono::NaiveDate::from_ymd_opt(2026, 12, 19).unwrap(),
+        cap_nanos: 1_000_000,
+    }
+}
+
+fn minimal_request(vendor: &str) -> Request {
+    let (endpoint, body) = match vendor {
+        "openai" => (
+            "https://api.openai.com/v1/responses",
+            json!({"model":"model","max_output_tokens":10,"store":false}),
+        ),
+        "anthropic" => (
+            "https://api.anthropic.com/v1/messages",
+            json!({"model":"model","max_tokens":10}),
+        ),
+        "kimi" => (
+            "https://api.moonshot.ai/v1/chat/completions",
+            json!({"model":"model","max_tokens":10}),
+        ),
+        _ => (
+            "https://generativelanguage.googleapis.com/v1beta/models/model:generateContent",
+            json!({"generationConfig":{"maxOutputTokens":10}}),
+        ),
+    };
+    Request {
+        vendor: vendor.into(),
+        endpoint: endpoint.into(),
+        model: "model".into(),
+        api_version: (vendor == "anthropic").then(|| "2026-10-21".into()),
+        input_tokens_bound: 20000,
+        output_tokens_bound: 10,
+        charges: vec![],
+        approved_tool_arguments: vec![json!({"city":"Paris"})],
+        body,
+    }
+}
+
+/// Replies in order (the last repeats) with fixed headers; counts dispatches.
+struct Scripted {
+    headers: BTreeMap<String, String>,
+    bodies: Vec<String>,
+    calls: usize,
+}
+impl Scripted {
+    fn new(headers: &[(&str, &str)], bodies: &[&str]) -> Self {
+        Self {
+            headers: headers
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect(),
+            bodies: bodies.iter().map(|b| (*b).to_owned()).collect(),
+            calls: 0,
+        }
+    }
+}
+impl Transport for Scripted {
+    fn today(&self) -> chrono::NaiveDate {
+        chrono::NaiveDate::from_ymd_opt(2026, 12, 19).unwrap()
+    }
+    fn send(&mut self, _: &Request, _: &[u8], _: &str) -> Result<Reply, ()> {
+        let body = self
+            .bodies
+            .get(self.calls)
+            .or(self.bodies.last())
+            .ok_or(())?
+            .clone();
+        self.calls += 1;
+        Ok(Reply {
+            status: 200,
+            headers: self.headers.clone(),
+            body: body.into_bytes(),
+            timestamp: chrono::Utc::now(),
+        })
+    }
+}
+
+fn response_refusal(vendor: &str, reply: &str) -> &'static str {
+    let profile = all_vendor_profile();
+    record(
+        &plan_run(&profile),
+        &[minimal_request(vendor)],
+        &mut Scripted::new(&[], &[reply]),
+    )
+    .err()
+    .unwrap_or_else(|| panic!("{vendor}: accepted {reply}"))
+}
+
+fn plan_refusal(request: Request) -> Option<&'static str> {
+    let profile = all_vendor_profile();
+    execute(
+        &plan_run(&profile),
+        &[request],
+        &mut FailingTransport(0),
+        true,
+    )
+    .err()
+}
+
+#[test]
+fn documented_vendor_shapes_are_accepted() {
+    let tool = r#"{"type":"object","properties":{"city":{"type":"string","description":"c"},"n":{"type":"integer","minimum":0}},"required":["city"]}"#;
+    let tool: serde_json::Value = serde_json::from_str(tool).unwrap();
+    let cases = [
+        (
+            "openai",
+            json!({"model":"model","store":false,"include":["reasoning.encrypted_content"],"max_output_tokens":64,"parallel_tool_calls":false,"tool_choice":"auto","reasoning":{"effort":"low"},"temperature":0.5,"input":[{"role":"user","content":"hi"}],"tools":[{"type":"function","name":"f","description":"d","strict":true,"parameters":tool}]}),
+            r#"{"id":"resp_1","object":"response","created_at":1766102400,"status":"completed","model":"model","incomplete_details":null,"error":null,"output":[{"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"artifact"},{"type":"function_call","id":"fc_1","call_id":"call_1","name":"f","arguments":"{\"city\":\"Paris\"}","status":"completed"},{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"output_text","text":"ok","annotations":[]}]}],"usage":{"input_tokens":11,"output_tokens":7,"total_tokens":18,"input_tokens_details":{"cached_tokens":0},"output_tokens_details":{"reasoning_tokens":3}}}"#,
+        ),
+        (
+            "anthropic",
+            json!({"model":"model","max_tokens":64,"system":"Be terse.","tool_choice":{"type":"auto","disable_parallel_tool_use":true},"thinking":{"type":"adaptive"},"messages":[{"role":"user","content":"hi"}],"tools":[{"name":"f","description":"d","input_schema":tool}]}),
+            r#"{"id":"msg_1","type":"message","role":"assistant","model":"model","stop_reason":"tool_use","stop_sequence":null,"content":[{"type":"thinking","thinking":"","signature":"artifact"},{"type":"redacted_thinking","data":"artifact2"},{"type":"text","text":"ok"},{"type":"tool_use","id":"toolu_1","name":"f","input":{"city":"Paris"}}],"usage":{"input_tokens":120,"output_tokens":64,"cache_creation_input_tokens":null,"cache_read_input_tokens":0,"output_tokens_details":{"thinking_tokens":10}}}"#,
+        ),
+        (
+            "kimi",
+            json!({"model":"model","max_completion_tokens":64,"reasoning_effort":"low","tool_choice":"auto","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"f","description":"d","parameters":tool}}]}),
+            r#"{"id":"cmpl-1","object":"chat.completion","created":1766102400,"model":"model","choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":"","reasoning_content":"I should read the calendar, then answer.","tool_calls":[{"id":"call_1","type":"function","function":{"name":"f","arguments":"{\"city\":\"Paris\"}"}}]}}],"usage":{"prompt_tokens":11,"completion_tokens":7,"total_tokens":18,"completion_tokens_details":{"reasoning_tokens":3},"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":0}}}"#,
+        ),
+        (
+            "gemini",
+            json!({"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"maxOutputTokens":64,"temperature":0.5,"thinkingConfig":{"thinkingBudget":-1,"includeThoughts":true}},"toolConfig":{"functionCallingConfig":{"mode":"AUTO"}},"tools":[{"functionDeclarations":[{"name":"f","description":"d","parameters":tool}]}]}),
+            r#"{"candidates":[{"content":{"role":"model","parts":[{"text":"thinking","thought":true},{"functionCall":{"name":"f","id":"call_1","args":{"city":"Paris"}},"thoughtSignature":"artifact"}]},"finishReason":"STOP","index":0}],"usageMetadata":{"promptTokenCount":11,"candidatesTokenCount":7,"thoughtsTokenCount":3,"totalTokenCount":21,"cachedContentTokenCount":0,"toolUsePromptTokenCount":2,"promptTokensDetails":[{"modality":"TEXT","tokenCount":11}]},"modelVersion":"model","responseId":"resp_1"}"#,
+        ),
+    ];
+    let profile = all_vendor_profile();
+    for (vendor, body, reply) in cases {
+        let mut request = minimal_request(vendor);
+        request.body = body;
+        request.output_tokens_bound = 64;
+        let (capture, anchor) = record(
+            &plan_run(&profile),
+            &[request],
+            &mut Scripted::new(&[], &[reply]),
+        )
+        .unwrap_or_else(|error| panic!("{vendor}: documented shape refused: {error}"));
+        assert_eq!(capture.verify(&anchor).unwrap(), "unreviewed", "{vendor}");
+        assert_eq!(capture.legs[0].response_raw, reply);
+    }
+}
+
+#[test]
+fn schemas_check_types_variants_and_name_only_known_parents() {
+    let responses = [
+        (
+            "openai",
+            r#"{"usage":{"input_tokens":"12"}}"#,
+            "response schema refused: wrong field type at usage/input_tokens",
+        ),
+        (
+            "openai",
+            r#"{"output":[{"type":"message","arguments":"{}"}]}"#,
+            "response schema refused: unclassified field at output/*",
+        ),
+        (
+            "openai",
+            r#"{"output":[{"type":"web_search_call"}]}"#,
+            "response schema refused: unclassified object at output/*",
+        ),
+        (
+            "openai",
+            r#"{"service_tier":"default"}"#,
+            "response schema refused: unclassified field at (top level)",
+        ),
+        (
+            "openai",
+            r#"{"zz_customer_key_name":1}"#,
+            "response schema refused: unclassified field at (top level)",
+        ),
+        (
+            "openai",
+            r#"{"output":null}"#,
+            "response schema refused: wrong field type at output",
+        ),
+        (
+            "openai",
+            r#"{"output":[{"type":"function_call","name":"f","arguments":5}]}"#,
+            "response schema refused: wrong field type at output/*/arguments",
+        ),
+        (
+            "openai",
+            r#"{"output":["text"]}"#,
+            "response schema refused: wrong item type at output/*",
+        ),
+        (
+            "anthropic",
+            r#"{"usage":{"output_tokens":-1}}"#,
+            "response schema refused: wrong field type at usage/output_tokens",
+        ),
+        (
+            "anthropic",
+            r#"{"content":[{"type":"tool_use","id":"t","name":"f","input":[]}]}"#,
+            "response schema refused: wrong field type at content/*/input",
+        ),
+        (
+            "anthropic",
+            r#"{"content":[{"type":"text","text":"x","signature":"abc"}]}"#,
+            "response schema refused: unclassified field at content/*",
+        ),
+        (
+            "gemini",
+            r#"{"usageMetadata":{"totalTokenCount":"3"}}"#,
+            "response schema refused: wrong field type at usageMetadata/totalTokenCount",
+        ),
+        (
+            "gemini",
+            r#"{"candidates":[{"content":{"parts":[{"text":"a","functionCall":{"name":"f","args":{}}}]}}]}"#,
+            "response schema refused: ambiguous part at candidates/*/content/parts/*",
+        ),
+        (
+            "kimi",
+            r#"{"usage":{"prompt_tokens":1.5}}"#,
+            "response schema refused: wrong field type at usage/prompt_tokens",
+        ),
+        (
+            "kimi",
+            r#"{"choices":[{"message":{"role":"assistant","unlisted":1}}]}"#,
+            "response schema refused: unclassified field at choices/*/message",
+        ),
+    ];
+    for (vendor, reply, expected) in responses {
+        let message = response_refusal(vendor, reply);
+        assert_eq!(message, expected, "{vendor}: {reply}");
+        assert!(!message.contains("zz_customer"));
+    }
+
+    let schema = |parameters: serde_json::Value| {
+        let mut request = minimal_request("openai");
+        request.body["tools"] = json!([{"type":"function","name":"f","parameters":parameters}]);
+        plan_refusal(request)
+    };
+    assert_eq!(
+        schema(
+            json!({"type":"object","properties":{"a":{"type":"string","enum":["x","y"],"description":"d"}},"required":["a"]})
+        ),
+        None,
+        "a plain tool schema must be accepted"
+    );
+    for key in ["default", "examples", "const"] {
+        assert_eq!(
+            schema(json!({"type":"object","properties":{"a":{"type":"string", key: "x"}}})),
+            Some("request schema refused: unclassified tool schema value at tools/*/parameters"),
+            "{key}"
+        );
+    }
+    assert_eq!(
+        schema(json!({"type":"string","enum":[{"a":1}]})),
+        Some("request schema refused: invalid tool schema field type at tools/*/parameters")
+    );
+
+    let with = |vendor: &str, key: &str, value: serde_json::Value| {
+        let mut request = minimal_request(vendor);
+        request.body[key] = value;
+        plan_refusal(request)
+    };
+    assert_eq!(
+        with("openai", "metadata", json!({})),
+        Some("request schema refused: unclassified field at (top level)")
+    );
+    assert_eq!(
+        with(
+            "openai",
+            "input",
+            json!([{"type":"function_call_output","call_id":"c","output":"o","arguments":"{}"}])
+        ),
+        Some("request schema refused: unclassified field at input/*")
+    );
+    assert_eq!(
+        with(
+            "openai",
+            "input",
+            json!([{"role":"user","content":"x","encrypted_content":"abc"}])
+        ),
+        Some("request schema refused: unclassified field at input/*")
+    );
+    assert_eq!(
+        with(
+            "kimi",
+            "messages",
+            json!([{"role":"user","content":"x","tool_calls":[]}])
+        ),
+        Some("request schema refused: unclassified field at messages/*")
+    );
+    assert_eq!(
+        with(
+            "kimi",
+            "messages",
+            json!([{"role":"developer","content":"x"}])
+        ),
+        Some("request schema refused: unclassified object at messages/*")
+    );
+    assert_eq!(
+        with(
+            "gemini",
+            "contents",
+            json!([{"role":"user","parts":[{"text":"x","functionResponse":{"name":"f","id":"c","response":{}}}]}])
+        ),
+        Some("request schema refused: ambiguous part at contents/*/parts/*")
+    );
+}
+
+#[test]
+fn artifact_policy_refuses_under_schema_legal_parents() {
+    let blob = "A".repeat(9000);
+    let long_text = "A".repeat(200);
+    let refused = [
+        ("openai", format!(r#"{{"output":[{{"type":"reasoning","encrypted_content":"not an artifact!"}}]}}"#)),
+        ("openai", r#"{"output":[{"type":"reasoning","encrypted_content":""}]}"#.to_owned()),
+        ("openai", format!(r#"{{"output":[{{"type":"reasoning","encrypted_content":"{blob}"}}]}}"#)),
+        ("openai", format!(r#"{{"output":[{{"type":"message","role":"assistant","content":[{{"type":"output_text","text":"{long_text}"}}]}}]}}"#)),
+        ("anthropic", r#"{"content":[{"type":"thinking","thinking":"","signature":"has spaces"}]}"#.to_owned()),
+        ("anthropic", r#"{"content":[{"type":"redacted_thinking","data":"has spaces"}]}"#.to_owned()),
+        ("gemini", r#"{"candidates":[{"content":{"parts":[{"text":"a","thoughtSignature":"has spaces"}]}}]}"#.to_owned()),
+        ("kimi", format!(r#"{{"choices":[{{"message":{{"role":"assistant","reasoning_content":"{long_text}"}}}}]}}"#)),
+    ];
+    for (vendor, reply) in &refused {
+        assert_eq!(
+            response_refusal(vendor, reply),
+            "unknown opaque content",
+            "{vendor}: {reply:.80}"
+        );
+    }
+    let profile = all_vendor_profile();
+    for (vendor, reply) in [
+        (
+            "openai",
+            r#"{"output":[{"type":"reasoning","encrypted_content":"artifact"}]}"#,
+        ),
+        (
+            "anthropic",
+            r#"{"content":[{"type":"thinking","thinking":"","signature":"artifact"}]}"#,
+        ),
+        (
+            "kimi",
+            r#"{"choices":[{"message":{"role":"assistant","reasoning_content":null}}]}"#,
+        ),
+    ] {
+        record(
+            &plan_run(&profile),
+            &[minimal_request(vendor)],
+            &mut Scripted::new(&[], &[reply]),
+        )
+        .unwrap_or_else(|error| panic!("{vendor}: control refused: {error}"));
+    }
+}
+
+#[test]
+fn approved_arguments_face_the_full_privacy_gate() {
+    let profile = all_vendor_profile();
+    let private = [
+        json!({"account_id":"x"}),
+        json!({"cookie":"session=private"}),
+        json!({"projectId":"p-123"}),
+        json!({"note":"Bearer abcDEF1234567890"}),
+        json!({"note":"sk-ant-api03-abcdefghijkl"}),
+        json!({"note":"AIzaSyA-abcdefghijklmnopqrstu"}),
+        json!({"note":"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghij"}),
+        json!({"note":"c2stYWJjZGVmZ2hpamtsbW5vcA=="}),
+        json!({"note":"736b2d6162636465666768696a6b6c6d6e6f70"}),
+        json!({"note":"%73%6b%2d%61%62%63%64%65%66%67%68%69%6a%6b%6c%6d%6e%6f%70"}),
+        json!({"note":"//9wcml2YXRlLXRlc3QtdmFsdWX/"}),
+    ];
+    for entry in private {
+        let mut request = minimal_request("openai");
+        request.approved_tool_arguments = vec![json!({"city":"Paris"}), entry.clone()];
+        assert_eq!(
+            plan_refusal(request),
+            Some("private approved tool input"),
+            "{entry}"
+        );
+    }
+
+    // The refusal precedes the printed plan digest.
+    let root = tempfile::tempdir().unwrap();
+    let plan_path = root.path().join("plan.json");
+    let profile_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/vendor-capture-test-prices.toml");
+    let mut request = minimal_request("openai");
+    request.model = "model".into();
+    request.approved_tool_arguments = vec![json!({"cookie":"session=private"})];
+    let plan = CapturePlan {
+        scenario: "offline".into(),
+        recorder: "operator".into(),
+        calls: vec![request],
+    };
+    std::fs::write(&plan_path, serde_json::to_vec(&plan).unwrap()).unwrap();
+    std::env::set_var("MAOS_CAPTURE_PRIVACY_TEST_ONLY", "harmless-test-value");
+    let mut sink = Vec::new();
+    let result = capture_with_sink(
+        CaptureOptions {
+            plan: &plan_path,
+            profile: &profile_path,
+            key_env: "MAOS_CAPTURE_PRIVACY_TEST_ONLY",
+            cap_usd: "1",
+            confirm_prices: true,
+            dry_run: true,
+            authorize_live_spend: None,
+            output: None,
+        },
+        &mut FakeTransport(0, false),
+        &mut sink,
+    );
+    assert_eq!(result.err(), Some("private approved tool input"));
+    assert!(!String::from_utf8_lossy(&sink).contains("plan_digest"));
+    std::env::remove_var("MAOS_CAPTURE_PRIVACY_TEST_ONLY");
+
+    // A later leg's approval is compared with the headers of the earlier legs before dispatch.
+    let first = minimal_request("openai");
+    let mut second = minimal_request("openai");
+    second.approved_tool_arguments = vec![json!({"note":"Zq7mN4pL9x2"})];
+    let mut transport = Scripted::new(
+        &[("x-edge-node", "Zq7mN4pL9x2")],
+        &[r#"{"id":"resp-1","output":[]}"#],
+    );
+    assert_eq!(
+        record(&plan_run(&profile), &[first, second], &mut transport).err(),
+        Some("private approved tool input")
+    );
+    assert_eq!(transport.calls, 1, "the second leg must not be dispatched");
+
+    // Verification repeats the gate on a resealed candidate, in approvals and in bodies.
+    let mut resealed = sample();
+    resealed.legs[0].approved_tool_arguments = vec![json!({"note":"c2stYWJjZGVmZ2hpamtsbW5vcA=="})];
+    let anchor = resealed.seal().unwrap();
+    assert_eq!(resealed.verify(&anchor), Err("private approved tool input"));
+    let mut resealed = sample();
+    resealed.legs[0].approved_tool_arguments = vec![json!({"city":"Paris"})];
+    let anchor = resealed.seal().unwrap();
+    assert_eq!(resealed.verify(&anchor).unwrap(), "unreviewed");
+    let mut resealed = sample();
+    for leg in &mut resealed.legs {
+        leg.request["input"] = json!("c2stYWJjZGVmZ2hpamtsbW5vcA==");
+        leg.request_raw = leg.request.to_string();
+    }
+    let anchor = resealed.seal().unwrap();
+    assert_eq!(
+        resealed.verify(&anchor),
+        Err("private material in capture leg")
+    );
+    let path = root.path().join("resealed.json");
+    std::fs::write(&path, serde_json::to_vec(&resealed).unwrap()).unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_xtask"))
+        .args(["check-vendor-capture", "--fixture"])
+        .arg(&path)
+        .args(["--anchor", &anchor])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr).trim_end(),
+        "private material in capture leg"
+    );
+}
+
+#[test]
+fn unlisted_header_values_are_compared_in_full_against_every_retained_field() {
+    let profile = all_vendor_profile();
+    let headers: &[(&str, &str)] = &[("x-edge-node", "Zq7mN4pL9x2")];
+    let text = |text: &str| {
+        format!(
+            r#"{{"output":[{{"type":"message","role":"assistant","content":[{{"type":"output_text","text":"{text}"}}]}}]}}"#
+        )
+    };
+    let artifact = |value: &str| {
+        format!(r#"{{"output":[{{"type":"reasoning","encrypted_content":"{value}"}}]}}"#)
+    };
+    let leaks = [
+        r#"{"id":"Zq7mN4pL9x2"}"#.to_owned(),
+        text("the node is Zq7mN4pL9x2 today"),
+        artifact("WnE3bU40cEw5eDL/"),
+        artifact("/1pxN21ONHBMOXgy/w=="),
+        artifact("//9acTdtTjRwTDl4Mv8="),
+        artifact("5a71376d4e34704c397832ff"),
+        text("%5a%71%37%6d%4e%34%70%4c%39%78%32"),
+    ];
+    for leak in &leaks {
+        let result = record(
+            &plan_run(&profile),
+            &[minimal_request("openai")],
+            &mut Scripted::new(headers, &[leak.as_str()]),
+        );
+        assert_eq!(
+            result.err(),
+            Some("private material in retained fields"),
+            "{leak}"
+        );
+    }
+    let id_leak = record(
+        &plan_run(&profile),
+        &[minimal_request("openai")],
+        &mut Scripted::new(
+            &[
+                ("x-edge-node", "Zq7mN4pL9x2"),
+                ("x-request-id", "req-Zq7mN4pL9x2"),
+            ],
+            &[r#"{"id":"resp-1","output":[]}"#],
+        ),
+    );
+    assert_eq!(id_leak.err(), Some("private material in retained fields"));
+
+    // Allow-listed names and short numeric values never refuse, even when echoed in prose.
+    let echoed = text("envoy served application/json after 59 requests on Sat, 19 Dec 2026");
+    let (capture, anchor) = record(
+        &plan_run(&profile),
+        &[minimal_request("openai")],
+        &mut Scripted::new(
+            &[
+                ("x-edge-node", "Zq7mN4pL9x2"),
+                ("server", "envoy"),
+                ("content-type", "application/json"),
+                ("date", "Sat, 19 Dec 2026 00:00:00 GMT"),
+                ("x-ratelimit-remaining-requests", "59"),
+            ],
+            &[echoed.as_str()],
+        ),
+    )
+    .expect("safe header values must not refuse");
+    assert_eq!(capture.verify(&anchor).unwrap(), "unreviewed");
+    assert!(!serde_json::to_string(&capture)
+        .unwrap()
+        .contains("Zq7mN4pL9x2"));
+}
+
+#[test]
+fn decoding_that_does_not_settle_refuses() {
+    let profile = all_vendor_profile();
+    let nested = |levels: usize| {
+        let mut text = "hello".to_owned();
+        for _ in 0..levels {
+            text = text.replace('%', "%25");
+            text = format!("%68{text}");
+        }
+        format!(
+            r#"{{"output":[{{"type":"message","role":"assistant","content":[{{"type":"output_text","text":"{text}"}}]}}]}}"#
+        )
+    };
+    for (levels, accepted) in [(1, true), (2, true), (8, false)] {
+        let reply = nested(levels);
+        let result = record(
+            &plan_run(&profile),
+            &[minimal_request("openai")],
+            &mut Scripted::new(&[], &[reply.as_str()]),
+        );
+        match (accepted, result) {
+            (true, Ok(_)) => {}
+            (false, Err(error)) => assert_eq!(error, "private material in retained fields"),
+            (accepted, other) => panic!(
+                "levels {levels}: accepted={accepted} got ok={}",
+                other.is_ok()
+            ),
+        }
+    }
+}
+
+fn offline_candidate(root: &std::path::Path, key_name: &str) -> std::path::PathBuf {
+    let plan_path = root.join("plan.json");
+    let candidate = root.join("candidate.json");
+    let profile = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/vendor-capture-test-prices.toml");
+    let request = Request {
+        vendor: "openai".into(),
+        endpoint: "https://api.openai.com/v1/responses".into(),
+        model: "model".into(),
+        api_version: None,
+        input_tokens_bound: 1000,
+        output_tokens_bound: 10,
+        charges: vec![],
+        approved_tool_arguments: vec![json!({})],
+        body: json!({"model":"model","max_output_tokens":10,"store":false}),
+    };
+    let plan = CapturePlan {
+        scenario: "offline".into(),
+        recorder: "operator".into(),
+        calls: vec![request.clone(), request],
+    };
+    std::fs::write(&plan_path, serde_json::to_vec(&plan).unwrap()).unwrap();
+    std::env::set_var(key_name, "harmless-test-value");
+    let authorization = plan_digest(
+        &plan,
+        &[1, 1],
+        1_000_000_000,
+        &std::fs::read(&profile).unwrap(),
+    )
+    .unwrap();
+    capture_with_sink(
+        CaptureOptions {
+            plan: &plan_path,
+            profile: &profile,
+            key_env: key_name,
+            cap_usd: "1",
+            confirm_prices: true,
+            dry_run: false,
+            authorize_live_spend: Some(&authorization),
+            output: Some(&candidate),
+        },
+        &mut FakeTransport(0, false),
+        &mut Vec::new(),
+    )
+    .unwrap();
+    candidate
+}
+
+/// The child process runs with umask 0, so only the creation mode can keep the file private.
+#[test]
+fn private_outputs_depend_on_creation_mode_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    if let Some(dir) = std::env::var_os("MAOS_UMASK_CHILD_DIR") {
+        offline_candidate(std::path::Path::new(&dir), "MAOS_CAPTURE_UMASK_TEST_ONLY");
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let output = std::process::Command::new("/bin/sh")
+        .args(["-c", r#"umask 0; exec "$0" "$@""#])
+        .arg(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "private_outputs_depend_on_creation_mode_alone",
+            "--test-threads=1",
+        ])
+        .env("MAOS_UMASK_CHILD_DIR", root.path())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        stdout.contains("1 passed"),
+        "the child must actually run: {stdout}"
+    );
+    let mode = std::fs::metadata(root.path().join("candidate.json"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
+#[test]
+fn duplicate_keys_are_refused_at_the_fixture_and_at_the_recorder() {
+    let root = tempfile::tempdir().unwrap();
+    let mut capture = sample();
+    let anchor = capture.seal().unwrap();
+    let text = serde_json::to_string(&capture).unwrap();
+    let path = root.path().join("fixture.json");
+    std::fs::write(&path, &text).unwrap();
+    assert_eq!(check(&path, &anchor, None).unwrap(), "unreviewed");
+    // Identical duplicate values leave the parsed fixture, and so every digest, unchanged: only a
+    // whole-fixture duplicate check can refuse it.
+    let duplicated = text.replacen("},\"response\":", ",\"model\":\"model\"},\"response\":", 1);
+    assert_ne!(duplicated, text);
+    let parsed: Capture = serde_json::from_str(&duplicated).unwrap();
+    assert_eq!(parsed.verify(&anchor).unwrap(), "unreviewed");
+    std::fs::write(&path, &duplicated).unwrap();
+    assert_eq!(
+        check(&path, &anchor, None).err(),
+        Some("invalid or ambiguous JSON")
+    );
+
+    let profile = all_vendor_profile();
+    let accepted = record(
+        &plan_run(&profile),
+        &[minimal_request("openai")],
+        &mut Scripted::new(&[], &[r#"{"id":"resp-1","output":[]}"#]),
+    );
+    assert!(accepted.is_ok());
+    let mut transport = Scripted::new(&[], &[r#"{"id":"resp-1","id":"resp-1","output":[]}"#]);
+    assert_eq!(
+        record(
+            &plan_run(&profile),
+            &[minimal_request("openai")],
+            &mut transport
+        )
+        .err(),
+        Some("invalid or ambiguous JSON")
+    );
 }

@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
 
 pub const SCHEMA_VERSION: u32 = 1;
 pub const UNAVAILABLE: &str = "unavailable";
@@ -210,12 +211,20 @@ impl Capture {
                 false,
             )?;
             for approved in &leg.approved_tool_arguments {
-                let mut checked = approved.clone();
-                if scrub(&mut checked, "\0")?
-                    || !crate::vendor_capture_record::inspectable(&leg.vendor, approved)
-                {
+                if crate::vendor_capture_record::approved_input_private(
+                    &leg.vendor,
+                    approved,
+                    "\0",
+                    &[],
+                )? {
                     return Err("private approved tool input");
                 }
+            }
+            if [&leg.request, &leg.response]
+                .iter()
+                .any(|body| crate::vendor_capture_privacy::contains_sensitive(body, "\0", &[]))
+            {
+                return Err("private material in capture leg");
             }
             crate::vendor_capture_record::validate_tool_arguments(
                 &leg.request,
@@ -425,13 +434,25 @@ fn private_field(name: &str) -> bool {
         .any(|suffix| compact.ends_with(suffix))
 }
 
+static CREDENTIAL_PATTERN: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:\bbearer\s+[a-z0-9._~+/\-]+=*|sk-(?:proj-|ant-)?[a-z0-9_-]{12,}|AIza[a-z0-9_-]{20,}|(?:org|proj|acct|account|project|customer|user)[-_][a-z0-9_-]{8,}|\b(?:account|org(?:anization)?|project|tenant|workspace)[_-]?(?:id)?\s*[:=]\s*[a-z0-9._-]+|\b(?:set-)?cookie\s*[:=]\s*\S+|\beyJ[a-z0-9_-]{8,}\.[a-z0-9_-]{8,}\.[a-z0-9_-]*|\bx-(?:goog-)?api-key\s*[:=])").ok()
+});
+
+/// Whether text looks like a bearer token, vendor key, account identifier, cookie or JWT.
+/// An unusable policy counts as a match so callers fail closed.
+pub(crate) fn credential_shaped(text: &str) -> bool {
+    CREDENTIAL_PATTERN
+        .as_ref()
+        .map_or(true, |pattern| pattern.is_match(text))
+}
+
 /// Sanitizes inspectable JSON recursively; returns whether a replacement was needed.
 /// The caller must discard a replay-required signed artifact if it was changed.
 pub fn scrub(value: &mut Value, key: &str) -> Result<bool, &'static str> {
     if key.is_empty() {
         return Err("empty credential");
     }
-    let pattern = Regex::new(r"(?i)(?:\bbearer\s+[a-z0-9._~+/\-]+=*|sk-(?:proj-|ant-)?[a-z0-9_-]{12,}|AIza[a-z0-9_-]{20,}|(?:org|proj|acct|account|project|customer|user)[-_][a-z0-9_-]{8,}|\b(?:account|org(?:anization)?|project|tenant|workspace)[_-]?(?:id)?\s*[:=]\s*[a-z0-9._-]+)").map_err(|_| "invalid scrub policy")?;
+    let pattern = CREDENTIAL_PATTERN.as_ref().ok_or("invalid scrub policy")?;
     let url_query =
         Regex::new(r"(?i)(https?://[^\s?#]+)\?[^\s#]*").map_err(|_| "invalid scrub policy")?;
     fn collect(v: &Value, identifiers: &mut Vec<String>) {
@@ -502,7 +523,7 @@ pub fn scrub(value: &mut Value, key: &str) -> Result<bool, &'static str> {
     }
     let mut identifiers = Vec::new();
     collect(value, &mut identifiers);
-    Ok(walk(value, key, &pattern, &url_query, &identifiers))
+    Ok(walk(value, key, pattern, &url_query, &identifiers))
 }
 
 /// Request IDs are kept only when they cannot contain credential or identity data.
