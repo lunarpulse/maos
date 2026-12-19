@@ -21,6 +21,7 @@ pub struct ModelPrice {
     pub model: String,
     pub input_nanos_per_million: u64,
     pub output_nanos_per_million: u64,
+    pub max_input_tokens: u64,
     pub charges_nanos: BTreeMap<String, u64>,
 }
 
@@ -64,6 +65,8 @@ impl Profile {
         if rows.next().is_some()
             || row.input_nanos_per_million == 0
             || row.output_nanos_per_million == 0
+            || row.max_input_tokens == 0
+            || attempt.input_tokens_bound < row.max_input_tokens
         {
             return Err("invalid model price");
         }
@@ -78,7 +81,12 @@ impl Profile {
             .ok_or("price overflow")?;
         total = total.checked_add(999_999).ok_or("price overflow")? / 1_000_000;
         for name in attempt.charges {
-            let charge = row.charges_nanos.get(name).ok_or("unknown charge")?;
+            if !row.charges_nanos.contains_key(name) {
+                return Err("unknown charge");
+            }
+        }
+        // Reserve every listed charge, even if the request may not incur it.
+        for charge in row.charges_nanos.values() {
             total = total.checked_add(*charge as u128).ok_or("price overflow")?;
         }
         u64::try_from(total).map_err(|_| "price overflow")

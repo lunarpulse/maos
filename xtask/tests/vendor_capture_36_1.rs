@@ -10,7 +10,11 @@ impl Transport for FakeTransport {
         self.0 += 1;
         Ok(Reply {
             status: 200,
-            headers: BTreeMap::new(),
+            headers: BTreeMap::from([
+                ("x-request-id".into(), "req-customer-123".into()),
+                ("x-account-id".into(), "customer-123".into()),
+                ("anthropic-version".into(), "2026-10-21".into()),
+            ]),
             body: json!({"result":"ok"}),
             timestamp: chrono::Utc::now(),
         })
@@ -65,6 +69,7 @@ fn recorder_refuses_unconfirmed_calls_and_runs_all_vendor_shapes() {
                 model: "model".into(),
                 input_nanos_per_million: 1,
                 output_nanos_per_million: 1,
+                max_input_tokens: 1000,
                 charges_nanos: BTreeMap::new(),
             })
             .collect(),
@@ -86,6 +91,11 @@ fn recorder_refuses_unconfirmed_calls_and_runs_all_vendor_shapes() {
     let (capture, anchor) = record(&run, &requests, &mut transport).unwrap();
     assert_eq!(transport.0, 4);
     assert_eq!(capture.verify(&anchor).unwrap(), "unreviewed");
+    assert!(capture.legs.iter().all(|leg| leg.request_id == "redacted"));
+    assert_eq!(capture.legs[1].api_version, "2026-10-21");
+    assert!(!serde_json::to_string(&capture)
+        .unwrap()
+        .contains("customer-123"));
 }
 
 fn sample() -> Capture {
@@ -150,6 +160,7 @@ fn price_reservations_fail_closed_and_round_up() {
             model: "model".into(),
             input_nanos_per_million: 1,
             output_nanos_per_million: 1,
+            max_input_tokens: 1,
             charges_nanos: BTreeMap::from([("fixed".into(), 5)]),
         }],
     };
@@ -163,6 +174,20 @@ fn price_reservations_fail_closed_and_round_up() {
     };
     let price = profile.estimate(&attempt, today, true).unwrap();
     assert_eq!(price, 6);
+    let no_declared_charges = Attempt {
+        charges: &[],
+        ..attempt
+    };
+    assert_eq!(
+        profile.estimate(&no_declared_charges, today, true).unwrap(),
+        6
+    );
+    let unknown_charges = vec!["unknown".to_string()];
+    let unknown_charge = Attempt {
+        charges: &unknown_charges,
+        ..attempt
+    };
+    assert!(profile.estimate(&unknown_charge, today, true).is_err());
     assert!(profile.estimate(&attempt, today, false).is_err());
     assert!(profile
         .estimate(

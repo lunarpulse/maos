@@ -1,5 +1,5 @@
 //! Transport-independent capture execution. This module never writes files or logs.
-use crate::vendor_capture::{scrub, Capture, Leg, SCHEMA_VERSION, UNAVAILABLE};
+use crate::vendor_capture::{safe_request_id, scrub, Capture, Leg, SCHEMA_VERSION, UNAVAILABLE};
 use crate::vendor_capture_price::{Attempt, Budget, Profile};
 use chrono::{DateTime, NaiveDate, Utc};
 use serde_json::Value;
@@ -75,11 +75,13 @@ pub fn record<T: Transport>(
             "openai" => request.endpoint == "https://api.openai.com/v1/responses",
             "anthropic" => request.endpoint == "https://api.anthropic.com/v1/messages",
             "kimi" => request.endpoint == "https://api.moonshot.ai/v1/chat/completions",
-            "gemini" => request.endpoint
-                == format!(
+            "gemini" => {
+                request.endpoint
+                    == format!(
                     "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent",
                     request.model
-                ),
+                )
+            }
             _ => false,
         };
         if !endpoint_ok {
@@ -147,6 +149,44 @@ pub fn record<T: Transport>(
         if !(200..300).contains(&reply.status) {
             return Err("vendor request failed");
         }
+        let version = match request.vendor.as_str() {
+            "anthropic" => reply.headers.get("anthropic-version"),
+            "openai" => reply.headers.get("openai-version"),
+            _ => None,
+        };
+        let safe_version = match version {
+            Some(version) => {
+                let mut value = Value::String(version.clone());
+                if scrub(&mut value, run.credential)?
+                    || version.is_empty()
+                    || version.len() > 128
+                    || !version
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+                {
+                    "redacted".to_string()
+                } else {
+                    version.clone()
+                }
+            }
+            None => UNAVAILABLE.into(),
+        };
+        let id = reply
+            .headers
+            .get("x-request-id")
+            .or_else(|| reply.headers.get("request-id"));
+        let identifiers: Vec<&str> = reply
+            .headers
+            .iter()
+            .filter_map(|(name, value)| {
+                let name = name.to_ascii_lowercase();
+                (name.contains("account")
+                    || name.contains("organization")
+                    || name.contains("project"))
+                .then_some(value.as_str())
+            })
+            .collect();
+        let request_id = safe_request_id(id.map(String::as_str), run.credential, &identifiers);
         let mut request_body = request.body.clone();
         let mut response_body = reply.body;
         // A changed payload may contain a signed artifact; never persist an altered one.
@@ -165,12 +205,12 @@ pub fn record<T: Transport>(
             endpoint: request.endpoint.clone(),
             requested_model: request.model.clone(),
             echoed_model: echoed,
-            api_version: UNAVAILABLE.into(),
+            api_version: safe_version,
             request_timestamp: started.to_rfc3339(),
             response_timestamp: reply.timestamp.to_rfc3339(),
             status: reply.status,
             response_headers: BTreeMap::new(),
-            request_id: UNAVAILABLE.into(),
+            request_id,
             request: request_body,
             response: response_body,
             reserved_usd_nanos: estimates[index],
