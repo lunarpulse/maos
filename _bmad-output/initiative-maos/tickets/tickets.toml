@@ -1,4 +1,4 @@
-next_id = 36
+next_id = 37
 
 [[epic]]
 id = 27
@@ -96,4 +96,11 @@ id = 35
 slug = "epic-35-reasoning-adapter-residuals"
 title = "Reasoning adapter residuals"
 description = "Close locally decidable accounting, replay, effort, authorization and resolver drift residuals without changing historical evidence."
+covers = ["R9"]
+
+[[epic]]
+id = 36
+slug = "epic-36-vendor-captures-and-system-prompt-evidence"
+title = "Vendor captures and system-prompt slot evidence"
+description = "Establish reviewed continuation system-prompt evidence and replace synthetic vendor goldens with independently reviewed authorized captures."
 covers = ["R9"]
