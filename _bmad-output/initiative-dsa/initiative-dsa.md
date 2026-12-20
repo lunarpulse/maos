@@ -72,7 +72,7 @@ Known limits and open items:
 
 - The R5 `go` rests on a reused, examined corpus and a model chosen after the Qwen failures; no new holdout was run. The first labeled pilot comparison is the real check, and any false-ready route on a hold case stops pilot use.
 - The USD 50 spend cap is unverified against an invoice; each new Anthropic use needs a fresh operator approval of data and budget.
-- The README pilot procedure has not been run against the Anthropic API.
+- The README pilot procedure was run once against the Anthropic API on three public synthetic cases (2026-12-20) and worked as written; the [dry-run record](tickets/epic-supervised-pilot-qualification/epic-supervised-pilot-qualification-retrospective.md#pilot-dry-run-2026-12-20) lists the observations. It is a procedure check, not a quality estimate.
 - The separate `multi-provider` workflow fails on `main` with an unrelated `TokenUsage.reasoning_tokens` compile error.
 - The plans of tickets 1.1–1.4, 2.1–2.9 and 3.2 do not repeat their requirement IDs, so `tickets.py trace` reports plan-coverage gaps for them and the initiative-level trace is not `clean`. The checked coverage is otherwise complete: no uncovered requirement, dangling cover, covers drift or missing context at epic or initiative level.
 
