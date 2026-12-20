@@ -71,6 +71,19 @@ The previous epic is epic 2. Its [retrospective](../epic-evidence-quality/epic-e
 
 Items 2 and 5 are spec or documentation reconciliations awaiting a human decision; the rest are operator actions. None was applied by this retrospective.
 
+## Follow-up (2026-12-20)
+
+Before the initiative was closed, the operator chose to clear the open items first.
+
+| Action item | State |
+| --- | --- |
+| 1 — durable custody of the bundles | Done. Both bundles were copied outside `/mnt/build` and verified with `sha256sum -c` (see the 3.1 Notes). |
+| 2 — README line 399 | Done by another change. Commit `d0689146` (2026-12-20, after this retrospective) removed the stale sentence and added a live-Anthropic note; no edit was needed here. |
+| 3 — USD 50 spend check | Open. It needs the Anthropic console total, which no repository tool can read. The initiative closure records the cap as unverified. |
+| 4 — approved pilot dry run | Open by design. It needs a fresh approval of data and budget before first real use. |
+| 5 — requirement IDs in plans | Open as a convention for later tickets. |
+| 6 — runner reuse check | Open until a runner is reused. |
+
 ## Decision records
 
 One decision passes the test (hard to reverse, surprising without context, a real trade-off, no record yet): **qualify a hosted model by a dated charter amendment after a local-model `no_go`, selecting it after the failure, and reusing the examined corpus with an eligibility-only `go`.** Source: [3.1](tickets/story-record-the-charter-amendment-and-go-decision.md#charter-amendment-1-2026-12-19), commit `a0b7a1b9`, initiative R5. It is currently recorded only inside the story file. Proposed record: `adr-hosted-model-pilot-qualification.md` in `docs/decisions/`. Not written, because the operator has not approved it in this run.
