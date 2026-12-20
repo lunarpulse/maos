@@ -1,0 +1,2 @@
+# check-model-currency prebuilt, 2026-11-12T15:17:48Z; worktree HEAD 1acac36e; binary built at an unrecorded SHA (/mnt/build/cargo-maos/debug/xtask, mtime 2026-11-12 15:02:57.344109161 +0000)
+{"gate":"check-model-currency","passed":true,"files_scanned":17,"pins_checked":22,"findings":[]}

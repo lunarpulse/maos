@@ -1,0 +1,14 @@
+# gh api GET at 2026-11-12T15:17:48Z (read-only)
+## repos/lunarpulse/maos/branches/main/protection
+{"url":"https://api.github.com/repos/lunarpulse/maos/branches/main/protection","required_status_checks":{"url":"https://api.github.com/repos/lunarpulse/maos/branches/main/protection/required_status_checks","strict":true,"contexts":[],"contexts_url":"https://api.github.com/repos/lunarpulse/maos/branches/main/protection/required_status_checks/contexts","checks":[]},"required_signatures":{"url":"https://api.github.com/repos/lunarpulse/maos/branches/main/protection/required_signatures","enabled":false},"enforce_admins":{"url":"https://api.github.com/repos/lunarpulse/maos/branches/main/protection/enforce_admins","enabled":false},"required_linear_history":{"enabled":false},"allow_force_pushes":{"enabled":false},"allow_deletions":{"enabled":false},"block_creations":{"enabled":false},"required_conversation_resolution":{"enabled":false},"lock_branch":{"enabled":false},"allow_fork_syncing":{"enabled":false}}
+## repos/lunarpulse/maos/private-vulnerability-reporting
+{"enabled":false}
+## repos/lunarpulse/maos/actions/secrets
+{"total_count":4,"secrets":[{"name":"CI_EVIDENCE_AUDIT_KEY","created_at":"2026-09-24T13:53:06Z","updated_at":"2026-09-24T21:02:00Z"},{"name":"MAOS_ANTHROPIC_API_KEY","created_at":"2026-11-12T14:40:57Z","updated_at":"2026-11-12T14:40:57Z"},{"name":"MAOS_RELEASE_PUBKEY","created_at":"2026-09-24T14:05:44Z","updated_at":"2026-09-24T21:02:33Z"},{"name":"RELEASE_SIGNING_KEY","created_at":"2026-09-24T13:54:40Z","updated_at":"2026-09-24T21:02:14Z"}]}
+## runs
+{"conclusion":null,"created_at":"2026-11-12T15:03:35Z","event":"push","head_sha":"1acac36e9e362bb3f0d7d610adc24ef00dc943bb","id":43243673212,"name":"discipline","status":"queued","updated_at":"2026-11-12T15:03:35Z"}
+{"conclusion":null,"created_at":"2026-11-12T15:03:52Z","event":"workflow_dispatch","head_sha":"1acac36e9e362bb3f0d7d610adc24ef00dc943bb","id":43243725733,"name":"release","status":"queued","updated_at":"2026-11-12T15:03:52Z"}
+{"conclusion":null,"created_at":"2026-11-12T15:03:50Z","event":"workflow_dispatch","head_sha":"1acac36e9e362bb3f0d7d610adc24ef00dc943bb","id":43243720169,"name":"fuzz-prerelease","status":"queued","updated_at":"2026-11-12T15:03:50Z"}
+{"conclusion":"failure","created_at":"2026-11-12T14:41:23Z","event":"workflow_dispatch","head_sha":"582f9509604449058ddbe5757ac3e0f0dee737a2","id":43239794859,"name":"journey-nightly","status":"completed","updated_at":"2026-11-12T15:06:32Z"}
+## discipline main streak
+[{"conclusion":"","createdAt":"2026-11-12T15:03:35Z","headSha":"1acac36e9e362bb3f0d7d610adc24ef00dc943bb"},{"conclusion":"","createdAt":"2026-11-12T14:20:12Z","headSha":"582f9509604449058ddbe5757ac3e0f0dee737a2"},{"conclusion":"failure","createdAt":"2026-11-12T12:10:24Z","headSha":"23b2200bee8349c317bb2931051a8a3a5d507d03"},{"conclusion":"failure","createdAt":"2026-11-12T11:41:23Z","headSha":"fe44

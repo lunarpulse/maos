@@ -1,0 +1,25 @@
+ttes (live)	2026-11-12T15:06:09.0183852Z ^[[32;1m        PASS^[[0m [   0.047s] (47/64) ^[[35;1mmaos-journey-test::mcp_conformance_18_8^[[0m ^[[34;1ma_cached_legacy_origin_re_probes_once_when_the_server_turns_modern^[[0m
+ttes (live)	2026-11-12T15:06:09.0399862Z ^[[32;1m        PASS^[[0m [   0.021s] (48/64) ^[[35;1mmaos-journey-test::mcp_conformance_18_8^[[0m ^[[34;1ma_dual_era_server_is_spoken_to_modern^[[0m
+ttes (live)	2026-11-12T15:06:09.0564234Z ^[[32;1m        PASS^[[0m [   0.016s] (49/64) ^[[35;1mmaos-journey-test::mcp_conformance_18_8^[[0m ^[[34;1ma_long_modern_rejection_body_stays_modern^[[0m
+ttes (live)	2026-11-12T15:06:09.0726097Z ^[[32;1m        PASS^[[0m [   0.016s] (50/64) ^[[35;1mmaos-journey-test::mcp_conformance_18_8^[[0m ^[[34;1ma_missing_capability_rejection_stays_modern^[[0m
+ttes (live)	2026-11-12T15:06:09.1392139Z ^[[32;1m        PASS^[[0m [   0.067s] (51/64) ^[[35;1mmaos-journey-test::mcp_conformance_18_8^[[0m ^[[34;1ma_missing_or_wrong_bearer_is_unauthorized_on_both_eras^[[0m
+ttes (live)	2026-11-12T15:06:09.1745756Z ^[[32;1m        PASS^[[0m [   0.035s] (52/64) ^[[35;1mmaos-journey-test::mcp_conformance_18_8^[[0m ^[[34;1ma_sessionless_legacy_server_is_spoken_to_without_a_session^[[0m
+ttes (live)	2026-11-12T15:06:09.2261215Z ^[[32;1m        PASS^[[0m [   0.051s] (53/64) ^[[35;1mmaos-journey-test::mcp_conformance_18_8^[[0m ^[[34;1man_event_stream_answer_is_parsed_on_both_eras^[[0m
+ttes (live)	2026-11-12T15:06:09.2613497Z ^[[32;1m        PASS^[[0m [   0.035s] (54/64) ^[[35;1mmaos-journey-test::mcp_conformance_18_8^[[0m ^[[34;1man_unsupported_version_listing_the_legacy_one_takes_the_legacy_path^[[0m
+ttes (live)	2026-11-12T15:06:09.3017166Z ^[[32;1m        PASS^[[0m [   0.040s] (55/64) ^[[35;1mmaos-journey-test::mcp_conformance_18_8^[[0m ^[[34;1merror_paths_never_carry_the_held_bearer^[[0m
+ttes (live)	2026-11-12T15:06:09.3835418Z ^[[32;1m        PASS^[[0m [   0.082s] (56/64) ^[[35;1mmaos-journey-test::mcp_conformance_18_8^[[0m ^[[34;1mlegacy_fixture_rejects_unsessioned_and_unknown_sessions_and_the_client_recovers_once^[[0m
+ttes (live)	2026-11-12T15:06:09.4189157Z ^[[32;1m        PASS^[[0m [   0.035s] (57/64) ^[[35;1mmaos-journey-test::mcp_conformance_18_8^[[0m ^[[34;1mlegacy_two_calls_share_one_initialize_and_one_session^[[0m
+ttes (live)	2026-11-12T15:06:09.4542470Z ^[[32;1m        PASS^[[0m [   0.035s] (58/64) ^[[35;1mmaos-journey-test::mcp_conformance_18_8^[[0m ^[[34;1mmodern_fixture_rejects_bad_headers_and_the_client_surfaces_it_typed^[[0m
+ttes (live)	2026-11-12T15:06:09.4739865Z ^[[32;1m        PASS^[[0m [   0.020s] (59/64) ^[[35;1mmaos-journey-test::mcp_conformance_18_8^[[0m ^[[34;1mmodern_two_calls_succeed_without_a_handshake^[[0m
+ttes (live)	2026-11-12T15:06:09.9804016Z ^[[32;1m        PASS^[[0m [   0.506s] (60/64) ^[[35;1mmaos-journey-test::pty_drop_order^[[0m ^[[34;1mdrop_while_child_streaming^[[0m
+ttes (live)	2026-11-12T15:06:10.4869467Z ^[[32;1m        PASS^[[0m [   0.506s] (61/64) ^[[35;1mmaos-journey-test::pty_drop_order^[[0m ^[[34;1mpty_screen_captures_output^[[0m
+ttes (live)	2026-11-12T15:06:10.4931515Z ^[[32;1m        PASS^[[0m [   0.006s] (62/64) ^[[35;1mmaos-journey-test::recording_source_15_6^[[0m ^[[34;1mrecord_mode_routes_stub_output_to_the_source_cassette^[[0m
+ttes (live)	2026-11-12T15:06:10.5693353Z ^[[32;1m        PASS^[[0m [   0.076s] (63/64) ^[[35;1mmaos-journey-test::run_bounded_full_pipe^[[0m ^[[34;1mchild_filling_both_pipes_exits_inside_the_bound^[[0m
+ttes (live)	2026-11-12T15:06:10.7949224Z ^[[32;1m        PASS^[[0m [   0.225s] (64/64) ^[[35;1mmaos-journey-test::run_bounded_full_pipe^[[0m ^[[34;1mchild_output_is_drained_but_capture_is_capped^[[0m
+ttes (live)	2026-11-12T15:06:10.7951308Z ────────────
+ttes (live)	2026-11-12T15:06:10.7952138Z ^[[31;1m     Summary^[[0m [  63.143s] ^[[1m64^[[0m tests run: ^[[1m61^[[0m ^[[32;1mpassed^[[0m, ^[[1m3^[[0m ^[[31;1mfailed^[[0m, ^[[1m3^[[0m ^[[33;1mskipped^[[0m
+ttes (live)	2026-11-12T15:06:10.7953473Z ^[[31;1m        FAIL^[[0m [  15.078s] (22/64) ^[[35;1mmaos-journey-test::journey_j0^[[0m ^[[34;1mj0_halt_resolved_in_the_repl^[[0m
+ttes (live)	2026-11-12T15:06:10.7954457Z ^[[31;1m        FAIL^[[0m [  15.145s] (23/64) ^[[35;1mmaos-journey-test::journey_j0^[[0m ^[[34;1mj0_halt_resolved_over_the_door^[[0m
+ttes (live)	2026-11-12T15:06:10.7955394Z ^[[31;1m        FAIL^[[0m [  15.382s] (25/64) ^[[35;1mmaos-journey-test::journey_j0^[[0m ^[[34;1mj0_shell_banner_via_pty^[[0m
+ttes (live)	2026-11-12T15:06:10.8004992Z ^[[31;1merror^[[0m: test run failed
+ttes (live)	2026-11-12T15:06:10.8041087Z ##[error]Process completed with exit code 100.
