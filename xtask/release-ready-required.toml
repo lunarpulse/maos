@@ -127,6 +127,7 @@ steps = [
     "check-skill-schema",
     "check-coverage-matrix-completeness",
     "check-ticket-tree",
+    "check-failure-modes",
     "check-unsafe",
     "check-service-boundary",
     "check-breaking-md",

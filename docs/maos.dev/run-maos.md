@@ -417,6 +417,11 @@ inference_mode = "replay"          # MAOS_INFERENCE_MODE: live, record or replay
 audit_rotate_bytes = 268435456     # MAOS_AUDIT_ROTATE_BYTES (default 256 MiB)
 audit_rotate_days = 30             # MAOS_AUDIT_ROTATE_DAYS (default 30)
 # audit_keep_days = 365            # MAOS_AUDIT_KEEP_DAYS (default unset; at least 90)
+# budget_policy_file = "/etc/maos/budget.json"          # MAOS_BUDGET_POLICY_FILE
+# sso_issuers = ["https://idp.example"]                 # MAOS_SSO_ISSUERS (a list)
+# sso_audience = "maos-door"                            # MAOS_SSO_AUDIENCE
+# sso_jwks_file = "jwks.json"                           # its JSON becomes MAOS_SSO_JWKS
+# sso_discovery_issuer = "https://idp.example"          # MAOS_SSO_DISCOVERY_ISSUER (instead of sso_jwks_file)
 
 [[host.spirits]]
 manifest = "spirits/butler/manifest.toml"   # relative to this file; `path` is an alias
@@ -435,6 +440,28 @@ installed = "researcher"                    # a registry-installed Spirit
 | `audit_rotate_bytes` | `MAOS_AUDIT_ROTATE_BYTES` | Positive whole number of bytes; default 268435456 (256 MiB). When the live Transparency Log holds this many bytes, its oldest rows are sealed into a signed segment. |
 | `audit_rotate_days` | `MAOS_AUDIT_ROTATE_DAYS` | Positive whole number of days; default 30. Live rows older than this are sealed into a signed segment. |
 | `audit_keep_days` | `MAOS_AUDIT_KEEP_DAYS` | Positive whole number of days, **at least 90** (a lower value refuses the boot with `host_config_setting`, exit 78). Default unset: MAOS deletes no audit record. |
+| `budget_policy_file` | `MAOS_BUDGET_POLICY_FILE` | Path of the budget policy JSON (relative to this file). Absent: no policy, so no Spirit has a budget entry. An empty path refuses the boot. The file is still read through the protected installer-file reader: owned by root (the invoking user in a debug build), no symlink, not group- or world-writable, at most 256 KiB. |
+| `sso_issuers` | `MAOS_SSO_ISSUERS` | A TOML array of issuer URLs; joined with `,` into the name. An element containing `,` refuses the boot. |
+| `sso_audience` | `MAOS_SSO_AUDIENCE` | The audience the operator door expects in an assertion. |
+| `sso_jwks_file` | `MAOS_SSO_JWKS` | Path of a JWKS file (relative to this file), at most 64 KiB and valid JSON; its JSON is placed in `MAOS_SSO_JWKS`. A set `MAOS_SSO_JWKS` wins. |
+| `sso_discovery_issuer` | `MAOS_SSO_DISCOVERY_ISSUER` | The OIDC issuer whose discovery document and keys the verifier follows (needs the online-adapters build). Exclusive with `sso_jwks_file`. |
+| `sso_algs` | `MAOS_SSO_ALGS` | A TOML array of `RS256` and `ES256`. Absent: `RS256,ES256`. |
+| `sso_jwks_ttl_secs` | `MAOS_SSO_JWKS_TTL_SECS` | Whole seconds a discovered key set is trusted; discovery only. Absent: the existing default. |
+| `sso_jwks_min_refresh_secs` | `MAOS_SSO_JWKS_MIN_REFRESH_SECS` | Whole seconds between discovery refreshes; discovery only. Absent: the existing default. |
+
+**SSO modes.** No `sso_*` key set means SSO is off. Otherwise the effective configuration must be exactly *static*
+(`sso_jwks_file`, `sso_issuers`, `sso_audience`) or *discovery* (`sso_discovery_issuer`, `sso_issuers`,
+`sso_audience`); a tuning knob is for discovery only. Any other combination refuses the boot with
+`host_config_setting`. A set variable counts as the key it stands for.
+
+**What an absent key means.** Each key has one class in `host_config::HOST_SETTINGS`: `closed` (absent leaves the
+guarded capability off or refusing: `door_bind`, `budget_policy_file`, `sso_issuers`, `sso_audience`,
+`sso_jwks_file`, `sso_discovery_issuer`) or `default` (a documented default that opens no control: the rest).
+
+`maos verify --offline --config <host.toml>` resolves the same settings the way `maos serve` does (a set variable
+over the key) and hands them, read-only, to every leg. Without `--config` the legs see the environment alone. A
+Host file that fails loading (a missing file, a TOML error, an invalid setting) is refused with exit 78; the
+older-file reconciliation (`operator.toml`, `<home>/config.toml`) runs only at `serve` boot.
 
 A set environment variable overrides its key for the process; a key fills only a name that is unset. The
 environment never stands in for a missing or invalid file. The cast is exactly the `[[host.spirits]]` list:

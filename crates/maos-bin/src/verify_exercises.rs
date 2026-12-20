@@ -18,6 +18,8 @@ use std::sync::Arc;
 
 use maos_domain::invariants::Violation;
 
+use crate::effective_settings::EffectiveSettings;
+
 /// The producer could not measure non-vacuous evidence; the leg is SKIPPED.
 #[derive(Debug)]
 pub struct Unavailable(pub String);
@@ -39,7 +41,9 @@ pub struct Spec {
     pub meaning: &'static str,
     pub adapter: &'static str,
     pub limit: &'static str,
-    pub produce: fn(&Path) -> Produced,
+    /// Measures one leg over `&Path` (the verify scratch) and a read-only view of the effective Host
+    /// settings, resolved the way `maos serve` resolves them (E35 C-8).
+    pub produce: fn(&Path, &EffectiveSettings) -> Produced,
 }
 
 /// The one inventory: stdout, the signed report and the tests all read this list.
@@ -255,7 +259,7 @@ fn registry(
     )
 }
 
-fn i1(_: &Path) -> Produced {
+fn i1(_: &Path, _: &EffectiveSettings) -> Produced {
     use maos_domain::invariants::i1::{
         check, CapabilityToken, Effect, IntentClass, Observation, Scope, TokenId,
     };
@@ -429,7 +433,7 @@ fn bus_frame(
     }
 }
 
-fn i2(base: &Path) -> Produced {
+fn i2(base: &Path, _: &EffectiveSettings) -> Produced {
     use maos_domain::invariants::i1::IntentClass;
     use maos_domain::invariants::i13::IntentLineage;
     use maos_domain::invariants::i2::{check, FrameTrace, Observation};
@@ -515,7 +519,7 @@ fn i2(base: &Path) -> Produced {
     })
 }
 
-fn i3(_: &Path) -> Produced {
+fn i3(_: &Path, _: &EffectiveSettings) -> Produced {
     use maos_domain::invariants::i1::IntentClass;
     use maos_domain::invariants::i13::IntentLineage;
     use maos_domain::invariants::i3::{check, FrameOrigin, Observation, Sender, Stamp};
@@ -600,7 +604,7 @@ fn i3(_: &Path) -> Produced {
 
 // ─── I4 ────────────────────────────────────────────────────────────────────
 
-fn i4(base: &Path) -> Produced {
+fn i4(base: &Path, _: &EffectiveSettings) -> Produced {
     use maos_cli::subcommands::{apply_skill_decision, skill_entries};
     use maos_domain::invariants::i4::{check, Observation};
     use maos_iac::adapter::transparency_log::TransparencyLogAdapter;
@@ -678,7 +682,7 @@ fn memory_boot(
     Ok(memory)
 }
 
-fn i5(base: &Path) -> Produced {
+fn i5(base: &Path, _: &EffectiveSettings) -> Produced {
     use maos_domain::invariants::i5::{check, Observation, Read, Write};
     use maos_domain::memory::{MemoryNamespace, MemoryTier, MemoryValue};
     use maos_domain::ports::MemoryManagerPort;
@@ -937,7 +941,7 @@ fn manifest_bundle(
 
 const HEADER: &str = "[class]\nname = \"witness\"\nversion = \"VERSION\"\nabi = \"1.0\"\nmin_substrate_version = \"0.1.0\"\nmanifest_schema_version = 1\ntrust_tier = \"local\"\nforms = [\"rust-inproc\"]\ndescription = \"verify witness\"\n";
 
-fn i6(base: &Path) -> Produced {
+fn i6(base: &Path, _: &EffectiveSettings) -> Produced {
     use maos_domain::invariants::i1::{IntentClass, Scope};
     use maos_domain::invariants::i6::{check, Observation, Swap};
     use maos_domain::invariants::i9::SandboxTier;
@@ -1071,7 +1075,7 @@ fn i6(base: &Path) -> Produced {
 
 // ─── I7 ────────────────────────────────────────────────────────────────────
 
-fn i7(base: &Path) -> Produced {
+fn i7(base: &Path, _: &EffectiveSettings) -> Produced {
     use maos_domain::invariants::i7::{Delivery, TelemetryTopic};
     use maos_domain::ports::TelemetryStreamPort;
     use maos_kernel_core::telemetry::TelemetryStreamAdapter;
@@ -1230,7 +1234,7 @@ fn i7_halt_run(
 
 // ─── I8 ────────────────────────────────────────────────────────────────────
 
-fn i8(_: &Path) -> Produced {
+fn i8(_: &Path, _: &EffectiveSettings) -> Produced {
     use maos_a2a_core::transport::json_rpc::A2AJsonRpcResponse;
     use maos_a2a_core::{
         A2APeerConfig, A2AProfile, A2ARouterCore, ConsentAllowlists, InMemoryTofuPinStore,
@@ -1360,7 +1364,7 @@ fn i8(_: &Path) -> Produced {
 
 // ─── I10 ───────────────────────────────────────────────────────────────────
 
-fn i10(base: &Path) -> Produced {
+fn i10(base: &Path, _: &EffectiveSettings) -> Produced {
     use maos_domain::invariants::i1::{IntentClass, TokenId};
     use maos_domain::invariants::i10::{
         check, Boot, InFlightEntry, JournalEntry, LifecycleEntry, LifecycleEvent, Observation,
@@ -1567,7 +1571,7 @@ fn distillate_writer(
     Ok((DistillateWriter::new(Arc::clone(&tl), memory), tl))
 }
 
-fn i11(base: &Path) -> Produced {
+fn i11(base: &Path, _: &EffectiveSettings) -> Produced {
     use maos_domain::distillation::{DigestPayload, DistillationError, DistillationRequest};
     use maos_domain::invariants::i11::{check, Attempt, Observation};
     use maos_domain::invariants::i3::FrameOrigin;
@@ -1646,7 +1650,7 @@ fn i11(base: &Path) -> Produced {
     })
 }
 
-fn i12(base: &Path) -> Produced {
+fn i12(base: &Path, _: &EffectiveSettings) -> Produced {
     use maos_domain::frame::{DecisionDispatchPayload, FrameAddress, FramePayload, IacFrame};
     use maos_domain::invariants::i1::IntentClass;
     use maos_domain::invariants::i12::{check, Decision, Observation, WorkingMemoryDigestRefs};
@@ -1759,7 +1763,7 @@ fn i12(base: &Path) -> Produced {
     })
 }
 
-fn i13(base: &Path) -> Produced {
+fn i13(base: &Path, _: &EffectiveSettings) -> Produced {
     use maos_domain::distillation::{DigestPayload, DistillationRequest};
     use maos_domain::invariants::i13::{check, AllowedPromotionSet, Digest, Observation};
     use maos_domain::invariants::i3::FrameOrigin;
@@ -1839,7 +1843,7 @@ fn i13(base: &Path) -> Produced {
 
 // ─── I14 ───────────────────────────────────────────────────────────────────
 
-fn i14(base: &Path) -> Produced {
+fn i14(base: &Path, _: &EffectiveSettings) -> Produced {
     use maos_domain::frame::EpistemicHaltPayload;
     use maos_domain::halt::{HaltId, HaltState};
     use maos_domain::hot_swap::HotSwapError;

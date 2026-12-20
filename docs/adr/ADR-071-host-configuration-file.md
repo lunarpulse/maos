@@ -143,3 +143,44 @@ values are refused at boot with `host_config_a2a`), except where a row says othe
 
 A value outside its bound, or `peer_queued` above `host_queued`, is refused at boot with
 `host_config_a2a`, naming the key and never a secret.
+
+## Amendment — Epic 35, story 35.1 (the shape)
+
+Amended 2026-12-20 by `pch/35.1` (E35 C-2, AD-17), in the same change as the code it governs.
+
+- **Every setting declares what its absence means.** `HOST_SETTINGS` rows are `(key, env name, absent class)`.
+  The classes are `closed` (a security setting whose absence leaves the guarded capability off or refusing),
+  `default(<value>)` (an operational setting with a documented default that opens no control) and `warn`. `warn`
+  is allowed only for `budget_refusal` (the v1.2.0 budget exception, added by the story that adds that key).
+  A unit test in `host_config.rs` fails when a key has no class, when any key other than `budget_refusal` is
+  `warn`, and when a key named by a `switch` in `docs/controls/failure-modes.toml` is neither `closed` nor
+  `budget_refusal`. Existing keys: `home`, `region`, `crypto_provider`, `inference_mode` and the three
+  `audit_*` keys are `default`; `door_bind` is `closed` (absent, the door takes its loopback default).
+- **List values** are TOML arrays of strings. An element containing `,` (the environment form splits on commas)
+  is refused at load with `host_config_setting`, as are an empty array and an empty element; the array is then
+  joined with `,` into its environment name. Tables carry no environment name and apply to `maos serve` only.
+- **One effective view.** `HostConfig::effective_settings` resolves every `MAOS_*` name once: a set variable,
+  else the key. `maos serve` applies the overlay it is built from; `maos verify --offline --config <host.toml>`
+  hands the view, read-only, to the legs. `maos verify` without `--config` sees the environment alone. A Host
+  file that fails `HostConfig::load` is refused there with exit 78; the older-file reconciliation
+  (`reconcile_older_files`) runs only at `serve` boot.
+- **`budget_policy_file`** (path, `closed`) → `MAOS_BUDGET_POLICY_FILE`. Absent: no policy, so no Spirit has a
+  budget entry. An empty path is refused at load. The policy stays a JSON file read through
+  `read_installer_file`, so its protection (trusted owner, no symlink, no group or world write, size bound) is
+  unchanged; a relative path resolves from the Host file's directory.
+- **`sso_issuers`** (list, `closed`) → `MAOS_SSO_ISSUERS`; **`sso_audience`** (`closed`) → `MAOS_SSO_AUDIENCE`.
+  Required whenever any `sso_*` key is set.
+- **`sso_jwks_file`** (path, `closed`) → `MAOS_SSO_JWKS`. The file is read at load (at most 64 KiB, UTF-8, valid
+  JSON) and its JSON is placed in `MAOS_SSO_JWKS`; a set `MAOS_SSO_JWKS` wins. The verifier's own rules stay
+  the authority on the key set.
+- **`sso_discovery_issuer`** (`closed`) → `MAOS_SSO_DISCOVERY_ISSUER`. Exclusive with `sso_jwks_file`.
+- **`sso_algs`** (list, `default(RS256,ES256)`) → `MAOS_SSO_ALGS`.
+- **`sso_jwks_ttl_secs`** and **`sso_jwks_min_refresh_secs`** (`default`: the verifier's existing values) →
+  `MAOS_SSO_JWKS_TTL_SECS` and `MAOS_SSO_JWKS_MIN_REFRESH_SECS`; whole seconds, discovery only.
+- **SSO modes.** No `sso_*` key set: SSO is off and the Host file says nothing about it. Otherwise, over the
+  effective values (a set variable counts as its key), exactly one of static (`sso_jwks_file`, issuers,
+  audience) or discovery (`sso_discovery_issuer`, issuers, audience); a tuning knob without discovery, both
+  key sources, or a missing issuers/audience/key source refuses the boot with `host_config_setting`, exit 78,
+  before any store opens.
+- **Unchanged.** Every existing `MAOS_*` name keeps its meaning; `maos run` reads no Host file; a set variable
+  beats its key.

@@ -307,6 +307,7 @@ impl InstalledSpirits {
 /// Story 22-9 (D-22-9-11 A) — the verified package's publisher must be the durable pin's; a
 /// mismatch (or an unreadable pin) refuses this Spirit and journals it, an absent pin (an
 /// install made before pins) admits and says so.
+// maos-control: installed_publisher_pin
 fn check_pin(
     name: &str,
     publisher: &[u8; 32],

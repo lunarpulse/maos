@@ -80,6 +80,8 @@ pub mod delegation;
 /// the task records and the Transparency-Log read-back behind `GET /v1/tasks/{id}`. In the
 /// library so `crates/maos-bin/tests/` drives the real registry in-process.
 pub mod directed_task;
+/// E35 A0 — the effective Host settings (env over Host file), shared by `maos serve` and `maos verify`.
+pub mod effective_settings;
 #[cfg(all(feature = "network", unix))]
 pub mod egress;
 #[cfg(all(feature = "network", unix))]

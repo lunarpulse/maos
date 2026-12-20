@@ -114,7 +114,7 @@ jobs:
   # `v1-0-ship-gate`, `v1-5-ship-gate` and the PR comment can read ONE gate's result, not only the job's.
   xtask-gates:
     runs-on: ubuntu-24.04
-    # 27 gates + 2 xtask test targets, sequential after one cold xtask build (the old jobs summed to about 3,000
+    # 28 gates + 2 xtask test targets, sequential after one cold xtask build (the old jobs summed to about 3,000
     # job-seconds; plan §6). 45 keeps the 30-minute floor with headroom for that build.
     timeout-minutes: 45
     outputs:
@@ -125,6 +125,7 @@ jobs:
       check-skill-schema: ${{ steps.check-skill-schema.outcome }}
       check-coverage-matrix-completeness: ${{ steps.check-coverage-matrix-completeness.outcome }}
       check-ticket-tree: ${{ steps.check-ticket-tree.outcome }}
+      check-failure-modes: ${{ steps.check-failure-modes.outcome }}
       check-test-cost: ${{ steps.check-test-cost.outcome }}
       check-test-cost-vectors: ${{ steps.check-test-cost-vectors.outcome }}
       check-env-contract: ${{ steps.check-env-contract.outcome }}
@@ -196,6 +197,12 @@ jobs:
         id: check-ticket-tree
         if: ${{ !cancelled() && steps.build-xtask.outcome == 'success' }}
         run: cargo run -p xtask -- check-ticket-tree --json
+      # E35 C-1 / AD-16 — the failure-mode table (`docs/controls/failure-modes.toml`) against `// maos-control:` markers,
+      # named tests, hole witnesses and verify legs, and refusal-code families. Hermetic: committed sources only, runs no test.
+      - name: check-failure-modes
+        id: check-failure-modes
+        if: ${{ !cancelled() && steps.build-xtask.outcome == 'success' }}
+        run: cargo run -p xtask -- check-failure-modes --json
       # Story 20-12 AC2 — no test compiles the tree. A cargo spawn (`Command::new("cargo")`, `env!`/`var`/
       # `var_os("CARGO")`), `rustc` or `trybuild` under any workspace member's tests dir reds here unless the line
       # above says `// expensive: <reason>`, its tests are `#[ignore = "expensive: …"]` and the binary is registered in
@@ -5947,6 +5954,7 @@ jobs:
             const cwc = '${{ needs.check-workspace-count.result }}';
             const cpfc = xg('check-pub-field-constructors');
             const ctt = xg('check-ticket-tree');
+            const cfm = xg('check-failure-modes');
             const ccrc = '${{ needs.check-composition-root-completeness.result }}';
             const casc = xg('check-a2a-sender-completeness');
             const safc = sm('smoke-a2a-fail-closed-8-8');
@@ -6008,6 +6016,7 @@ jobs:
             | check-workspace-count | ${icon(cwc)} ${cwc} |
             | check-pub-field-constructors | ${icon(cpfc)} ${cpfc} |
             | check-ticket-tree | ${icon(ctt)} ${ctt} |
+            | check-failure-modes | ${icon(cfm)} ${cfm} |
             | check-composition-root-completeness | ${icon(ccrc)} ${ccrc} |
             | check-a2a-sender-completeness | ${icon(casc)} ${casc} |
             | smoke-a2a-fail-closed-8-8 | ${icon(safc)} ${safc} |
@@ -6186,7 +6195,7 @@ jobs:
           # EVERY other step of `xtask-gates` (gates and vector steps, build included): each must be PRESENT in the job
           # outputs and `success`, so a dropped output is a red, never an invisible failure. Pinned by
           # `check-ship-gate-completeness` to (all `xtask-gates` step ids) minus `RELEASE_READY_EXCLUDED`.
-          REQUIRED_XTASK_STEPS: "build-xtask check-stability-matrix check-serde-error-handling check-manifest-schema-version check-skill-schema check-coverage-matrix-completeness check-ticket-tree check-unsafe check-service-boundary check-breaking-md check-pub-field-constructors check-dependency-closure coverage-matrix check-empty-kernel check-loom check-fr47 check-a2a-sender-completeness check-judge-config check-security-md check-security-md-vectors example-spirit-drift corpus-staleness check-pentest-gate check-third-party-trial check-red-team-gate nfr-onb-1-gate"
+          REQUIRED_XTASK_STEPS: "build-xtask check-stability-matrix check-serde-error-handling check-manifest-schema-version check-skill-schema check-coverage-matrix-completeness check-ticket-tree check-failure-modes check-unsafe check-service-boundary check-breaking-md check-pub-field-constructors check-dependency-closure coverage-matrix check-empty-kernel check-loom check-fr47 check-a2a-sender-completeness check-judge-config check-security-md check-security-md-vectors example-spirit-drift corpus-staleness check-pentest-gate check-third-party-trial check-red-team-gate nfr-onb-1-gate"
         run: |
           set -euo pipefail
           excluded="$(jq -c -n --arg s "$EXCLUDED_XTASK_GATES" '$s | split(" ") | map(select(length > 0))')"

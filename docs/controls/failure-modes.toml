@@ -1,0 +1,175 @@
+# The failure-mode table (E35 C-1, AD-16): one row per control, saying how it fails, and one row per claim hole.
+#
+# `cargo xtask check-failure-modes` holds this file to the code. Each enforcement site carries a
+# `// maos-control: <id>` marker; a row without a marker, a marker without a row, a test that does not exist,
+# a closed hole without a witness and a `verify_exercises::SPECS` leg, and a refusal code of a family below that
+# no row lists (or that sits in a file without its row's marker) all fail the check. It never runs a test.
+#
+# failure_mode: `closed` (refuses when it cannot decide), `open_hole` (open today in a recorded way; names an
+# open hole), `unwitnessed_continue` (only the control `witness`; needs a ruling).
+# Rows for later controls are added by the story that adds the control; a story that closes a hole flips its
+# own hole row to `closed` in the same change, with a witness and a `claim.hole<N>.<name>` leg.
+
+schema = "maos.failure-modes.v1"
+
+[[control]]
+id = "outbound_policy"
+title = "Outbound policy"
+guards = "URLs fetched through `maos_domain::outbound` (the policed port): https to a public address only, no redirect, host name bound to the vetted answers, unless the operator explicitly allows a private endpoint. Hole 1 is open because some adapters and raw-stream connectors do not go through this policy yet."
+failure_mode = "closed"
+undecidable = "A URL that cannot be classified or resolved is refused with a typed outbound_* code."
+codes = [
+  "outbound_http_refused",
+  "outbound_loopback_refused",
+  "outbound_link_local_refused",
+  "outbound_private_refused",
+  "outbound_reserved_refused",
+  "outbound_redirect_refused",
+  "outbound_unresolved",
+  "outbound_unbound_refused",
+  "outbound_url_invalid",
+]
+tests = ["crates/maos-domain/tests/outbound_policy_23_0.rs::a_private_host_is_refused_unless_private_is_allowed"]
+fault_injection = []
+holds = ["23-0.b", "23-0b.a"]
+owner = "E35"
+
+[[control]]
+id = "budget_spend_guard"
+title = "Budget spend guard"
+guards = "Router provider attempts of a Spirit that has a budget entry: reserve before dispatch, refuse past the limit."
+failure_mode = "open_hole"
+open_hole = 3
+undecidable = "A budgeted Spirit whose ledger or price cannot be read is refused (budget_unavailable, budget_unpriced)."
+codes = [
+  "budget_unavailable",
+  "budget_window_regressed",
+  "budget_price_book",
+  "budget_subject_mismatch",
+  "budget_unpriced",
+  "budget_liability",
+  "budget_halted",
+  "budget_epoch_closed",
+  "budget_admissions",
+  "budget_outstanding",
+  "budget_enforcement_pending",
+  "budget_halt_not_found",
+  "budget_halt_resolved",
+  "budget_version_stale",
+  "budget_not_a_raise",
+  "budget_uncertain",
+]
+tests = ["crates/maos-bin/tests/operator_plane_24/budgets_24_6.rs::ac1_a_priced_breach_denies_mints_and_dispatch_and_opens_one_halt"]
+fault_injection = []
+holds = []
+owner = "E35"
+
+[[control]]
+id = "door_authentication"
+title = "Operator door authentication"
+guards = "The loopback operator door: a constant-time bearer match before any route runs."
+failure_mode = "closed"
+undecidable = "A missing, duplicated or malformed credential is answered 401 before the route is read."
+codes = ["unauthorized"]
+tests = ["crates/maos-control/tests/ask_route_22_4.rs::no_or_wrong_bearer_is_401_before_the_route_and_nothing_is_submitted"]
+fault_injection = []
+holds = ["B1", "B2"]
+owner = "E35"
+
+[[control]]
+id = "installed_publisher_pin"
+title = "Installed publisher pin"
+guards = "Installed-Spirit boot: the verified package's publisher must equal the durable pin recorded at install."
+failure_mode = "open_hole"
+open_hole = 4
+undecidable = "A package whose publisher differs from its pin is refused (installed_publisher_mismatch); an install that predates pins has none and boots."
+codes = ["installed_publisher_mismatch", "installed_publisher_pin_absent"]
+tests = ["crates/maos-bin/tests/wasm_form_residuals_22_9.rs::an_installed_package_resigned_by_another_publisher_is_refused_at_boot"]
+fault_injection = []
+holds = ["17", "22-9.f"]
+owner = "E35"
+
+[[control]]
+id = "a2a_pin_store"
+title = "A2A pin store fence"
+guards = "The durable peer pin file: a narrowing change is fenced before it applies."
+failure_mode = "closed"
+undecidable = "Durable guarantee: a narrowing is fenced in the durable file before it applies, and a failed write fences the file so a restart refuses to revive the older snapshot. Residual: if the pre-fence or the fallback fence itself fails, the store degrades, the narrowing still applies in memory, and the older, wider pins can be recoverable at restart."
+codes = []
+tests = ["crates/maos-a2a-core/tests/durable_pins_21_3.rs::a_narrowing_write_failure_fences_the_durable_file_and_a_widening_one_does_not"]
+fault_injection = []
+holds = []
+owner = "E35"
+
+[[hole]]
+id = 1
+name = "outbound"
+controls = ["outbound_policy"]
+status = "open"
+holds = ["23-0.b", "23-0b.a"]
+owner = "E35"
+
+[[hole]]
+id = 2
+name = "operator"
+controls = ["door_authentication"]
+status = "open"
+holds = ["23-2.a", "B1", "B2"]
+owner = "E35"
+
+[[hole]]
+id = 3
+name = "metering"
+controls = ["budget_spend_guard"]
+status = "open"
+holds = []
+owner = "E35"
+
+[[hole]]
+id = 4
+name = "publisher_pin"
+controls = ["installed_publisher_pin"]
+status = "open"
+holds = ["17", "22-9.f"]
+owner = "E35"
+
+[[hole]]
+id = 5
+name = "launch_parity"
+controls = []
+status = "open"
+holds = ["K5"]
+owner = "E35"
+
+[[hole]]
+id = 6
+name = "atomic_accept"
+controls = []
+status = "open"
+holds = []
+owner = "E43"
+
+[[hole]]
+id = 7
+name = "a2a_message_id"
+controls = []
+status = "open"
+holds = []
+owner = "E43"
+
+# Refusal-code families. A production string literal of lower snake case that starts with a prefix must be in
+# a row's `codes` (and in a file carrying that row's marker), or in the family's `ignore` list (not a code).
+# `maos-kernel-core` is frozen and outside the scan.
+
+[[family]]
+prefix = "outbound_"
+ignore = []
+
+[[family]]
+prefix = "budget_"
+# Not refusal codes: a latency JSON key, the two budget frame-kind names and the Host file key.
+ignore = ["budget_ms", "budget_warning", "budget_exceeded", "budget_policy_file"]
+
+[[family]]
+prefix = "installed_publisher_"
+ignore = []

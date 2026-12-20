@@ -1196,6 +1196,7 @@ impl DoorInner {
         actor: &str,
     ) -> OperatorOutcome {
         use maos_domain::budget::BudgetRefusal;
+        // maos-control: budget_spend_guard
         let Some(control) = self.budget.get() else {
             return OperatorOutcome::Failed {
                 code: "budget_unavailable".into(),

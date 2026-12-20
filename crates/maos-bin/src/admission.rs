@@ -433,6 +433,7 @@ impl AdmissionRefusal {
             Self::ScheduleEntryLimit { .. } => "schedule_entry_limit",
             Self::ScheduleDecodedBytesLimit { .. } => "schedule_decoded_bytes_limit",
             Self::ConsentRecipientUnknown { .. } => "consent_recipient_unknown",
+            // maos-control: installed_publisher_pin
             Self::InstalledPublisherMismatch { .. } => "installed_publisher_mismatch",
         }
     }

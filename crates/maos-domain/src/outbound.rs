@@ -108,6 +108,7 @@ pub enum OutboundRefusal {
     Unbound,
 }
 
+// maos-control: outbound_policy
 impl OutboundRefusal {
     /// The stable refusal code.
     #[must_use]

@@ -1592,6 +1592,7 @@ fn read_head(
         })
         .collect();
 
+    // maos-control: door_authentication
     let mut authorizations = headers
         .iter()
         .filter(|(key, _)| key.eq_ignore_ascii_case("authorization"));

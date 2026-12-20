@@ -444,6 +444,7 @@ impl TimedHttp {
                     .parse::<SocketAddr>()
                     .map(|addr| vec![addr])
                     .map_err(io::Error::other),
+                // maos-control: outbound_policy
                 _ => Err(io::Error::other("outbound_unbound_refused")),
             })
             .tls_connector(Arc::new(DeadlineTls {

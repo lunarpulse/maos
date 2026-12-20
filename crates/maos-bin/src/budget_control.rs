@@ -141,6 +141,7 @@ pub struct BudgetControl {
     core: Mutex<Core>,
 }
 
+// maos-control: budget_spend_guard
 #[cfg(feature = "network")]
 fn refused(code: &str) -> ProviderError {
     ProviderError::ProviderRejected {

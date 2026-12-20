@@ -66,6 +66,7 @@ mod check_wasm_form_equiv;
 use xtask::check_empty_kernel;
 mod check_env_contract;
 mod check_equiv_fixture_provenance;
+mod check_failure_modes;
 use xtask::check_error_catalog;
 mod check_fr47;
 mod check_judge_config;
@@ -541,6 +542,12 @@ enum Commands {
     /// BMad v7 ticket tree (`_bmad-output/initiative-*/`): tickets.toml, envelopes, leaf and plan frontmatter, `after` graph.
     #[command(name = "check-ticket-tree")]
     CheckTicketTree {
+        #[arg(long)]
+        json: bool,
+    },
+    /// E35 C-1 — the failure-mode table (`docs/controls/failure-modes.toml`) against markers, tests, holes and code families.
+    #[command(name = "check-failure-modes")]
+    CheckFailureModes {
         #[arg(long)]
         json: bool,
     },
@@ -1435,6 +1442,10 @@ fn main() {
         Commands::CheckTicketTree { json } => {
             let workspace_root = std::env::current_dir().expect("failed to get current dir");
             check_ticket_tree::run(&workspace_root, json)
+        }
+        Commands::CheckFailureModes { json } => {
+            let workspace_root = std::env::current_dir().expect("failed to get current dir");
+            check_failure_modes::run(&workspace_root, json)
         }
         Commands::CheckPubFieldConstructors { json } => check_pub_field_constructors::run(json),
         Commands::CheckCompositionRootCompleteness {

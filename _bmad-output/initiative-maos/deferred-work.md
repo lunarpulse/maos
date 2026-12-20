@@ -1,0 +1,3 @@
+- source_plan: `_bmad-output/initiative-proven-composable-host/tickets/epic-35-claims-that-hold/tickets/story-every-control-declares-how-it-fails-and-the-host-has-one-set-plan.md`
+  summary: `cargo xtask check-failure-modes` excludes maos-kernel-core, so the kernel's own `outbound_unbound_refused` site (`crates/maos-kernel-core/src/io/mod.rs:131`) is unaccounted.
+  evidence: A `// maos-control:` marker there would change the kernel physical pin (`xtask/kernel-core-baseline.toml`), so the contract needs an accounting mechanism for kernel-owned code sites (for example a row field naming external sites) before the gate can scan the kernel; settle in a later E35 story that touches the outbound row.

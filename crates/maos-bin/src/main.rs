@@ -15343,6 +15343,8 @@ fn boot_host_config(
     for (name, value) in config.env_overlay(&|name| std::env::var_os(name).is_some()) {
         std::env::set_var(name, value);
     }
+    // The budget policy the process now names must read and parse before any store opens.
+    HostConfig::check_budget_policy().unwrap_or_else(|error| refuse(error));
     let operator_toml = std::env::var_os("HOME").and_then(|home| {
         std::fs::read_to_string(std::path::PathBuf::from(home).join(".config/maos/operator.toml"))
             .ok()

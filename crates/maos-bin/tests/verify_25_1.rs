@@ -771,3 +771,54 @@ fn report_directory_is_not_probed_through_existing_names() {
     assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
     assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me");
 }
+
+/// E35 A0 (R7-1): `--config <host.toml>` resolves the Host file the way `maos serve` does and hands
+/// the view to the legs read-only. A file `serve` would refuse is refused with exit 78 before any
+/// leg runs and no report is published; a valid file leaves every existing verdict unchanged.
+#[cfg(feature = "network")]
+#[test]
+fn config_flag_resolves_the_host_file_and_leaves_the_legs_unchanged() {
+    let install = Install::new("config");
+
+    let bad = install.root.join("bad-host.toml");
+    std::fs::write(&bad, "[host]\nregion = 'EU WEST!'\n").unwrap();
+    let refused = install.run(&["--offline", "--config", bad.to_str().unwrap()]);
+    assert_eq!(refused.code, 78, "{}{}", refused.stdout, refused.stderr);
+    assert!(
+        refused.stderr.contains("host_config_setting"),
+        "{}",
+        refused.stderr
+    );
+    assert!(!refused.stdout.contains("maos verify "), "no leg started");
+    assert!(!install.report_path().exists(), "no report is published");
+
+    let missing = install.run(&["--offline", "--config"]);
+    assert_eq!(missing.code, 2, "{}", missing.stderr);
+    let absent = install.run(&["--config", "/nonexistent/host.toml"]);
+    assert_eq!(absent.code, 78, "{}", absent.stderr);
+    assert!(
+        absent.stderr.contains("host_config_missing"),
+        "{}",
+        absent.stderr
+    );
+
+    let good = install.root.join("host.toml");
+    std::fs::write(
+        &good,
+        "[host]\nregion = 'eu-west'\ninference_mode = 'replay'\n",
+    )
+    .unwrap();
+    let mut plain_args = vec!["--offline"];
+    plain_args.extend(allow_enforcement());
+    let plain = install.run(&plain_args);
+    let mut with_args = vec!["--offline", "--config", good.to_str().unwrap()];
+    with_args.extend(allow_enforcement());
+    let with_config = install.run(&with_args);
+    assert_eq!(plain.code, 0, "{}{}", plain.stdout, plain.stderr);
+    assert_eq!(
+        with_config.code, 0,
+        "{}{}",
+        with_config.stdout, with_config.stderr
+    );
+    assert_eq!(plain.rows(), with_config.rows());
+}
