@@ -48,6 +48,12 @@
 //! 5. **Post-grace old-cert rejection observed** — the windows close
 //!      promote-and-retire and a ghost endpoint still serving a RETIRED leaf
 //!      is refused at the mTLS layer (AC2.5).
+//!
+//! Story 23.7 (R3): the beat-3 swap is the LEGACY raw `swap_serving_cert`
+//! (test-only `legacy-test-identity-swap` feature, enabled by this crate's self
+//! dev-dependency; never compiled into release). It does not exercise the
+//! authorized publication path (`take_publication_authority` → `permit` →
+//! `publish`) and is a distinct, still-used caller of the legacy method.
 mod support;
 use std::time::{Duration, Instant};
 

@@ -73,6 +73,14 @@
 //! * Every drill wraps in a `RunnerEnvelope` and probes the fd ceiling
 //!   (`assert_fd_headroom(fd_headroom_for(n))`) — AC3.4/AC3.5: re-measure on
 //!   the runner, never inherit numbers.
+//! * Story 23.7 (R3): the in-place generation swap here is the LEGACY raw
+//!   `swap_serving_cert`, available only under the crate's test-only
+//!   `legacy-test-identity-swap` feature (enabled by this crate's self
+//!   dev-dependency; `transport.rs` refuses it in release builds). It is NOT the
+//!   authorized publication path (`take_publication_authority` → `permit` →
+//!   `publish`, which needs a live cohort manifest guard these mesh fixtures do
+//!   not own) and proves nothing about that path; it is a distinct, still-used
+//!   caller — do not delete the legacy method while this scene exists.
 mod support;
 
 use std::collections::BTreeSet;

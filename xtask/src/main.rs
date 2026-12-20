@@ -7,6 +7,7 @@ mod bypass_scan;
 mod calibrate;
 mod cassette_age_gate;
 mod eval_report;
+mod dsa_score;
 use xtask::clippy_ratchet;
 mod check_a2a_sender_completeness;
 mod check_abi_ratification;
@@ -697,6 +698,11 @@ enum Commands {
     /// calibrate a floor. Not a gate: exit 1 reports the measured verdict.
     #[command(name = "eval-report")]
     EvalReport(eval_report::Args),
+    /// DSA 2.7 — offline scorer for a format-2 invoice-evidence `workflow compare` report:
+    /// recovers each extractor artifact from its content-bound receipt, replays it through the
+    /// plan engine, and prints aggregate counts only. Not a gate; no thresholds.
+    #[command(name = "dsa-score")]
+    DsaScore(dsa_score::Args),
     /// Story 8.15 — env-contract gate: every MAOS_* env::var read must be registered.
     CheckEnvContract {
         #[arg(long, default_value = "crates/maos-bin")]
@@ -1506,6 +1512,7 @@ fn main() {
             json,
         } => cassette_age_gate::run(&cassette_dir, json, stamp_dir.as_deref()),
         Commands::EvalReport(args) => eval_report::run(args),
+        Commands::DsaScore(args) => dsa_score::run(&args),
         Commands::CheckEnvContract { maos_bin_dir, json } => {
             check_env_contract::run(&maos_bin_dir, json)
         }

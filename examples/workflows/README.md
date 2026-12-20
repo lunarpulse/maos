@@ -404,7 +404,29 @@ and collect fresh repeated responses per plan using the
 Report extraction, supporting evidence, and routing separately from malformed
 responses, latency, and cost. This public synthetic set is a development
 benchmark; use a separately kept, unseen set for a release-quality estimate.
-`workflow compare` does not currently collect live responses.
+
+### Score a retained invoice comparison offline
+
+`cargo xtask dsa-score` accepts a retained **format 2** invoice comparison,
+its exact case file, both original plan files, and a sealed rubric. Supply
+the report and rubric SHA-256 values from your trusted custody record:
+
+```sh
+cargo xtask dsa-score --cases cases.json --rubric rubric.json \
+  --rubric-sha256 "$RUBRIC_SHA256" --report report.json \
+  --report-sha256 "$REPORT_SHA256" --baseline-plan baseline.json \
+  --candidate-plan candidate.json
+```
+
+The rubric is JSON with `format: 1`, the exact `cases_sha256`, and `cases`
+entries in file order. Each entry has `id`, `stratum` (`ready-direct`,
+`ready-distractor`, `hold-plain`, `hold-scope`, or `hold-cutoff`), and a
+nonempty `decisive_spans` array of verbatim substrings. Excerpts must be at
+most 4 KiB. The scorer reconstructs extraction evidence from the retained
+step receipt and scores exact match and sufficiency separately. It writes
+aggregate counts only, refuses an inconsistent bundle without a partial
+score, and never calls a provider. The digests establish consistency with
+the supplied artifacts, not capture authenticity or which model served them.
 
 ### Supervised pilot with a hosted model
 

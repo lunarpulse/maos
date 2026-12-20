@@ -6720,6 +6720,7 @@ dependencies = [
  "maos-kernel-core",
  "maos-loom-lite",
  "maos-skill",
+ "maos-topology",
  "parking_lot",
  "proc-macro2",
  "quote",
