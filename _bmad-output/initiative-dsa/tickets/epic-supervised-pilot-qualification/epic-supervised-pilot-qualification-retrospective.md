@@ -103,7 +103,7 @@ What this does and does not show: the README procedure works as written, and the
 
 ## Decision records
 
-One decision passes the test (hard to reverse, surprising without context, a real trade-off, no record yet): **qualify a hosted model by a dated charter amendment after a local-model `no_go`, selecting it after the failure, and reusing the examined corpus with an eligibility-only `go`.** Source: [3.1](tickets/story-record-the-charter-amendment-and-go-decision.md#charter-amendment-1-2026-12-19), commit `a0b7a1b9`, initiative R5. It is currently recorded only inside the story file. Proposed record: `adr-hosted-model-pilot-qualification.md` in `docs/decisions/`. Not written, because the operator has not approved it in this run.
+One decision passes the test (hard to reverse, surprising without context, a real trade-off, no record yet): **qualify a hosted model by a dated charter amendment after a local-model `no_go`, selecting it after the failure, and reusing the examined corpus with an eligibility-only `go`.** Source: [3.1](tickets/story-record-the-charter-amendment-and-go-decision.md#charter-amendment-1-2026-12-19), commit `a0b7a1b9`, initiative R5. It is currently recorded only inside the story file. Proposed record: `adr-hosted-model-pilot-qualification.md` in `docs/decisions/`. The operator approved it on 2026-12-20 and it was written as [adr-hosted-model-pilot-qualification.md](../../../../docs/decisions/adr-hosted-model-pilot-qualification.md).
 
 ## Acceptance verdict
 

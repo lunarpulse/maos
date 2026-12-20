@@ -151,5 +151,6 @@ Stop rule: IF a pilot comparison on labeled data shows a false-ready route on a 
 
 - Decision (2026-12-19): The operator approved the amendment, the go decision for the eligible set above, and the creation of Epic 3, and asked that this be taken as the official record.
 - Decision (2026-12-19): The operator declined a new unseen holdout and accepted the recorded corpus-reuse limit.
+- Decision record (2026-12-20): The operator approved a decision record for this amendment and decision: [adr-hosted-model-pilot-qualification.md](../../../../../docs/decisions/adr-hosted-model-pilot-qualification.md).
 - Assumption: The Anthropic spend stayed within the approved USD 50. Token counts are recorded; unit prices were not checked against an invoice.
 - Custody (2026-12-20): The operator asked for the retained bundles to be kept outside the scratch volume. A byte-for-byte copy of both bundles was made to `/home/lunarpulse/dsa-evidence-archive/2026-12-19-v5-haiku55/` (operator-local, outside the repository, mode 0700). Both `SHA256SUMS` files verify there (25 and 18 files OK) and match the digests in the table above. The `/mnt/build/dsa-eval-private` copies remain as the working originals. The copies contain synthetic case text and are not in Git.
