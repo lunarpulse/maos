@@ -74,7 +74,7 @@ Known limits and open items:
 - The USD 50 spend cap is unverified against an invoice; each new Anthropic use needs a fresh operator approval of data and budget.
 - The README pilot procedure has not been run against the Anthropic API.
 - The separate `multi-provider` workflow fails on `main` with an unrelated `TokenUsage.reasoning_tokens` compile error.
-- Imported plans for tickets 1.1–1.4 and the 3.2 plan do not repeat their requirement IDs, so `tickets.py trace` reports plan-coverage gaps there; leaf, epic and initiative coverage are otherwise clean.
+- The plans of tickets 1.1–1.4, 2.1–2.9 and 3.2 do not repeat their requirement IDs, so `tickets.py trace` reports plan-coverage gaps for them and the initiative-level trace is not `clean`. The checked coverage is otherwise complete: no uncovered requirement, dangling cover, covers drift or missing context at epic or initiative level.
 
 ## Notes
 
