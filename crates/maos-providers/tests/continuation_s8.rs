@@ -265,9 +265,11 @@ fn calls_and_held(req: &InferenceRequest) -> (Vec<ToolCall>, HeldContinuation) {
 }
 
 fn events_result(call: &ToolCall) -> ToolResult {
+    let mut content = json!({"events":[{"start":"2026-12-19T09:30:00Z","end":"2026-12-19T10:00:00Z","title":"Standup"}]});
+    content.sort_all_objects();
     ToolResult {
         tool_use_id: call.id.clone(),
-        content: json!({"events":[{"start":"2026-12-19T09:30:00Z","end":"2026-12-19T10:00:00Z","title":"Standup"}]}).to_string(),
+        content: content.to_string(),
         is_error: false,
     }
 }

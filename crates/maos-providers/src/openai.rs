@@ -249,6 +249,9 @@ impl OpenAiProvider {
                 _ => crate::kimi_tool_turn::project(&mut body, ctx, vetted, &req.prompt),
             }
         }
+        // Wire bytes must not depend on whether `serde_json` keeps insertion
+        // order (a feature other crates in the build may switch on).
+        body.sort_all_objects();
 
         let url = format!(
             "{}{}",

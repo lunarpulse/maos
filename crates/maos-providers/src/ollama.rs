@@ -73,7 +73,10 @@ impl OllamaProvider {
         response_header: &str,
     ) -> Result<crate::provider::Wire, ProviderError> {
         let applied = crate::provider::plain_applied(req, model_id)?;
-        let body = build_ollama_request_body(req, model_id);
+        let mut body = build_ollama_request_body(req, model_id);
+        // Wire bytes must not depend on whether `serde_json` keeps insertion
+        // order (a feature other crates in the build may switch on).
+        body.sort_all_objects();
 
         let url = format!("{}/api/chat", self.endpoint_url);
         let reply = crate::provider::post_exchange(

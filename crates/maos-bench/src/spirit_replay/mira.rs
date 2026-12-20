@@ -1277,16 +1277,17 @@ mod tests {
     }
 
     fn reply_for(row: &Row) -> String {
-        match &row.label {
+        let mut reply = match &row.label {
             Label::Answer(s) => json!({
                 "subject": s.subject, "metric": s.metric, "observed": s.observed,
                 "baseline": s.baseline, "detail": s.detail, "source_log_ref": s.source_log_ref,
-            })
-            .to_string(),
+            }),
             Label::Abstain { reason, field } => {
-                json!({"abstain": {"reason": reason, "field": field}}).to_string()
+                json!({"abstain": {"reason": reason, "field": field}})
             }
-        }
+        };
+        reply.sort_all_objects();
+        reply.to_string()
     }
 
     /// Record a synthetic archive for the frozen matrix with `reply(row)` as each completion,
@@ -1358,7 +1359,7 @@ mod tests {
                 },
             }));
         }
-        let doc: Value = json!({
+        let mut doc: Value = json!({
             "schema": "maos.spirit-replay-archive.v1", "provenance": "live-record",
             "recorded_at": "2026-12-01T10:20:30Z", "run_id": "run-mira-0042",
             "class": CLASS, "corpus_version": header.packet().corpus_version,
@@ -1366,6 +1367,7 @@ mod tests {
             "label_version": header.packet().label_version, "prompt_version": header.version(),
             "template_sha256": header.template_pin(), "cells": cells,
         });
+        doc.sort_all_objects();
         let bytes = serde_json::to_vec(&doc).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("archive.json");
