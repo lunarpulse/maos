@@ -752,6 +752,7 @@ the door, which is why the probe is an exec of `maosctl status`.
 amd64 image size <= 140,022,361 B and the default cast's idle memory <= 50,000,000 B (container cgroup
 `memory.current`, 60 s after `maosctl status` = 0). Each run prints what it measured; the bounds are the
 measurement plus 10 % and live in `tests/integration/image-size-limit` and `tests/integration/idle-memory-limit`.
+The image-size bound was raised on 2026-12-20 from 140,022,361 B to 154,360,178 B (measured 140,327,435 B plus 10 %): the final-scope code growth of the MAOS initiative added about 305 KB; operator-approved.
 
 **T3 Workers are not supported in a container or pod.** They need a rootless container runtime (the detector
 probes `/usr/bin/podman`), which neither provides by default; neither deployment mounts a container socket or
