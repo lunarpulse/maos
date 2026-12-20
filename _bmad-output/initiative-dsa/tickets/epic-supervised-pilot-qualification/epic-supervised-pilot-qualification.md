@@ -12,7 +12,7 @@ sources:
   - examples/workflows/README.md
 after: []
 refined: true
-status: in-progress
+status: done
 risk: medium
 ---
 
@@ -68,3 +68,17 @@ An operator can read one record that states which configuration passed the appro
 - Decision (2026-12-19): Two stories. A third story to pin the model was dropped because `claude-haiku-5-5` is already in the Anthropic allowed list of `xtask/model-currency.toml`, and the provider already handles it; the pin is bound by the 3.2 catalog test instead.
 - Decision (2026-12-19): The operator declined a new unseen holdout and asked to proceed on the frozen v5 corpus. Story 3.1 records the resulting limit rather than hiding it.
 - Decision (2026-12-19): Supervised pilot use means operating `workflow compare` on synthetic or shareable excerpts and having a person review each routed label and each abstention. Live `run` stays refused.
+
+## Closure
+
+Decision (2026-12-20): The operator asked for the retrospective and for Epic 3 to be closed. Both tickets are done, and the [retrospective](epic-supervised-pilot-qualification-retrospective.md) rendered **accepted-with-open-items**.
+
+| Requirement / `Done when` | Closure evidence |
+| --- | --- |
+| R1, R2, R3 — amendment, decision, no activation | [Story 3.1](tickets/story-record-the-charter-amendment-and-go-decision.md); the retained bundle manifests verified and the frozen scorer reproduced all three retained score files byte-for-byte on 2026-12-20. |
+| R4 — pin and drift test | [PR #77](https://github.com/lunarpulse/maos/pull/77), merge `81785627`; `workflow_pilot_catalog_cli` passed 4 of 4 on `3aa3a1d9`; hosted [discipline run 50508922354](https://github.com/lunarpulse/maos/actions/runs/50508922354) succeeded on `23ba4dd8`. |
+| R5 — compare-only procedure | README section "Supervised pilot with a hosted model"; `workflow run`, `eval` and `apply` still refuse live mode (`workflow_live_cli` 11 passed). |
+
+Open items carried out of the epic, none blocking closure: durable custody of the retained evaluation bundles, a one-sentence README fix at line 399, the USD 50 spend check, an approved dry run of the README pilot procedure before first real use, and a convention for requirement IDs in plans. The retrospective lists each with its owner.
+
+Limits unchanged: the `go` is eligibility for supervised, read-only comparison only. The corpus was reused and examined, the model was chosen after the Qwen results, and no new holdout was run. Closing the epic authorizes no activation, deployment, default-model change, real data, or new paid inference. The separate `multi-provider` workflow is still red from an unrelated, pre-existing compile error.

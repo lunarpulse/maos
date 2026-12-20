@@ -406,6 +406,65 @@ responses, latency, and cost. This public synthetic set is a development
 benchmark; use a separately kept, unseen set for a release-quality estimate.
 `workflow compare` does not currently collect live responses.
 
+### Supervised pilot with a hosted model
+
+[`catalog-pilot-haiku55.toml`](catalog-pilot-haiku55.toml) is the catalog of the supervised,
+read-only invoice-evidence pilot. It differs from `catalog.toml` only in the evidence extractor:
+it pins provider `anthropic`, model `claude-haiku-5-5`, and the revised prompt whose SHA-256 is
+`a672a542e0fe25c55e114abe45e9dd4cd8bd75587c96f4f5cfd5d10a32f187a7`. That prompt and model are the
+one configuration that passed the approved acceptance gates; the gate counts, the amended limits and
+the open risks are in the
+[go decision record](../../_bmad-output/initiative-dsa/tickets/epic-supervised-pilot-qualification/tickets/story-record-the-charter-amendment-and-go-decision.md#decision--go-eligibility).
+`crates/maos-bin/tests/workflow_pilot_catalog_cli.rs` fails if the prompt or the pin changes, so
+another prompt or model is not covered by that decision.
+
+Pilot use is `workflow compare` and nothing else:
+
+```sh
+(
+set -eu
+maos="${MAOS_BIN:-target/debug/maos}"
+examples="$PWD/examples/workflows"
+export HOME="$(mktemp -d)" MAOS_SECRETS_BACKEND=env
+export MAOS_HOME="$HOME/maos"
+export XDG_CONFIG_HOME="$HOME/config" XDG_DATA_HOME="$HOME/data"
+export XDG_STATE_HOME="$HOME/state" XDG_CACHE_HOME="$HOME/cache"
+mkdir "$MAOS_HOME"
+printf 'Pilot home (kept for review and audit): %s\n' "$MAOS_HOME" >&2
+unset MAOS_INFERENCE_MODE MAOS_REPLAY_CASSETTE MAOS_REPLAY_STRICT
+cp "$examples/catalog-pilot-haiku55.toml" "$MAOS_HOME/workflow-catalog.toml"
+baseline=$("$maos" workflow plan "$examples/invoice-evidence.toml" \
+  "$HOME/baseline.json" | jq -er 'select(.digest) | .digest')
+MAOS_INFERENCE_MODE=replay MAOS_REPLAY_STRICT=1 \
+  MAOS_REPLAY_CASSETTE="$examples/invoice-evidence-missing.cassette.json" \
+  "$maos" workflow apply "$HOME/baseline.json" "$baseline" >/dev/null
+candidate=$("$maos" workflow plan "$examples/invoice-evidence-reroute.toml" \
+  "$HOME/candidate.json" | jq -er 'select(.digest) | .digest')
+MAOS_INFERENCE_MODE=live MAOS_ANTHROPIC_API_KEY="$ANTHROPIC_API_KEY" \
+  MAOS_WORKFLOW_MAX_INFERENCE_CALLS="$CALL_CAP" \
+  "$maos" workflow compare "$HOME/candidate.json" "$candidate" "$CASES" > "$HOME/report.json"
+printf 'Report to review: %s\n' "$HOME/report.json" >&2
+)
+```
+
+`CASES` is your synthetic case file and `CALL_CAP` is at least the call count that
+the [live comparison](#measure-a-candidate-with-a-live-model-explicit-bounded) section computes.
+The `apply` step is admission only and makes no provider call.
+
+Rules of the pilot:
+
+- Compare only. `workflow run`, `eval` and `apply` still refuse live mode, and the 30-second hook
+  deadline is unchanged.
+- Synthetic or already-shareable excerpts only. Every call sends the excerpt to the Anthropic API and
+  the audit rows can hold it. Each new use needs the operator's approval of the data and the budget;
+  the recorded approval covers only the frozen evaluation corpus.
+- A person reads every routed label and handles every abstention. `ready_for_approval` is an advisory
+  route for a reviewer, never permission to approve, pay or write.
+- Stop rule: IF a comparison on labeled data shows a false-ready route on a hold case, THEN stop
+  pilot use until the operator records a new decision.
+- This model rejects the `temperature` setting, so the same input can answer differently between calls.
+  Use `--repeat` only to measure that variation.
+
 ## Author and operate
 
 - **Business author:** Choose a stable workflow ID, name a starting step, select catalog agents, and write a destination for each named outcome: `{ step = "next-role" }` or `{ finish = "business_result" }`. Steps run by declared routes, not declaration order. Cycles, unreachable steps, missing routes, and mismatched schemas are rejected. Each step selects one successor or ends the run; there are no parallel joins.

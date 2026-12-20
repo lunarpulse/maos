@@ -1,0 +1,90 @@
+# Pilot catalog for the supervised invoice-evidence pilot (DSA epic 3, story 3.2).
+# Identical to catalog.toml except for the evidence extractor, which pins provider
+# "anthropic", model "claude-haiku-5-5" and the qualified revised prompt (SHA-256
+# a672a542e0fe25c55e114abe45e9dd4cd8bd75587c96f4f5cfd5d10a32f187a7).
+# Use it only with `maos workflow compare` on synthetic or shareable excerpts; see the
+# "Supervised pilot with a hosted model" section of README.md. Do not edit the prompt
+# or the pin: crates/maos-bin/tests/workflow_pilot_catalog_cli.rs fails on any change.
+format = 1
+environment = "local-finance"
+
+[schemas."invoice@1".fields]
+number = "string"
+docs_complete = "bool"
+duplicate = "bool"
+
+[agents.invoice-intake]
+version = "1.0.0"
+input = "invoice@1"
+output = "invoice@1"
+[agents.invoice-intake.rule]
+kind = "emit"
+outcome = "ready"
+
+[agents.invoice-reviewer]
+version = "1.0.0"
+input = "invoice@1"
+output = "invoice@1"
+[agents.invoice-reviewer.rule]
+kind = "equals"
+field = "docs_complete"
+value = true
+matched = "complete"
+otherwise = "incomplete"
+
+[agents.duplicate-check]
+version = "1.0.0"
+input = "invoice@1"
+output = "invoice@1"
+[agents.duplicate-check.rule]
+kind = "equals"
+field = "duplicate"
+value = true
+matched = "suspect"
+otherwise = "clear"
+
+[schemas."book-return@1".fields]
+barcode = "string"
+condition = "string"
+
+[agents.return-inspector]
+version = "1.0.0"
+input = "book-return@1"
+output = "book-return@1"
+[agents.return-inspector.rule]
+kind = "equals"
+field = "condition"
+value = "intact"
+matched = "shelf_ready"
+otherwise = "needs_attention"
+
+[schemas."invoice-excerpt@1".fields]
+excerpt = "string"
+
+[schemas."invoice-finding@1".fields]
+purchase_order_present = "bool"
+quote = "string"
+
+[agents.invoice-evidence-extractor]
+version = "1.0.0"
+input = "invoice-excerpt@1"
+output = "invoice-finding@1"
+[agents.invoice-evidence-extractor.rule]
+kind = "infer"
+provider = "anthropic"
+model = "claude-haiku-5-5"
+prompt = "Read the invoice excerpt. Decide whether a buyer purchase order has been issued or assigned and applies to the charges on this invoice at the stated cutoff (or the current status if there is no cutoff). Set purchase_order_present to true only when the excerpt establishes both issuance and applicability. A draft, reservation, request, voided order without an issued replacement, order for other charges, or issuance after the cutoff does not count. Do not mistake an invoice payment hold or a missing copy for an unissued purchase order. Use false when issuance for these charges is not established. Copy one contiguous verbatim passage that by itself supports the decision. Include the decisive issuance or non-issuance status, its scope, and any time or cutoff language needed to interpret it. An order number alone is not enough. If two adjacent statements are needed, copy both including the text between them. Do not paraphrase, add ellipses, or change punctuation. Reply with exactly one JSON object, no prose or code fence: {\"outcome\":\"finding_ready\",\"artifact\":{\"purchase_order_present\":false,\"quote\":\"verbatim passage\"}}. Use the actual boolean and quote in place of these example values."
+source_field = "excerpt"
+citation_field = "quote"
+outcome = "finding_ready"
+
+[agents.invoice-evidence-reviewer]
+version = "1.0.0"
+input = "invoice-finding@1"
+output = "invoice-finding@1"
+[agents.invoice-evidence-reviewer.rule]
+kind = "equals"
+field = "purchase_order_present"
+value = true
+matched = "documented"
+otherwise = "missing_order"
