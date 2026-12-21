@@ -111,6 +111,7 @@ impl World {
     async fn admit(&self, gated: &maos_bin::admission::GatedManifest) -> u32 {
         maos_bin::admission::load_admit_start(
             &maos_bin::admission::AdmissionDeps {
+                budget: &maos_bin::budget_gate::UNCONFIGURED,
                 scheduler: &self.scheduler,
                 security: &self.security,
                 transparency_log: &self.tl,

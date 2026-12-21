@@ -560,6 +560,7 @@ impl World {
         let bound = Arc::clone(&core);
         let admitted = load_admit_start_unarchived(
             &AdmissionDeps {
+                budget: &maos_bin::budget_gate::UNCONFIGURED,
                 providers: None,
                 iac: Some(&self.iac),
                 quarantine: None,

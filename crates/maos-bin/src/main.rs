@@ -2303,6 +2303,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         cpus
     );
 
+    // Story 35.4 (AD-19) — the budget policy and the `budget_refusal` switch, resolved ONCE per
+    // boot, before any store, lock or Spirit: every start gate and the router guard read this one
+    // value. An invalid or empty switch, an invalid policy, or `refuse` with no policy file refuses
+    // the boot here (`serve`: `host_config_setting`, exit 78, after the Host overlay).
+    let budget_gate = match maos_bin::budget_gate::BudgetGate::from_env() {
+        Ok(gate) => gate,
+        Err(why) if host_boot.is_some() => {
+            eprintln!(
+                "maos serve: {}: {why}",
+                maos_bin::host_config::HostConfigKind::Setting.as_str()
+            );
+            std::process::exit(78);
+        }
+        Err(why) => return Err(why.into()),
+    };
+
     // Story 8.11 / AC1 — parse the `maos run <manifest> [--live] [--once]`
     // production run surface FIRST. The action is dispatched after the full
     // composition root is built (it reuses the root's scheduler/inference/etc.).
@@ -2597,7 +2613,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // byte-identical to pre-11.4a (AC1).
     // Story 24.6 — budgets: the validated policy (invalid refuses the boot) and the one deny
     // publisher the PDP reconciler and the budget controller share.
-    let budget_policy = maos_bin::budget_policy::BudgetPolicy::from_env()?.map(Arc::new);
+    // Story 35.4 — the policy of the gate resolved before any store opened.
+    let budget_policy = budget_gate.policy().cloned();
     let deny_publisher = Arc::new(maos_bin::budget_deny::DenyPublisher::default());
     let enterprise_pdp_runtime: Option<enterprise_pdp_runtime::EnterprisePdpRuntime> =
         match enterprise_pdp_runtime::load_policy_text_from_env()? {
@@ -2774,13 +2791,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // wrapped below; the scheduler is bound once it exists.
     let budget_control = match &budget_policy {
         Some(budget) => Some(
-            maos_bin::budget_control::BudgetControl::open(
+            maos_bin::budget_control::BudgetControl::open_with_refusal(
                 Arc::clone(budget),
                 Arc::clone(&transparency_log),
                 Arc::new(maos_bin::approval_hold::SystemHoldClock),
                 boot_nonce,
                 Arc::clone(&policy),
                 Arc::clone(&deny_publisher),
+                budget_gate.refusal(),
             )
             .map_err(|error| format!("maos: budget ledger unavailable: {error}"))?,
         ),
@@ -4068,6 +4086,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let schedule_watchdog = new_schedule_watchdog(&scheduler, &transparency_log, &capability);
         schedule_state = Some(Arc::downgrade(&schedule_watchdog));
         let private_ops = Arc::new(BinPrivateOpsImpl {
+            budget_gate: budget_gate.clone(),
             provider_catalog: Arc::clone(&provider_catalog),
             memory: Arc::clone(&memory),
             capability: Arc::clone(&capability),
@@ -5251,6 +5270,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     pid_by_spirit_id: &pid_by_spirit_id,
                     hooks: None,
                     quarantine: Some(&*quarantine),
+                    budget: &budget_gate,
                 },
                 if let Some(mode) = workflow_mode {
                     Some(Arc::new(maos_bin::workflow::GovernedInference {
@@ -5391,6 +5411,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 pid_by_spirit_id: &pid_by_spirit_id,
                 hooks: Some(&*hook_pump),
                 quarantine: Some(&*quarantine),
+                budget: &budget_gate,
             },
             &selected_crypto,
             boot_nonce,
@@ -5493,6 +5514,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .map_err(|refusal| refusal.to_string())?;
             maos_bin::admission::check_gated_pins(&gated, provider_catalog.get())
                 .map_err(|refusal| refusal.to_string())?;
+            // Story 35.4 (AD-5, D2 A) — the shell's Spirit loads straight into the scheduler,
+            // outside `admit_inner`, so it passes the same budget start gate here, before the load.
+            maos_bin::admission::gate_budget(
+                &budget_gate,
+                &transparency_log,
+                &gated.spirit_id,
+                &gated.manifest_toml,
+            )
+            .map_err(|refusal| refusal.to_string())?;
             let maos_bin::admission::GatedManifest {
                 sandbox_cfg,
                 resource_caps,
@@ -6907,6 +6937,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             let enterprise_pdp_runtime = enterprise_pdp_runtime.clone();
                             let supervision = Arc::clone(&root_worker_supervision);
                             let crypto = Arc::clone(&crypto);
+                            let budget_gate = budget_gate.clone();
                             #[cfg(unix)]
                             let egress = root_supervision
                                 .as_ref()
@@ -6939,6 +6970,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     supervision.as_ref(),
                                     maos_bin::supervision::WorkerTask::Delegation { frame_id },
                                     crypto.as_ref(),
+                                    &budget_gate,
                                     #[cfg(unix)]
                                     egress.as_ref(),
                                 );
@@ -7002,6 +7034,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 root_worker_supervision.as_ref(),
                                 worker_task,
                                 crypto.as_ref(),
+                                &budget_gate,
                                 #[cfg(unix)]
                                 root_supervision
                                     .as_ref()
@@ -7385,6 +7418,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             pid_by_spirit_id: &pid_by_spirit_id,
                             hooks: Some(&hook_pump),
                             quarantine: Some(&*quarantine),
+                            budget: &budget_gate,
                         },
                         &gated,
                         spirit_obj,
@@ -7764,6 +7798,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             root_worker_supervision.as_ref(),
                             maos_bin::supervision::WorkerTask::Standalone,
                             crypto.as_ref(),
+                            &budget_gate,
                             #[cfg(unix)]
                             root_supervision
                                 .as_ref()
@@ -8311,6 +8346,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     // when its manifest lists it).
                     hooks: Some(&*hook_pump),
                     quarantine: Some(&*quarantine),
+                    budget: &budget_gate,
                 },
                 &gated,
                 spirit_obj,
@@ -11037,6 +11073,7 @@ description = "smoke test spirit successor"
                 enterprise_pdp_runtime.clone().map(Arc::new),
                 Arc::clone(&cohort_worker_supervision),
                 Arc::clone(&crypto),
+                budget_gate.clone(),
                 // Story 19-7 — the door's set-once re-pin control; this root
                 // is the only one that installs a pin store into it.
                 operator_door_port.as_ref().map(|door| door.repin_control()),
@@ -11875,6 +11912,8 @@ fn record_admitted_manifest(map: &AdmittedManifests, spirit_id: &str, text: &str
 /// `submit` a door into THIS daemon rather than a sibling simulation.
 #[cfg(feature = "network")]
 struct BinPrivateOpsImpl {
+    /// Story 35.4 — the boot's budget gate: a door-loaded Spirit passes the same start gate.
+    budget_gate: maos_bin::budget_gate::BudgetGate,
     provider_catalog: Arc<std::sync::OnceLock<maos_bin::admission::ProviderCatalog>>,
     memory: Arc<maos_kernel_core::memory::MemoryManagerAdapter>,
     capability: Arc<maos_kernel_core::api::CapabilityRegistryAdapter>,
@@ -12243,6 +12282,7 @@ impl maos_bin::operator_door::BinPrivateOps for BinPrivateOpsImpl {
                 pid_by_spirit_id: &self.pid_by_spirit_id,
                 hooks: Some(&self.hooks),
                 quarantine: Some(&*self.quarantine),
+                budget: &self.budget_gate,
             },
             &gated,
             spirit_obj,
@@ -12298,6 +12338,7 @@ impl maos_bin::operator_door::BinPrivateOps for BinPrivateOpsImpl {
                     pid_by_spirit_id: &self.pid_by_spirit_id,
                     hooks: Some(&self.hooks),
                     quarantine: Some(&*self.quarantine),
+                    budget: &self.budget_gate,
                 },
                 self.spirit_build.boot_nonce,
                 &gated,
@@ -14621,6 +14662,7 @@ fn host_b_worker_context(
     enterprise_pdp_runtime: Option<Arc<enterprise_pdp_runtime::EnterprisePdpRuntime>>,
     supervision: Arc<maos_bin::supervision::WorkerSupervisor>,
     crypto: Arc<dyn maos_domain::ports::CryptoProvider>,
+    budget: maos_bin::budget_gate::BudgetGate,
     #[cfg(unix)] egress: Option<maos_bin::egress::EgressHandle>,
 ) -> Result<Option<maos_bin::delegation::HostBWorkerContext>, Box<dyn std::error::Error>> {
     let Some(path) = bootstrap.worker_manifest.as_ref() else {
@@ -14684,6 +14726,7 @@ fn host_b_worker_context(
         // SIGKILLed host-B Worker reached nothing at all.
         supervision,
         crypto,
+        budget,
         #[cfg(unix)]
         egress,
     }))
@@ -14725,6 +14768,8 @@ async fn run_cohort_a2a_daemon(
     // `unload_all_loaded`.
     worker_supervision: Arc<maos_bin::supervision::WorkerSupervisor>,
     crypto: Arc<dyn maos_domain::ports::CryptoProvider>,
+    // Story 35.4 — the boot's budget gate, for host B's Workers.
+    budget_gate: maos_bin::budget_gate::BudgetGate,
     // Story 19-7 — `None` only when this root built no door port.
     repin_control: Option<Arc<maos_bin::repin_door::RepinControl>>,
     // Story 24.5 — the door that serves the operator's collective digest read; `None` only
@@ -14845,6 +14890,7 @@ async fn run_cohort_a2a_daemon(
         host_b_enterprise_pdp_runtime,
         Arc::clone(&worker_supervision),
         crypto,
+        budget_gate,
         #[cfg(unix)]
         egress,
     )? {
@@ -15343,8 +15389,6 @@ fn boot_host_config(
     for (name, value) in config.env_overlay(&|name| std::env::var_os(name).is_some()) {
         std::env::set_var(name, value);
     }
-    // The budget policy the process now names must read and parse before any store opens.
-    HostConfig::check_budget_policy().unwrap_or_else(|error| refuse(error));
     let operator_toml = std::env::var_os("HOME").and_then(|home| {
         std::fs::read_to_string(std::path::PathBuf::from(home).join(".config/maos/operator.toml"))
             .ok()

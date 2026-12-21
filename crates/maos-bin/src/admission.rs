@@ -342,6 +342,9 @@ pub enum AdmissionRefusal {
     },
     /// Gate 8 — model-provenance admission (FR62).
     ModelProvenance { detail: String },
+    /// Story 35.4 (AD-19) — `budget_refusal = "refuse"` and the policy has no entry for this
+    /// subject (a Spirit id).
+    BudgetAbsent { subject: String },
     /// The scheduler already holds this `spirit_id`; this is a state conflict,
     /// not a generic loader failure.
     AlreadyLoaded { spirit_id: String },
@@ -417,6 +420,7 @@ impl AdmissionRefusal {
             Self::SpawnedSurfaceUnsupported { .. } => "spawned_surface_unsupported",
             Self::SectionParse { .. } => "manifest_section_invalid",
             Self::ModelProvenance { .. } => "model_provenance_refused",
+            Self::BudgetAbsent { .. } => crate::budget_gate::CODE_ABSENT,
             Self::AlreadyLoaded { .. } => "already_loaded",
             Self::ClassBuild { .. } => "class_build_failed",
             Self::EpistemicPortRequired { .. } => "epistemic_port_required",
@@ -514,6 +518,12 @@ impl std::fmt::Display for AdmissionRefusal {
             Self::ModelProvenance { detail } => {
                 write!(f, "model-provenance admission failed: {detail}")
             }
+            Self::BudgetAbsent { subject } => write!(
+                f,
+                "{}: '{}' has no budget entry and budget_refusal is refuse",
+                crate::budget_gate::CODE_ABSENT,
+                echoed(subject)
+            ),
             Self::AlreadyLoaded { spirit_id } => write!(f, "spirit already loaded: {spirit_id}"),
             Self::ClassBuild { detail } => write!(f, "Spirit class construction failed: {detail}"),
             Self::EpistemicPortRequired { detail } => {
@@ -1448,6 +1458,9 @@ pub struct AdmissionDeps<'a> {
     pub iac: Option<&'a Arc<maos_iac::adapter::IacBusAdapter>>,
     /// FR13 — re-applies an active quarantine hold of this identity before the SCB can run.
     pub quarantine: Option<&'a crate::quarantine::QuarantineGate>,
+    /// Story 35.4 (AD-19, D4) — the budget policy and the `budget_refusal` switch of this boot.
+    /// Required, so no caller can start a Spirit past the budget gate.
+    pub budget: &'a crate::budget_gate::BudgetGate,
 }
 
 /// Whether the triple runs its third leg.
@@ -1605,6 +1618,32 @@ pub async fn load_admit_start_unarchived(
     .await
 }
 
+/// The budget start gate of one Spirit start: `Ok` when the Spirit is budgeted, or unbudgeted under
+/// `warn` (one `budget.<id>:unbudgeted` row and one stderr line); `budget_absent` under `refuse`,
+/// with the existing rejection row.
+pub fn gate_budget(
+    budget: &crate::budget_gate::BudgetGate,
+    tl: &maos_kernel_core::iac::TransparencyLogAdapter,
+    spirit_id: &str,
+    manifest_toml: &str,
+) -> Result<(), AdmissionRefusal> {
+    use crate::budget_gate::{warn_unbudgeted, Standing};
+    match budget.standing(spirit_id) {
+        Standing::Budgeted => Ok(()),
+        Standing::Unbudgeted => {
+            warn_unbudgeted(tl, spirit_id);
+            Ok(())
+        }
+        Standing::Refused => {
+            let refusal = AdmissionRefusal::BudgetAbsent {
+                subject: spirit_id.to_owned(),
+            };
+            emit_structural_rejection(tl, manifest_toml, &refusal);
+            Err(refusal)
+        }
+    }
+}
+
 async fn admit_inner(
     deps: &AdmissionDeps<'_>,
     gated: &GatedManifest,
@@ -1656,6 +1695,14 @@ async fn admit_inner(
         emit_model_provenance_event(deps.transparency_log, &record)
             .map_err(|detail| AdmissionRefusal::ModelProvenance { detail })?;
     }
+    // Story 35.4 (AD-19, D3 A) — the budget start gate, after model provenance and before the
+    // manifest declaration and the load: a refused Spirit never has a pid.
+    gate_budget(
+        deps.budget,
+        deps.transparency_log,
+        &spirit_id,
+        &gated.manifest_toml,
+    )?;
     let attempt_id = emit_manifest_declaration_event(deps.transparency_log, gated)
         .map_err(|detail| AdmissionRefusal::Admission { detail })?;
 

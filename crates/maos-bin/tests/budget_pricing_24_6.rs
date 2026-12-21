@@ -49,7 +49,15 @@ fn a_valid_policy_parses_and_every_malformed_one_is_refused() {
             .unwrap()
             .remove("max_input_tokens");
     });
-    rejects(|v| v["budgets"][0]["limit_micro_usd"] = 0.into());
+    // Story 35.4: zero is a budget (it refuses every attempt, `budget_zero`); only a limit above
+    // the maximum is out of range.
+    let mut zero = base();
+    zero["budgets"][0]["limit_micro_usd"] = 0.into();
+    assert_eq!(
+        BudgetPolicy::parse(&zero.to_string()).unwrap().budgets["s1"],
+        0
+    );
+    rejects(|v| v["budgets"][0]["limit_micro_usd"] = 1_000_000_000_001u64.into());
     rejects(|v| v["budgets"][0]["spirit"] = "a/b".into());
     rejects(|v| v["surprise"] = 1.into());
     rejects(|v| {

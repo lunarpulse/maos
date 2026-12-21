@@ -91,6 +91,7 @@ async fn crypto_provider_one_boot_reaches_all_four_surfaces() {
     .unwrap();
     let pids = Arc::new(std::sync::RwLock::new(BTreeMap::new()));
     let deps = maos_bin::admission::AdmissionDeps {
+        budget: &maos_bin::budget_gate::UNCONFIGURED,
         scheduler: &scheduler,
         security: &security,
         transparency_log: &world.transparency_log,

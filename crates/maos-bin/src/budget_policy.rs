@@ -1,7 +1,8 @@
 //! Story 24.6 (FR73) — the validated budget policy: per-Spirit monthly limits, the pinned price
 //! book and the admission bound `(Δ, K, C, M)`. Strict: unknown fields, duplicate keys, duplicate
-//! prices or budgets, zero or out-of-range numbers all refuse the file (the daemon then refuses
-//! to boot with budgets half-configured).
+//! prices or budgets and out-of-range numbers all refuse the file (the daemon then refuses to
+//! boot with budgets half-configured). A budget limit of zero is valid: it refuses every router
+//! attempt of that Spirit (`budget_zero`) before any ledger access.
 //!
 //! Money is integer micro-USD; a price is micro-USD per 1,000 tokens, so spend is a weighted
 //! numerator (`tokens × price`) compared against `1,000 × limit` with no rounding (D-24-6-1).
@@ -170,7 +171,7 @@ impl BudgetPolicy {
             if !id_ok(&budget.spirit) || !seen.insert(budget.spirit.clone()) {
                 return Err("budget policy has an invalid or duplicate spirit".into());
             }
-            if !(1..=MAX_LIMIT).contains(&budget.limit_micro_usd) {
+            if budget.limit_micro_usd > MAX_LIMIT {
                 return Err("budget policy limit_micro_usd is out of range".into());
             }
             budgets.insert(budget.spirit, budget.limit_micro_usd);

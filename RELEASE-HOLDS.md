@@ -483,3 +483,15 @@ This is a claim boundary, not a new release gate. Source: [Epic 25 retrospective
 | Boundary | What the release may NOT claim | Successor |
 |---|---|---|
 | The no-skip `maos verify --offline` exit has not been demonstrated on a provisioned confined T3 host; missing enforcement is reported SKIPPED with a nonzero exit unless explicitly allowed. | That the no-skip exit passed, direct egress was excluded, or shipped assets and probe were verified. | [25.1](_bmad-output/initiative-maos/tickets/epic-25-proof-you-can-run-w10/tickets/story-maos-verify-plan.md) residual: runtime and verification owners run the installed artifact without skip allowances and independently verify the signed inventory when a provisioned confined T3 host is available; release owner packages and verifies assets and probe before shipping. |
+
+## Claim boundaries — Epic 35 release (claims that hold)
+
+> Source: Story `35-4-a-spirit-starts-only-with-a-budget-or-with-a-logged-warning`, decision D7 A (operator, 2026-12-21)
+> and the 2026-12-18 operator ruling SQ-4. Later Epic 35 stories add their rows to this section in landing order,
+> through the integration owner. The rows carry the story key, not a release number. Each row is also one line of
+> that release's notes. A boundary is violated by over-claiming, not by shipping.
+
+| # | Boundary | What the release may NOT claim | Successor |
+|---|---|---|---|
+| 35-4.a | **A v1.2.0 Host with the default `budget_refusal = warn` may run unbudgeted Spirits.** The Host key `budget_refusal` (`MAOS_BUDGET_REFUSAL`) is absent by default and then means `warn`: a Spirit or CLI Worker with no entry in the budget policy starts, with one `budget.<subject>:unbudgeted` log row and one stderr line, and its router calls are forwarded unmetered. With `refuse` the same Spirit is refused `budget_absent`. This story does not close OKR-1 hole 3 (metering): a Worker's spend is held at the egress proxy by story 35.5, which closes the hole once `claim.hole3.metering` re-derives it. | That every Spirit or Worker on a v1.2.0 Host has a budget, that a Host on the default setting refuses an unbudgeted Spirit, or that hole 3 (metering) is closed. | The release after v1.2.0 makes `refuse` the default (`closed` absent class); story 35.5 closes hole 3. |
+

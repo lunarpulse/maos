@@ -480,6 +480,7 @@ impl World {
             .expect("harness: gate real Observer manifest");
         let admitted = load_admit_start(
             &AdmissionDeps {
+                budget: &maos_bin::budget_gate::UNCONFIGURED,
                 providers: None,
                 iac: None,
                 quarantine: None,

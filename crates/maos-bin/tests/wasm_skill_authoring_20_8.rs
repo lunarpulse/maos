@@ -254,6 +254,7 @@ author_self = {granted}
             .unwrap();
         let admitted = load_admit_start(
             &AdmissionDeps {
+                budget: &maos_bin::budget_gate::UNCONFIGURED,
                 scheduler: &scheduler,
                 security: &security,
                 transparency_log: &tl,

@@ -20,6 +20,7 @@
 //! audit_rotate_days = 30               # MAOS_AUDIT_ROTATE_DAYS (default 30)
 //! audit_keep_days = 365                # MAOS_AUDIT_KEEP_DAYS (default unset; at least 90)
 //! budget_policy_file = "/etc/maos/budget.json"   # MAOS_BUDGET_POLICY_FILE (absent: no budgets)
+//! budget_refusal = "warn"              # MAOS_BUDGET_REFUSAL: warn (absent; v1.2.0) or refuse
 //! sso_issuers = ["https://idp.example"]          # MAOS_SSO_ISSUERS (list; joined with ",")
 //! sso_audience = "maos-door"                     # MAOS_SSO_AUDIENCE
 //! sso_jwks_file = "jwks.json"                    # JSON placed in MAOS_SSO_JWKS (64 KiB bound)
@@ -52,6 +53,7 @@ const ENV_REGION: &str = "MAOS_REGION_HOME";
 const ENV_CRYPTO: &str = "MAOS_CRYPTO_PROVIDER";
 const ENV_INFERENCE: &str = "MAOS_INFERENCE_MODE";
 const ENV_BUDGET_POLICY_FILE: &str = crate::budget_policy::POLICY_FILE_ENV;
+const ENV_BUDGET_REFUSAL: &str = crate::budget_gate::REFUSAL_ENV;
 const ENV_SSO_ISSUERS: &str = "MAOS_SSO_ISSUERS";
 const ENV_SSO_AUDIENCE: &str = "MAOS_SSO_AUDIENCE";
 const ENV_SSO_JWKS: &str = "MAOS_SSO_JWKS";
@@ -107,6 +109,9 @@ pub const HOST_SETTINGS: &[(&str, &str, Absent)] = &[
         Absent::Default("unset: no audit record is deleted"),
     ),
     ("budget_policy_file", ENV_BUDGET_POLICY_FILE, Absent::Closed),
+    // The one `warn` (E35 SQ-4): in v1.2.0 an absent switch lets an unbudgeted Spirit start with a
+    // logged warning; the release after v1.2.0 makes it `closed` and re-pins the unit test.
+    ("budget_refusal", ENV_BUDGET_REFUSAL, Absent::Warn),
     ("sso_issuers", ENV_SSO_ISSUERS, Absent::Closed),
     ("sso_audience", ENV_SSO_AUDIENCE, Absent::Closed),
     ("sso_jwks_file", ENV_SSO_JWKS, Absent::Closed),
@@ -204,6 +209,7 @@ struct HostSection {
     audit_rotate_days: Option<SettingValue>,
     audit_keep_days: Option<SettingValue>,
     budget_policy_file: Option<String>,
+    budget_refusal: Option<String>,
     sso_issuers: Option<SettingValue>,
     sso_audience: Option<String>,
     sso_jwks_file: Option<String>,
@@ -335,15 +341,6 @@ impl HostConfig {
             )
         })?;
         Ok(config)
-    }
-
-    /// Read the budget policy the process now names (`MAOS_BUDGET_POLICY_FILE`, key or variable)
-    /// and refuse an empty, unreadable, unprotected or malformed one as `host_config_setting`.
-    /// `serve` calls it after the overlay, before any store opens; the later boot read is unchanged.
-    pub fn check_budget_policy() -> Result<(), HostConfigError> {
-        crate::budget_policy::BudgetPolicy::from_env()
-            .map(|_| ())
-            .map_err(|why| refuse(HostConfigKind::Setting, why))
     }
 
     pub fn path(&self) -> &Path {
@@ -574,6 +571,7 @@ fn setting(
         "audit_rotate_days" => scalar(&section.audit_rotate_days),
         "audit_keep_days" => scalar(&section.audit_keep_days),
         "budget_policy_file" => path(&section.budget_policy_file),
+        "budget_refusal" => Ok(section.budget_refusal.clone()),
         "sso_issuers" => list(&section.sso_issuers),
         "sso_audience" => Ok(section.sso_audience.clone()),
         "sso_jwks_file" => path(&section.sso_jwks_file)?
@@ -675,6 +673,9 @@ fn validate_setting(key: &str, value: &str) -> Result<(), HostConfigError> {
         "inference_mode" if !matches!(value, "live" | "record" | "replay") => {
             Err(bad("must be live, record or replay"))
         }
+        "budget_refusal" => crate::budget_gate::RefusalMode::parse(value)
+            .map(|_| ())
+            .map_err(|why| bad(&why)),
         "sso_audience" | "sso_discovery_issuer" if value.trim().is_empty() => {
             Err(bad("must not be empty"))
         }
@@ -773,6 +774,7 @@ mod tests {
             Absent::Default("unset: no audit record is deleted"),
         ),
         ("budget_policy_file", Absent::Closed),
+        ("budget_refusal", Absent::Warn),
         ("sso_issuers", Absent::Closed),
         ("sso_audience", Absent::Closed),
         ("sso_jwks_file", Absent::Closed),
@@ -789,6 +791,24 @@ mod tests {
             .map(|(key, _, absent)| (*key, *absent))
             .collect();
         assert_eq!(declared, EXPECTED);
+    }
+
+    /// v1.2.0 only: an absent `budget_refusal` means `warn`. The release after v1.2.0 flips this
+    /// to `Absent::Closed` and changes this test deliberately (RELEASE-HOLDS row 35-4.a).
+    #[test]
+    fn warn_is_the_v1_2_0_default_of_budget_refusal() {
+        let (_, env, absent) = HOST_SETTINGS
+            .iter()
+            .find(|(key, _, _)| *key == "budget_refusal")
+            .expect("budget_refusal is a Host setting");
+        assert_eq!(*env, "MAOS_BUDGET_REFUSAL");
+        assert_eq!(*absent, Absent::Warn);
+        assert_eq!(
+            crate::budget_gate::BudgetGate::resolve(None, None)
+                .expect("an absent switch resolves")
+                .refusal(),
+            crate::budget_gate::RefusalMode::Warn
+        );
     }
 
     #[test]

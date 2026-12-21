@@ -184,3 +184,19 @@ Amended 2026-12-20 by `pch/35.1` (E35 C-2, AD-17), in the same change as the cod
   before any store opens.
 - **Unchanged.** Every existing `MAOS_*` name keeps its meaning; `maos run` reads no Host file; a set variable
   beats its key.
+
+## Amendment — Epic 35, story 35.4 (`budget_refusal`)
+
+Amended 2026-12-21 by `pch/35.4` (E35 C-2, C-4, SQ-4), in the same change as the code it governs.
+
+- **`budget_refusal`** (`warn` or `refuse`; absent class `warn`) → `MAOS_BUDGET_REFUSAL`. It is the one setting whose
+  absence means `warn` (the exception AD-17 reserves for it): in v1.2.0 a Spirit or Worker with no budget policy
+  entry starts with one `budget.<subject>:unbudgeted` log row and one stderr line; the release after v1.2.0 makes the
+  absent class `closed` (refuse by default) and re-pins the unit test in `host_config.rs` that holds `warn` as the
+  v1.2.0 default. `refuse` makes the same Spirit or Worker refused `budget_absent` at start and at a router
+  attempt. [ADR-074](ADR-074-budget-precondition-to-start.md) carries the decision.
+- **Refusals at boot.** A value other than `warn` or `refuse`, an empty string (key or variable), or `refuse` with
+  no budget policy file refuses `maos serve` with `host_config_setting`, exit 78, before any store opens. `maos run`
+  reads no Host file: it reaches the switch through `MAOS_BUDGET_REFUSAL` and refuses the same values before any
+  Spirit starts. A set variable beats the key.
+

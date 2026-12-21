@@ -728,7 +728,99 @@ mod e35_settings {
             assert_eq!(class_of(key), Some(Absent::Closed), "{key}");
         }
         assert_eq!(class_of("sso_algs"), Some(Absent::Default("RS256,ES256")));
-        assert!(HOST_SETTINGS.iter().all(|s| s.2 != Absent::Warn));
+        // Story 35.4: `budget_refusal` is the one `warn` key (SQ-4).
+        assert_eq!(class_of("budget_refusal"), Some(Absent::Warn));
+        assert!(HOST_SETTINGS
+            .iter()
+            .all(|s| s.2 != Absent::Warn || s.0 == "budget_refusal"));
+    }
+
+    /// AC1 and AC2 (load): the key reaches `MAOS_BUDGET_REFUSAL`, a set variable wins, and a value
+    /// other than `warn` or `refuse`, or an empty one, is refused as `host_config_setting`.
+    #[test]
+    fn budget_refusal_reaches_its_name_the_variable_wins_and_a_bad_value_is_refused() {
+        let dir = scratch("refusal-key");
+        let body = "[host]\nbudget_refusal = 'refuse'\n";
+        let config = load(&dir, body, &[]).unwrap();
+        assert_eq!(
+            view(&config, &[]).get("MAOS_BUDGET_REFUSAL"),
+            Some("refuse")
+        );
+        let env = [("MAOS_BUDGET_REFUSAL", "warn")];
+        assert_eq!(
+            view(&load(&dir, body, &env).unwrap(), &env).get("MAOS_BUDGET_REFUSAL"),
+            Some("warn"),
+            "the variable beats the key"
+        );
+        for bad in ["", "Refuse", "off", "warn "] {
+            assert_eq!(
+                load(&dir, &format!("[host]\nbudget_refusal = {bad:?}\n"), &[]).unwrap_err(),
+                HostConfigKind::Setting,
+                "{bad:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// AC2 and AC12 (boot): an invalid or empty `MAOS_BUDGET_REFUSAL`, and `refuse` with no budget
+    /// policy file (key and variable both absent), refuse `maos serve` with a typed 78 before any
+    /// store opens; under `maos run` the same invalid value refuses the run.
+    #[test]
+    fn an_invalid_switch_or_refuse_without_a_policy_refuses_the_boot_before_any_store() {
+        let dir = scratch("refusal-boot");
+        let plain = write_config(&dir, "[host]\n");
+        let refuse = write_config(&dir, "[host]\nbudget_refusal = 'refuse'\n");
+        let serve = |config: &Path, var: Option<&str>| {
+            let mut command = Command::new(maos());
+            command
+                .args(["serve", "--config"])
+                .arg(config)
+                .env("HOME", &dir)
+                .env("MAOS_HOME", dir.join("home"))
+                .env_remove("MAOS_BUDGET_POLICY_FILE");
+            match var {
+                Some(value) => command.env("MAOS_BUDGET_REFUSAL", value),
+                None => command.env_remove("MAOS_BUDGET_REFUSAL"),
+            };
+            command.output().expect("run maos serve")
+        };
+        for (config, var) in [(&plain, Some("bogus")), (&plain, Some("")), (&refuse, None)] {
+            let out = serve(config, var);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(78), "{var:?}: {stderr}");
+            assert!(stderr.contains("host_config_setting"), "{var:?}: {stderr}");
+            assert!(!dir.join("home").exists(), "{var:?}: no store opened");
+        }
+        let out = Command::new(maos())
+            .arg("run")
+            .arg(workspace_root().join(BUTLER_MANIFEST))
+            .env("HOME", &dir)
+            .env("MAOS_HOME", dir.join("home"))
+            .env_remove("MAOS_BUDGET_POLICY_FILE")
+            .env("MAOS_BUDGET_REFUSAL", "bogus")
+            .output()
+            .expect("run maos run");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{stderr}");
+        assert!(stderr.contains("MAOS_BUDGET_REFUSAL"), "{stderr}");
+        assert!(!dir.join("home").exists(), "maos run opened no store");
+        let out = Command::new(maos())
+            .arg("run")
+            .arg(workspace_root().join(BUTLER_MANIFEST))
+            .env("HOME", &dir)
+            .env("MAOS_HOME", dir.join("home"))
+            .env_remove("MAOS_BUDGET_POLICY_FILE")
+            .env("MAOS_BUDGET_REFUSAL", "refuse")
+            .output()
+            .expect("run maos run");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{stderr}");
+        assert!(stderr.contains("MAOS_BUDGET_POLICY_FILE"), "{stderr}");
+        assert!(
+            !dir.join("home").exists(),
+            "refuse without a policy opened no store"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// R6-4: a list reaches its name joined with `,` in order; a comma element, an empty array,

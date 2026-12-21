@@ -315,6 +315,7 @@ impl World {
                     WorkerTask::Standalone
                 },
                 &maos_kernel_core::security::crypto::RingCryptoProvider,
+                &maos_bin::budget_gate::UNCONFIGURED,
                 None,
             )
             .map(|run| run.completion)

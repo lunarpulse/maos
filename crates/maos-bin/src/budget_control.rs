@@ -40,6 +40,9 @@ use maos_kernel_core::capability::cap_policy::PolicyTable;
 use maos_providers::{Provider, ProviderError};
 
 use crate::budget_deny::DenyPublisher;
+use crate::budget_gate::RefusalMode;
+#[cfg(feature = "network")]
+use crate::budget_gate::{CODE_ABSENT, CODE_ZERO};
 #[cfg(feature = "network")]
 use crate::budget_policy::Price;
 use crate::budget_policy::{window_of, BudgetPolicy};
@@ -139,6 +142,10 @@ pub struct BudgetControl {
     deny: Arc<DenyPublisher>,
     resolver: OnceLock<Resolver>,
     core: Mutex<Core>,
+    /// What a router attempt of a Spirit with no policy entry meets (the switch the start gate
+    /// reads too, resolved once per boot).
+    #[cfg_attr(not(feature = "network"), allow(dead_code))] // read only by provider dispatch
+    refusal: RefusalMode,
 }
 
 // maos-control: budget_spend_guard
@@ -178,6 +185,24 @@ impl BudgetControl {
         table: Arc<PolicyTable>,
         deny: Arc<DenyPublisher>,
     ) -> Result<Arc<Self>, AuditError> {
+        Self::open_with_refusal(policy, log, clock, boot_id, table, deny, RefusalMode::Warn)
+    }
+
+    /// [`Self::open`] with the `budget_refusal` switch the boot resolved: under `refuse` a router
+    /// attempt of a Spirit with no policy entry is refused `budget_absent`, under `warn` it is
+    /// forwarded unmetered.
+    ///
+    /// # Errors
+    /// As [`Self::open`].
+    pub fn open_with_refusal(
+        policy: Arc<BudgetPolicy>,
+        log: Arc<TransparencyLogAdapter>,
+        clock: Arc<dyn HoldClock>,
+        boot_id: u64,
+        table: Arc<PolicyTable>,
+        deny: Arc<DenyPublisher>,
+        refusal: RefusalMode,
+    ) -> Result<Arc<Self>, AuditError> {
         log.budget_init()?;
         Ok(Arc::new(Self {
             book: policy.price_book_id(),
@@ -189,6 +214,7 @@ impl BudgetControl {
             deny,
             resolver: OnceLock::new(),
             core: Mutex::default(),
+            refusal,
         }))
     }
 
@@ -281,8 +307,15 @@ impl BudgetControl {
             return Err(refused("budget_unavailable"));
         };
         let Some(&initial) = self.policy.budgets.get(&spirit) else {
-            return Ok(None);
+            return match self.refusal {
+                RefusalMode::Refuse => Err(refused(CODE_ABSENT)),
+                RefusalMode::Warn => Ok(None),
+            };
         };
+        // A zero limit refuses on the configured figure, before any window or ledger access.
+        if initial == 0 {
+            return Err(refused(CODE_ZERO));
+        }
         // The effective model is resolved once and the forwarded request is pinned to it.
         let model = req
             .options
@@ -487,6 +520,10 @@ impl BudgetControl {
         let mut failure = None;
         let mut settled: Vec<(&String, bool)> = Vec::new();
         for &(spirit, initial) in subjects {
+            // A zero subject is never seeded, closed or ticked: it refuses on its configured limit.
+            if initial == 0 {
+                continue;
+            }
             let step = (|| -> Result<bool, AuditError> {
                 let (limit, _) = self.log.budget_limit(spirit, &window, initial)?;
                 self.log.budget_close_other_windows(spirit, &window)?;
@@ -585,6 +622,11 @@ impl BudgetControl {
         expected_version: u64,
         intent: &str,
     ) -> Result<OverrideOutcome, BudgetRefusal> {
+        // A subject whose configured limit is zero has no window to raise: refused before the
+        // ledger, the fence or any halt is touched (it is never seeded, ticked or overridden).
+        if self.policy.budgets.get(spirit_id) == Some(&0) {
+            return Err(BudgetRefusal::NotFound);
+        }
         let mut core = self.lock();
         let newly_fenced = core.fenced.insert(spirit_id.to_owned());
         let receipt = match self.log.budget_override(

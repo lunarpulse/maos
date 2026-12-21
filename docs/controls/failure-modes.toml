@@ -37,11 +37,15 @@ owner = "E35"
 [[control]]
 id = "budget_spend_guard"
 title = "Budget spend guard"
-guards = "Router provider attempts of a Spirit that has a budget entry: reserve before dispatch, refuse past the limit."
+guards = "Spirit start paths and router provider attempts: a Spirit or CLI Worker with no budget entry is refused budget_absent at start and at a router attempt when budget_refusal is refuse (v1.2.0 default warn: it starts with a logged row); a zero limit refuses every router attempt (budget_zero); a budgeted Spirit's attempts reserve before dispatch and are refused past the limit. Hole 3 stays open: a Worker's spend is held at the egress proxy by a later story."
 failure_mode = "open_hole"
 open_hole = 3
-undecidable = "A budgeted Spirit whose ledger or price cannot be read is refused (budget_unavailable, budget_unpriced)."
+undecidable = "A budgeted Spirit whose ledger or price cannot be read is refused (budget_unavailable, budget_unpriced); an unbudgeted Spirit is refused budget_absent under refuse and starts with a warning row under warn."
+ruling = "operator SQ-4, 2026-12-18: v1.2.0 ships one release of warning; the release after v1.2.0 refuses by default"
+switch = { key = "budget_refusal", absent = "warn", ruling = "operator SQ-4, 2026-12-18: absent means warn in v1.2.0 only; the release after v1.2.0 makes the absent class closed" }
 codes = [
+  "budget_absent",
+  "budget_zero",
   "budget_unavailable",
   "budget_window_regressed",
   "budget_price_book",
@@ -59,9 +63,12 @@ codes = [
   "budget_not_a_raise",
   "budget_uncertain",
 ]
-tests = ["crates/maos-bin/tests/operator_plane_24/budgets_24_6.rs::ac1_a_priced_breach_denies_mints_and_dispatch_and_opens_one_halt"]
+tests = [
+  "crates/maos-bin/tests/operator_plane_24/budgets_24_6.rs::ac1_a_priced_breach_denies_mints_and_dispatch_and_opens_one_halt",
+  "crates/maos-bin/tests/budget_start_gate_35_4.rs::refuse_refuses_an_unbudgeted_spirit_before_a_pid_and_warn_starts_it_with_one_row",
+]
 fault_injection = []
-holds = []
+holds = ["35-4.a"]
 owner = "E35"
 
 [[control]]
@@ -122,7 +129,7 @@ id = 3
 name = "metering"
 controls = ["budget_spend_guard"]
 status = "open"
-holds = []
+holds = ["35-4.a"]
 owner = "E35"
 
 [[hole]]
@@ -167,8 +174,8 @@ ignore = []
 
 [[family]]
 prefix = "budget_"
-# Not refusal codes: a latency JSON key, the two budget frame-kind names and the Host file key.
-ignore = ["budget_ms", "budget_warning", "budget_exceeded", "budget_policy_file"]
+# Not refusal codes: a latency JSON key, the two budget frame-kind names and the Host file keys.
+ignore = ["budget_ms", "budget_warning", "budget_exceeded", "budget_policy_file", "budget_refusal"]
 
 [[family]]
 prefix = "installed_publisher_"

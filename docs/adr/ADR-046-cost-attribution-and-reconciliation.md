@@ -283,3 +283,7 @@ anthropic = "model-a"          # priced from the book's (anthropic, model-a) ent
 A Worker admitted on that grant reports a row `anthropic/model-a` with its token counts and a price;
 a Worker on a grant without the table reports `anthropic/unavailable` with the count and `UNPRICED`;
 an attempt a dead daemon never finished reports as `unknown` with no tokens and no price.
+
+## Amendment — Epic 35, story 35.4
+
+Amended 2026-12-21 by `pch/35.4`. The enforcement scope above (budgeted Spirits only) changes when `budget_refusal` is `refuse`: a Spirit with no policy entry is then refused at start and at a router attempt (`budget_absent`), and a zero limit is a valid budget that refuses every attempt (`budget_zero`). The decision is [ADR-074](ADR-074-budget-precondition-to-start.md).

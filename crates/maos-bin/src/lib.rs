@@ -32,6 +32,8 @@ pub mod audit_rotation;
 pub mod bounded_resolver;
 /// Story 24.6 — the ledger-reconciling controller and the guarded provider.
 pub mod budget_control;
+/// Story 35.4 (AD-19) — the budget start gate and the `budget_refusal` switch.
+pub mod budget_gate;
 /// Story 24.6 (FR73) — budget policy and the source-composing deny publisher.
 pub mod budget_deny;
 pub mod budget_policy;

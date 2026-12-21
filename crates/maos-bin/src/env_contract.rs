@@ -972,6 +972,11 @@ pub const MAOS_ENV_REGISTRY: &[EnvVar] = &[
         stability: EnvStability::UserFacing,
     },
     EnvVar {
+        name: "MAOS_BUDGET_REFUSAL",
+        purpose: "daemon and maos run: warn or refuse; what a Spirit or Worker with no budget policy entry meets at start and at a router attempt (refuse: budget_absent; unset means warn in v1.2.0: it starts with a logged warning); refuse needs MAOS_BUDGET_POLICY_FILE, an invalid or empty value refuses the boot (Story 35.4)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
         name: "MAOS_OPERATOR_ASSERTION_FILE",
         purpose: "maosctl: protected file holding the operator's identity assertion (a compact JWT), read for every door request and sent as the X-Maos-Operator-Assertion header; never argv (Story 24.1)",
         stability: EnvStability::UserFacing,

@@ -88,6 +88,8 @@ pub enum WorkerFailureReason {
     StateDirectory,
     BridgeSpawn,
     SpawnReport,
+    /// Story 35.4 — refused `budget_absent`: no budget entry for this Worker's class name.
+    BudgetAbsent,
     Other,
 }
 
@@ -102,6 +104,7 @@ impl WorkerFailureReason {
             Self::StateDirectory => "state_directory",
             Self::BridgeSpawn => "bridge_spawn",
             Self::SpawnReport => "spawn_report",
+            Self::BudgetAbsent => crate::budget_gate::CODE_ABSENT,
             Self::Other => "other",
         }
     }
@@ -1006,6 +1009,47 @@ fn resolve_worker_caps(
     Ok(maos_manifest::resolve_caps(&manifest_caps, operator_caps))
 }
 
+/// The budget start gate of one CLI Worker. The subject is the schema-2 `[cli_wrapper] class_name`
+/// (never the launch ordinal `bind` assigns later); a schema-1 Worker has no identity and is the
+/// fixed subject `cli_wrapper.schema1`. A refusal leaves the vetter-key rejection row every other
+/// admission refusal leaves, keyed by class name and version.
+#[cfg(feature = "network")]
+fn gate_cli_worker(
+    budget: &crate::budget_gate::BudgetGate,
+    identity: Option<&(String, String)>,
+    log: &maos_kernel_core::iac::transparency_log::TransparencyLogAdapter,
+) -> Result<(), ClassifiedWorkerError> {
+    use crate::budget_gate::{warn_unbudgeted, Standing, CODE_ABSENT, SCHEMA1_WORKER_SUBJECT};
+    let subject = identity.map_or(SCHEMA1_WORKER_SUBJECT, |(name, _)| name.as_str());
+    // A schema-1 Worker never consults the policy: an entry that happens to be named
+    // `cli_wrapper.schema1` does not budget it.
+    let standing = match identity {
+        Some(_) => budget.standing(subject),
+        None => budget.without_entry(),
+    };
+    match standing {
+        Standing::Budgeted => Ok(()),
+        Standing::Unbudgeted => {
+            warn_unbudgeted(log, subject);
+            Ok(())
+        }
+        Standing::Refused => {
+            crate::admission::emit_vetter_key_event(
+                log,
+                subject,
+                identity.map_or("N/A", |(_, version)| version.as_str()),
+                false,
+                "N/A",
+                &format!("admission rejected: {CODE_ABSENT}"),
+            );
+            Err(classified(
+                WorkerFailureReason::BudgetAbsent,
+                format!("maos run: {CODE_ABSENT}: Worker '{subject}' has no budget entry"),
+            ))
+        }
+    }
+}
+
 /// j1-crosshost-1a AC1.6 — `DEFAULT_WORKER_TASK` and the `MAOS_WORKER_TASK` read
 /// are DELETED. The Worker's task is frame-borne: `delegated_task` carries the
 /// `goal` drained from the delegation `task.assign` payload, and `None` means
@@ -1049,6 +1093,7 @@ pub fn run_cli_wrapper_manifest(
     supervision: &dyn crate::supervision::WorkerSupervision,
     task: crate::supervision::WorkerTask,
     crypto: &dyn maos_domain::ports::CryptoProvider,
+    budget: &crate::budget_gate::BudgetGate,
     #[cfg(unix)] egress: Option<&crate::egress::EgressHandle>,
 ) -> Result<WorkerRun, Box<dyn std::error::Error>> {
     use maos_domain::host_grant::HostGrantAllowlist;
@@ -1070,6 +1115,9 @@ pub fn run_cli_wrapper_manifest(
     // D-LRQC-04 A: the schema-2 Worker identity a CRL can name (removed before the strict parse).
     let worker_identity = CliWrapperConfig::take_worker_identity(&mut cw_section, schema)
         .map_err(|e| format!("maos run: {e}"))?;
+    // Story 35.4 (AD-19) — the budget start gate, keyed by class name before anything loads: a
+    // refused Worker has no control block, no `lifecycle.load` row and no child.
+    gate_cli_worker(budget, worker_identity.as_ref(), &transparency_log)?;
     // Parse and resolve resources before probes, host binding, or token minting.
     let resolved_caps = resolve_worker_caps(manifest_root, policy.as_ref())?;
 
