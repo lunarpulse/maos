@@ -172,6 +172,75 @@ pub fn install(
         },
     }))
 }
+
+/// Story 35.7 (D-35.7-11 A) — install a `SignedPackage` already in hand (the JSON `maos-spirit
+/// publish --dry-run --output` writes) into the registry root `root`, offline: no client, no
+/// network type, nothing outside `root` is written. It runs the checks [`install`] runs once it
+/// has fetched a package: reserved name, path segments, signed manifest identity, publisher
+/// signature, and the operator's admission policy ([`admit_spirit`] with the registry origin
+/// tier `local`, as a fetch without a server-reported tier), then the storage install, which
+/// refuses a publisher that differs from the root's ledger entry and a changed package at an
+/// installed version. Returns the installed manifest path, as the inventory lists it.
+///
+/// # Errors
+/// A check refused the package, `root` cannot be written, or the install left no inventory entry.
+pub fn install_signed_package_offline(
+    root: &Path,
+    pkg: &SignedPackage,
+) -> Result<std::path::PathBuf, Error> {
+    let (id, version) = (pkg.spirit_id.as_str(), pkg.version.as_str());
+    crate::storage::path_segment(id)?;
+    crate::storage::path_segment(version)?;
+    if matches!(id, "hello-spirit" | "butler") {
+        return Err("registry install name is reserved by the shell".into());
+    }
+    let document: toml::Value = toml::from_str(std::str::from_utf8(&pkg.manifest_toml)?)?;
+    check_identity(&document, id, version)?;
+    let config = operator_config()?;
+    let op_cfg = AdmissionConfig {
+        tier_floor: config.tier_floor,
+        registry_origin_tier: TrustTier::Local,
+        t3_for_public_untrusted: config.t3_for_public_untrusted,
+        allow_unsigned_local: config.allow_unsigned_local,
+        org_signing_pubkey: config.org_signing_pubkey,
+        runtime_provider_endpoint: None,
+        runtime_crypto_provider: None,
+    };
+    if !crate::admission::verify_publisher_sig(pkg) {
+        return Err(crate::admission::AdmissionError::PublisherSignatureInvalid.into());
+    }
+    admit_spirit(pkg, &op_cfg)?;
+    // A package already installed at this version keeps the origin it was installed with, so
+    // evaluating an installed package again is not a changed package.
+    let origin = installed_origin(root, pkg).unwrap_or_default();
+    let storage = LocalFsRegistryStorage::at_path(root.to_path_buf())?;
+    storage.install_package(pkg, &origin, None)?;
+    storage
+        .installed_manifests()?
+        .into_iter()
+        .find(|(name, _)| name == id)
+        .map(|(_, manifest)| manifest)
+        .ok_or_else(|| "the install left no inventory entry".into())
+}
+
+/// The origin an identical package was installed under in `root`, if one was.
+fn installed_origin(root: &Path, pkg: &SignedPackage) -> Option<RegistryOrigin> {
+    std::fs::read_dir(root.join("installed").join(pkg.spirit_id.as_str()))
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|generation| generation.path())
+        .find_map(|directory| {
+            let stored: SignedPackage =
+                serde_json::from_slice(&std::fs::read(directory.join("signed_package.json")).ok()?)
+                    .ok()?;
+            (stored == *pkg)
+                .then(|| {
+                    serde_json::from_slice(&std::fs::read(directory.join("origin.json")).ok()?).ok()
+                })
+                .flatten()
+        })
+}
+
 pub(crate) fn check_identity(document: &toml::Value, id: &str, version: &str) -> Result<(), Error> {
     let identity = document
         .get("class")

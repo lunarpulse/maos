@@ -61,9 +61,14 @@ struct PublishArgsCli {
     #[arg(long)]
     compliance_claim: Option<PathBuf>,
 
-    /// Print the would-be SignedPackage JSON without publishing.
+    /// Print the would-be SignedPackage summary without publishing.
     #[arg(long, default_value_t = false)]
     dry_run: bool,
+
+    /// With --dry-run, also write the SignedPackage JSON to this file: the form
+    /// `maos preflight --package` and `maos-spirit validate --host --package` read.
+    #[arg(long, requires = "dry_run")]
+    output: Option<PathBuf>,
 }
 
 impl From<PublishArgsCli> for PublishArgs {
@@ -85,7 +90,7 @@ impl From<PublishArgsCli> for PublishArgs {
 async fn main() {
     let cli = Cli::parse();
     let exit = match cli.command {
-        Command::Publish(args) => match run_publish(PublishArgs::from(args)).await {
+        Command::Publish(args) => match publish(args).await {
             Ok(()) => 0,
             Err(e) => {
                 eprintln!("maos-spirit: {e:#}");
@@ -99,6 +104,19 @@ async fn main() {
         Command::Validate(args) => maos_spirit_cli::validate::run(args),
     };
     std::process::exit(exit);
+}
+
+/// `publish`; with `--dry-run --output <file>` the package JSON is written to the file.
+async fn publish(args: PublishArgsCli) -> anyhow::Result<()> {
+    let output = args.output.clone();
+    let args = PublishArgs::from(args);
+    let Some(path) = output else {
+        return run_publish(args).await;
+    };
+    let outcome = maos_spirit_cli::publish::write_dry_run_package(&args, &path)
+        .map_err(|error| anyhow::anyhow!(error))?;
+    println!("{}", serde_json::to_string_pretty(&outcome)?);
+    Ok(())
 }
 
 fn report_result(result: anyhow::Result<()>) -> i32 {

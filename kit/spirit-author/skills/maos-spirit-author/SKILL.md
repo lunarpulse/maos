@@ -29,6 +29,8 @@ source. A component has no inference import: it cannot call a model, the network
    `swap_invariants` manifest sections. Keep `iac.send`, `forms = ["wasm-component"]`, `T2`, schema 7.
 3. `npm install && npm test && npm run build && npm run componentize`.
 4. `maos-spirit validate --manifest manifest.toml --artifact dist/spirit.wasm`. Do not go on until it exits 0.
+   That does not guarantee launch on a Host; for the Host's own verdict on a signed package use
+   `maos-spirit validate --host <host.toml> --package <package.json>` (`publish --dry-run --output` writes the package).
 5. `WORK=$(mktemp -d)`; export `HOME="$WORK/home"`, `XDG_DATA_HOME="$HOME/.local/share"`,
    `XDG_CONFIG_HOME="$HOME/.config"`; `mkdir -p "$XDG_CONFIG_HOME/maos"`;
    `cp "$KIT/operator.toml.example" "$XDG_CONFIG_HOME/maos/operator.toml"`;

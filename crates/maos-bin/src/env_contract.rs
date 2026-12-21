@@ -1123,8 +1123,8 @@ pub const MAOS_ENV_REGISTRY: &[EnvVar] = &[
     },
     EnvVar {
         name: "MAOS_BIN_PATH",
-        purpose: "Explicit maos binary path maosctl launches, ahead of the sibling executable and PATH",
-        stability: EnvStability::HarnessOnly,
+        purpose: "The maos binary maosctl launches (ahead of the sibling executable, then PATH) and maos-spirit validate --host relays maos preflight through (ahead of the sibling executable; never PATH)",
+        stability: EnvStability::UserFacing,
     },
     EnvVar {
         name: "MAOS_REPO_ROOT",

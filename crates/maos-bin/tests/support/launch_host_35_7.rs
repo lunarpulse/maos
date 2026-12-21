@@ -85,29 +85,13 @@ impl Host {
     /// Install a package named `name` signed by `[seed; 32]` as `maosctl spirit install` lays it
     /// out; returns the member and the publisher's hex key.
     pub fn install(&self, name: &str, seed: u8, extra: &str, component: &[u8]) -> (Member, String) {
-        use std::os::unix::fs::PermissionsExt;
-        let work = self.path(&format!("work-{name}"));
-        std::fs::create_dir_all(&work).unwrap();
-        let (key, manifest_path, artifact) = (
-            work.join("signing.key"),
-            work.join("manifest.toml"),
-            work.join("artifact.wasm"),
+        let (pkg, key) = signed_package(
+            &self.path(&format!("work-{name}")),
+            name,
+            seed,
+            extra,
+            component,
         );
-        std::fs::write(&key, format!("{seed:02x}").repeat(32)).unwrap();
-        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
-        std::fs::write(&manifest_path, manifest(name, extra)).unwrap();
-        std::fs::write(&artifact, component).unwrap();
-        let pkg = build_signed_package(&PublishArgs {
-            tier: "public_untrusted".into(),
-            manifest: manifest_path,
-            artifact,
-            signing_key: Some(key),
-            signing_key_env: None,
-            registry_uri: None,
-            compliance_claim: None,
-            dry_run: true,
-        })
-        .expect("sign the witness package");
         let installed = self.path(&format!("registry/installed/{name}/1.0.0-witness"));
         std::fs::create_dir_all(installed.join("dist")).unwrap();
         std::fs::write(installed.join("manifest.toml"), &pkg.manifest_toml).unwrap();
@@ -161,4 +145,73 @@ pub fn artifact(member: &Member) -> maos_bin::launch_preflight::Artifact {
         &gated,
     )
     .expect("the receipt matches the gated manifest")
+}
+
+/// A package named `name` signed by the publisher `[seed; 32]` (`maos-spirit publish --dry-run`'s
+/// own builder), built under `work`; returns it and the publisher's hex key.
+pub fn signed_package(
+    work: &Path,
+    name: &str,
+    seed: u8,
+    extra: &str,
+    component: &[u8],
+) -> (maos_domain::ports::registry::SignedPackage, String) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(work).unwrap();
+    let (key, manifest_path, artifact) = (
+        work.join("signing.key"),
+        work.join("manifest.toml"),
+        work.join("artifact.wasm"),
+    );
+    std::fs::write(&key, format!("{seed:02x}").repeat(32)).unwrap();
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::write(&manifest_path, manifest(name, extra)).unwrap();
+    std::fs::write(&artifact, component).unwrap();
+    let pkg = build_signed_package(&PublishArgs {
+        tier: "public_untrusted".into(),
+        manifest: manifest_path,
+        artifact,
+        signing_key: Some(key),
+        signing_key_env: None,
+        registry_uri: None,
+        compliance_claim: None,
+        dry_run: true,
+    })
+    .expect("sign the witness package");
+    let hex = hex::encode(pkg.publisher_pubkey);
+    (pkg, hex)
+}
+
+/// A signed revocation list naming `class` over `range`, as the file the revocation poller reads
+/// (`latest.signed.json`), and the trust anchor (hex) that verifies it.
+pub fn signed_crl(class: &str, range: &str) -> (Vec<u8>, String) {
+    use maos_domain::revocation::{
+        canonical_entries_bytes, CrlId, RevocationEntry, RevocationOrigin, SignedRevocationList,
+    };
+    let seed = [7u8; 32];
+    let keypair = ring::signature::Ed25519KeyPair::from_seed_unchecked(&seed).unwrap();
+    let anchor: [u8; 32] = ring::signature::KeyPair::public_key(&keypair)
+        .as_ref()
+        .try_into()
+        .unwrap();
+    let entries = vec![RevocationEntry::new(class, range, "compromised", None).unwrap()];
+    let signature: [u8; 64] = maos_domain::ports::CryptoProvider::sign_capability_token(
+        &maos_kernel_core::security::RingCryptoProvider,
+        &seed,
+        &canonical_entries_bytes(&entries).unwrap(),
+    )
+    .unwrap()
+    .try_into()
+    .unwrap();
+    let list = SignedRevocationList::new(
+        CrlId::from_entries(&entries).unwrap(),
+        1,
+        0,
+        RevocationOrigin::Operator,
+        entries,
+        signature,
+        anchor,
+    )
+    .unwrap();
+    (serde_json::to_vec(&list).unwrap(), hex::encode(anchor))
 }

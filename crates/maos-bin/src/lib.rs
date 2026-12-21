@@ -123,6 +123,7 @@ pub mod host_a2a;
 /// Story 22-1 — the Host configuration file and the standing cast (`maos serve`).
 #[cfg(feature = "network")]
 pub mod host_config;
+pub mod host_paths; // Story 35.7 — paths the root and `maos preflight` resolve alike
 /// Story 15-6 — the one authoritative live/record/replay selector. Public so
 /// integration tests execute the production lattice; an in-`src` test module
 /// would be budget-charged and CI-invisible.
@@ -178,6 +179,8 @@ pub mod orchestrator_root;
 pub mod outbound_io; // Story 35.2 — the Host's outbound endpoint declarations and, next, its one HTTP factory (AD-18)
 /// Story 24.4 — policy-driven containment: rules, trusted observation intake, reconciler.
 pub mod policy_containment;
+#[cfg(feature = "network")]
+pub mod preflight_cmd; // Story 35.7 — `maos preflight`: the launch gate list over a Host file's cast (AD-23)
 #[cfg(feature = "network")]
 pub mod provider_catalog; // Story 35.7 — the provider catalog and drivers, built once for serve and preflight (AD-23)
 pub mod publisher_trust; // Story 35.6 — the anchored publisher pins file (AD-22)

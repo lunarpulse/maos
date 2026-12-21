@@ -1591,6 +1591,43 @@ pub async fn load_admit_start(
         on_loaded,
         &archive_root,
         true,
+        None,
+    )
+    .await
+}
+
+/// [`load_admit_start`] for a member the launch gate list (`launch_preflight::evaluate`) already
+/// judged `accepted` or `held` (story 35.7, D-35.7-01 A): the gates the list ran (pins, skills,
+/// consent recipients, promotion bus, migrator, provenance, budget) are not run a second time.
+/// What the list returned as data (`Disposition::effects`: the provenance row, the `unbudgeted`
+/// row) is journaled here, in the order the old path journaled it, then the load continues from
+/// the manifest declaration on. A refused disposition cannot be passed: the type demands the
+/// disposition and the call refuses a `refused` one.
+pub async fn admit_launched(
+    deps: &AdmissionDeps<'_>,
+    gated: &GatedManifest,
+    spirit_obj: Arc<dyn AnySpiritObj>,
+    boot_nonce: u64,
+    start: StartPolicy,
+    on_loaded: &mut (dyn FnMut(u32) + Send),
+    disposition: &crate::launch_preflight::Disposition,
+) -> Result<Admitted, AdmissionRefusal> {
+    if disposition.outcome == crate::launch_preflight::Outcome::Refused {
+        return Err(AdmissionRefusal::Admission {
+            detail: "the launch gate list refused this member".into(),
+        });
+    }
+    let archive_root = maos_audit::default_archive_dir();
+    admit_inner(
+        deps,
+        gated,
+        spirit_obj,
+        boot_nonce,
+        start,
+        on_loaded,
+        &archive_root,
+        true,
+        Some(disposition),
     )
     .await
 }
@@ -1620,6 +1657,7 @@ pub async fn load_admit_start_unarchived(
         on_loaded,
         archive_root,
         false,
+        None,
     )
     .await
 }
@@ -1674,50 +1712,71 @@ async fn admit_inner(
     on_loaded: &mut (dyn FnMut(u32) + Send),
     archive_root: &std::path::Path,
     archive_now: bool,
+    launched: Option<&crate::launch_preflight::Disposition>,
 ) -> Result<Admitted, AdmissionRefusal> {
-    let early_gates = (|| {
-        check_gated_pins(gated, deps.providers)?;
-        check_declared_skills(gated, deps.transparency_log)?;
-        check_consent_recipients(gated, &|id| {
-            host_knows(id, &|loaded| deps.scheduler.resolve_pid(loaded).is_some())
-        })?;
-        if gated.intent_promotion_set.is_some() && deps.iac.is_none() {
-            return Err(AdmissionRefusal::Admission {
-                detail: "intent promotion bus unavailable".into(),
-            });
-        }
-        Ok(())
-    })();
-    if let Err(refusal) = early_gates {
-        emit_structural_rejection(deps.transparency_log, &gated.manifest_toml, &refusal);
-        return Err(refusal);
-    }
     let spirit_id = gated.spirit_id.clone();
-    // `archive_root` is the caller's: the FR11 archive of this root, never an ambient global.
+    match launched {
+        None => {
+            let early_gates = (|| {
+                check_gated_pins(gated, deps.providers)?;
+                check_declared_skills(gated, deps.transparency_log)?;
+                check_consent_recipients(gated, &|id| {
+                    host_knows(id, &|loaded| deps.scheduler.resolve_pid(loaded).is_some())
+                })?;
+                if gated.intent_promotion_set.is_some() && deps.iac.is_none() {
+                    return Err(AdmissionRefusal::Admission {
+                        detail: "intent promotion bus unavailable".into(),
+                    });
+                }
+                Ok(())
+            })();
+            if let Err(refusal) = early_gates {
+                emit_structural_rejection(deps.transparency_log, &gated.manifest_toml, &refusal);
+                return Err(refusal);
+            }
+            // `archive_root` is the caller's: the FR11 archive of this root, never an ambient
+            // global.
 
-    // Story 19-5 (D-19-5-05 A) — FR11, BEFORE a pid is allocated: a
-    // cross-major successor of an archived predecessor must declare a
-    // migrator for it.
-    if let Err(refusal) = refuse_without_migrator(archive_root, gated) {
-        emit_structural_rejection(deps.transparency_log, &gated.manifest_toml, &refusal);
-        return Err(refusal);
-    }
+            // Story 19-5 (D-19-5-05 A) — FR11, BEFORE a pid is allocated: a
+            // cross-major successor of an archived predecessor must declare a
+            // migrator for it.
+            if let Err(refusal) = refuse_without_migrator(archive_root, gated) {
+                emit_structural_rejection(deps.transparency_log, &gated.manifest_toml, &refusal);
+                return Err(refusal);
+            }
 
-    // Gate 8 — model provenance, BEFORE a pid is allocated. Refusing after
-    // the load is what the topology arm did, and it meant a provenance-refused
-    // Spirit had already been admitted at a real pid.
-    if let Some(record) = check_model_provenance(gated)? {
-        emit_model_provenance_event(deps.transparency_log, &record)
-            .map_err(|detail| AdmissionRefusal::ModelProvenance { detail })?;
+            // Gate 8 — model provenance, BEFORE a pid is allocated. Refusing after
+            // the load is what the topology arm did, and it meant a provenance-refused
+            // Spirit had already been admitted at a real pid.
+            if let Some(record) = check_model_provenance(gated)? {
+                emit_model_provenance_event(deps.transparency_log, &record)
+                    .map_err(|detail| AdmissionRefusal::ModelProvenance { detail })?;
+            }
+            // Story 35.4 (AD-19, D3 A) — the budget start gate, after model provenance and
+            // before the manifest declaration and the load: a refused Spirit never has a pid.
+            gate_budget(
+                deps.budget,
+                deps.transparency_log,
+                &spirit_id,
+                &gated.manifest_toml,
+            )?;
+        }
+        Some(disposition) => {
+            // Story 35.7 — the list ran these gates; what they would have journaled comes back
+            // as data and is written here, in the order the gates above write it.
+            for effect in &disposition.effects {
+                match effect {
+                    crate::launch_preflight::Effect::ModelProvenance(record) => {
+                        emit_model_provenance_event(deps.transparency_log, record)
+                            .map_err(|detail| AdmissionRefusal::ModelProvenance { detail })?;
+                    }
+                    crate::launch_preflight::Effect::Unbudgeted { subject } => {
+                        crate::budget_gate::warn_unbudgeted(deps.transparency_log, subject);
+                    }
+                }
+            }
+        }
     }
-    // Story 35.4 (AD-19, D3 A) — the budget start gate, after model provenance and before the
-    // manifest declaration and the load: a refused Spirit never has a pid.
-    gate_budget(
-        deps.budget,
-        deps.transparency_log,
-        &spirit_id,
-        &gated.manifest_toml,
-    )?;
     let attempt_id = emit_manifest_declaration_event(deps.transparency_log, gated)
         .map_err(|detail| AdmissionRefusal::Admission { detail })?;
 

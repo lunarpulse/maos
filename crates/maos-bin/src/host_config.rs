@@ -280,6 +280,77 @@ pub fn parse_serve_args(args: &[String]) -> Result<PathBuf, String> {
     }
 }
 
+/// What [`resolve_for_serve`] resolved from one Host file.
+#[derive(Debug)]
+pub struct ResolvedHost {
+    pub config: HostConfig,
+    /// The cast's installed members, in cast order, with their installed manifest paths.
+    pub installed: Vec<(String, PathBuf)>,
+    /// Every installed package of the registry root (boot's `host_knows` reads the same set).
+    pub inventory: Vec<(String, PathBuf)>,
+}
+
+/// Why [`resolve_for_serve`] refused: the Host file (a typed `host_config_*` refusal) or the
+/// registry inventory it selects the cast from.
+#[derive(Debug)]
+pub enum ResolveError {
+    Host(HostConfigError),
+    Inventory(String),
+}
+
+impl std::fmt::Display for ResolveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Host(error) => error.fmt(f),
+            Self::Inventory(why) => write!(f, "cannot read the installed inventory: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for ResolveError {}
+
+impl From<HostConfigError> for ResolveError {
+    fn from(error: HostConfigError) -> Self {
+        Self::Host(error)
+    }
+}
+
+/// Read, validate and apply the Host file exactly as `maos serve` does (story 35.7): load it,
+/// apply its overlay to this process's environment (a set variable overrides a key; done before
+/// any worker task reads the environment), reconcile the older files, and pick the cast's
+/// installed members from the registry inventory. `maos serve` and `maos preflight --config` both
+/// call this one function, so a Host file is refused with the same code by both. It reads files
+/// and writes none.
+///
+/// # Errors
+/// The Host file is refused, or the registry inventory cannot be read.
+pub fn resolve_for_serve(path: &Path) -> Result<ResolvedHost, ResolveError> {
+    let config = HostConfig::load(path)?;
+    for (name, value) in config.env_overlay(&|name| std::env::var_os(name).is_some()) {
+        std::env::set_var(name, value);
+    }
+    let operator_toml = std::env::var_os("HOME").and_then(|home| {
+        std::fs::read_to_string(PathBuf::from(home).join(".config/maos/operator.toml")).ok()
+    });
+    let config_toml = match maos_domain::operator_door::maos_home() {
+        Ok(Some(home)) => std::fs::read_to_string(home.join("config.toml")).ok(),
+        _ => None,
+    };
+    config.reconcile_older_files(
+        &|name| std::env::var(name).ok(),
+        operator_toml.as_deref(),
+        config_toml.as_deref(),
+    )?;
+    let inventory = maos_registry::storage::LocalFsRegistryStorage::default_installed_manifests()
+        .map_err(|error| ResolveError::Inventory(error.to_string()))?;
+    let installed = config.select_installed(inventory.clone())?;
+    Ok(ResolvedHost {
+        config,
+        installed,
+        inventory,
+    })
+}
+
 /// The home region that stamps rows: the ONE value the composition root passes to
 /// `.with_home_region`, and the value the cohort boot reconciles against the signed manifest.
 /// Under `serve` the Host file's `region` key reaches the reader as `MAOS_REGION_HOME`.

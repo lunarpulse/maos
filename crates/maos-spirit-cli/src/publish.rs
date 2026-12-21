@@ -74,22 +74,44 @@ pub fn run_publish_with_client(
     let pkg = build_signed_package(args)?;
 
     if args.dry_run {
-        return Ok(PublishOutcome::DryRun {
-            signed_package_summary: SignedPackageSummary {
-                spirit_id: pkg.spirit_id.as_str().to_string(),
-                version: pkg.version.clone(),
-                manifest_size: pkg.manifest_toml.len(),
-                artifact_size: pkg.artifact_bytes.len(),
-                signature_hex: hex::encode(pkg.signature),
-                publisher_pubkey_hex: hex::encode(pkg.publisher_pubkey),
-                envelope_signing_alg: format!("{:?}", pkg.compliance_envelope.signing_alg),
-            },
-        });
+        return Ok(dry_run_outcome(&pkg));
     }
 
     match client.publish(&pkg) {
         Ok(receipt) => Ok(PublishOutcome::Receipt(receipt)),
         Err(e) => Err(map_registry_error(e)),
+    }
+}
+
+/// Story 35.7 (D-35.7-11 A) — the `--dry-run --output <file>` flow: build the package and write
+/// it as the `SignedPackage` JSON (the form `vet issue --package` reads and `maos preflight
+/// --package` installs offline), then return the dry-run summary. Nothing is published.
+///
+/// # Errors
+/// The package could not be built or the file could not be written.
+pub fn write_dry_run_package(
+    args: &PublishArgs,
+    output: &std::path::Path,
+) -> Result<PublishOutcome, CliError> {
+    let pkg = build_signed_package(args)?;
+    let json = serde_json::to_vec(&pkg)
+        .map_err(|e| CliError::Other(format!("serialize the signed package: {e}")))?;
+    std::fs::write(output, json)
+        .map_err(|e| CliError::Other(format!("write {}: {e}", output.display())))?;
+    Ok(dry_run_outcome(&pkg))
+}
+
+fn dry_run_outcome(pkg: &SignedPackage) -> PublishOutcome {
+    PublishOutcome::DryRun {
+        signed_package_summary: SignedPackageSummary {
+            spirit_id: pkg.spirit_id.as_str().to_string(),
+            version: pkg.version.clone(),
+            manifest_size: pkg.manifest_toml.len(),
+            artifact_size: pkg.artifact_bytes.len(),
+            signature_hex: hex::encode(pkg.signature),
+            publisher_pubkey_hex: hex::encode(pkg.publisher_pubkey),
+            envelope_signing_alg: format!("{:?}", pkg.compliance_envelope.signing_alg),
+        },
     }
 }
 

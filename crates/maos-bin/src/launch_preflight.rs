@@ -117,11 +117,15 @@ impl Outcome {
 }
 
 /// One failing gate: its stable code and a human detail (never a secret).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct GateFailure {
     pub gate: Gate,
     pub code: &'static str,
     pub detail: String,
+    /// The refusal the gate's own function returned, when it is an [`AdmissionRefusal`]: boot
+    /// journals the first refusal exactly as it did before the list existed. `None` for the codes
+    /// the list adds (`launch_*`), which have no admission variant.
+    pub refusal: Option<AdmissionRefusal>,
 }
 
 /// What boot would journal for an accepted or held member; the list returns it, boot applies it.
@@ -246,6 +250,19 @@ pub struct Launch {
 pub struct Evaluation {
     pub disposition: Disposition,
     pub launch: Option<Launch>,
+    /// The manifest text of a member whose manifest gate refused (`launch` is `None` then).
+    rejected_manifest: Option<String>,
+}
+
+impl Evaluation {
+    /// The manifest text the member verified with, when it got that far.
+    #[must_use]
+    pub fn manifest_toml(&self) -> Option<&str> {
+        self.launch
+            .as_ref()
+            .map(|launch| launch.manifest_toml.as_str())
+            .or(self.rejected_manifest.as_deref())
+    }
 }
 
 struct Run {
@@ -258,11 +275,21 @@ struct Run {
 
 impl Run {
     fn refuse(&mut self, gate: Gate, refusal: &AdmissionRefusal) {
-        self.fail(gate, refusal.code(), refusal.to_string());
+        self.failures.push(GateFailure {
+            gate,
+            code: refusal.code(),
+            detail: refusal.to_string(),
+            refusal: Some(refusal.clone()),
+        });
     }
 
     fn fail(&mut self, gate: Gate, code: &'static str, detail: String) {
-        self.failures.push(GateFailure { gate, code, detail });
+        self.failures.push(GateFailure {
+            gate,
+            code,
+            detail,
+            refusal: None,
+        });
     }
 
     fn skip(&mut self, gates: &[Gate]) {
@@ -275,7 +302,7 @@ impl Run {
         }
     }
 
-    fn finish(self, launch: Option<Launch>) -> Evaluation {
+    fn finish(self, launch: Option<Launch>, rejected_manifest: Option<String>) -> Evaluation {
         let (outcome, code) = match (self.failures.first(), self.held) {
             (Some(first), _) => (Outcome::Refused, Some(first.code)),
             (None, true) => (Outcome::Held, Some(CODE_HELD)),
@@ -291,6 +318,7 @@ impl Run {
                 effects: self.effects,
             },
             launch,
+            rejected_manifest,
         }
     }
 }
@@ -329,7 +357,7 @@ pub fn evaluate(member: &Member, deps: &Deps<'_>) -> Evaluation {
                 &AdmissionRefusal::from_registry_error(&*error),
             );
             run.skip(&Gate::ALL[1..]);
-            return run.finish(None);
+            return run.finish(None, None);
         }
     };
     let (text, publisher, held) = (launch.manifest_toml, launch.publisher, launch.component);
@@ -345,7 +373,7 @@ pub fn evaluate(member: &Member, deps: &Deps<'_>) -> Evaluation {
         Err(refusal) => {
             run.refuse(Gate::GateManifest, &refusal);
             run.skip(&Gate::ALL[3..]);
-            return run.finish(None);
+            return run.finish(None, Some(text));
         }
     };
     gated.bind_registry_publisher(&publisher);
@@ -416,11 +444,14 @@ pub fn evaluate(member: &Member, deps: &Deps<'_>) -> Evaluation {
         None => run.skip(&[Gate::RunnerCompile]),
     }
 
-    run.finish(Some(Launch {
-        gated,
-        manifest_toml: text,
-        artifact,
-    }))
+    run.finish(
+        Some(Launch {
+            gated,
+            manifest_toml: text,
+            artifact,
+        }),
+        None,
+    )
 }
 
 #[cfg(feature = "wasm-host")]
@@ -653,5 +684,33 @@ impl RevocationReader for CrlFile {
             }
         }
         Ok(false)
+    }
+}
+
+/// The compile gate of a Host that has no runner to compile with. The launch-artifact gate
+/// refuses `wasm_engine_off` first in such a Host, so this is only ever reached if that order
+/// changes; it then refuses rather than admits (INV-5).
+pub struct NoRunner;
+
+impl CompileCheck for NoRunner {
+    fn check(&self, _artifact: &Artifact) -> Result<(), CompileRefusal> {
+        Err(CompileRefusal {
+            code: CODE_GATE_UNAVAILABLE,
+            detail: "no maos-wasm-runner is available to compile with".into(),
+        })
+    }
+}
+
+/// The holds a booting Host keeps in memory (the store it re-applies fences from). Boot reads the
+/// gate it already owns; `maos preflight`, which has no gate, reads the file ([`FileHolds`]).
+pub struct GateHolds<'a>(pub Option<&'a crate::quarantine::QuarantineGate>);
+
+impl HoldReader for GateHolds<'_> {
+    fn is_held(&self, spirit_id: &str, version: &str) -> Result<bool, String> {
+        Ok(self.0.is_some_and(|gate| {
+            gate.holds_for(spirit_id)
+                .iter()
+                .any(|hold| hold.version == version)
+        }))
     }
 }

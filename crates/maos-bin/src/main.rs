@@ -102,20 +102,11 @@ fn worker_thread_count() -> usize {
 }
 
 fn resolved_transparency_log_path() -> std::path::PathBuf {
-    let home_team = std::env::var("MAOS_LOOM_HOME_TEAM").ok();
-    let path = maos_audit::transparency_log_path_for_tenant_mode(
-        std::env::var_os("MAOS_LOOM_POSTGRES").is_some(),
-        home_team.as_deref(),
-    )
-    .unwrap_or_else(|error| {
-        eprintln!("maos: invalid tenant Transparency Log path: {error}");
+    // Story 35.7 — one resolver, shared with `maos preflight`, which opens the same log read-only.
+    maos_bin::host_paths::transparency_log_path().unwrap_or_else(|message| {
+        eprintln!("maos: {message}");
         std::process::exit(2);
-    });
-    maos_audit::validate_transparency_log_path(&path).unwrap_or_else(|error| {
-        eprintln!("maos: unsafe tenant Transparency Log path: {error}");
-        std::process::exit(2);
-    });
-    path
+    })
 }
 
 /// The effect a direct one-shot is admitted for, parsed from its request environment.
@@ -1707,7 +1698,8 @@ fn main() {
             | verbs::VerbName::Traceback
             | verbs::VerbName::Eval
             | verbs::VerbName::Workflow
-            | verbs::VerbName::Serve => unreachable!("network-only verb in the air-gap table"),
+            | verbs::VerbName::Serve
+            | verbs::VerbName::Preflight => unreachable!("network-only verb in the air-gap table"),
         },
     }
 }
@@ -2141,6 +2133,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             // Story 25.1 — answered before any store, crypto provider or daemon exists.
             verbs::VerbName::Verify => std::process::exit(maos_bin::verify::run_main(&argv[1..])),
+            // Story 35.7 — read-only like `verify`: the Host file is resolved as `serve` resolves
+            // it, and no store, lock or Spirit is opened for writing.
+            verbs::VerbName::Preflight => {
+                std::process::exit(maos_bin::preflight_cmd::run_main(&argv[1..]))
+            }
             verbs::VerbName::Shell => {
                 plain_flag = argv.iter().skip(1).any(|a| a == "--plain");
                 shell_mode = true;
@@ -2998,6 +2995,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Real, non-inert wiring: `run_cli_wrapper_manifest` calls
     // `resolve_launch(NativeSubprocess)` on this port at the exact spot
     // `BridgeSpawnSpec.program` is computed (mirrors AC1's Given clause).
+    // Story 35.7 — the runner the launch gate list compiles components with at installed boot.
+    #[cfg(feature = "wasm-host")]
+    let mut launch_runner: Option<std::path::PathBuf> = None;
     #[cfg(feature = "wasm-host")]
     let spirit_host: Option<Arc<dyn maos_host::SpiritHostPort>> = {
         match std::env::current_exe() {
@@ -3006,6 +3006,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 runner_path.pop();
                 runner_path.push("maos-wasm-runner");
                 if runner_path.exists() {
+                    launch_runner = Some(runner_path.clone());
                     let cfg = Arc::new(maos_wasm_host::config::WasmHostConfig::new(
                         runner_path,
                         10_000_000,
@@ -4112,7 +4113,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Arc::clone(&notification_dispatcher),
             Arc::clone(&transparency_log),
             Arc::clone(&crypto_provider),
-            door_crl_trust_anchor,
+            door_crl_trust_anchor.clone(),
             boot_nonce,
             tokio::runtime::Handle::current(),
             private_ops,
@@ -5274,6 +5275,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         door.set_directed_tasks(Arc::clone(&tasks));
         directed_tasks = Some(tasks);
     }
+    // Story 35.7 (D-35.7-04 A) — the CRL directory is read before installed boot, so a list that
+    // names a member refuses it before a pid (`launch_revoked`); a list that is present and does
+    // not verify refuses every member (`launch_gate_unavailable`), where the poller only logs it.
+    let launch_revocations = maos_bin::launch_preflight::CrlFile::read(
+        &maos_domain::revocation::default_crl_dir(),
+        door_crl_trust_anchor.as_deref(),
+        selected_crypto.provider.as_ref(),
+    );
+    #[cfg(feature = "wasm-host")]
+    let launch_compile: Box<dyn maos_bin::launch_preflight::CompileCheck> = match launch_runner {
+        Some(runner) => Box::new(maos_bin::launch_compile::RunnerCompile::new(runner)),
+        None => Box::new(maos_bin::launch_preflight::NoRunner),
+    };
+    #[cfg(not(feature = "wasm-host"))]
+    let launch_compile: Box<dyn maos_bin::launch_preflight::CompileCheck> =
+        Box::new(maos_bin::launch_preflight::NoRunner);
     let installed_spirits = Arc::new(
         maos_bin::installed_spirits::InstalledSpirits::boot(
             installed_manifests,
@@ -5295,6 +5312,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             boot_nonce,
             shell_mode,
             directed_tasks.as_ref(),
+            &launch_revocations,
+            &*launch_compile,
             #[cfg(feature = "wasm-host")]
             spirit_host.as_deref(),
             #[cfg(feature = "wasm-host")]
@@ -15266,45 +15285,17 @@ fn boot_host_config(
     maos_bin::host_config::HostConfig,
     Vec<(String, std::path::PathBuf)>,
 ) {
-    use maos_bin::host_config::{HostConfig, HostConfigError};
-    fn refuse(error: HostConfigError) -> ! {
-        eprintln!("maos serve: {error}");
-        std::process::exit(78)
-    }
     let path = maos_bin::host_config::parse_serve_args(args).unwrap_or_else(|usage| {
         eprintln!("{usage}");
         std::process::exit(2)
     });
-    let config = HostConfig::load(&path).unwrap_or_else(|error| refuse(error));
-    // The environment overrides a key for this process; a key fills only an unset name.
-    // Done before any worker task reads the environment, while the runtime is idle.
-    for (name, value) in config.env_overlay(&|name| std::env::var_os(name).is_some()) {
-        std::env::set_var(name, value);
-    }
-    let operator_toml = std::env::var_os("HOME").and_then(|home| {
-        std::fs::read_to_string(std::path::PathBuf::from(home).join(".config/maos/operator.toml"))
-            .ok()
+    // Story 35.7 — the one resolver `maos preflight --config` also calls: load, overlay,
+    // older-file reconciliation and cast selection.
+    let resolved = maos_bin::host_config::resolve_for_serve(&path).unwrap_or_else(|error| {
+        eprintln!("maos serve: {error}");
+        std::process::exit(78)
     });
-    let config_toml = match maos_domain::operator_door::maos_home() {
-        Ok(Some(home)) => std::fs::read_to_string(home.join("config.toml")).ok(),
-        _ => None,
-    };
-    config
-        .reconcile_older_files(
-            &|name| std::env::var(name).ok(),
-            operator_toml.as_deref(),
-            config_toml.as_deref(),
-        )
-        .unwrap_or_else(|error| refuse(error));
-    let inventory = maos_registry::storage::LocalFsRegistryStorage::default_installed_manifests()
-        .unwrap_or_else(|error| {
-            eprintln!("maos serve: cannot read the installed inventory: {error}");
-            std::process::exit(78)
-        });
-    let installed = config
-        .select_installed(inventory)
-        .unwrap_or_else(|error| refuse(error));
-    (config, installed)
+    (resolved.config, resolved.installed)
 }
 
 #[cfg(feature = "network")]

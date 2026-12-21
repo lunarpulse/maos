@@ -87,6 +87,14 @@ component the runner can bind. Exit 1 prints one line per failed check: `[check]
 an input file could not be read. Add `--json` for a machine-readable report. **Do not continue until it
 exits 0.** `validate` needs no registry, no daemon and no signing key.
 
+That result does not guarantee launch on a particular Host: the Host also checks the publisher pin, provider
+pins, budget standing, holds and revocations, and compiles the component. To get the Host's own verdict for a
+signed package, write one with `maos-spirit publish --dry-run --output package.json ...` and run
+`maos-spirit validate --host <host.toml> --package package.json`: it runs `maos preflight --config <host.toml>
+--package package.json` from the same installation (`MAOS_BIN_PATH`, else the `maos` beside `maos-spirit`; never
+`PATH`), prints its JSON and exits 0 accepted, 1 held or refused, 2 input unreadable. It judges the Host file as it
+stands now; a yank the Host has not yet observed, or a change made before boot, is not in its verdict.
+
 ## 5. Prepare a disposable home and a signing key
 
 Use a throwaway home so nothing touches the real one, and keep the same environment for every later step
