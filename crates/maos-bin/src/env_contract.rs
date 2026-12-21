@@ -982,6 +982,11 @@ pub const MAOS_ENV_REGISTRY: &[EnvVar] = &[
         stability: EnvStability::UserFacing,
     },
     EnvVar {
+        name: "MAOS_OUTBOUND_PRIVATE",
+        purpose: "daemon and maos run: comma-separated `<class>=<scheme>://<host>:<port>` endpoints that may answer a private or loopback address, each for exactly that scheme, host and port in that class (classes: provider, registry, mcp, kms, push, otlp, a2a, oidc, siem, cohort, worker_egress; an explicit port; no path, query, userinfo or fragment; http only to a literal loopback address, localhost excluded); link-local and reserved answers stay refused; unset declares nothing, an empty or invalid value refuses the boot (Host key `outbound_private`; Story 35.2)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
         name: "MAOS_OPERATOR_ASSERTION_FILE",
         purpose: "maosctl: protected file holding the operator's identity assertion (a compact JWT), read for every door request and sent as the X-Maos-Operator-Assertion header; never argv (Story 24.1)",
         stability: EnvStability::UserFacing,

@@ -1287,4 +1287,116 @@ mod e35_settings {
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// Story 35.2 AC1 (load): `outbound_private` is a closed list key; it reaches
+    /// `MAOS_OUTBOUND_PRIVATE` joined with `,` in order, a set variable wins over the key, and each
+    /// refused element (class, port, path, userinfo, scheme, `localhost` over http, a comma, an
+    /// empty array, an empty element, a bare string) is `host_config_setting` that never echoes
+    /// the element.
+    #[test]
+    fn outbound_private_reaches_its_name_the_variable_wins_and_a_bad_element_is_refused() {
+        use maos_bin::host_config::Absent;
+        let setting = HOST_SETTINGS
+            .iter()
+            .find(|s| s.0 == "outbound_private")
+            .expect("outbound_private is a Host setting");
+        assert_eq!((setting.1, setting.2), ("MAOS_OUTBOUND_PRIVATE", Absent::Closed));
+        let dir = scratch("outbound-key");
+        let body = "[host]\noutbound_private = ['provider=http://127.0.0.1:11434', 'mcp=https://mcp.corp.example:8443']\n";
+        let config = load(&dir, body, &[]).unwrap();
+        assert_eq!(
+            view(&config, &[]).get("MAOS_OUTBOUND_PRIVATE"),
+            Some("provider=http://127.0.0.1:11434,mcp=https://mcp.corp.example:8443")
+        );
+        let env = [("MAOS_OUTBOUND_PRIVATE", "kms=https://kms.example:443")];
+        assert_eq!(
+            view(&load(&dir, body, &env).unwrap(), &env).get("MAOS_OUTBOUND_PRIVATE"),
+            Some("kms=https://kms.example:443"),
+            "the variable beats the key"
+        );
+        assert_eq!(
+            view(&load(&dir, "[host]\n", &[]).unwrap(), &[]).get("MAOS_OUTBOUND_PRIVATE"),
+            None,
+            "absent stays absent: nothing is declared"
+        );
+        for bad in [
+            "['nope=https://a.example:1']",
+            "['mcp=https://a.example']",
+            "['mcp=https://a.example:1/v1']",
+            "['mcp=https://user:s3cret@a.example:1']",
+            "['mcp=ftp://a.example:1']",
+            "['provider=http://localhost:11434']",
+            "['provider=http://10.0.0.5:11434']",
+            "['mcp=https://a.example:1,kms=https://b.example:2']",
+            "['']",
+            "[]",
+            "'mcp=https://a.example:1'",
+        ] {
+            let refused = refusal(&dir, &format!("[host]\noutbound_private = {bad}\n"), &[]);
+            assert_eq!(refused.kind, HostConfigKind::Setting, "{bad}");
+            let text = refused.to_string();
+            assert!(text.contains("outbound_private"), "{bad}: {text}");
+            assert!(!text.contains("s3cret"), "{bad}: the refusal echoes the element: {text}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Story 35.2 AC1 (boot): an invalid or empty `MAOS_OUTBOUND_PRIVATE` refuses `maos serve` with
+    /// a typed 78 before any store opens (naming the setting), an invalid key in the file does the
+    /// same, and under `maos run` the same invalid value is a typed error naming the variable.
+    #[test]
+    fn an_invalid_declaration_refuses_serve_and_run_before_any_store() {
+        let dir = scratch("outbound-boot");
+        let plain = write_config(&dir, "[host]\n");
+        let keyed = write_config(
+            &dir,
+            "[host]\noutbound_private = ['provider=http://localhost:11434']\n",
+        );
+        let hermetic = |command: &mut Command| {
+            command
+                .env("HOME", &dir)
+                .env("MAOS_HOME", dir.join("home"))
+                .env_remove("MAOS_BUDGET_POLICY_FILE")
+                .env_remove("MAOS_BUDGET_REFUSAL")
+                .env_remove("MAOS_PUBLISHER_PINS_FILE")
+                .env_remove("MAOS_OUTBOUND_PRIVATE");
+        };
+        let serve = |config: &Path, var: Option<&str>| {
+            let mut command = Command::new(maos());
+            command.args(["serve", "--config"]).arg(config);
+            hermetic(&mut command);
+            if let Some(value) = var {
+                command.env("MAOS_OUTBOUND_PRIVATE", value);
+            }
+            command.output().expect("run maos serve")
+        };
+        for (config, var, named) in [
+            (&plain, Some("provider=http://localhost:11434"), "outbound_private"),
+            (&plain, Some("nope=https://a.example:1"), "outbound_private"),
+            (&plain, Some(""), "outbound_private"),
+            (&keyed, None, "outbound_private"),
+        ] {
+            let out = serve(config, var);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(78), "{var:?}: {stderr}");
+            assert!(stderr.contains("host_config_setting"), "{var:?}: {stderr}");
+            assert!(
+                stderr.to_lowercase().contains(named),
+                "{var:?}: the refusal names the setting: {stderr}"
+            );
+            assert!(!dir.join("home").exists(), "{var:?}: no store opened");
+        }
+        let mut command = Command::new(maos());
+        command.arg("run").arg(workspace_root().join(BUTLER_MANIFEST));
+        hermetic(&mut command);
+        let out = command
+            .env("MAOS_OUTBOUND_PRIVATE", "mcp=https://a.example")
+            .output()
+            .expect("run maos run");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{stderr}");
+        assert!(stderr.contains("MAOS_OUTBOUND_PRIVATE"), "{stderr}");
+        assert!(!dir.join("home").exists(), "maos run opened no store");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

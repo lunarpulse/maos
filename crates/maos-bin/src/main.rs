@@ -2335,6 +2335,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(why) => return Err(why.into()),
     };
 
+    // Story 35.2 (AD-18) — the `outbound_private` declarations, resolved ONCE per boot like the
+    // two values above, before any store: an element the grammar refuses refuses the boot here
+    // (`serve`: `host_config_setting`, exit 78; `maos run`: a typed error naming
+    // `MAOS_OUTBOUND_PRIVATE`). Unset declares nothing: every outbound class stays strict.
+    let _outbound_declarations = match maos_bin::outbound_io::declarations_from_env() {
+        Ok(declarations) => declarations,
+        Err(why) if host_boot.is_some() => {
+            eprintln!(
+                "maos serve: {}: {why}",
+                maos_bin::host_config::HostConfigKind::Setting.as_str()
+            );
+            std::process::exit(78);
+        }
+        Err(why) => return Err(why.into()),
+    };
+
     // Story 8.11 / AC1 — parse the `maos run <manifest> [--live] [--once]`
     // production run surface FIRST. The action is dispatched after the full
     // composition root is built (it reuses the root's scheduler/inference/etc.).

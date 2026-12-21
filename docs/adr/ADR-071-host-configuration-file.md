@@ -222,3 +222,34 @@ Amended 2026-12-21 by `pch/35.6` (E35 C-2, C-6, AD-22), in the same change as th
   implements it from the file. The registry-root ledger `installed-pins.json` keeps its install-time role and is no
   longer read at boot.
 - **Unchanged.** Every existing `MAOS_*` name keeps its meaning; `maos run` boots no installed Spirit.
+
+## Amendment — Epic 35, story 35.2 (`outbound_private`)
+
+Amended 2026-12-21 by `pch/35.2` (E35 C-2, C-3, AD-18), in the same change as the code it governs.
+
+- **`outbound_private`** (list, `closed`) → `MAOS_OUTBOUND_PRIVATE`. Each element is
+  `<class>=<scheme>://<host>:<port>` and declares that this one endpoint of this one class may answer a private or
+  loopback address. Absent: nothing is declared and every outbound HTTP class admits public https only. A set
+  variable beats the key (the environment form is the same elements joined with `,`).
+- **Form.** The class is one of `provider`, `registry`, `mcp`, `kms`, `push`, `otlp`, `a2a`, `oidc`, `siem`,
+  `cohort`, `worker_egress`. The scheme is `http` or `https`; the port is explicit (a scheme default written out
+  counts); a path, query, userinfo or fragment is refused. `http` is declarable only to a literal loopback address
+  (`127.0.0.1`, `[::1]`); `localhost` is a name, so `http://localhost:11434` is refused and
+  `http://127.0.0.1:11434` is the form. A repeated element is one declaration.
+- **What it admits.** Exactly that scheme, host and port in exactly that class: private and loopback answers (a
+  mixed public-and-private answer included) and, for a loopback literal, plain `http`. A declaration for another
+  port, scheme, host or class admits nothing. A link-local or reserved answer stays refused when declared. The
+  `siem`, `cohort` and `worker_egress` declarations parse now and take effect when story 35.3 moves those raw
+  streams under the same policy.
+- **Equivalent flags.** `MAOS_MCP_<S>_ALLOW_PRIVATE`, `MAOS_MCP_<S>_OAUTH_ALLOW_PRIVATE`, `MAOS_OTLP_ALLOW_PRIVATE`,
+  `MAOS_KMS_ALLOW_PRIVATE`, `[host.a2a] outbound_allow_private` and the registry's `development_http` keep what
+  they admit. A flag and a declaration add up; neither narrows the other.
+- **Refusals at boot.** An unknown class, a missing port, a path, query, userinfo or fragment, another scheme,
+  `http` to a name or a non-loopback address, an empty element, or an empty value refuses `maos serve` with
+  `host_config_setting`, exit 78, before any store opens, in the Host file (`outbound_private: element N: <rule>`)
+  and in `MAOS_OUTBOUND_PRIVATE` alike. `maos run` reads no Host file: it reaches the declarations through the
+  variable and refuses the same values with an error naming `MAOS_OUTBOUND_PRIVATE` before any Spirit starts. The
+  text names the element's position and the rule and never the element, because a URL may carry credentials.
+- **Resolved once.** The declarations are read once per boot, in the place the budget gate and the publisher pins
+  are, and handed to the outbound factory (`crates/maos-bin/src/outbound_io.rs`).
+- **Unchanged.** Every existing `MAOS_*` name keeps its meaning; a set variable beats its key.

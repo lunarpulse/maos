@@ -184,7 +184,8 @@ owner = "E43"
 
 [[family]]
 prefix = "outbound_"
-ignore = []
+# Not a refusal code: the Host file key that declares private endpoints.
+ignore = ["outbound_private"]
 
 [[family]]
 prefix = "budget_"

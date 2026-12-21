@@ -38,6 +38,7 @@ pub mod notification;
 pub mod operator_door;
 pub mod orchestrator;
 pub mod outbound; // NEW — Story 23-0 shared outbound-endpoint policy (D-23-0-02 A)
+pub mod outbound_declaration; // NEW — Story 35.2 outbound endpoint declarations (AD-18)
 pub mod ports;
 pub mod provenance; // NEW — Story 9.4b AC-6 model-provenance admission error taxonomy (D5/D6)
 pub mod publisher_trust; // NEW — Story 35.6 publisher-pin port (AD-22)

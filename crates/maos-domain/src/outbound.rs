@@ -13,9 +13,11 @@
 //! `never_follows_redirects` is wrapped. Literal-IP URLs have nothing to
 //! rebind. Worker egress connects to the vetted addresses itself.
 
+use crate::outbound_declaration::Endpoint;
 use crate::ports::io_subsystem::{HttpExchange, IoError, IoSubsystemPort};
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
 use url::{Host, Url};
 
 /// Destination class of one IP address.
@@ -232,6 +234,14 @@ impl OutboundPolicy {
         resolver: &dyn ResolveHost,
     ) -> Result<VettedUrl, OutboundRefusal> {
         let url = Url::parse(raw).map_err(|_| OutboundRefusal::UrlInvalid)?;
+        self.vet_parsed(url, resolver)
+    }
+
+    fn vet_parsed(
+        &self,
+        url: Url,
+        resolver: &dyn ResolveHost,
+    ) -> Result<VettedUrl, OutboundRefusal> {
         let https = match url.scheme() {
             "https" => true,
             "http" => false,
@@ -272,6 +282,66 @@ impl OutboundPolicy {
             Err(_) => Host::Ipv6(host.parse().map_err(|_| OutboundRefusal::UrlInvalid)?),
         };
         self.vet_host(&parsed, port, resolver)
+    }
+}
+
+/// A base policy plus the endpoints an operator declared for one class (Story 35.2, AD-18).
+///
+/// The base is what the class admits for every endpoint (an existing per-endpoint flag, or
+/// strict). A declared endpoint, matched on exactly scheme, host and port, additionally admits
+/// private and loopback answers (mixed answers included) and plain `http` to its literal loopback
+/// address. The two add up and neither narrows the other. A link-local or reserved answer is
+/// refused whatever is declared, and a name over plain `http` is refused (the declaration parser
+/// does not accept one).
+#[derive(Debug, Clone)]
+pub struct Allowance {
+    base: OutboundPolicy,
+    declared: Arc<[Endpoint]>,
+}
+
+impl Allowance {
+    #[must_use]
+    pub fn new(base: OutboundPolicy, declared: Arc<[Endpoint]>) -> Self {
+        Self { base, declared }
+    }
+
+    #[must_use]
+    pub fn base(&self) -> OutboundPolicy {
+        self.base
+    }
+
+    /// The endpoints declared for this class.
+    #[must_use]
+    pub fn declared(&self) -> &[Endpoint] {
+        &self.declared
+    }
+
+    /// Vet a URL: the base policy, widened for a declared endpoint.
+    ///
+    /// # Errors
+    /// The refusal class of the first check that fails.
+    pub fn vet_url(
+        &self,
+        raw: &str,
+        resolver: &dyn ResolveHost,
+    ) -> Result<VettedUrl, OutboundRefusal> {
+        let url = Url::parse(raw).map_err(|_| OutboundRefusal::UrlInvalid)?;
+        let declared = !self.declared.is_empty()
+            && Endpoint::of_url(&url).is_some_and(|e| self.declared.contains(&e));
+        if declared {
+            self.base
+                .allow_private()
+                .allow_loopback_http()
+                .vet_parsed(url, resolver)
+        } else {
+            self.base.vet_parsed(url, resolver)
+        }
+    }
+}
+
+impl From<OutboundPolicy> for Allowance {
+    fn from(base: OutboundPolicy) -> Self {
+        Self::new(base, Arc::from(Vec::new()))
     }
 }
 
@@ -358,21 +428,25 @@ impl VettedUrl {
 pub struct PolicedIo<P: IoSubsystemPort, R: ResolveHost> {
     inner: P,
     resolver: R,
-    policy: OutboundPolicy,
+    allowance: Allowance,
 }
 
 impl<P: IoSubsystemPort, R: ResolveHost> PolicedIo<P, R> {
     /// # Errors
     /// `OutboundRefusal::Redirect` when `inner` does not declare
     /// [`IoSubsystemPort::never_follows_redirects`].
-    pub fn new(inner: P, resolver: R, policy: OutboundPolicy) -> Result<Self, OutboundRefusal> {
+    pub fn new(
+        inner: P,
+        resolver: R,
+        allowance: impl Into<Allowance>,
+    ) -> Result<Self, OutboundRefusal> {
         if !inner.never_follows_redirects() {
             return Err(OutboundRefusal::Redirect);
         }
         Ok(Self {
             inner,
             resolver,
-            policy,
+            allowance: allowance.into(),
         })
     }
 
@@ -384,7 +458,7 @@ impl<P: IoSubsystemPort, R: ResolveHost> PolicedIo<P, R> {
         call: impl FnOnce(&dyn IoSubsystemPort, &str) -> Result<T, IoError>,
     ) -> Result<T, IoError> {
         let vetted = self
-            .policy
+            .allowance
             .vet_url(url, &self.resolver)
             .map_err(|refusal| IoError::InvalidUrl(refusal.code().to_owned()))?;
         if !vetted.is_name() {
@@ -463,5 +537,191 @@ impl<P: IoSubsystemPort, R: ResolveHost> IoSubsystemPort for PolicedIo<P, R> {
             ));
         }
         Ok(exchange)
+    }
+}
+
+/// The only HTTP port an outbound consumer constructor accepts (Story 35.2, AD-18): an
+/// [`IoSubsystemPort`] that is a [`PolicedIo`]. Its one constructor takes the `PolicedIo`, so a raw
+/// adapter, a `TimedHttp` or a bare `Arc<dyn IoSubsystemPort>` cannot be passed where a
+/// `PolicedPort` is required. Cloning shares the one policed port.
+#[derive(Clone)]
+pub struct PolicedPort {
+    inner: Arc<dyn IoSubsystemPort>,
+}
+
+impl PolicedPort {
+    #[must_use]
+    pub fn new<P, R>(policed: PolicedIo<P, R>) -> Self
+    where
+        P: IoSubsystemPort + 'static,
+        R: ResolveHost + 'static,
+    {
+        Self {
+            inner: Arc::new(policed),
+        }
+    }
+}
+
+impl fmt::Debug for PolicedPort {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PolicedPort")
+    }
+}
+
+impl IoSubsystemPort for PolicedPort {
+    fn http_get(&self, url: &str) -> Result<Vec<u8>, IoError> {
+        self.inner.http_get(url)
+    }
+
+    fn http_post(
+        &self,
+        url: &str,
+        body: &[u8],
+        headers: &[(&str, &str)],
+    ) -> Result<Vec<u8>, IoError> {
+        self.inner.http_post(url, body, headers)
+    }
+
+    fn http_post_exchange(
+        &self,
+        url: &str,
+        body: &[u8],
+        headers: &[(&str, &str)],
+        response_header: &str,
+    ) -> Result<HttpExchange, IoError> {
+        self.inner
+            .http_post_exchange(url, body, headers, response_header)
+    }
+
+    fn http_post_exchange_with_forbidden_header(
+        &self,
+        url: &str,
+        body: &[u8],
+        headers: &[(&str, &str)],
+        response_header: &str,
+        forbidden_header: &str,
+    ) -> Result<HttpExchange, IoError> {
+        self.inner.http_post_exchange_with_forbidden_header(
+            url,
+            body,
+            headers,
+            response_header,
+            forbidden_header,
+        )
+    }
+
+    fn bind(&self, vetted: &VettedUrl) -> Result<Box<dyn IoSubsystemPort>, IoError> {
+        self.inner.bind(vetted)
+    }
+
+    fn never_follows_redirects(&self) -> bool {
+        self.inner.never_follows_redirects()
+    }
+}
+
+/// Test support: a [`PolicedPort`] over a mock port. Not part of the API: no production crate may
+/// use it, and `cargo xtask check-outbound-sites` fails a non-test use (Story 35.2, D-35.2-09).
+#[doc(hidden)]
+pub mod fixture {
+    use super::{
+        Allowance, HttpExchange, IoError, IoSubsystemPort, OutboundPolicy, PolicedIo, PolicedPort,
+        ResolveFailed, ResolveHost, VettedUrl,
+    };
+    use std::net::{IpAddr, Ipv4Addr};
+    use std::sync::Arc;
+
+    /// Answers every name with one public address, so the policy lets the mock see the request.
+    #[derive(Debug, Clone, Copy)]
+    pub struct PublicResolver;
+
+    impl ResolveHost for PublicResolver {
+        fn resolve(&self, _host: &str, _port: u16) -> Result<Vec<IpAddr>, ResolveFailed> {
+            Ok(vec![IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))])
+        }
+    }
+
+    /// The mock behind a declaration that it never follows a redirect and can bind: `bind` hands
+    /// back the same mock, so a host name reaches it exactly as a literal address does.
+    struct Declaring<P>(Arc<P>);
+
+    impl<P: IoSubsystemPort + 'static> IoSubsystemPort for Declaring<P> {
+        fn http_get(&self, url: &str) -> Result<Vec<u8>, IoError> {
+            self.0.http_get(url)
+        }
+
+        fn http_post(
+            &self,
+            url: &str,
+            body: &[u8],
+            headers: &[(&str, &str)],
+        ) -> Result<Vec<u8>, IoError> {
+            self.0.http_post(url, body, headers)
+        }
+
+        fn http_post_exchange(
+            &self,
+            url: &str,
+            body: &[u8],
+            headers: &[(&str, &str)],
+            response_header: &str,
+        ) -> Result<HttpExchange, IoError> {
+            self.0
+                .http_post_exchange(url, body, headers, response_header)
+        }
+
+        fn http_post_exchange_with_forbidden_header(
+            &self,
+            url: &str,
+            body: &[u8],
+            headers: &[(&str, &str)],
+            response_header: &str,
+            forbidden_header: &str,
+        ) -> Result<HttpExchange, IoError> {
+            self.0.http_post_exchange_with_forbidden_header(
+                url,
+                body,
+                headers,
+                response_header,
+                forbidden_header,
+            )
+        }
+
+        fn bind(&self, _vetted: &VettedUrl) -> Result<Box<dyn IoSubsystemPort>, IoError> {
+            Ok(Box::new(Self(Arc::clone(&self.0))))
+        }
+
+        fn never_follows_redirects(&self) -> bool {
+            true
+        }
+    }
+
+    /// `mock` behind a [`PolicedPort`] that admits loopback and private answers and resolves every
+    /// name to a public address: the policy is present and in the path, and the mock decides.
+    #[must_use]
+    pub fn policed(mock: impl IoSubsystemPort + 'static) -> PolicedPort {
+        policed_with(
+            mock,
+            PublicResolver,
+            OutboundPolicy::strict()
+                .allow_private()
+                .allow_loopback_http(),
+        )
+    }
+
+    /// `mock` behind a [`PolicedPort`] with the resolver and allowance a test chooses, for a test
+    /// that proves a refusal or an admission.
+    ///
+    /// # Panics
+    /// Never: the wrapper declares it follows no redirect.
+    #[must_use]
+    pub fn policed_with(
+        mock: impl IoSubsystemPort + 'static,
+        resolver: impl ResolveHost + 'static,
+        allowance: impl Into<Allowance>,
+    ) -> PolicedPort {
+        let inner = Declaring(Arc::new(mock));
+        PolicedPort::new(
+            PolicedIo::new(inner, resolver, allowance).expect("the wrapper declares no redirects"),
+        )
     }
 }
