@@ -434,6 +434,7 @@ fn terminal_feed_scene(
                 Duration::from_secs(60),
                 None,
                 Vec::new(),
+                None,
             )
             .expect("attach a real lease before observing unavailable facts");
         let lease_socket = lease.socket_path().to_owned();
@@ -508,6 +509,7 @@ fn terminal_feed_scene(
                     Duration::from_secs(60),
                     None,
                     Vec::new(),
+                    None,
                 )
                 .expect("confirmed binding finalization must release the owner's lease");
             replacement.finish(true).unwrap();
@@ -760,6 +762,7 @@ async fn binding_revokes_bearer_before_unconfirmed_stop_and_root_retains_lease()
             Duration::from_secs(60),
             None,
             Vec::new(),
+            None,
         )
         .unwrap();
     let socket_path = lease.socket_path().to_owned();
@@ -831,6 +834,7 @@ async fn binding_revokes_bearer_before_unconfirmed_stop_and_root_retains_lease()
             Duration::from_secs(60),
             None,
             Vec::new(),
+            None,
         )
         .err()
         .expect("a pending CID stop cannot release its egress lease");
@@ -853,6 +857,7 @@ async fn binding_revokes_bearer_before_unconfirmed_stop_and_root_retains_lease()
         Duration::from_secs(60),
         None,
         Vec::new(),
+        None,
     );
     assert_eq!(
         retained_after_finish.err().map(|error| error.kind()),

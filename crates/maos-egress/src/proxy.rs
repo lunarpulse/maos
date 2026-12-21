@@ -98,27 +98,54 @@ pub enum StreamEnd {
     Encoded,
     /// The provider answered with a failure status or no reply head arrived.
     NotDelivered,
+    /// No request byte was written: the attempt ended before dispatch (a refused connect, a
+    /// stopped proxy, or a write-ahead step that failed). Nothing reached the provider.
+    NotSent,
 }
 
 /// One dispatched request, as the daemon (not the Worker) describes it. `route` is the upstream
-/// path without its query, for classification only.
+/// path without its query, for classification only. `body` is the whole request body the proxy
+/// will forward unchanged, and `content_encoded` is whether the request carries a
+/// `Content-Encoding` header: a budgeted meter judges the one and refuses the other, never
+/// rewriting either.
 pub struct Attempt<'a> {
     pub destination: &'a EgressDestination,
     pub method: &'a str,
     pub route: &'a str,
+    pub body: &'a [u8],
+    pub content_encoded: bool,
+}
+
+/// A journal write that could not be confirmed. Opaque: it carries nothing and is never
+/// formatted, because the error behind it may hold request or reply content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JournalError;
+
+/// What a meter decided about one request, before the proxy connects upstream.
+pub enum BeginOutcome {
+    /// A provider inference attempt: the observer is finished exactly once.
+    Metered(Box<dyn UsageObserver>),
+    /// A request that is not metered.
+    Unmetered,
+    /// The request is refused with this stable code: the proxy answers 503 with the code as the
+    /// body, after the refusal row is confirmed, and opens no upstream connection.
+    Refused(&'static str),
 }
 
 /// The per-Worker usage meter. It is created with the Worker's identity bound, so neither the
 /// request nor the reply can choose whom an outcome is charged to.
 pub trait UsageSink: Send + Sync {
-    /// `Ok(Some)` only for a provider inference attempt, after its write-ahead record is durably
-    /// confirmed; `Ok(None)` for a request that is not metered. `Err` means the record could not
-    /// be confirmed: nothing may be dispatched. An `Err` is never formatted.
-    fn begin(&self, attempt: &Attempt<'_>) -> io::Result<Option<Box<dyn UsageObserver>>>;
+    /// Decide the attempt before the upstream connect (nothing has been sent or opened yet).
+    /// `Err` means a record could not be confirmed: nothing may be dispatched. It is never
+    /// formatted.
+    fn begin(&self, attempt: &Attempt<'_>) -> Result<BeginOutcome, JournalError>;
 }
 
 /// Observes one attempt's forwarded reply bytes and is finished exactly once.
 pub trait UsageObserver: Send {
+    /// The write-ahead step, called once after the upstream connect and before the first request
+    /// byte. `Err` means nothing may be sent; the attempt then ends [`StreamEnd::NotSent`].
+    fn dispatch(&mut self) -> Result<(), JournalError>;
     fn chunk(&mut self, bytes: &[u8]);
     /// Confirm the outcome durably. An `Err` is never formatted: it may hold reply content.
     fn finish(self: Box<Self>, end: StreamEnd) -> io::Result<()>;
@@ -729,6 +756,19 @@ fn refuse(
     reason: &'static str,
     status: u16,
 ) {
+    refuse_with_body(socket, config, shared, destination, reason, status, "");
+}
+
+/// [`refuse`], answering with `body` (a stable code, never request or upstream text).
+fn refuse_with_body(
+    socket: &mut UnixStream,
+    config: &ProxyConfig,
+    shared: &Shared,
+    destination: Option<&EgressDestination>,
+    reason: &'static str,
+    status: u16,
+    body: &'static str,
+) {
     if shared.stop.load(Ordering::Acquire) {
         return;
     }
@@ -750,12 +790,13 @@ fn refuse(
         return;
     }
     let _ = socket.set_write_timeout(Some(config.limits.io_timeout));
-    // Empty error bodies are also correct for HEAD, and cannot echo an upstream
-    // error, a URL, a Worker token or the vendor credential.
-    let head = format!(
-        "HTTP/1.1 {status} Egress Refused\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    // Error bodies are empty or one of the daemon's own stable codes, so they cannot echo an
+    // upstream error, a URL, a Worker token or the vendor credential.
+    let response = format!(
+        "HTTP/1.1 {status} Egress Refused\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
     );
-    let _ = socket.write_all(head.as_bytes());
+    let _ = socket.write_all(response.as_bytes());
 }
 
 fn handle_connection(
@@ -918,11 +959,45 @@ fn handle_connection(
             return;
         }
     };
+    // The meter decides BEFORE the upstream connect (Story 35.5, D-35.5-01 A): a refusal opens no
+    // upstream connection and sends no byte. `metered` finishes the observer on every exit below,
+    // including an early return, so whatever `begin` reserved is never left held.
     let mut metered = Metered {
         observer: None,
         shared,
     };
+    if let Some(usage) = config.usage.as_ref() {
+        match usage.begin(&Attempt {
+            destination: &head.destination,
+            method: head.method,
+            route: head.path.split('?').next().unwrap_or(head.path),
+            body: &body,
+            content_encoded: head
+                .headers
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case("content-encoding")),
+        }) {
+            Ok(BeginOutcome::Metered(observer)) => metered.observer = Some(observer),
+            Ok(BeginOutcome::Unmetered) => {}
+            Ok(BeginOutcome::Refused(code)) => {
+                refuse_with_body(socket, config, shared, destination, code, 503, code);
+                return;
+            }
+            Err(JournalError) => {
+                refuse(
+                    socket,
+                    config,
+                    shared,
+                    destination,
+                    "usage-journal-unavailable",
+                    502,
+                );
+                return;
+            }
+        }
+    }
     let unjournaled = std::cell::Cell::new(false);
+    let dispatched = std::cell::Cell::new(false);
     let response = Connection::connect(
         &head.destination.host,
         scheme == "https",
@@ -936,19 +1011,13 @@ fn handle_connection(
         // may bill it, so a failure mid-send (or a crash) is still one outcome. A record that
         // cannot be confirmed dispatches nothing: the request is refused with a closed reason and
         // the next one asks the journal again.
-        if let Some(usage) = config.usage.as_ref() {
-            match usage.begin(&Attempt {
-                destination: &head.destination,
-                method: head.method,
-                route: head.path.split('?').next().unwrap_or(head.path),
-            }) {
-                Ok(observer) => metered.observer = observer,
-                Err(error) => {
-                    unjournaled.set(true);
-                    return Err(error);
-                }
+        if let Some(observer) = metered.observer.as_mut() {
+            if observer.dispatch().is_err() {
+                unjournaled.set(true);
+                return Err(io::Error::other("usage journal write failed"));
             }
         }
+        dispatched.set(true);
         // The confirmation may have waited: a latch set meanwhile still forbids the first write.
         shared.admit()?;
         connection.send(&outgoing, &body)?;
@@ -964,7 +1033,13 @@ fn handle_connection(
             } else {
                 "upstream-transport-failed"
             };
-            metered.finish(StreamEnd::NotDelivered);
+            // Before the write-ahead step succeeded nothing was journaled or sent; afterwards the
+            // provider may have billed it.
+            metered.finish(if dispatched.get() {
+                StreamEnd::NotDelivered
+            } else {
+                StreamEnd::NotSent
+            });
             refuse(socket, config, shared, destination, reason, 502);
             return;
         }

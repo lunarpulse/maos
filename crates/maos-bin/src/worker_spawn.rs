@@ -1487,6 +1487,7 @@ pub fn run_cli_wrapper_manifest(
                     ttl,
                     Some(task.record_ids(&worker_spirit_id).0),
                     egress_models,
+                    None,
                 )
                 .map_err(|error| format!("maos run: Worker egress: {error}"))?;
             egress_socket = Some(lease.socket_path().to_owned());

@@ -7,8 +7,8 @@
 mod support;
 use maos_domain::host_grant::EgressDestination;
 use maos_egress::{
-    Allowlist, Attempt, BearerTable, Credential, Limits, ProxyConfig, ProxyGuard, Refusal,
-    RefusalSink, StreamEnd, UsageObserver, UsageSink,
+    Allowlist, Attempt, BearerTable, BeginOutcome, Credential, JournalError, Limits, ProxyConfig,
+    ProxyGuard, Refusal, RefusalSink, StreamEnd, UsageObserver, UsageSink,
 };
 use parking_lot::Mutex;
 use std::{
@@ -52,30 +52,36 @@ struct Watch {
 }
 struct Meter(Arc<Recorder>);
 impl UsageSink for Meter {
-    fn begin(&self, attempt: &Attempt<'_>) -> io::Result<Option<Box<dyn UsageObserver>>> {
+    fn begin(&self, attempt: &Attempt<'_>) -> Result<BeginOutcome, JournalError> {
         let recorder = &self.0;
         recorder
             .begun
             .lock()
             .push((attempt.method.to_owned(), attempt.route.to_owned()));
-        recorder.entered.fetch_add(1, Ordering::SeqCst);
-        if let Some(release) = recorder.hold_begin.lock().take() {
-            let _ = release.recv();
-        }
-        if recorder.fail_begin {
-            return Err(io::Error::other("SYNTHETIC-JOURNAL-DETAIL"));
-        }
         Ok(
-            (attempt.method == "POST" && attempt.route == "/v1/messages").then(|| {
-                Box::new(Watch {
+            if attempt.method == "POST" && attempt.route == "/v1/messages" {
+                BeginOutcome::Metered(Box::new(Watch {
                     seen: Vec::new(),
                     recorder: Arc::clone(recorder),
-                }) as Box<dyn UsageObserver>
-            }),
+                }))
+            } else {
+                BeginOutcome::Unmetered
+            },
         )
     }
 }
 impl UsageObserver for Watch {
+    fn dispatch(&mut self) -> Result<(), JournalError> {
+        // The write-ahead confirmation: after the connect, before the first request byte.
+        self.recorder.entered.fetch_add(1, Ordering::SeqCst);
+        if let Some(release) = self.recorder.hold_begin.lock().take() {
+            let _ = release.recv();
+        }
+        if self.recorder.fail_begin {
+            return Err(JournalError);
+        }
+        Ok(())
+    }
     fn chunk(&mut self, bytes: &[u8]) {
         self.seen.extend_from_slice(bytes);
     }

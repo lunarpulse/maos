@@ -288,6 +288,7 @@ impl World {
                 Duration::from_secs(120),
                 Some(format!("topology:{pid}")),
                 models,
+                None,
             )
             .unwrap()
     }

@@ -1,5 +1,7 @@
 //! Daemon custody and root ownership of per-Worker egress listeners.
 
+use crate::budget_control::BudgetControl;
+use crate::egress_budget::Binding;
 use crate::egress_usage::{default_providers, ProviderKind, WorkerMeter};
 use maos_domain::outbound::StreamPolicy;
 use maos_domain::{host_grant::EgressDestination, invariants::i3::FrameOrigin};
@@ -13,7 +15,7 @@ use std::{
     io,
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, OnceLock},
     time::Duration,
 };
 use tokio_util::sync::CancellationToken;
@@ -36,6 +38,9 @@ struct Shared {
     outbound: StreamPolicy,
     /// The endpoints whose inference replies are metered as provider spend.
     providers: Mutex<Vec<(EgressDestination, ProviderKind)>>,
+    /// The budget controller a budgeted Worker's meter reserves in (Story 35.5), bound once at boot
+    /// after the root is armed.
+    budget: OnceLock<Arc<BudgetControl>>,
     /// The exclusive lifetime lease of this root: held for as long as the root lives, released by
     /// the kernel when the process dies. Another root recovers this root's unsettled attempts
     /// only by acquiring it.
@@ -153,6 +158,7 @@ impl EgressHandle {
             }),
             outbound,
             providers: Mutex::new(default_providers()),
+            budget: OnceLock::new(),
             _lease: lease,
             root,
         });
@@ -169,6 +175,12 @@ impl EgressHandle {
     /// FR13 — a quarantined Worker's bearer never verifies (`fenced` is the sender fence).
     pub fn fence_senders(&self, fenced: impl Fn(u32) -> bool + Send + Sync + 'static) {
         self.0.table.set_fence(fenced);
+    }
+
+    /// Bind the budget controller whose ledger a budgeted Worker's provider POSTs are reserved
+    /// in. Set once; a second call is ignored.
+    pub fn bind_budget(&self, control: Arc<BudgetControl>) {
+        let _ = self.0.budget.set(control);
     }
 
     /// Meter `destination` as a provider endpoint of `kind` for Workers spawned from now on.
@@ -193,11 +205,23 @@ impl EgressHandle {
         ttl: Duration,
         task_ref: Option<String>,
         models: Vec<(ProviderKind, String)>,
+        subject: Option<String>,
     ) -> io::Result<WorkerEgress> {
         let mut state = self.0.state.lock();
         if state.closed || self.0.cancel.is_cancelled() {
             return Err(io::Error::other("egress root is stopped"));
         }
+        // A budgeted Worker (`subject`, the class name the daemon bound) must have a controller to
+        // be held to: otherwise its spend would be unenforceable, so it never starts.
+        let binding = match subject {
+            None => None,
+            Some(subject) => Some(Binding {
+                subject,
+                control: Arc::clone(self.0.budget.get().ok_or_else(|| {
+                    io::Error::other("a budgeted Worker has no budget controller bound")
+                })?),
+            }),
+        };
         if state.proxies.contains_key(&pid) {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
@@ -216,14 +240,20 @@ impl EgressHandle {
                 sink: self.0.sink.clone(),
                 // Bound to this Worker's PID, task and daemon-bound models here; neither the
                 // request nor the reply selects an actor or a model.
-                usage: Some(Arc::new(WorkerMeter::new(
-                    Arc::clone(&self.0.sink.0),
-                    pid,
-                    task_ref,
-                    self.0.providers.lock().clone(),
-                    models,
-                    self.0.root,
-                ))),
+                usage: Some(Arc::new({
+                    let meter = WorkerMeter::new(
+                        Arc::clone(&self.0.sink.0),
+                        pid,
+                        task_ref,
+                        self.0.providers.lock().clone(),
+                        models,
+                        self.0.root,
+                    );
+                    match binding {
+                        Some(binding) => meter.with_budget(binding),
+                        None => meter,
+                    }
+                })),
                 limits: Limits::default(),
                 outbound: self.0.outbound.clone(),
             },

@@ -17,10 +17,20 @@
 // maos-control: budget_spend_guard
 
 use serde::de::{self, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, Visitor};
-use std::fmt;
+use std::{fmt, sync::Arc};
 
+use crate::budget_control::BudgetControl;
 use crate::budget_policy::Price;
 use crate::egress_usage::{ProviderKind, Route};
+
+/// What makes a Worker meter the debit owner of its attempts: the budget subject the daemon bound
+/// to the Worker (its class name, never anything the request says) and the controller whose ledger
+/// every attempt is reserved in.
+#[derive(Clone)]
+pub struct Binding {
+    pub subject: String,
+    pub control: Arc<BudgetControl>,
+}
 
 /// The largest body a budgeted Worker may send to a provider, bytes (the smaller of this and the
 /// price row's `max_input_tokens` applies: a token is at least one byte).

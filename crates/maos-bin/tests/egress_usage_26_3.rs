@@ -221,6 +221,7 @@ impl World {
                 Duration::from_secs(60),
                 Some(format!("topology:{pid}")),
                 Vec::new(),
+                None,
             )
             .unwrap();
         let out = self.call(&lease, authority, method, route);
@@ -540,6 +541,7 @@ async fn unreadable_usage_is_a_visible_unknown_never_zero_or_missing() {
             Duration::from_secs(60),
             None,
             Vec::new(),
+            None,
         )
         .unwrap();
     assert!(world
@@ -632,6 +634,7 @@ async fn no_credential_or_reply_text_reaches_a_row() {
                 Duration::from_secs(60),
                 None,
                 Vec::new(),
+                None,
             )
             .unwrap();
         bearers.push(lease.bearer().to_owned());
@@ -766,6 +769,7 @@ async fn only_a_configured_provider_endpoint_and_its_routes_are_metered() {
                 Duration::from_secs(60),
                 None,
                 Vec::new(),
+                None,
             )
             .unwrap();
         world.call(&lease, &authority, "POST", route);
