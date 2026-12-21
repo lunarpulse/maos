@@ -3,7 +3,7 @@ title: 'pch/35.7 `maos-spirit validate --host` gives the verdict boot gives'
 type: feature
 ticket: 7
 created: '2026-12-21'
-status: draft
+status: in-progress
 baseline_revision: '1224f9aec0ab7b6c44cb92b054b4ce8720811c6d'
 route: full
 route_source: auto

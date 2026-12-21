@@ -86,6 +86,9 @@ pub mod directed_task;
 pub mod effective_settings;
 #[cfg(all(feature = "network", unix))]
 pub mod egress;
+/// Story 35.5 — the pure request-body judge of a budgeted CLI Worker's provider POST.
+#[cfg(all(feature = "network", unix))]
+pub mod egress_budget;
 #[cfg(all(feature = "network", unix))]
 pub mod egress_usage;
 #[cfg(feature = "network")]

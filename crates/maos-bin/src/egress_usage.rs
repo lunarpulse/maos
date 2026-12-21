@@ -46,14 +46,14 @@ pub enum ProviderKind {
 
 /// The inference route a request addresses, which fixes the schema its usage is read in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Route {
+pub(crate) enum Route {
     Messages,
     Chat,
     Responses,
 }
 
 impl ProviderKind {
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Anthropic => "anthropic",
             Self::OpenAi => "openai",
@@ -68,7 +68,7 @@ impl ProviderKind {
 
     /// The route only if this provider serves it for inference; token counting and the rest are
     /// not inference attempts.
-    fn route(self, path: &str) -> Option<Route> {
+    pub(crate) fn route(self, path: &str) -> Option<Route> {
         match (self, path) {
             (Self::Anthropic, "/v1/messages") => Some(Route::Messages),
             // Anthropic's OpenAI-compatible endpoint is paid Anthropic spend read in the Chat

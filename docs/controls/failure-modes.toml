@@ -69,6 +69,8 @@ codes = [
   "budget_price_book",
   "budget_subject_mismatch",
   "budget_unpriced",
+  "budget_model_unbound",
+  "budget_route_unpriced",
   "budget_liability",
   "budget_halted",
   "budget_epoch_closed",

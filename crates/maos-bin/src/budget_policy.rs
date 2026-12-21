@@ -48,6 +48,8 @@ struct RawPrice {
     max_input_tokens: u64,
     #[serde(default)]
     default: bool,
+    #[serde(default)]
+    max_output_tokens: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -66,6 +68,11 @@ pub struct Price {
     /// RESERVED at this ceiling (not at the prompt length, which does not bound what a provider
     /// reports) and a prompt longer than it (a token is at least one byte) is refused.
     pub max_input_tokens: u64,
+    /// The output ceiling a Worker request with no cap of its own is reserved at (Story 35.5).
+    /// Optional, bounds new reservations only, is never read by the router and is not part of the
+    /// price book identity ([`BudgetPolicy::price_book_id`]), so adding or changing it never
+    /// re-prices recorded spend or refuses a window.
+    pub max_output_tokens: Option<u64>,
 }
 
 impl Price {
@@ -140,6 +147,12 @@ impl BudgetPolicy {
             if !(1..=MAX_INPUT_TOKENS).contains(&price.max_input_tokens) {
                 return Err("budget policy max_input_tokens is out of range".into());
             }
+            if price
+                .max_output_tokens
+                .is_some_and(|cap| !(1..=MAX_INPUT_TOKENS).contains(&cap))
+            {
+                return Err("budget policy max_output_tokens is out of range".into());
+            }
             if REVIEWED_PRICE_FLOORS
                 .iter()
                 .any(|&(provider, model, input, output)| {
@@ -154,6 +167,7 @@ impl BudgetPolicy {
                 in_per_1k: price.in_micro_per_1k,
                 out_per_1k: price.out_micro_per_1k,
                 max_input_tokens: price.max_input_tokens,
+                max_output_tokens: price.max_output_tokens,
             };
             if prices
                 .insert((price.provider.clone(), price.model.clone()), value)
