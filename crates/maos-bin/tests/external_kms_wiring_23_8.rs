@@ -42,6 +42,22 @@ fn select(
     allow_private: bool,
     names: Option<Vec<IpAddr>>,
 ) -> Result<Option<ConfiguredKms>, KmsBootRefusal> {
+    select_declared(endpoint, master_key, allow_private, names, "")
+}
+
+/// [`select`] with the operator's `MAOS_OUTBOUND_PRIVATE` value (story 35.2).
+fn select_declared(
+    endpoint: Option<&str>,
+    master_key: Option<&str>,
+    allow_private: bool,
+    names: Option<Vec<IpAddr>>,
+    declared: &str,
+) -> Result<Option<ConfiguredKms>, KmsBootRefusal> {
+    let declarations = if declared.is_empty() {
+        maos_domain::outbound_declaration::Declarations::default()
+    } else {
+        maos_domain::outbound_declaration::Declarations::parse(declared).expect("a declaration")
+    };
     configure_kms(
         &KmsEnv {
             endpoint,
@@ -49,7 +65,8 @@ fn select(
             allow_private,
             any_kms_variable: endpoint.is_some() || master_key.is_some(),
         },
-        &Names(names),
+        &declarations,
+        Names(names),
     )
 }
 
@@ -93,13 +110,18 @@ fn a_kms_variable_without_a_key_source_is_refused_and_no_variable_means_plaintex
             any_kms_variable: true,
             ..KmsEnv::default()
         },
-        &Names(None),
+        &maos_domain::outbound_declaration::Declarations::default(),
+        Names(None),
     )
     .unwrap_err();
     assert_eq!(refusal.code(), "kms_config_incomplete");
-    assert!(configure_kms(&KmsEnv::default(), &Names(None))
-        .unwrap()
-        .is_none());
+    assert!(configure_kms(
+        &KmsEnv::default(),
+        &maos_domain::outbound_declaration::Declarations::default(),
+        Names(None)
+    )
+    .unwrap()
+    .is_none());
 }
 
 #[cfg(feature = "online-adapters")]
@@ -126,10 +148,19 @@ mod online {
             "http://[::1]:8200",
             "http://127.0.0.1:8200/v1/maos/",
         ] {
-            let kms = select(Some(ok), None, false, None)
+            // Plain http to a loopback literal needs a declaration (no flag set).
+            let origin = ok.split('/').take(3).collect::<Vec<_>>().join("/");
+            assert_eq!(
+                refused(ok, false, None),
+                "outbound_http_refused",
+                "{ok}: undeclared"
+            );
+            let kms = select_declared(Some(ok), None, false, None, &format!("kms={origin}"))
                 .unwrap_or_else(|r| panic!("{ok}: {r}"))
                 .expect("selected");
             assert_eq!(kms.kind(), "external endpoint");
+            // The flag alone admits it, as it always did.
+            assert!(select(Some(ok), None, true, None).is_ok(), "{ok}: flag");
         }
         // Any other host over http is refused, whatever it resolves to.
         for http in [
@@ -354,7 +385,8 @@ mod online {
     }
 
     fn external(url: &str) -> ConfiguredKms {
-        select(Some(url), None, false, None)
+        let origin = url.split('/').take(3).collect::<Vec<_>>().join("/");
+        select_declared(Some(url), None, false, None, &format!("kms={origin}"))
             .expect("endpoint accepted")
             .expect("selected")
     }
@@ -729,7 +761,15 @@ fn without_any_kms_variable_the_default_is_unchanged() {
 fn an_unreachable_endpoint_is_not_a_boot_refusal() {
     let temp = tempfile::tempdir().expect("fixture");
     let url = format!("http://127.0.0.1:{}", dead_port());
-    let output = boot(temp.path(), "down", &[("MAOS_KMS_ENDPOINT", &url)]);
+    let declared = format!("kms={url}");
+    let output = boot(
+        temp.path(),
+        "down",
+        &[
+            ("MAOS_KMS_ENDPOINT", &url),
+            ("MAOS_OUTBOUND_PRIVATE", &declared),
+        ],
+    );
     let text = stderr(&output);
     assert!(output.status.success(), "{text}");
     assert!(text.contains("kms=true"), "{text}");
@@ -761,7 +801,7 @@ fn encrypted_file_works_over_the_endpoint_and_a_down_endpoint_never_falls_back_t
     let seal_home = root.join("maos-home-sealed");
     let adapter = Arc::new(
         HttpKms::new(
-            Arc::new(TimedHttp::default()),
+            maos_domain::outbound::fixture::policed(TimedHttp::default()),
             &fixture.url(),
             Some(BEARER.to_owned()),
             Arc::new(MonotonicClock::new()),
@@ -784,6 +824,8 @@ fn encrypted_file_works_over_the_endpoint_and_a_down_endpoint_never_falls_back_t
     let url = fixture.url();
     let mut up_vars = vars.to_vec();
     up_vars.push(("MAOS_KMS_ENDPOINT", &url));
+    let declared = format!("kms={url}");
+    up_vars.push(("MAOS_OUTBOUND_PRIVATE", &declared));
     // The boot helper makes `maos-home-<name>`: name the sealed home.
     let up = boot(root, "sealed", &up_vars);
     let text = stderr(&up);
@@ -814,6 +856,7 @@ fn encrypted_file_works_over_the_endpoint_and_a_down_endpoint_never_falls_back_t
     fixture.stop();
     let mut down_vars = vars.to_vec();
     down_vars.push(("MAOS_KMS_ENDPOINT", &url));
+    down_vars.push(("MAOS_OUTBOUND_PRIVATE", &declared));
     down_vars.push(("MAOS_ANTHROPIC_API_KEY", "sk-ant-environment-fallback"));
     let down = boot(root, "sealed", &down_vars);
     let text = stderr(&down);

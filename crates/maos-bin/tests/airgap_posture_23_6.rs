@@ -430,7 +430,7 @@ fn the_local_key_seal_round_trips_and_the_siem_file_receives_a_record() {
         ("MAOS_KMS_MASTER_KEY", "42".repeat(32)),
         ("MAOS_SIEM_FILE", sink.display().to_string()),
     ]);
-    let kms = configure_kms_from_env()
+    let kms = configure_kms_from_env(&maos_domain::outbound_declaration::Declarations::default())
         .expect("a valid local key selects")
         .expect("a KMS is configured");
     let siem = configure_siem_from_env()
@@ -498,7 +498,7 @@ fn unset_adapter_variables_start_no_adapter() {
     let key = TestKey::generate();
     let world = tempfile::tempdir().expect("scratch dir");
     let mut env = EnvScope::enter(&[("MAOS_KMS_MASTER_KEY", "42".repeat(32))]);
-    let kms = configure_kms_from_env()
+    let kms = configure_kms_from_env(&maos_domain::outbound_declaration::Declarations::default())
         .expect("a valid local key selects")
         .expect("a KMS is configured");
     let touched = std::sync::atomic::AtomicBool::new(false);
@@ -730,6 +730,11 @@ fn control_the_fixture_listener_sees_the_default_build_kms_probe() {
     let world = tempfile::tempdir().expect("scratch home");
     let vars = vec![
         ("MAOS_KMS_ENDPOINT".to_owned(), fixture.endpoint()),
+        // Plain http to a loopback fixture needs the operator's declaration (story 35.2).
+        (
+            "MAOS_OUTBOUND_PRIVATE".to_owned(),
+            format!("kms={}", fixture.endpoint()),
+        ),
         ("MAOS_SECRETS_BACKEND".to_owned(), "env".to_owned()),
     ];
     let output = one_shot(world.path(), &vars);

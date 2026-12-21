@@ -2637,7 +2637,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // invalid KMS configuration is a boot refusal; it used to latch
     // `ConfiguredDown` and let the Collective store write plaintext
     // (D-23-8-07 A).
-    let configured_kms = match maos_bin::enterprise_identity::configure_kms_from_env() {
+    let configured_kms = match maos_bin::enterprise_identity::configure_kms_from_env(&outbound_declarations) {
         Ok(kms) => kms,
         Err(refusal) => {
             eprintln!("maos: {refusal}");
@@ -3707,7 +3707,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             // Registry trust is independent of the general MCP bearer transport.
             // Use the same operator-pinned TLS/envelope leaf as offline install.
-            let registry_client = Arc::new(maos_registry::McpSpiritRegistryClient::http(
+            // Story 35.2: the Host's registry port comes from the one outbound factory; the
+            // operator's `registry=` declarations decide a private or loopback registry.
+            let registry_port = maos_bin::outbound_io::registry_port(
+                &outbound_declarations,
+                &registry_cfg.uri,
+                &registry_cfg.security,
+                maos_registry::http::RegistryResolver,
+            )
+            .map_err(|error| error.to_string())?;
+            let registry_client = Arc::new(maos_registry::McpSpiritRegistryClient::over_port(
+                registry_port,
                 registry_cfg.uri.clone(),
                 registry_cfg.clone(),
             )?);

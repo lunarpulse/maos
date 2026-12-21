@@ -9,6 +9,7 @@
 mod kms_fixture;
 
 use kms_fixture::{b64_decode, b64_encode, Disclosure, KmsFixture, Mode};
+use maos_domain::outbound::fixture::policed;
 use maos_domain::ports::{KeyManagementPort, KmsError};
 use maos_kernel_core::security::RingCryptoProvider;
 use maos_secrets::http_kms::{
@@ -42,7 +43,7 @@ impl KmsClock for FakeClock {
 
 fn adapter(url: &str, bearer: Option<&str>, clock: &Arc<FakeClock>) -> HttpKms {
     HttpKms::new(
-        Arc::new(TimedHttp::default()),
+        policed(TimedHttp::default()),
         url,
         bearer.map(str::to_owned),
         Arc::clone(clock) as Arc<dyn KmsClock>,
@@ -514,7 +515,7 @@ fn a_peer_that_never_answers_makes_wrap_unavailable() {
     fixture.set_mode(Mode::Hang);
     let clock = FakeClock::new();
     let kms = HttpKms::new(
-        Arc::new(TimedHttp::new(Timeouts {
+        policed(TimedHttp::new(Timeouts {
             connect: Duration::from_millis(300),
             io: Duration::from_millis(300),
             overall: Duration::from_secs(2),
@@ -602,7 +603,7 @@ fn an_adapter_without_its_bearer_decision_refuses_everything_until_provisioned()
     let fixture = KmsFixture::start();
     let clock = FakeClock::new();
     let kms = HttpKms::pending_bearer(
-        Arc::new(TimedHttp::default()),
+        policed(TimedHttp::default()),
         &fixture.url(),
         Arc::clone(&clock) as Arc<dyn KmsClock>,
     )
@@ -634,7 +635,7 @@ fn an_endpoint_must_be_a_plain_base_url() {
     let clock = FakeClock::new();
     let build = |url: &str| {
         HttpKms::new(
-            Arc::new(TimedHttp::default()),
+            policed(TimedHttp::default()),
             url,
             None,
             Arc::clone(&clock) as Arc<dyn KmsClock>,
@@ -653,7 +654,7 @@ fn an_endpoint_must_be_a_plain_base_url() {
     }
     assert!(build("https://kms.example.org/v1/maos/").is_ok());
     assert!(HttpKms::new(
-        Arc::new(TimedHttp::default()),
+        policed(TimedHttp::default()),
         "http://127.0.0.1:1",
         None,
         Arc::new(MonotonicClock::new())
@@ -747,7 +748,7 @@ fn a_pending_or_unreadable_bearer_is_logged_once_and_sends_nothing() {
     let clock = FakeClock::new();
     let (kms, notices) = with_notices(
         HttpKms::pending_bearer(
-            Arc::new(TimedHttp::default()),
+            policed(TimedHttp::default()),
             &fixture.url(),
             Arc::clone(&clock) as Arc<dyn KmsClock>,
         )
@@ -896,7 +897,7 @@ fn a_probe_in_flight_cannot_clear_a_failure_recorded_after_it_started() {
     let clock = FakeClock::new();
     let kms = Arc::new(
         HttpKms::new(
-            Arc::clone(&io) as Arc<dyn maos_domain::ports::IoSubsystemPort>,
+            policed(Arc::clone(&io)),
             "http://127.0.0.1:1",
             None,
             Arc::clone(&clock) as Arc<dyn KmsClock>,
@@ -941,7 +942,7 @@ fn the_probe_has_its_own_overall_limit_and_a_hanging_endpoint_fails_it() {
     fixture.set_mode(Mode::Hang);
     let clock = FakeClock::new();
     let kms = HttpKms::new(
-        Arc::new(TimedHttp::new(Timeouts {
+        policed(TimedHttp::new(Timeouts {
             connect: Duration::from_secs(120),
             io: Duration::from_secs(120),
             overall: Duration::from_secs(120),

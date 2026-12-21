@@ -39,6 +39,7 @@ pub use maos_audit::AuditFilter;
 #[cfg(feature = "online-adapters")]
 use maos_domain::outbound::OutboundPolicy;
 use maos_domain::outbound::ResolveHost;
+use maos_domain::outbound_declaration::{Declarations, OutboundClass};
 use maos_domain::ports::identity_assertion::KeyFreshness;
 #[cfg(feature = "online-adapters")]
 use maos_domain::ports::KmsError;
@@ -1756,19 +1757,23 @@ pub struct KmsEnv<'a> {
 /// merely unreachable is not a refusal; its health recovers by probe.
 ///
 /// The endpoint is operator configuration, never a value read from a peer. The
-/// outbound policy vets it here, once; for a host NAME that does not bind the
-/// connection to the vetted addresses (RELEASE-HOLDS 23-0.a), so this makes no
-/// SSRF claim for names.
+/// outbound policy vets it here once, for the boot refusal, and the adapter's port is the
+/// factory's class-`kms` port (story 35.2), so every later request is vetted again and a host
+/// name is bound to the addresses it was vetted against. Plain `http` to a literal loopback
+/// address needs `MAOS_KMS_ALLOW_PRIVATE` or a `kms=` declaration in `MAOS_OUTBOUND_PRIVATE`.
 ///
 /// # Errors
 /// The [`KmsBootRefusal`] of the first check that fails.
 pub fn configure_kms(
     env: &KmsEnv<'_>,
-    resolver: &dyn ResolveHost,
+    declarations: &Declarations,
+    resolver: impl ResolveHost + 'static,
 ) -> Result<Option<ConfiguredKms>, KmsBootRefusal> {
     match (env.endpoint, env.master_key) {
         (Some(_), Some(_)) => Err(KmsBootRefusal::Conflict),
-        (Some(endpoint), None) => external_kms(endpoint, env.allow_private, resolver).map(Some),
+        (Some(endpoint), None) => {
+            external_kms(endpoint, env.allow_private, declarations, resolver).map(Some)
+        }
         (None, Some(key)) => local_kms(key).map(Some),
         (None, None) if env.any_kms_variable => Err(KmsBootRefusal::Incomplete),
         (None, None) => Ok(None),
@@ -1779,7 +1784,9 @@ pub fn configure_kms(
 ///
 /// # Errors
 /// As [`configure_kms`].
-pub fn configure_kms_from_env() -> Result<Option<ConfiguredKms>, KmsBootRefusal> {
+pub fn configure_kms_from_env(
+    declarations: &Declarations,
+) -> Result<Option<ConfiguredKms>, KmsBootRefusal> {
     let var = |name: &str| std::env::var_os(name).map(|value| value.to_string_lossy().into_owned());
     let endpoint = var("MAOS_KMS_ENDPOINT");
     let master_key = var("MAOS_KMS_MASTER_KEY");
@@ -1792,7 +1799,8 @@ pub fn configure_kms_from_env() -> Result<Option<ConfiguredKms>, KmsBootRefusal>
             allow_private,
             any_kms_variable: any_env_with_prefix("MAOS_KMS_"),
         },
-        &crate::bounded_resolver::system(),
+        declarations,
+        crate::bounded_resolver::system(),
     )
 }
 
@@ -1872,28 +1880,38 @@ fn local_kms(raw: &str) -> Result<ConfiguredKms, KmsBootRefusal> {
 fn external_kms(
     endpoint: &str,
     allow_private: bool,
-    resolver: &dyn ResolveHost,
+    declarations: &Declarations,
+    resolver: impl ResolveHost + 'static,
 ) -> Result<ConfiguredKms, KmsBootRefusal> {
-    use maos_secrets::http_kms::{HttpKms, MonotonicClock, TimedHttp};
+    use crate::outbound_io::{for_class, Inner};
+    use maos_domain::outbound::Allowance;
+    use maos_secrets::http_kms::{HttpKms, MonotonicClock, Timeouts};
 
-    // `http` only to a literal loopback address; any other host needs `https`.
-    // Private ranges need the operator's explicit `MAOS_KMS_ALLOW_PRIVATE`.
-    let mut policy = OutboundPolicy::strict().allow_loopback_http();
-    if allow_private {
-        policy = policy.allow_private();
-    }
-    let vetted = policy
-        .vet_url(endpoint.trim(), resolver)
+    // Strict unless `MAOS_KMS_ALLOW_PRIVATE`, which admits what it always did (private and
+    // loopback answers, plain `http` to a literal loopback address). Without it, plain `http` and
+    // private or loopback answers need a `kms=` declaration (D-35.2-07 A).
+    let flags = if allow_private {
+        OutboundPolicy::strict()
+            .allow_private()
+            .allow_loopback_http()
+    } else {
+        OutboundPolicy::strict()
+    };
+    let vetted = Allowance::new(flags, declarations.for_class(OutboundClass::Kms))
+        .vet_url(endpoint.trim(), &resolver)
         .map_err(|refusal| KmsBootRefusal::EndpointRefused(refusal.code()))?;
-    let kms = HttpKms::pending_bearer(
-        Arc::new(TimedHttp::default()),
-        vetted.as_str(),
-        Arc::new(MonotonicClock::new()),
-    )
-    .map_err(|error| match error {
-        KmsError::MalformedKey(detail) => KmsBootRefusal::EndpointRefused(detail),
-        _ => KmsBootRefusal::EndpointRefused("endpoint unusable"),
-    })?;
+    let port = for_class(
+        OutboundClass::Kms,
+        declarations,
+        resolver,
+        flags,
+        Inner::TimedHttp(Timeouts::default()),
+    );
+    let kms = HttpKms::pending_bearer(port, vetted.as_str(), Arc::new(MonotonicClock::new()))
+        .map_err(|error| match error {
+            KmsError::MalformedKey(detail) => KmsBootRefusal::EndpointRefused(detail),
+            _ => KmsBootRefusal::EndpointRefused("endpoint unusable"),
+        })?;
     let kms = Arc::new(kms);
     let probe_target = Arc::clone(&kms);
     Ok(ConfiguredKms {
@@ -1940,7 +1958,8 @@ pub fn probe_outcome(
 fn external_kms(
     _endpoint: &str,
     _allow_private: bool,
-    _resolver: &dyn ResolveHost,
+    _declarations: &Declarations,
+    _resolver: impl ResolveHost + 'static,
 ) -> Result<ConfiguredKms, KmsBootRefusal> {
     Err(KmsBootRefusal::UnsupportedBuild)
 }

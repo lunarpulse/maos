@@ -50,18 +50,16 @@ pub struct McpSpiritRegistryClient {
 }
 
 impl McpSpiritRegistryClient {
-    /// Construct the standalone admission-time HTTP client, without the kernel.
+    /// The operator-verb client (`maosctl spirit install`, `maos-spirit-cli` publish and yank),
+    /// without the kernel: the registry's own adapter behind the outbound policy. It is the one
+    /// `operator_tool` construction of that adapter outside the Host's factory (story 35.2, Q1 A):
+    /// these crates cannot depend on `maos-bin`, and the operator names the registry's URI, key and
+    /// CA on the command line or in the operator configuration. `RegistryHttp` itself refuses plain
+    /// http except to a literal loopback with the development opt-in, so the policy here admits
+    /// what the operator configured (private and loopback answers included) and refuses link-local
+    /// and reserved answers. The Host's registry takes the factory's port through
+    /// [`Self::over_port`], which also applies the operator's declarations.
     pub fn http(uri: String, config: RegistryClientConfig) -> Result<Self, RegistryError> {
-        use maos_domain::ports::mcp::McpTransportId;
-        use maos_mcp::client::{McpClientImpl, McpServerEntry};
-        use maos_mcp::transport::{streamable_http::StreamableHttpTransport, McpTransport};
-        use std::collections::BTreeMap;
-        // The operator-verb path (Question 1 A): the registry's own client behind a `PolicedPort`
-        // over its own adapter. `RegistryHttp` already refuses plain http except to a literal
-        // loopback with the development opt-in, and the operator pins the registry's URI and key,
-        // so the class-wide base here admits what the operator configured (private and loopback
-        // answers included) and refuses link-local and reserved answers. The Host's registry
-        // (story 35.2 slice 4) takes a factory-built port that adds the declaration rule.
         let inner = crate::http::RegistryHttp::new(&uri, config.security.clone())
             .map_err(|e| RegistryError::Transport(e.to_string()))?;
         let port = maos_domain::outbound::PolicedPort::new(
@@ -74,6 +72,20 @@ impl McpSpiritRegistryClient {
             )
             .map_err(|e| RegistryError::Transport(e.to_string()))?,
         );
+        Self::over_port(port, uri, config)
+    }
+
+    /// The Host's registry client over a [`maos_domain::outbound::PolicedPort`] the Host's outbound
+    /// factory built for class `registry` (an adapter over this crate's `RegistryHttp`).
+    pub fn over_port(
+        port: maos_domain::outbound::PolicedPort,
+        uri: String,
+        config: RegistryClientConfig,
+    ) -> Result<Self, RegistryError> {
+        use maos_domain::ports::mcp::McpTransportId;
+        use maos_mcp::client::{McpClientImpl, McpServerEntry};
+        use maos_mcp::transport::{streamable_http::StreamableHttpTransport, McpTransport};
+        use std::collections::BTreeMap;
         let transport: Arc<dyn McpTransport> =
             Arc::new(StreamableHttpTransport::new(port, uri, None));
         let name = "spirit-registry".to_owned();

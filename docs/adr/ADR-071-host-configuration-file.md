@@ -272,4 +272,21 @@ Amended 2026-12-21 by `pch/35.2` (E35 C-2, C-3, AD-18), in the same change as th
   declaration** (it was, for a static server's resource and for an OAuth pair of loopback literals, whatever was
   set); with `MAOS_MCP_<S>_ALLOW_PRIVATE` or `MAOS_MCP_<S>_OAUTH_ALLOW_PRIVATE` set the same endpoints answer as before.
   The OAuth endpoints and `MAOS_MCP_<S>_URI` values are listed by `configured_endpoints`.
+- **Registry.** The Host's registry client (`MAOS_REGISTRY_URI`, the yank poller) goes through the factory in class
+  `registry`, on the registry's own adapter (its operator CA, 64 MiB responses and signed, nonce-bound replies
+  unchanged). **A registry URI that answers a private or loopback address is refused on each request
+  (`outbound_private_refused`, `outbound_loopback_refused`) unless `registry=<scheme>://<host>:<port>` is declared**;
+  a host name is bound to the addresses it was vetted against, and link-local or reserved answers stay refused when
+  declared. `development_http` keeps what it admitted: plain `http` to a literal loopback with the development
+  opt-in, and nothing else (a declaration never lifts the adapter's own rule that `http` needs `development_http`).
+  The operator verbs (`maosctl spirit install`, publish, yank) are not the Host: they build the same client in the
+  registry crate (an `operator_tool`), with the operator's own URI and key, and refuse link-local and reserved
+  answers.
+- **KMS.** The external KMS adapter (`MAOS_KMS_ENDPOINT`) goes through the factory in class `kms`; its URL is vetted
+  at boot (`kms_endpoint_refused`, the `outbound_*` code) and every request is vetted again. **Plain `http` to a
+  loopback literal is no longer admitted without `MAOS_KMS_ALLOW_PRIVATE` or `kms=<scheme>://<host>:<port>`**; with
+  the flag the endpoint answers as before.
+- **Push.** `maos-notify-push` posts through a factory port (class `push`) and no longer carries its own HTTP client.
+  No Host composition builds a push channel at this commit, so `configured_endpoints` has no push pair; a
+  composition that adds one takes `for_class(Push, ..)`, the 2 s bound `DEFAULT_TIMEOUT` and the same declarations.
 - **Unchanged.** Every existing `MAOS_*` name keeps its meaning; a set variable beats its key.

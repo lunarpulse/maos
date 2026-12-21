@@ -22,6 +22,7 @@
 //! applies none of its timeouts to the DNS lookup, so for a host-name endpoint
 //! a call can outlast them (it stays fail-closed: health goes stale).
 
+use maos_domain::outbound::PolicedPort;
 use maos_domain::ports::{IoSubsystemPort, KeyManagementPort, KmsError};
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -190,7 +191,7 @@ impl Failure {
 
 /// [`KeyManagementPort`] over `maos.kms.v1`.
 pub struct HttpKms {
-    io: Arc<dyn IoSubsystemPort>,
+    io: PolicedPort,
     base: String,
     bearer: Mutex<BearerState>,
     clock: Arc<dyn KmsClock>,
@@ -224,7 +225,7 @@ impl HttpKms {
     /// base (userinfo, query and fragment are refused, so a credential never
     /// rides the URL).
     pub fn new(
-        io: Arc<dyn IoSubsystemPort>,
+        io: PolicedPort,
         endpoint: &str,
         bearer: Option<String>,
         clock: Arc<dyn KmsClock>,
@@ -244,7 +245,7 @@ impl HttpKms {
     /// # Errors
     /// As [`Self::new`].
     pub fn pending_bearer(
-        io: Arc<dyn IoSubsystemPort>,
+        io: PolicedPort,
         endpoint: &str,
         clock: Arc<dyn KmsClock>,
     ) -> Result<Self, KmsError> {
@@ -252,7 +253,7 @@ impl HttpKms {
     }
 
     fn build(
-        io: Arc<dyn IoSubsystemPort>,
+        io: PolicedPort,
         endpoint: &str,
         bearer: BearerState,
         clock: Arc<dyn KmsClock>,

@@ -12,14 +12,17 @@ use maos_director_surface::notification::{
     NotificationChannel, NotificationError, NotificationEvent, NotificationLevel,
     NotificationSurface,
 };
+use maos_domain::outbound::PolicedPort;
+use maos_domain::ports::IoSubsystemPort;
 
-const DEFAULT_TIMEOUT: Duration = Duration::from_secs(2);
+/// The bound a composition root gives the port it builds for this channel (connect, I/O and
+/// overall): a blackholed gateway must not stall the synchronous halt dispatch.
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Clone)]
 pub struct PushConfig {
     endpoint_url: String,
     auth_token: Option<String>,
-    timeout: Duration,
 }
 
 impl PushConfig {
@@ -27,21 +30,11 @@ impl PushConfig {
         Self {
             endpoint_url: endpoint_url.into(),
             auth_token,
-            timeout: DEFAULT_TIMEOUT,
         }
-    }
-
-    pub fn with_timeout(mut self, timeout: Duration) -> Self {
-        self.timeout = timeout;
-        self
     }
 
     pub fn endpoint_url(&self) -> &str {
         &self.endpoint_url
-    }
-
-    pub fn timeout(&self) -> Duration {
-        self.timeout
     }
 }
 
@@ -53,19 +46,22 @@ impl fmt::Debug for PushConfig {
                 "auth_token",
                 &self.auth_token.as_ref().map(|_| "<redacted>"),
             )
-            .field("timeout", &self.timeout)
             .finish()
     }
 }
 
+/// The channel posts through a [`PolicedPort`] (story 35.2): the Host's one outbound factory
+/// decides which gateways are reachable, and bounds connect and overall time. This crate builds no
+/// HTTP client of its own.
 #[derive(Clone, Debug)]
 pub struct MobilePushHttp {
     config: PushConfig,
+    port: PolicedPort,
 }
 
 impl MobilePushHttp {
-    pub fn new(config: PushConfig) -> Self {
-        Self { config }
+    pub fn new(config: PushConfig, port: PolicedPort) -> Self {
+        Self { config, port }
     }
 
     pub fn config(&self) -> &PushConfig {
@@ -85,26 +81,20 @@ impl NotificationChannel for MobilePushHttp {
     ) -> Result<(), NotificationError> {
         let body = serde_json::to_vec(event)
             .map_err(|e| NotificationError::WriteFailed(format!("serialize push event: {e}")))?;
-        // Bound BOTH the overall deadline and the connect phase explicitly. Per
-        // ureq 2.12.1, `.timeout()` sets the overall deadline but does NOT take
-        // precedence over `.timeout_connect()` (default 30s) — a blackholed
-        // endpoint would otherwise stall the synchronous halt dispatch ~30s on
-        // connect even though the overall deadline is short. `.redirects(0)`
-        // keeps a 3xx from re-delivering the halt `NotificationEvent` body to an
-        // unintended host on this security-sensitive channel.
-        let agent = ureq::AgentBuilder::new()
-            .timeout(self.config.timeout)
-            .timeout_connect(self.config.timeout)
-            .redirects(0)
-            .build();
-        let mut request = agent
-            .post(&self.config.endpoint_url)
-            .set("content-type", "application/json");
-        if let Some(token) = &self.config.auth_token {
-            request = request.set("authorization", &format!("Bearer {token}"));
+        // The port never follows a redirect (`PolicedIo` refuses an inner port that does), so a
+        // 3xx cannot re-deliver the halt body to another host on this security-sensitive
+        // channel; its timeouts bound connect and overall time.
+        let bearer = self
+            .config
+            .auth_token
+            .as_ref()
+            .map(|token| format!("Bearer {token}"));
+        let mut headers = vec![("content-type", "application/json")];
+        if let Some(bearer) = &bearer {
+            headers.push(("authorization", bearer));
         }
-        request
-            .send_bytes(&body)
+        self.port
+            .http_post(&self.config.endpoint_url, &body, &headers)
             .map(|_| ())
             .map_err(|e| NotificationError::WriteFailed(format!("mobile push post failed: {e}")))
     }
@@ -118,6 +108,57 @@ mod tests {
     use std::net::TcpListener;
     use std::sync::mpsc;
     use std::thread;
+
+    fn timeouts(each: Duration) -> maos_secrets::timed_http::Timeouts {
+        maos_secrets::timed_http::Timeouts {
+            connect: each,
+            io: each,
+            overall: each,
+            probe: each,
+        }
+    }
+
+    /// The production recipe (`TimedHttp` behind `PolicedIo`) with the policy a loopback fixture
+    /// needs; the Host's own factory is `maos-bin`'s `for_class`.
+    fn port_with(policy: maos_domain::outbound::OutboundPolicy, each: Duration) -> PolicedPort {
+        PolicedPort::new(
+            maos_domain::outbound::PolicedIo::new(
+                maos_secrets::timed_http::TimedHttp::new(timeouts(each)),
+                Literals,
+                policy,
+            )
+            .unwrap(),
+        )
+    }
+
+    fn loopback_port(each: Duration) -> PolicedPort {
+        port_with(
+            maos_domain::outbound::OutboundPolicy::strict().allow_loopback_http(),
+            each,
+        )
+    }
+
+    fn private_port(each: Duration) -> PolicedPort {
+        port_with(
+            maos_domain::outbound::OutboundPolicy::strict()
+                .allow_private()
+                .allow_loopback_http(),
+            each,
+        )
+    }
+
+    /// Every fixture URL is an IP literal: no name is ever resolved.
+    struct Literals;
+
+    impl maos_domain::outbound::ResolveHost for Literals {
+        fn resolve(
+            &self,
+            _host: &str,
+            _port: u16,
+        ) -> Result<Vec<std::net::IpAddr>, maos_domain::outbound::ResolveFailed> {
+            Err(maos_domain::outbound::ResolveFailed)
+        }
+    }
 
     #[derive(Debug)]
     struct RequestCapture {
@@ -188,7 +229,10 @@ mod tests {
     #[test]
     fn dispatch_posts_halt_event_to_real_socket() {
         let (url, rx) = spawn_one_shot_server();
-        let channel = MobilePushHttp::new(PushConfig::new(url, Some("secret-token".into())));
+        let channel = MobilePushHttp::new(
+            PushConfig::new(url, Some("secret-token".into())),
+            loopback_port(DEFAULT_TIMEOUT),
+        );
         let event = halt_event();
 
         channel
@@ -208,8 +252,8 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         drop(listener);
         let channel = MobilePushHttp::new(
-            PushConfig::new(format!("http://{addr}/closed"), None)
-                .with_timeout(Duration::from_millis(100)),
+            PushConfig::new(format!("http://{addr}/closed"), None),
+            loopback_port(Duration::from_millis(100)),
         );
 
         let err = channel
@@ -237,9 +281,10 @@ mod tests {
     /// (its huge margin vs. the 30s default makes it robust, not flaky).
     #[test]
     fn dispatch_to_blackhole_endpoint_is_bounded_not_hung() {
+        // 10.255.255.1: private (admitted by the fixture policy) and unrouted on a test host.
         let channel = MobilePushHttp::new(
-            PushConfig::new("http://203.0.113.1:9/blackhole", None)
-                .with_timeout(Duration::from_millis(200)),
+            PushConfig::new("http://10.255.255.1:9/blackhole", None),
+            private_port(Duration::from_millis(200)),
         );
 
         let start = std::time::Instant::now();
@@ -296,8 +341,8 @@ mod tests {
         });
 
         let channel = MobilePushHttp::new(
-            PushConfig::new(format!("http://{front_addr}/redirect"), None)
-                .with_timeout(Duration::from_secs(2)),
+            PushConfig::new(format!("http://{front_addr}/redirect"), None),
+            loopback_port(Duration::from_secs(2)),
         );
         let _ = channel.dispatch(&halt_event(), NotificationLevel::Immediate);
 

@@ -205,6 +205,39 @@ pub fn for_class(
     }
 }
 
+/// The Host's registry port (class `registry`): the registry's own adapter, `RegistryHttp`, behind
+/// the outbound policy. It is the third inner adapter of the factory (D-35.2-02 A): it keeps its
+/// operator CA, its 64 MiB response bound and the signed, nonce-bound reply, and connects only to
+/// the addresses the policy vetted (`bind`). A fallible recipe (the adapter refuses an unbound
+/// https URI, a missing key or plain http without the development opt-in), so it is its own
+/// function instead of an [`Inner`] variant of the infallible [`for_class`].
+///
+/// `RegistryClientConfig::security.development_http` is the registry's one existing flag: it
+/// admits plain http to a literal loopback address and nothing more. Without it a private or
+/// loopback registry answer needs a `registry=` declaration.
+///
+/// # Errors
+/// The adapter's refusal of the URI or security configuration.
+#[cfg(feature = "network")]
+pub fn registry_port(
+    declarations: &Declarations,
+    uri: &str,
+    security: &maos_registry::security::RegistrySecurityConfig,
+    resolver: impl maos_domain::outbound::ResolveHost + 'static,
+) -> Result<maos_domain::outbound::PolicedPort, maos_domain::ports::io_subsystem::IoError> {
+    use maos_domain::outbound::{Allowance, OutboundPolicy, PolicedIo, PolicedPort};
+    let inner = maos_registry::http::RegistryHttp::new(uri, security.clone())?;
+    let flags = if security.development_http {
+        OutboundPolicy::strict().allow_loopback_http()
+    } else {
+        OutboundPolicy::strict()
+    };
+    let allowance = Allowance::new(flags, declarations.for_class(OutboundClass::Registry));
+    let policed =
+        PolicedIo::new(inner, resolver, allowance).expect("RegistryHttp never follows a redirect");
+    Ok(PolicedPort::new(policed))
+}
+
 /// Everything the Host is configured to reach, one `(class, endpoint)` per configured endpoint, in
 /// a stable order; a class with nothing configured contributes none. Story 8's upgrade report reads
 /// this and tells the operator which private ones need a declaration.
