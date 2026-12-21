@@ -327,3 +327,21 @@ Amended 2026-12-21 by `pch/35.3` (E35 C-3, AD-18), in the same change as the cod
   release.
 - **Unchanged.** Every existing `MAOS_*` name keeps its meaning; a set variable beats its key.
 
+
+## Amendment — Epic 35, story 35.7 (`maos preflight --config`)
+
+Amended 2026-12-21 by `pch/35.7` (E35 C-7, AD-23; [ADR-076](ADR-076-validation-and-launch-run-one-gate-list.md)), in the same
+change as the code it governs.
+
+- **A second read-only reader of the Host file.** `maos preflight --config <host.toml>` resolves the file the way `maos serve`
+  does: `host_config::resolve_for_serve` holds what `boot_host_config` held (load, environment overlay, the `operator.toml` and
+  `config.toml` reconciliation, the installed inventory and `select_installed`), and `boot_host_config` calls it, so `serve`
+  and `preflight` cannot resolve a file differently. A bad file is refused with the same `host_config_*` kind and exit 78. Like
+  `verify --config` (35.1) it only reads: it takes no store lock, writes no row and starts no cast member.
+- **No key is added** and no absent class changes. Preflight reads the keys that already decide a launch (`publisher_pins_file`,
+  `budget_policy_file`, `budget_refusal`, `outbound_private`, the provider and inference-mode settings) through the same
+  resolvers boot uses.
+- **Cast order is the boot order.** The cast's installed members are evaluated in `select_installed` order; under `serve` the
+  first refused member refuses the Host `host_config_installed_refused`, naming that member's code, and preflight reports every
+  member so the whole cast can be fixed in one pass.
+- **Unchanged.** Every existing `MAOS_*` name keeps its meaning; a set variable beats its key.

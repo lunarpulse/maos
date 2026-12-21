@@ -5,7 +5,7 @@ title: "A remote operator directs the Host over TLS with a per-request assertion
 parent: epic-35-claims-that-hold
 covers: [R2, R7]
 after: [8]
-refined: false
+refined: true
 hitl: false
 risk: high
 plan_checkpoint: true

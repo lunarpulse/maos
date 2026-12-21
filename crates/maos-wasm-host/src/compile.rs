@@ -46,6 +46,13 @@ impl std::fmt::Display for CompileFailure {
 
 impl std::error::Error for CompileFailure {}
 
+/// Address-space bound of a `--compile-check` child: generous for a 64 MiB component, finite so a
+/// compile bomb cannot take the machine.
+pub const COMPILE_CHECK_ADDRESS_SPACE: u64 = 4 * 1024 * 1024 * 1024;
+/// Open-descriptor bound of a `--compile-check` child (it holds one component and speaks no
+/// protocol).
+pub const COMPILE_CHECK_NOFILE: u64 = 64;
+
 /// The runner's engine configuration.
 pub fn engine_config() -> Config {
     let mut engine_config = Config::new();

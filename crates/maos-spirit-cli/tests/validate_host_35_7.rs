@@ -233,3 +233,33 @@ fn without_host_the_text_says_the_result_does_not_guarantee_launch() {
     );
     assert!(serde_json::from_str::<serde_json::Value>(&json).is_ok());
 }
+
+/// Review of 35.7 — a bare `MAOS_BIN_PATH` would make `Command::new` search `PATH`: it is refused
+/// (exit 2) naming the rule, and the `maos` on `PATH` is not run.
+#[test]
+fn a_bare_maos_bin_path_is_refused_and_path_is_not_searched() {
+    let dir = Dir::new("bare");
+    let on_path = dir.path("pathbin");
+    dir.stub_maos(&on_path.join("maos"), "{}", 0);
+    let mut command = Command::new(spirit());
+    command
+        .args([
+            "validate",
+            "--host",
+            "/h/host.toml",
+            "--package",
+            "/p/pkg.json",
+        ])
+        .env_clear()
+        .env("PATH", &on_path)
+        .env("HOME", dir.path("home"))
+        .env("MAOS_BIN_PATH", "maos");
+    let out = command.output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("must be an absolute path"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(dir.argv().is_empty(), "the maos on PATH was not run");
+}

@@ -50,7 +50,15 @@ and an unsigned --manifest/--artifact pair has no publisher; build one with `mao
 /// is never searched: it can name another version of the Host.
 fn maos_binary() -> Result<PathBuf, String> {
     if let Some(explicit) = std::env::var_os("MAOS_BIN_PATH") {
-        return Ok(PathBuf::from(explicit));
+        let explicit = PathBuf::from(explicit);
+        // A bare name would make `Command::new` search `PATH`, which can name another version.
+        if !explicit.is_absolute() {
+            return Err(format!(
+                "MAOS_BIN_PATH must be an absolute path (got {}): a bare name would be searched on PATH",
+                explicit.display()
+            ));
+        }
+        return Ok(explicit);
     }
     let exe = std::env::current_exe().map_err(|e| format!("cannot find this executable: {e}"))?;
     let sibling = exe.parent().map(|dir| dir.join("maos"));

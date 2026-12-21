@@ -496,6 +496,52 @@ older file that disagrees with a key the Host file sets (`operator.toml` `[regio
 `host_config_older_file_disagrees`, `host_config_installed_missing`, `host_config_installed_refused` or
 `host_config_a2a_peer`.
 
+### Check that a cast will launch (`maos preflight`)
+
+`maos preflight --config <host.toml>` evaluates the launch gate list that installed boot runs, over the Host file's
+installed members, and prints the verdict without starting anything ([ADR-076](../adr/ADR-076-validation-and-launch-run-one-gate-list.md)).
+It resolves the file the way `maos serve` does (a bad file exits 78 with the same `host_config_*` kind), opens every store
+read-only (a running Host is not disturbed: no lock, no row, no file written), opens no connection and resolves no name. It
+is a verb of the network build only.
+
+```sh
+maos preflight --config /srv/maos/host.toml                      # every installed member, in boot order
+maos preflight --config host.toml --installed researcher         # judge this installed Spirit (last, if it is not in the cast)
+maos preflight --config host.toml --package researcher.json      # a signed package, in its member's place or last
+```
+
+`--package` takes a `SignedPackage` JSON (`maos-spirit publish --dry-run --output <file>` writes one). It is installed
+offline into a scratch registry root seeded from the Host's own, evaluated, and removed; the Host's registry root is not
+touched. `maos-spirit validate --host <host.toml> --package <file>` runs exactly this and prints its JSON and exit code.
+
+A `public-vetted` package is installed offline through the same install-time admission as `maosctl spirit install` and is refused (exit 2) without an attestation, even if the identical installed generation holds a valid `vetting.json` (`RELEASE-HOLDS.md` row 35-7.a (12)); preflight says unavailable, never accepted. The package file is read up to 128 MiB, its Spirit id must be one safe path segment, and the seed copy of the Host registry follows no symbolic link.
+
+The document is `maos.preflight.v1`:
+
+```json
+{ "schema": "maos.preflight.v1", "host_file": "/srv/maos/host.toml",
+  "members": [ { "name": "researcher", "version": "1.0.0", "source": "cast", "requested": false,
+                 "outcome": "refused", "code": "installed_publisher_unanchored", "warnings": ["unbudgeted"],
+                 "failures": [ { "gate": "publisher_pin", "code": "installed_publisher_unanchored" },
+                               { "gate": "runner_compile", "code": "launch_compile_failed" } ],
+                 "skipped": [] } ] }
+```
+
+`outcome` is `accepted`, `held` (an active quarantine hold: boot loads it fenced) or `refused`; `code` is the first failing
+gate's code (`launch_held` for a hold); `failures` lists every failing gate in list order; `skipped` names gates that need a
+manifest that did not pass. Warnings are `yanked` (a recorded `warn` yank outcome) and `unbudgeted`. The codes the list adds
+are `launch_compile_failed`, `launch_revoked`, `launch_gate_unavailable` (a gate that cannot be evaluated refuses) and
+`launch_held`.
+
+Exit codes: **0** every requested member (every member, when none is requested) is accepted; **1** one is held or refused;
+**2** an input cannot be read (a package, an unknown `--installed` name, the log, the encrypted-file credential store); **78**
+the Host file or a setting it feeds is refused, as `maos serve` refuses it.
+
+The guarantee is the Host file's cast at the time preflight ran: a yank the Host has not yet polled, a Spirit loaded later
+with `maosctl load`, a file that changes before boot and the live runtime's own start are not judged (`RELEASE-HOLDS.md` row
+35-7.a). The compile gate runs `maos-wasm-runner --compile-check` in a sandboxed child, so the runner must be installed beside
+`maos`. `maos-spirit` finds `maos` through `MAOS_BIN_PATH`, then its own directory, never `PATH`.
+
 ### Anchor an installed Spirit's publisher
 
 An installed Spirit boots only against a publisher key you anchor in the publisher pins file. The file lives

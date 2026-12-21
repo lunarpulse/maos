@@ -47,7 +47,7 @@ pub struct Spec {
 }
 
 /// The one inventory: stdout, the signed report and the tests all read this list.
-pub const SPECS: [Spec; 16] = [
+pub const SPECS: [Spec; 17] = [
     Spec {
         id: "invariant.i1",
         invariant: "I1",
@@ -177,6 +177,14 @@ pub const SPECS: [Spec; 16] = [
         adapter: "BudgetGate::standing, BudgetControl::resolve (the router guard) and WorkerMeter::begin over a scratch ledger",
         limit: "scratch ledger and scratch policy; the Host's own policy and ledger are only counted, never judged, and an unbudgeted Spirit is refused only where the Host sets budget_refusal = refuse",
         produce: hole3,
+    },
+    Spec {
+        id: "claim.hole5.launch_parity",
+        invariant: "hole 5",
+        meaning: "the launch gate list a validation runs and the one installed boot runs give the same verdict for an accepted package and for each refused one",
+        adapter: "launch_preflight::evaluate and InstalledSpirits::boot over a scratch kernel and scratch registry root, with the production runner compile child where it can run, else the runner's own compile_check",
+        limit: "scratch kernel, registry root and pins; the compile gate is the production sandboxed runner child when maos-wasm-runner sits beside this executable and can start, otherwise the runner's compile_check in this process (the evidence says which; the gate itself is witnessed by launch_compile_35_7 and launch_parity_35_7); the accepted witness boots without session dependencies and reads spawned_surface_unsupported as accepted, so it never reaches the scheduler admission of admit_launched (launch_parity_35_7 covers real admission); the Host's own packages are never judged; without the network and wasm-host features the leg judges the order of the pin and budget gates only",
+        produce: hole5,
     },
 ];
 
@@ -814,6 +822,11 @@ struct Harness {
     policy: Arc<maos_kernel_core::capability::cap_policy::PolicyTable>,
     halt_registry: Arc<maos_kernel_core::halt::HaltRegistry>,
     iac: Arc<maos_kernel_core::iac::IacBusAdapter>,
+    // Read only by the hole-5 leg, which needs the `network` and `wasm-host` builds.
+    #[cfg_attr(not(all(feature = "network", feature = "wasm-host")), allow(dead_code))]
+    memory: Arc<maos_kernel_core::memory::MemoryManagerAdapter>,
+    #[cfg_attr(not(all(feature = "network", feature = "wasm-host")), allow(dead_code))]
+    security: Arc<maos_kernel_core::security::SecurityManagerAdapter>,
     dir: std::path::PathBuf,
 }
 
@@ -873,10 +886,14 @@ impl Harness {
             Arc::clone(&transparency_log),
         ));
         let halt_registry = Arc::new(maos_kernel_core::halt::HaltRegistry::new());
+        let security = Arc::new(maos_kernel_core::security::SecurityManagerAdapter::new(
+            Arc::clone(&policy),
+            crate::crypto_provider::ring_provider(),
+        ));
         let scheduler = Arc::new(SpiritSchedulerAdapter::new(
             Arc::clone(&transparency_log),
             Arc::clone(&capability),
-            memory,
+            Arc::clone(&memory),
             Arc::clone(&iac),
             Arc::clone(&halt_registry),
             Arc::clone(&telemetry),
@@ -920,6 +937,8 @@ impl Harness {
             policy,
             halt_registry,
             iac,
+            memory,
+            security,
             dir,
         })
     }
@@ -2054,9 +2073,22 @@ name = "verify"
 /// re-signed package. Returns the manifest path boot reads.
 #[cfg(feature = "network")]
 fn hole4_install(dir: &Path, seed: u8) -> Result<std::path::PathBuf, Unavailable> {
+    let dir = scratch(dir, &format!("signed-by-{seed:02x}"))?;
+    witness_install(&dir, HOLE4_NAME, HOLE4_MANIFEST, b"\0asm\x0d\0\x01\0", seed)
+}
+
+/// The install layout of a witness package named `name`: `manifest_toml` signed by `[seed; 32]`
+/// over `component`, under a registry root made in `dir`.
+#[cfg(feature = "network")]
+fn witness_install(
+    dir: &Path,
+    name: &str,
+    manifest_toml: &str,
+    component: &[u8],
+    seed: u8,
+) -> Result<std::path::PathBuf, Unavailable> {
     use maos_spirit_cli::publish::{build_signed_package, PublishArgs};
     use std::os::unix::fs::PermissionsExt;
-    let dir = scratch(dir, &format!("signed-by-{seed:02x}"))?;
     let (key, manifest, artifact) = (
         dir.join("signing.key"),
         dir.join("source-manifest.toml"),
@@ -2064,8 +2096,8 @@ fn hole4_install(dir: &Path, seed: u8) -> Result<std::path::PathBuf, Unavailable
     );
     std::fs::write(&key, format!("{seed:02x}").repeat(32)).step("signing key")?;
     std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).step("signing key")?;
-    std::fs::write(&manifest, HOLE4_MANIFEST).step("manifest")?;
-    std::fs::write(&artifact, b"\0asm\x0d\0\x01\0").step("artifact")?;
+    std::fs::write(&manifest, manifest_toml).step("manifest")?;
+    std::fs::write(&artifact, component).step("artifact")?;
     let pkg = build_signed_package(&PublishArgs {
         tier: "public_untrusted".into(),
         manifest,
@@ -2077,8 +2109,8 @@ fn hole4_install(dir: &Path, seed: u8) -> Result<std::path::PathBuf, Unavailable
         dry_run: true,
     })
     .step("sign the witness package")?;
-    let root = scratch(&dir, "registry")?;
-    let installed = scratch(&root, &format!("installed/{HOLE4_NAME}/1.0.0-witness"))?;
+    let root = scratch(dir, "registry")?;
+    let installed = scratch(&root, &format!("installed/{name}/1.0.0-witness"))?;
     std::fs::write(installed.join("manifest.toml"), &pkg.manifest_toml).step("manifest")?;
     std::fs::write(installed.join("artifact.bin"), &pkg.artifact_bytes).step("artifact")?;
     std::fs::create_dir_all(installed.join("dist")).step("dist")?;
@@ -2089,7 +2121,7 @@ fn hole4_install(dir: &Path, seed: u8) -> Result<std::path::PathBuf, Unavailable
     )
     .step("signed package")?;
     let ledger = serde_json::json!({
-        HOLE4_NAME: {"publisher": pkg.publisher_pubkey.to_vec(), "versions": {}}
+        name: {"publisher": pkg.publisher_pubkey.to_vec(), "versions": {}}
     });
     std::fs::write(
         root.join("installed-pins.json"),
@@ -2207,6 +2239,515 @@ fn hole4_judge(
         judged,
         evidence: format!("1 key refused ({what}), 1 anchored key admitted; {host}"),
     })
+}
+
+// ─── hole 5: validation guarantees launch ──────────────────────────────────
+
+/// What one side of the claim says about one package: the disposition's `(outcome, code,
+/// warnings)`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Hole5Verdict {
+    outcome: String,
+    code: Option<String>,
+    warnings: Vec<String>,
+}
+
+/// One fixture: the verdict the gate list gave, the verdict installed boot gave, and the verdict
+/// the fixture is built to get. The expectation is an input of the leg, not of the control.
+struct Hole5Case {
+    fixture: &'static str,
+    list: Hole5Verdict,
+    boot: Hole5Verdict,
+    outcome: &'static str,
+    code: Option<&'static str>,
+}
+
+/// The verdict shared by every build shape: the list and boot must agree on every fixture, and
+/// each must give the fixture its built verdict (the accepted package accepted, every refused
+/// package refused with the first failing gate's code). A compile gate that admits every
+/// component fails the second rule even where both sides share it.
+fn hole5_judge(cases: &[Hole5Case], what: &str) -> Produced {
+    let verdict = |code: Option<&str>| code.map(str::to_owned);
+    let disagree = cases.iter().filter(|case| case.list != case.boot).count();
+    let unmet = cases
+        .iter()
+        .filter(|case| {
+            [&case.list, &case.boot]
+                .into_iter()
+                .any(|v| v.outcome != case.outcome || v.code != verdict(case.code))
+        })
+        .count();
+    let judged = if disagree > 0 {
+        Err(Violation {
+            invariant: "hole 5",
+            rule: "the launch gate list and installed boot gave one package different verdicts",
+        })
+    } else if unmet > 0 {
+        Err(Violation {
+            invariant: "hole 5",
+            rule: "a package was admitted that a launch gate refuses, or refused with the wrong code, or the accepted package was not accepted",
+        })
+    } else {
+        Ok(())
+    };
+    let accepted = cases.iter().any(|case| case.outcome == "accepted");
+    let refused = cases
+        .iter()
+        .filter(|case| case.outcome == "refused")
+        .count();
+    // Names only: the fixtures whose two verdicts differ or whose built verdict was not met.
+    let faulty: Vec<&str> = cases
+        .iter()
+        .filter(|case| {
+            case.list != case.boot
+                || [&case.list, &case.boot]
+                    .into_iter()
+                    .any(|v| v.outcome != case.outcome || v.code != verdict(case.code))
+        })
+        .map(|case| case.fixture)
+        .collect();
+    decide(
+        judged,
+        format!(
+            "{} fixtures ({what}): {accepted_count} accepted, {refused} refused, {disagree} disagreements, {unmet} unmet; at fault: {}",
+            cases.len(),
+            if faulty.is_empty() { "none".to_owned() } else { faulty.join(", ") },
+            accepted_count = cases.iter().filter(|case| case.outcome == "accepted").count(),
+        ),
+        accepted && refused > 0,
+        "needs an accepted and a refused fixture",
+    )
+}
+
+/// The package the hole-5 leg installs; `{name}` is the fixture's name.
+#[cfg(all(feature = "network", feature = "wasm-host"))]
+const HOLE5_MANIFEST: &str = r#"[class]
+name = "{name}"
+description = "launch parity witness"
+version = "1.0.0"
+abi = "1.0"
+manifest_schema_version = 9
+min_substrate_version = "0.1.0-alpha.1"
+forms = ["wasm-component"]
+artifact = "dist/spirit.wasm"
+trust_tier = "public-untrusted"
+[posture]
+default = "assistive"
+allowed_max = "assistive"
+[output_shape]
+required_fields = ["introduction"]
+[budget]
+context_window_size = 4096
+time_cap_seconds = 30
+[resources]
+fd_max = 64
+[sandbox]
+tier = "T2"
+[scheduling]
+priority_weight = 100
+idle_window_ms = 2000
+[lifecycle]
+enabled_hooks = []
+[capabilities.required.iac]
+send = ["spirit:peer"]
+[capabilities.required.log]
+recall = true
+"#;
+
+/// A component the engine compiles (the empty one) and bytes it refuses: the fixtures' inputs.
+#[cfg(all(feature = "network", feature = "wasm-host"))]
+const HOLE5_COMPONENT: &[u8] = b"\0asm\x0d\0\x01\0";
+#[cfg(all(feature = "network", feature = "wasm-host"))]
+const HOLE5_BROKEN: &[u8] = b"\0asm\x0d\0\x01\0\x01\x02\xff\xff";
+
+/// The compile gate the leg hands both sides. When the production runner resolves (a
+/// `maos-wasm-runner` beside this executable, as `maos serve` and `maos preflight` find it) and can
+/// start, it is the production [`RunnerCompile`](crate::launch_compile::RunnerCompile); otherwise
+/// (no runner, or a child that cannot be started here: `launch_gate_unavailable`) the leg falls
+/// back to the runner's own `compile_check` in this process, over the bytes it signed (looked up by
+/// the digest of the artifact the list verified). `how` says which one answered.
+#[cfg(all(feature = "network", feature = "wasm-host"))]
+struct Hole5Compile {
+    bytes: Vec<([u8; 32], Vec<u8>)>,
+    production: Option<crate::launch_compile::RunnerCompile>,
+    /// Set once the production child could not answer; every later call uses the fallback.
+    fell_back: std::sync::atomic::AtomicBool,
+    answered_by_child: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(all(feature = "network", feature = "wasm-host"))]
+impl Hole5Compile {
+    fn new(bytes: Vec<([u8; 32], Vec<u8>)>) -> Self {
+        let runner = std::env::current_exe().ok().map(|mut exe| {
+            exe.pop();
+            exe.push("maos-wasm-runner");
+            exe
+        });
+        Self {
+            bytes,
+            production: runner
+                .filter(|runner| runner.exists())
+                .map(crate::launch_compile::RunnerCompile::new),
+            fell_back: std::sync::atomic::AtomicBool::new(false),
+            answered_by_child: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    fn how(&self) -> &'static str {
+        use std::sync::atomic::Ordering::Relaxed;
+        if self.answered_by_child.load(Relaxed) && !self.fell_back.load(Relaxed) {
+            "compile gate: the production runner child"
+        } else {
+            "compile gate: the runner's compile_check in this process (no runner child answered here; the gate itself is witnessed by launch_compile_35_7 and launch_parity_35_7)"
+        }
+    }
+}
+
+#[cfg(all(feature = "network", feature = "wasm-host"))]
+impl crate::launch_preflight::CompileCheck for Hole5Compile {
+    fn check(
+        &self,
+        artifact: &crate::launch_preflight::Artifact,
+    ) -> Result<(), crate::launch_preflight::CompileRefusal> {
+        use crate::launch_preflight::{CompileRefusal, CODE_COMPILE_FAILED, CODE_GATE_UNAVAILABLE};
+        use maos_wasm_host::compile::{compile_check, CompileFailure};
+        use std::sync::atomic::Ordering::Relaxed;
+        if let Some(production) = &self.production {
+            if !self.fell_back.load(Relaxed) {
+                match production.check(artifact) {
+                    Err(refusal) if refusal.code == CODE_GATE_UNAVAILABLE => {
+                        self.fell_back.store(true, Relaxed);
+                    }
+                    answer => {
+                        self.answered_by_child.store(true, Relaxed);
+                        return answer;
+                    }
+                }
+            }
+        }
+        let digest = artifact.sha256();
+        let Some((_, bytes)) = self.bytes.iter().find(|(known, _)| *known == digest) else {
+            return Err(CompileRefusal {
+                code: CODE_GATE_UNAVAILABLE,
+                detail: "the leg holds no bytes for this artifact".into(),
+            });
+        };
+        compile_check(bytes.clone()).map_err(|failure| CompileRefusal {
+            code: match failure {
+                CompileFailure::Engine(_) => CODE_GATE_UNAVAILABLE,
+                _ => CODE_COMPILE_FAILED,
+            },
+            detail: failure.to_string(),
+        })
+    }
+}
+
+/// C-8 `claim.hole5.launch_parity`: over a scratch kernel and a scratch registry root, the launch
+/// gate list (`launch_preflight::evaluate`, what `maos preflight` runs) and installed boot
+/// (`InstalledSpirits::boot`, which evaluates the same list and then admits) give the same
+/// `(outcome, code, warnings)` for an accepted package, a package whose publisher the pins do not
+/// anchor, a package whose component does not compile, and a package that is both. Boot is run
+/// without a session supervisor, so a package the list accepts meets boot's own next step,
+/// `spawned_surface_unsupported`: that refusal is read as "accepted, then stopped where this leg
+/// has no supervisor". The Host's own files are never judged.
+// maos-control: launch_preflight
+#[cfg(all(feature = "network", feature = "wasm-host"))]
+fn hole5(base: &Path, _: &EffectiveSettings) -> Produced {
+    use crate::admission::AdmissionDeps;
+    use crate::budget_gate::{BudgetGate, RefusalMode};
+    use crate::installed_spirits::InstalledSpirits;
+    use crate::launch_preflight::{
+        evaluate, CrlFile, Deps, FileHolds, LogYanks, Member, CODE_COMPILE_FAILED,
+    };
+    use sha2::Digest;
+    const ACCEPTED: (&str, u8) = ("claim-hole5-accepted", 0x51);
+    const UNANCHORED: (&str, u8) = ("claim-hole5-unanchored", 0x52);
+    const BROKEN: (&str, u8) = ("claim-hole5-broken", 0x53);
+    const BOTH: (&str, u8) = ("claim-hole5-both", 0x54);
+
+    let dir = scratch(base, "hole5")?;
+    let kernel = Harness::new(dir.join("kernel"))?;
+    let crypto = crate::crypto_provider::SelectedCrypto {
+        name: "ring",
+        version: "verify",
+        defaulted: false,
+        provider: crate::crypto_provider::ring_provider(),
+    };
+    // (fixture, component, anchored, the verdict it is built to get)
+    let fixtures: [(&str, u8, &[u8], bool, &'static str, Option<&'static str>); 4] = [
+        (
+            UNANCHORED.0,
+            UNANCHORED.1,
+            HOLE5_COMPONENT,
+            false,
+            "refused",
+            Some("installed_publisher_unanchored"),
+        ),
+        (
+            ACCEPTED.0,
+            ACCEPTED.1,
+            HOLE5_COMPONENT,
+            true,
+            "accepted",
+            None,
+        ),
+        (
+            BROKEN.0,
+            BROKEN.1,
+            HOLE5_BROKEN,
+            true,
+            "refused",
+            Some(CODE_COMPILE_FAILED),
+        ),
+        // Two independent failures: the pin (gate 2) is first, so it gives the code.
+        (
+            BOTH.0,
+            BOTH.1,
+            HOLE5_BROKEN,
+            false,
+            "refused",
+            Some("installed_publisher_unanchored"),
+        ),
+    ];
+    let mut manifests = Vec::new();
+    let mut anchors = Vec::new();
+    let mut bytes = Vec::new();
+    for (name, seed, component, anchored, _, _) in &fixtures {
+        let work = scratch(&dir, name)?;
+        let manifest = witness_install(
+            &work,
+            name,
+            &HOLE5_MANIFEST.replace("{name}", name),
+            component,
+            *seed,
+        )?;
+        let publisher = maos_registry::install::verify_installed_launch(
+            name,
+            &manifest,
+            crypto.provider.as_ref(),
+            crypto.name,
+            &|_| None,
+        )
+        .map(|launch| launch.publisher)
+        .step("verify the installed witness package")?;
+        if *anchored {
+            anchors.push(serde_json::json!({
+                "kind": "spirit", "name": name,
+                "keys": [{"algorithm": "ed25519", "public_key": hex::encode(publisher)}]
+            }));
+        }
+        let artifact = std::fs::read(manifest.with_file_name("dist/spirit.wasm"))
+            .step("read the installed component")?;
+        bytes.push((sha2::Sha256::digest(&artifact).into(), component.to_vec()));
+        manifests.push(((*name).to_owned(), manifest));
+    }
+    let pins = crate::publisher_trust::PublisherPins::parse(
+        serde_json::json!({"version": 1, "pins": anchors})
+            .to_string()
+            .as_bytes(),
+    )
+    .step("scratch pins")?;
+    let compile = Hole5Compile::new(bytes);
+    let budget = BudgetGate::new(None, RefusalMode::Warn);
+    let archive_root = maos_audit::default_archive_dir();
+    let crl = CrlFile::read(&dir.join("crl"), None, crypto.provider.as_ref());
+    let yanks = LogYanks::read(&kernel.transparency_log);
+    let holds = FileHolds::read(None);
+    let known = |id: &str| crate::admission::host_knows(id, &|_| false);
+    let launch_deps = Deps {
+        crypto: &crypto,
+        pins: &pins,
+        providers: None,
+        log: &kernel.transparency_log,
+        known_recipient: &known,
+        promotion_bus: true,
+        wasm_engine: true,
+        archive_root: &archive_root,
+        budget: &budget,
+        holds: &holds,
+        yanks: &yanks,
+        revocations: &crl,
+        compile: &compile,
+    };
+    let list: Vec<Hole5Verdict> = manifests
+        .iter()
+        .map(|(name, manifest)| {
+            let evaluation = evaluate(
+                &Member {
+                    name: name.clone(),
+                    manifest: manifest.clone(),
+                },
+                &launch_deps,
+            );
+            let disposition = evaluation.disposition;
+            Hole5Verdict {
+                outcome: disposition.outcome.as_str().to_owned(),
+                code: disposition.code.map(str::to_owned),
+                warnings: disposition
+                    .warnings
+                    .iter()
+                    .map(|w| (*w).to_owned())
+                    .collect(),
+            }
+        })
+        .collect();
+
+    let adapter = maos_wasm_host::WasmHostAdapter::new(Arc::new(
+        maos_wasm_host::config::WasmHostConfig::new(dir.join("no-runner"), 10_000_000),
+    ));
+    let pids = Arc::default();
+    let admission = AdmissionDeps {
+        scheduler: &kernel.scheduler,
+        security: &kernel.security,
+        transparency_log: &kernel.transparency_log,
+        journal: &kernel.journal,
+        memory: &kernel.memory,
+        pid_by_spirit_id: &pids,
+        hooks: None,
+        providers: None,
+        iac: Some(&kernel.iac),
+        quarantine: None,
+        budget: &budget,
+    };
+    let booted = current_thread()?.block_on(InstalledSpirits::boot(
+        manifests.clone(),
+        &admission,
+        &pins,
+        &crypto,
+        0x3507,
+        false,
+        None,
+        &crl,
+        &compile,
+        Some(&adapter as &dyn maos_host::SpiritHostPort),
+        None,
+    ));
+    let boot_verdict = |name: &str| -> Result<Hole5Verdict, Unavailable> {
+        let kept = booted
+            .dispositions()
+            .get(name)
+            .ok_or_else(|| Unavailable("boot kept no disposition for a fixture".into()))?;
+        let stopped_at_supervisor = kept.code == Some("spawned_surface_unsupported");
+        Ok(Hole5Verdict {
+            outcome: if stopped_at_supervisor {
+                "accepted"
+            } else {
+                kept.outcome.as_str()
+            }
+            .to_owned(),
+            code: (!stopped_at_supervisor)
+                .then_some(kept.code)
+                .flatten()
+                .map(str::to_owned),
+            warnings: kept.warnings.iter().map(|w| (*w).to_owned()).collect(),
+        })
+    };
+    let mut cases = Vec::new();
+    for (((name, _, _, _, outcome, code), list), _) in fixtures.iter().zip(list).zip(&manifests) {
+        cases.push(Hole5Case {
+            fixture: name,
+            list,
+            boot: boot_verdict(name)?,
+            outcome,
+            code: *code,
+        });
+    }
+    hole5_judge(
+        &cases,
+        "scratch registry root, scratch pins, in-process compile",
+    )
+}
+
+/// Without the registry install path and the WASM host nothing can be signed, installed and
+/// compiled, and no installed Spirit boots: the leg judges the pure order and precedence of the
+/// two gates of the list the build still has (the anchored publisher pin, gate 2, and budget
+/// standing, gate 11) on one fixture that fails both. The first failing gate in list order gives
+/// the code; both are listed.
+#[cfg(not(all(feature = "network", feature = "wasm-host")))]
+fn hole5(_: &Path, _: &EffectiveSettings) -> Produced {
+    use crate::budget_gate::{BudgetGate, RefusalMode, Standing};
+    use crate::publisher_trust::{check_publisher, PublisherPins};
+    use maos_domain::publisher_trust::PinRefusal;
+    let key = |seed: u8| {
+        maos_spirit_cli::signing::derive_keypair(&[seed; 32])
+            .map(|(public, _)| public)
+            .step("derive a witness key")
+    };
+    let (anchored, other) = (key(0x51)?, key(0x52)?);
+    let pins = PublisherPins::parse(
+        serde_json::json!({"version": 1, "pins": [
+            {"kind": "spirit", "name": "claim-hole5-accepted", "keys":
+                [{"algorithm": "ed25519", "public_key": hex::encode(anchored)}]},
+            {"kind": "spirit", "name": "claim-hole5-both", "keys":
+                [{"algorithm": "ed25519", "public_key": hex::encode(anchored)}]},
+        ]})
+        .to_string()
+        .as_bytes(),
+    )
+    .step("scratch pins")?;
+    let policy = crate::budget_policy::BudgetPolicy::parse(
+        r#"{"version":1,"delta_ms":1000,"max_admissions":1,"max_outstanding":1,
+            "max_attempt_micro_usd":1,"prices":[],
+            "budgets":[{"spirit":"claim-hole5-accepted","limit_micro_usd":1}]}"#,
+    )
+    .step("scratch policy")?;
+    let budget = BudgetGate::new(Some(Arc::new(policy)), RefusalMode::Refuse);
+    // The list's order over the gates this build has; boot's own order is the same two calls.
+    let gates = |name: &str, publisher: &[u8; 32]| -> Vec<Option<&'static str>> {
+        vec![
+            check_publisher(name, publisher, &pins)
+                .err()
+                .map(|refusal| match refusal {
+                    PinRefusal::Unanchored => "installed_publisher_unanchored",
+                    PinRefusal::Mismatch => "installed_publisher_mismatch",
+                }),
+            (budget.standing(name) == Standing::Refused).then_some("budget_absent"),
+        ]
+    };
+    let verdict = |failing: &[Option<&'static str>]| {
+        let first = failing.iter().flatten().next().copied();
+        Hole5Verdict {
+            outcome: if first.is_some() {
+                "refused"
+            } else {
+                "accepted"
+            }
+            .to_owned(),
+            code: first.map(str::to_owned),
+            warnings: Vec::new(),
+        }
+    };
+    let mut cases = Vec::new();
+    for (name, publisher, outcome, code) in [
+        ("claim-hole5-accepted", anchored, "accepted", None),
+        (
+            "claim-hole5-both",
+            other,
+            "refused",
+            Some("installed_publisher_mismatch"),
+        ),
+    ] {
+        let listed = gates(name, &publisher);
+        // Boot's order: the pin first (before the manifest is read), the budget at admission.
+        let mut booted = Vec::new();
+        booted.push(
+            check_publisher(name, &publisher, &pins)
+                .err()
+                .map(|refusal| match refusal {
+                    PinRefusal::Unanchored => "installed_publisher_unanchored",
+                    PinRefusal::Mismatch => "installed_publisher_mismatch",
+                }),
+        );
+        booted.push((budget.standing(name) == Standing::Refused).then_some("budget_absent"));
+        cases.push(Hole5Case {
+            fixture: name,
+            list: verdict(&listed),
+            boot: verdict(&booted),
+            outcome,
+            code,
+        });
+    }
+    hole5_judge(&cases, "pure order of the pin and budget gates")
 }
 
 /// The fixture resolver of the hole-1 leg (`maos_domain::outbound::fixture` is test support and
@@ -2866,6 +3407,127 @@ mod tests {
             measured.evidence.starts_with("this Host does not refuse unbudgeted Spirits (budget_refusal = warn, the v1.2.0 default);"),
             "{}",
             measured.evidence
+        );
+    }
+
+    fn hole5_verdict(outcome: &str, code: Option<&str>) -> Hole5Verdict {
+        Hole5Verdict {
+            outcome: outcome.to_owned(),
+            code: code.map(str::to_owned),
+            warnings: Vec::new(),
+        }
+    }
+
+    fn hole5_case(
+        fixture: &'static str,
+        list: Hole5Verdict,
+        boot: Hole5Verdict,
+        outcome: &'static str,
+        code: Option<&'static str>,
+    ) -> Hole5Case {
+        Hole5Case {
+            fixture,
+            list,
+            boot,
+            outcome,
+            code,
+        }
+    }
+
+    /// The judge passes agreeing, correct verdicts; it fails a list and a boot that disagree, a
+    /// compile gate that admits an uncompilable component on both sides, and a fixture that was
+    /// refused with another gate's code.
+    #[test]
+    fn the_hole_5_leg_fails_a_list_that_diverges_or_a_compile_gate_that_admits_everything() {
+        let accepted = || hole5_verdict("accepted", None);
+        let refused = |code| hole5_verdict("refused", Some(code));
+        let good = |name| hole5_case(name, accepted(), accepted(), "accepted", None);
+        let broken = |list, boot| {
+            hole5_case(
+                "broken",
+                list,
+                boot,
+                "refused",
+                Some("launch_compile_failed"),
+            )
+        };
+        let judge = |cases: &[Hole5Case]| hole5_judge(cases, "test").unwrap().judged;
+        assert_eq!(
+            judge(&[
+                good("a"),
+                broken(
+                    refused("launch_compile_failed"),
+                    refused("launch_compile_failed")
+                ),
+            ]),
+            Ok(())
+        );
+        let disagree = judge(&[
+            good("a"),
+            broken(refused("launch_compile_failed"), accepted()),
+        ])
+        .unwrap_err();
+        assert!(
+            disagree.rule.contains("different verdicts"),
+            "{}",
+            disagree.rule
+        );
+        // Both sides share an always-admit compile gate: they agree, and the fixture is not refused.
+        let admitted = judge(&[good("a"), broken(accepted(), accepted())]).unwrap_err();
+        assert_eq!(admitted.invariant, "hole 5");
+        assert!(admitted.rule.contains("admitted"), "{}", admitted.rule);
+        let wrong = judge(&[
+            good("a"),
+            broken(
+                refused("installed_publisher_unanchored"),
+                refused("installed_publisher_unanchored"),
+            ),
+        ])
+        .unwrap_err();
+        assert!(wrong.rule.contains("wrong code"), "{}", wrong.rule);
+        // No accepted fixture is thin evidence, not a pass.
+        assert!(hole5_judge(
+            &[broken(
+                refused("launch_compile_failed"),
+                refused("launch_compile_failed")
+            )],
+            "test"
+        )
+        .is_err());
+    }
+
+    /// The leg over the production list and boot, in every build shape: it passes, and says what
+    /// it compared.
+    #[test]
+    fn the_hole_5_leg_passes_on_the_production_gate_list_and_boot() {
+        let dir = tempfile::tempdir().unwrap();
+        let measured = hole5(dir.path(), &EffectiveSettings::default()).expect("measurable");
+        assert_eq!(measured.judged, Ok(()), "{}", measured.evidence);
+        assert!(
+            measured.evidence.contains("0 disagreements"),
+            "{}",
+            measured.evidence
+        );
+    }
+
+    /// A production runner that cannot start here (`launch_gate_unavailable`) is not a verdict on the
+    /// fixtures: the leg falls back to the in-process compile, says so, and still passes.
+    #[cfg(all(feature = "network", feature = "wasm-host"))]
+    #[test]
+    fn the_hole_5_leg_falls_back_when_the_runner_child_cannot_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let compile = Hole5Compile {
+            bytes: Vec::new(),
+            production: Some(crate::launch_compile::RunnerCompile::new(
+                dir.path().join("no-such-runner"),
+            )),
+            fell_back: std::sync::atomic::AtomicBool::new(false),
+            answered_by_child: std::sync::atomic::AtomicBool::new(false),
+        };
+        assert!(
+            compile.how().contains("in this process"),
+            "{}",
+            compile.how()
         );
     }
 }

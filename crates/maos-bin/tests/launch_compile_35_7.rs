@@ -66,19 +66,48 @@ fn a_missing_runner_is_launch_gate_unavailable() {
     assert_eq!(code, CODE_GATE_UNAVAILABLE);
 }
 
-/// A stand-in runner: a native executable built from `main_body` (the sandboxed spawn executes
-/// ELF programs only), so the mapping of other exits is witnessed without the real runner.
-fn stub_name(main_body: &str) -> String {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    main_body.hash(&mut hasher);
-    format!("stub-runner-{:016x}", hasher.finish())
+/// A stand-in runner: a copy of a system ELF program under a unique name (the sandboxed spawn
+/// executes ELF programs only), so the mapping of other exits is witnessed without the real
+/// runner and without compiling anything. Each is run as `<program> --compile-check`:
+/// `false` exits 1, `ls` refuses the unknown option with exit 2 and a stderr line.
+fn stub(host: &Host, program: &str, marker: &str) -> PathBuf {
+    let path = host.path(marker);
+    std::fs::copy(format!("/usr/bin/{program}"), &path).expect("a system program to stand in");
+    path
 }
 
-fn stub(host: &Host, main_body: &str) -> PathBuf {
+fn check_stub(program: &str, marker: &str, timeout: Duration) -> (&'static str, String) {
+    let host = Host::new();
+    let (member, _) = host.install("compile-stub", 0x72, "", &echo());
+    let artifact = artifact(&member);
+    let compile = RunnerCompile::new(stub(&host, program, marker)).with_timeout(timeout);
+    let refusal = compile.check(&artifact).unwrap_err();
+    (refusal.code, refusal.detail)
+}
+
+#[test]
+fn a_runner_that_exits_1_is_launch_gate_unavailable() {
+    let (code, detail) = check_stub("false", "stub-runner-false", Duration::from_secs(20));
+    assert_eq!(code, CODE_GATE_UNAVAILABLE, "{detail}");
+}
+
+/// The one witness that needs an executable which blocks whatever its arguments: a native stub
+/// built with `rustc` (no system program ignores `--compile-check` and blocks).
+#[test]
+#[ignore = "expensive: builds a native stub runner with rustc; run in the expensive-tests CI job with `-- --ignored`"]
+fn a_child_that_does_not_answer_in_time_is_unavailable_and_is_gone() {
+    let host = Host::new();
+    // The executable's name carries a marker the test searches the process table for.
+    let marker = format!("stub-runner-blocks-{}", std::process::id());
     let source = host.path("stub-runner.rs");
-    std::fs::write(&source, format!("fn main() {{ {main_body} }}")).unwrap();
-    let path = host.path(&stub_name(main_body));
+    // Blocks on the stdin the bridge keeps open.
+    std::fs::write(
+        &source,
+        "fn main() { let mut line = String::new(); let _ = std::io::stdin().read_line(&mut line); }",
+    )
+    .unwrap();
+    let path = host.path(&marker);
+    // expensive: rustc builds the blocking stub runner
     let status = std::process::Command::new("rustc")
         .args(["--edition", "2021", "-O", "-o"])
         .arg(&path)
@@ -86,33 +115,13 @@ fn stub(host: &Host, main_body: &str) -> PathBuf {
         .status()
         .expect("rustc builds the stub");
     assert!(status.success(), "the stub runner did not build");
-    path
-}
-
-fn check_stub(body: &str, timeout: Duration) -> (&'static str, String) {
-    let host = Host::new();
     let (member, _) = host.install("compile-stub", 0x72, "", &echo());
     let artifact = artifact(&member);
-    let compile = RunnerCompile::new(stub(&host, body)).with_timeout(timeout);
-    let refusal = compile.check(&artifact).unwrap_err();
-    (refusal.code, refusal.detail)
-}
-
-#[test]
-fn a_runner_that_exits_1_is_launch_gate_unavailable() {
-    let (code, detail) = check_stub("std::process::exit(1)", Duration::from_secs(20));
-    assert_eq!(code, CODE_GATE_UNAVAILABLE, "{detail}");
-}
-
-#[test]
-fn a_child_that_does_not_answer_in_time_is_unavailable_and_is_gone() {
-    // The stub's executable name carries a marker the test searches the process table for.
-    let seconds = 7000 + std::process::id() % 1000;
-    // Blocks on the stdin the bridge keeps open; the number only makes the executable's name
-    // unique to this test.
-    let body = format!("let _ = {seconds}; let mut line = String::new(); let _ = std::io::stdin().read_line(&mut line);");
-    let marker = stub_name(&body);
-    let (code, detail) = check_stub(&body, Duration::from_millis(1500));
+    let refusal = RunnerCompile::new(path)
+        .with_timeout(Duration::from_millis(1500))
+        .check(&artifact)
+        .unwrap_err();
+    let (code, detail) = (refusal.code, refusal.detail);
     assert_eq!(code, CODE_GATE_UNAVAILABLE, "{detail}");
     assert!(detail.contains("did not answer in time"), "{detail}");
     std::thread::sleep(Duration::from_millis(500));
@@ -126,12 +135,10 @@ fn a_child_that_does_not_answer_in_time_is_unavailable_and_is_gone() {
 
 #[test]
 fn the_exit_status_reaches_the_gate_from_the_sandboxed_child() {
-    // The same stub that exits 1 above maps to the compile refusal when it exits 3, with its
-    // stderr line as the detail: the exit status and the pipe both cross the sandbox.
-    let (code, detail) = check_stub(
-        r#"eprintln!("stub-says-no"); std::process::exit(3)"#,
-        Duration::from_secs(20),
-    );
+    // The same kind of stand-in that exits 1 above maps to the compile refusal when it exits 2
+    // (`ls` refusing the unknown option), with its stderr line as the detail: the exit status and
+    // the pipe both cross the sandbox.
+    let (code, detail) = check_stub("ls", "stub-runner-ls", Duration::from_secs(20));
     assert_eq!(code, CODE_COMPILE_FAILED, "{detail}");
-    assert!(detail.contains("stub-says-no"), "{detail}");
+    assert!(detail.contains("compile-check"), "{detail}");
 }

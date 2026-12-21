@@ -508,3 +508,108 @@ fn an_unreadable_or_unsigned_package_exits_2() {
     ]);
     assert_eq!(missing.status.code(), Some(2));
 }
+
+/// Review of 35.7 — the package's `spirit_id` is untrusted: an absolute or traversing id is
+/// refused (exit 2) before any path is built from it, and nothing is written or overwritten
+/// outside the scratch root.
+#[test]
+fn a_hostile_package_id_is_refused_before_any_path_is_built() {
+    let mut s = Scratch::new();
+    s.install("first", 0x88, &echo(), true);
+    let host_file = s.host_file(&["first"]);
+    let outside = s.path("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("sentinel"), b"original").unwrap();
+    let escape = format!("../../marker-35-7-{}", std::process::id());
+    let escaped_to = std::env::temp_dir().join(format!("marker-35-7-{}", std::process::id()));
+    std::fs::create_dir_all(
+        s.path("home/.maos")
+            .join(format!("marker-35-7-{}", std::process::id())),
+    )
+    .unwrap();
+    std::fs::write(
+        s.path("home/.maos")
+            .join(format!("marker-35-7-{}", std::process::id()))
+            .join("f"),
+        b"x",
+    )
+    .unwrap();
+    for id in [outside.display().to_string(), escape] {
+        let (mut pkg, _) = signed_package(&s.path("work/h"), "hostile", 0x8d, "", &echo());
+        pkg.spirit_id = id.clone().into();
+        let file = write_package(&s, &pkg, "hostile.json");
+        let output = s.preflight(&[
+            Path::new("--config"),
+            &host_file,
+            Path::new("--package"),
+            &file,
+        ]);
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{id}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("is refused"));
+    }
+    assert_eq!(
+        std::fs::read(outside.join("sentinel")).unwrap(),
+        b"original",
+        "nothing outside the scratch root was touched"
+    );
+    assert!(
+        !escaped_to.exists(),
+        "nothing was copied outside the scratch root"
+    );
+}
+
+/// Review of 35.7 — the seed copy of the Host's registry follows no symbolic link.
+#[test]
+fn a_symlink_in_the_host_registry_is_not_followed() {
+    let mut s = Scratch::new();
+    s.install("first", 0x88, &echo(), true);
+    let host_file = s.host_file(&["first"]);
+    let secret = s.path("secret");
+    std::fs::write(&secret, b"secret").unwrap();
+    let generation = s.registry().join("installed/linked/1.0.0");
+    std::fs::create_dir_all(&generation).unwrap();
+    std::os::unix::fs::symlink(&secret, generation.join("leak")).unwrap();
+    let (pkg, _) = signed_package(&s.path("work/l"), "linked", 0x8e, "", &echo());
+    let file = write_package(&s, &pkg, "linked.json");
+    let output = s.preflight(&[
+        Path::new("--config"),
+        &host_file,
+        Path::new("--package"),
+        &file,
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("symbolic link"));
+}
+
+/// Review of 35.7 — the package file is read through a bound.
+#[test]
+fn an_oversized_package_file_is_refused_exit_2() {
+    let mut s = Scratch::new();
+    s.install("first", 0x88, &echo(), true);
+    let host_file = s.host_file(&["first"]);
+    let big = s.path("big.json");
+    std::fs::File::create(&big)
+        .unwrap()
+        .set_len(maos_bin::preflight_cmd::MAX_PACKAGE_BYTES + 1)
+        .unwrap();
+    let output = s.preflight(&[
+        Path::new("--config"),
+        &host_file,
+        Path::new("--package"),
+        &big,
+    ]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("is larger than"));
+    assert!(output.stdout.is_empty());
+}

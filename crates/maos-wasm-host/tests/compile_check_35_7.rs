@@ -99,3 +99,52 @@ fn runner_compile_check_exits_0_3_and_2() {
     assert_eq!(code, 2, "{stderr}");
     assert!(stderr.contains("maos:spirit/frames@3.0.0"), "{stderr}");
 }
+
+/// The compile child runs under bounded resources (review of story 35.7): address space, CPU
+/// seconds equal to the compile timeout, few descriptors, no core file. The runner's test mode
+/// applies the same function and reports what is in force.
+#[test]
+fn the_compile_child_applies_its_resource_limits() {
+    let out = Command::new(runner())
+        .arg("--report-limits")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        stderr.trim(),
+        format!(
+            "as={} cpu={} nofile={} core=0",
+            maos_wasm_host::compile::COMPILE_CHECK_ADDRESS_SPACE,
+            maos_wasm_host::compile::COMPILE_TIMEOUT.as_secs(),
+            maos_wasm_host::compile::COMPILE_CHECK_NOFILE,
+        )
+    );
+}
+
+/// A limit that cannot be set is a refusal to compile, not an unbounded compile: with the hard
+/// descriptor limit already below the bound, the runner exits 1 (which the gate maps to
+/// `launch_gate_unavailable`), never 0, 2 or 3. An allocation-bomb component is not constructed
+/// here; only the application of the limits is witnessed.
+#[test]
+fn a_limit_that_cannot_be_set_fails_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("component.wasm");
+    std::fs::write(&path, echo()).unwrap();
+    let status = Command::new("sh")
+        .arg("-c")
+        .arg("ulimit -n 16 && exec \"$0\" --compile-check --component \"$1\"")
+        .arg(runner())
+        .arg(&path)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(
+        status.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&status.stderr)
+    );
+    assert!(String::from_utf8_lossy(&status.stderr).contains("RLIMIT_NOFILE"));
+}

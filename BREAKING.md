@@ -16,6 +16,46 @@ The ABI Stability Triple and the compatibility window live in
 [`STABILITY.md`](./STABILITY.md) (generated from workspace state). This file is
 the human-authored change ledger that complements it.
 
+## 2026-12-21 — Installed boot runs one launch gate list: a component that cannot compile is refused before a pid, and a revocation list is read before boot (Story 35.7, `pch/35.7`, ships in `v1.2.0`)
+
+**What changed.** Installed boot now evaluates one ordered gate list per cast member before it loads anything
+([ADR-076](docs/adr/ADR-076-validation-and-launch-run-one-gate-list.md)), the same list `maos preflight --config <host.toml>`
+and `maos-spirit validate --host <host.toml> --package <package>` evaluate, and OKR-1 hole 5 (validation guarantees launch)
+is closed. Four things an operator can see differ from `v1.1.0` and the earlier `v1.2.0` builds:
+
+1. A component the runner cannot compile (the engine refuses it, or it imports an unsupported `maos:spirit` major) is
+   refused **before a pid exists** with the code `launch_compile_failed`. It used to start and fail inside the runner
+   session. The check runs `maos-wasm-runner --compile-check` in a short sandboxed child, so each installed member is
+   compiled twice per boot; a runner that cannot be started refuses the member `launch_gate_unavailable`.
+2. Boot reads the revocation list file (`latest.signed.json` in the CRL directory, `MAOS_CRL_PATH`) **before** installed boot.
+   A signed list that matches an installed member's class and version refuses it `launch_revoked` (the poller started after
+   installed boot and applied it to the kernel only). A list file that is present and does not verify (signed by another key, or
+   `MAOS_CRL_TRUST_ANCHOR_PUB_HEX` unset) refuses **every** installed member `launch_gate_unavailable`; the poller used to log
+   it and boot anyway. A recorded `auto-revoke` yank outcome refuses its member `launch_revoked`, a recorded `warn` outcome boots
+   it with the warning `yanked`.
+3. A member refused at boot now writes one `launch.<name>:refused` telemetry row (and one `launch.<name>:accepted` or `:held`
+   row per member that boots), carrying the member, the outcome, the code and the warnings, ids and codes only, plus the
+   vetter-key row `admission rejected: <code>` for a `launch_*` refusal. The stderr line, the first refusal's existing
+   code and `host_config_installed_refused` (exit 78 under `serve`) are unchanged.
+4. A member that fails more than one gate has every failing gate evaluated, and `maos preflight` lists all of them, but boot
+   journals only the first, as before.
+
+**Who is affected.** Operators whose cast holds an installed component the runner cannot compile, whose CRL directory holds a
+stale, foreign-signed or anchor-less `latest.signed.json`, or whose scripts read the old late session failure. `ABI_VERSION`
+(`1`), the guest wire (`wit/`), the manifest schema and every Host key are unchanged; no key was added and there is no warning
+release.
+
+**Detection.** `maos preflight --config <host.toml>` prints the disposition of every installed member before the Host
+boots; at boot the stderr line `maos: installed spirit '<name>' refused at boot: <code>` and the `launch.<name>:refused` row
+name it.
+
+**Migration:** Run `maos preflight --config <host.toml>` (and `maos-spirit validate --host <host.toml> --package <package>`
+before publishing) and fix what it lists: rebuild or replace a component whose code is `launch_compile_failed`; for a CRL
+file that is present and unverifiable, remove it, replace it with a list signed by the trust anchor, or set
+`MAOS_CRL_TRUST_ANCHOR_PUB_HEX`; make `maos-wasm-runner` available beside `maos` where `launch_gate_unavailable` names the
+compile child. Scripts that expected the late runner-session failure should read the refusal at boot instead. Re-run the Host;
+no other change is needed.
+
 ## 2026-12-21 — A budgeted CLI Worker is refused unless its grant binds the model, a price row prices it and its requests carry a cap (Story 35.5, `pch/35.5`, ships in `v1.2.0`)
 
 **What changed.** A CLI Worker whose `[cli_wrapper] class_name` has an entry in the budget policy now has its provider spend

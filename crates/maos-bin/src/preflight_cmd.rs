@@ -515,9 +515,24 @@ fn read_only_secrets(home: Option<&Path>) -> Result<Arc<dyn SecretStore>, Failur
     }
 }
 
+/// The largest package file read: the runner's 64 MiB component limit after base64, with room for
+/// the manifest and signatures.
+pub const MAX_PACKAGE_BYTES: u64 = 128 * 1024 * 1024;
+
 fn read_package(path: &Path) -> Result<maos_domain::ports::registry::SignedPackage, Failure> {
-    let bytes = std::fs::read(path)
+    use std::io::Read;
+    let file = std::fs::File::open(path)
         .map_err(|error| unreadable(format!("package {}: {error}", path.display())))?;
+    let mut bytes = Vec::new();
+    file.take(MAX_PACKAGE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| unreadable(format!("package {}: {error}", path.display())))?;
+    if bytes.len() as u64 > MAX_PACKAGE_BYTES {
+        return Err(unreadable(format!(
+            "package {} is larger than {MAX_PACKAGE_BYTES} bytes",
+            path.display()
+        )));
+    }
     serde_json::from_slice(&bytes).map_err(|error| {
         unreadable(format!(
             "package {} is not a signed package: {error}",
@@ -535,23 +550,34 @@ impl Drop for Scratch {
     }
 }
 
-fn install_scratch(
-    package: &maos_domain::ports::registry::SignedPackage,
-) -> Result<(Scratch, Member), Failure> {
+/// A fresh scratch registry root, created in one step with mode 0700.
+fn create_scratch_root() -> Result<Scratch, Failure> {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_nanos());
     let root = std::env::temp_dir().join(format!("maos-preflight-{}-{nanos}", std::process::id()));
-    std::fs::create_dir(&root).map_err(|error| {
-        unreadable(format!("scratch registry root {}: {error}", root.display()))
-    })?;
-    let scratch = Scratch(root);
+    // Created with mode 0700 in one step: no window in which another user can enter it.
+    let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&scratch.0, std::fs::Permissions::from_mode(0o700));
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
     }
+    builder.create(&root).map_err(|error| {
+        unreadable(format!("scratch registry root {}: {error}", root.display()))
+    })?;
+    Ok(Scratch(root))
+}
+
+fn install_scratch(
+    package: &maos_domain::ports::registry::SignedPackage,
+) -> Result<(Scratch, Member), Failure> {
+    let scratch = create_scratch_root()?;
     let name = package.spirit_id.as_str();
+    // The id comes from an untrusted file: it must be one safe path segment before any path is
+    // built from it (the same rule the install applies).
+    check_segment(name)
+        .map_err(|why| unreadable(format!("package spirit id {name:?} is refused: {why}")))?;
     seed_scratch(
         &maos_domain::data_root::resolve("registry"),
         &scratch.0,
@@ -569,14 +595,30 @@ fn install_scratch(
     ))
 }
 
+/// One path segment of ASCII letters, digits and `._-+`, at most 128 bytes, not `.` or `..`:
+/// `maos_registry::storage::path_segment`'s rule.
+fn check_segment(segment: &str) -> Result<(), &'static str> {
+    if segment.is_empty() || segment == "." || segment == ".." || segment.len() > 128 {
+        return Err("it is not one path segment");
+    }
+    if !segment
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"._-+".contains(&b))
+    {
+        return Err("it holds a character outside letters, digits and ._-+");
+    }
+    Ok(())
+}
+
 /// Copy the Host registry state the install-time checks read for `name` into the scratch root:
 /// the publisher ledger and the Spirit's own installed generations. The Host root is only read.
 fn seed_scratch(host: &Path, scratch: &Path, name: &str) -> std::io::Result<()> {
-    match std::fs::copy(
-        host.join("installed-pins.json"),
-        scratch.join("installed-pins.json"),
-    ) {
-        Ok(_) => {}
+    let ledger = host.join("installed-pins.json");
+    match std::fs::symlink_metadata(&ledger) {
+        Ok(meta) if meta.file_type().is_symlink() => return Err(symlink_refused(&ledger)),
+        Ok(_) => {
+            std::fs::copy(&ledger, scratch.join("installed-pins.json"))?;
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
@@ -586,7 +628,25 @@ fn seed_scratch(host: &Path, scratch: &Path, name: &str) -> std::io::Result<()> 
     )
 }
 
+fn symlink_refused(path: &Path) -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        format!(
+            "{} is a symbolic link; the seed copy follows none",
+            path.display()
+        ),
+    )
+}
+
+/// Regular files and directories only: a symbolic link in the Host registry is refused, never
+/// followed.
 fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(from) {
+        Ok(meta) if meta.file_type().is_symlink() => return Err(symlink_refused(from)),
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    }
     let entries = match std::fs::read_dir(from) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -596,9 +656,12 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     for entry in entries {
         let entry = entry?;
         let target = to.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
+        let kind = entry.file_type()?;
+        if kind.is_symlink() {
+            return Err(symlink_refused(&entry.path()));
+        } else if kind.is_dir() {
             copy_tree(&entry.path(), &target)?;
-        } else {
+        } else if kind.is_file() {
             std::fs::copy(entry.path(), target)?;
         }
     }
@@ -611,6 +674,23 @@ mod tests {
 
     fn argv(parts: &[&str]) -> Vec<String> {
         parts.iter().map(|part| (*part).to_owned()).collect()
+    }
+
+    #[test]
+    fn the_scratch_root_is_created_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = create_scratch_root().unwrap();
+        let mode = std::fs::metadata(&scratch.0).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+    }
+
+    #[test]
+    fn only_one_safe_path_segment_is_a_spirit_id() {
+        for bad in ["", ".", "..", "/abs", "../x", "a/b", "a\\b", "a b", "x\0y"] {
+            assert!(check_segment(bad).is_err(), "{bad:?}");
+        }
+        assert!(check_segment(&"a".repeat(129)).is_err());
+        assert!(check_segment("researcher-1.2_x+y").is_ok());
     }
 
     #[test]

@@ -110,8 +110,91 @@ fn install_guest_timers_refusal() {
     }));
 }
 
+/// Bound the resources of a compile-only child (story 35.7 review): address space, CPU seconds
+/// (the compile timeout), open descriptors, and no core file. Fails closed: a limit that cannot
+/// be set is an error, never a silent unbounded compile.
+///
+/// # Errors
+/// The name of the limit that could not be set and the OS error.
+#[cfg(unix)]
+fn apply_compile_check_limits() -> Result<(), String> {
+    let limits: [(libc::__rlimit_resource_t, u64, &str); 4] = [
+        (
+            libc::RLIMIT_AS,
+            compile::COMPILE_CHECK_ADDRESS_SPACE,
+            "RLIMIT_AS",
+        ),
+        (
+            libc::RLIMIT_CPU,
+            compile::COMPILE_TIMEOUT.as_secs(),
+            "RLIMIT_CPU",
+        ),
+        (
+            libc::RLIMIT_NOFILE,
+            compile::COMPILE_CHECK_NOFILE,
+            "RLIMIT_NOFILE",
+        ),
+        (libc::RLIMIT_CORE, 0, "RLIMIT_CORE"),
+    ];
+    for (resource, value, name) in limits {
+        let limit = libc::rlimit {
+            rlim_cur: value as libc::rlim_t,
+            rlim_max: value as libc::rlim_t,
+        };
+        // SAFETY: `setrlimit` reads one fully initialised `rlimit` and touches no memory of ours.
+        if unsafe { libc::setrlimit(resource, &limit) } != 0 {
+            return Err(format!(
+                "cannot set {name}: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The limits in force, `as=<n> cpu=<n> nofile=<n> core=<n>` (soft values), for the runner's
+/// `--report-limits` test mode.
+#[cfg(unix)]
+#[must_use]
+fn report_limits() -> String {
+    let get = |resource: libc::__rlimit_resource_t| {
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: `getrlimit` writes one `rlimit` we own.
+        let status = unsafe { libc::getrlimit(resource, &mut limit) };
+        if status == 0 {
+            limit.rlim_cur.to_string()
+        } else {
+            "unreadable".to_owned()
+        }
+    };
+    format!(
+        "as={} cpu={} nofile={} core={}",
+        get(libc::RLIMIT_AS),
+        get(libc::RLIMIT_CPU),
+        get(libc::RLIMIT_NOFILE),
+        get(libc::RLIMIT_CORE)
+    )
+}
+
 fn main() -> ExitCode {
     install_guest_timers_refusal();
+    // Test mode (story 35.7 review): apply the compile-check limits and say what is in force.
+    #[cfg(unix)]
+    if std::env::args().nth(1).as_deref() == Some("--report-limits") {
+        return match apply_compile_check_limits() {
+            Ok(()) => {
+                eprintln!("{}", report_limits());
+                ExitCode::from(RunnerExit::Ok as u8)
+            }
+            Err(error) => {
+                eprintln!("maos-wasm-runner: {error}");
+                ExitCode::from(RunnerExit::GenericError as u8)
+            }
+        };
+    }
     let args = match parse_args() {
         Ok(a) => a,
         Err(e) => {
@@ -458,7 +541,11 @@ fn run(args: RunnerArgs) -> Result<(), RunError> {
 
     if args.compile_check {
         // Compile-only mode (story 35.7, D-35.7-10 B): the same configuration, timeout and
-        // refusals as a launch, no instantiation, no frames, no stdio protocol.
+        // refusals as a launch, no instantiation, no frames, no stdio protocol. The compile of
+        // untrusted bytes runs under bounded resources; a limit that cannot be set is refused
+        // (GenericError, which the launch gate reads as unavailable, never as a verdict).
+        #[cfg(unix)]
+        apply_compile_check_limits().map_err(RunError::Other)?;
         return compile::compile_check(wasm_bytes).map_err(RunError::from);
     }
 

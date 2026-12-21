@@ -5,7 +5,7 @@ title: "An operator sees every upgrade refusal before switching binaries, and wa
 parent: epic-35-claims-that-hold
 covers: [R8, R7]
 after: [3, 5, 7]
-refined: false
+refined: true
 hitl: false
 risk: medium
 ---

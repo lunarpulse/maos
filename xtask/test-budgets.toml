@@ -158,6 +158,12 @@ reason = "trybuild compiles every tests/ui compile-fail case"
 owner = "20-12-test-cost-budget-and-review-execution-contract"
 
 [[expensive]]
+binary = "maos-bin::launch_compile_35_7"
+job = "expensive-tests"
+reason = "rustc builds a native blocking stub runner for the compile-gate timeout witness"
+owner = "35-7-maos-spirit-validate-host-gives-the-verdict-boot-gives"
+
+[[expensive]]
 binary = "maos-kernel-core::cgroup_ceiling_smoke"
 job = "cgroup-ceiling-delegated"
 reason = "rustc compiles the native cgroup fixture; needs a delegated cgroup-v2 substrate the job provisions"

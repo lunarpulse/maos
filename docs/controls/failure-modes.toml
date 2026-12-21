@@ -164,9 +164,17 @@ tests = [
   "crates/maos-bin/tests/launch_preflight_35_7.rs::evaluating_a_member_writes_nothing_under_the_host_roots",
   "crates/maos-bin/tests/launch_compile_35_7.rs::a_component_the_engine_refuses_is_launch_compile_failed",
   "crates/maos-bin/tests/launch_compile_35_7.rs::a_missing_runner_is_launch_gate_unavailable",
+  "crates/maos-bin/tests/installed_launch_35_7.rs::an_uncompilable_component_is_refused_before_a_pid_and_journaled_once",
+  "crates/maos-bin/tests/installed_launch_35_7.rs::a_revocation_list_refuses_before_a_pid_and_an_unverifiable_one_refuses_every_member",
+  "crates/maos-bin/tests/preflight_35_7.rs::a_hold_a_revocation_and_a_compile_failure_give_their_dispositions",
+  "crates/maos-bin/tests/preflight_35_7.rs::preflight_leaves_the_data_root_and_registry_root_byte_identical",
+  "crates/maos-bin/tests/launch_parity_35_7.rs::every_refusing_gate_gives_preflight_and_boot_the_same_verdict",
+  "crates/maos-bin/tests/launch_parity_35_7.rs::a_component_that_does_not_compile_and_a_held_one_get_the_same_verdict",
+  "crates/maos-bin/tests/launch_parity_35_7.rs::the_runners_own_compile_of_the_same_bytes_agrees_with_the_compile_gate",
+  "crates/maos-bin/tests/verify_25_1.rs::skip_policy",
 ]
 fault_injection = []
-holds = ["K5"]
+holds = ["K5", "35-7.a"]
 owner = "E35"
 
 [[hole]]
@@ -210,9 +218,11 @@ owner = "E35"
 [[hole]]
 id = 5
 name = "launch_parity"
-controls = []
-status = "open"
-holds = ["K5"]
+controls = ["launch_preflight"]
+status = "closed"
+witness = "crates/maos-bin/tests/launch_parity_35_7.rs::every_refusing_gate_gives_preflight_and_boot_the_same_verdict"
+verify_leg = "claim.hole5.launch_parity"
+holds = ["K5", "35-7.a"]
 owner = "E35"
 
 [[hole]]
