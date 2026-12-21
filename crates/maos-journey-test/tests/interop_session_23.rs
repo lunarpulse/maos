@@ -357,7 +357,17 @@ fn researcher_pass(
         // JR-2: ambient keys must not flip the router default.
         .env("MAOS_OPENAI_API_KEY", "")
         .env("MAOS_ANTHROPIC_API_KEY", "")
-        .env("MAOS_MCP_WEB_URI", mcp.url());
+        .env("MAOS_MCP_WEB_URI", mcp.url())
+        .env(
+            "MAOS_OUTBOUND_PRIVATE",
+            match &credential {
+                // The OAuth exchange touches the issuer too (class `mcp`, D-35.2-01).
+                Credential::OAuth(auth) => [mcp.url(), auth.issuer()]
+                    .map(maos_journey_test::loopback_declaration)
+                    .join(","),
+                _ => maos_journey_test::loopback_declaration(mcp.url()),
+            },
+        );
     match credential {
         Credential::None => {}
         Credential::StaticBearer => {

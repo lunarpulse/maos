@@ -262,4 +262,14 @@ Amended 2026-12-21 by `pch/35.2` (E35 C-2, C-3, AD-18), in the same change as th
   from the old default no longer matches (`endpoint_pin_mismatch`); recompute it from the new URL.
   `maos eval collect` builds its providers through the same factory and reads `MAOS_OUTBOUND_PRIVATE`: its Ollama
   endpoint must be declared as well as equal to the literal default.
+- **MCP.** Every MCP server's HTTP goes through the factory in class `mcp`, the Researcher's servers (`web`,
+  `arxiv`, `github`, `citation-graph`) as well as Butler's (`calendar`, `slack`, `linear`, `figma`). **The
+  Researcher's servers were not policed before: a private or loopback address literal in `MAOS_MCP_<S>_URI` now
+  refuses the boot (`mcp_static_uri_refused`), and a name that resolves to one is refused on each request
+  (`outbound_private_refused`, `outbound_loopback_refused`), unless the endpoint is declared** (`mcp=<scheme>://<host>:<port>`)
+  **or `MAOS_MCP_<S>_ALLOW_PRIVATE=1` is set.** An OAuth server's issuer, its resource-metadata document and its token endpoint are class `mcp` too, each
+  judged on its own endpoint. **Plain `http` to a loopback literal is no longer admitted without the flag or a
+  declaration** (it was, for a static server's resource and for an OAuth pair of loopback literals, whatever was
+  set); with `MAOS_MCP_<S>_ALLOW_PRIVATE` or `MAOS_MCP_<S>_OAUTH_ALLOW_PRIVATE` set the same endpoints answer as before.
+  The OAuth endpoints and `MAOS_MCP_<S>_URI` values are listed by `configured_endpoints`.
 - **Unchanged.** Every existing `MAOS_*` name keeps its meaning; a set variable beats its key.

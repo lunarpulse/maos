@@ -82,8 +82,12 @@ fn the_offline_daemon_refuses_oauth_intent_but_still_sends_a_static_bearer() {
     let oauth_mcp = TcpListener::bind("127.0.0.1:0").unwrap();
     static_mcp.set_nonblocking(true).unwrap();
     oauth_mcp.set_nonblocking(true).unwrap();
-    let static_uri = format!("http://{}/mcp", static_mcp.local_addr().unwrap());
-    let oauth_uri = format!("http://{}/mcp", oauth_mcp.local_addr().unwrap());
+    let (static_addr, oauth_addr) = (
+        static_mcp.local_addr().unwrap(),
+        oauth_mcp.local_addr().unwrap(),
+    );
+    let static_uri = format!("http://{static_addr}/mcp");
+    let oauth_uri = format!("http://{oauth_addr}/mcp");
     let served = std::thread::spawn(move || {
         let end = Instant::now() + Duration::from_secs(25);
         let socket = loop {
@@ -152,6 +156,10 @@ fn the_offline_daemon_refuses_oauth_intent_but_still_sends_a_static_bearer() {
         .env("XDG_DATA_HOME", home.join("xdg"))
         .env("MAOS_OLLAMA_URL", "skip")
         .env("MAOS_SECRETS_BACKEND", "env")
+        .env(
+            "MAOS_OUTBOUND_PRIVATE",
+            format!("mcp=http://{},mcp=http://{}", static_addr, oauth_addr),
+        )
         .env("MAOS_MCP_CALENDAR_URI", static_uri)
         .env("MAOS_MCP_CALENDAR_BEARER", " offline-static-fixture ")
         .env("MAOS_MCP_SLACK_URI", oauth_uri)

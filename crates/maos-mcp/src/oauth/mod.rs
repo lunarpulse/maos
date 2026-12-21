@@ -37,6 +37,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use maos_domain::outbound::OutboundRefusal;
+use maos_domain::outbound::PolicedPort;
 use maos_domain::ports::io_subsystem::{IoError, IoSubsystemPort};
 use maos_domain::ports::mcp::CallScope;
 use zeroize::Zeroizing;
@@ -334,7 +335,7 @@ impl OAuthConfig {
 /// Deliberately not `Debug`: it holds the client secret and the token.
 pub struct OAuthClient {
     shared: Arc<OAuthShared>,
-    io: Arc<dyn IoSubsystemPort>,
+    io: PolicedPort,
 }
 
 /// What every view of one server's OAuth client shares. No per-call state.
@@ -382,7 +383,7 @@ impl OAuthClient {
     /// outside the literal-loopback exception, or invalid client credentials.
     pub fn new(
         config: OAuthConfig,
-        io: Arc<dyn IoSubsystemPort>,
+        io: PolicedPort,
         clock: Arc<dyn Clock>,
         wait: Duration,
     ) -> Result<Self, OAuthError> {
@@ -415,7 +416,7 @@ impl OAuthClient {
     /// A view over the SAME shared state (discovery cache, token cell, flight) that fetches
     /// through `io`: the per-call, scoped port of one call. No per-call state is shared.
     #[must_use]
-    pub fn with_io(&self, io: Arc<dyn IoSubsystemPort>) -> OAuthClient {
+    pub fn with_io(&self, io: PolicedPort) -> OAuthClient {
         OAuthClient {
             shared: Arc::clone(&self.shared),
             io,
@@ -424,7 +425,7 @@ impl OAuthClient {
 
     /// This view again (same shared state, same port).
     pub(crate) fn share(&self) -> OAuthClient {
-        self.with_io(Arc::clone(&self.io))
+        self.with_io(self.io.clone())
     }
 
     /// The canonical URI of the server this client serves: the `resource` of its token requests.
@@ -1167,7 +1168,7 @@ mod tests {
                 "client-id".into(),
                 "client-secret".into(),
             ),
-            Arc::new(Idle),
+            maos_domain::outbound::fixture::policed(Idle),
             Arc::new(MonotonicClock::new()),
             Duration::from_secs(10),
         )
@@ -1201,7 +1202,7 @@ mod tests {
         let gate = Arc::new(Gate::default());
         let port_a = Scripted::new(&scope_a, Some(&gate));
         let port_b = Scripted::new(&scope_b, None);
-        let view_a = client.with_io(port_a.clone());
+        let view_a = client.with_io(maos_domain::outbound::fixture::policed(port_a.clone()));
         let leader = {
             let scope = scope_a.clone();
             std::thread::spawn(move || view_a.after_unauthorized_scoped(&scope, None, None))
@@ -1213,7 +1214,7 @@ mod tests {
             .clone()
             .expect("the leader registered its flight");
         let baseline = Arc::strong_count(&flight);
-        let view_b = client.with_io(port_b.clone());
+        let view_b = client.with_io(maos_domain::outbound::fixture::policed(port_b.clone()));
         let waiter = {
             let scope = scope_b.clone();
             std::thread::spawn(move || view_b.after_unauthorized_scoped(&scope, None, None))
@@ -1244,7 +1245,7 @@ mod tests {
         let gate = Arc::new(Gate::default());
         let port_a = Scripted::new(&scope_a, Some(&gate));
         let port_b = Scripted::new(&scope_b, None);
-        let view_a = client.with_io(port_a.clone());
+        let view_a = client.with_io(maos_domain::outbound::fixture::policed(port_a.clone()));
         let leader = {
             let scope = scope_a.clone();
             std::thread::spawn(move || view_a.after_unauthorized_scoped(&scope, None, None))
@@ -1252,7 +1253,7 @@ mod tests {
         gate.wait_arrived();
         let flight = client.cell().flight.clone().expect("flight");
         let baseline = Arc::strong_count(&flight);
-        let view_b = client.with_io(port_b.clone());
+        let view_b = client.with_io(maos_domain::outbound::fixture::policed(port_b.clone()));
         let joiner = {
             let scope = scope_b.clone();
             std::thread::spawn(move || view_b.after_unauthorized_scoped(&scope, None, None))
@@ -1277,14 +1278,19 @@ mod tests {
         let client = shared_client();
         let scope_a = test_scope(30);
         let gate = Arc::new(Gate::default());
-        let view_a = client.with_io(Scripted::new(&scope_a, Some(&gate)));
+        let view_a = client.with_io(maos_domain::outbound::fixture::policed(Scripted::new(
+            &scope_a,
+            Some(&gate),
+        )));
         let leader = {
             let scope = scope_a.clone();
             std::thread::spawn(move || view_a.after_unauthorized_scoped(&scope, None, None))
         };
         gate.wait_arrived();
         let expired = CallScope::new(Instant::now(), false, CallId::generate());
-        let view_w = client.with_io(Scripted::new(&expired, None));
+        let view_w = client.with_io(maos_domain::outbound::fixture::policed(Scripted::new(
+            &expired, None,
+        )));
         let (sender, receiver) = std::sync::mpsc::channel();
         let waiter = std::thread::spawn(move || {
             let _ = sender.send(view_w.acquire_scoped(&expired, None, None, true).err());
@@ -1307,7 +1313,7 @@ mod tests {
         let client = shared_client();
         let scope = test_scope(30);
         let port = Scripted::new(&scope, None);
-        let view = client.with_io(port.clone());
+        let view = client.with_io(maos_domain::outbound::fixture::policed(port.clone()));
         let first = view
             .after_unauthorized_scoped(&scope, None, None)
             .expect("the one acquisition");

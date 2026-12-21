@@ -1,6 +1,7 @@
 //! Admission-time blocking HTTP/TLS leaf; no kernel or asynchronous network stack.
 //! Production authenticates both WebPKI transport and an operator-pinned registry.
 use crate::server::DeadlineStream;
+use maos_domain::outbound::{ResolveFailed, ResolveHost, VettedUrl};
 use maos_domain::ports::io_subsystem::{HttpExchange, IoError, IoSubsystemPort};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -11,9 +12,25 @@ pub struct RegistryHttp {
     url: url::Url,
     security: crate::security::RegistrySecurityConfig,
     exchange_timeout: Duration,
+    /// `Some` on a view bound to the addresses the outbound policy vetted for this host name:
+    /// the connection goes to exactly those, never to a second lookup's answer.
+    pinned: Option<Vec<std::net::SocketAddr>>,
     #[cfg(feature = "tls")]
     tls: Option<std::sync::Arc<rustls::ClientConfig>>,
 }
+
+/// Name resolution for the outbound policy, with the registry's own bounded resolver.
+pub struct RegistryResolver;
+
+impl ResolveHost for RegistryResolver {
+    fn resolve(&self, host: &str, port: u16) -> Result<Vec<std::net::IpAddr>, ResolveFailed> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        resolve_addresses(host, port, deadline)
+            .map(|addresses| addresses.iter().map(std::net::SocketAddr::ip).collect())
+            .map_err(|_| ResolveFailed)
+    }
+}
+
 impl RegistryHttp {
     pub fn new(
         uri: &str,
@@ -51,12 +68,37 @@ impl RegistryHttp {
             url,
             security,
             exchange_timeout: Duration::from_secs(30),
+            pinned: None,
             #[cfg(feature = "tls")]
             tls,
         })
     }
 }
 impl IoSubsystemPort for RegistryHttp {
+    /// One exchange per request on a fresh connection; a 3xx answer is returned as the status and
+    /// never followed.
+    fn never_follows_redirects(&self) -> bool {
+        true
+    }
+
+    /// A view of this endpoint that connects only to the vetted addresses (Story 35.2, D-35.2-02).
+    fn bind(&self, vetted: &VettedUrl) -> Result<Box<dyn IoSubsystemPort>, IoError> {
+        if self.url.host_str() != Some(vetted.host_str())
+            || self.url.port_or_known_default() != Some(vetted.port())
+        {
+            return Err(IoError::InvalidUrl("registry endpoint changed".into()));
+        }
+        Ok(Box::new(Self {
+            uri: vetted.as_str().to_owned(),
+            url: self.url.clone(),
+            security: self.security.clone(),
+            exchange_timeout: self.exchange_timeout,
+            pinned: Some(vetted.socket_addrs()),
+            #[cfg(feature = "tls")]
+            tls: self.tls.clone(),
+        }))
+    }
+
     fn http_get(&self, _url: &str) -> Result<Vec<u8>, IoError> {
         Err(IoError::InvalidUrl(
             "registry transport supports POST only".into(),
@@ -96,7 +138,9 @@ impl IoSubsystemPort for RegistryHttp {
             .port_or_known_default()
             .ok_or_else(|| IoError::InvalidUrl("missing port".into()))?;
         let path = self.url.path();
-        let stream = if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        let stream = if let Some(pinned) = &self.pinned {
+            connect_addresses(pinned.iter().copied(), deadline)
+        } else if let Ok(ip) = host.parse::<std::net::IpAddr>() {
             connect_addresses([std::net::SocketAddr::new(ip, port)], deadline)
         } else {
             connect_addresses(

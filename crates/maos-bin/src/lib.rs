@@ -140,6 +140,9 @@ pub mod loopback_cast;
 /// Story 23-1 — the composition-root wiring of MCP OAuth (client-credentials) for one server.
 #[cfg(feature = "network")]
 pub mod mcp_oauth;
+/// Story 18-8 CR-5, Story 35.2 — one `--live` MCP server's policed client (Butler and Researcher).
+#[cfg(feature = "network")]
+pub mod mcp_live;
 /// Story 31.3 — the reviewed provider profile file: one cached parse, one model precedence.
 #[cfg(feature = "network")]
 pub mod model_profiles;

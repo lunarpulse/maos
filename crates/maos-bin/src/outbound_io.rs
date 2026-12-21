@@ -125,12 +125,23 @@ pub fn write_provider_endpoint_undeclared(
 /// The inner adapter a class's port is built on: a recipe the factory builds, never an instance a
 /// caller passes in.
 #[cfg(feature = "network")]
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone)]
 pub enum Inner {
     /// The kernel's I/O adapter (10 MiB responses).
     Kernel,
     /// The bounded `TimedHttp` adapter with these timeouts (64 KiB responses, the receipt rule).
     TimedHttp(maos_secrets::timed_http::Timeouts),
+    /// `TimedHttp` for OAuth exchanges (`TimedHttp::for_oauth`): an absolute deadline even for
+    /// literal addresses, which the outbound policy need not bind.
+    TimedHttpOAuth(maos_secrets::timed_http::Timeouts),
+    /// One call's view of `TimedHttp::for_oauth` (`TimedHttp::scoped`): every exchange ends by the
+    /// scope's wall, registers its socket with the scope and reads at most `max_response` bytes.
+    TimedHttpScoped {
+        timeouts: maos_secrets::timed_http::Timeouts,
+        scope: maos_domain::ports::mcp::CallScope,
+        max_response: usize,
+        channel: maos_domain::ports::mcp::Channel,
+    },
 }
 
 /// The one place an inner HTTP adapter is built and wrapped in the outbound policy: `flags` is
@@ -165,6 +176,31 @@ pub fn for_class(
                 allowance,
             )
             .expect("TimedHttp never follows a redirect"),
+        ),
+        Inner::TimedHttpOAuth(timeouts) => PolicedPort::new(
+            PolicedIo::new(
+                maos_secrets::timed_http::TimedHttp::for_oauth(timeouts),
+                resolver,
+                allowance,
+            )
+            .expect("TimedHttp never follows a redirect"),
+        ),
+        Inner::TimedHttpScoped {
+            timeouts,
+            scope,
+            max_response,
+            channel,
+        } => PolicedPort::new(
+            PolicedIo::new(
+                maos_secrets::timed_http::TimedHttp::for_oauth(timeouts).scoped(
+                    scope,
+                    max_response,
+                    channel,
+                ),
+                resolver,
+                allowance,
+            )
+            .expect("a scoped TimedHttp never follows a redirect"),
         ),
     }
 }
@@ -216,6 +252,10 @@ pub fn configured_endpoints(
     ] {
         if let Some(uri) = non_empty(settings, &format!("MAOS_MCP_{stem}_URI")) {
             found.push((OutboundClass::Mcp, uri.to_owned()));
+        }
+        // The OAuth authorization server of a server is class `mcp` too (D-35.2-01 A).
+        if let Some(issuer) = non_empty(settings, &format!("MAOS_MCP_{stem}_OAUTH_ISSUER")) {
+            found.push((OutboundClass::Mcp, issuer.to_owned()));
         }
     }
     for (class, name) in [

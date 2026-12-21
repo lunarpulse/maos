@@ -639,7 +639,7 @@ impl maos_mcp::oauth::Clock for WallClock {
 
 /// The long-lived client of one server (era and token state live in it).
 fn client_for(name: &'static str, url: &str, oauth: bool) -> McpClientImpl {
-    let dead: Arc<dyn IoSubsystemPort> = Arc::new(Dead);
+    let dead = maos_domain::outbound::fixture::policed(Dead);
     #[cfg(feature = "online-adapters")]
     let http = if oauth {
         let client = maos_mcp::oauth::OAuthClient::new(
@@ -649,7 +649,7 @@ fn client_for(name: &'static str, url: &str, oauth: bool) -> McpClientImpl {
                 "client-id".into(),
                 "client-secret".into(),
             ),
-            Arc::clone(&dead),
+            dead.clone(),
             Arc::new(WallClock(Instant::now())),
             Duration::from_secs(10),
         )
@@ -989,8 +989,8 @@ impl LaneHooks for Hooks {
     fn scoped_io(&self, server: &str, scope: &CallScope) -> Option<ScopedIo> {
         let fake = self.fakes.lock().unwrap().get(server).cloned()?;
         let oauth = fake.cfg().oauth;
-        let port = |channel| -> Arc<dyn IoSubsystemPort> {
-            Arc::new(Port {
+        let port = |channel| -> maos_domain::outbound::PolicedPort {
+            maos_domain::outbound::fixture::policed(Port {
                 fake: Arc::clone(&fake),
                 scope: scope.clone(),
                 channel,
@@ -1301,6 +1301,7 @@ impl Rig {
                         ServerPolicy {
                             resource: OutboundPolicy::strict(),
                             oauth: oauth.then(OutboundPolicy::strict),
+                            declarations: Default::default(),
                         },
                         maos_bin::bounded_resolver::system(),
                     )
@@ -1842,6 +1843,7 @@ fn late_resolver(oauth: bool, cancelled: bool) {
                     ServerPolicy {
                         resource: policy,
                         oauth: oauth.then_some(policy),
+                        declarations: Default::default(),
                     },
                     resolver.clone(),
                 )

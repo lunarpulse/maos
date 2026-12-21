@@ -81,7 +81,7 @@ use maos_director_surface::notification::{NotificationDispatcher, TerminalChanne
 use maos_domain::invariants::i1::{IntentClass, Scope};
 #[cfg(feature = "network")]
 use maos_kernel_core::api::{
-    CapabilityRegistryAdapter, IacBusAdapter, IoSubsystemAdapter, TelemetryStreamAdapter,
+    CapabilityRegistryAdapter, IacBusAdapter, TelemetryStreamAdapter,
 };
 #[cfg(feature = "network")]
 use maos_kernel_core::hot_swap::HotSwapCoordinator;
@@ -1501,21 +1501,31 @@ fn stop_butler_mcp(slot: &ButlerMcpSlot) {
 /// Story 23-9 — one `--live` Butler server: its long-lived client (era and token state shared
 /// by every call) and the outbound policy of its per-call views. `Ok(None)` when the server is
 /// unconfigured; a **refused configuration** (D-23-9-22 A: a static server's strict policy,
-/// `MAOS_MCP_<S>_ALLOW_PRIVATE`) is `Err` naming the setting, and the boot fails on it.
+/// `MAOS_MCP_<S>_ALLOW_PRIVATE` or an `mcp` declaration, Story 35.2) is `Err` naming the setting,
+/// and the boot fails on it.
 #[cfg(feature = "network")]
 fn butler_endpoint(
-    io: &Arc<dyn maos_domain::ports::IoSubsystemPort>,
+    declarations: &maos_domain::outbound_declaration::Declarations,
     secrets: &dyn maos_domain::ports::SecretStore,
     server: maos_domain::ports::McpServer,
     name: &'static str,
     uri: String,
     oauth_secret: maos_bin::mcp_oauth::SecretEnv,
 ) -> Result<Option<maos_bin::butler_lanes::ServerEndpoint>, String> {
-    let policy_uri = uri.clone();
-    let client = match live_mcp_client(io, secrets, server, uri, oauth_secret) {
-        Ok(Some(client)) => client,
+    let (client, policy) = match maos_bin::mcp_live::live_mcp_client(
+        declarations,
+        secrets,
+        server,
+        uri,
+        oauth_secret,
+        &|name| std::env::var_os(name),
+    ) {
+        Ok(Some(wired)) => wired,
         Ok(None) => return Ok(None),
-        Err(error) => {
+        Err(maos_bin::mcp_live::LiveMcpError::Refused(refusal)) => {
+            return Err(format!("butler {name} MCP server refused: {refusal}"))
+        }
+        Err(maos_bin::mcp_live::LiveMcpError::Build(error)) => {
             eprintln!(
                 "maos run: warning — failed to construct the {name} MCP client for --live: \
                  {error}. Butler will fall back to fixture-replay scenario."
@@ -1523,15 +1533,6 @@ fn butler_endpoint(
             return Ok(None);
         }
     };
-    let policy = maos_bin::mcp_oauth::server_policy(
-        server,
-        &policy_uri,
-        maos_bin::mcp_oauth::EnvReader {
-            read: &|var| std::env::var_os(var),
-            secret: oauth_secret,
-        },
-    )
-    .map_err(|refusal| format!("butler {name} MCP server refused: {refusal}"))?;
     Ok(Some(maos_bin::butler_lanes::ServerEndpoint::new(
         name,
         client,
@@ -1542,80 +1543,6 @@ fn butler_endpoint(
     )))
 }
 
-/// Story 18-8 CR-5 — one `--live` MCP server's client, for Butler and the
-/// Researcher. The JSON-RPC server name and the bearer key both derive from
-/// `server` (review TIA-4: no server is wired under another's name or
-/// bearer). Review ruling D-18-8-R1: a bearer lookup error leaves only THIS
-/// server unconfigured, warned with the error kind — never the value.
-#[cfg(feature = "network")]
-fn live_mcp_client(
-    io: &Arc<dyn maos_domain::ports::IoSubsystemPort>,
-    secrets: &dyn maos_domain::ports::SecretStore,
-    server: maos_domain::ports::McpServer,
-    uri: String,
-    oauth_secret: maos_bin::mcp_oauth::SecretEnv,
-) -> Result<Option<maos_mcp::McpClientImpl>, maos_domain::ports::mcp::McpError> {
-    use maos_domain::ports::{mcp::McpTransportId, SecretKey, SecretStoreError};
-    let key = SecretKey::McpBearer(server);
-    let name = key
-        .as_str()
-        .trim_start_matches("mcp-")
-        .trim_end_matches("-bearer");
-    if uri.is_empty() {
-        return Ok(None);
-    }
-    let bearer = match secrets.get(key) {
-        Ok(bearer) => bearer,
-        Err(error) => {
-            let kind = match error {
-                SecretStoreError::Unavailable(_) => "unavailable",
-                SecretStoreError::Access(_) => "access failed",
-                SecretStoreError::InvalidEncoding => "invalid encoding",
-            };
-            eprintln!(
-                "maos run: warning — the {name} MCP bearer lookup failed (secret store: {kind}); \
-                 {name} is unconfigured for this run"
-            );
-            return Ok(None);
-        }
-    };
-    // Story 23-1 — a server with `MAOS_MCP_<S>_OAUTH_*` set takes its token from its
-    // authorization server (D-23-1-09 A: a static bearer beside it refuses the server).
-    let oauth_env = maos_bin::mcp_oauth::EnvReader {
-        read: &|name| std::env::var_os(name),
-        secret: oauth_secret,
-    };
-    let transport =
-        match maos_bin::mcp_oauth::wire(io, secrets, server, &uri, bearer.is_some(), oauth_env) {
-            Ok(Some(transport)) => transport,
-            Ok(None) => maos_mcp::transport::streamable_http::StreamableHttpTransport::new(
-                Arc::clone(io),
-                uri,
-                bearer,
-            ),
-            Err(code) => {
-                eprintln!(
-                    "maos run: warning — the {name} MCP server is unconfigured for this run \
-                 ({code})"
-                );
-                return Ok(None);
-            }
-        };
-    let entry = maos_mcp::McpServerEntry {
-        name: name.into(),
-        transport: McpTransportId::StreamableHttp,
-        fallback_transport: None,
-    };
-    maos_mcp::McpClientImpl::new(
-        std::collections::BTreeMap::from([(
-            McpTransportId::StreamableHttp,
-            Arc::new(transport) as Arc<dyn maos_mcp::McpTransport>,
-        )]),
-        McpTransportId::StreamableHttp,
-        std::collections::BTreeMap::from([(name.to_owned(), entry)]),
-    )
-    .map(Some)
-}
 /// Story 18-3 (review rulings D-18-3-R1/R2) — the `--live` Researcher MCP
 /// wiring every Researcher of the root takes (boot arm, door `load`, hot-swap
 /// successor): `None` when no `MAOS_MCP_*_URI` names a Researcher server (each
@@ -1625,7 +1552,7 @@ fn live_mcp_client(
 #[cfg(feature = "network")]
 #[allow(clippy::too_many_arguments)]
 fn researcher_mcp_builder(
-    io: &Arc<dyn maos_domain::ports::IoSubsystemPort>,
+    declarations: &maos_domain::outbound_declaration::Declarations,
     secrets: &dyn maos_domain::ports::SecretStore,
     oauth_secrets: &[maos_bin::mcp_oauth::SecretEnv; 8],
     capability: &Arc<CapabilityRegistryAdapter>,
@@ -1670,13 +1597,15 @@ fn researcher_mcp_builder(
 
     // Story 18-8 CR-5 — each server's client and bearer.
     let client = |server, var: &str| {
-        live_mcp_client(
-            io,
+        maos_bin::mcp_live::live_mcp_client(
+            declarations,
             secrets,
             server,
             std::env::var(var).unwrap_or_default(),
             oauth_secrets[server as usize],
+            &|name| std::env::var_os(name),
         )
+        .map(|wired| wired.map(|(client, _policy)| client))
         .map_err(|e| format!("researcher --live MCP client ({var}) failed to build: {e}"))
     };
     let client = ResearcherLiveMcpClient {
@@ -2579,8 +2508,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let notification_dispatcher = Arc::new(dispatcher);
 
-    let io = IoSubsystemAdapter::new();
-    let io_arc: Arc<dyn maos_domain::ports::IoSubsystemPort> = Arc::new(io);
     let telemetry_stream = Arc::new(TelemetryStreamAdapter::default());
 
     // FIXME(1b.3): signing key MUST come from OS keyring / maos-secrets.
@@ -5279,7 +5206,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }),
             mcp: match live {
                 true => researcher_mcp_builder(
-                    &io_arc,
+                    &outbound_declarations,
                     secret_store.as_ref(),
                     &oauth_secrets,
                     &capability,
@@ -8097,7 +8024,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         // strict (D-23-9-22 A); a refused configuration fails the boot.
                         if run.live {
                             use maos_domain::ports::McpServer;
-                            let mcp_io = Arc::clone(&io_arc);
                             let mut endpoints = Vec::new();
                             for (server, name, uri_var) in [
                                 (McpServer::Calendar, "calendar", "MAOS_MCP_CALENDAR_URI"),
@@ -8107,7 +8033,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             ] {
                                 let uri = std::env::var(uri_var).unwrap_or_default();
                                 if let Some(endpoint) = butler_endpoint(
-                                    &mcp_io,
+                                    &outbound_declarations,
                                     secret_store.as_ref(),
                                     server,
                                     name,
@@ -18579,6 +18505,7 @@ mod tests {
                 maos_bin::mcp_oauth::ServerPolicy {
                     resource: maos_domain::outbound::OutboundPolicy::strict(),
                     oauth: None,
+                    declarations: maos_domain::outbound_declaration::Declarations::default(),
                 },
                 maos_bin::bounded_resolver::system(),
             )

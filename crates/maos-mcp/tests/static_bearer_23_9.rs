@@ -83,7 +83,7 @@ struct Env {
 
 impl Env {
     fn new(call: &str) -> Env {
-        let dead: Arc<dyn IoSubsystemPort> = Arc::new(Port {
+        let dead = maos_domain::outbound::fixture::policed(Port {
             scope: scope(false),
             call: String::new(),
             calls: Arc::default(),
@@ -111,7 +111,7 @@ impl Env {
     fn view(&self, scope: &CallScope) -> ScopedIo {
         ScopedIo {
             scope: scope.clone(),
-            resource: Arc::new(Port {
+            resource: maos_domain::outbound::fixture::policed(Port {
                 scope: scope.clone(),
                 call: self.call.clone(),
                 calls: Arc::clone(&self.calls),

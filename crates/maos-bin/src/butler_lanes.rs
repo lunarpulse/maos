@@ -11,8 +11,9 @@
 //!   lease's `Drop` performs **no I/O**: after a worker panic it finalizes an open claim
 //!   state-only, marks a pending intent unresolved and quarantines the lane.
 //! - **Scoped transport.** Per call the bin builds a resource view and (for an OAuth server) an
-//!   OAuth view, both `PolicedIo<TimedHttp(scoped), ScopedResolver>`, over the server's one
-//!   long-lived `McpClientImpl` (era and token state are shared, the I/O is per call).
+//!   OAuth view, both a `PolicedPort` from `outbound_io::for_class` (class `mcp`) over scoped
+//!   `TimedHttp`, over the server's one long-lived `McpClientImpl` (era and token state are
+//!   shared, the I/O is per call).
 //! - **Reads.** [`LiveButlerMcpPort::paired_read`] submits the Calendar and Slack jobs, then
 //!   waits for both results or the firing's death, then cancels the call scopes.
 //! - **Write.** [`door_pick`] is the Director chain D1..D6 and the waiter's terminal protocol;
@@ -28,12 +29,12 @@ use std::thread::{self, JoinHandle, ThreadId};
 use std::time::{Duration, Instant};
 
 use maos_domain::invariants::i1::CapabilityToken;
-use maos_domain::outbound::{OutboundRefusal, PolicedIo, ResolveFailed, ResolveHost};
+use maos_domain::outbound::{ResolveFailed, ResolveHost};
+use maos_domain::outbound_declaration::OutboundClass;
 use maos_domain::ports::mcp::{
     AuditState, CallId, CallScope, Channel, ClaimStage, ClaimToken, IntentState, McpClientPort,
     McpError, NotDispatchedReason, Outcome, TerminalKind, UnknownDetail,
 };
-use maos_domain::ports::IoSubsystemPort;
 use maos_kernel_core::api::{FiringScope, McpClientAdapter, ScopeRefusal};
 use maos_kernel_core::capability::CapabilityRegistryAdapter;
 use maos_kernel_core::iac::TransparencyLogAdapter;
@@ -44,10 +45,11 @@ use maos_kernel_core::scheduler::control_block::{
 use maos_kernel_core::scheduler::HookDispatcher;
 use maos_kernel_core::telemetry::iac_rt::IacRtMetrics;
 use maos_mcp::{McpClient, McpClientImpl, ScopedIo};
-use maos_secrets::timed_http::{TimedHttp, Timeouts};
+use maos_secrets::timed_http::Timeouts;
 
 use crate::bounded_resolver::{BoundedResolver, RESOLVE_DEADLINE};
 use crate::mcp_oauth::ServerPolicy;
+use crate::outbound_io::{for_class, Inner};
 
 /// How long after the cancel the waiter lets the worker ack before it applies the knowledge
 /// table of the terminal protocol.
@@ -610,7 +612,7 @@ pub trait LaneHooks: Send + Sync {
     fn before_liveness(&self, _server: &str) {}
 
     /// Replaces the per-call I/O views of a server's scoped client (a scripted I/O port).
-    /// `None` builds the production `PolicedIo<TimedHttp, ScopedResolver>` views.
+    /// `None` builds the production views (`ServerEndpoint::production_io`).
     fn scoped_io(&self, _server: &str, _scope: &CallScope) -> Option<ScopedIo> {
         None
     }
@@ -686,36 +688,44 @@ impl ServerEndpoint {
     /// an OAuth server, the OAuth view with the per-server OAuth policy; both resolve through
     /// the call's [`ScopedResolver`].
     ///
-    /// # Errors
-    /// The outbound refusal of an unusable inner port.
-    pub fn production_io(&self, scope: &CallScope) -> Result<ScopedIo, OutboundRefusal> {
+    ///
+    /// Both views come from the one factory in class `mcp` (D-35.2-01 A): the server's flags are
+    /// the base policy and the operator's declarations add their exact endpoints.
+    #[must_use]
+    pub fn production_io(&self, scope: &CallScope) -> ScopedIo {
         let resolver = ScopedResolver::new(self.resolver.clone(), scope.clone());
-        let resource = PolicedIo::new(
-            TimedHttp::for_oauth(RESOURCE_TIMEOUTS).scoped(
-                scope.clone(),
-                RESOURCE_MAX_RESPONSE,
-                Channel::Resource,
-            ),
+        let declarations = &self.policy.declarations;
+        let resource = for_class(
+            OutboundClass::Mcp,
+            declarations,
             resolver.clone(),
             self.policy.resource,
-        )?;
-        let oauth = match self.policy.oauth {
-            Some(policy) => Some(Arc::new(PolicedIo::new(
-                TimedHttp::for_oauth(Timeouts::default()).scoped(
-                    scope.clone(),
-                    AUTH_MAX_RESPONSE,
-                    Channel::Auth,
-                ),
+            Inner::TimedHttpScoped {
+                timeouts: RESOURCE_TIMEOUTS,
+                scope: scope.clone(),
+                max_response: RESOURCE_MAX_RESPONSE,
+                channel: Channel::Resource,
+            },
+        );
+        let oauth = self.policy.oauth.map(|policy| {
+            for_class(
+                OutboundClass::Mcp,
+                declarations,
                 resolver,
                 policy,
-            )?) as Arc<dyn IoSubsystemPort>),
-            None => None,
-        };
-        Ok(ScopedIo {
+                Inner::TimedHttpScoped {
+                    timeouts: Timeouts::default(),
+                    scope: scope.clone(),
+                    max_response: AUTH_MAX_RESPONSE,
+                    channel: Channel::Auth,
+                },
+            )
+        });
+        ScopedIo {
             scope: scope.clone(),
-            resource: Arc::new(resource),
+            resource,
             oauth,
-        })
+        }
     }
 
     /// The scoped client of one call.
@@ -727,12 +737,9 @@ impl ServerEndpoint {
         scope: &CallScope,
         hooks: &dyn LaneHooks,
     ) -> Result<Arc<dyn McpClient + Send + Sync>, McpError> {
-        let io = match hooks.scoped_io(self.name, scope) {
-            Some(io) => io,
-            None => self
-                .production_io(scope)
-                .map_err(|_| McpError::NotDispatched(NotDispatchedReason::NoScopedTransport))?,
-        };
+        let io = hooks
+            .scoped_io(self.name, scope)
+            .unwrap_or_else(|| self.production_io(scope));
         let client: Arc<dyn McpClient + Send + Sync> = Arc::new(self.client.scoped(io));
         Ok(hooks.wrap_client(self.name, client))
     }

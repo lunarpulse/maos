@@ -19,7 +19,9 @@ use base64::Engine as _;
 use maos_bin::mcp_oauth::{build, env_name, read_settings, wire, EnvReader, SecretEnv, Wiring};
 use maos_domain::invariants::i1::{IntentClass, Scope};
 use maos_domain::invariants::i9::SandboxTier;
-use maos_domain::outbound::{ResolveFailed, ResolveHost};
+use maos_domain::outbound::fixture::policed;
+use maos_domain::outbound::{PolicedPort, ResolveFailed, ResolveHost};
+use maos_domain::outbound_declaration::Declarations;
 use maos_domain::ports::io_subsystem::IoSubsystemPort;
 use maos_domain::ports::mcp::{McpClientPort, McpRequest, McpTransportId};
 use maos_domain::ports::{McpServer, SecretDeleteStatus, SecretKey, SecretStore, SecretStoreError};
@@ -130,6 +132,20 @@ fn protect(
     );
 }
 
+/// The `mcp` declaration of every plain-`http` loopback literal among `urls`: the fixture servers
+/// these tests start are loopback, and an undeclared loopback endpoint is refused (Story 35.2).
+fn loopback_declarations(urls: &[&str]) -> Declarations {
+    let elements: Vec<String> = urls
+        .iter()
+        .filter(|raw| {
+            raw.strip_prefix("http://")
+                .is_some_and(|rest| rest.starts_with("127.") || rest.starts_with("[::1]"))
+        })
+        .map(|raw| maos_journey_test::loopback_declaration(raw))
+        .collect();
+    Declarations::parse(&elements.join(",")).expect("loopback declarations")
+}
+
 fn timeouts() -> Timeouts {
     Timeouts::default()
 }
@@ -143,7 +159,7 @@ fn transport_with<R: ResolveHost + 'static>(
     wiring: Wiring<R>,
 ) -> StreamableHttpTransport {
     transport_over(
-        Arc::new(IoSubsystemAdapter::new()),
+        policed(IoSubsystemAdapter::new()),
         mcp_url,
         issuer,
         server,
@@ -154,7 +170,7 @@ fn transport_with<R: ResolveHost + 'static>(
 /// The same production wiring over an explicit resource port (a scripted one lets a test
 /// choose the exact headers of each response; discovery and token requests stay real).
 fn transport_over<R: ResolveHost + 'static>(
-    io: Arc<dyn IoSubsystemPort>,
+    io: PolicedPort,
     mcp_url: &str,
     issuer: &str,
     server: McpServer,
@@ -183,6 +199,7 @@ fn transport_over<R: ResolveHost + 'static>(
         .to_owned(),
         &settings,
         wiring,
+        &loopback_declarations(&[mcp_url, issuer]),
     ) {
         Ok(transport) => transport,
         Err(code) => panic!("the configuration was refused: {code}"),
@@ -506,7 +523,7 @@ fn transport_scripted(
     auth: &OAuthFixture,
 ) -> StreamableHttpTransport {
     transport_over(
-        Arc::clone(port) as Arc<dyn IoSubsystemPort>,
+        policed(Arc::clone(port)),
         mcp.url(),
         auth.issuer(),
         McpServer::Web,
@@ -1021,7 +1038,7 @@ fn the_extension_is_declared_for_the_oauth_server_only() {
     // A server without OAuth stays byte-identical (D-23-1-20 A).
     let plain = ConformantMcp::start(McpEra::Modern, Some("static-bearer"));
     let static_transport = StreamableHttpTransport::new(
-        Arc::new(IoSubsystemAdapter::new()),
+        policed(IoSubsystemAdapter::new()),
         plain.url().to_owned(),
         Some("static-bearer".into()),
     );
@@ -1469,6 +1486,12 @@ fn daemon_stderr_and_persisted_spirit_surfaces_do_not_echo_oauth_credentials() {
         .env("MAOS_SECRETS_BACKEND", "env")
         .env("MAOS_OLLAMA_URL", "skip")
         .env("MAOS_MCP_CALENDAR_URI", mcp.url())
+        .env(
+            "MAOS_OUTBOUND_PRIVATE",
+            [mcp.url(), auth.issuer(), unconfigured.url()]
+                .map(maos_journey_test::loopback_declaration)
+                .join(","),
+        )
         .env(env_name(McpServer::Calendar, "ISSUER"), auth.issuer())
         .env(env_name(McpServer::Calendar, "CLIENT_ID"), CLIENT_ID)
         .env(env_name(McpServer::Calendar, "CLIENT_SECRET"), SECRET)
@@ -1585,6 +1608,12 @@ fn run_daemon(mcp: &ConformantMcp, auth: &OAuthFixture) -> DaemonRun {
         .env("MAOS_SECRETS_BACKEND", "env")
         .env("MAOS_OLLAMA_URL", "skip")
         .env("MAOS_MCP_CALENDAR_URI", mcp.url())
+        .env(
+            "MAOS_OUTBOUND_PRIVATE",
+            [mcp.url(), auth.issuer()]
+                .map(maos_journey_test::loopback_declaration)
+                .join(","),
+        )
         .env(env_name(McpServer::Calendar, "ISSUER"), auth.issuer())
         .env(env_name(McpServer::Calendar, "CLIENT_ID"), CLIENT_ID)
         .env(env_name(McpServer::Calendar, "CLIENT_SECRET"), SECRET)
@@ -1732,7 +1761,7 @@ fn the_daemon_reports_insufficient_scope_typed_for_a_real_challenge_only() {
 fn a_401_without_oauth_configured_stays_unauthorized_and_makes_no_discovery() {
     let mcp = ConformantMcp::start(McpEra::Modern, Some("right-bearer"));
     let wrong = StreamableHttpTransport::new(
-        Arc::new(IoSubsystemAdapter::new()),
+        policed(IoSubsystemAdapter::new()),
         mcp.url().to_owned(),
         Some("wrong-bearer".into()),
     );
@@ -1846,11 +1875,12 @@ fn remote_and_mixed_cleartext_resource_configurations_are_refused_at_the_root() 
     ] {
         assert!(matches!(
             build(
-                Arc::new(IoSubsystemAdapter::new()),
+                policed(IoSubsystemAdapter::new()),
                 uri,
                 SECRET.to_owned(),
                 &settings(issuer),
                 wiring(&ManualClock::new()),
+                &Declarations::default(),
             ),
             Err("oauth_config_invalid")
         ));
@@ -1916,11 +1946,12 @@ fn a_valid_https_configuration_does_not_admit_cleartext_discovery() {
     .unwrap()
     .unwrap();
     let transport = build(
-        Arc::new(challenge),
+        policed(challenge),
         "https://resource.maos.test/mcp",
         SECRET.to_owned(),
         &settings,
         wiring(&ManualClock::new()),
+        &Declarations::default(),
     )
     .expect("HTTPS pair is accepted");
     let result = call(&transport);
@@ -2390,7 +2421,7 @@ fn wired(
         .iter()
         .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
         .collect();
-    let io: Arc<dyn IoSubsystemPort> = Arc::new(IoSubsystemAdapter::new());
+    let io = policed(IoSubsystemAdapter::new());
     wire(
         &io,
         secrets,
@@ -2410,6 +2441,7 @@ fn wired(
                 }
             }),
         },
+        &Declarations::default(),
     )
     .map(|transport| transport.is_some())
 }
@@ -2519,4 +2551,99 @@ fn undecodable_oauth_setting_is_never_treated_as_absent() {
         },
     );
     assert!(matches!(result, Err("oauth_config_invalid")));
+}
+
+// ------------------------------------------------------------ Story 35.2: OAuth endpoints, class `mcp`
+
+/// The production OAuth transport for a loopback pair, with the operator's flag and declarations
+/// as the only things that differ between the cases below.
+fn loopback_pair_transport(
+    mcp: &ConformantMcp,
+    auth: &OAuthFixture,
+    allow_private: bool,
+    declarations: &Declarations,
+) -> StreamableHttpTransport {
+    let mut vars = BTreeMap::from([
+        (env_name(McpServer::Web, "ISSUER"), auth.issuer().to_owned()),
+        (env_name(McpServer::Web, "CLIENT_ID"), CLIENT_ID.to_owned()),
+    ]);
+    if allow_private {
+        vars.insert(env_name(McpServer::Web, "ALLOW_PRIVATE"), "1".to_owned());
+    }
+    let settings = read_settings(
+        McpServer::Web,
+        EnvReader {
+            read: &|name| vars.get(name).map(|value| value.as_str().into()),
+            secret: SecretEnv::Absent,
+        },
+    )
+    .expect("a complete configuration")
+    .expect("OAuth is on");
+    build(
+        policed(IoSubsystemAdapter::new()),
+        mcp.url(),
+        SECRET.to_owned(),
+        &settings,
+        wiring(&ManualClock::new()),
+        declarations,
+    )
+    .expect("the configuration is accepted")
+}
+
+// Catches: a loopback authorization server answering with no flag and no declaration (the old
+// unconditional literal-loopback http exception): its discovery request must be refused before
+// any byte leaves, and the issuer must see nothing.
+#[test]
+fn an_undeclared_loopback_issuer_is_refused_before_a_byte_reaches_it() {
+    let (mcp, auth) = pair(McpEra::Modern, "tok-");
+    let transport = loopback_pair_transport(&mcp, &auth, false, &Declarations::default());
+    assert_eq!(code(call(&transport)), "oauth_url_refused");
+    assert!(
+        auth.requests().is_empty(),
+        "the issuer saw {:?}",
+        trace(&auth.requests())
+    );
+}
+
+// Catches: a declaration in another class, for another port or for only one of the endpoints
+// discovery touches (the resource's metadata document and the issuer, both class `mcp`,
+// D-35.2-01) admitting the exchange; and the exact `mcp` declarations, or the existing
+// `_OAUTH_ALLOW_PRIVATE` flag alone, failing to admit it.
+#[test]
+fn a_declared_pair_or_the_flag_alone_reaches_the_issuer_and_nothing_else_does() {
+    for (flag, declared, reaches) in [
+        (false, "mcp=http://{mcp},mcp=http://{issuer}", true),
+        (false, "mcp=http://{issuer}", false),
+        (
+            false,
+            "provider=http://{mcp},provider=http://{issuer}",
+            false,
+        ),
+        (false, "mcp=http://127.0.0.1:1", false),
+        (true, "", true),
+    ] {
+        let (mcp, auth) = pair(McpEra::Modern, "tok-");
+        let issuer = auth.issuer().strip_prefix("http://").unwrap().to_owned();
+        let resource = origin_of(&mcp).strip_prefix("http://").unwrap().to_owned();
+        let declarations = match declared
+            .replace("{issuer}", &issuer)
+            .replace("{mcp}", &resource)
+            .as_str()
+        {
+            "" => Declarations::default(),
+            text => Declarations::parse(text).expect("a valid declaration"),
+        };
+        let transport = loopback_pair_transport(&mcp, &auth, flag, &declarations);
+        let result = call(&transport);
+        match reaches {
+            true => {
+                result.expect("the declared or flagged pair answers");
+                assert!(!auth.requests().is_empty(), "{declared}");
+            }
+            false => {
+                assert_eq!(code(result), "oauth_url_refused", "{declared}");
+                assert!(auth.requests().is_empty(), "{declared}");
+            }
+        }
+    }
 }

@@ -56,14 +56,26 @@ impl McpSpiritRegistryClient {
         use maos_mcp::client::{McpClientImpl, McpServerEntry};
         use maos_mcp::transport::{streamable_http::StreamableHttpTransport, McpTransport};
         use std::collections::BTreeMap;
-        let transport: Arc<dyn McpTransport> = Arc::new(StreamableHttpTransport::new(
-            Arc::new(
-                crate::http::RegistryHttp::new(&uri, config.security.clone())
-                    .map_err(|e| RegistryError::Transport(e.to_string()))?,
-            ),
-            uri,
-            None,
-        ));
+        // The operator-verb path (Question 1 A): the registry's own client behind a `PolicedPort`
+        // over its own adapter. `RegistryHttp` already refuses plain http except to a literal
+        // loopback with the development opt-in, and the operator pins the registry's URI and key,
+        // so the class-wide base here admits what the operator configured (private and loopback
+        // answers included) and refuses link-local and reserved answers. The Host's registry
+        // (story 35.2 slice 4) takes a factory-built port that adds the declaration rule.
+        let inner = crate::http::RegistryHttp::new(&uri, config.security.clone())
+            .map_err(|e| RegistryError::Transport(e.to_string()))?;
+        let port = maos_domain::outbound::PolicedPort::new(
+            maos_domain::outbound::PolicedIo::new(
+                inner,
+                crate::http::RegistryResolver,
+                maos_domain::outbound::OutboundPolicy::strict()
+                    .allow_private()
+                    .allow_loopback_http(),
+            )
+            .map_err(|e| RegistryError::Transport(e.to_string()))?,
+        );
+        let transport: Arc<dyn McpTransport> =
+            Arc::new(StreamableHttpTransport::new(port, uri, None));
         let name = "spirit-registry".to_owned();
         let mcp = McpClientImpl::new(
             BTreeMap::from([(McpTransportId::StreamableHttp, transport)]),

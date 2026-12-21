@@ -12,7 +12,7 @@ pub mod streamable_http;
 
 use std::sync::Arc;
 
-use maos_domain::ports::io_subsystem::IoSubsystemPort;
+use maos_domain::outbound::PolicedPort;
 use maos_domain::ports::mcp::{
     CallScope, McpAttribution, McpError, McpRequest, McpResponse, McpTransportId,
     NotDispatchedReason,
@@ -27,8 +27,8 @@ use crate::PreparedWrite;
 #[derive(Clone)]
 pub struct ScopedIo {
     pub scope: CallScope,
-    pub resource: Arc<dyn IoSubsystemPort>,
-    pub oauth: Option<Arc<dyn IoSubsystemPort>>,
+    pub resource: PolicedPort,
+    pub oauth: Option<PolicedPort>,
 }
 
 /// MCP transport — per-server-URI selectable.
