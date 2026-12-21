@@ -21,8 +21,8 @@
 //!
 //! # Safety properties
 //!
-//! - Transport is an injected `Arc<dyn IoSubsystemPort>` that must declare
-//!   `never_follows_redirects()`; a 3xx is an error and is never followed.
+//! - Transport is an injected `PolicedPort` (the outbound policy is in its path, and it never
+//!   follows a redirect); a 3xx is an error and is never followed.
 //! - No raw request or response body, header value, URL or bearer is ever stored in an error,
 //!   counter or `Debug` output: errors are fixed codes.
 //! - Live spans are exported through a closed allow-list ([`LIVE_EXPORT_ALLOW`]): unknown span
@@ -40,7 +40,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use maos_domain::outbound::OutboundRefusal;
+use maos_domain::outbound::{OutboundRefusal, PolicedPort};
 use maos_domain::ports::io_subsystem::{HttpExchange, IoError, IoSubsystemPort};
 use opentelemetry::trace::{SpanId, SpanKind as OtelSpanKind, Status};
 use opentelemetry::Value;
@@ -81,8 +81,6 @@ pub enum OtlpConfigError {
     InvalidBearer,
     /// Empty, too long, or containing control characters.
     InvalidServiceId,
-    /// The injected port does not declare `never_follows_redirects()`.
-    RedirectContractMissing,
 }
 
 impl OtlpConfigError {
@@ -92,7 +90,6 @@ impl OtlpConfigError {
             Self::InvalidEndpoint => "otlp_endpoint_invalid",
             Self::InvalidBearer => "otlp_bearer_invalid",
             Self::InvalidServiceId => "otlp_service_id_invalid",
-            Self::RedirectContractMissing => "otlp_io_redirect_contract_missing",
         }
     }
 }
@@ -336,7 +333,7 @@ impl Counters {
 // ---------------------------------------------------------------------------------------------
 
 struct Inner {
-    io: Arc<dyn IoSubsystemPort>,
+    io: PolicedPort,
     traces_url: String,
     /// The full `Authorization` header value, built once. Never printed.
     authorization: Option<String>,
@@ -358,17 +355,9 @@ struct Encoded {
 }
 
 impl OtlpHttpSpanExporter {
-    /// Build an exporter over an injected port.
-    ///
-    /// # Errors
-    /// [`OtlpConfigError::RedirectContractMissing`] unless `io.never_follows_redirects()`.
-    pub fn new(
-        io: Arc<dyn IoSubsystemPort>,
-        config: OtlpHttpConfig,
-    ) -> Result<Self, OtlpConfigError> {
-        if !io.never_follows_redirects() {
-            return Err(OtlpConfigError::RedirectContractMissing);
-        }
+    /// Build an exporter over a policed port.
+    #[must_use]
+    pub fn new(io: PolicedPort, config: OtlpHttpConfig) -> Self {
         let mut resource_json = String::from("{\"attributes\":[");
         push_str_attr(&mut resource_json, "service.name", &config.service_name);
         resource_json.push(',');
@@ -378,7 +367,7 @@ impl OtlpHttpSpanExporter {
             &config.service_instance_id,
         );
         resource_json.push_str("]}");
-        Ok(Self {
+        Self {
             inner: Arc::new(Inner {
                 io,
                 traces_url: config.traces_url,
@@ -386,7 +375,7 @@ impl OtlpHttpSpanExporter {
                 resource_json,
                 counters: Counters::default(),
             }),
-        })
+        }
     }
 
     /// Counter snapshot.

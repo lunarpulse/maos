@@ -289,4 +289,17 @@ Amended 2026-12-21 by `pch/35.2` (E35 C-2, C-3, AD-18), in the same change as th
 - **Push.** `maos-notify-push` posts through a factory port (class `push`) and no longer carries its own HTTP client.
   No Host composition builds a push channel at this commit, so `configured_endpoints` has no push pair; a
   composition that adds one takes `for_class(Push, ..)`, the 2 s bound `DEFAULT_TIMEOUT` and the same declarations.
+- **OTLP.** The exporter (`MAOS_OTLP_ENDPOINT`) takes a factory port in class `otlp` (`OtlpHttpSpanExporter::new`
+  accepts nothing else); the URL is vetted at boot (`otlp_endpoint_refused`, the `outbound_*` code). **Plain `http` to
+  a loopback literal is no longer admitted without `MAOS_OTLP_ALLOW_PRIVATE` or `otlp=<scheme>://<host>:<port>`**;
+  with the flag the endpoint answers as before. A 3xx answer now reaches the exporter as the policy's
+  `outbound_redirect_refused` (counted as a refused redirect, without the status number).
+- **A2A.** The outbound client (`[[host.a2a.outbound]]` peers) takes a factory port in class `a2a`
+  (`a2a_outbound::outbound_port`). **Plain `http` to a loopback literal, and private answers, need
+  `a2a=<scheme>://<host>:<port>` for the peer's card origin, or `outbound_allow_private`** (which admits what it
+  admitted before, for every peer). The peers' card URLs are `configured_endpoints` pairs of class `a2a`.
+- **OIDC.** Key discovery for the operator door's SSO verifier (kernel adapter) and for the A2A listener's issuers
+  (`TimedHttp`) goes through the factory in class `oidc`; each keeps its adapter. Both stay strict (public https, no
+  redirect), and an `oidc=https://<issuer-host>:<port>` declaration admits exactly that issuer's endpoint; there is
+  no flag for this class.
 - **Unchanged.** Every existing `MAOS_*` name keeps its meaning; a set variable beats its key.

@@ -137,6 +137,11 @@ impl Host {
             .stderr(log);
         if let Some(endpoint) = endpoint {
             command.env("MAOS_OTLP_ENDPOINT", endpoint);
+            // Plain http to a literal loopback collector needs a declaration (story 35.2); a
+            // test that supplies its own `MAOS_OUTBOUND_PRIVATE` in `extra` decides for itself.
+            if let Some(origin) = loopback_origin(endpoint) {
+                command.env("MAOS_OUTBOUND_PRIVATE", format!("otlp={origin}"));
+            }
         }
         if let Some(bearer) = bearer {
             command.env("MAOS_OTLP_BEARER", bearer);
@@ -215,6 +220,13 @@ impl Host {
             std::thread::sleep(Duration::from_millis(100));
         }
     }
+}
+
+/// `http://127.0.0.1:<port>` of an endpoint that is exactly that (optionally with a trailing `/`).
+fn loopback_origin(endpoint: &str) -> Option<&str> {
+    let origin = endpoint.strip_suffix('/').unwrap_or(endpoint);
+    let port = origin.strip_prefix("http://127.0.0.1:")?;
+    (!port.is_empty() && port.bytes().all(|b| b.is_ascii_digit())).then_some(origin)
 }
 
 fn stop(child: &mut Child) {
@@ -575,6 +587,42 @@ mod online {
         let host = Host::native();
         assert_eq!(host.refused("http://192.168.7.9:4318"), Some(78));
         assert!(host.stderr().contains("otlp_endpoint_refused"));
+        assert!(host.cursors().is_empty());
+    }
+
+    /// Story 35.2: plain http to a literal loopback collector is refused at boot, before a byte
+    /// reaches it, unless `otlp=` declares it (or `MAOS_OTLP_ALLOW_PRIVATE=1` is set).
+    #[test]
+    fn undeclared_loopback_collector_is_refused_before_any_byte() {
+        let collector = Collector::start();
+        let host = Host::native();
+        let mut child = host.serve_full(
+            Some(&collector.url()),
+            None,
+            &[("MAOS_OUTBOUND_PRIVATE", "kms=https://kms.example:443")],
+        );
+        let until = Instant::now() + WAIT;
+        let code = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status.code();
+            }
+            assert!(
+                Instant::now() < until,
+                "serve did not refuse\n{}",
+                host.stderr()
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        assert_eq!(code, Some(78), "{}", host.stderr());
+        assert!(
+            host.stderr().contains("otlp_endpoint_refused"),
+            "{}",
+            host.stderr()
+        );
+        assert!(
+            collector.seen.lock().unwrap().is_empty(),
+            "no request reached the collector"
+        );
         assert!(host.cursors().is_empty());
     }
 

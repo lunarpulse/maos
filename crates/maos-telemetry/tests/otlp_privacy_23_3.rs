@@ -268,7 +268,7 @@ fn planted_content_never_reaches_a_byte_the_collector_received() {
         .unwrap()
         .with_bearer(BEARER)
         .unwrap();
-    let exporter = OtlpHttpSpanExporter::new(io.clone(), config).unwrap();
+    let exporter = OtlpHttpSpanExporter::new(maos_domain::outbound::fixture::policed(io.clone()), config);
     let mut exported = 0;
     for trace in &projection.traces {
         exported += exporter.export_projected(&trace.spans).unwrap();
@@ -397,7 +397,7 @@ fn planted_content_in_a_halt_row_never_reaches_a_byte_the_collector_received() {
         requests: Mutex::new(Vec::new()),
     });
     let config = OtlpHttpConfig::new("http://127.0.0.1:4318/", "maos", "host-1").unwrap();
-    let exporter = OtlpHttpSpanExporter::new(io.clone(), config).unwrap();
+    let exporter = OtlpHttpSpanExporter::new(maos_domain::outbound::fixture::policed(io.clone()), config);
     for trace in &projection.traces {
         assert_eq!(exporter.export_projected(&trace.spans).unwrap(), 2);
     }

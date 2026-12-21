@@ -2306,7 +2306,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let otlp_endpoint = if host_boot.is_some()
         || std::env::var("MAOS_ONE_SHOT").as_deref() == Ok("cohort-a2a-daemon")
     {
-        otel_wiring::Endpoint::from_env().unwrap_or_else(|error| {
+        otel_wiring::Endpoint::from_env(&outbound_declarations).unwrap_or_else(|error| {
             eprintln!("maos: {error}");
             std::process::exit(78);
         })
@@ -2664,6 +2664,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             boot_nonce,
             configured_kms.as_ref(),
             configured_siem.as_ref(),
+            &outbound_declarations,
         ) {
             Ok(rt) if !rt.is_noop() => {
                 eprintln!(
@@ -4171,7 +4172,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         #[cfg(feature = "online-adapters")]
         if let Some(config) = host_boot.as_ref().and_then(|(host, _)| host.a2a()) {
-            if let Err(error) = config.wire_outbound(&door) {
+            if let Err(error) = config.wire_outbound(&door, &outbound_declarations) {
                 eprintln!("maos serve: {error}");
                 std::process::exit(78);
             }
@@ -11564,6 +11565,7 @@ description = "smoke test spirit successor"
                     maos_bin::a2a_listener::card_text_of_manifest(&text)
                 }),
                 discovery: None,
+                declarations: outbound_declarations.clone(),
                 door_audience: maos_bin::enterprise_identity::SsoEnv::from_process().audience,
             };
             match maos_bin::a2a_listener::start(deps).await {

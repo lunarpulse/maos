@@ -524,14 +524,14 @@ impl A2aHostConfig {
     pub fn wire_outbound(
         &self,
         door: &crate::operator_door::OperatorDoor,
+        declarations: &maos_domain::outbound_declaration::Declarations,
     ) -> Result<(), HostConfigError> {
-        use crate::a2a_outbound::{production_io, A2aOutbound};
+        use crate::a2a_outbound::{outbound_port, A2aOutbound};
         if self.outbound.is_empty() {
             return Ok(());
         }
         let peers = self.outbound_peers()?;
-        let io = production_io(self.outbound_allow_private)
-            .map_err(|error| refuse_a2a(error.to_string()))?;
+        let io = outbound_port(self.outbound_allow_private, declarations);
         let client = A2aOutbound::new(peers, io, door.a2a_verdict_sink())
             .map_err(|error| refuse_a2a(error.to_string()))?;
         door.set_a2a_outbound(std::sync::Arc::new(client));

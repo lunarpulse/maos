@@ -539,6 +539,7 @@ fn unset_adapter_variables_start_no_adapter() {
         7,
         Some(&kms),
         None,
+        &maos_domain::outbound_declaration::Declarations::default(),
     )
     .expect("the boot constructor builds from local material");
     assert!(booted.sso_configured());

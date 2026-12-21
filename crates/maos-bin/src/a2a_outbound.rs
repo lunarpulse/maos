@@ -8,8 +8,8 @@
 //! a key or a verifier:
 //!
 //! 1. the card is fetched from the configured `card_url` only, through the injected port
-//!    (production: [`production_io`], `PolicedIo<TimedHttp, BoundedResolver>`: https or literal
-//!    loopback http, vetted addresses, no redirect, bounded timeouts and body);
+//!    (production: [`outbound_port`], class `a2a`: https, or http to a declared or
+//!    flag-admitted literal loopback, vetted addresses, no redirect, bounded timeouts and body);
 //! 2. its JWS is verified against the pinned JWK by `maos_a2a_http::verify_card`
 //!    (`jku`, `jwk`, `x5u`, `x5c`, `crit` and any alg but `ES256` refuse; nothing is ever fetched
 //!    from a signature header);
@@ -37,12 +37,11 @@ use maos_a2a_http::{
     parse_strict_json, valid_id as peer_valid_id, verify_card_json, JwsError, TaskState, TrustedKey,
 };
 use maos_control::OperatorOutcome;
-use maos_domain::outbound::{OutboundPolicy, OutboundRefusal, PolicedIo};
+use maos_domain::outbound::{OutboundPolicy, OutboundRefusal, PolicedPort};
 use maos_domain::ports::io_subsystem::{HttpExchange, IoError, IoSubsystemPort};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
 
 /// Largest message text the door sends (matches the listener's 32 KiB text limit).
 pub const MAX_TEXT_BYTES: usize = 32 * 1024;
@@ -71,8 +70,6 @@ pub enum OutboundConfigError {
     Key,
     /// The bearer holds a control character or is empty.
     Bearer,
-    /// The outbound policy cannot wrap the transport.
-    Transport(&'static str),
 }
 
 impl std::fmt::Display for OutboundConfigError {
@@ -83,7 +80,6 @@ impl std::fmt::Display for OutboundConfigError {
             Self::CardUrl => f.write_str("outbound card_url is invalid"),
             Self::Key => f.write_str("outbound pinned key is not a public P-256 JWK"),
             Self::Bearer => f.write_str("outbound bearer is not usable"),
-            Self::Transport(code) => write!(f, "outbound transport refused: {code}"),
         }
     }
 }
@@ -265,7 +261,7 @@ fn jws_code(error: JwsError) -> &'static str {
 /// The outbound client over one policed port.
 pub struct A2aOutbound {
     peers: BTreeMap<String, OutboundPeer>,
-    io: Arc<dyn IoSubsystemPort>,
+    io: PolicedPort,
     sink: A2aVerdictSink,
     in_flight: AtomicUsize,
 }
@@ -278,25 +274,33 @@ impl Drop for Slot<'_> {
     }
 }
 
-/// The transport production wires: the shared outbound policy (`strict`, plus literal loopback
-/// http, plus private ranges when `allow_private`) over [`maos_secrets::http_kms::TimedHttp`]
-/// (no redirects, bounded timeouts, 64 KiB body) and the bounded resolver. A host name is
-/// bound to the vetted addresses by the transport's `bind`.
+/// The transport production wires, built by the one factory in class `a2a`: the outbound policy
+/// over [`maos_secrets::http_kms::TimedHttp`] (no redirects, bounded timeouts, 64 KiB body) and the
+/// bounded resolver. A host name is bound to the vetted addresses by the transport's `bind`.
 ///
-/// # Errors
-/// [`OutboundConfigError::Transport`] when the policy cannot wrap the transport.
-pub fn production_io(allow_private: bool) -> Result<Arc<dyn IoSubsystemPort>, OutboundConfigError> {
-    let mut policy = OutboundPolicy::strict().allow_loopback_http();
-    if allow_private {
-        policy = policy.allow_private();
-    }
-    let io = PolicedIo::new(
-        maos_secrets::http_kms::TimedHttp::default(),
+/// Without `allow_private` the policy is `strict` and a peer on a private or loopback address, or
+/// reached over plain http, needs an `a2a=` declaration. `allow_private`
+/// (`outbound_allow_private`) keeps what it admitted before: private ranges and plain http to a
+/// literal loopback address, for every peer; a declaration adds its exact endpoint on top.
+#[must_use]
+pub fn outbound_port(
+    allow_private: bool,
+    declarations: &maos_domain::outbound_declaration::Declarations,
+) -> PolicedPort {
+    let flags = if allow_private {
+        OutboundPolicy::strict()
+            .allow_loopback_http()
+            .allow_private()
+    } else {
+        OutboundPolicy::strict()
+    };
+    crate::outbound_io::for_class(
+        maos_domain::outbound_declaration::OutboundClass::A2a,
+        declarations,
         crate::bounded_resolver::system(),
-        policy,
+        flags,
+        crate::outbound_io::Inner::TimedHttp(maos_secrets::timed_http::Timeouts::default()),
     )
-    .map_err(|refusal| OutboundConfigError::Transport(refusal.code()))?;
-    Ok(Arc::new(io))
 }
 
 impl A2aOutbound {
@@ -304,7 +308,7 @@ impl A2aOutbound {
     /// [`OutboundConfigError::DuplicatePeer`] when two peers share a name.
     pub fn new(
         peers: Vec<OutboundPeer>,
-        io: Arc<dyn IoSubsystemPort>,
+        io: PolicedPort,
         sink: A2aVerdictSink,
     ) -> Result<Self, OutboundConfigError> {
         let mut by_name = BTreeMap::new();

@@ -31,7 +31,6 @@ struct Req {
 struct FakeIo {
     replies: Mutex<VecDeque<Result<HttpExchange, IoError>>>,
     requests: Mutex<Vec<Req>>,
-    no_follow: bool,
 }
 
 impl FakeIo {
@@ -39,7 +38,6 @@ impl FakeIo {
         Arc::new(Self {
             replies: Mutex::new(replies.into()),
             requests: Mutex::new(Vec::new()),
-            no_follow: true,
         })
     }
     fn requests(&self) -> Vec<Req> {
@@ -75,9 +73,6 @@ impl IoSubsystemPort for FakeIo {
             .pop_front()
             .unwrap_or_else(|| Ok(ok("{}")))
     }
-    fn never_follows_redirects(&self) -> bool {
-        self.no_follow
-    }
 }
 
 fn ok(body: &str) -> HttpExchange {
@@ -97,7 +92,7 @@ fn exporter(io: &Arc<FakeIo>) -> OtlpHttpSpanExporter {
         .unwrap()
         .with_bearer(SECRET)
         .unwrap();
-    OtlpHttpSpanExporter::new(io.clone(), cfg).unwrap()
+    OtlpHttpSpanExporter::new(maos_domain::outbound::fixture::policed(io.clone()), cfg)
 }
 
 fn projected(n: u8) -> ProjectedSpan {
@@ -199,11 +194,13 @@ fn projected_span_wire_shape_is_exact() {
 #[test]
 fn acknowledgement_rules_and_error_counting() {
     let cases: Vec<(Result<HttpExchange, IoError>, OtlpExportError)> = vec![
+        // The port is policed (story 35.2): its policy refuses a 3xx as `outbound_redirect_refused`
+        // before the exporter sees the status, so the refusal carries no status number.
         (
             Ok(status(301, "SECRET-RESPONSE-BODY")),
-            OtlpExportError::Redirect(Some(301)),
+            OtlpExportError::Redirect(None),
         ),
-        (Ok(status(307, "")), OtlpExportError::Redirect(Some(307))),
+        (Ok(status(307, "")), OtlpExportError::Redirect(None)),
         (
             Ok(status(500, "SECRET-RESPONSE-BODY")),
             OtlpExportError::HttpStatus(500),
@@ -363,14 +360,6 @@ fn config_and_port_contracts() {
     );
     let shown = format!("{:?}", cfg.with_bearer(SECRET).unwrap());
     assert!(!shown.contains(SECRET));
-
-    let mut io = FakeIo::new(vec![]);
-    Arc::get_mut(&mut io).unwrap().no_follow = false;
-    let cfg = OtlpHttpConfig::new("http://127.0.0.1:1", "maos", "h").unwrap();
-    assert_eq!(
-        OtlpHttpSpanExporter::new(io, cfg).unwrap_err(),
-        OtlpConfigError::RedirectContractMissing
-    );
 }
 
 #[test]

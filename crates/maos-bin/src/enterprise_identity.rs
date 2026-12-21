@@ -233,11 +233,13 @@ impl EnterpriseRuntime {
         boot_nonce: u64,
         kms: Option<&ConfiguredKms>,
         siem: Option<&ConfiguredSiem>,
+        declarations: &maos_domain::outbound_declaration::Declarations,
     ) -> Result<Self, EnterpriseFailure> {
         #[cfg(feature = "online-adapters")]
-        let discovery = DiscoveryWiring::production;
+        let discovery = || Ok(DiscoveryWiring::production(declarations));
         #[cfg(not(feature = "online-adapters"))]
         let discovery = || -> Result<DiscoveryWiring, SsoDownReason> {
+            let _ = declarations;
             Err(SsoDownReason::DiscoveryUnsupportedBuild)
         };
         Self::from_env_with(
@@ -2119,23 +2121,24 @@ impl DiscoveryWiring {
         Self { fetcher, clock }
     }
 
-    /// The kernel HTTP adapter behind the shared outbound policy (strict:
-    /// public https only, no redirect, host names bound to the vetted
-    /// addresses) and the bounded resolver.
+    /// The kernel HTTP adapter behind the shared outbound policy (strict: public https only, no
+    /// redirect, host names bound to the vetted addresses) and the bounded resolver, built by the
+    /// one factory in class `oidc`: an `oidc=` declaration admits exactly its endpoint on top.
     ///
-    /// # Errors
-    /// [`SsoDownReason::Outbound`] when the policy cannot wrap the adapter.
-    pub fn production() -> Result<Self, SsoDownReason> {
-        let policed = maos_domain::outbound::PolicedIo::new(
-            maos_kernel_core::api::IoSubsystemAdapter::new(),
+    /// The door keeps the kernel adapter (D-35.2-08 A).
+    #[must_use]
+    pub fn production(declarations: &maos_domain::outbound_declaration::Declarations) -> Self {
+        let port = crate::outbound_io::for_class(
+            maos_domain::outbound_declaration::OutboundClass::Oidc,
+            declarations,
             crate::bounded_resolver::system(),
             OutboundPolicy::strict(),
-        )
-        .map_err(|refusal| SsoDownReason::Outbound(refusal.code()))?;
-        Ok(Self::new(
-            Arc::new(maos_sso::discovery::IoFetcher::new(policed)),
+            crate::outbound_io::Inner::Kernel,
+        );
+        Self::new(
+            Arc::new(maos_sso::discovery::IoFetcher::new(port)),
             Arc::new(maos_sso::discovery::MonotonicClock::new()),
-        ))
+        )
     }
 }
 

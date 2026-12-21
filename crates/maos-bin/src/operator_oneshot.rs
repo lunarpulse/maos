@@ -309,7 +309,12 @@ mod real {
 
     #[cfg(feature = "online-adapters")]
     fn discovery_wiring() -> Result<DiscoveryWiring, crate::enterprise_identity::SsoDownReason> {
-        DiscoveryWiring::production()
+        let declarations = crate::outbound_io::declarations_from_env().map_err(|_| {
+            crate::enterprise_identity::SsoDownReason::Outbound(
+                "sso_discovery_declarations_invalid",
+            )
+        })?;
+        Ok(DiscoveryWiring::production(&declarations))
     }
 
     #[cfg(not(feature = "online-adapters"))]

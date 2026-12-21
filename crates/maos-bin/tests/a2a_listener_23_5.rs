@@ -528,6 +528,7 @@ impl Fixture {
                     fetcher: Arc::clone(&d.fetcher),
                     clock: Arc::clone(&d.clock),
                 }),
+                declarations: maos_domain::outbound_declaration::Declarations::default(),
                 door_audience: door_audience.map(str::to_owned),
             };
             let started = match wait {
