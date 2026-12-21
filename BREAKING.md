@@ -16,6 +16,39 @@ The ABI Stability Triple and the compatibility window live in
 [`STABILITY.md`](./STABILITY.md) (generated from workspace state). This file is
 the human-authored change ledger that complements it.
 
+## 2026-12-21 — A private or loopback endpoint needs an `outbound_private` declaration (Story 35.2, `pch/35.2`, ships in `v1.2.0`)
+
+**What changed.** Every HTTP request the Host makes (provider, registry, MCP, KMS, OTLP, A2A, OAuth and OIDC) now goes
+through one policed factory ([ADR-075](docs/adr/ADR-075-one-policed-outbound-factory.md)). A private or loopback
+endpoint, and plain `http` to a literal loopback address, is reachable only when the exact `class=scheme://host:port`
+is declared in the new Host key `outbound_private` (`MAOS_OUTBOUND_PRIVATE`, absent means none) or an existing
+per-endpoint flag admits it (`MAOS_MCP_<S>_ALLOW_PRIVATE`, `MAOS_MCP_<S>_OAUTH_ALLOW_PRIVATE`, `MAOS_OTLP_ALLOW_PRIVATE`,
+`MAOS_KMS_ALLOW_PRIVATE`, `[host.a2a] outbound_allow_private`, the registry's `development_http`). `v1.1.0` admitted
+literal-loopback `http` for KMS, OTLP, A2A and OAuth-MCP without a flag, left the Researcher's MCP servers unpoliced, and
+admitted any provider and registry endpoint; there is no warning release for this change (operator ruling E35-Q1,
+2026-12-18). The default Ollama endpoint is now `http://127.0.0.1:11434` (it was `http://localhost:11434`; a name over
+plain `http` is never admitted), so a Spirit pinned with `provider_endpoint_pin` to the old default is refused
+`endpoint_pin_mismatch` and needs the new pin. Raw-stream connectors (Worker egress upstream, SIEM sink, cohort TCP)
+are unchanged here; hole 1 stays open until story 3.
+
+**Who is affected.** Operators whose Host reaches a provider, registry, MCP server, KMS sidecar, OTLP collector, A2A peer
+or OIDC issuer on a private or loopback address, an in-host Ollama at the default endpoint, or a Researcher MCP server on a
+private address. Hosts that reach only public `https` endpoints are unaffected. `ABI_VERSION` (`1`), the guest wire
+(`wit/`) and the manifest schema are unchanged.
+
+**Detection.** The request is refused with `outbound_private_refused`, `outbound_loopback_refused` or
+`outbound_http_refused`; a static MCP URI or a KMS or OTLP endpoint refuses the boot (`mcp_static_uri_refused`, exit 78,
+and the KMS and OTLP endpoint refusals); an undeclared Ollama default is not registered and one
+`provider_endpoint_undeclared` log row names the declaration to add.
+
+**Migration:** For each private or loopback endpoint the Host uses, add `<class>=<scheme>://<host>:<port>` to
+`outbound_private` in the Host file, or join the elements with `,` in `MAOS_OUTBOUND_PRIVATE`, for example
+`outbound_private = ["provider=http://127.0.0.1:11434", "mcp=https://mcp.corp.example:8443"]` (classes: `provider`,
+`registry`, `mcp`, `kms`, `push`, `otlp`, `a2a`, `oidc`; the port is mandatory, `http` only to a literal loopback
+address, `localhost` is a name). Replace an explicit `MAOS_OLLAMA_URL=http://localhost:11434` with
+`http://127.0.0.1:11434` and recompute any `provider_endpoint_pin` with
+`printf %s 'http://127.0.0.1:11434' | sha256sum`. Story 8's `maos preflight --upgrade` will list each undeclared endpoint.
+
 ## 2026-11-26 — `[consent]` requires manifest schema 9 (Story 22-9, `22-9-manifest-schema-9`, ships in `v1.1.0`)
 
 **What changed.** `MANIFEST_SCHEMA_VERSION` is now 9 (the supported window is `1..=9`; schemas 1 to 8 still load). A

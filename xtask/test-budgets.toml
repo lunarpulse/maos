@@ -180,3 +180,9 @@ binary = "maos-a2a-tcp::t_11_3_scale_churn"
 job = "check-scale-churn"
 reason = "real N=30 / N=100 meshes (Stories 11.3 / 14.1); the gate provisions and runs them"
 owner = "11-3-scale-envelope-25-30-host-churn"
+
+[[expensive]]
+binary = "maos-notify-push::policed_port_compile_fail_35_2"
+job = "expensive-tests"
+reason = "trybuild compiles the PolicedPort compile-fail cases and their positive control against maos-notify-push"
+owner = "35-2-every-http-request-the-host-makes-goes-through-one-policed-factory"

@@ -453,7 +453,10 @@ fn the_registry_root_ledger_is_not_read_at_boot() {
     );
     // Both were waited for: each is `Running` although its ledger entry no longer vouches for it.
     for id in [ID, "other-probe"] {
-        assert_eq!(shell.field(id, "lifecycle_state").as_deref(), Some("Running"));
+        assert_eq!(
+            shell.field(id, "lifecycle_state").as_deref(),
+            Some("Running")
+        );
     }
     assert!(
         governance_note(
@@ -490,6 +493,9 @@ fn both_keys_of_a_rotation_entry_boot() {
                 ..Default::default()
             },
         );
-        assert_eq!(shell.field(ID, "lifecycle_state").as_deref(), Some("Running"));
+        assert_eq!(
+            shell.field(ID, "lifecycle_state").as_deref(),
+            Some("Running")
+        );
     }
 }

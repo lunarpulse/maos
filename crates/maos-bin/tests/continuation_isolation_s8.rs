@@ -506,8 +506,12 @@ fn isolation_a_fallback_walk_cannot_start_a_fresh_turn_on_another_driver() {
             (
                 "ollama".to_owned(),
                 Arc::new(
-                    OllamaProvider::new(maos_domain::outbound::fixture::policed(other.clone()), ENDPOINT.into(), "llama3.1:8b".into())
-                        .unwrap(),
+                    OllamaProvider::new(
+                        maos_domain::outbound::fixture::policed(other.clone()),
+                        ENDPOINT.into(),
+                        "llama3.1:8b".into(),
+                    )
+                    .unwrap(),
                 ) as Arc<dyn Provider>,
             ),
         ]

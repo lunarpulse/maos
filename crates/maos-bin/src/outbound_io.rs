@@ -263,8 +263,17 @@ pub fn configured_endpoints(
     .into_iter()
     .map(|endpoint| (OutboundClass::Provider, endpoint.to_owned()))
     .collect();
+    // Ollama is listed only when its driver is registered (`main.rs`): an explicit URL, or the
+    // default once `provider=http://127.0.0.1:11434` is declared. The declarations are the
+    // effective `MAOS_OUTBOUND_PRIVATE` (a bad value refuses the boot, so none here).
+    let declarations =
+        declarations_from_var(settings.get(DECLARATIONS_ENV).map(std::ffi::OsString::from))
+            .unwrap_or_default();
     match settings.get("MAOS_OLLAMA_URL").map(str::trim) {
-        None => found.push((OutboundClass::Provider, OLLAMA_DEFAULT.to_owned())),
+        None if ollama_default_declared(&declarations) => {
+            found.push((OutboundClass::Provider, OLLAMA_DEFAULT.to_owned()));
+        }
+        None => {}
         Some("" | "skip") => {}
         Some(url) => found.push((OutboundClass::Provider, url.to_owned())),
     }
@@ -305,6 +314,12 @@ pub fn configured_endpoints(
         found.extend(
             a2a.outbound_card_urls()
                 .map(|url| (OutboundClass::A2a, url.to_owned())),
+        );
+        // The listener's bearer-peer OIDC discovery (no static JWKS) is an outbound fetch too.
+        found.extend(
+            a2a.discovery_issuers()
+                .into_iter()
+                .map(|issuer| (OutboundClass::Oidc, issuer.to_owned())),
         );
     }
     found

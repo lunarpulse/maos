@@ -76,13 +76,13 @@ if the online form is configured anyway.
 | Control | Enclave form | Online form (needs a route, usually a public CA) | In the enclave |
 |---|---|---|---|
 | SSO | `MAOS_SSO_JWKS` static key set, with `MAOS_SSO_ISSUERS`, `MAOS_SSO_AUDIENCE`, `MAOS_SSO_ASSERTION` | `MAOS_SSO_DISCOVERY_ISSUER`: public `https` only; a private-address IdP is not supported | Static key set; see rotation below |
-| At-rest seal | `MAOS_KMS_MASTER_KEY` (a local key) | `MAOS_KMS_ENDPOINT`: `https`, or `http` to a literal loopback address only; private names need `MAOS_KMS_ALLOW_PRIVATE`; public CA roots only | Local key, or a sidecar on literal-loopback `http` under the conditions of [ENT-1](ent-1-enterprise-daemon-posture.md) |
+| At-rest seal | `MAOS_KMS_MASTER_KEY` (a local key) | `MAOS_KMS_ENDPOINT`: `https`, or `http` to a literal loopback address only when `kms=` declares it in `outbound_private` or `MAOS_KMS_ALLOW_PRIVATE` is set; private names need the same; public CA roots only | Local key, or a sidecar on literal-loopback `http` under the conditions of [ENT-1](ent-1-enterprise-daemon-posture.md) |
 | SIEM | `MAOS_SIEM_FILE` | none in this build | File sink |
-| Registry and yank | `MAOS_REGISTRY_URI` unset: registry fetch is disabled | an `http(s)` URI makes the yank poller dial it; not governed by the outbound policy (RELEASE-HOLDS 23-0.b) | Unset; import with `maosctl install --source` |
+| Registry and yank | `MAOS_REGISTRY_URI` unset: registry fetch is disabled | an `http(s)` URI makes the yank poller dial it; governed by the outbound policy since story 35.2 (a private or loopback registry needs `registry=` in `outbound_private`; RELEASE-HOLDS 35-2.a) | Unset; import with `maosctl install --source` |
 | Revocation | the local CRL directory | none | Unchanged, no network |
-| Inference | `MAOS_INFERENCE_MODE=replay` | providers, `MAOS_OLLAMA_URL`; not governed by the outbound policy | Replay, or an in-enclave Ollama; a remote provider cannot work |
-| Cohort A2A | mTLS TCP to operator-pinned peers | none beyond the pinned peers | In-enclave peers only |
-| MCP | a static `MAOS_MCP_<S>_BEARER` to an in-enclave server (stdio, or a server inside the namespace) | OAuth client credentials to an authorization server (not in this build; added by the story that lands it) | Static bearer to an in-enclave server |
+| Inference | `MAOS_INFERENCE_MODE=replay` | providers, `MAOS_OLLAMA_URL` (default `http://127.0.0.1:11434`); governed by the outbound policy since story 35.2: an in-enclave Ollama is reached only when `provider=http://127.0.0.1:11434` is declared in `outbound_private` (RELEASE-HOLDS 35-2.a) | Replay, or an in-enclave Ollama; a remote provider cannot work |
+| Cohort A2A | mTLS TCP to operator-pinned peers | none beyond the pinned peers; a raw stream, outside the HTTP outbound policy until story 3 (RELEASE-HOLDS 23-0.b) | In-enclave peers only |
+| MCP | a static `MAOS_MCP_<S>_BEARER` to an in-enclave server (stdio, or a server inside the namespace) | OAuth client credentials to an authorization server (not in this build; added by the story that lands it) | Static bearer to an in-enclave server (a private or loopback server needs `mcp=` in `outbound_private`, RELEASE-HOLDS 35-2.a) |
 | OpenTelemetry | none in this build | OTLP export (not in this build; added by the story that lands it) | Leave unset |
 | Time | the host clock, for the Transparency Log and JWT `exp`/`nbf` with **zero leeway** | discovery uses a monotonic clock | An in-enclave time source is required; clock skew denies SSO issuance |
 | CA trust | public (webpki) roots only | n/a | A private-CA `https` endpoint fails; the gap is held (RELEASE-HOLDS 23-6.c) |

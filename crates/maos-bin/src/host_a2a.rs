@@ -520,6 +520,20 @@ impl A2aHostConfig {
         self.outbound.iter().map(|entry| entry.card_url.as_str())
     }
 
+    /// The issuers the A2A listener discovers keys from: a bearer peer's issuer with no static
+    /// JWKS file (what `a2a_listener::build_verifiers` fetches over HTTP).
+    #[cfg(feature = "online-adapters")]
+    pub fn discovery_issuers(&self) -> std::collections::BTreeSet<&str> {
+        self.peers
+            .iter()
+            .filter_map(|peer| match &peer.credential {
+                A2aCredential::Bearer { issuer, .. } => Some(issuer.as_str()),
+                A2aCredential::Mtls { .. } => None,
+            })
+            .filter(|issuer| !self.issuer_jwks.contains_key(*issuer))
+            .collect()
+    }
+
     #[cfg(feature = "online-adapters")]
     pub fn wire_outbound(
         &self,

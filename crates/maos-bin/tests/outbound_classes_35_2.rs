@@ -140,6 +140,21 @@ fn https_security(uri: &str) -> RegistrySecurityConfig {
     }
 }
 
+/// The production registry call path: the Host's `McpSpiritRegistryClient::over_port` over the
+/// factory's port, driven by the yank poll (the request `main.rs` sends it for).
+fn yank_error(port: PolicedPort, uri: &str) -> String {
+    let client = maos_registry::client::McpSpiritRegistryClient::over_port(
+        port,
+        uri.to_owned(),
+        maos_registry::client::RegistryClientConfig::default(),
+    )
+    .expect("a registry client over the policed port");
+    match client.yanks_since(0) {
+        Ok(_) => panic!("{uri}: a fixture that drops the connection cannot answer"),
+        Err(error) => error.to_string(),
+    }
+}
+
 fn registry(declared: &str, answer: Answers, uri: &str) -> PolicedPort {
     registry_port(&declarations(declared), uri, &https_security(uri), answer)
         .expect("a bound https registry URI with a key")
@@ -155,7 +170,7 @@ fn registry_undeclared_private_loopback_and_link_local_answers_are_refused_befor
         (LINK_LOCAL, "outbound_link_local_refused"),
     ] {
         let port = registry("", Answers::new(answer), &uri);
-        let error = post_error(&port, &uri);
+        let error = yank_error(port, &uri);
         assert!(error.contains(code), "{answer}: {error}");
     }
     assert_eq!(fixture.accepted_settled(), 0, "no byte reached the fixture");
@@ -172,7 +187,7 @@ fn registry_a_declaration_admits_exactly_its_scheme_host_and_port() {
         format!("registry=https://other.example.test:{}", fixture.port()),
     ] {
         let port = registry(&declared, Answers::new(LOOPBACK), &uri);
-        let error = post_error(&port, &uri);
+        let error = yank_error(port, &uri);
         assert!(
             error.contains("outbound_loopback_refused"),
             "{declared}: {error}"
@@ -183,7 +198,7 @@ fn registry_a_declaration_admits_exactly_its_scheme_host_and_port() {
     // The exact declaration reaches the fixture; whatever fails afterwards is not the policy.
     let declared = format!("registry=https://{REGISTRY_NAME}:{}", fixture.port());
     let port = registry(&declared, Answers::new(LOOPBACK), &uri);
-    let error = post_error(&port, &uri);
+    let error = yank_error(port, &uri);
     assert!(!error.contains("outbound_"), "{error}");
     assert_eq!(fixture.accepted_within(Duration::from_secs(2)), 1);
 }

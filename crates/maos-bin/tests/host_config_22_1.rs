@@ -1245,9 +1245,16 @@ mod e35_settings {
         let cases = [
             (writable, "publisher_pins_unprotected"),
             (dir.join("link.json"), "publisher_pins_unprotected"),
-            (write("garbage.json", "not json", 0o600), "publisher_pins_invalid"),
             (
-                write("unknown.json", r#"{"version":1,"pins":[],"extra":1}"#, 0o600),
+                write("garbage.json", "not json", 0o600),
+                "publisher_pins_invalid",
+            ),
+            (
+                write(
+                    "unknown.json",
+                    r#"{"version":1,"pins":[],"extra":1}"#,
+                    0o600,
+                ),
                 "publisher_pins_invalid",
             ),
             (dir.join("absent.json"), "publisher_pins_invalid"),
@@ -1300,7 +1307,10 @@ mod e35_settings {
             .iter()
             .find(|s| s.0 == "outbound_private")
             .expect("outbound_private is a Host setting");
-        assert_eq!((setting.1, setting.2), ("MAOS_OUTBOUND_PRIVATE", Absent::Closed));
+        assert_eq!(
+            (setting.1, setting.2),
+            ("MAOS_OUTBOUND_PRIVATE", Absent::Closed)
+        );
         let dir = scratch("outbound-key");
         let body = "[host]\noutbound_private = ['provider=http://127.0.0.1:11434', 'mcp=https://mcp.corp.example:8443']\n";
         let config = load(&dir, body, &[]).unwrap();
@@ -1336,7 +1346,10 @@ mod e35_settings {
             assert_eq!(refused.kind, HostConfigKind::Setting, "{bad}");
             let text = refused.to_string();
             assert!(text.contains("outbound_private"), "{bad}: {text}");
-            assert!(!text.contains("s3cret"), "{bad}: the refusal echoes the element: {text}");
+            assert!(
+                !text.contains("s3cret"),
+                "{bad}: the refusal echoes the element: {text}"
+            );
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1371,7 +1384,11 @@ mod e35_settings {
             command.output().expect("run maos serve")
         };
         for (config, var, named) in [
-            (&plain, Some("provider=http://localhost:11434"), "outbound_private"),
+            (
+                &plain,
+                Some("provider=http://localhost:11434"),
+                "outbound_private",
+            ),
             (&plain, Some("nope=https://a.example:1"), "outbound_private"),
             (&plain, Some(""), "outbound_private"),
             (&keyed, None, "outbound_private"),
@@ -1387,7 +1404,9 @@ mod e35_settings {
             assert!(!dir.join("home").exists(), "{var:?}: no store opened");
         }
         let mut command = Command::new(maos());
-        command.arg("run").arg(workspace_root().join(BUTLER_MANIFEST));
+        command
+            .arg("run")
+            .arg(workspace_root().join(BUTLER_MANIFEST));
         hermetic(&mut command);
         let out = command
             .env("MAOS_OUTBOUND_PRIVATE", "mcp=https://a.example")

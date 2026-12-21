@@ -17,6 +17,9 @@ serde_json = "1"
 
 [dev-dependencies]
 maos-secrets = { path = "../maos-secrets", default-features = false, features = ["timed-http"] }
+maos-kernel-core = { path = "../maos-kernel-core" }
+# Story 35.2 AC4 — the compile-fail cases for `PolicedPort` (tests/policed_port_compile_fail_35_2.rs).
+trybuild = "1"
 # Story 10.4b — the mobile-push-on-halt integration test sources Mira's
 # diagnostic-confidence floor + tag from the Spirit's published constants
 # (each validated against manifest.toml by mira's `threshold_drift_guard`

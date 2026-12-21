@@ -326,6 +326,7 @@ fn of_class(found: &[(OutboundClass, String)], class: OutboundClass) -> Vec<&str
 fn configured_endpoints_lists_one_pair_per_configured_endpoint_and_none_for_an_unconfigured_class()
 {
     let nothing = configured_endpoints(&settings(&[]), None, None);
+    // The undeclared Ollama default is not registered (D-35.2-06), so it is not an endpoint.
     assert_eq!(
         of_class(&nothing, OutboundClass::Provider),
         [
@@ -333,9 +334,26 @@ fn configured_endpoints_lists_one_pair_per_configured_endpoint_and_none_for_an_u
             OPENAI_ENDPOINT,
             GEMINI_ENDPOINT,
             KIMI_ENDPOINT,
-            OLLAMA_DEFAULT
         ]
     );
+    let declared = configured_endpoints(
+        &settings(&[("MAOS_OUTBOUND_PRIVATE", "provider=http://127.0.0.1:11434")]),
+        None,
+        None,
+    );
+    assert!(of_class(&declared, OutboundClass::Provider).contains(&OLLAMA_DEFAULT));
+    // A declaration in another class, or for another port, registers nothing.
+    for other in [
+        "kms=http://127.0.0.1:11434",
+        "provider=http://127.0.0.1:11435",
+    ] {
+        let found =
+            configured_endpoints(&settings(&[("MAOS_OUTBOUND_PRIVATE", other)]), None, None);
+        assert!(
+            !of_class(&found, OutboundClass::Provider).contains(&OLLAMA_DEFAULT),
+            "{other}"
+        );
+    }
     for class in [
         OutboundClass::Registry,
         OutboundClass::Mcp,
@@ -421,5 +439,110 @@ key = { kty = "EC", crv = "P-256", x = "AAAA", y = "BBBB" }
     assert_eq!(
         of_class(&found, OutboundClass::A2a),
         ["https://partner.example/.well-known/agent-card.json"]
+    );
+}
+
+#[cfg(feature = "online-adapters")]
+#[test]
+fn the_a2a_listeners_discovered_issuers_are_oidc_endpoints_and_static_jwks_ones_are_not() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("cert.pem"), b"c").unwrap();
+    std::fs::write(dir.path().join("key.pem"), b"k").unwrap();
+    std::fs::write(dir.path().join("static.json"), b"{}").unwrap();
+    let path = dir.path().join("host.toml");
+    std::fs::write(
+        &path,
+        r#"
+[host.a2a]
+bind = "127.0.0.1:7643"
+public_url = "https://agents.example.com/"
+tls_cert = "cert.pem"
+tls_key = "key.pem"
+
+[host.a2a.jwks]
+"https://idp.static.example" = "static.json"
+
+[[host.a2a.expose]]
+spirit = "mira"
+alias = "mira"
+
+[[host.a2a.peer]]
+name = "acme"
+issuer = "https://idp.acme.example"
+subject = "agent-7"
+intents = { mira = ["a2a-task:read"] }
+
+[[host.a2a.peer]]
+name = "pinned"
+issuer = "https://idp.static.example"
+subject = "agent-8"
+intents = { mira = ["a2a-task:read"] }
+"#,
+    )
+    .unwrap();
+    let host = maos_bin::host_config::HostConfig::load(&path).expect("a listener table");
+    let found = configured_endpoints(&settings(&[]), Some(&host), None);
+    assert_eq!(
+        of_class(&found, OutboundClass::Oidc),
+        ["https://idp.acme.example/"]
+            .iter()
+            .map(|s| s.trim_end_matches('/'))
+            .collect::<Vec<_>>(),
+    );
+}
+
+/// `maos run` in live mode with no key at all: the mode resolves only when a provider is
+/// available, and a registered Ollama (explicit, or the default once declared) is one.
+#[cfg(unix)]
+fn live_mode_refusal(declared: Option<&str>) -> (bool, String) {
+    let home = tempfile::tempdir().unwrap();
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_maos"));
+    command
+        .args(["run", "spirits/butler/manifest.toml", "--once"])
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .env("MAOS_HOME", home.path())
+        .env("XDG_DATA_HOME", home.path())
+        .env("MAOS_INFERENCE_MODE", "live")
+        .env_remove("MAOS_OLLAMA_URL")
+        .env_remove("MAOS_ANTHROPIC_API_KEY")
+        .env_remove("MAOS_OPENAI_API_KEY")
+        .env_remove("MAOS_GEMINI_API_KEY")
+        .env_remove("MAOS_KIMI_API_KEY")
+        .env_remove("MAOS_OUTBOUND_PRIVATE")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    if let Some(declared) = declared {
+        command.env("MAOS_OUTBOUND_PRIVATE", declared);
+    }
+    let mut child = command.spawn().expect("spawn maos run");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while child.try_wait().expect("try_wait").is_none() {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let output = child.wait_with_output().expect("output");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    (
+        text.contains("requires an explicitly configured inference provider"),
+        text,
+    )
+}
+
+#[cfg(unix)]
+#[test]
+fn live_mode_boots_with_only_the_declared_default_ollama_and_refuses_without_it() {
+    let (refused, text) = live_mode_refusal(None);
+    assert!(refused, "undeclared default Ollama is no provider:\n{text}");
+    let (refused, text) = live_mode_refusal(Some("provider=http://127.0.0.1:11434"));
+    assert!(
+        !refused,
+        "a registered (declared default) Ollama counts as an available provider:\n{text}"
     );
 }

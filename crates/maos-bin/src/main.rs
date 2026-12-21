@@ -80,9 +80,7 @@ use maos_director_surface::notification::{NotificationDispatcher, TerminalChanne
 #[cfg(feature = "network")]
 use maos_domain::invariants::i1::{IntentClass, Scope};
 #[cfg(feature = "network")]
-use maos_kernel_core::api::{
-    CapabilityRegistryAdapter, IacBusAdapter, TelemetryStreamAdapter,
-};
+use maos_kernel_core::api::{CapabilityRegistryAdapter, IacBusAdapter, TelemetryStreamAdapter};
 #[cfg(feature = "network")]
 use maos_kernel_core::hot_swap::HotSwapCoordinator;
 #[cfg(feature = "network")]
@@ -2637,13 +2635,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // invalid KMS configuration is a boot refusal; it used to latch
     // `ConfiguredDown` and let the Collective store write plaintext
     // (D-23-8-07 A).
-    let configured_kms = match maos_bin::enterprise_identity::configure_kms_from_env(&outbound_declarations) {
-        Ok(kms) => kms,
-        Err(refusal) => {
-            eprintln!("maos: {refusal}");
-            std::process::exit(78);
-        }
-    };
+    let configured_kms =
+        match maos_bin::enterprise_identity::configure_kms_from_env(&outbound_declarations) {
+            Ok(kms) => kms,
+            Err(refusal) => {
+                eprintln!("maos: {refusal}");
+                std::process::exit(78);
+            }
+        };
     // Story 23-4 (D-23-4-12 A) — the one SIEM sink (`MAOS_SIEM_ENDPOINT` or
     // `MAOS_SIEM_FILE`), selected once. A conflict or an invalid endpoint, CA or client
     // certificate is a boot refusal (exit 78) naming the variables and never a value.
@@ -4591,7 +4590,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ollama_is_explicit = configured_ollama_url
         .as_deref()
         .is_some_and(|url| !url.trim().is_empty() && url != "skip");
-    let ollama_url = configured_ollama_url.unwrap_or_else(|| maos_bin::outbound_io::OLLAMA_DEFAULT.into());
+    let ollama_url =
+        configured_ollama_url.unwrap_or_else(|| maos_bin::outbound_io::OLLAMA_DEFAULT.into());
     // Story 35.2 (AD-18) — every provider request goes through the one policed factory: a
     // private or loopback endpoint (Ollama's default included) answers only when declared.
     let provider_port = maos_bin::outbound_io::for_class(
@@ -4708,7 +4708,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // explicit `MAOS_OLLAMA_URL` is registered either way and the policy decides per request.
     let ollama_registered = if ollama_url.is_empty() || ollama_url == "skip" {
         false
-    } else if !ollama_is_explicit && !maos_bin::outbound_io::ollama_default_declared(&outbound_declarations)
+    } else if !ollama_is_explicit
+        && !maos_bin::outbound_io::ollama_default_declared(&outbound_declarations)
     {
         maos_bin::outbound_io::write_provider_endpoint_undeclared(
             &transparency_log,
@@ -4726,7 +4727,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             model.map(str::to_owned),
         ) {
             providers_map.insert("ollama".into(), admitted_driver("ollama", model, provider));
-            live_provider_available |= ollama_is_explicit;
+            live_provider_available = true;
             default_id.get_or_insert_with(|| "ollama".into());
             eprintln!("maos: Ollama provider registered");
         }

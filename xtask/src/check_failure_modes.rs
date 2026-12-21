@@ -191,11 +191,11 @@ fn is_test_attr(attr: &syn::Attribute) -> bool {
     test
 }
 
-fn cfg_test(attrs: &[syn::Attribute]) -> bool {
+pub(crate) fn cfg_test(attrs: &[syn::Attribute]) -> bool {
     attrs.iter().any(is_test_attr)
 }
 
-fn item_attrs(item: &syn::Item) -> &[syn::Attribute] {
+pub(crate) fn item_attrs(item: &syn::Item) -> &[syn::Attribute] {
     use syn::Item::*;
     match item {
         Const(i) => &i.attrs,

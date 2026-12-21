@@ -14,11 +14,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use maos_domain::invariants::i1::{CapabilityToken, TokenId};
+use maos_domain::outbound_declaration::Declarations;
 use maos_domain::ports::inference::{
     InferenceOptions, InferenceRequest, InferenceResponse, ProviderAttribution, StopReason,
     TokenUsage,
 };
-use maos_domain::outbound_declaration::Declarations;
 use maos_domain::ports::SecretStore;
 use maos_providers::{Provider, ProviderError, RecordedCompletion};
 
@@ -705,8 +705,8 @@ fn openai_collector_uses_dated_orchestrator_override_only_for_that_class() {
             hosted,
         )
         .unwrap()
-                .remove("openai")
-                .unwrap();
+        .remove("openai")
+        .unwrap();
         let mut unpinned = request(PIN);
         unpinned.provider_id = Some("openai".into());
         unpinned.options.model_id = None;

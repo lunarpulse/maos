@@ -1,0 +1,13 @@
+error[E0308]: mismatched types
+ --> tests/ui/fail/shared_dyn_port.rs:9:85
+  |
+9 |     let _ = MobilePushHttp::new(PushConfig::new("https://push.example/hook", None), io);
+  |             ------------------- arguments to this function are incorrect            ^^ expected `PolicedPort`, found `Arc<dyn IoSubsystemPort>`
+  |
+  = note: expected struct `PolicedPort`
+             found struct `Arc<dyn IoSubsystemPort>`
+note: associated function defined here
+ --> src/lib.rs
+  |
+  |     pub fn new(config: PushConfig, port: PolicedPort) -> Self {
+  |            ^^^

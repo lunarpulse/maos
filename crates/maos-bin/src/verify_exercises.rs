@@ -2261,9 +2261,8 @@ mod tests {
     /// A rule that admits every key fails the leg, in every build shape.
     #[test]
     fn the_hole_4_leg_fails_when_the_rule_admits_every_key() {
-        let permissive = |_: &str,
-                          _: &[u8; 32],
-                          _: &dyn maos_domain::publisher_trust::PublisherTrustPort| Ok(());
+        let permissive =
+            |_: &str, _: &[u8; 32], _: &dyn maos_domain::publisher_trust::PublisherTrustPort| Ok(());
         let measured = hole4_judge(
             [1; 32],
             [2; 32],
@@ -2284,13 +2283,21 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let measured = hole4(dir.path(), &EffectiveSettings::default()).expect("measurable");
         assert_eq!(measured.judged, Ok(()));
-        assert!(measured.evidence.contains("names no pins file"), "{}", measured.evidence);
+        assert!(
+            measured.evidence.contains("names no pins file"),
+            "{}",
+            measured.evidence
+        );
         let relative = EffectiveSettings::from_vars([(
             crate::publisher_trust::FILE_ENV.to_owned(),
             "relative/pins.json".to_owned(),
         )]);
         let measured = hole4(dir.path(), &relative).expect("measurable");
-        assert_eq!(measured.judged, Ok(()), "an unprotected Host file is reported, not judged");
+        assert_eq!(
+            measured.judged,
+            Ok(()),
+            "an unprotected Host file is reported, not judged"
+        );
         assert!(
             measured.evidence.contains("publisher_pins_unprotected"),
             "{}",

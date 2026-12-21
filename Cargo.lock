@@ -3105,9 +3105,11 @@ version = "1.1.0"
 dependencies = [
  "maos-director-surface",
  "maos-domain",
+ "maos-kernel-core",
  "maos-secrets",
  "mira",
  "serde_json",
+ "trybuild",
 ]
 
 [[package]]

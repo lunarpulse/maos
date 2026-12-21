@@ -67,6 +67,7 @@ use xtask::check_empty_kernel;
 mod check_env_contract;
 mod check_equiv_fixture_provenance;
 mod check_failure_modes;
+mod check_outbound_sites;
 use xtask::check_error_catalog;
 mod check_fr47;
 mod check_judge_config;
@@ -548,6 +549,12 @@ enum Commands {
     /// E35 C-1 — the failure-mode table (`docs/controls/failure-modes.toml`) against markers, tests, holes and code families.
     #[command(name = "check-failure-modes")]
     CheckFailureModes {
+        #[arg(long)]
+        json: bool,
+    },
+    /// E35 C-3 — every connect, listen, resolve and inner-adapter site in the production sources against `xtask/outbound-sites.toml`.
+    #[command(name = "check-outbound-sites")]
+    CheckOutboundSites {
         #[arg(long)]
         json: bool,
     },
@@ -1446,6 +1453,10 @@ fn main() {
         Commands::CheckFailureModes { json } => {
             let workspace_root = std::env::current_dir().expect("failed to get current dir");
             check_failure_modes::run(&workspace_root, json)
+        }
+        Commands::CheckOutboundSites { json } => {
+            let workspace_root = std::env::current_dir().expect("failed to get current dir");
+            check_outbound_sites::run(&workspace_root, json)
         }
         Commands::CheckPubFieldConstructors { json } => check_pub_field_constructors::run(json),
         Commands::CheckCompositionRootCompleteness {

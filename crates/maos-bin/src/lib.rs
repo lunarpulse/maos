@@ -32,10 +32,10 @@ pub mod audit_rotation;
 pub mod bounded_resolver;
 /// Story 24.6 — the ledger-reconciling controller and the guarded provider.
 pub mod budget_control;
-/// Story 35.4 (AD-19) — the budget start gate and the `budget_refusal` switch.
-pub mod budget_gate;
 /// Story 24.6 (FR73) — budget policy and the source-composing deny publisher.
 pub mod budget_deny;
+/// Story 35.4 (AD-19) — the budget start gate and the `budget_refusal` switch.
+pub mod budget_gate;
 pub mod budget_policy;
 /// Story 23-9 — Butler MCP execution: the per-server lanes, the per-call scoped clients, the
 /// live Butler MCP port and the Director's write chain (`door_pick`). In the library so
@@ -129,20 +129,18 @@ pub mod inference_mode;
 pub mod inference_plan;
 #[cfg(feature = "network")]
 pub mod installed_spirits;
-pub mod publisher_trust; // Story 35.6 — the anchored publisher pins file (AD-22)
-pub mod outbound_io; // Story 35.2 — the Host's outbound endpoint declarations and, next, its one HTTP factory (AD-18)
 /// Story 20-9 — one pump dispatch as its spawned session's link sees it (started or dropped).
 pub mod invocation;
 /// Story 22-8 — the in-process A2A cast: the Host's router over the declared
 /// `[[topology.a2a_peers]]`, Mira's advisory route and Nash's intake consumer.
 #[cfg(feature = "network")]
 pub mod loopback_cast;
-/// Story 23-1 — the composition-root wiring of MCP OAuth (client-credentials) for one server.
-#[cfg(feature = "network")]
-pub mod mcp_oauth;
 /// Story 18-8 CR-5, Story 35.2 — one `--live` MCP server's policed client (Butler and Researcher).
 #[cfg(feature = "network")]
 pub mod mcp_live;
+/// Story 23-1 — the composition-root wiring of MCP OAuth (client-credentials) for one server.
+#[cfg(feature = "network")]
+pub mod mcp_oauth;
 /// Story 31.3 — the reviewed provider profile file: one cached parse, one model precedence.
 #[cfg(feature = "network")]
 pub mod model_profiles;
@@ -170,8 +168,10 @@ pub mod operator_wiring;
 /// pending-halt check and the per-section distillate at the Worker's pid.
 #[cfg(feature = "network")]
 pub mod orchestrator_root;
+pub mod outbound_io; // Story 35.2 — the Host's outbound endpoint declarations and, next, its one HTTP factory (AD-18)
 /// Story 24.4 — policy-driven containment: rules, trusted observation intake, reconciler.
 pub mod policy_containment;
+pub mod publisher_trust; // Story 35.6 — the anchored publisher pins file (AD-22)
 /// Story 16-4 — authoritative MAOS footprint and offline purge implementation.
 pub mod purge;
 /// FR13 — the durable quarantine hold store and the fences it applies (not isolation).

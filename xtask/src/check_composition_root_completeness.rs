@@ -56,25 +56,32 @@ fn load_whitelist(path: &str) -> HashSet<String> {
     set
 }
 
-pub fn run(api_rs: &str, main_rs: &str, whitelist_path: &str, json: bool) -> Result<(), String> {
-    let api_content =
-        fs::read_to_string(api_rs).map_err(|e| format!("failed to read {api_rs}: {e}"))?;
-    let main_content =
-        fs::read_to_string(main_rs).map_err(|e| format!("failed to read {main_rs}: {e}"))?;
-    let whitelist = load_whitelist(whitelist_path);
+/// The composition root's delegate: the outbound factory builds the inner adapters (AD-18, ADR-075),
+/// so an adapter constructed there counts as constructed by the root. Read from beside `main.rs`.
+const FACTORY_FILE: &str = "outbound_io.rs";
 
+/// Violations of the adapter rules over the root's construction sources, `(label, text)` each.
+fn adapter_violations(
+    api_content: &str,
+    sources: &[(String, String)],
+    whitelist: &HashSet<String>,
+) -> (Vec<String>, usize, usize) {
     // 1. Collect all *Adapter symbols re-exported from api.rs.
     let mut adapters: HashSet<String> = HashSet::new();
-    for cap in pub_use_adapter_re().captures_iter(&api_content) {
+    for cap in pub_use_adapter_re().captures_iter(api_content) {
         adapters.insert(cap[1].to_string());
     }
 
-    // 2. Collect all Arc::new(...Adapter::new(...)) constructions in main.rs.
-    let mut constructions: HashMap<String, Vec<usize>> = HashMap::new();
-    for (line_no, line) in main_content.lines().enumerate() {
-        for cap in arc_new_adapter_re().captures_iter(line) {
-            let name = cap[1].to_string();
-            constructions.entry(name).or_default().push(line_no + 1);
+    // 2. Collect all Arc::new(...Adapter::new(...)) constructions in the root's sources.
+    let mut constructions: HashMap<String, Vec<String>> = HashMap::new();
+    for (label, content) in sources {
+        for (line_no, line) in content.lines().enumerate() {
+            for cap in arc_new_adapter_re().captures_iter(line) {
+                constructions
+                    .entry(cap[1].to_string())
+                    .or_default()
+                    .push(format!("{label}:{}", line_no + 1));
+            }
         }
     }
 
@@ -83,21 +90,37 @@ pub fn run(api_rs: &str, main_rs: &str, whitelist_path: &str, json: bool) -> Res
     for adapter in &adapters {
         if !constructions.contains_key(adapter) && !whitelist.contains(adapter) {
             violations.push(format!(
-                "error: adapter {adapter} is re-exported from api.rs but NOT constructed in main.rs"
+                "error: adapter {adapter} is re-exported from api.rs but NOT constructed in main.rs (or the outbound factory {FACTORY_FILE})"
             ));
         }
     }
 
     // 4. Check for duplicate constructions (same adapter constructed twice).
-    for (adapter, lines) in &constructions {
-        if lines.len() > 1 && !whitelist.contains(adapter) {
+    for (adapter, sites) in &constructions {
+        if sites.len() > 1 && !whitelist.contains(adapter) {
             violations.push(format!(
-                "error: adapter {adapter} is constructed {} times in main.rs (lines: {:?}) — possible duplicate shared-state instance",
-                lines.len(),
-                lines
+                "error: adapter {adapter} is constructed {} times in the composition root (sites: {:?}) — possible duplicate shared-state instance",
+                sites.len(),
+                sites
             ));
         }
     }
+    (violations, adapters.len(), constructions.len())
+}
+
+pub fn run(api_rs: &str, main_rs: &str, whitelist_path: &str, json: bool) -> Result<(), String> {
+    let api_content =
+        fs::read_to_string(api_rs).map_err(|e| format!("failed to read {api_rs}: {e}"))?;
+    let main_content =
+        fs::read_to_string(main_rs).map_err(|e| format!("failed to read {main_rs}: {e}"))?;
+    let whitelist = load_whitelist(whitelist_path);
+    let mut sources = vec![("main.rs".to_string(), main_content)];
+    let factory = PathBuf::from(main_rs).with_file_name(FACTORY_FILE);
+    if let Ok(content) = fs::read_to_string(&factory) {
+        sources.push((FACTORY_FILE.to_string(), content));
+    }
+    let (mut violations, adapters_found, constructions_found) =
+        adapter_violations(&api_content, &sources, &whitelist);
     violations.extend(crypto_provider_violations(std::path::Path::new("crates"))?);
 
     if json {
@@ -105,8 +128,8 @@ pub fn run(api_rs: &str, main_rs: &str, whitelist_path: &str, json: bool) -> Res
             "passed": violations.is_empty(),
             "violation_count": violations.len(),
             "violations": violations,
-            "adapters_found": adapters.len(),
-            "constructions_found": constructions.len(),
+            "adapters_found": adapters_found,
+            "constructions_found": constructions_found,
         });
         println!("{}", payload);
     } else if !violations.is_empty() {
@@ -120,8 +143,7 @@ pub fn run(api_rs: &str, main_rs: &str, whitelist_path: &str, json: bool) -> Res
     } else {
         eprintln!(
             "check-composition-root-completeness: PASS ({} adapter(s), {} construction(s))",
-            adapters.len(),
-            constructions.len()
+            adapters_found, constructions_found
         );
     }
 
@@ -273,6 +295,49 @@ fn cfg_test(attrs: &[syn::Attribute]) -> bool {
             text == "#[cfg(test)]" || text.starts_with("#[cfg(all(test,")
         }
     })
+}
+
+#[cfg(test)]
+mod adapter_tests {
+    use super::*;
+
+    const API: &str = "pub use crate::io::IoSubsystemAdapter;\npub use crate::x::OtherAdapter;\n";
+    const MAIN: &str = "let b = Arc::new(OtherAdapter::new());\n";
+    const FACTORY: &str = "let a = IoSubsystemAdapter::new();\n";
+
+    fn run(sources: &[(&str, &str)]) -> Vec<String> {
+        let sources: Vec<(String, String)> = sources
+            .iter()
+            .map(|(l, t)| ((*l).to_string(), (*t).to_string()))
+            .collect();
+        adapter_violations(API, &sources, &HashSet::new()).0
+    }
+
+    #[test]
+    fn the_factory_counts_as_the_root_for_an_adapter_it_constructs() {
+        assert!(run(&[("main.rs", MAIN), (FACTORY_FILE, FACTORY)]).is_empty());
+    }
+
+    #[test]
+    fn an_adapter_constructed_nowhere_still_fails() {
+        let found = run(&[("main.rs", MAIN), (FACTORY_FILE, "fn for_class() {}\n")]);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains("IoSubsystemAdapter"), "{found:?}");
+        assert_eq!(run(&[("main.rs", MAIN)]).len(), 1);
+    }
+
+    #[test]
+    fn a_second_construction_across_main_and_the_factory_still_fails() {
+        let found = run(&[
+            (
+                "main.rs",
+                "Arc::new(IoSubsystemAdapter::new());\nArc::new(OtherAdapter::new());\n",
+            ),
+            (FACTORY_FILE, FACTORY),
+        ]);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains("2 times"), "{found:?}");
+    }
 }
 
 #[cfg(test)]

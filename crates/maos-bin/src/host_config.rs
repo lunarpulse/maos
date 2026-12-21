@@ -670,6 +670,21 @@ fn check_sso_modes(
 fn validate_setting(key: &str, value: &str) -> Result<(), HostConfigError> {
     let bad = |why: &str| refuse(HostConfigKind::Setting, format!("{key} = {value:?}: {why}"));
     if value.contains('\0') {
+        // A key whose elements may be URLs (an operator can paste credentials into one) never echoes
+        // the value: the refusal names the key and the element's position only.
+        if matches!(
+            key,
+            "outbound_private" | "sso_discovery_issuer" | "sso_issuers"
+        ) {
+            let at = value
+                .split(',')
+                .position(|element| element.contains('\0'))
+                .map_or(1, |index| index + 1);
+            return Err(refuse(
+                HostConfigKind::Setting,
+                format!("{key}: element {at}: must not contain a NUL byte"),
+            ));
+        }
         return Err(bad("must not contain a NUL byte"));
     }
     match key {
@@ -806,6 +821,26 @@ mod tests {
         ("sso_jwks_ttl_secs", Absent::Default("3600")),
         ("sso_jwks_min_refresh_secs", Absent::Default("30")),
     ];
+
+    #[test]
+    fn a_nul_in_a_url_bearing_setting_never_echoes_the_value() {
+        for key in ["outbound_private", "sso_discovery_issuer", "sso_issuers"] {
+            let value = "provider=https://a.example:443,mcp=https://user:hunter2@b.example:8443\0";
+            let text = super::validate_setting(key, value)
+                .expect_err(key)
+                .to_string();
+            assert!(
+                !text.contains("hunter2") && !text.contains("b.example"),
+                "{text}"
+            );
+            assert!(text.contains(key) && text.contains("element 2"), "{text}");
+        }
+        // Other keys keep their quoted value (a path or a mode is not a secret).
+        let text = super::validate_setting("home", "/a\0b")
+            .unwrap_err()
+            .to_string();
+        assert!(text.contains("home = "), "{text}");
+    }
 
     #[test]
     fn every_key_has_the_absent_class_the_table_gives_it() {

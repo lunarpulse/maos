@@ -128,7 +128,10 @@ fn openai_400_surfaces_the_api_error_body() {
 #[test]
 fn ollama_404_surfaces_the_model_not_found_body() {
     let driver = OllamaProvider::new(
-        maos_domain::outbound::fixture::policed(io(404, r#"{"error":"model 'llama3.1:8b' not found"}"#)),
+        maos_domain::outbound::fixture::policed(io(
+            404,
+            r#"{"error":"model 'llama3.1:8b' not found"}"#,
+        )),
         "http://127.0.0.1:11434".into(),
         "llama3.1:8b".into(),
     )

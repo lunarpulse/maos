@@ -107,7 +107,9 @@ material. Set `MAOS_SECRETS_BACKEND=env` for headless CI, or
 `MAOS_SECRETS_BACKEND=encrypted-file` with `MAOS_KMS_MASTER_KEY` (or, for a KMS or
 HSM you run, `MAOS_KMS_ENDPOINT` pointing at a `maos.kms.v1` sidecar and the
 optional `MAOS_KMS_BEARER`; Story 23-8) for the sealed
-file vault. Keys are resolved when providers are constructed; just-in-time
+file vault. A sidecar on a private or loopback address, including plain `http` to
+a literal loopback address, needs `kms=<scheme>://<host>:<port>` in `outbound_private`
+or `MAOS_KMS_ALLOW_PRIVATE=1`. Keys are resolved when providers are constructed; just-in-time
 materialization and bounded in-memory lifetime remain open.
 
 When the keyring is healthy and the named entry is absent, MAOS promotes the
@@ -135,8 +137,10 @@ Explicit replay registers all five ids without credentials or network traffic.
 ### OpenTelemetry traces
 
 Set `MAOS_OTLP_ENDPOINT` to a trusted OTLP collector base URL to enable traces.
-Use HTTPS, or HTTP on a literal loopback IP. Set `MAOS_OTLP_ALLOW_PRIVATE=1`
-only for a private collector. Supply optional `MAOS_OTLP_BEARER` through the
+Use HTTPS, or HTTP on a literal loopback IP that is declared
+(`outbound_private = ["otlp=http://127.0.0.1:4318"]`, or `MAOS_OUTBOUND_PRIVATE`) or
+admitted by `MAOS_OTLP_ALLOW_PRIVATE=1`. Set `MAOS_OTLP_ALLOW_PRIVATE=1` (or declare the
+exact endpoint) only for a private collector. Supply optional `MAOS_OTLP_BEARER` through the
 SecretStore (`otlp-bearer`). Unset the endpoint to disable all OTLP export;
 standard `OTEL_*` variables are not read.
 
@@ -231,11 +235,13 @@ speaks MCP 2026-07-28 first and falls back to the `initialize` handshake and
 `Mcp-Session-Id` of a 2025-11-25 server. `maos purge` removes the bearer entries
 with the provider keys.
 
-**Butler's calendar, Slack, Linear and Figma servers (breaking change).** Every call to these
-four servers goes out under a strict outbound policy: `https` to a public address, or `http` to
-a literal loopback address. A name or literal that resolves to a private range (RFC 1918,
-`fc00::/7`) is refused unless `MAOS_MCP_<S>_ALLOW_PRIVATE` is `true` or `1` (distinct from the
-OAuth setting below; it does not switch OAuth on). Plain `http` to anything but a literal
+**Every MCP server, Researcher and Butler alike (breaking change).** Every call to these
+servers goes out under a strict outbound policy: `https` to a public address. A private or
+loopback address, and plain `http` to a literal loopback address, needs the exact endpoint in
+`outbound_private` (`mcp=http://127.0.0.1:8123`, `MAOS_OUTBOUND_PRIVATE`) or
+`MAOS_MCP_<S>_ALLOW_PRIVATE` set to `true` or `1` (distinct from the OAuth setting below; it does
+not switch OAuth on). The Researcher's servers (`web`, `arxiv`, `github`, `citation-graph`) were
+not policed before this change and are now. Plain `http` to anything but a literal
 loopback address, link-local and reserved ranges are always refused. A refused
 `MAOS_MCP_<S>_URI` (or an invalid `MAOS_MCP_<S>_ALLOW_PRIVATE`) fails the boot with a typed code
 (`mcp_static_uri_refused`, `mcp_static_allow_private_invalid`) naming the setting, never a value.
@@ -265,8 +271,9 @@ unconfigured for the run with a typed warning (`oauth_bearer_conflict`,
 and a build without `online-adapters` refuses it as `oauth_unsupported_build`. A failed call
 carries a code only (`oauth_token_unavailable`, `oauth_token_rejected`,
 `oauth_insufficient_scope`, `oauth_issuer_mismatch`, and the others of `maos_mcp::oauth`); no
-URL, token, secret or response body is in it. Every OAuth request is policed: https only
-(plain http only when the MCP URI and the issuer are both literal loopback addresses), no
+URL, token, secret or response body is in it. Every OAuth request is policed (class `mcp`): https only
+(plain http only when the MCP URI and the issuer are both literal loopback addresses and the
+server's `_OAUTH_ALLOW_PRIVATE` flag or an `mcp=` declaration admits them), no
 redirect is followed, and the connection goes only to the addresses the policy vetted.
 `https` trusts the bundled root set only, so an authorization server behind a private CA fails.
 

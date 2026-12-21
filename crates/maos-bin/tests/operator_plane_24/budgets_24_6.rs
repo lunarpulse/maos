@@ -3199,7 +3199,9 @@ fn anthropic_effort_truth_a_drifted_replay_request_is_refused_before_a_reservati
     // The recording is made through the real driver, off the guard.
     {
         let driver = maos_providers::AnthropicProvider::with_api_key(
-            maos_domain::outbound::fixture::policed(Arc::clone(&wire) as Arc<dyn maos_domain::ports::IoSubsystemPort>),
+            maos_domain::outbound::fixture::policed(
+                Arc::clone(&wire) as Arc<dyn maos_domain::ports::IoSubsystemPort>
+            ),
             "https://api.anthropic.com".into(),
             model.into(),
             "fake-key".into(),
@@ -3335,7 +3337,9 @@ fn anthropic_effort_truth_replay_two_matching_requests_on_one_entry_both_reserve
     };
     {
         let driver = maos_providers::AnthropicProvider::with_api_key(
-            maos_domain::outbound::fixture::policed(Arc::clone(&wire) as Arc<dyn maos_domain::ports::IoSubsystemPort>),
+            maos_domain::outbound::fixture::policed(
+                Arc::clone(&wire) as Arc<dyn maos_domain::ports::IoSubsystemPort>
+            ),
             "https://api.anthropic.com".into(),
             model.into(),
             "fake-key".into(),

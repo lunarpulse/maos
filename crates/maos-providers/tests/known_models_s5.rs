@@ -118,12 +118,22 @@ impl Family {
         let url = "https://test.invalid".to_owned();
         match self {
             Self::Anthropic => Box::new(
-                AnthropicProvider::with_api_key(maos_domain::outbound::fixture::policed(wire.clone()), url, configured.into(), KEY.into())
-                    .unwrap(),
+                AnthropicProvider::with_api_key(
+                    maos_domain::outbound::fixture::policed(wire.clone()),
+                    url,
+                    configured.into(),
+                    KEY.into(),
+                )
+                .unwrap(),
             ),
             Self::OpenAi => Box::new(
-                OpenAiProvider::with_api_key(maos_domain::outbound::fixture::policed(wire.clone()), url, configured.into(), KEY.into())
-                    .unwrap(),
+                OpenAiProvider::with_api_key(
+                    maos_domain::outbound::fixture::policed(wire.clone()),
+                    url,
+                    configured.into(),
+                    KEY.into(),
+                )
+                .unwrap(),
             ),
             Self::Kimi => Box::new(
                 OpenAiProvider::compatible(
@@ -137,12 +147,22 @@ impl Family {
                 .unwrap(),
             ),
             Self::Gemini => Box::new(
-                GeminiProvider::with_api_key(maos_domain::outbound::fixture::policed(wire.clone()), url, configured.into(), KEY.into())
-                    .unwrap(),
+                GeminiProvider::with_api_key(
+                    maos_domain::outbound::fixture::policed(wire.clone()),
+                    url,
+                    configured.into(),
+                    KEY.into(),
+                )
+                .unwrap(),
             ),
-            Self::Ollama => {
-                Box::new(OllamaProvider::new(maos_domain::outbound::fixture::policed(wire.clone()), url, configured.into()).unwrap())
-            }
+            Self::Ollama => Box::new(
+                OllamaProvider::new(
+                    maos_domain::outbound::fixture::policed(wire.clone()),
+                    url,
+                    configured.into(),
+                )
+                .unwrap(),
+            ),
         }
     }
 }

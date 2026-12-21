@@ -285,9 +285,10 @@ pub fn boot_installed_with(
             Anchor::Unanchored => None,
         })
         .collect();
-    let pins_file = options
-        .pins_file
-        .map_or_else(|| crate::support::write_pins(&scratch, &entries), Path::to_path_buf);
+    let pins_file = options.pins_file.map_or_else(
+        || crate::support::write_pins(&scratch, &entries),
+        Path::to_path_buf,
+    );
     let maos = Path::new(env!("CARGO_BIN_EXE_maos"));
     let _ = sibling("maos-wasm-runner");
     let init = scratch

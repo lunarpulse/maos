@@ -128,6 +128,7 @@ steps = [
     "check-coverage-matrix-completeness",
     "check-ticket-tree",
     "check-failure-modes",
+    "check-outbound-sites",
     "check-unsafe",
     "check-service-boundary",
     "check-breaking-md",

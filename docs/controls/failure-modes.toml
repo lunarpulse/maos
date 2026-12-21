@@ -15,9 +15,10 @@ schema = "maos.failure-modes.v1"
 [[control]]
 id = "outbound_policy"
 title = "Outbound policy"
-guards = "URLs fetched through `maos_domain::outbound` (the policed port): https to a public address only, no redirect, host name bound to the vetted answers, unless the operator explicitly allows a private endpoint. Hole 1 is open because some adapters and raw-stream connectors do not go through this policy yet."
+guards = "Every HTTP request the Host makes (provider, registry, MCP, KMS, push, OTLP, A2A, OAuth and OIDC) is built only by `outbound_io::for_class`, which returns the policed port `maos_domain::outbound::PolicedPort`: https to a public address only, no redirect, host name bound to the vetted answers; a private or loopback endpoint is admitted only for the exact scheme, host and port declared in `outbound_private` (or an existing per-endpoint flag), and `cargo xtask check-outbound-sites` fails any connect site not in `xtask/outbound-sites.toml`. Hole 1 stays open: the raw-stream connectors (Worker egress upstream, SIEM sink, cohort TCP) and the collective Postgres pool are listed `pending_connector` and are replaced by story 3."
 failure_mode = "closed"
 undecidable = "A URL that cannot be classified or resolved is refused with a typed outbound_* code."
+switch = { key = "outbound_private", absent = "closed", ruling = "operator E35-Q1, 2026-12-18: absent means no private or loopback endpoint is admitted; an undeclared private or loopback provider, registry or MCP endpoint is refused at upgrade with no warning release" }
 codes = [
   "outbound_http_refused",
   "outbound_loopback_refused",
@@ -29,9 +30,20 @@ codes = [
   "outbound_unbound_refused",
   "outbound_url_invalid",
 ]
-tests = ["crates/maos-domain/tests/outbound_policy_23_0.rs::a_private_host_is_refused_unless_private_is_allowed"]
+tests = [
+  "crates/maos-domain/tests/outbound_policy_23_0.rs::a_private_host_is_refused_unless_private_is_allowed",
+  "crates/maos-domain/tests/outbound_declaration_35_2.rs::a_declaration_differing_in_port_scheme_host_or_class_admits_nothing",
+  "crates/maos-bin/tests/outbound_provider_35_2.rs::a_hosted_provider_refuses_an_undeclared_loopback_answer_and_reaches_a_declared_one",
+  "crates/maos-bin/tests/outbound_mcp_35_2.rs::a_researcher_server_at_an_undeclared_loopback_or_private_uri_is_refused_before_any_byte",
+  "crates/maos-bin/tests/outbound_classes_35_2.rs::registry_undeclared_private_loopback_and_link_local_answers_are_refused_before_any_byte",
+  "crates/maos-bin/tests/outbound_classes_35_2.rs::undeclared_private_or_loopback_endpoints_are_refused_at_boot_before_any_byte",
+  "crates/maos-bin/tests/outbound_classes_35_2.rs::undeclared_loopback_and_private_gateways_are_refused_before_any_byte",
+  "crates/maos-bin/tests/otel_wiring_23_3.rs::undeclared_loopback_collector_is_refused_before_any_byte",
+  "crates/maos-bin/tests/outbound_online_35_2.rs::an_undeclared_loopback_peer_is_refused_before_any_byte",
+  "crates/maos-bin/tests/outbound_online_35_2.rs::listener_undeclared_loopback_issuer_is_refused_before_any_byte",
+]
 fault_injection = []
-holds = ["23-0.b", "23-0b.a"]
+holds = ["23-0.b", "23-0b.a", "35-2.a"]
 owner = "E35"
 
 [[control]]
@@ -125,7 +137,7 @@ id = 1
 name = "outbound"
 controls = ["outbound_policy"]
 status = "open"
-holds = ["23-0.b", "23-0b.a"]
+holds = ["23-0.b", "23-0b.a", "35-2.a"]
 owner = "E35"
 
 [[hole]]
