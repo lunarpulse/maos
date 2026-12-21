@@ -143,6 +143,32 @@ fault_injection = []
 holds = []
 owner = "E35"
 
+[[control]]
+id = "launch_preflight"
+title = "Launch gate list"
+guards = "Installed-Spirit launch (launch_preflight.rs, AD-23): one ordered gate list, each gate the function boot calls, evaluated without a side effect and returning one disposition (accepted, held or refused) to installed boot and to maos preflight."
+failure_mode = "closed"
+undecidable = "A gate that cannot be evaluated (an unreadable hold store, yank record or revocation list, a revocation list present with no trust anchor or that does not verify, a compile check that could not run) refuses the member (launch_gate_unavailable); it never admits."
+codes = [
+  "launch_compile_failed",
+  "launch_gate_unavailable",
+  "launch_held",
+  "launch_revoked",
+]
+tests = [
+  "crates/maos-bin/tests/launch_preflight_35_7.rs::two_independent_failures_are_both_listed_in_list_order_and_the_first_gives_the_code",
+  "crates/maos-bin/tests/launch_preflight_35_7.rs::an_active_hold_is_held_and_a_held_member_that_does_not_compile_is_refused",
+  "crates/maos-bin/tests/launch_preflight_35_7.rs::a_recorded_yank_warns_or_revokes_and_an_unreadable_record_refuses",
+  "crates/maos-bin/tests/launch_preflight_35_7.rs::a_revocation_the_host_would_apply_refuses_and_an_unverifiable_list_does_not_admit",
+  "crates/maos-bin/tests/launch_preflight_35_7.rs::yank_rows_the_runtime_wrote_are_read_back_latest_wins",
+  "crates/maos-bin/tests/launch_preflight_35_7.rs::evaluating_a_member_writes_nothing_under_the_host_roots",
+  "crates/maos-bin/tests/launch_compile_35_7.rs::a_component_the_engine_refuses_is_launch_compile_failed",
+  "crates/maos-bin/tests/launch_compile_35_7.rs::a_missing_runner_is_launch_gate_unavailable",
+]
+fault_injection = []
+holds = ["K5"]
+owner = "E35"
+
 [[hole]]
 id = 1
 name = "outbound"
@@ -216,8 +242,9 @@ ignore = ["outbound_private"]
 
 [[family]]
 prefix = "budget_"
-# Not refusal codes: a latency JSON key, the two budget frame-kind names and the Host file keys.
-ignore = ["budget_ms", "budget_warning", "budget_exceeded", "budget_policy_file", "budget_refusal"]
+# Not refusal codes: a latency JSON key, the two budget frame-kind names, the Host file keys and the
+# budget gate's name in the launch disposition document.
+ignore = ["budget_ms", "budget_warning", "budget_exceeded", "budget_policy_file", "budget_refusal", "budget_standing"]
 
 [[family]]
 prefix = "installed_publisher_"
@@ -227,3 +254,8 @@ ignore = []
 prefix = "publisher_pins_"
 # Not a refusal code: the Host file key that names the pins file.
 ignore = ["publisher_pins_file"]
+
+[[family]]
+prefix = "launch_"
+# Not a refusal code: the name of the launch-artifact gate in the disposition document.
+ignore = ["launch_artifact"]

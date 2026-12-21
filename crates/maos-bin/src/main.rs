@@ -92,8 +92,6 @@ use maos_kernel_core::inference::InferencePortAdapter;
 #[cfg(feature = "network")]
 use maos_kernel_core::telemetry::iac_rt::IacRtMetrics;
 #[cfg(feature = "network")]
-use maos_providers::AnthropicProvider;
-#[cfg(feature = "network")]
 struct UpgradeSmokeSpirit;
 
 #[cfg(feature = "network")]
@@ -4586,157 +4584,34 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    let mut providers_map: std::collections::BTreeMap<String, Arc<dyn maos_providers::Provider>> =
-        std::collections::BTreeMap::new();
-    let mut live_provider_available = false;
-    let mut default_id: Option<String> = None;
-    // Configuration, not credentials: pins mean the same thing in keyless replay.
-    let configured_ollama_url = std::env::var("MAOS_OLLAMA_URL").ok();
-    let ollama_is_explicit = configured_ollama_url
-        .as_deref()
-        .is_some_and(|url| !url.trim().is_empty() && url != "skip");
-    let ollama_url =
-        configured_ollama_url.unwrap_or_else(|| maos_bin::outbound_io::OLLAMA_DEFAULT.into());
-    // Story 35.2 (AD-18) — every provider request goes through the one policed factory: a
-    // private or loopback endpoint (Ollama's default included) answers only when declared.
-    let provider_port = maos_bin::outbound_io::for_class(
-        maos_domain::outbound_declaration::OutboundClass::Provider,
+    // Story 35.7 (D-35.7-09 A) — the catalog and the drivers are built by the one library
+    // function `maos preflight` also calls, so `registered` is decided in one place.
+    let maos_bin::provider_catalog::Built {
+        drivers: mut providers_map,
+        catalog: mut configured_providers,
+        live_available: live_provider_available,
+        default_id: mut default_id,
+    } = maos_bin::provider_catalog::build(
         &outbound_declarations,
+        &secret_store,
         maos_bin::bounded_resolver::system(),
-        maos_domain::outbound::OutboundPolicy::strict(),
-        maos_bin::outbound_io::Inner::Kernel,
-    );
-    let mut configured_providers = match configured_provider_catalog(&ollama_url) {
-        Ok(catalog) => catalog,
-        Err(error) => {
-            eprintln!("maos: embedded provider data is malformed: {error}");
-            std::process::exit(78);
-        }
-    };
-
-    let model = configured_providers["anthropic"].model;
-    match AnthropicProvider::new_with_default(
-        provider_port.clone(),
-        maos_bin::outbound_io::ANTHROPIC_ENDPOINT.into(),
-        model.map(str::to_owned),
-        Some(Arc::clone(&secret_store)),
-    ) {
-        Ok(provider) => {
-            providers_map.insert(
-                "anthropic".into(),
-                admitted_driver("anthropic", model, provider),
-            );
-            live_provider_available = true;
-            default_id.get_or_insert_with(|| "anthropic".into());
-            eprintln!("maos: Anthropic provider registered");
-        }
-        Err(maos_providers::ProviderError::Unconfigured) => {}
-        Err(error) => {
-            eprintln!("maos: Anthropic provider configuration failed: {error}");
-            std::process::exit(78);
-        }
-    }
-
-    let model = configured_providers["openai"].model;
-    match maos_providers::OpenAiProvider::compatible_with_default(
-        "openai",
-        maos_domain::ports::SecretKey::OpenAiApiKey,
-        provider_port.clone(),
-        maos_bin::outbound_io::OPENAI_ENDPOINT.into(),
-        model.map(str::to_owned),
-        Some(Arc::clone(&secret_store)),
-    ) {
-        Ok(provider) => {
-            providers_map.insert("openai".into(), admitted_driver("openai", model, provider));
-            live_provider_available = true;
-            default_id.get_or_insert_with(|| "openai".into());
-            eprintln!("maos: OpenAI provider registered");
-        }
-        Err(maos_providers::ProviderError::Unconfigured) => {}
-        Err(error) => {
-            eprintln!("maos: OpenAI provider configuration failed: {error}");
-            std::process::exit(78);
-        }
-    }
-
-    match configured_providers["gemini"]
-        .model
-        .ok_or(maos_providers::ProviderError::Unconfigured)
-        .and_then(|model| {
-            maos_providers::GeminiProvider::new(
-                provider_port.clone(),
-                maos_bin::outbound_io::GEMINI_ENDPOINT.into(),
-                model.into(),
-                Some(Arc::clone(&secret_store)),
-            )
-            .map(|provider| (model, provider))
-        }) {
-        Ok((model, provider)) => {
-            providers_map.insert(
-                "gemini".into(),
-                admitted_driver("gemini", Some(model), provider),
-            );
-            live_provider_available = true;
-            default_id.get_or_insert_with(|| "gemini".into());
-            eprintln!("maos: Gemini provider registered");
-        }
-        Err(maos_providers::ProviderError::Unconfigured) => {}
-        Err(error) => {
-            eprintln!("maos: Gemini provider configuration failed: {error}");
-            std::process::exit(78);
-        }
-    }
-    let model = configured_providers["kimi"].model;
-    match maos_providers::OpenAiProvider::compatible_with_default(
-        "kimi",
-        maos_domain::ports::SecretKey::KimiApiKey,
-        provider_port.clone(),
-        maos_bin::outbound_io::KIMI_ENDPOINT.into(),
-        model.map(str::to_owned),
-        Some(Arc::clone(&secret_store)),
-    ) {
-        Ok(provider) => {
-            providers_map.insert("kimi".into(), admitted_driver("kimi", model, provider));
-            live_provider_available = true;
-            default_id.get_or_insert_with(|| "kimi".into());
-            eprintln!("maos: Kimi provider registered");
-        }
-        Err(maos_providers::ProviderError::Unconfigured) => {}
-        Err(error) => {
-            eprintln!("maos: Kimi provider configuration failed: {error}");
-            std::process::exit(78);
-        }
-    }
-
-    // D-35.2-06: the default Ollama endpoint is a loopback address, reachable only when declared.
-    // Undeclared, it is not registered: one boot row says so and no request ever leaves. An
-    // explicit `MAOS_OLLAMA_URL` is registered either way and the policy decides per request.
-    let ollama_registered = if ollama_url.is_empty() || ollama_url == "skip" {
-        false
-    } else if !ollama_is_explicit
-        && !maos_bin::outbound_io::ollama_default_declared(&outbound_declarations)
-    {
-        maos_bin::outbound_io::write_provider_endpoint_undeclared(
-            &transparency_log,
-            maos_bin::outbound_io::OLLAMA_DEFAULT,
-        );
-        false
-    } else {
-        true
-    };
-    if ollama_registered {
-        let model = configured_providers["ollama"].model;
-        if let Ok(provider) = maos_providers::OllamaProvider::new_with_default(
-            provider_port.clone(),
-            ollama_url,
-            model.map(str::to_owned),
-        ) {
-            providers_map.insert("ollama".into(), admitted_driver("ollama", model, provider));
-            live_provider_available = true;
-            default_id.get_or_insert_with(|| "ollama".into());
-            eprintln!("maos: Ollama provider registered");
-        }
-    }
+        std::env::var("MAOS_OLLAMA_URL").ok(),
+        &mut |event| match event {
+            maos_bin::provider_catalog::Event::Registered(label) => {
+                eprintln!("maos: {label} provider registered");
+            }
+            maos_bin::provider_catalog::Event::OllamaDefaultUndeclared => {
+                maos_bin::outbound_io::write_provider_endpoint_undeclared(
+                    &transparency_log,
+                    maos_bin::outbound_io::OLLAMA_DEFAULT,
+                );
+            }
+        },
+    )
+    .unwrap_or_else(|message| {
+        eprintln!("maos: {message}");
+        std::process::exit(78);
+    });
     // Live workflow comparison fails closed on a pinned provider outside this set; the
     // `UnconfiguredProvider` placeholder below is not a registered driver.
     let workflow_providers: Vec<String> = providers_map.keys().cloned().collect();
@@ -4882,9 +4757,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         default_id = Some(selected.into());
     }
-    for (id, config) in &mut configured_providers {
-        config.registered = providers_map.contains_key(id);
-    }
+    maos_bin::provider_catalog::mark_registered(&mut configured_providers, &providers_map);
     provider_catalog
         .set(configured_providers)
         .map_err(|_| "provider catalog already initialized")?;
@@ -20443,189 +20316,6 @@ mod story_13_5a_enterprise_daemon_seam {
 // Composition-root endpoints. Default models are the reviewed profile's
 // (`maos_bin::model_profiles`), never literals here.
 // The endpoints themselves live in `maos_bin::outbound_io` (Story 35.2).
-
-/// S1 (Q6) — `driver` serves its configured default (when the reviewed profile
-/// declares one) and every other model the root admits for `provider`; a
-/// request naming any other model is refused before the wire.
-#[cfg(feature = "network")]
-fn admitted_driver(
-    provider: &str,
-    default_model: Option<&str>,
-    driver: impl maos_providers::Provider + 'static,
-) -> Arc<dyn maos_providers::Provider> {
-    let admitted = maos_bin::admission::admitted_models(provider, default_model);
-    Arc::new(maos_providers::AdmittedModels::new(driver, admitted))
-}
-
-/// The boot catalog: one entry per supported provider, whether or not its
-/// profile declares a default, so a pin is checked even on a keyless host. A
-/// malformed embedded profile or currency table fails the boot.
-#[cfg(feature = "network")]
-fn configured_provider_catalog(
-    ollama_url: &str,
-) -> Result<maos_bin::admission::ProviderCatalog, String> {
-    maos_bin::admission::check_currency_data()?;
-    let profiles = maos_bin::model_profiles::embedded()?;
-    Ok([
-        ("anthropic", maos_bin::outbound_io::ANTHROPIC_ENDPOINT),
-        ("openai", maos_bin::outbound_io::OPENAI_ENDPOINT),
-        ("gemini", maos_bin::outbound_io::GEMINI_ENDPOINT),
-        ("kimi", maos_bin::outbound_io::KIMI_ENDPOINT),
-        ("ollama", ollama_url),
-    ]
-    .into_iter()
-    .map(|(id, endpoint)| {
-        (
-            id.into(),
-            maos_bin::admission::ConfiguredProvider {
-                endpoint: endpoint.into(),
-                model: profiles.default_model(id),
-                registered: false,
-            },
-        )
-    })
-    .collect())
-}
-
-#[cfg(all(test, feature = "network"))]
-mod provider_config_review {
-    use super::*;
-    use maos_domain::ports::io_subsystem::{HttpExchange, IoError};
-    use maos_domain::ports::{IoSubsystemPort, SecretKey, SecretStore};
-    struct Probe(std::sync::Mutex<String>);
-    impl Probe {
-        fn capture(&self, url: &str) -> IoError {
-            *self.0.lock().expect("probe mutex") = url.into();
-            IoError::Transport("endpoint probe: no network".into())
-        }
-    }
-    impl IoSubsystemPort for Probe {
-        fn http_get(&self, _: &str) -> Result<Vec<u8>, IoError> {
-            panic!("unexpected GET")
-        }
-        fn http_post(&self, url: &str, _: &[u8], _: &[(&str, &str)]) -> Result<Vec<u8>, IoError> {
-            Err(self.capture(url))
-        }
-        fn http_post_exchange(
-            &self,
-            url: &str,
-            _: &[u8],
-            _: &[(&str, &str)],
-            _: &str,
-        ) -> Result<HttpExchange, IoError> {
-            Err(self.capture(url))
-        }
-    }
-    struct Keys;
-    impl SecretStore for Keys {
-        fn get(
-            &self,
-            _: SecretKey,
-        ) -> Result<Option<String>, maos_domain::ports::SecretStoreError> {
-            Ok(Some("fixture-key".into()))
-        }
-        fn put(&self, _: SecretKey, _: &str) -> Result<(), maos_domain::ports::SecretStoreError> {
-            panic!("unexpected put")
-        }
-        fn delete(
-            &self,
-            _: SecretKey,
-        ) -> Result<maos_domain::ports::SecretDeleteStatus, maos_domain::ports::SecretStoreError>
-        {
-            panic!("unexpected delete")
-        }
-        fn is_healthy(&self) -> bool {
-            true
-        }
-    }
-    #[test]
-    fn catalog_endpoint_matches_driver_endpoint_f6() -> Result<(), Box<dyn std::error::Error>> {
-        use maos_providers::{
-            AnthropicProvider, GeminiProvider, OllamaProvider, OpenAiProvider, Provider,
-        };
-        let probe = Arc::new(Probe(std::sync::Mutex::new(String::new())));
-        let io = maos_domain::outbound::fixture::policed(probe.clone());
-        let catalog = configured_provider_catalog(maos_bin::outbound_io::OLLAMA_DEFAULT)?;
-        let model = maos_bin::model_profiles::default_model;
-        let drivers: [(&str, &str, Box<dyn Provider>); 5] = [
-            (
-                "anthropic",
-                "/v1/messages",
-                Box::new(AnthropicProvider::with_api_key(
-                    io.clone(),
-                    maos_bin::outbound_io::ANTHROPIC_ENDPOINT.into(),
-                    model("anthropic")?.into(),
-                    "key".into(),
-                )?),
-            ),
-            (
-                "openai",
-                "/v1/responses",
-                Box::new(OpenAiProvider::with_api_key(
-                    io.clone(),
-                    maos_bin::outbound_io::OPENAI_ENDPOINT.into(),
-                    model("openai")?.into(),
-                    "key".into(),
-                )?),
-            ),
-            (
-                "gemini",
-                "",
-                Box::new(GeminiProvider::with_api_key(
-                    io.clone(),
-                    maos_bin::outbound_io::GEMINI_ENDPOINT.into(),
-                    model("gemini")?.into(),
-                    "key".into(),
-                )?),
-            ),
-            (
-                "kimi",
-                "/v1/chat/completions",
-                Box::new(OpenAiProvider::compatible(
-                    "kimi",
-                    SecretKey::KimiApiKey,
-                    io.clone(),
-                    maos_bin::outbound_io::KIMI_ENDPOINT.into(),
-                    model("kimi")?.into(),
-                    Some(Arc::new(Keys)),
-                )?),
-            ),
-            (
-                "ollama",
-                "/api/chat",
-                Box::new(OllamaProvider::new(
-                    io,
-                    maos_bin::outbound_io::OLLAMA_DEFAULT.into(),
-                    model("ollama")?.into(),
-                )?),
-            ),
-        ];
-        let req = maos_domain::ports::inference::InferenceRequest::new(
-            1,
-            maos_domain::invariants::i1::CapabilityToken::new(
-                maos_domain::invariants::i1::TokenId::ZERO,
-                1,
-                0,
-                [0; 64],
-            ),
-            "probe".into(),
-            Default::default(),
-            None,
-            vec![],
-        );
-        for (id, route, driver) in drivers {
-            assert!(driver.complete(&req).is_err());
-            let actual = probe.0.lock().map_err(|_| "probe mutex")?;
-            let gemini_route = format!("/v1beta/models/{}:generateContent", model("gemini")?);
-            assert_eq!(
-                actual.strip_suffix(if id == "gemini" { &gemini_route } else { route }),
-                Some(catalog[id].endpoint.as_str()),
-                "{id}"
-            );
-        }
-        Ok(())
-    }
-}
 
 #[cfg(all(test, feature = "network"))]
 #[path = "../tests/support/uninstall_review_20_11.rs"]

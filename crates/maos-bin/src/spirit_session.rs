@@ -816,6 +816,10 @@ pub struct LaunchArtifact {
     /// The publisher a signed verification (or a restore of one) bound these bytes to; set
     /// only by [`Self::from_verified`] and [`Self::restored_under`], never by a caller.
     publisher: Option<[u8; 32]>,
+    /// A duplicate of the verified open file, kept only by [`Self::from_verified`] so the
+    /// launch gate list can hand the compile-only runner child its own held copy
+    /// ([`Self::compile_check_handoff`]) while this artifact stays whole for the launch.
+    check_copy: Option<std::fs::File>,
 }
 
 const MAX_ARTIFACT_BYTES: u64 = 64 * 1024 * 1024;
@@ -891,11 +895,15 @@ impl LaunchArtifact {
         }
         let publisher = Some(component.publisher());
         let (file, sha256) = component.into_parts();
+        let check_copy = file
+            .try_clone()
+            .map_err(|e| SessionError::HeldComponent(format!("duplicate held component: {e}")))?;
         let held = HeldWasmComponent::new(file, sha256).map_err(held_error)?;
         Ok(Self {
             held,
             sha256,
             publisher,
+            check_copy: Some(check_copy),
         })
     }
 
@@ -915,6 +923,19 @@ impl LaunchArtifact {
         }
         self.publisher = Some(publisher);
         Ok(self)
+    }
+
+    /// A second held handle on the same verified file and digest, for a compile-only runner
+    /// child (story 35.7). The artifact itself is untouched and still launches. Only an artifact
+    /// taken from a signed verification carries the duplicate.
+    pub fn compile_check_handoff(&self) -> Result<HeldWasmComponent, SessionError> {
+        let copy = self
+            .check_copy
+            .as_ref()
+            .ok_or_else(|| SessionError::HeldComponent("no verified duplicate to hand off".into()))?
+            .try_clone()
+            .map_err(|e| SessionError::HeldComponent(format!("duplicate held component: {e}")))?;
+        HeldWasmComponent::new(copy, self.sha256).map_err(held_error)
     }
 
     /// The publisher this artifact was verified (or restored) under; `None` for local bytes.
@@ -968,6 +989,7 @@ impl LaunchArtifact {
             held,
             sha256,
             publisher: None,
+            check_copy: None,
         })
     }
 }

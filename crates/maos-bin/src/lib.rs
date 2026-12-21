@@ -134,6 +134,10 @@ pub mod inference_plan;
 pub mod installed_spirits;
 /// Story 20-9 — one pump dispatch as its spawned session's link sees it (started or dropped).
 pub mod invocation;
+#[cfg(all(feature = "network", feature = "wasm-host"))]
+pub mod launch_compile; // Story 35.7 — the compile gate as a sandboxed runner child (D-35.7-10 B)
+#[cfg(feature = "network")]
+pub mod launch_preflight; // Story 35.7 — the launch gate list installed boot and `maos preflight` share (AD-23)
 /// Story 22-8 — the in-process A2A cast: the Host's router over the declared
 /// `[[topology.a2a_peers]]`, Mira's advisory route and Nash's intake consumer.
 #[cfg(feature = "network")]
@@ -174,6 +178,8 @@ pub mod orchestrator_root;
 pub mod outbound_io; // Story 35.2 — the Host's outbound endpoint declarations and, next, its one HTTP factory (AD-18)
 /// Story 24.4 — policy-driven containment: rules, trusted observation intake, reconciler.
 pub mod policy_containment;
+#[cfg(feature = "network")]
+pub mod provider_catalog; // Story 35.7 — the provider catalog and drivers, built once for serve and preflight (AD-23)
 pub mod publisher_trust; // Story 35.6 — the anchored publisher pins file (AD-22)
 /// Story 16-4 — authoritative MAOS footprint and offline purge implementation.
 pub mod purge;

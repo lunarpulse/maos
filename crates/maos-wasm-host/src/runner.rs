@@ -10,6 +10,7 @@
 //! maos-wasm-runner --held-component-fd <n> --held-component-device <dev> \
 //!     --held-component-inode <ino> --held-component-sha256 <hex> --fuel <n>
 //! maos-wasm-runner --component <path.wasm> --fuel <n>   # standalone local test only
+//! maos-wasm-runner --compile-check <either source form> # compile and judge, then exit
 //! ```
 //!
 //! The first form is the governed launch: the kernel's dedicated WASM/T2 spawn keeps the
@@ -17,6 +18,10 @@
 //! child only, and appends the flags; no path is given or reopened. The second form is a
 //! standalone local-test interface and is mutually
 //! exclusive with the first; the governed route never emits it.
+//!
+//! `--compile-check` (story 35.7) runs the same configuration, timeout and refusals through
+//! `maos_wasm_host::compile::compile_check` and exits 0 (compiles), 3 (`InvalidComponent`) or 2
+//! (`IncompatibleWorld`) with no frames and no stdio protocol.
 //!
 //! # Architecture
 //!
@@ -47,8 +52,9 @@ use std::io::Read;
 use std::process::ExitCode;
 
 use wasmtime::component::{Component, Linker};
-use wasmtime::{Config, Engine, Store};
+use wasmtime::{Engine, Store};
 
+use maos_wasm_host::compile::{self, CompileFailure};
 use maos_wasm_host::host_state::HostState;
 use maos_wasm_host::lifecycle_wire::{self, LifecycleReply, LifecycleRequest};
 use maos_wasm_host::recall_wire::WireBytes;
@@ -166,6 +172,8 @@ struct HeldHandoff {
 struct RunnerArgs {
     source: ComponentSource,
     fuel: u64,
+    /// `--compile-check`: compile and judge the component, then exit (no frames, no stdio).
+    compile_check: bool,
     #[cfg(all(feature = "runner-fault-inject", debug_assertions, target_os = "linux"))]
     forbidden_syscall_after_ready: bool,
 }
@@ -177,6 +185,18 @@ enum RunError {
     UnrepresentableFrame(&'static str),
     RecallProtocolDesync,
     Other(String),
+}
+
+impl From<CompileFailure> for RunError {
+    fn from(failure: CompileFailure) -> Self {
+        match failure {
+            CompileFailure::Engine(_) => RunError::Other(failure.to_string()),
+            CompileFailure::Compile(_) | CompileFailure::TimedOut => {
+                RunError::InvalidComponent(failure.to_string())
+            }
+            CompileFailure::IncompatibleWorld(import) => RunError::IncompatibleWorld(import),
+        }
+    }
 }
 
 impl From<String> for RunError {
@@ -192,6 +212,7 @@ fn parse_args() -> Result<RunnerArgs, String> {
     let mut held_inode = None;
     let mut held_sha256 = None;
     let mut fuel = 10_000_000u64;
+    let mut compile_check = false;
     #[cfg(all(feature = "runner-fault-inject", debug_assertions, target_os = "linux"))]
     let mut forbidden_syscall_after_ready = false;
     let mut iter = std::env::args().skip(1);
@@ -225,6 +246,7 @@ fn parse_args() -> Result<RunnerArgs, String> {
                 );
             }
             "--fuel" => fuel = parsed(&mut iter, &arg)?,
+            "--compile-check" => compile_check = true,
             #[cfg(all(feature = "runner-fault-inject", debug_assertions, target_os = "linux"))]
             "--test-forbidden-syscall-after-ready" => forbidden_syscall_after_ready = true,
             other => return Err(format!("unknown argument: {other}")),
@@ -263,6 +285,7 @@ fn parse_args() -> Result<RunnerArgs, String> {
     Ok(RunnerArgs {
         source,
         fuel,
+        compile_check,
         #[cfg(all(feature = "runner-fault-inject", debug_assertions, target_os = "linux"))]
         forbidden_syscall_after_ready,
     })
@@ -403,12 +426,6 @@ fn read_held_component(handoff: &HeldHandoff) -> Result<Vec<u8>, RunError> {
     }
 }
 
-/// Maximum compile time allowed for `Component::new`/`Module::new` before
-/// the runner gives up — a compile-bomb `.wasm` has no fuel backstop (fuel
-/// only meters guest *execution*, not host-side validation/compilation), so
-/// this is the dedicated guard for that window.
-const COMPILE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(360);
-
 fn run(args: RunnerArgs) -> Result<(), RunError> {
     // Every guest stdout/stderr write, `poll` and stream drop reaches wasmtime-wasi's synchronous
     // host bindings, which run through `in_tokio`. With no ambient tokio runtime that helper
@@ -439,25 +456,20 @@ fn run(args: RunnerArgs) -> Result<(), RunError> {
         }
     };
 
-    let mut engine_config = Config::new();
-    engine_config.consume_fuel(true);
-    engine_config.wasm_component_model(true);
-    engine_config.wasm_threads(false);
-    engine_config.wasm_memory64(false);
-    engine_config.parallel_compilation(false);
-    engine_config.memory_reservation(0);
-    engine_config.memory_guard_size(0);
-    engine_config.memory_reservation_for_growth(0);
+    if args.compile_check {
+        // Compile-only mode (story 35.7, D-35.7-10 B): the same configuration, timeout and
+        // refusals as a launch, no instantiation, no frames, no stdio protocol.
+        return compile::compile_check(wasm_bytes).map_err(RunError::from);
+    }
 
-    let engine = Engine::new(&engine_config)
-        .map_err(|e| RunError::Other(format!("wasmtime engine init: {e}")))?;
+    let engine = compile::engine()?;
 
     // Compile under a watchdog thread: a pathological .wasm cannot hang the
     // runner indefinitely at validation/compile time (fuel does not meter
     // this phase).
-    let component = compile_with_timeout(&engine, wasm_bytes)?;
+    let component = compile::compile_with_timeout(&engine, wasm_bytes)?;
 
-    if let Some(import) = incompatible_spirit_import(&component, &engine) {
+    if let Some(import) = compile::incompatible_spirit_import(&component, &engine) {
         return Err(RunError::IncompatibleWorld(import));
     }
 
@@ -567,53 +579,6 @@ fn run(args: RunnerArgs) -> Result<(), RunError> {
     } else {
         run_guest!(wit_guest::Spirit, pump_frames)
     }
-}
-
-/// Compile a component on a dedicated thread with a hard wall-clock cap.
-fn compile_with_timeout(engine: &Engine, bytes: Vec<u8>) -> Result<Component, RunError> {
-    let engine = engine.clone();
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let result = Component::new(&engine, &bytes);
-        let _ = tx.send(result);
-    });
-    match rx.recv_timeout(COMPILE_TIMEOUT) {
-        Ok(Ok(component)) => Ok(component),
-        Ok(Err(e)) => Err(RunError::InvalidComponent(format!(
-            "component compile failed (and this runner requires a real maos:spirit@2.x \
-             component — core-module fallback was removed once a real component fixture \
-             landed): {e}"
-        ))),
-        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(RunError::InvalidComponent(
-            "component compiler thread terminated".into(),
-        )),
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(RunError::InvalidComponent(
-            format!("component compile exceeded {COMPILE_TIMEOUT:?} — treating as a compile-bomb"),
-        )),
-    }
-}
-
-/// Reject unsupported major versions of Spirit host interfaces and of the `lifecycle` export.
-/// Semver-compatible 2.0–2.3 imports resolve against the 2.4 definitions.
-fn incompatible_spirit_import(component: &Component, engine: &Engine) -> Option<String> {
-    let ty = component.component_type();
-    let major_is_not_2 = |name: &str, version: &str| -> Option<String> {
-        let major = version.split('.').next()?.parse::<u64>().ok()?;
-        (major != 2).then(|| name.to_owned())
-    };
-    let import = ty.imports(engine).find_map(|(name, _)| {
-        let version = name
-            .strip_prefix("maos:spirit/frames@")
-            .or_else(|| name.strip_prefix("maos:spirit/recall@"))
-            .or_else(|| name.strip_prefix("maos:spirit/context@"))
-            .or_else(|| name.strip_prefix("maos:spirit/skills@"))?;
-        major_is_not_2(name, version)
-    });
-    import.or_else(|| {
-        ty.exports(engine).find_map(|(name, _)| {
-            major_is_not_2(name, name.strip_prefix("maos:spirit/lifecycle@")?)
-        })
-    })
 }
 
 /// The component exports `maos:spirit/lifecycle` (any 2.x): the runner selects the

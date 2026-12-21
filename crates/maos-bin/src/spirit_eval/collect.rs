@@ -11,7 +11,7 @@ use maos_providers::Provider;
 
 // The factory's collaborator; `drivers` (also compiled by the 29.1 witnesses) reaches it
 // through `super::`.
-use crate::admitted_driver;
+use maos_bin::provider_catalog::admitted_driver;
 
 mod drivers;
 

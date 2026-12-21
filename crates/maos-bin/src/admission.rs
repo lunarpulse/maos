@@ -1650,6 +1650,21 @@ pub fn gate_budget(
     }
 }
 
+/// Gate 8, pure (story 35.7): judge the manifest's model provenance against the Host's policy.
+/// `Ok(Some(record))` is a record the caller journals (`emit_model_provenance_event`); this
+/// function writes nothing, so the launch gate list can call it and boot journals the result.
+pub fn check_model_provenance(
+    gated: &GatedManifest,
+) -> Result<Option<maos_registry::admission::ModelProvenanceRecord>, AdmissionRefusal> {
+    maos_registry::admission::validate_model_provenance(
+        gated.manifest_toml.as_bytes(),
+        &resolve_model_provenance_policy(),
+    )
+    .map_err(|error| AdmissionRefusal::ModelProvenance {
+        detail: error.to_string(),
+    })
+}
+
 async fn admit_inner(
     deps: &AdmissionDeps<'_>,
     gated: &GatedManifest,
@@ -1691,13 +1706,7 @@ async fn admit_inner(
     // Gate 8 — model provenance, BEFORE a pid is allocated. Refusing after
     // the load is what the topology arm did, and it meant a provenance-refused
     // Spirit had already been admitted at a real pid.
-    if let Some(record) = maos_registry::admission::validate_model_provenance(
-        gated.manifest_toml.as_bytes(),
-        &resolve_model_provenance_policy(),
-    )
-    .map_err(|error| AdmissionRefusal::ModelProvenance {
-        detail: error.to_string(),
-    })? {
+    if let Some(record) = check_model_provenance(gated)? {
         emit_model_provenance_event(deps.transparency_log, &record)
             .map_err(|detail| AdmissionRefusal::ModelProvenance { detail })?;
     }
@@ -1972,7 +1981,7 @@ pub(crate) async fn unwind_admitted(deps: &AdmissionDeps<'_>, pid: u32, spirit_i
 /// declared is `run_migrator`'s rule (a `[migrates_from]` pattern matches the
 /// archived version). Fail-closed (CR-1): only "no record" admits — an
 /// unreadable directory or record, or an unparseable one, refuses naming it.
-fn refuse_without_migrator(root: &Path, gated: &GatedManifest) -> Result<(), AdmissionRefusal> {
+pub fn refuse_without_migrator(root: &Path, gated: &GatedManifest) -> Result<(), AdmissionRefusal> {
     let version = &gated.class_section.version;
     if !is_path_component(version) {
         return Err(AdmissionRefusal::ClassSection {

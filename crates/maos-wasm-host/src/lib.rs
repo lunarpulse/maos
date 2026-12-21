@@ -28,6 +28,7 @@
 
 pub mod adapter;
 pub mod codec;
+pub mod compile;
 pub mod config;
 pub mod frame_bridge;
 pub mod host_state;
