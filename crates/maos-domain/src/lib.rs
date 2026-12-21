@@ -40,6 +40,7 @@ pub mod orchestrator;
 pub mod outbound; // NEW — Story 23-0 shared outbound-endpoint policy (D-23-0-02 A)
 pub mod ports;
 pub mod provenance; // NEW — Story 9.4b AC-6 model-provenance admission error taxonomy (D5/D6)
+pub mod publisher_trust; // NEW — Story 35.6 publisher-pin port (AD-22)
 pub mod region; // NEW — Story 9.4b AC-5/AC-12 region-pinning jurisdiction label
 pub mod reserved_namespaces; // NEW — Story 9.4b AC-7 multi-operator tenancy reservation (D8)
 pub mod revocation; // NEW — Story 5.4 CRL types + RegistryClient trait

@@ -114,11 +114,12 @@ maos-registry-server --dev-http --bind 127.0.0.1:6789 --root "$WORK/registry" > 
 ```sh
 maos-spirit publish --registry-uri http://127.0.0.1:6789/mcp --tier=public_untrusted \
   --manifest manifest.toml --artifact dist/spirit.wasm --signing-key "$WORK/publisher.key"
-maosctl spirit install "$NAME@0.1.0" --registry-uri http://127.0.0.1:6789/mcp
+maosctl spirit install "$NAME@0.1.0" --registry-uri http://127.0.0.1:6789/mcp | tee "$WORK/install.json"
 ```
 
 `publish` signs and publishes in one step. `install` runs offline: it re-checks the signature, the
-ComplianceClaim, the form and the operator tier policy. Use the `version` from your manifest.
+ComplianceClaim, the form and the operator tier policy, and prints the publisher-pins entry (`publisher_pin`)
+for your key. Use the `version` from your manifest.
 
 ## 8. Write the Host file and initialise the home
 
@@ -127,6 +128,7 @@ file is, in full:
 
 ```toml
 [host]
+publisher_pins_file = "/etc/maos/publisher-pins.json"
 
 [[host.spirits]]
 installed = "NAME"
@@ -134,10 +136,15 @@ installed = "NAME"
 
 ```sh
 sed "s/NAME/$NAME/" "$KIT/host.toml.example" > "$WORK/host.toml"
+printf '{"version":1,"pins":[%s]}\n' "$(jq -c .publisher_pin "$WORK/install.json")" > "$WORK/publisher-pins.json"
+sudo install -D -m 0644 -o root -g root "$WORK/publisher-pins.json" /etc/maos/publisher-pins.json
 maos init --plain
 ```
 
-The Host's cast is exactly the `[[host.spirits]]` list: a Spirit the file does not name does not boot.
+The Host's cast is exactly the `[[host.spirits]]` list: a Spirit the file does not name does not boot. An
+installed Spirit boots only when the pins file anchors its publisher key, so the second command writes the entry
+`install` printed and the third installs it root-owned (a release `maos` trusts only root-owned pins files and refuses
+one you own with `publisher_pins_unprotected`). Set `publisher_pins_file = "/etc/maos/publisher-pins.json"` in the Host file.
 
 ## 9. Start the Host under a delegated cgroup
 

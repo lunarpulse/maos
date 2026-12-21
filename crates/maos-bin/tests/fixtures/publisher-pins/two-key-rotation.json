@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "pins": [
+    {
+      "kind": "spirit",
+      "name": "lifecycle-probe",
+      "keys": [
+        { "algorithm": "ed25519", "public_key": "f80cccdce4ae1c07ae208a2adf99a310ae4207e0306fa0236110b06827bbb8d0" },
+        { "algorithm": "ed25519", "public_key": "9f49439e9db095bc4111ed25d35795d831bc55a047f4b1d7f6aee3777bb41220" }
+      ]
+    }
+  ]
+}

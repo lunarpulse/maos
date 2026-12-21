@@ -390,6 +390,8 @@ pub enum AdmissionRefusal {
     ConsentRecipientUnknown { recipient: String },
     /// Story 22-9 — an installed package's publisher is not the durable pin's.
     InstalledPublisherMismatch { detail: String },
+    /// Story 35.6 — no operator-anchored publisher key names an installed Spirit.
+    InstalledPublisherUnanchored { detail: String },
 }
 
 impl AdmissionRefusal {
@@ -439,6 +441,7 @@ impl AdmissionRefusal {
             Self::ConsentRecipientUnknown { .. } => "consent_recipient_unknown",
             // maos-control: installed_publisher_pin
             Self::InstalledPublisherMismatch { .. } => "installed_publisher_mismatch",
+            Self::InstalledPublisherUnanchored { .. } => "installed_publisher_unanchored",
         }
     }
 
@@ -563,6 +566,9 @@ impl std::fmt::Display for AdmissionRefusal {
             ),
             Self::InstalledPublisherMismatch { detail } => {
                 write!(f, "installed_publisher_mismatch: {detail}")
+            }
+            Self::InstalledPublisherUnanchored { detail } => {
+                write!(f, "installed_publisher_unanchored: {detail}")
             }
         }
     }

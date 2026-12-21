@@ -86,14 +86,26 @@ owner = "E35"
 [[control]]
 id = "installed_publisher_pin"
 title = "Installed publisher pin"
-guards = "Installed-Spirit boot: the verified package's publisher must equal the durable pin recorded at install."
-failure_mode = "open_hole"
-open_hole = 4
-undecidable = "A package whose publisher differs from its pin is refused (installed_publisher_mismatch); an install that predates pins has none and boots."
-codes = ["installed_publisher_mismatch", "installed_publisher_pin_absent"]
-tests = ["crates/maos-bin/tests/wasm_form_residuals_22_9.rs::an_installed_package_resigned_by_another_publisher_is_refused_at_boot"]
+guards = "Installed-Spirit boot: the verified package's publisher must be a key the operator's publisher pins file anchors for that Spirit name (maos_domain::publisher_trust, anchored_pin). The registry-root ledger is not read at boot."
+failure_mode = "closed"
+undecidable = "A Spirit with no entry in the pins file, or with no pins file configured, is refused (installed_publisher_unanchored); a package signed by a key outside its entry is refused (installed_publisher_mismatch); a pins file that is unprotected, over the bound, missing, unreadable or invalid refuses the boot (publisher_pins_unprotected, publisher_pins_invalid)."
+switch = { key = "publisher_pins_file", absent = "closed", ruling = "operator E35-Q1, 2026-12-18: no warning release; absent, every installed Spirit is refused installed_publisher_unanchored" }
+codes = [
+  "installed_publisher_mismatch",
+  "installed_publisher_unanchored",
+  "publisher_pins_unprotected",
+  "publisher_pins_invalid",
+]
+tests = [
+  "crates/maos-bin/tests/wasm_form_residuals_22_9.rs::a_package_and_ledger_rewritten_to_another_publisher_are_refused_at_boot",
+  "crates/maos-bin/tests/wasm_form_residuals_22_9.rs::an_installed_spirit_with_no_anchor_is_refused_and_the_others_boot",
+  "crates/maos-bin/tests/wasm_form_residuals_22_9.rs::the_registry_root_ledger_is_not_read_at_boot",
+  "crates/maos-bin/tests/wasm_form_residuals_22_9.rs::both_keys_of_a_rotation_entry_boot",
+  "crates/maos-bin/tests/host_config_22_1.rs::a_bad_pins_file_refuses_serve_and_shell_before_any_store",
+  "crates/maos-bin/tests/publisher_pins_35_6.rs::serve_refuses_a_host_whose_installed_spirit_is_unanchored",
+]
 fault_injection = []
-holds = ["17", "22-9.f"]
+holds = ["17", "22-9.f", "35-6.a"]
 owner = "E35"
 
 [[control]]
@@ -136,8 +148,10 @@ owner = "E35"
 id = 4
 name = "publisher_pin"
 controls = ["installed_publisher_pin"]
-status = "open"
-holds = ["17", "22-9.f"]
+status = "closed"
+witness = "crates/maos-bin/tests/wasm_form_residuals_22_9.rs::a_package_and_ledger_rewritten_to_another_publisher_are_refused_at_boot"
+verify_leg = "claim.hole4.publisher_pin"
+holds = ["17", "22-9.f", "35-6.a"]
 owner = "E35"
 
 [[hole]]
@@ -180,3 +194,8 @@ ignore = ["budget_ms", "budget_warning", "budget_exceeded", "budget_policy_file"
 [[family]]
 prefix = "installed_publisher_"
 ignore = []
+
+[[family]]
+prefix = "publisher_pins_"
+# Not a refusal code: the Host file key that names the pins file.
+ignore = ["publisher_pins_file"]

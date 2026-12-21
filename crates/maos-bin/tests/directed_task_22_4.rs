@@ -123,8 +123,11 @@ impl Host {
             .output()
             .unwrap();
         assert!(init.status.success(), "init: {}", text(&init));
-        let mut cast =
-            format!("[host]\ninference_mode = 'replay'\n\n[[host.spirits]]\ninstalled = '{ID}'\n");
+        let pins = support::anchor_fixture(&scratch, &[ID]);
+        let mut cast = format!(
+            "[host]\ninference_mode = 'replay'\npublisher_pins_file = '{}'\n\n[[host.spirits]]\ninstalled = '{ID}'\n",
+            pins.display()
+        );
         if native {
             cast.push_str(&format!(
                 "\n[[host.spirits]]\nmanifest = '{}'\n",

@@ -345,32 +345,54 @@ fn governance_note(
     }
 }
 
-/// AC13 / D-22-9-11 A — a boot that finds an installed package signed by a publisher other than
-/// its durable pin's refuses that Spirit (`installed_publisher_mismatch`, journaled) and boots
-/// the others.
-#[test]
-fn an_installed_package_resigned_by_another_publisher_is_refused_at_boot() {
-    let probe = |name: &str| manifest(name, "1.0.0", "dist/lifecycle_probe.wasm", &ALL_HOOKS, "");
-    let (shell, _) = shell::boot_installed_pinned(
-        &[(ID, probe(ID)), ("other-probe", probe("other-probe"))],
-        "lifecycle_probe.wasm",
-        &[(ID, Some([0x77; 32]))],
-    );
-    // `boot_installed_pinned` returned once `other-probe` was Running: the others boot.
-    assert_eq!(
-        shell.field("other-probe", "lifecycle_state").as_deref(),
-        Some("Running")
-    );
-    let refusal = format!("installed spirit '{ID}' refused at boot: installed_publisher_mismatch");
+/// The refusal line a boot prints for `id` (the shell's stderr), waited for.
+fn await_refusal(shell: &shell::Shell, id: &str, code: &str) {
+    let refusal = format!("installed spirit '{id}' refused at boot: {code}");
     let until = std::time::Instant::now() + Duration::from_secs(20);
     while !shell.stderr().contains(&refusal) {
         assert!(
             std::time::Instant::now() < until,
-            "no typed boot refusal for the re-signed package:\n{}",
+            "no typed boot refusal {code} for {id}:\n{}",
             shell.stderr()
         );
         std::thread::sleep(Duration::from_millis(200));
     }
+}
+
+fn probe(name: &str) -> String {
+    manifest(name, "1.0.0", "dist/lifecycle_probe.wasm", &ALL_HOOKS, "")
+}
+
+fn hex_key(bytes: [u8; 32]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Story 35.6 AC5 (hole 4 witness) — the pins file anchors key A for the Spirit; its installed
+/// package is signed by key B and the registry-root ledger is rewritten to B as well. Both the
+/// package and the ledger now agree on B and the boot still refuses it
+/// (`installed_publisher_mismatch`, journaled), the Spirit is not loaded and the others boot.
+#[test]
+fn a_package_and_ledger_rewritten_to_another_publisher_are_refused_at_boot() {
+    let anchored_to_a = hex_key([0x77; 32]);
+    let fixture_publisher: [u8; 32] = hex::decode(support::FIXTURE_PUBLISHER_HEX)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let (shell, _) = shell::boot_installed_with(
+        &[(ID, probe(ID)), ("other-probe", probe("other-probe"))],
+        "lifecycle_probe.wasm",
+        &shell::Options {
+            ledger_edits: &[(ID, Some(fixture_publisher))],
+            anchors: &[(ID, shell::Anchor::Keys(&[&anchored_to_a]))],
+            ..Default::default()
+        },
+    );
+    // `boot_installed_with` returned once `other-probe` was Running: the others boot.
+    assert_eq!(
+        shell.field("other-probe", "lifecycle_state").as_deref(),
+        Some("Running")
+    );
+    await_refusal(&shell, ID, "installed_publisher_mismatch");
     assert_eq!(
         shell.field(ID, "lifecycle_state"),
         None,
@@ -387,29 +409,87 @@ fn an_installed_package_resigned_by_another_publisher_is_refused_at_boot() {
     );
 }
 
-/// AC13 — an install made before pins (no pin on record) still boots, and the boot journals the
-/// absent pin.
+/// Story 35.6 AC4 — a Spirit with no entry in the pins file is refused
+/// `installed_publisher_unanchored` and journaled; the others boot.
 #[test]
-fn an_install_without_a_pin_still_boots_and_says_so() {
-    let component = manifest(ID, "1.0.0", "dist/lifecycle_probe.wasm", &ALL_HOOKS, "");
-    let (shell, _) =
-        shell::boot_installed_pinned(&[(ID, component)], "lifecycle_probe.wasm", &[(ID, None)]);
-    let until = std::time::Instant::now() + Duration::from_secs(90);
-    while shell.field(ID, "lifecycle_state").as_deref() != Some("Running") {
-        assert!(
-            std::time::Instant::now() < until,
-            "an unpinned install never reached Running:\n{}",
-            shell.stderr()
-        );
-        std::thread::sleep(Duration::from_millis(300));
+fn an_installed_spirit_with_no_anchor_is_refused_and_the_others_boot() {
+    let (shell, _) = shell::boot_installed_with(
+        &[(ID, probe(ID)), ("other-probe", probe("other-probe"))],
+        "lifecycle_probe.wasm",
+        &shell::Options {
+            anchors: &[(ID, shell::Anchor::Unanchored)],
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        shell.field("other-probe", "lifecycle_state").as_deref(),
+        Some("Running")
+    );
+    await_refusal(&shell, ID, "installed_publisher_unanchored");
+    assert_eq!(shell.field(ID, "lifecycle_state"), None);
+    assert!(
+        governance_note(
+            &shell,
+            "installed_publisher_unanchored",
+            Duration::from_secs(10)
+        )
+        .is_some(),
+        "the refusal is journaled"
+    );
+}
+
+/// Story 35.6 AC6 — the registry-root ledger is not read at boot: with one Spirit's entry deleted
+/// and another's rewritten to a different publisher, both anchored Spirits reach `Running` and no
+/// boot journals the retired `installed_publisher_pin_absent`.
+#[test]
+fn the_registry_root_ledger_is_not_read_at_boot() {
+    let (shell, _) = shell::boot_installed_with(
+        &[(ID, probe(ID)), ("other-probe", probe("other-probe"))],
+        "lifecycle_probe.wasm",
+        &shell::Options {
+            ledger_edits: &[(ID, None), ("other-probe", Some([0x77; 32]))],
+            ..Default::default()
+        },
+    );
+    // Both were waited for: each is `Running` although its ledger entry no longer vouches for it.
+    for id in [ID, "other-probe"] {
+        assert_eq!(shell.field(id, "lifecycle_state").as_deref(), Some("Running"));
     }
     assert!(
         governance_note(
             &shell,
             "installed_publisher_pin_absent",
-            Duration::from_secs(10)
+            Duration::from_secs(3)
         )
-        .is_some(),
-        "the boot says the pin is absent"
+        .is_none(),
+        "no boot journals an absent ledger entry"
     );
+}
+
+/// Story 35.6 AC7 — a pins file whose entry holds two keys boots a package signed by the first
+/// key and, after rotation, one signed by the second (the committed fixture E38 and E41 reuse).
+#[test]
+fn both_keys_of_a_rotation_entry_boot() {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/publisher-pins/two-key-rotation.json");
+    let dir = tempfile::tempdir().unwrap();
+    let pins = dir.path().join("pins.json");
+    std::fs::copy(&fixture, &pins).unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&pins, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    for seed in [0x53, 0x54] {
+        // The harness waits for the Spirit to reach Running, or fails.
+        let (shell, _) = shell::boot_installed_with(
+            &[(ID, probe(ID))],
+            "lifecycle_probe.wasm",
+            &shell::Options {
+                signing_seed: Some(seed),
+                pins_file: Some(&pins),
+                ..Default::default()
+            },
+        );
+        assert_eq!(shell.field(ID, "lifecycle_state").as_deref(), Some("Running"));
+    }
 }

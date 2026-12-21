@@ -2319,6 +2319,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(why) => return Err(why.into()),
     };
 
+    // Story 35.6 (AD-22) — the publisher pins file, read ONCE per boot (through the protected
+    // installer-file reader) before any store or installed Spirit. An unprotected, unreadable or
+    // invalid file refuses the boot here (`serve`: `host_config_setting`, exit 78, the
+    // `publisher_pins_*` code first in the text); no file leaves every installed Spirit unanchored.
+    let publisher_pins = match maos_bin::publisher_trust::PublisherPins::from_env() {
+        Ok(pins) => pins,
+        Err(why) if host_boot.is_some() => {
+            eprintln!(
+                "maos serve: {}: {why}",
+                maos_bin::host_config::HostConfigKind::Setting.as_str()
+            );
+            std::process::exit(78);
+        }
+        Err(why) => return Err(why.into()),
+    };
+
     // Story 8.11 / AC1 — parse the `maos run <manifest> [--live] [--once]`
     // production run surface FIRST. The action is dispatched after the full
     // composition root is built (it reuses the root's scheduler/inference/etc.).
@@ -5413,6 +5429,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 quarantine: Some(&*quarantine),
                 budget: &budget_gate,
             },
+            &publisher_pins,
             &selected_crypto,
             boot_nonce,
             shell_mode,

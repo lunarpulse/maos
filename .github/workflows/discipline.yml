@@ -2671,14 +2671,18 @@ jobs:
           done
           if [ "$ready" -ne 1 ]; then echo "::error::registry readiness failed within 5 s"; cat registry.log; exit 1; fi
           MAOS_SPIRIT_SIGNING_KEY="$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')" maos-spirit publish --registry-uri http://127.0.0.1:6789/mcp --tier=public_untrusted --manifest examples/example-spirit-ts/manifest.toml --artifact examples/example-spirit-ts/dist/spirit.wasm --signing-key-env MAOS_SPIRIT_SIGNING_KEY
-          maosctl spirit install example-spirit-ts@0.1.0 --registry-uri http://127.0.0.1:6789/mcp
+          # Story 35.6: the installed Spirit boots only against a root-owned publisher pins file; the install
+          # prints the entry for the publisher key that signed it.
+          pin_entry="$(maosctl spirit install example-spirit-ts@0.1.0 --registry-uri http://127.0.0.1:6789/mcp | jq -c .publisher_pin)"
+          printf '{"version":1,"pins":[%s]}\n' "$pin_entry" > "$scratch/publisher-pins.json"
+          sudo install -D -m 0644 -o root -g root "$scratch/publisher-pins.json" /etc/maos/publisher-pins.json
           maos init --plain
           # Story 21-9 / 17-3c: the shell dispatch runs the SIGNED dist/maos (beside its
           # signed sibling runner) under the existing delegated unit; the helper script
           # requires the exact maos-17-3c-proof service cgroup. systemd-run --pipe keeps
           # the unit's stdout and stderr on separate pipes, so they are captured apart.
           shell_rc=0
-          printf '@example-spirit-ts hello\n' | sudo systemd-run --unit=maos-17-3c-proof --wait --pipe --collect --uid="$(id -u)" --gid="$(id -g)" --property=Delegate=yes --property=CPUAccounting=yes --property=MemoryAccounting=yes --property="WorkingDirectory=$PWD" "$PWD/scripts/run_17_3c_delegated.sh" env HOME="$HOME" XDG_DATA_HOME="$XDG_DATA_HOME" XDG_CONFIG_HOME="$XDG_CONFIG_HOME" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" MAOS_INFERENCE_MODE=replay MAOS_REPLAY_CASSETTE="$PWD/crates/maos-journey-test/cassettes/j0/shell-intro.json" MAOS_OPERATOR_POLICY_FILE="$PWD/crates/maos-bin/tests/fixtures/operator-permit-all.cedar" "$PWD/dist/maos" shell --plain > shell.out 2> shell.err || shell_rc=$?
+          printf '@example-spirit-ts hello\n' | sudo systemd-run --unit=maos-17-3c-proof --wait --pipe --collect --uid="$(id -u)" --gid="$(id -g)" --property=Delegate=yes --property=CPUAccounting=yes --property=MemoryAccounting=yes --property="WorkingDirectory=$PWD" "$PWD/scripts/run_17_3c_delegated.sh" env HOME="$HOME" XDG_DATA_HOME="$XDG_DATA_HOME" XDG_CONFIG_HOME="$XDG_CONFIG_HOME" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" MAOS_INFERENCE_MODE=replay MAOS_PUBLISHER_PINS_FILE=/etc/maos/publisher-pins.json MAOS_REPLAY_CASSETTE="$PWD/crates/maos-journey-test/cassettes/j0/shell-intro.json" MAOS_OPERATOR_POLICY_FILE="$PWD/crates/maos-bin/tests/fixtures/operator-permit-all.cedar" "$PWD/dist/maos" shell --plain > shell.out 2> shell.err || shell_rc=$?
           echo "--- shell stdout ---"; cat shell.out
           echo "--- shell stderr ---"; cat shell.err
           cat shell.out shell.err > shell.log

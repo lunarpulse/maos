@@ -43,6 +43,7 @@ impl InstalledSpirits {
     pub async fn boot(
         manifests: Vec<(String, PathBuf)>,
         deps: &AdmissionDeps<'_>,
+        pins: &dyn maos_domain::publisher_trust::PublisherTrustPort,
         crypto: &crate::crypto_provider::SelectedCrypto,
         boot_nonce: u64,
         shell: bool,
@@ -84,7 +85,7 @@ impl InstalledSpirits {
                     continue;
                 }
             };
-            if let Err(refusal) = check_pin(&name, &publisher, deps.transparency_log) {
+            if let Err(refusal) = check_pin(&name, &publisher, pins, deps.transparency_log) {
                 eprintln!(
                     "maos: installed spirit '{name}' refused at boot: {} ({refusal})",
                     refusal.code()
@@ -304,37 +305,49 @@ impl InstalledSpirits {
     }
 }
 
-/// Story 22-9 (D-22-9-11 A) — the verified package's publisher must be the durable pin's; a
-/// mismatch (or an unreadable pin) refuses this Spirit and journals it, an absent pin (an
-/// install made before pins) admits and says so.
+/// Story 35.6 (AD-22, C-6) — the anchored publisher check, the one rule installed boot and the
+/// `claim.hole4.publisher_pin` leg share: the verified package's publisher must be a key the
+/// operator's pins file anchors for this Spirit. No entry refuses `installed_publisher_unanchored`,
+/// a key outside the entry `installed_publisher_mismatch`. The registry-root ledger
+/// (`installed-pins.json`) is not read: it sits beside the packages it would vouch for.
+/// Journals nothing; the boot writes the row.
 // maos-control: installed_publisher_pin
+pub fn anchored_pin(
+    name: &str,
+    publisher: &[u8; 32],
+    pins: &dyn maos_domain::publisher_trust::PublisherTrustPort,
+) -> Result<(), AdmissionRefusal> {
+    use maos_domain::publisher_trust::PinRefusal;
+    crate::publisher_trust::check_publisher(name, publisher, pins).map_err(|why| match why {
+        PinRefusal::Unanchored => AdmissionRefusal::InstalledPublisherUnanchored {
+            detail: "no publisher key is anchored for this Spirit in the publisher pins file"
+                .into(),
+        },
+        PinRefusal::Mismatch => AdmissionRefusal::InstalledPublisherMismatch {
+            detail: "the package publisher is not among the keys anchored for this Spirit".into(),
+        },
+    })
+}
+
+/// [`anchored_pin`], journaled: a refusal writes one vetter-key row naming its code.
 fn check_pin(
     name: &str,
     publisher: &[u8; 32],
+    pins: &dyn maos_domain::publisher_trust::PublisherTrustPort,
     tl: &maos_kernel_core::iac::TransparencyLogAdapter,
 ) -> Result<(), AdmissionRefusal> {
-    let note = |admitted: bool, text: &str| {
-        crate::admission::emit_vetter_key_event(tl, name, "unknown", admitted, "N/A", text)
-    };
-    match maos_registry::storage::LocalFsRegistryStorage::default_installed_publisher(name) {
-        Ok(Some(pin)) if pin == *publisher => Ok(()),
-        Ok(None) => {
-            note(
-                true,
-                "installed_publisher_pin_absent: install predates pins",
-            );
-            Ok(())
-        }
-        outcome => {
-            let detail = match outcome {
-                Err(error) => format!("the durable publisher pin is unreadable: {error}"),
-                _ => "the package publisher differs from the durable pin".to_string(),
-            };
-            note(false, &format!("installed_publisher_mismatch: {detail}"));
-            Err(AdmissionRefusal::InstalledPublisherMismatch { detail })
-        }
-    }
+    anchored_pin(name, publisher, pins).inspect_err(|refusal| {
+        crate::admission::emit_vetter_key_event(
+            tl,
+            name,
+            "unknown",
+            false,
+            "N/A",
+            &refusal.to_string(),
+        );
+    })
 }
+
 /// An orderly supervisor stop (the shell left) is an end, not a refusal.
 #[cfg(feature = "wasm-host")]
 fn session_end(error: &crate::spirit_session::SessionError) -> &'static str {

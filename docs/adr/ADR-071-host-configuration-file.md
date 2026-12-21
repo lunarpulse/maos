@@ -200,3 +200,25 @@ Amended 2026-12-21 by `pch/35.4` (E35 C-2, C-4, SQ-4), in the same change as the
   reads no Host file: it reaches the switch through `MAOS_BUDGET_REFUSAL` and refuses the same values before any
   Spirit starts. A set variable beats the key.
 
+## Amendment — Epic 35, story 35.6 (`publisher_pins_file`)
+
+Amended 2026-12-21 by `pch/35.6` (E35 C-2, C-6, AD-22), in the same change as the code it governs.
+
+- **`publisher_pins_file`** (path, `closed`) → `MAOS_PUBLISHER_PINS_FILE`. Absent: no installed Spirit is
+  anchored, so each is refused `installed_publisher_unanchored` at boot. An empty path is refused at load with
+  `host_config_setting`; a relative path resolves from the Host file's directory; a set variable beats the key.
+  `failure-modes.toml` carries it as the `switch` of the `installed_publisher_pin` row.
+- **Reader and protection.** The file is read once per boot, before any store or installed Spirit, through
+  `operator_trust::read_installer_file` with a 262,144-byte bound (trusted owner and ancestors, no symlink, no
+  group or world write). `maos serve` and `maos shell` resolve it in the same place as the budget gate.
+- **Codes.** `publisher_pins_unprotected` (not protected, or over the bound) and `publisher_pins_invalid` (missing,
+  unreadable, bad JSON, an unknown field, `version` other than 1, `kind` other than `spirit`, `algorithm` other
+  than `ed25519`, a `public_key` that is not 32 bytes of hex, a repeated entry or key, an entry with no key). Under
+  `maos serve` the refusal is `host_config_setting`, exit 78, the `publisher_pins_*` code first in the text; under
+  `maos shell` the boot error carries the same code. Per Spirit: `installed_publisher_unanchored` (no entry) and
+  `installed_publisher_mismatch` (key not in the entry); under `serve` a refused cast member refuses the Host
+  (`host_config_installed_refused`).
+- **Port.** `maos_domain::publisher_trust::PublisherTrustPort` (`keys`, `check`); `maos-bin/src/publisher_trust.rs`
+  implements it from the file. The registry-root ledger `installed-pins.json` keeps its install-time role and is no
+  longer read at boot.
+- **Unchanged.** Every existing `MAOS_*` name keeps its meaning; `maos run` boots no installed Spirit.

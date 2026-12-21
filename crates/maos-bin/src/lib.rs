@@ -129,6 +129,7 @@ pub mod inference_mode;
 pub mod inference_plan;
 #[cfg(feature = "network")]
 pub mod installed_spirits;
+pub mod publisher_trust; // Story 35.6 — the anchored publisher pins file (AD-22)
 /// Story 20-9 — one pump dispatch as its spawned session's link sees it (started or dropped).
 pub mod invocation;
 /// Story 22-8 — the in-process A2A cast: the Host's router over the declared

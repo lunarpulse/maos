@@ -164,6 +164,12 @@ pub fn install(
         "manifest_bytes": pkg.manifest_toml.len(), "artifact_bytes": pkg.artifact_bytes.len(),
         "effective_tier": format!("{:?}", decision.effective_tier),
         "sandbox_tier_floor": format!("{:?}", decision.sandbox_tier_floor), "origin": origin,
+        // Story 35.6 (C-6): the entry the operator adds to the publisher pins file. Printed only;
+        // the install writes nothing outside the registry root.
+        "publisher_pin": {
+            "kind": "spirit", "name": pkg.spirit_id.as_str(),
+            "keys": [{"algorithm": "ed25519", "public_key": hex::encode(pkg.publisher_pubkey)}],
+        },
     }))
 }
 pub(crate) fn check_identity(document: &toml::Value, id: &str, version: &str) -> Result<(), Error> {

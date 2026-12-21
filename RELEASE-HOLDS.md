@@ -490,8 +490,13 @@ This is a claim boundary, not a new release gate. Source: [Epic 25 retrospective
 > and the 2026-12-18 operator ruling SQ-4. Later Epic 35 stories add their rows to this section in landing order,
 > through the integration owner. The rows carry the story key, not a release number. Each row is also one line of
 > that release's notes. A boundary is violated by over-claiming, not by shipping.
+>
+> **Lifted by 35.6** (the `v1.0.0` and Epic 22 rows themselves stay as the GA notes): row 22-9.f, and row 17 that
+> 22-9 already lifted into it, are closed by `35-6-a-rewritten-package-and-pin-cannot-run-an-installed-spirit`: installed
+> boot admits a Spirit only against a publisher key the operator's pins file anchors, and OKR-1 hole 4 is closed with
+> its offline-verify leg `claim.hole4.publisher_pin`. Row 35-6.a below is what stays.
 
 | # | Boundary | What the release may NOT claim | Successor |
 |---|---|---|---|
 | 35-4.a | **A v1.2.0 Host with the default `budget_refusal = warn` may run unbudgeted Spirits.** The Host key `budget_refusal` (`MAOS_BUDGET_REFUSAL`) is absent by default and then means `warn`: a Spirit or CLI Worker with no entry in the budget policy starts, with one `budget.<subject>:unbudgeted` log row and one stderr line, and its router calls are forwarded unmetered. With `refuse` the same Spirit is refused `budget_absent`. This story does not close OKR-1 hole 3 (metering): a Worker's spend is held at the egress proxy by story 35.5, which closes the hole once `claim.hole3.metering` re-derives it. | That every Spirit or Worker on a v1.2.0 Host has a budget, that a Host on the default setting refuses an unbudgeted Spirit, or that hole 3 (metering) is closed. | The release after v1.2.0 makes `refuse` the default (`closed` absent class); story 35.5 closes hole 3. |
-
+| 35-6.a | **The publisher anchor holds at installed boot only, and only against a writer who cannot write the pins file.** An installed Spirit boots only when `publisher_pins_file` (`MAOS_PUBLISHER_PINS_FILE`) anchors its publisher key; the registry-root ledger `installed-pins.json` is no longer read at boot. A writer with root or installer authority can still rewrite the pins file together with the package, and a debug build trusts the invoking uid, so it is outside the guarantee. Launch paths that bind a signed registry package without installed boot (`maosctl load` and the other `bind_registry_package_at`, `bind_registry_launch` and `acquire_source_launch` sites) do not consult the pins file (D-35.6-01 A); story 7's launch preflight reads the same port as a gate. | That every launch of a signed registry package is anchored to an operator-pinned publisher key, that a root or installer writer cannot move the anchor, or that a debug build resists a local writer. | Story 35.7 (launch preflight) for the pin gate; paths outside installed boot: none scheduled. |

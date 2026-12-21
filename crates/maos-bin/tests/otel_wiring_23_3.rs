@@ -728,9 +728,13 @@ fetch = true
             .unwrap();
         assert!(install.status.success(), "install: {}", text(&install));
         let _ = sibling("maos-wasm-runner");
+        let pins = support::anchor_fixture(&host.scratch, &[ID]);
         std::fs::write(
             &host.config,
-            format!("[host]\ninference_mode = 'replay'\n\n[[host.spirits]]\ninstalled = '{ID}'\n"),
+            format!(
+                "[host]\ninference_mode = 'replay'\npublisher_pins_file = '{}'\n\n[[host.spirits]]\ninstalled = '{ID}'\n",
+                pins.display()
+            ),
         )
         .unwrap();
         server

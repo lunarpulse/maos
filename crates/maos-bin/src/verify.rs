@@ -15,6 +15,7 @@
 //! | id | meaning | source | evidence command |
 //! |---|---|---|---|
 //! | `invariant.i1`..`invariant.i14` (except i9) | the 21-10 predicate over an observation measured from its production adapter | local exercise, isolated state | `maos verify --offline` |
+//! | `claim.hole4.publisher_pin` | a package re-signed by another key, with its registry-root ledger rewritten to match, is refused `installed_publisher_mismatch` by the production boot rule over a scratch registry root; the Host's own pins file is reported, not judged (Story 35.6) | local exercise, scratch registry root and pins | `maos verify --offline` |
 //! | `invariant.i9` | kernel-state scan counts | build-time install record (`i9/i9-scan-record.json`, digest pinned in the binary); not re-scanned on the host | `maos verify --offline` |
 //! | `corpus.inventory` | the shipped escape corpus is exactly the pinned 24 executable scenarios plus the named withdrawal | installed assets, digest pinned | same |
 //! | `corpus.enforcement` | each executable scenario is blocked inside verified T3 | confined T3 substrate (runtime, signed image lock, probe asset) | same |

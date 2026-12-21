@@ -3,7 +3,11 @@
 #   maos init --plain
 #   systemd-run --user --scope -p Delegate=yes -- maos serve --config host.toml
 # The cast is exactly this list: an installed Spirit the file does not name does not boot.
+# An installed Spirit also boots only when the pins file anchors its publisher key: `maosctl spirit install`
+# prints the entry as `publisher_pin`; write {"version":1,"pins":[<entry>]} and install it root-owned at
+# /etc/maos/publisher-pins.json (a release binary refuses a file you own) (docs/maos.dev/run-maos.md, "Anchor an installed Spirit's publisher").
 [host]
+publisher_pins_file = "/etc/maos/publisher-pins.json"
 
 [[host.spirits]]
 installed = "NAME"

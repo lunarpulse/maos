@@ -1201,4 +1201,90 @@ mod e35_settings {
         assert!(!dir.join("home").exists(), "no store opened");
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// Story 35.6 AC1: `publisher_pins_file` reaches `MAOS_PUBLISHER_PINS_FILE` (a relative path
+    /// resolved against the Host file's directory), a set variable wins, and an empty path is
+    /// refused `host_config_setting`.
+    #[test]
+    fn publisher_pins_file_reaches_its_name_resolved_the_variable_wins_and_empty_is_refused() {
+        let dir = scratch("pins-key");
+        let body = "[host]\npublisher_pins_file = 'pins/anchors.json'\n";
+        let config = load(&dir, body, &[]).unwrap();
+        let expected = dir.join("pins/anchors.json");
+        assert_eq!(
+            view(&config, &[]).get("MAOS_PUBLISHER_PINS_FILE"),
+            expected.to_str()
+        );
+        let env = [("MAOS_PUBLISHER_PINS_FILE", "/etc/maos/other.json")];
+        assert_eq!(
+            view(&load(&dir, body, &env).unwrap(), &env).get("MAOS_PUBLISHER_PINS_FILE"),
+            Some("/etc/maos/other.json"),
+            "the variable beats the key"
+        );
+        let refused = refusal(&dir, "[host]\npublisher_pins_file = ''\n", &[]);
+        assert_eq!(refused.kind, HostConfigKind::Setting);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Story 35.6 AC2 and AC3: a pins file that is unprotected (group-writable, a symlink) or not
+    /// valid (garbage, missing, unknown field) refuses `maos serve` with a typed 78 before any store
+    /// opens, the `publisher_pins_*` code in the text, and refuses `maos shell` with the same code.
+    #[test]
+    fn a_bad_pins_file_refuses_serve_and_shell_before_any_store() {
+        let dir = scratch("pins-boot");
+        let good = r#"{"version":1,"pins":[]}"#;
+        let write = |name: &str, text: &str, mode: u32| {
+            let path = dir.join(name);
+            std::fs::write(&path, text).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+            path
+        };
+        let writable = write("writable.json", good, 0o666);
+        write("target.json", good, 0o600);
+        symlink(dir.join("target.json"), dir.join("link.json")).unwrap();
+        let cases = [
+            (writable, "publisher_pins_unprotected"),
+            (dir.join("link.json"), "publisher_pins_unprotected"),
+            (write("garbage.json", "not json", 0o600), "publisher_pins_invalid"),
+            (
+                write("unknown.json", r#"{"version":1,"pins":[],"extra":1}"#, 0o600),
+                "publisher_pins_invalid",
+            ),
+            (dir.join("absent.json"), "publisher_pins_invalid"),
+        ];
+        for (pins, code) in cases {
+            let config = write_config(
+                &dir,
+                &format!("[host]\npublisher_pins_file = '{}'\n", pins.display()),
+            );
+            let out = Command::new(maos())
+                .args(["serve", "--config"])
+                .arg(&config)
+                .env("HOME", &dir)
+                .env("MAOS_HOME", dir.join("home"))
+                .env_remove("MAOS_PUBLISHER_PINS_FILE")
+                .output()
+                .expect("run maos serve");
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(78), "{code}: {stderr}");
+            assert!(
+                stderr.contains(&format!("host_config_setting: {code}")),
+                "{code}: {stderr}"
+            );
+            assert!(!dir.join("home").exists(), "{code}: no store opened");
+            let out = Command::new(maos())
+                .args(["shell", "--plain"])
+                .env("HOME", &dir)
+                .env("MAOS_HOME", dir.join("home"))
+                .env("MAOS_PUBLISHER_PINS_FILE", &pins)
+                .stdin(Stdio::null())
+                .output()
+                .expect("run maos shell");
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(!out.status.success(), "{code}: {stderr}");
+            assert!(stderr.contains(code), "{code}: {stderr}");
+            assert!(!dir.join("home").exists(), "{code}: shell opened no store");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

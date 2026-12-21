@@ -977,6 +977,11 @@ pub const MAOS_ENV_REGISTRY: &[EnvVar] = &[
         stability: EnvStability::UserFacing,
     },
     EnvVar {
+        name: "MAOS_PUBLISHER_PINS_FILE",
+        purpose: "daemon: JSON file (version 1) anchoring, per installed Spirit name, the publisher keys allowed to run it; read once at boot through the protected installer-file reader (root-owned, no symlink, not group- or world-writable, at most 256 KiB). Unset means no Spirit is anchored, so every installed Spirit is refused installed_publisher_unanchored; a file that is unprotected, unreadable or invalid refuses the boot (publisher_pins_unprotected, publisher_pins_invalid) (Story 35.6)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
         name: "MAOS_OPERATOR_ASSERTION_FILE",
         purpose: "maosctl: protected file holding the operator's identity assertion (a compact JWT), read for every door request and sent as the X-Maos-Operator-Assertion header; never argv (Story 24.1)",
         stability: EnvStability::UserFacing,

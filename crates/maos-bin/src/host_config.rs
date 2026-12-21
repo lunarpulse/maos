@@ -21,6 +21,7 @@
 //! audit_keep_days = 365                # MAOS_AUDIT_KEEP_DAYS (default unset; at least 90)
 //! budget_policy_file = "/etc/maos/budget.json"   # MAOS_BUDGET_POLICY_FILE (absent: no budgets)
 //! budget_refusal = "warn"              # MAOS_BUDGET_REFUSAL: warn (absent; v1.2.0) or refuse
+//! publisher_pins_file = "/etc/maos/publisher-pins.json"  # MAOS_PUBLISHER_PINS_FILE (absent: no installed Spirit boots)
 //! sso_issuers = ["https://idp.example"]          # MAOS_SSO_ISSUERS (list; joined with ",")
 //! sso_audience = "maos-door"                     # MAOS_SSO_AUDIENCE
 //! sso_jwks_file = "jwks.json"                    # JSON placed in MAOS_SSO_JWKS (64 KiB bound)
@@ -54,6 +55,7 @@ const ENV_CRYPTO: &str = "MAOS_CRYPTO_PROVIDER";
 const ENV_INFERENCE: &str = "MAOS_INFERENCE_MODE";
 const ENV_BUDGET_POLICY_FILE: &str = crate::budget_policy::POLICY_FILE_ENV;
 const ENV_BUDGET_REFUSAL: &str = crate::budget_gate::REFUSAL_ENV;
+const ENV_PUBLISHER_PINS_FILE: &str = crate::publisher_trust::FILE_ENV;
 const ENV_SSO_ISSUERS: &str = "MAOS_SSO_ISSUERS";
 const ENV_SSO_AUDIENCE: &str = "MAOS_SSO_AUDIENCE";
 const ENV_SSO_JWKS: &str = "MAOS_SSO_JWKS";
@@ -112,6 +114,12 @@ pub const HOST_SETTINGS: &[(&str, &str, Absent)] = &[
     // The one `warn` (E35 SQ-4): in v1.2.0 an absent switch lets an unbudgeted Spirit start with a
     // logged warning; the release after v1.2.0 makes it `closed` and re-pins the unit test.
     ("budget_refusal", ENV_BUDGET_REFUSAL, Absent::Warn),
+    // E35 AD-22: absent, no installed Spirit is anchored, so every one is refused at boot.
+    (
+        "publisher_pins_file",
+        ENV_PUBLISHER_PINS_FILE,
+        Absent::Closed,
+    ),
     ("sso_issuers", ENV_SSO_ISSUERS, Absent::Closed),
     ("sso_audience", ENV_SSO_AUDIENCE, Absent::Closed),
     ("sso_jwks_file", ENV_SSO_JWKS, Absent::Closed),
@@ -210,6 +218,7 @@ struct HostSection {
     audit_keep_days: Option<SettingValue>,
     budget_policy_file: Option<String>,
     budget_refusal: Option<String>,
+    publisher_pins_file: Option<String>,
     sso_issuers: Option<SettingValue>,
     sso_audience: Option<String>,
     sso_jwks_file: Option<String>,
@@ -572,6 +581,7 @@ fn setting(
         "audit_keep_days" => scalar(&section.audit_keep_days),
         "budget_policy_file" => path(&section.budget_policy_file),
         "budget_refusal" => Ok(section.budget_refusal.clone()),
+        "publisher_pins_file" => path(&section.publisher_pins_file),
         "sso_issuers" => list(&section.sso_issuers),
         "sso_audience" => Ok(section.sso_audience.clone()),
         "sso_jwks_file" => path(&section.sso_jwks_file)?
@@ -775,6 +785,7 @@ mod tests {
         ),
         ("budget_policy_file", Absent::Closed),
         ("budget_refusal", Absent::Warn),
+        ("publisher_pins_file", Absent::Closed),
         ("sso_issuers", Absent::Closed),
         ("sso_audience", Absent::Closed),
         ("sso_jwks_file", Absent::Closed),

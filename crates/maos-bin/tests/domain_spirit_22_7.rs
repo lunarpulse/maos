@@ -125,6 +125,10 @@ impl Host {
             .command(Path::new(env!("CARGO_BIN_EXE_maos")))
             .args(["serve", "--config"])
             .arg(&config)
+            .env(
+                "MAOS_PUBLISHER_PINS_FILE",
+                support::anchor_fixture(&host.scratch, &[ID]),
+            )
             .stdout(Stdio::null())
             .stderr(log)
             .spawn()

@@ -106,6 +106,7 @@ async fn crypto_provider_one_boot_reaches_all_four_surfaces() {
     let _installed = maos_bin::installed_spirits::InstalledSpirits::boot(
         vec![("crypto-integrated".into(), installed.join("manifest.toml"))],
         &deps,
+        &maos_bin::publisher_trust::PublisherPins::unconfigured(),
         &selected,
         DAEMON_BOOT_NONCE,
         false,

@@ -419,6 +419,7 @@ audit_rotate_days = 30             # MAOS_AUDIT_ROTATE_DAYS (default 30)
 # audit_keep_days = 365            # MAOS_AUDIT_KEEP_DAYS (default unset; at least 90)
 # budget_policy_file = "/etc/maos/budget.json"          # MAOS_BUDGET_POLICY_FILE
 # budget_refusal = "refuse"                             # MAOS_BUDGET_REFUSAL: warn (absent) or refuse
+# publisher_pins_file = "/etc/maos/publisher-pins.json" # MAOS_PUBLISHER_PINS_FILE
 # sso_issuers = ["https://idp.example"]                 # MAOS_SSO_ISSUERS (a list)
 # sso_audience = "maos-door"                            # MAOS_SSO_AUDIENCE
 # sso_jwks_file = "jwks.json"                           # its JSON becomes MAOS_SSO_JWKS
@@ -443,6 +444,7 @@ installed = "researcher"                    # a registry-installed Spirit
 | `audit_keep_days` | `MAOS_AUDIT_KEEP_DAYS` | Positive whole number of days, **at least 90** (a lower value refuses the boot with `host_config_setting`, exit 78). Default unset: MAOS deletes no audit record. |
 | `budget_policy_file` | `MAOS_BUDGET_POLICY_FILE` | Path of the budget policy JSON (relative to this file). Absent: no policy, so no Spirit has a budget entry. An empty path refuses the boot. The file is still read through the protected installer-file reader: owned by root (the invoking user in a debug build), no symlink, not group- or world-writable, at most 256 KiB. |
 | `budget_refusal` | `MAOS_BUDGET_REFUSAL` | `warn` or `refuse`; absent class `warn` in v1.2.0 (the one key that is not `closed` or `default`). Under `warn` a Spirit or CLI Worker with no entry in the budget policy starts, with one `budget.<subject>:unbudgeted` log row and one stderr line, and its router calls are forwarded unmetered. Under `refuse` it is refused `budget_absent` at start (before a pid exists, or before a Worker is bound) and at a router attempt. The release after v1.2.0 refuses by default. A Worker is budgeted by its `[cli_wrapper] class_name`; a schema-1 Worker has none and is unbudgeted. `refuse` needs `budget_policy_file`; an invalid or empty value refuses the boot (`host_config_setting`, exit 78). A zero `limit_micro_usd` is a budget: every router attempt of that Spirit is refused `budget_zero`. |
+| `publisher_pins_file` | `MAOS_PUBLISHER_PINS_FILE` | Path of the publisher pins file (relative to this file); absent class `closed`. An installed Spirit boots only when this root-owned file anchors its publisher key. Absent, or with no entry for the Spirit's name: that Spirit is refused `installed_publisher_unanchored` (under `maos serve` the Host is refused `host_config_installed_refused`, exit 78). A key outside the entry's list: `installed_publisher_mismatch`. A file that is not protected (owned by root, the invoking user in a debug build; no symlink; not group- or world-writable; at most 256 KiB) refuses the boot `publisher_pins_unprotected`; a file that is missing, unreadable or invalid refuses it `publisher_pins_invalid` (under `maos serve`: `host_config_setting`, exit 78). An empty path refuses the boot. The registry-root ledger `installed-pins.json` is not read at boot. See "Anchor an installed Spirit's publisher" below. |
 | `sso_issuers` | `MAOS_SSO_ISSUERS` | A TOML array of issuer URLs; joined with `,` into the name. An element containing `,` refuses the boot. |
 | `sso_audience` | `MAOS_SSO_AUDIENCE` | The audience the operator door expects in an assertion. |
 | `sso_jwks_file` | `MAOS_SSO_JWKS` | Path of a JWKS file (relative to this file), at most 64 KiB and valid JSON; its JSON is placed in `MAOS_SSO_JWKS`. A set `MAOS_SSO_JWKS` wins. |
@@ -457,7 +459,7 @@ installed = "researcher"                    # a registry-installed Spirit
 `host_config_setting`. A set variable counts as the key it stands for.
 
 **What an absent key means.** Each key has one class in `host_config::HOST_SETTINGS`: `closed` (absent leaves the
-guarded capability off or refusing: `door_bind`, `budget_policy_file`, `sso_issuers`, `sso_audience`,
+guarded capability off or refusing: `door_bind`, `budget_policy_file`, `publisher_pins_file`, `sso_issuers`, `sso_audience`,
 `sso_jwks_file`, `sso_discovery_issuer`), `default` (a documented default that opens no control: the rest) or
 `warn` (only `budget_refusal`: absent, an unbudgeted Spirit starts with a logged warning; v1.2.0 only).
 
@@ -478,6 +480,29 @@ older file that disagrees with a key the Host file sets (`operator.toml` `[regio
 `host_config_parse`, `host_config_cast_entry`, `host_config_cast_host_key`, `host_config_setting`,
 `host_config_older_file_disagrees`, `host_config_installed_missing`, `host_config_installed_refused` or
 `host_config_a2a_peer`.
+
+### Anchor an installed Spirit's publisher
+
+An installed Spirit boots only against a publisher key you anchor in the publisher pins file. The file lives
+outside the registry root and is read once at boot through the protected installer-file reader, so a writer to
+the registry root cannot move the anchor. `maosctl spirit install <name>@<version>` prints the entry to add
+(`publisher_pin`, in its JSON summary); it writes nothing outside the registry root.
+
+```json
+{
+  "version": 1,
+  "pins": [
+    { "kind": "spirit", "name": "researcher",
+      "keys": [ { "algorithm": "ed25519", "public_key": "<64 hex digits>" } ] }
+  ]
+}
+```
+
+`kind` is `spirit`, `algorithm` is `ed25519`, `public_key` is 32 bytes of hex; unknown fields, a repeated entry or
+key and an entry with no key are refused. To rotate a publisher key: add the new key to the entry, run
+`maos-registry-server release-pin <name>`, reinstall the new version. Before upgrading, anchor every installed
+Spirit: an installed Spirit with no entry is refused. A writer with root or installer authority, and a debug
+build (which trusts the invoking user), are outside this guarantee.
 
 ### Let cast members hand each other evidence
 

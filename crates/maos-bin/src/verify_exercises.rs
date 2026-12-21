@@ -47,7 +47,7 @@ pub struct Spec {
 }
 
 /// The one inventory: stdout, the signed report and the tests all read this list.
-pub const SPECS: [Spec; 13] = [
+pub const SPECS: [Spec; 14] = [
     Spec {
         id: "invariant.i1",
         invariant: "I1",
@@ -151,6 +151,16 @@ pub const SPECS: [Spec; 13] = [
         adapter: "HotSwapPrecheck, UpgradeOrchestrator and HaltRegistry",
         limit: "in-process witness Spirit",
         produce: i14,
+    },
+    // E35 C-8: a claim leg reuses `Spec`; `invariant` names the hole and a failure is a `Violation`
+    // whose `rule` is the claim that did not hold.
+    Spec {
+        id: "claim.hole4.publisher_pin",
+        invariant: "hole 4",
+        meaning: "a package re-signed and its registry-root ledger rewritten still cannot run an installed Spirit",
+        adapter: "installed_spirits::anchored_pin over a PublisherPins file, with verify_installed_launch over a scratch registry root",
+        limit: "scratch registry root and scratch pins; the Host's own pins file is only reported, never judged",
+        produce: hole4,
     },
 ];
 
@@ -1976,6 +1986,213 @@ fn i14(base: &Path, _: &EffectiveSettings) -> Produced {
     )
 }
 
+// ─── hole 4: the anchored publisher pin ────────────────────────────────────
+
+/// The package the hole-4 leg installs. Inputs, not the control: the control is `anchored_pin`.
+const HOLE4_NAME: &str = "claim-hole4-witness";
+#[cfg(feature = "network")]
+const HOLE4_MANIFEST: &str = r#"[class]
+name = "claim-hole4-witness"
+version = "1.0.0"
+abi = "1.0"
+manifest_schema_version = 7
+min_substrate_version = "0.1.0-alpha.1"
+forms = ["wasm-component"]
+artifact = "dist/spirit.wasm"
+trust_tier = "public-untrusted"
+description = "A package the verify claim leg re-signs."
+
+[capabilities.required.log]
+recall = true
+
+[explanation_shape]
+required_fields = ["reason"]
+
+[intent_promotion_set]
+allowed = ["standard"]
+
+[swap_invariants]
+preserve = ["state"]
+
+[posture]
+default = "assistive"
+allowed_max = "assistive"
+
+[output_shape]
+required_fields = ["reply"]
+
+[budget]
+context_window_size = 4096
+time_cap_seconds = 60
+
+[sandbox]
+tier = "T2"
+
+[author]
+name = "verify"
+"#;
+
+/// A scratch install of one package signed by the seed `[seed; 32]`, as `maosctl spirit install`
+/// lays it out, with the registry-root ledger beside it (`installed-pins.json`) naming that same
+/// signer: what an install records, and what a writer to the registry root rewrites to match a
+/// re-signed package. Returns the manifest path boot reads.
+#[cfg(feature = "network")]
+fn hole4_install(dir: &Path, seed: u8) -> Result<std::path::PathBuf, Unavailable> {
+    use maos_spirit_cli::publish::{build_signed_package, PublishArgs};
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch(dir, &format!("signed-by-{seed:02x}"))?;
+    let (key, manifest, artifact) = (
+        dir.join("signing.key"),
+        dir.join("source-manifest.toml"),
+        dir.join("source-artifact.wasm"),
+    );
+    std::fs::write(&key, format!("{seed:02x}").repeat(32)).step("signing key")?;
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).step("signing key")?;
+    std::fs::write(&manifest, HOLE4_MANIFEST).step("manifest")?;
+    std::fs::write(&artifact, b"\0asm\x0d\0\x01\0").step("artifact")?;
+    let pkg = build_signed_package(&PublishArgs {
+        tier: "public_untrusted".into(),
+        manifest,
+        artifact,
+        signing_key: Some(key),
+        signing_key_env: None,
+        registry_uri: None,
+        compliance_claim: None,
+        dry_run: true,
+    })
+    .step("sign the witness package")?;
+    let root = scratch(&dir, "registry")?;
+    let installed = scratch(&root, &format!("installed/{HOLE4_NAME}/1.0.0-witness"))?;
+    std::fs::write(installed.join("manifest.toml"), &pkg.manifest_toml).step("manifest")?;
+    std::fs::write(installed.join("artifact.bin"), &pkg.artifact_bytes).step("artifact")?;
+    std::fs::create_dir_all(installed.join("dist")).step("dist")?;
+    std::fs::write(installed.join("dist/spirit.wasm"), &pkg.artifact_bytes).step("component")?;
+    std::fs::write(
+        installed.join("signed_package.json"),
+        serde_json::to_vec(&pkg).step("package")?,
+    )
+    .step("signed package")?;
+    let ledger = serde_json::json!({
+        HOLE4_NAME: {"publisher": pkg.publisher_pubkey.to_vec(), "versions": {}}
+    });
+    std::fs::write(
+        root.join("installed-pins.json"),
+        serde_json::to_vec(&ledger).step("ledger")?,
+    )
+    .step("ledger")?;
+    Ok(installed.join("manifest.toml"))
+}
+
+/// The publisher boot acts on for the scratch install signed by `[seed; 32]`: the one
+/// `verify_installed_launch` verifies from the package, never the ledger's.
+#[cfg(feature = "network")]
+fn hole4_publisher(dir: &Path, seed: u8) -> Result<[u8; 32], Unavailable> {
+    let manifest = hole4_install(dir, seed)?;
+    let crypto = crate::crypto_provider::ring_provider();
+    maos_registry::install::verify_installed_launch(
+        HOLE4_NAME,
+        &manifest,
+        crypto.as_ref(),
+        "ring",
+        &|_| None,
+    )
+    .map(|launch| launch.publisher)
+    .step("verify the installed witness package")
+}
+
+/// C-8 `claim.hole4.publisher_pin`: the production boot rule, over a scratch registry root, refuses
+/// a package re-signed by another key although the ledger beside it was rewritten to agree, and
+/// admits the package the anchor names. The Host's own pins file is reported (D-35.6-05 C), never
+/// judged: boot already refuses a bad file.
+// maos-control: installed_publisher_pin
+#[cfg(feature = "network")]
+fn hole4(base: &Path, settings: &EffectiveSettings) -> Produced {
+    const ANCHORED: u8 = 0x41;
+    const RESIGNED: u8 = 0x42;
+    let dir = scratch(base, "hole4")?;
+    let anchored = hole4_publisher(&dir, ANCHORED)?;
+    // Both rewritten: the package is signed by the second key and the ledger names it too.
+    let resigned = hole4_publisher(&dir, RESIGNED)?;
+    hole4_judge(
+        anchored,
+        resigned,
+        settings,
+        "package re-signed, ledger rewritten",
+        &crate::publisher_trust::check_publisher,
+    )
+}
+
+/// Without the registry install path no package can be signed and laid out, so the leg runs the
+/// same pure rule over two scratch publisher keys: the anchored key and a second one.
+#[cfg(not(feature = "network"))]
+fn hole4(_: &Path, settings: &EffectiveSettings) -> Produced {
+    let key = |seed: u8| {
+        maos_spirit_cli::signing::derive_keypair(&[seed; 32])
+            .map(|(public, _)| public)
+            .step("derive a witness key")
+    };
+    hole4_judge(
+        key(0x41)?,
+        key(0x42)?,
+        settings,
+        "second key",
+        &crate::publisher_trust::check_publisher,
+    )
+}
+
+/// The verdict shared by both builds: `rule` is the production anchored rule, applied to the
+/// publisher a package is signed by. The key the pins file anchors must pass and another must be
+/// refused `Mismatch`; a rule that admits every key fails the leg.
+fn hole4_judge(
+    anchored: [u8; 32],
+    resigned: [u8; 32],
+    settings: &EffectiveSettings,
+    what: &str,
+    rule: &dyn Fn(
+        &str,
+        &[u8; 32],
+        &dyn maos_domain::publisher_trust::PublisherTrustPort,
+    ) -> Result<(), maos_domain::publisher_trust::PinRefusal>,
+) -> Produced {
+    use crate::publisher_trust::PublisherPins;
+    use maos_domain::publisher_trust::PinRefusal;
+    if anchored == resigned {
+        return Err(Unavailable("the two witness keys are the same".into()));
+    }
+    let pins = PublisherPins::parse(
+        serde_json::json!({
+            "version": 1,
+            "pins": [{"kind": "spirit", "name": HOLE4_NAME, "keys": [
+                {"algorithm": "ed25519", "public_key": hex::encode(anchored)}
+            ]}]
+        })
+        .to_string()
+        .as_bytes(),
+    )
+    .step("scratch pins")?;
+    let refused = rule(HOLE4_NAME, &resigned, &pins) == Err(PinRefusal::Mismatch);
+    let kept = rule(HOLE4_NAME, &anchored, &pins).is_ok();
+    let judged = if refused && kept {
+        Ok(())
+    } else {
+        Err(Violation {
+            invariant: "hole 4",
+            rule: "a publisher key the pins file does not anchor was not refused installed_publisher_mismatch, or the anchored key was refused",
+        })
+    };
+    let host = match settings.get(crate::publisher_trust::FILE_ENV) {
+        None => "this Host names no pins file".to_owned(),
+        Some(path) => match PublisherPins::from_var(Some(path.into())) {
+            Ok(pins) => format!("this Host's pins file holds {} entries", pins.entry_count()),
+            Err(error) => format!("this Host's pins file is refused ({})", error.code()),
+        },
+    };
+    Ok(Measured {
+        judged,
+        evidence: format!("1 key refused ({what}), 1 anchored key admitted; {host}"),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2039,5 +2256,45 @@ mod tests {
             .unwrap()
             .judged
             .is_ok());
+    }
+
+    /// A rule that admits every key fails the leg, in every build shape.
+    #[test]
+    fn the_hole_4_leg_fails_when_the_rule_admits_every_key() {
+        let permissive = |_: &str,
+                          _: &[u8; 32],
+                          _: &dyn maos_domain::publisher_trust::PublisherTrustPort| Ok(());
+        let measured = hole4_judge(
+            [1; 32],
+            [2; 32],
+            &EffectiveSettings::default(),
+            "test",
+            &permissive,
+        )
+        .expect("measurable");
+        assert_eq!(measured.judged.unwrap_err().invariant, "hole 4");
+    }
+
+    /// E35 C-8 / hole 4: over a scratch registry root the production rule refuses the package a
+    /// second key signed although its ledger was rewritten to agree, and admits the anchored key's
+    /// package; the Host's own pins file is reported, never judged.
+    #[cfg(feature = "network")]
+    #[test]
+    fn the_hole_4_leg_judges_a_resigned_package_over_the_production_rule() {
+        let dir = tempfile::tempdir().unwrap();
+        let measured = hole4(dir.path(), &EffectiveSettings::default()).expect("measurable");
+        assert_eq!(measured.judged, Ok(()));
+        assert!(measured.evidence.contains("names no pins file"), "{}", measured.evidence);
+        let relative = EffectiveSettings::from_vars([(
+            crate::publisher_trust::FILE_ENV.to_owned(),
+            "relative/pins.json".to_owned(),
+        )]);
+        let measured = hole4(dir.path(), &relative).expect("measurable");
+        assert_eq!(measured.judged, Ok(()), "an unprotected Host file is reported, not judged");
+        assert!(
+            measured.evidence.contains("publisher_pins_unprotected"),
+            "{}",
+            measured.evidence
+        );
     }
 }
