@@ -98,16 +98,16 @@ impl Kind {
         let url = "https://test.invalid".to_owned();
         match self {
             Self::Anthropic => Box::new(
-                AnthropicProvider::with_api_key(wire, url, default.into(), key.into()).unwrap(),
+                AnthropicProvider::with_api_key(maos_domain::outbound::fixture::policed(wire), url, default.into(), key.into()).unwrap(),
             ),
             Self::OpenAi => Box::new(
-                OpenAiProvider::with_api_key(wire, url, default.into(), key.into()).unwrap(),
+                OpenAiProvider::with_api_key(maos_domain::outbound::fixture::policed(wire), url, default.into(), key.into()).unwrap(),
             ),
             Self::Kimi => Box::new(
                 OpenAiProvider::compatible(
                     "kimi",
                     SecretKey::KimiApiKey,
-                    wire,
+                    maos_domain::outbound::fixture::policed(wire),
                     url,
                     default.into(),
                     Some(Arc::new(Store(SecretKey::KimiApiKey, key.into()))),
@@ -115,9 +115,9 @@ impl Kind {
                 .unwrap(),
             ),
             Self::Gemini => Box::new(
-                GeminiProvider::with_api_key(wire, url, default.into(), key.into()).unwrap(),
+                GeminiProvider::with_api_key(maos_domain::outbound::fixture::policed(wire), url, default.into(), key.into()).unwrap(),
             ),
-            Self::Ollama => Box::new(OllamaProvider::new(wire, url, default.into()).unwrap()),
+            Self::Ollama => Box::new(OllamaProvider::new(maos_domain::outbound::fixture::policed(wire), url, default.into()).unwrap()),
         }
     }
 }

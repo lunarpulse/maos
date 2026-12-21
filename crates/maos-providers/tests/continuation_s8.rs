@@ -137,7 +137,7 @@ fn driver(transport: &Arc<Counting>) -> AnthropicProvider {
 }
 
 fn driver_at(transport: &Arc<Counting>, endpoint: &str, key: &str) -> AnthropicProvider {
-    AnthropicProvider::with_api_key(transport.clone(), endpoint.into(), MODEL.into(), key.into())
+    AnthropicProvider::with_api_key(maos_domain::outbound::fixture::policed(transport.clone()), endpoint.into(), MODEL.into(), key.into())
         .expect("driver")
 }
 
@@ -839,7 +839,7 @@ fn binding_mismatch_is_recorded_by_every_driver_that_cannot_carry_a_continuation
             "openai",
             Box::new(
                 OpenAiProvider::with_api_key(
-                    transport.clone(),
+                    maos_domain::outbound::fixture::policed(transport.clone()),
                     ENDPOINT.into(),
                     "gpt-4o-mini".into(),
                     "sk-test-0123456789".into(),
@@ -851,7 +851,7 @@ fn binding_mismatch_is_recorded_by_every_driver_that_cannot_carry_a_continuation
             "gemini",
             Box::new(
                 GeminiProvider::with_api_key(
-                    transport.clone(),
+                    maos_domain::outbound::fixture::policed(transport.clone()),
                     ENDPOINT.into(),
                     "gemini-3.5-flash".into(),
                     "AIza-test-0123456789".into(),
@@ -862,7 +862,7 @@ fn binding_mismatch_is_recorded_by_every_driver_that_cannot_carry_a_continuation
         (
             "ollama",
             Box::new(
-                OllamaProvider::new(transport.clone(), ENDPOINT.into(), "llama3.1:8b".into())
+                OllamaProvider::new(maos_domain::outbound::fixture::policed(transport.clone()), ENDPOINT.into(), "llama3.1:8b".into())
                     .unwrap(),
             ),
         ),
@@ -942,7 +942,7 @@ fn tool_turn_round_trip_leaves_every_request_without_a_continuation_byte_identic
         .to_string();
         let transport = Counting::with(&[&reply]);
         let provider = AnthropicProvider::with_api_key(
-            transport.clone(),
+            maos_domain::outbound::fixture::policed(transport.clone()),
             "https://test.invalid".into(),
             "claude-haiku-4-5".into(),
             "sk-ant-api03-ECHOED-SECRET-VALUE".into(),
@@ -1180,7 +1180,7 @@ fn tool_turn_round_trip_a_rejection_of_a_resumed_request_keeps_no_vendor_text() 
             (status, quoted.clone(), header),
         ]);
         let provider = AnthropicProvider::with_api_key(
-            transport.clone(),
+            maos_domain::outbound::fixture::policed(transport.clone()),
             ENDPOINT.into(),
             MODEL.into(),
             KEY.into(),
@@ -1219,7 +1219,7 @@ fn tool_turn_round_trip_a_rejection_of_a_resumed_request_keeps_no_vendor_text() 
     // A request without a continuation keeps its bounded excerpt.
     let transport = Scripted::with(vec![(400, quoted.clone(), None)]);
     let plain =
-        AnthropicProvider::with_api_key(transport, ENDPOINT.into(), MODEL.into(), KEY.into())
+        AnthropicProvider::with_api_key(maos_domain::outbound::fixture::policed(transport), ENDPOINT.into(), MODEL.into(), KEY.into())
             .unwrap()
             .complete(&Turn::new().base());
     match plain {

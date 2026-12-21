@@ -1320,7 +1320,7 @@ fn a_locally_refused_reasoning_intent_is_not_spend_but_a_malformed_reply_is() {
     let h = Bud::with_driver(Plane::sso(override_permit(&alice())), &policy, move |_| {
         Arc::new(
             maos_providers::AnthropicProvider::with_api_key(
-                transport,
+                maos_domain::outbound::fixture::policed(transport),
                 "https://api.anthropic.com".into(),
                 "claude-fable-5".into(),
                 "fake-key".into(),
@@ -1411,7 +1411,7 @@ fn a_request_the_sent_api_version_cannot_serve_is_refused_before_a_reservation()
     let h = Bud::with_driver(Plane::sso(override_permit(&alice())), &policy, move |_| {
         Arc::new(
             maos_providers::AnthropicProvider::with_api_key(
-                transport,
+                maos_domain::outbound::fixture::policed(transport),
                 "https://api.anthropic.com".into(),
                 "claude-fable-5".into(),
                 "fake-key".into(),
@@ -1744,7 +1744,7 @@ fn a_continuation_the_driver_refuses_is_refused_before_a_reservation() {
         |transport| {
             Arc::new(
                 maos_providers::AnthropicProvider::with_api_key(
-                    transport,
+                    maos_domain::outbound::fixture::policed(transport),
                     "https://api.anthropic.com".into(),
                     "claude-haiku-5-5".into(),
                     "fake-key".into(),
@@ -1767,7 +1767,7 @@ fn a_continuation_the_driver_refuses_is_refused_before_a_reservation_for_openai_
         |transport| {
             Arc::new(
                 maos_providers::OpenAiProvider::with_api_key(
-                    transport,
+                    maos_domain::outbound::fixture::policed(transport),
                     "https://api.openai.com".into(),
                     "gpt-6-sol".into(),
                     "sk-fake-key-0123456789".into(),
@@ -1790,7 +1790,7 @@ fn a_continuation_the_driver_refuses_is_refused_before_a_reservation_for_gemini_
         |transport| {
             Arc::new(
                 maos_providers::GeminiProvider::with_api_key(
-                    transport,
+                    maos_domain::outbound::fixture::policed(transport),
                     "https://generativelanguage.googleapis.com".into(),
                     "gemini-3.5-flash-lite".into(),
                     "AIza-fake-key-0123456789".into(),
@@ -1839,7 +1839,7 @@ fn a_continuation_the_driver_refuses_is_refused_before_a_reservation_for_kimi_me
                 maos_providers::OpenAiProvider::compatible(
                     "kimi",
                     maos_domain::ports::SecretKey::KimiApiKey,
-                    transport,
+                    maos_domain::outbound::fixture::policed(transport),
                     "https://api.moonshot.ai".into(),
                     "kimi-k3.1-pro".into(),
                     Some(Arc::new(Store)),
@@ -1903,7 +1903,7 @@ fn a_cassette_provider_refuses_a_continuation_before_a_reservation() {
                 Box::new(move |_| {
                     let inner = Arc::new(
                         maos_providers::AnthropicProvider::with_api_key(
-                            transport,
+                            maos_domain::outbound::fixture::policed(transport),
                             "https://api.anthropic.com".into(),
                             "claude-haiku-5-5".into(),
                             "fake-key".into(),
@@ -2168,7 +2168,7 @@ fn a_recording_provider_refuses_the_drivers_intent_before_a_reservation() {
     let h = Bud::with_driver(Plane::sso(override_permit(&alice())), &policy, move |_| {
         let inner = Arc::new(
             maos_providers::AnthropicProvider::with_api_key(
-                transport,
+                maos_domain::outbound::fixture::policed(transport),
                 "https://api.anthropic.com".into(),
                 "claude-fable-5".into(),
                 "fake-key".into(),
@@ -2247,7 +2247,7 @@ fn a_request_the_responses_dialect_cannot_carry_is_refused_before_a_reservation(
     let h = Bud::with_driver(Plane::sso(override_permit(&alice())), &policy, move |_| {
         Arc::new(
             maos_providers::OpenAiProvider::with_api_key(
-                transport,
+                maos_domain::outbound::fixture::policed(transport),
                 "https://api.openai.com".into(),
                 "gpt-6.1-sol".into(),
                 "fake-key".into(),
@@ -2365,7 +2365,7 @@ fn responses_exchange(
     let h = Bud::with_driver(Plane::sso(override_permit(&alice())), &policy, move |_| {
         Arc::new(
             maos_providers::OpenAiProvider::with_api_key(
-                transport,
+                maos_domain::outbound::fixture::policed(transport),
                 "https://api.openai.com".into(),
                 "gpt-6.1-sol".into(),
                 "fake-key".into(),
@@ -2505,7 +2505,7 @@ fn kimi_refused_usage_is_visible_to_the_host_and_settles_at_its_actual_cost() {
                 maos_providers::OpenAiProvider::compatible(
                     "kimi",
                     maos_domain::ports::SecretKey::KimiApiKey,
-                    transport,
+                    maos_domain::outbound::fixture::policed(transport),
                     "https://api.moonshot.ai".into(),
                     "kimi-k3.1-pro".into(),
                     Some(Arc::new(KimiKey("fake-kimi-key-0123456789"))),
@@ -2605,7 +2605,7 @@ fn kimi_refused_usage_each_dispatch_settles_on_its_own_observation() {
             maos_providers::OpenAiProvider::compatible(
                 "kimi",
                 maos_domain::ports::SecretKey::KimiApiKey,
-                transport,
+                maos_domain::outbound::fixture::policed(transport),
                 "https://api.moonshot.ai".into(),
                 "kimi-k3.1-pro".into(),
                 Some(Arc::new(KimiKey("fake-kimi-key-0123456789"))),
@@ -2734,7 +2734,7 @@ fn kimi_refused_usage_a_pin_equal_to_the_credential_is_refused_before_a_reservat
             maos_providers::OpenAiProvider::compatible(
                 "kimi",
                 maos_domain::ports::SecretKey::KimiApiKey,
-                transport,
+                maos_domain::outbound::fixture::policed(transport),
                 "https://api.moonshot.ai".into(),
                 "kimi-k3.1-pro".into(),
                 Some(Arc::new(KimiKey("kimi-k3.2-pro"))),
@@ -3083,7 +3083,7 @@ fn anthropic_effort_truth_a_level_the_wire_cannot_carry_is_refused_before_a_rese
         let h = Bud::with_driver(Plane::sso(override_permit(&alice())), &policy, move |_| {
             let inner = Arc::new(
                 maos_providers::AnthropicProvider::with_api_key(
-                    transport,
+                    maos_domain::outbound::fixture::policed(transport),
                     "https://api.anthropic.com".into(),
                     "claude-haiku-4-5".into(),
                     "fake-key".into(),
@@ -3199,7 +3199,7 @@ fn anthropic_effort_truth_a_drifted_replay_request_is_refused_before_a_reservati
     // The recording is made through the real driver, off the guard.
     {
         let driver = maos_providers::AnthropicProvider::with_api_key(
-            Arc::clone(&wire) as Arc<dyn maos_domain::ports::IoSubsystemPort>,
+            maos_domain::outbound::fixture::policed(Arc::clone(&wire) as Arc<dyn maos_domain::ports::IoSubsystemPort>),
             "https://api.anthropic.com".into(),
             model.into(),
             "fake-key".into(),
@@ -3335,7 +3335,7 @@ fn anthropic_effort_truth_replay_two_matching_requests_on_one_entry_both_reserve
     };
     {
         let driver = maos_providers::AnthropicProvider::with_api_key(
-            Arc::clone(&wire) as Arc<dyn maos_domain::ports::IoSubsystemPort>,
+            maos_domain::outbound::fixture::policed(Arc::clone(&wire) as Arc<dyn maos_domain::ports::IoSubsystemPort>),
             "https://api.anthropic.com".into(),
             model.into(),
             "fake-key".into(),

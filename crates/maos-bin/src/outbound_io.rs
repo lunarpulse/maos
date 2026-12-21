@@ -1,10 +1,23 @@
 //! Story 35.2 (AD-18, C-3) — the Host's one place for outbound HTTP policy.
 //!
-//! This slice holds the resolver of the operator's endpoint declarations. The factory that builds
-//! every inner adapter and returns a `maos_domain::outbound::PolicedPort` lands in this file next.
+//! Two things live here. The resolver of the operator's endpoint declarations
+//! ([`declarations_from_env`]), and the one factory ([`for_class`]) that builds an inner HTTP
+//! adapter and returns it as a `maos_domain::outbound::PolicedPort`, the only type an HTTP
+//! consumer constructor accepts. No other production file constructs an inner adapter for a
+//! class this file serves, so "mediated or refused" is a property of the call graph.
+//! [`configured_endpoints`] lists what the Host is configured to reach, for the upgrade report.
 
-use maos_domain::outbound_declaration::{DeclarationError, Declarations};
+use maos_domain::outbound_declaration::{DeclarationError, Declarations, OutboundClass};
 use std::ffi::OsString;
+
+/// The hosted vendors' fixed base URLs (the composition root's, never a literal elsewhere).
+pub const ANTHROPIC_ENDPOINT: &str = "https://api.anthropic.com";
+pub const OPENAI_ENDPOINT: &str = "https://api.openai.com";
+pub const GEMINI_ENDPOINT: &str = "https://generativelanguage.googleapis.com";
+pub const KIMI_ENDPOINT: &str = "https://api.moonshot.ai";
+/// Ollama's default endpoint, a literal loopback address: a name over plain `http` is refused by
+/// the policy, so the default is only reachable when `provider=http://127.0.0.1:11434` is declared.
+pub const OLLAMA_DEFAULT: &str = "http://127.0.0.1:11434";
 
 /// The environment name the Host key `outbound_private` reaches.
 pub const DECLARATIONS_ENV: &str = "MAOS_OUTBOUND_PRIVATE";
@@ -73,10 +86,168 @@ pub fn declarations_from_var(
     Ok(Declarations::parse(text)?)
 }
 
+/// Whether the operator declared Ollama's default endpoint in class `provider`.
+#[must_use]
+pub fn ollama_default_declared(declarations: &Declarations) -> bool {
+    maos_domain::outbound_declaration::Endpoint::parse(OLLAMA_DEFAULT)
+        .is_ok_and(|endpoint| declarations.declares(OutboundClass::Provider, &endpoint))
+}
+
+/// The boot row of D-35.2-06: the default Ollama endpoint is not declared, so the driver is not
+/// registered and no request to it is made. One transparency-log row (ids and the fix only) and
+/// one stderr line naming the declaration that registers it.
+pub fn write_provider_endpoint_undeclared(
+    log: &maos_kernel_core::iac::TransparencyLogAdapter,
+    endpoint: &str,
+) {
+    let declaration = format!("provider={endpoint}");
+    let payload = serde_json::json!({
+        "provider": "ollama",
+        "endpoint": endpoint,
+        "declare": declaration,
+        "switch": "outbound_private",
+    });
+    let _ = log.insert_frame_event(
+        maos_kernel_core::iac::transparency_log::FrameKind::TelemetryEvent,
+        0,
+        None,
+        "provider.ollama:provider_endpoint_undeclared",
+        payload.to_string().as_bytes(),
+        maos_domain::invariants::i3::FrameOrigin::Kernel,
+    );
+    eprintln!(
+        "maos: provider_endpoint_undeclared: the Ollama endpoint {endpoint} is not declared, so \
+         the Ollama provider is not registered; add \"{declaration}\" to outbound_private \
+         ({DECLARATIONS_ENV}) to register it"
+    );
+}
+
+/// The inner adapter a class's port is built on: a recipe the factory builds, never an instance a
+/// caller passes in.
+#[cfg(feature = "network")]
+#[derive(Debug, Clone, Copy)]
+pub enum Inner {
+    /// The kernel's I/O adapter (10 MiB responses).
+    Kernel,
+    /// The bounded `TimedHttp` adapter with these timeouts (64 KiB responses, the receipt rule).
+    TimedHttp(maos_secrets::timed_http::Timeouts),
+}
+
+/// The one place an inner HTTP adapter is built and wrapped in the outbound policy: `flags` is
+/// what an existing per-endpoint flag admits for the whole class (strict when none applies), and
+/// the declarations of `class` add their exact endpoints on top (neither narrows the other).
+#[cfg(feature = "network")]
+#[must_use]
+pub fn for_class(
+    class: OutboundClass,
+    declarations: &Declarations,
+    resolver: impl maos_domain::outbound::ResolveHost + 'static,
+    flags: maos_domain::outbound::OutboundPolicy,
+    inner: Inner,
+) -> maos_domain::outbound::PolicedPort {
+    use maos_domain::outbound::{Allowance, PolicedIo, PolicedPort};
+    let allowance = Allowance::new(flags, declarations.for_class(class));
+    // Both adapters declare that they never follow a redirect, the only way `PolicedIo::new`
+    // refuses an inner port.
+    match inner {
+        Inner::Kernel => PolicedPort::new(
+            PolicedIo::new(
+                maos_kernel_core::api::IoSubsystemAdapter::new(),
+                resolver,
+                allowance,
+            )
+            .expect("the kernel adapter never follows a redirect"),
+        ),
+        Inner::TimedHttp(timeouts) => PolicedPort::new(
+            PolicedIo::new(
+                maos_secrets::timed_http::TimedHttp::new(timeouts),
+                resolver,
+                allowance,
+            )
+            .expect("TimedHttp never follows a redirect"),
+        ),
+    }
+}
+
+/// Everything the Host is configured to reach, one `(class, endpoint)` per configured endpoint, in
+/// a stable order; a class with nothing configured contributes none. Story 8's upgrade report reads
+/// this and tells the operator which private ones need a declaration.
+///
+/// The hosted vendors are always configured at their fixed endpoints; Ollama contributes its
+/// endpoint (`MAOS_OLLAMA_URL`, else the default) unless it is switched off (empty or `skip`).
+/// A2A peers come from the Host file's `[[host.a2a.outbound]]` table and the registry from the
+/// resolved operator configuration, neither of which has an environment name.
+#[cfg(feature = "network")]
+#[cfg_attr(not(feature = "online-adapters"), allow(unused_variables))]
+#[must_use]
+pub fn configured_endpoints(
+    settings: &crate::effective_settings::EffectiveSettings,
+    host: Option<&crate::host_config::HostConfig>,
+    registry_uri: Option<&str>,
+) -> Vec<(OutboundClass, String)> {
+    let mut found: Vec<(OutboundClass, String)> = [
+        ANTHROPIC_ENDPOINT,
+        OPENAI_ENDPOINT,
+        GEMINI_ENDPOINT,
+        KIMI_ENDPOINT,
+    ]
+    .into_iter()
+    .map(|endpoint| (OutboundClass::Provider, endpoint.to_owned()))
+    .collect();
+    match settings.get("MAOS_OLLAMA_URL").map(str::trim) {
+        None => found.push((OutboundClass::Provider, OLLAMA_DEFAULT.to_owned())),
+        Some("" | "skip") => {}
+        Some(url) => found.push((OutboundClass::Provider, url.to_owned())),
+    }
+    if let Some(uri) =
+        registry_uri.filter(|uri| uri.starts_with("http://") || uri.starts_with("https://"))
+    {
+        found.push((OutboundClass::Registry, uri.to_owned()));
+    }
+    for stem in [
+        "CALENDAR",
+        "SLACK",
+        "LINEAR",
+        "FIGMA",
+        "WEB",
+        "ARXIV",
+        "GITHUB",
+        "CITATION_GRAPH",
+    ] {
+        if let Some(uri) = non_empty(settings, &format!("MAOS_MCP_{stem}_URI")) {
+            found.push((OutboundClass::Mcp, uri.to_owned()));
+        }
+    }
+    for (class, name) in [
+        (OutboundClass::Kms, "MAOS_KMS_ENDPOINT"),
+        (OutboundClass::Otlp, "MAOS_OTLP_ENDPOINT"),
+        (OutboundClass::Oidc, "MAOS_SSO_DISCOVERY_ISSUER"),
+    ] {
+        if let Some(value) = non_empty(settings, name) {
+            found.push((class, value.to_owned()));
+        }
+    }
+    #[cfg(feature = "online-adapters")]
+    if let Some(a2a) = host.and_then(crate::host_config::HostConfig::a2a) {
+        found.extend(
+            a2a.outbound_card_urls()
+                .map(|url| (OutboundClass::A2a, url.to_owned())),
+        );
+    }
+    found
+}
+
+#[cfg(feature = "network")]
+fn non_empty<'a>(
+    settings: &'a crate::effective_settings::EffectiveSettings,
+    name: &str,
+) -> Option<&'a str> {
+    settings.get(name).map(str::trim).filter(|v| !v.is_empty())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use maos_domain::outbound_declaration::OutboundClass;
 
     #[test]
     fn unset_declares_nothing_and_set_empty_or_bad_is_refused_naming_the_variable() {

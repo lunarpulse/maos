@@ -148,7 +148,7 @@ const GOLDEN_ENDPOINT: &str = "https://test.invalid";
 
 pub fn openai(transport: &Arc<Posts>, model: &str, key: &str) -> OpenAiProvider {
     OpenAiProvider::with_api_key(
-        transport.clone(),
+        maos_domain::outbound::fixture::policed(transport.clone()),
         GOLDEN_ENDPOINT.into(),
         model.into(),
         key.into(),
@@ -160,7 +160,7 @@ pub fn kimi(transport: &Arc<Posts>, model: &str, key: &str) -> OpenAiProvider {
     OpenAiProvider::compatible(
         "kimi",
         SecretKey::KimiApiKey,
-        transport.clone(),
+        maos_domain::outbound::fixture::policed(transport.clone()),
         GOLDEN_ENDPOINT.into(),
         model.into(),
         Some(Arc::new(KeyStore(key.into()))),
@@ -170,7 +170,7 @@ pub fn kimi(transport: &Arc<Posts>, model: &str, key: &str) -> OpenAiProvider {
 
 pub fn gemini(transport: &Arc<Posts>, model: &str, key: &str) -> GeminiProvider {
     GeminiProvider::with_api_key(
-        transport.clone(),
+        maos_domain::outbound::fixture::policed(transport.clone()),
         GOLDEN_ENDPOINT.into(),
         model.into(),
         key.into(),
@@ -179,8 +179,12 @@ pub fn gemini(transport: &Arc<Posts>, model: &str, key: &str) -> GeminiProvider 
 }
 
 pub fn ollama(transport: &Arc<Posts>, model: &str) -> OllamaProvider {
-    OllamaProvider::new(transport.clone(), GOLDEN_ENDPOINT.into(), model.into())
-        .expect("ollama driver")
+    OllamaProvider::new(
+        maos_domain::outbound::fixture::policed(transport.clone()),
+        GOLDEN_ENDPOINT.into(),
+        model.into(),
+    )
+    .expect("ollama driver")
 }
 
 // ---------------------------------------------------------------------------
@@ -392,7 +396,7 @@ impl V {
         match self {
             V::OpenAi => Box::new(
                 OpenAiProvider::with_api_key(
-                    transport.clone(),
+                    maos_domain::outbound::fixture::policed(transport.clone()),
                     endpoint.into(),
                     model.into(),
                     key.into(),
@@ -401,7 +405,7 @@ impl V {
             ),
             V::Gemini => Box::new(
                 GeminiProvider::with_api_key(
-                    transport.clone(),
+                    maos_domain::outbound::fixture::policed(transport.clone()),
                     endpoint.into(),
                     model.into(),
                     key.into(),
@@ -412,7 +416,7 @@ impl V {
                 OpenAiProvider::compatible(
                     "kimi",
                     SecretKey::KimiApiKey,
-                    transport.clone(),
+                    maos_domain::outbound::fixture::policed(transport.clone()),
                     endpoint.into(),
                     model.into(),
                     Some(Arc::new(KeyStore(key.into()))),
@@ -1729,7 +1733,7 @@ fn vendor_artifacts_binding_mismatch_is_recorded_for_another_driver_credential_e
             );
         }
         let anthropic = AnthropicProvider::with_api_key(
-            transport.clone(),
+            maos_domain::outbound::fixture::policed(transport.clone()),
             ENDPOINT.into(),
             "claude-haiku-5-5".into(),
             "sk-ant-api03-CONTINUATION-TEST-KEY-0123456789".into(),
@@ -1747,7 +1751,7 @@ fn vendor_artifacts_binding_mismatch_is_recorded_for_another_driver_credential_e
     // when the Anthropic artifact reaches a vendor driver.
     let transport = Posts::with(&[super::FIRST_REPLY]);
     let anthropic = AnthropicProvider::with_api_key(
-        transport.clone(),
+        maos_domain::outbound::fixture::policed(transport.clone()),
         ENDPOINT.into(),
         "claude-haiku-5-5".into(),
         super::KEY.into(),
@@ -2249,7 +2253,7 @@ fn vendor_artifacts_anthropic_keeps_signed_redacted_and_absent_thinking_and_para
             .to_string(),
         ]);
         let provider = AnthropicProvider::with_api_key(
-            transport.clone(),
+            maos_domain::outbound::fixture::policed(transport.clone()),
             ENDPOINT.into(),
             "claude-haiku-5-5".into(),
             super::KEY.into(),
@@ -2297,7 +2301,7 @@ fn vendor_artifacts_anthropic_keeps_signed_redacted_and_absent_thinking_and_para
             &reply_of(&content, "tool_use"),
         ]);
         let provider = AnthropicProvider::with_api_key(
-            transport.clone(),
+            maos_domain::outbound::fixture::policed(transport.clone()),
             ENDPOINT.into(),
             "claude-haiku-5-5".into(),
             super::KEY.into(),
@@ -2525,7 +2529,7 @@ fn rigs_at(origin: Option<&str>) -> Vec<Rig> {
     let transport = Posts::with(&[super::FIRST_REPLY, super::FINAL_REPLY]);
     let provider: Box<dyn Provider> = Box::new(
         AnthropicProvider::with_api_key(
-            transport.clone(),
+            maos_domain::outbound::fixture::policed(transport.clone()),
             origin.unwrap_or(ENDPOINT).into(),
             "claude-haiku-5-5".into(),
             super::KEY.into(),
@@ -2757,7 +2761,7 @@ fn vendor_artifacts_a_reply_past_the_envelope_is_refused_before_it_is_built() {
                     "kimi" => V::Kimi.driver(&transport_reply),
                     _ => Box::new(
                         AnthropicProvider::with_api_key(
-                            transport_reply.clone(),
+                            maos_domain::outbound::fixture::policed(transport_reply.clone()),
                             ENDPOINT.into(),
                             "claude-haiku-5-5".into(),
                             super::KEY.into(),
@@ -2804,7 +2808,7 @@ fn vendor_artifacts_the_openai_tool_is_sent_as_declared_without_a_strictness_cla
 fn vendor_artifacts_a_model_pin_equal_to_the_anthropic_credential_is_refused_without_echo() {
     let transport = Posts::with(&[]);
     let provider = AnthropicProvider::with_api_key(
-        transport.clone(),
+        maos_domain::outbound::fixture::policed(transport.clone()),
         ENDPOINT.into(),
         "claude-haiku-5-5".into(),
         super::KEY.into(),

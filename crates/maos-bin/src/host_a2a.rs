@@ -514,6 +514,12 @@ impl A2aHostConfig {
         Ok(peers)
     }
 
+    /// The card URL of each `[[host.a2a.outbound]]` peer (the endpoints this Host reaches).
+    #[cfg(feature = "online-adapters")]
+    pub fn outbound_card_urls(&self) -> impl Iterator<Item = &str> {
+        self.outbound.iter().map(|entry| entry.card_url.as_str())
+    }
+
     #[cfg(feature = "online-adapters")]
     pub fn wire_outbound(
         &self,

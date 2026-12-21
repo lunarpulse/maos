@@ -24,7 +24,7 @@ fn native_wire_header_usage_parts_and_stop_reasons() -> TestResult {
         });
         let io: Arc<dyn IoSubsystemPort> = transport.clone();
         let provider = GeminiProvider::with_api_key(
-            io,
+            maos_domain::outbound::fixture::policed(io),
             "https://generativelanguage.googleapis.com".into(),
             "gemini-3.5-flash-lite".into(),
             "secret-204".into(),
@@ -81,7 +81,7 @@ fn non_success_status_remains_data() -> TestResult {
         status: 429,
     });
     let provider = GeminiProvider::with_api_key(
-        io,
+        maos_domain::outbound::fixture::policed(io),
         "https://test.invalid".into(),
         "gemini-3.5-flash-lite".into(),
         "gemini-test-key-0123456789".into(),
@@ -116,7 +116,7 @@ fn credential_bytes_refused_without_echo() {
             status: 200,
         });
         match GeminiProvider::with_api_key(
-            io,
+            maos_domain::outbound::fixture::policed(io),
             "https://test.invalid".into(),
             "model".into(),
             key.into(),

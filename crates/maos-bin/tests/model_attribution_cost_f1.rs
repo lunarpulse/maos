@@ -103,12 +103,12 @@ fn witness(provider: &str, returned: Option<&str>, observed: Option<&str>, recor
     let transport = Arc::new(IoSubsystemAdapter::new());
     let driver: Arc<dyn Provider> = if provider == "gemini" {
         Arc::new(
-            GeminiProvider::with_api_key(transport, url, requested.into(), "fixture-key".into())
+            GeminiProvider::with_api_key(maos_domain::outbound::fixture::policed(transport), url, requested.into(), "fixture-key".into())
                 .unwrap(),
         )
     } else {
         Arc::new(
-            OpenAiProvider::with_api_key(transport, url, requested.into(), "fixture-key".into())
+            OpenAiProvider::with_api_key(maos_domain::outbound::fixture::policed(transport), url, requested.into(), "fixture-key".into())
                 .unwrap(),
         )
     };

@@ -357,6 +357,12 @@ impl Declarations {
         Arc::clone(&self.by_class[class.index()])
     }
 
+    /// Whether `endpoint` is declared for `class`.
+    #[must_use]
+    pub fn declares(&self, class: OutboundClass, endpoint: &Endpoint) -> bool {
+        self.by_class[class.index()].contains(endpoint)
+    }
+
     /// Every `(class, endpoint)` pair, in class then declaration order.
     pub fn iter(&self) -> impl Iterator<Item = (OutboundClass, &Endpoint)> {
         OutboundClass::ALL

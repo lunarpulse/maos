@@ -215,7 +215,7 @@ fn a_redirect_on_get_is_refused_not_returned_as_success() {
 fn a_provider_driver_reports_a_redirect_as_rejected_with_its_status() {
     let (url, server) = serve_redirect(6);
     let provider = maos_providers::AnthropicProvider::with_api_key(
-        std::sync::Arc::new(IoSubsystemAdapter::new()),
+        maos_domain::outbound::fixture::policed(std::sync::Arc::new(IoSubsystemAdapter::new())),
         url,
         "claude-haiku-4-5-20251001".into(),
         SENTINEL.into(),

@@ -252,4 +252,14 @@ Amended 2026-12-21 by `pch/35.2` (E35 C-2, C-3, AD-18), in the same change as th
   text names the element's position and the rule and never the element, because a URL may carry credentials.
 - **Resolved once.** The declarations are read once per boot, in the place the budget gate and the publisher pins
   are, and handed to the outbound factory (`crates/maos-bin/src/outbound_io.rs`).
+- **Providers.** Every provider request (Anthropic, OpenAI, Gemini, Kimi, Ollama) goes through the factory in class
+  `provider`; a private or loopback provider endpoint answers only when declared. **The Ollama default changes from
+  `http://localhost:11434` to `http://127.0.0.1:11434`** (a name over plain `http` is never admitted). It is reachable
+  only with `provider=http://127.0.0.1:11434` declared; undeclared, the default Ollama driver is not registered and
+  the boot writes one `provider_endpoint_undeclared` row and one stderr line naming the declaration. An explicit
+  `MAOS_OLLAMA_URL` is registered as before and judged per request (`http://localhost:11434` is refused
+  `outbound_http_refused`). A `provider_endpoint_pin` is the SHA-256 of the exact base-URL bytes, so a pin computed
+  from the old default no longer matches (`endpoint_pin_mismatch`); recompute it from the new URL.
+  `maos eval collect` builds its providers through the same factory and reads `MAOS_OUTBOUND_PRIVATE`: its Ollama
+  endpoint must be declared as well as equal to the literal default.
 - **Unchanged.** Every existing `MAOS_*` name keeps its meaning; a set variable beats its key.

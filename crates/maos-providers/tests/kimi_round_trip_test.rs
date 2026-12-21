@@ -30,7 +30,7 @@ fn compatible_wire_uses_kimi_key_and_attribution() -> TestResult {
         let provider = OpenAiProvider::compatible(
             "kimi",
             SecretKey::KimiApiKey,
-            io,
+            maos_domain::outbound::fixture::policed(io),
             "https://api.moonshot.ai".into(),
             "kimi-k3.1-pro".into(),
             Some(Arc::new(Store(SecretKey::KimiApiKey, "kimi-secret".into()))),
@@ -77,7 +77,7 @@ fn compatible_bad_key_refuses_before_transport() {
     match OpenAiProvider::compatible(
         "kimi",
         SecretKey::KimiApiKey,
-        io,
+        maos_domain::outbound::fixture::policed(io),
         "https://test.invalid".into(),
         "model".into(),
         Some(Arc::new(Store(
@@ -129,13 +129,13 @@ fn chat_driver(provider: &str, io: Arc<dyn IoSubsystemPort>) -> Res<OpenAiProvid
         "kimi" => OpenAiProvider::compatible(
             "kimi",
             SecretKey::KimiApiKey,
-            io,
+            maos_domain::outbound::fixture::policed(io),
             "https://test.invalid".into(),
             KIMI_MODEL.into(),
             Some(Arc::new(Store(SecretKey::KimiApiKey, "kimi-secret".into()))),
         )?,
         _ => OpenAiProvider::with_api_key(
-            io,
+            maos_domain::outbound::fixture::policed(io),
             "https://test.invalid".into(),
             OPENAI_MODEL.into(),
             "openai-secret".into(),
@@ -606,7 +606,7 @@ fn a_credential_equal_to_the_model_is_refused_identically_without_transport() ->
     let kimi = OpenAiProvider::compatible(
         "kimi",
         SecretKey::KimiApiKey,
-        kimi_transport.clone(),
+        maos_domain::outbound::fixture::policed(kimi_transport.clone()),
         "https://test.invalid".into(),
         KIMI_MODEL.into(),
         Some(Arc::new(Store(SecretKey::KimiApiKey, KIMI_MODEL.into()))),
@@ -616,7 +616,7 @@ fn a_credential_equal_to_the_model_is_refused_identically_without_transport() ->
     let gemini_model = "gemini-3.5-flash-lite";
     let gemini_transport = Counting::new(Vec::new());
     let gemini = maos_providers::GeminiProvider::with_api_key(
-        gemini_transport.clone(),
+        maos_domain::outbound::fixture::policed(gemini_transport.clone()),
         "https://test.invalid".into(),
         gemini_model.into(),
         gemini_model.into(),

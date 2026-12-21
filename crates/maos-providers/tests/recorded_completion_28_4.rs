@@ -179,7 +179,7 @@ fn url() -> String {
 
 fn anthropic(wire: &Arc<Wire>) -> AnthropicProvider {
     AnthropicProvider::with_api_key(
-        wire.clone(),
+        maos_domain::outbound::fixture::policed(wire.clone()),
         url(),
         ANTHROPIC_MODEL.into(),
         "test-key".into(),
@@ -191,23 +191,38 @@ fn openai(wire: &Arc<Wire>, kimi: bool) -> OpenAiProvider {
         OpenAiProvider::compatible(
             "kimi",
             SecretKey::KimiApiKey,
-            wire.clone(),
+            maos_domain::outbound::fixture::policed(wire.clone()),
             url(),
             KIMI_MODEL.into(),
             Some(Arc::new(Store(SecretKey::KimiApiKey))),
         )
         .unwrap()
     } else {
-        OpenAiProvider::with_api_key(wire.clone(), url(), OPENAI_MODEL.into(), "test-key".into())
-            .unwrap()
+        OpenAiProvider::with_api_key(
+            maos_domain::outbound::fixture::policed(wire.clone()),
+            url(),
+            OPENAI_MODEL.into(),
+            "test-key".into(),
+        )
+        .unwrap()
     }
 }
 fn gemini(wire: &Arc<Wire>) -> GeminiProvider {
-    GeminiProvider::with_api_key(wire.clone(), url(), GEMINI_MODEL.into(), "test-key".into())
-        .unwrap()
+    GeminiProvider::with_api_key(
+        maos_domain::outbound::fixture::policed(wire.clone()),
+        url(),
+        GEMINI_MODEL.into(),
+        "test-key".into(),
+    )
+    .unwrap()
 }
 fn ollama(wire: &Arc<Wire>) -> OllamaProvider {
-    OllamaProvider::new(wire.clone(), url(), OLLAMA_MODEL.into()).unwrap()
+    OllamaProvider::new(
+        maos_domain::outbound::fixture::policed(wire.clone()),
+        url(),
+        OLLAMA_MODEL.into(),
+    )
+    .unwrap()
 }
 
 #[test]
@@ -336,7 +351,13 @@ fn admitted_models_gates_the_recorded_path_too() {
 fn dated_openai_snapshot_is_sent_literally_and_alias_served_is_refused() {
     const DATED: &str = "gpt-4o-mini-2024-07-18";
     let driver = |w: &Arc<Wire>| {
-        OpenAiProvider::with_api_key(w.clone(), url(), DATED.into(), "test-key".into()).unwrap()
+        OpenAiProvider::with_api_key(
+            maos_domain::outbound::fixture::policed(w.clone()),
+            url(),
+            DATED.into(),
+            "test-key".into(),
+        )
+        .unwrap()
     };
     let w = Wire::new(&openai_body(Some("chatcmpl-real_1"), Some(DATED)), None);
     let r = driver(&w).complete_recorded(&request(None)).unwrap();
@@ -390,7 +411,7 @@ fn unsafe_endpoint_or_request_is_refused_before_any_call() {
         let drivers: [Box<dyn Provider>; 4] = [
             Box::new(
                 AnthropicProvider::with_api_key(
-                    w.clone(),
+                    maos_domain::outbound::fixture::policed(w.clone()),
                     bad.into(),
                     ANTHROPIC_MODEL.into(),
                     "k".into(),
@@ -399,7 +420,7 @@ fn unsafe_endpoint_or_request_is_refused_before_any_call() {
             ),
             Box::new(
                 OpenAiProvider::with_api_key(
-                    w.clone(),
+                    maos_domain::outbound::fixture::policed(w.clone()),
                     bad.into(),
                     OPENAI_MODEL.into(),
                     "k".into(),
@@ -408,14 +429,21 @@ fn unsafe_endpoint_or_request_is_refused_before_any_call() {
             ),
             Box::new(
                 GeminiProvider::with_api_key(
-                    w.clone(),
+                    maos_domain::outbound::fixture::policed(w.clone()),
                     bad.into(),
                     GEMINI_MODEL.into(),
                     "k".into(),
                 )
                 .unwrap(),
             ),
-            Box::new(OllamaProvider::new(w.clone(), bad.into(), OLLAMA_MODEL.into()).unwrap()),
+            Box::new(
+                OllamaProvider::new(
+                    maos_domain::outbound::fixture::policed(w.clone()),
+                    bad.into(),
+                    OLLAMA_MODEL.into(),
+                )
+                .unwrap(),
+            ),
         ];
         for d in &drivers {
             assert!(d.check_recording(&request(None)).is_err(), "{bad}");
@@ -426,7 +454,12 @@ fn unsafe_endpoint_or_request_is_refused_before_any_call() {
     // Safe endpoints (with port and path) pass the check.
     let w = Wire::new(&reply, None);
     let url = "http://localhost:11434/base".to_string();
-    let ok = OllamaProvider::new(w.clone(), url, OLLAMA_MODEL.into()).unwrap();
+    let ok = OllamaProvider::new(
+        maos_domain::outbound::fixture::policed(w.clone()),
+        url,
+        OLLAMA_MODEL.into(),
+    )
+    .unwrap();
     assert!(ok.check_recording(&request(None)).is_ok());
     // Gemini records only its configured model.
     let w = Wire::new(&gemini_body(Some("a"), Some("other")), None);
@@ -543,7 +576,13 @@ fn responses_body(cut_off: bool, id: Option<&str>, model: Option<&str>) -> Value
 }
 
 fn sol(wire: &Arc<Wire>, model: &str) -> OpenAiProvider {
-    OpenAiProvider::with_api_key(wire.clone(), url(), model.into(), "test-key".into()).unwrap()
+    OpenAiProvider::with_api_key(
+        maos_domain::outbound::fixture::policed(wire.clone()),
+        url(),
+        model.into(),
+        "test-key".into(),
+    )
+    .unwrap()
 }
 
 /// A Responses completion is recorded under its body `id`, which needs no
@@ -666,9 +705,13 @@ fn responses_recorded_preflight_refuses_before_any_call() {
         "https://fixture.example",
     ] {
         let w = Wire::new(&reply, None);
-        let driver =
-            OpenAiProvider::with_api_key(w.clone(), bad.into(), "gpt-6-sol".into(), "k".into())
-                .unwrap();
+        let driver = OpenAiProvider::with_api_key(
+            maos_domain::outbound::fixture::policed(w.clone()),
+            bad.into(),
+            "gpt-6-sol".into(),
+            "k".into(),
+        )
+        .unwrap();
         assert!(driver.check_recording(&request(None)).is_err(), "{bad}");
         assert!(driver.complete_recorded(&request(None)).is_err(), "{bad}");
         assert_eq!(w.calls(), 0, "{bad}");

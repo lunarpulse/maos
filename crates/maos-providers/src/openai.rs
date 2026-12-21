@@ -17,7 +17,7 @@ use maos_domain::ports::inference::{
     Applied, AppliedParams, Degradation, Effort, InferenceRequest, InferenceResponse,
     ModelObservation, ProviderAttribution, StopReason, ThinkingApplied, TokenUsage,
 };
-use maos_domain::ports::{IoSubsystemPort, SecretKey, SecretStore};
+use maos_domain::ports::{SecretKey, SecretStore};
 
 use crate::provider::{Provider, ProviderError};
 
@@ -27,7 +27,7 @@ pub struct OpenAiProvider {
     api_key: String,
     endpoint_url: String,
     model_id: Option<String>,
-    transport: std::sync::Arc<dyn IoSubsystemPort>,
+    transport: maos_domain::outbound::PolicedPort,
     /// Minted when this driver loads its credential: a continuation is bound
     /// to the instance that issued it, not to the credential's bytes or to the
     /// 64-bit rate-bucket fingerprint.
@@ -37,7 +37,7 @@ pub struct OpenAiProvider {
 impl OpenAiProvider {
     /// Create an OpenAI provider from an injected secret store.
     pub fn new(
-        transport: std::sync::Arc<dyn IoSubsystemPort>,
+        transport: maos_domain::outbound::PolicedPort,
         endpoint_url: String,
         model_id: String,
         secret_store: Option<std::sync::Arc<dyn SecretStore>>,
@@ -56,7 +56,7 @@ impl OpenAiProvider {
     pub fn compatible(
         provider_id: &'static str,
         secret_key: SecretKey,
-        transport: std::sync::Arc<dyn IoSubsystemPort>,
+        transport: maos_domain::outbound::PolicedPort,
         endpoint_url: String,
         model_id: String,
         secret_store: Option<std::sync::Arc<dyn SecretStore>>,
@@ -76,7 +76,7 @@ impl OpenAiProvider {
     pub fn compatible_with_default(
         provider_id: &'static str,
         secret_key: SecretKey,
-        transport: std::sync::Arc<dyn IoSubsystemPort>,
+        transport: maos_domain::outbound::PolicedPort,
         endpoint_url: String,
         model_id: Option<String>,
         secret_store: Option<std::sync::Arc<dyn SecretStore>>,
@@ -106,7 +106,7 @@ impl OpenAiProvider {
     /// Create from an explicit API key (for tests).
     #[doc(hidden)]
     pub fn with_api_key(
-        transport: std::sync::Arc<dyn IoSubsystemPort>,
+        transport: maos_domain::outbound::PolicedPort,
         endpoint_url: String,
         model_id: String,
         api_key: String,
@@ -124,7 +124,7 @@ impl OpenAiProvider {
     fn build(
         provider_id: &'static str,
         secret_key: SecretKey,
-        transport: std::sync::Arc<dyn IoSubsystemPort>,
+        transport: maos_domain::outbound::PolicedPort,
         endpoint_url: String,
         model_id: Option<String>,
         api_key: String,
@@ -281,7 +281,7 @@ impl OpenAiProvider {
                     _ => crate::kimi_tool_turn::encode(&body, ctx, vetted)?,
                 };
                 crate::provider::post_exchange_bytes(
-                    &*self.transport,
+                    &self.transport,
                     &url,
                     &bytes,
                     &headers,
@@ -293,7 +293,7 @@ impl OpenAiProvider {
                 let bytes =
                     serde_json::to_vec(&body).map_err(|e| ProviderError::Serde(e.to_string()))?;
                 crate::provider::post_exchange_bytes(
-                    &*self.transport,
+                    &self.transport,
                     &url,
                     &bytes,
                     &headers,
@@ -302,7 +302,7 @@ impl OpenAiProvider {
                 )
             }
             None => crate::provider::post_exchange(
-                &*self.transport,
+                &self.transport,
                 &url,
                 &body,
                 &headers,
@@ -899,6 +899,7 @@ mod tests {
     use super::*;
     use maos_domain::ports::inference::InferenceOptions;
     use maos_domain::ports::io_subsystem::IoError;
+    use maos_domain::ports::IoSubsystemPort;
 
     struct MockTransport(Vec<u8>);
 
@@ -998,7 +999,7 @@ mod tests {
             let provider = OpenAiProvider::build(
                 id,
                 secret,
-                transport.clone(),
+                maos_domain::outbound::fixture::policed(transport.clone()),
                 endpoint.into(),
                 Some(model.into()),
                 "credential-sentinel".into(),
@@ -1038,7 +1039,7 @@ mod tests {
     #[test]
     fn credential_store_failures_degrade_to_unconfigured() {
         let result = OpenAiProvider::new(
-            std::sync::Arc::new(MockTransport(Vec::new())),
+            maos_domain::outbound::fixture::policed(std::sync::Arc::new(MockTransport(Vec::new()))),
             "https://example.test".to_string(),
             "test-model".to_string(),
             Some(std::sync::Arc::new(ErrorSecretStore)),
@@ -1140,7 +1141,7 @@ mod tests {
         let transport =
             std::sync::Arc::new(MockTransport(serde_json::to_vec(&response_json).unwrap()));
         let provider = OpenAiProvider::with_api_key(
-            transport,
+            maos_domain::outbound::fixture::policed(transport),
             "https://api.openai.com".into(),
             "gpt-4o-mini".into(),
             "fake-key".into(),
@@ -1155,7 +1156,7 @@ mod tests {
     fn provider_missing_api_key_is_unconfigured() {
         let transport = std::sync::Arc::new(MockTransport(vec![]));
         let result = OpenAiProvider::new(
-            transport,
+            maos_domain::outbound::fixture::policed(transport),
             "https://api.openai.com".into(),
             "gpt-4o-mini".into(),
             None,
@@ -1175,7 +1176,7 @@ mod tests {
             std::sync::Arc::new(MockTransport(serde_json::to_vec(&response_json).unwrap()));
         let key = std::env::var("MAOS_OPENAI_API_KEY").expect("MAOS_OPENAI_API_KEY must be set");
         let provider = OpenAiProvider::new(
-            transport,
+            maos_domain::outbound::fixture::policed(transport),
             "https://api.openai.com".into(),
             "gpt-4o-mini".into(),
             Some(std::sync::Arc::new(StaticSecretStore(key))),
@@ -1196,7 +1197,7 @@ mod tests {
             &serde_json::json!({"model":"gpt-4o-mini","choices":[{"message":{"content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1}}),
         );
         let provider = OpenAiProvider::with_api_key(
-            transport.clone(),
+            maos_domain::outbound::fixture::policed(transport.clone()),
             "https://api.openai.com".into(),
             "gpt-4o-mini".into(),
             "fake-key".into(),
@@ -1263,7 +1264,7 @@ mod tests {
             OpenAiProvider::compatible(
                 "kimi",
                 SecretKey::KimiApiKey,
-                wire.clone(),
+                maos_domain::outbound::fixture::policed(wire.clone()),
                 "https://api.moonshot.ai".into(),
                 PIN.into(),
                 Some(Arc::new(StaticSecretStore(KEY.into()))),
@@ -1499,7 +1500,7 @@ mod tests {
         fn kimi_refused_usage_does_not_reach_another_identity_or_a_slotless_caller() {
             let wire = Canned::new(&edited(|r| r["model"] = json!("gpt-4o-mini")));
             let openai = OpenAiProvider::with_api_key(
-                wire.clone(),
+                maos_domain::outbound::fixture::policed(wire.clone()),
                 "https://api.openai.com".into(),
                 "gpt-4o-mini".into(),
                 KEY.into(),
@@ -1549,7 +1550,7 @@ mod tests {
                 "usage": { "prompt_tokens": 2, "completion_tokens": 3 }
             }));
             let openai = OpenAiProvider::with_api_key(
-                wire,
+                maos_domain::outbound::fixture::policed(wire),
                 "https://api.openai.com".into(),
                 "gpt-4o-mini".into(),
                 KEY.into(),
@@ -1601,7 +1602,7 @@ mod tests {
             // The OpenAI driver, on a model that cannot carry the effort.
             let wire = Canned::new(&null_reply());
             let openai = OpenAiProvider::with_api_key(
-                wire.clone(),
+                maos_domain::outbound::fixture::policed(wire.clone()),
                 "https://api.openai.com".into(),
                 "gpt-4o-mini".into(),
                 KEY.into(),

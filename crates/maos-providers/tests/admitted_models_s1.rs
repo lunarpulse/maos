@@ -101,7 +101,7 @@ fn anthropic_reply() -> Value {
 
 fn anthropic(wire: &Arc<Wire>) -> AnthropicProvider {
     AnthropicProvider::with_api_key(
-        wire.clone(),
+        maos_domain::outbound::fixture::policed(wire.clone()),
         "https://test.invalid".into(),
         "claude-haiku-5-5".into(),
         "sk-ant-api03-fixture".into(),
@@ -118,7 +118,7 @@ fn openai_serves_and_attributes_the_requested_model_else_its_configured_one() {
     });
     let wire = Wire::new(reply);
     let driver = OpenAiProvider::with_api_key(
-        wire.clone(),
+        maos_domain::outbound::fixture::policed(wire.clone()),
         "https://test.invalid".into(),
         "gpt-4o-mini".into(),
         "sk-openai-fixture".into(),
@@ -151,8 +151,8 @@ fn ollama_serves_and_attributes_the_requested_model_else_its_configured_one() {
     // default the profile does not know, and the default is served when it is
     // the known one.
     let unlisted_default = OllamaProvider::new(
-        wire.clone(),
-        "http://ollama.invalid".into(),
+        maos_domain::outbound::fixture::policed(wire.clone()),
+        "http://127.0.0.1:11434".into(),
         "qwen3:8b".into(),
     )
     .unwrap();
@@ -165,8 +165,8 @@ fn ollama_serves_and_attributes_the_requested_model_else_its_configured_one() {
         Some("llama3.1:8b")
     );
     let driver = OllamaProvider::new(
-        wire.clone(),
-        "http://ollama.invalid".into(),
+        maos_domain::outbound::fixture::policed(wire.clone()),
+        "http://127.0.0.1:11434".into(),
         "llama3.1:8b".into(),
     )
     .unwrap();
@@ -244,7 +244,7 @@ fn gemini_keeps_its_single_model_rule_so_a_pin_must_equal_the_configured_model()
         "usageMetadata": { "promptTokenCount": 1, "candidatesTokenCount": 1 }
     }));
     let driver = GeminiProvider::with_api_key(
-        wire.clone(),
+        maos_domain::outbound::fixture::policed(wire.clone()),
         "https://test.invalid".into(),
         "gemini-3.5-flash-lite".into(),
         "gemini-fixture-key".into(),

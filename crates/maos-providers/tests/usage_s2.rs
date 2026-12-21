@@ -79,7 +79,7 @@ fn counted(
 fn anthropic(reply: &Value) -> Counted {
     counted(
         AnthropicProvider::with_api_key(
-            wire(reply),
+            maos_domain::outbound::fixture::policed(wire(reply)),
             "https://test.invalid".into(),
             "claude-haiku-5-5".into(),
             "sk-ant-api03-fixture".into(),
@@ -92,7 +92,7 @@ fn anthropic(reply: &Value) -> Counted {
 fn gemini(reply: &Value) -> Counted {
     counted(
         GeminiProvider::with_api_key(
-            wire(reply),
+            maos_domain::outbound::fixture::policed(wire(reply)),
             "https://test.invalid".into(),
             "gemini-3.5-flash-lite".into(),
             "gemini-fixture-key".into(),
@@ -105,7 +105,7 @@ fn gemini(reply: &Value) -> Counted {
 fn openai(reply: &Value) -> Counted {
     counted(
         OpenAiProvider::with_api_key(
-            wire(reply),
+            maos_domain::outbound::fixture::policed(wire(reply)),
             "https://test.invalid".into(),
             "gpt-4o-mini".into(),
             "sk-openai-fixture".into(),
@@ -118,8 +118,8 @@ fn openai(reply: &Value) -> Counted {
 fn ollama(reply: &Value) -> Counted {
     counted(
         OllamaProvider::new(
-            wire(reply),
-            "http://ollama.invalid".into(),
+            maos_domain::outbound::fixture::policed(wire(reply)),
+            "http://127.0.0.1:11434".into(),
             "llama3.1:8b".into(),
         )
         .unwrap()

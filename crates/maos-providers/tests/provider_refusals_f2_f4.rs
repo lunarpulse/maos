@@ -96,7 +96,7 @@ fn request(model: Option<&str>) -> InferenceRequest {
 }
 fn anthropic(wire: &Arc<Wire>) -> AnthropicProvider {
     AnthropicProvider::with_api_key(
-        wire.clone(),
+        maos_domain::outbound::fixture::policed(wire.clone()),
         "https://test.invalid".into(),
         MODEL.into(),
         KEY.into(),
@@ -105,7 +105,7 @@ fn anthropic(wire: &Arc<Wire>) -> AnthropicProvider {
 }
 fn gemini(wire: &Arc<Wire>) -> GeminiProvider {
     GeminiProvider::with_api_key(
-        wire.clone(),
+        maos_domain::outbound::fixture::policed(wire.clone()),
         "https://test.invalid".into(),
         GEMINI_MODEL.into(),
         KEY.into(),
@@ -187,7 +187,7 @@ fn malformed_configured_defaults_and_explicit_pins_have_distinct_errors() {
     let drivers: Vec<Box<dyn Provider>> = vec![
         Box::new(
             OpenAiProvider::with_api_key(
-                wire.clone(),
+                maos_domain::outbound::fixture::policed(wire.clone()),
                 "https://test.invalid".into(),
                 malformed.into(),
                 KEY.into(),
@@ -196,7 +196,7 @@ fn malformed_configured_defaults_and_explicit_pins_have_distinct_errors() {
         ),
         Box::new(
             OllamaProvider::new(
-                wire.clone(),
+                maos_domain::outbound::fixture::policed(wire.clone()),
                 "https://test.invalid".into(),
                 malformed.into(),
             )
@@ -326,7 +326,7 @@ fn retry_after_is_header_derived_and_body_is_unchanged() {
 fn recorded_ollama_request_id_is_never_a_retry_hint() {
     let wire = Wire::new(429, BODY.as_bytes().to_vec(), Some("2"), Some("123"));
     let driver = OllamaProvider::new(
-        wire.clone(),
+        maos_domain::outbound::fixture::policed(wire.clone()),
         "https://test.invalid".into(),
         OLLAMA_MODEL.into(),
     )

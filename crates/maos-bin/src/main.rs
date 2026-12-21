@@ -2339,7 +2339,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // two values above, before any store: an element the grammar refuses refuses the boot here
     // (`serve`: `host_config_setting`, exit 78; `maos run`: a typed error naming
     // `MAOS_OUTBOUND_PRIVATE`). Unset declares nothing: every outbound class stays strict.
-    let _outbound_declarations = match maos_bin::outbound_io::declarations_from_env() {
+    let outbound_declarations = match maos_bin::outbound_io::declarations_from_env() {
         Ok(declarations) => declarations,
         Err(why) if host_boot.is_some() => {
             eprintln!(
@@ -4653,7 +4653,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ollama_is_explicit = configured_ollama_url
         .as_deref()
         .is_some_and(|url| !url.trim().is_empty() && url != "skip");
-    let ollama_url = configured_ollama_url.unwrap_or_else(|| crate::OLLAMA_ENDPOINT.into());
+    let ollama_url = configured_ollama_url.unwrap_or_else(|| maos_bin::outbound_io::OLLAMA_DEFAULT.into());
+    // Story 35.2 (AD-18) — every provider request goes through the one policed factory: a
+    // private or loopback endpoint (Ollama's default included) answers only when declared.
+    let provider_port = maos_bin::outbound_io::for_class(
+        maos_domain::outbound_declaration::OutboundClass::Provider,
+        &outbound_declarations,
+        maos_bin::bounded_resolver::system(),
+        maos_domain::outbound::OutboundPolicy::strict(),
+        maos_bin::outbound_io::Inner::Kernel,
+    );
     let mut configured_providers = match configured_provider_catalog(&ollama_url) {
         Ok(catalog) => catalog,
         Err(error) => {
@@ -4664,8 +4673,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let model = configured_providers["anthropic"].model;
     match AnthropicProvider::new_with_default(
-        Arc::clone(&io_arc),
-        crate::ANTHROPIC_ENDPOINT.into(),
+        provider_port.clone(),
+        maos_bin::outbound_io::ANTHROPIC_ENDPOINT.into(),
         model.map(str::to_owned),
         Some(Arc::clone(&secret_store)),
     ) {
@@ -4689,8 +4698,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     match maos_providers::OpenAiProvider::compatible_with_default(
         "openai",
         maos_domain::ports::SecretKey::OpenAiApiKey,
-        Arc::clone(&io_arc),
-        crate::OPENAI_ENDPOINT.into(),
+        provider_port.clone(),
+        maos_bin::outbound_io::OPENAI_ENDPOINT.into(),
         model.map(str::to_owned),
         Some(Arc::clone(&secret_store)),
     ) {
@@ -4712,8 +4721,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok_or(maos_providers::ProviderError::Unconfigured)
         .and_then(|model| {
             maos_providers::GeminiProvider::new(
-                Arc::clone(&io_arc),
-                crate::GEMINI_ENDPOINT.into(),
+                provider_port.clone(),
+                maos_bin::outbound_io::GEMINI_ENDPOINT.into(),
                 model.into(),
                 Some(Arc::clone(&secret_store)),
             )
@@ -4738,8 +4747,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     match maos_providers::OpenAiProvider::compatible_with_default(
         "kimi",
         maos_domain::ports::SecretKey::KimiApiKey,
-        Arc::clone(&io_arc),
-        crate::KIMI_ENDPOINT.into(),
+        provider_port.clone(),
+        maos_bin::outbound_io::KIMI_ENDPOINT.into(),
         model.map(str::to_owned),
         Some(Arc::clone(&secret_store)),
     ) {
@@ -4756,10 +4765,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    if !ollama_url.is_empty() && ollama_url != "skip" {
+    // D-35.2-06: the default Ollama endpoint is a loopback address, reachable only when declared.
+    // Undeclared, it is not registered: one boot row says so and no request ever leaves. An
+    // explicit `MAOS_OLLAMA_URL` is registered either way and the policy decides per request.
+    let ollama_registered = if ollama_url.is_empty() || ollama_url == "skip" {
+        false
+    } else if !ollama_is_explicit && !maos_bin::outbound_io::ollama_default_declared(&outbound_declarations)
+    {
+        maos_bin::outbound_io::write_provider_endpoint_undeclared(
+            &transparency_log,
+            maos_bin::outbound_io::OLLAMA_DEFAULT,
+        );
+        false
+    } else {
+        true
+    };
+    if ollama_registered {
         let model = configured_providers["ollama"].model;
         if let Ok(provider) = maos_providers::OllamaProvider::new_with_default(
-            Arc::clone(&io_arc),
+            provider_port.clone(),
             ollama_url,
             model.map(str::to_owned),
         ) {
@@ -20431,11 +20455,7 @@ mod story_13_5a_enterprise_daemon_seam {
 
 // Composition-root endpoints. Default models are the reviewed profile's
 // (`maos_bin::model_profiles`), never literals here.
-const ANTHROPIC_ENDPOINT: &str = "https://api.anthropic.com";
-const OPENAI_ENDPOINT: &str = "https://api.openai.com";
-const GEMINI_ENDPOINT: &str = "https://generativelanguage.googleapis.com";
-const KIMI_ENDPOINT: &str = "https://api.moonshot.ai";
-const OLLAMA_ENDPOINT: &str = "http://localhost:11434";
+// The endpoints themselves live in `maos_bin::outbound_io` (Story 35.2).
 
 /// S1 (Q6) — `driver` serves its configured default (when the reviewed profile
 /// declares one) and every other model the root admits for `provider`; a
@@ -20460,10 +20480,10 @@ fn configured_provider_catalog(
     maos_bin::admission::check_currency_data()?;
     let profiles = maos_bin::model_profiles::embedded()?;
     Ok([
-        ("anthropic", ANTHROPIC_ENDPOINT),
-        ("openai", OPENAI_ENDPOINT),
-        ("gemini", GEMINI_ENDPOINT),
-        ("kimi", KIMI_ENDPOINT),
+        ("anthropic", maos_bin::outbound_io::ANTHROPIC_ENDPOINT),
+        ("openai", maos_bin::outbound_io::OPENAI_ENDPOINT),
+        ("gemini", maos_bin::outbound_io::GEMINI_ENDPOINT),
+        ("kimi", maos_bin::outbound_io::KIMI_ENDPOINT),
         ("ollama", ollama_url),
     ]
     .into_iter()
@@ -20537,8 +20557,8 @@ mod provider_config_review {
             AnthropicProvider, GeminiProvider, OllamaProvider, OpenAiProvider, Provider,
         };
         let probe = Arc::new(Probe(std::sync::Mutex::new(String::new())));
-        let io: Arc<dyn IoSubsystemPort> = probe.clone();
-        let catalog = configured_provider_catalog(OLLAMA_ENDPOINT)?;
+        let io = maos_domain::outbound::fixture::policed(probe.clone());
+        let catalog = configured_provider_catalog(maos_bin::outbound_io::OLLAMA_DEFAULT)?;
         let model = maos_bin::model_profiles::default_model;
         let drivers: [(&str, &str, Box<dyn Provider>); 5] = [
             (
@@ -20546,7 +20566,7 @@ mod provider_config_review {
                 "/v1/messages",
                 Box::new(AnthropicProvider::with_api_key(
                     io.clone(),
-                    crate::ANTHROPIC_ENDPOINT.into(),
+                    maos_bin::outbound_io::ANTHROPIC_ENDPOINT.into(),
                     model("anthropic")?.into(),
                     "key".into(),
                 )?),
@@ -20556,7 +20576,7 @@ mod provider_config_review {
                 "/v1/responses",
                 Box::new(OpenAiProvider::with_api_key(
                     io.clone(),
-                    crate::OPENAI_ENDPOINT.into(),
+                    maos_bin::outbound_io::OPENAI_ENDPOINT.into(),
                     model("openai")?.into(),
                     "key".into(),
                 )?),
@@ -20566,7 +20586,7 @@ mod provider_config_review {
                 "",
                 Box::new(GeminiProvider::with_api_key(
                     io.clone(),
-                    crate::GEMINI_ENDPOINT.into(),
+                    maos_bin::outbound_io::GEMINI_ENDPOINT.into(),
                     model("gemini")?.into(),
                     "key".into(),
                 )?),
@@ -20578,7 +20598,7 @@ mod provider_config_review {
                     "kimi",
                     SecretKey::KimiApiKey,
                     io.clone(),
-                    crate::KIMI_ENDPOINT.into(),
+                    maos_bin::outbound_io::KIMI_ENDPOINT.into(),
                     model("kimi")?.into(),
                     Some(Arc::new(Keys)),
                 )?),
@@ -20588,7 +20608,7 @@ mod provider_config_review {
                 "/api/chat",
                 Box::new(OllamaProvider::new(
                     io,
-                    crate::OLLAMA_ENDPOINT.into(),
+                    maos_bin::outbound_io::OLLAMA_DEFAULT.into(),
                     model("ollama")?.into(),
                 )?),
             ),

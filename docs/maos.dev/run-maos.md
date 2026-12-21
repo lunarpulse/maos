@@ -174,6 +174,10 @@ is limited to a 512-byte source prefix with control characters removed.
 Compute a pin with `printf %s 'http://127.0.0.1:11434' | sha256sum` and use the
 digest as `provider_endpoint_pin`. Admission checks SHA-256 of the **exact configured
 base-URL bytes**, without normalising scheme, case, port, path or trailing slash.
+The Ollama default is `http://127.0.0.1:11434` (it was `http://localhost:11434`: a name over plain `http` is
+never admitted). It is reached only when declared (`outbound_private = ["provider=http://127.0.0.1:11434"]`, or
+`MAOS_OUTBOUND_PRIVATE`); undeclared, Ollama is not registered and the boot logs `provider_endpoint_undeclared`.
+A pin computed from the old default no longer matches: recompute it.
 `MAOS_OLLAMA_URL` is captured once at boot; a different URL refuses admission with
 `endpoint_pin_mismatch`, before token issuance. Pins have the same meaning in
 keyless replay as live mode. This locks configuration, **not network identity**:

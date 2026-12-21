@@ -642,9 +642,72 @@ pub mod fixture {
 
     /// The mock behind a declaration that it never follows a redirect and can bind: `bind` hands
     /// back the same mock, so a host name reaches it exactly as a literal address does.
-    struct Declaring<P>(Arc<P>);
+    struct Declaring(Arc<dyn IoSubsystemPort>);
 
-    impl<P: IoSubsystemPort + 'static> IoSubsystemPort for Declaring<P> {
+    /// A mock a test hands over: by value, or already shared (`Arc<Mock>`, `Arc<dyn IoSubsystemPort>`)
+    /// because the test keeps a handle to count what reached it.
+    pub trait Mock {
+        fn shared(self) -> Arc<dyn IoSubsystemPort>;
+    }
+
+    impl<P: IoSubsystemPort + 'static> Mock for P {
+        fn shared(self) -> Arc<dyn IoSubsystemPort> {
+            Arc::new(self)
+        }
+    }
+
+    impl<P: IoSubsystemPort + ?Sized + 'static> Mock for Arc<P> {
+        fn shared(self) -> Arc<dyn IoSubsystemPort> {
+            Arc::new(Shared(self))
+        }
+    }
+
+    struct Shared<P: ?Sized>(Arc<P>);
+
+    impl<P: IoSubsystemPort + ?Sized> IoSubsystemPort for Shared<P> {
+        fn http_get(&self, url: &str) -> Result<Vec<u8>, IoError> {
+            self.0.http_get(url)
+        }
+
+        fn http_post(
+            &self,
+            url: &str,
+            body: &[u8],
+            headers: &[(&str, &str)],
+        ) -> Result<Vec<u8>, IoError> {
+            self.0.http_post(url, body, headers)
+        }
+
+        fn http_post_exchange(
+            &self,
+            url: &str,
+            body: &[u8],
+            headers: &[(&str, &str)],
+            response_header: &str,
+        ) -> Result<HttpExchange, IoError> {
+            self.0
+                .http_post_exchange(url, body, headers, response_header)
+        }
+
+        fn http_post_exchange_with_forbidden_header(
+            &self,
+            url: &str,
+            body: &[u8],
+            headers: &[(&str, &str)],
+            response_header: &str,
+            forbidden_header: &str,
+        ) -> Result<HttpExchange, IoError> {
+            self.0.http_post_exchange_with_forbidden_header(
+                url,
+                body,
+                headers,
+                response_header,
+                forbidden_header,
+            )
+        }
+    }
+
+    impl IoSubsystemPort for Declaring {
         fn http_get(&self, url: &str) -> Result<Vec<u8>, IoError> {
             self.0.http_get(url)
         }
@@ -698,7 +761,7 @@ pub mod fixture {
     /// `mock` behind a [`PolicedPort`] that admits loopback and private answers and resolves every
     /// name to a public address: the policy is present and in the path, and the mock decides.
     #[must_use]
-    pub fn policed(mock: impl IoSubsystemPort + 'static) -> PolicedPort {
+    pub fn policed(mock: impl Mock) -> PolicedPort {
         policed_with(
             mock,
             PublicResolver,
@@ -715,11 +778,11 @@ pub mod fixture {
     /// Never: the wrapper declares it follows no redirect.
     #[must_use]
     pub fn policed_with(
-        mock: impl IoSubsystemPort + 'static,
+        mock: impl Mock,
         resolver: impl ResolveHost + 'static,
         allowance: impl Into<Allowance>,
     ) -> PolicedPort {
-        let inner = Declaring(Arc::new(mock));
+        let inner = Declaring(mock.shared());
         PolicedPort::new(
             PolicedIo::new(inner, resolver, allowance).expect("the wrapper declares no redirects"),
         )

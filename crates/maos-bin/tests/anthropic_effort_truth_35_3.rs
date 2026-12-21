@@ -108,7 +108,7 @@ fn recorder_over(
     path: &std::path::Path,
 ) -> (CassetteRecordProvider, Arc<CassetteRecorder>) {
     let driver = AnthropicProvider::with_api_key(
-        Arc::clone(wire) as Arc<dyn IoSubsystemPort>,
+        maos_domain::outbound::fixture::policed(Arc::clone(wire) as Arc<dyn IoSubsystemPort>),
         "https://api.anthropic.com".into(),
         model.into(),
         "fake-key".into(),

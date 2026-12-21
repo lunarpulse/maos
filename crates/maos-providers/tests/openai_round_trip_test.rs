@@ -48,7 +48,7 @@ fn openai_round_trip_with_fixture_response() {
     let fixture_bytes = std::fs::read("tests/fixtures/openai_success_response.json").unwrap();
     let transport = std::sync::Arc::new(MockTransport(fixture_bytes));
     let provider = OpenAiProvider::with_api_key(
-        transport,
+        maos_domain::outbound::fixture::policed(transport),
         "https://api.openai.com".into(),
         "gpt-4o-mini".into(),
         "fake-key".into(),
@@ -67,7 +67,7 @@ fn openai_round_trip_with_max_tokens_fixture() {
     let fixture_bytes = std::fs::read("tests/fixtures/openai_max_tokens_response.json").unwrap();
     let transport = std::sync::Arc::new(MockTransport(fixture_bytes));
     let provider = OpenAiProvider::with_api_key(
-        transport,
+        maos_domain::outbound::fixture::policed(transport),
         "https://api.openai.com".into(),
         "gpt-4o-mini".into(),
         "fake-key".into(),
@@ -84,7 +84,7 @@ fn openai_round_trip_with_error_fixture() {
     let fixture_bytes = std::fs::read("tests/fixtures/openai_error_response.json").unwrap();
     let transport = std::sync::Arc::new(MockTransport(fixture_bytes));
     let provider = OpenAiProvider::with_api_key(
-        transport,
+        maos_domain::outbound::fixture::policed(transport),
         "https://api.openai.com".into(),
         "gpt-4o-mini".into(),
         "fake-key".into(),
@@ -219,7 +219,7 @@ fn driver(provider: &str, model: &str, io: Arc<dyn IoSubsystemPort>) -> OpenAiPr
         "kimi" => OpenAiProvider::compatible(
             "kimi",
             SecretKey::KimiApiKey,
-            io,
+            maos_domain::outbound::fixture::policed(io),
             ENDPOINT.into(),
             model.into(),
             Some(Arc::new(Store(
@@ -227,7 +227,12 @@ fn driver(provider: &str, model: &str, io: Arc<dyn IoSubsystemPort>) -> OpenAiPr
                 "kimi-secret-key".into(),
             ))),
         ),
-        _ => OpenAiProvider::with_api_key(io, ENDPOINT.into(), model.into(), KEY.into()),
+        _ => OpenAiProvider::with_api_key(
+            maos_domain::outbound::fixture::policed(io),
+            ENDPOINT.into(),
+            model.into(),
+            KEY.into(),
+        ),
     }
     .expect("driver")
 }
@@ -812,7 +817,7 @@ fn responses_store_false_credential_equal_to_a_model_id_is_refused_first() {
     for model in ["gpt-5.6-sol", "gpt-6.2-sol", "gpt-6-luna"] {
         let transport = Counting::new(200, bytes(&completed(model, "resp-a", "ok")));
         let provider = OpenAiProvider::with_api_key(
-            transport.clone(),
+            maos_domain::outbound::fixture::policed(transport.clone()),
             ENDPOINT.into(),
             "gpt-4o-mini".into(),
             model.into(),
@@ -841,7 +846,7 @@ fn responses_store_false_request_shape() {
     for model in RESPONSES_IDS {
         let transport = Counting::new(200, bytes(&completed(model, "resp-a", "ok")));
         let provider = OpenAiProvider::with_api_key(
-            transport.clone(),
+            maos_domain::outbound::fixture::policed(transport.clone()),
             "https://gateway.invalid/openai".into(),
             model.into(),
             KEY.into(),

@@ -341,7 +341,7 @@ fn isolation_a_rotated_credential_with_a_forced_fingerprint_collision_cannot_use
     let transport_b = Counting::with(&[FINAL_REPLY]);
     let rotated = Arc::new(
         maos_providers::AnthropicProvider::with_api_key(
-            transport_b.clone(),
+            maos_domain::outbound::fixture::policed(transport_b.clone()),
             ENDPOINT.into(),
             "claude-haiku-5-5".into(),
             "sk-ant-api03-ROTATED-0123456789abcdefghij".into(),
@@ -506,7 +506,7 @@ fn isolation_a_fallback_walk_cannot_start_a_fresh_turn_on_another_driver() {
             (
                 "ollama".to_owned(),
                 Arc::new(
-                    OllamaProvider::new(other.clone(), ENDPOINT.into(), "llama3.1:8b".into())
+                    OllamaProvider::new(maos_domain::outbound::fixture::policed(other.clone()), ENDPOINT.into(), "llama3.1:8b".into())
                         .unwrap(),
                 ) as Arc<dyn Provider>,
             ),

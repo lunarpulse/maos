@@ -11,7 +11,7 @@ use maos_domain::ports::inference::{
     AppliedParams, Degradation, Effort, InferenceRequest, InferenceResponse, ProviderAttribution,
     StopReason, ThinkingApplied, TokenUsage,
 };
-use maos_domain::ports::{IoSubsystemPort, SecretKey, SecretStore};
+use maos_domain::ports::{SecretKey, SecretStore};
 
 use crate::provider::{Provider, ProviderError};
 
@@ -20,7 +20,7 @@ pub struct AnthropicProvider {
     api_key: String,
     endpoint_url: String,
     model_id: Option<String>,
-    transport: std::sync::Arc<dyn IoSubsystemPort>,
+    transport: maos_domain::outbound::PolicedPort,
     /// Minted when this driver loads its credential: a continuation is bound
     /// to the instance that issued it, not to the credential's bytes or to the
     /// 64-bit rate-bucket fingerprint.
@@ -30,7 +30,7 @@ pub struct AnthropicProvider {
 impl AnthropicProvider {
     /// Create an Anthropic provider from an injected secret store.
     pub fn new(
-        transport: std::sync::Arc<dyn IoSubsystemPort>,
+        transport: maos_domain::outbound::PolicedPort,
         endpoint_url: String,
         model_id: String,
         secret_store: Option<std::sync::Arc<dyn SecretStore>>,
@@ -41,7 +41,7 @@ impl AnthropicProvider {
     /// As [`Self::new`], with an optional configured default model: without
     /// one, only a request pinning `options.model_id` is served.
     pub fn new_with_default(
-        transport: std::sync::Arc<dyn IoSubsystemPort>,
+        transport: maos_domain::outbound::PolicedPort,
         endpoint_url: String,
         model_id: Option<String>,
         secret_store: Option<std::sync::Arc<dyn SecretStore>>,
@@ -64,7 +64,7 @@ impl AnthropicProvider {
     /// Create from an explicit API key (for tests).
     #[doc(hidden)]
     pub fn with_api_key(
-        transport: std::sync::Arc<dyn IoSubsystemPort>,
+        transport: maos_domain::outbound::PolicedPort,
         endpoint_url: String,
         model_id: String,
         api_key: String,
@@ -73,7 +73,7 @@ impl AnthropicProvider {
     }
 
     fn build(
-        transport: std::sync::Arc<dyn IoSubsystemPort>,
+        transport: maos_domain::outbound::PolicedPort,
         endpoint_url: String,
         model_id: Option<String>,
         api_key: String,
@@ -147,7 +147,7 @@ impl AnthropicProvider {
         // its rejection keeps the status and the validated retry delay only.
         let reply = match &vetted {
             Some((ctx, vetted)) => crate::provider::post_exchange_bytes(
-                &*self.transport,
+                &self.transport,
                 &url,
                 &crate::anthropic_tool_turn::encode(&body, ctx, vetted)?,
                 &headers,
@@ -155,7 +155,7 @@ impl AnthropicProvider {
                 crate::provider::Rejection::StatusOnly,
             )?,
             None => crate::provider::post_exchange(
-                &*self.transport,
+                &self.transport,
                 &url,
                 &body,
                 &headers,
@@ -557,6 +557,7 @@ mod tests {
     use super::*;
     use maos_domain::ports::inference::{InferenceOptions, ReasoningIntent, Unsatisfiable};
     use maos_domain::ports::io_subsystem::IoError;
+    use maos_domain::ports::IoSubsystemPort;
 
     /// Mock transport that returns canned bytes.
     struct MockTransport(Vec<u8>);
@@ -641,7 +642,7 @@ mod tests {
     #[test]
     fn credential_store_failures_degrade_to_unconfigured() {
         let result = AnthropicProvider::new(
-            std::sync::Arc::new(MockTransport(Vec::new())),
+            maos_domain::outbound::fixture::policed(std::sync::Arc::new(MockTransport(Vec::new()))),
             "https://example.test".to_string(),
             "test-model".to_string(),
             Some(std::sync::Arc::new(ErrorSecretStore)),
@@ -696,9 +697,9 @@ mod tests {
         })
     }
 
-    fn driver_on(transport: std::sync::Arc<dyn IoSubsystemPort>) -> AnthropicProvider {
+    fn driver_on(transport: impl maos_domain::outbound::fixture::Mock) -> AnthropicProvider {
         AnthropicProvider::with_api_key(
-            transport,
+            maos_domain::outbound::fixture::policed(transport),
             "https://api.anthropic.com".into(),
             "claude-haiku-4-5".into(),
             "fake-key".into(),
@@ -1249,7 +1250,7 @@ mod tests {
             for policy in POLICIES {
                 let transport = Canned::new(&receipted_reply(key));
                 let provider = AnthropicProvider::with_api_key(
-                    transport.clone(),
+                    maos_domain::outbound::fixture::policed(transport.clone()),
                     "https://api.anthropic.com".into(),
                     "claude-haiku-4-5".into(),
                     key.into(),
@@ -1490,7 +1491,7 @@ mod tests {
         let transport =
             std::sync::Arc::new(MockTransport(serde_json::to_vec(&response_json).unwrap()));
         let provider = AnthropicProvider::with_api_key(
-            transport,
+            maos_domain::outbound::fixture::policed(transport),
             "https://api.anthropic.com".into(),
             "claude-haiku-4-5".into(),
             "fake-key".into(),
@@ -1512,7 +1513,7 @@ mod tests {
         let transport =
             std::sync::Arc::new(MockTransport(serde_json::to_vec(&response_json).unwrap()));
         let provider = AnthropicProvider::with_api_key(
-            transport,
+            maos_domain::outbound::fixture::policed(transport),
             "https://api.anthropic.com".into(),
             "claude-haiku-4-5".into(),
             "fake-key".into(),
@@ -1537,7 +1538,9 @@ mod tests {
             "usage": { "input_tokens": 3, "output_tokens": 1 }
         });
         let provider = AnthropicProvider::with_api_key(
-            std::sync::Arc::new(MockTransport(serde_json::to_vec(&haiku).unwrap())),
+            maos_domain::outbound::fixture::policed(std::sync::Arc::new(MockTransport(
+                serde_json::to_vec(&haiku).unwrap(),
+            ))),
             "https://api.anthropic.com".into(),
             "claude-haiku-4-5".into(),
             "fake-key".into(),
@@ -1554,7 +1557,7 @@ mod tests {
     fn provider_missing_api_key_is_unconfigured() {
         let transport = std::sync::Arc::new(MockTransport(vec![]));
         let result = AnthropicProvider::new(
-            transport,
+            maos_domain::outbound::fixture::policed(transport),
             "https://api.anthropic.com".into(),
             "claude-haiku-4-5".into(),
             None,
@@ -1581,7 +1584,7 @@ mod tests {
         let key =
             std::env::var("MAOS_ANTHROPIC_API_KEY").expect("MAOS_ANTHROPIC_API_KEY must be set");
         let provider = AnthropicProvider::new(
-            transport,
+            maos_domain::outbound::fixture::policed(transport),
             "https://api.anthropic.com".into(),
             "claude-haiku-4-5".into(),
             Some(std::sync::Arc::new(StaticSecretStore(key))),

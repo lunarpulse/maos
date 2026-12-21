@@ -320,7 +320,7 @@ impl World {
 pub fn driver(transport: &Arc<Counting>) -> Arc<AnthropicProvider> {
     Arc::new(
         AnthropicProvider::with_api_key(
-            transport.clone(),
+            maos_domain::outbound::fixture::policed(transport.clone()),
             ENDPOINT.into(),
             "claude-haiku-5-5".into(),
             KEY.into(),
@@ -454,7 +454,7 @@ impl Vendor {
         match self {
             Vendor::OpenAi => Arc::new(
                 OpenAiProvider::with_api_key(
-                    transport.clone(),
+                    maos_domain::outbound::fixture::policed(transport.clone()),
                     endpoint.into(),
                     self.model().into(),
                     key.into(),
@@ -463,7 +463,7 @@ impl Vendor {
             ),
             Vendor::Gemini => Arc::new(
                 GeminiProvider::with_api_key(
-                    transport.clone(),
+                    maos_domain::outbound::fixture::policed(transport.clone()),
                     endpoint.into(),
                     self.model().into(),
                     key.into(),
@@ -474,7 +474,7 @@ impl Vendor {
                 OpenAiProvider::compatible(
                     "kimi",
                     SecretKey::KimiApiKey,
-                    transport.clone(),
+                    maos_domain::outbound::fixture::policed(transport.clone()),
                     endpoint.into(),
                     self.model().into(),
                     Some(Arc::new(KeyStore(key.into()))),

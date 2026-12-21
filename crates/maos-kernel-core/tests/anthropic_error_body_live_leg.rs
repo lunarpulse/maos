@@ -80,7 +80,7 @@ fn request() -> InferenceRequest {
 fn anthropic(url: String) -> Arc<dyn Provider> {
     Arc::new(
         AnthropicProvider::with_api_key(
-            Arc::new(IoSubsystemAdapter::new()),
+            maos_domain::outbound::fixture::policed(Arc::new(IoSubsystemAdapter::new())),
             url,
             "claude-haiku-4-5-20251001".into(),
             KEY.into(),

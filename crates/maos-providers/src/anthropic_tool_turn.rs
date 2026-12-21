@@ -381,8 +381,13 @@ mod tests {
         const MARKER: &str = "REPLY-MARKER-4c1e";
 
         fn driver_at(wire: &Arc<Canned>, endpoint: &str, key: &str) -> AnthropicProvider {
-            AnthropicProvider::with_api_key(wire.clone(), endpoint.into(), MODEL.into(), key.into())
-                .unwrap()
+            AnthropicProvider::with_api_key(
+                maos_domain::outbound::fixture::policed(wire.clone()),
+                endpoint.into(),
+                MODEL.into(),
+                key.into(),
+            )
+            .unwrap()
         }
 
         fn driver(wire: &Arc<Canned>) -> AnthropicProvider {
@@ -710,7 +715,7 @@ mod tests {
             for (label, bytes) in cases {
                 let wire = Arc::new(Raw(bytes, AtomicUsize::new(0)));
                 let provider = AnthropicProvider::with_api_key(
-                    wire.clone(),
+                    maos_domain::outbound::fixture::policed(wire.clone()),
                     ENDPOINT.into(),
                     MODEL.into(),
                     KEY.into(),

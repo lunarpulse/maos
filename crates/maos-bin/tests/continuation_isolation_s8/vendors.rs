@@ -328,8 +328,12 @@ fn vendor_isolation_a_mismatch_in_a_fallback_chain_is_refused_once_and_a_fresh_t
                 (
                     "ollama".to_owned(),
                     Arc::new(
-                        OllamaProvider::new(other.clone(), ENDPOINT.into(), "llama3.1:8b".into())
-                            .unwrap(),
+                        OllamaProvider::new(
+                            maos_domain::outbound::fixture::policed(other.clone()),
+                            ENDPOINT.into(),
+                            "llama3.1:8b".into(),
+                        )
+                        .unwrap(),
                     ) as Arc<dyn Provider>,
                 ),
             ]
@@ -700,7 +704,12 @@ fn vendor_isolation_ollama_refuses_any_continuation_and_serves_ordinary_requests
         r#"{"model":"llama3.1:8b","message":{"content":"hello"},"done_reason":"stop","prompt_eval_count":3,"eval_count":2}"#,
     ]);
     let driver = Arc::new(
-        OllamaProvider::new(transport.clone(), ENDPOINT.into(), "llama3.1:8b".into()).unwrap(),
+        OllamaProvider::new(
+            maos_domain::outbound::fixture::policed(transport.clone()),
+            ENDPOINT.into(),
+            "llama3.1:8b".into(),
+        )
+        .unwrap(),
     );
     let port = world.port_as("ollama", driver);
     let token = world.owned_token_for("ollama", "alice", "task-1");

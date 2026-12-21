@@ -44,8 +44,8 @@ fn ollama_round_trip_with_fixture_response() {
     let fixture_bytes = std::fs::read("tests/fixtures/ollama_success_response.json").unwrap();
     let transport = std::sync::Arc::new(MockTransport(fixture_bytes));
     let provider = OllamaProvider::new(
-        transport,
-        "http://localhost:11434".into(),
+        maos_domain::outbound::fixture::policed(transport),
+        "http://127.0.0.1:11434".into(),
         "llama3.1:8b".into(),
     )
     .unwrap();
@@ -62,8 +62,8 @@ fn ollama_round_trip_with_max_tokens_fixture() {
     let fixture_bytes = std::fs::read("tests/fixtures/ollama_max_tokens_response.json").unwrap();
     let transport = std::sync::Arc::new(MockTransport(fixture_bytes));
     let provider = OllamaProvider::new(
-        transport,
-        "http://localhost:11434".into(),
+        maos_domain::outbound::fixture::policed(transport),
+        "http://127.0.0.1:11434".into(),
         "llama3.1:8b".into(),
     )
     .unwrap();
@@ -78,8 +78,8 @@ fn ollama_round_trip_with_error_fixture() {
     let fixture_bytes = std::fs::read("tests/fixtures/ollama_error_response.json").unwrap();
     let transport = std::sync::Arc::new(MockTransport(fixture_bytes));
     let provider = OllamaProvider::new(
-        transport,
-        "http://localhost:11434".into(),
+        maos_domain::outbound::fixture::policed(transport),
+        "http://127.0.0.1:11434".into(),
         "llama3.1:8b".into(),
     )
     .unwrap();
