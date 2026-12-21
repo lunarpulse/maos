@@ -14,6 +14,8 @@ use deadpool_postgres::{Config, ManagerConfig, Pool, PoolConfig, RecyclingMethod
 use maos_audit::erasure::merkle::{verify_inclusion_path, MerkleProof};
 use maos_domain::invariants::i13::IntentLineage;
 use maos_domain::memory::{MemoryEntry, MemoryError, MemoryNamespace, MemoryValue};
+use maos_domain::outbound::StreamPolicy;
+use maos_domain::outbound_declaration::Scheme;
 use maos_domain::ports::CollectiveEraseReceipt;
 use maos_domain::region::Region;
 use tokio_postgres::NoTls;
@@ -46,6 +48,12 @@ pub struct StoreConfig {
     /// Home team for physical tenant isolation.
     /// Empty string = tenancy disabled.
     pub home_team: String,
+    /// The `postgres` class's allowance and resolver (Story 35.3, D-35.3-01 A). Every pool
+    /// connection to a TCP host is made through `VettedAddrs::connect_tokio` under it: an
+    /// undeclared private or loopback endpoint is refused with the `outbound_*` code before any
+    /// byte, a `postgres=tcp://host:port` declaration admits exactly that endpoint. `None`
+    /// refuses every TCP host. A Unix-socket host never uses it.
+    pub outbound: Option<StreamPolicy>,
 }
 
 impl Default for StoreConfig {
@@ -57,8 +65,191 @@ impl Default for StoreConfig {
             timeout_ms: 5000,
             home_region: String::new(),
             home_team: String::new(),
+            outbound: None,
         }
     }
+}
+
+/// Default budget of one pool connection when the connection string sets no `connect_timeout`.
+const CONNECT_BUDGET: Duration = Duration::from_secs(30);
+
+/// A stream that fails the first thing the protocol does with it, writing nothing: how a refused
+/// or failed vetted connect becomes the `tokio_postgres::Error` the pool wants, with the cause
+/// (the `outbound_*` code) in its message.
+struct Failed {
+    kind: std::io::ErrorKind,
+    message: String,
+}
+
+impl Failed {
+    fn error(&self) -> std::io::Error {
+        std::io::Error::new(self.kind, self.message.clone())
+    }
+}
+
+impl tokio::io::AsyncRead for Failed {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+        _: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Ready(Err(self.error()))
+    }
+}
+
+impl tokio::io::AsyncWrite for Failed {
+    fn poll_write(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+        _: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::task::Poll::Ready(Err(self.error()))
+    }
+
+    fn poll_flush(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Ready(Err(self.error()))
+    }
+
+    fn poll_shutdown(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+}
+
+/// The pool's one way to open a connection to a TCP host (deadpool's `Connect`): vet the
+/// endpoint under the `postgres` allowance, connect only to what passed, then speak the
+/// protocol over that stream (plaintext: v1.5 ships NoTls-only).
+struct VettedConnect {
+    outbound: Option<StreamPolicy>,
+}
+
+impl deadpool_postgres::Connect for VettedConnect {
+    fn connect(
+        &self,
+        pg_config: &tokio_postgres::Config,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<
+                        (tokio_postgres::Client, tokio::task::JoinHandle<()>),
+                        tokio_postgres::Error,
+                    >,
+                > + Send
+                + '_,
+        >,
+    > {
+        let outbound = self.outbound.clone();
+        let pg_config = pg_config.clone();
+        Box::pin(async move {
+            let host = match pg_config.get_hosts().first() {
+                Some(tokio_postgres::config::Host::Tcp(host)) => host.clone(),
+                _ => String::new(),
+            };
+            let port = pg_config.get_ports().first().copied().unwrap_or(5432);
+            let budget = pg_config
+                .get_connect_timeout()
+                .copied()
+                .unwrap_or(CONNECT_BUDGET);
+            // The vet resolves names: the Host's resolver blocks (bounded) on a helper thread, so it
+            // runs off the async workers (a current-thread runtime would stall on it). A panic or a
+            // cancelled join is a refusal (fail closed).
+            let opened = match outbound {
+                Some(policy) => {
+                    let vet_host = host.clone();
+                    let vetted = tokio::task::spawn_blocking(move || {
+                        policy.vet(Scheme::Tcp, &vet_host, port)
+                    })
+                    .await;
+                    match vetted {
+                        Ok(Ok(vetted)) => vetted
+                            .connect_tokio(std::time::Instant::now() + budget)
+                            .await
+                            .map_err(|error| Failed {
+                                kind: error.kind(),
+                                message: "postgres connect failed".to_owned(),
+                            }),
+                        Ok(Err(refusal)) => Err(Failed {
+                            kind: std::io::ErrorKind::PermissionDenied,
+                            message: refusal.code().to_owned(),
+                        }),
+                        Err(_) => Err(Failed {
+                            kind: std::io::ErrorKind::PermissionDenied,
+                            message: "the store's outbound vetting did not complete".to_owned(),
+                        }),
+                    }
+                }
+                None => Err(Failed {
+                    kind: std::io::ErrorKind::PermissionDenied,
+                    message: "the store has no outbound policy (StoreConfig::outbound); every TCP host is refused"
+                        .to_owned(),
+                }),
+            };
+            match opened {
+                Ok(stream) => {
+                    apply_socket_options(&stream, &pg_config);
+                    let (client, connection) = pg_config.connect_raw(stream, NoTls).await?;
+                    Ok((client, spawn_connection(connection)))
+                }
+                Err(failed) => {
+                    let (client, connection) = pg_config.connect_raw(failed, NoTls).await?;
+                    Ok((client, spawn_connection(connection)))
+                }
+            }
+        })
+    }
+}
+
+/// What `tokio_postgres` applies to a socket it opens itself, applied to the vetted one: TCP
+/// no-delay and, unless `keepalives=0`, the configured keepalive idle, interval and retries.
+fn apply_socket_options(stream: &tokio::net::TcpStream, pg_config: &tokio_postgres::Config) {
+    let _ = stream.set_nodelay(true);
+    #[cfg(target_os = "linux")]
+    if let Some(timeout) = pg_config.get_tcp_user_timeout() {
+        let _ = socket2::SockRef::from(stream).set_tcp_user_timeout(Some(*timeout));
+    }
+    if !pg_config.get_keepalives() {
+        return;
+    }
+    let mut keepalive = socket2::TcpKeepalive::new().with_time(pg_config.get_keepalives_idle());
+    #[cfg(not(any(
+        target_os = "aix",
+        target_os = "redox",
+        target_os = "solaris",
+        target_os = "openbsd"
+    )))]
+    if let Some(interval) = pg_config.get_keepalives_interval() {
+        keepalive = keepalive.with_interval(interval);
+    }
+    #[cfg(not(any(
+        target_os = "aix",
+        target_os = "redox",
+        target_os = "solaris",
+        target_os = "windows",
+        target_os = "openbsd"
+    )))]
+    if let Some(retries) = pg_config.get_keepalives_retries() {
+        keepalive = keepalive.with_retries(retries);
+    }
+    let _ = socket2::SockRef::from(stream).set_tcp_keepalive(&keepalive);
+}
+
+fn spawn_connection<S, T>(
+    connection: tokio_postgres::Connection<S, T>,
+) -> tokio::task::JoinHandle<()>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    tokio::spawn(async move {
+        if let Err(error) = connection.await {
+            tracing::warn!(target: "maos_loom_lite.pool", "connection error: {error}");
+        }
+    })
 }
 
 /// The backend a connection string names: the first host, its port and the database. It
@@ -269,8 +460,21 @@ impl From<tokio_postgres::Error> for StoreError {
 
 impl From<deadpool_postgres::PoolError> for StoreError {
     fn from(e: deadpool_postgres::PoolError) -> Self {
-        StoreError::Pool(e.to_string())
+        StoreError::Pool(error_chain(&e))
     }
+}
+
+/// The error and every cause beneath it, joined: the backend error names only "error
+/// communicating with the server", and the cause carries the outbound refusal code (Story 35.3).
+fn error_chain(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut text = error.to_string();
+    let mut cause = error.source();
+    while let Some(next) = cause {
+        text.push_str(": ");
+        text.push_str(&next.to_string());
+        cause = next.source();
+    }
+    text
 }
 
 fn decode_row_provenance(
@@ -372,9 +576,32 @@ impl LoomLiteStore {
             ..Default::default()
         });
 
-        let pool = pg_config
-            .create_pool(Some(Runtime::Tokio1), NoTls)
-            .map_err(|e| StoreError::Pool(e.to_string()))?;
+        // A TCP host connects only through `VettedAddrs` (the `postgres` class); a Unix socket
+        // is local and keeps deadpool's own connector.
+        let tcp_host = matches!(
+            pg_parsed.get_hosts().first(),
+            Some(tokio_postgres::config::Host::Tcp(_))
+        );
+        let pool = if tcp_host {
+            let manager = deadpool_postgres::Manager::from_connect(
+                pg_config
+                    .get_pg_config()
+                    .map_err(|e| StoreError::Pool(e.to_string()))?,
+                VettedConnect {
+                    outbound: config.outbound.clone(),
+                },
+                pg_config.get_manager_config(),
+            );
+            Pool::builder(manager)
+                .config(pg_config.get_pool_config())
+                .runtime(Runtime::Tokio1)
+                .build()
+                .map_err(|e| StoreError::Pool(e.to_string()))?
+        } else {
+            pg_config
+                .create_pool(Some(Runtime::Tokio1), NoTls)
+                .map_err(|e| StoreError::Pool(e.to_string()))?
+        };
 
         Ok(Self {
             pool,
@@ -1881,7 +2108,7 @@ impl LoomLiteStore {
         let timeout = Duration::from_millis(self.config.timeout_ms);
         match tokio::time::timeout(timeout, self.pool.get()).await {
             Ok(Ok(client)) => Ok(client),
-            Ok(Err(e)) => Err(StoreError::Pool(e.to_string())),
+            Ok(Err(e)) => Err(StoreError::Pool(error_chain(&e))),
             Err(_) => Err(StoreError::Timeout {
                 timeout_ms: self.config.timeout_ms,
             }),
@@ -2224,5 +2451,46 @@ mod tests {
             store.connection_assignment_guard("maos_team_b"),
             Err(StoreError::TenantConnectionMismatch { .. })
         ));
+    }
+}
+
+#[cfg(test)]
+mod socket_option_tests {
+    use super::apply_socket_options;
+
+    async fn connected() -> tokio::net::TcpStream {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        stream.set_nonblocking(true).unwrap();
+        tokio::net::TcpStream::from_std(stream).unwrap()
+    }
+
+    /// The vetted socket gets what `tokio_postgres` would have applied to its own: no-delay and the
+    /// configured keepalive idle and interval; `keepalives=0` leaves keepalive off.
+    #[tokio::test]
+    async fn the_configured_keepalive_reaches_the_vetted_socket() {
+        let config: tokio_postgres::Config =
+            "host=h dbname=d keepalives_idle=41 keepalives_interval=7"
+                .parse()
+                .unwrap();
+        let stream = connected().await;
+        apply_socket_options(&stream, &config);
+        assert!(stream.nodelay().unwrap());
+        let socket = socket2::SockRef::from(&stream);
+        assert!(socket.keepalive().unwrap());
+        assert_eq!(
+            socket.tcp_keepalive_time().unwrap(),
+            std::time::Duration::from_secs(41)
+        );
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            socket.tcp_keepalive_interval().unwrap(),
+            std::time::Duration::from_secs(7)
+        );
+
+        let off: tokio_postgres::Config = "host=h dbname=d keepalives=0".parse().unwrap();
+        let stream = connected().await;
+        apply_socket_options(&stream, &off);
+        assert!(!socket2::SockRef::from(&stream).keepalive().unwrap());
     }
 }

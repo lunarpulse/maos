@@ -7,10 +7,10 @@
 # Kinds:
 #   adapter            an inner HTTP adapter or its re-export (`IoSubsystemAdapter`, `TimedHttp`, `RegistryHttp`)
 #   adapter_factory    `crates/maos-bin/src/outbound_io.rs` only: builds an adapter and returns `PolicedPort`
-#   vetted_connector   `VettedAddrs::connect_*` in `crates/maos-domain/src/outbound.rs` only (none yet; story 3)
+#   vetted_connector   `VettedAddrs::connect_std` and `connect_tokio` in `crates/maos-domain/src/outbound.rs` only: the Host's raw stream connects
+#   vetted_client      a client session or pool built over a stream `VettedAddrs` opened; only in a file that also calls `connect_std` or `connect_tokio`
 #   listener           an inbound bind; not an outbound connect
 #   operator_tool      an operator-invoked command that is not a Host request (named target, loopback door)
-#   pending_connector  a raw-stream site story 3 (lane A1b) replaces; accepted only while hole 1 is `open`
 #   fixture            test support that never runs in the Host process
 #   resolver           the one operating-system DNS lookup behind the policy
 #   build_generated    an `include!` of build-script output (OUT_DIR): code the scan cannot read, so the include is listed
@@ -22,7 +22,7 @@
 # adds the site, and change it in the same change that renames or moves the function; keep entries sorted by
 # path. A HTTP request in the Host goes through `outbound_io::for_class`; an entry is not a way around it.
 # The test-support helper `maos_domain::outbound::fixture` is never listable: the gate fails any production use.
-# Story 3 removes every `pending_connector` entry when it closes hole 1.
+# Raw streams connect only through `VettedAddrs` (story 35.3); the kind `pending_connector` no longer exists.
 
 schema = "maos.outbound-sites.v1"
 
@@ -52,7 +52,12 @@ reason = "the frozen kernel inner adapter"
 [[dependent]]
 crate = "maos-loom-lite"
 dep = "deadpool-postgres"
-reason = "the collective Postgres store pool (pending_connector, story 3)"
+reason = "the collective Postgres store pool; TCP connections come from `VettedAddrs::connect_tokio` through `Manager::from_connect` (`vetted_client`)"
+
+[[dependent]]
+crate = "maos-loom-lite"
+dep = "socket2"
+reason = "keepalive options on the stream `VettedAddrs::connect_tokio` opened (`SockRef` only; it connects nothing)"
 
 [[dependent]]
 crate = "maos-loom-lite"
@@ -70,13 +75,6 @@ function = "TcpA2ATransport::bind_with_options_inner"
 api = "TcpListener::bind"
 kind = "listener"
 reason = "the cohort A2A listener (inbound); not an outbound connect"
-
-[[site]]
-path = "crates/maos-a2a-tcp/src/transport.rs"
-function = "TcpA2ATransport::dial_once"
-api = "TcpStream::connect"
-kind = "pending_connector"
-reason = "cohort dial over a raw stream; story 3 (lane A1b) replaces it with VettedAddrs"
 
 [[site]]
 path = "crates/maos-bin/src/a2a_listener.rs"
@@ -137,6 +135,13 @@ kind = "adapter_factory"
 reason = "the factory builds the registry inner adapter (D-35.2-02); fallible, so its own function"
 
 [[site]]
+path = "crates/maos-bin/src/verify_exercises.rs"
+function = "hole1_http"
+api = "TcpListener::bind"
+kind = "listener"
+reason = "the hole-1 leg's loopback scratch listener (inbound only: it hangs up, nothing is dialed outside the process)"
+
+[[site]]
 path = "crates/maos-cli/src/door_client.rs"
 function = "exchange"
 api = "TcpStream::connect_timeout"
@@ -180,6 +185,20 @@ kind = "fixture"
 reason = "the `#[doc(hidden)]` test helper wraps a mock port in `PolicedIo`; this gate fails any production use of `outbound::fixture`"
 
 [[site]]
+path = "crates/maos-domain/src/outbound.rs"
+function = "VettedAddrs::connect_std"
+api = "TcpStream::connect_timeout"
+kind = "vetted_connector"
+reason = "the Host's one blocking raw stream connect: only to addresses the vetting admitted, one deadline for every attempt"
+
+[[site]]
+path = "crates/maos-domain/src/outbound.rs"
+function = "VettedAddrs::connect_tokio"
+api = "TcpStream::connect"
+kind = "vetted_connector"
+reason = "the Host's one async raw stream connect (feature `tokio`): the cohort dial and the Postgres pool; only to vetted addresses, one deadline"
+
+[[site]]
 path = "crates/maos-egress/src/forwarder.rs"
 function = "Forwarder::bind"
 api = "TcpListener::bind"
@@ -187,25 +206,11 @@ kind = "listener"
 reason = "the Worker egress forwarder (inbound, a Unix or loopback listener)"
 
 [[site]]
-path = "crates/maos-egress/src/proxy.rs"
-function = "resolve_bounded"
-api = ".to_socket_addrs"
-kind = "pending_connector"
-reason = "Worker egress DNS for its literal-loopback rule and grant checks; story 3 replaces it with VettedAddrs"
-
-[[site]]
 path = "crates/maos-egress/src/upstream.rs"
 function = "Connection::connect"
 api = "ClientConnection::new"
-kind = "pending_connector"
-reason = "Worker egress upstream TLS over the raw stream above; story 3 replaces it"
-
-[[site]]
-path = "crates/maos-egress/src/upstream.rs"
-function = "Connection::connect"
-api = "TcpStream::connect_timeout"
-kind = "pending_connector"
-reason = "Worker egress upstream raw stream; story 3 replaces it with VettedAddrs"
+kind = "vetted_client"
+reason = "Worker egress upstream TLS over the stream `VettedAddrs::connect_std` opened"
 
 [[site]]
 path = "crates/maos-journey-test/src/lib.rs"
@@ -267,15 +272,29 @@ reason = "the migration engine connects to the operator-named target; reached fr
 path = "crates/maos-loom-lite/src/store.rs"
 function = "LoomLiteStore::new"
 api = ".create_pool"
-kind = "pending_connector"
-reason = "the collective Postgres store pool, see the entry above; story 3 owns it"
+kind = "vetted_client"
+reason = "the pool of a Unix-socket host only (a local socket has no address to vet); a TCP host is built with `Manager::from_connect` over `VettedAddrs::connect_tokio`"
 
 [[site]]
 path = "crates/maos-loom-lite/src/store.rs"
 function = "LoomLiteStore::new"
 api = "deadpool_postgres::Config::new"
-kind = "pending_connector"
-reason = "the collective Postgres store pool (`MAOS_LOOM_POSTGRES`, D-35.2-03 A): a Host connection outside the HTTP classes; story 3 owns it"
+kind = "vetted_client"
+reason = "the collective Postgres store pool configuration (`MAOS_LOOM_POSTGRES`); its TCP connections come only from `VettedConnect`"
+
+[[site]]
+path = "crates/maos-loom-lite/src/store.rs"
+function = "LoomLiteStore::new"
+api = "deadpool_postgres::Pool::builder"
+kind = "vetted_client"
+reason = "the pool builder over `Manager::from_connect`, whose connector is `VettedAddrs::connect_tokio`"
+
+[[site]]
+path = "crates/maos-loom-lite/src/store.rs"
+function = "apply_socket_options"
+api = "socket2::TcpKeepalive::new"
+kind = "vetted_client"
+reason = "keepalive options on the stream `VettedAddrs::connect_tokio` opened (`SockRef` options only; nothing is connected)"
 
 [[site]]
 path = "crates/maos-registry/src/client.rs"
@@ -335,17 +354,10 @@ reason = "the timed inner adapter's ureq agent (redirects 0, 64 KiB, `bind` to v
 
 [[site]]
 path = "crates/maos-siem/src/tls_sink.rs"
-function = "TlsSink::connect"
-api = "TcpStream::connect_timeout"
-kind = "pending_connector"
-reason = "SIEM sink raw stream; story 3 replaces it with VettedAddrs"
-
-[[site]]
-path = "crates/maos-siem/src/tls_sink.rs"
 function = "TlsSink::send"
 api = "ClientConnection::new"
-kind = "pending_connector"
-reason = "SIEM sink TLS over the raw stream above; story 3 replaces it"
+kind = "vetted_client"
+reason = "SIEM sink TLS over the stream `VettedAddrs::connect_std` opened"
 
 [[site]]
 path = "spirits/worker/src/bin/worker-probe-fixture.rs"

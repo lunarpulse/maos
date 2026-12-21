@@ -15,10 +15,10 @@ schema = "maos.failure-modes.v1"
 [[control]]
 id = "outbound_policy"
 title = "Outbound policy"
-guards = "Every HTTP request the Host makes (provider, registry, MCP, KMS, push, OTLP, A2A, OAuth and OIDC) is built only by `outbound_io::for_class`, which returns the policed port `maos_domain::outbound::PolicedPort`: https to a public address only, no redirect, host name bound to the vetted answers; a private or loopback endpoint is admitted only for the exact scheme, host and port declared in `outbound_private` (or an existing per-endpoint flag), and `cargo xtask check-outbound-sites` fails any connect site not in `xtask/outbound-sites.toml`. Hole 1 stays open: the raw-stream connectors (Worker egress upstream, SIEM sink, cohort TCP) and the collective Postgres pool are listed `pending_connector` and are replaced by story 3."
+guards = "Every HTTP request the Host makes (provider, registry, MCP, KMS, push, OTLP, A2A, OAuth and OIDC) is built only by `outbound_io::for_class`, which returns the policed port `maos_domain::outbound::PolicedPort`: https to a public address only, no redirect, host name bound to the vetted answers. Every raw stream (Worker egress upstream, the SIEM sink, the cohort dial, the collective Postgres pool) connects only through `maos_domain::outbound::VettedAddrs`, which vetting alone constructs, which exposes no address and whose two connect methods hold the Host's only raw connects. A private or loopback endpoint is admitted only for the exact scheme, host and port declared in `outbound_private` in that endpoint's class (or an existing per-endpoint flag), a link-local or reserved answer never, and `cargo xtask check-outbound-sites` fails any connect site not in `xtask/outbound-sites.toml`."
 failure_mode = "closed"
 undecidable = "A URL that cannot be classified or resolved is refused with a typed outbound_* code."
-switch = { key = "outbound_private", absent = "closed", ruling = "operator E35-Q1, 2026-12-18: absent means no private or loopback endpoint is admitted; an undeclared private or loopback provider, registry or MCP endpoint is refused at upgrade with no warning release" }
+switch = { key = "outbound_private", absent = "closed", ruling = "operator E35-Q1, 2026-12-18: absent means no private or loopback endpoint is admitted; an undeclared private or loopback provider, registry, MCP, cohort, SIEM, Worker egress or collective-store endpoint (the stream classes siem, cohort, worker_egress and postgres included) is refused at upgrade with no warning release" }
 codes = [
   "outbound_http_refused",
   "outbound_loopback_refused",
@@ -41,9 +41,15 @@ tests = [
   "crates/maos-bin/tests/otel_wiring_23_3.rs::undeclared_loopback_collector_is_refused_before_any_byte",
   "crates/maos-bin/tests/outbound_online_35_2.rs::an_undeclared_loopback_peer_is_refused_before_any_byte",
   "crates/maos-bin/tests/outbound_online_35_2.rs::listener_undeclared_loopback_issuer_is_refused_before_any_byte",
+  "crates/maos-domain/tests/vetted_addrs_35_3.rs::an_undeclared_private_or_loopback_stream_destination_is_refused_and_a_declared_one_is_admitted",
+  "crates/maos-egress/tests/upstream_vetting_35_3.rs::a_literal_loopback_upstream_needs_a_declaration",
+  "crates/maos-siem/tests/tls_sink_23_4.rs::a_siem_declaration_alone_admits_exactly_its_collector",
+  "crates/maos-a2a-tcp/tests/outbound_cohort_35_3.rs::an_undeclared_loopback_peer_is_refused_before_any_socket",
+  "crates/maos-loom-lite/tests/store_outbound_35_3.rs::an_undeclared_loopback_or_private_endpoint_is_refused_at_schema_init_before_any_byte",
+  "crates/maos-bin/tests/outbound_streams_35_3.rs::every_stream_class_refuses_an_undeclared_loopback_destination_before_any_byte",
 ]
 fault_injection = []
-holds = ["23-0.b", "23-0b.a", "35-2.a"]
+holds = ["23-0.b", "23-0b.a", "35-3.a"]
 owner = "E35"
 
 [[control]]
@@ -136,8 +142,10 @@ owner = "E35"
 id = 1
 name = "outbound"
 controls = ["outbound_policy"]
-status = "open"
-holds = ["23-0.b", "23-0b.a", "35-2.a"]
+status = "closed"
+witness = "crates/maos-bin/tests/outbound_streams_35_3.rs::every_stream_class_refuses_an_undeclared_loopback_destination_before_any_byte"
+verify_leg = "claim.hole1.outbound"
+holds = ["23-0.b", "23-0b.a", "35-3.a"]
 owner = "E35"
 
 [[hole]]

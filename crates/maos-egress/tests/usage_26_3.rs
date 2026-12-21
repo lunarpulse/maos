@@ -4,6 +4,7 @@
 //! exactly once on every exit path, never for a request refused before dispatch. The sink here is a
 //! recorder; the daemon's real sink and rows are witnessed in `maos-bin`'s `egress_usage_26_3`.
 
+mod support;
 use maos_domain::host_grant::EgressDestination;
 use maos_egress::{
     Allowlist, Attempt, BearerTable, Credential, Limits, ProxyConfig, ProxyGuard, Refusal,
@@ -181,6 +182,7 @@ fn rig_full(
             sink: Arc::new(Quiet),
             usage: Some(Arc::new(Meter(Arc::clone(&recorder)))),
             limits: Limits::default(),
+            outbound: support::outbound(),
         },
     )
     .unwrap();
@@ -491,6 +493,7 @@ fn bare_proxy(
             sink: Arc::new(Quiet),
             usage: Some(Arc::new(Meter(Arc::clone(recorder)))),
             limits: Limits::default(),
+            outbound: support::outbound(),
         },
     )
     .unwrap();

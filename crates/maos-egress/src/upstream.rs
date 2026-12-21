@@ -1,10 +1,11 @@
 //! Private direct HTTP/1.1 transport. Never logs request bytes or upstream errors.
 
 use crate::proxy::{token, Limits};
+use maos_domain::outbound::VettedAddrs;
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
-    net::{SocketAddr, TcpStream},
+    net::TcpStream,
     sync::{Arc, LazyLock},
     time::{Duration, Instant},
 };
@@ -76,24 +77,17 @@ impl Connection {
     pub(crate) fn connect(
         host: &str,
         tls: bool,
-        addresses: &[SocketAddr],
+        addresses: &VettedAddrs,
         io_timeout: Duration,
         register: impl FnOnce(&TcpStream) -> io::Result<()>,
     ) -> io::Result<Self> {
         let deadline = Instant::now().checked_add(io_timeout).ok_or_else(timeout)?;
-        let mut connected = None;
-        for address in addresses {
-            let remaining = deadline
-                .checked_duration_since(Instant::now())
-                .filter(|duration| !duration.is_zero())
-                .ok_or_else(timeout)?;
-            if let Ok(socket) = TcpStream::connect_timeout(address, remaining) {
-                connected = Some(socket);
-                break;
+        let socket = addresses.connect_std(deadline).map_err(|error| {
+            if error.kind() == io::ErrorKind::TimedOut {
+                timeout()
+            } else {
+                io::Error::new(io::ErrorKind::ConnectionRefused, "upstream connect failed")
             }
-        }
-        let socket = connected.ok_or_else(|| {
-            io::Error::new(io::ErrorKind::ConnectionRefused, "upstream connect failed")
         })?;
         socket.set_nodelay(true)?;
         register(&socket)?;

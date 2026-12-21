@@ -685,6 +685,7 @@ fn story_10_4a_ac1_loom_down_typed_timeout() {
                 timeout_ms: 800,
                 home_region: String::new(),
                 home_team: String::new(),
+                outbound: Some(maos_domain::outbound::fixture::private_stream_policy()),
             })
             .await
         })

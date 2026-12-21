@@ -1588,6 +1588,9 @@ fn ac1_two_spirits_and_two_operators_through_the_door_and_a_real_network() {
                 maos_a2a_tcp::TransportOptions::default(),
             )
             .await
+            .map(|transport| {
+                transport.with_outbound(maos_domain::outbound::fixture::private_stream_policy())
+            })
             .expect("host-a binds"),
         );
         let gate: Arc<dyn maos_a2a_core::CohortManifestGate> = state_b.clone();
@@ -1615,6 +1618,9 @@ fn ac1_two_spirits_and_two_operators_through_the_door_and_a_real_network() {
                 maos_a2a_tcp::TransportOptions::default(),
             )
             .await
+            .map(|transport| {
+                transport.with_outbound(maos_domain::outbound::fixture::private_stream_policy())
+            })
             .expect("host-b binds"),
         );
         (a, b)

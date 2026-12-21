@@ -5,7 +5,7 @@ title: "A CLI Worker's provider spend is held to its budget at the egress proxy"
 parent: epic-35-claims-that-hold
 covers: [R3, R7]
 after: [3, 4]
-refined: false
+refined: true
 hitl: false
 risk: high
 plan_checkpoint: true

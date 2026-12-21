@@ -86,6 +86,31 @@ pub fn declarations_from_var(
     Ok(Declarations::parse(text)?)
 }
 
+/// The `cohort` class's dial policy: strict, widened only by the operator's
+/// `cohort=tls://addr:port` declarations (Story 35.3).
+#[cfg(feature = "network")]
+#[must_use]
+pub fn cohort_policy(declarations: &Declarations) -> maos_domain::outbound::StreamPolicy {
+    maos_a2a_tcp::cohort_outbound(
+        maos_domain::outbound::OutboundPolicy::strict(),
+        declarations.for_class(OutboundClass::Cohort),
+    )
+}
+
+/// The `postgres` class's policy for the collective store's pool (Story 35.3): strict, widened
+/// only by the operator's `postgres=tcp://host:port` declarations, names resolved by the Host's
+/// bounded resolver.
+#[must_use]
+pub fn postgres_policy(declarations: &Declarations) -> maos_domain::outbound::StreamPolicy {
+    maos_domain::outbound::StreamPolicy::new(
+        maos_domain::outbound::Allowance::new(
+            maos_domain::outbound::OutboundPolicy::strict(),
+            declarations.for_class(OutboundClass::Postgres),
+        ),
+        std::sync::Arc::new(crate::bounded_resolver::system()),
+    )
+}
+
 /// Whether the operator declared Ollama's default endpoint in class `provider`.
 #[must_use]
 pub fn ollama_default_declared(declarations: &Declarations) -> bool {
@@ -246,6 +271,13 @@ pub fn registry_port(
 /// endpoint (`MAOS_OLLAMA_URL`, else the default) unless it is switched off (empty or `skip`).
 /// A2A peers come from the Host file's `[[host.a2a.outbound]]` table and the registry from the
 /// resolved operator configuration, neither of which has an environment name.
+///
+/// Raw-stream endpoints (Story 35.3, D-35.3-09 B): the SIEM collector (`MAOS_SIEM_ENDPOINT`, as
+/// `tls://host:port`), the collective store's TCP host (`MAOS_LOOM_POSTGRES`, as
+/// `tcp://host:port`; a Unix-socket host is not an outbound endpoint), every cohort peer the
+/// `MAOS_COHORT_DAEMON_CONFIG` file names (its `tls://` endpoint), and each of `worker_grants`
+/// that is a literal loopback or private address (a granted name is not classifiable without
+/// resolving it; its answer is vetted when a request is made).
 #[cfg(feature = "network")]
 #[cfg_attr(not(feature = "online-adapters"), allow(unused_variables))]
 #[must_use]
@@ -253,6 +285,7 @@ pub fn configured_endpoints(
     settings: &crate::effective_settings::EffectiveSettings,
     host: Option<&crate::host_config::HostConfig>,
     registry_uri: Option<&str>,
+    worker_grants: &[maos_domain::host_grant::EgressDestination],
 ) -> Vec<(OutboundClass, String)> {
     let mut found: Vec<(OutboundClass, String)> = [
         ANTHROPIC_ENDPOINT,
@@ -309,6 +342,32 @@ pub fn configured_endpoints(
             found.push((class, value.to_owned()));
         }
     }
+    if let Some(endpoint) = non_empty(settings, "MAOS_SIEM_ENDPOINT").and_then(siem_endpoint) {
+        found.push((OutboundClass::Siem, endpoint));
+    }
+    if let Some(endpoint) = non_empty(settings, "MAOS_LOOM_POSTGRES").and_then(postgres_endpoint) {
+        found.push((OutboundClass::Postgres, endpoint));
+    }
+    if let Some(path) = non_empty(settings, "MAOS_COHORT_DAEMON_CONFIG") {
+        found.extend(
+            cohort_peer_endpoints(path)
+                .into_iter()
+                .map(|endpoint| (OutboundClass::Cohort, endpoint)),
+        );
+    }
+    // The endpoint text is a `worker_egress` declaration's right-hand side: the scheme the proxy
+    // will use for the destination (`http` for a literal loopback IPv4, `https` otherwise;
+    // D-35.3-03 A), host and port.
+    found.extend(worker_grants.iter().filter_map(|grant| {
+        let ip = grant.host.parse::<std::net::Ipv4Addr>().ok()?;
+        let class = maos_domain::outbound::classify_ip(ip.into());
+        let scheme = match class {
+            maos_domain::outbound::IpClass::Loopback => "http",
+            maos_domain::outbound::IpClass::Private => "https",
+            _ => return None,
+        };
+        Some((OutboundClass::WorkerEgress, format!("{scheme}://{grant}")))
+    }));
     #[cfg(feature = "online-adapters")]
     if let Some(a2a) = host.and_then(crate::host_config::HostConfig::a2a) {
         found.extend(
@@ -323,6 +382,100 @@ pub fn configured_endpoints(
         );
     }
     found
+}
+
+/// `tls://host:port` for a `MAOS_SIEM_ENDPOINT` value (`host`, `host:port` or `[v6]:port`, default
+/// port 6514); `None` when the host does not parse.
+#[cfg(feature = "network")]
+fn siem_endpoint(raw: &str) -> Option<String> {
+    use maos_domain::outbound_declaration::{Endpoint, Scheme};
+    const DEFAULT_PORT: u16 = 6514;
+    let raw = raw.trim();
+    let (host, port) = if let Some(inner) = raw.strip_prefix('[') {
+        let (host, rest) = inner.split_once(']')?;
+        let port = match rest.strip_prefix(':') {
+            Some(port) => port.parse().ok()?,
+            None if rest.is_empty() => DEFAULT_PORT,
+            None => return None,
+        };
+        (host, port)
+    } else {
+        match raw.rsplit_once(':') {
+            Some((host, port)) if !host.contains(':') => (host, port.parse().ok()?),
+            _ => (raw, DEFAULT_PORT),
+        }
+    };
+    Endpoint::of_host_port(Scheme::Tls, host, port).map(|endpoint| endpoint.to_string())
+}
+
+/// `tcp://host:port` for a TCP collective-store host; `None` for a Unix socket or an unparsable
+/// connection string.
+#[cfg(feature = "network")]
+fn postgres_endpoint(connection: &str) -> Option<String> {
+    use maos_domain::outbound_declaration::{Endpoint, Scheme};
+    let (host, port, _) = maos_loom_lite::store::backend_identity(connection).ok()?;
+    if host.starts_with('/') {
+        return None;
+    }
+    Endpoint::of_host_port(Scheme::Tcp, &host, port).map(|endpoint| endpoint.to_string())
+}
+
+/// The `endpoint` of every `[[peers]]` table of the cohort daemon config at `path`; nothing when
+/// the file cannot be read or parsed (the upgrade report reports that file itself).
+#[cfg(feature = "network")]
+fn cohort_peer_endpoints(path: impl AsRef<std::path::Path>) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let Ok(value) = toml::from_str::<toml::Value>(&text) else {
+        return Vec::new();
+    };
+    value
+        .get("peers")
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|peer| peer.get("endpoint").and_then(toml::Value::as_str))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The environment (`MAOS_OUTBOUND_PRIVATE`, or nothing) that declares, in class `cohort`, every
+/// peer endpoint the cohort daemon config at `config` names. See [`declaration_env`].
+#[cfg(feature = "network")]
+#[must_use]
+pub fn cohort_declaration_env(config: impl AsRef<std::path::Path>) -> Vec<(&'static str, String)> {
+    declaration_env(Some(config.as_ref()), None)
+}
+
+/// The environment (`MAOS_OUTBOUND_PRIVATE`, or nothing) that declares every endpoint a fixture
+/// Host reaches over loopback: each `tls://` peer of the cohort daemon config at `cohort_config`
+/// (class `cohort`) and the TCP host of the collective store connection string `postgres` (class
+/// `postgres`). For tests that run real processes against local fixtures, and the declarations an
+/// installer writes for a cohort (E44).
+#[cfg(feature = "network")]
+#[must_use]
+pub fn declaration_env(
+    cohort_config: Option<&std::path::Path>,
+    postgres: Option<&str>,
+) -> Vec<(&'static str, String)> {
+    let mut declared: Vec<String> = cohort_config
+        .map(cohort_peer_endpoints)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|endpoint| endpoint.starts_with("tls://"))
+        .map(|endpoint| format!("cohort={endpoint}"))
+        .collect();
+    declared.extend(
+        postgres
+            .and_then(postgres_endpoint)
+            .map(|endpoint| format!("postgres={endpoint}")),
+    );
+    if declared.is_empty() {
+        Vec::new()
+    } else {
+        vec![(DECLARATIONS_ENV, declared.join(","))]
+    }
 }
 
 #[cfg(feature = "network")]

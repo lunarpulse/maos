@@ -24,9 +24,20 @@ url = "2.5"
 # `maos-a2a` implement. The `async-trait` macro is already pulled in by
 # `IacBusPort::deliver` (Story 6.1 broke the sync-only constraint).
 async-trait = "0.1"
+# Story 35.3 — `VettedAddrs::connect_tokio` (the Postgres pool and the cohort transport enable it).
+tokio = { version = "1", default-features = false, features = ["net", "time"], optional = true }
+
+[features]
+tokio = ["dep:tokio"]
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1", features = ["fs", "process"] }
 
 [dev-dependencies]
 tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt"] }
+
+# Story 35.3 — `VettedAddrs::connect_tokio` is behind the optional `tokio` feature; its test needs a runtime.
+[[test]]
+name = "vetted_addrs_35_3"
+path = "tests/vetted_addrs_35_3.rs"

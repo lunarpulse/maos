@@ -418,6 +418,10 @@ fn terminal_feed_scene(
             dir.path().join("egress-home"),
             Arc::clone(&world.tl),
             cancel.clone(),
+            maos_bin::egress::worker_outbound_over(
+                maos_domain::outbound::OutboundPolicy::strict().allow_loopback_http(),
+                &maos_domain::outbound_declaration::Declarations::default(),
+            ),
         )
         .expect("start the binding's actual proxy owner");
         let lease = egress
@@ -740,6 +744,10 @@ async fn binding_revokes_bearer_before_unconfirmed_stop_and_root_retains_lease()
         egress_home.path().join("home"),
         Arc::clone(&world.tl),
         cancel.clone(),
+        maos_bin::egress::worker_outbound_over(
+            maos_domain::outbound::OutboundPolicy::strict().allow_loopback_http(),
+            &maos_domain::outbound_declaration::Declarations::default(),
+        ),
     )
     .unwrap();
     let lease = egress

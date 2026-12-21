@@ -71,6 +71,7 @@ async fn make_store(tag: char, region: &str) -> LoomLiteStore {
     let store = LoomLiteStore::new(StoreConfig {
         connection_string: pg_conn_for(tag),
         home_region: region.to_string(),
+        outbound: Some(maos_domain::outbound::fixture::private_stream_policy()),
         ..StoreConfig::default()
     })
     .await

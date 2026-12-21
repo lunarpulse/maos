@@ -671,6 +671,7 @@ async fn live_team_store(
         connection_string: pg_conn_team(team),
         home_region: "region-a".to_string(),
         home_team: team.to_string(),
+        outbound: Some(maos_domain::outbound::fixture::private_stream_policy()),
         ..StoreConfig::default()
     })
     .await

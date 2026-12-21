@@ -164,8 +164,16 @@ impl World {
         std::fs::create_dir_all(db.parent().unwrap()).unwrap();
         let log = Arc::new(TransparencyLogAdapter::open(&db, 0x26_3).unwrap());
         let cancel = CancellationToken::new();
-        let (handle, task) =
-            EgressHandle::start(home.path().join("run"), Arc::clone(&log), cancel.clone()).unwrap();
+        let (handle, task) = EgressHandle::start(
+            home.path().join("run"),
+            Arc::clone(&log),
+            cancel.clone(),
+            maos_bin::egress::worker_outbound_over(
+                maos_domain::outbound::OutboundPolicy::strict().allow_loopback_http(),
+                &maos_domain::outbound_declaration::Declarations::default(),
+            ),
+        )
+        .unwrap();
         Self {
             home,
             log,

@@ -240,6 +240,45 @@ mod online {
         );
     }
 
+    /// Story 35.3 AC6: a `siem=tls://host:port` declaration alone admits a loopback or private
+    /// collector at boot (the same allowance every send uses); it admits exactly that endpoint,
+    /// and link-local stays refused whatever is declared.
+    #[test]
+    fn a_siem_declaration_admits_exactly_its_collector_at_boot() {
+        use maos_domain::outbound_declaration::{Declarations, OutboundClass};
+        let (_dir, _ca, ca_file) = pki();
+        let declarations = Declarations::parse(
+            "siem=tls://127.0.0.1:6514,siem=tls://10.1.2.3:6514,siem=tls://169.254.169.254:6514,cohort=tls://192.168.0.9:6514",
+        )
+        .unwrap();
+        let declared = declarations.for_class(OutboundClass::Siem);
+        let select = |endpoint: &str| {
+            configure_siem(
+                &SiemEnv {
+                    endpoint: Some(endpoint),
+                    ca_file: Some(&ca_file),
+                    declared: &declared,
+                    ..SiemEnv::default()
+                },
+                public(),
+            )
+        };
+        assert!(select("127.0.0.1:6514").unwrap().is_some());
+        assert!(select("10.1.2.3:6514").unwrap().is_some());
+        for (endpoint, code) in [
+            ("127.0.0.1:6515", "outbound_loopback_refused"),
+            ("10.1.2.4:6514", "outbound_private_refused"),
+            ("192.168.0.9:6514", "outbound_private_refused"),
+            ("169.254.169.254:6514", "outbound_link_local_refused"),
+        ] {
+            assert_eq!(
+                select(endpoint).unwrap_err(),
+                SiemBootRefusal::EndpointRefused(code),
+                "{endpoint}"
+            );
+        }
+    }
+
     #[test]
     fn an_unusable_ca_or_client_certificate_is_refused_and_a_stray_key_is_incomplete() {
         let (dir, ca, ca_file) = pki();

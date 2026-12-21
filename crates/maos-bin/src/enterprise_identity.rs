@@ -36,9 +36,9 @@ use std::time::Duration;
 
 use maos_audit::AuditError;
 pub use maos_audit::AuditFilter;
-#[cfg(feature = "online-adapters")]
-use maos_domain::outbound::OutboundPolicy;
 use maos_domain::outbound::ResolveHost;
+#[cfg(feature = "online-adapters")]
+use maos_domain::outbound::{Allowance, OutboundPolicy};
 use maos_domain::outbound_declaration::{Declarations, OutboundClass};
 use maos_domain::ports::identity_assertion::KeyFreshness;
 #[cfg(feature = "online-adapters")]
@@ -1176,6 +1176,9 @@ pub struct SiemEnv<'a> {
     pub client_key_in_env: bool,
     /// `MAOS_SIEM_ALLOW_PRIVATE`: admit RFC 1918 / fc00::/7 and loopback endpoints.
     pub allow_private: bool,
+    /// The `siem=tls://host:port` declarations of `MAOS_OUTBOUND_PRIVATE` (Story 35.3): each
+    /// admits private and loopback answers for exactly that collector host and port.
+    pub declared: &'a [maos_domain::outbound_declaration::Endpoint],
 }
 
 /// The SIEM sink the composition root selected (one per Host): built once at boot and handed
@@ -1299,15 +1302,20 @@ pub fn configure_siem(
 ///
 /// # Errors
 /// As [`configure_siem`].
-pub fn configure_siem_from_env() -> Result<Option<ConfiguredSiem>, SiemBootRefusal> {
+pub fn configure_siem_from_env(
+    declarations: &maos_domain::outbound_declaration::Declarations,
+) -> Result<Option<ConfiguredSiem>, SiemBootRefusal> {
+    let declared = declarations.for_class(OutboundClass::Siem);
     configure_siem_from_lookup(
         |name| std::env::var_os(name),
+        &declared,
         Arc::new(crate::bounded_resolver::system()),
     )
 }
 
 fn configure_siem_from_lookup(
     get: impl Fn(&str) -> Option<std::ffi::OsString>,
+    declared: &[maos_domain::outbound_declaration::Endpoint],
     resolver: Arc<dyn ResolveHost>,
 ) -> Result<Option<ConfiguredSiem>, SiemBootRefusal> {
     let endpoint = get("MAOS_SIEM_ENDPOINT")
@@ -1321,6 +1329,7 @@ fn configure_siem_from_lookup(
         return configure_siem(
             &SiemEnv {
                 file: file.as_deref().and_then(std::ffi::OsStr::to_str),
+                declared,
                 ..SiemEnv::default()
             },
             resolver,
@@ -1359,6 +1368,7 @@ fn configure_siem_from_lookup(
             client_cert_file: client_cert_file.as_deref(),
             client_key_in_env,
             allow_private,
+            declared,
         },
         endpoint,
         resolver,
@@ -1382,6 +1392,7 @@ fn network_siem(
     resolver: Arc<dyn ResolveHost>,
 ) -> Result<ConfiguredSiem, SiemBootRefusal> {
     use maos_domain::outbound::OutboundRefusal;
+    use maos_domain::outbound_declaration::Scheme;
 
     let (host, port) = parse_siem_endpoint(endpoint)?;
     let ca_path = env
@@ -1392,7 +1403,9 @@ fn network_siem(
     if env.allow_private {
         policy = policy.allow_private();
     }
-    match policy.vet_host_port(&host, port, resolver.as_ref()) {
+    // The boot vet and every send use this one allowance: the flag plus the declarations.
+    let allowance = Allowance::new(policy, Arc::from(env.declared));
+    match allowance.vet_host_port(Scheme::Tls, &host, port, resolver.as_ref()) {
         Ok(_) | Err(OutboundRefusal::Unresolved) => {}
         Err(refusal) => return Err(SiemBootRefusal::EndpointRefused(refusal.code())),
     }
@@ -1404,7 +1417,7 @@ fn network_siem(
     if client_cert.is_none() && env.client_key_in_env {
         return Err(SiemBootRefusal::ClientIncomplete);
     }
-    let network = NetworkSiem::new(host, port, policy, ca_pem, client_cert, resolver)?;
+    let network = NetworkSiem::new(host, port, allowance, ca_pem, client_cert, resolver)?;
     Ok(ConfiguredSiem {
         kind: SiemKind::Network(Arc::new(network)),
     })
@@ -1459,7 +1472,7 @@ fn parse_siem_endpoint(raw: &str) -> Result<(String, u16), SiemBootRefusal> {
 pub struct NetworkSiem {
     host: String,
     port: u16,
-    policy: OutboundPolicy,
+    allowance: Allowance,
     resolver: Arc<dyn ResolveHost>,
     ca_pem: Vec<u8>,
     client_cert: Option<Vec<u8>>,
@@ -1481,7 +1494,7 @@ impl NetworkSiem {
     fn new(
         host: String,
         port: u16,
-        policy: OutboundPolicy,
+        allowance: Allowance,
         ca_pem: Vec<u8>,
         client_cert: Option<Vec<u8>>,
         resolver: Arc<dyn ResolveHost>,
@@ -1496,7 +1509,7 @@ impl NetworkSiem {
         Ok(Self {
             host,
             port,
-            policy,
+            allowance,
             resolver,
             ca_pem,
             client_cert,
@@ -1549,7 +1562,7 @@ impl NetworkSiem {
             &self.host,
             self.port,
             self.tls.get()?.clone(),
-            self.policy,
+            self.allowance.clone(),
             Arc::clone(&self.resolver),
             maos_siem::tls_sink::Timeouts::default(),
         ))
@@ -1886,7 +1899,6 @@ fn external_kms(
     resolver: impl ResolveHost + 'static,
 ) -> Result<ConfiguredKms, KmsBootRefusal> {
     use crate::outbound_io::{for_class, Inner};
-    use maos_domain::outbound::Allowance;
     use maos_secrets::http_kms::{HttpKms, MonotonicClock, Timeouts};
 
     // Strict unless `MAOS_KMS_ALLOW_PRIVATE`, which admits what it always did (private and
@@ -3017,6 +3029,7 @@ mod available_arm_tests {
                         None
                     }
                 },
+                &[],
                 Arc::new(crate::bounded_resolver::system()),
             )
         };

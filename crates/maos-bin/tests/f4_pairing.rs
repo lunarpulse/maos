@@ -436,6 +436,7 @@ fn daemon_command_random_nonce(config: &Path, audit_db: &Path) -> Command {
         .env("HOME", t3_substrate::isolated_runtime_home(&home))
         .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
         .env("MAOS_ONE_SHOT", "cohort-a2a-daemon")
+        .envs(maos_bin::outbound_io::cohort_declaration_env(&config))
         .env("MAOS_COHORT_DAEMON_CONFIG", config)
         .env("MAOS_AUDIT_DB", audit_db)
         .env("MAOS_OLLAMA_URL", "skip")
@@ -579,6 +580,7 @@ fn run_host_a_once(
             "--once",
         ])
         .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .envs(maos_bin::outbound_io::cohort_declaration_env(&config))
         .env("MAOS_COHORT_DAEMON_CONFIG", config)
         .env("MAOS_AUDIT_DB", audit_db)
         .env("MAOS_OLLAMA_URL", "skip")
@@ -635,6 +637,7 @@ fn spawn_host_a_holding(
             "--once",
         ])
         .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .envs(maos_bin::outbound_io::cohort_declaration_env(&config))
         .env("MAOS_COHORT_DAEMON_CONFIG", config)
         .env("MAOS_AUDIT_DB", audit_db)
         .env("MAOS_OLLAMA_URL", "skip")

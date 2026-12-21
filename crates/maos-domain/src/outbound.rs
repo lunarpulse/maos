@@ -13,11 +13,12 @@
 //! `never_follows_redirects` is wrapped. Literal-IP URLs have nothing to
 //! rebind. Worker egress connects to the vetted addresses itself.
 
-use crate::outbound_declaration::Endpoint;
+use crate::outbound_declaration::{Endpoint, Scheme};
 use crate::ports::io_subsystem::{HttpExchange, IoError, IoSubsystemPort};
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use url::{Host, Url};
 
 /// Destination class of one IP address.
@@ -339,6 +340,165 @@ impl Allowance {
     }
 }
 
+impl Allowance {
+    /// Vet a raw-stream destination (Story 35.3, AD-18): the base policy, widened for a declared
+    /// endpoint. `scheme` is the kind of endpoint the class declares (`tls` for `siem` and
+    /// `cohort`, `tcp` for `postgres`, `http` or `https` for Worker egress); a declaration
+    /// matches only when it names exactly this scheme, host and port. Every answer must pass, a
+    /// mixed public and private answer is refused unless the endpoint is declared, and a
+    /// link-local or reserved answer is refused whatever is declared.
+    ///
+    /// `host` is a name, an IPv4 literal, or an IPv6 literal with or without brackets.
+    ///
+    /// # Errors
+    /// The refusal class of the first check that fails.
+    pub fn vet_host_port(
+        &self,
+        scheme: Scheme,
+        host: &str,
+        port: u16,
+        resolver: &dyn ResolveHost,
+    ) -> Result<VettedAddrs, OutboundRefusal> {
+        let parsed = match Host::parse(host) {
+            Ok(parsed) => parsed,
+            Err(_) => Host::Ipv6(host.parse().map_err(|_| OutboundRefusal::UrlInvalid)?),
+        };
+        let declared = !self.declared.is_empty()
+            && Endpoint::of_host_port(scheme, host, port)
+                .is_some_and(|endpoint| self.declared.contains(&endpoint));
+        let policy = if declared {
+            self.base.allow_private().allow_loopback_http()
+        } else {
+            self.base
+        };
+        let addresses = policy.vet_host(&parsed, port, resolver)?;
+        Ok(VettedAddrs {
+            addrs: addresses
+                .into_iter()
+                .map(|ip| SocketAddr::new(ip, port))
+                .collect(),
+        })
+    }
+}
+
+/// An [`Allowance`] and the resolver it vets names with: what one raw-stream consumer holds.
+#[derive(Clone)]
+pub struct StreamPolicy {
+    allowance: Allowance,
+    resolver: Arc<dyn ResolveHost>,
+}
+
+impl fmt::Debug for StreamPolicy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StreamPolicy")
+            .field("allowance", &self.allowance)
+            .finish_non_exhaustive()
+    }
+}
+
+impl StreamPolicy {
+    #[must_use]
+    pub fn new(allowance: impl Into<Allowance>, resolver: Arc<dyn ResolveHost>) -> Self {
+        Self {
+            allowance: allowance.into(),
+            resolver,
+        }
+    }
+
+    #[must_use]
+    pub fn allowance(&self) -> &Allowance {
+        &self.allowance
+    }
+
+    /// Resolve (once) and vet `host:port`; see [`Allowance::vet_host_port`].
+    ///
+    /// # Errors
+    /// The refusal class of the first check that fails.
+    pub fn vet(
+        &self,
+        scheme: Scheme,
+        host: &str,
+        port: u16,
+    ) -> Result<VettedAddrs, OutboundRefusal> {
+        self.allowance
+            .vet_host_port(scheme, host, port, self.resolver.as_ref())
+    }
+}
+
+/// The addresses of one raw-stream destination after vetting, and the only way to connect to
+/// them (AD-18, C-3).
+///
+/// A value comes only from [`Allowance::vet_host_port`] (or [`StreamPolicy::vet`]); it exposes no
+/// address, so no consumer can dial anything else, and it connects only through
+/// [`Self::connect_std`] and, behind the `tokio` feature, [`Self::connect_tokio`]. These two
+/// methods hold the only raw stream connects of the Host's network crates. All attempts share one
+/// deadline; a deadline that passes before or during an attempt ends in
+/// [`std::io::ErrorKind::TimedOut`], any other failure in the last attempt's error.
+#[derive(Clone, PartialEq, Eq)]
+pub struct VettedAddrs {
+    addrs: Vec<SocketAddr>,
+}
+
+impl fmt::Debug for VettedAddrs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Never an address: the type exists so that none can be read back out.
+        f.debug_struct("VettedAddrs")
+            .field("count", &self.addrs.len())
+            .finish()
+    }
+}
+
+fn timed_out() -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::TimedOut, "connect deadline exceeded")
+}
+
+impl VettedAddrs {
+    /// Connect to the first vetted address that answers before `deadline`.
+    ///
+    /// # Errors
+    /// `TimedOut` when the deadline has passed or an attempt reached it; otherwise the last
+    /// attempt's error.
+    pub fn connect_std(&self, deadline: Instant) -> std::io::Result<std::net::TcpStream> {
+        let mut last = None;
+        for address in &self.addrs {
+            let remaining = deadline
+                .checked_duration_since(Instant::now())
+                .filter(|remaining| *remaining > Duration::ZERO)
+                .ok_or_else(timed_out)?;
+            match std::net::TcpStream::connect_timeout(address, remaining) {
+                Ok(stream) => return Ok(stream),
+                Err(error) => last = Some(error),
+            }
+        }
+        Err(last.unwrap_or_else(timed_out))
+    }
+
+    /// [`Self::connect_std`] for a tokio runtime.
+    ///
+    /// # Errors
+    /// As [`Self::connect_std`].
+    #[cfg(feature = "tokio")]
+    pub async fn connect_tokio(&self, deadline: Instant) -> std::io::Result<tokio::net::TcpStream> {
+        let mut last = None;
+        for address in &self.addrs {
+            if deadline <= Instant::now() {
+                return Err(timed_out());
+            }
+            let attempt = tokio::time::timeout_at(
+                tokio::time::Instant::from_std(deadline),
+                tokio::net::TcpStream::connect(address),
+            )
+            .await;
+            match attempt {
+                Ok(Ok(stream)) => return Ok(stream),
+                Ok(Err(error)) => last = Some(error),
+                Err(_) => return Err(timed_out()),
+            }
+        }
+        Err(last.unwrap_or_else(timed_out))
+    }
+}
+
 impl From<OutboundPolicy> for Allowance {
     fn from(base: OutboundPolicy) -> Self {
         Self::new(base, Arc::from(Vec::new()))
@@ -625,7 +785,7 @@ impl IoSubsystemPort for PolicedPort {
 pub mod fixture {
     use super::{
         Allowance, HttpExchange, IoError, IoSubsystemPort, OutboundPolicy, PolicedIo, PolicedPort,
-        ResolveFailed, ResolveHost, VettedUrl,
+        ResolveFailed, ResolveHost, StreamPolicy, VettedUrl,
     };
     use std::net::{IpAddr, Ipv4Addr};
     use std::sync::Arc;
@@ -638,6 +798,26 @@ pub mod fixture {
         fn resolve(&self, _host: &str, _port: u16) -> Result<Vec<IpAddr>, ResolveFailed> {
             Ok(vec![IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))])
         }
+    }
+
+    /// Answers every name with `127.0.0.1`.
+    #[derive(Debug, Clone, Copy)]
+    pub struct LoopbackResolver;
+
+    impl ResolveHost for LoopbackResolver {
+        fn resolve(&self, _host: &str, _port: u16) -> Result<Vec<IpAddr>, ResolveFailed> {
+            Ok(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)])
+        }
+    }
+
+    /// A raw-stream policy for a test that dials a local fixture: private and loopback answers
+    /// are admitted by the base, every name resolves to `127.0.0.1`.
+    #[must_use]
+    pub fn private_stream_policy() -> StreamPolicy {
+        StreamPolicy::new(
+            OutboundPolicy::strict().allow_private(),
+            Arc::new(LoopbackResolver),
+        )
     }
 
     /// The mock behind a declaration that it never follows a redirect and can bind: `bind` hands

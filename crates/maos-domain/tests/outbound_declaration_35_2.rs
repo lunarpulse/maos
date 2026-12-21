@@ -38,13 +38,20 @@ fn every_contract_class_parses_and_only_those() {
         "siem",
         "cohort",
         "worker_egress",
+        "postgres",
     ];
     assert_eq!(OutboundClass::ALL.map(OutboundClass::as_str), names);
     for name in names {
-        let (class, endpoint) =
-            parse_element(&format!("{name}=https://svc.example:8443")).expect(name);
+        // A stream class declares in its own scheme (D-35.3-02 B).
+        let scheme = match name {
+            "siem" | "cohort" => "tls",
+            "postgres" => "tcp",
+            _ => "https",
+        };
+        let text = format!("{scheme}://svc.example:8443");
+        let (class, endpoint) = parse_element(&format!("{name}={text}")).expect(name);
         assert_eq!(class.as_str(), name);
-        assert_eq!(endpoint.to_string(), "https://svc.example:8443");
+        assert_eq!(endpoint.to_string(), text);
     }
     for bad in [
         "Provider",

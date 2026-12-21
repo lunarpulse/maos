@@ -529,7 +529,12 @@ fn configured_endpoints_lists_the_registry_and_kms_and_nothing_for_push() {
         "MAOS_KMS_ENDPOINT".to_owned(),
         "https://kms.corp.example:8200".to_owned(),
     )]);
-    let found = configured_endpoints(&settings, None, Some("https://registry.corp.example:8443"));
+    let found = configured_endpoints(
+        &settings,
+        None,
+        Some("https://registry.corp.example:8443"),
+        &[],
+    );
     assert!(found.contains(&(
         OutboundClass::Registry,
         "https://registry.corp.example:8443".to_owned()
@@ -544,6 +549,7 @@ fn configured_endpoints_lists_the_registry_and_kms_and_nothing_for_push() {
         &maos_bin::effective_settings::EffectiveSettings::from_vars([]),
         None,
         Some("stub"),
+        &[],
     );
     assert!(none
         .iter()

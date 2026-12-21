@@ -327,6 +327,9 @@ async fn a_bound_transports_router_refuses_the_third_push_before_the_arbiter() {
         },
     )
     .await
+    .map(|transport| {
+        transport.with_outbound(maos_domain::outbound::fixture::private_stream_policy())
+    })
     .expect("bind with an arbiter");
     let core = transport.core();
     let peer_id = PeerId::new(PEER);

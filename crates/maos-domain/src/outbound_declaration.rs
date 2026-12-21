@@ -6,6 +6,11 @@
 //! exactly that scheme, host and port in exactly that class (see
 //! [`crate::outbound::Allowance`]); it never admits a link-local or reserved answer.
 //!
+//! Raw-stream classes (Story 35.3, D-35.3-02 B) declare their endpoint with their own scheme:
+//! `siem=tls://10.0.0.5:6514`, `cohort=tls://127.0.0.1:9443`, `postgres=tcp://10.0.0.9:5432`;
+//! `worker_egress` keeps `http`/`https` because its upstream is HTTP. The scheme only names the
+//! kind of endpoint; every declaration admits exactly its host and port in its class.
+//!
 //! This module only parses. It reads no environment and performs no DNS: the Host reads
 //! `MAOS_OUTBOUND_PRIVATE` and passes the text in. A refusal names what is wrong with an element
 //! and never echoes the element, because an operator may have pasted credentials into a URL.
@@ -16,7 +21,7 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use url::{Host, Url};
 
-/// The eleven outbound classes of the contract. A class names a family of consumers that share one
+/// The twelve outbound classes of the contract (Story 35.3 added `postgres`). A class names a family of consumers that share one
 /// policy decision; the Host file and the environment spell it exactly as [`Self::as_str`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum OutboundClass {
@@ -31,11 +36,12 @@ pub enum OutboundClass {
     Siem,
     Cohort,
     WorkerEgress,
+    Postgres,
 }
 
 impl OutboundClass {
     /// Every class, in contract order.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Provider,
         Self::Registry,
         Self::Mcp,
@@ -47,6 +53,7 @@ impl OutboundClass {
         Self::Siem,
         Self::Cohort,
         Self::WorkerEgress,
+        Self::Postgres,
     ];
 
     /// The name a declaration and the allow-list use.
@@ -64,6 +71,19 @@ impl OutboundClass {
             Self::Siem => "siem",
             Self::Cohort => "cohort",
             Self::WorkerEgress => "worker_egress",
+            Self::Postgres => "postgres",
+        }
+    }
+
+    /// The schemes a declaration of this class may carry (D-35.3-02 B): the HTTP classes and
+    /// Worker egress (its upstream is HTTP) take `http` and `https`, the TLS stream classes
+    /// (`siem`, `cohort`) take `tls`, the plaintext Postgres pool takes `tcp`.
+    #[must_use]
+    pub fn schemes(self) -> &'static [Scheme] {
+        match self {
+            Self::Siem | Self::Cohort => &[Scheme::Tls],
+            Self::Postgres => &[Scheme::Tcp],
+            _ => &[Scheme::Http, Scheme::Https],
         }
     }
 
@@ -87,11 +107,14 @@ impl fmt::Display for OutboundClass {
     }
 }
 
-/// The two schemes an endpoint may use.
+/// The schemes an endpoint may use: `http` and `https` for HTTP requests, `tls` and `tcp` for raw
+/// streams (see [`OutboundClass::schemes`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Scheme {
     Http,
     Https,
+    Tls,
+    Tcp,
 }
 
 impl Scheme {
@@ -100,6 +123,17 @@ impl Scheme {
         match self {
             Self::Http => "http",
             Self::Https => "https",
+            Self::Tls => "tls",
+            Self::Tcp => "tcp",
+        }
+    }
+
+    /// The scheme `url::Url` normalises the authority under: a stream scheme is not special to
+    /// the URL parser (no case-folding, no IPv4 normalisation), so it borrows `https`.
+    fn url_scheme(self) -> &'static str {
+        match self {
+            Self::Http => "http",
+            Self::Https | Self::Tls | Self::Tcp => "https",
         }
     }
 }
@@ -147,22 +181,51 @@ impl Endpoint {
         })
     }
 
-    /// Parse `<scheme>://<host>:<port>`.
+    /// The endpoint a stream dial addresses: `scheme`, the host as `Url::host_str` would spell it
+    /// (a name is lower case, an IPv6 literal may come with or without brackets) and the port.
+    /// `None` when the host does not parse.
+    #[must_use]
+    pub fn of_host_port(scheme: Scheme, host: &str, port: u16) -> Option<Self> {
+        let host = if host.contains(':') && !host.starts_with('[') {
+            format!("[{host}]")
+        } else {
+            host.to_owned()
+        };
+        let url = Url::parse(&format!("{}://{host}:{port}", scheme.url_scheme())).ok()?;
+        Some(Self {
+            scheme,
+            host: url.host_str()?.to_owned(),
+            port,
+        })
+    }
+
+    /// Parse `<scheme>://<host>:<port>` for an HTTP class (`http` or `https`).
     ///
     /// # Errors
     /// The first rule the text breaks: a scheme other than http or https; a path, query, userinfo
     /// or fragment; no explicit port; an unparsable host; `http` to anything but a literal
     /// loopback address (`localhost` is a name).
     pub fn parse(text: &str) -> Result<Self, DeclarationErrorKind> {
+        Self::parse_with(text, &[Scheme::Http, Scheme::Https])
+    }
+
+    /// Parse `<scheme>://<host>:<port>` with the schemes `class` takes
+    /// ([`OutboundClass::schemes`]); the other rules are those of [`Self::parse`].
+    ///
+    /// # Errors
+    /// See [`Self::parse`].
+    pub fn parse_for(class: OutboundClass, text: &str) -> Result<Self, DeclarationErrorKind> {
+        Self::parse_with(text, class.schemes())
+    }
+
+    fn parse_with(text: &str, allowed: &[Scheme]) -> Result<Self, DeclarationErrorKind> {
         use DeclarationErrorKind as E;
         let (scheme_text, rest) = text.split_once("://").ok_or(E::Scheme)?;
-        let scheme = if scheme_text.eq_ignore_ascii_case("https") {
-            Scheme::Https
-        } else if scheme_text.eq_ignore_ascii_case("http") {
-            Scheme::Http
-        } else {
-            return Err(E::Scheme);
-        };
+        let scheme = allowed
+            .iter()
+            .copied()
+            .find(|scheme| scheme_text.eq_ignore_ascii_case(scheme.as_str()))
+            .ok_or(E::Scheme)?;
         if rest.contains(['/', '?', '#', '@', '\\']) {
             return Err(E::Decorated);
         }
@@ -178,7 +241,7 @@ impl Endpoint {
             return Err(E::Port);
         }
         let host_text = &rest[..rest.len() - digits.len() - 1];
-        let url = Url::parse(&format!("{}://{host_text}:{port}", scheme.as_str()))
+        let url = Url::parse(&format!("{}://{host_text}:{port}", scheme.url_scheme()))
             .map_err(|_| E::Host)?;
         let host = url.host().ok_or(E::Host)?;
         if scheme == Scheme::Http {
@@ -227,9 +290,9 @@ pub enum DeclarationErrorKind {
     Empty,
     /// No `=` between the class and the endpoint.
     Shape,
-    /// The class is not one of the eleven.
+    /// The class is not one of the twelve.
     Class,
-    /// The scheme is not http or https.
+    /// The scheme is not one the class takes.
     Scheme,
     /// A path, query, userinfo or fragment.
     Decorated,
@@ -247,9 +310,11 @@ impl DeclarationErrorKind {
             Self::Empty => "an element must not be empty",
             Self::Shape => "an element is <class>=<scheme>://<host>:<port>",
             Self::Class => {
-                "the class must be one of provider, registry, mcp, kms, push, otlp, a2a, oidc, siem, cohort, worker_egress"
+                "the class must be one of provider, registry, mcp, kms, push, otlp, a2a, oidc, siem, cohort, worker_egress, postgres"
             }
-            Self::Scheme => "the scheme must be http or https",
+            Self::Scheme => {
+                "the scheme must be the class's own: http or https (tls for siem and cohort, tcp for postgres)"
+            }
             Self::Decorated => "the endpoint must not carry a path, query, userinfo or fragment",
             Self::Port => "the endpoint needs an explicit port (1 to 65535)",
             Self::Host => "the host does not parse",
@@ -309,7 +374,7 @@ pub fn parse_element(element: &str) -> Result<(OutboundClass, Endpoint), Declara
         .split_once('=')
         .ok_or_else(|| fail(DeclarationErrorKind::Shape))?;
     let class = OutboundClass::parse(class).ok_or_else(|| fail(DeclarationErrorKind::Class))?;
-    let endpoint = Endpoint::parse(endpoint).map_err(fail)?;
+    let endpoint = Endpoint::parse_for(class, endpoint).map_err(fail)?;
     Ok((class, endpoint))
 }
 
@@ -317,7 +382,7 @@ pub fn parse_element(element: &str) -> Result<(OutboundClass, Endpoint), Declara
 /// public https only.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Declarations {
-    by_class: [Arc<[Endpoint]>; 11],
+    by_class: [Arc<[Endpoint]>; 12],
 }
 
 impl Default for Declarations {
@@ -335,7 +400,7 @@ impl Declarations {
     /// # Errors
     /// An empty value, or the first element that is refused, with its 1-based position.
     pub fn parse(joined: &str) -> Result<Self, DeclarationError> {
-        let mut sets: [Vec<Endpoint>; 11] = std::array::from_fn(|_| Vec::new());
+        let mut sets: [Vec<Endpoint>; 12] = std::array::from_fn(|_| Vec::new());
         for (index, element) in joined.split(',').enumerate() {
             let (class, endpoint) = parse_element(element).map_err(|mut error| {
                 error.element = Some(index + 1);

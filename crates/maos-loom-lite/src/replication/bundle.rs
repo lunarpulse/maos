@@ -1080,6 +1080,7 @@ mod tests {
         let store = LoomLiteStore::new(crate::store::StoreConfig {
             connection_string: "host=127.0.0.1 port=1 dbname=unreachable connect_timeout=1".into(),
             timeout_ms: 25,
+            outbound: Some(maos_domain::outbound::fixture::private_stream_policy()),
             ..Default::default()
         })
         .await
@@ -1790,6 +1791,7 @@ mod tests {
         let store = LoomLiteStore::new(crate::store::StoreConfig {
             connection_string: "host=127.0.0.1 port=1 user=maos dbname=maos sslmode=disable"
                 .to_string(),
+            outbound: Some(maos_domain::outbound::fixture::private_stream_policy()),
             ..crate::store::StoreConfig::default()
         })
         .await
@@ -1873,6 +1875,7 @@ mod tests {
                 .to_string(),
             home_region: "us-east-1".to_string(),
             home_team: "support".to_string(),
+            outbound: Some(maos_domain::outbound::fixture::private_stream_policy()),
             ..crate::store::StoreConfig::default()
         })
         .await

@@ -16,6 +16,35 @@ The ABI Stability Triple and the compatibility window live in
 [`STABILITY.md`](./STABILITY.md) (generated from workspace state). This file is
 the human-authored change ledger that complements it.
 
+## 2026-12-21 — A private or loopback raw-stream endpoint needs an `outbound_private` declaration (Story 35.3, `pch/35.3`, ships in `v1.2.0`)
+
+**What changed.** The raw streams the Host opens now connect only through `maos_domain::outbound::VettedAddrs`
+([ADR-075](docs/adr/ADR-075-one-policed-outbound-factory.md), amended), and OKR-1 hole 1 (outbound) is closed. A cohort
+peer, a Worker's upstream, the SIEM collector and the collective Postgres store (`MAOS_LOOM_POSTGRES`, a TCP host) that
+answers a private or loopback address is reachable only when `outbound_private` declares the exact endpoint in its class
+(`cohort=tls://addr:port`, `worker_egress=http://127.0.0.1:port` or `https://host:port`, `siem=tls://host:port`,
+`postgres=tcp://host:port`), or, for the SIEM sink, when `MAOS_SIEM_ALLOW_PRIVATE` is set as before. `v1.1.0` dialed a
+cohort peer at any address, admitted a literal loopback Worker upstream by code, and connected the store to whatever its
+connection string named; there is no warning release for this change (operator ruling E35-Q1, 2026-12-18). A link-local or
+reserved answer is refused whatever is declared. A public endpoint behaves as before, and a Unix-socket Postgres host is
+unchanged.
+
+**Who is affected.** Operators whose cohort peers, Worker destinations, SIEM collector or collective store sit on private
+or loopback addresses (an in-enclave cohort, a lab Worker proxy to a local fixture, a Postgres on the same host or
+network). Hosts that reach only public addresses are unaffected. `ABI_VERSION` (`1`), the guest wire (`wit/`) and the
+manifest schema are unchanged.
+
+**Detection.** The cohort route is refused before any socket with a typed `outbound_*` refusal; a Worker request is refused
+`unsafe-upstream-resolution`; the SIEM delivery fails with the `outbound_*` code; `maos serve` with a refused store stops at
+schema init (`maos: loom-lite schema init failed: ... outbound_private_refused`). `maos preflight --upgrade` (story 35.8) lists
+each undeclared endpoint from `outbound_io::configured_endpoints`.
+
+**Migration:** Add one `outbound_private` element per private or loopback stream endpoint, in the Host file or in
+`MAOS_OUTBOUND_PRIVATE` (comma-joined): `cohort=tls://10.0.1.7:9443` for each cohort peer address and port,
+`worker_egress=http://127.0.0.1:8080` (or `https://host:port` for a granted name that resolves privately) for each such
+Worker destination, `siem=tls://10.0.0.5:6514` for the collector (or keep `MAOS_SIEM_ALLOW_PRIVATE=1`), and
+`postgres=tcp://10.0.2.9:5432` for the store's host and port. Re-run the Host; no other change is needed.
+
 ## 2026-12-21 — A private or loopback endpoint needs an `outbound_private` declaration (Story 35.2, `pch/35.2`, ships in `v1.2.0`)
 
 **What changed.** Every HTTP request the Host makes (provider, registry, MCP, KMS, OTLP, A2A, OAuth and OIDC) now goes

@@ -30,3 +30,55 @@ date: 2026-12-21
 ## Boundaries
 
 Hole 1 stays `open`. Worker egress's upstream connect and its literal-loopback rule, the SIEM TLS sink and cohort A2A TCP are raw streams and stay `pending_connector`; story 3 (lane A1b) replaces them through `VettedAddrs`, removes every `pending_connector` entry, adds `claim.hole1.outbound` to `verify_exercises::SPECS`, flips the hole, and amends this ADR. Listeners and operator tools are only listed. Claim boundaries of the gate: a site is keyed by file, function and API with a `count` (default 1), so a second connect in a listed function is a finding; build scripts (`build.rs`, or the `[package] build` path) are scanned like sources, and an `include!` of `OUT_DIR` output is itself a listed site (kind `build_generated`) because generated code is outside the scanner's reach; a dependency inherited with `workspace = true` is resolved through `[workspace.dependencies]` (a `package =` rename included) before the network-crate check. Paths resolve per file; a rename that crosses files is caught only where a `pub use` re-exports a watched name. A `Default::default()` is recognised as an adapter construction where the type is visible in the same file (a typed `let`, `static` or `const`, a function's return type, an in-file struct's field or `..Default::default()` rest, the `<T as Default>::default` form, and `Default::default` as a value in those positions); the scan is conservative there (any adapter name inside the declared type counts), but an adapter produced by inference across files, through a generic, or behind a trait object is the listed site that built it and is not seen. [RELEASE-HOLDS](../../RELEASE-HOLDS.md) row 35-2.a states what the release does not claim.
+
+## Amendment — story 35.3 (lane A1b, hole 1 closes)
+
+Amended 2026-12-21 by `pch/35.3`, in the same change as the code it governs. It supersedes the sentences above that
+say hole 1 stays `open`, that the stream classes only parse, that a raw-stream site is `pending_connector`, that the
+Postgres pool is story 3's, and that `configured_endpoints` takes three arguments; `contract.yaml` stays as written and
+this record is its amendment.
+
+- **`VettedAddrs`.** `maos_domain::outbound::VettedAddrs` is the one value a raw stream connects through. It comes only from
+  vetting a destination under a class's `Allowance` (`Allowance::vet_host_port(scheme, host, port, &resolver)`, or
+  `StreamPolicy::vet`, an `Allowance` plus the resolver a consumer holds); it exposes no address (its `Debug` prints a
+  count); and it connects only through `connect_std(deadline)` and, behind the optional `tokio` feature of `maos-domain`,
+  `connect_tokio(deadline)`, where `deadline` is an `Instant` shared by every attempt: a deadline that passes before or
+  during an attempt ends in `TimedOut`, any other failure in the last attempt's error. Every answer must pass, a mixed
+  public and private answer is refused unless the endpoint is declared, and a link-local or reserved answer is refused
+  whatever is declared. `maos-domain` gains `tokio` only behind that feature and no Postgres crate.
+- **Stream users.** Worker egress upstream (`worker_egress`, `connect_std`), the SIEM TLS sink (`siem`, `connect_std`), the
+  cohort dial (`cohort`, `connect_tokio`) and the collective Postgres pool (`postgres`, `connect_tokio` through
+  deadpool's `Manager::from_connect`). The contract's `streams.users` named three; story 2 handed over the Worker DNS
+  lookup and the pool.
+- **D-35.3-01 A.** A twelfth class `postgres`. Every pool connection to a TCP host is `VettedAddrs::connect_tokio` and the
+  protocol runs over that stream with `tokio_postgres` `connect_raw` (plaintext, v1.5 NoTls-only); an undeclared private or
+  loopback endpoint refuses the boot at schema init with the `outbound_*` code in the message and no connection at the
+  fixture. A Unix-socket host keeps deadpool's own connector. `StoreConfig::outbound` is `None` by default and then refuses
+  every TCP host.
+- **D-35.3-02 B.** A stream class declares in its own scheme: `siem` and `cohort` take `tls`, `postgres` takes `tcp`,
+  `worker_egress` keeps `http` and `https` (its upstream is HTTP), and the HTTP classes are unchanged. A declaration admits
+  exactly its host and port in its class; `declaration.form` is `<class>=<scheme>://<host>:<port>` with the scheme the
+  class's. `http` stays loopback-literal only.
+- **D-35.3-03 A.** The Worker proxy's scheme is today's rule: a literal loopback destination is plain `http`, every other
+  destination `https`; a declaration matches only the scheme the proxy will use. The code exemption for a literal loopback
+  destination is gone: it is `worker_egress=http://127.0.0.1:<port>`.
+- **D-35.3-04 C.** Worker egress resolves names through the Host's `BoundedResolver`, built in `maos-bin` with the egress's
+  10 s deadline and injected through `ProxyConfig::outbound`; `resolve_bounded` and its allow-list entry are deleted.
+- **D-35.3-05 B.** The SIEM sink's connector seam is deleted; the existing post-connect `CloseStage::BeforeHandshake` hook
+  (it receives the stream `VettedAddrs` opened) replaces it in tests.
+- **D-35.3-06 A.** A new allow-list kind `vetted_client` for a client session or pool built over a vetted stream (rustls
+  `ClientConnection::new`, the deadpool constructors); the gate accepts it only in a file that calls `.connect_std(` or
+  `.connect_tokio(` on a receiver that is knowably a `VettedAddrs` (it names the type or a `vet*` call, or is a name bound in the same function from a parameter typed `VettedAddrs` or a `let` typed or built from one); a call on a field, on a value of unknown type or inside a macro body does not count. `vetted_connector` is exactly `VettedAddrs::connect_std` and `connect_tokio` in `outbound.rs`.
+- **D-35.3-07 C, D-35.3-08 A.** The leg `claim.hole1.outbound` refuses an undeclared private answer for each HTTP class
+  (through `outbound_io::for_class` and `registry_port`) and each stream class, and checks the same answer is admitted when
+  declared; it reports the number of this Host's declarations per class, never their values and never judged. Without
+  `network` it runs the domain rule only and says which HTTP consumers the build lacks.
+- **D-35.3-09 B.** `outbound_io::configured_endpoints(settings, host, registry_uri, worker_grants)` also lists the SIEM
+  collector, the TCP collective store, every cohort peer of `MAOS_COHORT_DAEMON_CONFIG` and each literal loopback or private
+  Worker egress grant, as the `<scheme>://host:port` a `worker_egress` declaration takes (`http` for a loopback literal,
+  `https` otherwise).
+- **D-35.3-11 B.** The kind `pending_connector`, its rule and its test are removed; the strict schema refuses the word.
+- **Hole 1 is `closed`** with `claim.hole1.outbound`; rows 23-0.b and 23-0b.a are rewritten, 35-2.a is lifted and 35-3.a
+  keeps what stays (`RELEASE-HOLDS.md`). The collective store's and Worker egress's former raw connects were the last
+  `pending_connector` entries. A new stream refusal has no warning release (E35-Q1): see `BREAKING.md` 2026-12-21.
+

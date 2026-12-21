@@ -433,7 +433,7 @@ fn the_local_key_seal_round_trips_and_the_siem_file_receives_a_record() {
     let kms = configure_kms_from_env(&maos_domain::outbound_declaration::Declarations::default())
         .expect("a valid local key selects")
         .expect("a KMS is configured");
-    let siem = configure_siem_from_env()
+    let siem = configure_siem_from_env(&maos_domain::outbound_declaration::Declarations::default())
         .expect("a file sink selects")
         .expect("a SIEM sink is configured");
     let sso = SsoEnv {

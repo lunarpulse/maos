@@ -1152,6 +1152,10 @@ fn tenant_child(
 ) -> std::process::Output {
     let mut command = child.command(mode);
     command
+        .envs(maos_bin::outbound_io::declaration_env(
+            None,
+            Some(&wire.url()),
+        ))
         .env("MAOS_LOOM_POSTGRES", wire.url())
         .env("MAOS_LOOM_HOME_TEAM", TENANT);
     trust.apply(&mut command, BEARER);
@@ -2334,6 +2338,10 @@ fn a_tenant_preflight_refusal_is_shown_only_after_authentication() {
     // A caller with the wrong bearer: the typed credential refusal, no tenant state.
     let mut command = child.command("collective-erase");
     command
+        .envs(maos_bin::outbound_io::declaration_env(
+            None,
+            Some(&wire.url()),
+        ))
         .env("MAOS_LOOM_POSTGRES", wire.url())
         .env("MAOS_LOOM_HOME_TEAM", TENANT);
     trust.apply(&mut command, BAD_BEARER);

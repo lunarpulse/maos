@@ -51,6 +51,7 @@ async fn store_for(team: &str, consent: FixedConsent) -> LoomLiteStore {
         connection_string: "host=127.0.0.1 port=1 dbname=unreachable".to_string(),
         home_region: "region-b".to_string(),
         home_team: team.to_string(),
+        outbound: Some(maos_domain::outbound::fixture::private_stream_policy()),
         ..StoreConfig::default()
     })
     .await

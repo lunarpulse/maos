@@ -175,6 +175,7 @@ async fn make_store(region: &str) -> LoomLiteStore {
     let store = LoomLiteStore::new(StoreConfig {
         connection_string: pg_conn(),
         home_region: region.to_string(),
+        outbound: Some(maos_domain::outbound::fixture::private_stream_policy()),
         ..StoreConfig::default()
     })
     .await
@@ -257,6 +258,7 @@ async fn make_cross_team_store(team: &str) -> LoomLiteStore {
         connection_string: pg_conn_team(team),
         home_region: CROSS_TEAM_REGION.to_string(),
         home_team: team.to_string(),
+        outbound: Some(maos_domain::outbound::fixture::private_stream_policy()),
         ..StoreConfig::default()
     })
     .await
@@ -539,6 +541,7 @@ async fn exercise_cross_team_row_matrix() {
         connection_string: pg_conn_team("team-b"),
         home_region: CROSS_TEAM_REGION.to_string(),
         home_team: "team-b".to_string(),
+        outbound: Some(maos_domain::outbound::fixture::private_stream_policy()),
         ..StoreConfig::default()
     })
     .await
@@ -1621,6 +1624,7 @@ async fn ap_degrade_real_partition() {
         connection_string: "host=127.0.0.1 port=1 dbname=nonexistent connect_timeout=1".to_string(),
         timeout_ms: 2000,
         home_region: "region-a".to_string(),
+        outbound: Some(maos_domain::outbound::fixture::private_stream_policy()),
         ..StoreConfig::default()
     })
     .await
@@ -2014,6 +2018,7 @@ async fn make_store_for(tag: char, region: &str) -> LoomLiteStore {
     let store = LoomLiteStore::new(StoreConfig {
         connection_string: pg_conn_for(tag),
         home_region: region.to_string(),
+        outbound: Some(maos_domain::outbound::fixture::private_stream_policy()),
         ..StoreConfig::default()
     })
     .await

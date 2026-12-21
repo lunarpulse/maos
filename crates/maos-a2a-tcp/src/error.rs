@@ -41,6 +41,10 @@ pub enum TcpTransportError {
     Io(String),
     /// Operator config / provisioning error (bad PEM, missing peer endpoint).
     Config(String),
+    /// Story 35.3 — the peer's endpoint is a private or loopback address the `cohort` class does
+    /// not declare (or a link-local or reserved one). Carries the `outbound_*` refusal code. No
+    /// socket was created.
+    OutboundRefused(&'static str),
     /// JSON-RPC protocol error after a successful handshake (e.g. parse error).
     Protocol(String),
     /// Story 21-3 / D-21-3-02 — the durable pin record names a runtime-promoted
@@ -119,6 +123,7 @@ impl TcpTransportError {
             TcpTransportError::ConnectFailed(m) => A2AError::ConnectFailed(m.clone()),
             TcpTransportError::Io(m) => A2AError::Io(m.clone()),
             TcpTransportError::Config(m) => A2AError::ConfigInvalid(m.clone()),
+            TcpTransportError::OutboundRefused(_) => A2AError::ConfigInvalid(self.to_string()),
             TcpTransportError::Protocol(m) => A2AError::TransportFailed(m.clone()),
             TcpTransportError::PinPromotionNotCarried { .. } => {
                 A2AError::ConfigInvalid(self.to_string())
@@ -173,6 +178,9 @@ impl fmt::Display for TcpTransportError {
             TcpTransportError::ConnectFailed(m) => write!(f, "connect failed: {m}"),
             TcpTransportError::Io(m) => write!(f, "io error: {m}"),
             TcpTransportError::Config(m) => write!(f, "config error: {m}"),
+            TcpTransportError::OutboundRefused(code) => {
+                write!(f, "cohort peer endpoint refused: {code}")
+            }
             TcpTransportError::Protocol(m) => write!(f, "protocol error: {m}"),
             TcpTransportError::PinPromotionNotCarried {
                 peer,

@@ -447,6 +447,9 @@ fn transparency_log_files(dir: &Path) -> Vec<PathBuf> {
 fn boot_hermetic_daemon(fixture: &Fixture) -> Result<(Child, u16, String), String> {
     let mut cmd = maos_command(fixture);
     cmd.env("MAOS_ONE_SHOT", "cohort-a2a-daemon")
+        .envs(maos_bin::outbound_io::cohort_declaration_env(
+            &fixture.config_path,
+        ))
         .env("MAOS_COHORT_DAEMON_CONFIG", &fixture.config_path);
     boot_until_listening(cmd)
 }
@@ -596,10 +599,13 @@ fn non_daemon_process_with_config_refuses_unrefreshable() {
     let mut cmd = maos_command(&fixture);
     // Config present, home team + postgres set, but NOT in cohort-a2a-daemon
     // mode → refreshable_source == false → SourceUnrefreshable.
-    cmd.env("MAOS_COHORT_DAEMON_CONFIG", &fixture.config_path)
-        .env("MAOS_LOOM_POSTGRES", "postgresql://unreached")
-        .env("MAOS_LOOM_HOME_TEAM", "team-a")
-        .env_remove("MAOS_ONE_SHOT");
+    cmd.envs(maos_bin::outbound_io::cohort_declaration_env(
+        &fixture.config_path,
+    ))
+    .env("MAOS_COHORT_DAEMON_CONFIG", &fixture.config_path)
+    .env("MAOS_LOOM_POSTGRES", "postgresql://unreached")
+    .env("MAOS_LOOM_HOME_TEAM", "team-a")
+    .env_remove("MAOS_ONE_SHOT");
     let (ok, stderr) = run_to_completion(cmd);
     assert!(
         !ok,
@@ -663,6 +669,7 @@ fn daemon_config_rejects_removed_own_boot_nonce() {
     std::fs::write(&stale_path, stale).unwrap();
     let mut cmd = maos_command(&fixture);
     cmd.env("MAOS_ONE_SHOT", "cohort-a2a-daemon")
+        .envs(maos_bin::outbound_io::cohort_declaration_env(&stale_path))
         .env("MAOS_COHORT_DAEMON_CONFIG", &stale_path);
     let (ok, stderr) = run_to_completion(cmd);
     assert!(
@@ -727,6 +734,10 @@ fn tenant_mode_boots_on_live_substrate() {
     let tenant_audit_db = fixture.dir.join("teams/team-a/transparency.sqlite");
     let mut cmd = maos_command(&fixture);
     cmd.env("MAOS_ONE_SHOT", "cohort-a2a-daemon")
+        .envs(maos_bin::outbound_io::declaration_env(
+            Some(&fixture.config_path),
+            Some(&conn),
+        ))
         .env("MAOS_COHORT_DAEMON_CONFIG", &fixture.config_path)
         .env("MAOS_LOOM_POSTGRES", &conn)
         .env("MAOS_LOOM_HOME_TEAM", "team-a");
@@ -741,6 +752,10 @@ fn tenant_mode_boots_on_live_substrate() {
     let mut route_cmd = maos_command(&fixture);
     route_cmd
         .args(["run", "spirits/researcher/manifest.toml", "--once"])
+        .envs(maos_bin::outbound_io::declaration_env(
+            Some(&fixture.config_path),
+            Some(&conn),
+        ))
         .env("MAOS_COHORT_DAEMON_CONFIG", &fixture.config_path)
         .env("MAOS_LOOM_POSTGRES", &conn)
         .env("MAOS_LOOM_HOME_TEAM", "team-a");
@@ -809,6 +824,10 @@ fn tenant_mode_boots_on_live_substrate() {
     let mut wrong_cmd = maos_command(&fixture);
     wrong_cmd
         .env("MAOS_ONE_SHOT", "cohort-a2a-daemon")
+        .envs(maos_bin::outbound_io::declaration_env(
+            Some(&fixture.config_path),
+            Some(&wrong_conn),
+        ))
         .env("MAOS_COHORT_DAEMON_CONFIG", &fixture.config_path)
         .env("MAOS_LOOM_POSTGRES", wrong_conn)
         .env("MAOS_LOOM_HOME_TEAM", "team-a");

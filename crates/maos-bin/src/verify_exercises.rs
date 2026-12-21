@@ -47,7 +47,7 @@ pub struct Spec {
 }
 
 /// The one inventory: stdout, the signed report and the tests all read this list.
-pub const SPECS: [Spec; 14] = [
+pub const SPECS: [Spec; 15] = [
     Spec {
         id: "invariant.i1",
         invariant: "I1",
@@ -161,6 +161,14 @@ pub const SPECS: [Spec; 14] = [
         adapter: "installed_spirits::anchored_pin over a PublisherPins file, with verify_installed_launch over a scratch registry root",
         limit: "scratch registry root and scratch pins; the Host's own pins file is only reported, never judged",
         produce: hole4,
+    },
+    Spec {
+        id: "claim.hole1.outbound",
+        invariant: "hole 1",
+        meaning: "an undeclared private or loopback answer is refused on every outbound path, HTTP and raw stream",
+        adapter: "outbound_io::for_class and registry_port for each HTTP class, Allowance vetting (VettedAddrs) for each stream class, over a fixture resolver",
+        limit: "a fixture resolver and scratch declarations; no connection is made, and the Host's own declarations are only counted per class, never judged",
+        produce: hole1,
     },
 ];
 
@@ -2193,6 +2201,249 @@ fn hole4_judge(
     })
 }
 
+/// The fixture resolver of the hole-1 leg (`maos_domain::outbound::fixture` is test support and
+/// the gate fails any production use of it): every name answers one private address.
+struct Hole1Resolver(std::net::Ipv4Addr);
+
+impl Hole1Resolver {
+    /// The answer of the pure rule: a private address, never dialed.
+    const PRIVATE: Self = Self(std::net::Ipv4Addr::new(10, 7, 7, 7));
+    /// The answer of the factory paths: loopback, so a declared request reaches only this leg's
+    /// own scratch listener.
+    #[cfg(feature = "network")]
+    const LOOPBACK: Self = Self(std::net::Ipv4Addr::LOCALHOST);
+}
+
+impl maos_domain::outbound::ResolveHost for Hole1Resolver {
+    fn resolve(
+        &self,
+        _host: &str,
+        _port: u16,
+    ) -> Result<Vec<std::net::IpAddr>, maos_domain::outbound::ResolveFailed> {
+        Ok(vec![std::net::IpAddr::V4(self.0)])
+    }
+}
+
+const HOLE1_HOST: &str = "hole1-witness.invalid";
+
+/// The scheme a class's declaration carries and its witness endpoint text.
+fn hole1_endpoint(class: maos_domain::outbound_declaration::OutboundClass) -> String {
+    use maos_domain::outbound_declaration::Scheme;
+    let scheme = class.schemes().last().copied().unwrap_or(Scheme::Https);
+    format!("{}://{HOLE1_HOST}:8443", scheme.as_str())
+}
+
+/// One class's pure rule: an undeclared private answer, and a literal loopback for a stream class,
+/// are refused with an `outbound_*` code, and the same private answer is admitted once the exact
+/// endpoint is declared (a rule that refuses everything fails the leg). `Err` names the class.
+fn hole1_rule(
+    class: maos_domain::outbound_declaration::OutboundClass,
+    http: bool,
+) -> Result<(), &'static str> {
+    use maos_domain::outbound::{Allowance, OutboundPolicy};
+    use maos_domain::outbound_declaration::{parse_element, Scheme};
+    let resolver = Hole1Resolver::PRIVATE;
+    let undeclared = Allowance::new(OutboundPolicy::strict(), Arc::from(Vec::new()));
+    let (_, endpoint) = parse_element(&format!("{}={}", class.as_str(), hole1_endpoint(class)))
+        .map_err(|_| "a witness declaration did not parse")?;
+    let declared = Allowance::new(OutboundPolicy::strict(), Arc::from(vec![endpoint.clone()]));
+    let scheme = endpoint.scheme();
+    let refused = |code: &str| code.starts_with("outbound_");
+    if http {
+        let url = format!("{}://{HOLE1_HOST}:8443/", scheme.as_str());
+        match undeclared.vet_url(&url, &resolver) {
+            Err(refusal) if refused(refusal.code()) => {}
+            _ => return Err("an undeclared private answer was not refused"),
+        }
+        if declared.vet_url(&url, &resolver).is_err() {
+            return Err("the declared endpoint was refused");
+        }
+    } else {
+        match undeclared.vet_host_port(scheme, HOLE1_HOST, 8443, &resolver) {
+            Err(refusal) if refused(refusal.code()) => {}
+            _ => return Err("an undeclared private answer was not refused"),
+        }
+        match undeclared.vet_host_port(scheme, "127.0.0.1", 8443, &resolver) {
+            Err(refusal) if refused(refusal.code()) => {}
+            _ => return Err("an undeclared loopback address was not refused"),
+        }
+        if declared
+            .vet_host_port(scheme, HOLE1_HOST, 8443, &resolver)
+            .is_err()
+        {
+            return Err("the declared endpoint was refused");
+        }
+        // Declared in another class's scheme admits nothing.
+        if !matches!(scheme, Scheme::Http | Scheme::Https)
+            && declared
+                .vet_host_port(Scheme::Https, HOLE1_HOST, 8443, &resolver)
+                .is_ok()
+        {
+            return Err("a declaration of another scheme admitted the endpoint");
+        }
+    }
+    Ok(())
+}
+
+/// The production HTTP port of `class` built over `declarations` and the fixture resolver:
+/// this is `outbound_io::for_class` (and `registry_port`), not a copy of it.
+#[cfg(feature = "network")]
+fn hole1_port(
+    class: maos_domain::outbound_declaration::OutboundClass,
+    declarations: &maos_domain::outbound_declaration::Declarations,
+) -> Result<maos_domain::outbound::PolicedPort, Unavailable> {
+    use crate::outbound_io::{for_class, Inner};
+    use maos_domain::outbound::OutboundPolicy;
+    use maos_domain::outbound_declaration::OutboundClass;
+    let timed = || Inner::TimedHttp(maos_secrets::timed_http::Timeouts::default());
+    let recipe = match class {
+        OutboundClass::Provider | OutboundClass::Mcp => Inner::Kernel,
+        OutboundClass::Registry => {
+            return crate::outbound_io::registry_port(
+                declarations,
+                "http://127.0.0.1:9/mcp",
+                &maos_registry::security::RegistrySecurityConfig::development_loopback(),
+                Hole1Resolver::LOOPBACK,
+            )
+            .step("the registry port");
+        }
+        _ => timed(),
+    };
+    Ok(for_class(
+        class,
+        declarations,
+        Hole1Resolver::LOOPBACK,
+        OutboundPolicy::strict(),
+        recipe,
+    ))
+}
+
+/// One HTTP class through its production factory path (`build`): the witness name answers loopback
+/// (so the declared request can only reach a scratch listener of this leg, which hangs up), an
+/// undeclared request is refused with an `outbound_*` code, and the same request is not refused by
+/// the policy once its exact endpoint is declared in the class. A factory that stops passing
+/// declarations to its policy fails the second half.
+#[cfg(feature = "network")]
+fn hole1_http(
+    class: maos_domain::outbound_declaration::OutboundClass,
+    build: &dyn Fn(
+        maos_domain::outbound_declaration::OutboundClass,
+        &maos_domain::outbound_declaration::Declarations,
+    ) -> Result<maos_domain::outbound::PolicedPort, Unavailable>,
+) -> Result<Result<(), &'static str>, Unavailable> {
+    use maos_domain::outbound_declaration::Declarations;
+    use maos_domain::ports::io_subsystem::{IoError, IoSubsystemPort};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").step("a scratch listener")?;
+    listener.set_nonblocking(true).step("a scratch listener")?;
+    let port = listener.local_addr().step("a scratch listener")?.port();
+    let stop = Arc::new(AtomicBool::new(false));
+    let halt = Arc::clone(&stop);
+    let hangup = std::thread::spawn(move || {
+        while !halt.load(Ordering::SeqCst) {
+            match listener.accept() {
+                Ok(_) => {}
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(2)),
+            }
+        }
+    });
+    let url = format!("https://{HOLE1_HOST}:{port}/");
+    let outbound_refusal = |result: Result<Vec<u8>, IoError>| matches!(result, Err(IoError::InvalidUrl(code)) if code.starts_with("outbound_"));
+    let verdict = (|| {
+        let undeclared = build(class, &Declarations::default())?;
+        if !outbound_refusal(undeclared.http_get(&url)) {
+            return Ok(Err(
+                "an undeclared private answer reached the HTTP factory's port",
+            ));
+        }
+        let declarations = Declarations::parse(&format!("{}=https://{HOLE1_HOST}:{port}", class))
+            .step("the witness declaration")?;
+        let declared = build(class, &declarations)?;
+        if outbound_refusal(declared.http_get(&url)) {
+            return Ok(Err(
+                "a declared endpoint was refused by the HTTP factory's port",
+            ));
+        }
+        Ok(Ok(()))
+    })();
+    stop.store(true, Ordering::SeqCst);
+    let _ = hangup.join();
+    verdict
+}
+
+/// C-8 `claim.hole1.outbound`: for each HTTP class the production factory and for each stream class
+/// the stream vetting refuse a private answer nobody declared, and admit it once the exact endpoint
+/// is declared. Reports how many declarations this Host holds per class, never their values and
+/// never judged (D-35.3-07 C). Without `network` the HTTP classes run the domain rule only
+/// (D-35.3-08 A) and the evidence says which HTTP consumers this build lacks.
+// maos-control: outbound_policy
+fn hole1(_: &Path, settings: &EffectiveSettings) -> Produced {
+    use maos_domain::outbound_declaration::{Declarations, OutboundClass};
+    const STREAMS: [OutboundClass; 4] = [
+        OutboundClass::Siem,
+        OutboundClass::Cohort,
+        OutboundClass::WorkerEgress,
+        OutboundClass::Postgres,
+    ];
+    let mut judged = Ok(());
+    let mut fail = |rule: &'static str| {
+        if judged.is_ok() {
+            judged = Err(Violation {
+                invariant: "hole 1",
+                rule,
+            });
+        }
+    };
+    let (mut http, mut streams) = (0u32, 0u32);
+    #[cfg_attr(not(feature = "network"), allow(unused_mut, unused_variables))]
+    let mut factory = 0u32;
+    for class in OutboundClass::ALL {
+        let is_stream = STREAMS.contains(&class);
+        // Worker egress is an HTTP upstream reached through its own stream vetting.
+        match hole1_rule(class, !is_stream) {
+            Ok(()) if is_stream => streams += 1,
+            Ok(()) => http += 1,
+            Err(rule) => fail(rule),
+        }
+        #[cfg(feature = "network")]
+        if !is_stream {
+            match hole1_http(class, &hole1_port)? {
+                Ok(()) => factory += 1,
+                Err(rule) => fail(rule),
+            }
+        }
+    }
+    let built = if cfg!(feature = "network") {
+        format!("{factory} through outbound_io::for_class or registry_port")
+    } else {
+        "none through the factory: this build has no HTTP consumers (no `network`), so the domain rule alone was run".to_owned()
+    };
+    let host = match crate::outbound_io::declarations_from_var(
+        settings
+            .get(crate::outbound_io::DECLARATIONS_ENV)
+            .map(std::ffi::OsString::from),
+    ) {
+        Err(_) => "this Host's outbound declarations are refused at boot".to_owned(),
+        Ok(declarations) if declarations.is_empty() => "this Host declares none".to_owned(),
+        Ok(declarations) => {
+            let counts = OutboundClass::ALL
+                .into_iter()
+                .filter_map(|class| {
+                    let n = Declarations::for_class(&declarations, class).len();
+                    (n > 0).then(|| format!("{} {n}", class.as_str()))
+                })
+                .collect::<Vec<_>>();
+            format!("this Host declares {}", counts.join(", "))
+        }
+    };
+    Ok(Measured {
+        judged,
+        evidence: format!(
+            "{http} HTTP classes and {streams} stream classes refused an undeclared private answer and admitted it once declared ({built}); {host}"
+        ),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2207,6 +2458,45 @@ mod tests {
         let measured = decide(Err(VIOLATION), "counts".into(), false, "needs more")
             .expect("a violation is measured, not unavailable");
         assert_eq!(measured.judged, Err(VIOLATION));
+    }
+
+    /// The hole-1 leg judges each HTTP class through the factory it is handed: the production one
+    /// passes both halves, a factory that ignores declarations fails the admitted half, and one
+    /// that admits everything fails the refused half.
+    #[cfg(feature = "network")]
+    #[test]
+    fn the_hole_1_leg_fails_a_factory_that_ignores_declarations_or_admits_everything() {
+        use maos_domain::outbound::OutboundPolicy;
+        use maos_domain::outbound_declaration::{Declarations, OutboundClass};
+        for class in [
+            OutboundClass::Provider,
+            OutboundClass::Registry,
+            OutboundClass::Kms,
+            OutboundClass::Otlp,
+        ] {
+            assert_eq!(hole1_http(class, &hole1_port).unwrap(), Ok(()), "{class}");
+            let ignoring = |class: OutboundClass, _: &Declarations| {
+                hole1_port(class, &Declarations::default())
+            };
+            assert_eq!(
+                hole1_http(class, &ignoring).unwrap(),
+                Err("a declared endpoint was refused by the HTTP factory's port"),
+                "{class}"
+            );
+        }
+        let admitting = |class: OutboundClass, declarations: &Declarations| {
+            Ok(crate::outbound_io::for_class(
+                class,
+                declarations,
+                Hole1Resolver::LOOPBACK,
+                OutboundPolicy::strict().allow_private(),
+                crate::outbound_io::Inner::TimedHttp(maos_secrets::timed_http::Timeouts::default()),
+            ))
+        };
+        assert_eq!(
+            hole1_http(OutboundClass::Kms, &admitting).unwrap(),
+            Err("an undeclared private answer reached the HTTP factory's port")
+        );
     }
 
     #[test]

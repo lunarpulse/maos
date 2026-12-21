@@ -362,6 +362,9 @@ async fn cross_host_bind_refuses_the_zero_own_boot_nonce() {
         None,
     )
     .await
+    .map(|transport| {
+        transport.with_outbound(maos_domain::outbound::fixture::private_stream_policy())
+    })
     .err()
     .expect("bind must refuse boot_nonce = 0 before any identity work");
     assert!(
@@ -413,6 +416,9 @@ hex = "0000000000000000000000000000000000000000000000000000000000000000"
         None,
     )
     .await
+    .map(|transport| {
+        transport.with_outbound(maos_domain::outbound::fixture::private_stream_policy())
+    })
     .err()
     .expect("bind must refuse a zero-nonce peer pin");
     assert!(

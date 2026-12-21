@@ -17,8 +17,12 @@
 //! - a crate depends on a network client crate (`[dependencies]`, `[build-dependencies]`, target tables) and is
 //!   not listed for it, or a listed dependent no longer does;
 //! - an entry's kind does not fit its place (`adapter_factory` outside `outbound_io.rs`, `vetted_connector`
-//!   outside `maos-domain`'s `outbound.rs`), or a `pending_connector` is listed while hole 1 is `closed` in
-//!   `docs/controls/failure-modes.toml`.
+//!   outside `maos-domain`'s `outbound.rs`), or a `vetted_client` entry sits in a file that calls neither
+//!   `VettedAddrs::connect_std` nor `connect_tokio` (a client session or pool is listed only beside the
+//!   vetted connect that feeds it). A `.connect_std(..)`/`.connect_tokio(..)` counts only when its
+//!   receiver is knowably a `VettedAddrs`: it names the type or a `vet*` call, or it is a name bound in the
+//!   same function from a parameter typed `VettedAddrs` or a `let` typed or built from one; a call in a
+//!   macro body, on a field, or on a value of unknown type does not count.
 //!
 //! The scan skips `#[cfg(test)]` and `#[test]` items (including out-of-line `#[cfg(test)] mod x;` files);
 //! `tests/`, `benches/` and `examples/` are outside `src`. Items under any other `cfg` are scanned.
@@ -36,10 +40,8 @@ use syn::visit::Visit;
 
 const ALLOW_LIST: &str = "xtask/outbound-sites.toml";
 const SCHEMA: &str = "maos.outbound-sites.v1";
-const FAILURE_MODES: &str = "docs/controls/failure-modes.toml";
 const FACTORY_FILE: &str = "crates/maos-bin/src/outbound_io.rs";
 const VETTED_FILE: &str = "crates/maos-domain/src/outbound.rs";
-const HOLE: i64 = 1;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -90,9 +92,11 @@ enum Kind {
     Adapter,
     AdapterFactory,
     VettedConnector,
+    /// A client session or pool built over a stream `VettedAddrs` opened (rustls `ClientConnection`,
+    /// the Postgres pool); accepted only in a file that also calls `VettedAddrs::connect_*`.
+    VettedClient,
     Listener,
     OperatorTool,
-    PendingConnector,
     Fixture,
     Resolver,
     BuildGenerated,
@@ -126,6 +130,8 @@ enum Class {
     AdapterCtor,
     /// The `maos_domain::outbound::fixture` helper: never listable in production code.
     Fixture,
+    /// A `.connect_std(..)` or `.connect_tokio(..)` call: the vetted connect, never listed.
+    VettedUse,
 }
 
 /// `(path, enclosing function, api)`.
@@ -156,6 +162,56 @@ const CLIENT_ROOTS: &[&str] = &[
     "deadpool_postgres",
 ];
 const METHOD_APIS: &[&str] = &["to_socket_addrs", "create_pool"];
+/// The only two ways a `VettedAddrs` connects; a call marks its file as a vetted-connector user.
+const VETTED_METHODS: &[&str] = &["connect_std", "connect_tokio"];
+
+/// Whether a syntax tree names `VettedAddrs` or calls a `vet*` function or method.
+struct VettedMention(bool);
+
+impl<'ast> Visit<'ast> for VettedMention {
+    fn visit_path_segment(&mut self, seg: &'ast syn::PathSegment) {
+        if seg.ident == "VettedAddrs" {
+            self.0 = true;
+        }
+        syn::visit::visit_path_segment(self, seg);
+    }
+    fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+        if call.method.to_string().starts_with("vet") {
+            self.0 = true;
+        }
+        syn::visit::visit_expr_method_call(self, call);
+    }
+    fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+        if let syn::Expr::Path(p) = &*call.func {
+            if p.path
+                .segments
+                .last()
+                .is_some_and(|s| s.ident.to_string().starts_with("vet"))
+            {
+                self.0 = true;
+            }
+        }
+        syn::visit::visit_expr_call(self, call);
+    }
+}
+
+fn mentions_vetted_type(ty: &syn::Type) -> bool {
+    let mut mention = VettedMention(false);
+    mention.visit_type(ty);
+    mention.0
+}
+
+/// Every identifier a pattern binds.
+fn pat_idents(pat: &syn::Pat, out: &mut BTreeSet<String>) {
+    struct Idents<'a>(&'a mut BTreeSet<String>);
+    impl<'ast> Visit<'ast> for Idents<'_> {
+        fn visit_pat_ident(&mut self, ident: &'ast syn::PatIdent) {
+            self.0.insert(ident.ident.to_string());
+            syn::visit::visit_pat_ident(self, ident);
+        }
+    }
+    Idents(out).visit_pat(pat);
+}
 
 fn type_fn(prev: &str, last: &str) -> Option<Class> {
     match prev {
@@ -247,6 +303,9 @@ struct FileScan<'a> {
     adapter_fields: BTreeMap<String, Vec<(String, String)>>,
     /// The adapter named by the return type of each enclosing function.
     returns: Vec<Option<String>>,
+    /// Per enclosing function, the names known to hold a `VettedAddrs` (a parameter typed so, or a
+    /// `let` typed or built from `VettedAddrs` or a `vet*` call).
+    vetted: Vec<BTreeSet<String>>,
 }
 
 impl<'a> FileScan<'a> {
@@ -305,6 +364,41 @@ impl<'a> FileScan<'a> {
             }
         }
         self.returns.push(adapter);
+        let mut known = BTreeSet::new();
+        for input in &sig.inputs {
+            if let syn::FnArg::Typed(typed) = input {
+                if mentions_vetted_type(&typed.ty) {
+                    pat_idents(&typed.pat, &mut known);
+                }
+            }
+        }
+        self.vetted.push(known);
+    }
+
+    /// Whether a `connect_*` receiver is knowably a `VettedAddrs`: it names the type or a `vet*`
+    /// call (`policy.vet(..)?.connect_std(..)`), or it is a name bound to one in this function.
+    fn receiver_is_vetted(&self, receiver: &syn::Expr) -> bool {
+        let mut mention = VettedMention(false);
+        mention.visit_expr(receiver);
+        if mention.0 {
+            return true;
+        }
+        let mut inner = receiver;
+        loop {
+            match inner {
+                syn::Expr::Paren(p) => inner = &p.expr,
+                syn::Expr::Group(g) => inner = &g.expr,
+                syn::Expr::Reference(r) => inner = &r.expr,
+                _ => break,
+            }
+        }
+        match inner {
+            syn::Expr::Path(p) if p.path.segments.len() == 1 => self
+                .vetted
+                .last()
+                .is_some_and(|known| known.contains(&p.path.segments[0].ident.to_string())),
+            _ => false,
+        }
     }
 
     fn default_of(&mut self, adapter: String) {
@@ -324,6 +418,7 @@ impl<'a> FileScan<'a> {
             test_mods: Vec::new(),
             adapter_fields: BTreeMap::new(),
             returns: Vec::new(),
+            vetted: Vec::new(),
         }
     }
 
@@ -478,6 +573,7 @@ impl<'ast, 'a> Visit<'ast> for FileScan<'a> {
         self.enter_fn(&item.sig, &item.block);
         syn::visit::visit_item_fn(self, item);
         self.returns.pop();
+        self.vetted.pop();
         self.stack.pop();
     }
 
@@ -500,6 +596,17 @@ impl<'ast, 'a> Visit<'ast> for FileScan<'a> {
     }
 
     fn visit_local(&mut self, local: &'ast syn::Local) {
+        let typed_vetted = matches!(&local.pat, syn::Pat::Type(t) if mentions_vetted_type(&t.ty));
+        let built_vetted = local.init.as_ref().is_some_and(|init| {
+            let mut mention = VettedMention(false);
+            mention.visit_expr(&init.expr);
+            mention.0
+        });
+        if typed_vetted || built_vetted {
+            if let Some(known) = self.vetted.last_mut() {
+                pat_idents(&local.pat, known);
+            }
+        }
         if self.phase == Phase::Scan {
             if let (syn::Pat::Type(typed), Some(init)) = (&local.pat, &local.init) {
                 if Self::is_default(&init.expr) {
@@ -613,6 +720,7 @@ impl<'ast, 'a> Visit<'ast> for FileScan<'a> {
         self.enter_fn(&item.sig, &item.block);
         syn::visit::visit_impl_item_fn(self, item);
         self.returns.pop();
+        self.vetted.pop();
         self.stack.pop();
     }
 
@@ -719,6 +827,9 @@ impl<'ast, 'a> Visit<'ast> for FileScan<'a> {
         let name = call.method.to_string();
         if METHOD_APIS.contains(&name.as_str()) {
             self.record(format!(".{name}"), Class::Site, name);
+        } else if VETTED_METHODS.contains(&name.as_str()) && self.receiver_is_vetted(&call.receiver)
+        {
+            self.record(format!(".{name}"), Class::VettedUse, name);
         }
         syn::visit::visit_expr_method_call(self, call);
     }
@@ -916,23 +1027,6 @@ fn dependents(
     found
 }
 
-fn hole_closed(root: &Path) -> Result<bool, String> {
-    let text = std::fs::read_to_string(root.join(FAILURE_MODES)).map_err(|e| e.to_string())?;
-    let table: toml::Value = toml::from_str(&text).map_err(|e| e.to_string())?;
-    let status = table
-        .get("hole")
-        .and_then(|h| h.as_array())
-        .and_then(|holes| {
-            holes
-                .iter()
-                .find(|h| h.get("id").and_then(|i| i.as_integer()) == Some(HOLE))
-        })
-        .and_then(|h| h.get("status"))
-        .and_then(|s| s.as_str())
-        .ok_or_else(|| format!("hole {HOLE} has no status"))?;
-    Ok(status == "closed")
-}
-
 fn site_at(path: &str, function: &str, api: &str) -> String {
     format!("{path}::{function} [{api}]")
 }
@@ -1027,6 +1121,7 @@ pub fn audit(root: &Path) -> Vec<Finding> {
                     );
                 }
             }
+            Class::VettedUse => {}
             _ => match listed.get(&(path.clone(), function.clone(), api.clone())) {
                 None => find(
                     &mut out,
@@ -1056,10 +1151,26 @@ pub fn audit(root: &Path) -> Vec<Finding> {
             }
         }
     }
+    // A client session or pool is listed only beside the vetted connect that feeds it.
+    let vetted_files: BTreeSet<&str> = hits
+        .iter()
+        .filter(|(_, (class, _, _))| *class == Class::VettedUse)
+        .map(|((path, _, _), _)| path.as_str())
+        .collect();
+    for (key, (kind, _)) in &listed {
+        if *kind == Kind::VettedClient && !vetted_files.contains(key.0.as_str()) {
+            find(
+                &mut out,
+                "vetted-client-without-connector",
+                site_at(&key.0, &key.1, &key.2),
+                "`vetted_client` belongs only in a file that calls `VettedAddrs::connect_std` or `connect_tokio`",
+            );
+        }
+    }
     for key in listed.keys() {
         if !hits
             .get(key)
-            .is_some_and(|(class, _, _)| *class != Class::Fixture)
+            .is_some_and(|(class, _, _)| *class != Class::Fixture && *class != Class::VettedUse)
         {
             find(
                 &mut out,
@@ -1111,19 +1222,6 @@ pub fn audit(root: &Path) -> Vec<Finding> {
         );
     }
 
-    // Raw-stream sites exist only while hole 1 is open.
-    if list.site.iter().any(|s| s.kind == Kind::PendingConnector) {
-        match hole_closed(root) {
-            Ok(false) => {}
-            Ok(true) => find(
-                &mut out,
-                "pending-connector-hole-closed",
-                FAILURE_MODES,
-                "hole 1 is `closed`; every `pending_connector` entry must be gone (replaced by `vetted_connector`)",
-            ),
-            Err(error) => find(&mut out, "hole-table-unreadable", FAILURE_MODES, error),
-        }
-    }
     out.sort_by(|a, b| (a.rule, &a.at).cmp(&(b.rule, &b.at)));
     out
 }
@@ -1172,12 +1270,9 @@ reason = "the frozen adapter"
 path = "crates/net/src/lib.rs"
 function = "dial"
 api = "TcpStream::connect"
-kind = "pending_connector"
+kind = "operator_tool"
 reason = "story 3"
 "#;
-
-    const HOLES: &str =
-        "[[hole]]\nid = 1\nname = \"outbound\"\nstatus = \"open\"\nowner = \"E35\"\n";
 
     const NET_SRC: &str =
         "pub fn dial() { let _ = std::net::TcpStream::connect(\"127.0.0.1:9\"); }\n";
@@ -1192,7 +1287,6 @@ reason = "story 3"
                 dir: tempfile::tempdir().unwrap(),
             };
             tree.put(ALLOW_LIST, LIST);
-            tree.put(FAILURE_MODES, HOLES);
             tree.put("crates/net/src/lib.rs", NET_SRC);
             tree.put(
                 "crates/net/Cargo.toml",
@@ -1495,31 +1589,110 @@ reason = "story 3"
     }
 
     #[test]
-    fn a_pending_connector_needs_hole_one_open() {
+    fn the_pending_connector_kind_is_gone() {
         let tree = Tree::new();
-        tree.put(FAILURE_MODES, &HOLES.replace("open", "closed"));
-        assert_eq!(tree.rules(), vec!["pending-connector-hole-closed"]);
-        // With no pending entry a closed hole is fine.
-        tree.list(|t| t.replace("pending_connector", "operator_tool"));
+        tree.list(|t| t.replace("operator_tool", "pending_connector"));
+        assert_eq!(tree.rules(), vec!["list-unparsable"]);
+    }
+
+    #[test]
+    fn a_raw_connect_beside_a_vetted_use_is_still_unlisted() {
+        let tree = Tree::new();
+        tree.put(
+            "crates/net/src/sink.rs",
+            "pub fn send(v: &Vetted) { let _ = v.connect_std(d); let _ = std::net::TcpStream::connect(\"127.0.0.1:9\"); }\n",
+        );
+        let found = tree.finds("unlisted-site");
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(
+            found[0].at,
+            "crates/net/src/sink.rs::send [TcpStream::connect]"
+        );
+        // The vetted call itself is not a site and needs no entry.
+        assert!(!found.iter().any(|f| f.at.contains("connect_std")));
+    }
+
+    #[test]
+    fn a_tokio_connect_through_an_alias_is_unlisted() {
+        let tree = Tree::new();
+        tree.put(
+            "crates/net/src/async_dial.rs",
+            "use tokio::net as n;\nuse n::TcpStream as Sock;\npub async fn dial() { let _ = Sock::connect(\"h:1\").await; }\n",
+        );
+        let found = tree.finds("unlisted-site");
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(
+            found[0].at,
+            "crates/net/src/async_dial.rs::dial [TcpStream::connect]"
+        );
+    }
+
+    #[test]
+    fn only_a_receiver_knowably_vetted_counts_as_a_vetted_connect() {
+        let tree = Tree::new();
+        let session = "[[site]]\npath = \"crates/net/src/tls.rs\"\nfunction = \"open\"\napi = \"ClientConnection::new\"\nkind = \"vetted_client\"\nreason = \"x\"\n";
+        tree.list(|t| format!("{t}\n{session}"));
+        // An unrelated type's `connect_std`, a field, and a macro body do not satisfy the entry.
+        for body in [
+            "pub fn open(p: &Pool) { let _ = p.connect_std(d); let _ = rustfmt::ClientConnection::new(c, n); }",
+            "pub fn open(&self) { let _ = self.vetted.connect_tokio(d); let _ = rustls::ClientConnection::new(c, n); }",
+            "pub fn open() { let p = Pool::new(); let _ = p.connect_std(d); let _ = rustls::ClientConnection::new(c, n); }",
+            "pub fn open(p: &Pool) { let _ = format!(\"{:?}\", p.connect_std(d)); let _ = rustls::ClientConnection::new(c, n); }",
+        ] {
+            tree.put("crates/net/src/tls.rs", &format!("{body}\n"));
+            assert!(
+                tree.rules().contains(&"vetted-client-without-connector"),
+                "{body}: {:?}",
+                tree.rules()
+            );
+        }
+        // A parameter typed so, a binding typed or built from one, and a chained vet call do.
+        for body in [
+            "pub fn open(v: &VettedAddrs) { let _ = v.connect_std(d); let _ = rustls::ClientConnection::new(c, n); }",
+            "pub fn open(p: &Policy) { let v = p.vet(a, b, c)?; let _ = v.connect_tokio(d); let _ = rustls::ClientConnection::new(c, n); }",
+            "pub fn open(p: &Policy) { let v: VettedAddrs = make(); let _ = v.connect_std(d); let _ = rustls::ClientConnection::new(c, n); }",
+            "pub fn open(p: &Policy) { let _ = p.vet(a, b, c)?.connect_std(d); let _ = rustls::ClientConnection::new(c, n); }",
+        ] {
+            tree.put("crates/net/src/tls.rs", &format!("{body}\n"));
+            assert_eq!(tree.rules(), Vec::<&str>::new(), "{body}");
+        }
+        // A name typed `VettedAddrs` in another function is not known in this one.
+        tree.put(
+            "crates/net/src/tls.rs",
+            "pub fn a(v: &VettedAddrs) { let _ = v.len(); }\npub fn open(v: &Other) { let _ = v.connect_std(d); let _ = rustls::ClientConnection::new(c, n); }\n",
+        );
+        assert_eq!(tree.rules(), vec!["vetted-client-without-connector"]);
+    }
+
+    #[test]
+    fn a_vetted_client_needs_a_vetted_connect_in_its_file() {
+        let tree = Tree::new();
+        let session = "[[site]]\npath = \"crates/net/src/tls.rs\"\nfunction = \"open\"\napi = \"ClientConnection::new\"\nkind = \"vetted_client\"\nreason = \"x\"\n";
+        tree.list(|t| format!("{t}\n{session}"));
+        tree.put(
+            "crates/net/src/tls.rs",
+            "pub fn open() { let _ = rustls::ClientConnection::new(c, n); }\n",
+        );
+        assert_eq!(tree.rules(), vec!["vetted-client-without-connector"]);
+        tree.put(
+            "crates/net/src/tls.rs",
+            "pub fn open(v: &VettedAddrs) { let _ = v.connect_tokio(d); let _ = rustls::ClientConnection::new(c, n); }\n",
+        );
         assert_eq!(tree.rules(), Vec::<&str>::new());
-        // A pending entry with an unreadable table fails rather than passes.
-        let tree = Tree::new();
-        fs::remove_file(tree.dir.path().join(FAILURE_MODES)).unwrap();
-        assert_eq!(tree.rules(), vec!["hole-table-unreadable"]);
     }
 
     #[test]
     fn kinds_must_fit_their_place_and_entries_need_a_reason() {
         let tree = Tree::new();
         tree.list(|t| {
-            t.replace("pending_connector", "adapter_factory")
+            t.replace("operator_tool", "adapter_factory")
                 .replace("reason = \"story 3\"", "reason = \" \"")
         });
         assert_eq!(
             tree.rules(),
             vec!["entry-reason-missing", "factory-kind-elsewhere"]
         );
-        tree.list(|t| t.replace("pending_connector", "vetted_connector"));
+        tree.list(|t| t.replace("operator_tool", "vetted_connector"));
         assert_eq!(tree.rules(), vec!["vetted-kind-elsewhere"]);
         tree.list(|t| format!("{t}\n[[site]]\npath = \"crates/net/src/lib.rs\"\nfunction = \"dial\"\napi = \"TcpStream::connect\"\nkind = \"listener\"\nreason = \"x\"\n"));
         assert_eq!(tree.rules(), vec!["duplicate-entry"]);

@@ -222,6 +222,9 @@ pub fn boot_daemon(fixture: &Fixture) -> Result<(Child, u16, u16, String), Strin
         .env("HOME", &fixture.dir)
         .env("MAOS_OLLAMA_URL", "skip")
         .env("MAOS_ONE_SHOT", "cohort-a2a-daemon")
+        .envs(maos_bin::outbound_io::cohort_declaration_env(
+            &fixture.config_path,
+        ))
         .env("MAOS_COHORT_DAEMON_CONFIG", &fixture.config_path)
         .env("MAOS_OPERATOR_BEARER_TOKEN", OPERATOR_TOKEN)
         .env("MAOS_OPERATOR_HTTP_BIND", "127.0.0.1:0")
@@ -418,6 +421,9 @@ pub async fn drive_a_signed_rotation(tag: &str) -> Rotation {
             None,
         )
         .await
+        .map(|transport| {
+            transport.with_outbound(maos_domain::outbound::fixture::private_stream_policy())
+        })
         .expect("host-b endpoint binds"),
     );
 

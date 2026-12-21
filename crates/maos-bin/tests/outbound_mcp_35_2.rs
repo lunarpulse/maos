@@ -410,7 +410,8 @@ fn configured_endpoints_lists_each_mcp_server_and_its_oauth_issuer() {
     assert!(mcp(maos_bin::outbound_io::configured_endpoints(
         &settings(&[]),
         None,
-        None
+        None,
+        &[]
     ))
     .is_empty());
     let found = mcp(maos_bin::outbound_io::configured_endpoints(
@@ -422,6 +423,7 @@ fn configured_endpoints_lists_each_mcp_server_and_its_oauth_issuer() {
         ]),
         None,
         None,
+        &[],
     ));
     assert_eq!(
         found,

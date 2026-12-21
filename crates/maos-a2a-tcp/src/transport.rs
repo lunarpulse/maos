@@ -29,14 +29,18 @@ use maos_a2a_core::{
     InMemoryTofuPinStore, PeerRefusalDirection, TofuPinStore,
 };
 use maos_domain::frame::IacFrame;
+use maos_domain::outbound::{
+    OutboundPolicy, ResolveFailed, ResolveHost, StreamPolicy, VettedAddrs,
+};
+use maos_domain::outbound_declaration::{Endpoint, Scheme};
 use maos_spirit_abi::identity::HostId;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::{ClientConfig, ServerConfig};
 use std::future::Future;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
@@ -139,8 +143,34 @@ pub struct TcpA2ATransport {
     /// connection at accept time, so `install_connection_panic_policy`
     /// governs connections accepted after it.
     panic_policy: Arc<Mutex<ConnectionPanicPolicy>>,
+    /// The `cohort` class's allowance: a peer at a private or loopback address is dialed only
+    /// when declared (`cohort=tls://addr:port`), and only through the addresses vetting
+    /// admitted (Story 35.3). Strict until [`Self::with_outbound`].
+    outbound: StreamPolicy,
     // (publication is gated by the authority bound in `identity`)
     _serve_guard: Arc<ServeGuard>,
+}
+
+/// A peer's dial address and the vetted addresses its connect is limited to.
+type DialTarget = Result<(SocketAddr, VettedAddrs), TcpTransportError>;
+
+/// A cohort peer endpoint is a literal address, so no name is ever resolved.
+struct LiteralOnly;
+
+impl ResolveHost for LiteralOnly {
+    fn resolve(&self, _host: &str, _port: u16) -> Result<Vec<IpAddr>, ResolveFailed> {
+        Err(ResolveFailed)
+    }
+}
+
+/// The dial policy of the `cohort` class: `base` (strict in production) widened by the
+/// operator's `cohort=tls://addr:port` declarations.
+#[must_use]
+pub fn cohort_outbound(base: OutboundPolicy, declared: Arc<[Endpoint]>) -> StreamPolicy {
+    StreamPolicy::new(
+        maos_domain::outbound::Allowance::new(base, declared),
+        Arc::new(LiteralOnly),
+    )
 }
 
 /// How a dial is classified for admission. Only [`TcpA2ATransport`] constructs
@@ -789,9 +819,18 @@ impl TcpA2ATransport {
             last_dial_attempts: Arc::new(AtomicUsize::new(0)),
             last_intake,
             panic_policy,
+            outbound: cohort_outbound(OutboundPolicy::strict(), Arc::from(Vec::new())),
             // (no separate authority handle: the cell is bound to the state's authority)
             _serve_guard: Arc::new(ServeGuard { accept, conns }),
         })
+    }
+
+    /// Install the `cohort` class's dial policy (see [`cohort_outbound`]). Call it on the value
+    /// `bind*` returned, before the transport is shared.
+    #[must_use]
+    pub fn with_outbound(mut self, outbound: StreamPolicy) -> Self {
+        self.outbound = outbound;
+        self
     }
 
     /// Story 14-2a review — replace the connection-task panic policy. `bind`
@@ -1009,13 +1048,21 @@ impl TcpA2ATransport {
         self.last_intake.lock().ok().and_then(|g| *g)
     }
 
-    /// Resolve a peer's dial `SocketAddr` from its `tls://host:port` endpoint.
-    fn dial_addr(&self, cfg: &A2APeerConfig) -> Result<SocketAddr, TcpTransportError> {
+    /// Resolve a peer's dial `SocketAddr` from its `tls://host:port` endpoint and vet it against
+    /// the `cohort` allowance: no socket exists before this returns, and the dial goes only to
+    /// the returned vetted addresses.
+    fn dial_addr(&self, cfg: &A2APeerConfig) -> DialTarget {
         let rest = cfg.endpoint.strip_prefix("tls://").ok_or_else(|| {
             TcpTransportError::Config(format!("endpoint must be tls://: {}", cfg.endpoint))
         })?;
-        rest.parse::<SocketAddr>()
-            .map_err(|e| TcpTransportError::Config(format!("bad endpoint addr '{rest}': {e}")))
+        let addr = rest
+            .parse::<SocketAddr>()
+            .map_err(|e| TcpTransportError::Config(format!("bad endpoint addr '{rest}': {e}")))?;
+        let vetted = self
+            .outbound
+            .vet(Scheme::Tls, &addr.ip().to_string(), addr.port())
+            .map_err(|refusal| TcpTransportError::OutboundRefused(refusal.code()))?;
+        Ok((addr, vetted))
     }
     /// Build a dialing `ClientConfig` whose `ServerCertVerifier` is scoped to the
     /// EXPECTED peer (review patch P1), so a leaf pinned for a different peer
@@ -1056,6 +1103,7 @@ impl TcpA2ATransport {
     async fn dial_once(
         &self,
         addr: SocketAddr,
+        vetted: &VettedAddrs,
         request: &A2AJsonRpcRequest,
         send: &maos_a2a_core::cohort::SendAuthorization,
         client_config: &Arc<ClientConfig>,
@@ -1075,7 +1123,7 @@ impl TcpA2ATransport {
             rejection: None,
             refusal: Some(refusal),
         };
-        let connect = TcpStream::connect(addr);
+        let connect = vetted.connect_tokio(Instant::now() + partition);
         tokio::pin!(connect);
         // A courier start that finds a pin-lifecycle writer mid-transition (the stable-pin
         // fence) is refused with a typed Busy and made no socket. That refusal is transient, and a
@@ -1138,6 +1186,14 @@ impl TcpA2ATransport {
             }
         };
         let tcp = match connected {
+            // The shared connect deadline is the partition window.
+            Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {
+                return Err(TcpTransportError::PartitionTimeout {
+                    phase: format!("connect {addr}"),
+                    secs: partition.as_secs(),
+                }
+                .into())
+            }
             Err(e) => {
                 return Err(TcpTransportError::ConnectFailed(format!("connect {addr}: {e}")).into())
             }
@@ -1317,8 +1373,8 @@ impl TcpA2ATransport {
                 );
             }
         }
-        let addr = match self.dial_addr(&peer_cfg).map_err(A2AError::from) {
-            Ok(addr) => addr,
+        let (addr, vetted) = match self.dial_addr(&peer_cfg).map_err(A2AError::from) {
+            Ok(target) => target,
             Err(error) => return fail(error, Some(selected)),
         };
         let scoped_cfg = match self
@@ -1367,6 +1423,7 @@ impl TcpA2ATransport {
             match self
                 .dial_once(
                     addr,
+                    &vetted,
                     &request,
                     &send,
                     &scoped_cfg,

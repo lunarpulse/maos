@@ -5,7 +5,7 @@ title: "Raw-stream connections are vetted, and the outbound hole closes"
 parent: epic-35-claims-that-hold
 covers: [R1, R7]
 after: [2]
-refined: false
+refined: true
 hitl: false
 risk: medium
 ---

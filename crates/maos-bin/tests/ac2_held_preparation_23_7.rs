@@ -233,6 +233,9 @@ async fn a_held_preparation_leaves_the_manifest_live_and_a_stale_one_never_publi
             },
         )
         .await
+        .map(|transport| {
+            transport.with_outbound(maos_domain::outbound::fixture::private_stream_policy())
+        })
         .expect("the authority-bound transport binds"),
     );
     let timer = Arc::new(CountingTimer::default());

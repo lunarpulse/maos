@@ -42,6 +42,7 @@ async fn make_broken_adapter() -> Arc<LoomLiteAdapter> {
         timeout_ms: 3000,
         home_region: String::new(),
         home_team: String::new(),
+        outbound: Some(maos_domain::outbound::fixture::private_stream_policy()),
     };
 
     let store = Arc::new(

@@ -21,6 +21,10 @@ async fn a_proxy_refusal_is_a_confirmed_kernel_sandbox_block_before_reply() {
         home.path().join("uninitialized-home"),
         log.clone(),
         cancel.clone(),
+        maos_bin::egress::worker_outbound_over(
+            maos_domain::outbound::OutboundPolicy::strict().allow_loopback_http(),
+            &maos_domain::outbound_declaration::Declarations::default(),
+        ),
     )
     .unwrap();
     let mut lease = handle
@@ -74,8 +78,16 @@ async fn root_shutdown_joins_an_active_proxy_even_while_its_binding_finishes() {
     let home = tempfile::tempdir().unwrap();
     let log = Arc::new(TransparencyLogAdapter::open_in_memory(0x17_2));
     let cancel = CancellationToken::new();
-    let (handle, task) =
-        EgressHandle::start(home.path().to_owned(), log.clone(), cancel.clone()).unwrap();
+    let (handle, task) = EgressHandle::start(
+        home.path().to_owned(),
+        log.clone(),
+        cancel.clone(),
+        maos_bin::egress::worker_outbound_over(
+            maos_domain::outbound::OutboundPolicy::strict().allow_loopback_http(),
+            &maos_domain::outbound_declaration::Declarations::default(),
+        ),
+    )
+    .unwrap();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let authority = listener.local_addr().unwrap().to_string();
     let allowed = authority.clone().try_into().unwrap();
@@ -168,8 +180,16 @@ async fn roots_sharing_one_home_bind_distinct_worker_sockets() {
     let roots: Vec<_> = (0..2)
         .map(|_| {
             let cancel = CancellationToken::new();
-            let (handle, task) =
-                EgressHandle::start(run_dir.clone(), log.clone(), cancel.clone()).unwrap();
+            let (handle, task) = EgressHandle::start(
+                run_dir.clone(),
+                log.clone(),
+                cancel.clone(),
+                maos_bin::egress::worker_outbound_over(
+                    maos_domain::outbound::OutboundPolicy::strict().allow_loopback_http(),
+                    &maos_domain::outbound_declaration::Declarations::default(),
+                ),
+            )
+            .unwrap();
             (handle, task, cancel)
         })
         .collect();
@@ -274,6 +294,10 @@ async fn hosted_length_home_keeps_egress_socket_below_sun_path_limit() {
         home,
         Arc::new(TransparencyLogAdapter::open_in_memory(0x20_10)),
         cancel.clone(),
+        maos_bin::egress::worker_outbound_over(
+            maos_domain::outbound::OutboundPolicy::strict().allow_loopback_http(),
+            &maos_domain::outbound_declaration::Declarations::default(),
+        ),
     )
     .expect("egress owner");
     let mut lease = handle

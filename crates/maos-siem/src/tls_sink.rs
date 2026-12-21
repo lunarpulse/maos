@@ -9,12 +9,13 @@
 //! without one, or stays silent is not an acknowledgement and the batch is re-sent.
 
 use std::io::Write;
-use std::net::{IpAddr, SocketAddr, TcpStream};
+use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use maos_domain::outbound::{OutboundPolicy, ResolveHost};
+use maos_domain::outbound::{Allowance, ResolveHost, VettedAddrs};
+use maos_domain::outbound_declaration::Scheme;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 use rustls::{ClientConfig, ClientConnection, RootCertStore};
@@ -173,11 +174,6 @@ pub enum CloseStage {
 #[doc(hidden)]
 pub type CloseHook = Arc<dyn Fn(&TcpStream, CloseStage) + Send + Sync>;
 
-/// Opens the TCP connection to one vetted address within the given bound (a test seam: the
-/// default is `TcpStream::connect_timeout`).
-#[doc(hidden)]
-pub type Connector = Arc<dyn Fn(&SocketAddr, Duration) -> std::io::Result<TcpStream> + Send + Sync>;
-
 /// The clock the close-notify phase reads (a test seam: the default is `Instant::now`).
 #[doc(hidden)]
 pub type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
@@ -187,12 +183,11 @@ pub struct TlsSink {
     host: String,
     port: u16,
     config: Arc<ClientConfig>,
-    policy: OutboundPolicy,
+    allowance: Allowance,
     resolver: Arc<dyn ResolveHost>,
     timeouts: Timeouts,
     cancel: Option<Arc<AtomicBool>>,
     hook: Option<CloseHook>,
-    connector: Option<Connector>,
     clock: Option<Clock>,
 }
 
@@ -208,13 +203,15 @@ impl std::fmt::Debug for TlsSink {
 }
 
 impl TlsSink {
-    /// `host` is a name, an IPv4 literal, or an IPv6 literal with or without brackets.
+    /// `host` is a name, an IPv4 literal, or an IPv6 literal with or without brackets. The
+    /// allowance is the `siem` class's: its base policy (`MAOS_SIEM_ALLOW_PRIVATE`) plus the
+    /// `siem=tls://host:port` declarations (an `OutboundPolicy` converts into one with none).
     #[must_use]
     pub fn new(
         host: &str,
         port: u16,
         config: Arc<ClientConfig>,
-        policy: OutboundPolicy,
+        allowance: impl Into<Allowance>,
         resolver: Arc<dyn ResolveHost>,
         timeouts: Timeouts,
     ) -> Self {
@@ -225,21 +222,13 @@ impl TlsSink {
                 .to_owned(),
             port,
             config,
-            policy,
+            allowance: allowance.into(),
             resolver,
             timeouts,
             cancel: None,
             hook: None,
-            connector: None,
             clock: None,
         }
-    }
-    /// Replace the TCP connector for a test; production uses `TcpStream::connect_timeout`.
-    #[doc(hidden)]
-    #[must_use]
-    pub fn with_connector(mut self, connector: Connector) -> Self {
-        self.connector = Some(connector);
-        self
     }
 
     /// Replace the clock the close-notify phase reads, so a test can expire its deadline at an
@@ -273,24 +262,18 @@ impl TlsSink {
             _ => Ok(()),
         }
     }
-    fn connect(&self, addresses: &[IpAddr]) -> Result<TcpStream, SinkFailure> {
-        let deadline = Instant::now() + self.timeouts.connect;
-        let mut refused = SinkFailure::new("siem_sink_connect_failed");
-        for ip in addresses {
-            let Some(remaining) = remaining(deadline) else {
-                return Err(SinkFailure::new("siem_sink_timeout"));
-            };
-            let attempt = match &self.connector {
-                Some(connector) => connector(&SocketAddr::new(*ip, self.port), remaining),
-                None => TcpStream::connect_timeout(&SocketAddr::new(*ip, self.port), remaining),
-            };
-            match attempt {
-                Ok(stream) => return Ok(stream),
-                Err(error) if is_timeout(&error) => refused = SinkFailure::new("siem_sink_timeout"),
-                Err(_) => refused = SinkFailure::new("siem_sink_connect_failed"),
-            }
-        }
-        Err(refused)
+    /// The one connect of a delivery: only to what the vetting admitted, under the connect
+    /// budget (one deadline for every attempt).
+    fn connect(&self, vetted: &VettedAddrs) -> Result<TcpStream, SinkFailure> {
+        vetted
+            .connect_std(Instant::now() + self.timeouts.connect)
+            .map_err(|error| {
+                if is_timeout(&error) {
+                    SinkFailure::new("siem_sink_timeout")
+                } else {
+                    SinkFailure::new("siem_sink_connect_failed")
+                }
+            })
     }
 }
 
@@ -331,11 +314,11 @@ impl TlsSink {
     ) -> Result<(), SinkFailure> {
         self.check_cancel()?;
         // One resolution per connection; the connection goes only to what it vetted.
-        let addresses = self
-            .policy
-            .vet_host_port(&self.host, self.port, self.resolver.as_ref())
+        let vetted = self
+            .allowance
+            .vet_host_port(Scheme::Tls, &self.host, self.port, self.resolver.as_ref())
             .map_err(|refusal| SinkFailure::new(refusal.code()))?;
-        let mut tcp = self.connect(&addresses)?;
+        let mut tcp = self.connect(&vetted)?;
         let _ = tcp.set_nodelay(true);
         let name = ServerName::try_from(self.host.clone())
             .map_err(|_| SinkFailure::new("siem_sink_tls_refused"))?;

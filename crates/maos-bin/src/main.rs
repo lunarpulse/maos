@@ -2646,13 +2646,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Story 23-4 (D-23-4-12 A) — the one SIEM sink (`MAOS_SIEM_ENDPOINT` or
     // `MAOS_SIEM_FILE`), selected once. A conflict or an invalid endpoint, CA or client
     // certificate is a boot refusal (exit 78) naming the variables and never a value.
-    let configured_siem = match maos_bin::enterprise_identity::configure_siem_from_env() {
-        Ok(siem) => siem,
-        Err(refusal) => {
-            eprintln!("maos: {refusal}");
-            std::process::exit(78);
-        }
-    };
+    let configured_siem =
+        match maos_bin::enterprise_identity::configure_siem_from_env(&outbound_declarations) {
+            Ok(siem) => siem,
+            Err(refusal) => {
+                eprintln!("maos: {refusal}");
+                std::process::exit(78);
+            }
+        };
     if let Some(siem) = &configured_siem {
         eprintln!("maos: SIEM sink selected: {}", siem.kind_name());
     }
@@ -2883,6 +2884,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 connection_string: conn_str,
                 home_region: home_region_str,
                 home_team: home_team.clone(),
+                outbound: Some(maos_bin::outbound_io::postgres_policy(
+                    &outbound_declarations,
+                )),
                 ..Default::default()
             };
             match maos_loom_lite::store::LoomLiteStore::new(cfg).await {
@@ -3264,8 +3268,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .map_err(|error| {
                         format!("j1 cross-host delegation transport bind failed: {error}")
                     })?
+                    .with_outbound(maos_bin::outbound_io::cohort_policy(&outbound_declarations))
                 } else {
-                    bind_j1_sender(bootstrap, boot_nonce).await?
+                    bind_j1_sender(bootstrap, boot_nonce, &outbound_declarations).await?
                 };
                 // `local_addr` comes from the `A2ATransport` trait, imported locally
                 // so the composition root does not carry a crate-wide `use` for one
@@ -5348,7 +5353,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut installed_supervision: Option<maos_bin::supervision::RootSupervision> = None;
     #[cfg(feature = "wasm-host")]
     if !installed_manifests.is_empty() {
-        installed_supervision = Some(maos_bin::supervision::RootSupervision::arm(
+        installed_supervision = Some(maos_bin::supervision::RootSupervision::arm_declared(
             Arc::clone(&scheduler),
             Arc::clone(&crash_detector),
             Arc::clone(&transparency_log),
@@ -5358,6 +5363,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Arc::clone(&telemetry),
             Arc::clone(&notification_dispatcher),
             boot_nonce,
+            &outbound_declarations,
         ));
     }
     // Story 20-9 — an installed component's root arms the same swap handles `maos run` does,
@@ -5935,7 +5941,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // the serving tail), the Worker progress stamper and the signal
         // listener. Every input is already in scope, and `set_crash_detector`
         // — which needs the scheduler's Arc strong count at 1 — is long past.
-        let armed_supervision = maos_bin::supervision::RootSupervision::arm(
+        let armed_supervision = maos_bin::supervision::RootSupervision::arm_declared(
             Arc::clone(&scheduler),
             Arc::clone(&crash_detector),
             Arc::clone(&transparency_log),
@@ -5945,6 +5951,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Arc::clone(&telemetry),
             Arc::clone(&notification_dispatcher),
             boot_nonce,
+            &outbound_declarations,
         );
         // The listener's grace exit names the `--once` pass it interrupted.
         if run.once {
@@ -11024,7 +11031,7 @@ description = "smoke test spirit successor"
             // root too (host B spawns one per inbound delegation), and at
             // `af96c907` it held neither a scheduler nor a halt registry, so a
             // SIGKILLed host-B Worker reached nothing.
-            let cohort_supervision = maos_bin::supervision::RootSupervision::arm(
+            let cohort_supervision = maos_bin::supervision::RootSupervision::arm_declared(
                 Arc::clone(&scheduler),
                 Arc::clone(&crash_detector),
                 Arc::clone(&transparency_log),
@@ -11034,6 +11041,7 @@ description = "smoke test spirit successor"
                 Arc::clone(&telemetry),
                 Arc::clone(&notification_dispatcher),
                 boot_nonce,
+                &outbound_declarations,
             );
             let cohort_worker_supervision = Arc::clone(cohort_supervision.supervisor());
             let cohort_stop_after_unload = {
@@ -14165,6 +14173,7 @@ fn j1_sender_is_declared_member(bootstrap: &CohortDaemonBootstrap) -> bool {
 async fn bind_j1_sender(
     bootstrap: &CohortDaemonBootstrap,
     boot_nonce: u64,
+    declarations: &maos_domain::outbound_declaration::Declarations,
 ) -> Result<maos_a2a_tcp::TcpA2ATransport, Box<dyn std::error::Error>> {
     debug_assert!(j1_sender_is_declared_member(bootstrap));
     let san = maos_bin::cert_rotation::san_policy(&bootstrap.tcp)?;
@@ -14210,6 +14219,7 @@ async fn bind_j1_sender(
         },
     )
     .await
+    .map(|transport| transport.with_outbound(maos_bin::outbound_io::cohort_policy(declarations)))
     .map_err(|error| format!("j1 cross-host delegation transport bind failed: {error}").into())
 }
 
@@ -14947,6 +14957,9 @@ async fn run_cohort_a2a_daemon(
         Arc::clone(&transparency_log),
         boot_nonce,
         bootstrap,
+        maos_bin::outbound_io::cohort_policy(
+            &maos_bin::outbound_io::declarations_from_env().map_err(|error| error.to_string())?,
+        ),
         enterprise_posture_required,
         enterprise_daemon_governance,
         crossing_port,
@@ -15435,6 +15448,8 @@ async fn build_cohort_a2a_daemon_runtime(
     transparency_log: std::sync::Arc<maos_iac::TransparencyLogAdapter>,
     boot_nonce: u64,
     bootstrap: CohortDaemonBootstrap,
+    // Story 35.3 — the `cohort` class's dial policy (strict plus the operator's declarations).
+    cohort_outbound: maos_domain::outbound::StreamPolicy,
     enterprise_posture_required: bool,
     enterprise_daemon_governance: Option<Arc<EnterpriseDaemonGovernance>>,
     // Story 13.6b — the cross-team crossing applier. `None` installs the
@@ -15552,7 +15567,8 @@ async fn build_cohort_a2a_daemon_runtime(
             transport_options,
         )
         .await
-        .map_err(|error| format!("cohort a2a-tcp daemon bind failed: {error}"))?,
+        .map_err(|error| format!("cohort a2a-tcp daemon bind failed: {error}"))?
+        .with_outbound(cohort_outbound),
     );
     let router: std::sync::Arc<dyn maos_a2a_core::router::A2APeerRouter> = transport.clone();
     let from = maos_domain::frame::FrameAddress {
@@ -15855,6 +15871,9 @@ async fn emit_collective_erase_reconciliation(
         Arc::clone(&transparency_log),
         boot_nonce,
         bootstrap,
+        maos_bin::outbound_io::cohort_policy(
+            &maos_bin::outbound_io::declarations_from_env().map_err(|error| error.to_string())?,
+        ),
         false,
         None,
         None,
@@ -15964,7 +15983,13 @@ async fn build_a2a_tcp_daemon_router(
         None, // production: consent expiry uses the real wall clock (Story 8.9 AC3)
     )
     .await
-    .map_err(|e| format!("a2a-tcp daemon bind failed: {e}"))?;
+    .map_err(|e| format!("a2a-tcp daemon bind failed: {e}"))?
+    // The smoke dials its own literal loopback peers: that base is this command's, not a
+    // Host policy (a Host reads `cohort=` declarations; see `outbound_io::cohort_policy`).
+    .with_outbound(maos_a2a_tcp::cohort_outbound(
+        maos_domain::outbound::OutboundPolicy::strict().allow_loopback_http(),
+        std::sync::Arc::from(Vec::new()),
+    ));
     Ok(std::sync::Arc::new(transport))
 }
 
@@ -19706,6 +19731,10 @@ mod story_13_5a_enterprise_daemon_seam {
             Arc::clone(&transparency_log),
             DAEMON_BOOT_NONCE,
             bootstrap,
+            maos_a2a_tcp::cohort_outbound(
+                maos_domain::outbound::OutboundPolicy::strict().allow_private(),
+                Arc::from(Vec::new()),
+            ),
             true,
             governance,
             None,
@@ -19771,7 +19800,11 @@ mod story_13_5a_enterprise_daemon_seam {
                 None,
             )
             .await
-            .map_err(|error| format!("client transport bind failed: {error}"))?,
+            .map_err(|error| format!("client transport bind failed: {error}"))?
+            .with_outbound(maos_a2a_tcp::cohort_outbound(
+                maos_domain::outbound::OutboundPolicy::strict().allow_private(),
+                Arc::from(Vec::new()),
+            )),
         );
         let client_addr = client_transport
             .local_addr()
@@ -20311,6 +20344,10 @@ mod story_13_5a_enterprise_daemon_seam {
             Arc::clone(&transparency_log),
             boot_nonce,
             bootstrap,
+            maos_a2a_tcp::cohort_outbound(
+                maos_domain::outbound::OutboundPolicy::strict().allow_private(),
+                Arc::from(Vec::new()),
+            ),
             true,
             Some(governance),
             None,

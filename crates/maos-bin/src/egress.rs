@@ -1,6 +1,7 @@
 //! Daemon custody and root ownership of per-Worker egress listeners.
 
 use crate::egress_usage::{default_providers, ProviderKind, WorkerMeter};
+use maos_domain::outbound::StreamPolicy;
 use maos_domain::{host_grant::EgressDestination, invariants::i3::FrameOrigin};
 use maos_egress::{
     Allowlist, BearerTable, Credential, Limits, ProxyConfig, ProxyGuard, Refusal, RefusalSink,
@@ -31,6 +32,8 @@ struct Shared {
     sink: Arc<JournalSink>,
     cancel: CancellationToken,
     state: Mutex<OwnerState>,
+    /// The `worker_egress` allowance and the resolver vetting every upstream (Story 35.3).
+    outbound: StreamPolicy,
     /// The endpoints whose inference replies are metered as provider spend.
     providers: Mutex<Vec<(EgressDestination, ProviderKind)>>,
     /// The exclusive lifetime lease of this root: held for as long as the root lives, released by
@@ -85,6 +88,40 @@ impl Shared {
     }
 }
 
+/// The `worker_egress` class's policy (Story 35.3): strict, widened only by the operator's
+/// `worker_egress=<scheme>://host:port` declarations, with names resolved by the Host's bounded
+/// resolver under the egress's own 10 s lookup deadline (D-35.3-04 C).
+#[must_use]
+pub fn worker_outbound(
+    declarations: &maos_domain::outbound_declaration::Declarations,
+) -> StreamPolicy {
+    worker_outbound_over(
+        maos_domain::outbound::OutboundPolicy::strict(),
+        declarations,
+    )
+}
+
+/// [`worker_outbound`] over an explicit base `flags` (what the class admits for every endpoint,
+/// as `for_class`'s `flags`). A Host passes strict; a test that dials a literal loopback fixture
+/// passes `allow_loopback_http()`.
+#[must_use]
+pub fn worker_outbound_over(
+    flags: maos_domain::outbound::OutboundPolicy,
+    declarations: &maos_domain::outbound_declaration::Declarations,
+) -> StreamPolicy {
+    use maos_domain::outbound::Allowance;
+    use maos_domain::outbound_declaration::OutboundClass;
+    StreamPolicy::new(
+        Allowance::new(flags, declarations.for_class(OutboundClass::WorkerEgress)),
+        Arc::new(crate::bounded_resolver::BoundedResolver::os(
+            UPSTREAM_RESOLVE_DEADLINE,
+        )),
+    )
+}
+
+/// The deadline of one Worker upstream name lookup.
+pub const UPSTREAM_RESOLVE_DEADLINE: Duration = Duration::from_secs(10);
+
 #[derive(Clone)]
 pub struct EgressHandle(Arc<Shared>);
 
@@ -93,6 +130,7 @@ impl EgressHandle {
         home: PathBuf,
         log: Arc<TransparencyLogAdapter>,
         cancel: CancellationToken,
+        outbound: StreamPolicy,
     ) -> io::Result<(Self, tokio::task::JoinHandle<io::Result<()>>)> {
         // Story 29.3: the write-ahead table must exist with durable commits, and attempts an owner
         // PROVEN dead left unfinished become typed unknowns, before any Worker is accepted. Neither
@@ -113,6 +151,7 @@ impl EgressHandle {
                 unconfirmed: HashSet::new(),
                 reported: HashSet::new(),
             }),
+            outbound,
             providers: Mutex::new(default_providers()),
             _lease: lease,
             root,
@@ -186,6 +225,7 @@ impl EgressHandle {
                     self.0.root,
                 ))),
                 limits: Limits::default(),
+                outbound: self.0.outbound.clone(),
             },
         ) {
             Ok(guard) => guard,

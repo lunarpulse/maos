@@ -325,7 +325,7 @@ fn of_class(found: &[(OutboundClass, String)], class: OutboundClass) -> Vec<&str
 #[test]
 fn configured_endpoints_lists_one_pair_per_configured_endpoint_and_none_for_an_unconfigured_class()
 {
-    let nothing = configured_endpoints(&settings(&[]), None, None);
+    let nothing = configured_endpoints(&settings(&[]), None, None, &[]);
     // The undeclared Ollama default is not registered (D-35.2-06), so it is not an endpoint.
     assert_eq!(
         of_class(&nothing, OutboundClass::Provider),
@@ -340,6 +340,7 @@ fn configured_endpoints_lists_one_pair_per_configured_endpoint_and_none_for_an_u
         &settings(&[("MAOS_OUTBOUND_PRIVATE", "provider=http://127.0.0.1:11434")]),
         None,
         None,
+        &[],
     );
     assert!(of_class(&declared, OutboundClass::Provider).contains(&OLLAMA_DEFAULT));
     // A declaration in another class, or for another port, registers nothing.
@@ -347,8 +348,12 @@ fn configured_endpoints_lists_one_pair_per_configured_endpoint_and_none_for_an_u
         "kms=http://127.0.0.1:11434",
         "provider=http://127.0.0.1:11435",
     ] {
-        let found =
-            configured_endpoints(&settings(&[("MAOS_OUTBOUND_PRIVATE", other)]), None, None);
+        let found = configured_endpoints(
+            &settings(&[("MAOS_OUTBOUND_PRIVATE", other)]),
+            None,
+            None,
+            &[],
+        );
         assert!(
             !of_class(&found, OutboundClass::Provider).contains(&OLLAMA_DEFAULT),
             "{other}"
@@ -376,6 +381,7 @@ fn configured_endpoints_lists_one_pair_per_configured_endpoint_and_none_for_an_u
         ]),
         None,
         Some("https://registry.example:8443"),
+        &[],
     );
     let providers = of_class(&full, OutboundClass::Provider);
     assert!(providers.contains(&"http://10.0.0.7:11434") && !providers.contains(&OLLAMA_DEFAULT));
@@ -407,8 +413,12 @@ fn configured_endpoints_lists_one_pair_per_configured_endpoint_and_none_for_an_u
 #[test]
 fn ollama_contributes_no_pair_when_switched_off_and_a_non_http_registry_none() {
     for off in ["", "skip"] {
-        let found =
-            configured_endpoints(&settings(&[("MAOS_OLLAMA_URL", off)]), None, Some("stub"));
+        let found = configured_endpoints(
+            &settings(&[("MAOS_OLLAMA_URL", off)]),
+            None,
+            Some("stub"),
+            &[],
+        );
         assert_eq!(
             of_class(&found, OutboundClass::Provider).len(),
             4,
@@ -435,7 +445,7 @@ key = { kty = "EC", crv = "P-256", x = "AAAA", y = "BBBB" }
     )
     .unwrap();
     let host = maos_bin::host_config::HostConfig::load(&path).expect("an outbound-only table");
-    let found = configured_endpoints(&settings(&[]), Some(&host), None);
+    let found = configured_endpoints(&settings(&[]), Some(&host), None, &[]);
     assert_eq!(
         of_class(&found, OutboundClass::A2a),
         ["https://partner.example/.well-known/agent-card.json"]
@@ -481,7 +491,7 @@ intents = { mira = ["a2a-task:read"] }
     )
     .unwrap();
     let host = maos_bin::host_config::HostConfig::load(&path).expect("a listener table");
-    let found = configured_endpoints(&settings(&[]), Some(&host), None);
+    let found = configured_endpoints(&settings(&[]), Some(&host), None, &[]);
     assert_eq!(
         of_class(&found, OutboundClass::Oidc),
         ["https://idp.acme.example/"]

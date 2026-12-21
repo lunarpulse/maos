@@ -374,6 +374,7 @@ pub fn boot(name: &str, dir: &Path, config: &Path, nonce: u64) -> Result<Daemon,
         .env("HOME", dir)
         .env("MAOS_OLLAMA_URL", "skip")
         .env("MAOS_ONE_SHOT", "cohort-a2a-daemon")
+        .envs(maos_bin::outbound_io::cohort_declaration_env(&config))
         .env("MAOS_COHORT_DAEMON_CONFIG", config)
         .env("MAOS_OPERATOR_BEARER_TOKEN", OPERATOR_TOKEN)
         .env("MAOS_OPERATOR_HTTP_BIND", "127.0.0.1:0")
@@ -962,6 +963,9 @@ impl Authority {
             None,
         )
         .await
+        .map(|transport| {
+            transport.with_outbound(maos_domain::outbound::fixture::private_stream_policy())
+        })
         .expect("authority endpoint binds");
         Self {
             name: name.to_string(),
@@ -1120,6 +1124,9 @@ impl<'a> AppDriver<'a> {
             Some(gate),
         )
         .await
+        .map(|transport| {
+            transport.with_outbound(maos_domain::outbound::fixture::private_stream_policy())
+        })
         .expect("driver endpoint binds");
         transport
     }
@@ -1236,6 +1243,9 @@ impl<'a> AppDriver<'a> {
             Some(gate),
         )
         .await
+        .map(|transport| {
+            transport.with_outbound(maos_domain::outbound::fixture::private_stream_policy())
+        })
         .expect("driver endpoint binds");
         let router: Arc<dyn A2APeerRouter> = Arc::new(transport);
         let from = maos_domain::frame::FrameAddress {

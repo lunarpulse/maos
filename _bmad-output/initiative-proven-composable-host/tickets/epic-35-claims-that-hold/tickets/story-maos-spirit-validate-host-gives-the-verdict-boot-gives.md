@@ -5,7 +5,7 @@ title: "`maos-spirit validate --host` gives the verdict boot gives"
 parent: epic-35-claims-that-hold
 covers: [R5, R7]
 after: [4, 6]
-refined: false
+refined: true
 hitl: false
 risk: high
 plan_checkpoint: true

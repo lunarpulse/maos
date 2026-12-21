@@ -5,13 +5,14 @@ use crate::{
     upstream::{Connection, Response},
 };
 use maos_domain::host_grant::EgressDestination;
-use maos_domain::outbound::{classify_ip, IpClass};
+use maos_domain::outbound::{StreamPolicy, VettedAddrs};
+use maos_domain::outbound_declaration::Scheme;
 use parking_lot::{Condvar, Mutex};
 use std::{
     collections::HashMap,
     fs::{self, DirBuilder},
     io::{self, Read, Write},
-    net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpStream, ToSocketAddrs},
+    net::{Ipv4Addr, Shutdown, TcpStream},
     os::unix::{
         fs::{DirBuilderExt, MetadataExt, PermissionsExt},
         net::{UnixListener, UnixStream},
@@ -66,6 +67,10 @@ pub struct ProxyConfig {
     /// The Worker-bound usage meter. `None` leaves the proxy unmetered; the daemon always binds one.
     pub usage: Option<Arc<dyn UsageSink>>,
     pub limits: Limits,
+    /// The `worker_egress` class's allowance and the resolver that vets every upstream name
+    /// (Story 35.3): a private or loopback upstream answer is admitted only for a destination the
+    /// operator declared (`worker_egress=<scheme>://host:port`), never in code.
+    pub outbound: StreamPolicy,
 }
 
 pub struct Refusal<'a> {
@@ -881,7 +886,7 @@ fn handle_connection(
     if shared.stop.load(Ordering::Acquire) {
         return;
     }
-    let (scheme, addresses) = match vetted_addresses(&head.destination) {
+    let (scheme, addresses) = match vetted_addresses(&head.destination, &config.outbound) {
         Ok(value) => value,
         Err(_) => {
             refuse(
@@ -1176,82 +1181,65 @@ fn append_parts(bytes: &mut Vec<u8>, parts: &[&[u8]], limit: usize) -> io::Resul
     Ok(())
 }
 
+/// Vet the upstream once (D-35.3-03 A): a literal loopback destination is plain `http`, every
+/// other destination `https`; a declaration matches only the scheme the proxy will use. Names
+/// resolve through the injected resolver (D-35.3-04 C), every answer must pass, and the
+/// connection is made only to what passed.
 fn vetted_addresses(
     destination: &EgressDestination,
-) -> io::Result<(&'static str, Vec<SocketAddr>)> {
-    if let Ok(ip) = destination.host.parse::<Ipv4Addr>() {
-        if ip.is_loopback() {
-            return Ok((
-                "http",
-                vec![SocketAddr::new(IpAddr::V4(ip), destination.port)],
-            ));
-        }
-        if classify_ip(IpAddr::V4(ip)) != IpClass::Public {
-            return Err(invalid("unsafe upstream address"));
-        }
-        return Ok((
-            "https",
-            vec![SocketAddr::new(IpAddr::V4(ip), destination.port)],
-        ));
-    }
-    // Resolve once and pass the vetted addresses directly to the TCP connector.
-    // TLS still verifies the original host; mixed public/private answers fail closed.
-    // getaddrinfo has no deadline of its own, so the call runs on a helper
-    // thread under an absolute timeout; a stalled resolver refuses the
-    // request instead of pinning this worker and stop_and_join. A timed-out
-    // helper thread is abandoned (bounded by the distinct granted hostnames).
-    let addresses = resolve_bounded(&destination.host, destination.port)?;
-    Ok(("https", vet_resolved(addresses)?))
-}
-
-/// Every resolved answer must be public; an empty or mixed answer fails closed.
-fn vet_resolved(addresses: Vec<SocketAddr>) -> io::Result<Vec<SocketAddr>> {
-    if addresses.is_empty()
-        || addresses
-            .iter()
-            .any(|address| classify_ip(address.ip()) != IpClass::Public)
-    {
-        return Err(invalid("unsafe upstream resolution"));
-    }
-    Ok(addresses)
-}
-
-const RESOLVE_TIMEOUT: Duration = Duration::from_secs(10);
-
-fn resolve_bounded(host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
-    let (sender, receiver) = std::sync::mpsc::channel();
-    let host = host.to_owned();
-    thread::spawn(move || {
-        let resolved: Vec<_> = (host.as_str(), port)
-            .to_socket_addrs()
-            .map_or_else(|_| Vec::new(), |addresses| addresses.collect());
-        let _ = sender.send(resolved);
-    });
-    receiver
-        .recv_timeout(RESOLVE_TIMEOUT)
-        .map_err(|_| invalid("dns resolution deadline exceeded"))
+    outbound: &StreamPolicy,
+) -> io::Result<(&'static str, VettedAddrs)> {
+    let plain = destination
+        .host
+        .parse::<Ipv4Addr>()
+        .is_ok_and(|ip| ip.is_loopback());
+    let (scheme, name) = if plain {
+        (Scheme::Http, "http")
+    } else {
+        (Scheme::Https, "https")
+    };
+    let addresses = outbound
+        .vet(scheme, &destination.host, destination.port)
+        .map_err(|_| invalid("unsafe upstream resolution"))?;
+    Ok((name, addresses))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    struct Answer(Vec<std::net::IpAddr>);
+
+    impl maos_domain::outbound::ResolveHost for Answer {
+        fn resolve(
+            &self,
+            _host: &str,
+            _port: u16,
+        ) -> Result<Vec<std::net::IpAddr>, maos_domain::outbound::ResolveFailed> {
+            Ok(self.0.clone())
+        }
+    }
+
+    fn vet(answers: &[&str]) -> io::Result<(&'static str, VettedAddrs)> {
+        let policy = StreamPolicy::new(
+            maos_domain::outbound::OutboundPolicy::strict(),
+            Arc::new(Answer(answers.iter().map(|a| a.parse().unwrap()).collect())),
+        );
+        let destination: EgressDestination = "api.example.com:443".to_owned().try_into().unwrap();
+        vetted_addresses(&destination, &policy)
+    }
+
     /// 23-0b: a resolved answer in 3fff::/20 (RFC 9637 documentation) is
     /// refused like any other non-public answer; its neighbours are not.
     #[test]
     fn a_resolved_answer_in_the_rfc_9637_block_is_refused() {
-        let answer = |text: &str| vec![SocketAddr::new(text.parse().unwrap(), 443)];
         for refused in ["3fff::1", "3fff:fff:ffff:ffff:ffff:ffff:ffff:ffff"] {
-            assert!(vet_resolved(answer(refused)).is_err(), "{refused}");
+            assert!(vet(&[refused]).is_err(), "{refused}");
         }
         for admitted in ["3fff:1000::1", "3ffe:ffff::1", "2606:4700::1111"] {
-            assert!(vet_resolved(answer(admitted)).is_ok(), "{admitted}");
+            assert!(vet(&[admitted]).is_ok(), "{admitted}");
         }
-        assert!(vet_resolved(vec![]).is_err());
-        assert!(vet_resolved(vec![
-            SocketAddr::new("2606:4700::1111".parse().unwrap(), 443),
-            SocketAddr::new("3fff::1".parse().unwrap(), 443),
-        ])
-        .is_err());
+        assert!(vet(&[]).is_err());
+        assert!(vet(&["2606:4700::1111", "3fff::1"]).is_err());
     }
 }

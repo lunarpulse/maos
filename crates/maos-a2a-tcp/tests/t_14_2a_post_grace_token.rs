@@ -143,6 +143,9 @@ fn t_14_2a_a_promoted_generation_makes_the_retired_leaf_a_queryable_refusal() {
                 },
             )
             .await
+            .map(|transport| {
+                transport.with_outbound(maos_domain::outbound::fixture::private_stream_policy())
+            })
             .expect("bind with required peer SAN");
             let journal = Arc::new(RecordingRuptureSink::default());
             nash.core().install_rupture_sink(journal.clone()).await;
@@ -322,6 +325,9 @@ async fn promoted_listener(
         },
     )
     .await
+    .map(|transport| {
+        transport.with_outbound(maos_domain::outbound::fixture::private_stream_policy())
+    })
     .expect("bind with refusal sink");
     let journal = Arc::new(RecordingRuptureSink::default());
     nash.core().install_rupture_sink(journal.clone()).await;

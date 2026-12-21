@@ -1,5 +1,6 @@
 #![cfg(all(unix, feature = "daemon"))]
 
+mod support;
 use maos_domain::host_grant::EgressDestination;
 use maos_egress::{
     Allowlist, BearerTable, Credential, Limits, ProxyConfig, ProxyGuard, Refusal, RefusalSink,
@@ -70,6 +71,7 @@ fn start(destinations: &[EgressDestination], credential: Credential, limits: Lim
             sink: journal.clone(),
             usage: None,
             limits,
+            outbound: support::outbound(),
         },
     )
     .unwrap();
@@ -691,6 +693,7 @@ fn a_colliding_bind_does_not_unlink_the_existing_listener() {
             sink: running.journal.clone(),
             usage: None,
             limits: Limits::default(),
+            outbound: support::outbound(),
         },
     );
     assert!(result.is_err());
@@ -716,6 +719,7 @@ fn a_root_directory_others_can_enter_is_refused_before_binding() {
             sink: Arc::new(Journal::default()),
             usage: None,
             limits: Limits::default(),
+            outbound: support::outbound(),
         },
     );
     assert_eq!(
@@ -818,6 +822,7 @@ fn journal_failure_is_visible_idempotently_without_retaining_its_secret_diagnost
             sink: Arc::new(SecretBearingJournalError),
             usage: None,
             limits: Limits::default(),
+            outbound: support::outbound(),
         },
     )
     .unwrap();
@@ -851,6 +856,7 @@ fn repeated_stop_and_late_drop_cannot_revoke_or_unlink_a_later_spawn_reusing_the
             sink: running.journal.clone(),
             usage: None,
             limits: Limits::default(),
+            outbound: support::outbound(),
         },
     )
     .unwrap();

@@ -9,17 +9,19 @@ description = "MAOS Loom-lite — Postgres+pgvector collective memory tier (user
 
 [dependencies]
 # Domain types (sync trait, memory types, audit key types)
-maos-domain = { path = "../maos-domain" }
+maos-domain = { path = "../maos-domain", features = ["tokio"] }
 # Merkle primitives — reuse EXACTLY (Story 10.4a preflight decision §4)
 maos-audit = { path = "../maos-audit" }
 
 # Postgres + pgvector (FORBIDDEN in maos-domain / maos-kernel-core)
 tokio-postgres = "0.7"
+# Story 35.3 — keepalive options on the vetted socket (SockRef only; no connect).
+socket2 = { version = "0.6", features = ["all"] }
 deadpool-postgres = "0.14"
 pgvector = { version = "0.4", features = ["postgres"] }
 
 # Async runtime for the spawn_blocking bridge
-tokio = { version = "1", features = ["rt", "sync", "macros", "rt-multi-thread", "time"] }
+tokio = { version = "1", features = ["rt", "sync", "macros", "rt-multi-thread", "time", "io-util"] }
 
 # Serialization
 serde = { version = "1.0", features = ["derive"] }

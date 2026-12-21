@@ -983,7 +983,7 @@ pub const MAOS_ENV_REGISTRY: &[EnvVar] = &[
     },
     EnvVar {
         name: "MAOS_OUTBOUND_PRIVATE",
-        purpose: "daemon and maos run: comma-separated `<class>=<scheme>://<host>:<port>` endpoints that may answer a private or loopback address, each for exactly that scheme, host and port in that class (classes: provider, registry, mcp, kms, push, otlp, a2a, oidc, siem, cohort, worker_egress; an explicit port; no path, query, userinfo or fragment; http only to a literal loopback address, localhost excluded); link-local and reserved answers stay refused; unset declares nothing, an empty or invalid value refuses the boot (Host key `outbound_private`; Story 35.2)",
+        purpose: "daemon and maos run: comma-separated `<class>=<scheme>://<host>:<port>` endpoints that may answer a private or loopback address, each for exactly that scheme, host and port in that class (classes: provider, registry, mcp, kms, push, otlp, a2a, oidc, worker_egress, in http or https, and the raw-stream classes siem and cohort in tls and postgres in tcp; an explicit port; no path, query, userinfo or fragment; http only to a literal loopback address, localhost excluded); link-local and reserved answers stay refused; unset declares nothing, an empty or invalid value refuses the boot (Host key `outbound_private`; Stories 35.2, 35.3)",
         stability: EnvStability::UserFacing,
     },
     EnvVar {

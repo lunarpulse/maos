@@ -303,3 +303,27 @@ Amended 2026-12-21 by `pch/35.2` (E35 C-2, C-3, AD-18), in the same change as th
   redirect), and an `oidc=https://<issuer-host>:<port>` declaration admits exactly that issuer's endpoint; there is
   no flag for this class.
 - **Unchanged.** Every existing `MAOS_*` name keeps its meaning; a set variable beats its key.
+
+## Amendment — Epic 35, story 35.3 (`outbound_private` for raw streams)
+
+Amended 2026-12-21 by `pch/35.3` (E35 C-3, AD-18), in the same change as the code it governs.
+
+- **The twelfth class and the stream schemes.** `outbound_private` takes one more class, `postgres` (the collective
+  store's pool, `MAOS_LOOM_POSTGRES`), and the raw-stream classes declare in their own scheme: `siem=tls://host:port`,
+  `cohort=tls://addr:port`, `postgres=tcp://host:port`. `worker_egress` keeps `http` and `https`
+  (`worker_egress=http://127.0.0.1:8080`, `worker_egress=https://api.corp.example:8443`). A scheme the class does not take is
+  refused at boot like any other bad element (`outbound_private: element N: the scheme must be the class's own`), in the
+  Host file and in `MAOS_OUTBOUND_PRIVATE` alike. The grammar is otherwise story 35.2's, and a name over plain `http` is
+  still refused.
+- **What they take effect on.** The declarations no longer only parse (35.2 said they would take effect in story 35.3):
+  a cohort peer whose `tls://` endpoint is a private or loopback address is dialed only when `cohort=tls://addr:port` is
+  declared; the SIEM sink connects to a private or loopback collector only with `siem=tls://host:port` or
+  `MAOS_SIEM_ALLOW_PRIVATE` (a declaration alone suffices, the flag alone keeps its meaning); a Worker's literal loopback
+  upstream (`127.0.0.1:<port>` in its grant) needs `worker_egress=http://127.0.0.1:<port>`, and a granted name whose answer
+  is private needs `worker_egress=https://<host>:<port>` (the grant authorizes the destination, only the declaration admits
+  a private answer); a TCP `MAOS_LOOM_POSTGRES` host that answers a private or loopback address needs
+  `postgres=tcp://host:port`. A Unix-socket Postgres host is unchanged. A link-local or reserved answer is refused whatever
+  is declared. **Add these lines to the Host file when an endpoint above is private or loopback**; there is no warning
+  release.
+- **Unchanged.** Every existing `MAOS_*` name keeps its meaning; a set variable beats its key.
+

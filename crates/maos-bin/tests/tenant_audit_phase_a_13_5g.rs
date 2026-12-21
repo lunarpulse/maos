@@ -253,6 +253,7 @@ async fn phase_b_persisted_datname_vs_live_current_database() {
         .expect("MAOS_TEST_POSTGRES_TEAM_A must be set for the live Phase B leg");
     let store = maos_loom_lite::store::LoomLiteStore::new(maos_loom_lite::store::StoreConfig {
         connection_string: conn_str,
+        outbound: Some(maos_domain::outbound::fixture::private_stream_policy()),
         ..Default::default()
     })
     .await
