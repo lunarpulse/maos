@@ -442,6 +442,26 @@ impl Ticket {
     }
 }
 
+impl Ticket {
+    /// Close a journaled attempt that stopped before its first request byte: the pending record
+    /// becomes a typed not-delivered unknown (no tokens, no price) and a budgeted reservation is
+    /// released, as nothing was sent for the provider to bill.
+    fn settle_unsent(mut self) -> io::Result<()> {
+        let written = self
+            .frame(Err(UsageUnknownReason::NotDelivered))
+            .and_then(|bytes| {
+                self.log
+                    .egress_attempt_settle(&self.id, &bytes)
+                    .map(|_| ())
+                    .map_err(|_| io::Error::other("cost frame write failed"))
+            });
+        if let Some((control, reservation)) = self.charge.take() {
+            control.release_egress(reservation);
+        }
+        written
+    }
+}
+
 impl UsageSink for WorkerMeter {
     fn begin(&self, attempt: &Attempt<'_>) -> Result<BeginOutcome, JournalError> {
         if attempt.method != "POST" {
@@ -953,6 +973,11 @@ impl UsageObserver for Reader {
         // releases a budgeted attempt's reservation.
         if !self.ticket.opened {
             return Ok(());
+        }
+        // Journaled but stopped before the first request byte: the pending record is closed as
+        // not delivered and a budgeted reservation is released, never left charged.
+        if end == StreamEnd::NotSent {
+            return self.ticket.settle_unsent();
         }
         let outcome = match end {
             StreamEnd::Interrupted => Err(UsageUnknownReason::Interrupted),

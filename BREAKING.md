@@ -16,6 +16,42 @@ The ABI Stability Triple and the compatibility window live in
 [`STABILITY.md`](./STABILITY.md) (generated from workspace state). This file is
 the human-authored change ledger that complements it.
 
+## 2026-12-21 — A budgeted CLI Worker is refused unless its grant binds the model, a price row prices it and its requests carry a cap (Story 35.5, `pch/35.5`, ships in `v1.2.0`)
+
+**What changed.** A CLI Worker whose `[cli_wrapper] class_name` has an entry in the budget policy now has its provider spend
+held at its egress proxy ([ADR-074](docs/adr/ADR-074-budget-precondition-to-start.md), amended), and OKR-1 hole 3 (metering)
+is closed. `v1.1.0` and the earlier `v1.2.0` builds metered such a Worker and never refused it. Its `POST` to a provider the
+daemon meters is now refused (HTTP 503, the code as the body, no upstream byte) unless the request's `model` is the model its
+grant binds (`[grant.egress_models]`, exactly one grant naming its command), the policy has a price row for that model, the
+route is `/v1/messages`, `/v1/chat/completions` or `/v1/responses`, and the request carries an output cap or the price row
+pins the new optional `max_output_tokens` (1 to 100,000,000). The proxy also refuses (`budget_route_unpriced`) a request
+whose input the body does not bound or whose features the provider bills apart: a remote image URL or file reference
+(`image_url` not an inline `data:` URI, `file_id`, `file_url`, a `source` of `"type":"url"`), `previous_response_id`,
+`conversation`, `container`, a stored `prompt` object, `web_search_options`, `mcp_servers`, and any `tools` entry that is
+not a plain function (or, on the responses route, custom) tool, so hosted web search, code execution, file search and
+computer use are refused; a request repeating any top-level key is refused `budget_liability`. A Worker with no policy entry, a schema-1 Worker and a Host on
+the default `budget_refusal = warn` are unchanged.
+
+**Who is affected.** Operators whose budget policy names a Worker class name: a Worker whose grant binds no model for a
+provider, whose CLI calls a second model, whose requests carry no output cap against a price row without `max_output_tokens`,
+or whose bound model has no price row, or that sends remote image URLs, chains by `previous_response_id` or enables a
+hosted tool. `ABI_VERSION` (`1`), the guest wire (`wit/`), the manifest schema and the policy
+`version` (1) are unchanged.
+
+**Detection.** The Worker's provider calls fail with HTTP 503 and one of `budget_model_unbound`, `budget_route_unpriced`,
+`budget_unpriced` or `budget_liability` as the body, and the Transparency Log holds a `sandbox.block.egress.<destination>`
+row with the code as its reason. A Worker spawned with a budget and no bound model for a provider it can reach prints one
+`maos: warn: Worker class ... binds no model` line. A budgeted Worker with no budget controller bound does not start.
+`maos preflight --upgrade` (story 35.8) lists price rows without `max_output_tokens`.
+
+**Migration:** For each budgeted Worker class name: bind its model in the operator's `MAOS_HOST_GRANTS` file with
+`[grant.egress_models]` (`anthropic = "claude-…"`, the exact string the CLI sends, one model per provider); add a price row for
+that provider and model to the budget policy; and add `"max_output_tokens": N` to the row (at or above the CLI's own default
+output cap) so a request with no cap is reserved at that ceiling. Make the Worker send images inline (base64 `data:`),
+resend its history instead of `previous_response_id` or `conversation`, and use only its own function tools; a Worker that
+needs a remote URL, a stored conversation or a hosted tool cannot be budgeted. To keep a Worker unheld, remove its entry from the budget
+policy (it is then metered only, under `warn`). Re-run the Host; no other change is needed.
+
 ## 2026-12-21 — A private or loopback raw-stream endpoint needs an `outbound_private` declaration (Story 35.3, `pch/35.3`, ships in `v1.2.0`)
 
 **What changed.** The raw streams the Host opens now connect only through `maos_domain::outbound::VettedAddrs`

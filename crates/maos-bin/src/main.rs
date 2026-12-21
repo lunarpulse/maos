@@ -5365,6 +5365,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             boot_nonce,
             &outbound_declarations,
         ));
+        if let (Some(root), Some(control)) = (installed_supervision.as_ref(), &budget_control) {
+            root.bind_budget(control);
+        }
     }
     // Story 20-9 — an installed component's root arms the same swap handles `maos run` does,
     // so the door can upgrade it in place (and cold-swap-restore it from its own origin).
@@ -5953,6 +5956,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             boot_nonce,
             &outbound_declarations,
         );
+        // Story 35.5 — a budgeted Worker's provider POSTs are reserved in this boot's ledger.
+        if let Some(control) = &budget_control {
+            armed_supervision.bind_budget(control);
+        }
         // The listener's grace exit names the `--once` pass it interrupted.
         if run.once {
             armed_supervision.declare_once_pass();
@@ -11043,6 +11050,9 @@ description = "smoke test spirit successor"
                 boot_nonce,
                 &outbound_declarations,
             );
+            if let Some(control) = &budget_control {
+                cohort_supervision.bind_budget(control);
+            }
             let cohort_worker_supervision = Arc::clone(cohort_supervision.supervisor());
             let cohort_stop_after_unload = {
                 let supervisor = Arc::downgrade(&cohort_worker_supervision);

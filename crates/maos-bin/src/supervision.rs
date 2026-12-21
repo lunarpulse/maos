@@ -3245,6 +3245,18 @@ mod worker {
             self.egress.as_ref().map(|(handle, _)| handle)
         }
 
+        /// Bind the boot's budget controller to this root's Worker egress (Story 35.5): a
+        /// budgeted Worker spawned afterwards has its provider POSTs reserved in that ledger.
+        /// A root with no egress proxy has no Worker spend to hold.
+        pub fn bind_budget(&self, control: &Arc<crate::budget_control::BudgetControl>) {
+            #[cfg(unix)]
+            if let Some(handle) = self.egress_handle() {
+                handle.bind_budget(Arc::clone(control));
+            }
+            #[cfg(not(unix))]
+            let _ = control;
+        }
+
         /// Cancelled by the signal listener on the first SIGTERM/SIGINT. Every
         /// root's own loop observes THIS, never a second signal — tokio never
         /// restores the default disposition, so a second SIGTERM after the

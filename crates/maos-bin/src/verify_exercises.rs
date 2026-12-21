@@ -47,7 +47,7 @@ pub struct Spec {
 }
 
 /// The one inventory: stdout, the signed report and the tests all read this list.
-pub const SPECS: [Spec; 15] = [
+pub const SPECS: [Spec; 16] = [
     Spec {
         id: "invariant.i1",
         invariant: "I1",
@@ -169,6 +169,14 @@ pub const SPECS: [Spec; 15] = [
         adapter: "outbound_io::for_class and registry_port for each HTTP class, Allowance vetting (VettedAddrs) for each stream class, over a fixture resolver",
         limit: "a fixture resolver and scratch declarations; no connection is made, and the Host's own declarations are only counted per class, never judged",
         produce: hole1,
+    },
+    Spec {
+        id: "claim.hole3.metering",
+        invariant: "hole 3",
+        meaning: "an unbudgeted Spirit under refuse, a zero budget and an over-budget Worker attempt are each refused before any provider spend",
+        adapter: "BudgetGate::standing, BudgetControl::resolve (the router guard) and WorkerMeter::begin over a scratch ledger",
+        limit: "scratch ledger and scratch policy; the Host's own policy and ledger are only counted, never judged, and an unbudgeted Spirit is refused only where the Host sets budget_refusal = refuse",
+        produce: hole3,
     },
 ];
 
@@ -2444,6 +2452,211 @@ fn hole1(_: &Path, settings: &EffectiveSettings) -> Produced {
     })
 }
 
+/// The three decisions of the hole-3 leg: what each production rule answered for a witness the
+/// leg built. `None` is "admitted".
+#[cfg_attr(not(all(feature = "network", unix)), allow(dead_code))]
+pub(crate) struct Hole3Guard {
+    /// The router guard's answer for a subject whose configured limit is zero.
+    pub zero: Option<String>,
+    /// `WorkerMeter::begin`'s answer for a Worker attempt of a subject the ledger already halted.
+    pub worker: Option<String>,
+}
+
+/// The verdict shared by both builds: an unbudgeted subject under `refuse` is `Refused`, and (with
+/// `network`) the router guard refuses a zero budget `budget_zero` and the Worker meter refuses an
+/// over-budget Worker attempt `budget_halted`. A rule that admits any of them fails the leg.
+pub(crate) fn hole3_judge(
+    unbudgeted: crate::budget_gate::Standing,
+    guard: Option<&Hole3Guard>,
+    settings: &EffectiveSettings,
+) -> Produced {
+    use crate::budget_gate::{RefusalMode, Standing, CODE_ZERO, REFUSAL_ENV};
+    let rule = if unbudgeted != Standing::Refused {
+        Some("an unbudgeted subject was not refused under budget_refusal = refuse")
+    } else if guard.is_some_and(|g| g.zero.as_deref() != Some(CODE_ZERO)) {
+        Some("a zero budget was not refused budget_zero by the router guard")
+    } else if guard.is_some_and(|g| g.worker.as_deref() != Some("budget_halted")) {
+        Some("an over-budget Worker attempt was not refused budget_halted before the provider")
+    } else {
+        None
+    };
+    let mode = match settings.get(REFUSAL_ENV).map(RefusalMode::parse) {
+        None => Ok(RefusalMode::Warn),
+        Some(parsed) => parsed,
+    };
+    let host = match mode {
+        Ok(RefusalMode::Refuse) => {
+            "this Host refuses unbudgeted Spirits (budget_refusal = refuse)".to_owned()
+        }
+        Ok(RefusalMode::Warn) => "this Host does not refuse unbudgeted Spirits (budget_refusal = warn, the v1.2.0 default)".to_owned(),
+        Err(_) => "this Host's budget_refusal is refused at boot".to_owned(),
+    };
+    let policy = match settings.get(crate::budget_policy::POLICY_FILE_ENV) {
+        None => "names no budget policy file",
+        Some(_) => "names a budget policy file",
+    };
+    let measured = match guard {
+        Some(_) => "1 unbudgeted subject refused under refuse, 1 zero budget refused budget_zero, 1 over-budget Worker attempt refused budget_halted",
+        None => "1 unbudgeted subject refused under refuse; this build has no `network` and `unix` (no router guard and no Worker egress), so BudgetGate::standing alone was run",
+    };
+    Ok(Measured {
+        judged: rule.map_or(Ok(()), |rule| {
+            Err(Violation {
+                invariant: "hole 3",
+                rule,
+            })
+        }),
+        evidence: format!("{host}; {measured}; the Host {policy} (never judged)"),
+    })
+}
+
+/// A scratch policy: one priced model, a subject with a tiny limit (halted by one large settle), a
+/// zero-limit subject and one budgeted subject the witnesses never use.
+#[cfg(all(feature = "network", unix))]
+const HOLE3_POLICY: &str = r#"{
+    "version": 1, "delta_ms": 1000000, "max_admissions": 100, "max_outstanding": 100,
+    "max_attempt_micro_usd": 1000000,
+    "prices": [{"provider": "anthropic", "model": "hole3-model", "in_micro_per_1k": 1000,
+                "out_micro_per_1k": 1000, "max_input_tokens": 10000, "default": true}],
+    "budgets": [
+        {"spirit": "hole3-limited", "limit_micro_usd": 1},
+        {"spirit": "hole3-zero", "limit_micro_usd": 0},
+        {"spirit": "hole3-listed", "limit_micro_usd": 1000000}
+    ]
+}"#;
+
+#[cfg(all(feature = "network", unix))]
+struct Hole3Clock;
+
+#[cfg(all(feature = "network", unix))]
+impl maos_domain::approval_hold::HoldClock for Hole3Clock {
+    fn mono_ns(&self) -> u64 {
+        0
+    }
+    fn wall_ns(&self) -> u64 {
+        1_700_000_000_000_000_000
+    }
+}
+
+/// C-8 `claim.hole3.metering`: over a scratch ledger and policy, `BudgetGate::standing` refuses an
+/// unbudgeted subject under `refuse`, the router guard refuses a zero budget `budget_zero`, and
+/// `WorkerMeter::begin` refuses a Worker attempt of a subject the ledger has already halted
+/// `budget_halted`, before any provider connection exists. The Host's own policy file is named,
+/// never judged, and an unbudgeted Spirit is refused only where the Host sets `refuse`.
+// maos-control: budget_spend_guard
+#[cfg(all(feature = "network", unix))]
+fn hole3(_: &Path, settings: &EffectiveSettings) -> Produced {
+    use crate::budget_control::{BudgetControl, Resolver};
+    use crate::budget_deny::DenyPublisher;
+    use crate::budget_gate::{BudgetGate, RefusalMode};
+    use crate::budget_policy::BudgetPolicy;
+    use crate::egress_budget::Binding;
+    use crate::egress_usage::{default_providers, ProviderKind, WorkerMeter};
+    use maos_domain::invariants::i1::{CapabilityToken, TokenId};
+    use maos_domain::ports::inference::{InferenceOptions, InferenceRequest};
+    use maos_egress::{Attempt, BeginOutcome, UsageSink};
+    use maos_kernel_core::capability::cap_policy::PolicyTable;
+    use maos_kernel_core::iac::transparency_log::TransparencyLogAdapter;
+    use maos_providers::ProviderError;
+    const ZERO_PID: u32 = 0x3501;
+    const WORKER_PID: u32 = 0x3502;
+    let policy = Arc::new(BudgetPolicy::parse(HOLE3_POLICY).step("the scratch policy")?);
+    let gate = BudgetGate::new(Some(Arc::clone(&policy)), RefusalMode::Refuse);
+    let unbudgeted = gate.standing("hole3-unlisted");
+
+    let log = Arc::new(TransparencyLogAdapter::open_in_memory(0x3503));
+    let control = BudgetControl::open(
+        Arc::clone(&policy),
+        Arc::clone(&log),
+        Arc::new(Hole3Clock),
+        0x3503,
+        Arc::new(PolicyTable::new()),
+        Arc::new(DenyPublisher::default()),
+    )
+    .step("the scratch ledger")?;
+    control.set_resolver(Resolver {
+        instance_of: Box::new(|pid| (pid == ZERO_PID).then(|| ("hole3-zero".to_owned(), 1))),
+        pid_of: Box::new(|_| None),
+    });
+    control.tick().step("the first reconciliation tick")?;
+
+    // The router guard, for a Spirit whose configured limit is zero.
+    let token = CapabilityToken::new(TokenId([3; 16]), ZERO_PID, u64::MAX, [0; 64]);
+    let request = InferenceRequest::new(
+        ZERO_PID,
+        token,
+        "witness".into(),
+        InferenceOptions::default(),
+        Some("anthropic".into()),
+        Vec::new(),
+    );
+    let zero = match control.resolve("anthropic", &request) {
+        Err(ProviderError::ProviderRejected {
+            status: 503, body, ..
+        }) => Some(body),
+        _ => None,
+    };
+
+    // One Worker attempt, settled far above its limit, then a reconciliation tick: the subject is
+    // halted. Its next attempt must be refused by the meter, with no connection to a provider.
+    let price = policy
+        .price("anthropic", "hole3-model")
+        .step("the scratch price row")?;
+    let seeded = control
+        .reserve_egress("hole3-seed", "hole3-limited", WORKER_PID, price, 1_000)
+        .map_err(|_| Unavailable("the over-budget witness could not be reserved".into()))?;
+    control.settle_egress(seeded, Some((1_000_000, 0)));
+    control.tick().step("the breach reconciliation tick")?;
+    log.egress_attempt_init()
+        .step("the scratch egress journal")?;
+    let destination = default_providers()
+        .into_iter()
+        .find(|(_, kind)| *kind == ProviderKind::Anthropic)
+        .map(|(destination, _)| destination)
+        .step("the Anthropic endpoint")?;
+    let meter = WorkerMeter::new(
+        Arc::clone(&log),
+        WORKER_PID,
+        None,
+        default_providers(),
+        vec![(ProviderKind::Anthropic, "hole3-model".to_owned())],
+        0,
+    )
+    .with_budget(Binding {
+        subject: "hole3-limited".to_owned(),
+        control: Arc::clone(&control),
+    });
+    let worker = match meter.begin(&Attempt {
+        destination: &destination,
+        method: "POST",
+        route: "/v1/messages",
+        body: br#"{"model":"hole3-model","max_tokens":10,"messages":[]}"#,
+        content_encoded: false,
+    }) {
+        Ok(BeginOutcome::Refused(code)) => Some(code.to_owned()),
+        _ => None,
+    };
+    hole3_judge(unbudgeted, Some(&Hole3Guard { zero, worker }), settings)
+}
+
+/// Without the router guard and the Worker egress (`network`) only the start gate exists.
+// maos-control: budget_spend_guard
+#[cfg(not(all(feature = "network", unix)))]
+fn hole3(_: &Path, settings: &EffectiveSettings) -> Produced {
+    use crate::budget_gate::{BudgetGate, RefusalMode};
+    use crate::budget_policy::BudgetPolicy;
+    let policy = BudgetPolicy::parse(
+        r#"{"version": 1, "delta_ms": 1000000, "max_admissions": 100, "max_outstanding": 100,
+            "max_attempt_micro_usd": 1000000,
+            "prices": [{"provider": "anthropic", "model": "hole3-model", "in_micro_per_1k": 1000,
+                        "out_micro_per_1k": 1000, "max_input_tokens": 10000, "default": true}],
+            "budgets": [{"spirit": "hole3-listed", "limit_micro_usd": 1000000}]}"#,
+    )
+    .step("the scratch policy")?;
+    let gate = BudgetGate::new(Some(Arc::new(policy)), RefusalMode::Refuse);
+    hole3_judge(gate.standing("hole3-unlisted"), None, settings)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2590,6 +2803,67 @@ mod tests {
         );
         assert!(
             measured.evidence.contains("publisher_pins_unprotected"),
+            "{}",
+            measured.evidence
+        );
+    }
+
+    /// The hole-3 leg judges the three production decisions it is handed: the real ones pass; a
+    /// start gate that admits an unbudgeted Spirit, a router guard that admits a zero budget and a
+    /// Worker meter that admits an over-budget attempt each fail it.
+    #[cfg(all(feature = "network", unix))]
+    #[test]
+    fn the_hole_3_leg_fails_a_rule_that_admits_an_unbudgeted_zero_or_over_budget_attempt() {
+        use crate::budget_gate::Standing;
+        let host = EffectiveSettings::default();
+        let guard = |zero: Option<&str>, worker: Option<&str>| Hole3Guard {
+            zero: zero.map(str::to_owned),
+            worker: worker.map(str::to_owned),
+        };
+        let real = guard(Some("budget_zero"), Some("budget_halted"));
+        assert_eq!(
+            hole3_judge(Standing::Refused, Some(&real), &host)
+                .unwrap()
+                .judged,
+            Ok(())
+        );
+        for (standing, bad, why) in [
+            (
+                Standing::Unbudgeted,
+                &real,
+                "an unbudgeted subject was not refused",
+            ),
+            (
+                Standing::Refused,
+                &guard(None, Some("budget_halted")),
+                "a zero budget was not refused",
+            ),
+            (
+                Standing::Refused,
+                &guard(Some("budget_zero"), None),
+                "an over-budget Worker attempt was not refused",
+            ),
+            (
+                Standing::Refused,
+                &guard(Some("budget_zero"), Some("budget_unpriced")),
+                "an over-budget Worker attempt was not refused",
+            ),
+        ] {
+            let measured = hole3_judge(standing, Some(bad), &host).unwrap();
+            let violation = measured.judged.expect_err(why);
+            assert!(violation.rule.starts_with(why), "{}", violation.rule);
+        }
+    }
+
+    /// The production witnesses themselves, over a scratch ledger: all three refuse.
+    #[cfg(all(feature = "network", unix))]
+    #[test]
+    fn the_hole_3_leg_passes_on_the_production_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let measured = hole3(dir.path(), &EffectiveSettings::default()).expect("measurable");
+        assert_eq!(measured.judged, Ok(()), "{}", measured.evidence);
+        assert!(
+            measured.evidence.starts_with("this Host does not refuse unbudgeted Spirits (budget_refusal = warn, the v1.2.0 default);"),
             "{}",
             measured.evidence
         );

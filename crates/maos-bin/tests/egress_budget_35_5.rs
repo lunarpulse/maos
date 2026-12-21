@@ -590,51 +590,51 @@ macro_rules! world_test {
 
 // -- AC14 / AC15: the hole 3 witness --------------------------------------------------------------
 
-world_test!(
-    after_a_breach_a_worker_call_is_refused_503_with_no_upstream_byte,
-    Cfg {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn after_a_breach_a_worker_call_is_refused_503_with_no_upstream_byte() {
+    let world = World::start(Cfg {
         // 10 micro-USD = 10,000 numerator units; one observed 10,000-token input settles at 20,000.
         limit: 10,
         ..Cfg::default()
-    },
-    |world| {
-        let worker = world.worker(41, Some("reviewer-cli"));
-        *world.anthropic.state.default_body.lock() = messages_reply(10_000, 0);
-        let first = worker.post(&world.anthropic, "/v1/messages", &messages_body(100));
-        assert_eq!(first.status, 200, "{first:?}");
-        assert_eq!(world.anthropic.accepts(), 1);
-        world.control.tick().unwrap();
-        assert_eq!(
-            world.control.pending().unwrap().len(),
-            1,
-            "one pending halt"
-        );
+    })
+    .await;
+    let worker = world.worker(41, Some("reviewer-cli"));
+    *world.anthropic.state.default_body.lock() = messages_reply(10_000, 0);
+    let first = worker.post(&world.anthropic, "/v1/messages", &messages_body(100));
+    assert_eq!(first.status, 200, "{first:?}");
+    assert_eq!(world.anthropic.accepts(), 1);
+    world.control.tick().unwrap();
+    assert_eq!(
+        world.control.pending().unwrap().len(),
+        1,
+        "one pending halt"
+    );
 
-        let second = worker.post(&world.anthropic, "/v1/messages", &messages_body(100));
-        assert_eq!(second.status, 503);
-        assert_eq!(second.body, "budget_halted");
-        // No upstream connection was opened and no request byte was written.
-        assert_eq!(
-            world.anthropic.accepts(),
-            1,
-            "no second upstream connection"
-        );
-        assert_eq!(world.anthropic.bodies().len(), 1, "no second request body");
-        // The refusal row was confirmed before the 503 was answered: it is already readable.
-        assert_eq!(
-            world.blocks(41),
-            [(
-                format!("sandbox.block.egress.{}", world.anthropic.authority),
-                "budget_halted".to_owned()
-            )]
-        );
-        assert_eq!(
-            world.rows().len(),
-            1,
-            "no attempt was reserved after the halt"
-        );
-    }
-);
+    let second = worker.post(&world.anthropic, "/v1/messages", &messages_body(100));
+    assert_eq!(second.status, 503);
+    assert_eq!(second.body, "budget_halted");
+    // No upstream connection was opened and no request byte was written.
+    assert_eq!(
+        world.anthropic.accepts(),
+        1,
+        "no second upstream connection"
+    );
+    assert_eq!(world.anthropic.bodies().len(), 1, "no second request body");
+    // The refusal row was confirmed before the 503 was answered: it is already readable.
+    assert_eq!(
+        world.blocks(41),
+        [(
+            format!("sandbox.block.egress.{}", world.anthropic.authority),
+            "budget_halted".to_owned()
+        )]
+    );
+    assert_eq!(
+        world.rows().len(),
+        1,
+        "no attempt was reserved after the halt"
+    );
+    world.stop().await;
+}
 
 // -- AC16, AC17 (priced half), AC12, AC20, AC21 ---------------------------------------------------
 
@@ -798,223 +798,221 @@ world_test!(
 
 // -- AC4 to AC11: refused before forwarding -------------------------------------------------------
 
-world_test!(
-    a_request_the_meter_cannot_price_is_refused_before_any_connection_or_row,
-    Cfg::default(),
-    |world| {
-        let worker = world.worker(45, Some("reviewer-cli"));
-        let unbound = world.worker_with(46, Some("reviewer-cli"), Vec::new(), &[]);
-        let unpriced = world.worker_with(
-            47,
-            Some("reviewer-cli"),
-            vec![(ProviderKind::Anthropic, "claude-no-price-row".to_owned())],
-            &[],
-        );
-        let canary = "CANARY-MODEL-TEXT";
-        let pad = "x".repeat(10_001);
-        let chat = |extra: &str| {
-            format!("{{\"model\":\"{OPENAI_MODEL}\",{extra}\"messages\":[]}}").into_bytes()
-        };
-        let anthropic = &world.anthropic;
-        let openai = &world.openai;
-        let cases: Vec<(&str, &Worker, &Upstream, &str, &str, Vec<u8>, &str)> = vec![
-            // AC4: a route outside the provider's inference routes.
-            (
-                "route",
-                &worker,
-                anthropic,
-                "/v1/complete",
-                "",
-                messages_body(10),
-                "budget_route_unpriced",
-            ),
-            (
-                "route",
-                &worker,
-                openai,
-                "/v1/embeddings",
-                "",
-                chat("\"max_tokens\":1,"),
-                "budget_route_unpriced",
-            ),
-            // AC5: a model other than the bound one, an absent one, a non-string one, none bound.
-            (
-                "model",
-                &worker,
-                anthropic,
-                "/v1/messages",
-                "",
-                format!("{{\"model\":\"{canary}\",\"max_tokens\":10}}").into_bytes(),
-                "budget_model_unbound",
-            ),
-            (
-                "model",
-                &worker,
-                anthropic,
-                "/v1/messages",
-                "",
-                b"{\"max_tokens\":10}".to_vec(),
-                "budget_model_unbound",
-            ),
-            (
-                "model",
-                &worker,
-                anthropic,
-                "/v1/messages",
-                "",
-                b"{\"model\":7,\"max_tokens\":10}".to_vec(),
-                "budget_model_unbound",
-            ),
-            (
-                "model",
-                &unbound,
-                anthropic,
-                "/v1/messages",
-                "",
-                messages_body(10),
-                "budget_model_unbound",
-            ),
-            // AC6: a bound model with no price row.
-            (
-                "price",
-                &unpriced,
-                anthropic,
-                "/v1/messages",
-                "",
-                b"{\"model\":\"claude-no-price-row\",\"max_tokens\":10}".to_vec(),
-                "budget_unpriced",
-            ),
-            // AC7: a body longer than `max_input_tokens` bytes.
-            (
-                "size",
-                &worker,
-                anthropic,
-                "/v1/messages",
-                "",
-                format!("{{\"model\":\"{MODEL}\",\"max_tokens\":10,\"pad\":\"{pad}\"}}")
-                    .into_bytes(),
-                "budget_liability",
-            ),
-            // AC8: no cap and no pinned ceiling, on each route.
-            (
-                "cap",
-                &worker,
-                anthropic,
-                "/v1/messages",
-                "",
-                format!("{{\"model\":\"{MODEL}\"}}").into_bytes(),
-                "budget_liability",
-            ),
-            (
-                "cap",
-                &worker,
-                openai,
-                "/v1/chat/completions",
-                "",
-                chat(""),
-                "budget_liability",
-            ),
-            (
-                "cap",
-                &worker,
-                openai,
-                "/v1/responses",
-                "",
-                format!("{{\"model\":\"{OPENAI_MODEL}\"}}").into_bytes(),
-                "budget_liability",
-            ),
-            // AC9: several completions.
-            (
-                "n",
-                &worker,
-                openai,
-                "/v1/chat/completions",
-                "",
-                chat("\"max_tokens\":5,\"n\":2,"),
-                "budget_liability",
-            ),
-            // AC11: bodies the meter cannot judge.
-            (
-                "encoded",
-                &worker,
-                anthropic,
-                "/v1/messages",
-                "Content-Encoding: gzip\r\n",
-                messages_body(10),
-                "budget_liability",
-            ),
-            (
-                "array",
-                &worker,
-                anthropic,
-                "/v1/messages",
-                "",
-                b"[1,2]".to_vec(),
-                "budget_liability",
-            ),
-            (
-                "text",
-                &worker,
-                anthropic,
-                "/v1/messages",
-                "",
-                b"not json".to_vec(),
-                "budget_liability",
-            ),
-            (
-                "repeated",
-                &worker,
-                anthropic,
-                "/v1/messages",
-                "",
-                format!("{{\"model\":\"{MODEL}\",\"max_tokens\":10,\"max_tokens\":99999}}")
-                    .into_bytes(),
-                "budget_liability",
-            ),
-            (
-                "variant",
-                &worker,
-                anthropic,
-                "/v1/messages",
-                "",
-                format!("{{\"model\":\"{MODEL}\",\"max_tokens\":10,\"Max_Tokens\":99999}}")
-                    .into_bytes(),
-                "budget_liability",
-            ),
-            (
-                "string cap",
-                &worker,
-                anthropic,
-                "/v1/messages",
-                "",
-                format!("{{\"model\":\"{MODEL}\",\"max_tokens\":\"10\"}}").into_bytes(),
-                "budget_liability",
-            ),
-        ];
-        for (name, worker, upstream, route, headers, body, code) in &cases {
-            let answer = worker.post_with(upstream, route, headers, body);
-            assert_eq!(answer.status, 503, "{name}: {answer:?}");
-            assert_eq!(&answer.body, code, "{name}");
-        }
-        assert_eq!(world.anthropic.accepts() + world.openai.accepts(), 0);
-        assert_eq!(world.count("budget_attempt"), 0);
-        assert_eq!(world.count("egress_attempt_pending"), 0);
-        assert!(world.cost_frames().is_empty());
-        // The refusal rows carry the code as the reason and never the request's model text.
-        let reasons: Vec<String> = world.blocks(45).into_iter().map(|row| row.1).collect();
-        assert_eq!(
-            reasons.len(),
-            cases.iter().filter(|case| case.1.pid == 45).count(),
-            "one row per refused call of this Worker"
-        );
-        assert!(reasons.iter().all(|reason| reason.starts_with("budget_")));
-        assert!(!contains(&database_bytes(&world.db), canary));
-        assert!(!contains(
-            &database_bytes(&world.db),
-            "claude-no-price-row\""
-        ));
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_request_the_meter_cannot_price_is_refused_before_any_connection_or_row() {
+    let world = World::start(Cfg::default()).await;
+    let worker = world.worker(45, Some("reviewer-cli"));
+    let unbound = world.worker_with(46, Some("reviewer-cli"), Vec::new(), &[]);
+    let unpriced = world.worker_with(
+        47,
+        Some("reviewer-cli"),
+        vec![(ProviderKind::Anthropic, "claude-no-price-row".to_owned())],
+        &[],
+    );
+    let canary = "CANARY-MODEL-TEXT";
+    let pad = "x".repeat(10_001);
+    let chat = |extra: &str| {
+        format!("{{\"model\":\"{OPENAI_MODEL}\",{extra}\"messages\":[]}}").into_bytes()
+    };
+    let anthropic = &world.anthropic;
+    let openai = &world.openai;
+    let cases: Vec<(&str, &Worker, &Upstream, &str, &str, Vec<u8>, &str)> = vec![
+        // AC4: a route outside the provider's inference routes.
+        (
+            "route",
+            &worker,
+            anthropic,
+            "/v1/complete",
+            "",
+            messages_body(10),
+            "budget_route_unpriced",
+        ),
+        (
+            "route",
+            &worker,
+            openai,
+            "/v1/embeddings",
+            "",
+            chat("\"max_tokens\":1,"),
+            "budget_route_unpriced",
+        ),
+        // AC5: a model other than the bound one, an absent one, a non-string one, none bound.
+        (
+            "model",
+            &worker,
+            anthropic,
+            "/v1/messages",
+            "",
+            format!("{{\"model\":\"{canary}\",\"max_tokens\":10}}").into_bytes(),
+            "budget_model_unbound",
+        ),
+        (
+            "model",
+            &worker,
+            anthropic,
+            "/v1/messages",
+            "",
+            b"{\"max_tokens\":10}".to_vec(),
+            "budget_model_unbound",
+        ),
+        (
+            "model",
+            &worker,
+            anthropic,
+            "/v1/messages",
+            "",
+            b"{\"model\":7,\"max_tokens\":10}".to_vec(),
+            "budget_model_unbound",
+        ),
+        (
+            "model",
+            &unbound,
+            anthropic,
+            "/v1/messages",
+            "",
+            messages_body(10),
+            "budget_model_unbound",
+        ),
+        // AC6: a bound model with no price row.
+        (
+            "price",
+            &unpriced,
+            anthropic,
+            "/v1/messages",
+            "",
+            b"{\"model\":\"claude-no-price-row\",\"max_tokens\":10}".to_vec(),
+            "budget_unpriced",
+        ),
+        // AC7: a body longer than `max_input_tokens` bytes.
+        (
+            "size",
+            &worker,
+            anthropic,
+            "/v1/messages",
+            "",
+            format!("{{\"model\":\"{MODEL}\",\"max_tokens\":10,\"pad\":\"{pad}\"}}").into_bytes(),
+            "budget_liability",
+        ),
+        // AC8: no cap and no pinned ceiling, on each route.
+        (
+            "cap",
+            &worker,
+            anthropic,
+            "/v1/messages",
+            "",
+            format!("{{\"model\":\"{MODEL}\"}}").into_bytes(),
+            "budget_liability",
+        ),
+        (
+            "cap",
+            &worker,
+            openai,
+            "/v1/chat/completions",
+            "",
+            chat(""),
+            "budget_liability",
+        ),
+        (
+            "cap",
+            &worker,
+            openai,
+            "/v1/responses",
+            "",
+            format!("{{\"model\":\"{OPENAI_MODEL}\"}}").into_bytes(),
+            "budget_liability",
+        ),
+        // AC9: several completions.
+        (
+            "n",
+            &worker,
+            openai,
+            "/v1/chat/completions",
+            "",
+            chat("\"max_tokens\":5,\"n\":2,"),
+            "budget_liability",
+        ),
+        // AC11: bodies the meter cannot judge.
+        (
+            "encoded",
+            &worker,
+            anthropic,
+            "/v1/messages",
+            "Content-Encoding: gzip\r\n",
+            messages_body(10),
+            "budget_liability",
+        ),
+        (
+            "array",
+            &worker,
+            anthropic,
+            "/v1/messages",
+            "",
+            b"[1,2]".to_vec(),
+            "budget_liability",
+        ),
+        (
+            "text",
+            &worker,
+            anthropic,
+            "/v1/messages",
+            "",
+            b"not json".to_vec(),
+            "budget_liability",
+        ),
+        (
+            "repeated",
+            &worker,
+            anthropic,
+            "/v1/messages",
+            "",
+            format!("{{\"model\":\"{MODEL}\",\"max_tokens\":10,\"max_tokens\":99999}}")
+                .into_bytes(),
+            "budget_liability",
+        ),
+        (
+            "variant",
+            &worker,
+            anthropic,
+            "/v1/messages",
+            "",
+            format!("{{\"model\":\"{MODEL}\",\"max_tokens\":10,\"Max_Tokens\":99999}}")
+                .into_bytes(),
+            "budget_liability",
+        ),
+        (
+            "string cap",
+            &worker,
+            anthropic,
+            "/v1/messages",
+            "",
+            format!("{{\"model\":\"{MODEL}\",\"max_tokens\":\"10\"}}").into_bytes(),
+            "budget_liability",
+        ),
+    ];
+    for (name, worker, upstream, route, headers, body, code) in &cases {
+        let answer = worker.post_with(upstream, route, headers, body);
+        assert_eq!(answer.status, 503, "{name}: {answer:?}");
+        assert_eq!(&answer.body, code, "{name}");
     }
-);
+    assert_eq!(world.anthropic.accepts() + world.openai.accepts(), 0);
+    assert_eq!(world.count("budget_attempt"), 0);
+    assert_eq!(world.count("egress_attempt_pending"), 0);
+    assert!(world.cost_frames().is_empty());
+    // The refusal rows carry the code as the reason and never the request's model text.
+    let reasons: Vec<String> = world.blocks(45).into_iter().map(|row| row.1).collect();
+    assert_eq!(
+        reasons.len(),
+        cases.iter().filter(|case| case.1.pid == 45).count(),
+        "one row per refused call of this Worker"
+    );
+    assert!(reasons.iter().all(|reason| reason.starts_with("budget_")));
+    assert!(!contains(&database_bytes(&world.db), canary));
+    assert!(!contains(
+        &database_bytes(&world.db),
+        "claude-no-price-row\""
+    ));
+    world.stop().await;
+}
 
 world_test!(
     a_liability_above_the_attempt_cap_is_refused,
@@ -1570,3 +1568,63 @@ world_test!(
         assert_eq!(budget_rows, 0);
     }
 );
+
+/// AC19 — an attempt whose pending record was confirmed but which stopped before its first request
+/// byte (`StreamEnd::NotSent` after `dispatch`) releases its reservation, frees its slot and leaves
+/// no pending row, instead of staying charged.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_attempt_stopped_after_the_pending_write_and_before_any_byte_releases_its_reservation() {
+    use maos_bin::{
+        egress_budget::Binding,
+        egress_usage::{default_providers, WorkerMeter},
+    };
+    use maos_egress::{Attempt, BeginOutcome, StreamEnd, UsageSink};
+    let world = World::start(Cfg::default()).await;
+    world.log.egress_attempt_init().unwrap();
+    let destination = default_providers()
+        .into_iter()
+        .find(|(_, kind)| *kind == ProviderKind::Anthropic)
+        .unwrap()
+        .0;
+    let meter = WorkerMeter::new(
+        Arc::clone(&world.log),
+        61,
+        None,
+        default_providers(),
+        vec![(ProviderKind::Anthropic, MODEL.to_owned())],
+        0,
+    )
+    .with_budget(Binding {
+        subject: "reviewer-cli".to_owned(),
+        control: Arc::clone(&world.control),
+    });
+    let body = messages_body(100);
+    let BeginOutcome::Metered(mut observer) = meter
+        .begin(&Attempt {
+            destination: &destination,
+            method: "POST",
+            route: "/v1/messages",
+            body: &body,
+            content_encoded: false,
+        })
+        .unwrap()
+    else {
+        panic!("a budgeted Worker's inference POST is metered");
+    };
+    observer.dispatch().unwrap();
+    assert_eq!(world.rows()[0].5, "reserved");
+    assert_eq!(world.count("egress_attempt_pending"), 1);
+    observer.finish(StreamEnd::NotSent).unwrap();
+    let rows = world.rows();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].5, "not_dispatched",
+        "released, not charged: {rows:?}"
+    );
+    assert_eq!(
+        world.count("egress_attempt_pending"),
+        0,
+        "the pending record is closed"
+    );
+    world.stop().await;
+}

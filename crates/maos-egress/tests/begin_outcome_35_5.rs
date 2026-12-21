@@ -403,3 +403,34 @@ fn a_proxy_stopped_between_begin_and_the_connect_finishes_the_observer_once() {
     );
     assert_eq!(upstream.bytes(), 0);
 }
+
+#[test]
+fn a_proxy_stopped_between_the_pending_write_and_the_first_byte_finishes_not_sent() {
+    let upstream = Upstream::start(None);
+    let (release, hold) = mpsc::channel();
+    let mut rig = rig(
+        &upstream.authority,
+        Script {
+            hold_dispatch: Mutex::new(Some(hold)),
+            ..Script::default()
+        },
+    );
+    let _socket = rig.post();
+    // The attempt is parked inside the write-ahead step: connected, journal confirmation pending.
+    while !rig.events.lock().iter().any(|event| event == "dispatch") {
+        thread::sleep(Duration::from_millis(5));
+    }
+    let events = Arc::clone(&rig.events);
+    let stopper = thread::spawn(move || rig.proxy.stop_and_join());
+    thread::sleep(Duration::from_millis(200));
+    release.send(()).unwrap();
+    let _ = stopper.join().unwrap();
+    thread::sleep(Duration::from_millis(200));
+    let events = events.lock().clone();
+    assert_eq!(
+        events[..3],
+        ["begin", "dispatch", "finish:NotSent"],
+        "the latch fell after the pending record was confirmed and before any byte: nothing was sent"
+    );
+    assert_eq!(upstream.bytes(), 0);
+}

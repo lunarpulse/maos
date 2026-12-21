@@ -22,7 +22,7 @@ use maos_bin::verify::{sign, verify_report};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-const LEGS: [&str; 19] = [
+const LEGS: [&str; 20] = [
     "invariant.i1",
     "invariant.i2",
     "invariant.i3",
@@ -39,6 +39,7 @@ const LEGS: [&str; 19] = [
     "invariant.i14",
     "claim.hole4.publisher_pin",
     "claim.hole1.outbound",
+    "claim.hole3.metering",
     "corpus.inventory",
     "corpus.enforcement",
     "audit.bundle",
@@ -499,6 +500,7 @@ fn skip_policy() {
     assert_eq!(failed.verdict("invariant.i14"), "PASS");
     assert_eq!(failed.verdict("claim.hole4.publisher_pin"), "PASS");
     assert_eq!(failed.verdict("claim.hole1.outbound"), "PASS");
+    assert_eq!(failed.verdict("claim.hole3.metering"), "PASS");
 
     // An id that names no leg is a usage error: nothing runs, nothing is signed.
     let before = std::fs::read(install.report_path()).unwrap();

@@ -1017,9 +1017,10 @@ fn handle_connection(
                 return Err(io::Error::other("usage journal write failed"));
             }
         }
-        dispatched.set(true);
-        // The confirmation may have waited: a latch set meanwhile still forbids the first write.
+        // The confirmation may have waited: a latch set meanwhile still forbids the first write, and
+        // an attempt stopped here sent nothing (`NotSent`), whatever was journaled.
         shared.admit()?;
+        dispatched.set(true);
         connection.send(&outgoing, &body)?;
         connection.response(head.method, &config.limits)
     });
@@ -1033,8 +1034,8 @@ fn handle_connection(
             } else {
                 "upstream-transport-failed"
             };
-            // Before the write-ahead step succeeded nothing was journaled or sent; afterwards the
-            // provider may have billed it.
+            // Until the first write was admitted nothing was sent; from there the provider may
+            // have billed it.
             metered.finish(if dispatched.get() {
                 StreamEnd::NotDelivered
             } else {

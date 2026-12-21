@@ -55,10 +55,9 @@ owner = "E35"
 [[control]]
 id = "budget_spend_guard"
 title = "Budget spend guard"
-guards = "Spirit start paths and router provider attempts: a Spirit or CLI Worker with no budget entry is refused budget_absent at start and at a router attempt when budget_refusal is refuse (v1.2.0 default warn: it starts with a logged row); a zero limit refuses every router attempt (budget_zero); a budgeted Spirit's attempts reserve before dispatch and are refused past the limit. Hole 3 stays open: a Worker's spend is held at the egress proxy by a later story."
-failure_mode = "open_hole"
-open_hole = 3
-undecidable = "A budgeted Spirit whose ledger or price cannot be read is refused (budget_unavailable, budget_unpriced); an unbudgeted Spirit is refused budget_absent under refuse and starts with a warning row under warn."
+guards = "Spirit start paths, router provider attempts and a CLI Worker's provider POST at the egress proxy: a Spirit or CLI Worker with no budget entry is refused budget_absent at start and at a router attempt when budget_refusal is refuse (v1.2.0 default warn: it starts with a logged row, and a warn-unbudgeted Worker's spend is metered, never held); a zero limit refuses every router attempt and every Worker attempt (budget_zero); a budgeted Spirit's attempts reserve before dispatch and are refused past the limit; a budgeted Worker's POST to a daemon-bound provider is judged and reserved by the Worker meter under the router's own window, halt, fence, epoch and count rules before the upstream connect, so a breached subject's Worker call is answered 503 with the code as the body and no upstream byte."
+failure_mode = "closed"
+undecidable = "A budgeted Spirit or Worker whose ledger or price cannot be read is refused (budget_unavailable, budget_unpriced); a Worker request whose model is not the one the grant binds, whose route is unpriced, whose body cannot be read as one JSON object or whose liability is unbounded or above the attempt limit is refused (budget_model_unbound, budget_route_unpriced, budget_liability); an unbudgeted Spirit is refused budget_absent under refuse and starts with a warning row under warn."
 ruling = "operator SQ-4, 2026-12-18: v1.2.0 ships one release of warning; the release after v1.2.0 refuses by default"
 switch = { key = "budget_refusal", absent = "warn", ruling = "operator SQ-4, 2026-12-18: absent means warn in v1.2.0 only; the release after v1.2.0 makes the absent class closed" }
 codes = [
@@ -86,9 +85,13 @@ codes = [
 tests = [
   "crates/maos-bin/tests/operator_plane_24/budgets_24_6.rs::ac1_a_priced_breach_denies_mints_and_dispatch_and_opens_one_halt",
   "crates/maos-bin/tests/budget_start_gate_35_4.rs::refuse_refuses_an_unbudgeted_spirit_before_a_pid_and_warn_starts_it_with_one_row",
+  "crates/maos-bin/tests/egress_budget_35_5.rs::after_a_breach_a_worker_call_is_refused_503_with_no_upstream_byte",
+  "crates/maos-bin/tests/egress_budget_35_5.rs::a_request_the_meter_cannot_price_is_refused_before_any_connection_or_row",
+  "crates/maos-bin/tests/worker_budget_subject_35_5.rs::two_budgeted_workers_charge_their_own_class_name_in_either_launch_order",
+  "crates/maos-bin/tests/claim_hole3_metering_35_5.rs::the_leg_is_listed_and_passes_with_or_without_a_policy_file",
 ]
 fault_injection = []
-holds = ["35-4.a"]
+holds = ["35-4.a", "35-5.a"]
 owner = "E35"
 
 [[control]]
@@ -162,8 +165,10 @@ owner = "E35"
 id = 3
 name = "metering"
 controls = ["budget_spend_guard"]
-status = "open"
-holds = ["35-4.a"]
+status = "closed"
+witness = "crates/maos-bin/tests/egress_budget_35_5.rs::after_a_breach_a_worker_call_is_refused_503_with_no_upstream_byte"
+verify_leg = "claim.hole3.metering"
+holds = ["35-4.a", "35-5.a"]
 owner = "E35"
 
 [[hole]]

@@ -647,6 +647,43 @@ pub fn bound_models(
         .unwrap_or_default()
 }
 
+/// The providers a budgeted Worker can reach whose model its grant does not bind: every call to
+/// one is refused `budget_model_unbound` (Story 35.5). Empty for an unbudgeted Worker.
+#[cfg(all(feature = "network", unix))]
+fn unbound_providers(
+    subject: Option<&str>,
+    requested: &[maos_domain::host_grant::EgressDestination],
+    granted: &[maos_domain::host_grant::EgressDestination],
+    models: &[(crate::egress_usage::ProviderKind, String)],
+) -> Vec<&'static str> {
+    if subject.is_none() {
+        return Vec::new();
+    }
+    crate::egress_usage::default_providers()
+        .into_iter()
+        .filter(|(destination, _)| requested.contains(destination) && granted.contains(destination))
+        .filter(|(_, kind)| !models.iter().any(|(bound, _)| bound == kind))
+        .map(|(_, kind)| kind.name())
+        .collect()
+}
+
+/// One stderr line per such provider (Story 35.5, Question 5 B): no row, no code, no Host key.
+#[cfg(all(feature = "network", unix))]
+fn warn_unbound_models(
+    subject: Option<&str>,
+    requested: &[maos_domain::host_grant::EgressDestination],
+    granted: &[maos_domain::host_grant::EgressDestination],
+    models: &[(crate::egress_usage::ProviderKind, String)],
+) {
+    for provider in unbound_providers(subject, requested, granted, models) {
+        eprintln!(
+            "maos: warn: Worker class '{}' has a budget but its grant binds no model for {provider}: \
+             every {provider} call will be refused (budget_model_unbound); bind one in [grant.egress_models]",
+            subject.unwrap_or_default()
+        );
+    }
+}
+
 #[cfg(feature = "network")]
 fn principal_attributes_for_pdp(
     principal: &maos_domain::ports::AuthenticatedPrincipal,
@@ -1013,12 +1050,16 @@ fn resolve_worker_caps(
 /// (never the launch ordinal `bind` assigns later); a schema-1 Worker has no identity and is the
 /// fixed subject `cli_wrapper.schema1`. A refusal leaves the vetter-key rejection row every other
 /// admission refusal leaves, keyed by class name and version.
+///
+/// Returns the budget subject the Worker's egress proxy is bound to (Story 35.5): the class name
+/// of a schema-2 Worker that has a budget entry, `None` for a `warn`-unbudgeted Worker and for
+/// every schema-1 Worker (their provider spend is metered, never held).
 #[cfg(feature = "network")]
 fn gate_cli_worker(
     budget: &crate::budget_gate::BudgetGate,
     identity: Option<&(String, String)>,
     log: &maos_kernel_core::iac::transparency_log::TransparencyLogAdapter,
-) -> Result<(), ClassifiedWorkerError> {
+) -> Result<Option<String>, ClassifiedWorkerError> {
     use crate::budget_gate::{warn_unbudgeted, Standing, CODE_ABSENT, SCHEMA1_WORKER_SUBJECT};
     let subject = identity.map_or(SCHEMA1_WORKER_SUBJECT, |(name, _)| name.as_str());
     // A schema-1 Worker never consults the policy: an entry that happens to be named
@@ -1028,10 +1069,11 @@ fn gate_cli_worker(
         None => budget.without_entry(),
     };
     match standing {
-        Standing::Budgeted => Ok(()),
+        // `without_entry` never answers `Budgeted`, so a `Some(identity)` is the schema-2 case.
+        Standing::Budgeted => Ok(identity.map(|(name, _)| name.clone())),
         Standing::Unbudgeted => {
             warn_unbudgeted(log, subject);
-            Ok(())
+            Ok(None)
         }
         Standing::Refused => {
             crate::admission::emit_vetter_key_event(
@@ -1117,7 +1159,8 @@ pub fn run_cli_wrapper_manifest(
         .map_err(|e| format!("maos run: {e}"))?;
     // Story 35.4 (AD-19) — the budget start gate, keyed by class name before anything loads: a
     // refused Worker has no control block, no `lifecycle.load` row and no child.
-    gate_cli_worker(budget, worker_identity.as_ref(), &transparency_log)?;
+    #[cfg_attr(not(unix), allow(unused_variables))]
+    let budget_subject = gate_cli_worker(budget, worker_identity.as_ref(), &transparency_log)?;
     // Parse and resolve resources before probes, host binding, or token minting.
     let resolved_caps = resolve_worker_caps(manifest_root, policy.as_ref())?;
 
@@ -1477,6 +1520,12 @@ pub fn run_cli_wrapper_manifest(
             } else {
                 maos_egress::Credential::None
             };
+            warn_unbound_models(
+                budget_subject.as_deref(),
+                &config.egress,
+                &permitted_egress,
+                &egress_models,
+            );
             let lease = handle
                 .spawn(
                     spirit_pid,
@@ -1487,7 +1536,7 @@ pub fn run_cli_wrapper_manifest(
                     ttl,
                     Some(task.record_ids(&worker_spirit_id).0),
                     egress_models,
-                    None,
+                    budget_subject,
                 )
                 .map_err(|error| format!("maos run: Worker egress: {error}"))?;
             egress_socket = Some(lease.socket_path().to_owned());
@@ -2112,5 +2161,90 @@ mod resource_policy_tests {
             },
             "each launch must read the latest policy snapshot rather than a frozen boot value"
         );
+    }
+}
+
+#[cfg(all(test, feature = "network", unix))]
+mod budget_subject_tests {
+    use super::{gate_cli_worker, unbound_providers};
+    use crate::budget_gate::{BudgetGate, RefusalMode, UNCONFIGURED};
+    use crate::budget_policy::BudgetPolicy;
+    use crate::egress_usage::ProviderKind;
+    use maos_domain::host_grant::EgressDestination;
+    use maos_kernel_core::iac::transparency_log::TransparencyLogAdapter;
+    use std::sync::Arc;
+
+    fn gate(mode: RefusalMode) -> BudgetGate {
+        let policy = BudgetPolicy::parse(
+            &serde_json::json!({
+                "version": 1, "delta_ms": 1000, "max_admissions": 10, "max_outstanding": 10,
+                "max_attempt_micro_usd": 100,
+                "prices": [{"provider": "anthropic", "model": "m", "in_micro_per_1k": 1,
+                            "out_micro_per_1k": 1, "max_input_tokens": 1000, "default": true}],
+                "budgets": [{"spirit": "reviewer-cli", "limit_micro_usd": 5}],
+            })
+            .to_string(),
+        )
+        .unwrap();
+        BudgetGate::new(Some(Arc::new(policy)), mode)
+    }
+
+    fn identity(name: &str) -> (String, String) {
+        (name.to_owned(), "1.0.0".to_owned())
+    }
+
+    /// AC2: only a schema-2 Worker whose class name has an entry carries a budget subject.
+    #[test]
+    fn the_gate_returns_the_subject_only_for_a_budgeted_schema_2_worker() {
+        let log = TransparencyLogAdapter::open_in_memory(0x3557);
+        let refuse = gate(RefusalMode::Refuse);
+        assert_eq!(
+            gate_cli_worker(&refuse, Some(&identity("reviewer-cli")), &log).unwrap(),
+            Some("reviewer-cli".to_owned())
+        );
+        let warn = gate(RefusalMode::Warn);
+        assert_eq!(
+            gate_cli_worker(&warn, Some(&identity("unlisted-cli")), &log).unwrap(),
+            None,
+            "a warn-unbudgeted Worker has no subject"
+        );
+        assert_eq!(gate_cli_worker(&warn, None, &log).unwrap(), None);
+        assert_eq!(gate_cli_worker(&UNCONFIGURED, None, &log).unwrap(), None);
+        assert!(
+            gate_cli_worker(&refuse, Some(&identity("unlisted-cli")), &log).is_err(),
+            "a refusal is still a refusal"
+        );
+        // A schema-1 Worker never consults the policy, even for an entry spelled like its subject.
+        assert_eq!(gate_cli_worker(&refuse, None, &log).ok().flatten(), None);
+    }
+
+    fn destination(host: &str) -> EgressDestination {
+        format!("{host}:443").try_into().unwrap()
+    }
+
+    /// Question 5 B: a budgeted Worker is warned about each reachable provider its grant binds no
+    /// model for; an unbudgeted Worker, an unreachable provider and a bound one are not.
+    #[test]
+    fn a_budgeted_worker_is_warned_about_a_reachable_provider_with_no_bound_model() {
+        let both = [
+            destination("api.anthropic.com"),
+            destination("api.openai.com"),
+        ];
+        let anthropic_only = [destination("api.anthropic.com")];
+        let bound = vec![(ProviderKind::Anthropic, "m".to_owned())];
+        assert_eq!(
+            unbound_providers(Some("reviewer-cli"), &both, &both, &bound),
+            ["openai"]
+        );
+        assert_eq!(
+            unbound_providers(Some("reviewer-cli"), &both, &both, &[]),
+            ["anthropic", "openai"]
+        );
+        assert!(unbound_providers(Some("reviewer-cli"), &anthropic_only, &both, &bound).is_empty());
+        assert!(
+            unbound_providers(Some("reviewer-cli"), &both, &anthropic_only, &bound).is_empty(),
+            "a destination the grant does not permit is unreachable"
+        );
+        assert!(unbound_providers(None, &both, &both, &[]).is_empty());
     }
 }

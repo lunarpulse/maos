@@ -844,8 +844,67 @@ not an invoice. Provider usage returned to a Worker through its egress proxy is
 recorded per Worker (by PID and task) as raw token counts, priced at read time. When a
 reply's usage cannot be read (missing, invalid, compressed, too large, interrupted or
 refused by the provider) the row shows a `usage_unknown` count instead of tokens: that
-spend is unknown, not zero, and is not in the totals. The report does not enforce a
-budget on Worker CLI egress.
+spend is unknown, not zero, and is not in the totals. The report itself enforces nothing:
+a Worker's budget is enforced at its egress proxy, as described next.
+
+### Budgets on a CLI Worker
+
+A CLI Worker is budgeted by its `[cli_wrapper] class_name`: when the budget policy has an
+entry for that name (any limit, zero included), the Worker's proxy holds its provider spend to
+that entry. A Worker with no entry (under the default `budget_refusal = warn`) and every
+schema-1 Worker are metered as before and never held; under `refuse` a Worker with no entry
+does not start. Enforcement covers `POST` requests to the provider endpoints the daemon meters
+(`api.anthropic.com` and `api.openai.com` by default).
+
+For each such request the proxy checks, before it connects to the provider: the route is a
+priced inference route (`/v1/messages`, `/v1/chat/completions` or `/v1/responses`;
+Anthropic's `/v1/messages/count_tokens` passes free), the request's `model` is exactly the
+model the Worker's grant binds for that provider, the policy has a price row for it, the body
+fits the row's `max_input_tokens`, the request carries an output cap (`max_tokens`,
+`max_completion_tokens` or `max_output_tokens`, by route) or the row pins one, it asks for one
+completion (`n` at most 1), and the worst case `price(max_input_tokens, cap)` is within
+`max_attempt_micro_usd`. The attempt is then reserved in the same ledger, window and limits as
+a router call. A refused request is answered **HTTP 503 with the code as the body**, no byte
+reaches the provider, and a `sandbox.block.egress.<destination>` row records the code
+(`budget_route_unpriced`, `budget_model_unbound`, `budget_unpriced`, `budget_liability`,
+`budget_zero`, `budget_halted`, `budget_epoch_closed`, `budget_admissions`,
+`budget_outstanding`, `budget_unavailable` and the other router codes); a journal failure is
+answered 502. The proxy never rewrites a request.
+
+- **`max_output_tokens`.** A price row may carry `"max_output_tokens": N` (1 to 100,000,000).
+  A Worker request with no output cap is reserved at that ceiling and forwarded unchanged; a
+  request with no cap and a row without the field is refused `budget_liability`. The field
+  bounds new reservations only: it is not part of the price book identity, so adding it
+  mid-month does not refuse the current window, and the router never reads it. Pin it at or
+  above the provider's own default so a request with no cap cannot settle above its reservation.
+- **`[grant.egress_models]` is required for a budgeted Worker.** The Worker's grant must bind
+  its model for each provider it calls (one model per provider, and exactly one grant naming the
+  Worker's command), and its requests must send exactly that model string: an alias or dated id
+  differs, and a CLI that calls a second (for example a smaller) model has that call refused.
+  Without a binding every call to that provider is refused `budget_model_unbound`, and the Host
+  prints one `maos: warn:` line at the Worker's spawn naming the class and the provider.
+- **Refused as unpriceable.** The reservation assumes the body bounds the input the provider
+  bills, so a request is refused `budget_route_unpriced` when it names input the provider reads
+  itself or a feature the provider runs and bills apart: `previous_response_id`, `conversation`,
+  `file_id`, `file_url`, `container`, `mcp_servers`, `web_search_options`, Gemini `fileData`,
+  `file_uri` and `fileUri`, an `image_url` that is not an inline `data:` URI, a `source` of
+  `"type":"url"`, a stored-prompt object under `prompt`, and any entry of the top-level `tools`
+  array that is not a plain function tool (OpenAI chat `function`; OpenAI responses `function`
+  or `custom`; Anthropic no `type` or `custom`). These keys are refused at any depth outside
+  `tools`, so a tool call's own arguments that happen to use such a key name are refused too.
+  Inline base64 images and files are bounded by the body and stay allowed. A Worker that sends
+  remote image URLs, chains by response id, or enables hosted web search or code execution is
+  refused until it stops; a request that repeats any top-level key is refused `budget_liability`.
+- **Settlement.** A completed call is settled at the usage its reply reports (Anthropic cache
+  creation and cache read input at the row's input rate). A reply whose usage cannot be read
+  stays charged at its reservation. Carry the dearest rate that can apply in the price row.
+- **After a breach.** When a reconciliation tick finds a subject's spend above its limit, its
+  Workers' calls are refused `budget_halted` at the proxy; no kernel deny is published for a
+  Worker subject. A limit edit takes effect at the next boot.
+- **Where it does not apply.** A Worker the policy does not name, a non-`POST` request, a
+  destination that is not a metered provider, and a provider the daemon did not bind. See
+  `RELEASE-HOLDS.md` row 35-5.a. `maos verify --offline` leg `claim.hole3.metering` re-derives
+  the refusals; on a Host left on `warn` its evidence says so.
 
 `session_principal` means an operator-bound boot session principal, not an
 authenticated end user; `write_target_proxy` is a pid-keyed, lifetime-cumulative
