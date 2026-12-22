@@ -1,7 +1,7 @@
 ---
 epic: epic-35-claims-that-hold
 date: 2026-12-22
-verdict: rejected
+verdict: accepted-with-open-items
 criteria: declared
 headless: false
 ---
@@ -164,6 +164,19 @@ One candidate passes the test: story 35.10 accounts for kernel-owned outbound si
 | Kernel ledger nets to zero or below | met: 22,948 tokei, delta 0 |
 
 Blocking: 11 test failures caused by the epic, including a changed exit code and a changed provider error class (T1, T2) against C6; S1; R1 to R7 against R8.
+
+## Remediation (same day, after the verdict)
+
+Commits `6b52bf4f` (A1–A4) and `2c21c60d` (A5, A6, ruling R9).
+
+- **A1–A4.** The `erasure_live_20_11` compile error is gone, so the test leg runs: 9,658 tests in prepush. `uninstall` of an unknown Spirit exits 4 again. A refused redirect carries its status again and is still not followed. The other epic-caused test failures are repaired.
+- **A5, A6, R9.** Operator-file parse errors report a fixed reason and position. The upgrade report uses boot's registry port, audience check, MCP policy and cohort, SIEM and Postgres parsers. With the encrypted-file secrets backend it reports provider checks as unjudged, as a failure. The undeclared Ollama default is a warning unless the Host uses Ollama.
+- **Review.** `gpt-6.1-terra` reviewed both batches and found three more defects (encrypted-backend credentials judged from the environment, a missing KMS source reported as a warning, a `[host.a2a]` value echoed). All three were patched. The patches had no second review.
+- **Verification.** Affected crates, `--no-fail-fast`: 7,709 tests, 68 failed, none new against the base. 29 fail at base and 39 are the workstation `eval_distill` artifact. The nine gates run separately pass. Prepush still has three red steps, all present at base: `check-pub-field-constructors`, `fmt` (`xtask/src/main.rs`) and the test leg (the failures above).
+- **Without a test:** R6 (an unreadable log cannot be produced through the binary), and no revert check was run for most of the new tests.
+- **Still open:** A7 fix texts (R8), A8, A9, A10, and the deferred findings.
+
+**Re-judged: accepted with open items** (operator, 2026-12-22, after A1–A6 and R9). The operator ordered A7–A10 fixed on this branch. The rejection above is the verdict on `90aa80eb`.
 
 ## Open questions
 

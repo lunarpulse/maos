@@ -3,7 +3,7 @@
 # Shapes only: field names, enums, codes and paths that stories and sibling epics must not diverge on.
 contract: maos.e35.seams
 status: final
-updated: "2026-12-18"
+updated: "2026-12-22" # Amendment: stories 35.3, 35.7, 35.10 and ADR-078
 consumers:
   failure_mode_table: [E35, E36, E37, E38, E39, E40, E41, E42, E43, E44]
   host_configuration: [E35, E36, E37, E38, E43, E44]
@@ -26,6 +26,7 @@ failure_mode_table:            # C-1, AD-16
     ruling: {type: string, required_when: "failure_mode == unwitnessed_continue, or switch.absent opens the control"}
     switch: {optional: true, fields: {key: string, absent: string, ruling: string}}
     codes: [string]
+    external_sites: {type: list, optional: true, item: "path outside scanned roots, readable and containing a production literal in this row's codes"} # Amendment 2026-12-22: ADR-078, story 35.10
     tests: {type: list, min: 1, item: "<repo path>::<fn name>"}
     fault_injection: {type: list, item: "<repo path>::<fn name>", may_be_empty_until: E42}
     holds: [string]            # RELEASE-HOLDS.md row ids
@@ -57,6 +58,7 @@ failure_mode_table:            # C-1, AD-16
       - closed hole whose witness fn does not exist, or whose verify_leg is not in SPECS or names another hole
       - a production string literal matching a family prefix pattern is in no row's codes and not ignored
       - such a literal appears in a file that lacks the marker of the row listing the code
+      - "external_sites entry is unreadable, inside scanned roots, or lacks a production literal in its row's codes" # Amendment 2026-12-22: ADR-078
       - table unreadable or unparsable
     executes_tests: false
   seed_by_A0:
@@ -101,7 +103,7 @@ host_configuration:            # C-2, AD-17; ADR-071 amendments
 
 outbound:                      # C-3, AD-18
   policy_point: maos_domain::outbound
-  classes: [provider, registry, mcp, kms, push, otlp, a2a, oidc, siem, cohort, worker_egress]
+  classes: [provider, registry, mcp, kms, push, otlp, a2a, oidc, siem, cohort, postgres, worker_egress] # Amendment 2026-12-22: story 35.3
   declaration:
     form: "<class>=<scheme>://<host>:<port>"
     admits: "private and loopback answers for exactly that scheme, host and port in that class"
@@ -118,7 +120,7 @@ outbound:                      # C-3, AD-18
   streams:
     type: "maos_domain::outbound::VettedAddrs (constructed only by vetting; exposes no addresses)"
     connect: ["VettedAddrs::connect_std(deadline) -> io::Result<std::net::TcpStream>", "VettedAddrs::connect_tokio(deadline) (maos-domain feature tokio)"]
-    users: [maos-egress upstream, maos-siem tls_sink, maos-a2a-tcp transport]
+    users: [maos-egress upstream, maos-siem tls_sink, maos-a2a-tcp transport, maos-loom-lite postgres pool] # Amendment 2026-12-22: story 35.3
   port_rule: "no new required IoSubsystemPort method"
   refusal_codes: [outbound_http_refused, outbound_loopback_refused, outbound_link_local_refused, outbound_private_refused, outbound_reserved_refused, outbound_redirect_refused, outbound_unresolved, outbound_unbound_refused, outbound_url_invalid]
   boot_rows: [provider_endpoint_undeclared]
@@ -205,7 +207,7 @@ tls_listener:                  # C-5, AD-21
       yields: "TlsConn: Read + Write + set_read_timeout + set_write_timeout + shutdown (rustls StreamOwned over std TcpStream)"
       used_by: E35 remote door
     async:
-      yields: "tokio_rustls::server::TlsStream<tokio::net::TcpStream>"
+      yields: "AsyncConn guard around tokio_rustls::server::TlsStream<tokio::net::TcpStream>; tls() exposes the TLS stream" # Amendment 2026-12-22: story 35.10 review
       used_by: E39 MCP face
       proven_in_E35_by: fixture face test
   deadlines:
@@ -269,7 +271,7 @@ launch_preflight:              # C-7, AD-23
   launch_means: "boot of the Host its host file describes"
   callers: [installed boot, "admit_inner (same gate functions)", "maos preflight --config <host.toml> (--installed <name> | --package <signed package>)"]
   package_mode: "offline install into a scratch registry root seeded read-only from the Host's registry state"
-  cast_order: "the whole cast is evaluated in boot order; consent recipients count only members accepted or held earlier; a --package outside the cast is evaluated last"
+  cast_order: "installed cast members are evaluated in boot order; consent recipients count the member itself and ids known by boot: loaded, declared in cast or topology, or any installed package, including one that failed; a --package outside the cast is evaluated last" # Amendment 2026-12-22: story 35.7 D-35.7-03 A
   gates_in_order: [verify_installed_launch, publisher_pin, gate_manifest, provider_pins, declared_skills, consent_recipients, promotion_bus, archived_predecessor_migrator, model_provenance, budget_standing, yank_disposition, runner_compile]
   yank_disposition: {warn: "warning yanked", auto_revoke_or_revoked: refusal, quarantine_or_active_hold: "hold flag"}
   precedence: "any refusal (compile included) -> refused; else hold flag -> held; else accepted"
@@ -286,7 +288,7 @@ launch_preflight:              # C-7, AD-23
     reads: "the running Host's data root, read-only, with the new binary, before the binary switch"
     reports:
       cast: "every installed member's disposition in boot order"
-      endpoints: "outbound_io::configured_endpoints resolved and classified now; undeclared private or loopback -> failure with outbound_* code and the outbound_private line that admits it"
+      endpoints: "outbound_io::configured_endpoints resolved and classified now; undeclared private or loopback -> failure with outbound_* code and a fix; undeclared Ollama default is a warning unless the cast names Ollama, MAOS_DEFAULT_PROVIDER selects it, or live inference has no other provider, then failure" # Amendment 2026-12-22: operator ruling R9
       worker_price_rows: "budgeted Worker subject's model with no price max_output_tokens -> warning budget_output_cap_unbounded"
       budget_standing: "each unbudgeted subject -> warning"
     exit: "nonzero when any member is refused or any endpoint fails"

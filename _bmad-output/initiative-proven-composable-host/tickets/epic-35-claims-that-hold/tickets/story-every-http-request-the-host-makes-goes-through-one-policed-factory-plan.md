@@ -322,6 +322,8 @@ Nine findings (the message said eight; all nine are patched), each with a test w
 
 ## Plan Change Log
 
+- **Evidence amendment (2026-12-22):** `history://Main` records an unlisted `TcpStream::connect` in `effective_settings.rs`: `check-outbound-sites` failed `unlisted-site`, backup restored, then PASSED. `Pch352Rev` reported six findings; `Pch352SecR` reported five on the subsequent security review. The plan's review triage records the patches; the agent outputs do not establish further independent lenses.
+
 ## Review Triage Log
 
 Independent review of the slice-5 landing (terra, two passes): 9 findings reported as eight, **9 patched, 0 rejected, 0 deferred**. See `### Review patches` under Implementation Notes for each finding and its test.

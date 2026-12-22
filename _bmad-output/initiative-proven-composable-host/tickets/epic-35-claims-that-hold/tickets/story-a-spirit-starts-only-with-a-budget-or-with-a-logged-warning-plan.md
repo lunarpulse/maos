@@ -118,11 +118,13 @@ context:
   - AC24: above.
 - **Review pass 1 patches** (see the triage log): schema-1 Workers never consult the policy (`BudgetGate::without_entry`); the gate is resolved once before any store; `override_limit` refuses a zero-limit subject before the ledger; the launch-order test is strengthened to the last step before exec.
 - **AC8 is not proven by a successful Worker start.** A live Worker needs the T3 substrate (`worker-cli-fixture`, a delegated cgroup); `cli_wrapper_exhaustion_17_9` and the other T3 tests skip here. The test asserts, in both orders, that the budgeted Worker passes the gate and every admission step and stops only at its own CLI lookup (`no-such-cli-35-4`), and that the other is refused `budget_absent` before `bind`.
-- **Not run:** the AC21 real-tree plant (the orchestrator's); `cargo xtask prepush`; whole-package tests (`erasure_live_20_11.rs` does not compile, pre-existing).
+- **Not run by the builder:** `cargo xtask prepush`; whole-package tests (`erasure_live_20_11.rs` did not compile at that time).
 - **Environmental failures, unrelated to this change:** `spawned_scope_17_3c` (7 tests panic: `MAOS_17_2_CGROUP_MODE is required`) and `wasm_skill_authoring_20_8::signed::installed_signed_manifest_journals_verified_publisher_and_rejects_tamper` (`declared CPU or PID cap requires a writable delegated cgroup`).
-- **Plants run in this story:** none.
+- **Plant record (2026-12-22; `history://Main`, 35.4):** Main planted `budget_planted` in `budget_policy.rs`; `check-failure-modes` failed `code-unlisted` (25.64 s). The historical restore discarded the builder's uncommitted edits; `Pch354Impl` reapplied them and reported the affected checks passing. This was not the specified `budget_absent` plant.
 
 ## Plan Change Log
+
+- **Evidence amendment (2026-12-22):** `Pch354Rev` reported the schema-1, pre-store gate, zero-budget override and live-Worker witness findings triaged below.
 
 ## Review Triage Log
 

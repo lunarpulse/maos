@@ -97,6 +97,8 @@ context:
 
 ## Plan Change Log
 
+- **Evidence amendment (2026-12-22):** `Pch351Quick` is the independent reviewer of the findings triaged below; the plant and its green rerun are recorded above.
+
 ## Review Triage Log
 
 Pass 1 (quick lens, 16 findings): high 0, medium 7, low 3, false 2, maybe-false 0; 4 rejected or deferred as noted. Routes: 10 patch, 1 defer, 5 rejected.

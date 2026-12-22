@@ -298,6 +298,10 @@ async fn members_are_judged_in_cast_order_and_the_first_refusal_is_journaled_as_
         w.mentions("no publisher key is anchored"),
         "the pin's own row"
     );
+    assert!(
+        w.mentions("publisher_pins_file"),
+        "the pin's row names the key to set"
+    );
 }
 
 /// AC8 — a signed list in the CRL directory that names a member refuses it before a pid; a list

@@ -577,6 +577,10 @@ mod online {
             let stderr = host.stderr();
             assert_eq!(code, Some(78), "{endpoint}: {stderr}");
             assert!(stderr.contains("otlp_endpoint_refused"), "{stderr}");
+            if endpoint.starts_with("https://169.254") {
+                assert!(stderr.contains("169.254.169.254:443"), "{stderr}");
+                assert!(stderr.contains("outbound_private"), "{stderr}");
+            }
             assert!(!stderr.contains(CANARY), "the value is echoed: {stderr}");
             assert!(host.cursors().is_empty());
         }
@@ -586,7 +590,11 @@ mod online {
     fn plain_http_to_a_non_loopback_address_is_refused() {
         let host = Host::native();
         assert_eq!(host.refused("http://192.168.7.9:4318"), Some(78));
-        assert!(host.stderr().contains("otlp_endpoint_refused"));
+        let stderr = host.stderr();
+        assert!(stderr.contains("otlp_endpoint_refused"));
+        // M2: the refusal names the endpoint and where it can be declared.
+        assert!(stderr.contains("http://192.168.7.9:4318"), "{stderr}");
+        assert!(stderr.contains("outbound_private"), "{stderr}");
         assert!(host.cursors().is_empty());
     }
 

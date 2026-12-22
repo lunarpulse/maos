@@ -134,11 +134,37 @@ mod online {
         Some(vec!["93.184.216.34".parse().unwrap()])
     }
 
-    fn refused(endpoint: &str, allow_private: bool, names: Option<Vec<IpAddr>>) -> &'static str {
+    /// The whole refusal text of an endpoint the boot refuses.
+    fn refusal_detail(endpoint: &str, allow_private: bool, names: Option<Vec<IpAddr>>) -> String {
         match select(Some(endpoint), None, allow_private, names) {
             Err(KmsBootRefusal::EndpointRefused(detail)) => detail,
             other => panic!("{endpoint}: expected a refusal, got {other:?}"),
         }
+    }
+
+    /// The stable code a refusal text starts with.
+    fn refused(endpoint: &str, allow_private: bool, names: Option<Vec<IpAddr>>) -> String {
+        let detail = refusal_detail(endpoint, allow_private, names);
+        detail.split(':').next().unwrap_or_default().to_owned()
+    }
+
+    /// M2 — the refusal names the endpoint (never its userinfo, path or query) and
+    /// `outbound_private`, with the exact declaration where one can admit it.
+    #[test]
+    fn a_refused_endpoint_is_named_with_outbound_private_and_never_its_credentials() {
+        let detail = refusal_detail("http://10.9.9.9:8200/secret-path?token=canary", false, None);
+        assert!(detail.contains("http://10.9.9.9:8200"), "{detail}");
+        assert!(detail.contains("outbound_private"), "{detail}");
+        assert!(
+            !detail.contains("secret-path") && !detail.contains("canary"),
+            "{detail}"
+        );
+        let detail = refusal_detail("https://127.0.0.1:8200/v1", false, None);
+        assert!(detail.contains("kms=https://127.0.0.1:8200"), "{detail}");
+        let detail = refusal_detail("https://user:canary@169.254.169.254/x", false, None);
+        assert!(detail.contains("169.254.169.254:443"), "{detail}");
+        assert!(detail.contains("outbound_private"), "{detail}");
+        assert!(!detail.contains("canary"), "{detail}");
     }
 
     #[test]

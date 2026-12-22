@@ -448,7 +448,9 @@ pub fn anchored_pin(
     use maos_domain::publisher_trust::PinRefusal;
     crate::publisher_trust::check_publisher(name, publisher, pins).map_err(|why| match why {
         PinRefusal::Unanchored => AdmissionRefusal::InstalledPublisherUnanchored {
-            detail: "no publisher key is anchored for this Spirit in the publisher pins file"
+            detail: "no publisher key is anchored for this Spirit in the publisher pins file: add \
+                     an entry for it to the file publisher_pins_file (MAOS_PUBLISHER_PINS_FILE) \
+                     names, or set it if it is unset"
                 .into(),
         },
         PinRefusal::Mismatch => AdmissionRefusal::InstalledPublisherMismatch {

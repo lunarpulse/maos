@@ -256,6 +256,8 @@ Checks re-run: lib `egress_budget` 20, `egress_budget_alloc_35_5` 1, `egress_bud
 
 ## Plan Change Log
 
+- **Evidence amendment (2026-12-22):** `history://Main` records Main bypassing the halted-subject check in `budget_control.rs`: `after_a_breach_a_worker_call_is_refused_503_with_no_upstream_byte` and the hole-3 leg tests failed; backup restored (10.66 s). `Pch355Rev` reported five findings and `Pch355Sec` three; dispositions are in the review triage below.
+
 ## Review Triage Log
 
 Independent review (functional pass and security-lens pass), 6 findings: 4 patched, 1 deferred, 1 patched as a build fix.

@@ -244,9 +244,27 @@ fn legs_of(payload: &Value) -> Vec<(String, String)> {
         .collect()
 }
 
-/// This fixture does not install the confined probe.
+/// A build without `network` has no Host file loader and no TLS listener to exercise, so
+/// `claim.hole2.operator` has no evidence there: its honest verdict is SKIPPED, never PASS.
+const NETWORK: bool = cfg!(feature = "network");
+
+/// The verdict `claim.hole2.operator` gives in this build when its skip is allowed.
+fn hole2_allowed_verdict() -> &'static str {
+    if NETWORK {
+        "PASS"
+    } else {
+        "SKIPPED(allowed)"
+    }
+}
+
+/// The skips every run of this fixture allows. The fixture does not install the confined probe;
+/// a build without `network` cannot judge the operator door at all.
 fn allow_enforcement() -> Vec<&'static str> {
-    vec!["--allow-skip", "corpus.enforcement"]
+    let mut allowed = vec!["--allow-skip", "corpus.enforcement"];
+    if !NETWORK {
+        allowed.extend(["--allow-skip", "claim.hole2.operator"]);
+    }
+    allowed
 }
 
 #[test]
@@ -268,6 +286,8 @@ fn signed_inventory() {
         let verdict = run.verdict(id);
         if id == "corpus.enforcement" {
             assert_eq!(verdict, "SKIPPED(allowed)", "{id}");
+        } else if id == "claim.hole2.operator" {
+            assert_eq!(verdict, hole2_allowed_verdict(), "{id}:\n{}", run.stdout);
         } else {
             assert_eq!(verdict, "PASS", "{id}:\n{}", run.stdout);
         }
@@ -290,7 +310,10 @@ fn signed_inventory() {
         assert_eq!(verdict.trim_end_matches("(allowed)"), report_verdict);
     }
     assert_eq!(payload["version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(payload["posture"]["build"], "network");
+    assert_eq!(
+        payload["posture"]["build"],
+        if NETWORK { "network" } else { "air-gap" }
+    );
     assert_eq!(payload["posture"]["offline"], true);
     assert_eq!(payload["result"], "pass");
     assert_eq!(payload["run_id"], run.run_id());
@@ -332,7 +355,9 @@ fn signed_inventory() {
     let public = install.public();
     let mut edits: Vec<Box<dyn Fn(&mut Value)>> = vec![
         Box::new(|d| d["payload"]["version"] = json!("999.0.0")),
-        Box::new(|d| d["payload"]["posture"]["build"] = json!("air-gap")),
+        Box::new(|d| {
+            d["payload"]["posture"]["build"] = json!(if NETWORK { "air-gap" } else { "network" })
+        }),
         Box::new(|d| d["payload"]["legs"][13]["verdict"] = json!("FAIL")),
         Box::new(|d| d["payload"]["legs"][0]["evidence"] = json!("forged")),
         Box::new(|d| d["payload"]["result"] = json!("fail")),
@@ -363,6 +388,37 @@ fn signed_inventory() {
         verify_report(&foreign, &maos_audit::sealed_export::derive_pubkey(&other)).is_ok(),
         "control: the foreign report verifies under its own key"
     );
+}
+
+/// A build without `network` cannot produce a PASS for the operator door: the leg is SKIPPED with
+/// the reason, the run fails without the allowance, and the allowance clears only that leg.
+#[cfg(not(feature = "network"))]
+#[test]
+fn a_build_without_network_skips_the_operator_door_leg_and_cannot_pass_it() {
+    let install = Install::new("no-network");
+    let strict = install.run(&["--offline", "--allow-skip", "corpus.enforcement"]);
+    assert_eq!(strict.code, 1, "{}{}", strict.stdout, strict.stderr);
+    assert_eq!(strict.verdict("claim.hole2.operator"), "SKIPPED");
+    assert!(
+        strict.stdout.contains(
+            "reason: observation unavailable: no evidence: this build has no Host file loader"
+        ),
+        "{}",
+        strict.stdout
+    );
+    let payload = install.report();
+    assert_eq!(payload["result"], "fail");
+    let leg = legs_of(&payload)
+        .into_iter()
+        .find(|(id, _)| id == "claim.hole2.operator")
+        .unwrap();
+    assert_eq!(leg.1, "SKIPPED");
+
+    let mut args = vec!["--offline"];
+    args.extend(allow_enforcement());
+    let allowed = install.run(&args);
+    assert_eq!(allowed.code, 0, "{}{}", allowed.stdout, allowed.stderr);
+    assert_eq!(allowed.verdict("claim.hole2.operator"), "SKIPPED(allowed)");
 }
 
 #[test]
@@ -504,7 +560,10 @@ fn skip_policy() {
     assert_eq!(failed.verdict("claim.hole1.outbound"), "PASS");
     assert_eq!(failed.verdict("claim.hole3.metering"), "PASS");
     assert_eq!(failed.verdict("claim.hole5.launch_parity"), "PASS");
-    assert_eq!(failed.verdict("claim.hole2.operator"), "PASS");
+    assert_eq!(
+        failed.verdict("claim.hole2.operator"),
+        hole2_allowed_verdict()
+    );
 
     // An id that names no leg is a usage error: nothing runs, nothing is signed.
     let before = std::fs::read(install.report_path()).unwrap();

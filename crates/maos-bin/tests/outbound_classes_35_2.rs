@@ -278,9 +278,11 @@ mod kms {
 
     fn refusal_code(
         result: Result<maos_bin::enterprise_identity::ConfiguredKms, KmsBootRefusal>,
-    ) -> &'static str {
+    ) -> String {
         match result {
-            Err(KmsBootRefusal::EndpointRefused(code)) => code,
+            Err(KmsBootRefusal::EndpointRefused(detail)) => {
+                detail.split(':').next().unwrap_or_default().to_owned()
+            }
             Ok(_) => panic!("expected a refusal"),
             Err(other) => panic!("expected an endpoint refusal, got {other}"),
         }

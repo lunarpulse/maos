@@ -110,9 +110,11 @@ context:
 - **Not proven here.** `domain_spirit_22_7` is `#[ignore]` (needs the built component and a delegated cgroup); its host start was changed to `MAOS_PUBLISHER_PINS_FILE` and compiles, and it is unrun. `wasm_skill_authoring_20_8::signed::installed_signed_manifest_journals_verified_publisher_and_rejects_tamper` fails at the same step as before this change (`declared CPU or PID cap requires a writable delegated cgroup`); with the pins file the Spirit passed the anchored check and failed at its session. The other candidates in the story's Notes (`one_daemon_one_door_16_1`, `spawned_door_20_9`, `spawned_scope_17_3c`, `task_registry_22_4`, `validate_parity_22_7`, `verb_table_15_3`, `wasm_form_admission_17_3b`, `butler_mcp_execution_23_9`) install no package and boot no installed Spirit, so they were left unchanged. The real-tree plant at close is the orchestrator's. `erasure_live_20_11.rs` does not compile (pre-existing E0382).
 - **Story contradictions.** The design's "`maos registry install`" is `maosctl spirit install`; "`release_installed_pin`" is the operator verb `maos-registry-server release-pin <name>` (used in the run guide). The story's cite `crates/maos-bin/tests/fixtures/publisher-pins/` is a directory holding one file.
 - **Review pass 1 patches** (see the triage log): the leg runs in every build shape; the kit and discipline docs install the pins file root-owned. Non-network shape: `cargo check -p maos-bin --lib` and `--bin maos --no-default-features` compile; `cargo check -p maos-bin --tests --no-default-features` fails in many unrelated test files (missing `maos_a2a_tcp`, `delegation`, `worker_cli`, ...), none of them touched here; `cargo test -p maos-bin --lib --no-default-features hole_4` passes.
-- **Plants run in this story:** none.
+- **Plant record (2026-12-22; `history://Main`, 35.6):** Main planted `publisher_pins_planted` in `publisher_trust.rs`; `check-failure-modes` failed `code-unlisted`, and the backup was restored (39.23 s). This did not run the specified always-admit anchored-pin plant.
 
 ## Plan Change Log
+
+- **Evidence amendment (2026-12-22):** `Pch356Rev` reported the two findings triaged below.
 
 ## Review Triage Log
 

@@ -159,8 +159,8 @@ Checks beyond the table: `tls_async_35_10` 11 passed (two earlier runs, then the
 - **AC16:** `abi-diff` did not reach a verdict (environmental). `ABI_VERSION`, `check-host-surface` and the v1.1 bundle did.
 - **AC9:** the "before it binds" clause is a property of the call order, not a test that binds and fails; the composition root claims audiences before binding (35.9), and no production face mounts on the async driver.
 - **Not proven by a hermetic test:** `request_secs` for a face whose response legitimately outlives it (E39's streaming replies); a deadline expiry is not counted in `Counters` (the sync driver's 408 and the driver's drop leave no counter either); the async `Backoff` branch (the sync one is covered; the async test drives EMFILE once through the shared classifier).
-- **Plant:** the one real-tree plant (remove the async handshake timeout, watch `a_stalled_handshake_is_dropped_at_handshake_secs_and_its_permit_is_freed` fail, restore from a copy, record the wall-clock) is the orchestrator's; not run here.
-- **Review:** `tls_listener.rs` is a trust-boundary path (`trust-boundary-paths.txt`): one other-family review is owed and not done here.
+- **Plant record (2026-12-22; `history://Main`):** Main raised the async permit cap in `tls_listener.rs`; `a_connection_over_the_cap_is_closed_unserved_and_counted` failed (10 passed, 1 failed); backup restored (10.38 s). An initial attempt changed no plant site and all 11 tests passed. The planned handshake-timeout plant has no evidenced run.
+- **Review record (2026-12-22; `agent://Pch3510Rev`):** one independent reviewer reported three findings, all patched as in the triage below. The transcript identifies the reviewer as terra; it does not establish a second independent other-family review.
 - **Deviation from the plan text:** none in behaviour, except the review patch to `AsyncConn` (see Review patches). The face API is the "async counterpart of the sync shape" (D-02 C), so there is no `TlsFace` trait; the spine's contract-index name is not implemented.
 
 ### Review patches

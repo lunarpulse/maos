@@ -168,6 +168,11 @@ fn two_independent_failures_are_both_listed_in_list_order_and_the_first_gives_th
         [Gate::PublisherPin, Gate::RunnerCompile]
     );
     assert_eq!(d.failures[1].code, CODE_COMPILE_FAILED);
+    assert!(
+        d.failures[0].detail.contains("publisher_pins_file"),
+        "{}",
+        d.failures[0].detail
+    );
     assert!(d.skipped.is_empty());
 }
 

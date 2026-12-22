@@ -614,6 +614,116 @@ fn a_manifest_member_with_the_old_default_pin_gets_the_recomputed_pin() {
     assert_exit(&output, 1);
 }
 
+/// R8 — with an explicit `MAOS_OLLAMA_URL` the stale-pin fix is the pin over that value, which is
+/// what admission compares; following it clears the finding.
+#[test]
+fn the_old_default_pin_fix_follows_an_explicit_ollama_url() {
+    if no_dns() {
+        return;
+    }
+    use sha2::{Digest, Sha256};
+    const URL: &str = "https://ollama.internal.example:11434";
+    let mut s = Scratch::new();
+    s.set("MAOS_OLLAMA_URL", URL);
+    s.set("MAOS_OUTBOUND_PRIVATE", "provider=http://127.0.0.1:11434");
+    s.policy(&["legacy"], &[]);
+    let old = hex::encode(Sha256::digest(b"http://localhost:11434"));
+    let default = hex::encode(Sha256::digest(b"http://127.0.0.1:11434"));
+    let explicit = hex::encode(Sha256::digest(URL.as_bytes()));
+    let manifest = s.path("legacy.toml");
+    let write = |pin: &str| {
+        std::fs::write(
+            &manifest,
+            host::manifest(
+                "legacy",
+                &format!(
+                    "[capabilities.required.provider]\ncomplete = [\"ollama\"]\n\
+                     [providers.primary]\nid = \"ollama\"\nprovider_endpoint_pin = \"{pin}\"\n"
+                ),
+            ),
+        )
+        .unwrap();
+    };
+    write(&old);
+    let host_file = s.host_file(&[], &[&manifest]);
+    let doc = document(&s.upgrade(&host_file));
+    let line = fix(&doc, "endpoint_pin_mismatch");
+    assert!(line.contains(&explicit), "{line}");
+    assert!(!line.contains(&default) && !line.contains(&old), "{line}");
+    assert!(
+        !line.contains("ollama.internal"),
+        "the value is not shown: {line}"
+    );
+    // Following the fix clears the finding.
+    write(&explicit);
+    let doc = document(&s.upgrade(&host_file));
+    assert!(
+        !codes(&doc).contains(&"endpoint_pin_mismatch".to_owned()),
+        "{}",
+        doc["findings"]
+    );
+}
+
+/// R8 — a manifest member is never told to run `--installed <path>`: a path names no installed
+/// Spirit, and the report is the only judge of a manifest member.
+#[test]
+fn a_manifest_members_gate_refusal_does_not_point_at_installed() {
+    if no_dns() {
+        return;
+    }
+    let mut s = Scratch::new();
+    s.set("MAOS_OLLAMA_URL", "skip");
+    let manifest = s.path("ollama-member.toml");
+    std::fs::write(
+        &manifest,
+        host::manifest(
+            "ollama-member",
+            "[consent.recall]\nstranger-spirit = \"header_only\"\n",
+        ),
+    )
+    .unwrap();
+    s.policy(&["ollama-member"], &[]);
+    let doc = document(&s.upgrade(&s.host_file(&[], &[&manifest])));
+    let member = &doc["members"][0];
+    assert_eq!(member["source"], "manifest");
+    let code = member["code"].as_str().unwrap();
+    let line = fix(&doc, code);
+    assert!(!line.contains("--installed"), "{line}");
+    assert!(line.contains("--upgrade"), "{line}");
+}
+
+/// R8 — a schema-1 Worker is never budgeted by an entry (the gate does not read the policy for
+/// it): its fix names the schema-2 identity, and offers the switch only where it is refused.
+#[test]
+fn a_schema1_workers_fix_does_not_offer_a_budget_entry_alone() {
+    if no_dns() {
+        return;
+    }
+    let mut s = Scratch::new();
+    s.set("MAOS_OLLAMA_URL", "skip");
+    let manifest = s.worker("legacy-cli", None, &[]);
+    let text = std::fs::read_to_string(&manifest).unwrap().replace(
+        "manifest_schema_version = 2\nclass_name = \"legacy-cli\"\nclass_version = \"1.0.0\"\n",
+        "manifest_schema_version = 1\n",
+    );
+    std::fs::write(&manifest, text).unwrap();
+    s.cohort(&manifest);
+    let host_file = s.host_file(&[], &[]);
+    let doc = document(&s.upgrade(&host_file));
+    let line = fix(&doc, "unbudgeted");
+    assert!(line.contains("manifest_schema_version = 2"), "{line}");
+    assert!(line.contains("class_name"), "{line}");
+    assert!(!line.contains("\"cli_wrapper.schema1\""), "{line}");
+    assert!(!line.contains("budget_refusal = \"warn\""), "{line}");
+
+    s.policy(&["cli_wrapper.schema1"], &[]);
+    s.set("MAOS_BUDGET_REFUSAL", "refuse");
+    let doc = document(&s.upgrade(&host_file));
+    let line = fix(&doc, "budget_absent");
+    assert!(line.contains("manifest_schema_version = 2"), "{line}");
+    assert!(line.contains("budget_refusal = \"warn\""), "{line}");
+}
+
 /// AC7, AC8, AC9 — a configured endpoint is judged by the rule boot applies: an undeclared
 /// loopback answer is a failure with the exact declaration, a flag or a declaration admits it, a
 /// name over plain `http` gets a fix that is not a declaration.

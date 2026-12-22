@@ -246,6 +246,8 @@ Two independent reviews of the built story; items 1 to 4 patched, 5 rejected (se
 
 ## Plan Change Log
 
+- **Evidence amendment (2026-12-22):** `history://Main` records Main removing the bearer refusal in `maos-control/src/lib.rs`: the bearer witness and `the_leg_passes_over_the_production_remote_face` failed; backup restored (11.91 s). `Pch359Rev` reported five findings and `Pch359Sec` three; their dispositions are in the review triage below.
+
 ## Review Triage Log
 
 | # | Finding | Severity | Disposition |

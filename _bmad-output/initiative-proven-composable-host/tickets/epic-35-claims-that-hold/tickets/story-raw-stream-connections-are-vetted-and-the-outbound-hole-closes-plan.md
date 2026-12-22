@@ -129,6 +129,8 @@ Independent review (terra): five findings, all patched; each fix has a test writ
 
 ## Plan Change Log
 
+- **Evidence amendment (2026-12-22):** `history://Main` records an unlisted `TcpStream::connect` in `effective_settings.rs`: `check-outbound-sites` failed `unlisted-site`, backup restored, then PASSED (54.57 s including fmt check). `Pch353Rev` reported five findings, recorded as patched in the triage below; this output does not establish a separate other-family review.
+
 ## Review Triage Log
 
 Independent review (terra), one pass: 5 findings (1 high, 4 medium), **5 patched, 0 rejected**. See `### Review patches` under Implementation Notes.

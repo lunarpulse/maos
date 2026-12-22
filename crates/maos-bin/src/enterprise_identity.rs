@@ -1632,14 +1632,16 @@ pub const KMS_PROBE_INTERVAL: Duration = Duration::from_secs(10);
 
 /// Why the KMS configuration is refused at boot (exit 78, Story 23-8). Each
 /// variant names the variables involved and never a value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KmsBootRefusal {
     /// Both `MAOS_KMS_ENDPOINT` and `MAOS_KMS_MASTER_KEY` are set (D-23-8-04 A).
     Conflict,
     /// `MAOS_KMS_ENDPOINT` is set in a build without `online-adapters` (D-23-8-09 A).
     UnsupportedBuild,
-    /// The endpoint failed the outbound policy or is not a plain base URL.
-    EndpointRefused(&'static str),
+    /// The endpoint failed the outbound policy or is not a plain base URL: what refused it, with
+    /// the endpoint named as shown (scheme, host and port; never userinfo, path or query) and what
+    /// `outbound_private` can do about it.
+    EndpointRefused(String),
     /// `MAOS_KMS_MASTER_KEY` is not 64 hex characters, or is all zero.
     MasterKeyInvalid,
     /// Some `MAOS_KMS_*` variable is set but no key source is (D-23-8-07 A).
@@ -1648,7 +1650,7 @@ pub enum KmsBootRefusal {
 
 impl KmsBootRefusal {
     #[must_use]
-    pub fn code(self) -> &'static str {
+    pub fn code(&self) -> &'static str {
         match self {
             Self::Conflict => "kms_config_conflict",
             Self::UnsupportedBuild => "kms_endpoint_unsupported_build",
@@ -1907,7 +1909,13 @@ fn external_kms(
     let flags = crate::outbound_io::flag_policy(allow_private);
     let vetted = Allowance::new(flags, declarations.for_class(OutboundClass::Kms))
         .vet_url(endpoint.trim(), &resolver)
-        .map_err(|refusal| KmsBootRefusal::EndpointRefused(refusal.code()))?;
+        .map_err(|refusal| {
+            KmsBootRefusal::EndpointRefused(crate::outbound_io::refusal_text(
+                OutboundClass::Kms,
+                endpoint,
+                refusal,
+            ))
+        })?;
     let port = for_class(
         OutboundClass::Kms,
         declarations,
@@ -1917,8 +1925,14 @@ fn external_kms(
     );
     let kms = HttpKms::pending_bearer(port, vetted.as_str(), Arc::new(MonotonicClock::new()))
         .map_err(|error| match error {
-            KmsError::MalformedKey(detail) => KmsBootRefusal::EndpointRefused(detail),
-            _ => KmsBootRefusal::EndpointRefused("endpoint unusable"),
+            KmsError::MalformedKey(detail) => KmsBootRefusal::EndpointRefused(format!(
+                "{}: {detail}",
+                crate::outbound_io::shown_endpoint(endpoint)
+            )),
+            _ => KmsBootRefusal::EndpointRefused(format!(
+                "{}: endpoint unusable",
+                crate::outbound_io::shown_endpoint(endpoint)
+            )),
         })?;
     let kms = Arc::new(kms);
     let probe_target = Arc::clone(&kms);

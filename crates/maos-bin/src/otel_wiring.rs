@@ -10,6 +10,10 @@ pub(crate) enum BootError {
     #[cfg(feature = "online-adapters")]
     #[error("otlp_endpoint_refused: {0}")]
     Refused(&'static str),
+    /// The endpoint, as shown (scheme, host and port; never userinfo, path or query), and why.
+    #[cfg(feature = "online-adapters")]
+    #[error("otlp_endpoint_refused: {0}")]
+    EndpointRefused(String),
 }
 
 pub(crate) struct Endpoint {
@@ -69,25 +73,32 @@ impl Endpoint {
         use maos_domain::outbound::Allowance;
         use maos_domain::outbound_declaration::OutboundClass;
 
-        let url = raw
-            .to_str()
-            .and_then(|value| url::Url::parse(value.trim()).ok())
+        let raw_text = raw.to_str().unwrap_or_default();
+        let url = url::Url::parse(raw_text.trim())
+            .ok()
             .ok_or(BootError::Refused("invalid endpoint URL"))?;
         if !url.username().is_empty()
             || url.password().is_some()
             || url.query().is_some()
             || url.fragment().is_some()
         {
-            return Err(BootError::Refused(
-                "endpoint cannot contain userinfo, query or fragment",
-            ));
+            return Err(BootError::EndpointRefused(format!(
+                "{}: the endpoint cannot contain userinfo, query or fragment",
+                maos_bin::outbound_io::shown_endpoint(raw_text)
+            )));
         }
         // The flag keeps what it admitted (private ranges, plain http to a loopback literal);
         // without it the class is strict and a declaration admits its exact endpoint.
         let flags = maos_bin::outbound_io::flag_policy(allow_private);
         let vetted = Allowance::new(flags, declarations.for_class(OutboundClass::Otlp))
             .vet_url(url.as_str(), &resolver())
-            .map_err(|error| BootError::Refused(error.code()))?;
+            .map_err(|refusal| {
+                BootError::EndpointRefused(maos_bin::outbound_io::refusal_text(
+                    OutboundClass::Otlp,
+                    raw_text,
+                    refusal,
+                ))
+            })?;
         Ok(Self {
             base_url: vetted.as_str().to_owned(),
             flags,

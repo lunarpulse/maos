@@ -307,6 +307,8 @@ Re-run after the patches (all `env -u CI -u GITHUB_ACTIONS`): `cargo test -p mao
 
 ## Plan Change Log
 
+- **Evidence amendment (2026-12-22):** `history://Main` records Main's always-admit `compile_check` plant: the parity runner comparison failed, but the output identified a stale runner fixture; the compile-case parity test passed. A separate yank-gate plant made `every_refusing_gate_gives_preflight_and_boot_the_same_verdict` fail, while the hole-5 unit tests passed; backups were restored. Neither establishes the specified compile-case-and-leg red. `Pch357Rev` and `Pch357Sec` each reported five findings, including overlapping findings; review dispositions are in the triage below.
+
 ## Review Triage Log
 
 Review `quick` with `security-lens` (two independent passes), 2026-12-21: 8 findings, 6 patched (items 1 to 6 of `### Review patches`), 2 deferred as numbered limits of row 35-7.a (items 7 and 8; `deferred-work.md`). No finding rejected.

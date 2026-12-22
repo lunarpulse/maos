@@ -713,6 +713,27 @@ jobs:
           grep -q "test result: ok. 7 passed" "$RUNNER_TEMP/airgap-posture.log"
           grep -q "test every_online_adapter_is_absent_in_the_profile_and_dials_nothing ... ok" "$RUNNER_TEMP/airgap-posture.log"
           cargo test --locked -p maos-bin --test airgap_posture_23_6
+      # Epic 35 retrospective V2 — the remote-door witnesses that exist only without online adapters, and the
+      # operator-door leg of `maos verify` there, never ran in CI: every other job builds the default profile.
+      # Each test is pinned by name and the pass count is exact (the file's other tests are cfg-compiled out), so
+      # a silently compiled-out witness reds this step instead of passing on zero tests.
+      - name: Run the remote-door witnesses and the operator-door verify leg without online adapters (35-9, V2)
+        run: |
+          cargo test --locked -p maos-bin --no-default-features --features network,wasm-host --test remote_door_35_9 2>&1 | tee "$RUNNER_TEMP/remote-door-no-online.log"
+          grep -q "test result: ok. 1 passed" "$RUNNER_TEMP/remote-door-no-online.log"
+          grep -q "test a_build_without_online_adapters_refuses_the_table_remote_door_unsupported_build ... ok" "$RUNNER_TEMP/remote-door-no-online.log"
+          cargo test --locked -p maos-bin --no-default-features --features network,wasm-host --lib verify_hole2 2>&1 | tee "$RUNNER_TEMP/hole2-no-online.log"
+          grep -q "test verify_hole2::tests::a_build_without_online_adapters_must_refuse_the_table_unsupported ... ok" "$RUNNER_TEMP/hole2-no-online.log"
+      # Epic 35 retrospective V2 — `maosctl` built without `tls` refuses an https operator door before any
+      # connection (`door_https_no_tls_35_9` is compiled out of the default build), and `maos verify` in the
+      # network-free build gives the honest verdict: the operator-door leg SKIPPED, never PASS (`verify_25_1`).
+      - name: Run the https door without tls and maos verify in the network-free build (35-9, 25-1, V2)
+        run: |
+          cargo test --locked -p maos-cli --no-default-features --test door_https_no_tls_35_9 2>&1 | tee "$RUNNER_TEMP/door-no-tls.log"
+          grep -q "test a_build_without_tls_refuses_an_https_endpoint_before_connecting ... ok" "$RUNNER_TEMP/door-no-tls.log"
+          cargo test --locked -p maos-bin --no-default-features --test verify_25_1 2>&1 | tee "$RUNNER_TEMP/verify-network-free.log"
+          grep -q "test result: ok. 9 passed" "$RUNNER_TEMP/verify-network-free.log"
+          grep -q "test a_build_without_network_skips_the_operator_door_leg_and_cannot_pass_it ... ok" "$RUNNER_TEMP/verify-network-free.log"
 
   # Story 20-12 AC1 — every test binary in the workspace suite's nextest junit
   # keeps its Σ per-test time under its `xtask/test-budgets.toml` budget

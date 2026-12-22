@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use maos_domain::outbound::{OutboundRefusal, ResolveHost};
-use maos_domain::outbound_declaration::{Endpoint, OutboundClass};
+use maos_domain::outbound_declaration::OutboundClass;
 
 use crate::admission::AdmissionRefusal;
 use crate::budget_gate::{Standing, CODE_ABSENT, SCHEMA1_WORKER_SUBJECT};
@@ -35,7 +35,7 @@ use crate::host_config::CastSpirit;
 use crate::launch_preflight::{
     evaluate_manifest, Gate, GateFailure, Outcome, CODE_HELD, WARNING_UNBUDGETED,
 };
-use crate::outbound_io::{Judge, McpRefusal};
+use crate::outbound_io::{declaration_for, shown_endpoint as shown, Judge, McpRefusal};
 use crate::preflight_cmd::{
     HostRun, LaunchFacts, MemberReport, Report, Source, EXIT_ACCEPTED, EXIT_NOT_ACCEPTED,
 };
@@ -573,7 +573,12 @@ pub fn build(inputs: Inputs<'_>) -> UpgradeReport {
 
     // Members.
     for member in &members {
-        member_findings(member, host_file, &mut findings);
+        member_findings(
+            member,
+            host_file,
+            settings.get("MAOS_OLLAMA_URL"),
+            &mut findings,
+        );
     }
 
     // Subjects the Host starts, and the Workers' price rows.
@@ -648,60 +653,6 @@ fn a2a_allow_private(host: &HostRun<'_>) -> bool {
 #[cfg(not(feature = "online-adapters"))]
 fn a2a_allow_private(_: &HostRun<'_>) -> bool {
     false
-}
-
-/// `(scheme, host, port)` of a `<scheme>://[userinfo@]host[:port][/...]` endpoint; a missing port
-/// is the scheme's default (`http` 80, `https` 443). `None` for anything else.
-fn split_endpoint(endpoint: &str) -> Option<(String, String, u16)> {
-    let (scheme, rest) = endpoint.trim().split_once("://")?;
-    let authority = rest.split(['/', '?', '#']).next()?;
-    let authority = authority
-        .rsplit_once('@')
-        .map_or(authority, |(_, host)| host);
-    let (host, port) = match authority.strip_prefix('[') {
-        Some(inner) => {
-            let (host, after) = inner.split_once(']')?;
-            (host, after.strip_prefix(':'))
-        }
-        None => match authority.rsplit_once(':') {
-            Some((host, port)) if !host.contains(':') => (host, Some(port)),
-            _ => (authority, None),
-        },
-    };
-    let scheme = scheme.to_ascii_lowercase();
-    let port = match port {
-        Some(port) => port.parse().ok()?,
-        None => match scheme.as_str() {
-            "https" => 443,
-            "http" => 80,
-            _ => return None,
-        },
-    };
-    (!host.is_empty()).then(|| (scheme, host.to_owned(), port))
-}
-
-/// An endpoint for display: scheme, host and port only, never userinfo, path or query.
-fn shown(endpoint: &str) -> String {
-    match split_endpoint(endpoint) {
-        Some((scheme, host, port)) if host.contains(':') => format!("{scheme}://[{host}]:{port}"),
-        Some((scheme, host, port)) => format!("{scheme}://{host}:{port}"),
-        None => "(an endpoint that does not parse)".to_owned(),
-    }
-}
-
-/// The `outbound_private` element admitting exactly `endpoint` in `class`, when a declaration can
-/// admit it: the grammar takes `https`, and `http` only to a literal loopback address.
-fn declaration_for(class: OutboundClass, endpoint: &str) -> Option<String> {
-    let (scheme, host, port) = split_endpoint(endpoint)?;
-    let scheme = class
-        .schemes()
-        .iter()
-        .copied()
-        .find(|candidate| candidate.as_str() == scheme)?;
-    let text = Endpoint::of_host_port(scheme, &host, port)?.to_string();
-    Endpoint::parse_for(class, &text)
-        .ok()
-        .map(|_| format!("{}={text}", class.as_str()))
 }
 
 fn endpoint_finding(class: OutboundClass, endpoint: &str, refusal: OutboundRefusal) -> Finding {
@@ -864,6 +815,27 @@ fn registry_finding(
 }
 
 fn unbudgeted_fix(subject: &str, refuse: bool) -> String {
+    if subject == SCHEMA1_WORKER_SUBJECT {
+        // The gate never consults the policy for a schema-1 Worker (it has no identity), so an
+        // entry cannot clear this finding; only a schema-2 identity or the switch can.
+        let consequence = if refuse {
+            "under budget_refusal = \"refuse\" it is refused at start (budget_absent)"
+        } else {
+            "it starts with a warning row (the release after v1.2.0 refuses by default)"
+        };
+        return format!(
+            "a schema-1 Worker has no identity, so no budgets entry can name it and the budget \
+             policy is never read for it; {consequence}: move its manifest to \
+             manifest_schema_version = 2 with a class_name and class_version, then add a budgets \
+             entry for that class_name to the budget policy file (budget_policy_file, \
+             MAOS_BUDGET_POLICY_FILE){}",
+            if refuse {
+                " (or set budget_refusal = \"warn\", MAOS_BUDGET_REFUSAL, to let it start unbudgeted)"
+            } else {
+                ""
+            }
+        );
+    }
     let consequence = if refuse {
         "under budget_refusal = \"refuse\" it is refused at start"
     } else {
@@ -875,7 +847,12 @@ fn unbudgeted_fix(subject: &str, refuse: bool) -> String {
     )
 }
 
-fn member_findings(member: &MemberReport, host_file: &Path, out: &mut Vec<Finding>) {
+fn member_findings(
+    member: &MemberReport,
+    host_file: &Path,
+    ollama_url: Option<&str>,
+    out: &mut Vec<Finding>,
+) {
     let disposition = &member.disposition;
     if disposition.outcome == Outcome::Held {
         out.push(Finding {
@@ -898,7 +875,7 @@ fn member_findings(member: &MemberReport, host_file: &Path, out: &mut Vec<Findin
             subject: member.name.clone(),
             code: failure.code,
             severity: Severity::Failure,
-            fix: member_fix(member, failure, host_file),
+            fix: member_fix(member, failure, host_file, ollama_url),
         });
     }
     for warning in &disposition.warnings {
@@ -917,7 +894,12 @@ fn member_findings(member: &MemberReport, host_file: &Path, out: &mut Vec<Findin
     }
 }
 
-fn member_fix(member: &MemberReport, failure: &GateFailure, host_file: &Path) -> String {
+fn member_fix(
+    member: &MemberReport,
+    failure: &GateFailure,
+    host_file: &Path,
+    ollama_url: Option<&str>,
+) -> String {
     match &failure.refusal {
         Some(AdmissionRefusal::InstalledPublisherUnanchored { .. }) => pin_entry_fix(member)
             .unwrap_or_else(|| {
@@ -925,13 +907,20 @@ fn member_fix(member: &MemberReport, failure: &GateFailure, host_file: &Path) ->
                     .into()
             }),
         Some(AdmissionRefusal::EndpointPinMismatch { provider }) => {
-            old_default_pin_fix(member, provider).unwrap_or_else(|| {
+            old_default_pin_fix(member, provider, ollama_url).unwrap_or_else(|| {
                 format!(
                     "the provider_endpoint_pin of provider '{provider}' does not match the \
                      endpoint this Host configures: pin the SHA-256 of that endpoint"
                 )
             })
         }
+        _ if member.source == Source::Manifest => format!(
+            "the {} gate refused this manifest member: correct the manifest file or the Host \
+             file, then run `maos preflight --config {} --upgrade` again (a manifest member is \
+             judged only by the upgrade report)",
+            failure.gate.as_str(),
+            host_file.display()
+        ),
         _ => format!(
             "the {} gate refused this member: run `maos preflight --config {} --installed {}` \
              for its list and correct the package or the Host file",
@@ -956,9 +945,14 @@ fn pin_entry_fix(member: &MemberReport) -> Option<String> {
     ))
 }
 
-/// When the pin is the one computed over the pre-v1.2.0 Ollama default, the pin over the current
-/// default.
-fn old_default_pin_fix(member: &MemberReport, provider: &str) -> Option<String> {
+/// When the pin is the one computed over the pre-v1.2.0 Ollama default, the pin over the endpoint
+/// the Host registers now: an explicit `MAOS_OLLAMA_URL` (hashed as written, as admission hashes
+/// it), else the current default.
+fn old_default_pin_fix(
+    member: &MemberReport,
+    provider: &str,
+    ollama_url: Option<&str>,
+) -> Option<String> {
     use sha2::Digest as _;
     let digest = |text: &str| hex::encode(sha2::Sha256::digest(text.as_bytes()));
     let old = digest(OLD_OLLAMA_DEFAULT);
@@ -969,14 +963,20 @@ fn old_default_pin_fix(member: &MemberReport, provider: &str) -> Option<String> 
                 .as_deref()
                 .is_some_and(|pin| pin.eq_ignore_ascii_case(&old))
     });
-    stale.then(|| {
-        format!(
+    stale.then(|| match ollama_url {
+        Some(url) if !url.trim().is_empty() && url != "skip" => format!(
+            "set provider_endpoint_pin of provider '{provider}' to {}: the SHA-256 of the exact \
+             value of MAOS_OLLAMA_URL (the pin over {OLD_OLLAMA_DEFAULT} no longer matches the \
+             endpoint this Host registers; the value is not shown)",
+            digest(url)
+        ),
+        _ => format!(
             "set provider_endpoint_pin of provider '{provider}' to {}: the SHA-256 of {} (the \
              pin over {OLD_OLLAMA_DEFAULT} no longer matches, since the default is the literal \
              loopback address)",
             digest(crate::outbound_io::OLLAMA_DEFAULT),
             crate::outbound_io::OLLAMA_DEFAULT
-        )
+        ),
     })
 }
 
@@ -1119,42 +1119,5 @@ fn price_rows(
             }),
             Some(_) => {}
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_declaration_admits_https_and_a_loopback_literal_but_never_a_name_over_http() {
-        assert_eq!(
-            declaration_for(OutboundClass::Provider, "http://127.0.0.1:11434").as_deref(),
-            Some("provider=http://127.0.0.1:11434")
-        );
-        assert_eq!(
-            declaration_for(OutboundClass::Mcp, "https://mcp.corp.example:8443/x?y=1").as_deref(),
-            Some("mcp=https://mcp.corp.example:8443")
-        );
-        assert_eq!(
-            declaration_for(OutboundClass::Cohort, "tls://10.0.0.5:9443").as_deref(),
-            Some("cohort=tls://10.0.0.5:9443")
-        );
-        assert_eq!(
-            declaration_for(OutboundClass::Provider, "http://localhost:11434"),
-            None
-        );
-        assert_eq!(
-            declaration_for(OutboundClass::Provider, "http://10.0.0.7:11434"),
-            None
-        );
-    }
-
-    #[test]
-    fn an_endpoint_is_shown_without_userinfo_path_or_query() {
-        assert_eq!(
-            shown("https://user:secret@kms.example/v1?token=x"),
-            "https://kms.example:443"
-        );
     }
 }

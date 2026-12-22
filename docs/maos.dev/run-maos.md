@@ -109,7 +109,8 @@ HSM you run, `MAOS_KMS_ENDPOINT` pointing at a `maos.kms.v1` sidecar and the
 optional `MAOS_KMS_BEARER`; Story 23-8) for the sealed
 file vault. A sidecar on a private or loopback address, including plain `http` to
 a literal loopback address, needs `kms=<scheme>://<host>:<port>` in `outbound_private`
-or `MAOS_KMS_ALLOW_PRIVATE=1`. Keys are resolved when providers are constructed; just-in-time
+or `MAOS_KMS_ALLOW_PRIVATE=1`. A refused endpoint stops the boot with `kms_endpoint_refused`, which names the
+endpoint (scheme, host and port only, never userinfo, path or query) and the `outbound_private` element that would admit it. Keys are resolved when providers are constructed; just-in-time
 materialization and bounded in-memory lifetime remain open.
 
 When the keyring is healthy and the named entry is absent, MAOS promotes the
@@ -141,7 +142,9 @@ Use HTTPS, or HTTP on a literal loopback IP that is declared
 (`outbound_private = ["otlp=http://127.0.0.1:4318"]`, or `MAOS_OUTBOUND_PRIVATE`) or
 admitted by `MAOS_OTLP_ALLOW_PRIVATE=1`. Set `MAOS_OTLP_ALLOW_PRIVATE=1` (or declare the
 exact endpoint) only for a private collector. Supply optional `MAOS_OTLP_BEARER` through the
-SecretStore (`otlp-bearer`). Unset the endpoint to disable all OTLP export;
+SecretStore (`otlp-bearer`). A refused endpoint stops the boot with `otlp_endpoint_refused`, which names the
+endpoint (scheme, host and port only, never userinfo, path or query) and the `outbound_private` element that would
+admit it. Unset the endpoint to disable all OTLP export;
 standard `OTEL_*` variables are not read.
 
 ### Per-Spirit provider selection and endpoint pins
@@ -574,11 +577,11 @@ Host file) is reported as a fixed reason and a line and column, never the line i
 | `MAOS_SECRETS_BACKEND=encrypted-file` | `report_secrets_backend_unread` (failure: boot reads provider keys only through the encrypted store, which the report does not unlock, so provider registration and credential-dependent member checks are not judged); `secrets_backend_requires_kms` (failure) when neither `MAOS_KMS_MASTER_KEY` nor `MAOS_KMS_ENDPOINT` is set | judge with `MAOS_SECRETS_BACKEND=env` and the keys exported, or set a KMS source |
 | `MAOS_INFERENCE_MODE=live` with no provider to answer it and Ollama switched off | `inference_live_provider_unavailable` | export a provider key or configure Ollama |
 | An installed Spirit no publisher pin anchors | `installed_publisher_unanchored` | the `publisher_pins_file` entry for the key of the installed package (confirm the key with its publisher first) |
-| A `provider_endpoint_pin` computed over `http://localhost:11434` | `endpoint_pin_mismatch` | the pin over `http://127.0.0.1:11434` |
+| A `provider_endpoint_pin` computed over `http://localhost:11434` | `endpoint_pin_mismatch` | the pin over the endpoint this Host registers: `http://127.0.0.1:11434`, or with an explicit `MAOS_OLLAMA_URL` the SHA-256 of that exact value (the value is not printed) |
 | A budgeted Worker's grant binds no model for a provider it reaches | `budget_model_unbound` (warning) | bind one in `[grant.egress_models]` of the host grants file |
 | A bound model with no price row | `budget_unpriced` (warning) | add the price row to the budget policy file |
 | A price row without `max_output_tokens` | `budget_output_cap_unbounded` (warning) | add that field to the row |
-| A subject with no budget entry | `unbudgeted` (warning under `budget_refusal = warn`), `budget_absent` (failure under `refuse`) | add a `budgets` entry for the subject |
+| A subject with no budget entry | `unbudgeted` (warning under `budget_refusal = warn`), `budget_absent` (failure under `refuse`) | add a `budgets` entry for the subject; a schema-1 Worker (`cli_wrapper.schema1`) has no identity and is never matched by an entry, so move its manifest to `manifest_schema_version = 2` with a `class_name` and budget that name (or, under `refuse`, set `budget_refusal = "warn"`) |
 | A file the report reads and cannot read (`MAOS_COHORT_DAEMON_CONFIG`, `MAOS_HOST_GRANTS`, the operator registry configuration, a Worker manifest) | `report_source_unreadable`, `worker_manifest_unusable` | make it readable: an unreadable source is never a clean report |
 
 Exit codes: **0** warnings only (or nothing); **1** a member is held or refused, or an endpoint or source fails; **2** an

@@ -813,6 +813,104 @@ fn non_empty<'a>(
     settings.get(name).map(str::trim).filter(|v| !v.is_empty())
 }
 
+/// `(scheme, host, port)` of a `<scheme>://[userinfo@]host[:port][/...]` endpoint; a missing port
+/// is the scheme's default (`http` 80, `https` 443). `None` for anything else.
+///
+/// Read the way a URL parser reads it, so what is shown is what is dialled: ASCII tab and newline
+/// are dropped, `\` ends the authority as `/` does, and a host or port with any character a
+/// host name or address cannot carry (anything unparsable) gives `None`, never a partial value.
+pub fn split_endpoint(endpoint: &str) -> Option<(String, String, u16)> {
+    let cleaned: String = endpoint
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .collect();
+    let (scheme, rest) = cleaned.trim_matches(|c: char| c <= ' ').split_once("://")?;
+    let authority = rest.split(['/', '\\', '?', '#']).next()?;
+    let authority = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    let (host, port) = match authority.strip_prefix('[') {
+        Some(inner) => {
+            let (host, after) = inner.split_once(']')?;
+            (host, after.strip_prefix(':'))
+        }
+        None => match authority.rsplit_once(':') {
+            Some((host, port)) if !host.contains(':') => (host, Some(port)),
+            _ => (authority, None),
+        },
+    };
+    let scheme = scheme.to_ascii_lowercase();
+    let port = match port {
+        Some(port) => port.parse().ok()?,
+        None => match scheme.as_str() {
+            "https" => 443,
+            "http" => 80,
+            _ => return None,
+        },
+    };
+    let host_ok = !host.is_empty()
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':'));
+    host_ok.then(|| (scheme, host.to_owned(), port))
+}
+
+/// An endpoint for display: scheme, host and port only, never userinfo, path or query.
+pub fn shown_endpoint(endpoint: &str) -> String {
+    match split_endpoint(endpoint) {
+        Some((scheme, host, port)) if host.contains(':') => format!("{scheme}://[{host}]:{port}"),
+        Some((scheme, host, port)) => format!("{scheme}://{host}:{port}"),
+        None => "(an endpoint that does not parse)".to_owned(),
+    }
+}
+
+/// The `outbound_private` element admitting exactly `endpoint` in `class`, when a declaration can
+/// admit it: the grammar takes `https`, and `http` only to a literal loopback address.
+pub fn declaration_for(class: OutboundClass, endpoint: &str) -> Option<String> {
+    let (scheme, host, port) = split_endpoint(endpoint)?;
+    let scheme = class
+        .schemes()
+        .iter()
+        .copied()
+        .find(|candidate| candidate.as_str() == scheme)?;
+    let text =
+        maos_domain::outbound_declaration::Endpoint::of_host_port(scheme, &host, port)?.to_string();
+    maos_domain::outbound_declaration::Endpoint::parse_for(class, &text)
+        .ok()
+        .map(|_| format!("{}={text}", class.as_str()))
+}
+
+/// The refusal of `endpoint` in `class` as a boot refusal says it: the stable code, the endpoint
+/// (scheme, host and port only, never userinfo, path or query) and what `outbound_private` can do
+/// about it, the exact element when a declaration admits this endpoint.
+#[must_use]
+pub fn refusal_text(
+    class: OutboundClass,
+    endpoint: &str,
+    refusal: maos_domain::outbound::OutboundRefusal,
+) -> String {
+    use maos_domain::outbound::OutboundRefusal::{Http, Loopback, Private};
+    let code = refusal.code();
+    let shown = shown_endpoint(endpoint);
+    let hint = match refusal {
+        Http | Loopback | Private => match declaration_for(class, endpoint) {
+            Some(element) => format!(
+                "add {element} to outbound_private ({DECLARATIONS_ENV}) to admit exactly this \
+                 endpoint"
+            ),
+            None => format!(
+                "outbound_private ({DECLARATIONS_ENV}) cannot admit it (plain http is admitted \
+                 only to a literal loopback address): use https, or a literal loopback address"
+            ),
+        },
+        _ => format!(
+            "no outbound_private ({DECLARATIONS_ENV}) declaration clears this refusal: point \
+             the {class} endpoint at another endpoint"
+        ),
+    };
+    format!("{code}: {shown}; {hint}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -831,5 +929,95 @@ mod tests {
         }
         let set = declarations_from_var(Some("kms=https://kms.example:443".into())).unwrap();
         assert_eq!(set.for_class(OutboundClass::Kms).len(), 1);
+    }
+
+    #[test]
+    fn a_declaration_admits_https_and_a_loopback_literal_but_never_a_name_over_http() {
+        assert_eq!(
+            declaration_for(OutboundClass::Provider, "http://127.0.0.1:11434").as_deref(),
+            Some("provider=http://127.0.0.1:11434")
+        );
+        assert_eq!(
+            declaration_for(OutboundClass::Mcp, "https://mcp.corp.example:8443/x?y=1").as_deref(),
+            Some("mcp=https://mcp.corp.example:8443")
+        );
+        assert_eq!(
+            declaration_for(OutboundClass::Cohort, "tls://10.0.0.5:9443").as_deref(),
+            Some("cohort=tls://10.0.0.5:9443")
+        );
+        assert_eq!(
+            declaration_for(OutboundClass::Provider, "http://localhost:11434"),
+            None
+        );
+        assert_eq!(
+            declaration_for(OutboundClass::Provider, "http://10.0.0.7:11434"),
+            None
+        );
+    }
+
+    #[test]
+    fn an_endpoint_is_shown_as_the_url_parser_reads_it_and_nothing_else() {
+        for (raw, shown) in [
+            ("https://127.0.0.1\\secret", "https://127.0.0.1:443"),
+            ("https://h.example\\secret:99", "https://h.example:443"),
+            ("http://h.example:8080\\x@y", "http://h.example:8080"),
+            ("https://u:p@h.example/x", "https://h.example:443"),
+            ("https://h.example?token=x", "https://h.example:443"),
+            ("https://h.example#frag", "https://h.example:443"),
+            ("  https://h.example:9/p \n", "https://h.example:9"),
+            ("https://h.exa\tmple/p", "https://h.example:443"),
+            ("https://[::1]:8200/p", "https://[::1]:8200"),
+        ] {
+            assert_eq!(shown_endpoint(raw), shown, "{raw:?}");
+        }
+        // Unparsable: nothing of the input is shown.
+        for raw in [
+            "https://h.exa mple/secret",
+            "https://h.example:port/secret",
+            "https://us%65r@h%2eexample/secret",
+            "secret-text",
+            "https://",
+        ] {
+            let text = shown_endpoint(raw);
+            assert_eq!(text, "(an endpoint that does not parse)", "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn an_endpoint_is_shown_without_userinfo_path_or_query() {
+        assert_eq!(
+            shown_endpoint("https://user:secret@kms.example/v1?token=x"),
+            "https://kms.example:443"
+        );
+    }
+
+    #[test]
+    fn a_refusal_text_names_the_endpoint_and_the_declaration_never_a_credential() {
+        use maos_domain::outbound::OutboundRefusal;
+        let text = refusal_text(
+            OutboundClass::Kms,
+            "https://user:secret@127.0.0.1:8200/v1?token=x",
+            OutboundRefusal::Loopback,
+        );
+        assert!(
+            text.starts_with("outbound_loopback_refused: https://127.0.0.1:8200;"),
+            "{text}"
+        );
+        assert!(text.contains("kms=https://127.0.0.1:8200"), "{text}");
+        assert!(text.contains("outbound_private"), "{text}");
+        assert!(
+            !text.contains("secret") && !text.contains("token"),
+            "{text}"
+        );
+        let text = refusal_text(
+            OutboundClass::Otlp,
+            "https://169.254.169.254/x",
+            OutboundRefusal::LinkLocal,
+        );
+        assert!(
+            text.contains("169.254.169.254:443") && text.contains("outbound_private"),
+            "{text}"
+        );
+        assert!(!text.contains("otlp="), "{text}");
     }
 }

@@ -9,7 +9,8 @@
 //! It fails when:
 //! - the table is unreadable, unparsable or has an unknown key;
 //! - a `// maos-control: <id>` marker names no row, or a row has no marker;
-//! - a row has no test, or a named `path::fn` file lacks `fn <name>`;
+//! - a row has no test, or a named `path::fn` file lacks `fn <name>` or names a function that is not a test
+//!   (`#[test]`, `#[tokio::test]`);
 //! - a ruling the mode requires is missing, or `unwitnessed_continue` is on an id other than `witness`;
 //! - an `open_hole` control names a missing or closed hole, a hole's `controls` do not resolve, or a closed
 //!   hole is named by an `open_hole` control;
@@ -170,15 +171,107 @@ fn code_shaped(text: &str) -> bool {
     snake(text, false)
 }
 
-/// The identifier following `fn ` in `source`, matched on a word boundary.
-fn has_fn(source: &str, name: &str) -> bool {
-    let needle = format!("fn {name}");
-    source.match_indices(&needle).any(|(at, _)| {
-        source[at + needle.len()..]
-            .chars()
-            .next()
-            .is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'))
-    })
+/// What a named witness resolves to in a source file.
+#[derive(Debug, PartialEq, Eq)]
+enum Witness {
+    /// A module-level function of that name that a test run executes.
+    Test,
+    /// Functions of that name exist and none is a test: a helper, which no test run executes.
+    NotATest,
+    /// The test is `#[ignore]`d: a default run never executes it.
+    Ignored,
+    /// The `#[test]` function is declared inside another function's body: the harness never sees it.
+    Nested,
+    Missing,
+    /// The file does not parse as Rust.
+    Unparsable,
+}
+
+/// The attributes' meaning for one function: whether it is a test (an attribute whose path ends in
+/// `test`, also as a `cfg_attr(<predicate>, test)` branch) and whether it is ignored (`ignore`,
+/// also under `cfg_attr`).
+fn test_and_ignore(attrs: &[syn::Attribute]) -> (bool, bool) {
+    fn ends_with(path: &syn::Path, word: &str) -> bool {
+        path.segments
+            .last()
+            .is_some_and(|segment| segment.ident == word)
+    }
+    let (mut test, mut ignore) = (false, false);
+    for attr in attrs {
+        if ends_with(attr.path(), "test") {
+            test = true;
+        } else if ends_with(attr.path(), "ignore") {
+            ignore = true;
+        } else if attr.path().is_ident("cfg_attr") {
+            let Ok(metas) = attr.parse_args_with(
+                syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+            ) else {
+                continue;
+            };
+            // The first element is the predicate; the rest are the attributes it applies.
+            for meta in metas.iter().skip(1) {
+                test |= ends_with(meta.path(), "test");
+                ignore |= ends_with(meta.path(), "ignore");
+            }
+        }
+    }
+    (test, ignore)
+}
+
+/// Every `fn <name>` of the file (modules, impls, bodies) and how a test run treats each.
+struct FnNamed<'a> {
+    name: &'a str,
+    /// How many function bodies enclose the node being visited.
+    depth: usize,
+    seen: bool,
+    runnable: bool,
+    ignored: bool,
+    nested: bool,
+}
+
+impl<'ast> Visit<'ast> for FnNamed<'_> {
+    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+        if item.sig.ident == self.name {
+            self.seen = true;
+            let (test, ignore) = test_and_ignore(&item.attrs);
+            if test && self.depth > 0 {
+                self.nested = true;
+            } else if test && ignore {
+                self.ignored = true;
+            } else if test {
+                self.runnable = true;
+            }
+        }
+        self.depth += 1;
+        syn::visit::visit_item_fn(self, item);
+        self.depth -= 1;
+    }
+}
+
+fn witness_fn(source: &str, name: &str) -> Witness {
+    let Ok(file) = syn::parse_file(source) else {
+        return Witness::Unparsable;
+    };
+    let mut found = FnNamed {
+        name,
+        depth: 0,
+        seen: false,
+        runnable: false,
+        ignored: false,
+        nested: false,
+    };
+    found.visit_file(&file);
+    if found.runnable {
+        Witness::Test
+    } else if found.ignored {
+        Witness::Ignored
+    } else if found.nested {
+        Witness::Nested
+    } else if found.seen {
+        Witness::NotATest
+    } else {
+        Witness::Missing
+    }
 }
 
 fn is_test_attr(attr: &syn::Attribute) -> bool {
@@ -393,8 +486,29 @@ fn test_ref(root: &Path, reference: &str, row: &str, rule: &'static str, out: &m
         return;
     };
     match std::fs::read_to_string(root.join(path)) {
-        Ok(text) if has_fn(&text, name) => {}
-        Ok(_) => find(out, rule, row, format!("{path} has no fn {name}")),
+        Ok(text) => match witness_fn(&text, name) {
+            Witness::Test => {}
+            Witness::NotATest => find(
+                out,
+                rule,
+                row,
+                format!("fn {name} in {path} is not a test function (no #[test] or #[tokio::test]): no test run executes it"),
+            ),
+            Witness::Ignored => find(
+                out,
+                rule,
+                row,
+                format!("fn {name} in {path} is #[ignore]d: a default test run never executes it"),
+            ),
+            Witness::Nested => find(
+                out,
+                rule,
+                row,
+                format!("fn {name} in {path} is declared inside another function: the test harness never runs it"),
+            ),
+            Witness::Missing => find(out, rule, row, format!("{path} has no fn {name}")),
+            Witness::Unparsable => find(out, rule, row, format!("{path} does not parse as Rust")),
+        },
         Err(_) => find(out, rule, row, format!("{path} is unreadable")),
     }
 }
@@ -887,7 +1001,7 @@ ignore = ["budget_ms"]
                 dir: tempfile::tempdir().unwrap(),
             };
             tree.put(TABLE, TABLE_TEXT);
-            tree.put("crates/c/tests/t.rs", "fn a_test() {}\n");
+            tree.put("crates/c/tests/t.rs", "#[test]\nfn a_test() {}\n");
             tree.put(
                 "crates/c/src/lib.rs",
                 "// maos-control: gate_a\n// maos-control: gate_b\nfn f() -> &'static str { \"budget_refused\" }\n",
@@ -945,6 +1059,107 @@ ignore = ["budget_ms"]
             "// maos-control: gate_a\nfn f() -> &'static str { \"budget_refused\" }\n",
         );
         assert_eq!(tree.rules(), ["row-without-marker"]);
+    }
+
+    #[test]
+    fn a_witness_that_is_not_a_test_function_fails() {
+        // A helper of the right name, a commented-out attribute and a test attribute on another
+        // function all leave `a_test` unexecuted.
+        for source in [
+            "fn a_test() {}\n",
+            "// #[test]\nfn a_test() {}\n",
+            "#[test]\nfn other() {}\nfn a_test() {}\n",
+            "#[allow(dead_code)]\nfn a_test() {}\n",
+            "#[cfg(test)]\nmod t { pub fn a_test() {} }\n",
+        ] {
+            let tree = Tree::new();
+            tree.put("crates/c/tests/t.rs", source);
+            assert_eq!(tree.rules(), ["test-missing", "test-missing"], "{source:?}");
+        }
+        // The message names the missing test attribute, not a missing function.
+        let tree = Tree::new();
+        tree.put("crates/c/tests/t.rs", "fn a_test() {}\n");
+        let findings = audit(tree.dir.path());
+        assert!(
+            findings
+                .iter()
+                .all(|f| f.detail.contains("not a test function")),
+            "{findings:?}"
+        );
+    }
+
+    #[test]
+    fn a_closed_hole_whose_witness_is_a_planted_helper_fails() {
+        let tree = Tree::new();
+        let good = "crates/c/tests/t.rs::a_test";
+        assert_eq!(
+            closed(&tree, good, "claim.hole3.metering"),
+            Vec::<&str>::new()
+        );
+        tree.put(
+            "crates/c/tests/t.rs",
+            "#[test]\nfn a_test() {}\nfn planted() {}\n",
+        );
+        assert_eq!(
+            closed(
+                &tree,
+                "crates/c/tests/t.rs::planted",
+                "claim.hole3.metering"
+            ),
+            ["witness-missing"]
+        );
+    }
+
+    #[test]
+    fn every_test_attribute_form_the_witnesses_use_is_a_test() {
+        for source in [
+            "#[test]\nfn a_test() {}\n",
+            "#[tokio::test]\nasync fn a_test() {}\n",
+            "#[tokio::test(flavor = \"multi_thread\", worker_threads = 2)]\nasync fn a_test() {}\n",
+            "#[cfg(feature = \"online-adapters\")]\n#[test]\nfn a_test() {}\n",
+            "#[cfg(test)]\nmod t {\n    #[test]\n    fn a_test() {}\n}\n",
+        ] {
+            let tree = Tree::new();
+            tree.put("crates/c/tests/t.rs", source);
+            assert!(tree.rules().is_empty(), "{source:?}: {:?}", tree.rules());
+        }
+    }
+
+    #[test]
+    fn an_ignored_or_nested_test_is_not_a_witness_and_cfg_attr_test_is() {
+        for source in [
+            "#[test]\n#[ignore]\nfn a_test() {}\n",
+            "#[test]\n#[ignore = \"slow\"]\nfn a_test() {}\n",
+            "#[cfg_attr(unix, ignore)]\n#[test]\nfn a_test() {}\n",
+            "fn outer() {\n    #[test]\n    fn a_test() {}\n}\n",
+        ] {
+            let tree = Tree::new();
+            tree.put("crates/c/tests/t.rs", source);
+            assert_eq!(tree.rules(), ["test-missing", "test-missing"], "{source:?}");
+        }
+        for source in [
+            "#[cfg_attr(unix, test)]\nfn a_test() {}\n",
+            "#[cfg_attr(feature = \"x\", test, allow(dead_code))]\nfn a_test() {}\n",
+            "#[cfg_attr(unix, tokio::test)]\nasync fn a_test() {}\n",
+        ] {
+            let tree = Tree::new();
+            tree.put("crates/c/tests/t.rs", source);
+            assert!(tree.rules().is_empty(), "{source:?}: {:?}", tree.rules());
+        }
+        // One runnable function of the name is enough, wherever its twin is.
+        let tree = Tree::new();
+        tree.put(
+            "crates/c/tests/t.rs",
+            "#[cfg(unix)]\n#[test]\nfn a_test() {}\n#[cfg(not(unix))]\n#[test]\n#[ignore]\nfn a_test() {}\n",
+        );
+        assert!(tree.rules().is_empty());
+    }
+
+    #[test]
+    fn a_witness_in_a_file_that_does_not_parse_fails() {
+        let tree = Tree::new();
+        tree.put("crates/c/tests/t.rs", "#[test]\nfn a_test( {\n");
+        assert_eq!(tree.rules(), ["test-missing", "test-missing"]);
     }
 
     #[test]

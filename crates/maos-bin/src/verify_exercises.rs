@@ -2403,10 +2403,10 @@ impl Hole5Compile {
 
     fn how(&self) -> &'static str {
         use std::sync::atomic::Ordering::Relaxed;
-        if self.answered_by_child.load(Relaxed) && !self.fell_back.load(Relaxed) {
-            "compile gate: the production runner child"
-        } else {
-            "compile gate: the runner's compile_check in this process (no runner child answered here; the gate itself is witnessed by launch_compile_35_7 and launch_parity_35_7)"
+        match (self.answered_by_child.load(Relaxed), self.fell_back.load(Relaxed)) {
+            (true, false) => "compile gate: the production runner child",
+            (true, true) => "compile gate: the production runner child for some fixtures, then the runner's compile_check in this process once the child could not answer (the gate itself is witnessed by launch_compile_35_7 and launch_parity_35_7)",
+            (false, _) => "compile gate: the runner's compile_check in this process (no runner child answered here; the gate itself is witnessed by launch_compile_35_7 and launch_parity_35_7)",
         }
     }
 }
@@ -2660,9 +2660,10 @@ fn hole5(base: &Path, _: &EffectiveSettings) -> Produced {
             code: *code,
         });
     }
+    // Asked after the list and boot ran: `how` says which compile gate actually answered.
     hole5_judge(
         &cases,
-        "scratch registry root, scratch pins, in-process compile",
+        &format!("scratch registry root, scratch pins, {}", compile.how()),
     )
 }
 
@@ -3510,6 +3511,16 @@ mod tests {
     fn the_hole_5_leg_passes_on_the_production_gate_list_and_boot() {
         let dir = tempfile::tempdir().unwrap();
         let measured = hole5(dir.path(), &EffectiveSettings::default()).expect("measurable");
+        assert!(
+            measured.evidence.contains("compile gate: the "),
+            "the evidence names the gate that answered: {}",
+            measured.evidence
+        );
+        assert!(
+            !measured.evidence.contains("in-process compile"),
+            "{}",
+            measured.evidence
+        );
         assert_eq!(measured.judged, Ok(()), "{}", measured.evidence);
         assert!(
             measured.evidence.contains("0 disagreements"),
@@ -3536,6 +3547,27 @@ mod tests {
             compile.how().contains("in this process"),
             "{}",
             compile.how()
+        );
+        // Answered by the child, with no fall-back: the evidence says the child answered.
+        compile
+            .answered_by_child
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(
+            compile.how().contains("the production runner child")
+                && !compile.how().contains("in this process"),
+            "{}",
+            compile.how()
+        );
+        // A mixed run: the child answered one compile, the fallback another.
+        compile
+            .fell_back
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let mixed = compile.how();
+        assert!(
+            mixed.contains("production runner child for some fixtures")
+                && mixed.contains("in this process")
+                && !mixed.contains("no runner child answered"),
+            "{mixed}"
         );
     }
 }
