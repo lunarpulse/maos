@@ -162,6 +162,9 @@ pub enum HostConfigKind {
     A2aPeer,
     A2a,
     A2aUnsupportedBuild,
+    RemoteDoor,
+    RemoteDoorSso,
+    RemoteDoorUnsupportedBuild,
 }
 
 impl HostConfigKind {
@@ -178,6 +181,12 @@ impl HostConfigKind {
             Self::A2aPeer => "host_config_a2a_peer",
             Self::A2a => "host_config_a2a",
             Self::A2aUnsupportedBuild => "a2a_unsupported_build",
+            // maos-control: remote_operator_door
+            Self::RemoteDoor => "host_config_remote_door",
+            // maos-control: remote_operator_door
+            Self::RemoteDoorSso => "host_config_remote_door_sso",
+            // maos-control: remote_operator_door
+            Self::RemoteDoorUnsupportedBuild => "remote_door_unsupported_build",
         }
     }
 }
@@ -242,6 +251,10 @@ struct HostSection {
     /// typed `host_config_a2a` refusal. Absent: no listener. A table carries no `MAOS_*` name.
     #[serde(default)]
     a2a: Option<toml::Value>,
+    /// Story 35.9 (D-35.9-01 A, -06 A) — `[host.remote_door]`, parsed as a value so every shape
+    /// error is the typed `host_config_remote_door` refusal. Absent: no off-host door.
+    #[serde(default)]
+    remote_door: Option<toml::Value>,
 }
 
 /// The keys of `[[topology.spirits]]` plus `installed`. `host` is parsed only so its
@@ -270,7 +283,17 @@ pub struct HostConfig {
     settings: Vec<(&'static str, String)>,
     cast: Vec<CastSpirit>,
     a2a: Option<crate::host_a2a::A2aHostConfig>,
+    #[cfg(feature = "online-adapters")]
+    remote_door: Option<crate::host_remote_door::RemoteDoorHostConfig>,
 }
+
+/// Story 35.9 (D-35.9-01 A) — every Host TABLE and its absent class. `HOST_SETTINGS` holds scalar
+/// keys that map to an environment name; a table maps to none (ADR-071 §2), so its class is
+/// declared here. An absent table opens nothing.
+pub const HOST_TABLES: &[(&str, Absent)] = &[
+    ("host.a2a", Absent::Closed),
+    ("host.remote_door", Absent::Closed),
+];
 
 /// `maos serve --config <path>` — the only form.
 pub fn parse_serve_args(args: &[String]) -> Result<PathBuf, String> {
@@ -410,12 +433,32 @@ impl HostConfig {
             .clone()
             .map(|table| crate::host_a2a::A2aHostConfig::admit(table, base))
             .transpose()?;
+        // The off-host door is an online adapter too (TLS): never silently ignored.
+        #[cfg(not(feature = "online-adapters"))]
+        if section.remote_door.is_some() {
+            return Err(refuse(
+                HostConfigKind::RemoteDoorUnsupportedBuild,
+                "[host.remote_door] is configured, but this build has no online adapters (the off-host operator door is unsupported)",
+            ));
+        }
+        #[cfg(feature = "online-adapters")]
+        let remote_door = section
+            .remote_door
+            .clone()
+            .map(|table| crate::host_remote_door::RemoteDoorHostConfig::admit(table, base))
+            .transpose()?;
+        #[cfg(feature = "online-adapters")]
+        if remote_door.is_some() {
+            require_sso(&settings, env)?;
+        }
         let config = Self {
             path: path.to_path_buf(),
             section,
             settings,
             cast,
             a2a,
+            #[cfg(feature = "online-adapters")]
+            remote_door,
         };
         let topology: toml::Value = toml::from_str(&config.topology_toml())
             .map_err(|e| refuse(HostConfigKind::A2aPeer, e.to_string()))?;
@@ -435,6 +478,12 @@ impl HostConfig {
     /// The validated `[host.a2a]` table; `None` means the Host opens no A2A listener.
     pub fn a2a(&self) -> Option<&crate::host_a2a::A2aHostConfig> {
         self.a2a.as_ref()
+    }
+
+    /// The validated `[host.remote_door]` table; `None` means the Host serves no off-host door.
+    #[cfg(feature = "online-adapters")]
+    pub fn remote_door(&self) -> Option<&crate::host_remote_door::RemoteDoorHostConfig> {
+        self.remote_door.as_ref()
     }
 
     pub fn cast(&self) -> &[CastSpirit] {
@@ -690,6 +739,39 @@ fn read_jwks(key: &str, file: &str) -> Result<String, HostConfigError> {
     Ok(text)
 }
 
+/// Every `MAOS_SSO_*` name the Host file's `sso_*` keys map to.
+const SSO_NAMES: &[&str] = &[
+    ENV_SSO_ISSUERS,
+    ENV_SSO_AUDIENCE,
+    ENV_SSO_JWKS,
+    ENV_SSO_DISCOVERY_ISSUER,
+    ENV_SSO_ALGS,
+    ENV_SSO_JWKS_TTL,
+    ENV_SSO_JWKS_MIN_REFRESH,
+];
+
+/// Story 35.9 (D-35.9-07 A) — the off-host door takes the assertion as its only credential, so a
+/// Host with no SSO configured at all (no `sso_*` key in the file and no `MAOS_SSO_*` name in the
+/// environment) is refused `host_config_remote_door_sso`. Configured-but-down is not decided here:
+/// the door binds and answers 503 until the verifier is healthy.
+#[cfg(feature = "online-adapters")]
+fn require_sso(
+    settings: &[(&'static str, String)],
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<(), HostConfigError> {
+    let configured = SSO_NAMES
+        .iter()
+        .any(|name| settings.iter().any(|(set, _)| set == name) || env(name).is_some());
+    if configured {
+        return Ok(());
+    }
+    Err(refuse(
+        HostConfigKind::RemoteDoorSso,
+        "[host.remote_door] requires SSO: set the sso_* keys in the Host file or the MAOS_SSO_* names \
+         in the environment; the off-host door accepts only a verified per-request assertion",
+    ))
+}
+
 /// SSO is off when the file sets no `sso_*` key. Once it does, the effective configuration (the
 /// environment fills what the file leaves out) must be exactly static (`sso_jwks_file`, issuers,
 /// audience) or discovery (`sso_discovery_issuer`, issuers, audience); a tuning knob is for
@@ -698,17 +780,8 @@ fn check_sso_modes(
     settings: &[(&'static str, String)],
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<(), HostConfigError> {
-    const SSO: &[&str] = &[
-        ENV_SSO_ISSUERS,
-        ENV_SSO_AUDIENCE,
-        ENV_SSO_JWKS,
-        ENV_SSO_DISCOVERY_ISSUER,
-        ENV_SSO_ALGS,
-        ENV_SSO_JWKS_TTL,
-        ENV_SSO_JWKS_MIN_REFRESH,
-    ];
     let in_file = |name: &str| settings.iter().any(|(set, _)| *set == name);
-    if !SSO.iter().any(|name| in_file(name)) {
+    if !SSO_NAMES.iter().any(|name| in_file(name)) {
         return Ok(());
     }
     use crate::enterprise_identity::SsoDownReason as Down;
@@ -860,7 +933,37 @@ fn admit_entry(
 
 #[cfg(test)]
 mod tests {
-    use super::{Absent, HOST_SETTINGS};
+    use super::{Absent, HOST_SETTINGS, HOST_TABLES};
+
+    /// Story 35.9 (D-35.9-01 A) — the absent class of every Host table. A table that is absent
+    /// opens nothing; changing a class, or adding a table without one, fails here.
+    #[test]
+    fn every_table_has_the_absent_class_the_table_gives_it() {
+        assert_eq!(
+            HOST_TABLES,
+            &[
+                ("host.a2a", Absent::Closed),
+                ("host.remote_door", Absent::Closed),
+            ]
+        );
+    }
+
+    /// AC5 — a build without online adapters refuses the table, and never silently ignores it.
+    #[cfg(not(feature = "online-adapters"))]
+    #[test]
+    fn a_build_without_online_adapters_refuses_the_remote_door_table() {
+        let dir = std::env::temp_dir().join(format!("maos-rd-unsupported-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("host.toml");
+        std::fs::write(
+            &file,
+            "[host.remote_door]\nbind = \"127.0.0.1:7601\"\ntls_cert = \"c\"\ntls_key = \"k\"\n",
+        )
+        .unwrap();
+        let error = super::HostConfig::load_with(&file, &|_| None).unwrap_err();
+        assert_eq!(error.kind.as_str(), "remote_door_unsupported_build");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// The C-2 table: every key's absent class, spelled out so a new key must be classed here too.
     const EXPECTED: &[(&str, Absent)] = &[

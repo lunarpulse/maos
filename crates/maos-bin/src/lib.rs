@@ -124,6 +124,9 @@ pub mod host_a2a;
 #[cfg(feature = "network")]
 pub mod host_config;
 pub mod host_paths; // Story 35.7 — paths the root and `maos preflight` resolve alike
+/// Story 35.9 — the `[host.remote_door]` table: the operator door served off-host over TLS.
+#[cfg(feature = "online-adapters")]
+pub mod host_remote_door;
 /// Story 15-6 — the one authoritative live/record/replay selector. Public so
 /// integration tests execute the production lattice; an in-`src` test module
 /// would be budget-charged and CI-invisible.
@@ -224,6 +227,10 @@ pub mod spirit_session;
 pub mod supervision;
 #[cfg(feature = "network")]
 pub mod tenant_map;
+/// Story 35.9 (AD-21) — the one TLS endpoint: server configuration, certificates, connection
+/// permits, handshake deadline, audience registry and the sync driver the remote door runs on.
+#[cfg(feature = "online-adapters")]
+pub mod tls_listener;
 #[cfg(feature = "network")]
 pub mod upgrade_report; // Story 35.8 — `maos preflight --upgrade`: every refusal v1.2.0 will give, with its fix (AD-23)
 /// Story 25.1 — `maos verify`: the signed account of what this installation checked.

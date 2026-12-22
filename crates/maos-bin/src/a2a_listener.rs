@@ -300,7 +300,11 @@ async fn start_inner(
             "[host.a2a] has outbound entries only: it opens no listener",
         ));
     }
-    config.refuse_door_audience(door_audience.as_deref())?;
+    // The audience registry (AD-21, D-35.9-09 A): the door's `sso_audience` against every
+    // effective A2A audience, refused `host_config_a2a`.
+    let mut audiences = crate::tls_listener::AudienceRegistry::default();
+    audiences.claim(crate::tls_listener::Face::Door, door_audience)?;
+    audiences.claim(crate::tls_listener::Face::A2a, config.effective_audiences())?;
 
     let mut texts = Vec::with_capacity(config.expose.len());
     for entry in &config.expose {
@@ -515,17 +519,7 @@ fn read_private(path: &Path) -> Result<Option<Vec<u8>>, String> {
 // ------------------------------------------------------------------------ TLS
 
 fn tls_config(cert: &Path, key: &Path) -> Result<Arc<rustls::ServerConfig>, String> {
-    use rustls::pki_types::pem::PemObject as _;
-    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-    let chain: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(cert)
-        .map_err(|e| format!("tls_cert {}: {e}", cert.display()))?
-        .collect::<Result<_, _>>()
-        .map_err(|e| format!("tls_cert {}: {e}", cert.display()))?;
-    if chain.is_empty() {
-        return Err(format!("tls_cert {}: no certificate", cert.display()));
-    }
-    let key =
-        PrivateKeyDer::from_pem_file(key).map_err(|e| format!("tls_key {}: {e}", key.display()))?;
+    let (chain, key) = crate::tls_listener::load_pem(cert, key)?;
     maos_a2a_http::tls_server_config(chain, key).map_err(|e| format!("tls: {e}"))
 }
 

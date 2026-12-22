@@ -28,7 +28,7 @@ use maos_control::{
     Admission, Assertion, AuthnFailure, OperatorAction, OperatorAuthorizer, OperatorCommand,
     OperatorTarget, PolicyOutcome, TargetError,
 };
-use maos_domain::ports::{BearerAdmission, OperatorPrincipal};
+use maos_domain::ports::{BearerAdmission, OperatorActorKind, OperatorPrincipal};
 use maos_pdp::{OperatorPolicy, OperatorPolicyQuery, OperatorVerdict};
 
 /// The environment variable that provisions the daemon's operator policy.
@@ -206,6 +206,30 @@ impl OperatorAdmission {
             },
             None if self.verifier.sso_configured() => Err(AuthnFailure::Invalid),
             None => Ok(OperatorPrincipal::single_bearer(bearer)),
+        }
+    }
+
+    /// Story 35.9 (D-35.9-04 A) — the credential of one REMOTE request: the assertion, and nothing
+    /// else. There is no [`BearerAdmission`] parameter, so no remote request can yield
+    /// `single_bearer`; SSO is required, so "SSO explicitly off" is not a way in.
+    ///
+    /// - `Ok(Some(principal))` of any kind but a verified SSO human: refused (a scripted or
+    ///   future verifier cannot widen the face);
+    /// - `Ok(None)` (SSO off at request time) and every verifier refusal: [`AuthnFailure::Invalid`];
+    /// - the verifier cannot be consulted: [`AuthnFailure::Unavailable`].
+    ///
+    /// # Errors
+    /// [`AuthnFailure::Invalid`] (401) or [`AuthnFailure::Unavailable`] (503).
+    // maos-control: remote_operator_door
+    pub fn authenticate_remote(
+        &self,
+        assertion: &Assertion,
+    ) -> Result<OperatorPrincipal, AuthnFailure> {
+        let allowed: Vec<&str> = self.allowed_attributes.iter().map(String::as_str).collect();
+        match self.verifier.verify(assertion.expose(), &allowed) {
+            Ok(Some(principal)) if principal.kind() == OperatorActorKind::HumanSso => Ok(principal),
+            Ok(Some(_) | None) | Err(VerifierFailure::Invalid) => Err(AuthnFailure::Invalid),
+            Err(VerifierFailure::Unavailable) => Err(AuthnFailure::Unavailable),
         }
     }
 

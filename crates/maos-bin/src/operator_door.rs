@@ -4235,6 +4235,17 @@ impl OperatorCommandPort for OperatorDoor {
         }
     }
 
+    // maos-control: remote_operator_door
+    fn authenticate_remote(
+        &self,
+        assertion: &maos_control::Assertion,
+    ) -> Result<OperatorPrincipal, AuthnFailure> {
+        match self.0.admission.get() {
+            Some(admission) => admission.authenticate_remote(assertion),
+            None => Err(AuthnFailure::Unavailable),
+        }
+    }
+
     fn admit(&self, principal: &OperatorPrincipal, command: &OperatorCommand) -> CommandAdmission {
         self.0.admit(principal, command)
     }
